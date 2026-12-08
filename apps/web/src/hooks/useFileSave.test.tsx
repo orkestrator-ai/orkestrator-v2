@@ -160,6 +160,7 @@ describe("useFileSave", () => {
       content: "mine",
       originalContent: "agent's version",
       baseContent: "original",
+      diskRevision: 1,
     });
     expect(fileSaveConflict(entry)).toEqual({
       kind: "changed",
@@ -216,6 +217,7 @@ describe("useFileSave", () => {
     expect(appCommandStore(fileDirtyStore).getState().dirtyFiles.get("tab")).toEqual({
       content: "mine",
       originalContent: "mine",
+      diskRevision: 2,
     });
 
     const [title, options] = mockToastSuccess.mock.calls.at(-1)! as [
@@ -229,6 +231,7 @@ describe("useFileSave", () => {
       content: "agent's version",
       originalContent: "mine",
       documentRevision: 1,
+      diskRevision: 3,
     });
   });
 
@@ -367,6 +370,7 @@ describe("useFileSave", () => {
     expect(appCommandStore(fileDirtyStore).getState().dirtyFiles.get("tab")).toEqual({
       content: "mine",
       originalContent: "mine",
+      diskRevision: 2,
     });
   });
 

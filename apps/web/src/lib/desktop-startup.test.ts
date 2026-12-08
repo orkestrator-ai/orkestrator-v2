@@ -349,9 +349,9 @@ describe("desktop startup while the backend starts", () => {
   });
 });
 
-function target(protocol = "file:", userAgent = "Electron/42") {
+function target(protocol = "file:", userAgent = "Electron/42", rootHtml = "") {
   const document = window.document.implementation.createHTMLDocument();
-  document.body.innerHTML = '<div id="root"></div>';
+  document.body.innerHTML = `<div id="root">${rootHtml}</div>`;
   return { document, location: { protocol, reload: mock(() => {}) }, navigator: { userAgent } };
 }
 
@@ -466,6 +466,75 @@ describe("desktop startup screen", () => {
       expect(lines[1]).toContain("error.stack=");
     } finally {
       error.mockRestore();
+    }
+  });
+});
+
+// The static frame `index.html` paints before any script (UI-performance item 2002).
+const FRAME =
+  '<div class="ork-startup-frame" data-startup-frame aria-busy="true">' +
+  '<div class="ork-startup-main"><p role="status">Starting…</p></div></div>';
+
+describe("desktop startup with the static frame", () => {
+  test("keeps the frame while connecting instead of a second starting screen", async () => {
+    const view = target("file:", "Electron/42", FRAME);
+    let resolve!: (result: "ready") => void;
+    const startup = startDesktopRenderer({
+      target: view as never,
+      start: async () => undefined,
+      connect: () =>
+        new Promise<"ready">((done) => {
+          resolve = done;
+        }),
+    });
+    expect(view.document.querySelector("[data-startup-frame]")).not.toBeNull();
+    expect(view.document.body.textContent).not.toContain("Starting Orkestrator");
+    resolve("ready");
+    await startup;
+  });
+
+  test("a failed start replaces the frame with the failure screen", async () => {
+    const view = target("file:", "Electron/42", FRAME);
+    await startDesktopRenderer({
+      target: view as never,
+      start: async () => undefined,
+      connect: async () => "backend-unavailable",
+    });
+    expect(view.document.querySelector("[data-startup-frame]") === null).toBe(true);
+    expect(view.document.querySelector('[role="alert"]')?.textContent).toContain(
+      "couldn’t connect",
+    );
+  });
+
+  test("the mounted marker ignores the frame and fires once the app replaces it", async () => {
+    const view = target("file:", "Electron/42", FRAME);
+    const info = spyOn(console, "info").mockImplementation(() => undefined);
+    try {
+      let mount!: () => void;
+      const root = () => view.document.getElementById("root")!;
+      await startDesktopRenderer({
+        target: view as never,
+        connect: async () => "ready",
+        start: async () => {
+          mount = () => root().replaceChildren(view.document.createElement("section"));
+        },
+      });
+      // Something changing #root while the frame is still there is not a mount.
+      root().querySelector("[data-startup-frame]")!.append(view.document.createElement("span"));
+      root().append(view.document.createElement("div"));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(info.mock.calls.flat()).not.toContain("[DesktopStartup] mounted");
+      // Nor is #root left empty.
+      root().replaceChildren();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(info.mock.calls.flat()).not.toContain("[DesktopStartup] mounted");
+      mount();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(info.mock.calls.flat().filter((line) => line === "[DesktopStartup] mounted")).toEqual([
+        "[DesktopStartup] mounted",
+      ]);
+    } finally {
+      info.mockRestore();
     }
   });
 });

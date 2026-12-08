@@ -77,6 +77,25 @@ interface AllFilesViewProps {
   onOpenFile?: (path: string, options?: CreateFileTabOptions) => void;
 }
 
+/**
+ * The small sign that a kept tree is being read again: no height of its own,
+ * so the rows below never move when it comes and goes.
+ */
+function RefreshingTree() {
+  return (
+    <div
+      role="status"
+      className="pointer-events-none sticky top-0 z-10 flex h-0 items-start justify-end"
+      data-testid="files-tree-refreshing"
+    >
+      <span className="mr-1 flex items-center gap-1 rounded-full border border-border/60 bg-background/90 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+        Refreshing
+      </span>
+    </div>
+  );
+}
+
 /** The workspace root's own menu: what can be created at the root. */
 function WorkspaceCreateMenu({
   disabled,
@@ -133,6 +152,9 @@ export function AllFilesView({
   );
   const changes = useFilesPanelStore((state) => state.changes);
   const isLoadingTree = useFilesPanelStore((state) => state.isLoadingTree);
+  // A tree kept for this environment is drawn while the read runs behind it.
+  const hasFileTree = useFilesPanelStore((state) => state.hasFileTree);
+  const treeLoadFailed = useFilesPanelStore((state) => state.treeLoadFailed);
   const expandedFolders = useFilesPanelStore((state) => state.expandedFolders);
   const closePanel = useFilesPanelChromeStore((state) => state.closePanel);
   const setFolderExpanded = useFilesPanelStore((state) => state.setFolderExpanded);
@@ -346,7 +368,7 @@ export function AllFilesView({
       (sourcePath) => workspaceParentDirectory(sourcePath) !== destinationDirectory,
     );
 
-  if (isLoadingTree) {
+  if (isLoadingTree && !hasFileTree) {
     return (
       <div className="flex flex-col items-center justify-center py-8 text-muted-foreground">
         <Loader2 className="mb-2 h-6 w-6 animate-spin" />
@@ -358,6 +380,7 @@ export function AllFilesView({
   if (fileTree.length === 0) {
     return (
       <>
+        {isLoadingTree && <RefreshingTree />}
         <WorkspaceCreateMenu
           disabled={movePending}
           onRequestFile={requestCreateFile}
@@ -384,7 +407,7 @@ export function AllFilesView({
             )}
           >
             <FolderTree className="mb-2 h-8 w-8 opacity-50" />
-            <p className="text-sm">No files found</p>
+            <p className="text-sm">{treeLoadFailed ? "Could not load files" : "No files found"}</p>
           </div>
         </WorkspaceCreateMenu>
         <CreateFolderDialog
@@ -443,6 +466,7 @@ export function AllFilesView({
       {/* Fills the scrolling pane, so the empty space below the last row
           reaches the pane's bottom edge and opens the workspace menu. */}
       <div className="flex min-h-full select-none flex-col px-2 pt-2">
+        {isLoadingTree && <RefreshingTree />}
         {workspaceRootTarget && (
           <WorkspaceCreateMenu
             disabled={movePending}

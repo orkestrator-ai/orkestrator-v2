@@ -91,6 +91,7 @@ import { AgentsMdApprovalFixture } from "./AgentsMdApprovalFixture";
 import { GraphRunFlowFixture } from "./GraphRunFlowFixture";
 import { KeyInformationTabFixture } from "./KeyInformationTabFixture";
 import { MultiReviewFlowFixture } from "./MultiReviewFlowFixture";
+import { ReviewValidationTestsFixture } from "./ReviewValidationTestsFixture";
 import { DeliveryPolicyFixture } from "./DeliveryPolicyFixture";
 import { TicketViewFixture } from "./TicketViewFixture";
 import { PipelineFlowFixture } from "./PipelineFlowFixture";
@@ -2401,6 +2402,8 @@ function fixtureForPath() {
   if (window.location.pathname === "/review-validation-output") {
     return <ReviewValidationOutputFixture />;
   }
+  if (window.location.pathname === "/review-validation-tests")
+    return <ReviewValidationTestsFixture />;
   if (window.location.pathname === "/cursor-plan-card") return <CursorPlanCardFixture />;
   if (window.location.pathname === "/native-dock-notice") return <NativeDockNoticeFixture />;
   if (window.location.pathname === "/native-refresh-shimmer") {

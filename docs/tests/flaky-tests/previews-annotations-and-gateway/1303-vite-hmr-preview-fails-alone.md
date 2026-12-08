@@ -80,6 +80,14 @@ Not changed. Recorded failure: HMR not applied within 30 s, also failing alone a
 
 Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`: `mise run flaky:stale -- --group previews-annotations-and-gateway`, then the commits after the last observation.
 
-- **Checked:** The latest recurrence (2026-12-07, base `8c206a56f`) is on a base that contains every change to the owning spec; nothing since targets this symptom.
+- **Checked:** At the sweep's base, the latest recorded recurrence (2026-12-07, base `8c206a56f`) already included every change to the owning spec. The sweep found no later change targeting this symptom.
 - **Tried:** Not run in this sweep: it is a real-stack Electron case, which needs a disposable `dev:test` profile and many minutes of a shared host per whole-file run, and the sweep spent its runs on the cases it could reproduce at unit and component level (10081, 10123, 1310).
 - **Needed:** the HMR socket's frames in a failing run (whether the update message arrived and whether `label.js` was fetched), which 2881's private-origin case could also provide outside Electron.
+
+## UI-performance 2002 Electron run on macOS — 2026-12-08
+
+- **Branch and base:** `ui-performance-startup-c9c40530f180-r1`, base `f30dc91ae`. `mise run flaky:recurrence -- 1303 --base f30dc91ae`: open, record as a recurrence. The branch changes the renderer's startup surface (title-bar status instead of check overlays, a static frame in `index.html`, a permission hand-off from main); it does not touch this spec, the service preview code or HMR.
+- **Original command:** `ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run test:logged -- --name agent-electron -- mise run test:agent:electron` (one Playwright worker) on this Mac (macOS 27.2, Apple silicon) shared with other builds. Suite: 75 passed, 4 failed, 11 skipped, 6 did not run, 10.6 min. The other failures: a missing-build precondition (`local-gateway-transport-electron.spec.ts`, 3 of 3 passed alone once built), `terminal-input-resume-electron.spec.ts` (passed alone), and `relayed-events-electron.spec.ts:132`, which fails alone on clean `origin/main` too (Kanban ticket filed).
+- **Failure:** `HMR v2 not applied in place`.
+- **Rerun alone:** `bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts service-preview-electron.spec.ts -g "keeps HMR updates"` through `test:logged` failed the same way (0 passed, 1 failed, 41.0 s), as on 2026-11-13.
+- **Changes:** evidence only.

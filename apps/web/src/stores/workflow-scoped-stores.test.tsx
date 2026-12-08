@@ -209,14 +209,15 @@ describe("reads go to their own node", () => {
       id: "task-b",
       projectId: "project-1",
       environmentId: "env-b",
-      title: "Task on node B",
+      title: "Node B ticket",
       description: "",
       acceptanceCriteria: "",
       status: "backlog",
-      order: 0,
-      createdAt: "2026-11-07T00:00:00.000Z",
       comments: [],
       images: [],
+      order: 0,
+      createdAt: "2026-11-07T00:00:00.000Z",
+      updatedAt: "2026-11-07T00:00:00.000Z",
     });
     const { a, b, clientA, clientB } = twoScopes(
       {},

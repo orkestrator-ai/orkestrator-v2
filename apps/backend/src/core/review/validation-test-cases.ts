@@ -1,0 +1,902 @@
+/**
+ * Collects the per-test results of one validation command
+ * (`@orkestrator/protocol/review-validation-tests`).
+ *
+ * Two sources, in order of trust:
+ *
+ * 1. JUnit XML. Almost every runner can write it (Bun, Vitest, Jest through
+ *    jest-junit, Playwright, pytest, Go through gotestsum, cargo-nextest,
+ *    Maven and Gradle by default, .NET, PHPUnit). The worker gives each
+ *    command its own `ORKESTRATOR_TEST_REPORT_DIR` and also reads the default
+ *    report folders of the common runners, keeping only files written after
+ *    the command started.
+ * 2. The test lines the runner printed, when there is no report: Bun, Vitest,
+ *    Jest, Playwright's list reporter, pytest, `go test` (plain and `-json`),
+ *    `cargo test` and cargo-nextest. A runner that prints only failures gives
+ *    a list of failures.
+ *
+ * These functions are embedded in the detached worker via toString(), like
+ * `validation-test-counts.ts`, so each must stay self-contained: no imports,
+ * no module-level constants, Node built-ins only through `req`. Collection is
+ * evidence only; nothing here may change a command's status.
+ */
+import type {
+  ReviewValidationTestCase,
+  ReviewValidationTestFile,
+} from "@orkestrator/protocol/review-workflow";
+
+import { readValidationArtifact, withValidationArtifact } from "./validation-artifact-read.js";
+
+export interface ValidationTestCaseScanner {
+  /** Feeds one chunk of stream `stream` (0 stdout, 1 stderr). */
+  push(stream: number, chunk: Uint8Array): void;
+  finish(): ReviewValidationTestCase[];
+  readonly partial: boolean;
+}
+
+export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
+  const MAX_CASES = 50_000;
+  const MAX_LINE = 8_192;
+  const MAX_LOG_LINES = 40;
+  const TEST_FILE = /(?:[._](?:test|spec))\.[cm]?[jt]sx?$/;
+  const DURATION = String.raw`(\d+(?:\.\d+)?)\s*(ms|s|m)`;
+  const decoders = [new TextDecoder(), new TextDecoder()];
+  const partial = ["", ""];
+  type Case = ReviewValidationTestCase & { full?: string };
+  const cases = new Map<string, Case>();
+  const states = new Map<string, any>();
+  let incomplete = false;
+  let lateFailures = 0;
+
+  const ms = (value: string | undefined, unit: string | undefined): number | undefined => {
+    if (value === undefined) return undefined;
+    const n = Number(value);
+    if (!Number.isFinite(n) || n < 0) return undefined;
+    return Math.round(unit === "s" ? n * 1000 : unit === "m" ? n * 60_000 : n);
+  };
+  const parts = (text: string, separator: RegExp): string[] =>
+    text
+      .split(separator)
+      .map((part) => part.trim())
+      .filter(Boolean);
+  const add = (
+    runner: string,
+    file: string | null,
+    path: string[],
+    status: "passed" | "failed" | "skipped",
+    extra: { durationMs?: number; message?: string; count?: number; full?: string } = {},
+  ) => {
+    if (path.length === 0) return;
+    const name = path[path.length - 1]!;
+    const groups = path.slice(0, -1);
+    const key = [runner, file ?? "", ...groups, name, extra.count ? "#" + status : ""].join("\0");
+    const prior = cases.get(key);
+    if (!prior && cases.size >= MAX_CASES) {
+      incomplete = true;
+      // Preserve some late failures even after exhausting the retry/deduplication map.
+      if (status !== "failed" || lateFailures >= 20_000) return;
+      lateFailures++;
+    }
+    const next: Case = { file, groups, name, status, runner };
+    const durationMs = extra.durationMs ?? prior?.durationMs;
+    if (durationMs !== undefined) next.durationMs = durationMs;
+    if (extra.count !== undefined) next.count = extra.count;
+    if (extra.full !== undefined) next.full = extra.full;
+    const message = extra.message || (status === "failed" ? prior?.message : undefined);
+    if (status === "failed" && message) next.message = message.slice(0, 4_000);
+    cases.set(key, next);
+    return next;
+  };
+  const stateFor = (key: string) => {
+    let state = states.get(key);
+    if (!state) {
+      if (states.size >= 64) {
+        incomplete = true;
+        return undefined;
+      }
+      state = {
+        bunFile: null,
+        bunLog: [] as string[],
+        vitestFile: null,
+        jestFile: null,
+        jestStack: [] as string[],
+        jestDetails: false,
+        cargoGroup: null,
+        goPending: [] as Case[],
+        diagnostic: null as { test: Case; lines: string[] } | null,
+      };
+      states.set(key, state);
+    }
+    return state;
+  };
+
+  const line = (raw: string, stream: number) => {
+    let text = raw.length > MAX_LINE ? raw.slice(0, MAX_LINE) : raw;
+    text = text.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
+    text = text.replace(/\r$/, "");
+    if (text.includes("\r")) text = text.slice(text.lastIndexOf("\r") + 1);
+    // Turbo and similar wrappers prefix each line with `package:task: `.
+    const prefix = /^@?[\w./-]+:[\w:-]+: /.exec(text)?.[0] ?? "";
+    const body = text.slice(prefix.length).trimEnd();
+    const task = prefix.split(":")[0] ?? "";
+    const identifyFile = (file: string) =>
+      task && !/^([/\\]|[A-Za-z]:)/.test(file) ? task + "/" + file : file;
+    const state = stateFor(stream + "\0" + prefix);
+    if (!state) return;
+    const playwrightDetail =
+      /^\s*\d+\)\s+(?:\[([^\]]+)\]\s+›\s+)?(\S+?):\d+:\d+\s+›\s+(.+?)(?:\s+─+)?$/.exec(body);
+    const jestDetail = state.jestFile ? /^\s*● (.+)$/.exec(body) : null;
+    const isJestBoundary =
+      /^(?:PASS |FAIL |Test Suites:|Tests:|Snapshots:|Time:|Ran all test suites)/.test(body);
+    const diagnostic = state.diagnostic;
+    if (diagnostic) {
+      if (
+        playwrightDetail ||
+        jestDetail ||
+        isJestBoundary ||
+        /^\s*(?:Retry #|\d+ (?:failed|passed|flaky|skipped)\b|attachment #)/.test(body)
+      ) {
+        state.diagnostic = null;
+      } else if (body === "" || /^\s/.test(body)) {
+        if (diagnostic.lines.length < MAX_LOG_LINES) {
+          diagnostic.lines.push(body.trimEnd());
+          const message = diagnostic.lines.join("\n").trim();
+          if (message) diagnostic.test.message = message.slice(0, 4_000);
+        }
+        return;
+      } else {
+        state.diagnostic = null;
+      }
+    }
+    if (playwrightDetail) {
+      const title = [
+        ...(playwrightDetail[1] ? [playwrightDetail[1]] : []),
+        ...parts(playwrightDetail[3]!, / › /),
+      ];
+      const key = ["playwright", playwrightDetail[2]!, ...title, ""].join("\0");
+      // Listing results may already have recorded a successful retry.
+      const existing = cases.get(key);
+      const test = existing ?? add("playwright", playwrightDetail[2]!, title, "failed");
+      if (test?.status === "failed") state.diagnostic = { test, lines: [] };
+      return;
+    }
+    if (body.length === 0) {
+      // A blank line inside a failing Bun test's error is part of the message.
+      if (state.bunFile && state.bunLog.length > 0 && state.bunLog.length < MAX_LOG_LINES)
+        state.bunLog.push("");
+      return;
+    }
+
+    // go test -json
+    if (body.startsWith("{") && body.includes('"Action"')) {
+      try {
+        const event = JSON.parse(body);
+        if (
+          event &&
+          typeof event.Test === "string" &&
+          ["pass", "fail", "skip"].includes(event.Action)
+        ) {
+          add(
+            "go",
+            typeof event.Package === "string" ? event.Package : null,
+            parts(event.Test, /\//),
+            event.Action === "pass" ? "passed" : event.Action === "fail" ? "failed" : "skipped",
+            {
+              durationMs: ms(String(event.Elapsed ?? ""), "s"),
+              full: event.Test,
+            },
+          );
+        }
+      } catch {}
+      return;
+    }
+
+    // Bun: a `file.test.ts:` header, then `(pass) a > b [1.2ms]` lines.
+    const header = /^(?:::group::)?(\S.*):$/.exec(body)?.[1];
+    if (header && TEST_FILE.test(header)) {
+      state.bunFile = identifyFile(header);
+      state.bunLog = [];
+      state.vitestFile = state.jestFile = null;
+      return;
+    }
+    const bun = new RegExp(
+      String.raw`^\((pass|fail|skip|todo)\) (.+?)(?: \[` + DURATION + String.raw`\])?$`,
+    ).exec(body);
+    if (bun) {
+      const status = bun[1] === "pass" ? "passed" : bun[1] === "fail" ? "failed" : "skipped";
+      add("bun", state.bunFile, parts(bun[2]!, / > /), status, {
+        durationMs: ms(bun[3], bun[4]),
+        message: status === "failed" ? state.bunLog.join("\n").trim() : undefined,
+      });
+      state.bunLog = [];
+      return;
+    }
+
+    // Playwright's list reporter.
+    const playwright = new RegExp(
+      String.raw`^\s*(✓|✘|×|-|°|±)\s+\d+\s+(?:\[([^\]]+)\]\s+›\s+)?(\S+?):\d+:\d+\s+›\s+(.+?)(?:\s+\(` +
+        DURATION +
+        String.raw`\))?$`,
+    ).exec(body);
+    if (playwright) {
+      const symbol = playwright[1]!;
+      const title = playwright[4]!.replace(/\s+\(retry #\d+\)$/, "");
+      add(
+        "playwright",
+        playwright[3]!,
+        [...(playwright[2] ? [playwright[2]] : []), ...parts(title, / › /)],
+        symbol === "✓" || symbol === "±"
+          ? "passed"
+          : symbol === "-" || symbol === "°"
+            ? "skipped"
+            : "failed",
+        { durationMs: ms(playwright[5], playwright[6]) },
+      );
+      return;
+    }
+
+    // Vitest: file lines with totals, `file > describe > test` lines, and
+    // indented test lines under the last file.
+    const vitestFile =
+      /^\s*(✓|√|❯|×|✗|↓)\s+(?:\|[^|]+\|\s+)?(\S+\.(?:test|spec)\.[cm]?[jt]sx?)\s+\((\d+) tests?((?:\s*\|\s*\d+ \w+)*)\)/.exec(
+        body,
+      );
+    if (vitestFile) {
+      const file = identifyFile(vitestFile[2]!);
+      state.vitestFile = file;
+      state.bunFile = state.jestFile = null;
+      const counts: Record<string, number> = {};
+      for (const match of (vitestFile[4] ?? "").matchAll(/(\d+) (\w+)/g))
+        counts[match[2]!] = (counts[match[2]!] ?? 0) + Number(match[1]);
+      const total = Number(vitestFile[3]);
+      const failed = counts.failed ?? 0;
+      const skipped = (counts.skipped ?? 0) + (counts.todo ?? 0);
+      const passed = Math.max(0, total - failed - skipped);
+      for (const [status, count] of [
+        ["passed", passed],
+        ["failed", failed],
+        ["skipped", skipped],
+      ] as const) {
+        if (count > 0)
+          add("vitest", file, [`${count} ${count === 1 ? "test" : "tests"}`], status, { count });
+      }
+      return;
+    }
+    const vitestTest = new RegExp(
+      String.raw`^\s*(?:(✓|√|×|✗|↓)|FAIL)\s+(?:\|[^|]+\|\s+)?(\S+\.(?:test|spec)\.[cm]?[jt]sx?)\s+>\s+(.+?)(?:\s+` +
+        DURATION +
+        ")?$",
+    ).exec(body);
+    if (vitestTest) {
+      const symbol = vitestTest[1];
+      const status =
+        !symbol || symbol === "×" || symbol === "✗"
+          ? "failed"
+          : symbol === "↓"
+            ? "skipped"
+            : "passed";
+      add("vitest", identifyFile(vitestTest[2]!), parts(vitestTest[3]!, / > /), status, {
+        durationMs: ms(vitestTest[4], vitestTest[5]),
+      });
+      return;
+    }
+    if (state.vitestFile) {
+      const nested = new RegExp(
+        String.raw`^\s{2,}(✓|√|×|✗|↓)\s+(.+?)(?:\s+` + DURATION + ")?$",
+      ).exec(body);
+      if (nested) {
+        const symbol = nested[1]!;
+        const status =
+          symbol === "×" || symbol === "✗" ? "failed" : symbol === "↓" ? "skipped" : "passed";
+        add("vitest", state.vitestFile, parts(nested[2]!, / > /), status, {
+          durationMs: ms(nested[3], nested[4]),
+        });
+        return;
+      }
+    }
+
+    // cargo-nextest
+    const nextest =
+      /^\s*(PASS|FAIL|SKIP|TIMEOUT|SIGSEGV|SIGABRT)\s+\[\s*(\d+(?:\.\d+)?)s\]\s+(\S+)\s+(\S+)$/.exec(
+        body,
+      );
+    if (nextest) {
+      add(
+        "cargo",
+        nextest[3]!,
+        parts(nextest[4]!, /::/),
+        nextest[1] === "PASS" ? "passed" : nextest[1] === "SKIP" ? "skipped" : "failed",
+        { durationMs: ms(nextest[2], "s") },
+      );
+      return;
+    }
+
+    // Jest: `PASS file` / `FAIL file`, then verbose lines nested by indent,
+    // then `● describe › test` failure details.
+    const jestFile = /^(PASS|FAIL)\s+(?:.*\s)?(\S+\.[cm]?[jt]sx?)(?:\s+\([\d.]+\s*m?s\))?$/.exec(
+      body,
+    );
+    if (jestFile) {
+      state.jestFile = identifyFile(jestFile[2]!);
+      state.jestStack = [];
+      state.jestDetails = false;
+      state.bunFile = state.vitestFile = null;
+      return;
+    }
+    if (state.jestFile) {
+      if (jestDetail) {
+        state.jestDetails = true;
+        if (!/^(?:Console|Test suite failed to run)\b/.test(jestDetail[1]!)) {
+          const test = add("jest", state.jestFile, parts(jestDetail[1]!, / › /), "failed");
+          if (test) state.diagnostic = { test, lines: [] };
+        }
+        return;
+      }
+      if (!state.jestDetails) {
+        const test = new RegExp(
+          String.raw`^(\s+)(✓|√|✕|×|○|✎)\s+(.+?)(?:\s+\(` + DURATION + String.raw`\))?$`,
+        ).exec(body);
+        if (test) {
+          const level = Math.max(0, Math.floor((test[1]!.length - 2) / 2));
+          const symbol = test[2]!;
+          const status =
+            symbol === "✕" || symbol === "×"
+              ? "failed"
+              : symbol === "○" || symbol === "✎"
+                ? "skipped"
+                : "passed";
+          add(
+            "jest",
+            state.jestFile,
+            [...state.jestStack.slice(0, level), test[3]!.replace(/^(?:skipped|todo) /, "")],
+            status,
+            { durationMs: ms(test[4], test[5]) },
+          );
+          return;
+        }
+        const describe = /^(\s{2,})(\S.*)$/.exec(body);
+        if (describe) {
+          const level = Math.floor((describe[1]!.length - 2) / 2);
+          if (level < 8) {
+            state.jestStack = state.jestStack.slice(0, level);
+            state.jestStack[level] = describe[2]!;
+          }
+          return;
+        }
+      }
+    }
+
+    // pytest -v, its xdist form, and the short summary.
+    const pytest =
+      /^(?:\[gw\d+\] \[\s*\d+%\] (PASSED|FAILED|SKIPPED|ERROR|XFAIL|XPASS) (\S+\.py)::(\S.*)|(\S+\.py)::(\S.*?)\s+(PASSED|FAILED|SKIPPED|ERROR|XFAIL|XPASS)(?:\s+\(.*\))?(?:\s+\[\s*\d+%\])?)$/.exec(
+        body,
+      );
+    if (pytest) {
+      const verdict = pytest[1] ?? pytest[6]!;
+      add(
+        "pytest",
+        pytest[2] ?? pytest[4]!,
+        parts((pytest[3] ?? pytest[5]!).replace(/\s+\(.*\)$/, ""), /::/),
+        verdict === "PASSED" || verdict === "XPASS"
+          ? "passed"
+          : verdict === "SKIPPED" || verdict === "XFAIL"
+            ? "skipped"
+            : "failed",
+      );
+      return;
+    }
+    const pytestSummary = /^(FAILED|ERROR) (\S+\.py)::(\S+)(?: - (.*))?$/.exec(body);
+    if (pytestSummary) {
+      add("pytest", pytestSummary[2]!, parts(pytestSummary[3]!, /::/), "failed", {
+        message: pytestSummary[4],
+      });
+      return;
+    }
+
+    // go test: `--- PASS: TestX/sub (0.01s)`; the package follows in `ok pkg`.
+    const goTest = /^\s*--- (PASS|FAIL|SKIP): (\S+) \((\d+(?:\.\d+)?)s\)$/.exec(body);
+    const goPending: Case[] = state.goPending;
+    if (goTest) {
+      if (goPending.length < MAX_CASES)
+        goPending.push({
+          file: null,
+          groups: [],
+          name: goTest[2]!,
+          status: goTest[1] === "PASS" ? "passed" : goTest[1] === "FAIL" ? "failed" : "skipped",
+          durationMs: ms(goTest[3], "s"),
+          runner: "go",
+        });
+      else {
+        incomplete = true;
+        if (goTest[1] === "FAIL")
+          add("go", task || null, parts(goTest[2]!, /\//), "failed", { full: goTest[2] });
+      }
+      return;
+    }
+    const goPackage = /^(?:ok|FAIL)\s+(\S+)\s+(?:[\d.]+s|\(cached\)|\[)/.exec(body);
+    if (goPackage && goPending.length > 0) {
+      for (const pending of goPending.splice(0))
+        add("go", goPackage[1]!, parts(pending.name, /\//), pending.status, {
+          durationMs: pending.durationMs,
+          full: pending.name,
+        });
+      return;
+    }
+
+    // cargo test
+    const cargoRunning = /^\s*Running (?:unittests )?(\S+\.rs)\b/.exec(body);
+    if (cargoRunning) {
+      state.cargoGroup = cargoRunning[1]!;
+      return;
+    }
+    const cargo = /^test (.+?) \.\.\. (ok|FAILED|ignored)\b/.exec(body);
+    if (cargo) {
+      add(
+        "cargo",
+        /^(.+?\.rs) - /.exec(cargo[1]!)?.[1] ?? state.cargoGroup,
+        parts(cargo[1]!.replace(/^.+?\.rs - /, ""), /::/),
+        cargo[2] === "ok" ? "passed" : cargo[2] === "ignored" ? "skipped" : "failed",
+      );
+      return;
+    }
+
+    // Bun's TTY form, and what a failing Bun test printed before its line.
+    if (state.bunFile) {
+      const tty = new RegExp(
+        String.raw`^(✓|✗|»|✎) (.+?)(?: \[` + DURATION + String.raw`\])?$`,
+      ).exec(body);
+      if (tty) {
+        const status = tty[1] === "✓" ? "passed" : tty[1] === "✗" ? "failed" : "skipped";
+        add("bun", state.bunFile, parts(tty[2]!, / > /), status, {
+          durationMs: ms(tty[3], tty[4]),
+          message: status === "failed" ? state.bunLog.join("\n").trim() : undefined,
+        });
+        state.bunLog = [];
+        return;
+      }
+      state.bunLog.push(body);
+      if (state.bunLog.length > MAX_LOG_LINES) state.bunLog.shift();
+    }
+  };
+
+  return {
+    get partial() {
+      return incomplete;
+    },
+    push(stream, chunk) {
+      const lines = (partial[stream] + decoders[stream]!.decode(chunk, { stream: true })).split(
+        "\n",
+      );
+      partial[stream] = (lines.pop() ?? "").slice(-MAX_LINE);
+      for (const text of lines) line(text, stream);
+    },
+    finish() {
+      partial.forEach((rest, stream) => {
+        const text = rest + decoders[stream]!.decode();
+        if (text) line(text, stream);
+      });
+      partial[0] = partial[1] = "";
+      for (const [key, state] of states) {
+        const task = key.split("\0")[1]?.split(":")[0] || null;
+        for (const pending of state.goPending.splice(0))
+          add("go", task, parts(pending.name, /\//), pending.status, {
+            durationMs: pending.durationMs,
+            full: pending.name,
+          });
+      }
+      const all = Array.from(cases.values());
+      // A Go test that has subtests reports its own line too; it is a group.
+      const goParents = new Set<string>();
+      const goParentsWithFailures = new Set<string>();
+      for (const c of all) {
+        if (c.runner !== "go" || !c.full) continue;
+        const segments = c.full.split("/");
+        for (let i = 1; i < segments.length; i++) {
+          const key = `${c.file ?? ""}\0${segments.slice(0, i).join("/")}`;
+          goParents.add(key);
+          if (c.status === "failed") goParentsWithFailures.add(key);
+        }
+      }
+      const isGoParent = (c: Case) =>
+        c.runner === "go" && c.full !== undefined && goParents.has(`${c.file ?? ""}\0${c.full}`);
+      // A file total stands only for the tests of that status not listed
+      // one by one.
+      const listed = new Map<string, number>();
+      for (const c of all)
+        if (c.count === undefined) {
+          const key = `${c.runner}\0${c.file ?? ""}\0${c.status}`;
+          listed.set(key, (listed.get(key) ?? 0) + 1);
+        }
+      const result: ReviewValidationTestCase[] = [];
+      for (const c of all) {
+        if (
+          isGoParent(c) &&
+          (c.status !== "failed" || goParentsWithFailures.has(`${c.file ?? ""}\0${c.full}`))
+        )
+          continue;
+        if (c.count !== undefined) {
+          const remaining =
+            c.count - (listed.get(`${c.runner}\0${c.file ?? ""}\0${c.status}`) ?? 0);
+          if (remaining <= 0) continue;
+          c.count = remaining;
+          c.name = `${remaining} ${remaining === 1 ? "test" : "tests"}`;
+        }
+        delete c.full;
+        result.push(c);
+      }
+      return result;
+    },
+  };
+}
+
+/** Reads the `<testcase>` elements of one JUnit XML document. */
+export function parseJUnitXml(
+  xml: string,
+  maxCases = 50_000,
+  onCase?: (test: ReviewValidationTestCase) => void,
+): ReviewValidationTestCase[] {
+  const cases: ReviewValidationTestCase[] = [];
+  const decode = (text: string) =>
+    text.replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|(lt|gt|amp|quot|apos));/g, (_, dec, hex, named) => {
+      if (named)
+        return ({ lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" } as Record<string, string>)[
+          named
+        ]!;
+      const code = dec ? Number(dec) : parseInt(hex, 16);
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
+    });
+  const attributes = (source: string) => {
+    const result: Record<string, string> = {};
+    for (const match of source.matchAll(/([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g))
+      result[match[1]!] = decode(match[2] ?? match[3] ?? "");
+    return result;
+  };
+  // Element text: entities decoded outside CDATA sections, kept as written inside.
+  const text = (source: string) => {
+    let result = "";
+    let last = 0;
+    for (const match of source.matchAll(/<!\[CDATA\[([\s\S]*?)\]\]>/g)) {
+      result += decode(source.slice(last, match.index).replace(/<[^>]*>/g, "")) + match[1];
+      last = match.index! + match[0].length;
+    }
+    return result + decode(source.slice(last).replace(/<[^>]*>/g, ""));
+  };
+  const pathLike = (value: string) =>
+    /[/\\]/.test(value) ||
+    /\.(?:[cm]?[jt]sx?|py|go|rs|rb|java|kt|cs|php|swift|exs?|feature)$/i.test(value);
+  const suites: Array<Record<string, string>> = [];
+  let current: { attrs: Record<string, string>; status: string; message?: string } | null = null;
+  let capture: { start: number; attrs: Record<string, string> } | null = null;
+  const tag = /<(\/?)([A-Za-z_][\w:.-]*)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/y;
+  let index = 0;
+  const finish = (attrs: Record<string, string>, status: string, message?: string) => {
+    if (cases.length >= maxCases) return;
+    const outer = suites[0];
+    const suiteFile = [...suites].reverse().find((suite) => suite.file)?.file;
+    let file: string | null = attrs.file || suiteFile || null;
+    let fromSuiteName = false;
+    if (!file && outer?.name && pathLike(outer.name)) {
+      file = outer.name;
+      fromSuiteName = true;
+    }
+    if (!file) file = attrs.classname || outer?.name || null;
+    const groups = suites
+      .slice(1)
+      .map((suite) => suite.name ?? "")
+      .filter((name) => name && name !== file);
+    if (fromSuiteName && suites.length === 1 && attrs.classname && attrs.classname !== file)
+      groups.unshift(attrs.classname);
+    const titles = (attrs.name ?? "")
+      .split(/ › /)
+      .map((part) => part.trim())
+      .filter(Boolean);
+    if (titles.length === 0) titles.push("(unnamed)");
+    const seconds = Number(attrs.time);
+    const testCase: ReviewValidationTestCase = {
+      file,
+      groups: [...groups, ...titles.slice(0, -1)],
+      name: titles[titles.length - 1]!,
+      status: status as ReviewValidationTestCase["status"],
+      runner: "junit",
+    };
+    if (attrs.time !== undefined && Number.isFinite(seconds) && seconds >= 0)
+      testCase.durationMs = Math.round(seconds * 1000);
+    if (status === "failed" && message) testCase.message = message.trim();
+    if (onCase) onCase(testCase);
+    else cases.push(testCase);
+  };
+  while (index < xml.length) {
+    const open = xml.indexOf("<", index);
+    if (open < 0) break;
+    const skip = (start: string, end: string) => {
+      if (!xml.startsWith(start, open)) return false;
+      const close = xml.indexOf(end, open + start.length);
+      index = close < 0 ? xml.length : close + end.length;
+      return true;
+    };
+    if (skip("<![CDATA[", "]]>") || skip("<!--", "-->") || skip("<?", "?>") || skip("<!", ">"))
+      continue;
+    tag.lastIndex = open;
+    const match = tag.exec(xml);
+    if (!match) {
+      index = open + 1;
+      continue;
+    }
+    index = tag.lastIndex;
+    const [, closing, name, source, selfClosing] = match;
+    if (name === "testsuite") {
+      if (closing) suites.pop();
+      else if (!selfClosing) suites.push(attributes(source!));
+    } else if (name === "testcase") {
+      if (closing) {
+        if (current) finish(current.attrs, current.status, current.message);
+        current = null;
+      } else if (selfClosing) finish(attributes(source!), "passed");
+      else current = { attrs: attributes(source!), status: "passed" };
+    } else if (current && (name === "failure" || name === "error")) {
+      current.status = "failed";
+      if (closing) {
+        if (capture) {
+          const body = text(xml.slice(capture.start, open)).trim();
+          const heading = (capture.attrs.message ?? "").trim();
+          current.message =
+            !heading || body.includes(heading) ? body || heading : `${heading}\n${body}`;
+          capture = null;
+        }
+      } else {
+        const attrs = attributes(source!);
+        if (selfClosing) current.message = attrs.message ?? current.message;
+        else capture = { start: index, attrs };
+      }
+    } else if (current && name === "skipped" && !closing) {
+      if (current.status !== "failed") current.status = "skipped";
+    }
+  }
+  return cases;
+}
+
+/**
+ * Bounded report discovery, shared by the before-command snapshot and the
+ * post-exit collector. A missing default directory is normal.
+ */
+export function scanValidationReportFiles(
+  root: string,
+  cwd: string,
+  reportDir: string | null,
+  req: (id: string) => any,
+): { files: string[]; partial: boolean } {
+  const fs = req("node:fs");
+  const path = req("node:path");
+  const files = new Set<string>();
+  const seenDirectories = new Set<string>();
+  let partial = false;
+  let inspected = 0;
+  const walk = (directory: string, depth: number, pattern: RegExp) => {
+    if (seenDirectories.has(directory)) return;
+    if (inspected >= 10_000) {
+      partial = true;
+      return;
+    }
+    let handle;
+    try {
+      if (directory !== root && !directory.startsWith(root + path.sep)) return;
+      if (fs.realpathSync(directory) !== directory) return;
+      handle = fs.opendirSync(directory);
+      seenDirectories.add(directory);
+      for (let entry = handle.readSync(); entry; entry = handle.readSync()) {
+        if (++inspected > 10_000 || files.size >= 200) {
+          partial = true;
+          break;
+        }
+        const full = path.join(directory, entry.name);
+        if (entry.isFile() && pattern.test(entry.name)) files.add(full);
+        else if (entry.isDirectory() && depth > 0 && !["node_modules", ".git"].includes(entry.name))
+          walk(full, depth - 1, pattern);
+      }
+    } catch (error) {
+      if (!["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? ""))
+        partial = true;
+    } finally {
+      try {
+        handle?.closeSync();
+      } catch {}
+    }
+  };
+  if (reportDir) walk(reportDir, 4, /\.xml$/i);
+  else {
+    for (const [folder, depth] of [
+      ["target/surefire-reports", 1],
+      ["target/failsafe-reports", 1],
+      ["build/test-results", 3],
+      ["test-results", 1],
+      ["reports", 1],
+    ] as const)
+      walk(path.join(cwd, folder), depth, /\.xml$/i);
+    walk(cwd, 0, /^(?:TEST-.+|.*junit.*|test-results?|report)\.xml$/i);
+  }
+  return { files: Array.from(files).sort(), partial };
+}
+
+/** Identifies unchanged default reports without relying on wall clock precision. */
+export function validationReportStamp(
+  file: string,
+  info: { dev: number; ino: number; size: number; ctimeMs: number; mtimeMs: number },
+  req: (id: string) => any,
+): string {
+  return req("node:crypto")
+    .createHash("sha256")
+    .update(JSON.stringify([file, info.dev, info.ino, info.size, info.ctimeMs, info.mtimeMs]))
+    .digest("base64url");
+}
+
+export interface CollectValidationTestsOptions {
+  reportDir: string;
+  cwd: string;
+  root: string;
+  defaultReportSnapshot?: string[] | null;
+  finishedAtMs?: number;
+  consoleCases:
+    | ReviewValidationTestCase[]
+    | (() => {
+        tests: ReviewValidationTestCase[];
+        partial: boolean;
+      });
+  parseJUnit: typeof parseJUnitXml;
+  maxArtifactBytes?: number;
+  withArtifact?: typeof withValidationArtifact;
+  readArtifact?: typeof readValidationArtifact;
+  scanReports?: typeof scanValidationReportFiles;
+  reportStamp?: typeof validationReportStamp;
+}
+
+/** Count every readable case and retain a bounded, failure-first list. */
+export function collectValidationTests(
+  options: CollectValidationTestsOptions,
+  req: (id: string) => any,
+): ReviewValidationTestFile | null {
+  const withArtifact = options.withArtifact ?? withValidationArtifact;
+  const readArtifact = options.readArtifact ?? readValidationArtifact;
+  const fs = req("node:fs");
+  const path = req("node:path");
+  const MAX_TESTS = 20_000;
+  const MAX_MESSAGES = 1_000;
+  const MAX_FILE_BYTES = 32 * 1024 * 1024;
+  const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
+  // Reserve space for the summary, omitted count and enclosing JSON.
+  const maxTestsBytes = (options.maxArtifactBytes ?? 16 * 1024 * 1024) - 1024;
+  const root = fs.realpathSync(options.root);
+  const cwd = path.resolve(root, path.relative(options.root, options.cwd));
+  const reportDir = path.resolve(root, path.relative(options.root, options.reportDir));
+  const inside = (file: string) => file === root || file.startsWith(root + path.sep);
+  const clip = (value: string, max: number) => {
+    const clean = value.replace(/\0/g, "");
+    return clean.length <= max ? clean : clean.slice(0, max - 1) + "…";
+  };
+  const summary: ReviewValidationTestFile["summary"] = {
+    passed: 0,
+    failed: 0,
+    skipped: 0,
+    source: "junit",
+  };
+  type Kept = { test: ReviewValidationTestCase; bytes: number; order: number };
+  const failed: Kept[] = [];
+  const other: Kept[] = [];
+  let failedBytes = 0;
+  let otherBytes = 0;
+  let messages = 0;
+  let order = 0;
+  const record = (test: ReviewValidationTestCase) => {
+    const count = Number.isSafeInteger(test.count) && test.count! > 0 ? test.count! : 1;
+    summary[test.status] = Math.min(Number.MAX_SAFE_INTEGER, summary[test.status] + count);
+    order++;
+    const isFailure = test.status === "failed";
+    const target = isFailure ? failed : other;
+    if (target.length >= MAX_TESTS) return;
+    const groups = test.groups.map((group) => clip(group, 500)).filter(Boolean);
+    const bounded: ReviewValidationTestCase = {
+      file: test.file === null ? null : clip(test.file, 1_024) || null,
+      groups:
+        groups.length > 8
+          ? [...groups.slice(0, 7), clip(groups.slice(7).join(" > "), 500)]
+          : groups,
+      name: clip(test.name, 500) || "(unnamed)",
+      status: test.status,
+      runner: clip(test.runner, 32),
+    };
+    if (Number.isSafeInteger(test.durationMs) && test.durationMs! >= 0)
+      bounded.durationMs = test.durationMs;
+    if (test.count !== undefined) bounded.count = count;
+    if (isFailure && test.message && messages < MAX_MESSAGES)
+      bounded.message = clip(test.message, 4_000);
+    let bytes = Buffer.byteLength(JSON.stringify(bounded)) + 1;
+    const usedBytes = isFailure ? failedBytes : otherBytes;
+    if (usedBytes + bytes > maxTestsBytes && bounded.message) {
+      delete bounded.message;
+      bytes = Buffer.byteLength(JSON.stringify(bounded)) + 1;
+    }
+    if (usedBytes + bytes > maxTestsBytes) return;
+    if (bounded.message) messages++;
+    if (isFailure) failedBytes += bytes;
+    else otherBytes += bytes;
+    target.push({ test: bounded, bytes, order });
+  };
+  const scanReports = options.scanReports ?? scanValidationReportFiles;
+  const reportStamp = options.reportStamp ?? validationReportStamp;
+  let reports = scanReports(root, cwd, reportDir, req);
+  let defaultSnapshot: Set<string> | undefined;
+  let partial = reports.partial;
+  // Explicit per-command reports take precedence over shared runner defaults.
+  if (reports.files.length === 0 && !partial) {
+    if (options.defaultReportSnapshot) {
+      defaultSnapshot = new Set(options.defaultReportSnapshot);
+      reports = scanReports(root, cwd, null, req);
+      partial = reports.partial;
+    } else if (options.defaultReportSnapshot === null) {
+      partial = true;
+    }
+  }
+  let totalBytes = 0;
+  for (const file of reports.files) {
+    const xml = withArtifact(
+      file,
+      Math.min(MAX_FILE_BYTES, MAX_TOTAL_BYTES - totalBytes),
+      req,
+      (fd, info) => {
+        if (
+          defaultSnapshot &&
+          (defaultSnapshot.has(reportStamp(file, info, req)) ||
+            (options.finishedAtMs !== undefined &&
+              Math.max(info.mtimeMs, info.ctimeMs) > options.finishedAtMs + 1))
+        )
+          return "";
+        totalBytes += info.size;
+        return readArtifact(fs, fd, info.size)?.toString("utf8") ?? null;
+      },
+    );
+    if (xml === null) {
+      partial = true;
+      continue;
+    }
+    if (!/<testcase\b/.test(xml)) continue;
+    const reporterCwd = withArtifact(file + ".cwd", 4096, req, (fd, info) =>
+      readArtifact(fs, fd, info.size)?.toString("utf8"),
+    );
+    const base =
+      typeof reporterCwd === "string" && path.isAbsolute(reporterCwd) && inside(reporterCwd)
+        ? reporterCwd
+        : cwd;
+    options.parseJUnit(xml, Infinity, (test) => {
+      if (test.file && (path.isAbsolute(test.file) || /[/\\]|\.[a-z]{1,6}$/i.test(test.file))) {
+        const native = test.file.replace(/\\/g, path.sep);
+        const resolved = path.resolve(base, native);
+        if (inside(resolved)) test.file = path.relative(root, resolved).split(path.sep).join("/");
+      }
+      record(test);
+    });
+  }
+  if (order === 0) {
+    summary.source = "output";
+    const output =
+      typeof options.consoleCases === "function"
+        ? options.consoleCases()
+        : { tests: options.consoleCases, partial: false };
+    partial ||= output.partial;
+    for (const test of output.tests) record(test);
+  }
+  if (partial) summary.partial = true;
+  if (order === 0 && !partial) return null;
+
+  const kept = failed;
+  let used = failedBytes;
+  for (const candidate of other) {
+    if (kept.length >= MAX_TESTS) break;
+    if (used + candidate.bytes > maxTestsBytes) continue;
+    kept.push(candidate);
+    used += candidate.bytes;
+  }
+  const tests = kept.sort((a, b) => a.order - b.order).map(({ test }) => test);
+  const counted = summary.passed + summary.failed + summary.skipped;
+  const listed = tests.reduce((sum, test) => sum + (test.count ?? 1), 0);
+  const omitted = Math.min(Number.MAX_SAFE_INTEGER, counted - listed);
+  return { version: 1, summary, tests, omitted };
+}

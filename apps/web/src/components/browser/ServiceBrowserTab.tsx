@@ -7,6 +7,12 @@ import {
   useState,
   type FormEvent,
 } from "react";
+import { useDockerNotReadyState } from "@/contexts/DockerAvailabilityContext";
+import {
+  useStartupActionsAllowed,
+  warnStartupActionsBlocked,
+} from "@/contexts/StartupStatusContext";
+import { warnDockerNotReady } from "@/lib/docker-readiness";
 import { lazyWithPreload } from "@/components/lazy-with-preload";
 import {
   ArrowLeft,
@@ -198,6 +204,8 @@ function ServicePreview({
   serviceRef,
 }: ServiceBrowserTabProps & { serviceRef: PreviewServiceRef }) {
   const nodeBackend = useScopeBackend();
+  const dockerState = useDockerNotReadyState();
+  const startupActionsAllowed = useStartupActionsAllowed();
   // This node's backend (plan item 4001); the command node outside a node scope.
   const backendScope = useScopesWithCommandFallback().scope;
   // Another node's tab in the window's tree is shown by that node's preview
@@ -674,6 +682,15 @@ function ServicePreview({
           void retry();
           return;
         case "start-environment":
+          if (environment?.environmentType === "local") {
+            if (!startupActionsAllowed) {
+              warnStartupActionsBlocked();
+              return;
+            }
+          } else if (dockerState) {
+            warnDockerNotReady(dockerState, "Start Docker before starting this environment.");
+            return;
+          }
           setBusy(true);
           void nodeBackend
             .startEnvironmentInBackground(environmentId)
@@ -711,7 +728,16 @@ function ServicePreview({
           return;
       }
     },
-    [environmentId, openExternally, retry, service, nodeBackend],
+    [
+      dockerState,
+      environment?.environmentType,
+      environmentId,
+      openExternally,
+      retry,
+      service,
+      nodeBackend,
+      startupActionsAllowed,
+    ],
   );
 
   const diagnosis = backendMismatch

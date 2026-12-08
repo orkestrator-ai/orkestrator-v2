@@ -29,6 +29,7 @@ import { useRemoteMachineView } from "@/components/federation/useMachineViews";
 import { AgentInfoButton } from "./AgentInfoButton";
 import { SystemUsageIndicator } from "./SystemUsageIndicator";
 import { TitleBarConnectionSwitcher } from "./TitleBarConnectionSwitcher";
+import { TitleBarStartupStatus } from "./TitleBarStartupStatus";
 import { HostPark, HostSlot } from "./HostSlot";
 import { AppDialogHost } from "./AppDialogHost";
 import { GlobalSettingsHost } from "./GlobalSettingsHost";
@@ -218,7 +219,8 @@ export function AppShell({ children }: AppShellProps) {
           centralPanelStyle={centralPanelThemeVars}
           actionBar={<ActionBar presentation="grid" />}
           agentInfoButton={
-            <div className="flex items-center gap-1">
+            <div className="flex min-w-0 items-center gap-1">
+              <TitleBarStartupStatus compact />
               <TitleBarConnectionSwitcher compact />
               {shownInTree ? (
                 <NodeTitleBarAgentInfo scope={shownInTree.scope} mobile />
@@ -278,6 +280,8 @@ export function AppShell({ children }: AppShellProps) {
               style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
               onMouseDown={(event) => event.stopPropagation()}
             >
+              {/* A startup check in progress (UI-performance item 2002). */}
+              <TitleBarStartupStatus />
               <TitleBarConnectionSwitcher />
               {/*
                 Another node's workspace reports its agent and machine, so

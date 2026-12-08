@@ -156,6 +156,10 @@ interface Window {
       getMacOsStatus(): Promise<
         import("@orkestrator/protocol/macos-permissions").MacOsPermissionsStatus
       >;
+      /** The initial Local workspace's launch grant, consumed once. This call never walks. */
+      getMacOsHandoff?(): Promise<
+        import("@orkestrator/protocol/macos-permissions").MacOsPermissionsStatus | null
+      >;
       openMacOsSettings(
         pane: import("@orkestrator/protocol/macos-permissions").MacOsPrivacySettingsPane,
       ): Promise<void>;

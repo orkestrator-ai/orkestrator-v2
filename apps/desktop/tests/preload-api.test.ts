@@ -384,6 +384,10 @@ describe("preload API factory", () => {
       channel: "orkestrator:permissions:macos-status",
       args: [],
     });
+    await expect(api.permissions.getMacOsHandoff()).resolves.toEqual<IpcEcho>({
+      channel: "orkestrator:permissions:macos-handoff",
+      args: [],
+    });
     await expect(api.permissions.openMacOsSettings("full-disk-access")).resolves.toEqual<IpcEcho>({
       channel: "orkestrator:permissions:open-macos-settings",
       args: ["full-disk-access"],

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Editor, { type BeforeMount, type OnChange, type OnMount } from "@monaco-editor/react";
 import { AlertCircle, Loader2 } from "lucide-react";
 import { useConfigStore } from "@/stores";
@@ -16,6 +16,12 @@ interface MonacoFileEditorProps {
   columnNumber?: number;
   navigationRequestId?: number;
   isActive: boolean;
+  /**
+   * Drawn from the first render until the editor has mounted, in place of the
+   * editor's own loading states, so a file opens through one placeholder
+   * (plan item 2003, LZ-3). Positioned by the caller.
+   */
+  placeholder?: ReactNode;
 }
 
 type MonacoBeforeMountApi = Parameters<BeforeMount>[0];
@@ -81,6 +87,7 @@ export function MonacoFileEditor({
   columnNumber,
   navigationRequestId,
   isActive,
+  placeholder,
 }: MonacoFileEditorProps) {
   const terminalAppearance =
     useConfigStore((state) => state.config.global.terminalAppearance) ||
@@ -90,6 +97,7 @@ export function MonacoFileEditor({
   const [monacoReady, setMonacoReady] = useState(isMonacoConfigured);
   const [monacoFailed, setMonacoFailed] = useState(false);
   const [monacoAttempt, setMonacoAttempt] = useState(0);
+  const [editorMounted, setEditorMounted] = useState(false);
 
   useEffect(() => {
     onSaveRef.current = onSave;
@@ -118,6 +126,7 @@ export function MonacoFileEditor({
       editorRef.current = editor;
       registerMonacoFileSaveCommand(editor, monaco, () => onSaveRef.current);
       revealMonacoFileLocation(editor, lineNumber, columnNumber, isActive);
+      setEditorMounted(true);
     },
     [columnNumber, isActive, lineNumber],
   );
@@ -163,32 +172,35 @@ export function MonacoFileEditor({
     );
   }
 
-  if (!monacoReady) return loading;
+  if (!monacoReady) return placeholder ?? loading;
 
   return (
-    <Editor
-      height="100%"
-      language={language}
-      value={value}
-      theme="vs-dark"
-      beforeMount={handleEditorWillMount}
-      onMount={handleEditorMount}
-      onChange={handleEditorChange}
-      options={{
-        lineNumbers: "on",
-        minimap: { enabled: true },
-        scrollBeyondLastLine: false,
-        fontSize: terminalAppearance.fontSize,
-        fontFamily: `"${terminalAppearance.fontFamily}", "Fira Code", monospace`,
-        wordWrap: "on",
-        automaticLayout: true,
-        renderWhitespace: "selection",
-        scrollbar: {
-          verticalScrollbarSize: 10,
-          horizontalScrollbarSize: 10,
-        },
-      }}
-      loading={loading}
-    />
+    <>
+      <Editor
+        height="100%"
+        language={language}
+        value={value}
+        theme="vs-dark"
+        beforeMount={handleEditorWillMount}
+        onMount={handleEditorMount}
+        onChange={handleEditorChange}
+        options={{
+          lineNumbers: "on",
+          minimap: { enabled: true },
+          scrollBeyondLastLine: false,
+          fontSize: terminalAppearance.fontSize,
+          fontFamily: `"${terminalAppearance.fontFamily}", "Fira Code", monospace`,
+          wordWrap: "on",
+          automaticLayout: true,
+          renderWhitespace: "selection",
+          scrollbar: {
+            verticalScrollbarSize: 10,
+            horizontalScrollbarSize: 10,
+          },
+        }}
+        loading={placeholder === undefined ? loading : null}
+      />
+      {placeholder !== undefined && !editorMounted && placeholder}
+    </>
   );
 }

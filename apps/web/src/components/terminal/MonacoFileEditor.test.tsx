@@ -51,6 +51,41 @@ const {
   revealMonacoFileLocation,
 } = await import("./MonacoFileEditor");
 
+interface SaveActionDescriptor {
+  id: string;
+  keybindings?: number[];
+  run: (...args: never[]) => unknown;
+}
+
+/** The part of a Monaco editor the save keybinding uses, with its disposal observable. */
+function fakeSaveEditor() {
+  const fake = {
+    actions: [] as SaveActionDescriptor[],
+    disposeListeners: [] as Array<() => void>,
+    registrationDisposals: 0,
+    addAction(descriptor: SaveActionDescriptor) {
+      fake.actions.push(descriptor);
+      return {
+        dispose: () => {
+          fake.registrationDisposals += 1;
+        },
+      };
+    },
+    onDidDispose(listener: () => void) {
+      fake.disposeListeners.push(listener);
+      return { dispose() {} };
+    },
+    runSave() {
+      void fake.actions.at(-1)?.run();
+    },
+    dispose() {
+      const listeners = fake.disposeListeners.splice(0);
+      for (const listener of listeners) listener();
+    },
+  };
+  return fake;
+}
+
 beforeEach(() => {
   renderedEditorProps = null;
   monacoConfigured = true;
@@ -99,24 +134,35 @@ describe("MonacoFileEditor integration helpers", () => {
     const firstSave = mock(() => {});
     const latestSave = mock(() => {});
     let onSave = firstSave;
-    let command: (() => void) | undefined;
-    const addCommand = mock((keybinding: number, callback: () => void) => {
-      expect(keybinding).toBe(12);
-      command = callback;
-      return null;
-    });
+    const editor = fakeSaveEditor();
 
     registerMonacoFileSaveCommand(
-      { addCommand } as never,
+      editor,
       { KeyMod: { CtrlCmd: 4 }, KeyCode: { KeyS: 8 } } as never,
       () => onSave,
     );
 
-    command?.();
+    expect(editor.actions[0]?.keybindings).toEqual([12]);
+    editor.runSave();
     onSave = latestSave;
-    command?.();
+    editor.runSave();
     expect(firstSave).toHaveBeenCalledTimes(1);
     expect(latestSave).toHaveBeenCalledTimes(1);
+  });
+
+  test("releases the save keybinding when the editor is disposed", () => {
+    // `addCommand` registered globally and could never be removed, so every
+    // unmounted file tab kept its editor and detached pane alive.
+    const editor = fakeSaveEditor();
+    registerMonacoFileSaveCommand(
+      editor,
+      { KeyMod: { CtrlCmd: 4 }, KeyCode: { KeyS: 8 } } as never,
+      () => () => {},
+    );
+    expect(editor.registrationDisposals).toBe(0);
+    editor.dispose();
+    expect(editor.registrationDisposals).toBe(1);
+    expect(editor.disposeListeners).toHaveLength(0);
   });
 
   test("forwards defined changes, including an empty file", () => {
@@ -178,11 +224,13 @@ describe("MonacoFileEditor component", () => {
         setLanguageConfiguration: mock(() => ({ dispose() {} })),
       },
     };
+    const saveEditor = fakeSaveEditor();
     const editor = {
-      addCommand: mock((_keybinding: number, callback: () => void) => {
-        command = callback;
-        return null;
-      }),
+      addAction: (descriptor: SaveActionDescriptor) => {
+        command = () => descriptor.run();
+        return saveEditor.addAction(descriptor);
+      },
+      onDidDispose: saveEditor.onDidDispose,
     };
 
     const view = renderInAppCommandScope(
@@ -237,7 +285,7 @@ describe("MonacoFileEditor component", () => {
     const revealPositionInCenter = mock(() => {});
     const focus = mock(() => {});
     const editor = {
-      addCommand: mock(() => null),
+      ...fakeSaveEditor(),
       getModel: () => ({ validatePosition: (position: unknown) => position }),
       setPosition,
       revealPositionInCenter,
@@ -284,7 +332,7 @@ describe("MonacoFileEditor component", () => {
     const revealPositionInCenter = mock(() => {});
     const focus = mock(() => {});
     const editor = {
-      addCommand: mock(() => null),
+      ...fakeSaveEditor(),
       getModel: () => ({ validatePosition: (position: unknown) => position }),
       setPosition,
       revealPositionInCenter,
@@ -460,7 +508,12 @@ describe("MonacoFileEditor component", () => {
     expect(renderedEditorProps?.loading).toBeNull();
     expect(screen.getByTestId("file-placeholder")).toBeTruthy();
 
-    const editor = { setPosition() {}, revealPositionInCenter() {}, focus() {}, addCommand() {} };
+    const editor = {
+      setPosition() {},
+      revealPositionInCenter() {},
+      focus() {},
+      ...fakeSaveEditor(),
+    };
     const monaco = { KeyMod: { CtrlCmd: 1 }, KeyCode: { KeyS: 2 } };
     act(() => renderedEditorProps?.onMount?.(editor, monaco));
     expect(screen.queryByTestId("file-placeholder") === null).toBe(true);

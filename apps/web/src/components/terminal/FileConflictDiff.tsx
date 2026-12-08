@@ -4,7 +4,7 @@ import { Loader2 } from "lucide-react";
 import { useConfigStore } from "@/stores";
 import { DEFAULT_TERMINAL_APPEARANCE } from "@/constants/terminal";
 import { ensureMonacoConfigured, isMonacoConfigured } from "@/lib/monaco-loader";
-import { configureMonacoFileEditor } from "./MonacoFileEditor";
+import { configureMonacoFileEditor, registerMonacoFileSaveCommand } from "./MonacoFileEditor";
 
 interface FileConflictDiffProps {
   language: string;
@@ -70,9 +70,7 @@ export function FileConflictDiff({
     const subscription = modified.onDidChangeModelContent(() => {
       onChangeRef.current(modified.getValue());
     });
-    modified.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
-      onSaveRef.current();
-    });
+    registerMonacoFileSaveCommand(modified, monaco, () => onSaveRef.current);
     disposeRef.current?.();
     disposeRef.current = () => subscription.dispose();
   };

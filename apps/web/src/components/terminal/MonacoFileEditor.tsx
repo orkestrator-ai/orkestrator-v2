@@ -47,14 +47,33 @@ export function configureMonacoFileEditor(monaco: MonacoBeforeMountApi): void {
   registerDotenvLanguage(monaco);
 }
 
+/**
+ * Binds Cmd/Ctrl+S in `editor` to the latest save callback, for as long as
+ * the editor lives.
+ *
+ * Not `editor.addCommand`: Monaco registers that in its global command and
+ * keybinding registries, unscoped to the editor and with no way to remove it,
+ * so every unmounted file tab kept its editor and the whole detached pane
+ * subtree alive (ui-performance 3001, the DOM-node rise), and with several
+ * editors Cmd/Ctrl+S ran whichever handler was added last. `addAction` scopes
+ * the keybinding to this editor (`editorId`) and returns a disposable, which
+ * the editor's own disposal releases.
+ */
 export function registerMonacoFileSaveCommand(
-  editor: MonacoMountedEditor,
-  monaco: MonacoMountApi,
-  getOnSave: () => MonacoFileEditorProps["onSave"],
-): void {
-  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
-    void getOnSave()();
+  editor: Pick<MonacoMountedEditor, "addAction" | "onDidDispose">,
+  monaco: Pick<MonacoMountApi, "KeyMod" | "KeyCode">,
+  getOnSave: () => () => unknown,
+): { dispose(): void } {
+  const registration = editor.addAction({
+    id: "orkestrator.saveFile",
+    label: "Save File",
+    keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS],
+    run: () => {
+      void getOnSave()();
+    },
   });
+  editor.onDidDispose(() => registration.dispose());
+  return registration;
 }
 
 export function revealMonacoFileLocation(

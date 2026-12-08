@@ -148,14 +148,19 @@ export async function readReviewValidationTests(
     }),
   ).toString("base64");
   const args = ["-e", REVIEW_VALIDATION_TESTS_READER, payload];
+  const capture = {
+    timeoutMs: 20_000,
+    // Each bounded name or path can expand by up to six bytes per code unit
+    // when serialized. Leave space for that expansion in the attached verdicts.
+    maxOutputBytes: REVIEW_VALIDATION_TESTS_FILE_MAX_BYTES + 2 * 1024 * 1024,
+    maxStderrBytes: 64 * 1024,
+    redactValues: [payload, REVIEW_VALIDATION_TESTS_READER],
+  };
   const { stdout } =
     environment.environmentType === "local"
       ? await run(resolveBunBinary(context), args, {
           cwd: "/",
-          timeoutMs: 20_000,
-          maxOutputBytes: REVIEW_VALIDATION_TESTS_FILE_MAX_BYTES + 1024 * 1024,
-          maxStderrBytes: 64 * 1024,
-          redactValues: [payload, REVIEW_VALIDATION_TESTS_READER],
+          ...capture,
         })
       : await run(
           "docker",
@@ -168,12 +173,7 @@ export async function readReviewValidationTests(
             "-lc",
             withContainerRuntimeCredential(["bun", ...args].map(quoteShell).join(" ")),
           ],
-          {
-            timeoutMs: 20_000,
-            maxOutputBytes: REVIEW_VALIDATION_TESTS_FILE_MAX_BYTES + 1024 * 1024,
-            maxStderrBytes: 64 * 1024,
-            redactValues: [payload, REVIEW_VALIDATION_TESTS_READER],
-          },
+          capture,
         );
   const parsed: unknown = JSON.parse(stdout);
   // Optional evidence is recoverable independently of the command identity.

@@ -34,6 +34,7 @@ import { ProjectHomeMessageApprovalFixture } from "./ProjectHomeMessageApprovalF
 import { WorkerQuestionApprovalFixture } from "./WorkerQuestionApprovalFixture";
 import { DiffBaseFixture, installDiffBaseFixture } from "./DiffBaseFixture";
 import { FilesEmptySpaceFixture, installFilesEmptySpaceFixture } from "./FilesEmptySpaceFixture";
+import { FileSyncFixture, installFileSyncFixture } from "./FileSyncFixture";
 import { NativeResumeSessionFixture } from "./NativeResumeSessionFixture";
 import { PiLaunchDefaultsFixture } from "./PiLaunchDefaultsFixture";
 import { AgentAccountStatusFixture } from "./AgentAccountStatusFixture";
@@ -2550,6 +2551,7 @@ function fixtureForPath() {
   }
   if (window.location.pathname === "/diff-base") return <DiffBaseFixture />;
   if (window.location.pathname === "/files-empty-space") return <FilesEmptySpaceFixture />;
+  if (window.location.pathname === "/file-sync") return <FileSyncFixture />;
   if (window.location.pathname === "/coordinator-explanations")
     return <CoordinatorExplanationsFixture />;
   if (window.location.pathname === "/read-coordinator") return <ReadCoordinatorFixture />;
@@ -2580,6 +2582,7 @@ if (window.location.pathname === "/diff-base") installDiffBaseFixture();
 if (window.location.pathname === "/annotation-component-groups")
   installAnnotationComponentGroupsFixture();
 if (window.location.pathname === "/files-empty-space") installFilesEmptySpaceFixture();
+if (window.location.pathname === "/file-sync") installFileSyncFixture();
 if (window.location.pathname === "/change-tracking") installChangeTrackingFixture();
 if (window.location.pathname === "/status-readability") installStatusReadabilityFixture();
 if (window.location.pathname === "/tab-styles") installTabStylesFixture();

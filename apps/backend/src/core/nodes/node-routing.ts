@@ -94,6 +94,10 @@ export const NODE_ROUTING_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
   "get_project_copy_options",
   "copy_project_to_node",
   "list_project_copies",
+  "get_file_sync_machines",
+  "compare_file_across_machines",
+  "read_file_sync_diff",
+  "sync_file_to_machines",
   // A coordinator's actions on its nodes run on its own command node.
   "launch_coordinator_node_environment",
   "assert_coordinator_node_delegation_available",

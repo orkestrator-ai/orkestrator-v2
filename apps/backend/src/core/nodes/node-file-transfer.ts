@@ -109,6 +109,13 @@ export class NodeFileTransfer {
     overwrite: boolean;
     /** With `overwrite` off: leave a file the destination already has and go on. */
     skipExisting?: boolean;
+    /**
+     * Per source path: replace the destination only while its SHA-256 is
+     * still this, or while it is still absent (`null`). Send it only to a node
+     * that advertises `node-file-sync`; an older one ignores it.
+     */
+    expectedDestinationSha256?: Readonly<Record<string, string | null>>;
+    expectedSourceSha256?: Readonly<Record<string, string>>;
     actor: string;
     /** Called after each file is copied or skipped, for progress. */
     onFile?: (file: { path: string; bytes: number; skipped: boolean }) => void;
@@ -135,6 +142,12 @@ export class NodeFileTransfer {
           ? `${input.toDirectory.replace(/\/+$/, "")}/${path}`
           : path;
         const stat = await source.stat({ scope: input.from.scope, path });
+        const expectedSource = input.expectedSourceSha256?.[path];
+        if (expectedSource !== undefined && expectedSource !== stat.sha256) {
+          throw Object.assign(new Error(`${path} changed there since it was compared.`), {
+            code: "changed",
+          });
+        }
         if (!stat.exists || stat.size === undefined || !stat.sha256) {
           throw Object.assign(new Error(`${path} does not exist at the source.`), {
             code: "not-found",
@@ -151,6 +164,13 @@ export class NodeFileTransfer {
             size: stat.size,
             sha256: stat.sha256,
             overwrite: input.overwrite,
+            ...(input.expectedDestinationSha256 &&
+            Object.hasOwn(input.expectedDestinationSha256, path)
+              ? {
+                  expectedSha256: input.expectedDestinationSha256[path],
+                  executable: stat.executable === true,
+                }
+              : {}),
           });
           if (!begun.uploadId) throw new Error(`${target} could not be opened there.`);
           uploadId = begun.uploadId;
@@ -177,7 +197,17 @@ export class NodeFileTransfer {
             await destination.appendWrite({ uploadId, contentBase64 });
             offset += bytes;
           }
-          const committed = await destination.commitWrite({ uploadId });
+          const committed = await destination.commitWrite({ uploadId }).catch((error: unknown) => {
+            if ((error as { code?: unknown })?.code === "outcome-unknown") {
+              throw Object.assign(
+                new Error("The destination did not confirm the commit. Compare again."),
+                {
+                  code: "commit-outcome-unknown",
+                },
+              );
+            }
+            throw error;
+          });
           const bytes = committed.bytes ?? offset;
           receipt.files.push({
             path,

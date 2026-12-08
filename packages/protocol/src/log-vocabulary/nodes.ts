@@ -14,6 +14,8 @@ export const NODES_LOG_AREAS = defineLogAreas({
       "mail.delivery-deferred": "Leaf mail could not reach a coordinator yet.",
       "command.post-step-failed": "A step after a routed command failed.",
       "seed-files.incomplete": "Seed files for a leaf environment were not all copied.",
+      "file-sync.finished":
+        "The user synced a file across machines; counts of each outcome only, never paths or content.",
       "contact.record-failed": "The latest controller contact could not be recorded.",
       "settings.send-failed": "Settings could not be sent to a node.",
       "verification.record-failed": "A node verification could not be recorded.",

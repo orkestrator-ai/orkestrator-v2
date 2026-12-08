@@ -64,6 +64,7 @@ import {
 import { NodeFiles } from "./node-files.js";
 import type { NodePortal } from "./node-portal.js";
 import { NodeProjectFiles } from "./node-project-files.js";
+import { NodeFileSync } from "./node-file-sync.js";
 import { NodeProjectCopies } from "./node-project-copy.js";
 import type { ProjectCopyRecord } from "@orkestrator/protocol/project-copy";
 import type { NodeService } from "./node-service.js";
@@ -202,6 +203,8 @@ export class NodeCoordination {
   readonly files: NodeFiles;
   readonly projectFiles: NodeProjectFiles;
   readonly copies: NodeProjectCopies;
+  /** Syncing one file across machines from the All Files browser (the user's action). */
+  readonly fileSync: NodeFileSync;
   // Keep lookup, staging and enqueue in one admission section. A single tail
   // avoids retaining a growing registry of request keys after sends settle.
   private outboxSendTail: Promise<void> = Promise.resolve();
@@ -548,6 +551,18 @@ export class NodeCoordination {
           body: input.body,
           requestId: input.requestId,
         }),
+    });
+    this.fileSync = new NodeFileSync({
+      selfId: () => nodes.selfIdentity(),
+      selfName: async () => (await nodes.selfProfile()).displayName,
+      summaries: () => portal.summaries(),
+      capabilities: (nodeId) =>
+        (isBackendId(nodeId) ? nodes.link(nodeId)?.hello?.capabilities : null) ?? null,
+      localProjects: () => storage.loadProjects(),
+      localEnvironment: async (environmentId) =>
+        (await storage.getEnvironment(environmentId)) ?? null,
+      filesFor: this.projectFiles.filesFor,
+      transfer: this.projectFiles.transfer,
     });
     this.copies = new NodeProjectCopies({
       selfId: () => nodes.selfIdentity(),

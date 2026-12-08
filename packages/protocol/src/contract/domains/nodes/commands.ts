@@ -29,6 +29,7 @@ import * as Schema from "effect/Schema";
 import { openRecord } from "../../model-schema.js";
 import { defineCommand } from "../../command.js";
 import { nodesDomain } from "./domain.js";
+import { FILE_SYNC_COMMANDS } from "./file-sync-commands.js";
 import {
   AcceptCommandHandoverResultSchema,
   AccountSwitchOutcomeSchema,
@@ -898,6 +899,7 @@ export const NODES_COMMANDS = [
   getProjectCopyOptionsCommand,
   copyProjectToNodeCommand,
   listProjectCopiesCommand,
+  ...FILE_SYNC_COMMANDS,
   importDesktopConnectionsCommand,
   previewCommandHandoverCommand,
   handOverCommandCommand,

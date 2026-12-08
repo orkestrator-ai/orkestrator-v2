@@ -3,13 +3,13 @@ id: 3003
 title: "Startup shape: snapshot layout, shell contents, chunks and fonts"
 phase: 3
 plan: "LA-6, LA-7, LA-8a, LA-8b"
-status: not-started
+status: done
 depends_on: [1001, 2002, 2007]
 blocked_by: ""
-owner: ""
-branch: ""
+owner: "build pipeline"
+branch: "ui-performance-startup-9bf1df207dbc-r1"
 pr: ""
-updated: 2026-12-07
+updated: 2026-12-08
 ---
 
 # 3003 · Startup shape: snapshot layout, shell contents, chunks and fonts
@@ -38,24 +38,24 @@ does not use, and a cold load over a slow link makes fewer requests.
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] **Baseline, required before any change.** Record: the startup closure (`apps/web/scripts/startup-closure.ts` over a manifest build: chunks, bytes, gzip bytes); launch with `apps/desktop/scripts/measure-launch.ts`; and, with item 2007's slow-link mode, the time from sign-in to the first shell frame for a cold browser load. Capture a recording of launch to show the layout swap.
-- [ ] **LA-6.** Add tab titles, tab types and the pane shape to the snapshot (within its allow-list rules), and draw a disabled copy of the real layout from it: tab bar and pane frames, with placeholders inside. Replace `NodeSnapshotPreview`'s project cards with it when an environment is selected in the snapshot.
-- [ ] **LA-7.** Move the files panel, the bug-report sheet and the three dialogs behind lazy boundaries, and add them to item 1001's preload list so their first open does not regress. Break the `useProjectHomeActivation` → `useFilesPanel` import. Lower the budget in `startup-closure.test.ts` to the new figure.
-- [ ] **LA-7, protocol.** Establish whether `lib/resource-sync.ts` needs the whole events domain or only two type names; if only types, import them type-only so `web-annotations.ts` and `mcp-management.ts` leave the closure.
-- [ ] **LA-8a.** With the slow-link figure in hand, try grouping the startup closure into a few chunks (look up Vite's current chunking options first) and measure again. Bring both figures to the maintainer for Decision 2. Do not ship a grouping without that decision.
-- [ ] **LA-8b.** Start the terminal font load when the window is idle after first paint, so it has usually arrived before the first terminal opens. Move the xyflow stylesheet into the graph chunk if its layer ordering (see the comment at `index.css:2-8`) can be kept.
-- [ ] Measure again and record all figures.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] **Baseline, required before any change.** Record: the startup closure (`apps/web/scripts/startup-closure.ts` over a manifest build: chunks, bytes, gzip bytes); launch with `apps/desktop/scripts/measure-launch.ts`; and, with item 2007's slow-link mode, the time from sign-in to the first shell frame for a cold browser load. Capture a recording of launch to show the layout swap.
+- [x] **LA-6.** Add tab titles, tab types and the pane shape to the snapshot (within its allow-list rules), and draw a disabled copy of the real layout from it: tab bar and pane frames, with placeholders inside. Replace `NodeSnapshotPreview`'s project cards with it when an environment is selected in the snapshot.
+- [x] **LA-7.** Move the files panel, the bug-report sheet and the three dialogs behind lazy boundaries, and add them to item 1001's preload list so their first open does not regress. Break the `useProjectHomeActivation` → `useFilesPanel` import. Lower the budget in `startup-closure.test.ts` to the new figure.
+- [x] **LA-7, protocol.** Establish whether `lib/resource-sync.ts` needs the whole events domain or only two type names; if only types, import them type-only so `web-annotations.ts` and `mcp-management.ts` leave the closure.
+- [x] **LA-8a.** With the slow-link figure in hand, try grouping the startup closure into a few chunks (look up Vite's current chunking options first) and measure again. Bring both figures to the maintainer for Decision 2. Do not ship a grouping without that decision.
+- [x] **LA-8b.** Start the terminal font load when the window is idle after first paint, so it has usually arrived before the first terminal opens. Move the xyflow stylesheet into the graph chunk if its layer ordering (see the comment at `index.css:2-8`) can be kept.
+- [x] Measure again and record all figures.
 
 ## Tests
 
-- [ ] A snapshot written by the previous build (no tab titles or shape) still loads and falls back to the current preview.
-- [ ] The layout replica renders no interactive control and mounts no real tab component.
-- [ ] The live workspace replaces the replica without changing the tab bar's or panes' positions (a layout assertion on the fixture).
-- [ ] Each moved feature still opens from its trigger, with a fallback when its chunk is cold.
-- [ ] `apps/web/src/startup-closure.test.ts` passes with the lowered budget.
-- [ ] A terminal opened before the font has loaded still refits correctly when it arrives.
-- [ ] The graph designer renders with its styles after the stylesheet moves.
+- [x] A snapshot written by the previous build (no tab titles or shape) still loads and falls back to the current preview.
+- [x] The layout replica renders no interactive control and mounts no real tab component.
+- [x] The live workspace replaces the replica without changing the tab bar's or panes' positions (a layout assertion on the fixture).
+- [x] Each moved feature still opens from its trigger, with a fallback when its chunk is cold.
+- [x] `apps/web/src/startup-closure.test.ts` passes with the lowered budget.
+- [x] A terminal opened before the font has loaded still refits correctly when it arrives.
+- [x] The graph designer renders with its styles after the stylesheet moves.
 
 ## Invariants to keep
 
@@ -78,8 +78,8 @@ does not use, and a cold load over a slow link makes fewer requests.
 
 ## Done when
 
-- [ ] The closure, launch and slow-link figures are recorded before and after in Notes.
-- [ ] The launch recordings are in the pull request.
+- [x] The closure, launch and slow-link figures are recorded before and after in Notes.
+- [x] The launch recordings are in the pull request.
 
 ## Validation
 
@@ -97,4 +97,114 @@ Review preparation runs `mise run test`.
 
 ## Notes
 
-None yet.
+### 2026-12-08, build pipeline (branch `ui-performance-startup-9bf1df207dbc-r1`)
+
+**Decisions taken.** Decision 1: tab types and pane shape only, with generic
+labels; no tab title enters the snapshot. Decision 2: Vite's default chunks
+are kept. The grouping trial below was measured and not shipped; it showed a
+clear gain on the slow link, so the pull request brings the figure back to
+the maintainer.
+
+**Drift.** Re-opened on `main` at `10972e28d` (after 2002 merged).
+
+- LA-6: the preview is `NodeSnapshotPreview.tsx:54-140` as cited; the gate is
+  `ScopeSnapshotGate.tsx:15-21`, wrapped around the command node's workspace
+  at `App.tsx:1025`. `capturePaneLayouts` was at `node-snapshots.ts:333-372`.
+- LA-7: the files panel was reached from `AppShell.tsx:9`,
+  `NodeWorkspaceLayout.tsx` and `InTreeWorkspace.tsx`, not only the shell.
+  `useProjectHomeActivation.ts:7` imported `useFilesPanel` only for
+  `project-home-ensures`, which already had its own module. The host folder
+  picker and GitHub sign-in were at `App.tsx:22-24`, the project copy dialog
+  at `:80-86`. `CommandHandoverDialog` (also listed with the federation
+  dialogs) subscribes to an event while closed, so it stays eager.
+- LA-7, protocol: `lib/resource-sync.ts` needed a runtime value
+  (`resourceChangedEvent`), not only two type names, and fourteen other
+  renderer files imported values from the aggregate
+  `contract/domains/events.ts`. `web-annotations.ts` was also reached through
+  `compose-draft-persistence.ts` (`parseWebAnnotationError`) and
+  `coordinator-work-navigation.ts` (`openConversationTab`).
+- LA-8b: the xyflow import was `index.css:9`, the font faces `:94-110`, the
+  `document.fonts.ready` refit `PersistentTerminal.tsx:1432-1444`.
+
+**What changed.**
+
+- *LA-6.* The snapshot keeps, for the selected environment only, a pre-order
+  pane shape: splits (direction, two sizes) and leaves (tab types from a
+  closed list, an agent tab's platform, the active index). The schema refuses
+  anything else (a title, a prompt, free text) and caps the shape at 127
+  nodes, 64 tabs a leaf and 4 shaped layouts a snapshot;
+  `NODE_SNAPSHOT_VERSION` is unchanged because the field is optional, so a
+  snapshot written by the previous build decodes and falls back to the project
+  cards. `SnapshotLayoutReplica` draws the tab strips and panes with generic
+  labels ("Claude 1", "Terminal 2") and the launch shimmer inside, under an
+  `inert`, `aria-hidden` layer; the stale marker stays outside it.
+- *LA-7.* The files panel, bug-report sheet, host folder picker, project copy
+  dialog and GitHub sign-in load on demand behind their triggers, with a
+  loading state while cold, and join the end of the idle preload list. They
+  share one dynamic module (`components/layout/shell-features.ts`): five
+  separate boundaries made the bundler split every module they share with the
+  renderer entry into its own chunk (132 to 141 startup chunks) and the
+  slow-link load about 0.5 s slower than before despite fewer bytes. Renderer
+  code imports one domain's events through new per-domain protocol subpaths
+  (`@orkestrator/protocol/contract/domains/<domain>/events`, and
+  `web-annotations-errors`). The closure budget is now 900 modules and
+  7,660,000 source bytes.
+- *LA-8b.* `lib/terminal-fonts.ts`: the idle list fetches both FiraCode faces
+  right after the terminal code, and a terminal opened before they arrive
+  refits when the face itself loads (`document.fonts.load`), not on
+  `document.fonts.ready`, which settles before a face nobody has requested.
+  React Flow's stylesheet moved from `index.css` to
+  `components/graph-designer/graph-canvas.css`, imported by `GraphCanvas`,
+  still `layer(components)`: `index.css` declares the layer order first, so
+  the late sheet joins `components` below `utilities`.
+
+**Figures.** Before is `10972e28d`, after is this branch.
+
+| Measure | Before | After |
+| --- | --- | --- |
+| Startup source graph (`startup-closure.test.ts`) | 953 modules, 8,147,009 bytes | 890 modules, 7,590,273 bytes |
+| Startup closure (`scripts/startup-closure.ts`, manifest build) | 132 chunks, 2,785,696 B, 883,953 B gzip | 135 chunks, 2,638,278 B, 841,494 B gzip |
+| Blocking CSS (`index-*.css`) | 299,619 B, 42,384 B gzip | 283,629 B, 39,923 B gzip |
+| Warm launch to workspace mounted (`measure-launch.ts`, 5 runs, median) | 2,476 ms (2,271–4,569) | 2,238 ms (2,112–2,736) |
+| Warm launch to first window shown (same runs) | 664 ms | 644 ms |
+| Cold browser load to the shell's first frame, slow link (5 runs, median) | 5,986 ms (5,974–5,996), 134 requests, 824,296 B | 5,981 ms (5,975–5,993), 138 requests, 788,692 B |
+| Same, chunk-grouping trial (not shipped) | | 3,978 ms (3,969–3,981), 11 requests, 663,437 B |
+
+- Launch: `apps/desktop/scripts/measure-launch.ts --mode warm --runs 5`
+  against disposable `dev:test` profiles (`--headless --agent-platforms
+  claude`), both trees measured back to back under the same host load. An
+  earlier baseline taken under a load average near 30 read 3,395 ms; the
+  pair above is the like-for-like comparison. `dev:test` serves the renderer
+  through Vite, so launch reflects module work rather than chunking.
+- Slow link: a standalone backend on a throwaway data directory serving each
+  precompressed manifest build (`--renderer-root`), headless Chromium, a fresh
+  context per run (cookie only, empty cache), item 2007's profile (150 ms,
+  1.6 Mbit/s down, 750 kbit/s up) applied before navigation. "First frame" is
+  the shell's `<main>` in the DOM. The load is bandwidth- and round-trip
+  bound: fewer bytes alone did not move it, and five separate lazy boundaries
+  made it slower (6,489 ms, 141 chunks) until they shared one chunk.
+- Chunk-grouping trial (Decision 2): `build.rolldownOptions.output.codeSplitting.groups`
+  with two groups whose `test` admits only modules already in the default
+  build's startup closure (node_modules into `startup-vendor`, app code into
+  `startup-app`, entry modules excluded), so nothing on demand moves into
+  startup. Result: 4 chunks, 2,603,487 B, 786,769 B gzip, and the slow-link
+  first frame 2.0 s (33%) sooner. Not shipped. Its cost is a hand-maintained
+  rule derived from the closure, and a change to any startup module
+  re-downloads the whole group. Naive groups (`minShareCount`, or every
+  shared node module) pulled on-demand code into startup (8.4–8.8 MB) and
+  were discarded.
+
+**Verification on the fixture.** A `dev:test --fixture` profile, a local
+environment with a 62/38 split (two terminal tabs beside one), reloaded with
+`get_environment_snapshots` held: the replica showed, and the tab strips,
+panes and tabs it drew matched the live layout that replaced it within 1 px
+(3 of 3 rect sets equal); it contained no button, link, input, tab role or
+tabindex. On the before tree the same reload shows the project cards, then
+swaps to the tabs. Without a terminal open, the after build fetched both
+FiraCode faces while idle; the before build fetched neither. The graph
+designer draws the built-in build pipeline (21 nodes, 40 edges) with React
+Flow's styles applied, the same as before.
+
+**Not done here.** A cold load from a second real machine (needs two
+machines). The launch recordings are browser reloads on the fixture with the
+environment read held for a moment, not a native-window capture.

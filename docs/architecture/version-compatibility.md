@@ -532,7 +532,12 @@ settings, credentials, diagnostics and updates, which Settings reaches with
 Every backend event is defined in its domain's
 `packages/protocol/src/contract/domains/<domain>/events.ts` and listed in
 `BACKEND_EVENTS` (`@orkestrator/protocol/contract/domains/events`), which the
-manifest's `events` section is generated from.
+manifest's `events` section is generated from. Renderer code imports the one
+domain it listens to (`@orkestrator/protocol/contract/domains/<domain>/events`)
+rather than that aggregate, which would put every domain's payload schemas in
+the startup bundle (`apps/web/src/startup-closure.test.ts` keeps it out). A
+domain whose events the renderer has not listened to before needs its
+`./contract/domains/<domain>/events` entry in `packages/protocol/package.json`.
 
 - `defineEvent({ domain, name, payload })` names one event (lower kebab case,
   with at most one `:` suffix as in `claude-tmux:event`).

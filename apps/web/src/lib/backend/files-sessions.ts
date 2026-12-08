@@ -705,7 +705,8 @@ export function createFilesSessionsApi(client: BackendClient) {
    */
   async function updateEnvironmentAgentSettings(
     environmentId: string,
-    agentSettings: AgentSettingsTier,
+    /** Absent leaves the stored block as it is; `null` is not offered here. */
+    agentSettings: AgentSettingsTier | undefined,
     pendingAgentLaunch?: boolean,
     initialAgentModel?: string,
     initialReasoningEffort?: string,
@@ -715,7 +716,7 @@ export function createFilesSessionsApi(client: BackendClient) {
   ): Promise<Environment> {
     return environments().updateEnvironmentAgentSettings({
       environmentId,
-      agentSettings,
+      ...(agentSettings !== undefined ? { agentSettings } : {}),
       ...(typeof pendingAgentLaunch === "boolean" ? { pendingAgentLaunch } : {}),
       ...(initialAgentModel ? { initialAgentModel } : {}),
       ...(initialReasoningEffort ? { initialReasoningEffort } : {}),

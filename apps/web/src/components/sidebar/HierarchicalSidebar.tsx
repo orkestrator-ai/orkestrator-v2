@@ -978,6 +978,7 @@ export function HierarchicalSidebar() {
       label={mixed?.label}
       labelClassName={mixed?.labelClassName}
       machineName={federation.enabled ? (boundMachineView?.name ?? "This machine") : undefined}
+      nodeId={scope.nodeId}
       project={project}
       environments={getProjectEnvironments(project.id)}
       home={allEnvironments.find(

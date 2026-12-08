@@ -57,6 +57,8 @@ const log = createLogger("web.files");
 // Auto-refresh interval: 5 s, shorter only in an agent-test renderer that
 // asked for it (`lib/agent-test-timing.ts`).
 const AUTO_REFRESH_INTERVAL = filesPanelPollIntervalMs();
+/** How long a reverted or deleted row waits for the change projection to drop it. */
+const OPTIMISTIC_REMOVAL_PROJECTION_WAIT_MS = 10_000;
 export const MAX_EXTERNAL_FILE_DROP_BYTES = 8 * 1024 * 1024;
 export const MAX_EXTERNAL_FILE_DROP_COUNT = 20;
 
@@ -714,14 +716,15 @@ export function useFilesPanel() {
   // Asks the backend for a fenced refresh of the environment projection; the
   // settled projection (or the later event) updates every view of it.
   const refreshChangeProjection = useCallback(
-    async (showLoading: boolean): Promise<void> => {
-      if (!changeResourceKey) return;
+    async (showLoading: boolean): Promise<boolean> => {
+      if (!changeResourceKey) return false;
       if (showLoading) setLoadingChanges(true);
       try {
         const projections = scope.store(changeProjectionStore);
         const result = await backendForScope(scope).refreshChanges(changeResourceKey);
         if (result.kind === "settled" && isChangeProjection(result.projection)) {
           projections.getState().applyProjection(result.projection);
+          return true;
         }
       } catch (err) {
         log.error("changes.refresh-failed", { error: formatLogError(err) });
@@ -730,6 +733,7 @@ export function useFilesPanel() {
           setLoadingChanges(false);
         }
       }
+      return false;
     },
     [changeResourceKey, environmentSnapshotKey, scope, setLoadingChanges],
   );
@@ -805,26 +809,44 @@ export function useFilesPanel() {
     await refreshExplicitly();
   }, [refreshExplicitly]);
 
-  const refreshAllFilesData = useCallback(async () => {
-    if (activeSnapshotKeyRef.current !== environmentSnapshotKey) return;
-    // A mutation is user activity: a backed-off poll returns to its cadence.
-    noteFilesActivity();
-    // First wait for any snapshot that was already in flight when the mutation
-    // began, then take a guaranteed post-mutation snapshot of both views.
-    await Promise.all([loadChanges(true), loadFileTree(true)]);
-    if (activeSnapshotKeyRef.current !== environmentSnapshotKey) return;
-    // The projection settles from the backend's own pass; it is not awaited
-    // so a slow container scan does not hold the action's result.
-    void refreshChangeProjection(false);
-    await Promise.all([loadChanges(true), loadFileTree(true), reloadFolders()]);
-  }, [
-    environmentSnapshotKey,
-    loadChanges,
-    loadFileTree,
-    noteFilesActivity,
-    refreshChangeProjection,
-    reloadFolders,
-  ]);
+  const refreshAllFilesData = useCallback(
+    async (removal?: number) => {
+      // First drain snapshot requests that could predate the mutation.
+      if (activeSnapshotKeyRef.current === environmentSnapshotKey) {
+        noteFilesActivity();
+        await Promise.all([loadChanges(true), loadFileTree(true)]);
+      }
+      const active = activeSnapshotKeyRef.current === environmentSnapshotKey;
+      if (!active && removal === undefined) return;
+
+      // A fenced observation can settle a removal even after switching away.
+      // Arbitrary projection events, including failed scans, cannot release it.
+      const observation = refreshChangeProjection(false);
+      if (active) await Promise.all([loadChanges(true), loadFileTree(true), reloadFolders()]);
+      if (removal === undefined) return;
+      const release = () => filesPanel.getState().releaseOptimisticRemoval(removal);
+      if (!changeResourceKey) {
+        release();
+        return;
+      }
+      const timer = setTimeout(release, OPTIMISTIC_REMOVAL_PROJECTION_WAIT_MS);
+      void observation.then((settled) => {
+        if (!settled) return;
+        clearTimeout(timer);
+        release();
+      });
+    },
+    [
+      changeResourceKey,
+      environmentSnapshotKey,
+      filesPanel,
+      loadChanges,
+      loadFileTree,
+      noteFilesActivity,
+      refreshChangeProjection,
+      reloadFolders,
+    ],
+  );
 
   const revertFile = useCallback(
     async (filePath: string) => {
@@ -833,6 +855,14 @@ export function useFilesPanel() {
       }
 
       setFileActionPending(filePath);
+      // The confirmed row leaves the list at once (ui-performance 2006,
+      // FB-10c); the revert itself stays the backend's, and a failure brings
+      // the row back.
+      const removal = filesPanel.getState().hideFilesOptimistically({
+        key: environmentSnapshotKey,
+        paths: [filePath],
+        fromTree: false,
+      });
       try {
         const environmentId = await resolveMutationEnvironmentId();
         if (isLocalEnvironment && worktreePath) {
@@ -840,9 +870,10 @@ export function useFilesPanel() {
         } else if (containerId) {
           await backendForScope(scope).revertContainerFile(environmentId, filePath, comparisonRef);
         }
-        await refreshAllFilesData();
+        await refreshAllFilesData(removal);
         toast.success("File reverted", { description: filePath });
       } catch (error) {
+        filesPanel.getState().releaseOptimisticRemoval(removal);
         const message = error instanceof Error ? error.message : String(error);
         toast.error("Failed to revert file", { description: message });
         throw error;
@@ -852,6 +883,8 @@ export function useFilesPanel() {
     },
     [
       scope,
+      filesPanel,
+      environmentSnapshotKey,
       isAvailable,
       targetId,
       resolveMutationEnvironmentId,
@@ -878,6 +911,14 @@ export function useFilesPanel() {
         paths.length === 1 ? `Failed to delete ${noun}` : `Failed to delete ${noun}s`;
 
       setFileActionPending(paths[0]!);
+      // As for a revert: the rows leave the views at once, and whichever
+      // deletes fail come back (FB-10c).
+      const removal = filesPanel.getState().hideFilesOptimistically({
+        key: environmentSnapshotKey,
+        paths,
+        fromTree: true,
+      });
+      let releasedOnSuccess = false;
       const completedPaths: string[] = [];
       const failures: Array<{ path: string; message: string }> = [];
       try {
@@ -918,10 +959,11 @@ export function useFilesPanel() {
           }
           // A rejected recursive operation may already have changed the tree
           // or index (for example an I/O failure after git rm).
-          await refreshAllFilesData();
+          await refreshAllFilesData(failures.length === 0 ? removal : undefined);
         }
 
         if (failures.length === 0) {
+          releasedOnSuccess = true;
           if (paths.length === 1) {
             toast.success(noun === "folder" ? "Folder deleted" : "File deleted", {
               description: paths[0],
@@ -945,6 +987,9 @@ export function useFilesPanel() {
           completedPaths,
         });
       } finally {
+        // A delete that fully succeeded is released above; otherwise this
+        // brings back whatever failed (the refresh already holds the survivors).
+        if (!releasedOnSuccess) filesPanel.getState().releaseOptimisticRemoval(removal);
         setFileActionPending(null);
       }
     },

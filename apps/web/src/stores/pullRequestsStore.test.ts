@@ -416,6 +416,136 @@ describe("pullRequestsStore mutations", () => {
     ).toBe("unviewed");
   });
 
+  test("a label toggle renders before GitHub answers and rolls back on failure (FB-10b)", async () => {
+    const store = appCommandStore(pullRequestsStore);
+    store.setState({ details: new Map([[key, makeDetail()]]) });
+    const pending = deferred<never>();
+    installBackend({
+      change_github_pull_request_label: () => pending.promise,
+      get_github_pull_request: () => makeDetail(),
+    });
+
+    const write = store
+      .getState()
+      .changeLabel(prRef, "bug", true, { name: "bug", color: "d73a4a" });
+    expect(
+      store
+        .getState()
+        .details.get(key)
+        ?.labels.map((label) => label.name),
+    ).toEqual(["enhancement", "bug"]);
+    expect(store.getState().details.get(key)?.labels[1]?.color).toBe("d73a4a");
+    pending.reject(new Error("denied"));
+    await expect(write).rejects.toThrow("denied");
+    expect(
+      store
+        .getState()
+        .details.get(key)
+        ?.labels.map((label) => label.name),
+    ).toEqual(["enhancement"]);
+  });
+
+  test("removing a label shows at once and keeps GitHub's answer", async () => {
+    const store = appCommandStore(pullRequestsStore);
+    store.setState({ details: new Map([[key, makeDetail()]]) });
+    const pending = deferred<{ name: string; color: string }[]>();
+    installBackend({
+      change_github_pull_request_label: () => pending.promise,
+      get_github_pull_request: () => makeDetail({ labels: [] }),
+    });
+    const write = store.getState().changeLabel(prRef, "enhancement", false);
+    expect(store.getState().details.get(key)?.labels).toEqual([]);
+    pending.resolve([]);
+    await write;
+    expect(store.getState().details.get(key)?.labels).toEqual([]);
+  });
+
+  test("a reviewer toggle renders before GitHub answers and rolls back on failure (FB-10b)", async () => {
+    const store = appCommandStore(pullRequestsStore);
+    store.setState({ details: new Map([[key, makeDetail()]]) });
+    const pending = deferred<never>();
+    installBackend({
+      set_github_pull_request_reviewers: () => pending.promise,
+      get_github_pull_request: () => makeDetail(),
+    });
+
+    const write = store
+      .getState()
+      .setReviewers(prRef, { add: ["ada"], remove: ["linus"] }, [
+        { login: "ada", avatarUrl: "https://avatars/ada" },
+      ]);
+    const shown = store.getState().details.get(key)?.reviewers;
+    expect(shown?.map((reviewer) => [reviewer.login, reviewer.requested])).toEqual([
+      ["grace", false],
+      ["ada", true],
+    ]);
+    expect(shown?.[1]?.avatarUrl).toBe("https://avatars/ada");
+    // Another person's toggle is not refused while this one is in flight.
+    expect(store.getState().mutations.size).toBe(2);
+
+    pending.reject(new Error("denied"));
+    await expect(write).rejects.toThrow("denied");
+    expect(store.getState().details.get(key)?.reviewers).toEqual(makeDetail().reviewers);
+  });
+
+  test("label replies and a detail poll preserve a second pending label", async () => {
+    const store = appCommandStore(pullRequestsStore);
+    const baseline = makeDetail();
+    const first = deferred<typeof baseline.labels>();
+    const second = deferred<typeof baseline.labels>();
+    const bug = { name: "bug", color: "ff0000" };
+    store.setState({ details: new Map([[key, baseline]]) });
+    installBackend({
+      change_github_pull_request_label: (args) =>
+        args.name === "bug" ? first.promise : second.promise,
+      get_github_pull_request: () => baseline,
+    });
+    const writeBug = store.getState().changeLabel(prRef, "bug", true, bug);
+    const writeDocs = store.getState().changeLabel(prRef, "docs", true);
+    const names = () =>
+      store
+        .getState()
+        .details.get(key)
+        ?.labels.map(({ name }) => name);
+    await store.getState().loadDetail(prRef, { background: true });
+    expect(names()).toEqual(["enhancement", "bug", "docs"]);
+    first.resolve([...baseline.labels, bug]);
+    await writeBug;
+    expect(names()).toEqual(["enhancement", "bug", "docs"]);
+    second.reject(new Error("denied"));
+    await expect(writeDocs).rejects.toThrow("denied");
+    expect(names()).toEqual(["enhancement", "bug"]);
+  });
+
+  test("reviewer replies arriving in reverse order only change their own entries", async () => {
+    const store = appCommandStore(pullRequestsStore);
+    const baseline = makeDetail();
+    const older = deferred<typeof baseline>();
+    const newer = deferred<typeof baseline>();
+    const ada = { kind: "user", login: "ada", requested: true } as const;
+    const alan = { kind: "user", login: "alan", requested: true } as const;
+    store.setState({ details: new Map([[key, baseline]]) });
+    let requests = 0;
+    installBackend({
+      set_github_pull_request_reviewers: () => (++requests === 1 ? older.promise : newer.promise),
+      get_github_pull_request: () => baseline,
+    });
+    const writeAda = store.getState().setReviewers(prRef, { add: ["ada"], remove: [] }, []);
+    const writeAlan = store.getState().setReviewers(prRef, { add: ["alan"], remove: [] }, []);
+    const names = () =>
+      store
+        .getState()
+        .details.get(key)
+        ?.reviewers.map(({ login }) => login);
+    await store.getState().loadDetail(prRef, { background: true });
+    expect(names()).toEqual([...baseline.reviewers.map(({ login }) => login), "ada", "alan"]);
+    newer.resolve(makeDetail({ reviewers: [...baseline.reviewers, ada, alan] }));
+    await writeAlan;
+    older.resolve(makeDetail({ reviewers: [...baseline.reviewers, ada] }));
+    await writeAda;
+    expect(names()).toEqual([...baseline.reviewers.map(({ login }) => login), "alan", "ada"]);
+  });
+
   test("updateState stores the returned detail and re-fetches a loaded timeline", async () => {
     appCommandStore(pullRequestsStore).setState({
       details: new Map([[key, makeDetail()]]),

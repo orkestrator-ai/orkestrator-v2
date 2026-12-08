@@ -1,6 +1,6 @@
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { act, cleanup } from "@testing-library/react";
+import { act, cleanup, waitFor } from "@testing-library/react";
 import { renderHookInAppCommandScope } from "@/test/render-in-node-scope";
 import { environmentStore, filesPanelStore, projectStore, uiStore } from "@/stores";
 import type { Environment, Project } from "@/types";
@@ -81,8 +81,17 @@ const refreshChangesMock = mock(async (_resourceKey: string): Promise<ChangesRef
   requiredObservationEpoch: 1,
 }));
 
+const revertLocalFileMock = mock(
+  async (_environmentId: string, _filePath: string, _comparisonRef?: string): Promise<void> => {},
+);
+const deleteLocalFileMock = mock(
+  async (_environmentId: string, _path: string): Promise<void> => {},
+);
+
 mock.module("@/lib/backend", () => ({
   ...realBackendSnapshot,
+  revertLocalFile: revertLocalFileMock,
+  deleteLocalFile: deleteLocalFileMock,
   ensureProjectHomeEnvironment: ensureProjectHomeEnvironmentMock,
   copyExternalFile: copyExternalFileMock,
   importExternalEntry: importExternalEntryMock,
@@ -187,6 +196,7 @@ beforeEach(() => {
     activeTab: "all-files",
     changes: [],
     fileTree: [],
+    optimisticRemovals: [],
   });
 });
 
@@ -609,6 +619,99 @@ describe("useFilesPanel external folder copies", () => {
     });
     expect(mockToastDismiss).toHaveBeenCalledWith("toast-id");
     expect(result.current.fileActionPending).toBeNull();
+  });
+});
+
+describe("useFilesPanel optimistic revert and delete (ui-performance 2006, FB-10c)", () => {
+  function removedNow() {
+    return filesPanelTestState().optimisticRemovals.map((removal) => ({
+      paths: removal.paths,
+      fromTree: removal.fromTree,
+    }));
+  }
+
+  test("a reverted row is hidden before the revert resolves and returns if it fails", async () => {
+    let rejectRevert!: (error: Error) => void;
+    const reverting = new Promise<void>((_resolve, reject) => (rejectRevert = reject));
+    revertLocalFileMock.mockImplementationOnce(() => reverting);
+    const { result } = renderHookInAppCommandScope(() => useFilesPanel());
+    let revert!: Promise<void>;
+    act(() => {
+      revert = result.current.revertFile("src/app.ts");
+    });
+    expect(removedNow()).toEqual([{ paths: ["src/app.ts"], fromTree: false }]);
+    await act(async () => {
+      rejectRevert(new Error("index locked"));
+      await revert.catch(() => undefined);
+    });
+    expect(removedNow()).toEqual([]);
+    expect(mockToastError).toHaveBeenCalledWith("Failed to revert file", {
+      description: "index locked",
+    });
+  });
+
+  test.each([false, true])(
+    "keeps a reverted row hidden through stale scans (switch away: %s)",
+    async (switchAway) => {
+      const projections = appCommandStore(changeProjectionStore).getState();
+      projections.applyProjection(environmentProjectionFixture("environment-1"));
+      let finish!: (result: ChangesRefreshResult) => void;
+      refreshChangesMock.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+      const { result } = renderHookInAppCommandScope(() => useFilesPanel());
+      let finishRevert!: () => void;
+      revertLocalFileMock.mockImplementationOnce(
+        () => new Promise((resolve) => (finishRevert = resolve)),
+      );
+      let reverting!: Promise<void>;
+      act(() => {
+        reverting = result.current.revertFile("src/a.ts");
+      });
+      await waitFor(() => expect(revertLocalFileMock).toHaveBeenCalled());
+      if (switchAway) act(() => appCommandStore(uiStore).setState({ selectedEnvironmentId: null }));
+      await act(async () => {
+        finishRevert();
+        await reverting;
+      });
+      act(() =>
+        projections.applyProjection(
+          environmentProjectionFixture("environment-1", {
+            revision: 2,
+            observationState: "stale",
+          }),
+        ),
+      );
+      expect(removedNow()).toEqual([{ paths: ["src/a.ts"], fromTree: false }]);
+      await act(async () =>
+        finish({
+          kind: "settled",
+          token: "post-revert",
+          requiredObservationEpoch: 3,
+          projection: environmentProjectionFixture("environment-1", {
+            revision: 3,
+            filePage: null,
+          }),
+        }),
+      );
+      expect(removedNow()).toEqual([]);
+    },
+  );
+
+  test("a deleted row leaves the tree and changes at once and is released once refreshed", async () => {
+    let resolveDelete!: () => void;
+    const deleting = new Promise<void>((resolve) => (resolveDelete = resolve));
+    deleteLocalFileMock.mockImplementationOnce(() => deleting);
+    const { result } = renderHookInAppCommandScope(() => useFilesPanel());
+    let removal!: Promise<void>;
+    act(() => {
+      removal = result.current.deleteFile("docs/old.md");
+    });
+    expect(removedNow()).toEqual([{ paths: ["docs/old.md"], fromTree: true }]);
+    await act(async () => {
+      resolveDelete();
+      await removal;
+    });
+    expect(removedNow()).toEqual([]);
+    expect(deleteLocalFileMock).toHaveBeenCalledWith("environment-1", "docs/old.md");
   });
 });
 

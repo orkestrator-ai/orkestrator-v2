@@ -1,6 +1,7 @@
 import { environmentRequests, hydrationRequests } from "@/lib/hydration-request-limiter";
 import { hydrationActivity } from "@/lib/hydration-activity";
 import type { EnvironmentLaunchBase } from "@/lib/launch-base";
+import type { AgentSettingsTier } from "@orkestrator/protocol/agent-settings";
 import { systemApi } from "@/lib/node-scope/domains/system";
 import { type AccountMachine } from "./agent-accounts";
 import { projects as projectsDomain } from "@/lib/node-scope/domains/projects";
@@ -56,6 +57,36 @@ export interface PrDetectionResult {
 // --- Project Commands ---
 
 // --- Environment Commands ---
+
+/** What `createEnvironment` can record about the environment's first agent. */
+export interface CreateEnvironmentLaunch {
+  agentSettings?: AgentSettingsTier;
+  pendingAgentLaunch?: boolean;
+  initialAgentModel?: string;
+  initialReasoningEffort?: string;
+  initialFastMode?: boolean;
+}
+
+/** Only what was given: an absent field leaves the create command's default. */
+function createEnvironmentLaunchArgs(launch: CreateEnvironmentLaunch | undefined) {
+  if (!launch) return {};
+  return {
+    ...(launch.agentSettings !== undefined ? { agentSettings: launch.agentSettings } : {}),
+    ...(typeof launch.pendingAgentLaunch === "boolean"
+      ? { pendingAgentLaunch: launch.pendingAgentLaunch }
+      : {}),
+    ...(launch.pendingAgentLaunch && launch.initialAgentModel
+      ? { initialAgentModel: launch.initialAgentModel }
+      : {}),
+    ...(launch.pendingAgentLaunch && launch.initialReasoningEffort
+      ? { initialReasoningEffort: launch.initialReasoningEffort }
+      : {}),
+    // A boolean check, not truthiness: an explicit Normal is a choice.
+    ...(launch.pendingAgentLaunch && typeof launch.initialFastMode === "boolean"
+      ? { initialFastMode: launch.initialFastMode }
+      : {}),
+  };
+}
 
 export interface RecreateEnvironmentOptions {
   /**
@@ -420,8 +451,15 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     worktreeBaseDir?: string,
     /** The dialog's pinned commit or a refresh still in progress. */
     launchBase?: EnvironmentLaunchBase,
+    /**
+     * Agent settings and the startup launch the create command records with
+     * the environment (ui-performance 2006, FB-6), so no second write is
+     * needed for them. Every node accepts these arguments.
+     */
+    launch?: CreateEnvironmentLaunch,
   ): Promise<Environment> {
     return environments().createEnvironment({
+      ...createEnvironmentLaunchArgs(launch),
       projectId,
       name,
       networkAccessMode,

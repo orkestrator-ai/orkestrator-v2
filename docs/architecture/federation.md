@@ -1196,6 +1196,7 @@ component with two thin adapters:
 | Project header (single-machine list) | `ProjectGroupHeader` | `SortableProjectGroup` | none: the multi-machine list has repository headings only |
 | Repository heading and its rows | `SortableProjectFolder`, `RepositoryEnvironmentList` | `BoundEnvironmentRendering` (`HierarchicalSidebar`) | `RemoteSortableEnvironmentItem` |
 | Project home activity | `ProjectHomeActivityButton`, `projectHomeStatus` | `ProjectHomeActivity` | `RemoteProjectHomeActivity` |
+| "Creating…" rows of this window's creates in flight | `PendingEnvironmentRows` (`stores/environmentCreateStore.ts`) | `SortableProjectGroup` | `RepositoryEnvironmentList`, visible below collapsed repository headings |
 | Compact icon status | `compactRepositoryStatus`, `projectHomeStatus` | `useCompactStatuses` | `remoteMemberFacts` |
 | Compact popover rows | `RepositoryEnvironmentRows`, `SortableEnvironmentRowFrame` | `BoundEnvironmentRendering` (`HierarchicalSidebar`) | `RemoteSortableEnvironmentItem` |
 | Activity list | `ActivityEnvironmentList`, `compareActivity` | `HierarchicalSidebar` | `FederatedActivityList` |

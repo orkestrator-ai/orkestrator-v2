@@ -58,6 +58,11 @@ interface AgentLaunchDialogProps {
   editableTargetBranch?: boolean;
   /** Branch names offered while editing the target branch. */
   targetBranchSuggestions?: readonly string[];
+  /**
+   * The target branch is still being read (ui-performance 2006, FB-10e): the
+   * dialog is shown at once, and only the branch and the confirm button wait.
+   */
+  targetBranchPending?: boolean;
   returnFocusRef?: RefObject<HTMLElement | null>;
   returnFocusFallback?: () => HTMLElement | null;
   confirmDisabled?: boolean;
@@ -93,6 +98,7 @@ export function AgentLaunchDialog({
   targetBranch,
   editableTargetBranch = false,
   targetBranchSuggestions = [],
+  targetBranchPending = false,
   returnFocusRef,
   returnFocusFallback,
   confirmDisabled = false,
@@ -114,6 +120,14 @@ export function AgentLaunchDialog({
     setSelection(undefined);
     setBranch(targetBranch ?? "");
   }, [open, targetBranch]);
+  // The branch read finished after the dialog opened: show what it found. The
+  // field was disabled meanwhile, so there is no edit to keep.
+  const branchWasPendingRef = useRef(targetBranchPending);
+  useLayoutEffect(() => {
+    const settled = branchWasPendingRef.current && !targetBranchPending;
+    branchWasPendingRef.current = targetBranchPending;
+    if (settled && open) setBranch(targetBranch ?? "");
+  }, [open, targetBranch, targetBranchPending]);
 
   const agent = selection?.agent ?? defaultAgent;
   const model = selection?.model ?? firstModelFor(agent, catalog, preferredModels);
@@ -201,7 +215,9 @@ export function AgentLaunchDialog({
     agentLabel(agent),
     selectedModel?.name ?? model,
     effectiveEffort === "default" ? "default effort" : `${effectiveEffort} effort`,
-    ...(isScript ? [] : [`${isResolve ? "against" : "into"} ${chosenBranch}`]),
+    ...(isScript || targetBranchPending
+      ? []
+      : [`${isResolve ? "against" : "into"} ${chosenBranch}`]),
   ].join(" · ");
   const pickerId = isScript
     ? "create-run-script-model"
@@ -260,13 +276,19 @@ export function AgentLaunchDialog({
             ) : isResolve ? (
               <>
                 Launch an agent to resolve this pull request&apos;s merge conflicts against{" "}
-                <span className="text-zinc-300">{targetBranch}</span>, then commit and push the
-                result.
+                <span className="text-zinc-300">
+                  {targetBranchPending ? "the target branch" : targetBranch}
+                </span>
+                , then commit and push the result.
               </>
             ) : (
               <>
                 Launch an agent that commits the work, pushes the branch, and opens a pull request
-                against <span className="text-zinc-300">{chosenBranch}</span>.
+                against{" "}
+                <span className="text-zinc-300">
+                  {targetBranchPending ? "the target branch" : chosenBranch}
+                </span>
+                .
               </>
             )}
           </DialogDescription>
@@ -277,7 +299,7 @@ export function AgentLaunchDialog({
           aria-busy={busy}
           onSubmit={(event) => {
             event.preventDefault();
-            if (busy || confirmDisabled || !branchValid) return;
+            if (busy || confirmDisabled || targetBranchPending || !branchValid) return;
             onConfirm({
               agent,
               model: selectedModel?.id ?? model,
@@ -371,8 +393,10 @@ export function AgentLaunchDialog({
                     spellCheck={false}
                     autoComplete="off"
                     autoCapitalize="none"
-                    placeholder={targetBranch}
-                    aria-invalid={!branchValid}
+                    placeholder={targetBranchPending ? "Reading project settings…" : targetBranch}
+                    disabled={targetBranchPending}
+                    aria-busy={targetBranchPending || undefined}
+                    aria-invalid={!targetBranchPending && !branchValid}
                     onChange={(event) => setBranch(event.target.value)}
                   />
                   <datalist id={`${pickerId}-target-branches`}>
@@ -380,7 +404,7 @@ export function AgentLaunchDialog({
                       <option key={suggestion} value={suggestion} />
                     ))}
                   </datalist>
-                  {!branchValid && (
+                  {!targetBranchPending && !branchValid && (
                     <p className="mt-1.5 text-xs text-failure">Enter a valid branch name.</p>
                   )}
                 </>
@@ -419,7 +443,10 @@ export function AgentLaunchDialog({
               >
                 Cancel
               </Button>
-              <Button type="submit" disabled={confirmDisabled || busy || !branchValid}>
+              <Button
+                type="submit"
+                disabled={confirmDisabled || busy || targetBranchPending || !branchValid}
+              >
                 {confirmLabel}
               </Button>
             </DialogFooter>

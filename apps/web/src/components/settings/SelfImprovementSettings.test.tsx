@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type {
   SelfImprovementRunStart,
   SelfImprovementRunSummary,
@@ -135,8 +135,9 @@ function render(
   api: ReturnType<typeof fakeApi>,
   machine?: string | null,
   openTicket?: SelfImprovementSettingsProps["openTicket"],
+  pollMs?: SelfImprovementSettingsProps["pollMs"],
 ) {
-  const props = { api: api as unknown as SelfImprovementSettingsProps["api"], openTicket };
+  const props = { api: api as unknown as SelfImprovementSettingsProps["api"], openTicket, pollMs };
   return renderInAppCommandScope(
     machine === undefined ? (
       <SelfImprovementSettings {...props} />
@@ -263,6 +264,33 @@ describe("Settings → Self-improvement", () => {
         selfImprovement: { projectId: "p1", conversationReview: false, dailyRun: true },
       }),
     );
+  });
+
+  test("a switch flips before the save answers and rolls back when it fails (ui-performance 2006, FB-10a)", async () => {
+    const api = fakeApi(status());
+    let reject!: (error: Error) => void;
+    api.patchGlobalConfig.mockImplementationOnce(
+      () => new Promise<AppConfig>((_resolve, fail) => (reject = fail)),
+    );
+    render(api, undefined, undefined, { idle: 10, running: 10 });
+    const daily = await screen.findByRole("switch", { name: "Run daily" });
+    expect(daily.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(daily);
+    expect(daily.getAttribute("aria-checked")).toBe("true");
+    await waitFor(() => expect(api.patchGlobalConfig).toHaveBeenCalledTimes(1));
+    const conversation = screen.getByRole("switch", { name: "Review conversations" });
+    const polled = status();
+    api.getSelfImprovementStatus.mockResolvedValue({
+      ...polled,
+      settings: { ...polled.settings, conversationReview: false },
+    });
+    await waitFor(() => expect(conversation.getAttribute("aria-checked")).toBe("false"));
+    expect(daily.getAttribute("aria-checked")).toBe("true");
+    api.getSelfImprovementStatus.mockImplementationOnce(() => new Promise(() => {}));
+    await act(async () => reject(new Error("offline")));
+    await waitFor(() => expect(daily.getAttribute("aria-checked")).toBe("false"));
+    expect(conversation.getAttribute("aria-checked")).toBe("false");
+    expect(await screen.findByText("Could not save the setting. Try again.")).toBeTruthy();
   });
 
   test("a tracked ticket shows when it was created instead of its ticket id", async () => {

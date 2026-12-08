@@ -24,7 +24,7 @@ import { agentSettingsTiers } from "@/lib/agent-settings";
 import { activateFeatureBuildEnvironment } from "@/lib/feature-build-activation";
 import { armStartupAgentTabActivation } from "@/lib/pane-layout-authoritative";
 import { useClaudeOptionsStore, useConfigStore, useProjectStore, useUIStore } from "@/stores";
-import type { AppConfig, EnvironmentType } from "@/types";
+import type { AppConfig, Environment, EnvironmentType } from "@/types";
 import { CreateEnvironmentDialog, type ClaudeOptions } from "./CreateEnvironmentDialog";
 import { preloadLaunchViews } from "@/components/native-agent/LazyLaunchPromptPending";
 import {
@@ -57,6 +57,23 @@ import {
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
 import { noteNodeSelectionRecents } from "@/stores/windowSelectionStore";
+import { sameNodeSelection } from "@/lib/node-scope/window-scope";
+import { holdInTreeScope } from "@/lib/federation/in-tree-scopes";
+import { useAppDialogStore } from "@/stores/appDialogStore";
+import {
+  addPendingEnvironmentCreate,
+  recordFailedEnvironmentCreate,
+  removePendingEnvironmentCreate,
+  noteEnvironmentCreateConfiguring,
+  setEnvironmentCreateNotice,
+  useEnvironmentCreateStore,
+  type EnvironmentCreateNotice,
+} from "@/stores/environmentCreateStore";
+import type {
+  BackgroundCreate,
+  CreateEnvironmentDraft,
+  SubmittedEnvironmentDraft,
+} from "./create-environment-background";
 
 const log = createLogger("web.environment");
 
@@ -137,6 +154,53 @@ export function resolveEnvironmentAgentLaunchSettings(options: ClaudeOptions) {
     // A deferred native turn reads the mode when it sends its first request.
     interactionMode: options.interactionMode,
   };
+}
+
+/**
+ * What a container without GitHub access is told: in the "Create anyway"
+ * warning of a feature build, and on the row of an environment created
+ * without it (ui-performance 2006, FB-6).
+ */
+export function githubCredentialWarning(
+  status: GitHubCredentialStatus | null,
+): EnvironmentCreateNotice {
+  const source = status?.source;
+  return {
+    title:
+      source === "none"
+        ? "This container will have no GitHub access"
+        : source === "host-cli"
+          ? "No GitHub CLI credentials found"
+          : source === "pat"
+            ? "No GitHub token configured"
+            : "GitHub credentials could not be verified",
+    description:
+      source === "none"
+        ? "Containers get no GitHub credential unless you choose one, so private repositories will not clone, and the agent cannot push or open pull requests. Choose one under GitHub access for containers in Settings → Version control."
+        : source === "host-cli"
+          ? "Orkestrator could not read an active GitHub CLI login from the host running Orkestrator. Private repositories will not clone until you sign in to GitHub or choose a personal access token under GitHub access for containers in Settings → Version control."
+          : source === "pat"
+            ? "Containers are set to use a personal access token, but no token is stored. Private repositories will not clone until you add a token in Settings → Version control."
+            : "Orkestrator could not confirm that GitHub credentials are available. Private repositories may fail to clone.",
+  };
+}
+
+/**
+ * A create that failed before its environment existed: the form reopens on
+ * the same machine and project with what was submitted and the error. When a
+ * form or another dialog is already open, the failure waits for the next form
+ * on that project instead of replacing it; the create's own toast reports it.
+ */
+function reopenAfterFailedCreate(
+  nodeId: NodeScope["nodeId"],
+  projectId: string,
+  draft: CreateEnvironmentDraft,
+  error: string,
+): void {
+  recordFailedEnvironmentCreate({ nodeId, projectId, draft, error });
+  const dialogs = useAppDialogStore.getState();
+  if (useEnvironmentCreateStore.getState().openDialogs > 0 || dialogs.request !== null) return;
+  dialogs.open({ kind: "create-environment", nodeId, projectId });
 }
 
 export function usesNativeStartupAgentTab(
@@ -249,7 +313,7 @@ function CreateEnvironmentFlow({
   const nodeBackend = useScopeBackend();
   // The node the environment is created on: its activation and selection
   // belong to that node, never to the window's command node.
-  const scope = useScopesWithCommandFallback().scope;
+  const { scope, windowScope } = useScopesWithCommandFallback();
   const { createEnvironment, updateEnvironment, startEnvironment } = useEnvironmentActions({
     listenForRenameEvents: false,
   });
@@ -364,54 +428,112 @@ function CreateEnvironmentFlow({
     };
   }, [cancelPendingCredentialFlow]);
 
-  const performCreate = async (options: ClaudeOptions): Promise<boolean> => {
-    if (!projectId || !canCreateEnvironment(options.environmentType)) return false;
-
-    setIsCreating(true);
-    setCreateStage(
-      options.environmentType === "local" ? "Creating git worktree…" : "Creating environment…",
-    );
-    try {
-      const request = resolveEnvironmentCreateRequest(options);
-      const environment = request.launchBase
-        ? await createEnvironment(
-            projectId,
-            request.name,
-            request.networkAccessMode,
-            request.initialPrompt,
-            request.portMappings,
-            request.environmentType,
-            request.namingPrompt,
-            undefined,
-            request.worktreeBaseDir,
-            request.launchBase,
+  /**
+   * Creates the environment after the form has closed (ui-performance 2006,
+   * FB-6). A "Creating…" row stands in for it until the backend answers; the
+   * real row replaces it on success. A failure before the environment exists
+   * reopens the form with the draft and the error. Settles true only once the
+   * environment exists and is configured; never rejects.
+   *
+   * The GitHub credential check runs beside the create instead of holding the
+   * form: a container without access still works for a public repository, so
+   * the warning is shown on the new environment's row.
+   */
+  const createInBackground = async (
+    options: ClaudeOptions,
+    projectId: string,
+    promptDraft?: SubmittedEnvironmentDraft,
+  ): Promise<boolean> => {
+    const createScope = scope;
+    const selectionAtSubmit = windowScope.selection.get();
+    // The form's own pin on another machine ends when it closes; this keeps
+    // that machine's scope open until the create has settled.
+    const hold =
+      createScope.role === "leaf"
+        ? holdInTreeScope(createScope.nodeId, { windowScope, pin: true })
+        : null;
+    const request = resolveEnvironmentCreateRequest(options);
+    const agentSettings = resolveEnvironmentAgentSettings(options);
+    const launchSettings = resolveEnvironmentAgentLaunchSettings(options);
+    const attachments = launchSettings.initialPromptAttachments;
+    const needsSetup = Boolean(launchSettings.interactionMode || attachments?.length);
+    const placeholderId = addPendingEnvironmentCreate({
+      nodeId: createScope.nodeId,
+      projectId,
+      name: options.environmentName.trim(),
+      environmentType: options.environmentType,
+    });
+    setProjectCollapsed(projectId, false);
+    const credentialCheck =
+      options.environmentType === "containerized"
+        ? nodeBackend.getContainerGitHubCredentialStatus().then(
+            (status) => ({ status }),
+            (error: unknown) => ({ status: null, error }),
           )
-        : await createEnvironment(
-            projectId,
-            request.name,
-            request.networkAccessMode,
-            request.initialPrompt,
-            request.portMappings,
-            request.environmentType,
-            request.namingPrompt,
-            // Only a chosen folder adds arguments; otherwise the call is unchanged.
-            ...(request.worktreeBaseDir ? ([undefined, request.worktreeBaseDir] as const) : []),
-          );
-
-      setCreateStage("Saving agent settings…");
-      const agentSettings = resolveEnvironmentAgentSettings(options);
-      const launchSettings = resolveEnvironmentAgentLaunchSettings(options);
-      const configuredEnvironment = await nodeBackend.updateEnvironmentAgentSettings(
-        environment.id,
-        agentSettings,
-        launchSettings.pendingAgentLaunch,
-        launchSettings.initialAgentModel,
-        launchSettings.initialReasoningEffort,
-        launchSettings.initialPromptAttachments,
-        launchSettings.initialFastMode,
-        launchSettings.interactionMode,
+        : null;
+    let environment: Environment;
+    try {
+      // Agent settings and the launch go with the create (one round trip).
+      environment = await createEnvironment(
+        projectId,
+        request.name,
+        request.networkAccessMode,
+        request.initialPrompt,
+        request.portMappings,
+        request.environmentType,
+        request.namingPrompt,
+        undefined,
+        request.worktreeBaseDir,
+        request.launchBase,
+        {
+          agentSettings,
+          pendingAgentLaunch: needsSetup ? false : launchSettings.pendingAgentLaunch,
+          initialAgentModel: launchSettings.initialAgentModel,
+          initialReasoningEffort: launchSettings.initialReasoningEffort,
+          initialFastMode: launchSettings.initialFastMode,
+        },
       );
-      updateEnvironment(environment.id, configuredEnvironment);
+    } catch (error) {
+      removePendingEnvironmentCreate(placeholderId);
+      hold?.release();
+      log.error("create.failed", { error: formatLogError(error) });
+      reopenAfterFailedCreate(
+        createScope.nodeId,
+        projectId,
+        { options, promptDraft },
+        error instanceof Error ? error.message : String(error),
+      );
+      return false;
+    }
+    if (credentialCheck) {
+      void credentialCheck.then((result) => {
+        if ("error" in result) {
+          log.error("github-credential.check-failed", { error: formatLogError(result.error) });
+        }
+        if (!result.status?.available) {
+          setEnvironmentCreateNotice(environment.id, githubCredentialWarning(result.status));
+        }
+      });
+    }
+
+    try {
+      let configuredEnvironment = environment;
+      if (needsSetup) {
+        noteEnvironmentCreateConfiguring(placeholderId, environment.id);
+        // Install the launch intent with its attachments and mode in one write.
+        // A rejected setup write leaves the persisted launch disarmed.
+        configuredEnvironment = await nodeBackend.updateEnvironmentAgentSettings(
+          environment.id,
+          undefined,
+          launchSettings.pendingAgentLaunch || undefined,
+          launchSettings.initialAgentModel,
+          launchSettings.initialReasoningEffort,
+          attachments?.length ? attachments : undefined,
+          launchSettings.initialFastMode,
+          launchSettings.interactionMode,
+        );
+        updateEnvironment(environment.id, configuredEnvironment);
+      }
       if (
         launchSettings.interactionMode &&
         configuredEnvironment.interactionMode !== launchSettings.interactionMode
@@ -424,7 +546,7 @@ function CreateEnvironmentFlow({
         launchSettings.pendingAgentLaunch &&
         usesNativeStartupAgentTab(config, projectId, agentSettings)
       ) {
-        armStartupAgentTabActivation(configuredEnvironment.id, scope);
+        armStartupAgentTabActivation(configuredEnvironment.id, createScope);
       }
 
       setOptions(configuredEnvironment.id, {
@@ -440,21 +562,21 @@ function CreateEnvironmentFlow({
         fastMode: options.launchAgent ? options.fastMode : undefined,
       });
 
-      setProjectCollapsed(projectId, false);
-      holdCreatedOn(scope);
-      selectProjectAndEnvironment(projectId, configuredEnvironment.id);
-      if (scope.role === "leaf") {
-        noteNodeSelectionRecents({
-          nodeId: scope.nodeId,
-          projectId,
-          environmentId: configuredEnvironment.id,
-        });
+      // Moving to the new environment is only right while the user is still
+      // where they submitted from; going elsewhere meanwhile wins.
+      if (sameNodeSelection(windowScope.selection.get(), selectionAtSubmit)) {
+        holdCreatedOn(createScope);
+        selectProjectAndEnvironment(projectId, configuredEnvironment.id);
+        if (createScope.role === "leaf") {
+          noteNodeSelectionRecents({
+            nodeId: createScope.nodeId,
+            projectId,
+            environmentId: configuredEnvironment.id,
+          });
+        }
       }
 
-      // Leave the modal as soon as the environment is ready to display. Start
-      // and prompt-based naming can continue without blocking the UI.
-      onOpenChange(false);
-
+      removePendingEnvironmentCreate(placeholderId);
       startEnvironmentInBackground(
         startEnvironment,
         configuredEnvironment.id,
@@ -462,9 +584,17 @@ function CreateEnvironmentFlow({
       );
 
       return true;
+    } catch (error) {
+      // The environment exists, so the form is not reopened: a retry would
+      // create a second one. It stays stopped for the user to fix or delete.
+      log.error("create.failed", { error: formatLogError(error) });
+      toast.error("The environment was created but not set up", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+      return false;
     } finally {
-      setIsCreating(false);
-      setCreateStage(null);
+      removePendingEnvironmentCreate(placeholderId);
+      hold?.release();
     }
   };
 
@@ -551,8 +681,14 @@ function CreateEnvironmentFlow({
     });
   };
 
-  const handleCreate = (options: ClaudeOptions): Promise<boolean> =>
-    withGitHubCredentialPreflight(options.environmentType, () => performCreate(options));
+  /** Closes the form at once; the create carries on behind a "Creating…" row. */
+  const handleCreate = async (options: ClaudeOptions): Promise<boolean | BackgroundCreate> => {
+    if (!projectId || scope.disposed || !canCreateEnvironment(options.environmentType)) {
+      return false;
+    }
+    cancelPendingCredentialFlow();
+    return { start: (promptDraft) => createInBackground(options, projectId, promptDraft) };
+  };
 
   /**
    * Starts a feature build.
@@ -621,23 +757,9 @@ function CreateEnvironmentFlow({
     }
   };
 
-  const warningSource = pendingCredentialWarning?.status?.source;
-  const warningTitle =
-    warningSource === "none"
-      ? "This container will have no GitHub access"
-      : warningSource === "host-cli"
-        ? "No GitHub CLI credentials found"
-        : warningSource === "pat"
-          ? "No GitHub token configured"
-          : "GitHub credentials could not be verified";
-  const warningDescription =
-    warningSource === "none"
-      ? "Containers get no GitHub credential unless you choose one, so private repositories will not clone, and the agent cannot push or open pull requests. Choose one under GitHub access for containers in Settings → Version control."
-      : warningSource === "host-cli"
-        ? "Orkestrator could not read an active GitHub CLI login from the host running Orkestrator. Private repositories will not clone until you sign in to GitHub or choose a personal access token under GitHub access for containers in Settings → Version control."
-        : warningSource === "pat"
-          ? "Containers are set to use a personal access token, but no token is stored. Private repositories will not clone until you add a token in Settings → Version control."
-          : "Orkestrator could not confirm that GitHub credentials are available. Private repositories may fail to clone.";
+  const { title: warningTitle, description: warningDescription } = githubCredentialWarning(
+    pendingCredentialWarning?.status ?? null,
+  );
 
   return (
     <>

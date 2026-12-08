@@ -1,5 +1,10 @@
 import type { ChangeFileRow } from "@orkestrator/protocol/change-resources";
-import { useFilesPanelStore } from "@/stores/filesPanelStore";
+import { useShallow } from "zustand/react/shallow";
+import {
+  isOptimisticallyRemoved,
+  optimisticallyRemovedPaths,
+  useFilesPanelStore,
+} from "@/stores/filesPanelStore";
 import { useFilesPanelChromeStore } from "@/stores/filesPanelChromeStore";
 import { useTerminalContext, type CreateFileTabOptions } from "@/contexts";
 import { ChangedFileItem } from "./ChangedFileItem";
@@ -53,6 +58,11 @@ export function ChangesView({
   onDelete,
   onOpenFile,
 }: ChangesViewProps = {}) {
+  // A revert or delete the user confirmed hides its row at once
+  // (ui-performance 2006, FB-10c).
+  const removed = useFilesPanelStore(
+    useShallow((state) => optimisticallyRemovedPaths(state, "changes")),
+  );
   const changes = useFilesPanelStore((state) => state.changes);
   const isLoadingChanges = useFilesPanelStore((state) => state.isLoadingChanges);
   // A list kept for this environment is drawn while the read runs behind it.
@@ -133,16 +143,18 @@ export function ChangesView({
             {projection.reasonKeys.map(changeReason).join(" · ")}
           </p>
         )}
-        {rows.map((row) => (
-          <ChangeFileRowItem
-            key={row.rowId}
-            row={row}
-            onClick={handleRowClick}
-            onReveal={reveal}
-            onRevert={revert}
-            onDelete={remove}
-          />
-        ))}
+        {rows
+          .filter((row) => !isOptimisticallyRemoved(changeRowPath(row), removed))
+          .map((row) => (
+            <ChangeFileRowItem
+              key={row.rowId}
+              row={row}
+              onClick={handleRowClick}
+              onReveal={reveal}
+              onRevert={revert}
+              onDelete={remove}
+            />
+          ))}
         {changeRows.hasMore && (
           <Button
             variant="ghost"
@@ -184,16 +196,18 @@ export function ChangesView({
 
   return (
     <div className="p-2">
-      {changes.map((change) => (
-        <ChangedFileItem
-          key={change.path}
-          change={change}
-          onClick={handleFileClick}
-          onReveal={reveal}
-          onRevert={revert}
-          onDelete={remove}
-        />
-      ))}
+      {changes
+        .filter((change) => !isOptimisticallyRemoved(change.path, removed))
+        .map((change) => (
+          <ChangedFileItem
+            key={change.path}
+            change={change}
+            onClick={handleFileClick}
+            onReveal={reveal}
+            onRevert={revert}
+            onDelete={remove}
+          />
+        ))}
     </div>
   );
 }

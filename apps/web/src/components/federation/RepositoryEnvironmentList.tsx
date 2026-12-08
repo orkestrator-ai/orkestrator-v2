@@ -20,6 +20,7 @@ import {
   CoordinatorActivityIcon,
   coordinatorActivityLabel,
 } from "@/components/projects/CoordinatorActivityIcon";
+import { PendingEnvironmentRows } from "@/components/sidebar/PendingEnvironmentRows";
 import { SortableProjectFolder } from "@/components/sidebar/SortableProjectFolder";
 import { SortableEnvironmentRowFrame } from "@/components/sidebar/EnvironmentRowFrame";
 import { SidebarDragOverlay, type SidebarDragItem } from "@/components/sidebar/SidebarDragOverlay";
@@ -305,6 +306,14 @@ export function RepositoryEnvironmentList({
     const machineCount = new Set(entry.members.map((member) => member.machine.connectionId)).size;
     const isRevealed = revealed !== null && entry.allMembers.some((m) => m.id === revealed.key);
     const coordinator = repositoryCoordinatorActivity(entry.members, coordinators);
+    const pendingRows = (
+      <PendingEnvironmentRows
+        targets={entry.members.map((member) => ({
+          nodeId: member.machine.backendId,
+          projectId: member.project.ref.projectId,
+        }))}
+      />
+    );
     return (
       <SortableProjectFolder
         key={entry.dragId}
@@ -312,6 +321,7 @@ export function RepositoryEnvironmentList({
         sortableId={entry.dragId}
         label={entry.label}
         repository
+        collapsedContent={pendingRows}
         icon={
           <CoordinatorActivityIcon state={coordinator} ringRadiusClassName="rounded-[11px]">
             {/* The tile is translucent; this keeps the halo around it, not through it. */}
@@ -356,6 +366,7 @@ export function RepositoryEnvironmentList({
             onRemoteReorder={(row, overId) => reorder(row.machine, row.project, row.id, overId)}
           />
         ) : null}
+        {pendingRows}
       </SortableProjectFolder>
     );
   };

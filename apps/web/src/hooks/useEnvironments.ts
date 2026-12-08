@@ -19,6 +19,8 @@ import { formatErrorContext, useErrorDialogStore } from "@/stores/errorDialogSto
 import { paneLayoutStore, getAllLeaves } from "@/stores/paneLayoutStore";
 import { createSessionKey as createNativeSessionKey } from "@/lib/utils";
 import type { EnvironmentLaunchBase } from "@/lib/launch-base";
+import { isEnvironmentCreateConfiguring } from "@/stores/environmentCreateStore";
+import type { CreateEnvironmentLaunch } from "@/lib/backend/projects-environments";
 import { findEmbeddedTab } from "@/lib/pane-layout-embedded";
 import { getNativeAgentData } from "@/types/paneLayout";
 import { useSessionStore } from "@/stores/sessionStore";
@@ -1103,6 +1105,7 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
       buildPipelineId?: string,
       worktreeBaseDir?: string,
       launchBase?: EnvironmentLaunchBase,
+      launch?: CreateEnvironmentLaunch,
     ) => {
       const node = environmentNode(scope);
       beginEnvironmentCreation(node, pid);
@@ -1110,7 +1113,7 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
       setError(null);
       try {
         const api = environmentsApi(scope);
-        const environment = launchBase
+        const environment = launch
           ? await api.createEnvironment(
               pid,
               name,
@@ -1122,18 +1125,32 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
               buildPipelineId,
               worktreeBaseDir,
               launchBase,
+              launch,
             )
-          : await api.createEnvironment(
-              pid,
-              name,
-              networkAccessMode,
-              initialPrompt,
-              portMappings,
-              environmentType,
-              namingPrompt,
-              buildPipelineId,
-              ...(worktreeBaseDir ? [worktreeBaseDir] : []),
-            );
+          : launchBase
+            ? await api.createEnvironment(
+                pid,
+                name,
+                networkAccessMode,
+                initialPrompt,
+                portMappings,
+                environmentType,
+                namingPrompt,
+                buildPipelineId,
+                worktreeBaseDir,
+                launchBase,
+              )
+            : await api.createEnvironment(
+                pid,
+                name,
+                networkAccessMode,
+                initialPrompt,
+                portMappings,
+                environmentType,
+                namingPrompt,
+                buildPipelineId,
+                ...(worktreeBaseDir ? [worktreeBaseDir] : []),
+              );
         // The backend records lastEnvironmentType in the same command and
         // announces a config change, which store-resource-sync refetches.
         addEnvironmentToStore(environment);
@@ -1279,6 +1296,9 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
       const existingEnv = node.environments
         .getState()
         .environments.find((env) => env.id === environmentId);
+      if (isEnvironmentCreateConfiguring(environmentId)) {
+        throw new Error("Environment setup is still saving its launch settings.");
+      }
       if (!existingEnv) {
         log.warn("start.unknown-environment", { environmentId });
       }

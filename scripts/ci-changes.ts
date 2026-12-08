@@ -73,6 +73,7 @@ export const CHANGE_FLAGS = {
     "packages/**",
     "scripts/stage-playwright-apt-archives.ts",
     "tests/playwright-*.ts",
+    "tests/source-guards/patched-dependencies.ts",
   ],
   /** `claude-hook-only-windows` (one run). */
   "claude-windows": [
@@ -82,6 +83,7 @@ export const CHANGE_FLAGS = {
     "tests/conformance/**",
     // The bridge's test preloads (tests/setup-node.ts and what it imports).
     "tests/*.ts",
+    "tests/source-guards/patched-dependencies.ts",
   ],
 } as const satisfies Record<string, readonly string[]>;
 

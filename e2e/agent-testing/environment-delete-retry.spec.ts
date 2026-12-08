@@ -172,8 +172,8 @@ test("a delete started from the row fails on a surviving terminal, survives relo
     await expect(row).toContainText(failed!.deletionError!);
     await expect(row.locator(".animate-spin")).toHaveCount(0);
     await page.setViewportSize({ width: 1280, height: 900 });
-    // The startup tool check blurs the window; wait it out for a readable picture.
-    await expect(page.getByText("Checking CLI tools installation...", { exact: true })).toBeHidden({
+    // Let the startup checks (a title-bar status) finish for a settled picture.
+    await expect(page.getByTestId("title-bar-startup-status")).toBeHidden({
       timeout: 30_000,
     });
     await fs.mkdir(path.join(process.cwd(), "output/visual-previews"), { recursive: true });

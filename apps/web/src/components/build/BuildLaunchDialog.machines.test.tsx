@@ -302,6 +302,35 @@ describe("BuildLaunchDialog machine choice", () => {
     expect(machineSelect().textContent).not.toContain("Builder");
   });
 
+  test("holds the window machine's container default until Docker answers", () => {
+    const onConfirm = mock((_selection: BuildLaunchSelection) => undefined);
+    const launch = (ready: boolean) => (
+      <DockerAvailabilityProvider available={ready} ready={ready}>
+        <BuildLaunchDialog
+          open
+          onOpenChange={() => undefined}
+          catalog={catalog}
+          defaultAgent="claude"
+          defaultEnvironmentType="containerized"
+          machines={[own]}
+          onConfirm={onConfirm}
+        />
+      </DockerAvailabilityProvider>
+    );
+    const view = renderInAppCommandScope(launch(false));
+    const container = () =>
+      within(environmentGroup()).getByRole("radio", { name: /^Container/ }) as HTMLInputElement;
+    expect(container().checked).toBe(true);
+    expect(screen.getByText("Docker is still being checked")).toBeTruthy();
+    start();
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    view.rerender(launch(true));
+    expect(container().checked).toBe(true);
+    start();
+    expect(onConfirm.mock.calls[0]?.[0].environmentType).toBe("containerized");
+  });
+
   test("holds Container while the picked machine's Docker check is pending", async () => {
     const props = {
       open: true,

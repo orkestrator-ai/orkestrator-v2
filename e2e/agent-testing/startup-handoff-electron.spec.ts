@@ -340,7 +340,10 @@ for (const mode of ["start failure", "exit after ready"] as const) {
       running.process().stderr?.on("data", (chunk: Buffer) => {
         stderr = (stderr + chunk.toString()).slice(-32_768);
       });
-      await expect(page.getByRole("heading", { name: "Starting Orkestrator…" })).toBeVisible();
+      // The static frame is the starting screen (UI-performance item 2002).
+      await expect(page.locator("[data-startup-frame]").getByRole("status")).toHaveText(
+        "Starting…",
+      );
       // Pause the first quit in this disposable app to inspect the real
       // failure screen after the supervised reporter has logged.
       await running.evaluate(({ app, BrowserWindow }) => {

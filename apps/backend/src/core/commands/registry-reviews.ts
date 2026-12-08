@@ -1,6 +1,7 @@
 import {
   controlReviewValidation,
   readReviewValidationOutput,
+  readReviewValidationTests,
 } from "../review/validation-service.js";
 import type { CommandRegistrar, RegistryDependencies } from "./registry-types.js";
 import type { RendererWorkflowRecord } from "./terminal.js";
@@ -17,6 +18,7 @@ import {
   getMultiReviewStepTranscriptCommand,
   getMultiReviewWorkflowCommand,
   getReviewValidationOutputCommand,
+  getReviewValidationTestsCommand,
   listMultiReviewWorkflowsCommand,
   pauseMultiReviewStepCommand,
   previewMultiReviewCodeRewindCommand,
@@ -108,6 +110,14 @@ export function registerReviewWorkflowCommands(
       "run-now",
       context,
       { resultId: asNonBlankString(resultId, "resultId") },
+    ),
+  );
+  register(getReviewValidationTestsCommand, ({ environmentId, runId, resultId }, context) =>
+    readReviewValidationTests(
+      asNonBlankString(environmentId, "environmentId"),
+      asNonBlankString(runId, "runId"),
+      asNonBlankString(resultId, "resultId"),
+      context,
     ),
   );
   register(getReviewValidationOutputCommand, ({ environmentId, runId, resultId, known }, context) =>

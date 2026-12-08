@@ -136,6 +136,10 @@ in each page; nothing is added to the application.
   without extending the measured duration. For a view that renders synchronously the duration
   is the result; for a lazy one it is the loading state's paint, which is why
   the mutation timing is the primary figure.
+- **Long tasks:** a separate observer counts main-thread long tasks and sums
+  their durations during each beside-a-stream typing batch, from before the
+  composer click through the last measured key. The batch still has to pass
+  the visible-stream checks to enter the report.
 
 `e2e/agent-testing/interaction-timing-reducer.ts` groups the samples by
 interaction and use and reports the median (the mean of the middle pair for
@@ -228,6 +232,9 @@ and the timing harness.
   occurrence, milliseconds); `eventTiming`: Event Timing per sample;
 - `streamCoveredTyping`: per run, whether the agent was still streaming for
   the whole beside-a-stream typing window;
+- `streamTypingLongTasks`: per run, the long-task count and total duration in
+  milliseconds for a confirmed streaming typing batch, or `null` when no
+  such batch was measured;
 - `environmentSwitch` (environment-switch mode only): the per-switch
   measurements, their summary, the heap readings by environments visited and
   the inactive-path result;

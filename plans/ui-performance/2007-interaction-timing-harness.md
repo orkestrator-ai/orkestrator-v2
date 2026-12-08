@@ -8,7 +8,7 @@ depends_on: []
 blocked_by: ""
 owner: "build pipeline (ui-performance 2007)"
 branch: "ui-performance-timing-7b94644aabc7-r1"
-pr: "#2690"
+pr: "#2690, #2717"
 updated: 2026-12-08
 ---
 
@@ -95,7 +95,8 @@ review preparation runs `mise run test`.
 
 - Record the implementing PR here and in the index when the pipeline opens it.
   Recorded 2026-12-08: the harness merged to `main` in #2690 (`6c02b8454`),
-  so the item is done.
+  and #2717 (`28c63aaa9`) fixed the shared timing probe to retain completed
+  frame observations when confirmation runs late. The item is done.
 
 - 2026-12-07: built as `mise run timing:interactions`
   (`apps/desktop/scripts/timing-interactions.ts`,

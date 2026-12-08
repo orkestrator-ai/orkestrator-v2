@@ -8,9 +8,7 @@
         "pressAtSinceReloadMs": 6406,
         "hoverToTabsMs": 277,
         "pressToTabsMs": 123,
-        "readsBeforeHover": [
-          "get_system_usage"
-        ],
+        "readsBeforeHover": ["get_system_usage"],
         "readsHoverToPress": [],
         "readsPressToTabs": [
           "save_session_buffer",
@@ -115,9 +113,7 @@
         "pressAtSinceReloadMs": 6444,
         "hoverToTabsMs": 285,
         "pressToTabsMs": 129,
-        "readsBeforeHover": [
-          "get_system_usage"
-        ],
+        "readsBeforeHover": ["get_system_usage"],
         "readsHoverToPress": [],
         "readsPressToTabs": [
           "save_session_buffer",
@@ -209,12 +205,8 @@
         "pressAtSinceReloadMs": 27425,
         "hoverToTabsMs": 302,
         "pressToTabsMs": 145,
-        "readsBeforeHover": [
-          "get_system_usage"
-        ],
-        "readsHoverToPress": [
-          "get_pane_layout"
-        ],
+        "readsBeforeHover": ["get_system_usage"],
+        "readsHoverToPress": ["get_pane_layout"],
         "readsPressToTabs": [
           "save_session_buffer",
           "read_local_file",
@@ -266,9 +258,7 @@
           "list_native_agent_session_activity",
           "delete_compose_draft"
         ],
-        "readsHoverToPress": [
-          "get_pane_layout"
-        ],
+        "readsHoverToPress": ["get_pane_layout"],
         "readsPressToTabs": [
           "save_session_buffer",
           "read_local_file",

@@ -7,7 +7,20 @@ import { afterAll, afterEach, expect, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { memo, useState, type ComponentProps } from "react";
 import type { AgentModel, AgentModelRef } from "@orkestrator/protocol/native-agent";
+import * as realSortable from "@dnd-kit/sortable";
 import * as realRows from "./AgentModelPickerRows";
+
+const realSortableSnapshot = { ...realSortable };
+const useRealSortable = realSortable.useSortable;
+const sortableRenders = new Map<string, number>();
+mock.module("@dnd-kit/sortable", () => ({
+  ...realSortableSnapshot,
+  useSortable: (args: Parameters<typeof useRealSortable>[0]) => {
+    const id = String(args.id);
+    sortableRenders.set(id, (sortableRenders.get(id) ?? 0) + 1);
+    return useRealSortable(args);
+  },
+}));
 
 const realRowsSnapshot = { ...realRows };
 const RealModelRow = realRows.ModelRow;
@@ -26,6 +39,7 @@ mock.module("./AgentModelPickerRows", () => ({
 
 afterAll(() => {
   mock.module("./AgentModelPickerRows", () => realRowsSnapshot);
+  mock.module("@dnd-kit/sortable", () => realSortableSnapshot);
 });
 
 const { AgentModelPicker } = await import("./AgentModelPicker");
@@ -40,6 +54,7 @@ const models: AgentModel[] = Array.from({ length: 6 }, (_, index) => ({
 afterEach(() => {
   cleanup();
   renders.clear();
+  sortableRenders.clear();
 });
 
 function Picker() {
@@ -97,4 +112,40 @@ test("narrowing the search re-renders none of the rows that stay", () => {
 
   expect(screen.queryByText("Model 6") === null).toBe(true);
   expect(renders.size).toBe(0);
+});
+
+test("refreshing one favorite only renders its sortable wrapper", () => {
+  const favorites = models.slice(0, 3).map(({ platform, id }) => ({ platform, modelId: id }));
+  const picker = (catalog: AgentModel[], order = favorites) => (
+    <AgentModelPicker
+      models={catalog}
+      selectedModelId="model-1"
+      selectedModelLabel="Model 1"
+      selectedPlatform="codex"
+      onModelChange={() => {}}
+      reasoningOptions={[]}
+      favorites={order.map((favorite) => ({ ...favorite }))}
+      onReorderFavorites={() => {}}
+    />
+  );
+  const view = render(picker(models));
+  openPicker();
+  expect([...sortableRenders.keys()]).toEqual(["codex:model-1", "codex:model-2", "codex:model-3"]);
+  sortableRenders.clear();
+
+  const refreshed = models.map((model) =>
+    model.id === "model-2" ? { ...model, label: "Updated Model 2" } : { ...model },
+  );
+  view.rerender(picker(refreshed));
+
+  expect(screen.getByText("Updated Model 2")).toBeTruthy();
+  expect(Object.fromEntries(sortableRenders)).toEqual({ "codex:model-2": 1 });
+
+  view.rerender(picker(refreshed, favorites.toReversed()));
+  expect(
+    screen
+      .getAllByRole("menuitemradio")
+      .slice(0, 3)
+      .map((row) => row.textContent),
+  ).toEqual(["Model 3Codex", "Updated Model 2Codex", "Model 1Codex"]);
 });

@@ -4,7 +4,7 @@
  * every streamed chunk with fresh inline handlers; that re-renders no row.
  * Rows are counted through a wrapper that uses the real row's comparison.
  */
-import { afterAll, afterEach, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, expect, mock, setSystemTime, spyOn, test } from "bun:test";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { memo, type ComponentProps } from "react";
 import * as realRow from "./NativeResumeSessionRow";
@@ -39,18 +39,23 @@ const sessions = ["one", "two", "three", "four"].map((title, index) => ({
 
 afterEach(() => {
   cleanup();
+  setSystemTime();
   renders.clear();
 });
 
-function dialog(onArchive?: (id: string, archived: boolean) => Promise<void>) {
+function dialog(
+  onArchive?: (id: string, archived: boolean) => Promise<void>,
+  onResume: (id: string) => void = () => {},
+  entries: realRow.ResumableSession[] = sessions,
+) {
   return (
     <NativeResumeSessionDialog
       open
       onOpenChange={() => {}}
       agentLabel="Test"
       // Inline, as a streaming chat tab passes them.
-      fetchSessions={() => Promise.resolve(sessions.map((session) => ({ ...session })))}
-      onResume={() => {}}
+      fetchSessions={() => Promise.resolve(entries.map((session) => ({ ...session })))}
+      onResume={(id) => onResume(id)}
       onArchive={onArchive ? (id, archived) => onArchive(id, archived) : undefined}
     />
   );
@@ -66,6 +71,66 @@ test("a parent re-render with fresh handlers re-renders no row", async () => {
   view.rerender(dialog(onArchive));
 
   expect(renders.size).toBe(0);
+});
+
+test("a row that skipped rendering still calls the latest resume handler", async () => {
+  const first = mock((_id: string) => {});
+  const latest = mock((_id: string) => {});
+  const view = render(dialog(undefined, first));
+  expect(await screen.findByText("Session four")).toBeTruthy();
+  renders.clear();
+
+  view.rerender(dialog(undefined, latest));
+  expect(renders.size).toBe(0);
+  fireEvent.click(screen.getByRole("button", { name: /Session four/ }));
+  expect(latest).toHaveBeenCalledWith("session-3");
+  expect(first).not.toHaveBeenCalled();
+});
+
+const NOW = Date.parse("2026-12-08T10:00:35Z");
+
+test("the age advances while the open dialog's row body stays memoised", async () => {
+  setSystemTime(NOW);
+  const intervals = spyOn(globalThis, "setInterval");
+  try {
+    await act(async () => {
+      render(dialog(undefined, undefined, [{ id: "recent", activityAt: NOW - 5_000 }]));
+    });
+    expect(screen.getByText("just now")).toBeTruthy();
+    renders.clear();
+
+    const tick = intervals.mock.calls.find(([, delay]) => delay === 60_000)?.[0];
+    if (typeof tick !== "function") throw new Error("The dialog did not subscribe to the clock");
+    act(() => {
+      setSystemTime(NOW + 60_000);
+      tick();
+    });
+
+    expect(screen.getByText("1m ago")).toBeTruthy();
+    expect(renders.size).toBe(0);
+  } finally {
+    intervals.mockRestore();
+  }
+});
+
+test("the same row updates its age when only the Date timestamp changes", () => {
+  setSystemTime(NOW);
+  const onChoose = () => {};
+  const item = (activityAt: Date) => (
+    <RealRow
+      session={{ id: "same-session", activityAt }}
+      busy={false}
+      archivable={false}
+      onChoose={onChoose}
+      onToggleArchived={onChoose}
+    />
+  );
+  const view = render(item(new Date(NOW)));
+  expect(screen.getByText("just now")).toBeTruthy();
+
+  view.rerender(item(new Date(NOW - 3 * 60_000)));
+
+  expect(screen.getByText("3m ago")).toBeTruthy();
 });
 
 test("archiving one session re-renders only its row", async () => {

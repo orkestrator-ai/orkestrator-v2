@@ -141,9 +141,9 @@ Interaction timing (`mise run timing:interactions`, five runs,
 | Type in the composer, idle | 3.3 | 16.7 | 26.8 | 48.9 |
 | Type in the composer beside a streaming turn | 15.1 | 16.6 | 17.0 | 20.1 |
 
-The agent streamed through every batch. That harness records no long tasks;
-its Event Timing entries for the streaming batch show at most 5.1 ms of input
-delay.
+The agent streamed through every batch. Event Timing entries for this run
+show at most 5.1 ms of input delay. The matched long-task measurement is
+recorded below.
 
 ### Decision
 
@@ -221,8 +221,10 @@ of models per platform. In the timing harness the board opened in 26.5–29.8
 ms at the median and the files panel in 87 ms, neither a long task; nothing
 here measured a list render as one.
 
-No pixel changes: the row markup moved unchanged, so no screenshot was
-taken.
+The resume-session age label subscribes to the shared minute clock while
+the row body stays memoised. Fresh non-JSON objects compare by identity.
+The sortable favourites keep the same ordered IDs and sensor options
+across catalogue refreshes, so drag context updates only when needed.
 
 ### After
 
@@ -244,6 +246,24 @@ Interaction timing on `6e21acf34`
 | --- | ---: | ---: | ---: | ---: |
 | Type in the composer, idle | 5.3 | 16.2 | 20.0 | 20.2 |
 | Type in the composer beside a streaming turn | 15.0 | 16.7 | 19.2 | 19.4 |
+
+### Streaming typing long tasks
+
+On 2026-12-08, the same headless Chromium harness repeated five batches
+of 20 keys on each pinned revision. Both checkouts had only the same
+measurement patch, which adds a browser Long Task Timing observer around
+the typing batch. Every batch had visible stream progress and completed
+without errors. Task counts and durations below are from those same
+batches.
+
+| Revision | One-minute load, start → end | Typing p95, ms | Long tasks across five batches | Total long-task duration, ms |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline `8bbb014b2` | 17.3 → 14.1 | 17.1 | 0 | 0 |
+| Implementation `6e21acf34` | 13.9 → 10.6 | 17.1 | 0 | 0 |
+
+Reports in `output/interaction-timing/` are
+`2026-12-08T11-12-26-670Z-normal-f3d45d8a.json` (baseline) and
+`2026-12-08T11-14-42-045Z-normal-977cfa37.json` (implementation).
 
 ### Boxes
 

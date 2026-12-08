@@ -8,6 +8,7 @@
  */
 import { memo } from "react";
 import { Archive, ArchiveRestore, Clock, Loader2, MessageSquare } from "lucide-react";
+import { useMinuteClock } from "@/hooks/useMinuteClock";
 import { formatRelativeTime } from "@/lib/format-relative-time";
 import { rowPropsEqual } from "@/lib/row-props-equal";
 import { cn } from "@/lib/utils";
@@ -48,6 +49,13 @@ interface ResumeSessionRowProps {
   onToggleArchived: (session: ResumableSession) => void;
 }
 
+function SessionAge({ activityAt }: Pick<ResumableSession, "activityAt">) {
+  // Subscribe here so the clock only refreshes the label. Format against the
+  // current wall time, since the shared clock's snapshot is rounded down.
+  useMinuteClock();
+  return <span>{formatRelativeTime(activityAt)}</span>;
+}
+
 export const ResumeSessionRow = memo(function ResumeSessionRow({
   session,
   busy,
@@ -83,7 +91,7 @@ export const ResumeSessionRow = memo(function ResumeSessionRow({
             )}
             <div className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
               <Clock className="h-3 w-3" />
-              <span>{formatRelativeTime(session.activityAt)}</span>
+              <SessionAge activityAt={session.activityAt} />
               {session.detail && (
                 <>
                   <span className="opacity-60">·</span>

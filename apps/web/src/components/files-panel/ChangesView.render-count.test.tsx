@@ -143,6 +143,36 @@ describe("changes list rows", () => {
     );
   });
 
+  test("an optional action uses the latest handler and follows its presence in the menu", () => {
+    const first = mock((_path: string) => {});
+    const latest = mock((_path: string) => {});
+    const content = (onRevert?: (path: string) => void) => (
+      <TerminalProvider>
+        <ChangesView environmentId="env-1" onRevert={onRevert} />
+      </TerminalProvider>
+    );
+    appCommandStore(changeProjectionStore).getState().applyProjection(projection(7));
+    const view = renderInAppCommandScope(content(first));
+    const openMenu = () => fireEvent.contextMenu(screen.getByTitle("src/a.ts"));
+    renders.clear();
+
+    view.rerender(content(latest));
+    expect(renders.size).toBe(0);
+    openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: /Revert/ }));
+    expect(latest).toHaveBeenCalledWith("src/a.ts");
+    expect(first).not.toHaveBeenCalled();
+
+    view.rerender(content());
+    openMenu();
+    expect(screen.getByRole("menuitem", { name: /Copy/ })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: /Revert/ }) === null).toBe(true);
+
+    view.rerender(content(first));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Revert/ }));
+    expect(first).toHaveBeenCalledWith("src/a.ts");
+  });
+
   test("a git-status refresh re-renders only the changed file", () => {
     const changes = (changedPath?: string): GitFileChange[] =>
       PATHS.map((path) => ({

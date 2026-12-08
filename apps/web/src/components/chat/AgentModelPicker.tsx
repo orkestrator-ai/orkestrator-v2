@@ -144,6 +144,16 @@ interface AgentModelPickerProps {
 const VISIBLE_MODEL_ROWS = 5;
 export const FAVORITE_LONG_PRESS_MS = 400;
 const FAVORITE_DRAG_TOLERANCE_PX = 8;
+const FAVORITE_TOUCH_SENSOR = {
+  activationConstraint: {
+    delay: FAVORITE_LONG_PRESS_MS,
+    tolerance: FAVORITE_DRAG_TOLERANCE_PX,
+  },
+};
+const FAVORITE_POINTER_SENSOR = {
+  activationConstraint: { distance: FAVORITE_DRAG_TOLERANCE_PX },
+};
+const FAVORITE_KEYBOARD_SENSOR = { coordinateGetter: sortableKeyboardCoordinates };
 const REASONING_EFFORT_RANK: ReadonlyMap<string, number> = new Map([
   ["default", 0],
   ["__inherit__", 0],
@@ -328,15 +338,19 @@ function SortableFavoriteItems({
 }) {
   const suppressSelectRef = useRef(false);
   const sensors = useSensors(
-    useSensor(PointerSensor, {
-      activationConstraint: isMobile
-        ? { delay: FAVORITE_LONG_PRESS_MS, tolerance: FAVORITE_DRAG_TOLERANCE_PX }
-        : { distance: FAVORITE_DRAG_TOLERANCE_PX },
-    }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+    useSensor(PointerSensor, isMobile ? FAVORITE_TOUCH_SENSOR : FAVORITE_POINTER_SENSOR),
+    useSensor(KeyboardSensor, FAVORITE_KEYBOARD_SENSOR),
   );
   const favoriteKeys = new Set(favorites.map(favoriteModelKey));
-  const itemIds = models.map(modelRowKey);
+  const [itemIds, setItemIds] = useState(() => models.map(modelRowKey));
+  // The sortable context uses the array identity. Update it only when
+  // membership or order changes, even if the catalog supplies fresh objects.
+  if (
+    itemIds.length !== models.length ||
+    models.some((model, index) => modelRowKey(model) !== itemIds[index])
+  ) {
+    setItemIds(models.map(modelRowKey));
+  }
   const clearSuppressSelect = () => {
     window.setTimeout(() => {
       suppressSelectRef.current = false;

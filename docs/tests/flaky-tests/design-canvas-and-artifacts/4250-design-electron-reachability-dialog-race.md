@@ -80,29 +80,29 @@ Not changed. The probe-off default for Electron specs (`electronSpecEnvironment`
 
 ## Resolution (2026-12-08)
 
-- **Root cause:** the boot-time host reachability probe. On a host whose
+- **Reachability dialog race:** the boot-time host reachability probe can open
+  a modal during the journey. On a host whose
   firewall drops Docker's traffic to the backend it opens the "Docker
   containers can't reach Orkestrator" modal about 5.6 s after start, during
   whichever journey step is running; while it is open it hides the window
   from role queries, and `dismissStartupDialogs` closes it through a locator
-  handler that races that step. That fits every journey-step failure recorded
-  here (the zoom button timeout, the click on a closing target behind the
-  dialog overlay, the assertion failures), each at a different step.
+  handler that races that step. This explains the observed race with the
+  closing dialog. The 2026-11-06 title timeout remains unexplained because
+  the run did not record whether the modal opened.
 - **Fix:** `60c065c36` (to-do 7470 task 1) launches every Electron spec with
   `ORKESTRATOR_HOST_REACHABILITY_CHECK=off` (`electronSpecEnvironment`,
   enforced by `tests/unit/electron-spec-environment.test.ts`), so the probe
   and its modal never run during the journey.
-- **Reproduced:** no. Turning the probe back on here would create its Docker
-  probe network on a daemon other sessions share, and leaked probe networks
-  are why the probe is off (#2024, 7041); the 2026-11-06 table above also shows
-  the probe's modal was never recorded opening during a failing run. This is
-  the weaker evidence: the condition this case set ("open until repeated
-  probe-off runs pass") is now met.
+- **Reproduction:** the sweep kept the probe off on the shared Docker daemon
+  because of past probe-network leaks (#2024, 7041). The post-change passes
+  satisfy this case's closing condition for the dialog race.
 - **Stress:** `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=flaky-sweep-design-electron mise run test:logged -- --name design-electron-x5 -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts design-canvas-electron.spec.ts --repeat-each=5 --retries=0`
   on Linux (omarchy-hp, 12 cores, no display): exit 0 in
   224.6 s; its `results.json` reports 5 expected, 0 unexpected, 0 flaky, with
-  journeys of 53.6, 40.4, 38.7, 42.3 and 44.2 s. With the 48 s pass on 2026-11-09 that is 6 of 6 probe-off
-  runs.
+  journeys of 53.6, 40.4, 38.7, 42.3 and 44.2 s. These five stress
+  passes and the 48 s pass on 2026-11-09 make six passes since the
+  probe-off default. The earlier probe-off run on 2026-11-06 failed
+  during cleanup, as tracked in [1131](1131-design-electron-graceful-quit-deadline.md).
 
 ## Validation evidence (2026-12-08)
 

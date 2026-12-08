@@ -1,4 +1,4 @@
-import { spawnSync, type ChildProcess } from "node:child_process";
+import { execFile, spawnSync, type ChildProcess } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 
 /** Preserve the journey failure and every cleanup failure, while attempting all cleanups. */
@@ -53,16 +53,20 @@ const MAX_SURVIVOR_ROWS = 20;
  * quit). A negative id stands for its whole group. Only the executable name is
  * read, never the arguments, which can carry tokens.
  */
-export function describeSurvivors(pids: number[]): string {
+export async function describeSurvivors(pids: number[]): Promise<string> {
   if (process.platform === "win32") return "process table not read on Windows";
-  const result = spawnSync("ps", ["-axo", "pid=,ppid=,pgid=,stat=,comm="], {
-    encoding: "utf8",
-    timeout: 5_000,
+  const stdout = await new Promise<string | undefined>((resolve) => {
+    execFile(
+      "ps",
+      ["-axo", "pid=,ppid=,pgid=,stat=,comm="],
+      { encoding: "utf8", timeout: 500, maxBuffer: 1024 * 1024, killSignal: "SIGKILL" },
+      (error, output) => resolve(error ? undefined : output),
+    );
   });
-  if (result.status !== 0) return "process table unavailable";
+  if (stdout === undefined) return "process table unavailable";
   const owned = new Set(pids.filter((pid) => pid > 0));
   const groups = new Set(pids.filter((pid) => pid < 0).map((pid) => -pid));
-  const rows = result.stdout
+  const rows = stdout
     .split("\n")
     .map((line) => line.trim().split(/\s+/))
     .filter(
@@ -88,10 +92,15 @@ export async function waitForExit(pids: number[], timeoutMs: number): Promise<bo
 
 export async function waitForStopped(pids: number[], timeoutMs: number): Promise<void> {
   if (!(await waitForExit(pids, timeoutMs))) {
-    throw new Error(
-      `Owned processes did not exit (pid ppid stat executable: ${describeSurvivors(pids)})`,
-    );
+    throw await ownedProcessTimeout(pids);
   }
+}
+
+export async function ownedProcessTimeout(pids: number[]): Promise<Error> {
+  const survivors = await describeSurvivors(pids).catch(() => "process table unavailable");
+  return new Error(
+    `Owned processes did not exit (pid ppid stat executable: ${survivors}). Waited for IDs: ${pids.join(", ")}`,
+  );
 }
 
 export function signalProcess(pid: number, signal: NodeJS.Signals): void {

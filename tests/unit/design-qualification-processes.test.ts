@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 import {
   closeElectron,
+  closeElectronWithin,
   electronProcessTree,
 } from "../../e2e/agent-testing/design-electron-cleanup";
 import { startOwnedPreview } from "../../e2e/perf/preview-server";
@@ -31,6 +32,27 @@ function processTableResult(stdout: string, status: number | null = 0) {
   };
 }
 
+type SurvivorTableCallback = (error: Error | null, stdout: string, stderr: string) => void;
+
+function spyOnSurvivorTable() {
+  const commands: {
+    execFile(
+      command: string,
+      args: string[],
+      options: childProcesses.ExecFileOptionsWithStringEncoding,
+      callback: SurvivorTableCallback,
+    ): childProcesses.ChildProcess;
+  } = childProcesses;
+  return spyOn(commands, "execFile");
+}
+
+function mockSurvivorTable(stdout: string) {
+  return spyOnSurvivorTable().mockImplementation((_file, _args, _options, callback) => {
+    callback(null, stdout, "");
+    return new childProcesses.ChildProcess();
+  });
+}
+
 describe.skipIf(process.platform === "win32")("shutdown process-table diagnostics", () => {
   test("reports the living group member even when zombies occupy the first 20 rows", async () => {
     const group = fakePid(1);
@@ -39,33 +61,33 @@ describe.skipIf(process.platform === "win32")("shutdown process-table diagnostic
       { length: 21 },
       (_, i) => `${fakePid(i + 3)} 1 ${group} Z dead-helper`,
     );
-    const table = spyOn(childProcesses, "spawnSync")
-      .mockReturnValueOnce(processTableResult(`${group} Z\n${group} S`))
-      .mockReturnValue(
-        processTableResult([...zombieRows, `${live} 1 ${group} S live-helper`].join("\n")),
-      );
+    const liveness = spyOn(childProcesses, "spawnSync").mockReturnValue(
+      processTableResult(`${group} Z\n${group} S`),
+    );
+    const table = mockSurvivorTable([...zombieRows, `${live} 1 ${group} S live-helper`].join("\n"));
     try {
       await expect(waitForStopped([-group], 0)).rejects.toThrow(
         `Owned processes did not exit (pid ppid stat executable: ${live} 1 S live-helper)`,
       );
-      expect(describeSurvivors([fakePid(3)])).toBe(`${fakePid(3)} 1 Z dead-helper`);
+      expect(await describeSurvivors([fakePid(3)])).toBe(`${fakePid(3)} 1 Z dead-helper`);
     } finally {
+      liveness.mockRestore();
       table.mockRestore();
     }
   });
 
-  test("bounds the survivor list and counts only omitted matching rows", () => {
+  test("bounds the survivor list and counts only omitted matching rows", async () => {
     const group = fakePid(1);
     const rows = Array.from({ length: 22 }, (_, i) => `${fakePid(i + 2)} 1 ${group} S helper-${i}`);
-    const table = spyOn(childProcesses, "spawnSync").mockReturnValue(
-      processTableResult([...rows, `${fakePid(24)} 1 ${fakePid(25)} S unrelated`].join("\n")),
+    const table = mockSurvivorTable(
+      [...rows, `${fakePid(24)} 1 ${fakePid(25)} S unrelated`].join("\n"),
     );
     try {
-      expect(describeSurvivors([-group]).split("; ")).toEqual([
+      expect((await describeSurvivors([-group])).split("; ")).toEqual([
         ...rows.slice(0, 20).map((row) => row.replace(` ${group}`, "")),
         "and 2 more",
       ]);
-      expect(describeSurvivors([-fakePid(26)])).toBe("none found in the process table");
+      expect(await describeSurvivors([-fakePid(26)])).toBe("none found in the process table");
     } finally {
       table.mockRestore();
     }
@@ -77,6 +99,7 @@ describe.skipIf(process.platform === "win32")("shutdown process-table diagnostic
     const table = spyOn(childProcesses, "spawnSync").mockReturnValue(
       processTableResult(`${pid} S`),
     );
+    const survivors = mockSurvivorTable("");
     const kill = spyOn(process, "kill").mockImplementation((target, signal) => {
       if (target === -pid && signal === "SIGKILL") table.mockReturnValue(processTableResult(""));
       if (target === pid && signal === 0) {
@@ -95,18 +118,17 @@ describe.skipIf(process.platform === "win32")("shutdown process-table diagnostic
       expect(
         table.mock.calls.every(([, args]) => Array.isArray(args) && args.includes("pgid=,stat=")),
       ).toBe(true);
+      expect(survivors).not.toHaveBeenCalled();
     } finally {
       kill.mockRestore();
       table.mockRestore();
+      survivors.mockRestore();
     }
   });
 
-  test("preserves the shutdown timeout and finishes cleanup if the diagnostic command fails", async () => {
+  test("escalates while a slow diagnostic is pending and preserves the shutdown timeout", async () => {
     const pid = fakePid(1);
-    const table = spyOn(childProcesses, "spawnSync").mockReturnValue({
-      ...processTableResult("", null),
-      error: Object.assign(new Error("ps timed out"), { code: "ETIMEDOUT" }),
-    });
+    const table = spyOnSurvivorTable().mockImplementation(() => new childProcesses.ChildProcess());
     let live = true;
     const events: string[] = [];
     const kill = spyOn(process, "kill").mockImplementation((target, signal) => {
@@ -116,21 +138,57 @@ describe.skipIf(process.platform === "win32")("shutdown process-table diagnostic
       if (typeof signal === "string") events.push(signal);
       return true;
     });
+    const app = {
+      evaluate: async () => {},
+      close: async () => {
+        events.push("close");
+      },
+    } as unknown as Parameters<typeof closeElectron>[0];
+    const closing = closeElectron(app, [pid], 0).catch((error: unknown) => error);
     try {
-      const app = {
-        evaluate: async () => {},
-        close: async () => {
-          events.push("close");
-        },
-      } as unknown as Parameters<typeof closeElectron>[0];
-      await expect(closeElectron(app, [pid], 0)).rejects.toThrow(
-        "Owned processes did not exit (pid ppid stat executable: process table unavailable)",
-      );
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(events).toEqual(["SIGTERM", "SIGKILL"]);
       expect(table).toHaveBeenCalledTimes(1);
+      expect(table.mock.calls[0]?.[2]).toMatchObject({ timeout: 500, killSignal: "SIGKILL" });
+      const completeSnapshot = table.mock.calls[0]![3];
+      completeSnapshot(Object.assign(new Error("ps timed out"), { code: "ETIMEDOUT" }), "", "");
+      expect(await closing).toMatchObject({
+        message: `Owned processes did not exit (pid ppid stat executable: process table unavailable). Waited for IDs: ${pid}`,
+      });
       expect(events).toEqual(["SIGTERM", "SIGKILL", "close"]);
     } finally {
+      table.mock.calls[0]?.[3](null, "", "");
+      await closing;
       kill.mockRestore();
       table.mockRestore();
+    }
+  });
+
+  test("a settled close allows a live helper to exit without signals or survivor diagnostics", async () => {
+    const root = fakePid(1);
+    const helper = fakePid(2);
+    const tree = spyOn(childProcesses, "spawnSync").mockReturnValue(
+      processTableResult(`${root} 1\n${helper} ${root}`),
+    );
+    const survivors = mockSurvivorTable("");
+    let helperProbes = 0;
+    const kill = spyOn(process, "kill").mockImplementation((pid, signal) => {
+      expect(signal).toBe(0);
+      if (pid === helper && ++helperProbes === 1) return true;
+      throw Object.assign(new Error("process gone"), { code: "ESRCH" });
+    });
+    try {
+      const app = {
+        close: async () => {},
+        process: () => Object.assign(new childProcesses.ChildProcess(), { pid: root }),
+      };
+      await expect(closeElectronWithin(app)).resolves.toBe("closed");
+      expect(helperProbes).toBeGreaterThan(1);
+      expect(survivors).not.toHaveBeenCalled();
+    } finally {
+      kill.mockRestore();
+      survivors.mockRestore();
+      tree.mockRestore();
     }
   });
 });
@@ -372,12 +430,10 @@ describe("design qualification process ownership", () => {
       expect(failure).toBeInstanceOf(Error);
       const message = (failure as Error).message;
       expect(message).toContain("Owned processes did not exit");
-      // The message names the survivor (flake 1131 never recorded which one),
-      // by pid and executable, without its arguments.
-      if (process.platform !== "win32") {
-        expect(message).toMatch(new RegExp(`\\b${descendant} \\d+ \\S+ \\S`));
-        expect(message).not.toContain("setInterval");
-      }
+      // The helper can exit before ps reads the table. Its watched PID
+      // still appears in the error and its command-line arguments stay private.
+      expect(message).toMatch(new RegExp(`Waited for IDs: (?:\\d+, )*${descendant}\\b`));
+      expect(message).not.toContain("setInterval");
       expect(owned.some(processAlive)).toBe(false);
       await f.cleanup();
     } finally {

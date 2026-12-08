@@ -50,14 +50,13 @@ Not changed. The 30 s `waitForStopped` after `app.quit()` is a deliberate qualif
 
 ## Sweep note (2026-12-08): survivors now named, still open
 
-- **Diagnostic added:** `waitForStopped` (`e2e/process-cleanup.ts`) now
-  names the owned processes still alive when it gives up:
-  `Owned processes did not exit (pid ppid stat executable: …)`, one row per
-  survivor, members of an owned group included, at most 20 rows. It reads only
-  the executable name, never the arguments, which can carry tokens.
-  `tests/unit/design-qualification-processes.test.ts` checks that the message
-  names a surviving descendant without its arguments. This is the capture
-  this case's next step asked for; the 30 s bound is unchanged.
+- **Diagnostic added:** Shutdown timeout errors report the process IDs the wait
+  checked and up to 20 matching rows from a brief, asynchronous process-table
+  snapshot. Each row includes PID, parent PID, state and executable name.
+  Electron starts forced cleanup immediately, so a process that exits before
+  the snapshot is available may appear only in the watched IDs.
+  `tests/unit/design-qualification-processes.test.ts` covers both the survivor
+  rows and the fallback to watched IDs. Command-line arguments stay private.
 - **Runs:** `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=flaky-sweep-design-electron mise run test:logged -- --name design-electron-x5 -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts design-canvas-electron.spec.ts --repeat-each=5 --retries=0`
   on Linux (omarchy-hp, 12 cores, no display), at `922113751`: exit 0 in
   224.6 s; its `results.json` reports 5 expected, 0 unexpected, 0 flaky, with

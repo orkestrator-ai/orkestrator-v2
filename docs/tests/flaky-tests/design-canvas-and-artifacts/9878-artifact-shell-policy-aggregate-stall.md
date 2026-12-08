@@ -4,7 +4,7 @@
 - **Status:** open
 - **Date observed:** 2026-10-22
 - **Test:** `executable document policy in chromium > through the shell, every self-navigation, popup, form and redirect reaches the sink zero times`
-- **Owning file:** `apps/backend/src/core/transcript-artifacts/content-server.engines.test.ts`
+- **Owning file:** `apps/backend/src/core/transcript-artifacts/content-server.engines-chromium-3.test.ts`
 - **Original command:** `mise run test:logged -- --name recurring-full-suite -- mise run test`
 - **Worker configuration:** default aggregate workspace/root/bridges/protocol groups, bounded package workers.
 - **Failure:** test exceeded its 240000 ms timeout with a reported duration of 1015384.39 ms. Workspace no-progress watchdog fired after 300000 ms without output. Aggregate exited 1 after 1095.2 seconds; root independently stalled in the EnvironmentItem tooltip case ([9874](../web-ui/9874-environment-item-tooltip-aggregate-stall.md)). Complete backend counts were unavailable because the group was terminated.
@@ -35,7 +35,7 @@
 - **Owner:** the test now lives in
   `apps/backend/src/core/transcript-artifacts/content-server.engines-lane-3-test-support.ts`
   and runs from `content-server.engines-{chromium,firefox,webkit}-3.test.ts`
-  (`dc90609bf`); the stale report lists the old file as missing.
+  (`dc90609bf`). This Chromium observation is indexed under the Chromium lane-three owner.
 - **Check:** `mise run test:logged -- --name s9878 -- bun scripts/test-under-contention.ts --core 1 --burners 4 -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/transcript-artifacts/content-server.engines-chromium-3.test.ts -t "every self-navigation" --rerun-each=3`
   passed (exit 0, 106.8 s) on Linux at `922113751`. The stall was not
   reproduced, so there is no root cause to fix and the case stays open.

@@ -7,6 +7,7 @@ import type { SerializeAddon } from "@xterm/addon-serialize";
 import type { WebLinksAddon } from "@xterm/addon-web-links";
 import { DEFAULT_TERMINAL_APPEARANCE, DEFAULT_TERMINAL_SCROLLBACK } from "@/constants/terminal";
 import type { CreateXtermTerminal } from "@/lib/terminal-xterm";
+import { createTerminalResumeSlot, type TerminalResumeSlot } from "@/lib/terminal-resume-cursor";
 import { getWindowScope } from "@/lib/node-scope/app-window-scope";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
@@ -40,6 +41,13 @@ export interface PersistentTerminalData {
   currentPaneId: string | null;
   /** Whether the terminal has been opened (attached to DOM) */
   isOpened: boolean;
+  /**
+   * Where this xterm's buffer stands in its session's output stream, so a
+   * remounted terminal re-attaches with a delta (`terminal-resume-cursor.ts`).
+   * Mutated in place, never through `set`: it changes with every frame and
+   * nothing renders from it. A recreated xterm gets a new, empty slot.
+   */
+  resumeSlot?: TerminalResumeSlot;
 }
 
 /**
@@ -247,6 +255,7 @@ export const useTerminalPortalStore = create<TerminalPortalState>((set, get) => 
       containerElement: null,
       currentPaneId: null,
       isOpened: false,
+      resumeSlot: createTerminalResumeSlot(),
     };
 
     set((state) => {
@@ -426,6 +435,8 @@ export const useTerminalPortalStore = create<TerminalPortalState>((set, get) => 
       containerElement: null, // Will be set when terminal is opened
       currentPaneId: existing.currentPaneId,
       isOpened: false, // Reset to false so it will be opened fresh
+      // The old buffer is gone, and with it any cursor into the stream.
+      resumeSlot: createTerminalResumeSlot(),
     };
 
     set((state) => {

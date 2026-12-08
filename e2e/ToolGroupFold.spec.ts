@@ -321,6 +321,49 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
   }
 }
 
+// Flake 0793. A row an upward scroll mounts above the viewport is placed at
+// Virtuoso's 320 px estimate and measured two frames later; Virtuoso keeps the
+// rows on screen in place only while its scroll direction is still "up", which
+// it used to drop 50 ms after the scroll. When those frames came later, the
+// text row measured about 230 px shorter with nothing compensating, and the
+// reader's 250 px wheel left them 19 px (phone: 40 px) from the end. Each wheel
+// here reaches rows not yet measured, and the frame after every scroll is
+// slow; before the patch 15 of 16 runs lost at least one of the six wheels.
+test("a reader scrolling up into unmeasured rows keeps their place across slow frames", async ({
+  page,
+}) => {
+  await page.goto("/streaming-transcript?long=1&fold=1");
+  await expect.poll(() => bottomGap(page)).toBeLessThanOrEqual(2);
+  const scroller = page.locator(scrollerSelector);
+  await scrollQuiet(scroller);
+  await scroller.evaluate((element) => {
+    let slowFramePending = false;
+    element.addEventListener("scroll", () => {
+      if (slowFramePending) return;
+      slowFramePending = true;
+      requestAnimationFrame(() => {
+        slowFramePending = false;
+        const until = performance.now() + 120;
+        while (performance.now() < until) {
+          // A loaded page: the next frames arrive after Virtuoso's 50 ms timer.
+        }
+      });
+    });
+  });
+  const box = (await scroller.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + 100);
+  const moved: number[] = [];
+  for (let wheel = 0; wheel < 6; wheel += 1) {
+    const before = await bottomGap(page);
+    await page.mouse.wheel(0, -250);
+    await expect.poll(() => bottomGap(page)).not.toBe(before);
+    await scrollQuiet(scroller);
+    moved.push((await bottomGap(page)) - before);
+  }
+  for (const distance of moved)
+    expect(distance, `wheel moves ${moved.join(", ")}`).toBeGreaterThan(200);
+});
+
 for (const reducedMotion of ["no-preference", "reduce"] as const) {
   test(`short and restored open groups have no mount animation with ${reducedMotion} motion`, async ({
     page,

@@ -151,6 +151,13 @@ export function createHostTestScheduler(
     workers: number;
     /** Elastic floor; null (older rows) means the full preferred size. */
     minWorkers: number | null;
+    /**
+     * 1 for a contention-tolerant job: work whose outcome does not depend on
+     * how busy the host is, so it need not wait for free CPU slots (see
+     * {@link TOLERANT_OVERSUBSCRIPTION}). 0 (and every older row) is
+     * contention-sensitive and waits for slots as before.
+     */
+    tolerant: number;
     memory: number;
     resources: string;
     state: string;
@@ -179,6 +186,8 @@ export function createHostTestScheduler(
       db.exec("ALTER TABLE jobs ADD COLUMN bypasses INTEGER NOT NULL DEFAULT 0");
     if (!columns.includes("pidBorn")) db.exec("ALTER TABLE jobs ADD COLUMN pidBorn TEXT");
     if (!columns.includes("minWorkers")) db.exec("ALTER TABLE jobs ADD COLUMN minWorkers INTEGER");
+    if (!columns.includes("tolerant"))
+      db.exec("ALTER TABLE jobs ADD COLUMN tolerant INTEGER NOT NULL DEFAULT 0");
   });
   const reap = () => {
     // Reading a pid's birth token costs a process spawn, so read each distinct
@@ -262,6 +271,16 @@ export function createHostTestScheduler(
   // A blocked job may be overtaken by a competing later job this many times.
   // After that it reserves the host until it fits, so backfill cannot starve it.
   const MAX_BYPASSES = 32;
+  // Contention-tolerant jobs (tests with no wall-clock budget that a busy host
+  // could break) do not wait for free CPU slots: they start at once, up to
+  // this multiple of the slot budget, and a slower run is the only cost. Two
+  // limits remain. Memory is not elastic, so it must fit as for every job.
+  // And while a contention-sensitive job runs, tolerant jobs take only the
+  // slots it left free, so the quiet host it waited for stays quiet.
+  // Sensitive jobs count tolerant ones like any other, so they still wait
+  // until the host has room; bypasses bound how long tolerant work can
+  // overtake them.
+  const TOLERANT_OVERSUBSCRIPTION = 2;
   const admit = () => {
     reap();
     while (true) {
@@ -280,13 +299,20 @@ export function createHostTestScheduler(
         (a, b) => served.get(a.owner)! - served.get(b.owner)! || a.sequence - b.sequence,
       );
       const budget = limits();
-      const freeWorkers = budget.workers - running.reduce((sum, job) => sum + job.workers, 0);
+      const usedWorkers = running.reduce((sum, job) => sum + job.workers, 0);
       const freeMemory = budget.memory - running.reduce((sum, job) => sum + job.memory, 0);
-      const starved = (job: Job) => freeWorkers < floor(job) || freeMemory < job.memory;
+      const sensitiveRunning = running.some((job) => !job.tolerant);
+      // Slots a job may still take: the budget for a sensitive job, or for a
+      // tolerant one while a sensitive job runs; otherwise the tolerant ceiling.
+      const freeWorkersFor = (job: Job) =>
+        (job.tolerant && !sensitiveRunning
+          ? budget.workers * TOLERANT_OVERSUBSCRIPTION
+          : budget.workers) - usedWorkers;
+      const starved = (job: Job) => freeWorkersFor(job) < floor(job) || freeMemory < job.memory;
       const grant = (candidate: Job) =>
         starved(candidate) || running.some((job) => conflicts(candidate, job))
           ? 0
-          : Math.min(candidate.workers, freeWorkers);
+          : Math.min(candidate.workers, freeWorkersFor(candidate));
       // Later jobs backfill around blocked ones. Overtaking only counts against
       // a blocked job when it competes: for capacity the blocked job is short
       // of, or for one of its exclusive resources. A job waiting on a lock that
@@ -350,6 +376,8 @@ export function createHostTestScheduler(
       memoryMiB: number;
       resources?: string[];
       cohort?: string;
+      /** Contention-tolerant: may start without free CPU slots (see admit). */
+      tolerant?: boolean;
     }) {
       const id = randomUUID();
       transaction(() => {
@@ -371,6 +399,7 @@ export function createHostTestScheduler(
           request.memoryMiB > budget.memory ||
           (request.resources ?? []).length > 64 ||
           (request.cohort !== undefined && !/^[a-f0-9-]{36}$/.test(request.cohort)) ||
+          (request.tolerant !== undefined && typeof request.tolerant !== "boolean") ||
           (request.resources ?? []).some((r) => !/^(\*|[a-zA-Z0-9:_-]{1,158}(?::\*)?)$/.test(r))
         )
           throw new Error("Validation resource request exceeds the host budget");
@@ -380,7 +409,7 @@ export function createHostTestScheduler(
           request.owner,
         );
         db.query(
-          "INSERT INTO jobs (id,owner,pid,pidBorn,workers,minWorkers,memory,resources,state,queued,cohort) VALUES (?,?,?,?,?,?,?,?,'queued',?,?)",
+          "INSERT INTO jobs (id,owner,pid,pidBorn,workers,minWorkers,memory,resources,state,queued,cohort,tolerant) VALUES (?,?,?,?,?,?,?,?,'queued',?,?,?)",
         ).run(
           id,
           request.owner,
@@ -392,6 +421,7 @@ export function createHostTestScheduler(
           JSON.stringify(request.resources ?? []),
           Date.now(),
           request.cohort ?? null,
+          request.tolerant ? 1 : 0,
         );
         admit();
       });
@@ -409,10 +439,19 @@ export function createHostTestScheduler(
         const usedMemory = running.reduce((sum, candidate) => sum + candidate.memory, 0);
         const blockers = running.filter((candidate) => conflicts(job, candidate));
         const blocker = blockers[0];
+        const sensitiveRunning = running.some((candidate) => !candidate.tolerant);
+        const ceiling =
+          job.tolerant && !sensitiveRunning
+            ? budget.workers * TOLERANT_OVERSUBSCRIPTION
+            : budget.workers;
         const reason = blocker
           ? `exclusive resource held by worktree ${blocker.owner.slice(0, 12)} (PID ${blocker.pid})`
-          : usedWorkers + floor(job) > budget.workers
-            ? "worker slots"
+          : usedWorkers + floor(job) > ceiling
+            ? job.tolerant && sensitiveRunning
+              ? "worker slots a running contention-sensitive job needs"
+              : job.tolerant
+                ? "the contention-tolerant oversubscription ceiling"
+                : "worker slots"
             : usedMemory + job.memory > budget.memory
               ? "estimated memory budget"
               : "an earlier request's fair turn";
@@ -533,6 +572,12 @@ export function testSchedulingPolicy(config: unknown) {
     covers?: string[];
     noProgressTimeoutMs?: number;
     /**
+     * `tolerant` when the command's outcome does not depend on how busy the
+     * host is (no wall-clock budget a slow run could miss): it then starts
+     * without waiting for free CPU slots. Omitted means contention-sensitive.
+     */
+    contention?: "tolerant" | "sensitive";
+    /**
      * Automated review validation runs this suite only when the change
      * touches a path matching one of `when` (`*` within a segment, `**`
      * across segments). Otherwise it runs `instead`, or nothing.
@@ -582,6 +627,9 @@ export function testSchedulingPolicy(config: unknown) {
           (!Number.isSafeInteger(profile.memoryMiB) ||
             profile.memoryMiB < 1 ||
             profile.memoryMiB > 1048576)) ||
+        (profile.contention !== undefined &&
+          profile.contention !== "tolerant" &&
+          profile.contention !== "sensitive") ||
         (profile.noProgressTimeoutMs !== undefined &&
           (!Number.isSafeInteger(profile.noProgressTimeoutMs) ||
             profile.noProgressTimeoutMs < 1000 ||

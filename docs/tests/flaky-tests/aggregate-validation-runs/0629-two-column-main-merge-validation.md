@@ -59,3 +59,60 @@ All `orkestrator-test-run.*` paths below are under the host temporary directory.
 - Persistent Pi owner: `orkestrator-test-run.EXES7p/merge-pi-owner.log.gz`.
 - Public-site aggregate: `orkestrator-test-run.YWWQDo/merge-public-browser.log.gz`.
 - Component owners run separately with `ORKESTRATOR_E2E_PORT=21492 mise run test:logged -- --name merge-owner-<stem> -- bunx playwright test --config e2e/playwright.config.ts e2e/<stem>.spec.ts --workers=1`; per-owner results are retained in `output/agent-testing/merge-validation-82d8/component-owner-results.json`.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - The 20 component-browser failures in `BackgroundTaskOutcome`,
+    `AgentUsage`, `CoordinatorPaneTree`, `DesignCanvas`, `MultiReviewFlow`,
+    `PaneBreakpoint`, `NativeHeldSend`, `SetupRecovery`,
+    `TerminalCornerToolbar`, `GlobalStyles` and `MonacoRuntime` (`e2e/`):
+    [0382](../web-ui/0382-component-browser-parallel-load.md) (open), which
+    tracks all eleven owners.
+  - `remote nicknames refresh all native titles and Window menu entries`
+    (`e2e/agent-testing/electron-main.spec.ts`):
+    [9863](../electron-and-desktop/9863-electron-nickname-reload-timeout.md) (resolved).
+  - `windows on different backends never share previews, ...` attachment-count
+    poll at line 1972 (`e2e/agent-testing/service-preview-electron.spec.ts`):
+    [0622](../previews-annotations-and-gateway/0622-service-preview-window-close-remote-release.md) (resolved), which records this run.
+  - Narrow host-path selection (`e2e/agent-testing/browser-gateway.spec.ts`):
+    [0224](../previews-annotations-and-gateway/0224-host-picker-narrow-tools-popover.md) (resolved).
+  - Design-canvas synchronization case
+    (`e2e/agent-testing/design-canvas.spec.ts`, `real gateway saves a design
+    and rehydrates another client's edits`):
+    [0380](../design-canvas-and-artifacts/0380-design-text-fallback-pane-persistence.md) (open).
+  - Pi runtime staging (`tests/unit/pi-bridge-vendor.test.ts`):
+    [0178](../agent-bridges/0178-pi-vendor-runtime-aggregate-timeout.md) (resolved).
+  - Disk reporting at 5,027.73 ms (`tests/unit/disk-report.test.ts`):
+    [0259](../environments-and-containers/0259-disk-report-aggregate-timeout.md) (resolved); fixed by `6302f96c6`.
+  - ACP filesystem/terminal generalization 60 s hook deadline
+    (`bridges/acp-bridge/src/acp-generalization.test.ts`):
+    [0219](../agent-bridges/0219-acp-generalization-hook-timeout.md) (open).
+  - Desktop lifecycle exit timing (`apps/desktop/tests/backend-lifecycle.test.ts`):
+    [0350](../electron-and-desktop/0350-backend-lifecycle-quit-after-exit-sleep.md) (resolved), which tracks both exit-timing tests in this file, and
+    [1534](../electron-and-desktop/1534-backend-lifecycle-exit-deadline-aggregate.md) (resolved).
+  - Long transcript fixture over 120 s
+    (`apps/web/src/components/chat/rich-transcript.long-fixture.test.tsx`):
+    [0627](../native-agents-and-transcripts/0627-long-transcript-fixture-aggregate-timeout.md) (open).
+- **Still uncovered:**
+  - Two public-site mobile navigation tests (`e2e/public-site/`, test names
+    not recorded) - last observed 2026-10-21, failure symptom not recorded;
+    no owning case, and `6302f96c6` did not change the public-site
+    Playwright config.
+  - `drops oversized and cyclic data and bounds the queue and rate`
+    (`apps/desktop/tests/artifact-host-shell.test.ts`, presumed from
+    "artifact-shell rate bounds") - last observed 2026-10-21, an assertion
+    failure, not a deadline; no owning case.
+- **Tried:** searched every group index and case file for
+  `public-site`, `mobile navigation`, `artifact-host-shell` and the rate test
+  name (no owner); reran
+  `NODE_ENV=test mise run test:files -- apps/desktop/tests/artifact-host-shell.test.ts`
+  alone on `922113751`: 10 pass, 0 fail.
+- **Needed:** owning cases in [Web UI](../web-ui/0000-index.md) for the
+  public-site navigation tests (with their names and symptom) and in
+  [Electron and desktop](../electron-and-desktop/0000-index.md) for the
+  artifact-shell rate bound, each with an isolated rerun; or evidence that
+  neither recurred, to close this case.

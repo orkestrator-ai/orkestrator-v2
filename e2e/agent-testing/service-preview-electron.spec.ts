@@ -2084,10 +2084,16 @@ async function startViteApp(upgradeLog: string): Promise<ViteApp> {
   await cp(path.join(fixtureRoot, "src"), path.join(root, "src"), { recursive: true });
   // Records each upgrade Vite receives. Through the tunnel its Host is the
   // private authority; Vite's direct fallback socket would show 127.0.0.1.
+  // The watcher polls: on macOS chokidar otherwise waits on FSEvents, which a
+  // loaded host delivered seconds late or not at all for this temporary
+  // directory, so a write never became an HMR update (flake 1303). What this
+  // spec tests is how the update crosses the preview tunnel, not how Vite
+  // notices the edit; polling a few files every 100 ms costs nothing.
   await writeFile(
     path.join(root, "vite.config.mjs"),
     `import { appendFileSync } from "node:fs";
 export default {
+  server: { watch: { usePolling: true, interval: 100 } },
   plugins: [{
     name: "record-upgrades",
     configureServer(server) {

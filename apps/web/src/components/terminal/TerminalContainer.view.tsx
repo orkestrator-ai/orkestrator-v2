@@ -139,6 +139,7 @@ export function TerminalContainer({
   isContainerRunning = false,
   isContainerCreating = false,
   isActive = true,
+  showPaneContents = true,
   className,
   onStartContainer,
   onCreateScript,
@@ -2289,11 +2290,14 @@ export function TerminalContainer({
               containerId={containerId}
               environmentId={environmentId}
               isActive={isActive && !obscured}
+              showContents={showPaneContents}
               activeDragId={activeDragId}
               dragOverPaneId={dragOverPaneId}
             />
             {/* Terminal portal host - renders all terminals via portals into pane targets */}
-            <LazyTerminalPortalHost containerId={containerId} environmentId={environmentId} />
+            {showPaneContents && (
+              <LazyTerminalPortalHost containerId={containerId} environmentId={environmentId} />
+            )}
           </div>
         </DndContext>
       )}

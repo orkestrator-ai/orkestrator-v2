@@ -63,3 +63,67 @@ These are not flakes and stay out of this case:
 - `tests/unit/flaky-tests-index.test.ts`: the case 4312 and 5701 files lacked their ID lines, which is a register defect rather than a timing failure.
 
 No assertion, timeout or skip changed in any owner.
+
+## Sweep note (2026-12-08)
+
+Most failures in the 2026-11-05 run hit Bun's 5 s default under load. The original readiness owner passed alone in 4.9 s.
+
+- **Covered:**
+  - 5 s default timeouts in `tests/unit/workspace-setup-preserve.test.ts` (5),
+    `apps/backend/tests/portable-inputs-user-extensions.test.ts` (2),
+    `apps/backend/tests/commands-container-exec.test.ts` (credential helper),
+    `tests/unit/workspace-setup-git-mirror.test.ts` (14),
+    `tests/unit/container-account-markers.test.ts` (1),
+    `apps/backend/tests/staged-input-relay.test.ts` (5),
+    `apps/desktop/scripts/dev/fixture.test.ts` (6),
+    `apps/backend/src/core/commands/files-local-scan.test.ts` (1),
+    `apps/backend/src/core/coordinator/mail-attachments.test.ts` (1),
+    `apps/backend/src/core/change-tracking/measurement-file-cap.test.ts` (1),
+    and the four unlocated tests (`cleanup after failed container start
+    removes only successfully created resources`, `stop_worker_turn > an idle
+    tab answers plainly, and nothing is marked or stopped`, `git fsmonitor >
+    project-home status auto-starts and preserves the configured daemon`,
+    `reset and orphan prune preserve linked worktrees without external
+    ownership`): fixed by `6302f96c6`.
+  - Shell completion, 5 s (`packages/cli/tests/command-surface.test.ts`):
+    fixed by `6302f96c6`; also
+    [0955](../backend-services-and-tooling/0955-cli-fish-completion-aggregate-timeout.md)
+    and
+    [9944](../backend-services-and-tooling/9944-cli-bash-completion-aggregate-timeout.md)
+    (resolved).
+  - `pruneProfiles`, 5 s (`apps/desktop/scripts/dev/profile-cleanup.test.ts`):
+    fixed by `6302f96c6`; also
+    [1100](../electron-and-desktop/1100-profile-cleanup-macos-keychain-warning.md)
+    (resolved).
+  - `NativeResumeSessionDialog`, 5 s
+    (`apps/web/src/components/chat/NativeResumeSessionDialog.test.tsx`):
+    fixed by `6302f96c6`; also
+    [1653](../native-agents-and-transcripts/1653-resume-dialog-archived-restore-timeout.md)
+    (resolved).
+  - Entrypoint boots at the 60 s deadline
+    (`apps/backend/tests/portable-inputs-stamps.test.ts`):
+    [5561](../environments-and-containers/5561-portable-input-stamps-spawn-latency-deadline.md)
+    (environmental).
+  - `working 5 0` hook counter
+    (`apps/backend/tests/claude-state-signal-integration.test.ts`):
+    [1102](../native-agents-and-transcripts/1102-claude-hook-concurrent-counter-snapshot.md)
+    (resolved).
+  - Empty group reported live (`apps/backend/src/core/shell-process-state.test.ts`,
+    now `packages/protocol/src/node/shell-process-state.test.ts`):
+    [9840](../backend-services-and-tooling/9840-empty-process-group-observation.md)
+    (resolved).
+  - `a release without a published lockfile still installs, resolving afresh`
+    (`packages/protocol/src/node/standalone-service-install.test.ts`): not a
+    flake (fails alone).
+  - `tests/unit/flaky-tests-index.test.ts`: not a flake (missing ID lines).
+- **Still uncovered:**
+  - `bounded in-container boot wait > a pending shell probe is clipped to
+    the remaining overall deadline` (`apps/backend/tests/container-readiness-boot-wait.test.ts`)
+    exceeded its 1,500 ms elapsed assertion. Track the same symptom in
+    [6600](6600-live-head-preparation-owners-vary-with-load.md).
+  - `bounded in-container boot wait > renews an expired shell wait window
+    and accepts readiness in the next exec` (`apps/backend/tests/container-readiness-boot-wait.test.ts`)
+    failed inside the readiness wait, which has a 2,000 ms budget. Track
+    that test separately in
+    [6624](6624-transcript-list-preparation-related-false-match.md).
+- **Needed:** An owning case or verified repair for each of the recorded boot-wait symptoms.

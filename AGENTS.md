@@ -1488,9 +1488,12 @@ mise run test:logged -- --name backend-typecheck -- bun run --cwd apps/backend t
 
 Run each command separately so its exit status maps to one suite. `mise run test`
 is the default concurrent cross-platform suite without the slow tier;
-`test:full` adds the slow tier and `test:all` adds iOS at the end. Only one
-complete aggregate run holds the host at a time; another worktree's run queues
-until it finishes.
+`test:full` adds the slow tier and `test:all` adds iOS at the end. Each run is
+split by contention class (`scripts/test-tiers.ts`): contention-tolerant groups
+start at once, even beside another worktree's run, while contention-sensitive
+groups (every slow-tier file plus the listed default-tier files that time out
+on a busy host) wait for free capacity, and only one worktree's sensitive
+groups hold the host at a time.
 The explicit `./tests` path avoids package tests.
 
 When running any test, typecheck, build verification, or smoke suite, always

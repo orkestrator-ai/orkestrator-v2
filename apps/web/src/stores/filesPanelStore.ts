@@ -54,6 +54,43 @@ export const PULL_REQUEST_PANEL_MIN_WIDTH_PX = 480;
 export const PULL_REQUEST_PANEL_WIDTH_PX = 560;
 
 /**
+ * How many environments' trees and change lists a node keeps besides the one
+ * the panel shows (plan item 2003, invariant 11). Returning to one of them
+ * draws its last tree at once while the read runs; the least recently shown
+ * environment is dropped first.
+ */
+export const MAX_RETAINED_FILES_VIEWS = 4;
+
+/** A digest of a published value, valid only while that exact value is held. */
+export interface FilesViewDigest<T> {
+  value: string;
+  of: T;
+}
+
+/** What the panel last showed for one environment snapshot key. */
+export interface RetainedFilesView {
+  changes: GitFileChange[];
+  changesDigest: FilesViewDigest<GitFileChange[]> | null;
+  hasChanges: boolean;
+  fileTree: FileNode[];
+  fileTreeDigest: FilesViewDigest<FileNode[]> | null;
+  hasFileTree: boolean;
+  fileSubtrees: Record<string, FileSubtree>;
+  fileSubtreeDigests: Record<string, string>;
+}
+
+const EMPTY_FILES_VIEW: RetainedFilesView = {
+  changes: [],
+  changesDigest: null,
+  hasChanges: false,
+  fileTree: [],
+  fileTreeDigest: null,
+  hasFileTree: false,
+  fileSubtrees: {},
+  fileSubtreeDigests: {},
+};
+
+/**
  * A file the user opened from a view that has no editor panes of its own (the
  * project board shows the project root). The named environment's pane layout
  * opens it once that environment is active and able to host file tabs.
@@ -75,16 +112,25 @@ export interface FilesPanelState {
   // Expanded folder paths in the tree (persisted). Folders are collapsed by default.
   expandedFolders: string[];
 
-  // Git changes data
+  // Git changes data, for the target identified by `fileSubtreeKey`
   changes: GitFileChange[];
+  /** Set by the publisher with the list it describes; null after any other write. */
+  changesDigest: FilesViewDigest<GitFileChange[]> | null;
+  /** A list was published for this target (an empty one included). */
+  hasChanges: boolean;
   isLoadingChanges: boolean;
 
-  // File tree data
+  // File tree data, for the target identified by `fileSubtreeKey`
   fileTree: FileNode[];
+  fileTreeDigest: FilesViewDigest<FileNode[]> | null;
+  /** A tree was published for this target: the view draws it, not a spinner. */
+  hasFileTree: boolean;
   isLoadingTree: boolean;
+  treeLoadFailed: boolean;
 
   // Truncated tree directories read on expansion, for the target identified by
   // `fileSubtreeKey` (not persisted). Views graft them onto `fileTree`.
+  /** The environment snapshot key the tree, changes and subtrees above belong to. */
   fileSubtreeKey: string;
   fileSubtrees: Record<string, FileSubtree>;
   /** What the backend called each held directory, to ask whether it changed. */
@@ -95,6 +141,12 @@ export interface FilesPanelState {
 
   // Target branch for diff comparison (e.g., "main")
   targetBranch: string;
+
+  /**
+   * Other environments' last views (not persisted), least recently shown
+   * first, at most `MAX_RETAINED_FILES_VIEWS`.
+   */
+  retainedViews: Map<string, RetainedFilesView>;
 
   // File open waiting for its environment's panes to mount (not persisted)
   pendingFileOpens: PendingFileOpen[];
@@ -107,12 +159,22 @@ export interface FilesPanelState {
   openPanelOnAllFiles: () => void;
   setActiveTab: (tab: FilesPanelTab) => void;
   setFolderExpanded: (path: string, expanded: boolean) => void;
-  setChanges: (changes: GitFileChange[]) => void;
-  setFileTree: (tree: FileNode[]) => void;
+  /** Publishes the shown target's list; `digest` lets an identical read skip the write. */
+  setChanges: (changes: GitFileChange[], digest?: string) => void;
+  setFileTree: (tree: FileNode[], digest?: string) => void;
   setLoadingChanges: (loading: boolean) => void;
   setLoadingTree: (loading: boolean) => void;
+  setTreeLoadFailed: (failed: boolean) => void;
   /** Forgets every directory read unless they are already `key`'s, and tracks `key`. */
   resetFileSubtrees: (key: string) => void;
+  /**
+   * Shows `key`'s view: keeps the shown one among the retained views and
+   * restores `key`'s last tree, changes and subtrees, or nothing when none is
+   * kept. Reads in flight for the previous key are fenced off.
+   */
+  showFilesView: (key: string) => void;
+  /** Drops what is held for `key` (the target is unavailable). */
+  forgetFilesView: (key: string) => void;
   /**
    * Marks `path` loading for `key`, returning its unique completion token.
    * Null for another target, an active read, or (unless `reload`) loaded/failed.
@@ -241,9 +303,14 @@ export const filesPanelStore = defineScopedStore<FilesPanelState>("files-panel",
       activeTab: "changes",
       expandedFolders: [],
       changes: [],
+      changesDigest: null,
+      hasChanges: false,
       isLoadingChanges: false,
       fileTree: [],
+      fileTreeDigest: null,
+      hasFileTree: false,
       isLoadingTree: false,
+      treeLoadFailed: false,
       fileSubtreeKey: "",
       fileSubtrees: {},
       fileSubtreeDigests: {},
@@ -251,6 +318,7 @@ export const filesPanelStore = defineScopedStore<FilesPanelState>("files-panel",
       folderLoadTokens: new Map(),
       failedFolders: [],
       targetBranch: "main",
+      retainedViews: new Map(),
       pendingFileOpens: [],
       pullRequestTabs: {},
 
@@ -284,10 +352,22 @@ export const filesPanelStore = defineScopedStore<FilesPanelState>("files-panel",
             folderLoadTokens: new Map([...state.folderLoadTokens].filter(([p]) => !inBranch(p))),
           };
         }),
-      setChanges: (changes) => set({ changes }),
-      setFileTree: (tree) => set({ fileTree: tree }),
+      setChanges: (changes, digest) =>
+        set({
+          changes,
+          changesDigest: digest === undefined ? null : { value: digest, of: changes },
+          hasChanges: true,
+        }),
+      setFileTree: (tree, digest) =>
+        set({
+          fileTree: tree,
+          fileTreeDigest: digest === undefined ? null : { value: digest, of: tree },
+          hasFileTree: true,
+          treeLoadFailed: false,
+        }),
       setLoadingChanges: (loading) => set({ isLoadingChanges: loading }),
       setLoadingTree: (loading) => set({ isLoadingTree: loading }),
+      setTreeLoadFailed: (failed) => set({ treeLoadFailed: failed }),
       resetFileSubtrees: (key) =>
         set((state) =>
           state.fileSubtreeKey === key
@@ -301,6 +381,63 @@ export const filesPanelStore = defineScopedStore<FilesPanelState>("files-panel",
                 failedFolders: [],
               },
         ),
+      showFilesView: (key) =>
+        set((state) => {
+          // Returning the state itself skips the notification: this runs on
+          // every panel mount.
+          if (state.fileSubtreeKey === key) return state;
+          const retainedViews = new Map(state.retainedViews);
+          if (state.fileSubtreeKey && (state.hasFileTree || state.hasChanges)) {
+            // Re-inserting moves it to the most recently shown end.
+            retainedViews.delete(state.fileSubtreeKey);
+            retainedViews.set(state.fileSubtreeKey, {
+              changes: state.changes,
+              changesDigest: state.changesDigest,
+              hasChanges: state.hasChanges,
+              fileTree: state.fileTree,
+              fileTreeDigest: state.fileTreeDigest,
+              hasFileTree: state.hasFileTree,
+              fileSubtrees: state.fileSubtrees,
+              fileSubtreeDigests: state.fileSubtreeDigests,
+            });
+          }
+          const restored = retainedViews.get(key) ?? EMPTY_FILES_VIEW;
+          retainedViews.delete(key);
+          while (retainedViews.size > MAX_RETAINED_FILES_VIEWS) {
+            const oldest = retainedViews.keys().next().value;
+            if (oldest === undefined) break;
+            retainedViews.delete(oldest);
+          }
+          return {
+            ...restored,
+            fileSubtreeKey: key,
+            retainedViews,
+            // Pending reads and failures belong to the previous key.
+            loadingFolders: [],
+            folderLoadTokens: new Map(),
+            failedFolders: [],
+            isLoadingChanges: false,
+            isLoadingTree: false,
+            treeLoadFailed: false,
+          };
+        }),
+      forgetFilesView: (key) =>
+        set((state) => {
+          const retainedViews = state.retainedViews.has(key)
+            ? new Map([...state.retainedViews].filter(([retained]) => retained !== key))
+            : state.retainedViews;
+          if (state.fileSubtreeKey !== key) {
+            return retainedViews === state.retainedViews ? state : { retainedViews };
+          }
+          return {
+            ...EMPTY_FILES_VIEW,
+            treeLoadFailed: false,
+            retainedViews,
+            loadingFolders: [],
+            folderLoadTokens: new Map(),
+            failedFolders: [],
+          };
+        }),
       beginFolderLoad: (key, path, reload) => {
         const state = get();
         if (state.fileSubtreeKey !== key || state.folderLoadTokens.has(path)) return null;

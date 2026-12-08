@@ -315,13 +315,18 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
     await window.reload();
     await startup.waitForTitle(window, profile.electronTitle, { timeoutMs: 60_000 });
     startup.dispose();
+    // The environment's row in the sidebar list. The name alone also matches
+    // the workspace's own list of environments, which made the `or` below
+    // match two elements and fail strict mode at once.
+    const sidebarEntry = (page: Page, name: string) =>
+      page.locator("[data-sidebar-scroll]").getByText(name, { exact: true }).first();
     const openEnvironment = async (
       page: Page,
       name: string,
       afterSidebarReady?: (expand: Locator) => Promise<void>,
     ) => {
       const expand = page.getByRole("button", { name: `Expand project ${project.name}` });
-      const entry = page.getByText(name, { exact: true }).first();
+      const entry = sidebarEntry(page, name);
       await expect(expand.or(entry)).toBeVisible({ timeout: 60_000 });
       await afterSidebarReady?.(expand);
       // A startup dialog (gh or Docker missing) can open between these steps.
@@ -349,13 +354,78 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
     await test.step("Open the environment after a startup dialog interrupts project expansion", async () => {
       const dismissLabel = "Dismiss test startup dialog";
       const dismiss = window.getByRole("button", { name: dismissLabel, exact: true });
-      await window.addLocatorHandler(dismiss, (button) => button.click(), { times: 1 });
+      // The stand-in by CSS, which a real modal's aria-hidden cannot hide.
+      const standIn = window.locator("dialog[data-test-startup-stand-in]");
+      const overlap = window.locator("dialog[data-test-startup-overlap]");
+      let dismissedThroughFallback = false;
+      // A real startup dialog (GitHub CLI missing) can open over the stand-in
+      // after this handler started: Radix marks the stand-in aria-hidden, the
+      // role locator stops resolving and an unbounded click waits out the
+      // action's whole timeout (flake 1320, 2026-12-08). Bound the click and
+      // fall back to a dispatched click on the CSS locator, as the shared
+      // startup-dialog handlers do (electron-startup-dialogs.ts).
+      await window.addLocatorHandler(
+        dismiss,
+        async (button) => {
+          // Force the second modal to arrive after Playwright has matched the
+          // handler trigger. Mirror Radix hiding the stand-in from role queries.
+          await standIn.evaluate((dialog) => {
+            const other = document.createElement("dialog");
+            other.dataset.testStartupOverlap = "";
+            other.textContent = "Overlapping startup dialog";
+            document.body.append(other);
+            other.showModal();
+            dialog.setAttribute("aria-hidden", "true");
+          });
+          try {
+            await expect(dismiss).toHaveCount(0);
+            await button.click({ timeout: 5_000 }).catch(async () => {
+              await standIn.locator("button").dispatchEvent("click", undefined, { timeout: 5_000 });
+              dismissedThroughFallback = true;
+            });
+            await expect(standIn).toHaveCount(0);
+          } finally {
+            await overlap.evaluate((dialog: HTMLDialogElement) => {
+              dialog.close();
+              dialog.remove();
+            });
+          }
+        },
+        { times: 1 },
+      );
+      // The stand-in hides Expand, so the project must start collapsed. The
+      // sidebar collapses a project only once it has seen it with no
+      // environments (`collapseEmptyProjects`); this test creates them right
+      // after adding the project, so whether the renderer saw it empty first
+      // is a race. A project left expanded across the reload never shows
+      // Expand, and the stand-in waited out its 60 s for it (flake 1320,
+      // 2026-12-06). Collapse it here. The role names change with the state,
+      // so a retry cannot expand it again.
+      const collapse = window.getByRole("button", {
+        name: `Collapse project ${project.name}`,
+        exact: true,
+      });
+      await expect(async () => {
+        if (await collapse.isVisible()) await collapse.click({ timeout: 5_000 });
+        await expect(
+          window.getByRole("button", { name: `Expand project ${project.name}`, exact: true }),
+        ).toBeVisible({ timeout: 5_000 });
+        // The row leaves once the collapse has finished animating.
+        await expect(sidebarEntry(window, target.name)).toBeHidden({ timeout: 5_000 });
+      }).toPass({ timeout: 60_000 });
       await openEnvironment(window, target.name, async (expand) => {
         // Install the modal after the ready check and before the first expand
         // attempt. Mirror the aria-hidden that Radix applies to the sidebar.
-        await expand.evaluate((button, label) => {
+        // Reach the button by its attribute, not its role, so a real startup
+        // dialog that opened after the ready check, and hid it from role
+        // queries, cannot hold this install up (flake 1320, 2026-12-06).
+        const expandButton = window.locator(
+          `button[aria-label=${JSON.stringify(`Expand project ${project.name}`)}]`,
+        );
+        await expandButton.evaluate((button, label) => {
           const previous = button.getAttribute("aria-hidden");
           const dialog = document.createElement("dialog");
+          dialog.dataset.testStartupStandIn = "";
           const dismiss = document.createElement("button");
           dismiss.textContent = label;
           dismiss.addEventListener("click", () => {
@@ -371,7 +441,9 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
         }, dismissLabel);
         expect(await expand.isVisible(), "the dialog hides Expand from role queries").toBe(false);
       });
-      await expect(dismiss).toHaveCount(0);
+      // By CSS: a role count would also read 0 while another modal hid it.
+      await expect(standIn).toHaveCount(0);
+      expect(dismissedThroughFallback).toBe(true);
     });
     await focusTerminal();
 

@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   DndContext,
   KeyboardSensor,
@@ -15,6 +15,11 @@ import {
   type SortingStrategy,
 } from "@dnd-kit/sortable";
 import { toast } from "sonner";
+import type { CoordinatorActivityState } from "@orkestrator/protocol/coordinator-activity";
+import {
+  CoordinatorActivityIcon,
+  coordinatorActivityLabel,
+} from "@/components/projects/CoordinatorActivityIcon";
 import { SortableProjectFolder } from "@/components/sidebar/SortableProjectFolder";
 import { SortableEnvironmentRowFrame } from "@/components/sidebar/EnvironmentRowFrame";
 import { SidebarDragOverlay, type SidebarDragItem } from "@/components/sidebar/SidebarDragOverlay";
@@ -34,6 +39,7 @@ import {
 import { openMachineWorkspace, openRepository } from "@/lib/federation/open-workspace";
 import { repositoryIcon, repositoryTileColor } from "@/lib/federation/sidebar-layout";
 import { getGitHubRepositoryUrl } from "@/lib/gitUrl";
+import { cn } from "@/lib/utils";
 import {
   updatePortalLayout,
   updateRepositoryEnvironmentOrder,
@@ -45,6 +51,7 @@ import {
   machineKeyboardCoordinates,
   sidebarCollisionDetection,
 } from "@/lib/sidebar-collision";
+import { useCoordinatorActivityStore } from "@/stores/coordinatorActivityStore";
 import { useEnvironmentStore } from "@/stores/environmentStore";
 import { useMachineViewStore } from "@/stores/machineViewStore";
 import { useProjectCopyStore } from "@/stores/projectCopyStore";
@@ -78,6 +85,26 @@ export function repositorySubtitle(machineCount: number, environmentCount: numbe
   return environmentCount === 0
     ? plural(machineCount, "machine")
     : `${plural(machineCount, "machine")} · ${plural(environmentCount, "environment")}`;
+}
+
+/**
+ * The coordinator activity a repository heading rings its tile with, as a
+ * project header does: its members on this window's own machine, whose
+ * coordinators this window observes (another machine's summary carries no
+ * coordinator activity). A working coordinator wins over a waiting one.
+ */
+export function repositoryCoordinatorActivity(
+  members: RepositoryEntry["members"],
+  coordinators: ReadonlyMap<string, CoordinatorActivityState>,
+): CoordinatorActivityState | null {
+  let waiting = false;
+  for (const member of members) {
+    if (!member.machine.bound) continue;
+    const state = coordinators.get(member.project.ref.projectId);
+    if (state === "working") return "working";
+    if (state === "waiting") waiting = true;
+  }
+  return waiting ? "waiting" : null;
 }
 
 /**
@@ -172,6 +199,9 @@ export function RepositoryEnvironmentList({
   const setFolderKeyCollapsed = useMachineViewStore((state) => state.setFolderKeyCollapsed);
   const revealed = useMachineViewStore((state) => state.revealedProject);
   const { environmentsOf, reorder } = useRemoteEnvironments();
+  const retainCoordinators = useCoordinatorActivityStore((state) => state.retain);
+  useEffect(() => retainCoordinators(), [retainCoordinators]);
+  const coordinators = useCoordinatorActivityStore((state) => state.projects);
   const shownProjectKey = useShownProjectKey(machines);
   const headingSensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
@@ -274,6 +304,7 @@ export function RepositoryEnvironmentList({
     });
     const machineCount = new Set(entry.members.map((member) => member.machine.connectionId)).size;
     const isRevealed = revealed !== null && entry.allMembers.some((m) => m.id === revealed.key);
+    const coordinator = repositoryCoordinatorActivity(entry.members, coordinators);
     return (
       <SortableProjectFolder
         key={entry.dragId}
@@ -282,15 +313,21 @@ export function RepositoryEnvironmentList({
         label={entry.label}
         repository
         icon={
-          <CommandNodeHomeIcon
-            colorToken={repositoryTileColor(commandNode, entry.repository ?? "", opens)}
-            projectIcon={
-              entry.repository
-                ? repositoryIcon(machines, commandNode, entry.repository)
-                : opens.project.icon
-            }
-          />
+          <CoordinatorActivityIcon state={coordinator} ringRadiusClassName="rounded-[11px]">
+            {/* The tile is translucent; this keeps the halo around it, not through it. */}
+            <span className={cn("rounded-lg", coordinator && "bg-sidebar")}>
+              <CommandNodeHomeIcon
+                colorToken={repositoryTileColor(commandNode, entry.repository ?? "", opens)}
+                projectIcon={
+                  entry.repository
+                    ? repositoryIcon(machines, commandNode, entry.repository)
+                    : opens.project.icon
+                }
+              />
+            </span>
+          </CoordinatorActivityIcon>
         }
+        activityLabel={coordinatorActivityLabel(coordinator)}
         subtitle={repositorySubtitle(machineCount, ordered.rows.length)}
         projectCount={entry.members.length}
         isCollapsed={collapsed}

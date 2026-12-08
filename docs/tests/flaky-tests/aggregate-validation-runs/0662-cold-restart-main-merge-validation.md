@@ -146,3 +146,74 @@ The isolated runner stopped/reset its own profile. Manual profile
 `cold-refresh2-c5a8-docker` was stopped and reset after its suites; reset removed
 three exact-owner containers, six volumes and one network. Live provider tests
 retained their opt-ins; iOS was not run because its implementation did not change.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - Root timeouts in `tests/unit/test-all.test.ts`:
+    [0055](../backend-services-and-tooling/0055-scripts-test-all-ts-the-non-ios-groups-run-concu.md)
+    and
+    [0160](../backend-services-and-tooling/0160-runtime-env-wiring-and-test-all-aggregate-timeouts.md)
+    (resolved); `tests/unit/firewall-refresh.test.ts`:
+    [0199](../environments-and-containers/0199-firewall-refresh-aggregate-timeouts.md)
+    (resolved); `tests/unit/firewall-policy.test.ts`:
+    [0192](../environments-and-containers/0192-firewall-bootstrap-shell-timeout.md)
+    (resolved); `tests/unit/pi-bridge-vendor.test.ts` (also its 30 s owner
+    rerun): [0178](../agent-bridges/0178-pi-vendor-runtime-aggregate-timeout.md)
+    (resolved); `tests/unit/disk-report.test.ts`:
+    [0259](../environments-and-containers/0259-disk-report-aggregate-timeout.md)
+    (resolved).
+  - The 188 component browser failures, mostly navigation timeouts, which
+    the case did not classify:
+    [0382](../web-ui/0382-component-browser-parallel-load.md) (open).
+  - Gateway narrow host picker, agent mail click and narrow maintenance
+    (`e2e/agent-testing/browser-gateway.spec.ts`):
+    [0494](../previews-annotations-and-gateway/0494-gateway-picker-diff-and-fixture-visibility.md)
+    (open),
+    [0162](../coordinator-and-multi-review/0162-agent-mail-rehydrate-tooltip-click.md)
+    (resolved),
+    [0484](../previews-annotations-and-gateway/0484-gateway-late-suite-maintenance-and-diff.md)
+    (resolved); capped file tree:
+    [2930](../previews-annotations-and-gateway/2930-capped-file-tree-exceeds-test-budget.md)
+    (open).
+  - Electron independent windows, remote nicknames and terminal resume
+    (`e2e/agent-testing/electron-main.spec.ts`,
+    `e2e/agent-testing/terminal-input-resume-electron.spec.ts`):
+    [0470](../electron-and-desktop/0470-electron-launch-title-timeout-under-load.md)
+    (open),
+    [0157](../electron-and-desktop/0157-electron-first-window-startup-timeout.md)
+    (open),
+    [9863](../electron-and-desktop/9863-electron-nickname-reload-timeout.md)
+    (resolved).
+  - Annotation keyboard selection native focus and the capture-pixels focus
+    assertion (`e2e/agent-testing/web-annotations-electron.spec.ts`):
+    [2400](../previews-annotations-and-gateway/2400-annotation-source-hints-add-note-focus.md)
+    and
+    [10082](../previews-annotations-and-gateway/10082-annotation-first-click-after-launch-not-selected.md)
+    (open).
+  - Docker rebuild scenario missing `Before a rebuild`
+    (`e2e/agent-testing/container-rebuild-cycle.spec.ts`):
+    [0953](../environments-and-containers/0953-container-rebuild-dialog-after-reload.md)
+    (open).
+  - `restart recovery re-links submodules of an adopted or abandoned copy`
+    (`apps/backend/src/core/environments/move.test.ts`):
+    [0248](../environments-and-containers/0248-move-restart-recovery-submodule-timeout.md)
+    (resolved).
+  - Docker command-only seed test: not a flake (a test defect fixed on the
+    branch).
+- **Still uncovered:**
+  - A timeout in `tests/unit/test-diagnostic-bounds.test.ts` (test name and
+    duration not recorded) - last observed 2026-10-21, one of the root
+    group's 15 timeout failures; no owning case. The file sets explicit
+    10 s and 30 s budgets on some tests, so the 60 s floor cannot be assumed
+    to cover it.
+- **Tried:** searched every group index for `test-diagnostic-bounds`; no
+  owning case. Reran the owner alone on `922113751` with
+  `mise run test:files -- tests/unit/test-diagnostic-bounds.test.ts`: 15
+  pass, 0 fail (0.4 s).
+- **Needed:** the failing test's name and duration (from a recurrence), or
+  an owning case for `test-diagnostic-bounds.test.ts` timeouts in
+  backend-services-and-tooling with an isolated rerun.

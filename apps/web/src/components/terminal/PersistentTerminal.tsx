@@ -1,3 +1,4 @@
+import type { Terminal } from "@xterm/xterm";
 import {
   bindOsc52ClipboardGestures,
   suppressBackgroundOsc52Clipboard,
@@ -166,6 +167,10 @@ interface PersistentTerminalProps {
   onWrite?: (write: (data: string) => Promise<void>) => void;
 }
 
+// A retained xterm keeps its parsed output across attachments. An opened
+// xterm may still be empty while its saved history loads.
+const terminalsWithOutput = new WeakSet<Terminal>();
+
 /**
  * PersistentTerminal component - handles PTY connection for a pre-created xterm.js Terminal.
  *
@@ -238,7 +243,6 @@ export function PersistentTerminal({
   const connectionAttemptInFlightRef = useRef<symbol | null>(null);
   const connectionRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [connectionAttemptSettledRevision, setConnectionAttemptSettledRevision] = useState(0);
-  const hasRenderedOutputRef = useRef(false);
   // Render-visible, not a ref: the redraw effect below is a different effect
   // from the one that moves the DOM node, so a ref mutation would not schedule
   // it. A pane move that changes `paneId` without remounting re-runs only the
@@ -545,11 +549,11 @@ export function PersistentTerminal({
         clearTimeout(connectionRetryTimerRef.current);
         connectionRetryTimerRef.current = null;
       }
-      hasRenderedOutputRef.current = false;
+      terminalsWithOutput.delete(terminal);
       initialRestorationCompleteRef.current = false;
       previousContainerIdRef.current = containerId;
     }
-  }, [containerId, tabId]);
+  }, [containerId, tabId, terminal]);
 
   // NOTE: Pane tracking is updated in the main DOM attachment effect
   // We used to have a separate effect here, but it caused timing issues
@@ -587,6 +591,7 @@ export function PersistentTerminal({
           data,
           () => {
             releaseClipboard();
+            if (data.length > 0) terminalsWithOutput.add(terminal);
             onApplied?.();
             resolve();
           },
@@ -599,9 +604,6 @@ export function PersistentTerminal({
           },
         ),
       );
-      if (data.length > 0) {
-        hasRenderedOutputRef.current = true;
-      }
 
       // Readiness detection is the only decoded-text consumer. Once ready,
       // bytes go straight to xterm without allocating a decoder and a
@@ -698,6 +700,7 @@ export function PersistentTerminal({
       hiddenWrites.afterParsed(() => {
         terminal.clear();
         terminal.reset();
+        terminalsWithOutput.delete(terminal);
       });
       await handleData(data, undefined, true);
       terminal.scrollToBottom();
@@ -729,8 +732,10 @@ export function PersistentTerminal({
       }
 
       if (append) {
+        // Output missed while detached, after what the buffer already shows.
+        // It is ordinary output: xterm follows it when the view is at the
+        // bottom and leaves a scrolled-back view where the user left it.
         await handleData(data, undefined, true);
-        terminal.scrollToBottom();
         return;
       }
 
@@ -741,7 +746,7 @@ export function PersistentTerminal({
       // the existing parser state and wait for post-cursor live output.
       if (degraded) {
         pendingDurableReplayRef.current = null;
-        if (serializedBuffer && !hasRenderedOutputRef.current) {
+        if (serializedBuffer && !terminalsWithOutput.has(terminal)) {
           await resetAndReplay(new TextEncoder().encode(serializedBuffer));
         } else if (persistentBufferLoadPendingRef.current) {
           // Do not retain a truncated snapshot for the later reset. Only bytes
@@ -799,7 +804,8 @@ export function PersistentTerminal({
       // Its durable checkpoint is therefore the only authoritative view. Render
       // it directly instead of waiting for an onReplay callback that cannot
       // arrive from attachExistingOnly without an existing session id.
-      if (!isBackendManagedSetupTab || existingSessionId || hasRenderedOutputRef.current) return;
+      if (!isBackendManagedSetupTab || existingSessionId || terminalsWithOutput.has(terminal))
+        return;
       void resetAndReplay(new TextEncoder().encode(serializedBuffer)).catch(
         reportDurableReplayFailure,
       );
@@ -825,7 +831,7 @@ export function PersistentTerminal({
       log.error("buffer.restore-failed", { error: formatLogError(error) });
       setReplayWarning("Saved terminal history could not be restored.");
     }
-  }, [existingSessionId, resetAndReplay, isBackendManagedSetupTab, serializedBuffer]);
+  }, [existingSessionId, resetAndReplay, isBackendManagedSetupTab, serializedBuffer, terminal]);
 
   // Register an invisible OSC escape handler for setup completion detection.
   // When the setup command finishes, it emits an OSC sequence that xterm.js
@@ -889,6 +895,7 @@ export function PersistentTerminal({
     outputVisible: isActive && isEnvironmentVisible,
     attachExistingOnly,
     trackEnvironmentActivity,
+    resumeSlot: terminalData.resumeSlot,
     onReconnectRequest:
       backendManagedTerminal && !isBackendManagedSetupTab
         ? requestLaunchedShellReconnect
@@ -1405,24 +1412,45 @@ export function PersistentTerminal({
     // instead of the prop which might be stale
     let containerElement = storedContainerElement;
 
+    // xterm's own element is the authority on where it was opened. This effect
+    // can run again before the store's `isOpened` and container reach this
+    // render. Opening again then created a second, empty container (xterm
+    // ignores a second open), the store kept that one, and the next remount
+    // found no `.xterm` in it and replaced the terminal, losing its buffer,
+    // resume cursor and scroll position.
+    const openedContainer = terminal.element?.parentElement;
+    const adoptedContainer = openedContainer instanceof HTMLDivElement ? openedContainer : null;
+    if (terminalIsOpened && adoptedContainer && adoptedContainer !== containerElement) {
+      containerElement = adoptedContainer;
+      setTerminalContainer(terminalNodeId, environmentId, tabId, adoptedContainer);
+    }
+
     // If terminal hasn't been opened yet, create container and open to it
     if (!terminalIsOpened) {
       // Mark first mount complete (no pane change detection on initial open)
       isFirstMountRef.current = false;
       previousPaneIdRef.current = paneId;
 
-      // Create a new container element for the terminal
-      containerElement = document.createElement("div");
-      containerElement.style.width = "100%";
-      containerElement.style.height = "100%";
-      containerElement.style.position = "absolute";
-      containerElement.style.inset = "0";
+      if (adoptedContainer) {
+        // Already opened by an earlier run of this effect.
+        containerElement = adoptedContainer;
+        if (containerElement.parentNode !== terminalRef.current) {
+          terminalRef.current.appendChild(containerElement);
+        }
+      } else {
+        // Create a new container element for the terminal
+        containerElement = document.createElement("div");
+        containerElement.style.width = "100%";
+        containerElement.style.height = "100%";
+        containerElement.style.position = "absolute";
+        containerElement.style.inset = "0";
 
-      // Append to wrapper and open terminal
-      terminalRef.current.appendChild(containerElement);
+        // Append to wrapper and open terminal
+        terminalRef.current.appendChild(containerElement);
 
-      terminal.open(containerElement);
-      bindOsc52ClipboardGestures(terminal, containerElement);
+        terminal.open(containerElement);
+        bindOsc52ClipboardGestures(terminal, containerElement);
+      }
 
       markTerminalOpened(terminalNodeId, environmentId, tabId);
       setTerminalContainer(terminalNodeId, environmentId, tabId, containerElement);

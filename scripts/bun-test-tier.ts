@@ -1,5 +1,7 @@
 /**
- * Runs one package's `bun test` for the tier in `ORKESTRATOR_TEST_TIER`.
+ * Runs one package's `bun test` for the tier in `ORKESTRATOR_TEST_TIER` and,
+ * when `ORKESTRATOR_TEST_CONTENTION` names one, only that contention class
+ * (`tolerant` or `sensitive`; see `test-tiers.ts`). Unset runs the whole tier.
  *
  * Usage, from a package script:
  *   bun --no-env-file ../../scripts/bun-test-tier.ts <package-dir> <path...> -- <bun test flags...>
@@ -13,7 +15,7 @@ import path from "node:path";
 import process from "node:process";
 import { forwardWithDotLines, withProgressDots } from "./test-progress-dots";
 import { junitReportFlags } from "./test-report-dir";
-import { testTier, tierArguments } from "./test-tiers";
+import { testContention, testTier, tierArguments } from "./test-tiers";
 
 const root = path.resolve(import.meta.dir, "..");
 const [packageDirectory, ...rest] = process.argv.slice(2);
@@ -34,9 +36,12 @@ const flags = [
   ...junitReportFlags(process.env, packageDirectory, process.cwd()),
 ];
 const tier = testTier(process.env);
-const selection = tierArguments(tier, root, packageDirectory, paths);
+const contention = testContention(process.env);
+const selection = tierArguments(tier, root, packageDirectory, paths, contention);
 if (!selection) {
-  console.log(`No ${tier}-tier tests in ${packageDirectory}.`);
+  console.log(
+    `No ${tier}-tier${contention ? ` contention-${contention}` : ""} tests in ${packageDirectory}.`,
+  );
   process.exit(0);
 }
 

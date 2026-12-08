@@ -927,7 +927,13 @@ button):
   environments. The tile shows `repositoryIcon`: the command node's icon
   for its copy of the repository (none means the house, even when another
   machine has one), else, when the command node has no copy, the first icon in
-  machine order. Its members' project-home activity buttons follow the name.
+  machine order. The tile sits in `CoordinatorActivityIcon`, as a project
+  header's icon does: it spins while a coordinator of one of the repository's
+  projects on this window's own machine works and halos while one waits
+  (`repositoryCoordinatorActivity`; another machine's summary carries no
+  coordinator activity), and the heading's name and title add "Coordinator
+  working" or "Coordinator waiting for you". Its members' project-home
+  activity buttons follow the name.
   A **+** button labelled "New environment in <repository>" follows them,
   always visible, and opens the window's New Environment dialog aimed at the
   member the heading opens

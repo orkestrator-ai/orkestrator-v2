@@ -36,6 +36,8 @@ export interface TerminalContainerProps {
   isContainerRunning?: boolean;
   isContainerCreating?: boolean;
   isActive?: boolean;
+  /** Mount the pane bodies after the incoming tab bars have painted. */
+  showPaneContents?: boolean;
   className?: string;
   onStartContainer?: (initialPrompt?: string) => void;
   onCreateScript?: (initialPrompt: string) => void;

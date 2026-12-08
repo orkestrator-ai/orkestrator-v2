@@ -74,3 +74,28 @@ budget of its own. It now has a 60 s budget. Verified with
   is to bound `chromium.launch` and `browser.close` with their own shorter
   timeouts and name the hook in the failure, so a recurrence says which of
   the two hung.
+
+## Investigation (2026-12-08, web-ui flake sweep)
+
+Stays `open`. No recurrence of the 60 s hang since 2026-11-19 is recorded
+here (`mise run flaky:recurrence -- 2882 --base 922113751 --registry-ref origin/main`:
+open). It could not be reproduced: the owner passed alone
+(`mise run test:logged -- --name mep-owner -- bun test tests/unit/multi-environment-ui-perf.integration.test.ts`,
+exit 0, 9.0 s) and ten repetitions under one-core contention passed
+(`mise run test:logged -- --name mep-stress -- bun scripts/test-under-contention.ts -- bun test tests/unit/multi-environment-ui-perf.integration.test.ts --rerun-each=10`,
+exit 0, 143.5 s).
+
+Done in this pass, the diagnostic step the 2026-11-19 note asked for: each
+step of the describe block's hooks now has its own bound inside the 60 s hook
+budget and fails with an error that names it — `chromium.launch` with
+Playwright's own `timeout: 40_000` (its error carries the launch log), the
+warm-up page with 19 s ("open the warm-up page did not settle within 19000
+ms"), and `browser.close()` with 55 s ("close Chromium did not settle within
+55000 ms"). No assertion or hook budget changed; the bounds only fail a hung
+step earlier and by name. A recurrence now says which step hung; if it is the
+close, the next step is to launch through `launchServer` so the hook can kill
+the browser process it owns.
+
+The same day's CI failure in this file's `stalled failure` case is a
+different symptom and is recorded as
+[10148](10148-multi-environment-ui-perf-stalled-window-no-invoke.md).

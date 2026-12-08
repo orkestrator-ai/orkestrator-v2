@@ -1,7 +1,7 @@
 # Terminal input resume spec fails with `setTypeOfService EINVAL` while Vite starts (`e2e/agent-testing/terminal-input-resume-electron.spec.ts`)
 
 - **ID:** 9937
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-15
 - **Test:** `Electron keeps a lost terminal write fenced until Resume, without restarting the PTY`
 - **File:** `e2e/agent-testing/terminal-input-resume-electron.spec.ts:108`
@@ -35,9 +35,36 @@
   crashes with an uncaught `setTypeOfService EINVAL` under Node 24.21.0
   (undici 7.29.1), but under Electron 45.4.1's Node 24.22.3 (undici 7.30.2)
   undici never calls the setter for a default `fetch` and wraps it in a
-  try/catch when it does. Which undici the Playwright worker's Node 24.22.1
-  bundles was not checked; if it is 7.30.x this hypothesis no longer applies
-  to that runtime. The probe also calls the guarded native setter on a
-  separate reset socket so it can verify suppression independently of
+  try/catch when it does. The probe also calls the guarded native setter on
+  a separate reset socket so it can verify suppression independently of
   Undici. The [testing guide](../../../development/testing-guide.md#logged-commands-and-failure-artifacts)
   shows how to display the probe's result.
+
+## Resolution (2026-12-08)
+
+- **Root cause:** the Playwright worker polls Vite with `fetch`. On macOS,
+  undici can call `setTypeOfService` after the peer has reset the socket.
+  The native setter throws `EINVAL` inside undici's socket event handler,
+  outside the promise the polling code catches. A loopback reset reproduced
+  the recorded exception and identified undici's `writeH1` on the stack.
+  The specific request from the original failure was not captured.
+- **Fix:** commit `4989a8f862` installs the socket guard used by Electron
+  main in `e2e/agent-testing/playwright.electron.config.ts`. It keeps the
+  setter best-effort so the fetch rejects normally after a reset and the poll
+  can retry.
+- **Reproduced:** on macOS arm64, the official binary for the failure's Node
+  version reports Undici 7.30.1 via `node -p process.versions.undici`,
+  matching the [Node release notes](https://nodejs.org/en/blog/release/v24.22.1/).
+  The reset-socket fixture under that runtime reproduced uncaught
+  `setTypeOfService EINVAL` in 10 of 10 unguarded runs. In all 10 guarded
+  runs the native setter still threw and the fetch rejected normally.
+  Evidence: `output/address-findings-runtime/node-24-22-1-reset-results.json`.
+  The same probe under Node 24.21.0 with Undici 7.29.1 reproduced 19 of 20
+  unguarded failures and 20 of 20 normal guarded rejections.
+- **Playwright worker coverage:** the Electron config installed the guard
+  in the actual worker. The regression forced the loopback reset before
+  delegating to the installed setter and asserted the fetch rejected
+  normally. It passed 10 of 10 under each Node version via
+  `node node_modules/@playwright/test/cli.js test --config e2e/agent-testing/playwright.electron.config.ts socket-tos-guard-electron.spec.ts --repeat-each=10`.
+  Evidence: `output/agent-testing/review-address-socket-worker-24-22-1/electron/results.json`
+  and `output/agent-testing/review-address-socket-worker-24-21-0/electron/results.json`.

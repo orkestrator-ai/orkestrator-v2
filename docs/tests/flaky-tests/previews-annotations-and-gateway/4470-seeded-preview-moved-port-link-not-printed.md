@@ -16,3 +16,11 @@
 ## Triage note (2026-11-15)
 
 Not changed. Recorded failure: a dev server's port line not printed within 60 s once in ten runs. Electron specs and their configs were not run or edited in this pass (shared with other groups, and unverifiable here); no spec-local explicit signal could be justified without a live reproduction. Stays `open`.
+
+## Sweep note (2026-12-08)
+
+Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`: `mise run flaky:stale -- --group previews-annotations-and-gateway`, then the commits after the last observation.
+
+- **Checked:** The owning spec changed only in #2421 (label casing) after the last observation.
+- **Tried:** Not run in this sweep: it is a real-stack Electron case, which needs a disposable `dev:test` profile and many minutes of a shared host per whole-file run, and the sweep spent its runs on the cases it could reproduce at unit and component level (10081, 10123, 1310).
+- **Needed:** the terminal's printed address in a failing run, to test the hypothesis that another process took port N+1 and the fixture moved to N+2.

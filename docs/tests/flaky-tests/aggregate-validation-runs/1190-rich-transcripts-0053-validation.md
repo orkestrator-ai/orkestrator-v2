@@ -56,3 +56,73 @@ and `staged-input-relay` fail in well under a second, which is not a load
 deadline; they were not failing in 1101 and may come from the rootless
 runtime change merged just before (`1aabf049e`, todo 0109). No assertion,
 deadline, skip or implementation outside the branch's own files was changed.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - Root tests importing backend sources
+    (`tests/unit/test-suite-ownership.test.ts`): not a flake (a real defect of
+    the branch, fixed on the branch).
+  - Move, recovery and failure-boundary cases
+    (`apps/backend/src/core/environments/move.test.ts`):
+    [1106](../environments-and-containers/1106-environment-move-git-fixtures-under-host-load.md) (resolved) and
+    [0621](../environments-and-containers/0621-environment-move-nested-submodules-aggregate-timeout.md) (resolved).
+  - Local-worktree creation cases
+    (`apps/backend/tests/commands-registry-environments.test.ts`):
+    [0188](../environments-and-containers/0188-environment-worktree-aggregate-timeouts.md) (resolved).
+  - Git-excludes injection and Git scan caches
+    (`apps/backend/tests/commands-integration.test.ts`):
+    [0187](../environments-and-containers/0187-workspace-artifact-git-excludes-timeout.md) (resolved) and
+    [9854](../environments-and-containers/9854-electron-diff-statistics-aggregate-timeout.md) (resolved).
+  - Retarget and candidate cases
+    (`apps/backend/src/core/diff-stats-tracking.test.ts`):
+    [1110](../coordinator-and-multi-review/1110-diff-stats-reset-baseline-deadline.md) (resolved) and
+    [0962](../coordinator-and-multi-review/0962-diff-stats-in-flight-baseline-aggregate-timeout.md) (resolved).
+  - Two `real Git through the shared owner` cases
+    (`apps/backend/src/core/worktrees/snapshots-git.test.ts`):
+    [0180](../environments-and-containers/0180-worktree-tracked-edit-cache-hit.md) (open) and
+    [5061](../environments-and-containers/5061-real-git-owner-saturated-fseventsd.md) (open).
+  - Explicit and configured roots; alias retarget
+    (`apps/backend/src/core/commands/environment-worktree-location.test.ts`):
+    [1107](../environments-and-containers/1107-worktree-location-aggregate-timeouts.md) (resolved).
+  - `pinned image identity` restricted-runtime and rootless-host-address cases
+    (`apps/backend/tests/docker-image.test.ts`) and the four `staged input
+    relay` cases (`apps/backend/tests/staged-input-relay.test.ts`): not a
+    flake (deterministic, failing alone on unchanged `origin/main`;
+    recorded as such in environmental
+    [1140](1140-direct-history-cursors-0232-validation.md)).
+  - `startWorktreeWatcher > observes a real file write`
+    (`apps/backend/tests/worktree-watcher.test.ts`):
+    [0091](../environments-and-containers/0091-startworktreewatcher-observes-a-real-file-write.md) (resolved).
+  - `fork_environment > starts a local fork from the source commit ...`
+    (`apps/backend/tests/commands-environment-fork.test.ts`):
+    [1105](../environments-and-containers/1105-environment-fork-source-commit-timeout.md) (resolved).
+  - Two `pruneProfiles` cases (`apps/desktop/scripts/dev/profile-cleanup.test.ts`):
+    [1100](../electron-and-desktop/1100-profile-cleanup-macos-keychain-warning.md) (resolved).
+  - `verified copy helper > a missing listing/root completion ...`
+    (`tests/unit/migrate-copy.test.ts`):
+    [10009](../environments-and-containers/10009-migrate-copy-fixture-shell-timeout.md) (open).
+  - Claude coordinator-sandbox and execution-policy qualifications
+    (`bridges/claude-bridge/src/conformance-coordinator-sandbox-live.test.ts`,
+    `conformance-execution-policy-live.test.ts`):
+    [1165](../agent-bridges/1165-claude-live-cli-qualification-aggregate-timeouts.md) (resolved).
+- **Still uncovered:**
+  - `launch_environment returns the created environment and replays its
+    receipt` (`apps/backend/src/core/control-mcp/operator-tools.test.ts`,
+    then `control-mcp-operator-tools.test.ts`) - last observed 2026-10-27,
+    failed at 29.8 s in the aggregate under an explicit 60 s test budget
+    (so the 60 s default floor does not cover it), passed alone; no owning
+    case.
+- **Tried:** searched every group index and case file for
+  `operator-tools`, `control-mcp-operator` and `launch_environment` (no
+  owner); reran
+  `NODE_ENV=test mise run test:files -- apps/backend/src/core/control-mcp/operator-tools.test.ts`
+  alone on `922113751`: 19 pass, 0 fail.
+- **Needed:** an owning case in
+  [Backend services, CLI and tooling](../backend-services-and-tooling/0000-index.md)
+  (or Coordinator and Multi Review) for the `launch_environment` failure,
+  with the aggregate symptom and an isolated rerun; then this case can close
+  as covered.

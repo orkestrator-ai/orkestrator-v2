@@ -83,3 +83,57 @@ tests (745.9 s), with its default 10.5-minute wait, reload, chosen-codeword
 completion, and both setup-cleanup cases. Artifacts:
 `output/agent-testing/codex-question-only-0161/browser/`; host temporary
 summary `orkestrator-test-run.wM2c5n/summary.json`.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `V09: environments aliasing one checkout share one watcher and scan`
+    (`apps/backend/src/core/change-tracking/acceptance-sharing.test.ts`):
+    [1185](../coordinator-and-multi-review/1185-acceptance-sharing-queued-write-aggregate-timeout.md)
+    (resolved).
+  - `project.init > initializes a local repository…`
+    (`apps/backend/src/core/public-api/public-api-project-init-cascade.test.ts`):
+    [1109](../environments-and-containers/1109-project-init-hook-aggregate-timeout.md)
+    (resolved).
+  - Real-Git five-second deadlines: `environments/move.test.ts`
+    [1106](../environments-and-containers/1106-environment-move-git-fixtures-under-host-load.md),
+    `snapshots-git.test.ts`
+    [0957](../environments-and-containers/0957-worktree-index-and-shared-ref-aggregate-timeouts.md),
+    `environment-worktree-location.test.ts`
+    [1107](../environments-and-containers/1107-worktree-location-aggregate-timeouts.md),
+    `worktree-watcher.test.ts`
+    [0091](../environments-and-containers/0091-startworktreewatcher-observes-a-real-file-write.md),
+    `commands-integration.test.ts`
+    [0187](../environments-and-containers/0187-workspace-artifact-git-excludes-timeout.md)
+    and `commands-registry-environments.test.ts`
+    [0188](../environments-and-containers/0188-environment-worktree-aggregate-timeouts.md)
+    (all resolved); also fixed by `6302f96c6` (#2306) where they were 5 s
+    default deadlines before 2026-11-16.
+  - Codex catalogue settle waits
+    (`bridges/codex-bridge/src/commands/codex-command-catalogue.test.ts`):
+    [9889](../agent-bridges/9889-codex-command-catalogue-stale-race.md)
+    (resolved).
+  - Claude `default-sandbox-writes`, `unavailable-hook-refuses-abbreviation`
+    and execution-policy `escape`:
+    [1165](../agent-bridges/1165-claude-live-cli-qualification-aggregate-timeouts.md)
+    and [1125](../agent-bridges/1125-claude-offline-cli-qualification-deadlines.md)
+    (resolved).
+  - `docker-image.test.ts` pinned image identity, `staged-input-relay.test.ts`
+    and `migrate-copy.test.ts`: not a flake (deterministic alone on code
+    identical to the base; see
+    [1140](1140-direct-history-cursors-0232-validation.md), environmental).
+    `profile-cleanup.test.ts`:
+    [1100](../electron-and-desktop/1100-profile-cleanup-macos-keychain-warning.md)
+    (resolved; not a flake).
+- **Still uncovered:**
+  - `bounds coalesced input at 64 UUIDs and definitively refuses excess
+    steers` (`bridges/claude-bridge/src/services/session-manager-catalog-steer.test.ts`) -
+    last observed 2026-10-27, failure symptom not recorded; passed alone
+    (5.4 s); no owning case.
+- **Tried:** searched every group index for the test name and owning file;
+  no rerun.
+- **Needed:** the failure symptom and an owning case in agent-bridges with an
+  isolated rerun, or a recurrence.

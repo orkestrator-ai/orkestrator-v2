@@ -58,7 +58,6 @@ import {
 } from "@orkestrator/protocol/native-agent";
 import { MULTI_REVIEW_REPLACED_ADDRESS_FINDINGS_SESSION_NOTICE } from "@orkestrator/protocol/multi-review";
 import {
-  GOAL_COMMAND_ID,
   isProviderSlashCommand,
   parseCommandToken,
   resolveSessionActionCommand,
@@ -72,11 +71,8 @@ import {
   ComposerIconPicker,
   conversationModeIconOption,
 } from "@/components/chat/ComposerIconPicker";
-import { FileMentionMenu } from "@/components/chat/FileMentionMenu";
 import type { MentionableInputRef } from "@/components/chat/MentionableInput";
-import { NativeAttachmentMenu } from "@/components/chat/NativeAttachmentMenu";
 import { SessionInteractionTools } from "@/components/chat/interactions/composer/SessionInteractionTools";
-import { NativeComposeBar } from "@/components/chat/NativeComposeBar";
 import { NativeChatShell } from "@/components/chat/NativeChatShell";
 import { ToolOutputTailContext } from "@/lib/chat/tool-output-tail";
 import { SelectionPricingBadge } from "@/components/chat/SelectionPricingBadge";
@@ -117,7 +113,8 @@ import {
   mergeReorderedFavoriteModels,
   useAgentModelFavorites,
 } from "@/hooks/useAgentModelFavorites";
-import { useComposerFileMentions } from "@/hooks/useComposerFileMentions";
+import { useFileSearch } from "@/hooks/useFileSearch";
+import { serializeMentionsForLLM } from "@/hooks/useFileMentions";
 import { useComposerMountFocus } from "@/hooks/useComposerMountFocus";
 import { useFocusComposerShortcut } from "@/hooks/useFocusComposerShortcut";
 import { useNativeComposeBarPaste } from "@/hooks/useNativeComposeBarPaste";
@@ -216,6 +213,8 @@ import { EnvironmentContainmentTag } from "./EnvironmentContainmentTag";
 import {
   nativeComposeDraft,
   nativeComposePersistence,
+  composerContentIsEmpty,
+  nativeComposerContent,
   nativeComposeStore,
   useNativeComposeStore,
   type NativeComposeDraft,
@@ -263,7 +262,8 @@ import {
   useNativeAgentActivityAnnouncement,
 } from "./AgentNativeTab.helpers";
 import { LaunchingAgentStatus } from "./FirstPromptPending";
-import { composerContent } from "./sent-prompt-composer";
+import { composerShowsContent, tabDraftView } from "./sent-prompt-composer";
+import { AgentNativeComposer } from "./AgentNativeComposer";
 import { launchPromptOwnsDraft } from "./launch-prompt-draft";
 import { NativeInteractionAnchor } from "./NativeInteractionAnchor";
 import { NativeAgentInteractionCard } from "./NativeAgentInteractionCard";
@@ -271,11 +271,10 @@ import { CredentialRequestCard, pendingCredentialRequests } from "./CredentialRe
 import { useCredentialSnapshot } from "@/hooks/useCredentialSnapshot";
 import {
   commandSubmissionIntent,
-  draftCommandBusyTitle,
   goalCommandRefusal,
   type NativeCommandSubmission,
 } from "./native-command-submission";
-import { useNativeCommandComposer } from "./useNativeCommandComposer";
+import { useNativeCommandClassifier } from "./useNativeCommandComposer";
 import { useConversationScrollTarget } from "./useConversationScrollTarget";
 import { NativeAgentQuestionCard } from "./NativeAgentQuestionCard";
 import { CodexPlanModeCard } from "@/components/codex/CodexPlanModeCard";
@@ -507,15 +506,9 @@ export function SharedNativeAgentController({
     setOptimisticPrompts((current) => current.filter((prompt) => prompt.requestId !== requestId));
   }, []);
   /**
-   * The session whose draft the transcript already shows as sent, so its
-   * composer shows none of it (`composerContent`). Set only where there is a
-   * pre-send check, from the moment the prompt is drawn until it settles.
-   */
-  const [draftInTranscript, setDraftInTranscript] = useState<string | null>(null);
-  /**
    * The session with a prompt drawn as sent before its dispatch has settled:
-   * a typed prompt (alongside `draftInTranscript`) or a failed turn's Retry,
-   * which owns no draft. The transcript's waiting indicator shows meanwhile.
+   * a typed prompt (whose draft leaves the composer meanwhile) or a failed
+   * turn's Retry, which owns no draft. The transcript's waiting indicator shows meanwhile.
    */
   const [promptInTranscript, setPromptInTranscript] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -591,8 +584,12 @@ export function SharedNativeAgentController({
     },
     [composeScope, data.environmentId, multiReviews, tabId, composeDrafts, paneLayouts],
   );
-  const draft = useNativeComposeStore((state) =>
-    nativeComposeDraft(state, createSessionKey(data.environmentId, tabId)),
+  // Only what the tab derives from its draft: a keystroke changes none of it,
+  // so typing renders the composer and not this tab (UI-performance 2001).
+  const draft = useNativeComposeStore(
+    useShallow((state) =>
+      tabDraftView(nativeComposeDraft(state, createSessionKey(data.environmentId, tabId))),
+    ),
   );
   const heldSubmit = draft.heldSubmit;
   const {
@@ -673,7 +670,7 @@ export function SharedNativeAgentController({
     enabled: !setupPending && !draft.submissionPending && !awaitingResumeChoice,
     sendingHeld,
   });
-  const isDispatching = runtimeIsDispatching || draft.submissionPending === true;
+  const isDispatching = runtimeIsDispatching || draft.submissionPending;
   const noticeSessionIdentity = `${platform}\u0000${data.environmentId}\u0000${projection?.sessionId ?? data.sessionId ?? sessionKey}`;
   const dismissedNoticeIds = useNativeNoticeDismissalStore(
     (state) =>
@@ -715,7 +712,10 @@ export function SharedNativeAgentController({
     reconcileNoticeDismissals,
   ]);
   const updateDraft = useNativeComposeStore((state) => state.updateDraft);
-  const clearDraft = useNativeComposeStore((state) => state.clearDraft);
+  const editComposerDraft = useNativeComposeStore((state) => state.editComposerDraft);
+  const hideSentDraft = useNativeComposeStore((state) => state.hideSentDraft);
+  const uncoverSentDraft = useNativeComposeStore((state) => state.uncoverSentDraft);
+  const clearSentDraft = useNativeComposeStore((state) => state.clearSentDraft);
   const consumeBrowserAnnotations = useNativeComposeStore(
     (state) => state.consumeBrowserAnnotations,
   );
@@ -772,34 +772,37 @@ export function SharedNativeAgentController({
   const attachmentCapabilities =
     projection?.capabilities?.attachments ?? adapter.capabilities.attachments;
   const canSearchFiles = attachmentCapabilities.files || attachmentCapabilities.images;
-  const {
-    fileSearch,
-    isMenuOpen: fileMentionMenuOpen,
-    selectedIndex: fileMentionSelectedIndex,
-    filteredFiles,
-    handleCursorChange: detectFileMention,
-    handleKeyDown: handleFileMentionKeyDown,
-    closeMenu: closeFileMentionMenu,
-    serializeForLLM,
-    createMention,
-  } = useComposerFileMentions(data.containerId, envWorktreePath ?? coordinatorWorkspacePath);
+  // The `@` menu's open state lives here, where the file index is read for
+  // the queue editor too; its query and highlight live in the composer.
+  const [fileMenuOpen, setFileMenuOpen] = useState(false);
+  const fileSearch = useFileSearch(
+    data.containerId,
+    envWorktreePath ?? coordinatorWorkspacePath,
+    fileMenuOpen,
+    "composer",
+  );
+  const serializeForLLM = serializeMentionsForLLM;
   // Bound after `submit` exists; the menu's "Send as text" only needs a stable handle.
   const sendAsTextRef = useRef<() => void>(() => {});
   const sendDraftAsText = useCallback(() => sendAsTextRef.current(), []);
-  const commandComposer = useNativeCommandComposer({
+  const commandClassifier = useNativeCommandClassifier({
     platform,
     agentLabel: label,
     sessionKey,
     sessionId: projection?.sessionId,
     slashCommands: projection?.slashCommands,
     catalogue: projection?.slashCommandCatalogue,
-    draft,
+    selection: draft.commandSelection,
     updateDraft,
-    inputRef,
-    refreshCommands,
-    onSendAsText: sendDraftAsText,
   });
-  const classifyCommand = commandComposer.classify;
+  const classifyCommand = commandClassifier.classify;
+  const literalOfferText = commandClassifier.literalOfferText;
+  const offerLiteralForDraft = useNativeComposeStore(
+    (state) =>
+      literalOfferText !== null &&
+      nativeComposerContent(nativeComposeDraft(state, createSessionKey(data.environmentId, tabId)))
+        .text === literalOfferText,
+  );
   const backendOwnsStartupPrompt =
     tabId === STARTUP_AGENT_TAB_ID && (pendingAgentLaunch || hasStartupAgentSession);
   const {
@@ -1784,7 +1787,9 @@ export function SharedNativeAgentController({
   const steerAvailable =
     isRunning && !recoverableDispatch && projection?.capabilities?.actions?.steer === true;
   const autoSteerEnabled = config.global.autoSteer === true;
-  const sendLocked =
+  // Everything that locks sending except this tab's own submission, which
+  // the composer handles itself (a Send pressed meanwhile is held).
+  const sendLockedByState =
     sendingHeld ||
     queueEditPending ||
     !projection ||
@@ -1795,8 +1800,8 @@ export function SharedNativeAgentController({
     phase === "cancelling" ||
     phase === "recovering" ||
     phase === "blocked" ||
-    Boolean(recoverableDispatch) ||
-    isSubmitting;
+    Boolean(recoverableDispatch);
+  const sendLocked = sendLockedByState || isSubmitting;
   const queuedMessages = useMemo(
     () =>
       (projection?.queue?.items ?? []).flatMap((candidate) => {
@@ -1814,6 +1819,26 @@ export function SharedNativeAgentController({
   const rememberSteerRefusal = useCallback((messageId: string, note: string | undefined) => {
     setSteerRefusals((current) => updateSteerRefusals(current, messageId, note));
   }, []);
+  // Auto-steer, run after the queued message is safely stored and the
+  // composer released: it waits on the provider, the user does not (FB-2).
+  const steerQueuedMessage = useCallback(
+    async (messageId: string) => {
+      try {
+        const outcome = await steerQueued(messageId);
+        rememberSteerRefusal(messageId, steerRefusalNote(outcome, label));
+        const notice = autoSteerNotice(outcome, label);
+        if (notice?.tone === "success") toast.success(notice.message);
+        else if (notice) toast.info(notice.message);
+      } catch (error) {
+        toast.info(
+          `Your message was saved to the queue, but steering could not be confirmed. Check the queue or recovery controls before sending it again. ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    },
+    [label, rememberSteerRefusal, steerQueued],
+  );
   const stopBackgroundTaskFromCard = useCallback(
     async (taskId: string) => {
       try {
@@ -1943,14 +1968,14 @@ export function SharedNativeAgentController({
       const browserAnnotationIds = current.annotations
         .filter((annotation) => annotation.source === "browser")
         .map((annotation) => annotation.id);
-      clearDraft(sessionKey);
+      // A follow-up typed while this prompt was in flight becomes the draft.
+      if (!clearSentDraft(sessionKey)) discardProvisionalDraft();
       consumeBrowserAnnotations(data.environmentId, browserAnnotationIds);
-      discardProvisionalDraft();
       return true;
     },
     [
       composeDrafts,
-      clearDraft,
+      clearSentDraft,
       consumeBrowserAnnotations,
       data.environmentId,
       discardProvisionalDraft,
@@ -2094,6 +2119,20 @@ export function SharedNativeAgentController({
     },
     [sessionKey, updateDraft],
   );
+  // A send held behind this tab's own dispatch gets the usual deadline from
+  // the moment that dispatch settles, however long it took.
+  const restartHeldSendDeadline = useCallback(() => {
+    const held = nativeComposeDraft(composeDrafts.getState(), sessionKey).heldSubmit;
+    if (held?.behindSend) updateDraft(sessionKey, { heldSubmit: { ...held, heldAt: Date.now() } });
+  }, [composeDrafts, sessionKey, updateDraft]);
+  /*
+   * Chips for prompts on their way into the queue, drawn at Send and handed
+   * over to the backend's queue row with the same id (FB-2). Keyed by session
+   * so a chip never shows in another conversation of this tab.
+   */
+  const [provisionalQueueItems, setProvisionalQueueItems] = useState<
+    readonly { id: string; sessionKey: string; text: string }[]
+  >([]);
 
   const beforeSendPendingRef = useRef(false);
   const [preflight, setPreflight] = useState<{ retryPromptId?: string } | null>(null);
@@ -2103,8 +2142,22 @@ export function SharedNativeAgentController({
     composerLifetimeRef.current = {};
     return () => {
       composerLifetimeRef.current = null;
+      /*
+       * The row that drew a sent draft goes with this composer, so the draft
+       * comes back to the next one rather than vanish until its echo. A send
+       * still in its pre-send check is abandoned and sends nothing; one
+       * already dispatched keeps its request id and still settles the draft.
+       */
+      const store = composeDrafts.getState();
+      if (
+        beforeSendPendingRef.current &&
+        nativeComposeDraft(store, sessionKey).heldSubmit?.behindSend
+      ) {
+        store.updateDraft(sessionKey, { heldSubmit: undefined });
+      }
+      uncoverSentDraft(sessionKey);
     };
-  }, [sessionKey]);
+  }, [composeDrafts, sessionKey, uncoverSentDraft]);
 
   const [goalPanelOpen, setGoalPanelOpen] = useState(false);
   const selectedModelId = composer?.selectedModelId;
@@ -2211,17 +2264,49 @@ export function SharedNativeAgentController({
         preflight?: boolean;
         failureSessionId?: string;
         openingPrompt?: CoordinatorOpeningPrompt;
+        /** Sent from the composer, which is cleared and reopened at Send. */
+        composer?: boolean;
       },
     ): Promise<boolean> => {
-      if (queueEditPendingRef.current || submitInFlightRef.current || beforeSendPendingRef.current)
+      if (queueEditPendingRef.current) return false;
+      const currentDraft = () => nativeComposeDraft(composeDrafts.getState(), sessionKey);
+      /*
+       * The composer reopens as soon as a prompt is sent (FB-1), so a second
+       * Send can arrive while the first is still in flight. One dispatch at a
+       * time: the second is held and replayed once the first has settled,
+       * when its text has become the draft.
+       */
+      if (
+        submitOptions?.composer &&
+        !preparedPrompt &&
+        (submitInFlightRef.current ||
+          beforeSendPendingRef.current ||
+          isDispatching ||
+          currentDraft().composerHidden)
+      ) {
+        const shown = nativeComposerContent(currentDraft());
+        if (composerContentIsEmpty(shown)) return false;
+        updateDraft(sessionKey, {
+          heldSubmit: {
+            text,
+            ...(modeOverride ? { modeOverride } : {}),
+            literal: submitOptions.literal === true,
+            draftText: shown.text,
+            heldAt: Date.now(),
+            platform,
+            sessionId: projection?.sessionId ?? data.sessionId,
+            behindSend: true,
+          },
+        });
         return false;
+      }
+      if (submitInFlightRef.current || beforeSendPendingRef.current) return false;
       /*
        * A picker change still on its way to the backend is only a label (FB-4).
        * The prompt waits for it to settle and is then submitted from the
        * render that holds the backend's answer, so it runs on the confirmed
        * model and mode, never on a pending one.
        */
-      const currentDraft = () => nativeComposeDraft(composeDrafts.getState(), sessionKey);
       if (controlsPending()) {
         // Transfer a held composer intent from session readiness to this wait.
         // Otherwise that intent could replay after an edit or a failed read.
@@ -2265,11 +2350,25 @@ export function SharedNativeAgentController({
       // A composer send claims its held intent before validation. Launches have
       // their own request id and leave any separate held composer send intact.
       if (launchRequestId === undefined) settleHeldSubmit();
-      const launchDraft = launchRequestId === undefined ? undefined : currentDraft();
+      // What is sent is the draft itself, read now rather than from a render.
+      const draft = currentDraft();
+      const launchDraft = launchRequestId === undefined ? undefined : draft;
+      // Delivered: the draft goes, and a follow-up typed meanwhile takes its place.
+      const clearSent = () => {
+        if (!clearSentDraft(sessionKey)) discardProvisionalDraft();
+      };
       const reportSendError = (error: string | null) => {
         setSendError(error);
         if (launchRequestId === undefined || currentDraft().requestId === launchRequestId)
           updateDraft(sessionKey, { submissionError: error ?? undefined });
+      };
+      const cancelHeldFollowUp = (message: string) => {
+        const { heldSubmit, submissionError } = currentDraft();
+        if (!ownsDraft || !heldSubmit?.behindSend) return;
+        const errorWithFollowUp = submissionError ? `${submissionError} ${message}` : message;
+        settleHeldSubmit(errorWithFollowUp);
+        // The local error also retires a failed opening prompt's preview.
+        setSendError((error) => (error === null ? null : errorWithFollowUp));
       };
       const restoreComposerFocus = Boolean(
         inputContainerRef.current?.contains(document.activeElement),
@@ -2301,8 +2400,7 @@ export function SharedNativeAgentController({
             tabId,
             command: userCommand,
           });
-          clearDraft(sessionKey);
-          discardProvisionalDraft();
+          clearSent();
           refreshUserCommands();
           return true;
         } catch (error) {
@@ -2402,8 +2500,7 @@ export function SharedNativeAgentController({
       if (commandSubmission.kind === "goal") {
         reportSendError(null);
         if (commandSubmission.opensPanel) {
-          clearDraft(sessionKey);
-          discardProvisionalDraft();
+          clearSent();
           setGoalPanelOpen(true);
           return true;
         }
@@ -2413,8 +2510,7 @@ export function SharedNativeAgentController({
           const result = await runGoalCommand(
             serializeForLLM(commandSubmission.arguments, draft.mentions),
           );
-          clearDraft(sessionKey);
-          discardProvisionalDraft();
+          clearSent();
           toast.success(result.message);
           return true;
         } catch (error) {
@@ -2508,8 +2604,7 @@ export function SharedNativeAgentController({
           if (outcome.outcome === "applied") {
             // Also a steer that missed its turn: the backend sent it as a new
             // turn or queued it (`deliveredAs`), so there is nothing to resend.
-            clearDraft(sessionKey);
-            discardProvisionalDraft();
+            clearSent();
             const notice = directSteerNotice(outcome, label);
             if (notice.tone === "success") toast.success(notice.message);
             else toast.info(notice.message);
@@ -2565,8 +2660,7 @@ export function SharedNativeAgentController({
               : {}),
           });
           if (outcome.outcome === "applied") {
-            clearDraft(sessionKey);
-            discardProvisionalDraft();
+            clearSent();
             return true;
           }
           if (outcome.outcome !== "unknown") {
@@ -2635,11 +2729,14 @@ export function SharedNativeAgentController({
       const openingPrompt = submitOptions?.openingPrompt;
       const preflighted = submitOptions?.preflight === true && beforeSend !== undefined;
       const shownAsSent = beforeSend !== undefined && !canQueue;
-      const hidesDraft = shownAsSent && ownsDraft;
+      // Sent from the composer, the draft leaves it at Send (drawn as a row or
+      // a queue chip) and returns only when its delivery fails (FB-1, FB-2).
+      const hidesDraft = ownsDraft && (shownAsSent || submitOptions?.composer === true);
       const showInTranscript = (shown: boolean) => {
-        const shownSession = shown ? sessionKey : null;
-        setPromptInTranscript(shownSession);
-        if (hidesDraft) setDraftInTranscript(shownSession);
+        setPromptInTranscript(shown ? sessionKey : null);
+        if (!hidesDraft) return;
+        if (shown) hideSentDraft(sessionKey);
+        else uncoverSentDraft(sessionKey);
       };
       const submittedAt = openingPrompt?.createdAt ?? new Date().toISOString();
       const optimisticId = openingPrompt
@@ -2686,7 +2783,14 @@ export function SharedNativeAgentController({
         try {
           const proceed = await beforeSend();
           if (composerLifetimeRef.current !== lifetime || proceed === false) return false;
-          if (!sameSubmittedDraft(pendingDraft, currentDraft())) {
+          const checkedDraft = currentDraft();
+          const draftMatches = sameSubmittedDraft(pendingDraft, checkedDraft);
+          const followUpChanged = hidesDraft && pendingDraft.followUp !== checkedDraft.followUp;
+          if (!draftMatches || followUpChanged) {
+            if (draftMatches && followUpChanged) {
+              uncoverSentDraft(sessionKey);
+              composeDrafts.getState().joinFollowUp(sessionKey);
+            }
             reportSendError("The draft changed while preparing to send. Review it and send again.");
             return false;
           }
@@ -2698,11 +2802,15 @@ export function SharedNativeAgentController({
           return false;
         } finally {
           beforeSendPendingRef.current = false;
-          if (composerLifetimeRef.current === lifetime) setPreflight(null);
-          // The draft never left the store, so uncovering it restores all of it.
-          if (shownAsSent && !proceeding) {
-            removeSubmittedRow();
-            showInTranscript(false);
+          if (composerLifetimeRef.current === lifetime) {
+            setPreflight(null);
+            if (!proceeding) {
+              cancelHeldFollowUp("Your next message was kept in the draft.");
+              if (shownAsSent) {
+                removeSubmittedRow();
+                showInTranscript(false);
+              }
+            }
           }
         }
       }
@@ -2774,7 +2882,8 @@ export function SharedNativeAgentController({
           });
         }
       }
-      if (!canQueue || !beforeSend) {
+      if (!canQueue) {
+        if (hidesDraft) hideSentDraft(sessionKey);
         putSubmittedRow({
           id: optimisticId,
           text: userPrompt,
@@ -2811,13 +2920,28 @@ export function SharedNativeAgentController({
         })
           ? crypto.randomUUID()
           : undefined;
+      // The queue item's id is chosen here, so its chip can be drawn before
+      // the backend answers and handed over to the backend's row by id (FB-2).
+      const queueItemId = canQueue ? (autoSteerId ?? crypto.randomUUID()) : undefined;
+      let delivered = false;
       try {
-        if (canQueue) {
-          await enqueue(prompt, autoSteerId ? { ...options, requestId: autoSteerId } : options);
-          if (!beforeSend) removeSubmittedRow();
-          clearDraft(sessionKey);
+        if (queueItemId) {
+          if (hidesDraft) hideSentDraft(sessionKey);
+          setProvisionalQueueItems((current) => [
+            ...current,
+            { id: queueItemId, sessionKey, text: userPrompt },
+          ]);
+          try {
+            await enqueue(prompt, { ...options, requestId: queueItemId });
+          } finally {
+            // `enqueue` resolves after the queue it wrote has been read back.
+            setProvisionalQueueItems((current) =>
+              current.filter((item) => item.id !== queueItemId),
+            );
+          }
+          clearSent();
+          delivered = true;
           consumeBrowserAnnotations(data.environmentId, submittedBrowserAnnotationIds);
-          discardProvisionalDraft();
           if (
             commandSubmission.kind === "command" &&
             commandSubmission.command?.inputPolicy?.busy === "idle"
@@ -2826,40 +2950,28 @@ export function SharedNativeAgentController({
               `${commandSubmission.command.name} is queued and runs when ${label} is idle`,
             );
           }
-          if (autoSteerId) {
-            try {
-              const outcome = await steerQueued(autoSteerId);
-              rememberSteerRefusal(autoSteerId, steerRefusalNote(outcome, label));
-              const notice = autoSteerNotice(outcome, label);
-              if (notice?.tone === "success") toast.success(notice.message);
-              else if (notice) toast.info(notice.message);
-            } catch (error) {
-              toast.info(
-                `Your message was saved to the queue, but steering could not be confirmed. Check the queue or recovery controls before sending it again. ${
-                  error instanceof Error ? error.message : String(error)
-                }`,
-              );
-            }
-          }
+          // Steering waits on the provider; the composer does not wait for it.
+          if (autoSteerId) void steerQueuedMessage(autoSteerId);
           return true;
         }
         const outcome = await send(prompt, options);
         if (openingFallback?.backendOwned) {
           removeSubmittedRow();
+          delivered = true;
           return true;
         }
         const transcriptConfirmed =
           dispatchRequestId !== undefined &&
           transcriptConfirmedRequestIdRef.current === dispatchRequestId;
         if (outcome.outcome === "accepted" || transcriptConfirmed) {
+          delivered = true;
           transcriptConfirmedRequestIdRef.current = null;
           // The transcript echo may already have cleared this prompt, and a
           // dispatch can take long enough for the next one to be typed since.
           const ownedDraft = composeDrafts.getState().drafts.get(sessionKey);
           if (ownsDraft && ownedDraft?.requestId === dispatchRequestId) {
-            clearDraft(sessionKey);
+            clearSent();
             consumeBrowserAnnotations(data.environmentId, submittedBrowserAnnotationIds);
-            discardProvisionalDraft();
           } else if (launchRequestId !== undefined) {
             removeSentLaunchAttachments(submittedAttachments);
           }
@@ -2890,13 +3002,24 @@ export function SharedNativeAgentController({
         }
       } catch (error) {
         removeSubmittedRow();
-        if (openingFallback?.backendOwned) return true;
+        if (openingFallback?.backendOwned) {
+          delivered = true;
+          return true;
+        }
         reportSendError(error instanceof Error ? error.message : String(error));
       } finally {
         openingFallback?.release();
         submitInFlightRef.current = false;
         setIsSubmitting(false);
-        if (shownAsSent) showInTranscript(false);
+        // Delivered drafts are gone by now; anything else returns to the
+        // composer, its follow-up still set aside.
+        if (!delivered) {
+          cancelHeldFollowUp(
+            "Your next message was kept as a follow-up because delivery of the previous message was not confirmed.",
+          );
+        }
+        showInTranscript(false);
+        restartHeldSendDeadline();
         if (restoreComposerFocus) {
           queueMicrotask(() => inputRef.current?.focus());
         }
@@ -2929,8 +3052,6 @@ export function SharedNativeAgentController({
       attachmentCapabilities,
       autoSteerEnabled,
       beforeSend,
-      rememberSteerRefusal,
-      clearDraft,
       composer?.fastModeEnabled,
       composer?.selectedModeId,
       composer?.selectedModelId,
@@ -2945,12 +3066,11 @@ export function SharedNativeAgentController({
       data.sessionId,
       discardProvisionalDraft,
       refreshUserCommands,
-      draft.attachments,
-      draft.annotations,
-      draft.commandSelection,
-      draft.mentions,
-      draft.requestId,
-      draft.text,
+      clearSentDraft,
+      hideSentDraft,
+      uncoverSentDraft,
+      restartHeldSendDeadline,
+      steerQueuedMessage,
       enqueue,
       handoff.pendingHistory,
       initialPromptAttachments,
@@ -2978,7 +3098,6 @@ export function SharedNativeAgentController({
       sessionKey,
       sessionStateAuthoritative,
       steerAvailable,
-      steerQueued,
       tabId,
       updateDraft,
       visibleAuthoritativeMessageIds,
@@ -2994,7 +3113,11 @@ export function SharedNativeAgentController({
 
   const sendFromComposer = useCallback(
     (text: string, options?: { literal: true }) => {
-      void submit(text, undefined, false, undefined, { ...options, preflight: true });
+      void submit(text, undefined, false, undefined, {
+        ...options,
+        preflight: true,
+        composer: true,
+      });
     },
     [submit],
   );
@@ -3030,12 +3153,22 @@ export function SharedNativeAgentController({
         : messages,
     [messages, pendingRetryPromptId],
   );
+  // Only a failed turn's Retry asks whether the composer is in use, so only
+  // then does typing the first character render the tab.
+  const failureActionable = useMemo(
+    () => actionableProviderFailureId(failureRecoveryMessages) !== undefined,
+    [failureRecoveryMessages],
+  );
+  const draftInUse = useNativeComposeStore(
+    (state) =>
+      failureActionable &&
+      composerShowsContent(nativeComposeDraft(state, createSessionKey(data.environmentId, tabId))),
+  );
   const failureRecovery = useProviderFailureRecovery({
     messages: failureRecoveryMessages,
     sendPrepared: sendPreparedRetry,
     retryPending: pendingRetryPromptId !== undefined,
-    draftInUse:
-      draft.text.trim().length > 0 || draft.attachments.length > 0 || draft.annotations.length > 0,
+    draftInUse,
     sendUnavailableReason:
       sendingHeldReason ??
       (isRunning || isProviderTurnActive
@@ -3049,7 +3182,9 @@ export function SharedNativeAgentController({
 
   useEffect(() => {
     sendAsTextRef.current = () => {
-      const current = nativeComposeDraft(composeDrafts.getState(), sessionKey);
+      const current = nativeComposerContent(
+        nativeComposeDraft(composeDrafts.getState(), sessionKey),
+      );
       sendFromComposer(current.text, { literal: true });
     };
   }, [sendFromComposer, sessionKey, composeDrafts]);
@@ -3076,21 +3211,6 @@ export function SharedNativeAgentController({
         }),
       ),
     [canArchiveResumable, listResumable],
-  );
-
-  const draftCommandSendTitle = draftCommandBusyTitle(commandComposer.draftCommand, {
-    running: isRunning,
-    canQueue,
-    agentLabel: label,
-  });
-
-  /** `/goal` in the draft runs now, past everything that holds a prompt back. */
-  const draftRunsGoal = commandComposer.draftCommand?.id === GOAL_COMMAND_ID;
-
-  /** What the send button would do with the draft as typed. */
-  const draftSessionAction = useMemo(
-    () => resolveSessionActionCommand(draft.text, projection?.capabilities, isRunning),
-    [draft.text, isRunning, projection?.capabilities],
   );
 
   /**
@@ -3172,28 +3292,18 @@ export function SharedNativeAgentController({
     },
   });
 
-  const handleFileMentionSelect = useCallback(
-    (file: FileCandidate) => {
-      if (queueEditPendingRef.current) return;
-      const mention = createMention(file);
-      closeFileMentionMenu({ suppressReopenFor: file.filename });
-      inputRef.current?.insertMention(mention);
-    },
-    [closeFileMentionMenu, createMention],
-  );
-  const handleWorkspaceFileMention = useCallback(
-    (file: FileCandidate) => {
-      if (queueEditPendingRef.current) return;
-      const mention = createMention(file);
-      closeFileMentionMenu({ suppressReopenFor: file.filename });
-      inputRef.current?.insertMentionAtCursor(mention);
-    },
-    [closeFileMentionMenu, createMention],
+  const openMigratedAnnotation = useCallback(
+    (annotationId: string) =>
+      openWebAnnotationThread(data.environmentId, annotationId, {}, composeScope),
+    [composeScope, data.environmentId],
   );
   const handleWorkspaceFileAttach = useCallback(
     (file: FileCandidate) => {
       if (queueEditPendingRef.current) return;
-      const current = composeDrafts.getState().drafts.get(sessionKey);
+      // Into what the composer shows: a follow-up while a prompt is in flight.
+      const current = nativeComposerContent(
+        nativeComposeDraft(composeDrafts.getState(), sessionKey),
+      );
       const resolved = resolveWorkspaceAttachment(file, {
         containerId: data.containerId,
         worktreePath: envWorktreePath ?? coordinatorWorkspacePath,
@@ -3201,14 +3311,14 @@ export function SharedNativeAgentController({
         allowImages: attachmentCapabilities.images,
         modelSupportsImages: selectedModel?.supportsImageInput,
         modelLabel: selectedModel?.label,
-        attachedCount: current?.attachments.length ?? 0,
+        attachedCount: current.attachments.length,
       });
       if ("error" in resolved) {
         toast.error(resolved.error, { description: resolved.description });
         return;
       }
-      updateDraft(sessionKey, {
-        attachments: [...(current?.attachments ?? []), resolved.attachment],
+      editComposerDraft(sessionKey, {
+        attachments: [...current.attachments, resolved.attachment],
       });
     },
     [
@@ -3221,18 +3331,18 @@ export function SharedNativeAgentController({
       selectedModel?.label,
       selectedModel?.supportsImageInput,
       sessionKey,
-      updateDraft,
+      editComposerDraft,
     ],
   );
   const handlePastedImage = useCallback(
     (attachment: { id: string; type: "image"; path: string; previewUrl: string; name: string }) => {
       if (queueEditPendingRef.current) return;
-      const current = composeDrafts.getState().drafts.get(sessionKey);
-      updateDraft(sessionKey, {
-        attachments: [...(current?.attachments ?? []), attachment],
-      });
+      const current = nativeComposerContent(
+        nativeComposeDraft(composeDrafts.getState(), sessionKey),
+      );
+      editComposerDraft(sessionKey, { attachments: [...current.attachments, attachment] });
     },
-    [sessionKey, updateDraft, composeDrafts],
+    [sessionKey, editComposerDraft, composeDrafts],
   );
   const writeSpecialImage = useCallback(
     (filename: string, base64Data: string) =>
@@ -3374,24 +3484,24 @@ export function SharedNativeAgentController({
     hasEnvironmentRecord &&
     Boolean(projection?.sessionId);
   const composerHasDraft = useCallback(() => {
-    const current = composeDrafts.getState().drafts.get(sessionKey);
+    const current = nativeComposerContent(nativeComposeDraft(composeDrafts.getState(), sessionKey));
     return Boolean(
-      current?.text.trim() ||
-      current?.attachments.length ||
-      current?.annotations?.length ||
-      current?.mentions.length,
+      current.text.trim() ||
+      current.attachments.length ||
+      current.annotations.length ||
+      current.mentions.length,
     );
   }, [composeDrafts, sessionKey]);
   const restoreRewoundDraft = useCallback(
     (restored: { text: string; annotations: TranscriptAnnotation[] }) => {
-      updateDraft(sessionKey, {
+      editComposerDraft(sessionKey, {
         text: restored.text,
         mentions: [],
         attachments: [],
         annotations: restored.annotations,
       });
     },
-    [sessionKey, updateDraft],
+    [sessionKey, editComposerDraft],
   );
   const messageRewind = useMessageRewind({
     platform,
@@ -3640,10 +3750,13 @@ export function SharedNativeAgentController({
     const isCurrent = () =>
       nativeComposeDraft(composeDrafts.getState(), sessionKey).heldSubmit === heldSubmit;
     if (!isCurrent()) return;
-    if (draft.text !== heldSubmit.draftText) {
+    if (draft.heldSubmitStale) {
       settleHeldSubmit();
       return;
     }
+    // Behind this tab's own send, the wait is that send's: its deadline
+    // starts once the send settles (`restartHeldSendDeadline`).
+    if (heldSubmit.behindSend && (isSubmitting || preparingSend || draft.composerHidden)) return;
     let refusal: string | undefined;
     if (sendingHeldReason !== undefined) {
       refusal = sendingHeldReason;
@@ -3677,6 +3790,7 @@ export function SharedNativeAgentController({
         void submit(heldSubmit.text, heldSubmit.requestId, false, heldSubmit.modeOverride, {
           literal: heldSubmit.literal,
           preflight: true,
+          composer: true,
         });
       });
       return () => {
@@ -3697,7 +3811,10 @@ export function SharedNativeAgentController({
   }, [
     composeDrafts,
     heldSubmit,
-    draft.text,
+    draft.heldSubmitStale,
+    draft.composerHidden,
+    isSubmitting,
+    preparingSend,
     platform,
     heldSessionId,
     label,
@@ -4167,12 +4284,42 @@ export function SharedNativeAgentController({
     !sendingHeld &&
     !authenticationRequired &&
     connectionState !== "error";
-  const composerHidesDraft = draftInTranscript === sessionKey || launchOwnsDraft;
-  const composerShows = composerContent(draft, composerHidesDraft);
+  /*
+   * A tab reopening a conversation that already exists has history on its
+   * way: drawing the empty centered layout until it lands would move the
+   * composer to the bottom a moment later. Such a tab starts in the bottom
+   * layout with a skeleton where the transcript goes (LZ-8a).
+   */
+  const transcriptLoading =
+    Boolean(requestedResumeSessionId) &&
+    !hasCompletedRead &&
+    messages.length === 0 &&
+    connectionState !== "error" &&
+    transcriptAvailability !== "current" &&
+    transcriptAvailability !== "empty";
   const composerCentered =
     (messages.length === 0 || onlyOptimisticFirstPrompt) &&
+    !transcriptLoading &&
     !isProviderTurnActive &&
     transcriptInteractions.length === 0;
+  const provisionalQueueRows = provisionalQueueItems.flatMap((item) =>
+    item.sessionKey === sessionKey && !queuedMessages.some((queued) => queued.id === item.id)
+      ? [{ id: item.id, text: item.text, note: "Adding to queue…" }]
+      : [],
+  );
+  const composerSendState = {
+    sendingHeld,
+    sendingHeldReason,
+    authenticationRequired,
+    sendLocked: sendLockedByState,
+    canQueue,
+    isRunning,
+    capabilities: projection?.capabilities,
+    autoSteerEnabled,
+    steerAvailable,
+    isReadOnlyCoordinator,
+    pendingHandoff: Boolean(handoff.pendingHistory),
+  };
 
   /**
    * The rendered list is also what decides whether anything is pinned at all, so
@@ -4411,7 +4558,11 @@ export function SharedNativeAgentController({
         className="flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
       >
         <Loader2 className="size-3.5 animate-spin" />
-        <span>Connecting to {label}… your message sends as soon as the session is ready.</span>
+        <span>
+          {heldSubmit.behindSend
+            ? `Your next message sends as soon as ${label} has the one before it.`
+            : `Connecting to ${label}… your message sends as soon as the session is ready.`}
+        </span>
       </div>
     ) : null,
     submissionError ? (
@@ -4420,7 +4571,7 @@ export function SharedNativeAgentController({
         className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-failure"
       >
         <span>{submissionError}</span>
-        {commandComposer.offerLiteralForDraft ? (
+        {offerLiteralForDraft ? (
           <Button type="button" size="sm" variant="outline" onClick={sendDraftAsText}>
             Send as text
           </Button>
@@ -4501,7 +4652,7 @@ export function SharedNativeAgentController({
     // Editing loads the prompt into the composer, so anything
     // already there would be destroyed. Refusing with a reason
     // beats the silent overwrite.
-    const current = nativeComposeDraft(composeDrafts.getState(), sessionKey);
+    const current = nativeComposerContent(nativeComposeDraft(composeDrafts.getState(), sessionKey));
     if (
       queueEditPendingRef.current ||
       submitInFlightRef.current ||
@@ -4570,7 +4721,7 @@ export function SharedNativeAgentController({
       // Sending appends the path-reference block for the restored attachments
       // again, so the queued copy of it must not stay in the text.
       const text = queuedPromptEditText(message.text, attachments);
-      updateDraft(sessionKey, {
+      editComposerDraft(sessionKey, {
         text,
         mentions: [],
         attachments,
@@ -4634,6 +4785,7 @@ export function SharedNativeAgentController({
       sessionEstablished={hasEstablishedSession}
       transcriptRefreshing={transcriptRefreshing}
       transcriptSettled={transcriptAvailability === "current" || transcriptAvailability === "empty"}
+      transcriptLoading={transcriptLoading}
       displayAvailable={
         Boolean(projection?.messages.length) ||
         (connectionState !== "error" && startupPromptPreview !== null) ||
@@ -4729,9 +4881,12 @@ export function SharedNativeAgentController({
               onClick={() => {
                 // Appended, never replaced: the draft is the composer's backing
                 // store, so overwriting it destroys a half-written message.
-                updateDraft(sessionKey, {
-                  text: draft.text.trim()
-                    ? `${draft.text.replace(/\s+$/, "")}\n\n${suggestedPrompt}`
+                const shown = nativeComposerContent(
+                  nativeComposeDraft(composeDrafts.getState(), sessionKey),
+                ).text;
+                editComposerDraft(sessionKey, {
+                  text: shown.trim()
+                    ? `${shown.replace(/\s+$/, "")}\n\n${suggestedPrompt}`
                     : suggestedPrompt,
                 });
                 // Accepting a suggestion consumes it. Providers that cannot be
@@ -4802,120 +4957,50 @@ export function SharedNativeAgentController({
         </>
       }
       composer={
-        <NativeComposeBar
+        <AgentNativeComposer
           testId="shared-native-compose-bar"
+          sessionKey={sessionKey}
+          tabId={tabId}
+          platform={platform}
+          label={label}
+          sessionId={projection?.sessionId}
           layout={composerCentered ? "centered" : "bottom"}
-          attachments={composerShows.attachments}
-          onRemoveAttachment={(attachmentId) => {
-            if (queueEditPendingRef.current || draft.submissionPending) return;
-            updateDraft(sessionKey, {
-              attachments: draft.attachments.filter((candidate) => candidate.id !== attachmentId),
-            });
-          }}
-          annotations={composerShows.annotations}
-          onOpenMigratedAnnotation={(annotationId) =>
-            openWebAnnotationThread(data.environmentId, annotationId, {}, composeScope)
-          }
-          onClearAnnotations={() => {
-            if (queueEditPendingRef.current || draft.submissionPending) return;
-            const annotationIds = new Set(draft.annotations.map((annotation) => annotation.id));
-            updateDraft(sessionKey, {
-              annotations: [],
-              attachments: draft.attachments.filter(
-                (attachment) =>
-                  !attachment.annotationId || !annotationIds.has(attachment.annotationId),
-              ),
-            });
-          }}
           inputRef={inputRef}
           inputContainerRef={inputContainerRef}
-          text={composerShows.text}
-          mentions={composerShows.mentions}
-          onTextAndMentionsChange={(text, mentions) => {
-            if (queueEditPendingRef.current || draft.submissionPending || composerHidesDraft)
-              return;
-            updateDraft(sessionKey, { text, mentions });
-          }}
-          onCursorPositionChange={detectFileMention}
-          onKeyDown={(event) => {
-            if (queueEditPendingRef.current) {
-              event.preventDefault();
-              return;
-            }
-            if (fileMentionMenuOpen && handleFileMentionKeyDown(event, handleFileMentionSelect)) {
-              return;
-            }
-            if (commandComposer.menuOpen && commandComposer.handleMenuKeyDown(event)) return;
-            // Shift+Tab cycles conversation mode for any provider that reports
-            // one, rather than only where a provider tab implemented it.
-            if (event.key === "Tab" && event.shiftKey && cycleMode) {
-              event.preventDefault();
-              cycleMode();
-              return;
-            }
-            if (event.key !== "Enter" || event.shiftKey) return;
-            event.preventDefault();
-            sendFromComposer(draft.text);
-          }}
-          inputComboboxAria={commandComposer.inputComboboxAria}
-          keyboardMenuOpen={
-            !composerHidesDraft && (fileMentionMenuOpen || commandComposer.menuOpen)
-          }
+          launchOwnsDraft={launchOwnsDraft}
+          queueEditPending={queueEditPending}
+          queueEditPendingRef={queueEditPendingRef}
+          setupInTranscript={setupInTranscript}
+          ownSubmissionPending={isSubmitting || preparingSend}
+          commands={commandClassifier.commands}
+          catalogue={projection?.slashCommandCatalogue}
+          previewClassification={commandClassifier.previewClassification}
+          refreshCommands={refreshCommands}
+          onSendAsText={sendDraftAsText}
+          fileSearch={fileSearch}
+          fileMenuOpen={fileMenuOpen}
+          onFileMenuOpenChange={setFileMenuOpen}
+          canSearchFiles={canSearchFiles}
+          onAttachFile={handleWorkspaceFileAttach}
           placeholder={sendingHeldReason ?? composerPlaceholder ?? `Message ${label}`}
-          disabled={
-            queueEditPending ||
-            isSubmitting ||
-            preparingSend ||
-            composerHidesDraft ||
-            draft.submissionPending === true ||
-            // The opening prompt goes first; nothing can be sent until setup ends.
-            setupInTranscript
-          }
-          isSending={isDispatching || isSubmitting || preparingSend}
           isLoading={isTurnActive}
-          menus={
-            composerHidesDraft ? null : (
-              <>
-                <FileMentionMenu
-                  open={fileMentionMenuOpen}
-                  files={filteredFiles}
-                  loading={fileSearch.isLoading}
-                  onRetry={
-                    fileSearch.error
-                      ? () => {
-                          inputRef.current?.focus();
-                          void fileSearch.refresh();
-                        }
-                      : undefined
-                  }
-                  selectedIndex={fileMentionSelectedIndex}
-                  onSelect={handleFileMentionSelect}
-                  onClose={closeFileMentionMenu}
+          onSend={sendFromComposer}
+          cycleMode={cycleMode}
+          onOpenMigratedAnnotation={openMigratedAnnotation}
+          send={composerSendState}
+          primaryControlsLead={
+            composer && richTranscriptScope ? (
+              <RichTranscriptScopeContext.Provider value={richTranscriptScope}>
+                <SessionInteractionTools
+                  environmentId={data.environmentId}
+                  logicalSessionKey={sessionKey}
                 />
-                {!fileMentionMenuOpen && commandComposer.menuElement}
-              </>
-            )
+              </RichTranscriptScopeContext.Provider>
+            ) : null
           }
           primaryControls={
             composer ? (
               <>
-                {richTranscriptScope ? (
-                  <RichTranscriptScopeContext.Provider value={richTranscriptScope}>
-                    <SessionInteractionTools
-                      environmentId={data.environmentId}
-                      logicalSessionKey={sessionKey}
-                    />
-                  </RichTranscriptScopeContext.Provider>
-                ) : null}
-                {canSearchFiles ? (
-                  <NativeAttachmentMenu
-                    disabled={queueEditPending || composerHidesDraft || (sendLocked && !canQueue)}
-                    fileSearch={fileSearch}
-                    onSelectFile={handleWorkspaceFileAttach}
-                    onMentionFile={handleWorkspaceFileMention}
-                    onCloseAutoFocus={() => inputRef.current?.focus()}
-                  />
-                ) : null}
                 <AgentModelPicker
                   openRequest={failureRecovery.modelPickerOpenRequest}
                   models={resolvedComposer.models}
@@ -4950,7 +5035,9 @@ export function SharedNativeAgentController({
                       if (!updated) return;
                       if (
                         nextModel?.supportsImageInput === false &&
-                        draft.attachments.some((attachment) => attachment.type === "image")
+                        nativeComposerContent(
+                          nativeComposeDraft(composeDrafts.getState(), sessionKey),
+                        ).attachments.some((attachment) => attachment.type === "image")
                       ) {
                         toast.error(`${nextModel.label} does not support image input`);
                       }
@@ -5118,114 +5205,60 @@ export function SharedNativeAgentController({
             await submit(ADDRESS_ALL_REVIEW_PROMPT, undefined, false, "build");
           }}
           queue={
-            projection?.queue || queuedPromptEditing.editor
+            projection?.queue || queuedPromptEditing.editor || provisionalQueueRows.length > 0
               ? {
                   // A blocked goal turn has no row of its own, but its error and
                   // Retry must still show.
-                  length: queuedMessages.length || (projection?.queue?.blocked ? 1 : 0),
+                  length:
+                    queuedMessages.length + provisionalQueueRows.length ||
+                    (projection?.queue?.blocked ? 1 : 0),
                   error: projection?.queue?.blocked
                     ? { message: projection.queue.blocked.error }
                     : null,
                   onOpen: () => setQueueDialogOpen(true),
                   editor: queuedPromptEditing.editor,
-                  items: queuedMessages.map((message) => {
-                    // Annotation requests are frozen briefs, and removing one
-                    // cancels it, so both stay behind the dialog.
-                    const inline = !webAnnotationQueueOrigin(message);
-                    const editState = queuedPromptEditing.editState(message.id);
-                    const note = editState
-                      ? queuedPromptEditNote(editState)
-                      : queuedRowSteerNote(message);
-                    const attachments = queuedPromptAttachments(message);
-                    return {
-                      id: message.id,
-                      text: message.text,
-                      ...(attachments.length > 0 ? { attachments } : {}),
-                      ...(note ? { note } : {}),
-                      ...(editState ? { editState } : {}),
-                      onSteer:
-                        steerQueuedPrompt && canSteerQueuedPrompt(message)
-                          ? () => runInlineQueueAction(() => steerQueuedPrompt(message))
+                  items: [
+                    ...queuedMessages.map((message) => {
+                      // Annotation requests are frozen briefs, and removing one
+                      // cancels it, so both stay behind the dialog.
+                      const inline = !webAnnotationQueueOrigin(message);
+                      const editState = queuedPromptEditing.editState(message.id);
+                      const note = editState
+                        ? queuedPromptEditNote(editState)
+                        : queuedRowSteerNote(message);
+                      const attachments = queuedPromptAttachments(message);
+                      return {
+                        id: message.id,
+                        text: message.text,
+                        ...(attachments.length > 0 ? { attachments } : {}),
+                        ...(note ? { note } : {}),
+                        ...(editState ? { editState } : {}),
+                        onSteer:
+                          steerQueuedPrompt && canSteerQueuedPrompt(message)
+                            ? () => runInlineQueueAction(() => steerQueuedPrompt(message))
+                            : undefined,
+                        onEdit:
+                          inline && editState !== "local"
+                            ? () =>
+                                runInlineQueueAction(() =>
+                                  queuedPromptEditing.edit(message, editQueuedPrompt),
+                                )
+                            : undefined,
+                        onRelease:
+                          editState === "review"
+                            ? () =>
+                                runInlineQueueAction(() => queuedPromptEditing.release(message.id))
+                            : undefined,
+                        onRemove: inline
+                          ? () => runInlineQueueAction(() => removeQueued(message.id))
                           : undefined,
-                      onEdit:
-                        inline && editState !== "local"
-                          ? () =>
-                              runInlineQueueAction(() =>
-                                queuedPromptEditing.edit(message, editQueuedPrompt),
-                              )
-                          : undefined,
-                      onRelease:
-                        editState === "review"
-                          ? () =>
-                              runInlineQueueAction(() => queuedPromptEditing.release(message.id))
-                          : undefined,
-                      onRemove: inline
-                        ? () => runInlineQueueAction(() => removeQueued(message.id))
-                        : undefined,
-                    };
-                  }),
+                      };
+                    }),
+                    ...provisionalQueueRows,
+                  ],
                 }
               : undefined
           }
-          showSendButton={
-            sendingHeld ||
-            authenticationRequired ||
-            !sendLocked ||
-            canQueue ||
-            Boolean(draftSessionAction) ||
-            draftRunsGoal
-          }
-          sendDisabled={
-            sendingHeld ||
-            queueEditPending ||
-            composerHidesDraft ||
-            (sendLocked && !draftSessionAction && !draftRunsGoal) ||
-            (isDispatching && !draftRunsGoal) ||
-            (!draft.text.trim() &&
-              draft.attachments.length === 0 &&
-              !hasStandaloneAnnotations(tabId, draft.annotations))
-          }
-          sendTitle={
-            sendingHeldReason
-              ? sendingHeldReason
-              : authenticationRequired && !draftRunsGoal
-                ? `Sign in to ${label} before sending`
-                : draftSessionAction
-                  ? (draftSessionAction.error ?? `Send to the current ${label} turn`)
-                  : draftCommandSendTitle
-                    ? draftCommandSendTitle
-                    : canQueue
-                      ? shouldAutoSteer({
-                          enabled: autoSteerEnabled,
-                          steerAvailable,
-                          command:
-                            commandComposer.previewClassification({
-                              text: draft.text,
-                              attachments: draft.attachments,
-                              annotationCount: sendableTranscriptAnnotations(draft.annotations)
-                                .length,
-                              pendingHandoff: Boolean(handoff.pendingHistory),
-                              busy: isRunning,
-                            }).kind !== "prompt",
-                          preparedPrompt: false,
-                          // Sending appends the path-reference block for these.
-                          text: buildInitialPromptWithAttachmentReferences(
-                            draft.text,
-                            draft.attachments.map(({ name, path }) => ({ name, path })),
-                          ),
-                          attachments: draft.attachments,
-                          pendingHandoff: Boolean(handoff.pendingHistory),
-                        })
-                        ? `Steer the current ${label} turn`
-                        : // A coordinator turn is short by design — it delegates and
-                          // ends — so "queue" understates what happens: the message
-                          // runs as the next turn, usually within seconds.
-                          isReadOnlyCoordinator
-                          ? "Send after this turn"
-                          : "Add to queue"
-                      : "Send"
-          }
-          onSend={() => sendFromComposer(draft.text)}
           footer={
             <>
               {composerHint ? (

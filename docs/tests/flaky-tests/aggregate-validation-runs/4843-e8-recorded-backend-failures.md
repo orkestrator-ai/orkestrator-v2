@@ -181,3 +181,40 @@ bounded concurrent workspace/root/bridge pools.
 Evidence: `orkestrator-test-run.GH3c7x/{workspace-web-backend-desktop-web-public-cli-protocol-toolchain,rerun-apps-backend-src-core-previews-listener-ownership-test-ts}.log.gz`
 under the host temporary root. No implementation, assertion, timeout or skip changed.
 The retry proves intermittence, not a cause or repair.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `Electron backend command registry > gives an image without the helper
+    the token-bearing rewrite, idempotently` and `Electron backend command
+    registry > GitHub credential helper > keeps working after setup clears
+    credential.helper, on either order`
+    (`apps/backend/tests/commands-container-exec.test.ts`): fixed by
+    `6302f96c6` (Bun's 5 s default, 5,003 to 5,022 ms, all before
+    2026-11-16).
+- **Still uncovered:**
+  - `LoopbackListenerOwnership on this host > attributes a real :: listener
+    and refuses another environment` returned `unattributed` for a running
+    listener on 2026-11-11 and `unchecked` under load on 2026-11-17. Both
+    symptoms remain open. Case 1410 tracks an `EADDRINUSE` before attribution.
+  - `LoopbackListenerOwnership on this host > attributes a real 127.0.0.1
+    listener and refuses another environment` and `same-port listeners on
+    loopback and a different interface keep distinct owners`
+    (`apps/backend/src/core/previews/listener-ownership.test.ts`) - last
+    observed 2026-11-17, the checker returned `unchecked` when its `lsof`
+    (2 s `timeoutMs`) did not finish; no owning case.
+  - `runCommand > preserves timeout and termination signal as structured
+    failure metadata` (`apps/backend/tests/shell.test.ts`) - last observed
+    2026-11-05, expected `SIGTERM`, received `null` (142.60 ms); no owning
+    case (4471 and 7341 own other tests in the file).
+- **Tried:** searched every group index for `listener-ownership`,
+  `LoopbackListenerOwnership`, `shell.test` and the test names. Reran
+  `mise run test:files -- apps/backend/src/core/previews/listener-ownership.test.ts`
+  alone on `922113751`: 25 pass, 0 fail (0.3 s).
+- **Needed:** owning cases in previews-annotations-and-gateway (the running-listener mismatch and the `lsof`
+  deadline under load) and environments-and-containers
+  (the `runCommand` termination signal), or a fix for the checker's fixed
+  2 s `lsof` deadline in tests.

@@ -139,9 +139,9 @@ second.
 
 | ID | File | Status | Depends on | Findings | Summary |
 | --- | --- | --- | --- | --- | --- |
-| 2001 | [2001-composer.md](2001-composer.md) | not-started | 1002 | FB-1, FB-2, IN-1, IN-6b, LZ-8a | Clear and unlock the composer at send; draw a queued message once; move the composer into its own component so typing stops re-rendering the tab; keep the composer at the bottom while a cold transcript loads. |
+| 2001 | [2001-composer.md](2001-composer.md) | done | 1002 | FB-1, FB-2, IN-1, IN-6b, LZ-8a | Clear and unlock the composer at send; draw a queued message once; move the composer into its own component so typing stops re-rendering the tab; keep the composer at the bottom while a cold transcript loads. |
 | 2002 | [2002-startup-surface.md](2002-startup-surface.md) | done | 1001, 1003 | LA-1, LA-2 | Replace the full-screen Docker, CLI and permission checks with a non-blocking status; put a static frame in `index.html`. |
-| 2003 | [2003-remembered-views.md](2003-remembered-views.md) | not-started | 1001 | NV-1 (step 1), NV-2, NV-5, LZ-3 | Show the Coordinator's last snapshot, the last file tree and retained file buffers at once and revalidate behind them; open a file through one placeholder. |
+| 2003 | [2003-remembered-views.md](2003-remembered-views.md) | done | 1001 | NV-1 (step 1), NV-2, NV-5, LZ-3 | Show the Coordinator's last snapshot, the last file tree and retained file buffers at once and revalidate behind them; open a file through one placeholder. |
 | 2004 | [2004-first-visit-reads.md](2004-first-visit-reads.md) | not-started | 2001 | NV-3, NV-4, NV-6, FB-5 | Prefetch the pane layout on intent; read the transcript beside the adopt; select on pointer-down; close a tab at once. |
 | 2005 | [2005-lighter-lists-and-polls.md](2005-lighter-lists-and-polls.md) | not-started | 1005, 2003 | PL-1, PL-2, PL-3, PL-6a, PL-6b, PL-6c, PL-6d, PL-6e, PL-6g | Send known revisions on boot reads; list pipelines and reviews without detail; read one Kanban ticket; conditional pull-request polls; a lazier file tree and Changes page; a lighter usage poll and environment row. |
 | 2006 | [2006-other-action-feedback.md](2006-other-action-feedback.md) | not-started | 2005 | FB-6, FB-10a, FB-10b, FB-10c, FB-10e, FB-10g | Close the create-environment dialog at once with a "Creating…" row; apply settings switches without the debounce; optimistic pull-request toggles and file reverts; open review dialogs before their read. |
@@ -151,7 +151,7 @@ second.
 
 | ID | File | Status | Depends on | Findings | Summary |
 | --- | --- | --- | --- | --- | --- |
-| 3001 | [3001-environment-keep-alive.md](3001-environment-keep-alive.md) | not-started | 1004, 2003, 2007 | NV-1 (steps 2, 3), NV-8 | Make terminal re-attach take the delta path; keep the last few environments mounted; let the selection highlight paint before the panes. |
+| 3001 | [3001-environment-keep-alive.md](3001-environment-keep-alive.md) | in-progress (step 2 and NV-8 built; step 3 awaits the maintainer) | 1004, 2003, 2007 | NV-1 (steps 2, 3), NV-8 | Make terminal re-attach take the delta path; keep the last few environments mounted; let the selection highlight paint before the panes. |
 | 3002 | [3002-urgent-and-deferred-updates.md](3002-urgent-and-deferred-updates.md) | not-started | 2001, 2007 | IN-5, IN-6a, IN-6d | Re-measure typing beside a streaming agent, then mark stream commits as transitions, move the settle parse off the hot path and memoise or window the long lists. |
 | 3003 | [3003-startup-shape.md](3003-startup-shape.md) | done | 1001, 2002, 2007 | LA-6, LA-7, LA-8a, LA-8b | Draw the real layout from the snapshot; move the files panel and three dialogs out of the shell; decide chunk grouping for remote loads; defer the terminal fonts. |
 | 3004 | [3004-experiments.md](3004-experiments.md) | not-started | 1004, 2004, 2007 | IN-3, PL-4, PL-5 | Three experiments, each kept only if it shows a gain: the WebGL terminal renderer, skipping schema decoding for large list reads, and one "open environment" read with a smaller first transcript window. |

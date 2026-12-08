@@ -275,7 +275,9 @@ async function execute(cmd, index, readyAt) {
       // Slots are estimates, so a busy host starts the command with a partial
       // grant instead of idling until the whole estimate is free.
       const minWorkers = Math.max(1, Math.min(workers, profile.minWorkers ?? Math.ceil(workers / 4)));
-      ticket = scheduler.enqueue({ owner, workers, minWorkers, memoryMiB: Math.max(1, Math.min(capacity.memoryMiB, profile.memoryMiB ?? workers * 1024)), resources });
+      // A contention-tolerant command (the repository's profile says so) starts
+      // without waiting for free CPU slots; see the host scheduler's admit().
+      ticket = scheduler.enqueue({ owner, workers, minWorkers, memoryMiB: Math.max(1, Math.min(capacity.memoryMiB, profile.memoryMiB ?? workers * 1024)), resources, tolerant: profile.contention === "tolerant" });
       tickets.add(ticket);
       const hostQueuedAt = Date.now();
       let published = false;

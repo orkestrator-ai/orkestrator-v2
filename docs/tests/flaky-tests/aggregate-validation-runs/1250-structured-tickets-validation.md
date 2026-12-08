@@ -3,7 +3,7 @@
 Current path for the relocated file: `apps/backend/src/core/build-pipeline/service-rewind-follow-ups.test.ts`.
 
 - **ID:** 1250
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-28
 - **Command:** `mise run test`, on the ticket kinds, tiled view and checkable
   criteria branch (three commits on `68c84506c`).
@@ -88,3 +88,67 @@ The complete unchanged owner passed in 1.5 seconds with
 `mise run test:logged -- --name cli-command-surface-isolated -- bun test --cwd packages/cli ./tests/command-surface.test.ts --preload ../../tests/setup-node.ts --parallel=1 --only-failures`.
 Evidence: `/var/folders/hc/8ntcxqnj4916wj9cxy6vx16c0000gn/T/orkestrator-test-run.Nq27Lg/workspace-web-backend-desktop-web-public-cli-protocol-toolchain.log.gz`.
 No owning code, assertions, timeouts or skips changed; root cause remains open.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** the Kanban-tools and zsh-completion failures were starved
+  deadlines of Bun's 5 s default budget on a loaded host (5,026 to 5,668 ms,
+  2026-10-28 to 2026-11-04), each owner passing alone; neither test set its
+  own budget. Every other failure is a flake tracked by its owning case. The
+  Kanban card fixture was a real branch defect, and the root-change approval
+  and transcript-artifact cleanup failures of the superseded run were not
+  named or isolated.
+- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
+  60 s hang watchdog (`tests/default-test-timeout.ts`); none in this change
+  for the owning cases.
+- **Owning cases:**
+  - `agent Kanban tools > bounds large ticket responses and does not duplicate
+    full content` (`apps/backend/src/core/agent-tools.test.ts`): fixed by
+    `6302f96c6`.
+  - `each child keeps one card, its transcript and status across a fresh
+    backend and a cold restart` (`apps/backend/tests/codex-subagent-cards.test.ts`):
+    [0310](../native-agents-and-transcripts/0310-codex-subagent-cards-projection-wait-timeout.md)
+    (open).
+  - `application logging shutdown > closes the log only after pending output
+    settles` (`apps/desktop/electron/application-logging.test.ts`):
+    [0712](../electron-and-desktop/0712-application-logging-flush-deadline-under-load.md)
+    (resolved; the case names it the same fixed-sleep shutdown family).
+  - `native shell completion execution > zsh bashcompinit parses option values
+    and offers short flags` (`packages/cli/tests/command-surface.test.ts`):
+    fixed by `6302f96c6`; siblings
+    [0955](../backend-services-and-tooling/0955-cli-fish-completion-aggregate-timeout.md)
+    and
+    [9944](../backend-services-and-tooling/9944-cli-bash-completion-aggregate-timeout.md)
+    (resolved).
+  - Fake Codex version probe
+    (`bridges/codex-bridge/src/testing/fake-codex-app-server.test.ts`):
+    [0210](../agent-bridges/0210-fake-codex-process-timeout.md) (open).
+  - Empty-destination alert (`tests/unit/components/GitHubCloneIntegration.test.tsx`):
+    [0352](../web-ui/0352-github-picker-non-git-destination-alert.md)
+    (resolved).
+  - Pipeline session case (`tests/unit/efficiency/harness.test.ts`):
+    [0788](../backend-services-and-tooling/0788-efficiency-checkpoint-aggregate-timeout.md)
+    (environmental).
+  - SIGINT cleanup exit 130 (`tests/unit/test-tiers.test.ts`):
+    [9945](../backend-services-and-tooling/9945-test-tiers-sighup-wrapper-exit-129.md)
+    (resolved; same file's signal-forwarding case).
+  - Disk report (`tests/unit/disk-report.test.ts`):
+    [0259](../environments-and-containers/0259-disk-report-aggregate-timeout.md)
+    (resolved).
+  - `AgentNativeTab commands > typing after the sigil filters a maximal list
+    without fetching, refreshing or scanning`
+    (`apps/web/src/components/native-agent/AgentNativeTab.commands.test.tsx`):
+    [0722](../native-agents-and-transcripts/0722-native-command-filter-projection-read.md)
+    (resolved).
+  - Preview ingress metrics (`apps/desktop/tests/preview-transport-manager.test.ts`):
+    [3571](../previews-annotations-and-gateway/3571-preview-ingress-metrics-timer.md)
+    (resolved).
+  - Kanban card fixture: not a flake (a branch fixture defect, repaired).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

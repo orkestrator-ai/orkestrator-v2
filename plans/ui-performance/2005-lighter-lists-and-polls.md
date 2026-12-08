@@ -229,8 +229,19 @@ These are modelled figures. A throttled Chromium run against the isolated
 bytes and the summary request returned 712, one request each against the same
 fixture. On reload, the conditional project read answered `unchanged` in 127
 bytes. Environment snapshots and pipeline summaries still transferred bodies.
-This sample uses one backend and compares the two request shapes. The complete
-before-and-after remote workload remains open.
+The renderer marked the project and fixture environment collections authoritative
+after the reload. Ticket Notes showed loading, failure and recovery. Injected point-read failures
+and successful retries also ran in Build Chat, Review and Key information.
+
+On the same isolated profile, an edit read one Kanban ticket (499 bytes) and
+the next manifest returned the journal entry (340 bytes). The renderer made
+zero board or scoped snapshot reads during that interval. For comparison, an
+explicit full-board read on the same fixture returned 671 bytes. A local
+subtree read was 305 bytes with recursion and 226 bytes for direct children.
+The nested file arrived on its own expansion request (140 bytes).
+
+These samples compare request shapes against one backend. The complete
+before-and-after workload on a second machine remains open.
 
 ### Review fixes
 

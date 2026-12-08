@@ -1,3 +1,8 @@
+import {
+  isReviewValidationTestSummary,
+  type ReviewValidationTestSummary,
+} from "./review-validation-tests.js";
+
 /**
  * What a planned command checks.
  *
@@ -119,6 +124,12 @@ export interface ReviewValidationResult {
    * command that ran none is `failed`, with a limitation saying so.
    */
   testsRun?: number;
+  /**
+   * Counts of the per-test results the worker collected after the command
+   * exited (`review-validation-tests.ts`); the list itself is read with
+   * `get_review_validation_tests`. Absent when the command named no tests.
+   */
+  testSummary?: ReviewValidationTestSummary;
   limitation: string | null;
 }
 
@@ -301,6 +312,7 @@ export function isReviewValidationRun(value: unknown): value is ReviewValidation
       (r.queuedMs === undefined || uint(r.queuedMs)) &&
       (r.cpuMs === undefined || uint(r.cpuMs)) &&
       (r.testsRun === undefined || uint(r.testsRun)) &&
+      (r.testSummary === undefined || isReviewValidationTestSummary(r.testSummary)) &&
       (r.reservedWorkers === undefined ||
         (Number.isSafeInteger(r.reservedWorkers) && (r.reservedWorkers as number) >= 1)) &&
       (r.queueReason === undefined || text(r.queueReason, 1024)) &&

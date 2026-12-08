@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import * as realMonacoReact from "@monaco-editor/react";
 import * as realMonacoLoader from "@/lib/monaco-loader";
@@ -429,5 +429,40 @@ describe("MonacoFileEditor component", () => {
     await Promise.resolve();
 
     expect(renderedEditorProps).toBeNull();
+  });
+
+  test("a caller's placeholder stands in for every loading state until the editor mounts", async () => {
+    monacoConfigured = false;
+    let resolveConfiguration!: () => void;
+    ensureMonacoConfiguredMock.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveConfiguration = resolve;
+        }),
+    );
+    renderInAppCommandScope(
+      <MonacoFileEditor
+        language="typescript"
+        value="const a = 1;"
+        isActive
+        onChange={() => {}}
+        onSave={() => {}}
+        placeholder={<div data-testid="file-placeholder" />}
+      />,
+    );
+    // Configuring Monaco: the placeholder, not the editor's own spinner.
+    expect(screen.getByTestId("file-placeholder")).toBeTruthy();
+    expect(document.querySelector(".animate-spin") === null).toBe(true);
+
+    resolveConfiguration();
+    await screen.findByRole("textbox", { name: "Mock Monaco editor" });
+    // The editor's own loading state is empty; the placeholder stays over it.
+    expect(renderedEditorProps?.loading).toBeNull();
+    expect(screen.getByTestId("file-placeholder")).toBeTruthy();
+
+    const editor = { setPosition() {}, revealPositionInCenter() {}, focus() {}, addCommand() {} };
+    const monaco = { KeyMod: { CtrlCmd: 1 }, KeyCode: { KeyS: 2 } };
+    act(() => renderedEditorProps?.onMount?.(editor, monaco));
+    expect(screen.queryByTestId("file-placeholder") === null).toBe(true);
   });
 });

@@ -22,6 +22,7 @@ describe("fileDirtyStore", () => {
     expect(appCommandStore(fileDirtyStore).getState().dirtyFiles.get("tab")).toEqual({
       content: "edited",
       originalContent: "edited",
+      diskRevision: 1,
     });
   });
 
@@ -33,6 +34,7 @@ describe("fileDirtyStore", () => {
     expect(appCommandStore(fileDirtyStore).getState().dirtyFiles.get("tab")).toEqual({
       content: "newer buffer",
       originalContent: "new disk",
+      diskRevision: 1,
     });
     expect(store.isDirty("tab")).toBe(true);
   });

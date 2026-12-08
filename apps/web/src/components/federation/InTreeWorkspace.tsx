@@ -11,7 +11,7 @@ import {
 import { DockerAvailabilityProvider } from "@/contexts/DockerAvailabilityContext";
 import { TerminalProvider } from "@/contexts";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
-import { useNodeDockerAvailability } from "@/hooks/useNodeDockerAvailability";
+import { useNodeDockerStatus } from "@/hooks/useNodeDockerAvailability";
 import { useProjectHomeActivation } from "@/hooks/useProjectHomeActivation";
 import { holdInTreeScope } from "@/lib/federation/in-tree-scopes";
 import { MOBILE_SHELL_MEDIA_QUERY } from "@/lib/mobile-shell";
@@ -50,14 +50,15 @@ function InTreeNodeWorkspace({
   useNodeWorkspaceServices();
   useNodeBootHydration(scope);
   const projectHomeActivation = useProjectHomeActivation();
-  const dockerAvailable = useNodeDockerAvailability(scope);
+  const { available: dockerAvailable, checkFailed } = useNodeDockerStatus(scope);
   const filesPanelOpen = useFilesPanelChromeStore((state) => state.isOpen);
   const phone = useMediaQuery(MOBILE_SHELL_MEDIA_QUERY);
   return (
     <TerminalProvider>
       <DockerAvailabilityProvider
         available={dockerAvailable === true}
-        ready={dockerAvailable !== null}
+        ready={dockerAvailable !== null || checkFailed}
+        checkFailed={checkFailed}
       >
         <NodeWorkspaceHost />
         {shown && phone && filesPanelOpen && mobileFilesHost

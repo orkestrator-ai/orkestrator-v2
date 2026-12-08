@@ -1373,6 +1373,7 @@ function MultiReviewOverviewTab({
       <ReviewValidationStatus
         environmentId={data.environmentId}
         run={workflow.validationRun}
+        reviewPackage={workflow.reviewPackage}
         onStop={
           commands.stopValidation &&
           workflow.phase === "preparing" &&

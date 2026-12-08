@@ -54,6 +54,8 @@ export function ChangesView({
 }: ChangesViewProps = {}) {
   const changes = useFilesPanelStore((state) => state.changes);
   const isLoadingChanges = useFilesPanelStore((state) => state.isLoadingChanges);
+  // A list kept for this environment is drawn while the read runs behind it.
+  const hasChanges = useFilesPanelStore((state) => state.hasChanges);
   const closePanel = useFilesPanelChromeStore((state) => state.closePanel);
   const { createFileTab } = useTerminalContext();
   const isMobile = useMediaQuery("(max-width: 767px)");
@@ -163,7 +165,7 @@ export function ChangesView({
     );
   }
 
-  if (isLoadingChanges) return <LoadingChanges />;
+  if (isLoadingChanges && !hasChanges) return <LoadingChanges />;
 
   if (changes.length === 0) {
     return (

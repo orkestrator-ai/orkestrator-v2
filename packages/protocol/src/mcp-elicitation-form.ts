@@ -121,6 +121,14 @@ function nonNegativeInteger(value: unknown): boolean {
   return value === undefined || (Number.isSafeInteger(value) && (value as number) >= 0);
 }
 
+function withinStringBounds(field: Record<string, unknown>, value: string): boolean {
+  const length = Array.from(value).length;
+  return (
+    (typeof field.minLength !== "number" || length >= field.minLength) &&
+    (typeof field.maxLength !== "number" || length <= field.maxLength)
+  );
+}
+
 /**
  * The options of a choice field the card shows as buttons: a labelled `oneOf`
  * single choice or an array multi-select. Plain string enums stay a select
@@ -128,7 +136,11 @@ function nonNegativeInteger(value: unknown): boolean {
  */
 export function mcpFormFieldChoices(field: unknown): McpFormChoice[] | undefined {
   if (!record(field)) return undefined;
-  if (field.type === "string" && field.oneOf !== undefined) return labelledChoices(field.oneOf);
+  if (field.type === "string" && field.oneOf !== undefined) {
+    return labelledChoices(field.oneOf)?.filter((choice) =>
+      withinStringBounds(field, choice.value),
+    );
+  }
   if (field.type === "array") return arrayItemChoices(field.items);
   return undefined;
 }
@@ -157,7 +169,7 @@ function isSupportedArrayField(field: Record<string, unknown>): boolean {
   return true;
 }
 
-function isSupportedScalarField(field: Record<string, unknown>): boolean {
+function isSupportedScalarField(field: Record<string, unknown>, allowChoices: boolean): boolean {
   if (Object.keys(field).some((key) => !FIELD_KEYS.has(key))) return false;
   if (!["string", "number", "integer", "boolean"].includes(String(field.type))) return false;
   // Unchanged from the scalar-only validator: any non-empty list of strings.
@@ -169,12 +181,6 @@ function isSupportedScalarField(field: Record<string, unknown>): boolean {
       !field.enum.every((item) => typeof item === "string"))
   )
     return false;
-  if (
-    field.oneOf !== undefined &&
-    (field.type !== "string" || field.enum !== undefined || !labelledChoices(field.oneOf))
-  ) {
-    return false;
-  }
   for (const key of ["minLength", "maxLength", "minimum", "maximum"] as const) {
     if (field[key] === undefined) continue;
     if (typeof field[key] !== "number" || !Number.isFinite(field[key])) return false;
@@ -186,10 +192,17 @@ function isSupportedScalarField(field: Record<string, unknown>): boolean {
     if (!key.endsWith("Length") && field.type !== "number" && field.type !== "integer")
       return false;
   }
-  return true;
+  return (
+    field.oneOf === undefined ||
+    (allowChoices && field.enum === undefined && (mcpFormFieldChoices(field)?.length ?? 0) > 0)
+  );
 }
 
-export function isSupportedMcpForm(schema: unknown): schema is Record<string, unknown> {
+/** New ACP choice shapes require explicit opt-in at admission. */
+export function isSupportedMcpForm(
+  schema: unknown,
+  { allowChoices = false } = {},
+): schema is Record<string, unknown> {
   if (
     !record(schema) ||
     schema.type !== "object" ||
@@ -209,7 +222,9 @@ export function isSupportedMcpForm(schema: unknown): schema is Record<string, un
   return Object.values(properties).every(
     (field) =>
       record(field) &&
-      (field.type === "array" ? isSupportedArrayField(field) : isSupportedScalarField(field)),
+      (field.type === "array"
+        ? allowChoices && isSupportedArrayField(field)
+        : isSupportedScalarField(field, allowChoices)),
   );
 }
 
@@ -223,7 +238,9 @@ function isValidArrayValue(field: Record<string, unknown>, value: unknown): bool
 }
 
 export function isValidMcpFormContent(schema: unknown, content: unknown): boolean {
-  if (!isSupportedMcpForm(schema) || !record(content)) return false;
+  // Provider admission happens before parking. A pending choice form can still
+  // be answered after upgrading a bridge that used to admit it.
+  if (!isSupportedMcpForm(schema, { allowChoices: true }) || !record(content)) return false;
   const properties = (schema.properties ?? {}) as Record<string, Record<string, unknown>>;
   if ((schema.required as string[] | undefined)?.some((key) => !Object.hasOwn(content, key)))
     return false;
@@ -244,12 +261,7 @@ export function isValidMcpFormContent(schema: unknown, content: unknown): boolea
         (typeof field.maximum === "number" && value > field.maximum))
     )
       return false;
-    if (
-      typeof value === "string" &&
-      ((typeof field.minLength === "number" && Array.from(value).length < field.minLength) ||
-        (typeof field.maxLength === "number" && Array.from(value).length > field.maxLength))
-    )
-      return false;
+    if (typeof value === "string" && !withinStringBounds(field, value)) return false;
     if (Array.isArray(field.oneOf) && !field.oneOf.some((option) => option.const === value)) {
       return false;
     }
@@ -272,6 +284,8 @@ function isPlainTextField(field: unknown): field is Record<string, unknown> {
   return (
     record(field) &&
     field.type === "string" &&
+    field.writeOnly !== true &&
+    !(typeof field.format === "string" && /password|secret|token/i.test(field.format)) &&
     field.enum === undefined &&
     field.oneOf === undefined
   );
@@ -280,13 +294,20 @@ function isPlainTextField(field: unknown): field is Record<string, unknown> {
 /**
  * The fields of a supported form in the order the card shows them. Numbered
  * questions (`q2`, `q10`) are ordered by their number, not as text, and a
- * plain-text `qN_other` is folded into its `qN` choice. Every other field
- * keeps the schema's own order, after the numbered ones, so a form with no
- * numbered fields is shown exactly as it is declared.
+ * plain-text `qN_other` is folded into its `qN` choice. Other fields keep
+ * their relative order. Legacy forms keep the schema's declaration order.
  */
-export function orderedMcpFormEntries(schema: unknown): McpFormEntry[] {
+export function orderedMcpFormEntries(
+  schema: unknown,
+  { orderQuestions = true } = {},
+): McpFormEntry[] {
   if (!record(schema) || !record(schema.properties)) return [];
   const properties = schema.properties;
+  if (!orderQuestions || !Object.values(properties).some(mcpFormFieldChoices)) {
+    return Object.entries(properties)
+      .filter((entry): entry is [string, Record<string, unknown>] => record(entry[1]))
+      .map(([key, field]) => ({ key, field }));
+  }
   const entries: Array<McpFormEntry & { index: number }> = [];
   for (const [key, field] of Object.entries(properties)) {
     if (!record(field)) continue;

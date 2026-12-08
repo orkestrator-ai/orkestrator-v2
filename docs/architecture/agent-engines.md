@@ -1917,16 +1917,18 @@ of the composer's Build/Plan modes (`session-config.ts`).
 
 Since 1.5.23 agy also asks through standard ACP `elicitation/create`, which
 the bridge offers (form and url) and shows as the shared MCP form and link
-cards; a timeout, disconnect or closing session declines, and a form the card
+cards; a timeout, disconnect or closing session cancels, and a form the card
 cannot collect is declined so agy asks in chat. agy's `ask_question` form is
 collected: numbered questions `qN`, each a labelled `oneOf` single choice or an
 array of labelled `anyOf` options (multi-select), with an optional plain-text
 `qN_other` for an "Other" answer. The card shows the questions together,
-ordered by number (`q2` before `q10`), with each Other field inside its
+ordered by number (`q2` before `q10`), with each plain-text Other field inside its
 question, and answers with agy's own field names and option `const`s, the Other
-text as its own `qN_other` value and empty optional choices left out
-(`mcp-elicitation-form.ts`; Grok's and Claude's MCP forms share the validator,
-so their servers' choice fields are collected the same way). An `edit_file` with several
+text as its own `qN_other` value and empty optional selections left out.
+Required arrays accept an empty selection when their bounds permit it. Secret
+Other fields use the password control and are discarded when leaving the tab.
+Grok and Claude continue to admit scalar fields and string enums in schema order.
+An `edit_file` with several
 edits asks permission with one diff per hunk, and each diff is its own entry
 on the approval card.
 

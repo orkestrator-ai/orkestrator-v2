@@ -10,6 +10,7 @@ import {
   type AgentInteractionSource,
 } from "@orkestrator/protocol/agent-interactions";
 import {
+  isValidMcpFormContent,
   mcpFormFieldChoices,
   orderedMcpFormEntries,
 } from "@orkestrator/protocol/mcp-elicitation-form";
@@ -126,28 +127,41 @@ function withFormValue(
 }
 
 /**
- * The content an answered MCP form sends. Choice fields left empty (no
- * option picked, a blank Other) are omitted rather than sent as `[]` or
- * `""`, which the schema would read as an answer; every other field is sent
- * as entered, as it always was.
+ * The content a choice form sends. A required array may legitimately be
+ * empty, and a selected option may have a blank native ID. Omit blank
+ * Other text and unanswered optional choices.
  */
-export function mcpFormAnswer(
+function mcpFormAnswer(
   entries: ReturnType<typeof orderedMcpFormEntries>,
-  values: Record<string, unknown>,
+  required: Set<string>,
+  valueFor: (key: string, field: Record<string, unknown>) => unknown,
 ): Record<string, unknown> {
-  const choiceKeys = new Set(
-    entries.flatMap((entry) =>
-      mcpFormFieldChoices(entry.field)
-        ? [entry.key, ...(entry.other ? [entry.other.key] : [])]
-        : [],
-    ),
-  );
   return Object.fromEntries(
-    Object.entries(values).filter(([key, value]) => {
-      if (!choiceKeys.has(key)) return true;
-      if (Array.isArray(value)) return value.length > 0;
-      return typeof value !== "string" || value.trim() !== "";
+    entries.flatMap(({ key, field, other }) => {
+      const value = valueFor(key, field);
+      const answer: [string, unknown][] = [];
+      if (field.type === "array") {
+        const selection = value ?? [];
+        if (required.has(key) || !Array.isArray(selection) || selection.length > 0) {
+          answer.push([key, selection]);
+        }
+      } else if (value !== undefined && (value !== "" || mcpFormFieldChoices(field))) {
+        answer.push([key, value]);
+      }
+      if (other) {
+        const text = valueFor(other.key, other.field);
+        if (typeof text === "string" && text.trim() !== "") answer.push([other.key, text]);
+      }
+      return answer;
     }),
+  );
+}
+
+function isSensitiveField(key: string, definition: Record<string, unknown>): boolean {
+  return (
+    definition.writeOnly === true ||
+    (typeof definition.format === "string" && /password|secret|token/i.test(definition.format)) ||
+    /password|secret|token/i.test(key)
   );
 }
 
@@ -206,28 +220,36 @@ export function NativeAgentInteractionCard({
       return {};
     }
   }, [mcpSchemaText]);
-  const formEntries = useMemo(() => orderedMcpFormEntries(schema), [schema]);
+  const orderQuestions = interaction.provider === "antigravity";
+  const formEntries = useMemo(
+    () => orderedMcpFormEntries(schema, { orderQuestions }),
+    [schema, orderQuestions],
+  );
   const hasChoiceFields = formEntries.some((entry) => mcpFormFieldChoices(entry.field));
   const requiredFields = new Set(
     Array.isArray(schema.required)
       ? schema.required.filter((value): value is string => typeof value === "string")
       : [],
   );
-  const resolvedForm = useMemo(() => ({ ...form, ...secretForm }), [form, secretForm]);
-  const isSensitiveField = (key: string, definition: Record<string, unknown>) =>
-    definition.writeOnly === true ||
-    (typeof definition.format === "string" && /password|secret|token/i.test(definition.format)) ||
-    /password|secret|token/i.test(key);
+  const valueFor = (key: string, field: Record<string, unknown>) => {
+    const values = isSensitiveField(key, field) ? secretForm : form;
+    return Object.hasOwn(values, key) ? values[key] : undefined;
+  };
+  const resolvedForm = hasChoiceFields
+    ? mcpFormAnswer(formEntries, requiredFields, valueFor)
+    : { ...form, ...secretForm };
   const answerFor = (questionId: string, secret: boolean): Answer =>
     (secret ? secretAnswers : answers)[questionId] ?? { optionIds: [], freeText: "" };
   const canSubmit =
     interaction.kind === "mcp-form"
-      ? [...requiredFields].every((key) => {
-          const value = resolvedForm[key];
-          return (
-            value !== undefined && value !== "" && !(Array.isArray(value) && value.length === 0)
-          );
-        })
+      ? hasChoiceFields
+        ? isValidMcpFormContent(schema, resolvedForm)
+        : [...requiredFields].every((key) => {
+            const value = resolvedForm[key];
+            return (
+              value !== undefined && value !== "" && !(Array.isArray(value) && value.length === 0)
+            );
+          })
       : questions.every((question) => {
           if (!question.required) return true;
           const answer = answerFor(question.id, question.secret);
@@ -244,7 +266,7 @@ export function NativeAgentInteractionCard({
         ? [
             {
               questionId: mcpQuestion.id,
-              freeText: JSON.stringify(mcpFormAnswer(formEntries, resolvedForm)),
+              freeText: JSON.stringify(resolvedForm),
             },
           ]
         : questions.flatMap((question) => {
@@ -529,7 +551,7 @@ export function NativeAgentInteractionCard({
           >
             {formEntries.map(({ key, field: definition, other }) => {
               const sensitive = isSensitiveField(key, definition);
-              const value = (sensitive ? secretForm : form)[key];
+              const value = valueFor(key, definition);
               const setValue = (next: unknown) => {
                 const setter = sensitive ? setSecretForm : setForm;
                 setter((current) => withFormValue(current, key, next));
@@ -537,7 +559,7 @@ export function NativeAgentInteractionCard({
               const title = typeof definition.title === "string" ? definition.title : key;
               const choices = mcpFormFieldChoices(definition);
               if (choices) {
-                const otherValue = other ? form[other.key] : undefined;
+                const otherValue = other ? valueFor(other.key, other.field) : undefined;
                 return (
                   <McpFormChoiceField
                     key={key}
@@ -550,13 +572,19 @@ export function NativeAgentInteractionCard({
                     }
                     required={requiredFields.has(key)}
                     multiple={definition.type === "array"}
+                    minItems={
+                      typeof definition.minItems === "number" ? definition.minItems : undefined
+                    }
+                    maxItems={
+                      typeof definition.maxItems === "number" ? definition.maxItems : undefined
+                    }
                     choices={choices}
                     value={value}
                     onChange={setValue}
                     other={
                       other
                         ? {
-                            key: other.key,
+                            required: requiredFields.has(other.key),
                             title:
                               (typeof other.field.title === "string" && other.field.title) ||
                               "Other",

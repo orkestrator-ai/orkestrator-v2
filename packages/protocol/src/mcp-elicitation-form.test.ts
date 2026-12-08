@@ -80,24 +80,33 @@ const agyForm = {
   },
   required: ["q2"],
 };
+const choiceForms = { allowChoices: true };
 
 test("agy's labelled single choice, multi-select and Other fields are supported", () => {
-  expect(isSupportedMcpForm(agyForm)).toBe(true);
-  expect(isSupportedMcpForm({ type: "object", properties: { q1: deployTarget } })).toBe(true);
-  expect(isSupportedMcpForm({ type: "object", properties: { q1: checks } })).toBe(true);
+  expect(isSupportedMcpForm(agyForm)).toBe(false);
+  expect(isSupportedMcpForm(agyForm, choiceForms)).toBe(true);
   expect(
-    isSupportedMcpForm({
-      type: "object",
-      properties: {
-        tags: {
-          type: "array",
-          items: { type: "string", enum: ["a", "b"] },
-          minItems: 1,
-          maxItems: 2,
-          default: ["a"],
+    isSupportedMcpForm({ type: "object", properties: { q1: deployTarget } }, choiceForms),
+  ).toBe(true);
+  expect(isSupportedMcpForm({ type: "object", properties: { q1: checks } }, choiceForms)).toBe(
+    true,
+  );
+  expect(
+    isSupportedMcpForm(
+      {
+        type: "object",
+        properties: {
+          tags: {
+            type: "array",
+            items: { type: "string", enum: ["a", "b"] },
+            minItems: 1,
+            maxItems: 2,
+            default: ["a"],
+          },
         },
       },
-    }),
+      choiceForms,
+    ),
   ).toBe(true);
 });
 
@@ -161,8 +170,27 @@ test("choice shapes the card cannot collect are still refused", () => {
       oneOf: Array.from({ length: 33 }, (_, index) => ({ const: String(index) })),
     },
   ]) {
-    expect(isSupportedMcpForm({ type: "object", properties: { value: field } })).toBe(false);
+    expect(isSupportedMcpForm({ type: "object", properties: { value: field } }, choiceForms)).toBe(
+      false,
+    );
   }
+});
+
+test("labelled choices must contain a value within the string length bounds", () => {
+  const field = { ...deployTarget, minLength: 3, oneOf: [{ const: "a" }, { const: "b" }] };
+  const schema = { type: "object", properties: { q2: field }, required: ["q2"] };
+  expect(isSupportedMcpForm(schema, choiceForms)).toBe(false);
+
+  const mixed = {
+    ...field,
+    maxLength: 3,
+    oneOf: [...field.oneOf, { const: "a界b" }, { const: "long" }],
+  };
+  const collectable = { ...schema, properties: { q2: mixed } };
+  expect(isSupportedMcpForm(collectable, choiceForms)).toBe(true);
+  expect(mcpFormFieldChoices(mixed)?.map(({ value }) => value)).toEqual(["a界b"]);
+  expect(isValidMcpFormContent(collectable, { q2: "a界b" })).toBe(true);
+  expect(isValidMcpFormContent(collectable, { q2: "a" })).toBe(false);
 });
 
 test("numbered questions are ordered by number and Other folds into its choice", () => {
@@ -207,7 +235,7 @@ test("forms without numbered fields keep their declared order, and enums stay se
 });
 
 test("the shared Antigravity ask_question fixture is collectable and ordered by number", () => {
-  expect(isSupportedMcpForm(ANTIGRAVITY_QUESTION_FORM_SCHEMA)).toBe(true);
+  expect(isSupportedMcpForm(ANTIGRAVITY_QUESTION_FORM_SCHEMA, choiceForms)).toBe(true);
   expect(orderedMcpFormEntries(ANTIGRAVITY_QUESTION_FORM_SCHEMA).map((entry) => entry.key)).toEqual(
     ["q2", "q10"],
   );

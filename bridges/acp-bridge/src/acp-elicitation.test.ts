@@ -144,6 +144,16 @@ async function listed(): Promise<Array<Record<string, unknown>>> {
 }
 
 describe("Grok MCP elicitation", () => {
+  test.each(
+    Object.entries(ANTIGRAVITY_QUESTION_FORM_SCHEMA.properties).filter(
+      ([key]) => key === "q2" || key === "q10",
+    ),
+  )("declines Antigravity's choice shape for %s", async (key, field) => {
+    parkForm({ type: "object", properties: { [key]: field } });
+    expect(responses).toEqual([{ id: 7, result: { outcome: "decline" } }]);
+    expect(await listed()).toEqual([]);
+  });
+
   test("expiry cancels once and marks the owning turn", () => {
     jest.useFakeTimers();
     try {
@@ -352,10 +362,16 @@ describe("Grok MCP elicitation", () => {
  */
 describe("Antigravity ask_question elicitation", () => {
   const parkAsk = (requestedSchema: unknown = ANTIGRAVITY_QUESTION_FORM_SCHEMA, id = 21) =>
-    parkStandardElicitation(state, child, id, {
-      ...ANTIGRAVITY_QUESTION_ELICITATION,
-      requestedSchema,
-    } as unknown as Parameters<typeof parkStandardElicitation>[3]);
+    parkStandardElicitation(
+      state,
+      child,
+      id,
+      {
+        ...ANTIGRAVITY_QUESTION_ELICITATION,
+        requestedSchema,
+      },
+      "antigravity",
+    );
   const cardId = () => [...state.interactions.keys()][0]!;
 
   test("is parked as a form card with its schema intact, not declined", async () => {
@@ -428,5 +444,15 @@ describe("Antigravity ask_question elicitation", () => {
     expect(state.health.snapshot().notices).toMatchObject([
       { message: "The agent asked for input this tab cannot collect, so it was declined." },
     ]);
+  });
+
+  test("declines a required labelled choice with no ID within its length bounds", async () => {
+    parkAsk({
+      type: "object",
+      properties: { q2: { type: "string", minLength: 3, oneOf: [{ const: "a" }, { const: "b" }] } },
+      required: ["q2"],
+    });
+    expect(responses).toEqual([{ id: 21, result: { action: "decline" } }]);
+    expect(await listed()).toEqual([]);
   });
 });

@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { nativeFetch, sharedBridge, waitFor } from "./acp-test-harness.js";
+import { spawn } from "node:child_process";
+import { resolve } from "node:path";
+import { here, nativeFetch, sharedBridge, spawnBridge, waitFor } from "./acp-test-harness.js";
 import {
   ANTIGRAVITY_QUESTION_ELICITATION,
   ANTIGRAVITY_QUESTION_FORM_SCHEMA,
@@ -22,14 +24,16 @@ type Interaction = {
   questions?: Array<{ id: string; multiple: boolean; options: Array<{ id: string }> }>;
 };
 
-async function openSession(): Promise<string> {
-  const { base, headers } = shared;
+type BridgeEndpoint = Pick<typeof shared, "base" | "headers">;
+
+async function openSession(bridge: BridgeEndpoint = shared): Promise<string> {
+  const { base, headers } = bridge;
   const { id } = (await nativeFetch(`${base}/session/create`, {
     method: "POST",
     headers,
     body: JSON.stringify({ policy: autoApprove }),
   }).then((response) => response.json())) as { id: string };
-  shared.track(id);
+  if (bridge === shared) shared.track(id);
   return id;
 }
 
@@ -51,13 +55,15 @@ async function ask(id: string, text = "ANTIGRAVITY_QUESTION"): Promise<Interacti
   return parked.interactions[0]!;
 }
 
-async function transcriptText(id: string): Promise<string> {
-  const { base, headers } = shared;
+async function transcriptText(id: string, bridge: BridgeEndpoint = shared): Promise<string> {
+  const { base, headers } = bridge;
   const body = (await nativeFetch(`${base}/session/${id}/messages`, { headers }).then((response) =>
     response.json(),
   )) as Array<{ content?: string; parts?: Array<{ text?: string }> }>;
   return JSON.stringify(body);
 }
+
+const formPrompt = `ELICIT:${JSON.stringify(ANTIGRAVITY_QUESTION_ELICITATION)}`;
 
 describe("Antigravity questions over the ACP bridge", () => {
   test("an interaction_ request is a person's question even under auto-approval", async () => {
@@ -139,7 +145,7 @@ describe("Antigravity questions over the ACP bridge", () => {
         method: "POST",
         headers,
         body: JSON.stringify({
-          prompt: `ELICIT:${JSON.stringify(ANTIGRAVITY_QUESTION_ELICITATION)}`,
+          prompt: formPrompt,
           policy: autoApprove,
         }),
       });
@@ -180,4 +186,46 @@ describe("Antigravity questions over the ACP bridge", () => {
       expect(activity.activity).toBe("idle");
     },
   );
+
+  test("an expired ask_question form cancels the waiting agent and returns the turn to idle", async () => {
+    const bridge = await spawnBridge(
+      { env: { ACP_PROVIDER: "antigravity" } },
+      {
+        spawnChild: (env) =>
+          spawn(
+            process.execPath,
+            [
+              "--preload",
+              resolve(here, "testing/advance-elicitation-deadline.ts"),
+              resolve(here, "index.ts"),
+            ],
+            { cwd: resolve(here, "../../.."), env, stdio: ["pipe", "pipe", "pipe", "ipc"] },
+          ),
+      },
+    );
+    const { base, headers, child } = bridge;
+    const id = await openSession(bridge);
+    const prompt = await nativeFetch(`${base}/session/${id}/prompt`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ prompt: formPrompt, policy: autoApprove }),
+    });
+    expect(prompt.status).toBe(202);
+    const readInteractions = () =>
+      nativeFetch(`${base}/session/${id}/interactions`, { headers }).then((response) =>
+        response.json(),
+      ) as Promise<{ interactions: Interaction[] }>;
+    const parked = await waitFor(readInteractions, (value) => value.interactions.length === 1);
+    expect(parked.interactions[0]).toMatchObject({ kind: "mcp-form" });
+
+    child.send("expire-elicitation");
+    const readActivity = () =>
+      nativeFetch(`${base}/session/${id}/activity`, { headers }).then((response) =>
+        response.json(),
+      ) as Promise<{ activity: string }>;
+    await waitFor(readActivity, (value) => value.activity === "idle");
+    expect((await readInteractions()).interactions).toEqual([]);
+    const cancelled = JSON.stringify('elicited:{"action":"cancel"}').slice(1, -1);
+    expect(await transcriptText(id, bridge)).toContain(cancelled);
+  });
 });

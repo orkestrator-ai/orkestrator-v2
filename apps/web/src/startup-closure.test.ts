@@ -28,6 +28,7 @@ const ON_DEMAND_MODULES = [
   "components/files-panel/FilesPanel.tsx",
   "components/github/GitHubCliSetup.tsx",
   "components/host-path/HostPathPickerDialog.tsx",
+  "components/layout/shell-features.ts",
   "hooks/useFilesPanel.ts",
   "components/design/DesignWorkspaceDialog.tsx",
   "components/environments/CreateEnvironmentDialog.tsx",

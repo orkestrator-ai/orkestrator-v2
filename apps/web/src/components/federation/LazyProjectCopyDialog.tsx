@@ -3,7 +3,7 @@ import { LazyDialogSlot } from "@/components/LazyDialogSlot";
 import { useProjectCopyStore } from "@/stores/projectCopyStore";
 
 const ProjectCopyDialog = lazyWithPreload(
-  async () => (await import("./ProjectCopyDialog")).ProjectCopyDialog,
+  async () => (await import("@/components/layout/shell-features")).ProjectCopyDialog,
 );
 
 /** Fetches the copy-a-project-to-another-machine dialog ahead of its first open (plan items 1001, 3003). */

@@ -10,7 +10,7 @@ import { whenIdle } from "@/lib/idle-preload";
 import { useBugReportStore } from "@/stores/bugReportStore";
 
 const BugReportSheetHost = lazyWithPreload(
-  async () => (await import("./BugReportSheet")).BugReportSheetHost,
+  async () => (await import("@/components/layout/shell-features")).BugReportSheetHost,
 );
 
 /** Fetches the bug-report sheet's code (plan items 1001, 3003). */

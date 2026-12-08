@@ -1,0 +1,20 @@
+/**
+ * The shell features that load on demand behind their triggers (plan item
+ * 3003, LA-7): the files panel, the bug-report sheet, and the host folder,
+ * project copy and GitHub sign-in dialogs. Each `Lazy*` wrapper imports this
+ * one module, so the five are one dynamic chunk rather than five.
+ *
+ * Why one: every dynamic boundary that shares modules with the renderer entry
+ * makes the bundler split those shared modules (an icon, the dialog
+ * primitives, a store) into chunks of their own, and the entry then requests
+ * each of them at startup. Five boundaries took the startup closure from 132
+ * to 141 chunks and made a cold load over item 2007's slow link about half a
+ * second slower despite carrying fewer bytes; one boundary keeps it at 135
+ * and the load time level. The startup idle list preloads all five anyway, so
+ * loading them together costs nothing a session would not fetch.
+ */
+export { BugReportSheetHost } from "@/components/bug-report/BugReportSheet";
+export { ProjectCopyDialog } from "@/components/federation/ProjectCopyDialog";
+export { FilesPanel } from "@/components/files-panel/FilesPanel";
+export { GitHubCliSetup } from "@/components/github/GitHubCliSetup";
+export { HostPathPickerDialog } from "@/components/host-path/HostPathPickerDialog";

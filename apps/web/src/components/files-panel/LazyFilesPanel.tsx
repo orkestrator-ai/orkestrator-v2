@@ -6,9 +6,13 @@ import { Skeleton } from "@/components/ui/skeleton";
  * The files panel's code (its views, dialogs and `useFilesPanel`) loads on
  * demand (plan item 3003, LA-7): the shell renders it only once the panel is
  * open. The window warms it when idle (`startup-preloads.ts`) and the Show
- * files button on intent, so its first open normally does not wait.
+ * files button on intent, so its first open normally does not wait. It
+ * shares one dynamic chunk with the other on-demand shell features
+ * (`components/layout/shell-features.ts` says why).
  */
-const FilesPanelComponent = lazyWithPreload(async () => (await import("./FilesPanel")).FilesPanel);
+const FilesPanelComponent = lazyWithPreload(
+  async () => (await import("@/components/layout/shell-features")).FilesPanel,
+);
 
 export const preloadFilesPanel = (): Promise<unknown> => FilesPanelComponent.preload();
 

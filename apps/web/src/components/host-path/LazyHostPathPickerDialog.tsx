@@ -3,7 +3,7 @@ import { LazyDialogSlot } from "@/components/LazyDialogSlot";
 import { useHostPathPickerStore } from "@/lib/host-path-picker";
 
 const HostPathPickerDialog = lazyWithPreload(
-  async () => (await import("./HostPathPickerDialog")).HostPathPickerDialog,
+  async () => (await import("@/components/layout/shell-features")).HostPathPickerDialog,
 );
 
 /** Fetches the host folder picker's code ahead of its first open (plan items 1001, 3003). */

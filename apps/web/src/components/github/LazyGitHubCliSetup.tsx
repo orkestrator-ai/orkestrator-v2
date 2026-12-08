@@ -5,7 +5,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import type { GitHubCliSetup as GitHubCliSetupType } from "./GitHubCliSetup";
 
 const GitHubCliSetup = lazyWithPreload(
-  async () => (await import("./GitHubCliSetup")).GitHubCliSetup,
+  async () => (await import("@/components/layout/shell-features")).GitHubCliSetup,
 );
 
 /** Fetches the GitHub CLI sign-in panel ahead of its first showing (plan items 1001, 3003). */

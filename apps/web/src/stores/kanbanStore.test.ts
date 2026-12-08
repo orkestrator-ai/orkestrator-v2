@@ -674,6 +674,17 @@ describe("kanbanStore board cache and immediate edits", () => {
     });
   });
 
+  test("a board keeps only the loaded project's tickets", async () => {
+    const id = projectId("own");
+    const own = task({ id: "own-1", projectId: id });
+    await open(id, [own, task({ id: "other-1", projectId: projectId("other") })]);
+    expect(board().getState()).toMatchObject({
+      currentProjectId: id,
+      taskLoadResult: "loaded",
+      tasks: [own],
+    });
+  });
+
   test("a board with nothing cached reports no source until the read answers", async () => {
     const id = projectId("new");
     const read = deferred<KanbanTask[]>();

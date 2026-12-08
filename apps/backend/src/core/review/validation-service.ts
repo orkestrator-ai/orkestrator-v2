@@ -23,6 +23,9 @@ import { REVIEW_VALIDATION_CONTROL, REVIEW_VALIDATION_WORKER } from "./validatio
 import { localEnvironmentIsolationEnv, withEnvironmentIsolation } from "../environments/index.js";
 import type { ReviewPreparationResult } from "./prompts.js";
 
+// The per-test list a validation row expands to; read beside the output.
+export { readReviewValidationTests } from "./validation-tests-read.js";
+
 /**
  * Reads a bounded tail from the environment-owned evidence files. The script
  * derives both filenames from the authoritative worker state; renderer-provided

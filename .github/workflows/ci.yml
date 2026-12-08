@@ -17,6 +17,11 @@ concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+# Keep each download segment below even the shortest cache-using job's
+# limit. Mise uses the same cache toolkit as the explicit restores.
+env:
+  SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
+
 jobs:
   # Path flags for the six narrow job runs (scripts/ci-changes.ts): the preview
   # worker context and its two parity hosts, the mobile shell in two browsers
@@ -44,6 +49,9 @@ jobs:
           fetch-depth: 2
       - name: Set up mise toolchain
         uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
+        # In this short job, even the cache lookup can crowd out required work.
+        with:
+          cache: "false"
       - name: Compute path flags
         id: flags
         shell: bash
@@ -75,8 +83,50 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up mise toolchain
         uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
-      - name: Install dependencies
-        uses: ./.github/actions/install-dependencies
+      # Keep cache steps at job level so the runner can time the restore
+      # independently of the required install. Share the steps across jobs.
+      - &resolve-bun-cache
+        name: Resolve Bun's install cache
+        id: bun-cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$(bun pm cache)"
+          test -n "$dir"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
+      # Use an exact key to avoid saving a growing store from older lockfiles.
+      # The whole-step budget includes the lookup and extraction. In run
+      # 47929418658, a single stalled download consumed the lint job's limit.
+      - &restore-bun-cache
+        name: Restore Bun's install cache
+        id: bun-cache-restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2
+        continue-on-error: true
+        with: &bun-cache-inputs
+          path: ${{ steps.bun-cache.outputs.dir }}
+          key: bun-install-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock', 'bridges/claude-bridge/bun.lock') }}
+
+      - &install-dependencies
+        name: Install dependencies
+        shell: bash
+        env:
+          BUN_CACHE_RESTORE_OUTCOME: ${{ steps.bun-cache-restore.outcome }}
+        run: |
+          set -euo pipefail
+          if [[ "$BUN_CACHE_RESTORE_OUTCOME" == failure ]]; then
+            bun pm cache rm
+          fi
+          bun install --frozen-lockfile
+
+      # Save ordinary misses immediately after install. A timed-out restore
+      # can indicate a stalled cache service, so skip the upload in that case.
+      - &save-bun-cache
+        name: Save Bun's install cache
+        if: ${{ steps.bun-cache-restore.outcome == 'success' && steps.bun-cache-restore.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *bun-cache-inputs
       - name: Stage and digest the worker context
         id: context
         shell: bash
@@ -104,8 +154,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up mise toolchain
         uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
-      - name: Install dependencies
-        uses: ./.github/actions/install-dependencies
+      - *resolve-bun-cache
+      - *restore-bun-cache
+      - *install-dependencies
+      - *save-bun-cache
       - name: Compare independently staged context with Linux x64
         shell: bash
         env:
@@ -137,8 +189,10 @@ jobs:
       - name: Set up mise toolchain
         uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
 
-      - name: Install dependencies
-        uses: ./.github/actions/install-dependencies
+      - *resolve-bun-cache
+      - *restore-bun-cache
+      - *install-dependencies
+      - *save-bun-cache
 
       # WebKit's --with-deps pulls ~185 apt packages (140 MB). The install
       # usually takes 30-60s, but a stalled Azure mirror has held it for the
@@ -173,9 +227,6 @@ jobs:
       - name: Restore Playwright browser cache
         id: browser-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        # A stalled segment gives up and the job continues without the cache.
-        env:
-          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
         with:
           path: ~/.cache/ms-playwright
           key: ${{ steps.install-cache-keys.outputs.browser-key }}
@@ -184,9 +235,6 @@ jobs:
       - name: Restore APT archive cache
         id: apt-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        # A stalled segment gives up and the job continues without the cache.
-        env:
-          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
         with:
           path: ~/.cache/orkestrator-apt-archives
           key: ${{ steps.install-cache-keys.outputs.apt-key }}
@@ -281,12 +329,17 @@ jobs:
 
       - name: Set up mise toolchain
         uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
+        # In this short job, even the cache lookup can crowd out required work.
+        with:
+          cache: "false"
 
       - name: Verify active Bun matches mise
         run: test "$(bun --version)" = "$(mise current bun)"
 
-      - name: Install dependencies
-        uses: ./.github/actions/install-dependencies
+      - *resolve-bun-cache
+      - *restore-bun-cache
+      - *install-dependencies
+      - *save-bun-cache
 
       - name: Validate mise tasks
         run: mise tasks validate
@@ -348,8 +401,10 @@ jobs:
       - name: Verify active Bun matches mise
         run: test "$(bun --version)" = "$(mise current bun)"
 
-      - name: Install dependencies
-        uses: ./.github/actions/install-dependencies
+      - *resolve-bun-cache
+      - *restore-bun-cache
+      - *install-dependencies
+      - *save-bun-cache
 
       # Turbo's local cache from an earlier run (efficiency plan item 2007).
       # A new key per run, so every run can save; the restore falls back to the
@@ -357,9 +412,6 @@ jobs:
       # outputs and logs live under .turbo/cache, never .env files.
       - name: Restore Turbo cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        # A stalled segment gives up and the job continues without the cache.
-        env:
-          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
         with:
           path: .turbo/cache
           key: turbo-v1-${{ runner.os }}-${{ runner.arch }}-typecheck-${{ hashFiles('bun.lock', 'bridges/claude-bridge/bun.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -403,8 +455,10 @@ jobs:
       - name: Set up mise toolchain
         uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
 
-      - name: Install dependencies
-        uses: ./.github/actions/install-dependencies
+      - *resolve-bun-cache
+      - *restore-bun-cache
+      - *install-dependencies
+      - *save-bun-cache
 
       - name: Qualify real Claude hook-only execution
         run: mise run test:logged -- --name claude-hook-only-windows -- bun test --cwd bridges/claude-bridge --preload ../../tests/setup-node.ts ./src/conformance-coordinator-sandbox-live.test.ts --parallel=1 --test-name-pattern 'read-only turn without|hook-only adversarial'
@@ -449,8 +503,10 @@ jobs:
       - name: Verify active Bun matches mise
         run: test "$(bun --version)" = "$(mise current bun)"
 
-      - name: Install dependencies
-        uses: ./.github/actions/install-dependencies
+      - *resolve-bun-cache
+      - *restore-bun-cache
+      - *install-dependencies
+      - *save-bun-cache
 
       # Turbo's local cache from an earlier run of this shard (efficiency plan
       # item 2007): builds replay instead of rebuilding. Test tasks are
@@ -458,9 +514,6 @@ jobs:
       - name: Restore Turbo cache
         if: ${{ matrix.turbo-cache }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        # A stalled segment gives up and the job continues without the cache.
-        env:
-          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
         with:
           path: .turbo/cache
           key: turbo-v1-${{ runner.os }}-${{ runner.arch }}-test-${{ matrix.shard }}-${{ hashFiles('bun.lock', 'bridges/claude-bridge/bun.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}

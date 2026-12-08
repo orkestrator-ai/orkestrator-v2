@@ -26,3 +26,7 @@
 - **Verification:** Both chat-find owners passed with the scoped-store owner
   in a three-worker run (41 tests total). Both also passed ten fresh-process
   repeats with the Virtuoso owner (320 tests across the three files).
+  Ten in-process repeats of those three files also passed once the
+  VirtualizedMessageList mock exposed its first index on the rendered element.
+  This lets each run read the index without relying on a variable captured by
+  a cached mock.

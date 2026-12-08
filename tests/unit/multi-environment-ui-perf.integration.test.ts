@@ -81,21 +81,42 @@ const CHROMIUM = [
   "/Applications/Chromium.app/Contents/MacOS/Chromium",
 ].find((candidate) => existsSync(candidate));
 
+/** Fails with the step's name if `work` has not settled within `ms`. */
+async function withinStep<T>(step: string, work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`${step} did not settle within ${ms} ms`)), ms);
+  });
+  try {
+    return await Promise.race([work, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 describe.skipIf(!CHROMIUM)("in-page deadlines", () => {
   let browser: Browser;
   // On a loaded CI runner Chromium's first page can take longer than Bun's
   // five-second test timeout, which then tears the browser down for every
   // later case. Pay that start-up cost here, under a hook budget.
+  // Bun reports a hook that runs out its budget only as this block's
+  // "(unnamed)" hook, so a hung launch or close (case 2882) gives no clue
+  // which step hung. Each step therefore has its own bound, together inside
+  // the hook's budget, and fails with an error that names it.
   beforeAll(async () => {
-    browser = await chromium.launch({ executablePath: CHROMIUM });
-    await (await browser.newPage()).close();
+    browser = await chromium.launch({ executablePath: CHROMIUM, timeout: 40_000 });
+    await withinStep(
+      "open the warm-up page",
+      (async () => (await browser.newPage()).close())(),
+      19_000,
+    );
   }, 60_000);
   // Bun gives a hook without an explicit budget the five-second default, and
   // closing Chromium (every page, the browser process and its profile) can take
   // longer than that on a loaded host; the timeout is then reported as the
   // unnamed hook of this describe block (cases 2711 and 2882).
   afterAll(async () => {
-    await browser?.close();
+    if (browser) await withinStep("close Chromium", browser.close(), 55_000);
   }, 60_000);
   test("dismisses dialogs that open over the workspace and reports their titles", async () => {
     const page = await browser.newPage();

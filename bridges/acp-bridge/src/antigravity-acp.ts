@@ -186,3 +186,107 @@ const APPROVAL_POLICY_MODE_IDS: ReadonlySet<string> = new Set([
 export function isAntigravityApprovalPolicyMode(modeId: string): boolean {
   return APPROVAL_POLICY_MODE_IDS.has(modeId);
 }
+
+/**
+ * The shell exit code an Antigravity tool call's `rawOutput` reports, from
+ * `exitCode` or `exit_code` (T3 `AntigravityProtocol.ts`, pingdotgg/t3code@6f037a7).
+ * agy reports a `run_command` call as ACP `completed` even when the command
+ * exited non-zero; the code is the only sign it failed.
+ */
+export function antigravityCommandExitCode(rawOutput: unknown): number | undefined {
+  if (!isObject(rawOutput)) return undefined;
+  for (const value of [rawOutput.exitCode, rawOutput.exit_code]) {
+    if (typeof value === "number" && Number.isSafeInteger(value)) return value;
+  }
+  return undefined;
+}
+
+/**
+ * The exit code to show an Antigravity command card as failed with: a
+ * finished (`completed`) `execute` call whose output reported a non-zero
+ * code. Undefined for a zero or missing code, a call still running, an
+ * explicit failure and any other kind of tool, which keep their own state.
+ * Only the card fails; the turn's outcome is the agent's to report.
+ */
+export function antigravityCommandFailureCode(source: {
+  kind?: string;
+  toolState?: "success" | "failure" | "pending";
+  commandExitCode?: number;
+}): number | undefined {
+  if (source.kind !== "execute" || source.toolState !== "success") return undefined;
+  const code = source.commandExitCode;
+  return code === undefined || code === 0 ? undefined : code;
+}
+
+/** Titles agy gives its native checklist tool (`Run update_steps`). */
+const UPDATE_STEPS_TITLES: ReadonlySet<string> = new Set(["Run update_steps", "update_steps"]);
+/** `update_steps` calls remembered per session; the oldest is forgotten first. */
+export const MAX_ANTIGRAVITY_STEP_CALLS = 128;
+const MAX_UPDATE_STEPS = 512;
+const STEP_STATUSES: ReadonlySet<string> = new Set([
+  "pending",
+  "in_progress",
+  "completed",
+  "cancelled",
+]);
+
+/**
+ * Whether a `tool_call` / `tool_call_update` frame names agy's native
+ * checklist tool: titled `Run update_steps`, with no kind or `other`.
+ */
+export function isAntigravityUpdateStepsCall(update: JsonObject): boolean {
+  const title = typeof update.title === "string" ? update.title.trim() : "";
+  return (
+    UPDATE_STEPS_TITLES.has(title) &&
+    (update.kind === undefined || update.kind === null || update.kind === "other")
+  );
+}
+
+/**
+ * `rawInput.steps` as ACP plan entries: each step's `title` is the entry,
+ * agy's `done` is `completed`, and an unknown status is `pending`. Undefined
+ * when the frame carries no step list at all, which is not an empty plan.
+ */
+export function antigravityUpdateStepsEntries(rawInput: unknown): JsonObject[] | undefined {
+  if (!isObject(rawInput) || !Array.isArray(rawInput.steps)) return undefined;
+  const entries: JsonObject[] = [];
+  for (const step of rawInput.steps.slice(0, MAX_UPDATE_STEPS)) {
+    if (!isObject(step) || typeof step.title !== "string") continue;
+    const status =
+      step.status === "done"
+        ? "completed"
+        : typeof step.status === "string" && STEP_STATUSES.has(step.status)
+          ? step.status
+          : "pending";
+    entries.push({ content: step.title, status });
+  }
+  return entries;
+}
+
+/**
+ * What to do with a tool frame when it belongs to a native `update_steps`
+ * call: `undefined` when it does not (render it as a tool call), otherwise
+ * the plan entries it carries, or no entries for a frame that only names the
+ * call (its id-only completion tail), which adds nothing.
+ *
+ * `calls` remembers the calls recognised by title, because their later frames
+ * carry only the id. A call stays remembered after it completes, since a tail
+ * frame can still follow its completion; only the bound forgets one.
+ */
+export function antigravityUpdateStepsFrame(
+  calls: Set<string>,
+  update: JsonObject,
+): { entries?: JsonObject[] } | undefined {
+  const id = typeof update.toolCallId === "string" ? update.toolCallId : undefined;
+  if (!id) return undefined;
+  if (isAntigravityUpdateStepsCall(update) && !calls.has(id)) {
+    if (calls.size >= MAX_ANTIGRAVITY_STEP_CALLS) {
+      const oldest = calls.values().next().value;
+      if (oldest !== undefined) calls.delete(oldest);
+    }
+    calls.add(id);
+  }
+  if (!calls.has(id)) return undefined;
+  const entries = antigravityUpdateStepsEntries(update.rawInput);
+  return entries ? { entries } : {};
+}

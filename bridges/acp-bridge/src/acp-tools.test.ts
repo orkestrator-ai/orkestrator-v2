@@ -7,7 +7,6 @@ import "./testing/unit-test-env.js";
 import {
   MAX_WAIT_DIAGNOSTIC_BYTES,
   codedError,
-  isRetryableWaitError,
   nativeFetch,
   unusedPort,
   waitFor,
@@ -609,5 +608,51 @@ describe("acpSubagentState", () => {
     expect(acpSubagentState(failed as never, JSON.stringify({ status: "completed" }))).toBe(
       "failed",
     );
+  });
+});
+
+describe("Antigravity command exit codes on the card", () => {
+  function commandCard(
+    toolState: "pending" | "success" | "failure",
+    commandExitCode: number | undefined,
+    kind = "execute",
+  ) {
+    const part: BridgeToolPart = {
+      type: "tool-invocation",
+      content: "run_command",
+      toolUseId: "cmd-1",
+      toolState,
+    };
+    const source = {
+      ...ensureAcpToolSource(part),
+      kind,
+      title: "run_command",
+      toolState,
+      rawOutput: JSON.stringify({ exitCode: commandExitCode, combinedOutput: "boom\n" }),
+      ...(commandExitCode === undefined ? {} : { commandExitCode }),
+    };
+    renderAcpToolSource(part, source);
+    return { part, source };
+  }
+
+  test("a completed command with a non-zero code is a failed card", () => {
+    const { part, source } = commandCard("success", 7);
+    expect(part.toolState).toBe("failure");
+    expect(part.toolError).toBe("Command exited with code 7");
+    expect(part.toolOutput).toContain("boom");
+    // The wire status is kept, so a later frame re-derives the card.
+    expect(source.toolState).toBe("success");
+  });
+
+  test("zero, missing, running, failed and non-execute calls keep their state", () => {
+    expect(commandCard("success", 0).part).toMatchObject({ toolState: "success" });
+    expect(commandCard("success", 0).part.toolError).toBeUndefined();
+    expect(commandCard("success", undefined).part.toolState).toBe("success");
+    expect(commandCard("pending", 7).part).toMatchObject({ toolState: "pending" });
+    expect(commandCard("pending", 7).part.toolError).toBeUndefined();
+    expect(commandCard("success", 7, "read").part.toolState).toBe("success");
+    const failed = commandCard("failure", 7).part;
+    expect(failed.toolState).toBe("failure");
+    expect(failed.toolError).toContain("boom");
   });
 });

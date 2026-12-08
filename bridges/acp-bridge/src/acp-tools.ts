@@ -55,6 +55,12 @@ import {
   turnStartIndex,
 } from "./acp-rows.js";
 import { markStateChanged, markTranscriptChanged } from "./acp-state-revision.js";
+import {
+  ANTIGRAVITY_PROVIDER_ID,
+  antigravityCommandExitCode,
+  antigravityCommandFailureCode,
+  antigravityUpdateStepsFrame,
+} from "./antigravity-acp.js";
 
 export function pushToolPart(
   state: SessionState,
@@ -452,6 +458,10 @@ export function applyAcpToolSourcePatch(source: AcpToolSourceState, update: Json
   if ("rawOutput" in update) {
     source.rawOutput =
       update.rawOutput === null ? undefined : stringifyToolPayload(update.rawOutput);
+    // Merged like the rest: a frame without `rawOutput` keeps the code.
+    if (provider === ANTIGRAVITY_PROVIDER_ID) {
+      source.commandExitCode = antigravityCommandExitCode(update.rawOutput);
+    }
   }
 }
 
@@ -500,7 +510,11 @@ export function renderAcpToolSource(part: BridgeToolPart, source: AcpToolSourceS
     "toolArgs",
     wrapped ? wrapped.args : mergeCursorTaskArgs(source.toolArgs, source.cursorTask),
   );
-  setOptionalPartField(part, "toolState", source.toolState);
+  // Antigravity reports a command that exited non-zero as `completed`. The
+  // card shows it failed; `source.toolState` keeps the wire status, so a later
+  // frame re-derives this rather than inheriting it.
+  const exitFailure = antigravityCommandFailureCode(source);
+  setOptionalPartField(part, "toolState", exitFailure === undefined ? source.toolState : "failure");
   part.content = source.title ?? toolName ?? "Tool call";
 
   const output = source.contentOutput ?? source.rawOutput;
@@ -518,11 +532,13 @@ export function renderAcpToolSource(part: BridgeToolPart, source: AcpToolSourceS
   setOptionalPartField(
     part,
     "toolError",
-    source.toolState === "failure"
-      ? (output ?? "Tool call failed")
-      : source.agentState === "failed"
-        ? source.lifecycleError
-        : undefined,
+    exitFailure !== undefined
+      ? `Command exited with code ${exitFailure}`
+      : source.toolState === "failure"
+        ? (output ?? "Tool call failed")
+        : source.agentState === "failed"
+          ? source.lifecycleError
+          : undefined,
   );
 
   const diff = aggregateAcpToolDiffs(
@@ -1240,6 +1256,23 @@ export function applyAcpPlanUpdate(
   if (source.toolState === undefined) source.toolState = "success";
   renderAcpToolSource(part, source);
   commitToolPartMutation(state, part, source);
+}
+
+/**
+ * Antigravity reports its checklist only through its native `update_steps`
+ * tool (`Run update_steps`, steps in `rawInput.steps`), never as ACP `plan`.
+ * A frame of such a call goes through the plan reducer above instead of
+ * becoming a generic tool card; a frame naming the call without steps, such
+ * as its id-only completion tail, changes nothing. Returns whether the frame
+ * was such a call's, and so consumed. Other providers are never matched.
+ */
+export function applyAntigravityUpdateSteps(state: SessionState, update: JsonObject): boolean {
+  if (provider !== ANTIGRAVITY_PROVIDER_ID) return false;
+  state.antigravityStepCalls ??= new Set();
+  const frame = antigravityUpdateStepsFrame(state.antigravityStepCalls, update);
+  if (!frame) return false;
+  if (frame.entries) applyAcpPlanUpdate(state, { entries: frame.entries });
+  return true;
 }
 
 /**

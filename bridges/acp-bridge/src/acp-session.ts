@@ -112,6 +112,7 @@ import {
 } from "./acp-transcript.js";
 import {
   applyAcpPlanUpdate,
+  applyAntigravityUpdateSteps,
   applyCursorTask,
   applyCursorUpdateTodos,
   applySubagentFinished,
@@ -2190,6 +2191,7 @@ export function applySessionUpdate(state: SessionState, params: JsonObject): voi
   }
   if (state.outputTruncated) return;
   if (kind === "tool_call" || kind === "tool_call_update") {
+    if (applyAntigravityUpdateSteps(state, update)) return;
     const part = applyToolCallUpdate(state, update, kind === "tool_call");
     if (part) {
       // Evidence first: a window this update closes reports its observation

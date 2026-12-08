@@ -8,7 +8,13 @@ import {
 import { describe, expect, test } from "bun:test";
 import {
   ANTIGRAVITY_AUTH_STDOUT_PREFIX,
+  MAX_ANTIGRAVITY_STEP_CALLS,
   antigravityAppendsSystemPrompt,
+  antigravityCommandExitCode,
+  antigravityCommandFailureCode,
+  antigravityUpdateStepsEntries,
+  antigravityUpdateStepsFrame,
+  isAntigravityUpdateStepsCall,
   antigravityQuestion,
   antigravityQuestionResponse,
   isAntigravityApprovalPolicyMode,
@@ -172,5 +178,108 @@ describe("Antigravity modes", () => {
     expect(isAntigravityApprovalPolicyMode("accept-edits")).toBe(true);
     expect(isAntigravityApprovalPolicyMode("default")).toBe(false);
     expect(isAntigravityApprovalPolicyMode("plan")).toBe(false);
+  });
+});
+
+describe("Antigravity command exit codes", () => {
+  test("reads exitCode or exit_code from an object rawOutput", () => {
+    expect(antigravityCommandExitCode({ exitCode: 7, combinedOutput: "boom\n" })).toBe(7);
+    expect(antigravityCommandExitCode({ exit_code: 7 })).toBe(7);
+    expect(antigravityCommandExitCode({ exitCode: 0, exit_code: 0 })).toBe(0);
+    expect(antigravityCommandExitCode({ combinedOutput: "done" })).toBeUndefined();
+    expect(antigravityCommandExitCode({ exitCode: "7" })).toBeUndefined();
+    expect(antigravityCommandExitCode({ exitCode: 1.5 })).toBeUndefined();
+    expect(antigravityCommandExitCode("exit code 7")).toBeUndefined();
+    expect(antigravityCommandExitCode(null)).toBeUndefined();
+  });
+
+  test("fails only a completed execute call with a non-zero code", () => {
+    const completed = { kind: "execute", toolState: "success" as const };
+    expect(antigravityCommandFailureCode({ ...completed, commandExitCode: 7 })).toBe(7);
+    expect(antigravityCommandFailureCode({ ...completed, commandExitCode: 0 })).toBeUndefined();
+    expect(antigravityCommandFailureCode(completed)).toBeUndefined();
+    expect(
+      antigravityCommandFailureCode({ ...completed, toolState: "pending", commandExitCode: 7 }),
+    ).toBeUndefined();
+    expect(
+      antigravityCommandFailureCode({ ...completed, toolState: "failure", commandExitCode: 7 }),
+    ).toBeUndefined();
+    expect(
+      antigravityCommandFailureCode({ ...completed, kind: "other", commandExitCode: 7 }),
+    ).toBeUndefined();
+  });
+});
+
+describe("Antigravity update_steps", () => {
+  test("recognises the native checklist call by title and kind", () => {
+    expect(isAntigravityUpdateStepsCall({ title: "Run update_steps", kind: "other" })).toBe(true);
+    expect(isAntigravityUpdateStepsCall({ title: "Run update_steps" })).toBe(true);
+    expect(isAntigravityUpdateStepsCall({ title: "Run update_steps", kind: "execute" })).toBe(
+      false,
+    );
+    expect(isAntigravityUpdateStepsCall({ title: "Run run_command", kind: "other" })).toBe(false);
+  });
+
+  test("maps steps to plan entries, done as completed", () => {
+    expect(
+      antigravityUpdateStepsEntries({
+        steps: [
+          { title: "Read the notes", status: "done" },
+          { title: "Write the fix", status: "in_progress" },
+          { title: "Run the tests", status: "pending" },
+          { title: "Unknown", status: "blocked" },
+          { title: "No status" },
+          { status: "done" },
+          "not a step",
+        ],
+      }),
+    ).toEqual([
+      { content: "Read the notes", status: "completed" },
+      { content: "Write the fix", status: "in_progress" },
+      { content: "Run the tests", status: "pending" },
+      { content: "Unknown", status: "pending" },
+      { content: "No status", status: "pending" },
+    ]);
+    expect(antigravityUpdateStepsEntries({ steps: [] })).toEqual([]);
+    expect(antigravityUpdateStepsEntries({})).toBeUndefined();
+    expect(antigravityUpdateStepsEntries(undefined)).toBeUndefined();
+  });
+
+  test("tracks the call so its id-only frames add nothing", () => {
+    const calls = new Set<string>();
+    const steps = [{ title: "One", status: "pending" }];
+    expect(
+      antigravityUpdateStepsFrame(calls, {
+        toolCallId: "steps-1",
+        title: "Run update_steps",
+        kind: "other",
+        status: "in_progress",
+        rawInput: { steps },
+      }),
+    ).toEqual({ entries: [{ content: "One", status: "pending" }] });
+    expect(
+      antigravityUpdateStepsFrame(calls, { toolCallId: "steps-1", status: "completed" }),
+    ).toEqual({});
+    // A tail after the completion is still the checklist's.
+    expect(
+      antigravityUpdateStepsFrame(calls, { toolCallId: "steps-1", status: "completed" }),
+    ).toEqual({});
+    expect(
+      antigravityUpdateStepsFrame(calls, { toolCallId: "other-1", status: "completed" }),
+    ).toBeUndefined();
+    expect(antigravityUpdateStepsFrame(calls, { title: "Run update_steps" })).toBeUndefined();
+  });
+
+  test("remembers a bounded number of calls", () => {
+    const calls = new Set<string>();
+    for (let index = 0; index <= MAX_ANTIGRAVITY_STEP_CALLS; index += 1) {
+      antigravityUpdateStepsFrame(calls, {
+        toolCallId: `steps-${index}`,
+        title: "Run update_steps",
+      });
+    }
+    expect(calls.size).toBe(MAX_ANTIGRAVITY_STEP_CALLS);
+    expect(calls.has("steps-0")).toBe(false);
+    expect(calls.has(`steps-${MAX_ANTIGRAVITY_STEP_CALLS}`)).toBe(true);
   });
 });

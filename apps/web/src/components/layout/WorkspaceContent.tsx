@@ -44,7 +44,7 @@ import { dockerNotReadyState, warnDockerNotReady } from "@/lib/docker-readiness"
 import { claudeOptionsStore, useClaudeOptionsStore } from "@/stores/claudeOptionsStore";
 import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
 import { useConfigStore } from "@/stores/configStore";
-import { useUIStore } from "@/stores/uiStore";
+import { showsProjectBoard, useUIStore } from "@/stores/uiStore";
 import { useProjectStore } from "@/stores/projectStore";
 import type { Environment } from "@/types";
 
@@ -221,9 +221,11 @@ export function WorkspaceContent({
   const isProjectHomeSelected = selectedEnvironment?.projectHome === true;
   // A project's page runs on its project home: the board panels cover the
   // home's own tabs, which stay mounted so toolbar actions can open tabs there.
-  const showProjectBoard =
-    !!selectedProjectId &&
-    (!selectedEnvironment || (isProjectHomeSelected && projectBoardTab !== "home"));
+  const showProjectBoard = showsProjectBoard(
+    selectedProjectId,
+    selectedEnvironment,
+    projectBoardTab,
+  );
   const revealProjectHome = useCallback(() => setProjectBoardTab("home"), [setProjectBoardTab]);
 
   const handleStartEnvironmentFromOverlay = useCallback(

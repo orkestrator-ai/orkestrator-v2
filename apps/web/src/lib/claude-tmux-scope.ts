@@ -11,7 +11,7 @@
 
 import { scopeBackendClient } from "@/lib/backend/client";
 import * as commandTmux from "@/lib/claude-tmux-client";
-import { claudeTmuxEvent } from "@orkestrator/protocol/contract/domains/events";
+import { claudeTmuxEvent } from "@orkestrator/protocol/contract/domains/claude-tmux/events";
 import {
   createClaudeTmuxClient,
   type ClaudeTmuxClient,

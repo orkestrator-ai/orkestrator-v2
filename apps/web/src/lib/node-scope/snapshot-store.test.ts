@@ -5,6 +5,7 @@ import {
   indexedDbSnapshotBackend,
   memorySnapshotBackend,
   NODE_SNAPSHOT_VERSION,
+  SNAPSHOT_LIMITS,
   SnapshotContentError,
   SnapshotTooLargeError,
   type NodeSnapshot,
@@ -137,6 +138,100 @@ describe("content rules", () => {
         SnapshotContentError,
       );
       expect(backend.bodies.size).toBe(0);
+    });
+  }
+
+  test("a record written before pane shapes existed still decodes (plan item 3003)", () => {
+    const legacy = snapshot("bk_a", {
+      paneLayouts: [{ environmentId: "env-1", activePaneId: "p", activeTabId: "t", tabIds: ["t"] }],
+    });
+    expect(checkNodeSnapshot(JSON.parse(JSON.stringify(legacy)))).toEqual(legacy);
+  });
+
+  test("a pane shape of tab types and split geometry round-trips", () => {
+    const record = snapshot("bk_a", {
+      paneLayouts: [
+        {
+          environmentId: "env-1",
+          activePaneId: "left",
+          activeTabId: "t1",
+          tabIds: ["t1", "t2", "t3"],
+          shape: [
+            { kind: "split", direction: "horizontal", sizes: [60, 40] },
+            {
+              kind: "leaf",
+              id: "left",
+              active: 0,
+              tabs: [{ type: "agent-native", platform: "claude" }, { type: "plain" }],
+            },
+            { kind: "leaf", id: "right", active: null, tabs: [{ type: "file" }] },
+          ],
+        },
+      ],
+    });
+    expect(checkNodeSnapshot(record)).toEqual(record);
+  });
+
+  const shapeLayout = (shape: unknown) =>
+    snapshot("bk_a", {
+      paneLayouts: [
+        {
+          environmentId: "env-1",
+          activePaneId: "p",
+          activeTabId: null,
+          tabIds: [],
+          shape,
+        } as never,
+      ],
+    });
+  const forbiddenShapes: Array<[string, unknown]> = [
+    [
+      "a tab title",
+      shapeLayout([
+        {
+          kind: "leaf",
+          id: "p",
+          active: 0,
+          tabs: [{ type: "agent-native", title: "SECRET-SESSION-TITLE" }],
+        },
+      ]),
+    ],
+    [
+      "a tab's prompt",
+      shapeLayout([
+        { kind: "leaf", id: "p", active: 0, tabs: [{ type: "plain", initialPrompt: "SECRET" }] },
+      ]),
+    ],
+    [
+      "free text as a tab type",
+      shapeLayout([{ kind: "leaf", id: "p", active: 0, tabs: [{ type: "SECRET words here" }] }]),
+    ],
+    [
+      "a selected tab index out of bounds",
+      shapeLayout([{ kind: "leaf", id: "p", active: 500, tabs: [] }]),
+    ],
+    [
+      "an unbounded shape",
+      shapeLayout(
+        Array.from({ length: 200 }, () => ({ kind: "leaf", id: "p", active: null, tabs: [] })),
+      ),
+    ],
+    [
+      "more shaped layouts than allowed",
+      snapshot("bk_a", {
+        paneLayouts: Array.from({ length: SNAPSHOT_LIMITS.shapedLayouts + 1 }, (_, index) => ({
+          environmentId: `env-${index}`,
+          activePaneId: "p",
+          activeTabId: null,
+          tabIds: [],
+          shape: [{ kind: "leaf" as const, id: "p", active: null, tabs: [] }],
+        })),
+      }),
+    ],
+  ];
+  for (const [what, record] of forbiddenShapes) {
+    test(`a pane shape with ${what} is refused`, () => {
+      expect(() => checkNodeSnapshot(record)).toThrow(SnapshotContentError);
     });
   }
 

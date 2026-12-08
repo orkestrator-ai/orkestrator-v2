@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { DesignFrame } from "@orkestrator/protocol/design-canvas";
-import { designCanvasChangedEvent } from "@orkestrator/protocol/contract/domains/events";
+import { designCanvasChangedEvent } from "@orkestrator/protocol/contract/domains/design/events";
 import {
   DESIGN_INTENT_LIMITS,
   DESIGN_NOT_RUN_STATES,

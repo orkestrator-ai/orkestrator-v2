@@ -290,6 +290,9 @@ const CloseRetentionFixture = lazy(async () => ({
 const PaneBreakpointFixture = lazy(async () => ({
   default: (await import("./PaneBreakpointFixture")).PaneBreakpointFixture,
 }));
+const StartupShapeFixture = lazy(async () => ({
+  default: (await import("./StartupShapeFixture")).StartupShapeFixture,
+}));
 const SetupRecoveryFixture = lazy(async () => ({
   default: (await import("./SetupRecoveryFixture")).SetupRecoveryFixture,
 }));
@@ -2212,6 +2215,13 @@ function fixtureForPath() {
     return (
       <Suspense fallback={null}>
         <PaneBreakpointFixture />
+      </Suspense>
+    );
+  }
+  if (window.location.pathname === "/startup-shape") {
+    return (
+      <Suspense fallback={null}>
+        <StartupShapeFixture />
       </Suspense>
     );
   }

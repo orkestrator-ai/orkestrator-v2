@@ -15,7 +15,6 @@ import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { appCommandScope, defineScopedSlot } from "@/lib/node-scope-slots";
 import { requestPaneTabActivation } from "@/lib/pane-layout-authoritative";
 import { openPullRequestUrl } from "@/lib/pull-request-opener";
-import { openConversationTab } from "@/lib/web-annotations/navigation";
 import { requestInteractionFocus } from "./native-interaction-navigation";
 import { paneLayoutStore, type PaneLayoutState } from "@/stores/paneLayoutStore";
 import { environmentStore } from "@/stores/environmentStore";
@@ -61,9 +60,24 @@ function selectEnvironment(scope: NodeScope, projectId: string, environmentId: s
   ui.selectProjectAndEnvironment(projectId, environmentId);
 }
 
+/**
+ * Selects `tabId` and its pane when the environment's layout has it. Local
+ * rather than the web annotations' `openConversationTab` (the same steps), so
+ * the sidebar does not bring the annotation client into the startup bundle
+ * (plan item 3003).
+ */
+function activateTab(scope: NodeScope, environmentId: string, tabId: string): boolean {
+  const panes = scope.store(paneLayoutStore).getState();
+  const pane = panes.findPaneWithTab(tabId, environmentId);
+  if (!pane) return false;
+  panes.setActiveTab(pane.id, tabId, environmentId);
+  panes.setActivePane(pane.id, environmentId);
+  return true;
+}
+
 /** Focuses a tab that is in the environment's layout, or asks for it once it arrives. */
 function focusTab(scope: NodeScope, environmentId: string, tabId: string): void {
-  if (!openConversationTab(environmentId, tabId, scope))
+  if (!activateTab(scope, environmentId, tabId))
     requestPaneTabActivation(environmentId, tabId, scope);
 }
 

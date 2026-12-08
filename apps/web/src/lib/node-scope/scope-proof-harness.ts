@@ -27,7 +27,7 @@
  * credential, terminal bytes or project content.
  */
 
-import { resourceChangedEvent } from "@orkestrator/protocol/contract/domains/events";
+import { resourceChangedEvent } from "@orkestrator/protocol/contract/domains/system/events";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import type { NodeConnectionState, Unlisten } from "@orkestrator/protocol/node-client";
 import { decodeTerminalOutputPayload, type TerminalOutputPayload } from "@/hooks/useTerminal";

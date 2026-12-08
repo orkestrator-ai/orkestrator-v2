@@ -1,4 +1,5 @@
 import { intentPreloadHandlers } from "@/lib/idle-preload";
+import { preloadFilesPanel } from "@/components/files-panel/LazyFilesPanel";
 import { isEnvironmentOwnedBranch } from "@orkestrator/protocol/environment-branch";
 import { DesignLaunchButton } from "@/components/design/DesignLaunchButton";
 import { RunGraphButton } from "@/components/graph-launch/RunGraphButton";
@@ -18,7 +19,10 @@ import {
 import { lazyWithPreload } from "@/components/lazy-with-preload";
 import { Button } from "@/components/ui/button";
 import { SegmentedSelector } from "@/components/ui/segmented-selector";
-import { WORKSPACE_BAR_HEIGHT_CLASS } from "@/components/pane-layout/TabShell";
+import {
+  WORKSPACE_BAR_HEIGHT_CLASS,
+  WORKSPACE_TOOLBAR_CLASS,
+} from "@/components/pane-layout/TabShell";
 import { HoverTooltipContent, useHoverTooltip } from "@/components/ui/hover-tooltip";
 import {
   AlertDialog,
@@ -143,6 +147,9 @@ function launchIntent(preload: () => Promise<unknown>) {
 const reviewDialogIntent = launchIntent(() => ReviewLaunchDialog.preload());
 const multiReviewDialogIntent = launchIntent(() => MultiReviewLaunchDialog.preload());
 const agentLaunchDialogIntent = launchIntent(() => AgentLaunchDialog.preload());
+
+// The files panel loads on demand (plan item 3003); the button warms it on intent.
+const filesPanelIntent = intentPreloadHandlers(preloadFilesPanel);
 
 const mergeDialogIntent = launchIntent(() =>
   Promise.all([MergePrDialog.preload(), AgentLaunchDialog.preload()]),
@@ -819,12 +826,11 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
         <div
           data-mobile-toolbar
           data-presentation={presentation}
-          className={cn(
-            "bg-chrome",
+          className={
             isGrid
-              ? "max-h-[calc(100dvh-4rem)] overflow-y-auto rounded-xl border border-border/80 shadow-2xl shadow-black/50 [&_button]:h-11 [&_button]:w-full [&_button]:justify-start [&_button]:gap-2 [&_button]:rounded-lg [&_button]:px-3"
-              : "flex h-14 shrink-0 items-center border-b border-border/80 md:h-12",
-          )}
+              ? "max-h-[calc(100dvh-4rem)] overflow-y-auto rounded-xl border border-border/80 bg-chrome shadow-2xl shadow-black/50 [&_button]:h-11 [&_button]:w-full [&_button]:justify-start [&_button]:gap-2 [&_button]:rounded-lg [&_button]:px-3"
+              : WORKSPACE_TOOLBAR_CLASS
+          }
         >
           {/* Scrollable toolbar area */}
           <div
@@ -1656,6 +1662,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                         "bg-elevated text-foreground hover:bg-elevated-hover hover:text-foreground",
                     )}
                     onClick={toggleFilesPanel}
+                    {...filesPanelIntent}
                     aria-label={`${filesPanelOpen ? "Hide" : "Show"} file panel`}
                     aria-pressed={filesPanelOpen}
                     disabled={!canToggleFilesPanel}

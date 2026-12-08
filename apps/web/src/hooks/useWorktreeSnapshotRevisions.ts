@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { readViewRevisionStamp, type ViewRevisionStamp } from "@orkestrator/protocol/view-sync";
-import { worktreeSnapshotChangedEvent } from "@orkestrator/protocol/contract/domains/events";
+import { worktreeSnapshotChangedEvent } from "@orkestrator/protocol/contract/domains/git/events";
 import {
   isWorktreeSnapshotEvent,
   isWorktreeSnapshotRevisionsSnapshot,

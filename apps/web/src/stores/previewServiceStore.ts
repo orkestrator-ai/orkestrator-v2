@@ -4,7 +4,7 @@ import {
   type PreviewRegistrySnapshot,
   type PreviewServiceSnapshot,
 } from "@orkestrator/protocol/preview-services";
-import { previewServicesChangedEvent } from "@orkestrator/protocol/contract/domains/events";
+import { previewServicesChangedEvent } from "@orkestrator/protocol/contract/domains/previews/events";
 import type { PayloadOf } from "@orkestrator/protocol/contract/event";
 
 import * as backend from "@/lib/backend";

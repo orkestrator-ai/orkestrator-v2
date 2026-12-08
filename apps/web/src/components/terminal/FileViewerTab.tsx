@@ -1,6 +1,8 @@
 import { isEditorFileMissing } from "@orkestrator/protocol/file-write-precondition";
 import { createLogger, formatLogError } from "@/lib/logger";
 import { lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazyWithPreload } from "@/components/lazy-with-preload";
+import { TabLaunchShimmer } from "@/components/pane-layout/TabLaunchShimmer";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { backendForScope } from "@/lib/backend/scope-backend";
@@ -38,21 +40,49 @@ import {
 
 const log = createLogger("web.files");
 
-const LazyMarkdownEditorTab = lazy(async () => ({
-  default: (await import("@/components/markdown/MarkdownEditorTab")).MarkdownEditorTab,
-}));
+const LazyMarkdownEditorTab = lazyWithPreload(
+  async () => (await import("@/components/markdown/MarkdownEditorTab")).MarkdownEditorTab,
+);
 
-const LazyHtmlFileTab = lazy(async () => ({
-  default: (await import("@/components/html/HtmlFileTab")).HtmlFileTab,
-}));
+const LazyHtmlFileTab = lazyWithPreload(
+  async () => (await import("@/components/html/HtmlFileTab")).HtmlFileTab,
+);
 
 const LazyDiffViewerTab = lazy(async () => ({
   default: (await import("./DiffViewerTab")).DiffViewerTab,
 }));
 
-const LazyMonacoFileEditor = lazy(async () => ({
-  default: (await import("./MonacoFileEditor")).MonacoFileEditor,
-}));
+const LazyMonacoFileEditor = lazyWithPreload(
+  async () => (await import("./MonacoFileEditor")).MonacoFileEditor,
+);
+
+/**
+ * What a text tab fetches as it mounts, in the same tick as its file read
+ * (plan item 2003, LZ-3): the editor component's chunk and Monaco itself.
+ * Each used to start only once the stage before it had finished. Replaced in
+ * tests to observe the calls.
+ */
+export const textEditorPreloads = {
+  editor: (): Promise<unknown> => LazyMonacoFileEditor.preload(),
+  monaco: (): Promise<unknown> =>
+    import("@/lib/monaco-loader").then((loader) => loader.ensureMonacoConfigured()),
+};
+
+/**
+ * Starts the code the tab's view will need. Images and diffs fetch no editor.
+ * A failure here is reported when the view itself loads the chunk.
+ */
+function preloadViewer(kind: FileViewerKind): void {
+  const ignore = () => undefined;
+  if (kind === "text") {
+    void textEditorPreloads.editor().catch(ignore);
+    void textEditorPreloads.monaco().catch(ignore);
+  } else if (kind === "markdown") {
+    void LazyMarkdownEditorTab.preload().catch(ignore);
+  } else if (kind === "html") {
+    void LazyHtmlFileTab.preload().catch(ignore);
+  }
+}
 
 const LazyFileConflictDiff = lazy(async () => ({
   default: (await import("./FileConflictDiff")).FileConflictDiff,
@@ -316,12 +346,23 @@ export function FileViewerTab({
   const isImage = isImageFile(filePath);
   const prefersImagePreview = isImage && getFileExtension(filePath) !== "svg";
 
+  // Dirty file tracking, and the node the buffer's drafts are kept on.
+  const draftScope = useNodeScope();
+  // An environment switch unmounts this tab while its buffer stays in the
+  // node's store (plan item 2003, NV-1 step 1). A remount draws that buffer
+  // at once and revalidates it from disk behind it.
+  const [retainedAtMount] = useState(() =>
+    isImage ? undefined : draftScope.store(fileDirtyStore).getState().dirtyFiles.get(tabId),
+  );
+
   // File content state
-  const [content, setContent] = useState<string | null>(null);
+  const [content, setContent] = useState<string | null>(
+    () => retainedAtMount?.originalContent ?? null,
+  );
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [detectedLanguage, setDetectedLanguage] = useState<string>(language || "plaintext");
   const [error, setError] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const [isLoading, setIsLoading] = useState(!retainedAtMount);
   const [draftHydrated, setDraftHydrated] = useState(false);
   const draftFlushContextRef = useRef<{
     environmentId: string;
@@ -330,8 +371,6 @@ export function FileViewerTab({
     draftHydrated: boolean;
   } | null>(null);
   const lastDraftFlushRef = useRef<string | null>(null);
-  // Dirty file tracking, and the node the buffer's drafts are kept on.
-  const draftScope = useNodeScope();
   const setOriginalContent = useFileDirtyStore((state) => state.setOriginalContent);
   const setDirtyContent = useFileDirtyStore((state) => state.setContent);
   const observeDiskContent = useFileDirtyStore((state) => state.observeDiskContent);
@@ -577,6 +616,22 @@ export function FileViewerTab({
     [isActive, terminalAppearance.backgroundColor],
   );
 
+  // The one placeholder a file opens through (plan item 2003, LZ-3): the
+  // file's read, the editor's code and the editor's own start all show this
+  // same outline over the whole tab, so nothing changes until the content is
+  // there. The same shape the pane draws while this tab's own code loads.
+  const filePlaceholder = useMemo(
+    () => (
+      <div className={cn(!isActive && "pointer-events-none opacity-0")}>
+        <TabLaunchShimmer surface="file" />
+        <span role="status" className="sr-only">
+          Opening {filePath}
+        </span>
+      </div>
+    ),
+    [filePath, isActive],
+  );
+
   // This tab may be off screen while still mounted, so its editor chunks fail
   // into the tab's own box rather than over the whole application.
   const renderEditorError = useCallback(
@@ -600,13 +655,24 @@ export function FileViewerTab({
     let cancelled = false;
     const imageController = new AbortController();
     let releaseImage: (() => void) | null = null;
+    // The editor's code is fetched beside the file, not after it.
+    preloadViewer(getFileViewerKind(filePath, { showDiff: false, hasDiffData: false }));
+    // A buffer still held for this tab stays on screen while disk is read.
+    const shownBuffer = isImage
+      ? undefined
+      : draftScope.store(fileDirtyStore).getState().dirtyFiles.get(tabId);
 
     async function loadFile() {
-      setIsLoading(true);
       setDraftHydrated(false);
       setError(null);
-      setContent(null);
       setImageUrl(null);
+      if (shownBuffer) {
+        setContent((shown) => shown ?? shownBuffer.originalContent);
+        setIsLoading(false);
+      } else {
+        setIsLoading(true);
+        setContent(null);
+      }
 
       try {
         if (isImage) {
@@ -662,9 +728,26 @@ export function FileViewerTab({
             log.warn("draft.restore-failed", { tabId, error: formatLogError(draft.reason) });
           }
           const fileContent = disk.status === "fulfilled" ? disk.value : null;
+          // Edits typed into a shown editor during the read count as edits.
+          if (shownBuffer) flushEditor();
           const live = store.getState().dirtyFiles.get(tabId);
           if (live) {
-            if (fileContent) observeDiskContent(tabId, fileContent.content);
+            if (
+              fileContent &&
+              shownBuffer &&
+              !live.diskUnreadable &&
+              live.baseContent === undefined &&
+              live.content === live.originalContent &&
+              live.content !== fileContent.content
+            ) {
+              // The drawn buffer had no edits and the file changed: the new
+              // version replaces it as a new document, so an editor that read
+              // the old one when it mounted takes it too.
+              store.getState().replaceDocument(tabId, live, fileContent.content, true);
+            } else if (fileContent) {
+              // Unsaved edits are kept; a newer disk version is a conflict.
+              observeDiskContent(tabId, fileContent.content);
+            }
           } else if (
             persistedDraft?.environmentId === environmentId &&
             persistedDraft?.filePath === filePath
@@ -723,6 +806,7 @@ export function FileViewerTab({
     tabId,
     environmentId,
     draftScope,
+    flushEditor,
     hydrateDraft,
     observeDiskContent,
     setOriginalContent,
@@ -809,6 +893,10 @@ export function FileViewerTab({
     return diff;
   }
 
+  if (isLoading && !isImage) {
+    return <div className="absolute inset-0">{filePlaceholder}</div>;
+  }
+
   if (isLoading) {
     return (
       <div
@@ -892,10 +980,7 @@ export function FileViewerTab({
 
   if (isMarkdown && content !== null) {
     return withConflict(
-      <LazyLoadBoundary
-        loadingFallback={renderEditorFallback("Loading Markdown editor...")}
-        renderError={renderEditorError}
-      >
+      <LazyLoadBoundary loadingFallback={filePlaceholder} renderError={renderEditorError}>
         <LazyMarkdownEditorTab
           editorHandle={markdownEditorRef}
           tabId={tabId}
@@ -915,10 +1000,7 @@ export function FileViewerTab({
 
   if (isHtml && content !== null) {
     return withConflict(
-      <LazyLoadBoundary
-        loadingFallback={renderEditorFallback("Loading HTML view...")}
-        renderError={renderEditorError}
-      >
+      <LazyLoadBoundary loadingFallback={filePlaceholder} renderError={renderEditorError}>
         <LazyHtmlFileTab
           tabId={tabId}
           filePath={filePath}
@@ -970,11 +1052,9 @@ export function FileViewerTab({
       {/* Monaco Editor for text files */}
       {!isImage && (
         <div className="min-h-0 flex-1">
-          <LazyLoadBoundary
-            loadingFallback={renderEditorFallback("Loading editor...")}
-            renderError={renderEditorError}
-          >
+          <LazyLoadBoundary loadingFallback={filePlaceholder} renderError={renderEditorError}>
             <LazyMonacoFileEditor
+              placeholder={filePlaceholder}
               language={detectedLanguage}
               value={dirtyContent ?? content ?? ""}
               lineNumber={lineNumber}

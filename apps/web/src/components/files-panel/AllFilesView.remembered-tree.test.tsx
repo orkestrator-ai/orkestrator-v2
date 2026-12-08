@@ -29,12 +29,14 @@ function tree(...names: string[]): FileNode[] {
 /** One pending tree read per worktree; the test answers each. */
 const pendingTrees = new Map<string, ReturnType<typeof deferred<TreeAnswer>>>();
 const treeReads: string[] = [];
-const getLocalFileTreeSnapshotMock = mock(async (worktreePath: string): Promise<TreeAnswer> => {
-  treeReads.push(worktreePath);
-  const pending = deferred<TreeAnswer>();
-  pendingTrees.set(worktreePath, pending);
-  return pending.promise;
-});
+const getLocalFileTreeSnapshotMock = mock(
+  async (worktreePath: string, _knownDigest?: string): Promise<TreeAnswer> => {
+    treeReads.push(worktreePath);
+    const pending = deferred<TreeAnswer>();
+    pendingTrees.set(worktreePath, pending);
+    return pending.promise;
+  },
+);
 
 mock.module("@/lib/backend", () => ({
   ...realBackendSnapshot,

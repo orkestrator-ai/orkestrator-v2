@@ -37,7 +37,25 @@ import {
   type ResultCondition,
   type TimedResult,
 } from "./interaction-timing-probe";
-import { formatTable, reduceTimings } from "./interaction-timing-reducer";
+import { formatTable, median, reduceTimings } from "./interaction-timing-reducer";
+import {
+  fillCommand,
+  followInactivePath,
+  LAST_LATE_LINE,
+  performSwitchRun,
+  summarizeSwitches,
+  SWITCH_ENVIRONMENT_KEYS,
+  SWITCH_PARTS,
+  SWITCH_SEQUENCE,
+  switchEnvironmentName,
+  switchIds,
+  switchLayout,
+  waitForSwitchEnvironment,
+  type InactivePathResult,
+  type SwitchEnvironmentKey,
+  type SwitchHeapReading,
+  type SwitchMeasurement,
+} from "./environment-switch-timing";
 import {
   assistantRow,
   collectStreamTyping,
@@ -55,6 +73,9 @@ import {
 const ENABLED = process.env.ORKESTRATOR_INTERACTION_TIMING === "1";
 const SELF_TEST = process.env.ORKESTRATOR_INTERACTION_TIMING_SELF_TEST === "1";
 const SLOW_LINK = process.env.ORKESTRATOR_INTERACTION_TIMING_SLOW_LINK === "1";
+/** The environment-switch measurement (ui-performance 3001) instead of the list. */
+const ENVIRONMENT_SWITCH = process.env.ORKESTRATOR_INTERACTION_TIMING_ENVIRONMENT_SWITCH === "1";
+const FRAMES_DIR = process.env.ORKESTRATOR_INTERACTION_TIMING_FRAMES ?? null;
 const RUNS = Number(process.env.ORKESTRATOR_INTERACTION_TIMING_RUNS ?? "1");
 const REPORT = process.env.ORKESTRATOR_INTERACTION_TIMING_REPORT;
 const PROFILE_FLAGS = process.env.ORKESTRATOR_INTERACTION_TIMING_PROFILE_FLAGS;
@@ -214,7 +235,12 @@ async function settle(page: Page) {
   );
 }
 
-async function seedTerminal(invoke: Invoke, environmentId: string, tabId: string) {
+async function seedTerminal(
+  invoke: Invoke,
+  environmentId: string,
+  tabId: string,
+  command?: string,
+): Promise<string> {
   const created = await invoke<{ sessionId: string } | string>("create_local_terminal_session", {
     environmentId,
     cols: 80,
@@ -228,9 +254,10 @@ async function seedTerminal(invoke: Invoke, environmentId: string, tabId: string
   // Split the marker across arguments so shell input echo cannot satisfy the probe.
   const result = await invoke<{ delivered: boolean }>("local_terminal_write", {
     sessionId,
-    data: `printf '%s%s\\n' '${marker.slice(0, 7)}' '${marker.slice(7)}'\n`,
+    data: command ?? `printf '%s%s\\n' '${marker.slice(0, 7)}' '${marker.slice(7)}'\n`,
   });
   if (!result.delivered) throw new Error("Fixture terminal did not receive its marker command");
+  return sessionId;
 }
 
 async function waitForTerminal(page: Page, tabId: string) {
@@ -588,9 +615,15 @@ const STEPS: Step[] = [
   typingStep("Type in the composer beside a streaming turn"),
 ];
 
+interface LongTaskReading {
+  count: number;
+  totalMs: number;
+}
+
 interface RunResult extends Pick<ReturnType<typeof timingSamples>, "samples" | "details"> {
   errors: Array<{ interaction: string; run: number; kind: string }>;
   streamCoveredTyping: boolean | null;
+  streamTypingLongTasks: LongTaskReading | null;
 }
 
 async function recover(page: Page) {
@@ -617,7 +650,46 @@ async function typeKeys(page: Page): Promise<TimedResult[]> {
   return timings;
 }
 
-async function typeDuringStream(context: RunContext): Promise<TimedResult[]> {
+async function measureTypingLongTasks(page: Page) {
+  const reading = await page.evaluateHandle(() => {
+    if (!PerformanceObserver.supportedEntryTypes.includes("longtask")) {
+      throw new Error("Long Task Timing is unavailable");
+    }
+    const startedAt = performance.now();
+    let count = 0;
+    let totalMs = 0;
+    const record = (entries: PerformanceEntry[]) => {
+      for (const entry of entries) {
+        if (entry.startTime < startedAt) continue;
+        count += 1;
+        totalMs += entry.duration;
+      }
+    };
+    const observer = new PerformanceObserver((list) => record(list.getEntries()));
+    observer.observe({ type: "longtask" });
+    return {
+      finish() {
+        record(observer.takeRecords());
+        observer.disconnect();
+        return { count, totalMs };
+      },
+    };
+  });
+  let timings: TimedResult[];
+  let longTasks: LongTaskReading;
+  try {
+    timings = await typeKeys(page);
+  } finally {
+    try {
+      longTasks = await reading.evaluate((value) => value.finish());
+    } finally {
+      await reading.dispose();
+    }
+  }
+  return { timings, longTasks };
+}
+
+async function typeDuringStream(context: RunContext) {
   const { page, model, run } = context;
   const marker = `TIMINGSTREAM${run}X`;
   await fillComposer(page, `${marker} [stream:${STREAM_DELTAS}]`);
@@ -631,7 +703,8 @@ async function typeDuringStream(context: RunContext): Promise<TimedResult[]> {
 
   try {
     await expect(row).toBeVisible({ timeout: 120_000 });
-    return await collectStreamTyping({
+    let longTasks: LongTaskReading | null = null;
+    const timings = await collectStreamTyping({
       total: STREAM_DELTAS,
       readDelta: delta,
       isActive: active,
@@ -640,8 +713,13 @@ async function typeDuringStream(context: RunContext): Promise<TimedResult[]> {
           .poll(delta, { timeout: previous === 0 ? 120_000 : 5_000 })
           .toBeGreaterThan(previous);
       },
-      type: () => typeKeys(page),
+      type: async () => {
+        const measured = await measureTypingLongTasks(page);
+        longTasks = measured.longTasks;
+        return measured.timings;
+      },
     });
+    return { timings, longTasks };
   } finally {
     if (await stopButton(page).isVisible()) await stopButton(page).click();
     await expect(stopButton(page)).toHaveCount(0, { timeout: 60_000 });
@@ -651,7 +729,13 @@ async function typeDuringStream(context: RunContext): Promise<TimedResult[]> {
 
 async function performRun(context: RunContext): Promise<RunResult> {
   const { samples, details, record } = timingSamples(context.run);
-  const result: RunResult = { samples, details, errors: [], streamCoveredTyping: null };
+  const result: RunResult = {
+    samples,
+    details,
+    errors: [],
+    streamCoveredTyping: null,
+    streamTypingLongTasks: null,
+  };
   const steps = SELF_TEST ? [paletteStep, settingsStep] : STEPS;
   for (const step of steps) {
     if (step.needsAgent && !context.model) continue;
@@ -662,10 +746,11 @@ async function performRun(context: RunContext): Promise<RunResult> {
       if (name.startsWith("Type in the composer")) {
         if (name.endsWith("streaming turn")) {
           result.streamCoveredTyping = false;
-          const timings = await typeDuringStream(context);
-          if (!timings.length)
+          const { timings, longTasks } = await typeDuringStream(context);
+          if (!timings.length || longTasks === null)
             throw new Error("The renderer stream did not cover the typing batch");
           result.streamCoveredTyping = true;
+          result.streamTypingLongTasks = longTasks;
           for (const timed of timings) record([name], timed);
         } else {
           for (const timed of await typeKeys(context.page)) record([name], timed);
@@ -716,6 +801,7 @@ async function newRunPage(browser: Browser, gatewayUrl: string, project: Project
 
 test("interaction timing", async ({ browser }) => {
   test.skip(!ENABLED, "Run through mise run timing:interactions");
+  test.skip(ENVIRONMENT_SWITCH, "The environment-switch mode runs its own test");
   if (!REPORT) throw new Error("ORKESTRATOR_INTERACTION_TIMING_REPORT is required");
   if (!Number.isSafeInteger(RUNS) || RUNS < 1) throw new Error("runs must be a positive integer");
   const status = readyStatus();
@@ -815,6 +901,7 @@ test("interaction timing", async ({ browser }) => {
       samples,
       eventTiming: results.flatMap((result) => result.details),
       streamCoveredTyping: results.map((result) => result.streamCoveredTyping),
+      streamTypingLongTasks: results.map((result) => result.streamTypingLongTasks),
       errors: [
         ...results.flatMap((result) => result.errors),
         ...setupErrors.map((kind) => ({ interaction: "setup", run: 0, kind })),
@@ -832,5 +919,230 @@ test("interaction timing", async ({ browser }) => {
   expect(missing, "every interaction showed its result at least once").toEqual([]);
   if (SELF_TEST) {
     expect(rows.map((row) => row.interaction)).toEqual(["Cmd+K palette", "Settings"]);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// The environment-switch mode (ui-performance 3001; environment-switch-timing.ts)
+
+type SwitchEnvironments = Record<SwitchEnvironmentKey, Environment>;
+
+async function prepareSwitchEnvironments(
+  invoke: Invoke,
+  project: Project,
+): Promise<{ environments: SwitchEnvironments; firstTerminalOfA: string }> {
+  const environments = {} as SwitchEnvironments;
+  let firstTerminalOfA = "";
+  for (const key of SWITCH_ENVIRONMENT_KEYS) {
+    const environment = await ensureEnvironment(invoke, project, switchEnvironmentName(key));
+    environments[key] = environment;
+    const ids = switchIds(key);
+    await seedLayout(invoke, environment.id, switchLayout(environment.id, key));
+    const first = await seedTerminal(
+      invoke,
+      environment.id,
+      ids.firstTerminal,
+      fillCommand(ids.firstTerminal),
+    );
+    if (key === "a") firstTerminalOfA = first;
+    await seedTerminal(invoke, environment.id, ids.secondTerminal);
+  }
+  return { environments, firstTerminalOfA };
+}
+
+test("environment switch timing", async ({ browser }) => {
+  test.skip(!ENABLED || !ENVIRONMENT_SWITCH, "Run through mise run timing:interactions");
+  if (!REPORT) throw new Error("ORKESTRATOR_INTERACTION_TIMING_REPORT is required");
+  if (!Number.isSafeInteger(RUNS) || RUNS < 1) throw new Error("runs must be a positive integer");
+  const status = readyStatus();
+  const gatewayUrl = status.browserUrl;
+  const startedAt = new Date().toISOString();
+  const loadBefore = os.loadavg();
+  let model: FakeAnthropicModel | null = null;
+  const contexts: BrowserContext[] = [];
+  const measurements: SwitchMeasurement[] = [];
+  const heap: SwitchHeapReading[] = [];
+  const samples: Parameters<typeof reduceTimings>[0][number][] = [];
+  const errors: Array<{ interaction: string; run: number; kind: string }> = [];
+  let inactivePath: InactivePathResult | null = null;
+  if (FRAMES_DIR) await fs.mkdir(FRAMES_DIR, { recursive: true });
+  try {
+    const control = await browser.newContext({ viewport: VIEWPORT });
+    contexts.push(control);
+    const controlPage = await signIn(control, gatewayUrl);
+    const invoke = invokeThrough(controlPage, gatewayUrl);
+    const project = (await invoke<Project[]>("get_projects")).find(
+      (candidate) => candidate.localPath === status.testProject,
+    );
+    if (!project) throw new Error("the profile has no seeded fixture project");
+
+    progress("preparing the loopback model and three environments");
+    model = await startFakeAnthropicModel(0);
+    await configureFakeModel(status, invoke, model);
+    const { environments, firstTerminalOfA } = await prepareSwitchEnvironments(invoke, project);
+    // Visit each once, so no run waits on a first agent session or a cold bridge.
+    await controlPage.goto(gatewayUrl, { waitUntil: "domcontentloaded" });
+    await dismissStartupDialogs(controlPage, project.name);
+    for (const key of SWITCH_ENVIRONMENT_KEYS) {
+      await sidebarEnvironment(controlPage, switchEnvironmentName(key)).click();
+      await waitForSwitchEnvironment(controlPage, environments[key].id, key);
+    }
+    await controlPage.goto("about:blank");
+
+    for (let run = 1; run <= RUNS; run += 1) {
+      progress(`environment switch: run ${run} of ${RUNS}`);
+      for (const key of SWITCH_ENVIRONMENT_KEYS) {
+        await seedLayout(invoke, environments[key].id, switchLayout(environments[key].id, key));
+      }
+      const { context, page } = await newRunPage(browser, gatewayUrl, project);
+      contexts.push(context);
+      try {
+        if (SLOW_LINK) await applySlowLink(context, page);
+        await settle(page);
+        const result = await performSwitchRun({
+          page,
+          context,
+          run,
+          environments,
+          settle,
+          resultTimeoutMs: RESULT_TIMEOUT_MS,
+          framesDir: run === 1 ? FRAMES_DIR : null,
+        });
+        measurements.push(...result.measurements);
+        heap.push(...result.heap);
+        samples.push(...result.samples);
+      } catch (error) {
+        const kind = error instanceof Error ? error.name : "Error";
+        progress(`environment switch: run ${run} failed (${kind})`);
+        errors.push({ interaction: "environment switch", run, kind });
+      } finally {
+        await context.close().catch(() => undefined);
+      }
+    }
+
+    progress("environment switch: inactive-environment path");
+    const { context, page } = await newRunPage(browser, gatewayUrl, project);
+    contexts.push(context);
+    const finishedModel = model;
+    try {
+      inactivePath = await followInactivePath({
+        page,
+        environments,
+        settle,
+        afterReload: (reloaded) => dismissStartupDialogs(reloaded, project.name),
+        writeFirstTerminal: async (data) => {
+          const result = await invoke<{ delivered: boolean }>("local_terminal_write", {
+            sessionId: firstTerminalOfA,
+            data,
+          });
+          if (!result.delivered) throw new Error("The terminal did not receive its command");
+        },
+        agentFinished: (marker) =>
+          finishedModel.callsWith(marker).some((call) => Boolean(call.streamedAt)),
+        terminalFinished: async () => {
+          const { output } = await invoke<{ output: string }>("get_terminal_output_snapshot", {
+            sessionId: firstTerminalOfA,
+          });
+          return output.includes(LAST_LATE_LINE);
+        },
+      });
+    } catch (error) {
+      const kind = error instanceof Error ? error.name : "Error";
+      errors.push({ interaction: "inactive-environment path", run: 0, kind });
+    } finally {
+      await context.close().catch(() => undefined);
+    }
+  } catch (error) {
+    errors.push({
+      interaction: "setup",
+      run: 0,
+      kind: error instanceof Error ? error.name : "Error",
+    });
+    throw new Error("Environment switch timing setup failed");
+  } finally {
+    for (const context of contexts) await context.close().catch(() => undefined);
+    await model?.stop().catch(() => undefined);
+    const rows = reduceTimings(samples);
+    const summary = summarizeSwitches(measurements);
+    const heapByVisited = [1, 2, 3].map((visited) => {
+      const readings = heap.filter((entry) => entry.visited === visited);
+      const values = readings.map((entry) => entry.usedHeapMiB);
+      const nodes = readings
+        .map((entry) => entry.domNodes)
+        .filter((value): value is number => value !== null);
+      return {
+        visited,
+        readings: readings.length,
+        medianUsedHeapMiB: median(values),
+        medianDomNodes: median(nodes),
+      };
+    });
+    const table = [
+      formatTable(rows),
+      "",
+      "Switch | samples | highlight median ms | last paint median ms | last paint worst ms | reads median | scroll kept",
+      ...summary.map(
+        (row) =>
+          `${row.switch} | ${row.samples} | ${row.sidebarHighlightMedianMs?.toFixed(1) ?? "-"} | ${row.lastPaintMedianMs?.toFixed(1) ?? "-"} | ${row.lastPaintWorstMs?.toFixed(1) ?? "-"} | ${row.readsMedian ?? "-"} | ${row.scrollKept ?? "-"}`,
+      ),
+      "",
+      "Environments visited | median used JS heap MiB | median DOM nodes",
+      ...heapByVisited.map(
+        (row) => `${row.visited} | ${row.medianUsedHeapMiB ?? "-"} | ${row.medianDomNodes ?? "-"}`,
+      ),
+      "",
+      `Inactive path: ${inactivePath ? JSON.stringify(inactivePath) : "not completed"}`,
+    ].join("\n");
+    const report = {
+      schemaVersion: 1,
+      harness: "interaction-timing",
+      mode: SLOW_LINK ? "environment-switch-slow-link" : "environment-switch",
+      ...commitDescription(),
+      startedAt,
+      finishedAt: new Date().toISOString(),
+      host: { ...hostDescription(), loadAverageStart: loadBefore, loadAverageEnd: os.loadavg() },
+      browser: { name: browser.browserType().name(), version: browser.version(), headless: true },
+      renderer: "dev:test Vite dev server (unbundled modules)",
+      viewport: VIEWPORT,
+      profile: {
+        name: profile,
+        flags: PROFILE_FLAGS ? (JSON.parse(PROFILE_FLAGS) as string[]) : null,
+      },
+      runs: RUNS,
+      slowLink: SLOW_LINK ? { ...SLOW_LINK_PROFILE, appliedAfter: "first page load" } : null,
+      method:
+        "per switch: input event timeStamp to the frame that rendered each part (sidebar highlight, tab bar, terminal, agent, file); last paint is the latest of them. Requests are tracked from the click until 1.5 s of quiet. Read invokes, other invokes, and event-stream opens are counted separately. Heap is Runtime.getHeapUsage after HeapProfiler.collectGarbage.",
+      rows,
+      samples,
+      environmentSwitch: { summary, measurements, heap, heapByVisited, inactivePath },
+      errors,
+      table,
+    };
+    await fs.mkdir(path.dirname(REPORT), { recursive: true });
+    await fs.writeFile(REPORT, `${JSON.stringify(report, null, 2)}\n`);
+    console.log(`\n${table}\n`);
+  }
+  expect(errors, "every run completed").toEqual([]);
+  expect(inactivePath, "terminal and agent output must be complete on return and reload").toEqual({
+    terminalComplete: true,
+    agentComplete: true,
+    terminalCompleteAfterReload: true,
+    agentCompleteAfterReload: true,
+  });
+  for (const kind of new Set(SWITCH_SEQUENCE.map((step) => step.name))) {
+    const complete = measurements.filter(
+      (entry) => entry.switch === kind && entry.lastPaintMs !== null,
+    );
+    expect(
+      complete.length,
+      `${kind}: observed all parts (${SWITCH_PARTS.join(", ")})`,
+    ).toBeGreaterThan(0);
+    for (const { run, partsMs } of complete) {
+      const [highlight, tabBar, ...panes] = partsMs as number[];
+      expect(
+        Math.max(highlight!, tabBar!),
+        `${kind}, run ${run}: highlight and tab bar paint before the pane bodies`,
+      ).toBeLessThan(Math.min(...panes));
+    }
   }
 });

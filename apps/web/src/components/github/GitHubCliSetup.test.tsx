@@ -126,24 +126,46 @@ describe("GitHubCliSetup", () => {
   });
 
   test("continues polling after a transient rejection without remounting", async () => {
+    const { clock, coordinator } = installFakeReadCoordinator();
+    const polls = () => calls.filter((command) => command === "get_github_cli_login").length;
+    // The poll subscribes in an effect that can run after the code shows.
+    const polling = () =>
+      waitFor(() => expect(coordinator.getDiagnostics().entries[0]?.timerDueAt).toBeNumber());
     renderSetup();
     await startSignIn();
+    await polling();
     onNextPoll = () => {
       throw new Error("Poll unavailable");
     };
+    await act(async () => {
+      await clock.advance(5);
+    });
     expect((await screen.findByRole("alert")).textContent).toContain("Poll unavailable");
 
     onNextPoll = () => {
       login = { state: "succeeded", operationId: "login-1" };
       status = { ...SIGNED_OUT, authenticated: true };
     };
+    // The read that reports the sign-in settled, then many more intervals
+    // before React re-renders (act holds the render until its scope ends):
+    // the read alone must stop the polling, not the effect cleanup that
+    // follows the render.
+    let settled = 0;
+    await polling();
+    await act(async () => {
+      await clock.advance(5);
+      settled = polls();
+      await clock.advance(30_000);
+      expect(polls()).toBe(settled);
+    });
+
     expect(await screen.findByText("The GitHub CLI is installed and signed in.")).toBeTruthy();
     expect(screen.queryByRole("alert") === null).toBe(true);
-    const pollCount = calls.filter((command) => command === "get_github_cli_login").length;
     await act(async () => {
-      await Bun.sleep(30);
+      await clock.advance(30_000);
     });
-    expect(calls.filter((command) => command === "get_github_cli_login")).toHaveLength(pollCount);
+    expect(polls()).toBe(settled);
+    expect(coordinator.getDiagnostics().entries).toEqual([]);
   });
 
   test("stops polling on unmount and resumes backend progress on reopening", async () => {

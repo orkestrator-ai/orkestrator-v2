@@ -1,7 +1,7 @@
 # 2026-09-06 resolution sweep follow-up
 
 - **ID:** 0007
-- **Status:** open
+- **Status:** resolved
 This sweep resolves only entries with a concrete owner or shared-harness fix.
 It does not close incidents merely because they passed once or because they
 may share aggregate contention. Three independent reviews of the same overlay
@@ -47,3 +47,52 @@ New open observations from the later aggregate runs:
   `bridges/acp-bridge/src/acp-transcript.test.ts` exceeded ordinary state waits.
 - One run also observed isolated `useVirtuosoScrollState` and Codex lifecycle
   assertion failures. Neither has an established cause, so both remain open.
+
+The original sweep's table records the fixes that landed on 2026-09-06 in
+`22b097e6f` (#589). The resolution below covers the later observations.
+
+## Resolution (2026-12-08)
+
+- **Root cause:** the historical diagnostic owner had a single 30 s test,
+  `bounded test diagnostics > never passes a DOM-producing query result
+  directly to toBeNull`. Its repository-wide scan exceeded the budget
+  under load. See the matching 30 s observations in
+  [0043](0043-root-suite-5000-ms-timeout-cluster.md) and
+  [0623](0623-preview-main-merge-validation.md).
+- **Fix:** `c1724ab74` and `a57ea8702` extracted and optimized the
+  repository scan and moved it to the guards stage.
+- **Owning cases and other fixes:**
+  - `Pi bridge runtime vendoring` (`tests/unit/pi-bridge-vendor.test.ts`):
+    [0178](../agent-bridges/0178-pi-vendor-runtime-aggregate-timeout.md)
+    (resolved).
+  - CreateEnvironmentDialog large-attachment cases and the follow-on
+    submission failure (`tests/unit/components/CreateEnvironmentDialog.test.tsx`):
+    fixed by `6302f96c6` (#2306); five-second default deadline, observed
+    before 2026-11-16.
+  - Codex turn accumulator and sub-agent transcript
+    (`bridges/codex-bridge/src/sessions/turn-accumulator.test.ts`,
+    `bridges/codex-bridge/src/subagent-transcript.test.ts`): fixed by
+    `6302f96c6` (#2306); five-second default deadline.
+  - ACP state waits (`bridges/acp-bridge/src/acp-http.test.ts`):
+    [0034](../agent-bridges/0034-acp-bridge-reaps-a-session-process-when-the-crea.md),
+    [0035](../agent-bridges/0035-acp-bridge-announces-overflow-when-earlier-strea.md)
+    (resolved).
+  - ACP state waits (`bridges/acp-bridge/src/acp-transcript.test.ts`):
+    [0127](../agent-bridges/0127-acp-bridge-keeps-a-completed-turn-idle-when-curs.md)
+    (resolved) and the other acp-transcript rows in agent-bridges.
+  - `useVirtuosoScrollState` assertion
+    (`tests/unit/hooks/useVirtuosoScrollState.test.ts`):
+    [0135](../native-agents-and-transcripts/0135-usevirtuososcrollstate-scroll-state-persistence-.md),
+    [0381](../native-agents-and-transcripts/0381-virtuoso-scroll-watch-expiry-under-load.md)
+    (resolved).
+  - Codex lifecycle assertion (no test or file named here; the Codex
+    lifecycle owner is `bridges/codex-bridge/src/app-server-runtime-lifecycle.test.ts`):
+    [0214](../agent-bridges/0214-codex-escalation-restart-backstop-timing.md),
+    [0463](../agent-bridges/0463-codex-generation-recovery-order-timing.md)
+    (resolved).
+- **Reproduced:** no. The sweep identified the test by its unique historical
+  30 s budget. On the sweep base `922113751`,
+  `NODE_ENV=test mise run test:files -- tests/unit/test-diagnostic-bounds.test.ts`
+  reported 15 passed and 0 failed in 0.63 s.
+- **Stress:** no new loaded aggregate run. See case 0043 for the recorded
+  scan-repair checks.

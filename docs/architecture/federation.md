@@ -654,7 +654,9 @@ A node opened again after its scope was disposed, or after a restart,
 paints at once from a local snapshot (plan item 4003; `lib/node-snapshots.ts`,
 `lib/node-scope/snapshot-store.ts`). A warm scope writes its light-store
 snapshot (projects, environments, presentation config, pane layout ids, the
-last selection) to IndexedDB under its node id: 5 s after it opens, every
+last selection, and for the visible environment only the shape of its panes:
+splits, sizes, visible tab types and the active tab, never a title) to IndexedDB
+under its node id: 5 s after it opens, every
 30 s, when it turns `live` and when it stops, and only once it holds
 authoritative projects and environments. Records are bounded (256 KiB per
 node, 2 MiB in total, 32 nodes, least recently used evicted) and decoded
@@ -664,8 +666,15 @@ holds transcripts, terminal or file contents, prompts or credentials
 start and marked `resyncing` (`snapshot-sync.ts`); `NodeSnapshotPreview`
 shows the node read-only with a "Saved …" marker (`SnapshotStaleMarker`)
 until the authoritative reads land, and its mutations wait (at most 30 s,
-then `ScopeResyncingError`). The command scope does the same for the
-window's own node (`ScopeSnapshotGate`). A node removed from the registry
+then `ScopeResyncingError`). When the snapshot holds the selected
+environment's shape, the preview is `SnapshotLayoutReplica`: an inert picture
+of that environment's tab strips and panes, with generic labels ("Claude 1")
+and placeholders inside, drawn where the live layout will be (plan item 3003).
+It reserves the pane switcher on phones and the toolbar and open desktop
+files panel in another node's workspace. The project board, and an older
+snapshot whose saved Home visibility is unknown, get the project list.
+The command scope does the same for
+the window's own node (`ScopeSnapshotGate`). A node removed from the registry
 loses its snapshot, and every whole-window protected-content clear drops
 them all.
 
@@ -940,7 +949,13 @@ button):
   environments. The tile shows `repositoryIcon`: the command node's icon
   for its copy of the repository (none means the house, even when another
   machine has one), else, when the command node has no copy, the first icon in
-  machine order. Its members' project-home activity buttons follow the name.
+  machine order. The tile sits in `CoordinatorActivityIcon`, as a project
+  header's icon does: it spins while a coordinator of one of the repository's
+  projects on this window's own machine works and halos while one waits
+  (`repositoryCoordinatorActivity`; another machine's summary carries no
+  coordinator activity), and the heading's name and title add "Coordinator
+  working" or "Coordinator waiting for you". Its members' project-home
+  activity buttons follow the name.
   A **+** button labelled "New environment in <repository>" follows them,
   always visible, and opens the window's New Environment dialog aimed at the
   member the heading opens

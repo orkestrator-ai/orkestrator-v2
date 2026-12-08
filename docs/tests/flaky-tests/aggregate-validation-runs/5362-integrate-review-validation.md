@@ -1,7 +1,7 @@
 # Integrate review validation intermittence
 
 - **ID:** 5362
-- **Status:** open
+- **Status:** resolved
 - **Observed:** 2026-11-05, Integrate branch at `d96a45c1c`.
 
 The exact preparation rerun was `mise run test:logged -- --name review-default-tests -- mise run test`.
@@ -69,3 +69,52 @@ and commits. It is **not** classified as a flake or excused here. Evidence:
   passed in 3.3 s.
 - **Evidence:** inner `root-and-agent-support-tests.log` in
   `orkestrator-test-run.Lm95pw/` under the host temporary directory.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** the renderer-diagnostics, MCP fixture-cleanup and
+  raw-console scans were starved deadlines of Bun's 5 s default on a loaded
+  host, each owner passing alone; the Pi session list and logging shutdown
+  are flakes tracked by their owning cases. The installer failure, the Git
+  mirror owner (failed alone, 0 of 15) and the 22 `ClaudeTmuxChatTab`
+  failures (caused and fixed on the branch) are not flakes.
+- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
+  60 s hang watchdog (`tests/default-test-timeout.ts`).
+- **Owning cases:**
+  - `the resumable session list > a timeout is reported, not an empty
+    history, and stops the read` (`bridges/pi-bridge/src/session-list-cache.test.ts:165`):
+    [6043](../agent-bridges/6043-pi-session-list-timeout-before-read.md),
+    [5201](../agent-bridges/5201-pi-session-list-timeout-before-read.md)
+    (resolved).
+  - `what a renderer's console can place in the saved log > no renderer
+    logger uses the area whose lines read as markers`
+    (`apps/desktop/tests/renderer-diagnostics.test.ts`): fixed by
+    `6302f96c6` (6260.38 ms against the 5 s default, no explicit budget,
+    2026-11-05).
+  - Logging shutdown: [0712](../electron-and-desktop/0712-application-logging-flush-deadline-under-load.md)
+    (resolved).
+  - Standalone installer: not a flake (reproduces alone, per the case).
+  - `MCP fixture cleanup contract > every test importing createFixture from
+    MCP test-support awaits or returns cleanup`
+    (`tests/unit/mcp-fixture-cleanup.test.ts`): fixed by `6302f96c6`
+    (7451.20 ms against the 5 s default, no explicit budget, 2026-11-05).
+  - `raw console > no linted source holds a raw console site` and `raw
+    console lint rule > rejects console in apps/web-public/src/probe.ts, used
+    directly or passed as a value` (`tests/unit/raw-console.test.ts`): fixed
+    by `6302f96c6` (10279.51 ms on 2026-11-05 and 5036.10 ms on 2026-11-13,
+    against the 5 s default, no explicit budget).
+  - Fallback clone test (`tests/unit/workspace-setup-git-mirror.test.ts`):
+    not a flake (the complete owner failed alone, 0 of 15); the file's
+    aggregate hook timeouts are
+    [6081](../environments-and-containers/6081-workspace-git-mirror-setup-deadline.md)
+    (resolved).
+  - 22 cases in `tests/unit/components/ClaudeTmuxChatTab.test.tsx`
+    (2026-11-13): not a flake (caused by that branch and fixed in it).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

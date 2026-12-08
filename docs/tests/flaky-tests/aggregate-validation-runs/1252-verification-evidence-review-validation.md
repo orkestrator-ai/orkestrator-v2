@@ -1,7 +1,7 @@
 # Verification evidence review validation
 
 - **ID:** 1252
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-28
 - **Command:** `mise run test:logged -- --name review-fixes-default -- mise run test`
 - **Revision:** `f2a6e7f0c` plus the verification prompt/test changes subsequently
@@ -58,3 +58,48 @@ formatting/lint and backend typechecks passed separately.
 ## Triage (2026-11-15)
 
 Left open. Six of the seven registry-owner and bridge failures were five-second deadlines the shared default in `tests/default-test-timeout.ts` now covers, but the Pi bridge task also ended on the runner's 300 s no-output watchdog and the bridge group stayed incomplete: that is a watchdog stall, not a test budget, and no passing rerun of Pi exists in this case.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** the recorded failures were starved deadlines of Bun's 5 s
+  default budget on a loaded host, each owner passing alone, plus one Pi
+  bridge task killed by the aggregate's 300 s no-output watchdog; all were
+  observed on 2026-10-28.
+- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
+  60 s hang watchdog (`tests/default-test-timeout.ts`) and made package runs
+  print a progress dot per test, so the 300 s no-output watchdog follows real
+  progress.
+- **Owning cases:**
+  - Seven `flaky test register > <group> index lists every case file and
+    stores a status for each row` cases (`tests/unit/flaky-tests-index.test.ts`):
+    fixed by `6302f96c6`.
+  - `agent upgrade runbook contracts > no tracked file anywhere still
+    references the removed Codex guide`
+    (`tests/unit/docs/upgrade-agents-docs.test.ts`):
+    [0155](../backend-services-and-tooling/0155-upgrade-agents-doc-scan-timeout.md)
+    (resolved); fixed by `6302f96c6`.
+  - `firstItemIndex with the real virtualizer > rows keep local indices and
+    identity across two prepends`
+    (`apps/web/src/lib/transcript-scroll/virtuoso-cancellation.test.tsx`):
+    fixed by `6302f96c6`.
+  - `Claude: shared v2 transcript contract > a restarted bridge never honours
+    a token or cursor from the previous process`
+    (`bridges/claude-bridge/src/services/session-manager-transcript-v2.test.ts`):
+    fixed by `6302f96c6`.
+  - `Cursor MCP inventory > a read-only policy returns only the Orkestrator
+    entry when project MCP is present` (`bridges/cursor-bridge/src/mcp.test.ts`),
+    `ensureAgent > a read-only attach drops repository MCP servers even when
+    project resources are on` (`bridges/cursor-bridge/src/agent-session.test.ts`)
+    and `the built bundle > the vendored Bun export exposes the diagnostic
+    seam` (`bridges/cursor-bridge/src/build-output.test.ts`): fixed by
+    `6302f96c6`.
+  - The Pi bridge task stopped by the 300 s no-output watchdog: fixed by
+    `6302f96c6` (per-test progress output).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

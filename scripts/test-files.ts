@@ -38,7 +38,7 @@ import path from "node:path";
 import process from "node:process";
 import { isRootNodeTestFile, ROOT_NODE_TEST_ENV } from "./root-test-sets";
 import { junitReportPath } from "./test-report-dir";
-import { SLOW_TESTS } from "./test-tiers";
+import { CONTENTION_SENSITIVE_TESTS, SLOW_TESTS } from "./test-tiers";
 
 const repositoryRoot = path.resolve(import.meta.dir, "..");
 
@@ -162,6 +162,20 @@ export function isSlowTestFile(file: string, owner: TestSuiteOwner): boolean {
   const relative = ownerRelative(file, owner);
   return (SLOW_TESTS[owner.directory] ?? []).some((pattern) =>
     new Bun.Glob(pattern).match(relative),
+  );
+}
+
+/**
+ * Whether a repository-relative file is contention-sensitive: in the slow tier
+ * or listed in `CONTENTION_SENSITIVE_TESTS` (`test-tiers.ts`).
+ */
+export function isContentionSensitiveTestFile(file: string, owner: TestSuiteOwner): boolean {
+  const relative = ownerRelative(file, owner);
+  return (
+    isSlowTestFile(file, owner) ||
+    (CONTENTION_SENSITIVE_TESTS[owner.directory] ?? []).some((pattern) =>
+      new Bun.Glob(pattern).match(relative),
+    )
   );
 }
 

@@ -1,7 +1,7 @@
 # Repository icon spec's project grouping case timed out once under host load
 
 - **ID:** 4310
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-04
 - **Test:** `project grouping keeps the icon at the row's leading edge` (`mobile-chromium`)
 - **File:** `e2e/RepositoryIconAlignment.spec.ts:157` at the time of the failure
@@ -43,3 +43,24 @@ Class A candidate (Playwright's default 5 s assertion / 30 s test deadline expir
 ## Triage note (2026-11-15, after the config change)
 
 Follow-up: the hang-watchdog defaults this note deferred have now landed (`e2e/playwright.config.ts`: `timeout: 120_000`, `expect: { timeout: 30_000 }`), but this case stays `open`: the bare `Test timeout of 30000ms exceeded` named no pending action and the page snapshot showed the fixture rendered, so it is not established that the test was waiting on a real signal; cause unclear.
+
+## Resolution (2026-12-08)
+
+- **Root cause:** not established; the timeout named no pending action. The
+  case and the behaviour it covered no longer exist.
+- **Fix:** removed on main by `0237134fd5` (#2479, 2026-11-19, EL01
+  repository environment list). It replaced the multi-machine sidebar's
+  By machine, By project and By repository groupings with one repository list,
+  migrated stored `project` and `machine` groupings, and rewrote
+  `e2e/RepositoryIconAlignment.spec.ts` around the list's headings. The
+  `project grouping keeps the icon at the row's leading edge` case (and its
+  machine sibling), which loaded `/sidebar-drag?groups=1&merged=1&alignment=1`
+  in project grouping, went with it; nothing in the suite asserts that
+  grouping any more. `49ff24513` later changed only the heading-icon offset
+  check. The suite's 120 s test budget from `6302f96c6` also replaced the 30 s
+  default this case exceeded.
+- **Reproduced:** no — the test was deleted with the feature, so there is
+  nothing left to reproduce against.
+- **Stress:** the current owner,
+  `mise run test:logged -- --name flaky-4310-contention -- bun scripts/test-under-contention.ts --core 10 --burners 3 -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=1 --retries=0 --output output/playwright/flaky-4310 e2e/RepositoryIconAlignment.spec.ts --repeat-each=10`,
+  passed (exit 0, 500.6 s, 60 cases: three cases on both projects, ten times).

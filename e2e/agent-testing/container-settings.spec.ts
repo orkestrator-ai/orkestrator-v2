@@ -4,7 +4,12 @@ import path from "node:path";
 import { promises as fs } from "node:fs";
 import { environmentStateDirectory } from "../../apps/backend/src/core/environments/state-paths";
 import { loadAppWithDevRetry } from "./dev-startup-retry";
-import { containerName, fixtureEnvironment, invoke } from "./container-wiring-support";
+import {
+  containerName,
+  fixtureEnvironment,
+  invoke,
+  waitForContainerOperationToSettle,
+} from "./container-wiring-support";
 import {
   dismissUnreadToast,
   recordToasts,
@@ -148,9 +153,13 @@ for (const viewport of [
   test(`Docker fixture container settings show backend state and rehydrate (${viewport.name})`, async ({
     page,
   }, testInfo) => {
+    // The config's 120 s, plus up to 4 min for an earlier operation to finish.
+    test.setTimeout(120_000 + 4 * 60_000);
     expect(profileStatus().status).toBe("ready");
     await page.setViewportSize({ width: viewport.width, height: viewport.height });
     const { id: containerId } = await fixtureEnvironment(containerName);
+    // Idle controls are hidden while the backend still owns an earlier rebuild.
+    await waitForContainerOperationToSettle(containerId, 4 * 60_000);
     await recordToasts(page.context());
     let unread = await sampleContainerUnread(null, containerId);
     await login(page, testInfo);
@@ -179,7 +188,6 @@ for (const viewport of [
       await openSection(page, "Network", narrow);
       await expect(page.getByText("Applied in the container")).toBeVisible({ timeout: 15_000 });
 
-      // The preserving rebuild preview is available for this capable image.
       await openSection(page, "Container", narrow);
       await page.getByRole("button", { name: "Rebuild (keeps files)…" }).click();
       await expect(page.getByText("Rebuild container and keep its files?")).toBeVisible({
@@ -222,7 +230,7 @@ test("Docker fixture withheld login summary survives switching away and reload",
   const environments = await invoke<Array<{ id: string; name: string }>>("get_environments", {
     projectId: project.id,
   });
-  const environment = environments.find((entry) => entry.name === "fixture-container")!;
+  const environment = environments.find((entry) => entry.name === containerName)!;
   const inputs = await invoke<{ revision: string }>("get_environment_inputs", {
     environmentId: environment.id,
   });

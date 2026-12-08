@@ -10,7 +10,7 @@ import {
   type ScopedResourceRevisionManifest,
   type ScopedResourceSnapshotBatch,
 } from "@orkestrator/protocol/resource-events";
-import { resourceChangedEvent } from "@orkestrator/protocol/contract/domains/events";
+import { resourceChangedEvent } from "@orkestrator/protocol/contract/domains/system/events";
 import { NATIVE_EVENT_STREAM_CONNECTED_EVENT, type UnlistenFn } from "@/lib/native/events";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { appCommandScope, defineScopedSlot, listenInScope } from "@/lib/node-scope-slots";

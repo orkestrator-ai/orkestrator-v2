@@ -200,7 +200,7 @@
     "apps/web/src/components/build-pipeline/BuildChatTab.transcript.test.tsx": 1,
     "apps/web/src/components/chat/rich-transcript.long-fixture.test.tsx": 2,
     "apps/web/src/components/design/DesignCanvasTab.test.tsx": 1,
-    "apps/web/src/components/github/GitHubCliSetup.test.tsx": 2,
+    "apps/web/src/components/github/GitHubCliSetup.test.tsx": 1,
     "apps/web/src/components/github/GitHubIssueDetail.test.tsx": 1,
     "apps/web/src/components/html/HtmlFileTab.test.tsx": 1,
     "apps/web/src/components/layout/ConnectionStatusBanner.test.tsx": 3,

@@ -167,3 +167,29 @@ No test assertion, timeout or skip was weakened. The complete default suite
 remains non-green because of the confirmed disk-report recurrence, and the broad
 browser attempt remains incomplete. No isolated real-stack profile or live
 provider qualification was started for these merge resolutions.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - The Claude live CLI cases (`bridges/claude-bridge/src/conformance-*-live.test.ts`): [1165](../agent-bridges/1165-claude-live-cli-qualification-aggregate-timeouts.md) (resolved).
+  - `long transcript fixture > bounded concurrency ...` (`apps/web/src/components/chat/rich-transcript.long-fixture.test.tsx`): [0627](../native-agents-and-transcripts/0627-long-transcript-fixture-aggregate-timeout.md) (open).
+  - `typing after the sigil filters a maximal list ...` (`apps/web/src/components/native-agent/AgentNativeTab.commands.test.tsx`): [0722](../native-agents-and-transcripts/0722-native-command-filter-projection-read.md) (resolved).
+  - `cooperative parallel groups do not multiply queue or execution deadlines` (`apps/backend/src/core/review-validation-worker.test.ts`, split in `dc90609bf`): [0227](../coordinator-and-multi-review/0227-validation-cooperative-groups-incomplete.md) (resolved).
+  - `executable document policy in firefox` (`apps/backend/src/core/transcript-artifacts/content-server.engines.test.ts`, split in `dc90609bf`, 5.0 s): fixed by `6302f96c6`; also [0697](../design-canvas-and-artifacts/0697-artifact-engine-firefox-favicon-sink-hit.md) (resolved).
+  - `project.init > initializes a local repository ...` (`apps/backend/src/core/public-api/public-api-project-init-cascade.test.ts`): [1109](../environments-and-containers/1109-project-init-hook-aggregate-timeout.md) (resolved).
+  - Storage writer scan (`apps/backend/src/core/storage/writer-guards.test.ts`, 5.4 s) and `the recycle bin is bounded by count and retention age` (`apps/backend/src/core/design/lifecycle.test.ts`, 5.0 s): fixed by `6302f96c6`; writer scan also [1309](../backend-services-and-tooling/1309-storage-writer-guard-raw-scan-timeout.md) (resolved).
+  - Environment move (`apps/backend/src/core/environments/move.test.ts`, five-second deadlines): fixed by `6302f96c6`; also [0621](../environments-and-containers/0621-environment-move-nested-submodules-aggregate-timeout.md) and [0248](../environments-and-containers/0248-move-restart-recovery-submodule-timeout.md) (resolved).
+  - The second group (`environment-worktree-location`, `snapshots-git`, `commands-integration`, `docker-image`, `staged-input-relay`, `worktree-watcher`, `profile-cleanup`, `migrate-copy`): not flakes on this evidence; each failed alone on clean `origin/main` on the same host.
+  - Review-fix run: Codex listing and archive fixture failures were branch defects (not flakes); `runtime-env.test.ts` [0093](../agent-bridges/0093-runtime-environment-refresh-sources-configured-r.md) (open); disk report fixed by `6302f96c6` and [0259](../environments-and-containers/0259-disk-report-aggregate-timeout.md) (resolved); sign-in routing [1321](../web-ui/1321-machine-sign-in-routing-background-calls.md) (resolved); root-change approval [2402](../web-ui/2402-root-change-approval-over-limit.md) (resolved); container readiness [1461](../environments-and-containers/1461-container-readiness-early-probe-count.md) (resolved).
+  - Browser: the 30-second timeouts of the 2026-10-31 broad run (`AddProjectDialog`, `AgentModelPicker`, `AgentsMdApproval`, `AgentUsage`, `BackgroundTaskOutcome` specs) were Playwright's default 30 s test budget, which `6302f96c6` raised to 120 s in `e2e/playwright.config.ts`; recurrences named by the case: [0252](../native-agents-and-transcripts/0252-claude-paused-question-route-disposal.md), [0174](../design-canvas-and-artifacts/0174-design-canvas-parallel-browser-timeout.md), [0278](../web-ui/0278-environment-settings-drawer-browser-timeout.md), [0767](../native-agents-and-transcripts/0767-streaming-find-convergence-aggregate-timeout.md) (resolved), [0793](../web-ui/0793-live-tool-group-overscan.md) (open), [1310](../previews-annotations-and-gateway/1310-data-saving-gateway-browser-timeout.md) (open).
+- **Still uncovered:**
+  - `App Docker availability > keeps the first startup diagnostic when the confirming probe fails differently` (`apps/web/src/App.test.tsx`) - last observed 2026-10-27, failed at 1.0 s; no owning case (0082 and 6061 own other Docker-availability tests).
+  - `selects a native branch suggestion with the keyboard and confirms` (`e2e/AgentLaunchDialog.spec.ts`, mobile and desktop) - last observed 2026-10-31, failed again in the one-worker owner run; only aggregate-group cases (0822, 0958, 1251, 1323) record it.
+- **Tried:** searched every group index for each owning file and test; no
+  rerun.
+- **Needed:** an owning case in web-ui for the App startup-diagnostic test
+  with an isolated rerun, and an owning case (or a fix) for the native
+  branch-picker failure that reproduced in its owner.

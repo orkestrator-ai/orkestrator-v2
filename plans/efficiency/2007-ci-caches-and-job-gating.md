@@ -165,7 +165,7 @@ run logs for a successful save on a cold run and a restore on a later run
 with the same lockfiles. Watch in particular whether restoring Bun's install
 cache on Linux is slower than the 4-7 s network install it replaces (the cache
 pays off most on Windows and macOS); if it is, gate the install cache to those
-hosts in `.github/actions/install-dependencies`.
+hosts in the shared cache steps in [ci.yml](../../.github/workflows/ci.yml).
 
 ### V-6 dry runs
 
@@ -265,8 +265,9 @@ with `@cursor/sdk-linux-x64`).
 
 - 2026-12-06, build pipeline: re-checked the cited sites, read branch
   protection and rulesets (none), recorded the five-run baseline and the V-6
-  dry run. V-3: `.github/actions/install-dependencies` restores and saves Bun's
-  install cache (exact key per host and lockfile pair); the typecheck job and
+  dry run. V-3: the CI workflow restores and saves Bun's install cache (exact
+  key per host and lockfile pair), now through shared steps in
+  [ci.yml](../../.github/workflows/ci.yml); the typecheck job and
   the backend and workspace shards restore `.turbo/cache` (lockfile hash plus a
   per-run suffix), prune it to the entries their Turbo run summaries name
   (`scripts/ci-turbo-cache-prune.ts`) and save it; the `test` Turbo task is now

@@ -40,6 +40,15 @@ export type ProjectBoardTab =
   | "notes"
   | "pull-requests";
 
+/** Whether the project board covers the selected environment's workspace. */
+export function showsProjectBoard(
+  projectId: string | null,
+  environment: { projectHome?: boolean } | null | undefined,
+  tab: ProjectBoardTab,
+): boolean {
+  return !!projectId && (!environment || (environment.projectHome === true && tab !== "home"));
+}
+
 const PROJECT_BOARD_TABS: ReadonlySet<string> = new Set<ProjectBoardTab>([
   "home",
   "coordinator",

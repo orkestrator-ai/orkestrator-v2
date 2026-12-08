@@ -137,7 +137,11 @@ describe("conditional backend wrappers", () => {
     const snapshot = {
       ids: ["pipeline-1"],
       records: [
-        { ...pipelineRecord("pipeline-1"), detailOmitted: true, detailFingerprint: "f".repeat(64) },
+        {
+          ...pipelineRecord("pipeline-1"),
+          detailOmitted: true as const,
+          detailFingerprint: "f".repeat(64),
+        },
       ],
     };
     invokeMock

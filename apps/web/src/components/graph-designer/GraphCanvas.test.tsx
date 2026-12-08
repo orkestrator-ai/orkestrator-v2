@@ -1,4 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { graphBuiltInTemplate } from "@orkestrator/protocol/graphs/builtins";
 import { compile } from "@orkestrator/protocol/graphs/compile";
@@ -327,5 +329,20 @@ describe("GraphCanvas, editable (item 212)", () => {
     expect(review.querySelector('[data-graph-badge="replication"]')!.textContent).toMatch(/^×/);
     const build = container.querySelector('.react-flow__node[data-id="build"]')!;
     expect(build.querySelector("[data-graph-stack]") === null).toBe(true);
+  });
+});
+
+describe("GraphCanvas stylesheet", () => {
+  // Plan item 3003 (LA-8b): React Flow's CSS loads with the canvas, not with
+  // the shell's blocking stylesheet, and stays in the components layer so
+  // Tailwind's preflight cannot strip it and utilities still override it.
+  const read = (relative: string) => readFileSync(resolve(import.meta.dir, relative), "utf8");
+
+  test("loads with the canvas in the components layer, not with the shell", () => {
+    expect(read("./GraphCanvas.tsx")).toContain('import "./graph-canvas.css";');
+    expect(read("./graph-canvas.css")).toMatch(
+      /^@import "@xyflow\/react\/dist\/style\.css" layer\(components\);$/m,
+    );
+    expect(read("../../index.css")).not.toMatch(/^@import "@xyflow/m);
   });
 });

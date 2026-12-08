@@ -97,7 +97,7 @@ import { TicketViewFixture } from "./TicketViewFixture";
 import { PipelineFlowFixture } from "./PipelineFlowFixture";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { StrictMode, Suspense, lazy, createRef, useEffect, useRef, useState } from "react";
-import { createRoot } from "react-dom/client";
+import { renderFixtureRoot } from "./render-fixture-root";
 import {
   CommandNodeScopeProvider,
   WindowScopeProvider,
@@ -289,6 +289,9 @@ const CloseRetentionFixture = lazy(async () => ({
 }));
 const PaneBreakpointFixture = lazy(async () => ({
   default: (await import("./PaneBreakpointFixture")).PaneBreakpointFixture,
+}));
+const StartupShapeFixture = lazy(async () => ({
+  default: (await import("./StartupShapeFixture")).StartupShapeFixture,
 }));
 const SetupRecoveryFixture = lazy(async () => ({
   default: (await import("./SetupRecoveryFixture")).SetupRecoveryFixture,
@@ -2215,6 +2218,13 @@ function fixtureForPath() {
       </Suspense>
     );
   }
+  if (window.location.pathname === "/startup-shape") {
+    return (
+      <Suspense fallback={null}>
+        <StartupShapeFixture />
+      </Suspense>
+    );
+  }
   if (window.location.pathname === "/terminal-links") {
     return (
       <Suspense fallback={null}>
@@ -2578,7 +2588,7 @@ const launchBaseState = new URLSearchParams(window.location.search).get("launchB
 if (window.location.pathname === "/" && launchBaseState) installLaunchBaseFixture(launchBaseState);
 // The app's window scope and command scope, as `App.tsx` mounts them: a
 // per-node store hook outside a provider throws in a development renderer.
-createRoot(document.getElementById("root")!).render(
+renderFixtureRoot(
   <StrictMode>
     <WindowScopeProvider>
       <CommandNodeScopeProvider>{fixtureForPath()}</CommandNodeScopeProvider>

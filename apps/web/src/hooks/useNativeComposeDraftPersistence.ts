@@ -53,11 +53,16 @@ interface NativeComposeDraftState<TMention, TAttachment> {
 
 interface NativeComposeDraftStore<TMention, TAttachment> {
   getState: () => NativeComposeDraftState<TMention, TAttachment>;
+  /**
+   * `sessionKey` lets a store skip writes to other drafts and build only this
+   * draft's view; a store that ignores it still works, at the old cost.
+   */
   subscribe: (
     listener: (
       state: NativeComposeDraftState<TMention, TAttachment>,
       previous: NativeComposeDraftState<TMention, TAttachment>,
     ) => void,
+    sessionKey?: string,
   ) => () => void;
 }
 
@@ -341,7 +346,7 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
       locallyChanged = true;
       if (!hydrated) hydrated = true;
       schedule(state);
-    });
+    }, sessionKey);
 
     void loadComposeDraft<PersistedNativeComposeDraft>(key, undefined, node)
       .then(async (primary) => {

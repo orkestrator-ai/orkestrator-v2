@@ -57,3 +57,43 @@ The unchanged owner passed alone with
 `mise run test:logged -- --name portable-inputs-isolated -- bun test --cwd apps/backend tests/portable-inputs-user-extensions.test.ts --parallel=1 --only-failures`
 (exit 0, 5.9 s; passing output deleted, no counts inferred). The aggregate
 failure remains unresolved; no implementation, timeout, assertion or skip was changed.
+
+## Sweep note (2026-12-08)
+
+The portable-inputs and credential-helper observations hit Bun's 5 s default.
+Unnamed root, protocol, browser and Electron failures from preparation remain
+unclassified.
+
+- **Covered:**
+  - `user skills and commands in containers > the entrypoint imports them
+    where Claude and Grok read user resources` and `… > withholds nested
+    credentials before staging and import while preserving safe resources`
+    (`apps/backend/tests/portable-inputs-user-extensions.test.ts`): fixed by
+    `6302f96c6` (5071.14 ms on 2026-11-05 and 5157.37 ms on 2026-11-06,
+    against the 5 s default; the file's explicit `timeout` values are for
+    child processes, not these tests).
+  - `shared skills root (task 1) > the entrypoint imports it into
+    ~/.agents/skills, from the relay when node cannot read the mount`
+    (`apps/backend/tests/portable-inputs-shared-skills.test.ts`): fixed by
+    `6302f96c6` (5124.55 ms against the 5 s default, no explicit budget,
+    2026-11-05).
+  - `Electron backend command registry > GitHub credential helper > keeps
+    working after setup clears credential.helper, on either order`
+    (`apps/backend/tests/commands-container-exec.test.ts`): fixed by
+    `6302f96c6` (5001.86 ms against the 5 s default, no explicit budget,
+    2026-11-05).
+  - Hook counter snapshot (`apps/backend/tests/claude-state-signal-integration.test.ts`):
+    [1102](../native-agents-and-transcripts/1102-claude-hook-concurrent-counter-snapshot.md)
+    (resolved).
+  - Packaged CLI readiness (`packages/cli/tests/cli.test.ts`, now
+    `cli-packaged-backend.test.ts`):
+    [0080](../backend-services-and-tooling/0080-orkestrator-cli-package-packaged-backend-lifecyc.md)
+    (resolved).
+- **Still uncovered:**
+  - `bounded in-container boot wait > renews an expired shell wait window
+    and accepts readiness in the next exec` (`apps/backend/tests/container-readiness-boot-wait.test.ts`)
+    failed inside its 2,000 ms readiness wait with
+    `ContainerInitializationError` (`timed-out`). See the same failure in
+    [6624](6624-transcript-list-preparation-related-false-match.md).
+- **Tried:** the original unchanged readiness owner passed alone.
+- **Needed:** an owning case or verified repair for the renewal failure.

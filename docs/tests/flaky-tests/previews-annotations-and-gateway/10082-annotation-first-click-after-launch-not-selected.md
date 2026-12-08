@@ -73,3 +73,11 @@ click) and whether a frame had been produced. If the events never arrive,
 the spec should wait for the preview's first presented frame after a
 (re)launch before its first trusted click; a person cannot click a view they
 have not seen, so the product needs no change.
+
+## Sweep note (2026-12-08)
+
+Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`: `mise run flaky:stale -- --group previews-annotations-and-gateway`, then the commits after the last observation.
+
+- **Checked:** Recorded by #2602 (`e0cb37d59`) beside its fix for 9806; nothing since targets the first-click-after-launch symptom.
+- **Tried:** Not run in this sweep: it is a real-stack Electron case, which needs a disposable `dev:test` profile and many minutes of a shared host per whole-file run, and the sweep spent its runs on the cases it could reproduce at unit and component level (10081, 10123, 1310).
+- **Needed, from the case's next step:** which pointer events reached the page in a failing run and whether the view had presented a frame.

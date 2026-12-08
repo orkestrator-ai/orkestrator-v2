@@ -1,4 +1,4 @@
-import { drainProjectHomeEnsures } from "@/hooks/useFilesPanel";
+import { drainProjectHomeEnsures } from "@/lib/project-home-ensures";
 // Hook for managing environment operations with Electron backend
 import { useCallback, useEffect, useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -6,8 +6,8 @@ import {
   environmentRenamedEvent,
   environmentSetupCompleteEvent,
   environmentSetupStartedEvent,
-  nativeAgentAsyncQuestionEvent,
-} from "@orkestrator/protocol/contract/domains/events";
+} from "@orkestrator/protocol/contract/domains/environments/events";
+import { nativeAgentAsyncQuestionEvent } from "@orkestrator/protocol/contract/domains/native-sessions/events";
 import { NATIVE_EVENT_STREAM_CONNECTED_EVENT, type UnlistenFn } from "@/lib/native/events";
 import { toast } from "sonner";
 import type { StoreApi } from "zustand";

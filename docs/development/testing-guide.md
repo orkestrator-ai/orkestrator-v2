@@ -91,14 +91,63 @@ adding it to the slow tier. Add a file to the tier when it genuinely needs real
 processes or time; the list started from files whose median duration was 3 s
 or more across recent aggregate runs.
 
-Only one complete aggregate run (`test`, `test:slow`, `test:full`, `test:all`)
-holds the host at a time. Its groups share a host-wide scheduler resource, so
-another worktree's complete run queues until the first finishes; overlapping
-suites made every run slower and pushed subprocess tests into timeouts.
-`test:changed` is exempt, and `ORKESTRATOR_TEST_ALLOW_CONCURRENT=1` opts a run
-out of that lock (it still queues for host capacity like any other run). An
-experimental, default-off alternative that admits a second complete run when the
-host is calm is described under [Host capacity queue](#host-capacity-queue).
+### Contention classes
+
+Independently of the tier, every test file is **contention-tolerant** or
+**contention-sensitive** (`scripts/test-tiers.ts`). A tolerant file has no
+wall-clock budget that a busy host could make it miss: on a congested machine
+it only finishes later. A sensitive file can time out or miss a real deadline
+when it shares the CPU (a socket idle timer, a subprocess timeout, a poll
+bound), so it waits until the host has room. Every slow-tier file is sensitive
+by definition; `CONTENTION_SENSITIVE_TESTS` lists the default-tier files that
+are too, each with the flake case that showed a load-only failure. Everything
+else is tolerant.
+
+Every aggregate run (`test`, `test:slow`, `test:full`, `test:all`,
+`test:changed`) is split by class:
+
+- **Tolerant groups** keep the familiar names (`workspace (…)`, `root and
+  agent-support tests`, `bridges`, …) and run the tier minus its sensitive
+  files. They start at once: they take no complete-run lock and need no free
+  CPU slots, so a second worktree's tolerant groups run beside the first
+  worktree's whole suite. The host scheduler still counts them, lets them
+  oversubscribe the slot budget only up to twice its size, and requires their
+  memory to fit (memory is not elastic). While a sensitive job is running,
+  tolerant work takes only the slots it left free, so the quiet host it waited
+  for stays quiet.
+- **Sensitive groups** are named with a ` (contention-sensitive)` suffix (the
+  slow tier keeps its plain names, because all of it is sensitive) and run only
+  the packages that have sensitive files, with the slow tier's qualified worker
+  ceilings. They queue for free slots like any other job, counting tolerant
+  work, and only one worktree's sensitive groups hold the host at a time:
+  their groups share a host-wide scheduler resource, so another worktree's
+  sensitive groups queue until the first finish; overlapping suites made every
+  run slower and pushed subprocess tests into timeouts. A sensitive job that
+  tolerant work keeps overtaking holds its turn after 32 bypasses, so it cannot
+  be starved. Within a run, the sensitive workspace group follows the tolerant
+  one, and focused CLI builds and tests follow both. Across runs, every group
+  that builds or tests against those outputs takes the same checkout-scoped
+  resource. A different checkout can still run alongside it.
+
+Package scripts select a class through `ORKESTRATOR_TEST_CONTENTION`
+(`tolerant` or `sensitive`; unset runs the whole tier). `test:changed` runs the
+branch's changed files by contention class. Focused CLI files have their own
+group when needed so workspace builds cannot delay the other focused files.
+Both root sweeps exclude files assigned to a focused group.
+`ORKESTRATOR_TEST_CONTENTION_SPLIT=0` runs the whole tier as one set of unmarked
+groups that all wait. The aggregate runner sets its own package selectors. `test:changed` takes no complete-run lock,
+and `ORKESTRATOR_TEST_ALLOW_CONCURRENT=1` opts a run out of it (every group
+still queues for host capacity by its class). An experimental, default-off
+alternative that admits a second run's sensitive groups when the host is calm
+is described under [Host capacity queue](#host-capacity-queue).
+
+To classify a file: when a test fails only on a busy host (aggregate or
+overlapped runs, `mise run test:contention`) and passes alone because it waits
+on something real against a deadline, first try to remove that dependency
+(fake clocks, in-process fakes). If it needs the real wait, add it to the slow
+tier when it is also slow, or else to `CONTENTION_SENSITIVE_TESTS` with its
+flake case. `tests/unit/test-contention-classes.test.ts` fails when a listed
+file is missing or already in the slow tier.
 
 `test:changed` is an optimization, not final proof. It measures changes from
 the merge base of `HEAD` and `origin/main` (a local `main` only when there is no
@@ -196,6 +245,9 @@ Tailwind's CSS unoptimized and nothing minified.
   that patches `portalStore` patches the store the page reads.
   `tests/unit/component-fixture-server.test.ts` fails on a `/@fs` path in a
   component spec.
+- Fixture entry points mount through `e2e/fixture/render-fixture-root.ts`,
+  which starts the renderer's log vocabulary. The same unit test guards
+  against a fixture entry mounting a React root directly.
 - The build is never reused. Playwright refuses an occupied port at launch.
   Before any spec runs, global setup also checks the preview's per-run
   identity in case another listener took the port during the build. The
@@ -439,6 +491,14 @@ capacity queue:
 | Bridges | ACP, Claude, Codex, Cursor, and Pi bridge tests | Turbo runs two bridge tasks, each with one Bun worker |
 | Protocol | Regeneration check for the committed Codex protocol lockfile | One independent command |
 
+Those four groups run the tier's contention-tolerant files and start at once.
+The workspace, root and bridges groups then each have a contention-sensitive
+counterpart, named with a ` (contention-sensitive)` suffix, that runs only that
+tier's sensitive files, only in the packages that have some, with the slow
+tier's worker ceilings, and waits for free host capacity
+([Contention classes](#contention-classes)). The slow tier has only sensitive
+groups and keeps the plain names.
+
 All cooperating runs share a host budget: one worker slot per logical core by
 default (`ORKESTRATOR_TEST_HOST_WORKERS` may raise it to four per core), plus a
 memory admission budget of 65% of physical memory. The ordinary worker plan is
@@ -464,7 +524,9 @@ instead of passing on less. A backend-only run sizes the backend pool for the
 whole host (one core left free, within the tier's ceiling). Unset runs every
 group.
 
-CI uses it to run `mise run test:full` as three shards on separate runners:
+CI uses it to run `mise run test:full` as three shards on separate runners
+(each runs its tolerant groups, then waits for its runner's capacity for the
+sensitive ones):
 `backend`; `workspace`; and `root,bridges,codex-protocol`, which also carries the
 paired Claude AppArmor qualification. The `Unit and integration tests` job needs
 every other CI job and passes only when each passed or was skipped by its path
@@ -487,8 +549,12 @@ queued for over an hour (2026-11-10: 218 queued, 14 running). So:
   only when their flag is set, so a documentation-only pull request skips them. Lint,
   typecheck and the test shards always run, and a push to `main` runs every
   job, so a missing pattern costs one pull request's signal at most.
-- Every job installs through `.github/actions/install-dependencies`, which
-  restores and saves Bun's install cache keyed on the lockfiles. The backend
+- CI jobs that install dependencies share steps in [ci.yml](../../.github/workflows/ci.yml).
+  They restore Bun's install cache by lockfile key with a two-minute step limit.
+  If the restore fails, the frozen install clears the partial cache and runs
+  without it. Successful restores that report a miss can save the installed cache.
+  The changed-path and lint jobs skip mise caching. Other cache restores inherit
+  a two-minute limit per download segment. The backend
   and workspace shards and the typecheck job restore Turbo's local cache
   (`.turbo/cache`) from an earlier run, keyed on the lockfiles with a per-run
   suffix, and save it when pruning succeeds and keeps at least one entry
@@ -517,7 +583,7 @@ without one (a crash, a build error) is named as having nothing to rerun. The
 exit status stays the failure. `ORKESTRATOR_TEST_RERUN_FAILED=0` turns the
 reruns off.
 
-`mise run test:all` runs the same four groups first. If they pass and the host is
+`mise run test:all` runs the same groups first. If they pass and the host is
 macOS with Xcode available, it runs the iOS suite last and by itself because the
 simulator is a shared machine resource. On other hosts it is equivalent to the
 non-iOS suite.
@@ -1977,6 +2043,7 @@ Configuration (use the same settings in all participating launchers):
 | `ORKESTRATOR_TEST_SCHEDULER_DIR` | Private same-user SQLite directory; normally leave unset |
 | `ORKESTRATOR_COOPERATIVE_STARTUP_MS` | First-publish allowance before a cooperative runner is treated as stalled |
 | `ORKESTRATOR_COOPERATIVE_STALE_MS` | Silence after its last channel read before a cooperative runner is treated as stalled |
+| `ORKESTRATOR_TEST_CONTENTION_SPLIT` | `0` runs every aggregate group as contention-sensitive, without the tolerant/sensitive split (default: split; see [Contention classes](#contention-classes)) |
 | `ORKESTRATOR_TEST_ADAPTIVE_RESERVATION` | `1` sizes each aggregate group's reservation from its measured CPU use (default off; see below) |
 | `ORKESTRATOR_TEST_AGGREGATE_PRESSURE_GATE` | `1` lets a queued complete run start beside another when the host is calm (default off, **experimental**; see below) |
 | `ORKESTRATOR_TEST_AGGREGATE_PRESSURE_MAX_PERCENT` | Gate: CPU pressure (`some avg10`) must stay below this percentage (default 20) |
@@ -1997,6 +2064,15 @@ An active queue keeps its original budget; changed settings apply when idle.
 The old `ORKESTRATOR_TEST_ALLOW_CONCURRENT` override no longer bypasses admission:
 it only drops the complete-run lock, and every group still queues for slots and
 memory.
+
+Contention-tolerant jobs ([Contention classes](#contention-classes)) are the
+exception to waiting for slots. The scheduler admits one at once while the slots
+reserved, its own included, stay within twice the budget, provided its memory
+fits and no running job holds one of its exclusive resources. While a
+contention-sensitive job runs, tolerant jobs fit within the ordinary budget
+instead. Sensitive jobs, and every job from an older launcher or database row,
+count tolerant reservations like any other and wait until the budget has room
+for them. A queued tolerant job's reason names which limit it is waiting on.
 Older worktrees that still use the fail-fast lease must be updated to participate
 in the new queue. Direct focused tests and unrelated dev servers do not reserve
 capacity automatically. A Docker container is a separate scheduler namespace;
@@ -2054,7 +2130,7 @@ because overlapping suites once pushed subprocess tests into timeouts. Leave it
 off for any run whose result you rely on.
 
 When on, a complete run that is queued behind another worktree's complete run
-(the lock above) is admitted alongside it if, on Linux, `/proc/pressure/cpu`
+(the lock above, which only contention-sensitive groups take) is admitted alongside it if, on Linux, `/proc/pressure/cpu`
 `some avg10` has stayed below `ORKESTRATOR_TEST_AGGREGATE_PRESSURE_MAX_PERCENT`
 (default 20) for `ORKESTRATOR_TEST_AGGREGATE_PRESSURE_SETTLE_MS` (default 15 s),
 memory `some avg10` is below 5%, and `MemAvailable` is at least
@@ -2152,7 +2228,10 @@ its turn until it fits. One validation run executes at most two heavy or four
 light commands at once; host admission governs everything beyond that.
 
 Exact repository `commandProfiles` can declare `workers`, `minWorkers` and
-`memoryMiB` requirements for known commands. These are estimates, not OS limits.
+`memoryMiB` requirements for known commands, and `"contention": "tolerant"` for
+a command whose outcome does not depend on how busy the host is (format, lint,
+typecheck): it then starts without waiting for free CPU slots, as tolerant
+aggregate groups do ([Host capacity queue](#host-capacity-queue)). These are estimates, not OS limits.
 A profile describes what a command wants, not what the host has: a requirement
 larger than the frozen host budget is clamped down to it rather than refused, so
 a lowered ceiling slows a command instead of making it permanently incomplete.

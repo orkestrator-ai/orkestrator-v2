@@ -43,3 +43,25 @@ None here. No assertion, deadline or fixture changed: the tests belong to other 
 ## Triage (2026-11-15)
 
 Left open. Part of this case is the runner's 300 s no-output watchdog stopping a one-worker `portable-inputs-stamps` run that prints nothing until the file ends, and the hook-writer assertion failed alone at load above 70 (case 1102). Neither is a default test budget; the host load is a correlation, not an established cause.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `hook writers serialize counters and retain a completed turn without any config` (`apps/backend/tests/claude-state-signal-integration.test.ts`): [1102](../native-agents-and-transcripts/1102-claude-hook-concurrent-counter-snapshot.md) (resolved).
+  - `GitHub credential helper > removes a token-bearing rewrite an older image or backend left behind` (`apps/backend/tests/commands-container-exec.test.ts`, 5,109 ms with a `null` child status): fixed by `6302f96c6`.
+  - `what the home holds decides as much as what the stamp says > a damaged stamp falls back to the copy` (`apps/backend/tests/portable-inputs-stamps.test.ts`, 60 s): [5561](../environments-and-containers/5561-portable-input-stamps-spawn-latency-deadline.md) (environmental). The 300 s no-output watchdog stopped only owner reruns, not the recorded failure.
+- **Still uncovered:**
+  - `bounded in-container boot wait > renews an expired shell wait window and accepts readiness in the next exec` (`apps/backend/tests/container-readiness.test.ts`, now `apps/backend/tests/container-readiness-boot-wait.test.ts`) - last observed 2026-11-06, `ContainerInitializationError` `timed-out` at 2,023 ms against the test's own 2,000 ms wait; no owning case outside this group (6082 is an aggregate case).
+  - `pins on hosts that attach their shadow root late > the :defined check is bounded for a host that never upgrades` (`apps/desktop/tests/browser-preview-shadow-follow-ups.test.ts`) - last observed 2026-11-06, 2 timed checks instead of 4 within a 120 ms wait; no owning case.
+- **Tried:** searched every group index for each owning file and test; on
+  `922113751`, `mise run test:files -- ./apps/backend/tests/container-readiness-boot-wait.test.ts`
+  passed 8 of 8 (2.50 s) and
+  `mise run test:files -- ./apps/desktop/tests/browser-preview-shadow-follow-ups.test.ts`
+  passed 16 of 16 (0.88 s).
+- **Needed:** owning cases in environments-and-containers (boot-wait window
+  renewal) and previews-annotations-and-gateway (the `:defined` check's
+  120 ms wall-clock window), which can cite these isolated passes; both are
+  wall-clock assertions the 60 s floor does not touch.

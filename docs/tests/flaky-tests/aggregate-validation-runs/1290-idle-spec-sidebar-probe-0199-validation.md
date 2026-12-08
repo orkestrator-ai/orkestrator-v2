@@ -3,7 +3,7 @@
 Current path for the relocated file: `apps/backend/src/core/native-agent/command-catalogue-scale.test.ts`.
 
 - **ID:** 1290
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-28
 - **Branch:** `todo-0199-idle-spec-sidebar-probe-14c5f40807ee`. The branch
   changes only `e2e/` helpers and specs, `tests/unit/components/EnvironmentItem.test.tsx`
@@ -113,3 +113,57 @@ The `storage-writer-guards.test.ts` timeouts here are diagnosed in
 the test runs a CPU-bound scan of the whole backend source within the 5 s
 default budget, and the scan only finishes in time when the host is lightly
 loaded.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: covered by
+owning-group cases.
+
+- **Root cause:** each named failure is a flake already tracked by its owning
+  case (the store-writer scan starving the 5 s default is diagnosed in 1309).
+  The isolated real-stack run was blocked by the host's Docker connectivity
+  dialog, and the 20 bridge failures came from a bare `bun test bridges`
+  invocation that pulled slow-tier live files outside `mise run test` (the
+  default bridge group passed); neither is recorded as a flake.
+- **Fix:** none in this change.
+- **Owning cases:**
+  - `raw StorageDatabase writers outside StorageService > name the store
+    they write` (`apps/backend/src/core/storage/writer-guards.test.ts`):
+    [1309](../backend-services-and-tooling/1309-storage-writer-guard-raw-scan-timeout.md)
+    (resolved).
+  - `AgentNativeTab commands > typing after the sigil filters a maximal list
+    without fetching, refreshing or scanning`
+    (`apps/web/src/components/native-agent/AgentNativeTab.commands.test.tsx`):
+    [0722](../native-agents-and-transcripts/0722-native-command-filter-projection-read.md)
+    (resolved).
+  - `root-change approval handles over-limit and still permits rejection`
+    (`apps/web/src/components/federation/node-action-requests.test.tsx`):
+    [2402](../web-ui/2402-root-change-approval-over-limit.md) (resolved).
+  - `each child keeps one card, its transcript and status across a fresh
+    backend and a cold restart` (`apps/backend/tests/codex-subagent-cards.test.ts`):
+    [0310](../native-agents-and-transcripts/0310-codex-subagent-cards-projection-wait-timeout.md)
+    (open).
+  - Maximal inventories (`apps/backend/src/core/native-agent-command-catalogue-scale.test.ts`):
+    [0826](../native-agents-and-transcripts/0826-command-catalogue-maximal-inventories-timeout.md)
+    (resolved).
+  - Sibling ledger (`apps/web/src/lib/chat/rich-conversation-revocation.test.tsx`):
+    [0626](../native-agents-and-transcripts/0626-rich-content-sibling-ledger-aggregate.md)
+    (resolved).
+  - The interrupted component-browser run's 25 failures, named only by area:
+    [0382](../web-ui/0382-component-browser-parallel-load.md) (open), the
+    owning record for component-browser failures under parallel load.
+  - Eleven account and gateway failures in `mise run test:agent:browser:isolated`:
+    not a flake (the host Docker connectivity dialog blocked the project
+    tree, as in preparation).
+  - The 20 failures of the bare `bun test bridges --parallel=2` run: not a
+    flake (an invocation outside the default tier; the correct bridge group
+    command passed). Its ACP process-reaping and Claude sandbox failures
+    match
+    [0034](../agent-bridges/0034-acp-bridge-reaps-a-session-process-when-the-crea.md)
+    and
+    [1165](../agent-bridges/1165-claude-live-cli-qualification-aggregate-timeouts.md)
+    (resolved).
+- **Reproduced:** no - sweep closure from the recorded evidence.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

@@ -22,6 +22,14 @@ const ON_DEMAND_MODULES = [
   "components/chat/native-message-search.ts",
   "components/chat/rich/ArtifactLiveHost.tsx",
   "components/command-palette/useCommandPalette.ts",
+  // Shell features behind a trigger, preloaded when idle (plan item 3003).
+  "components/bug-report/BugReportSheet.tsx",
+  "components/federation/ProjectCopyDialog.tsx",
+  "components/files-panel/FilesPanel.tsx",
+  "components/github/GitHubCliSetup.tsx",
+  "components/host-path/HostPathPickerDialog.tsx",
+  "components/layout/shell-features.ts",
+  "hooks/useFilesPanel.ts",
   "components/design/DesignWorkspaceDialog.tsx",
   "components/environments/CreateEnvironmentDialog.tsx",
   "components/environments/CreateEnvironmentFlowDialog.tsx",
@@ -52,6 +60,12 @@ const ON_DEMAND_MODULES = [
   "../../../packages/protocol/src/contract/domains/graphs/index.ts",
   "../../../packages/protocol/src/contract/domains/rich-interactions/index.ts",
   "../../../packages/protocol/src/contract/domains/web-annotations/index.ts",
+  // The aggregate events barrel names every domain's events: shell code
+  // imports the one domain's `events` it listens to (plan item 3003). The
+  // annotation and MCP vocabularies are only reached through features.
+  "../../../packages/protocol/src/contract/domains/events.ts",
+  "../../../packages/protocol/src/web-annotations.ts",
+  "../../../packages/protocol/src/mcp-management.ts",
   // The log vocabulary: renderer code logs through `lib/logger.ts`, which
   // registers its areas after first paint (plan item 2011).
   "../../../packages/protocol/src/logger.ts",
@@ -71,8 +85,12 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * 8,096,561 source bytes. UI-performance 2005 raised the bytes by 15,000 for
  * the boot reads' conditional list revisions, which run before anything could
  * load (about 20 KB; its sealed list cache, `list-cache.ts`, loads on demand).
+ * UI-performance 3003 took the main line's graph from 953 modules and
+ * 8,147,009 bytes to 890 and 7,590,273. Merged with 3003, this branch's
+ * graph measures 895 modules and 7,701,134 bytes, so the budget is set from
+ * that figure with the same headroom 3003 kept (about 10 modules and 70 KB).
  */
-const STARTUP_BUDGET = { modules: 965, sourceBytes: 8_245_000 };
+const STARTUP_BUDGET = { modules: 905, sourceBytes: 7_770_000 };
 
 const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
 const tsxTranspiler = new Bun.Transpiler({ loader: "tsx" });

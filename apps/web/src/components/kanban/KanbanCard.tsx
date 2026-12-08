@@ -1,4 +1,4 @@
-import { useRef, useEffect } from "react";
+import { memo, useRef, useEffect } from "react";
 import { useDraggable } from "@dnd-kit/core";
 import {
   CheckCircle2,
@@ -28,6 +28,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
+import { rowPropsEqual } from "@/lib/row-props-equal";
 import { useMinuteClock } from "@/hooks/useMinuteClock";
 import { ticketCardTime } from "./ticket-view/ticket-times";
 import { ticketLabelClassName } from "./ticket-label-style";
@@ -139,7 +140,8 @@ function getBuildPhaseDisplay(phase: BuildPhase): { label: string; className: st
 
 interface KanbanCardProps {
   task: KanbanTask;
-  onClick: () => void;
+  /** Opens the ticket. Takes the task so the board can pass one stable handler to every card. */
+  onClick: (task: KanbanTask) => void;
   isDragOverlay?: boolean;
   buildPhase?: BuildPhase;
   /** Name of the environment linked to this task, when one is known. */
@@ -229,7 +231,15 @@ function newestPipelineByTask(pipelines: PipelineMap): ReadonlyMap<string, Build
   return index;
 }
 
-export function KanbanCard({
+/**
+ * A board card re-renders only when its own props change (ui-performance
+ * 3002, IN-6d). A board reload delivers every ticket as a fresh object, so the
+ * ticket is compared structurally; handlers are compared by reference and the
+ * board passes stable ones.
+ */
+export const kanbanCardPropsEqual = rowPropsEqual<KanbanCardProps>("task");
+
+export const KanbanCard = memo(function KanbanCard({
   task,
   onClick,
   isDragOverlay,
@@ -272,7 +282,7 @@ export function KanbanCard({
       wasDraggingRef.current = false;
       return;
     }
-    onClick();
+    onClick(task);
   };
 
   const style = transform
@@ -411,7 +421,7 @@ export function KanbanCard({
                   onClick={(event) => event.stopPropagation()}
                   onPointerDown={(event) => event.stopPropagation()}
                 >
-                  <DropdownMenuItem onSelect={() => onClick()}>
+                  <DropdownMenuItem onSelect={() => onClick(task)}>
                     <SquareArrowOutUpRight className="h-4 w-4" />
                     Open task
                   </DropdownMenuItem>
@@ -543,7 +553,7 @@ export function KanbanCard({
           className="pointer-events-none absolute bottom-2.5 right-2.5 h-6 px-2 text-[11px] opacity-0 shadow-sm transition-opacity focus-visible:pointer-events-auto focus-visible:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100"
           onClick={(event) => {
             event.stopPropagation();
-            onClick();
+            onClick(task);
           }}
           onPointerDown={(event) => event.stopPropagation()}
         >
@@ -557,7 +567,7 @@ export function KanbanCard({
     <TicketContextMenu
       ticketLabel={task.title}
       disabled={isDragOverlay}
-      onOpen={onClick}
+      onOpen={() => onClick(task)}
       onBuild={onBuild ? () => onBuild(task) : undefined}
       buildDisabledReason={
         buildStarting
@@ -593,4 +603,4 @@ export function KanbanCard({
       {card}
     </TicketContextMenu>
   );
-}
+}, kanbanCardPropsEqual);

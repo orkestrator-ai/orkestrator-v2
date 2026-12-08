@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { act, cleanup, screen } from "@testing-library/react";
+import { useEffect, useState, type ReactNode } from "react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { appCommandStore } from "@/test/app-command-store";
 import { fileDirtyStore } from "@/stores/fileDirtyStore";
@@ -36,11 +37,14 @@ const readLocalFileMock = mock(async (_worktreePath: string, _filePath: string) 
   pendingRead = deferred<FileRead>();
   return pendingRead.promise;
 });
+const writeLocalFileMock = mock(async () => undefined);
+let rawMount: Promise<void> | undefined;
 const readEnvironmentFileBase64Mock = mock(async () => RED_PNG);
 
 mock.module("@/lib/backend", () => ({
   ...realBackendSnapshot,
   readLocalFile: readLocalFileMock,
+  writeLocalFile: writeLocalFileMock,
   readEnvironmentFileBase64: readEnvironmentFileBase64Mock,
   getFileDraft: async () => null,
   saveFileDraft: async () => undefined,
@@ -52,17 +56,31 @@ mock.module("./MonacoFileEditor", () => ({
     language,
     value,
     onChange,
+    onSave,
+    placeholder,
   }: {
     language: string;
     value: string;
     onChange: (value: string) => void;
-  }) => (
-    <textarea
-      aria-label={`Monaco ${language}`}
-      value={value}
-      onChange={(event) => onChange(event.currentTarget.value)}
-    />
-  ),
+    onSave: () => void;
+    placeholder?: ReactNode;
+  }) => {
+    const [mounted, setMounted] = useState(!rawMount);
+    useEffect(() => {
+      void rawMount?.then(() => setMounted(true));
+    }, []);
+    if (!mounted) return placeholder;
+    return (
+      <textarea
+        aria-label={`Monaco ${language}`}
+        value={value}
+        onChange={(event) => onChange(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          if (event.ctrlKey && event.key === "s") onSave();
+        }}
+      />
+    );
+  },
 }));
 
 const { FileViewerTab, textEditorPreloads } = await import("./FileViewerTab");
@@ -98,6 +116,8 @@ const dirtyEntry = (tabId = "notes-tab") =>
 beforeEach(() => {
   events.length = 0;
   pendingRead = null;
+  rawMount = undefined;
+  writeLocalFileMock.mockClear();
   readLocalFileMock.mockClear();
   readEnvironmentFileBase64Mock.mockClear();
   textEditorPreloads.editor = async () => {
@@ -126,6 +146,20 @@ describe("opening a file", () => {
     // All three began in the mount's effects, before any of them answered.
     expect([...events].sort()).toEqual(["editor-chunk", "monaco", "read"]);
     expect(pendingRead).not.toBeNull();
+  });
+
+  test("keeps the file placeholder for cold Raw Markdown until Monaco mounts", async () => {
+    const mount = deferred<void>();
+    rawMount = mount.promise;
+    renderInAppCommandScope(tab("notes.md"));
+    expect(screen.getByTestId("tab-launch-shimmer").dataset.surface).toBe("file");
+    await answerRead("Paragraph\n\n[^1]: footnote");
+    await waitFor(() => expect(events).toContain("monaco"));
+    expect(await screen.findByTestId("tab-launch-shimmer")).toBeTruthy();
+    expect(screen.queryAllByRole("status", { name: "Loading raw editor…" })).toHaveLength(0);
+    await act(async () => mount.resolve());
+    expect(await screen.findByRole("textbox", { name: /^Monaco/ })).toBeTruthy();
+    expect(screen.queryAllByTestId("tab-launch-shimmer")).toHaveLength(0);
   });
 
   test("an image requests no editor", async () => {
@@ -175,6 +209,37 @@ describe("returning to a file tab (an environment switch remounts it)", () => {
       documentRevision: 1,
     });
     expect(screen.queryAllByRole("alert", { name: "File changed on disk" })).toHaveLength(0);
+  });
+
+  test("a delayed disk read cannot replace a save that just completed", async () => {
+    const first = renderInAppCommandScope(tab());
+    await answerRead("old disk");
+    first.unmount();
+
+    renderInAppCommandScope(tab());
+    const input = screen.getByRole("textbox", { name: /^Monaco/ });
+    fireEvent.change(input, { target: { value: "saved text" } });
+    fireEvent.keyDown(input, { key: "s", ctrlKey: true });
+    await waitFor(() => expect(dirtyEntry()?.originalContent).toBe("saved text"));
+    expect(writeLocalFileMock).toHaveBeenCalledTimes(1);
+
+    await answerRead("old disk");
+    expect(editor()?.value).toBe("saved text");
+    expect(dirtyEntry()?.originalContent).toBe("saved text");
+  });
+
+  test("revalidating Raw-only Markdown clears its warning and preserves Raw mode", async () => {
+    const first = renderInAppCommandScope(tab("notes.md"));
+    await answerRead("Paragraph\n\n[^1]: footnote");
+    await screen.findByText("Raw mode only");
+    first.unmount();
+
+    renderInAppCommandScope(tab("notes.md"));
+    await screen.findByText("Raw mode only");
+    await answerRead("# Updated");
+    expect(screen.queryAllByText("Raw mode only")).toHaveLength(0);
+    expect(screen.getByRole("tab", { name: "Raw" }).getAttribute("aria-selected")).toBe("true");
+    expect(editor()?.value).toBe("# Updated");
   });
 
   test("an unchanged file leaves the buffer as it was", async () => {

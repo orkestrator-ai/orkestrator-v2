@@ -154,6 +154,7 @@ export function AllFilesView({
   const isLoadingTree = useFilesPanelStore((state) => state.isLoadingTree);
   // A tree kept for this environment is drawn while the read runs behind it.
   const hasFileTree = useFilesPanelStore((state) => state.hasFileTree);
+  const treeLoadFailed = useFilesPanelStore((state) => state.treeLoadFailed);
   const expandedFolders = useFilesPanelStore((state) => state.expandedFolders);
   const closePanel = useFilesPanelChromeStore((state) => state.closePanel);
   const setFolderExpanded = useFilesPanelStore((state) => state.setFolderExpanded);
@@ -379,6 +380,7 @@ export function AllFilesView({
   if (fileTree.length === 0) {
     return (
       <>
+        {isLoadingTree && <RefreshingTree />}
         <WorkspaceCreateMenu
           disabled={movePending}
           onRequestFile={requestCreateFile}
@@ -405,7 +407,7 @@ export function AllFilesView({
             )}
           >
             <FolderTree className="mb-2 h-8 w-8 opacity-50" />
-            <p className="text-sm">No files found</p>
+            <p className="text-sm">{treeLoadFailed ? "Could not load files" : "No files found"}</p>
           </div>
         </WorkspaceCreateMenu>
         <CreateFolderDialog

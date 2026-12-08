@@ -378,7 +378,11 @@ export function useFilesPanel() {
   // Track loading state for changes and tree separately to allow concurrent loads
   // of different data types while preventing duplicate requests of the same type
   const loadingChangesRef = useRef<{ key: string; promise: Promise<void> } | null>(null);
-  const loadingTreeRef = useRef<{ key: string; promise: Promise<void> } | null>(null);
+  const loadingTreeRef = useRef<{
+    key: string;
+    token: symbol;
+    promise: Promise<void>;
+  } | null>(null);
   const activeSnapshotKeyRef = useRef(environmentSnapshotKey);
   // Published at commit, before any effect below starts a read for the new key
   // and before the browser paints. The panel state holds one environment's
@@ -559,61 +563,54 @@ export function useFilesPanel() {
       }
 
       // Reuse an in-flight snapshot request instead of overlapping it.
-      if (loadingTreeRef.current?.key === environmentSnapshotKey) {
-        return loadingTreeRef.current.promise;
-      }
+      if (!silent) setLoadingTree(true);
+      const pending = loadingTreeRef.current;
+      if (pending?.key === environmentSnapshotKey) return pending.promise;
 
-      if (!silent) {
-        setLoadingTree(true);
-      }
-
+      const token = Symbol();
       const request = (async () => {
-        try {
-          let snapshot: backend.ConditionalSnapshot<backend.FileNode[]> = {
-            unchanged: false,
-            digest: "",
-            value: [],
-          };
-          const knownDigest = knownTreeDigest(environmentSnapshotKey);
-          if (isLocalEnvironment && worktreePath) {
-            snapshot = await backendForScope(scope).getLocalFileTreeSnapshot(
-              worktreePath,
-              knownDigest,
-              ...readOptionArgs(options),
-            );
-          } else if (containerId) {
-            snapshot = await backendForScope(scope).getFileTreeSnapshot(
-              containerId,
-              knownDigest,
-              ...readOptionArgs(options),
-            );
-          }
-          if (activeSnapshotKeyRef.current === environmentSnapshotKey) {
-            recordView("tree", environmentSnapshotKey, snapshot.view);
-          }
-          if (
-            !snapshot.unchanged &&
-            snapshot.value &&
-            activeSnapshotKeyRef.current === environmentSnapshotKey
-          ) {
-            publishFileTree(environmentSnapshotKey, snapshot.value, snapshot.digest);
-          }
-        } catch (err) {
-          log.error("file-tree.load-failed", { error: formatLogError(err) });
-          if (!silent && activeSnapshotKeyRef.current === environmentSnapshotKey) {
-            publishFileTree(environmentSnapshotKey, []);
-          }
-        } finally {
-          if (!silent && activeSnapshotKeyRef.current === environmentSnapshotKey) {
-            setLoadingTree(false);
-          }
+        let snapshot: backend.ConditionalSnapshot<backend.FileNode[]>;
+        const knownDigest = knownTreeDigest(environmentSnapshotKey);
+        if (isLocalEnvironment && worktreePath) {
+          snapshot = await backendForScope(scope).getLocalFileTreeSnapshot(
+            worktreePath,
+            knownDigest,
+            ...readOptionArgs(options),
+          );
+        } else if (containerId) {
+          snapshot = await backendForScope(scope).getFileTreeSnapshot(
+            containerId,
+            knownDigest,
+            ...readOptionArgs(options),
+          );
+        } else {
+          return;
         }
-      })();
-      const inFlight = { key: environmentSnapshotKey, promise: request };
+        if (
+          loadingTreeRef.current?.token !== token ||
+          activeSnapshotKeyRef.current !== environmentSnapshotKey
+        )
+          return;
+        recordView("tree", environmentSnapshotKey, snapshot.view);
+        if (!snapshot.unchanged && snapshot.value) {
+          publishFileTree(environmentSnapshotKey, snapshot.value, snapshot.digest);
+        }
+      })().catch((err: unknown) => {
+        log.error("file-tree.load-failed", { error: formatLogError(err) });
+        if (
+          loadingTreeRef.current?.token === token &&
+          activeSnapshotKeyRef.current === environmentSnapshotKey
+        ) {
+          const state = filesPanel.getState();
+          if (!state.hasFileTree) state.setTreeLoadFailed(true);
+        }
+      });
+      const inFlight = { key: environmentSnapshotKey, token, promise: request };
       loadingTreeRef.current = inFlight;
       void request.finally(() => {
         if (loadingTreeRef.current === inFlight) {
           loadingTreeRef.current = null;
+          if (activeSnapshotKeyRef.current === environmentSnapshotKey) setLoadingTree(false);
         }
       });
       return request;

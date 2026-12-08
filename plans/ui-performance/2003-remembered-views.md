@@ -177,21 +177,23 @@ with the buffer.
 (`--fixture --no-agent-credentials --no-host-seed`, two local environments),
 with the named reads delayed in the browser so the state shown while they
 are out is visible. "Before" is the same profile with this item's source
-files checked out from `f30dc91ae`. Files under `output/visual-previews/`,
-not committed:
+files checked out from `f30dc91ae`. The captures are linked below.
 
 - Coordinator, 400 ms after returning to the project with
   `ensure_project_coordinator` delayed 2.5 s:
-  `2003-coordinator-return-{before,after}.png` (spinner, then the last
+  [before](evidence/2003/2003-coordinator-return-before.png) and
+  [after](evidence/2003/2003-coordinator-return-after.png) (spinner, then the last
   snapshot).
 - Files panel and an open `server.ts` tab, 400 ms after switching back to
   an environment with `get_local_file_tree` delayed 2.5 s:
-  `2003-tree-and-file-tab-after-switch-{before,after}.png` (tree spinner and
+  [before](evidence/2003/2003-tree-and-file-tab-after-switch-before.png) and
+  [after](evidence/2003/2003-tree-and-file-tab-after-switch-after.png) (tree spinner and
   editor spinner, then the kept tree with "Refreshing" and the retained
   buffer).
 - Opening `server.ts` from the tree with `read_local_file` and the editor
   modules delayed, key frames at 150 ms, 1.3 s, 2.7 s and when the editor
-  showed: `2003-file-open-frames-{before,after}.png` (blank pane, then the
+  showed: [before](evidence/2003/2003-file-open-frames-before.png) and
+  [after](evidence/2003/2003-file-open-frames-after.png) (blank pane, then the
   editor; after: one file-shaped placeholder, then the editor).
 
 **Validation run here.** Focused suites for the changed files (Coordinator

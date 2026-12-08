@@ -1,4 +1,4 @@
-import { lazy, type ComponentType, type ReactNode } from "react";
+import { type ComponentType, type ReactNode } from "react";
 import { Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useConfigStore } from "@/stores";
@@ -8,9 +8,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { LazyLoadBoundary } from "@/components/LazyLoadBoundary";
 import { FloatingNoticeLayer } from "@/components/ui/floating-notice";
 
-const LazyMonacoFileEditor = lazy(async () => ({
-  default: (await import("./MonacoFileEditor")).MonacoFileEditor,
-}));
+import { LazyMonacoFileEditor } from "./lazy-monaco-file-editor";
 
 export type RenderedRawMode = "rendered" | "raw";
 
@@ -31,6 +29,7 @@ interface RenderedRawFileShellProps {
   onSave: SaveFile;
   /** Shown between the header and the content, in whichever mode the caller chooses. */
   notice?: ReactNode;
+  rawPlaceholder?: ReactNode;
   /** Controls shown in the header, left of the Rendered/Raw switch. */
   headerActions?: ReactNode;
   /** The Rendered view. Unmounted while the tab shows Raw. */
@@ -53,6 +52,7 @@ export function RenderedRawFileShell({
   onChange,
   onSave,
   notice,
+  rawPlaceholder,
   headerActions,
   children,
 }: RenderedRawFileShellProps) {
@@ -60,16 +60,23 @@ export function RenderedRawFileShell({
     useConfigStore((state) => state.config.global.terminalAppearance) ||
     DEFAULT_TERMINAL_APPEARANCE;
 
+  const rawLoading =
+    rawPlaceholder === undefined ? undefined : (
+      <div data-raw-editor-loading className="absolute inset-0 z-10 bg-background">
+        {rawPlaceholder}
+      </div>
+    );
+
   return (
     <Tabs
       value={mode}
       onValueChange={(nextMode) => {
         if (nextMode === "rendered" || nextMode === "raw") onModeChange(nextMode);
       }}
-      className={cn("absolute inset-0 gap-0", !isActive && "pointer-events-none opacity-0")}
+      className={cn("group absolute inset-0 gap-0", !isActive && "pointer-events-none opacity-0")}
       style={{ backgroundColor: terminalAppearance.backgroundColor }}
     >
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border bg-background px-4 text-xs text-muted-foreground">
+      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border bg-background px-4 text-xs text-muted-foreground group-has-[[data-raw-editor-loading]]:invisible">
         <Icon className="h-3 w-3 shrink-0" />
         <span className="min-w-0 truncate font-mono">{filePath}</span>
 
@@ -102,15 +109,17 @@ export function RenderedRawFileShell({
       <TabsContent value="raw" className="min-h-0">
         <LazyLoadBoundary
           loadingFallback={
-            <div className="flex h-full items-center justify-center text-muted-foreground">
-              <span
-                role="status"
-                aria-label="Loading raw editor…"
-                className="flex items-center justify-center"
-              >
-                <Loader2 className="h-6 w-6 animate-spin" />
-              </span>
-            </div>
+            rawLoading ?? (
+              <div className="flex h-full items-center justify-center text-muted-foreground">
+                <span
+                  role="status"
+                  aria-label="Loading raw editor…"
+                  className="flex items-center justify-center"
+                >
+                  <Loader2 className="h-6 w-6 animate-spin" />
+                </span>
+              </div>
+            )
           }
         >
           <LazyMonacoFileEditor
@@ -122,6 +131,7 @@ export function RenderedRawFileShell({
             isActive={isActive && mode === "raw"}
             onChange={onChange}
             onSave={onSave}
+            placeholder={rawLoading}
           />
         </LazyLoadBoundary>
       </TabsContent>

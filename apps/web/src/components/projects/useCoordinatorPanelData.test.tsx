@@ -550,6 +550,73 @@ describe("useCoordinatorPanelData remembered view (plan item 2003)", () => {
     expect(latest.snapshot).toBeNull();
   });
 
+  test("a failed switch back forgets the snapshot confirmed during the previous visit", async () => {
+    const view = render(<Harness projectId="p1" />);
+    await settle();
+    expect(latest.snapshotConfirmed).toBe(true);
+    view.rerender(<Harness projectId="p2" />);
+    await settle();
+    expect(latest.snapshot?.workspace.projectId).toBe("p2");
+
+    nativeInvokeMock.mockImplementation((name: string, args: Record<string, unknown> = {}) =>
+      name === "ensure_project_coordinator" && args.projectId === "p1"
+        ? Promise.reject(new Error("checkout disappeared"))
+        : fake.invoke(name, args),
+    );
+    view.rerender(<Harness projectId="p1" />);
+    expect(latest.snapshot?.workspace.projectId).toBe("p1");
+    expect(latest.snapshotConfirmed).toBe(false);
+    await settle();
+    expect(latest.error).toBe("checkout disappeared");
+    expect(latest.snapshot).toBeNull();
+    expect(appCommandStore(coordinatorSnapshotStore).getState().remembered.has("p1")).toBe(false);
+  });
+
+  test("an obsolete ensure failure cannot erase a later visit's cache", async () => {
+    const gate = deferred<void>();
+    nativeInvokeMock.mockImplementationOnce(async () => {
+      await gate.promise;
+      throw new Error("obsolete failure");
+    });
+    const old = render(<Harness projectId="p1" />);
+    old.unmount();
+    render(<Harness projectId="p1" />);
+    await settle();
+    const store = appCommandStore(coordinatorSnapshotStore);
+    const current = store.getState().remembered.get("p1");
+    expect(current?.snapshot.workspace.projectId).toBe("p1");
+
+    gate.resolve();
+    await settle();
+    expect(store.getState().remembered.get("p1")).toBe(current);
+  });
+
+  test("an obsolete Git reply cannot overwrite a later visit or start a fetch", async () => {
+    const gate = deferred<ProjectGitStatus>();
+    let held = false;
+    nativeInvokeMock.mockImplementation((name: string, args: Record<string, unknown> = {}) => {
+      if (name === "get_project_git_status" && !held) {
+        held = true;
+        return gate.promise;
+      }
+      return fake.invoke(name, args);
+    });
+    const old = render(<Harness projectId="p1" />);
+    await settle();
+    expect(held).toBe(true);
+    old.unmount();
+    fake.statuses.set("p1", git("p1", 2, "new branch"));
+    render(<Harness projectId="p1" />);
+    await settle();
+    const store = appCommandStore(coordinatorSnapshotStore);
+    expect(store.getState().remembered.get("p1")?.git?.branch).toBe("new branch");
+
+    gate.resolve(git("p1", 1, "old branch"));
+    await settle();
+    expect(store.getState().remembered.get("p1")?.git?.branch).toBe("new branch");
+    expect(fake.count("fetch_project_git", "p1")).toBe(1);
+  });
+
   test("a deleted workspace is forgotten", async () => {
     render(<Harness projectId="p1" />);
     await settle();

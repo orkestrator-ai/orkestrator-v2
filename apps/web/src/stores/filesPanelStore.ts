@@ -126,6 +126,7 @@ export interface FilesPanelState {
   /** A tree was published for this target: the view draws it, not a spinner. */
   hasFileTree: boolean;
   isLoadingTree: boolean;
+  treeLoadFailed: boolean;
 
   // Truncated tree directories read on expansion, for the target identified by
   // `fileSubtreeKey` (not persisted). Views graft them onto `fileTree`.
@@ -163,6 +164,7 @@ export interface FilesPanelState {
   setFileTree: (tree: FileNode[], digest?: string) => void;
   setLoadingChanges: (loading: boolean) => void;
   setLoadingTree: (loading: boolean) => void;
+  setTreeLoadFailed: (failed: boolean) => void;
   /** Forgets every directory read unless they are already `key`'s, and tracks `key`. */
   resetFileSubtrees: (key: string) => void;
   /**
@@ -308,6 +310,7 @@ export const filesPanelStore = defineScopedStore<FilesPanelState>("files-panel",
       fileTreeDigest: null,
       hasFileTree: false,
       isLoadingTree: false,
+      treeLoadFailed: false,
       fileSubtreeKey: "",
       fileSubtrees: {},
       fileSubtreeDigests: {},
@@ -360,9 +363,11 @@ export const filesPanelStore = defineScopedStore<FilesPanelState>("files-panel",
           fileTree: tree,
           fileTreeDigest: digest === undefined ? null : { value: digest, of: tree },
           hasFileTree: true,
+          treeLoadFailed: false,
         }),
       setLoadingChanges: (loading) => set({ isLoadingChanges: loading }),
       setLoadingTree: (loading) => set({ isLoadingTree: loading }),
+      setTreeLoadFailed: (failed) => set({ treeLoadFailed: failed }),
       resetFileSubtrees: (key) =>
         set((state) =>
           state.fileSubtreeKey === key
@@ -413,6 +418,7 @@ export const filesPanelStore = defineScopedStore<FilesPanelState>("files-panel",
             failedFolders: [],
             isLoadingChanges: false,
             isLoadingTree: false,
+            treeLoadFailed: false,
           };
         }),
       forgetFilesView: (key) =>
@@ -425,6 +431,7 @@ export const filesPanelStore = defineScopedStore<FilesPanelState>("files-panel",
           }
           return {
             ...EMPTY_FILES_VIEW,
+            treeLoadFailed: false,
             retainedViews,
             loadingFolders: [],
             folderLoadTokens: new Map(),

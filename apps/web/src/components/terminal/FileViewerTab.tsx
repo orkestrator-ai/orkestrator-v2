@@ -38,6 +38,10 @@ import {
   type LazyLoadErrorDetails,
 } from "@/components/LazyLoadBoundary";
 
+import { LazyMonacoFileEditor, textEditorPreloads } from "./lazy-monaco-file-editor";
+
+export { textEditorPreloads } from "./lazy-monaco-file-editor";
+
 const log = createLogger("web.files");
 
 const LazyMarkdownEditorTab = lazyWithPreload(
@@ -52,32 +56,17 @@ const LazyDiffViewerTab = lazy(async () => ({
   default: (await import("./DiffViewerTab")).DiffViewerTab,
 }));
 
-const LazyMonacoFileEditor = lazyWithPreload(
-  async () => (await import("./MonacoFileEditor")).MonacoFileEditor,
-);
-
-/**
- * What a text tab fetches as it mounts, in the same tick as its file read
- * (plan item 2003, LZ-3): the editor component's chunk and Monaco itself.
- * Each used to start only once the stage before it had finished. Replaced in
- * tests to observe the calls.
- */
-export const textEditorPreloads = {
-  editor: (): Promise<unknown> => LazyMonacoFileEditor.preload(),
-  monaco: (): Promise<unknown> =>
-    import("@/lib/monaco-loader").then((loader) => loader.ensureMonacoConfigured()),
-};
-
 /**
  * Starts the code the tab's view will need. Images and diffs fetch no editor.
  * A failure here is reported when the view itself loads the chunk.
  */
-function preloadViewer(kind: FileViewerKind): void {
+function preloadViewer(kind: FileViewerKind, markdownOpensRaw: boolean): void {
   const ignore = () => undefined;
-  if (kind === "text") {
+  if (kind === "text" || (kind === "markdown" && markdownOpensRaw)) {
     void textEditorPreloads.editor().catch(ignore);
     void textEditorPreloads.monaco().catch(ignore);
-  } else if (kind === "markdown") {
+  }
+  if (kind === "markdown") {
     void LazyMarkdownEditorTab.preload().catch(ignore);
   } else if (kind === "html") {
     void LazyHtmlFileTab.preload().catch(ignore);
@@ -645,6 +634,12 @@ export function FileViewerTab({
   // its editor buffer are still real. Do not clear on unmount; explicit tab
   // closure owns discarding the buffer.
 
+  useEffect(() => {
+    if (isMarkdown && lineNumber && !(showDiff && hasDiffTarget)) {
+      preloadViewer("markdown", true);
+    }
+  }, [isMarkdown, lineNumber, showDiff, hasDiffTarget]);
+
   // Fetch file content only for the file view; the diff view renders backend
   // hunks and never reads the current file.
   useEffect(() => {
@@ -656,7 +651,7 @@ export function FileViewerTab({
     const imageController = new AbortController();
     let releaseImage: (() => void) | null = null;
     // The editor's code is fetched beside the file, not after it.
-    preloadViewer(getFileViewerKind(filePath, { showDiff: false, hasDiffData: false }));
+    preloadViewer(getFileViewerKind(filePath, { showDiff: false, hasDiffData: false }), false);
     // A buffer still held for this tab stays on screen while disk is read.
     const shownBuffer = isImage
       ? undefined
@@ -731,6 +726,12 @@ export function FileViewerTab({
           // Edits typed into a shown editor during the read count as edits.
           if (shownBuffer) flushEditor();
           const live = store.getState().dirtyFiles.get(tabId);
+          // A save or replacement may have advanced the baseline while the
+          // read was out. The reply cannot update the buffer or its conflict.
+          if (shownBuffer && (!live || live.diskRevision !== shownBuffer.diskRevision)) {
+            setDraftHydrated(draft.status === "fulfilled");
+            return;
+          }
           if (live) {
             if (
               fileContent &&
@@ -983,6 +984,7 @@ export function FileViewerTab({
       <LazyLoadBoundary loadingFallback={filePlaceholder} renderError={renderEditorError}>
         <LazyMarkdownEditorTab
           editorHandle={markdownEditorRef}
+          rawPlaceholder={filePlaceholder}
           tabId={tabId}
           filePath={filePath}
           initialContent={content}

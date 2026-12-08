@@ -615,9 +615,15 @@ const STEPS: Step[] = [
   typingStep("Type in the composer beside a streaming turn"),
 ];
 
+interface LongTaskReading {
+  count: number;
+  totalMs: number;
+}
+
 interface RunResult extends Pick<ReturnType<typeof timingSamples>, "samples" | "details"> {
   errors: Array<{ interaction: string; run: number; kind: string }>;
   streamCoveredTyping: boolean | null;
+  streamTypingLongTasks: LongTaskReading | null;
 }
 
 async function recover(page: Page) {
@@ -644,7 +650,46 @@ async function typeKeys(page: Page): Promise<TimedResult[]> {
   return timings;
 }
 
-async function typeDuringStream(context: RunContext): Promise<TimedResult[]> {
+async function measureTypingLongTasks(page: Page) {
+  const reading = await page.evaluateHandle(() => {
+    if (!PerformanceObserver.supportedEntryTypes.includes("longtask")) {
+      throw new Error("Long Task Timing is unavailable");
+    }
+    const startedAt = performance.now();
+    let count = 0;
+    let totalMs = 0;
+    const record = (entries: PerformanceEntry[]) => {
+      for (const entry of entries) {
+        if (entry.startTime < startedAt) continue;
+        count += 1;
+        totalMs += entry.duration;
+      }
+    };
+    const observer = new PerformanceObserver((list) => record(list.getEntries()));
+    observer.observe({ type: "longtask" });
+    return {
+      finish() {
+        record(observer.takeRecords());
+        observer.disconnect();
+        return { count, totalMs };
+      },
+    };
+  });
+  let timings: TimedResult[];
+  let longTasks: LongTaskReading;
+  try {
+    timings = await typeKeys(page);
+  } finally {
+    try {
+      longTasks = await reading.evaluate((value) => value.finish());
+    } finally {
+      await reading.dispose();
+    }
+  }
+  return { timings, longTasks };
+}
+
+async function typeDuringStream(context: RunContext) {
   const { page, model, run } = context;
   const marker = `TIMINGSTREAM${run}X`;
   await fillComposer(page, `${marker} [stream:${STREAM_DELTAS}]`);
@@ -658,7 +703,8 @@ async function typeDuringStream(context: RunContext): Promise<TimedResult[]> {
 
   try {
     await expect(row).toBeVisible({ timeout: 120_000 });
-    return await collectStreamTyping({
+    let longTasks: LongTaskReading | null = null;
+    const timings = await collectStreamTyping({
       total: STREAM_DELTAS,
       readDelta: delta,
       isActive: active,
@@ -667,8 +713,13 @@ async function typeDuringStream(context: RunContext): Promise<TimedResult[]> {
           .poll(delta, { timeout: previous === 0 ? 120_000 : 5_000 })
           .toBeGreaterThan(previous);
       },
-      type: () => typeKeys(page),
+      type: async () => {
+        const measured = await measureTypingLongTasks(page);
+        longTasks = measured.longTasks;
+        return measured.timings;
+      },
     });
+    return { timings, longTasks };
   } finally {
     if (await stopButton(page).isVisible()) await stopButton(page).click();
     await expect(stopButton(page)).toHaveCount(0, { timeout: 60_000 });
@@ -678,7 +729,13 @@ async function typeDuringStream(context: RunContext): Promise<TimedResult[]> {
 
 async function performRun(context: RunContext): Promise<RunResult> {
   const { samples, details, record } = timingSamples(context.run);
-  const result: RunResult = { samples, details, errors: [], streamCoveredTyping: null };
+  const result: RunResult = {
+    samples,
+    details,
+    errors: [],
+    streamCoveredTyping: null,
+    streamTypingLongTasks: null,
+  };
   const steps = SELF_TEST ? [paletteStep, settingsStep] : STEPS;
   for (const step of steps) {
     if (step.needsAgent && !context.model) continue;
@@ -689,10 +746,11 @@ async function performRun(context: RunContext): Promise<RunResult> {
       if (name.startsWith("Type in the composer")) {
         if (name.endsWith("streaming turn")) {
           result.streamCoveredTyping = false;
-          const timings = await typeDuringStream(context);
-          if (!timings.length)
+          const { timings, longTasks } = await typeDuringStream(context);
+          if (!timings.length || longTasks === null)
             throw new Error("The renderer stream did not cover the typing batch");
           result.streamCoveredTyping = true;
+          result.streamTypingLongTasks = longTasks;
           for (const timed of timings) record([name], timed);
         } else {
           for (const timed of await typeKeys(context.page)) record([name], timed);
@@ -843,6 +901,7 @@ test("interaction timing", async ({ browser }) => {
       samples,
       eventTiming: results.flatMap((result) => result.details),
       streamCoveredTyping: results.map((result) => result.streamCoveredTyping),
+      streamTypingLongTasks: results.map((result) => result.streamTypingLongTasks),
       errors: [
         ...results.flatMap((result) => result.errors),
         ...setupErrors.map((kind) => ({ interaction: "setup", run: 0, kind })),

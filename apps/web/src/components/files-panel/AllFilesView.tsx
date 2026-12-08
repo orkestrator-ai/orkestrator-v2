@@ -8,7 +8,12 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { useFilesPanelStore } from "@/stores/filesPanelStore";
+import { useShallow } from "zustand/react/shallow";
+import {
+  optimisticallyRemovedPaths,
+  useFilesPanelStore,
+  withoutRemovedNodes,
+} from "@/stores/filesPanelStore";
 import type { ExternalFileDrop } from "@/lib/external-file-drop";
 import { useFilesPanelChromeStore } from "@/stores/filesPanelChromeStore";
 import { useTerminalContext, type CreateFileTabOptions } from "@/contexts";
@@ -152,10 +157,15 @@ export function AllFilesView({
 }: AllFilesViewProps = {}) {
   const boundedTree = useFilesPanelStore((state) => state.fileTree);
   const fileSubtrees = useFilesPanelStore((state) => state.fileSubtrees);
+  // A delete the user confirmed hides its entries at once (ui-performance
+  // 2006, FB-10c); they return if it fails.
+  const removed = useFilesPanelStore(
+    useShallow((state) => optimisticallyRemovedPaths(state, "tree")),
+  );
   // Directories the bounded tree truncated are read when expanded.
   const fileTree = useMemo(
-    () => mergeFileSubtrees(boundedTree, fileSubtrees),
-    [boundedTree, fileSubtrees],
+    () => withoutRemovedNodes(mergeFileSubtrees(boundedTree, fileSubtrees), removed),
+    [boundedTree, fileSubtrees, removed],
   );
   const changes = useFilesPanelStore((state) => state.changes);
   const isLoadingTree = useFilesPanelStore((state) => state.isLoadingTree);

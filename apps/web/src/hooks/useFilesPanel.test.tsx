@@ -81,8 +81,17 @@ const refreshChangesMock = mock(async (_resourceKey: string): Promise<ChangesRef
   requiredObservationEpoch: 1,
 }));
 
+const revertLocalFileMock = mock(
+  async (_environmentId: string, _filePath: string, _comparisonRef?: string): Promise<void> => {},
+);
+const deleteLocalFileMock = mock(
+  async (_environmentId: string, _path: string): Promise<void> => {},
+);
+
 mock.module("@/lib/backend", () => ({
   ...realBackendSnapshot,
+  revertLocalFile: revertLocalFileMock,
+  deleteLocalFile: deleteLocalFileMock,
   ensureProjectHomeEnvironment: ensureProjectHomeEnvironmentMock,
   copyExternalFile: copyExternalFileMock,
   importExternalEntry: importExternalEntryMock,
@@ -187,6 +196,7 @@ beforeEach(() => {
     activeTab: "all-files",
     changes: [],
     fileTree: [],
+    optimisticRemovals: [],
   });
 });
 
@@ -609,6 +619,53 @@ describe("useFilesPanel external folder copies", () => {
     });
     expect(mockToastDismiss).toHaveBeenCalledWith("toast-id");
     expect(result.current.fileActionPending).toBeNull();
+  });
+});
+
+describe("useFilesPanel optimistic revert and delete (ui-performance 2006, FB-10c)", () => {
+  function removedNow() {
+    return filesPanelTestState().optimisticRemovals.map((removal) => ({
+      paths: removal.paths,
+      fromTree: removal.fromTree,
+    }));
+  }
+
+  test("a reverted row is hidden before the revert resolves and returns if it fails", async () => {
+    let rejectRevert!: (error: Error) => void;
+    const reverting = new Promise<void>((_resolve, reject) => (rejectRevert = reject));
+    revertLocalFileMock.mockImplementationOnce(() => reverting);
+    const { result } = renderHookInAppCommandScope(() => useFilesPanel());
+    let revert!: Promise<void>;
+    act(() => {
+      revert = result.current.revertFile("src/app.ts");
+    });
+    expect(removedNow()).toEqual([{ paths: ["src/app.ts"], fromTree: false }]);
+    await act(async () => {
+      rejectRevert(new Error("index locked"));
+      await revert.catch(() => undefined);
+    });
+    expect(removedNow()).toEqual([]);
+    expect(mockToastError).toHaveBeenCalledWith("Failed to revert file", {
+      description: "index locked",
+    });
+  });
+
+  test("a deleted row leaves the tree and changes at once and is released once refreshed", async () => {
+    let resolveDelete!: () => void;
+    const deleting = new Promise<void>((resolve) => (resolveDelete = resolve));
+    deleteLocalFileMock.mockImplementationOnce(() => deleting);
+    const { result } = renderHookInAppCommandScope(() => useFilesPanel());
+    let removal!: Promise<void>;
+    act(() => {
+      removal = result.current.deleteFile("docs/old.md");
+    });
+    expect(removedNow()).toEqual([{ paths: ["docs/old.md"], fromTree: true }]);
+    await act(async () => {
+      resolveDelete();
+      await removal;
+    });
+    expect(removedNow()).toEqual([]);
+    expect(deleteLocalFileMock).toHaveBeenCalledWith("environment-1", "docs/old.md");
   });
 });
 

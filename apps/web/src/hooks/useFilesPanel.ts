@@ -57,6 +57,8 @@ const log = createLogger("web.files");
 // Auto-refresh interval: 5 s, shorter only in an agent-test renderer that
 // asked for it (`lib/agent-test-timing.ts`).
 const AUTO_REFRESH_INTERVAL = filesPanelPollIntervalMs();
+/** How long a reverted or deleted row waits for the change projection to drop it. */
+const OPTIMISTIC_REMOVAL_PROJECTION_WAIT_MS = 10_000;
 export const MAX_EXTERNAL_FILE_DROP_BYTES = 8 * 1024 * 1024;
 export const MAX_EXTERNAL_FILE_DROP_COUNT = 20;
 
@@ -826,6 +828,35 @@ export function useFilesPanel() {
     reloadFolders,
   ]);
 
+  /**
+   * Releases an optimistic removal once its outcome is on screen. A change
+   * projection settles from the backend's own pass after the refresh above
+   * returns, so a row it still lists stays hidden until the projection moves
+   * on (bounded by `OPTIMISTIC_REMOVAL_PROJECTION_WAIT_MS`).
+   */
+  const releaseRemoval = useCallback(
+    (id: number, succeeded: boolean) => {
+      const panel = filesPanel.getState();
+      if (!succeeded || !changeResourceKey) {
+        panel.releaseOptimisticRemoval(id);
+        return;
+      }
+      const projections = scope.store(changeProjectionStore);
+      const before = projections.getState().projections.get(changeResourceKey);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const release = () => {
+        clearTimeout(timer);
+        stop();
+        filesPanel.getState().releaseOptimisticRemoval(id);
+      };
+      const stop = projections.subscribe((state) => {
+        if (state.projections.get(changeResourceKey) !== before) release();
+      });
+      timer = setTimeout(release, OPTIMISTIC_REMOVAL_PROJECTION_WAIT_MS);
+    },
+    [changeResourceKey, filesPanel, scope],
+  );
+
   const revertFile = useCallback(
     async (filePath: string) => {
       if (!isAvailable || !targetId) {
@@ -833,6 +864,14 @@ export function useFilesPanel() {
       }
 
       setFileActionPending(filePath);
+      // The confirmed row leaves the list at once (ui-performance 2006,
+      // FB-10c); the revert itself stays the backend's, and a failure brings
+      // the row back.
+      const removal = filesPanel.getState().hideFilesOptimistically({
+        key: environmentSnapshotKey,
+        paths: [filePath],
+        fromTree: false,
+      });
       try {
         const environmentId = await resolveMutationEnvironmentId();
         if (isLocalEnvironment && worktreePath) {
@@ -842,7 +881,9 @@ export function useFilesPanel() {
         }
         await refreshAllFilesData();
         toast.success("File reverted", { description: filePath });
+        releaseRemoval(removal, true);
       } catch (error) {
+        releaseRemoval(removal, false);
         const message = error instanceof Error ? error.message : String(error);
         toast.error("Failed to revert file", { description: message });
         throw error;
@@ -852,6 +893,9 @@ export function useFilesPanel() {
     },
     [
       scope,
+      filesPanel,
+      releaseRemoval,
+      environmentSnapshotKey,
       isAvailable,
       targetId,
       resolveMutationEnvironmentId,
@@ -878,6 +922,14 @@ export function useFilesPanel() {
         paths.length === 1 ? `Failed to delete ${noun}` : `Failed to delete ${noun}s`;
 
       setFileActionPending(paths[0]!);
+      // As for a revert: the rows leave the views at once, and whichever
+      // deletes fail come back (FB-10c).
+      const removal = filesPanel.getState().hideFilesOptimistically({
+        key: environmentSnapshotKey,
+        paths,
+        fromTree: true,
+      });
+      let releasedOnSuccess = false;
       const completedPaths: string[] = [];
       const failures: Array<{ path: string; message: string }> = [];
       try {
@@ -922,6 +974,8 @@ export function useFilesPanel() {
         }
 
         if (failures.length === 0) {
+          releasedOnSuccess = true;
+          releaseRemoval(removal, true);
           if (paths.length === 1) {
             toast.success(noun === "folder" ? "Folder deleted" : "File deleted", {
               description: paths[0],
@@ -945,6 +999,9 @@ export function useFilesPanel() {
           completedPaths,
         });
       } finally {
+        // A delete that fully succeeded is released above; otherwise this
+        // brings back whatever failed (the refresh already holds the survivors).
+        if (!releasedOnSuccess) filesPanel.getState().releaseOptimisticRemoval(removal);
         setFileActionPending(null);
       }
     },
@@ -959,6 +1016,7 @@ export function useFilesPanel() {
       refreshAllFilesData,
       environmentSnapshotKey,
       filesPanel,
+      releaseRemoval,
     ],
   );
 

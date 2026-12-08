@@ -9,7 +9,10 @@ import { FakeNodeClient } from "@/test/render-in-node-scope";
 import { FILES_PANEL_DEFAULT_WIDTH_PX, useFilesPanelChromeStore } from "./filesPanelChromeStore";
 import {
   filesPanelStore,
+  isOptimisticallyRemoved,
   MAX_RETAINED_FILES_VIEWS,
+  optimisticallyRemovedPaths,
+  withoutRemovedNodes,
   mergePersistedFilesPanelState as merge,
   type FilesPanelState,
 } from "./filesPanelStore";
@@ -341,4 +344,36 @@ test("the kept views are bounded, least recently shown dropped first", () => {
   state.showFilesView("K0");
   expect(store.getState().hasFileTree).toBe(false);
   expect(store.getState().retainedViews.size).toBe(MAX_RETAINED_FILES_VIEWS);
+});
+
+test("optimistic removals hide paths only from the target they were made on (FB-10c)", () => {
+  store.getState().resetFileSubtrees("env-a");
+  const revert = store
+    .getState()
+    .hideFilesOptimistically({ key: "env-a", paths: ["src/a.ts"], fromTree: false });
+  store.getState().hideFilesOptimistically({ key: "env-a", paths: ["docs"], fromTree: true });
+  store.getState().hideFilesOptimistically({ key: "env-b", paths: ["other.ts"], fromTree: true });
+
+  expect(optimisticallyRemovedPaths(store.getState(), "changes")).toEqual(["src/a.ts", "docs"]);
+  expect(optimisticallyRemovedPaths(store.getState(), "tree")).toEqual(["docs"]);
+  const removed = optimisticallyRemovedPaths(store.getState(), "tree");
+  expect(isOptimisticallyRemoved("docs/guide.md", removed)).toBe(true);
+  expect(isOptimisticallyRemoved("docs-old/guide.md", removed)).toBe(false);
+  expect(
+    withoutRemovedNodes(
+      [
+        { name: "docs", path: "docs", isDirectory: true, children: [] },
+        {
+          name: "src",
+          path: "src",
+          isDirectory: true,
+          children: [{ name: "a.ts", path: "src/a.ts", isDirectory: false }],
+        },
+      ],
+      removed,
+    ).map((node) => node.path),
+  ).toEqual(["src"]);
+
+  store.getState().releaseOptimisticRemoval(revert);
+  expect(optimisticallyRemovedPaths(store.getState(), "changes")).toEqual(["docs"]);
 });

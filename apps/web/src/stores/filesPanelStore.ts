@@ -90,6 +90,56 @@ const EMPTY_FILES_VIEW: RetainedFilesView = {
   fileSubtreeDigests: {},
 };
 
+/** Paths a revert or delete in flight hides from one target's views. */
+export interface OptimisticFileRemoval {
+  id: number;
+  /** The environment snapshot key (`fileSubtreeKey`) whose views hide them. */
+  key: string;
+  /** Files, or folders whose whole subtree is hidden. */
+  paths: readonly string[];
+  /** A delete leaves the tree too; a revert only leaves the change list. */
+  fromTree: boolean;
+}
+
+/** A bound on removals held at once; each settles with its mutation. */
+const MAX_OPTIMISTIC_REMOVALS = 64;
+let nextOptimisticRemovalId = 0;
+
+/**
+ * The paths the shown target's views hide (`null` when none): a revert hides
+ * its row from the changes, a delete from the changes and the tree.
+ */
+export function optimisticallyRemovedPaths(
+  state: Pick<FilesPanelState, "optimisticRemovals" | "fileSubtreeKey">,
+  view: "changes" | "tree",
+): readonly string[] | null {
+  const paths = state.optimisticRemovals
+    .filter(
+      (removal) => removal.key === state.fileSubtreeKey && (view === "changes" || removal.fromTree),
+    )
+    .flatMap((removal) => removal.paths);
+  return paths.length > 0 ? paths : null;
+}
+
+/** Whether `path` is one of `removed`, or inside a removed folder. */
+export function isOptimisticallyRemoved(path: string, removed: readonly string[] | null): boolean {
+  if (!removed) return false;
+  return removed.some((candidate) => path === candidate || path.startsWith(`${candidate}/`));
+}
+
+/** `tree` without the removed entries; the same array when nothing is removed. */
+export function withoutRemovedNodes(
+  tree: FileNode[],
+  removed: readonly string[] | null,
+): FileNode[] {
+  if (!removed) return tree;
+  const prune = (nodes: FileNode[]): FileNode[] =>
+    nodes
+      .filter((node) => !isOptimisticallyRemoved(node.path, removed))
+      .map((node) => (node.children ? { ...node, children: prune(node.children) } : node));
+  return prune(tree);
+}
+
 /**
  * A file the user opened from a view that has no editor panes of its own (the
  * project board shows the project root). The named environment's pane layout
@@ -151,6 +201,13 @@ export interface FilesPanelState {
   // File open waiting for its environment's panes to mount (not persisted)
   pendingFileOpens: PendingFileOpen[];
 
+  /**
+   * Rows a confirmed revert or delete hides until its mutation settles
+   * (ui-performance 2006, FB-10c; not persisted). The views drop them at once;
+   * a failure releases them, so the rows return.
+   */
+  optimisticRemovals: readonly OptimisticFileRemoval[];
+
   // Open pull request tabs by panel target id (persisted, bounded)
   pullRequestTabs: Record<string, FilesPanelPullRequestTab[]>;
 
@@ -193,6 +250,9 @@ export interface FilesPanelState {
   ) => boolean;
   retryFolderLoad: (path: string) => void;
   setTargetBranch: (branch: string) => void;
+  /** Hides `paths` from the views of `key`; returns the id that releases them. */
+  hideFilesOptimistically: (removal: Omit<OptimisticFileRemoval, "id">) => number;
+  releaseOptimisticRemoval: (id: number) => void;
   requestFileOpen: (request: PendingFileOpen) => void;
   /** Clears the pending open, but only if it is still `request`. */
   clearPendingFileOpen: (request: PendingFileOpen) => void;
@@ -320,6 +380,7 @@ export const filesPanelStore = defineScopedStore<FilesPanelState>("files-panel",
       targetBranch: "main",
       retainedViews: new Map(),
       pendingFileOpens: [],
+      optimisticRemovals: [],
       pullRequestTabs: {},
 
       // Actions
@@ -506,6 +567,24 @@ export const filesPanelStore = defineScopedStore<FilesPanelState>("files-panel",
           };
         }),
       setTargetBranch: (branch) => set({ targetBranch: branch }),
+      hideFilesOptimistically: (removal) => {
+        const id = ++nextOptimisticRemovalId;
+        set((state) => ({
+          optimisticRemovals: [
+            ...state.optimisticRemovals.slice(-(MAX_OPTIMISTIC_REMOVALS - 1)),
+            { ...removal, id },
+          ],
+        }));
+        return id;
+      },
+      releaseOptimisticRemoval: (id) =>
+        set((state) =>
+          state.optimisticRemovals.some((removal) => removal.id === id)
+            ? {
+                optimisticRemovals: state.optimisticRemovals.filter((removal) => removal.id !== id),
+              }
+            : {},
+        ),
       requestFileOpen: (request) =>
         set((state) => {
           if (state.pendingFileOpens.length >= 100 || request.filePath.length > 4096) {

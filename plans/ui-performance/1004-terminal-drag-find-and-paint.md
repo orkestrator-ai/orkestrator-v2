@@ -8,8 +8,8 @@ depends_on: []
 blocked_by: ""
 owner: ""
 branch: "20261207-203103-29e61dfb19cc"
-pr: "pending: the pull request opened from this branch by its build pipeline"
-updated: 2026-12-07
+pr: "#2686"
+updated: 2026-12-08
 ---
 
 # 1004 · Terminal resize during drags, find index, overlay paint

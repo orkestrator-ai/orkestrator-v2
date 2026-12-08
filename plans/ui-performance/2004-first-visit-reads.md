@@ -8,7 +8,7 @@ depends_on: [2001]
 blocked_by: ""
 owner: "build pipeline"
 branch: "ui-performance-997789d6e869-r1"
-pr: ""
+pr: "#2712"
 updated: 2026-12-08
 ---
 

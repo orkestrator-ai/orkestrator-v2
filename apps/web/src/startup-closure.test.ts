@@ -89,8 +89,12 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * 8,147,009 bytes to 890 and 7,590,273. Merged with 3003, this branch's
  * graph measures 895 modules and 7,701,134 bytes, so the budget is set from
  * that figure with the same headroom 3003 kept (about 10 modules and 70 KB).
+ * The renderer startup graph on main at 61b2fec95 measures 902 modules and
+ * 7,747,878 bytes. The budget is that figure plus a
+ * margin of one module and 2,122 bytes (the bytes rounded up to the next
+ * 10,000), so it no longer hides growth behind the earlier headroom.
  */
-const STARTUP_BUDGET = { modules: 905, sourceBytes: 7_770_000 };
+const STARTUP_BUDGET = { modules: 903, sourceBytes: 7_750_000 };
 
 const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
 const tsxTranspiler = new Bun.Transpiler({ loader: "tsx" });

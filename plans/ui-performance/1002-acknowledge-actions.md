@@ -8,8 +8,8 @@ depends_on: []
 blocked_by: ""
 owner: ""
 branch: "acknowledge-actions-8cf7b9640468-r1"
-pr: ""
-updated: 2026-12-07
+pr: "#2687"
+updated: 2026-12-08
 ---
 
 # 1002 · Acknowledge actions in the same frame

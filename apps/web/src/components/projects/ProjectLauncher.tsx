@@ -6,6 +6,7 @@ import {
 } from "@/components/environments/LazyCreateEnvironmentFlowDialog";
 import { Button } from "@/components/ui/button";
 import { useProjects } from "@/hooks/useProjects";
+import { useProjectStore } from "@/stores/projectStore";
 import { useUIStore } from "@/stores/uiStore";
 import type { Project } from "@/types";
 import { intentPreloadHandlers } from "@/lib/idle-preload";
@@ -49,6 +50,7 @@ function projectLocation(project: Project): string {
 interface ProjectLauncherContentProps {
   projects: Project[];
   isLoading: boolean;
+  onRetryProjects?: () => void;
   onOpenProject: (projectId: string) => void;
   onCreateEnvironment: (projectId: string) => void;
 }
@@ -56,6 +58,7 @@ interface ProjectLauncherContentProps {
 export function ProjectLauncherContent({
   projects,
   isLoading,
+  onRetryProjects,
   onOpenProject,
   onCreateEnvironment,
 }: ProjectLauncherContentProps) {
@@ -72,7 +75,18 @@ export function ProjectLauncherContent({
       </div>
 
       {isLoading && projects.length === 0 ? (
-        <p className="py-8 text-sm text-muted-foreground">Loading projects...</p>
+        <p role="status" className="py-8 text-sm text-muted-foreground">
+          Loading projects...
+        </p>
+      ) : projects.length === 0 && onRetryProjects ? (
+        <div className="rounded-lg border border-border px-5 py-8 text-center">
+          <p role="alert" className="mb-2 text-sm text-muted-foreground">
+            Could not load projects.
+          </p>
+          <Button size="sm" variant="outline" onClick={onRetryProjects}>
+            Retry
+          </Button>
+        </div>
       ) : projects.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border px-5 py-8 text-center">
           <h2 className="text-sm font-medium text-foreground">No projects yet</h2>
@@ -130,7 +144,9 @@ export function ProjectLauncherContent({
 }
 
 export function ProjectLauncher() {
-  const { projects, isLoading } = useProjects();
+  const { projects, isLoading, error, loadProjects } = useProjects();
+  const hasLoaded = useProjectStore((state) => state.hasLoaded);
+  const initialReadFailed = !hasLoaded && Boolean(error);
   const recentProjectIds = useUIStore((state) => state.recentProjectIds);
   const selectProject = useUIStore((state) => state.selectProject);
   const [createEnvironmentProjectId, setCreateEnvironmentProjectId] = useState<string | null>(null);
@@ -144,7 +160,8 @@ export function ProjectLauncher() {
     <div className="h-full overflow-y-auto bg-background">
       <ProjectLauncherContent
         projects={recentProjects}
-        isLoading={isLoading}
+        isLoading={isLoading || (!hasLoaded && !initialReadFailed)}
+        onRetryProjects={initialReadFailed ? () => void loadProjects() : undefined}
         onOpenProject={selectProject}
         onCreateEnvironment={setCreateEnvironmentProjectId}
       />

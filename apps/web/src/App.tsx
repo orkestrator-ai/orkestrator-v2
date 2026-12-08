@@ -55,6 +55,12 @@ import { pinLayoutRootScroll } from "@/lib/pinned-scroll";
 import { useDialogFocusReturn, useDialogFocusReturnGroup } from "@/lib/dialog-focus";
 import { Loader2 } from "lucide-react";
 import { DockerAvailabilityProvider } from "@/contexts/DockerAvailabilityContext";
+import { StartupBlockedScopeContext, StartupStatusContext } from "@/contexts/StartupStatusContext";
+import {
+  clearStartupHandoff,
+  startupConnectionList,
+  startupMacOsPermissions,
+} from "@/lib/startup-handoff";
 import type {
   DockerAvailability,
   DockerUnavailableReason,
@@ -103,6 +109,19 @@ export const HOST_TOOL_STARTUP_CONFIRMATION_DELAY_MS = 250;
 
 type StartupCheckStatus = "checking" | "complete" | "error";
 
+function activeConnectionDisplayName(list: ConnectionList): string | null {
+  const activeConnection = list.connections.find(
+    (connection) => connection.id === list.activeConnectionId,
+  );
+  return activeConnection ? connectionDisplayName(activeConnection) : null;
+}
+
+function localBackendUnavailableText(list: ConnectionList): string | null {
+  return list.activeConnectionId === LOCAL_CONNECTION_ID && list.localAvailable === false
+    ? "The Local backend stopped. Restart Orkestrator to recover local work."
+    : null;
+}
+
 function desktopConnectionScopeSeed(): {
   activeConnectionId: string | null;
   resolved: boolean;
@@ -110,6 +129,10 @@ function desktopConnectionScopeSeed(): {
   if (!window.orkestrator?.connections) {
     return { activeConnectionId: null, resolved: true };
   }
+  // Read before the first render (UI-performance item 2002), so the first
+  // frame already knows whether this window is Local or remote.
+  const primed = startupConnectionList();
+  if (primed) return { activeConnectionId: primed.activeConnectionId, resolved: true };
   if (window.orkestratorGateway?.desktop && window.orkestratorGateway.baseUrl) {
     return { activeConnectionId: window.orkestratorGateway.baseUrl, resolved: true };
   }
@@ -273,24 +296,35 @@ function ConnectedApp() {
   const [dockerCheckStatus, setDockerCheckStatus] = useState<StartupCheckStatus>("checking");
   const dockerAvailableRef = useRef<boolean | null>(null);
   const dockerCheckInFlightRef = useRef<Promise<boolean> | null>(null);
+  // Main's launch probe, when it found every permission granted: the window
+  // starts from it instead of walking the same folders again (UI-performance
+  // item 2002). "Check again" still walks.
+  // Primed only from a desktop permissions API (`primeStartupHandoff`).
+  const [macOsPermissionsHandoff] = useState<MacOsPermissionsStatus | null>(() =>
+    startupMacOsPermissions(),
+  );
   const [macOsPermissions, setMacOsPermissions] = useState<MacOsPermissionsStatus | null>(() =>
-    window.orkestrator?.permissions ? null : { supported: false, missing: [] },
+    window.orkestrator?.permissions ? macOsPermissionsHandoff : { supported: false, missing: [] },
   );
   const [isCheckingMacOsPermissions, setIsCheckingMacOsPermissions] = useState(
-    Boolean(window.orkestrator?.permissions),
+    Boolean(window.orkestrator?.permissions) && macOsPermissionsHandoff === null,
   );
+  // Set while the hand-off stands in for the launch walk; a switch to a
+  // remote connection clears it, so returning to Local walks as before.
+  const macOsLaunchWalkHandedOffRef = useRef(macOsPermissionsHandoff !== null);
   const [activeConnectionId, setActiveConnectionId] = useState<string | null>(
     () => desktopConnectionScopeSeed().activeConnectionId,
   );
-  const [activeConnectionName, setActiveConnectionName] = useState<string | null>(null);
+  const [activeConnectionName, setActiveConnectionName] = useState<string | null>(() => {
+    const primed = startupConnectionList();
+    return primed ? activeConnectionDisplayName(primed) : null;
+  });
   const [connectionScopeResolved, setConnectionScopeResolved] = useState(
     () => desktopConnectionScopeSeed().resolved,
   );
   const [macOsAdvisoryDismissed, setMacOsAdvisoryDismissed] = useState(false);
   const macOsRefreshGenerationRef = useRef(0);
 
-  // Selecting a project activates the environment working in its checkout.
-  const projectHomeActivation = useProjectHomeActivation();
   // The command scope: its services run in `CommandScopeServices`, rendered
   // last below, so their store subscriptions never re-render this root.
   const commandScope = useNodeScope();
@@ -317,7 +351,10 @@ function ConnectedApp() {
   const githubWarningFocus = useDialogFocusReturn(startupNoticeFocus);
   const [localBackendUnavailableMessage, setLocalBackendUnavailableMessage] = useState<
     string | null
-  >(null);
+  >(() => {
+    const primed = startupConnectionList();
+    return primed ? localBackendUnavailableText(primed) : null;
+  });
 
   useEffect(() => {
     const connectionsApi = window.orkestrator?.connections;
@@ -326,10 +363,7 @@ function ConnectedApp() {
     const applyConnectionList = (list: ConnectionList) => {
       if (!active) return;
       setActiveConnectionId(list.activeConnectionId);
-      const activeConnection = list.connections.find(
-        (connection) => connection.id === list.activeConnectionId,
-      );
-      setActiveConnectionName(activeConnection ? connectionDisplayName(activeConnection) : null);
+      setActiveConnectionName(activeConnectionDisplayName(list));
       // Presentation reads are keyed by server identity; a switch resets the
       // command scope's (this list administers the command node)...
       setReadCoordinatorConnection(list.activeConnectionId, getWindowScope().commandScope());
@@ -343,18 +377,18 @@ function ConnectedApp() {
       // noted on the command scope, whose connection this list administers.
       noteRichContentConnection(list.activeConnectionId, getWindowScope().commandScope());
       setConnectionScopeResolved(true);
-      setLocalBackendUnavailableMessage(
-        list.activeConnectionId === LOCAL_CONNECTION_ID && list.localAvailable === false
-          ? "The Local backend stopped. Restart Orkestrator to recover local work."
-          : null,
-      );
+      setLocalBackendUnavailableMessage(localBackendUnavailableText(list));
     };
+    // The list read before the first render applies its side effects (read
+    // coordination, transport state) at mount; the live read below follows.
+    const primed = startupConnectionList();
+    if (primed) applyConnectionList(primed);
     void connectionsApi
       .list()
       .then(applyConnectionList)
       .catch(() => {
         if (!active) return;
-        setActiveConnectionId(LOCAL_CONNECTION_ID);
+        setActiveConnectionId((current) => current ?? LOCAL_CONNECTION_ID);
         setConnectionScopeResolved(true);
       });
     const unsubscribeConnections = subscribeToConnections(applyConnectionList);
@@ -376,6 +410,8 @@ function ConnectedApp() {
       setTransportDisconnected("desktop-connection", false);
     };
   }, []);
+  // The launch-time answers served this mount; a later one reads live sources.
+  useEffect(() => clearStartupHandoff(), []);
 
   const refreshMacOsPermissions = useCallback(async () => {
     const permissionsApi = window.orkestrator?.permissions;
@@ -426,16 +462,26 @@ function ConnectedApp() {
   const showMacOsPermissionGate =
     connectionScopeResolved &&
     !isRemoteBackendWindow &&
-    (macOsPermissions === null ||
-      macOsProbeFailed ||
+    macOsPermissions !== null &&
+    (macOsProbeFailed ||
       macOsHasBlockingMissing ||
       (macOsHasAdvisoryMissing && !macOsAdvisoryDismissed));
-  const showStartupBlocker = !connectionScopeResolved || showMacOsPermissionGate;
+  // Only a state that needs the user's decision covers the window
+  // (UI-performance item 2002, Decision 1). The connection still resolving is
+  // a check in progress: the title bar says so, and nothing that needs it can
+  // start (`macOsPermissionsReady` is false until it resolves).
+  const projectHomeActivation = useProjectHomeActivation(macOsPermissionsReady);
 
   useEffect(() => {
     if (!window.orkestrator?.permissions) return;
     if (!connectionScopeResolved) return;
-    if (isRemoteBackendWindow) return;
+    if (isRemoteBackendWindow) {
+      macOsLaunchWalkHandedOffRef.current = false;
+      return;
+    }
+    // Main walked these folders moments ago and found them granted; do not
+    // walk again before Docker's check. Kept across StrictMode's re-run.
+    if (macOsLaunchWalkHandedOffRef.current) return;
     let active = true;
     // Start the external probe after this commit, and fence StrictMode's
     // discarded mount before it can schedule loading state or a host read.
@@ -919,6 +965,22 @@ function ConnectedApp() {
 
   const dockerWarning = dockerUnavailableMessage(dockerUnavailableReason);
 
+  // Checks in progress are a title-bar status, not an overlay (UI-performance
+  // item 2002, LA-1): the shell stays usable and every action that needs the
+  // answer refuses until it arrives. A remote window is mostly waiting on the
+  // server connection, so it says that instead of naming Docker.
+  const startupStatus = !connectionScopeResolved
+    ? "Starting…"
+    : !isRemoteBackendWindow && macOsPermissions === null
+      ? "Checking macOS file access…"
+      : macOsPermissionsReady && dockerCheckStatus === "checking" && dockerAvailable === null
+        ? isRemoteBackendWindow
+          ? `Connecting to ${activeConnectionName ?? "remote machine"}…`
+          : "Checking Docker…"
+        : isCheckingCliTools
+          ? "Checking CLI tools…"
+          : null;
+
   const shell = (
     <FederationProvider>
       <TooltipProvider>
@@ -926,45 +988,52 @@ function ConnectedApp() {
           <DockerAvailabilityProvider
             available={dockerAvailable === true}
             ready={dockerAvailable !== null || dockerCheckStatus === "error"}
+            checkFailed={dockerAvailable === null && dockerCheckStatus === "error"}
           >
-            <AppShell>
-              {!localBackendUnavailableMessage && <ConnectionStatusBanner />}
-              {localBackendUnavailableMessage && (
-                <div
-                  role="alert"
-                  className="fixed inset-x-4 top-4 z-[90] flex items-center justify-between gap-4 rounded-lg border border-failure/40 bg-failure/10 backdrop-blur-sm backdrop-brightness-10 px-4 py-3 text-sm text-failure shadow-xl"
-                >
-                  <span>{localBackendUnavailableMessage}</span>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      void restart().catch((error) => {
-                        toast.error("Could not restart Orkestrator", {
-                          description: error instanceof Error ? error.message : String(error),
-                        });
-                      });
-                    }}
-                  >
-                    Restart Orkestrator
-                  </Button>
-                </div>
-              )}
-              {/* The command node's own workspace: the same content a node in the
+            <StartupBlockedScopeContext.Provider
+              value={macOsPermissionsReady ? null : commandScope}
+            >
+              <StartupStatusContext.Provider value={startupStatus}>
+                <AppShell>
+                  {!localBackendUnavailableMessage && <ConnectionStatusBanner />}
+                  {localBackendUnavailableMessage && (
+                    <div
+                      role="alert"
+                      className="fixed inset-x-4 top-4 z-[90] flex items-center justify-between gap-4 rounded-lg border border-failure/40 bg-failure/10 backdrop-blur-sm backdrop-brightness-10 px-4 py-3 text-sm text-failure shadow-xl"
+                    >
+                      <span>{localBackendUnavailableMessage}</span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          void restart().catch((error) => {
+                            toast.error("Could not restart Orkestrator", {
+                              description: error instanceof Error ? error.message : String(error),
+                            });
+                          });
+                        }}
+                      >
+                        Restart Orkestrator
+                      </Button>
+                    </div>
+                  )}
+                  {/* The command node's own workspace: the same content a node in the
                   window's tree renders, in its own scope (report §5.2). */}
-              <NodeScopeProvider scope={commandScope}>
-                <NodeErrorBoundary nodeId={commandScope.nodeId} machine="This machine">
-                  <ScopeSnapshotGate machine="This machine">
-                    <WorkspaceContent
-                      projectHomeActivation={projectHomeActivation}
-                      startAllowed={macOsPermissionsReady}
-                      dockerAvailable={dockerAvailable}
-                    />
-                  </ScopeSnapshotGate>
-                </NodeErrorBoundary>
-              </NodeScopeProvider>
-            </AppShell>
+                  <NodeScopeProvider scope={commandScope}>
+                    <NodeErrorBoundary nodeId={commandScope.nodeId} machine="This machine">
+                      <ScopeSnapshotGate machine="This machine">
+                        <WorkspaceContent
+                          projectHomeActivation={projectHomeActivation}
+                          startAllowed={macOsPermissionsReady}
+                          dockerAvailable={dockerAvailable}
+                        />
+                      </ScopeSnapshotGate>
+                    </NodeErrorBoundary>
+                  </NodeScopeProvider>
+                </AppShell>
+              </StartupStatusContext.Provider>
+            </StartupBlockedScopeContext.Provider>
           </DockerAvailabilityProvider>
           <Toaster />
           {/* The window's single live interactive-artifact host, owned outside every transcript. */}
@@ -997,34 +1066,9 @@ function ConnectedApp() {
           )}
 
           {/* macOS privacy access is resolved before any Docker probe starts. */}
-          {showStartupBlocker && (
+          {showMacOsPermissionGate && (
             <div className="fixed inset-0 z-[100] flex items-center justify-center bg-background px-6">
-              {!connectionScopeResolved || macOsPermissions === null ? (
-                <div className="flex flex-col items-center gap-4 text-center">
-                  <Loader2 className="h-8 w-8 animate-spin text-primary" />
-                  <div>
-                    <h1 className="text-lg font-semibold">
-                      {!connectionScopeResolved
-                        ? "Starting Orkestrator..."
-                        : "Checking macOS file access..."}
-                    </h1>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      {!connectionScopeResolved
-                        ? "Resolving the desktop connection before local file-access checks."
-                        : "This prevents permission prompts from interrupting agent work later."}
-                    </p>
-                  </div>
-                  {connectionScopeResolved && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      onClick={() => void refreshMacOsPermissions()}
-                    >
-                      Check again
-                    </Button>
-                  )}
-                </div>
-              ) : macOsProbeFailed ? (
+              {macOsProbeFailed ? (
                 <div className={STARTUP_BLOCKER_PANEL_CLASS_NAME}>
                   <div className="mb-6">
                     <p className="mb-2 text-xs font-semibold tracking-widest text-primary uppercase">
@@ -1184,33 +1228,6 @@ function ConnectedApp() {
                   </div>
                 </div>
               )}
-            </div>
-          )}
-
-          {/* Loading overlay while the startup Docker probe runs. A remote window is
-            mostly waiting on the server connection, so say that instead. */}
-          {macOsPermissionsReady &&
-            dockerCheckStatus === "checking" &&
-            dockerAvailable === null && (
-              <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm">
-                <div className="flex flex-col items-center gap-4">
-                  <Loader2 className="h-8 w-8 animate-spin text-primary" />
-                  <p className="text-sm text-muted-foreground">
-                    {isRemoteBackendWindow
-                      ? `Connecting to ${activeConnectionName ?? "remote machine"}...`
-                      : "Checking Docker availability..."}
-                  </p>
-                </div>
-              </div>
-            )}
-
-          {/* Loading overlay while checking CLI tools (after Docker is confirmed) */}
-          {isCheckingCliTools && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm">
-              <div className="flex flex-col items-center gap-4">
-                <Loader2 className="h-8 w-8 animate-spin text-primary" />
-                <p className="text-sm text-muted-foreground">Checking CLI tools installation...</p>
-              </div>
             </div>
           )}
 

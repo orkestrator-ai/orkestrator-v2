@@ -1,3 +1,4 @@
+import { isPendingTicketId } from "@/stores/kanbanStore";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import {
   graphLaunchEnvironmentChoice,
@@ -188,6 +189,9 @@ export function graphLaunchInputProblem(
 ): string | null {
   const name = input.label ?? input.name;
   if (input.name === ticketInput) {
+    if (draft.ticketTaskId && isPendingTicketId(draft.ticketTaskId)) {
+      return "Wait for the ticket to finish saving";
+    }
     return input.required && !draft.ticketTaskId ? `Choose a ticket for ${name}` : null;
   }
   const text = draft.inputs[input.name]?.trim() ?? "";
@@ -291,6 +295,9 @@ export function graphLaunchRequest(input: {
   requestId: string;
 }): GraphLaunchRequest {
   const { options, draft } = input;
+  if (draft.ticketTaskId && isPendingTicketId(draft.ticketTaskId)) {
+    throw new Error("Wait for the ticket to finish saving");
+  }
   const environment = graphLaunchEnvironmentChoice(
     draft.environment,
     draft.environmentId ?? undefined,

@@ -176,12 +176,12 @@ interface UseTerminalReturn {
    * only while this window owns the shared terminal's size, or nobody does
    * (`terminal-size-client.ts`).
    */
-  resize: (cols: number, rows: number) => Promise<void>;
+  resize: (cols: number, rows: number) => Promise<boolean>;
   /**
    * Takes the shared terminal's size for this window and applies this
    * geometry. For deliberate interaction only: focus, a click, typing.
    */
-  claimSize: (cols: number, rows: number) => Promise<void>;
+  claimSize: (cols: number, rows: number) => Promise<boolean>;
   write: (data: string) => Promise<void>;
   /** Tear down the current attachment and attach again from scratch. */
   reconnect: () => Promise<void>;
@@ -479,18 +479,19 @@ export function useTerminal({
   }, [api, scope, sessionId]);
 
   const runSizeOperation = useCallback(
-    async (operation: (isAttached: () => boolean) => Promise<void>) => {
+    async (operation: (isAttached: () => boolean) => Promise<boolean>) => {
       const attachment = sizeAttachmentRef.current;
-      if (!attachment || attachment.sessionId !== sessionId || attachment.scope !== scope) return;
+      if (!attachment || attachment.sessionId !== sessionId || attachment.scope !== scope)
+        return false;
       const isAttached = () =>
         sizeAttachmentRef.current === attachment && sessionIdRef.current === sessionId;
       const { state } = attachment;
       if (state.release) await state.release;
-      if (!isAttached()) return;
+      if (!isAttached()) return false;
       state.drain ??= Promise.withResolvers<void>();
       state.pending += 1;
       try {
-        await operation(isAttached);
+        return (await operation(isAttached)) && isAttached();
       } finally {
         state.pending -= 1;
         if (state.pending === 0) {
@@ -1299,21 +1300,22 @@ export function useTerminal({
 
   const applyResize = useCallback(
     async (newCols: number, newRows: number) => {
-      if (!sessionId) return;
+      if (!sessionId) return false;
 
       const clientId = terminalSizeClientId();
       try {
-        if (isLocalRef.current) {
-          await api.resizeLocalTerminal(sessionId, newCols, newRows, clientId);
-        } else {
-          await api.resizeTerminal(sessionId, newCols, newRows, clientId);
-        }
+        const result = isLocalRef.current
+          ? await api.resizeLocalTerminal(sessionId, newCols, newRows, clientId)
+          : await api.resizeTerminal(sessionId, newCols, newRows, clientId);
+        // Legacy backends may acknowledge a resize with an empty result.
+        return result == null || (result.delivered && result.applied !== false);
       } catch (err) {
         // Session not found errors are expected during cleanup/tab switching
         const errMsg = String(err);
         if (!errMsg.includes("Session not found")) {
           log.error("session.resize-failed", { sessionId, error: formatLogError(err) });
         }
+        return false;
       }
     },
     [api, sessionId],
@@ -1335,24 +1337,30 @@ export function useTerminal({
   const claimSize = useCallback(
     (newCols: number, newRows: number) =>
       runSizeOperation(async (isAttached) => {
-        if (!sessionId) return;
+        if (!sessionId) return false;
         if (claimUnsupportedRef.current.api !== api) {
           claimUnsupportedRef.current = { api, unsupported: false };
         }
         if (!claimUnsupportedRef.current.unsupported) {
           try {
-            if (await api.claimTerminalSize(sessionId, newCols, newRows, terminalSizeClientId())) {
-              return;
+            const result = await api.claimTerminalSize(
+              sessionId,
+              newCols,
+              newRows,
+              terminalSizeClientId(),
+            );
+            if (result !== "unsupported") {
+              return result == null || (result.delivered && result.applied !== false);
             }
             claimUnsupportedRef.current = { api, unsupported: true };
           } catch (err) {
             if (!String(err).includes("Session not found")) {
               log.error("session.resize-failed", { sessionId, error: formatLogError(err) });
             }
-            return;
+            return false;
           }
         }
-        if (isAttached()) await applyResize(newCols, newRows);
+        return isAttached() && applyResize(newCols, newRows);
       }),
     [api, applyResize, runSizeOperation, sessionId],
   );

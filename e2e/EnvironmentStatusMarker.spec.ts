@@ -55,6 +55,8 @@ for (const shape of ["circle", "square"]) {
       const ring = marker.getByTestId("environment-status-ring");
       await expect(page.getByRole("tooltip")).toBeHidden();
       await expect(ring).toHaveCSS("pointer-events", "none");
+      // A working circle turns as a whole; a working square stays still and
+      // turns the larger gradient layer it clips (`::before`).
       await expect(ring).toHaveCSS(
         "animation-name",
         state === "idle"
@@ -63,8 +65,13 @@ for (const shape of ["circle", "square"]) {
             ? "pulse"
             : shape === "circle"
               ? "environment-working-turn"
-              : "environment-working-sweep",
+              : "none",
       );
+      if (state === "working") {
+        expect(
+          await ring.evaluate((element) => getComputedStyle(element, "::before").animationName),
+        ).toBe(shape === "circle" ? "none" : "environment-working-turn");
+      }
       await expect(dot).toHaveCSS("animation-name", "none");
       await expect(dot).toHaveCSS("opacity", "1");
       await expect(dot).toHaveCSS("background-color", machineColor);
@@ -88,7 +95,7 @@ for (const shape of ["circle", "square"]) {
         const appearances = new Set<string>();
         for (const phase of [0, 300, 600, 900]) {
           const appearance = await halo.evaluate(async (element, time) => {
-            const animation = element.getAnimations()[0];
+            const animation = element.getAnimations({ subtree: true })[0];
             if (!animation) throw new Error("Expected an animated activity ring");
             await animation.ready;
             animation.pause();
@@ -97,7 +104,7 @@ for (const shape of ["circle", "square"]) {
             return [
               style.opacity,
               style.transform,
-              style.getPropertyValue("--environment-working-angle"),
+              getComputedStyle(element, "::before").transform,
             ].join();
           }, phase);
           appearances.add(appearance);
@@ -125,7 +132,7 @@ for (const shape of ["circle", "square"]) {
       const cornerPixels = new Set<number>();
       for (const phase of reducedMotion === "reduce" ? [0] : [0, 300, 600, 900]) {
         await ring.evaluate(async (element, time) => {
-          const animation = element.getAnimations()[0];
+          const animation = element.getAnimations({ subtree: true })[0];
           if (animation) {
             await animation.ready;
             animation.pause();
@@ -205,9 +212,14 @@ test("the working spinner stops turning but stays visible under reduced motion",
     await expect(ring).toHaveCSS("animation-name", "none");
     const sweep = await ring.evaluate((element) => {
       const style = getComputedStyle(element, "::before");
-      return { content: style.content, image: style.backgroundImage };
+      return {
+        content: style.content,
+        image: style.backgroundImage,
+        animation: style.animationName,
+      };
     });
     expect(sweep.content).not.toBe("none");
+    expect(sweep.animation).toBe("none");
     expect(sweep.image).toContain("conic-gradient");
   }
 });
@@ -278,8 +290,11 @@ test("staggered rings share a phase and state changes preserve the colour fade",
     await expect
       .poll(() =>
         pair.evaluateAll((rings) => {
+          // A square ring turns its `::before`, so read its pseudo-elements too.
           const animations = rings.map((ring) =>
-            ring.getAnimations().find((animation) => animation instanceof CSSAnimation),
+            ring
+              .getAnimations({ subtree: true })
+              .find((animation) => animation instanceof CSSAnimation),
           );
           return (
             animations.length === 2 && animations.every((animation) => animation?.startTime === 0)
@@ -291,7 +306,7 @@ test("staggered rings share a phase and state changes preserve the colour fade",
       rings.map(
         (ring) =>
           ring
-            .getAnimations()
+            .getAnimations({ subtree: true })
             .find((animation) => animation instanceof CSSAnimation)!
             .effect!.getComputedTiming().progress,
       ),

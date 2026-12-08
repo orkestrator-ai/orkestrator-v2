@@ -1,0 +1,173 @@
+/**
+ * Per-test results of one validation command, for the Tests table's
+ * expandable rows.
+ *
+ * The validation worker collects them after the command exits, from the JUnit
+ * XML reports the command wrote (into `ORKESTRATOR_TEST_REPORT_DIR` or a
+ * runner's default report folder) or, when there are none, from the test
+ * lines the runner printed. It saves them beside the command's output as
+ * `validation-NN.tests.json`, and `get_review_validation_tests` reads them back
+ * with the verdicts the failure triage gave each failing test.
+ *
+ * This is evidence for a reader, never a verdict: a command's status comes
+ * from its exit code alone, and a command whose output names no tests simply
+ * has no list.
+ */
+import {
+  VALIDATION_FAILURE_VERDICTS,
+  type ValidationFailureVerdict,
+} from "./validation-failure-triage.js";
+
+export const REVIEW_VALIDATION_TEST_STATUSES = ["passed", "failed", "skipped"] as const;
+export type ReviewValidationTestStatus = (typeof REVIEW_VALIDATION_TEST_STATUSES)[number];
+
+/**
+ * - `junit`: JUnit XML reports the command wrote.
+ * - `output`: test lines the runner printed (Bun, Vitest, Jest, Playwright,
+ *   pytest, Go, Cargo).
+ */
+export const REVIEW_VALIDATION_TEST_SOURCES = ["junit", "output"] as const;
+export type ReviewValidationTestSource = (typeof REVIEW_VALIDATION_TEST_SOURCES)[number];
+
+/** Most tests one command's list keeps. Failures are kept first. */
+export const REVIEW_VALIDATION_TESTS_MAX = 20_000;
+/** Most failing tests that keep a message. */
+export const REVIEW_VALIDATION_TEST_MESSAGES_MAX = 1_000;
+export const REVIEW_VALIDATION_TEST_MESSAGE_MAX_LENGTH = 4_000;
+export const REVIEW_VALIDATION_TEST_NAME_MAX_LENGTH = 500;
+export const REVIEW_VALIDATION_TEST_FILE_MAX_LENGTH = 1_024;
+export const REVIEW_VALIDATION_TEST_GROUPS_MAX = 8;
+export const REVIEW_VALIDATION_TEST_RUNNER_MAX_LENGTH = 32;
+/** Most triaged failures one report carries. */
+export const REVIEW_VALIDATION_TEST_VERDICTS_MAX = 100;
+/** Size bound of a saved `validation-NN.tests.json`. */
+export const REVIEW_VALIDATION_TESTS_FILE_MAX_BYTES = 16 * 1024 * 1024;
+
+export interface ReviewValidationTestCase {
+  /**
+   * The test file, or the runner's top-level group when it names no file (a
+   * Go package, a Java class, a Cargo test binary). Null when neither is known.
+   */
+  file: string | null;
+  /** Enclosing groups below the file, outermost first (`describe` blocks, classes). */
+  groups: string[];
+  name: string;
+  status: ReviewValidationTestStatus;
+  durationMs?: number;
+  /**
+   * Set when the runner reported only a total for a file (Vitest's default
+   * reporter): this row stands for `count` tests of that status.
+   */
+  count?: number;
+  /** The start of a failing test's error, as the runner reported it. */
+  message?: string;
+  /** What reported it: `junit`, or the runner whose output named it. */
+  runner: string;
+}
+
+export interface ReviewValidationTestSummary {
+  passed: number;
+  failed: number;
+  skipped: number;
+  source: ReviewValidationTestSource;
+  /** A collection limit or unreadable report prevented complete counts. */
+  partial?: boolean;
+}
+
+/** What the worker saves as `validation-NN.tests.json`. */
+export interface ReviewValidationTestFile {
+  version: 1;
+  summary: ReviewValidationTestSummary;
+  tests: ReviewValidationTestCase[];
+  /** Tests the summary counts but the list dropped at its bound. */
+  omitted: number;
+}
+
+/** The failure triage's verdict on one failing test of this command. */
+export interface ReviewValidationTestVerdict {
+  file: string | null;
+  name: string;
+  outcome: "failed" | "flaky";
+  verdict: ValidationFailureVerdict;
+  reasons: string[];
+}
+
+/** `get_review_validation_tests`: one command's per-test results. */
+export interface ReviewValidationTestReport {
+  resultId: string;
+  status: "pending" | "queued" | "running" | "passed" | "failed" | "skipped" | "incomplete";
+  /** Absent when the command named no tests the worker could read. */
+  summary?: ReviewValidationTestSummary;
+  tests: ReviewValidationTestCase[];
+  omitted: number;
+  /** From the review package's failure triage, when one was sealed for this run. */
+  verdicts?: ReviewValidationTestVerdict[];
+}
+
+const object = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === "object" && !Array.isArray(v);
+const uint = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
+const bounded = (v: unknown, max: number): v is string =>
+  typeof v === "string" && v.length <= max && !v.includes("\0");
+
+export function isReviewValidationTestSummary(
+  value: unknown,
+): value is ReviewValidationTestSummary {
+  return (
+    object(value) &&
+    uint(value.passed) &&
+    uint(value.failed) &&
+    uint(value.skipped) &&
+    (value.partial === undefined || typeof value.partial === "boolean") &&
+    REVIEW_VALIDATION_TEST_SOURCES.includes(value.source as ReviewValidationTestSource)
+  );
+}
+
+export function isReviewValidationTestCase(value: unknown): value is ReviewValidationTestCase {
+  return (
+    object(value) &&
+    (value.file === null || bounded(value.file, REVIEW_VALIDATION_TEST_FILE_MAX_LENGTH)) &&
+    Array.isArray(value.groups) &&
+    value.groups.length <= REVIEW_VALIDATION_TEST_GROUPS_MAX &&
+    value.groups.every((group) => bounded(group, REVIEW_VALIDATION_TEST_NAME_MAX_LENGTH)) &&
+    bounded(value.name, REVIEW_VALIDATION_TEST_NAME_MAX_LENGTH) &&
+    REVIEW_VALIDATION_TEST_STATUSES.includes(value.status as ReviewValidationTestStatus) &&
+    (value.durationMs === undefined || uint(value.durationMs)) &&
+    (value.count === undefined || (uint(value.count) && value.count >= 1)) &&
+    (value.message === undefined ||
+      bounded(value.message, REVIEW_VALIDATION_TEST_MESSAGE_MAX_LENGTH)) &&
+    bounded(value.runner, REVIEW_VALIDATION_TEST_RUNNER_MAX_LENGTH)
+  );
+}
+
+function isVerdict(value: unknown): value is ReviewValidationTestVerdict {
+  return (
+    object(value) &&
+    (value.file === null || bounded(value.file, REVIEW_VALIDATION_TEST_FILE_MAX_LENGTH)) &&
+    bounded(value.name, 1_000) &&
+    (value.outcome === "failed" || value.outcome === "flaky") &&
+    VALIDATION_FAILURE_VERDICTS.includes(value.verdict as ValidationFailureVerdict) &&
+    Array.isArray(value.reasons) &&
+    value.reasons.length <= 32 &&
+    value.reasons.every((reason) => bounded(reason, 64))
+  );
+}
+
+export function isReviewValidationTestReport(value: unknown): value is ReviewValidationTestReport {
+  return (
+    object(value) &&
+    typeof value.resultId === "string" &&
+    ["pending", "queued", "running", "passed", "failed", "skipped", "incomplete"].includes(
+      String(value.status),
+    ) &&
+    (value.summary === undefined || isReviewValidationTestSummary(value.summary)) &&
+    Array.isArray(value.tests) &&
+    value.tests.length <= REVIEW_VALIDATION_TESTS_MAX &&
+    value.tests.every(isReviewValidationTestCase) &&
+    uint(value.omitted) &&
+    (value.verdicts === undefined ||
+      (Array.isArray(value.verdicts) &&
+        value.verdicts.length <= REVIEW_VALIDATION_TEST_VERDICTS_MAX &&
+        value.verdicts.every(isVerdict)))
+  );
+}

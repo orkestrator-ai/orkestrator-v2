@@ -190,6 +190,37 @@ describe("NativeComposeBar", () => {
     expect(onStop).toHaveBeenCalledTimes(1);
   });
 
+  test("Stop reads Stopping… while a stop is pending and can be pressed again", () => {
+    const onStop = mock(() => {});
+    const props = {
+      attachments: [],
+      onRemoveAttachment: () => {},
+      inputRef: createRef<MentionableInputRef>(),
+      inputContainerRef: createRef<HTMLDivElement>(),
+      text: "",
+      mentions: [],
+      onTextAndMentionsChange: () => {},
+      onCursorPositionChange: () => {},
+      onKeyDown: () => {},
+      placeholder: "Ask anything",
+      primaryControls: null,
+      onSend: () => {},
+      isLoading: true,
+      onStop,
+    };
+    const view = render(<NativeComposeBar {...props} />);
+    const stop = screen.getByTitle("Stop current query") as HTMLButtonElement;
+    expect(stop.textContent).not.toContain("Stopping…");
+
+    view.rerender(<NativeComposeBar {...props} isStopping />);
+    expect(stop.textContent).toContain("Stopping…");
+    expect(stop.getAttribute("aria-busy")).toBe("true");
+    // Still the Stop control: a stop that did not take can be sent again.
+    expect(stop.disabled).toBe(false);
+    fireEvent.click(stop);
+    expect(onStop).toHaveBeenCalledTimes(1);
+  });
+
   test("image attachments show a thumbnail without a filename and open a preview", () => {
     const onRemove = mock(() => {});
     renderComposeBar(

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Inbox, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -54,6 +54,25 @@ export function AgentMailBanner({
   const { api } = useAgentMailScope();
   const [dismissedRevision, setDismissedRevision] = useState<number>();
   const [actionError, setActionError] = useState<string>();
+  /*
+   * One action at a time (FB-10d). The ref is set in the frame of the press,
+   * so a second press before the re-render sends nothing; the state disables
+   * the buttons until the action and its refresh have finished.
+   */
+  const actionBusyRef = useRef(false);
+  const [actionBusy, setActionBusy] = useState(false);
+  const runExclusive = (action: () => Promise<void>) => {
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
+    setActionBusy(true);
+    // Each action reports its own failure; this only releases the buttons.
+    void action()
+      .catch(() => undefined)
+      .finally(() => {
+        actionBusyRef.current = false;
+        setActionBusy(false);
+      });
+  };
 
   useEffect(() => ensureSummaryHydrated(refreshSummary), [refreshSummary]);
 
@@ -260,8 +279,9 @@ export function AgentMailBanner({
           size="sm"
           variant="secondary"
           className={FLOATING_NOTICE_ACTION}
-          disabled={deliveryHeldReason !== undefined}
-          onClick={() => void retry(failed.id)}
+          disabled={actionBusy || deliveryHeldReason !== undefined}
+          aria-busy={actionBusy || undefined}
+          onClick={() => runExclusive(() => retry(failed.id))}
         >
           <RotateCcw className="size-3" />
           Retry
@@ -272,8 +292,9 @@ export function AgentMailBanner({
           size="sm"
           variant="secondary"
           className={FLOATING_NOTICE_ACTION}
-          disabled={deliveryHeldReason !== undefined}
-          onClick={() => void retry(paused.id)}
+          disabled={actionBusy || deliveryHeldReason !== undefined}
+          aria-busy={actionBusy || undefined}
+          onClick={() => runExclusive(() => retry(paused.id))}
         >
           Resume
         </Button>
@@ -283,7 +304,9 @@ export function AgentMailBanner({
           size="sm"
           variant="secondary"
           className={FLOATING_NOTICE_ACTION}
-          onClick={() => void deliver()}
+          disabled={actionBusy}
+          aria-busy={actionBusy || undefined}
+          onClick={() => runExclusive(deliver)}
         >
           Deliver now
         </Button>
@@ -293,7 +316,9 @@ export function AgentMailBanner({
           size="sm"
           variant="ghost"
           className={FLOATING_NOTICE_ACTION}
-          onClick={() => void discard(discardable.id)}
+          disabled={actionBusy}
+          aria-busy={actionBusy || undefined}
+          onClick={() => runExclusive(() => discard(discardable.id))}
         >
           Discard
         </Button>

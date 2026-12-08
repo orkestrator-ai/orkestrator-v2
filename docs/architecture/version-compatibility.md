@@ -1183,7 +1183,7 @@ export const nodeMailClient = domainClient(nodeMail, {
   `pipelines` (40 commands: build launches, controls, reads, the unread
   badge and the workflow result metrics and rollout read), `graphs` (38: the
   template library, sharing, describe jobs, launches, runs and mock runs) and
-  `multi-review` (31: workflows and review validation runs). `pipelines` and
+  `multi-review` (32: workflows and review validation runs). `pipelines` and
   `graphs` are at version 2 and `multi-review` at version 1 (all min 1);
   each bump only removed commands, see Retired. Model records are `modelRecord`s typed as the protocol's own
   interfaces. **The graph guards are reused, not duplicated:** a graph

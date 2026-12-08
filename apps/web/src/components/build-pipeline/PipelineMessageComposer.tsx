@@ -106,8 +106,12 @@ export interface PipelineComposerState {
   draft: string;
   setDraft: (draft: string) => void;
   sendPending: boolean;
+  /** The message on its way to the backend, shown while the box is already free. */
+  sendingText?: string;
   messageBlocked: boolean;
   recoveredTexts: string[];
+  failedTexts: string[];
+  recoverFailedText: (text: string) => void;
   backgroundMessageRefusal?: string;
   send: () => Promise<void>;
   sendTitle: string;
@@ -145,12 +149,30 @@ export function usePipelineMessageComposer({
     updateDraft(text);
   };
   const [recoveredTexts, setRecoveredTexts] = useState<string[]>([]);
+  const [failedTexts, setFailedTexts] = useState<string[]>([]);
   const retainText = (text: string) => {
     if (!draftRef.current.trim()) setDraft(text);
     else setRecoveredTexts((current) => (current.includes(text) ? current : [...current, text]));
   };
   const messageBlocked = Boolean(pipeline.validationRun && !pipeline.reviewPackage);
   const [sendPending, setSendPending] = useState(false);
+  // Read synchronously: a second Enter in the same frame must not send again.
+  const sendPendingRef = useRef(false);
+  const [sendingText, setSendingText] = useState<string | undefined>();
+  const restoreFailedSend = (text: string) => {
+    const typed = draftRef.current;
+    const restored = typed.trim() ? `${text}\n\n${typed}` : text;
+    if (restored.length <= MAX_PIPELINE_USER_MESSAGE_LENGTH) {
+      setDraft(restored);
+    } else {
+      setFailedTexts((current) => (current.includes(text) ? current : [...current, text]));
+    }
+  };
+  const recoverFailedText = (text: string) => {
+    if (draftRef.current.trim() || sendPendingRef.current) return;
+    setDraft(text);
+    setFailedTexts((current) => current.filter((entry) => entry !== text));
+  };
 
   // A session waiting on background work stays `running`, but its turn is over:
   // a message goes out as a new turn and there is nothing to steer.
@@ -191,10 +213,9 @@ export function usePipelineMessageComposer({
   };
 
   const queueThenSteer = async (text: string): Promise<void> => {
+    // The box was cleared when the send began. The backend owns the message
+    // once this returns, so whatever happens to the steer it is not put back.
     const queued = await nodeBackend.sendBuildPipelineMessage(pipeline.id, text);
-    // The backend owns the message from here on, so whatever happens to the steer
-    // it must not also stay in the box to be sent again.
-    setDraft("");
     const priorIds = new Set(pipeline.pendingUserMessages?.map((entry) => entry.id));
     const message = queued.pendingUserMessages?.findLast(
       (entry) => entry.text === text && !priorIds.has(entry.id),
@@ -216,8 +237,8 @@ export function usePipelineMessageComposer({
   };
 
   const send = async (): Promise<void> => {
-    const text = draft.trim();
-    if (!text || sendPending || messageBlocked) return;
+    const text = draftRef.current.trim();
+    if (!text || sendPendingRef.current || messageBlocked) return;
     // `/steer` reaches the turn the agent is running now. Queueing it like a
     // message would hold it until the agent goes idle, which in a pipeline is
     // when the stage ends and the work moves on to review.
@@ -227,7 +248,15 @@ export function usePipelineMessageComposer({
       toast.error(SESSION_ACTION_SLASH_COMMANDS["/steer"]!.requiresArguments);
       return;
     }
+    /*
+     * Acknowledged in the frame of the press (FB-8): the box clears at once and
+     * the message shows as sending, so the user can type the next one. A failed
+     * send puts the text back; nothing is ever re-sent by the UI.
+     */
+    sendPendingRef.current = true;
     setSendPending(true);
+    setSendingText(text);
+    setDraft("");
     try {
       if (steer) {
         const result = await nodeBackend.steerBuildPipeline(pipeline.id, command.arguments!.trim());
@@ -243,13 +272,13 @@ export function usePipelineMessageComposer({
       } else {
         replacePipeline(await nodeBackend.sendBuildPipelineMessage(pipeline.id, text));
       }
-      // Cleared only after the backend has durably queued it, so a failed send
-      // leaves the user's text in the box to retry rather than losing it.
-      setDraft("");
     } catch (error) {
+      restoreFailedSend(text);
       toast.error("Failed to send the message", { description: errorText(error) });
     } finally {
+      sendPendingRef.current = false;
       setSendPending(false);
+      setSendingText(undefined);
     }
   };
 
@@ -292,7 +321,10 @@ export function usePipelineMessageComposer({
     draft,
     setDraft,
     sendPending,
+    sendingText,
     messageBlocked,
+    failedTexts,
+    recoverFailedText,
     recoveredTexts: Array.from(
       new Set([
         ...(pipeline.pendingUserSteers ?? []).map((entry) => entry.text),
@@ -373,6 +405,25 @@ export function PipelineMessageComposer({ state }: { state: PipelineComposerStat
 
   return (
     <div className={COMPOSE_COLUMN_CLASS_NAME}>
+      {state.failedTexts.map((text) => (
+        <details key={text} className="mb-2 rounded-lg border border-border bg-input-surface p-3">
+          <summary>Message failed to send</summary>
+          <p className="mt-2 whitespace-pre-wrap break-words select-text">{text}</p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="mt-2"
+            disabled={messageBlocked || sendPending || Boolean(draft.trim())}
+            onClick={() => {
+              state.recoverFailedText(text);
+              inputRef.current?.focus();
+            }}
+          >
+            Load into composer
+          </Button>
+        </details>
+      ))}
       {recoveredTexts.map((text) => (
         <details key={text} className="mb-2 rounded-lg border border-border bg-input-surface p-3">
           <summary>Retained message — check the transcript before sending again</summary>
@@ -386,6 +437,17 @@ export function PipelineMessageComposer({ state }: { state: PipelineComposerStat
         </p>
       )}
       <QueuedPromptStack ref={queueStackRef} queue={queue} onExit={returnFromQueue} />
+      {state.sendingText !== undefined ? (
+        <div
+          role="status"
+          data-testid="pipeline-composer-sending"
+          className="mb-2 flex min-w-0 items-center gap-2 rounded-lg border border-border/70 bg-elevated px-3 py-1.5 text-xs text-muted-foreground"
+        >
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
+          <span className="shrink-0 font-medium text-foreground">Sending…</span>
+          <span className="min-w-0 truncate">{state.sendingText}</span>
+        </div>
+      ) : null}
       <div
         className={`${COMPOSE_FRAME_CLASS_NAME} has-[textarea:focus-visible]:focus-hairline-frame`}
       >

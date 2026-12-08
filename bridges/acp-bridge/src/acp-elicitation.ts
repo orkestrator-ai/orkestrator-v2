@@ -15,7 +15,13 @@
 import { randomBytes } from "node:crypto";
 import { AGENT_INTERACTION_LIMITS } from "@orkestrator/protocol/agent-interactions";
 import { isSupportedMcpForm } from "@orkestrator/protocol/mcp-elicitation-form";
-import { isObject, type AcpProcess, type JsonObject, type SessionState } from "./acp-context.js";
+import {
+  isObject,
+  providerConfig,
+  type AcpProcess,
+  type JsonObject,
+  type SessionState,
+} from "./acp-context.js";
 import { syncPromptTurnClock } from "./acp-prompt-clock.js";
 import { schedulePersist } from "./acp-persist-writer.js";
 import { markSessionChanged } from "./acp-state-revision.js";
@@ -54,7 +60,13 @@ export function parkElicitationCard(
   requestId: number,
   card: ElicitationCard,
   wire: (outcome: ElicitationOutcome) => JsonObject,
-  noticeMethod: string = NOTICE_METHOD.grok,
+  {
+    noticeMethod = NOTICE_METHOD.grok,
+    allowChoices = false,
+  }: {
+    noticeMethod?: string;
+    allowChoices?: boolean;
+  } = {},
 ): void {
   const message = card.message.slice(0, AGENT_INTERACTION_LIMITS.maxTextLength);
   const url = card.mode === "url" ? elicitationWebLink(card.url) : undefined;
@@ -64,7 +76,7 @@ export function parkElicitationCard(
     url !== undefined ||
     (schema !== undefined &&
       Buffer.byteLength(JSON.stringify(schema)) <= AGENT_INTERACTION_LIMITS.maxTextLength &&
-      isSupportedMcpForm(schema));
+      isSupportedMcpForm(schema, { allowChoices }));
   if (!collectable) {
     state.health.recordNotice({
       method: noticeMethod,
@@ -154,6 +166,7 @@ export function parkStandardElicitation(
   child: AcpProcess,
   requestId: number,
   params: JsonObject,
+  providerId = providerConfig.id,
 ): void {
   const cancel = () => child.respond(requestId, { action: "cancel" });
   // Request-scoped (no `sessionId`) elicitations come from this session's own
@@ -195,7 +208,7 @@ export function parkStandardElicitation(
       requestedSchema: params.requestedSchema,
     },
     standardElicitationAnswer,
-    NOTICE_METHOD.standard,
+    { noticeMethod: NOTICE_METHOD.standard, allowChoices: providerId === "antigravity" },
   );
 }
 

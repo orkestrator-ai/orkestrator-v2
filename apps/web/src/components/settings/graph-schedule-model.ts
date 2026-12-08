@@ -1,3 +1,4 @@
+import { isPendingTicketId } from "@/stores/kanbanStore";
 import {
   graphLaunchEnvironmentKey,
   type GraphLaunchOptions,
@@ -127,6 +128,9 @@ export function graphScheduleWithOptions(
  * those defaults cannot fill is reported here rather than at fire time.
  */
 export function graphScheduleProblems(form: GraphScheduleForm): string[] {
+  if (form.draft?.ticketTaskId && isPendingTicketId(form.draft.ticketTaskId)) {
+    return ["Wait for the ticket to finish saving"];
+  }
   if (!form.projectId) return ["Choose a project"];
   if (!form.ref) return ["Choose a template"];
   if (!form.options || !form.draft) return ["The template is still being compiled"];

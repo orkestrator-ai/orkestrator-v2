@@ -248,6 +248,10 @@ jobs:
           ORKESTRATOR_E2E_BROWSER: ${{ matrix.browser }}
         run: mise run test:logged -- --name inspector-transcript-${{ matrix.browser }} -- bunx playwright test --config e2e/playwright.config.ts e2e/InspectorTranscriptHide.spec.ts --workers=1
 
+      - name: Test interaction timing probe fixtures
+        if: ${{ matrix.browser == 'chromium' }}
+        run: mise run test:logged -- --name interaction-probe -- bunx playwright test --config e2e/agent-testing/playwright.interaction-probe.config.ts
+
       - name: Upload browser failure evidence
         if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

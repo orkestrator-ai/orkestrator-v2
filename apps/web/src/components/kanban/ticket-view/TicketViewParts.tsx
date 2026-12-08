@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { openPullRequestUrl, usePullRequestOpener } from "@/lib/pull-request-opener";
 import type { BuildPipeline } from "@/stores/buildPipelineStore";
-import type { KanbanComment, KanbanTask } from "@/stores/kanbanStore";
+import { isPendingCommentId, type KanbanComment, type KanbanTask } from "@/stores/kanbanStore";
 
 /**
  * The comments and activity of a ticket: what people wrote and what its
@@ -33,27 +33,38 @@ export function TicketComments({
         <p className="text-xs text-muted-foreground italic">No comments yet</p>
       ) : (
         <ol className="flex flex-col gap-2">
-          {comments.map((comment) => (
-            <li key={comment.id} className="group/comment rounded-md bg-muted/40 p-2.5 text-sm">
-              <div className="flex items-start justify-between gap-2">
-                <p className="flex-1 whitespace-pre-wrap break-words text-foreground">
-                  {renderText(comment.text)}
-                </p>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-5 w-5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/comment:opacity-100 focus-visible:opacity-100 hover:text-failure"
-                  onClick={() => onDelete(comment.id)}
-                  aria-label="Delete comment"
-                >
-                  <Trash2 className="h-3 w-3" />
-                </Button>
-              </div>
-              <span className="mt-1 block text-[10px] text-muted-foreground">
-                {new Date(comment.createdAt).toLocaleString()}
-              </span>
-            </li>
-          ))}
+          {comments.map((comment) => {
+            // Shown before the backend has saved it: its id is temporary, so
+            // it cannot be deleted yet.
+            const saving = isPendingCommentId(comment.id);
+            return (
+              <li
+                key={comment.id}
+                aria-busy={saving || undefined}
+                className="group/comment rounded-md bg-muted/40 p-2.5 text-sm"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <p className="flex-1 whitespace-pre-wrap break-words text-foreground">
+                    {renderText(comment.text)}
+                  </p>
+                  {saving ? null : (
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-5 w-5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/comment:opacity-100 focus-visible:opacity-100 hover:text-failure"
+                      onClick={() => onDelete(comment.id)}
+                      aria-label="Delete comment"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </Button>
+                  )}
+                </div>
+                <span className="mt-1 block text-[10px] text-muted-foreground">
+                  {saving ? "Saving…" : new Date(comment.createdAt).toLocaleString()}
+                </span>
+              </li>
+            );
+          })}
         </ol>
       )}
       <div className="flex items-center gap-2">

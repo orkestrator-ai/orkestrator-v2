@@ -436,7 +436,8 @@
     "./testing/rich-content-fixtures": "./src/testing/rich-content-fixtures.ts",
     "./testing/artifact-tool-fixtures": "./src/testing/artifact-tool-fixtures.ts",
     "./testing/static-html-fixtures": "./src/testing/static-html-fixtures.ts",
-    "./testing/codex-managed-network-card": "./src/testing/codex-managed-network-card.ts"
+    "./testing/codex-managed-network-card": "./src/testing/codex-managed-network-card.ts",
+    "./testing/antigravity-question-form": "./src/testing/antigravity-question-form.ts"
   },
   "dependencies": {
     "effect": "4.1.5"

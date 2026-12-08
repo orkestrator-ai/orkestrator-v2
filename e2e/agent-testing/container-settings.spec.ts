@@ -4,6 +4,14 @@ import path from "node:path";
 import { promises as fs } from "node:fs";
 import { environmentStateDirectory } from "../../apps/backend/src/core/environments/state-paths";
 import { loadAppWithDevRetry } from "./dev-startup-retry";
+import { containerName, fixtureEnvironment, invoke } from "./container-wiring-support";
+import {
+  dismissUnreadToast,
+  recordToasts,
+  rendererHasRead,
+  unreadToastsShown,
+  type UnreadSnapshot,
+} from "./unread-toast-support";
 
 /**
  * Container lifecycle settings against a real profile started with
@@ -37,7 +45,52 @@ async function login(page: Page, testInfo: TestInfo) {
   );
 }
 
-async function openContainerSettings(page: Page, narrow: boolean) {
+/**
+ * The fixture container's unread state, sampled before a page load, and
+ * whether that load restores it as the selection (the window keeps its
+ * selection in session storage across a reload).
+ */
+type ContainerUnread = { id: string; sampled: UnreadSnapshot; restored: boolean };
+
+async function selectedEnvironmentId(page: Page): Promise<string | null> {
+  return page.evaluate(async () => {
+    const { getWindowScope } = await import(
+      /* @vite-ignore */ "/src/lib/node-scope/app-window-scope.ts" as string
+    );
+    return getWindowScope().selection.get()?.environmentId ?? null;
+  });
+}
+
+/** Samples before a login (`page` null: nothing selected yet) or a reload. */
+async function sampleContainerUnread(page: Page | null, id: string): Promise<ContainerUnread> {
+  return {
+    id,
+    sampled: await invoke<UnreadSnapshot>("get_environment", { environmentId: id }),
+    restored: page !== null && (await selectedEnvironmentId(page)) === id,
+  };
+}
+
+/**
+ * Dismisses the fixture container's unread toast, which spans the top of a
+ * narrow window over "Open projects and environments" (to-do 8348, retired).
+ * `shownBefore` is 0 for the activation a page load restored.
+ */
+async function dismissContainerToast(page: Page, unread: ContainerUnread, shownBefore: number) {
+  const toast = await dismissUnreadToast(page, containerName, {
+    activationIsRead: () => rendererHasRead(page, unread.id, unread.sampled.unreadRevision ?? 0),
+    shownBefore,
+  });
+  test.info().annotations.push({
+    type: "unread-toast",
+    description: `${containerName}: unread ${unread.sampled.hasUnreadWork === true}, restored ${unread.restored}, toasts shown ${toast.shown}, clicked away ${toast.clicked}`,
+  });
+}
+
+/**
+ * `unread.restored` applies to the first call after its load only; the
+ * caller samples again before the next one.
+ */
+async function openContainerSettings(page: Page, narrow: boolean, unread: ContainerUnread) {
   const projects = page.getByRole("button", {
     name: "Open projects and environments",
     exact: true,
@@ -45,6 +98,8 @@ async function openContainerSettings(page: Page, narrow: boolean) {
   const drawer = page.getByRole("dialog", { name: "Projects and environments", exact: true });
   if (narrow) {
     await expect(drawer.or(projects)).toBeVisible({ timeout: 30_000 });
+    // A reload that restores the container's selection activates it again.
+    if (unread.restored) await dismissContainerToast(page, unread, 0);
     if (!(await drawer.isVisible())) await projects.click();
     await expect(drawer).toBeVisible();
   }
@@ -52,13 +107,17 @@ async function openContainerSettings(page: Page, narrow: boolean) {
   const collapse = page.getByRole("button", { name: /^Collapse project / }).first();
   await expect(expand.or(collapse)).toBeVisible({ timeout: 30_000 });
   if (await expand.isVisible()) await expand.click();
-  const item = page.getByText("fixture-container", { exact: true }).first();
+  const item = page.getByText(containerName, { exact: true }).first();
   await expect(item).toBeVisible({ timeout: 15_000 });
   if (narrow) {
     // Narrow layouts: select the environment (the drawer closes), then open
     // its settings from the bottom bar of the reopened drawer.
+    // Selecting it activates it, unless it is already the selection.
+    const activates = (await selectedEnvironmentId(page)) !== unread.id;
+    const shownBefore = await unreadToastsShown(page, containerName);
     await item.click();
     await expect(drawer).toBeHidden();
+    if (activates) await dismissContainerToast(page, unread, shownBefore);
     await projects.click();
     await drawer.getByRole("button", { name: "Environment settings", exact: true }).click();
     return;
@@ -91,10 +150,13 @@ for (const viewport of [
   }, testInfo) => {
     expect(profileStatus().status).toBe("ready");
     await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    const { id: containerId } = await fixtureEnvironment(containerName);
+    await recordToasts(page.context());
+    let unread = await sampleContainerUnread(null, containerId);
     await login(page, testInfo);
 
     for (const pass of ["first", "after reload"]) {
-      await openContainerSettings(page, viewport.name === "narrow");
+      await openContainerSettings(page, viewport.name === "narrow", unread);
       const narrow = viewport.name === "narrow";
       await openSection(page, "Container", narrow);
       await expect(page.getByText("Rebuild container", { exact: true })).toBeVisible({
@@ -124,7 +186,10 @@ for (const viewport of [
         timeout: 30_000,
       });
       await page.getByRole("button", { name: "Close" }).click();
-      if (pass === "first") await page.reload({ waitUntil: "domcontentloaded" });
+      if (pass === "first") {
+        unread = await sampleContainerUnread(page, containerId);
+        await page.reload({ waitUntil: "domcontentloaded" });
+      }
     }
   });
 }
@@ -141,6 +206,8 @@ test("Docker fixture withheld login summary survives switching away and reload",
     browserUrl: string;
     testProject: string;
   };
+  await recordToasts(page.context());
+  let unread = await sampleContainerUnread(null, (await fixtureEnvironment(containerName)).id);
   await login(page, testInfo);
   const invoke = async <T>(command: string, args: Record<string, unknown> = {}): Promise<T> => {
     const response = await page.request.post(
@@ -177,7 +244,8 @@ test("Docker fixture withheld login summary survives switching away and reload",
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 860 });
       for (const pass of ["first", "reload"]) {
-        await openContainerSettings(page, width === 390);
+        await openContainerSettings(page, width === 390, unread);
+        unread = { ...unread, restored: false };
         await openSection(page, "Container", width === 390);
         await expect(
           page.getByText(/Login withheld\. Sign in to Grok Build on the host/),
@@ -188,6 +256,7 @@ test("Docker fixture withheld login summary survives switching away and reload",
           // The inputs view is unmounted while another environment is active.
           const item = page.getByText("fixture-local", { exact: true }).first();
           if (await item.isVisible()) await item.click();
+          unread = await sampleContainerUnread(page, unread.id);
           await page.reload({ waitUntil: "domcontentloaded" });
         }
       }

@@ -1998,6 +1998,25 @@ This project uses **shadcn/ui** components. When adding new UI:
 3. Follow existing patterns in the codebase
 4. Use Tailwind CSS v4 for styling
 
+### Loading states
+
+While a view waits for data, show, in this order of preference:
+
+1. **The last known content**, kept until the read replaces it (the Kanban
+   board's cached cards). If the read fails, keep it and say it may be out of
+   date.
+2. **A skeleton shaped like the content** (`components/ui/skeleton.tsx`),
+   sized like what replaces it so nothing jumps. Label the region
+   (`role="status"` and an `aria-label`), not each block.
+3. **A spinner or progress label only for an action in progress**, and only
+   once it has lasted past a short delay: `useDelayedFlag(active, { delayMs,
+   minVisibleMs })` (`hooks/useDelayedFlag.ts`) keeps a fast action from
+   flashing it and a shown one from vanishing after one frame.
+
+Never show a view's "nothing here" state ("No projects yet", "Drop tasks
+here") until a load has answered with nothing: a store's first state is
+"not loaded", not "empty".
+
 ## State Management
 
 - **Zustand** for global state (`apps/web/src/stores/`)

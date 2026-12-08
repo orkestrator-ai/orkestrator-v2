@@ -987,24 +987,17 @@ body[data-orkestrator-dev-profile]::before {
  * The ring around a working environment's dot: a sweep from a light head through
  * grey to nothing, painted through a ring-shaped mask so the dot inside is left
  * alone. A circle turns as a whole, which the compositor runs without repainting,
- * and carries a small rounded head. A square cannot turn, so a container's sweep
- * animates the gradient's angle instead. The shape comes from the marker.
+ * and carries a small rounded head. A square cannot turn, so a container's ring
+ * stays still and clips a larger square of the same gradient that turns inside
+ * it: rotating a conic gradient about its centre is the same picture as moving
+ * its start angle, and a transform needs no repaint per frame. The turning layer
+ * is twice the ring's width, which covers the frame at every angle for any ring
+ * up to about 1.7 times as tall as it is wide (the marker is square and a tab's
+ * outline is wide). The shape comes from the marker.
  */
-@property --environment-working-angle {
-  syntax: "<angle>";
-  inherits: true;
-  initial-value: 0deg;
-}
-
 @keyframes environment-working-turn {
   to {
     transform: rotate(360deg);
-  }
-}
-
-@keyframes environment-working-sweep {
-  to {
-    --environment-working-angle: 360deg;
   }
 }
 
@@ -1028,7 +1021,6 @@ body[data-orkestrator-dev-profile]::before {
   inset: 0;
   border-radius: inherit;
   background: conic-gradient(
-    from var(--environment-working-angle),
     rgb(255 255 255 / 0) 40deg,
     var(--environment-working-tail) 140deg,
     var(--environment-working-body) 260deg,
@@ -1062,26 +1054,42 @@ body[data-orkestrator-dev-profile]::before {
   background: var(--environment-working-head);
 }
 
+/* The ring is the frame: its rounded corners clip the outer edge, the mask cuts the hole. */
 [data-shape="square"] > .environment-working-spinner {
-  animation: environment-working-sweep 1.2s linear infinite;
-}
-
-[data-shape="square"] > .environment-working-spinner::before {
+  overflow: hidden;
   padding: var(--environment-working-stroke);
   mask:
     linear-gradient(#000 0 0) content-box exclude,
     linear-gradient(#000 0 0);
 }
 
+[data-shape="square"] > .environment-working-spinner::before {
+  inset: auto;
+  top: 50%;
+  left: 50%;
+  width: 200%;
+  aspect-ratio: 1;
+  border-radius: 0;
+  translate: -50% -50%;
+  animation: environment-working-turn 1.2s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  [data-shape] > .environment-working-spinner {
+  [data-shape] > .environment-working-spinner,
+  [data-shape] > .environment-working-spinner::before {
     animation: none;
   }
 }
 
 @media (forced-colors: active) {
-  [data-shape] > .environment-working-spinner {
+  [data-shape] > .environment-working-spinner,
+  [data-shape] > .environment-working-spinner::before {
     animation: none;
+  }
+
+  [data-shape="square"] > .environment-working-spinner {
+    padding: 0;
+    mask: none;
   }
 
   [data-shape] > .environment-working-spinner::before,

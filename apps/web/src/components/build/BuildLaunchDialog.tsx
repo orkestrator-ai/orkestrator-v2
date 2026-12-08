@@ -45,7 +45,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { useDockerAvailability } from "@/contexts/DockerAvailabilityContext";
+import { useDockerNotReadyState } from "@/contexts/DockerAvailabilityContext";
+import {
+  useStartupActionsAllowed,
+  warnStartupActionsBlocked,
+} from "@/contexts/StartupStatusContext";
+import { dockerNotReadyState, dockerReadinessHint } from "@/lib/docker-readiness";
 import {
   mergeReorderedFavoriteModels,
   useAgentModelFavorites,
@@ -847,7 +852,8 @@ export function BuildLaunchDialog({
     () => enabledAgentPlatforms.filter(isPipelineQualifiedAgent),
     [enabledAgentPlatforms],
   );
-  const ownDockerAvailable = useDockerAvailability();
+  const ownDockerState = useDockerNotReadyState();
+  const startupActionsAllowed = useStartupActionsAllowed();
   const models = useMemo(() => flatCatalog(catalog, enabledPlatforms), [catalog, enabledPlatforms]);
   const pickerFavorites = useMemo(
     () => favorites.filter((favorite) => enabledPlatforms.includes(favorite.platform)),
@@ -880,10 +886,12 @@ export function BuildLaunchDialog({
     Boolean(machineChoice) && (networkPreference.pending || networkPreference.error);
   // Docker and the local checkout belong to the machine the build runs on.
   const remoteDocker = useMachineDockerAvailability(machineChoice?.machine, Boolean(machineChoice));
-  // Until the other machine answers, Container is neither offered nor
-  // switched away from: the answer is unknown, not "no".
-  const dockerChecking = Boolean(machineChoice) && remoteDocker === null;
-  const dockerAvailable = machineChoice ? remoteDocker === true : ownDockerAvailable;
+  const dockerState = machineChoice ? dockerNotReadyState(remoteDocker) : ownDockerState;
+  const dockerAvailable = dockerState === null;
+  const dockerHint = dockerReadinessHint(
+    dockerState,
+    "Containers unavailable while Docker stopped",
+  );
   // A matching repository does not imply a checkout: the other machine's
   // project may be remote-only.
   const localEnvironmentAvailable = machineChoice
@@ -992,11 +1000,11 @@ export function BuildLaunchDialog({
       setNetworkTouched(false);
       setPickedMachineKey(null);
       setEnvironmentType(() => {
-        if (defaultEnvironmentType === "containerized" && !dockerAvailable) {
+        if (defaultEnvironmentType === "containerized" && ownDockerState === "unavailable") {
           return localEnvironmentAvailable ? "local" : "containerized";
         }
         if (defaultEnvironmentType === "local" && !localEnvironmentAvailable) {
-          return dockerAvailable ? "containerized" : "local";
+          return ownDockerState === null ? "containerized" : "local";
         }
         return defaultEnvironmentType;
       });
@@ -1058,7 +1066,7 @@ export function BuildLaunchDialog({
     defaultAgent,
     defaultEnvironmentType,
     deliveryPolicy,
-    dockerAvailable,
+    ownDockerState,
     localEnvironmentAvailable,
     open,
     preferredModels,
@@ -1069,10 +1077,9 @@ export function BuildLaunchDialog({
   ]);
 
   // Switch to the only available environment type. Converges in one pass.
-  // A pending Docker check on another machine is not a reason to switch.
+  // A confirmed outage can fall back to the checkout.
   if (
-    !dockerAvailable &&
-    !dockerChecking &&
+    dockerState === "unavailable" &&
     localEnvironmentAvailable &&
     environmentType === "containerized"
   ) {
@@ -1168,6 +1175,10 @@ export function BuildLaunchDialog({
           onSubmit={(event) => {
             event.preventDefault();
             if (busy || instructionsTooLong || lensError) return;
+            if (environmentType === "local" && !machineChoice && !startupActionsAllowed) {
+              warnStartupActionsBlocked();
+              return;
+            }
             // Covers a pending check too: `dockerAvailable` is false until the
             // picked machine says Docker runs there.
             if (
@@ -1325,9 +1336,9 @@ export function BuildLaunchDialog({
                         <span className="mt-1 text-[11px] leading-snug text-zinc-500">
                           {disabled
                             ? option.value === "containerized"
-                              ? dockerChecking
-                                ? `Checking Docker on ${machineChoice?.name ?? "that machine"}…`
-                                : "Containers unavailable while Docker stopped"
+                              ? dockerState === "pending" && machineChoice
+                                ? `Checking Docker on ${machineChoice.name}…`
+                                : dockerHint
                               : machineChoice
                                 ? `No project checkout on ${machineChoice.name}`
                                 : "Unavailable without a local project checkout"

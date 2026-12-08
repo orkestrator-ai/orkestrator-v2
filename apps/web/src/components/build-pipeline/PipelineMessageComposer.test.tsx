@@ -4,7 +4,7 @@
  * off, it waits in the queue with a Steer button, as on a native agent tab.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { BuildPipeline } from "@/stores/buildPipelineStore";
 import { configStore } from "@/stores/configStore";
 import { mockToastError, mockToastInfo, mockToastSuccess } from "../../../../../tests/mocks/sonner";
@@ -22,6 +22,7 @@ import {
   pipelineStore,
   renderInBuildChat,
 } from "./build-chat-tab-test-support";
+import { MAX_PIPELINE_USER_MESSAGE_LENGTH } from "@orkestrator/protocol/build-pipeline";
 import { newReviewValidationRun } from "@orkestrator/protocol/review-workflow";
 import { queuedSteerNotice } from "./PipelineMessageComposer";
 
@@ -220,6 +221,125 @@ describe("Auto-steer on", () => {
     );
     expect(steerQueuedMock).not.toHaveBeenCalled();
     expect(box.value).toBe("use the helper");
+  });
+
+  describe("acknowledged at once (FB-8)", () => {
+    test("clears the box with a sending chip and keeps text typed before the acknowledgement", async () => {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      sendMessageMock.mockImplementationOnce(async (pipelineId: string, text: string) => {
+        await held;
+        return {
+          ...pipelineStore().getState().pipelines.get(pipelineId)!,
+          pendingUserMessages: [{ id: "queued-1", text, createdAt: "2026-07-29T00:02:00.000Z" }],
+          backendRevision: 12,
+        };
+      });
+      const box = renderComposer(betweenTurns);
+
+      sendText(box, "first message");
+      // Before the backend answers: the box is free and the message shows as sending.
+      expect(box.value).toBe("");
+      const chip = screen.getByTestId("pipeline-composer-sending");
+      expect(chip.textContent).toContain("Sending…");
+      expect(chip.textContent).toContain("first message");
+      expect(box.disabled).toBe(false);
+
+      fireEvent.change(box, { target: { value: "second thought" } });
+      release();
+      await waitFor(() =>
+        expect(screen.queryByTestId("pipeline-composer-sending") === null).toBe(true),
+      );
+      expect(box.value).toBe("second thought");
+      expect(sendMessageMock).toHaveBeenCalledTimes(1);
+    });
+
+    test("a failed send restores its text ahead of anything typed meanwhile and sends nothing again", async () => {
+      let fail!: (error: Error) => void;
+      const held = new Promise<never>((_, reject) => {
+        fail = reject;
+      });
+      sendMessageMock.mockImplementationOnce(() => held);
+      const box = renderComposer(betweenTurns);
+
+      sendText(box, "first message");
+      expect(box.value).toBe("");
+      fireEvent.change(box, { target: { value: "typed meanwhile" } });
+      fail(new Error("queue full"));
+
+      await waitFor(() =>
+        expect(mockToastError).toHaveBeenCalledWith("Failed to send the message", {
+          description: "queue full",
+        }),
+      );
+      expect(box.value).toBe("first message\n\ntyped meanwhile");
+      expect(screen.queryByTestId("pipeline-composer-sending") === null).toBe(true);
+      expect(sendMessageMock).toHaveBeenCalledTimes(1);
+    });
+
+    test("keeps an oversized combined recovery as two independently sendable drafts", async () => {
+      const first = "x".repeat(MAX_PIPELINE_USER_MESSAGE_LENGTH);
+      const next = "Second message";
+      const pending = Promise.withResolvers<never>();
+      sendMessageMock.mockImplementationOnce(() => pending.promise);
+      const box = renderComposer(betweenTurns);
+
+      sendText(box, first);
+      fireEvent.change(box, { target: { value: next } });
+      await act(async () => pending.reject(new Error("queue full")));
+
+      expect(box.value).toBe(next);
+      fireEvent.click(screen.getByText("Message failed to send"));
+      expect(screen.getByText(first)).toBeTruthy();
+      const load = screen.getByRole<HTMLButtonElement>("button", { name: "Load into composer" });
+      expect(load.disabled).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+      await waitFor(() => expect(load.disabled).toBe(false));
+      fireEvent.click(load);
+      expect(box.value).toBe(first);
+      expect(document.activeElement).toBe(box);
+      expect(screen.queryByText("Message failed to send") === null).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+      expect(sendMessageMock.mock.calls.map(([, text]) => text)).toEqual([first, next, first]);
+    });
+
+    test("keeps edits made while the active turn's message is queued and steered", async () => {
+      const queueAnswer = Promise.withResolvers<void>();
+      const steerAnswer = Promise.withResolvers<void>();
+      sendMessageMock.mockImplementationOnce(async () => {
+        await queueAnswer.promise;
+        return { ...running, backendRevision: 40, pendingUserMessages: [queuedMessage] };
+      });
+      steerQueuedMock.mockImplementationOnce(async () => {
+        await steerAnswer.promise;
+        return { delivery: "steered" as const, pipeline: { ...running, backendRevision: 41 } };
+      });
+      const box = renderComposer();
+
+      sendText(box, queuedMessage.text);
+      fireEvent.change(box, { target: { value: "Typed while queuing" } });
+      await act(async () => queueAnswer.resolve());
+      expect(steerQueuedMock).toHaveBeenCalledWith(running.id, queuedMessage.id);
+      expect(box.value).toBe("Typed while queuing");
+      expect(screen.getByTestId("pipeline-composer-sending")).toBeTruthy();
+
+      fireEvent.change(box, { target: { value: "Edited while steering" } });
+      await act(async () => steerAnswer.resolve());
+      expect(box.value).toBe("Edited while steering");
+      expect(sendMessageMock).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId("pipeline-composer-sending") === null).toBe(true);
+    });
+
+    test("a failed send into an empty box restores the text alone", async () => {
+      sendMessageMock.mockRejectedValueOnce(new Error("offline"));
+      const box = renderComposer(betweenTurns);
+
+      sendText(box, "first message");
+      await waitFor(() => expect(box.value).toBe("first message"));
+      expect(sendMessageMock).toHaveBeenCalledTimes(1);
+    });
   });
 
   test("only queues when no turn is running", async () => {

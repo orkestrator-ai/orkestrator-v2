@@ -560,6 +560,27 @@ describe("scripts/test-all.ts", () => {
     expect(rootArgs.some((argument) => argument.startsWith("--path-ignore-patterns"))).toBe(false);
   });
 
+  test("review validation gives each root run its own JUnit report", () => {
+    const directory = path.resolve("/tmp/validation-01.reports");
+    const groups = buildConcurrentGroups(8, false, undefined, "default", undefined, false, {
+      ORKESTRATOR_TEST_REPORT_DIR: directory,
+    });
+    const outfiles = groups
+      .flatMap((group) => group.args)
+      .filter((argument) => argument.startsWith("--reporter-outfile="));
+    expect(outfiles.length).toBeGreaterThan(0);
+    expect(new Set(outfiles).size).toBe(outfiles.length);
+    for (const outfile of outfiles) {
+      expect(path.dirname(outfile.slice("--reporter-outfile=".length))).toBe(directory);
+    }
+    // Outside review validation nothing changes.
+    expect(
+      buildConcurrentGroups(8)
+        .flatMap((group) => group.args)
+        .some((argument) => argument.startsWith("--reporter")),
+    ).toBe(false);
+  });
+
   test("the full tier runs every root test", () => {
     const rootArgs = buildConcurrentGroups(8, false, undefined, "all").find(
       (group) => group.name === ROOT,

@@ -1,6 +1,6 @@
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { act, cleanup } from "@testing-library/react";
+import { act, cleanup, waitFor } from "@testing-library/react";
 import { renderHookInAppCommandScope } from "@/test/render-in-node-scope";
 import { environmentStore, filesPanelStore, projectStore, uiStore } from "@/stores";
 import type { Environment, Project } from "@/types";
@@ -650,32 +650,51 @@ describe("useFilesPanel optimistic revert and delete (ui-performance 2006, FB-10
     });
   });
 
-  test("a stale projection cannot release a reverted row before the fenced refresh", async () => {
-    const projections = appCommandStore(changeProjectionStore).getState();
-    projections.applyProjection(environmentProjectionFixture("environment-1"));
-    let finish!: (result: ChangesRefreshResult) => void;
-    refreshChangesMock.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
-    const { result } = renderHookInAppCommandScope(() => useFilesPanel());
-    await act(async () => result.current.revertFile("src/app.ts"));
-    act(() =>
-      projections.applyProjection(
-        environmentProjectionFixture("environment-1", {
-          revision: 2,
-          observationState: "stale",
+  test.each([false, true])(
+    "keeps a reverted row hidden through stale scans (switch away: %s)",
+    async (switchAway) => {
+      const projections = appCommandStore(changeProjectionStore).getState();
+      projections.applyProjection(environmentProjectionFixture("environment-1"));
+      let finish!: (result: ChangesRefreshResult) => void;
+      refreshChangesMock.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+      const { result } = renderHookInAppCommandScope(() => useFilesPanel());
+      let finishRevert!: () => void;
+      revertLocalFileMock.mockImplementationOnce(
+        () => new Promise((resolve) => (finishRevert = resolve)),
+      );
+      let reverting!: Promise<void>;
+      act(() => {
+        reverting = result.current.revertFile("src/a.ts");
+      });
+      await waitFor(() => expect(revertLocalFileMock).toHaveBeenCalled());
+      if (switchAway) act(() => appCommandStore(uiStore).setState({ selectedEnvironmentId: null }));
+      await act(async () => {
+        finishRevert();
+        await reverting;
+      });
+      act(() =>
+        projections.applyProjection(
+          environmentProjectionFixture("environment-1", {
+            revision: 2,
+            observationState: "stale",
+          }),
+        ),
+      );
+      expect(removedNow()).toEqual([{ paths: ["src/a.ts"], fromTree: false }]);
+      await act(async () =>
+        finish({
+          kind: "settled",
+          token: "post-revert",
+          requiredObservationEpoch: 3,
+          projection: environmentProjectionFixture("environment-1", {
+            revision: 3,
+            filePage: null,
+          }),
         }),
-      ),
-    );
-    expect(removedNow()).toEqual([{ paths: ["src/app.ts"], fromTree: false }]);
-    await act(async () =>
-      finish({
-        kind: "settled",
-        token: "post-revert",
-        requiredObservationEpoch: 3,
-        projection: environmentProjectionFixture("environment-1", { revision: 3 }),
-      }),
-    );
-    expect(removedNow()).toEqual([]);
-  });
+      );
+      expect(removedNow()).toEqual([]);
+    },
+  );
 
   test("a deleted row leaves the tree and changes at once and is released once refreshed", async () => {
     let resolveDelete!: () => void;

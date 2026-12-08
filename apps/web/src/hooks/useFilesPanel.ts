@@ -811,22 +811,18 @@ export function useFilesPanel() {
 
   const refreshAllFilesData = useCallback(
     async (removal?: number) => {
-      if (activeSnapshotKeyRef.current !== environmentSnapshotKey) {
-        if (removal !== undefined) filesPanel.getState().releaseOptimisticRemoval(removal);
-        return;
-      }
       // First drain snapshot requests that could predate the mutation.
-      noteFilesActivity();
-      await Promise.all([loadChanges(true), loadFileTree(true)]);
-      if (activeSnapshotKeyRef.current !== environmentSnapshotKey) {
-        if (removal !== undefined) filesPanel.getState().releaseOptimisticRemoval(removal);
-        return;
+      if (activeSnapshotKeyRef.current === environmentSnapshotKey) {
+        noteFilesActivity();
+        await Promise.all([loadChanges(true), loadFileTree(true)]);
       }
+      const active = activeSnapshotKeyRef.current === environmentSnapshotKey;
+      if (!active && removal === undefined) return;
 
-      // The backend fences this refresh against scans started before the request.
-      // Arbitrary projection events, including failed scans, cannot release a row.
+      // A fenced observation can settle a removal even after switching away.
+      // Arbitrary projection events, including failed scans, cannot release it.
       const observation = refreshChangeProjection(false);
-      await Promise.all([loadChanges(true), loadFileTree(true), reloadFolders()]);
+      if (active) await Promise.all([loadChanges(true), loadFileTree(true), reloadFolders()]);
       if (removal === undefined) return;
       const release = () => filesPanel.getState().releaseOptimisticRemoval(removal);
       if (!changeResourceKey) {

@@ -146,8 +146,9 @@ Review preparation runs `mise run test`.
 - **FB-10a.** Switches and selects save independently of text and slider input.
   Terminal font family and agent defaults save immediately. A failed
   self-improvement write reveals the latest polled settings.
-- **FB-10b.** Pending reviewer and label edits overlay detail reads. A write
-  response reconciles the entries it changed.
+- **FB-10b.** Pending reviewer and label edits overlay detail reads.
+  Overlapping writes reconcile the entries they changed. An isolated label
+  response can also report changes made by other GitHub users.
 - **FB-10c.** A settled post-mutation refresh releases an optimistic removal.
   If the refresh does not settle, the existing timeout releases it.
 - **FB-10e, FB-10g** as listed under Work.

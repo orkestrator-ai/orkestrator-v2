@@ -94,6 +94,8 @@ function answer(
   overrides: {
     sync?: (args: Record<string, unknown>) => FileSyncResults;
     nodes?: ReturnType<typeof node>[];
+    compare?: (args: Record<string, unknown>) => FileSyncComparisons;
+    preview?: (args: Record<string, unknown>) => Promise<unknown>;
   } = {},
 ) {
   const calls: Array<{ command: string; args: Record<string, unknown> }> = [];
@@ -105,12 +107,21 @@ function answer(
       case "get_file_sync_machines":
         return MACHINES;
       case "compare_file_across_machines":
-        return {
-          sourceFingerprint: "src",
-          comparisons: (args.nodeIds as string[]).map((nodeId) => COMPARISONS[nodeId]),
-        };
+        return (
+          overrides.compare?.(args) ?? {
+            sourceFingerprint: "src",
+            comparisons: (args.nodeIds as string[]).map((nodeId) => COMPARISONS[nodeId]),
+          }
+        );
       case "read_file_sync_diff":
-        return { nodeId: args.nodeId, path: ".env", target: "OLD=1\n", source: "NEW=1\n" };
+        return (
+          overrides.preview?.(args) ?? {
+            nodeId: args.nodeId,
+            path: ".env",
+            target: "OLD=1\n",
+            source: "NEW=1\n",
+          }
+        );
       case "sync_file_to_machines":
         return overrides.sync?.(args) ?? { results: [] };
       default:
@@ -270,5 +281,131 @@ describe("Sync across machines…", () => {
         screen.getByRole("button", { name: "Show the differences on Build box: +2 −1" }),
       ).toBeTruthy(),
     );
+    fireEvent.click(screen.getByRole("button", { name: "Sync" }));
+    const retryConfirmation = await screen.findByTestId("file-sync-confirm");
+    expect(retryConfirmation.textContent).not.toContain("create the file");
+    fireEvent.click(within(retryConfirmation).getByRole("button", { name: "OK" }));
+    await waitFor(() =>
+      expect(calls.filter((call) => call.command === "sync_file_to_machines")).toHaveLength(2),
+    );
+    expect(
+      calls.filter((call) => call.command === "sync_file_to_machines")[1]?.args.targets,
+    ).toEqual([{ nodeId: "bk_a", fingerprint: "fa" }]);
+  });
+
+  test("keeps failed comparisons visible after another machine writes", async () => {
+    answer({
+      compare: ({ nodeIds }) => ({
+        sourceFingerprint: "src",
+        comparisons: (nodeIds as string[]).map((id) =>
+          id === "bk_a"
+            ? COMPARISONS[id]!
+            : { nodeId: id, status: "error", error: "The machine did not answer." },
+        ),
+      }),
+      sync: () => ({ results: [{ nodeId: "bk_a", outcome: "written" }] }),
+    });
+    renderTree();
+    await waitFor(() => expect(portalStore.store.getState().nodes.length).toBe(2));
+    await openDialog();
+    tick("Build box");
+    tick("Laptop");
+    await screen.findByText("The machine did not answer.");
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Sync" }).hasAttribute("disabled")).toBe(false),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Sync" }));
+    fireEvent.click(
+      within(await screen.findByTestId("file-sync-confirm")).getByRole("button", { name: "OK" }),
+    );
+    expect(await screen.findByText(/Failed: The machine did not answer/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Compare again" })).toBeTruthy();
+  });
+
+  test("re-compares when ticked rows describe different source versions", async () => {
+    let compareCount = 0;
+    const calls = answer({
+      compare: ({ nodeIds }) => ({
+        sourceFingerprint: ++compareCount === 1 ? "old" : "new",
+        comparisons: (nodeIds as string[]).map((id) => COMPARISONS[id]!),
+      }),
+    });
+    renderTree();
+    await waitFor(() => expect(portalStore.store.getState().nodes.length).toBe(2));
+    await openDialog();
+    tick("Build box");
+    await screen.findByText("+2");
+    tick("Laptop");
+    await screen.findByText("New file (+3)");
+    fireEvent.click(screen.getByRole("button", { name: "Sync" }));
+    expect(await screen.findByText(/file changed while the machines were compared/)).toBeTruthy();
+    expect(screen.queryByTestId("file-sync-confirm")).toBeNull();
+    expect(
+      calls.filter((call) => call.command === "compare_file_across_machines").at(-1)?.args.nodeIds,
+    ).toEqual(["bk_a", "bk_b"]);
+  });
+
+  test("includes Same rows for destination revalidation", async () => {
+    const calls = answer({
+      compare: ({ nodeIds }) => ({
+        sourceFingerprint: "src",
+        comparisons: (nodeIds as string[]).map((id) =>
+          id === "bk_a" ? COMPARISONS[id]! : { nodeId: id, status: "same", fingerprint: "same" },
+        ),
+      }),
+      sync: () => ({
+        results: [
+          { nodeId: "bk_a", outcome: "written" },
+          { nodeId: "bk_b", outcome: "changed" },
+        ],
+      }),
+    });
+    renderTree();
+    await waitFor(() => expect(portalStore.store.getState().nodes.length).toBe(2));
+    await openDialog();
+    tick("Build box");
+    tick("Laptop");
+    await screen.findByText("Same");
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Sync" }).hasAttribute("disabled")).toBe(false),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Sync" }));
+    fireEvent.click(
+      within(await screen.findByTestId("file-sync-confirm")).getByRole("button", { name: "OK" }),
+    );
+    await screen.findByText("Changed since it was compared; not overwritten");
+    expect(calls.find((call) => call.command === "sync_file_to_machines")?.args.targets).toEqual([
+      { nodeId: "bk_a", fingerprint: "fa" },
+      { nodeId: "bk_b", fingerprint: "same" },
+    ]);
+  });
+
+  test("ignores a previous preview response after reopening the same machine", async () => {
+    const replies: Array<(answer: unknown) => void> = [];
+    const calls = answer({ preview: () => new Promise((resolve) => replies.push(resolve)) });
+    renderTree();
+    await waitFor(() => expect(portalStore.store.getState().nodes.length).toBe(2));
+    await openDialog();
+    tick("Build box");
+    const open = await screen.findByRole("button", {
+      name: "Show the differences on Build box: +2 −1",
+    });
+    fireEvent.click(open);
+    const loading = await screen.findByRole("status", { name: "Loading the comparison" });
+    const previewDialog = loading.closest('[role="dialog"]') as HTMLElement;
+    fireEvent.click(within(previewDialog).getByRole("button", { name: "Close" }));
+    fireEvent.click(open);
+    expect(replies).toHaveLength(2);
+    expect(
+      calls.filter((call) => call.command === "read_file_sync_diff").at(-1)?.args,
+    ).toMatchObject({ sourceFingerprint: "src", targetFingerprint: "fa" });
+    await act(async () =>
+      replies[1]!({ nodeId: "bk_a", path: ".env", target: "new response", source: "source" }),
+    );
+    const preview = await screen.findByTestId("file-sync-diff-preview");
+    await act(async () =>
+      replies[0]!({ nodeId: "bk_a", path: ".env", target: "old response", source: "source" }),
+    );
+    expect(preview.textContent).toContain("new response");
   });
 });

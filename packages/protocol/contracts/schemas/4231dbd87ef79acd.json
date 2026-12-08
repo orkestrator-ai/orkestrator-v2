@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:d88eda3826b6cbc34e5ecf67b00e48aea79ee9392f724dd0a7d6312bc20e7361",
+  "digest": "sha256:4231dbd87ef79acd9d131c4dcab74ebbab56ad5eeaeab79b60b00a20ca459ba9",
   "document": {
     "definitions": {},
     "dialect": "draft-2020-12",
@@ -9,7 +9,9 @@
       "properties": {
         "nodeId": {},
         "path": {},
-        "source": {}
+        "source": {},
+        "sourceFingerprint": {},
+        "targetFingerprint": {}
       },
       "type": "object"
     }

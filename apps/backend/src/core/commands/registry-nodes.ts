@@ -492,6 +492,7 @@ export function registerNodeCommands(register: CommandRegistrar): void {
       size: safeInteger(args.size, "size"),
       sha256: String(args.sha256),
       overwrite: args.overwrite === true,
+      executable: args.executable === true,
       ...(args.expectedSha256 === null
         ? { expectedSha256: null }
         : args.expectedSha256 !== undefined
@@ -634,10 +635,20 @@ export function registerNodeCommands(register: CommandRegistrar): void {
 
   register(readFileSyncDiffCommand, async (args, context) => {
     if (typeof args.nodeId !== "string" || !args.nodeId) throw new Error("Expected nodeId.");
+    if (
+      typeof args.sourceFingerprint !== "string" ||
+      args.sourceFingerprint.length > 128 ||
+      typeof args.targetFingerprint !== "string" ||
+      args.targetFingerprint.length > 128
+    ) {
+      throw new Error("Compare the machine before opening its preview.");
+    }
     return coordination(context).fileSync.diff(
       parseFileSyncSource(args.source),
       parseFileSyncPath(args.path),
       args.nodeId,
+      args.sourceFingerprint,
+      args.targetFingerprint,
     );
   });
 

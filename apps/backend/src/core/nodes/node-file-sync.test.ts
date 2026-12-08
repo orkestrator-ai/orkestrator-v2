@@ -1,11 +1,19 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { nodeFilesApi } from "@orkestrator/protocol/contract/domains/node-files";
-import { FILE_SYNC_ABSENT_FINGERPRINT } from "@orkestrator/protocol/file-sync";
 import type { NodeSummariesResult } from "@orkestrator/protocol/node-summaries";
 
 import {
@@ -14,8 +22,22 @@ import {
   parseFileSyncSource,
   parseFileSyncTargets,
 } from "./node-file-sync.js";
-import { NodeFileTransfer } from "./node-file-transfer.js";
-import { NodeFiles, type NodeFileScope } from "./node-files.js";
+import { NodeFileTransfer, nodeFilesOverInvoker } from "./node-file-transfer.js";
+import { NodeFiles } from "./node-files.js";
+import { createCommandRegistry } from "../commands/registry.js";
+import { CONTAINER_SAFE_BASE64_READER } from "../containers/scripts.js";
+
+const commands = createCommandRegistry();
+
+function registryFiles(files: NodeFiles) {
+  const context = { nodeCoordination: { files } } as Parameters<
+    NonNullable<ReturnType<typeof commands.get>>
+  >[1];
+  return nodeFilesOverInvoker(
+    async <T>(command: string, args: Record<string, unknown>) =>
+      (await commands.get(command)!(args, context)) as T,
+  );
+}
 
 const SECRET = "API_KEY=sk-live-very-secret-value";
 const GIT_URL = "git@github.com:acme/app.git";
@@ -26,7 +48,11 @@ afterEach(async () => {
 });
 
 /** One machine: a project checkout `p-<name>` and an environment `e-<name>` on it. */
-async function machine(name: string, files: Record<string, string | Buffer> = {}) {
+async function machine(
+  name: string,
+  files: Record<string, string | Buffer> = {},
+  options?: ConstructorParameters<typeof NodeFiles>[1],
+) {
   const root = await mkdtemp(path.join(os.tmpdir(), `ork-file-sync-${name}-`));
   dirs.push(root);
   const checkout = path.join(root, "checkout");
@@ -45,40 +71,8 @@ async function machine(name: string, files: Record<string, string | Buffer> = {}
         ? { id, projectId: project.id, environmentType: "local", worktreePath: workspace }
         : null,
   };
-  const files_ = new NodeFiles(storage as never);
-  const api = nodeFilesApi(async (def, args) => {
-    const a = args as Record<string, unknown>;
-    switch (def.name) {
-      case "stat_node_file":
-        return files_.stat(a.scope as NodeFileScope, String(a.path));
-      case "read_node_file":
-        return files_.read(
-          a.scope as NodeFileScope,
-          String(a.path),
-          Number(a.offset),
-          Number(a.length),
-        );
-      case "begin_node_file_write":
-        return files_.beginWrite({
-          scope: a.scope as NodeFileScope,
-          path: String(a.path),
-          size: Number(a.size),
-          sha256: String(a.sha256),
-          overwrite: a.overwrite === true,
-          ...(a.expectedSha256 !== undefined
-            ? { expectedSha256: a.expectedSha256 as string | null }
-            : {}),
-        });
-      case "append_node_file_write":
-        return files_.appendWrite(String(a.uploadId), String(a.contentBase64));
-      case "commit_node_file_write":
-        return files_.commitWrite(String(a.uploadId));
-      case "abort_node_file_write":
-        return files_.abortWrite(String(a.uploadId));
-      default:
-        throw new Error(`unknown ${def.name}`);
-    }
-  });
+  const files_ = new NodeFiles(storage as never, options);
+  const api = registryFiles(files_);
   return { name, checkout, workspace, project, files: files_, api };
 }
 
@@ -114,6 +108,7 @@ function harness(
               name: "app",
               order: 0,
               repositoryHint: "github.com/acme/app",
+              pathName: "checkout",
             },
           ],
       environments: [
@@ -146,7 +141,7 @@ function harness(
     filesFor: (nodeId) => all.get(nodeId)!.api,
     transfer,
   });
-  return { sync, transfer };
+  return { sync, transfer, summaries };
 }
 
 const sha = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
@@ -211,7 +206,7 @@ describe("file sync across machines", () => {
     expect(byId.get("b")).toMatchObject({
       status: "new",
       added: 3,
-      fingerprint: FILE_SYNC_ABSENT_FINGERPRINT,
+      fingerprint: expect.any(String),
     });
     expect(byId.get("c")).toMatchObject({ status: "same" });
     // Fingerprints are opaque: never the content hash.
@@ -252,14 +247,26 @@ describe("file sync across machines", () => {
     await writeFile(path.join(a.checkout, ".env"), "A=1\n");
     const { sync } = harness(self, [a, b]);
     const source = { nodeId: "cmd", scope: { environmentId: "e-cmd" } };
-    expect(await sync.diff(source, ".env", "a")).toEqual({
+    const compared = await sync.compare(source, ".env", ["a", "b"]);
+    const preview = (file: string, index: number, comparison = compared) =>
+      sync.diff(
+        source,
+        file,
+        comparison.comparisons[index]!.nodeId,
+        comparison.sourceFingerprint,
+        comparison.comparisons[index]!.fingerprint!,
+      );
+    expect(await preview(".env", 0)).toEqual({
       nodeId: "a",
       path: ".env",
       target: "A=1\n",
       source: "A=1\nB=2\n",
     });
-    expect((await sync.diff(source, ".env", "b")).target).toBe("");
-    await expect(sync.diff(source, "logo.png", "a")).rejects.toThrow(
+    expect((await preview(".env", 1)).target).toBe("");
+    await writeFile(path.join(b.checkout, ".env"), "NOW=1");
+    await expect(preview(".env", 1)).rejects.toThrow("Compare again");
+    const binary = await sync.compare(source, "logo.png", ["a"]);
+    await expect(preview("logo.png", 0, binary)).rejects.toThrow(
       "logo.png is binary or larger than 1 MiB; there is no preview.",
     );
   });
@@ -272,6 +279,7 @@ describe("file sync across machines", () => {
     const broken = await machine("broken");
     await mkdir(path.join(write.checkout, "config"));
     await writeFile(path.join(write.checkout, "config/app.env"), "OLD=1\n");
+    await chmod(path.join(write.checkout, "config/app.env"), 0o755);
     await mkdir(path.join(same.checkout, "config"));
     await writeFile(path.join(same.checkout, "config/app.env"), SECRET);
     // A directory where the file would go: the write there must fail alone.
@@ -279,6 +287,7 @@ describe("file sync across machines", () => {
     const { sync, transfer } = harness(self, [write, create, same, broken]);
     const source = { nodeId: "cmd", scope: { projectId: "p-cmd" } };
     await Bun.write(path.join(self.checkout, "config/app.env"), SECRET);
+    await chmod(path.join(self.checkout, "config/app.env"), 0o755);
 
     const compared = await sync.compare(source, "config/app.env", [
       "write",
@@ -286,9 +295,10 @@ describe("file sync across machines", () => {
       "same",
       "broken",
     ]);
+    expect(compared.comparisons.at(-1)).toMatchObject({ status: "error" });
     const targets = compared.comparisons.map((entry) => ({
       nodeId: entry.nodeId,
-      fingerprint: entry.fingerprint ?? FILE_SYNC_ABSENT_FINGERPRINT,
+      fingerprint: entry.fingerprint ?? "invalid",
     }));
     const result = await sync.sync(source, "config/app.env", compared.sourceFingerprint, targets);
     const byId = new Map(result.results.map((entry) => [entry.nodeId, entry]));
@@ -298,6 +308,8 @@ describe("file sync across machines", () => {
     expect(byId.get("broken")?.outcome).toBe("failed");
     expect(await readFile(path.join(write.checkout, "config/app.env"), "utf8")).toBe(SECRET);
     expect(await readFile(path.join(create.checkout, "config/app.env"), "utf8")).toBe(SECRET);
+    expect((await stat(path.join(write.checkout, "config/app.env"))).mode & 0o777).toBe(0o755);
+    expect((await stat(path.join(create.checkout, "config/app.env"))).mode & 0o777).toBe(0o700);
     expect((await stat(path.join(broken.checkout, "config/app.env"))).isDirectory()).toBe(true);
 
     // No content in anything returned or recorded: results, comparisons, receipts.
@@ -366,13 +378,159 @@ describe("file sync across machines", () => {
     const source = { nodeId: "cmd", scope: { environmentId: "e-cmd" } };
     const compared = await sync.compare(source, "link/escape.txt", ["a"]);
     const result = await sync.sync(source, "link/escape.txt", compared.sourceFingerprint, [
-      { nodeId: "a", fingerprint: compared.comparisons[0]?.fingerprint ?? "absent" },
+      { nodeId: "a", fingerprint: compared.comparisons[0]?.fingerprint ?? "invalid" },
     ]);
     expect(result.results[0]?.outcome).toBe("failed");
     await expect(stat(path.join(outside, "escape.txt"))).rejects.toThrow();
     expect(() => parseFileSyncPath("../escape.txt")).toThrow();
     expect(() => parseFileSyncPath("/etc/passwd")).toThrow();
     expect(() => parseFileSyncPath(".git/config")).toThrow("Git metadata cannot be synced.");
+  });
+
+  test("detects a target changing between stat and the comparison read", async () => {
+    const self = await machine("cmd", { "a.txt": "file after" });
+    const leaf = await machine("leaf");
+    const target = path.join(leaf.checkout, "a.txt");
+    await writeFile(target, "file before");
+    const read = leaf.api.read;
+    leaf.api.read = async (args) => {
+      await writeFile(target, "file edited");
+      return read(args);
+    };
+    const { sync } = harness(self, [leaf]);
+    const comparison = await sync.compare(
+      { nodeId: "cmd", scope: { environmentId: "e-cmd" } },
+      "a.txt",
+      ["leaf"],
+    );
+    expect(comparison.comparisons[0]).toMatchObject({
+      status: "error",
+      error: expect.stringContaining("changed"),
+    });
+    expect(comparison.comparisons[0]?.fingerprint).toBeUndefined();
+  });
+
+  test("refuses a transfer whose own stat sees a new source version", async () => {
+    const self = await machine("cmd", { "a.txt": "approved" });
+    const leaf = await machine("leaf");
+    const { sync } = harness(self, [leaf]);
+    const source = { nodeId: "cmd", scope: { environmentId: "e-cmd" } };
+    const plan = await sync.compare(source, "a.txt", ["leaf"]);
+    const sourceStat = self.api.stat;
+    let reads = 0;
+    self.api.stat = async (args) => {
+      if (++reads === 2) await writeFile(path.join(self.workspace, "a.txt"), "unapproved");
+      return sourceStat(args);
+    };
+    const answer = await sync.sync(source, "a.txt", plan.sourceFingerprint, [
+      { nodeId: "leaf", fingerprint: plan.comparisons[0]!.fingerprint! },
+    ]);
+    expect(answer.results[0]?.outcome).toBe("changed");
+    expect(await leaf.files.stat({ projectId: leaf.project.id }, "a.txt")).toEqual({
+      exists: false,
+    });
+  });
+
+  test("binds a missing file to its compared checkout and disables unconfigured checkouts", async () => {
+    const self = await machine("cmd", { "a.txt": "approved" });
+    const leaf = await machine("leaf");
+    const { sync, summaries } = harness(self, [leaf]);
+    const source = { nodeId: "cmd", scope: { environmentId: "e-cmd" } };
+    const project = summaries.nodes[0]!.projects[0]!;
+    delete project.pathName;
+    expect((await sync.machines(source, "a.txt")).machines[0]?.unavailableReason).toContain(
+      "no copy",
+    );
+    project.pathName = "checkout";
+    const plan = await sync.compare(source, "a.txt", ["leaf"]);
+    leaf.project.id = "replacement";
+    project.ref.projectId = leaf.project.id;
+    const answer = await sync.sync(source, "a.txt", plan.sourceFingerprint, [
+      { nodeId: "leaf", fingerprint: plan.comparisons[0]!.fingerprint! },
+    ]);
+    expect(answer.results[0]?.outcome).toBe("changed");
+    expect(await leaf.files.stat({ projectId: leaf.project.id }, "a.txt")).toEqual({
+      exists: false,
+    });
+  });
+
+  test("a lost commit reply stays unconfirmed and can be reconciled", async () => {
+    const self = await machine("cmd", { "a.txt": "approved" });
+    const leaf = await machine("leaf");
+    const { sync } = harness(self, [leaf]);
+    const source = { nodeId: "cmd", scope: { environmentId: "e-cmd" } };
+    const plan = await sync.compare(source, "a.txt", ["leaf"]);
+    const commit = leaf.api.commitWrite;
+    leaf.api.commitWrite = async (args) => {
+      await commit(args);
+      throw Object.assign(new Error("reply lost"), { code: "outcome-unknown" });
+    };
+    const answer = await sync.sync(source, "a.txt", plan.sourceFingerprint, [
+      {
+        nodeId: "leaf",
+        fingerprint: plan.comparisons[0]!.fingerprint!,
+      },
+    ]);
+    expect(answer.results[0]?.outcome).toBe("unknown");
+    expect((await sync.compare(source, "a.txt", ["leaf"])).comparisons[0]?.status).toBe("same");
+  });
+
+  test("a bounded text preview stays available when counting reaches its budget", async () => {
+    const self = await machine("cmd", { "a.txt": "replacement\n".repeat(6000) });
+    const leaf = await machine("leaf");
+    await writeFile(path.join(leaf.checkout, "a.txt"), "original\n".repeat(6000));
+    const { sync } = harness(self, [leaf]);
+    const source = { nodeId: "cmd", scope: { environmentId: "e-cmd" } };
+    const plan = await sync.compare(source, "a.txt", ["leaf"]);
+    expect(plan.comparisons[0]?.status).toBe("text-uncounted");
+    const preview = await sync.diff(
+      source,
+      "a.txt",
+      "leaf",
+      plan.sourceFingerprint,
+      plan.comparisons[0]!.fingerprint!,
+    );
+    expect(preview.source.startsWith("replacement")).toBe(true);
+  });
+
+  test("a running container source uses the confined reader for hashes and chunks", async () => {
+    const container = await machine("container", { "a.txt": "approved" });
+    const leaf = await machine("leaf");
+    await chmod(path.join(container.workspace, "a.txt"), 0o755);
+    container.files = new NodeFiles(
+      {
+        getEnvironment: async () => ({
+          environmentType: "containerized",
+          status: "running",
+          containerId: "fake",
+        }),
+      } as never,
+      {
+        execContainer: async (id, script) => {
+          expect(id).toBe("fake");
+          expect(script).toContain("/workspace '/workspace/a.txt'");
+          const [, limit, mode, offset, length] = script.match(
+            / (\d+) (node-file-\w+) (\d+) (\d+)$/u,
+          )!;
+          const result =
+            await Bun.$`bun -e ${CONTAINER_SAFE_BASE64_READER} -- ${container.workspace} ${path.join(container.workspace, "a.txt")} ${limit!} ${mode!} ${offset!} ${length!}`.quiet();
+          return result.text();
+        },
+      },
+    );
+    container.api = registryFiles(container.files);
+    const source = { nodeId: "container", scope: { environmentId: "e-container" } };
+    const { sync } = harness(container, [leaf]);
+    const plan = await sync.compare(source, "a.txt", ["leaf"]);
+    expect(plan.comparisons[0]?.status).toBe("new");
+    const result = await sync.sync(source, "a.txt", plan.sourceFingerprint, [
+      {
+        nodeId: "leaf",
+        fingerprint: plan.comparisons[0]!.fingerprint!,
+      },
+    ]);
+    expect(result.results[0]?.outcome).toBe("created");
+    expect(await readFile(path.join(leaf.checkout, "a.txt"), "utf8")).toBe("approved");
   });
 
   test("argument parsing", () => {
@@ -392,6 +550,61 @@ describe("file sync across machines", () => {
 });
 
 describe("node file writes guarded by the expected hash", () => {
+  test("serializes competing guarded commits", async () => {
+    const machine_ = await machine("n");
+    await writeFile(path.join(machine_.checkout, "a.txt"), "before");
+    const scope = { projectId: machine_.project.id };
+    const uploads = await Promise.all(
+      ["one", "two"].map(async (body) => {
+        const { uploadId } = await machine_.files.beginWrite({
+          scope,
+          path: "a.txt",
+          size: body.length,
+          sha256: sha(body),
+          overwrite: true,
+          expectedSha256: sha("before"),
+        });
+        await machine_.files.appendWrite(uploadId, Buffer.from(body).toString("base64"));
+        return uploadId;
+      }),
+    );
+    const results = await Promise.allSettled(uploads.map((id) => machine_.files.commitWrite(id)));
+    expect(results.filter((entry) => entry.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter((entry) => entry.status === "rejected")).toHaveLength(1);
+  });
+
+  test("refuses an ancestor replaced after the destination hash check", async () => {
+    const outside = await machine("outside");
+    const machine_ = await machine(
+      "n",
+      {},
+      {
+        beforeGuardedPublish: async () => {
+          await rename(
+            path.join(machine_.checkout, "nested"),
+            path.join(machine_.checkout, "moved"),
+          );
+          await symlink(outside.checkout, path.join(machine_.checkout, "nested"));
+        },
+      },
+    );
+    await mkdir(path.join(machine_.checkout, "nested"));
+    await writeFile(path.join(machine_.checkout, "nested", "a.txt"), "before");
+    const body = Buffer.from("after");
+    const { uploadId } = await machine_.files.beginWrite({
+      scope: { projectId: machine_.project.id },
+      path: "nested/a.txt",
+      size: body.length,
+      sha256: sha(body),
+      overwrite: true,
+      expectedSha256: sha("before"),
+    });
+    await machine_.files.appendWrite(uploadId, body.toString("base64"));
+    await expect(machine_.files.commitWrite(uploadId)).rejects.toThrow("directory changed");
+    await expect(stat(path.join(outside.checkout, "a.txt"))).rejects.toThrow();
+    expect(await readFile(path.join(machine_.checkout, "moved/a.txt"), "utf8")).toBe("before");
+  });
+
   test("begin refuses a destination that no longer matches, and commit re-checks it", async () => {
     const node = await machine("n");
     await writeFile(path.join(node.checkout, "a.txt"), "before\n");

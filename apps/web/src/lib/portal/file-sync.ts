@@ -33,8 +33,16 @@ export function readFileSyncDiff(
   source: FileSyncSource,
   path: string,
   nodeId: string,
+  sourceFingerprint: string,
+  targetFingerprint: string,
 ): Promise<FileSyncDiff> {
-  return portalNodesApi().read_file_sync_diff({ source, path, nodeId });
+  return portalNodesApi().read_file_sync_diff({
+    source,
+    path,
+    nodeId,
+    sourceFingerprint,
+    targetFingerprint,
+  });
 }
 
 export function syncFileToMachines(input: {

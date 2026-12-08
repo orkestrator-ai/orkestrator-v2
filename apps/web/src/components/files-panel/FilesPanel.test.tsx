@@ -1,6 +1,10 @@
 import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import { renderInAppCommandScope } from "@/test/render-in-node-scope";
+import {
+  cleanupNodeScopes,
+  renderInAppCommandScope,
+  renderInNodeScope,
+} from "@/test/render-in-node-scope";
 import * as realBackend from "@/lib/backend";
 import { environmentStore, filesPanelStore, projectStore, uiStore } from "@/stores";
 import { TerminalProvider } from "@/contexts/TerminalContext";
@@ -8,6 +12,10 @@ import { mockToastError } from "../../../../../tests/mocks/sonner";
 import type { Environment, Project } from "@/types";
 import { setFilesPanelTestState } from "@/test/files-panel-state";
 import { appCommandStore } from "@/test/app-command-store";
+import { FederationProvider } from "@/components/federation/FederationProvider";
+import { portalStore } from "@/lib/portal/portal-store";
+import { invoke } from "@/lib/native/backend";
+import type { BackendId } from "@orkestrator/protocol/federation";
 
 const originalBackend = { ...realBackend };
 const deleteLocalFile = mock<(id: string, path: string) => Promise<string>>(
@@ -254,5 +262,104 @@ for (const fails of [false, true]) {
     expect(appCommandStore(filesPanelStore).getState().expandedFolders).not.toContain("docs");
     expect(appCommandStore(filesPanelStore).getState().fileTree).toEqual([]);
     expect(deleteLocalFile).toHaveBeenCalledTimes(fails ? 2 : 1);
+  });
+}
+
+for (const sourceKind of ["checkout", "leaf workspace", "container workspace"] as const) {
+  test(`All Files uses the ${sourceKind} as a file sync source`, async () => {
+    const initialPortal = portalStore.store.getState();
+    const invokeMock = invoke as unknown as ReturnType<typeof mock>;
+    const nodeId = (sourceKind === "leaf workspace" ? "bk_leaf" : "bk_self") as BackendId;
+    const source = {
+      nodeId,
+      scope: sourceKind === "checkout" ? { projectId: "project-1" } : { environmentId: "env-sync" },
+    };
+    const summaries = {
+      selfId: "bk_self",
+      nodes: [
+        {
+          nodeId: "bk_leaf",
+          view: { displayName: "Leaf", connection: { state: "connected", lastError: null } },
+          available: true,
+          freshness: "current",
+          loadedAt: 0,
+          truncated: false,
+          lastError: null,
+          projects: [],
+          environments: [],
+        },
+      ],
+    };
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === "get_node_summaries") return summaries;
+      if (command === "get_file_sync_machines")
+        return {
+          source: {
+            nodeId,
+            nodeName: "Source",
+            path: "sync.txt",
+            projectName: "Project",
+            exists: true,
+          },
+          machines: [],
+        };
+      return undefined;
+    });
+    const panel = (
+      <FederationProvider>
+        <TerminalProvider>
+          <FilesPanel />
+        </TerminalProvider>
+      </FederationProvider>
+    );
+    const environment = {
+      id: "env-sync",
+      projectId: "project-1",
+      status: "running",
+      ...(sourceKind === "container workspace"
+        ? { environmentType: "containerized", containerId: "fake-container" }
+        : { environmentType: "local", worktreePath: "/workspace" }),
+    } as Environment;
+    try {
+      if (sourceKind === "container workspace") {
+        appCommandStore(environmentStore).setState({ environments: [environment] });
+        appCommandStore(uiStore).setState({ selectedEnvironmentId: environment.id });
+      }
+      const { scope } =
+        sourceKind === "leaf workspace"
+          ? renderInNodeScope(panel, { nodeId, role: "leaf" })
+          : renderInAppCommandScope(panel);
+      act(() => {
+        if (sourceKind === "leaf workspace") {
+          scope.store(environmentStore).setState({ environments: [environment] });
+          scope
+            .store(uiStore)
+            .setState({ selectedEnvironmentId: environment.id, selectedProjectId: "project-1" });
+        }
+      });
+      act(() => {
+        scope.store(filesPanelStore).setState({
+          activeTab: "all-files",
+          fileTree: [{ name: "sync.txt", path: "sync.txt", isDirectory: false }],
+        });
+      });
+      await waitFor(() => expect(portalStore.store.getState().nodes.length).toBe(1));
+      fireEvent.contextMenu(screen.getByRole("button", { name: "sync.txt" }));
+      fireEvent.click(await screen.findByText("Sync across machines…"));
+      await waitFor(() =>
+        expect(
+          invokeMock.mock.calls.some(
+            ([command, args]) =>
+              command === "get_file_sync_machines" &&
+              JSON.stringify(args.source) === JSON.stringify(source),
+          ),
+        ).toBe(true),
+      );
+    } finally {
+      cleanupNodeScopes();
+      portalStore.store.setState(initialPortal, true);
+      invokeMock.mockReset();
+      invokeMock.mockImplementation(() => Promise.resolve());
+    }
   });
 }

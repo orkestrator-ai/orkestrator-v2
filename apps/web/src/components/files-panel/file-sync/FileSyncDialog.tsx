@@ -53,10 +53,13 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-type Preview =
-  | { nodeId: string; state: "loading" }
-  | { nodeId: string; state: "error"; error: string }
-  | { nodeId: string; state: "ready"; diff: FileSyncDiff };
+type Preview = { nodeId: string; ticket: number } & (
+  { state: "loading" } | { state: "error"; error: string } | { state: "ready"; diff: FileSyncDiff }
+);
+
+function needsComparison(outcome: FileSyncResult["outcome"] | undefined): boolean {
+  return outcome === "changed" || outcome === "failed" || outcome === "unknown";
+}
 
 /**
  * "Sync across machines…" for one file: every other attached machine with a
@@ -83,12 +86,14 @@ export function FileSyncDialog({
     () => new Map(),
   );
   const [results, setResults] = useState<Map<string, FileSyncResult> | null>(null);
+  const [completed, setCompleted] = useState<Map<string, FileSyncResult>>(() => new Map());
   const [confirming, setConfirming] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   // The latest comparison asked for each machine; older answers are dropped.
+  const previewTicket = useRef(0);
   const compareTicket = useRef(new Map<string, number>());
 
   useEffect(() => {
@@ -177,6 +182,10 @@ export function FileSyncDialog({
       compare(ticked);
       return;
     }
+    if (plan.overwrite.length === 0 && plan.create.length === 0) {
+      void runSync();
+      return;
+    }
     setConfirming(true);
   };
 
@@ -193,8 +202,29 @@ export function FileSyncDialog({
         targets: plan.targets,
       });
       const next = new Map(answer.results.map((result) => [result.nodeId, result]));
-      // Ticked machines that were already the same were skipped without a call.
-      for (const nodeId of plan.same) next.set(nodeId, { nodeId, outcome: "skipped" });
+      for (const nodeId of ticked) {
+        const comparison = comparisons.get(nodeId);
+        if (comparison && comparison !== "loading" && comparison.status === "error") {
+          next.set(nodeId, {
+            nodeId,
+            outcome: "failed",
+            error: comparison.error ?? "Could not compare.",
+          });
+        } else if (!next.has(nodeId)) {
+          next.set(nodeId, {
+            nodeId,
+            outcome: "unknown",
+            error: "The machine did not report an outcome.",
+          });
+        }
+      }
+      setCompleted(
+        (current) =>
+          new Map([
+            ...current,
+            ...Array.from(next).filter(([, result]) => !needsComparison(result.outcome)),
+          ]),
+      );
       setResults(next);
     } catch (error) {
       setSyncError(errorText(error));
@@ -207,34 +237,45 @@ export function FileSyncDialog({
   const compareAgain = () => {
     const again = ticked.filter((nodeId) => {
       const outcome = results?.get(nodeId)?.outcome;
-      return outcome === "changed" || outcome === "failed";
+      return needsComparison(outcome);
     });
     setResults(null);
     setNotice(null);
-    compare(again.length > 0 ? again : ticked);
+    setTicked(again);
+    compare(again);
   };
 
   const openPreview = (nodeId: string) => {
-    setPreview({ nodeId, state: "loading" });
-    void readFileSyncDiff(source, path, nodeId).then(
+    const comparison = comparisons.get(nodeId);
+    if (!comparison || comparison === "loading" || !comparison.fingerprint) return;
+    const ticket = ++previewTicket.current;
+    setPreview({ nodeId, ticket, state: "loading" });
+    void readFileSyncDiff(
+      source,
+      path,
+      nodeId,
+      comparison.sourceFingerprint,
+      comparison.fingerprint,
+    ).then(
       (diff) =>
         setPreview((current) =>
-          current?.nodeId === nodeId ? { nodeId, state: "ready", diff } : current,
+          current?.ticket === ticket ? { nodeId, ticket, state: "ready", diff } : current,
         ),
       (error: unknown) =>
         setPreview((current) =>
-          current?.nodeId === nodeId
-            ? { nodeId, state: "error", error: errorText(error) }
+          current?.ticket === ticket
+            ? { nodeId, ticket, state: "error", error: errorText(error) }
             : current,
         ),
     );
   };
 
   const retry = results
-    ? [...results.values()].some(
-        (result) => result.outcome === "changed" || result.outcome === "failed",
-      )
-    : false;
+    ? [...results.values()].some((result) => needsComparison(result.outcome))
+    : ticked.some((nodeId) => {
+        const comparison = comparisons.get(nodeId);
+        return comparison && comparison !== "loading" && comparison.status === "error";
+      });
   const sourceName = machines?.source.nodeName ?? "this machine";
 
   return (
@@ -278,10 +319,12 @@ export function FileSyncDialog({
                     const disabled =
                       Boolean(machine.unavailableReason) ||
                       Boolean(machines.unavailableReason) ||
-                      syncing;
+                      syncing ||
+                      Boolean(results) ||
+                      completed.has(machine.nodeId);
                     const isTicked = ticked.includes(machine.nodeId);
                     const comparison = comparisons.get(machine.nodeId);
-                    const result = results?.get(machine.nodeId);
+                    const result = results?.get(machine.nodeId) ?? completed.get(machine.nodeId);
                     const checkboxId = `file-sync-${machine.nodeId}`;
                     return (
                       <li
@@ -339,11 +382,14 @@ export function FileSyncDialog({
                   {syncError}
                 </p>
               )}
-              {!results && plan.same.length > 0 && plan.targets.length === 0 && !plan.pending && (
-                <p className="text-sm text-muted-foreground">
-                  Every ticked machine already has this file.
-                </p>
-              )}
+              {!results &&
+                plan.same.length > 0 &&
+                plan.same.length === plan.targets.length &&
+                !plan.pending && (
+                  <p className="text-sm text-muted-foreground">
+                    Every ticked machine already has this file.
+                  </p>
+                )}
             </div>
           )}
 
@@ -362,9 +408,18 @@ export function FileSyncDialog({
                 <Button variant="outline" disabled={syncing} onClick={onClose}>
                   Cancel
                 </Button>
+                {retry && (
+                  <Button variant="outline" disabled={syncing} onClick={() => compare(ticked)}>
+                    Compare again
+                  </Button>
+                )}
                 <Button disabled={!canSync && !plan.sourceChanged} onClick={requestSync}>
                   {syncing && <Loader2 className="h-4 w-4 animate-spin" />}
-                  {syncing ? "Syncing…" : "Sync"}
+                  {syncing
+                    ? "Syncing…"
+                    : plan.targets.length > 0 && plan.targets.length === plan.same.length
+                      ? "Verify"
+                      : "Sync"}
                 </Button>
               </>
             )}
@@ -414,9 +469,20 @@ export function FileSyncDialog({
                 <Skeleton className="h-full min-h-40 w-full" />
               </div>
             ) : preview.state === "error" ? (
-              <p role="alert" className="p-4 text-sm text-failure">
-                {preview.error}
-              </p>
+              <div className="space-y-2 p-4">
+                <p role="alert" className="text-sm text-failure">
+                  {preview.error}
+                </p>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    compare(ticked);
+                    setPreview(null);
+                  }}
+                >
+                  Compare again
+                </Button>
+              </div>
             ) : (
               <Suspense fallback={<Skeleton className="h-full w-full" />}>
                 <LazyFileSyncDiffPreview
@@ -494,7 +560,7 @@ function ResultBadge({ result }: { result: FileSyncResult }) {
       )}
       <span>
         {OUTCOME_LABELS[result.outcome]}
-        {result.error && result.outcome === "failed" ? `: ${result.error}` : ""}
+        {result.error && needsComparison(result.outcome) ? `: ${result.error}` : ""}
       </span>
     </span>
   );

@@ -33,6 +33,7 @@ describe("file sync plan", () => {
       { nodeId: "a", fingerprint: "fp-a" },
       { nodeId: "b", fingerprint: "fp-b" },
       { nodeId: "c", fingerprint: "absent" },
+      { nodeId: "d", fingerprint: "fp-d" },
     ]);
     expect(plan.sourceFingerprint).toBe("src");
     expect(plan.pending).toBe(false);

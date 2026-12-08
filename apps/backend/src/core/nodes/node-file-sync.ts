@@ -1,9 +1,8 @@
-import { createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 
 import type { NodeFilesApi } from "@orkestrator/protocol/contract/domains/node-files";
 import { BACKEND_CAPABILITIES } from "@orkestrator/protocol/backend-profile";
 import {
-  FILE_SYNC_ABSENT_FINGERPRINT,
   MAX_FILE_SYNC_MACHINES,
   MAX_FILE_SYNC_PATH_CHARS,
   MAX_FILE_SYNC_TEXT_BYTES,
@@ -173,9 +172,15 @@ export class NodeFileSync {
 
   constructor(private readonly deps: NodeFileSyncDeps) {}
 
-  private fingerprint(state: FileState): string {
-    if (!state.exists || !state.sha256) return FILE_SYNC_ABSENT_FINGERPRINT;
-    return createHmac("sha256", this.key).update(state.sha256).digest("hex");
+  private fingerprint(
+    state: FileState,
+    nodeId: string,
+    scope: FileSyncSourceScope,
+    path: string,
+  ): string {
+    return createHmac("sha256", this.key)
+      .update(JSON.stringify([nodeId, scope, path, state.exists, state.sha256]))
+      .digest("hex");
   }
 
   private async resolveSource(
@@ -255,7 +260,7 @@ export class NodeFileSync {
       if (node.nodeId === source.nodeId) continue;
       const name = node.view.displayName;
       const project = source.hint
-        ? node.projects.find((entry) => entry.repositoryHint === source.hint)
+        ? node.projects.find((entry) => entry.pathName && entry.repositoryHint === source.hint)
         : undefined;
       const base = {
         nodeId: node.nodeId,
@@ -295,6 +300,8 @@ export class NodeFileSync {
 
   private async stat(nodeId: string, scope: FileSyncSourceScope, path: string): Promise<FileState> {
     const answer = await this.deps.filesFor(nodeId).stat({ scope, path });
+    if (answer.occupied) throw new Error(`${path} is not a regular file there.`);
+    if (answer.exists && !answer.sha256) throw new Error("The machine did not return a file hash.");
     return answer.exists
       ? { exists: true, size: answer.size, sha256: answer.sha256 }
       : { exists: false };
@@ -321,15 +328,22 @@ export class NodeFileSync {
         scope,
         path,
         offset,
-        length: Math.min(NODE_FILE_CHUNK_BYTES, MAX_FILE_SYNC_TEXT_BYTES),
+        length: Math.min(NODE_FILE_CHUNK_BYTES, state.size - offset),
       });
       const bytes = Buffer.from(chunk.contentBase64 ?? "", "base64");
       if (bytes.length === 0) break;
       chunks.push(bytes);
       offset += bytes.length;
-      if (offset > MAX_FILE_SYNC_TEXT_BYTES) return null;
+      if (offset > state.size)
+        throw new Error("The file changed while it was read. Compare again.");
     }
     const all = new Uint8Array(Buffer.concat(chunks));
+    if (
+      all.byteLength !== state.size ||
+      createHash("sha256").update(all).digest("hex") !== state.sha256
+    ) {
+      throw new Error("The file changed while it was read. Compare again.");
+    }
     if (isProbablyBinary(all)) return null;
     try {
       UTF8.decode(all);
@@ -388,7 +402,7 @@ export class NodeFileSync {
         try {
           const scope = { projectId: target.projectId };
           const state = await this.stat(nodeId, scope, path);
-          const fingerprint = this.fingerprint(state);
+          const fingerprint = this.fingerprint(state, nodeId, scope, path);
           if (!state.exists) {
             return {
               nodeId,
@@ -401,8 +415,10 @@ export class NodeFileSync {
           if (!sourceText) return { nodeId, status: "differs", fingerprint };
           const targetText = await this.readText(nodeId, scope, path, state);
           if (!targetText) return { nodeId, status: "differs", fingerprint };
-          const counts = countRawLineChanges(targetText, sourceText);
-          if (counts.kind !== "counted") return { nodeId, status: "differs", fingerprint };
+          const counts = countRawLineChanges(targetText, sourceText, {
+            maxCountEditDistance: 2_000,
+          });
+          if (counts.kind !== "counted") return { nodeId, status: "text-uncounted", fingerprint };
           return {
             nodeId,
             status: "text",
@@ -415,11 +431,20 @@ export class NodeFileSync {
         }
       }),
     );
-    return { sourceFingerprint: this.fingerprint(sourceState), comparisons };
+    return {
+      sourceFingerprint: this.fingerprint(sourceState, resolved.nodeId, resolved.scope, path),
+      comparisons,
+    };
   }
 
   /** Both texts, for the user's own read-only diff preview. */
-  async diff(source: FileSyncSource, path: string, nodeId: string): Promise<FileSyncDiff> {
+  async diff(
+    source: FileSyncSource,
+    path: string,
+    nodeId: string,
+    sourceFingerprint: string,
+    targetFingerprint: string,
+  ): Promise<FileSyncDiff> {
     const { resolved, targets } = await this.context(source);
     const target = targets.find((entry) => entry.nodeId === nodeId);
     if (!target?.available || !target.projectId) {
@@ -432,6 +457,12 @@ export class NodeFileSync {
       throw new Error(`${path} is binary or larger than 1 MiB; there is no preview.`);
     const scope = { projectId: target.projectId };
     const state = await this.stat(nodeId, scope, path);
+    if (
+      this.fingerprint(sourceState, resolved.nodeId, resolved.scope, path) !== sourceFingerprint ||
+      this.fingerprint(state, nodeId, scope, path) !== targetFingerprint
+    ) {
+      throw new Error("The file changed since it was compared. Compare again.");
+    }
     const targetText = state.exists ? await this.readText(nodeId, scope, path, state) : null;
     if (state.exists && !targetText) {
       throw new Error(
@@ -454,7 +485,10 @@ export class NodeFileSync {
   ): Promise<FileSyncResults> {
     const { resolved, targets } = await this.context(source);
     const sourceState = await this.stat(resolved.nodeId, resolved.scope, path);
-    if (!sourceState.exists || this.fingerprint(sourceState) !== sourceFingerprint) {
+    if (
+      !sourceState.exists ||
+      this.fingerprint(sourceState, resolved.nodeId, resolved.scope, path) !== sourceFingerprint
+    ) {
       return {
         results: requested.map((entry) => ({
           nodeId: entry.nodeId,
@@ -476,7 +510,7 @@ export class NodeFileSync {
         try {
           const scope = { projectId: target.projectId };
           const state = await this.stat(entry.nodeId, scope, path);
-          if (this.fingerprint(state) !== entry.fingerprint) {
+          if (this.fingerprint(state, entry.nodeId, scope, path) !== entry.fingerprint) {
             return {
               nodeId: entry.nodeId,
               outcome: "changed",
@@ -491,6 +525,7 @@ export class NodeFileSync {
             to: { nodeId: entry.nodeId, scope },
             files: [path],
             overwrite: state.exists,
+            expectedSourceSha256: { [path]: sourceState.sha256! },
             expectedDestinationSha256: { [path]: state.exists ? state.sha256! : null },
             actor: "file sync (the user)",
           });
@@ -506,7 +541,7 @@ export class NodeFileSync {
           }
           return {
             nodeId: entry.nodeId,
-            outcome: "failed",
+            outcome: receipt.error?.code === "commit-outcome-unknown" ? "unknown" : "failed",
             error: receipt.error?.message ?? "The copy failed.",
           };
         } catch (error) {
@@ -523,6 +558,7 @@ export class NodeFileSync {
       skipped: count("skipped"),
       changed: count("changed"),
       failed: count("failed"),
+      unknown: count("unknown"),
     });
     return { results };
   }

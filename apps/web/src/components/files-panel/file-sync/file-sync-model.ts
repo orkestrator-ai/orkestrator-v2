@@ -21,7 +21,7 @@ export interface SyncPlan {
   create: string[];
   /** Ticked machines that already have the same file. */
   same: string[];
-  /** What is sent: every overwrite and create, with the fingerprint the user saw. */
+  /** What is sent: every successfully compared row, with the fingerprint the user saw. */
   targets: FileSyncTarget[];
   sourceFingerprint: string | null;
   /** Comparisons disagree about the source: it changed while they ran. */
@@ -52,12 +52,12 @@ export function planSync(
     }
     if (comparison.status === "error" || !comparison.fingerprint) continue;
     sources.add(comparison.sourceFingerprint);
+    plan.targets.push({ nodeId, fingerprint: comparison.fingerprint });
     if (comparison.status === "same") {
       plan.same.push(nodeId);
       continue;
     }
     (comparison.status === "new" ? plan.create : plan.overwrite).push(nodeId);
-    plan.targets.push({ nodeId, fingerprint: comparison.fingerprint });
   }
   plan.sourceChanged = sources.size > 1;
   plan.sourceFingerprint = sources.size === 1 ? [...sources][0]! : null;
@@ -91,6 +91,8 @@ export function comparisonLabel(comparison: HeldComparison | "loading" | undefin
       return comparison.added !== undefined ? `New file (+${comparison.added})` : "New file";
     case "text":
       return `+${comparison.added ?? 0} −${comparison.removed ?? 0}`;
+    case "text-uncounted":
+      return "Differs (line counts unavailable)";
     case "differs":
       return "Differs";
     default:
@@ -102,7 +104,9 @@ export function comparisonLabel(comparison: HeldComparison | "loading" | undefin
 export function canPreview(comparison: HeldComparison | "loading" | undefined): boolean {
   if (!comparison || comparison === "loading") return false;
   return (
-    comparison.status === "text" || (comparison.status === "new" && comparison.added !== undefined)
+    comparison.status === "text" ||
+    comparison.status === "text-uncounted" ||
+    (comparison.status === "new" && comparison.added !== undefined)
   );
 }
 
@@ -112,4 +116,5 @@ export const OUTCOME_LABELS: Record<FileSyncOutcome, string> = {
   skipped: "Already the same; skipped",
   changed: "Changed since it was compared; not overwritten",
   failed: "Failed",
+  unknown: "Write unconfirmed",
 };

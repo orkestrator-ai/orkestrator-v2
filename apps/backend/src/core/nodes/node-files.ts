@@ -3,8 +3,16 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
 import { constants as fsConstants, promises as fs } from "node:fs";
 import path from "node:path";
 
-import { isPathInsideRoot, normalizeConfiguredProjectFiles } from "../commands/index.js";
-import { validateRelativeFilePath } from "../path-safety.js";
+import {
+  dockerExec,
+  isPathInsideRoot,
+  normalizeConfiguredProjectFiles,
+} from "../commands/index.js";
+import { validateRelativeFilePath, workspaceFilePath } from "../path-safety.js";
+import { serializeFileWrite } from "../file-write-precondition.js";
+import { quoteShell } from "../commands/agent-support.js";
+import { CONTAINER_SAFE_BASE64_READER } from "../containers/index.js";
+import { GuardedNodeUpload } from "./node-file-publication.js";
 import { runGitWithFsmonitorFallback } from "../git/index.js";
 import {
   mailAttachmentSpoolDir,
@@ -63,6 +71,15 @@ export function parseNodeFileScope(value: unknown): NodeFileScope {
   throw new Error("Expected a file scope: an environmentId, a projectId or a seedEnvironmentId.");
 }
 
+type FileStat = {
+  exists: boolean;
+  size?: number;
+  sha256?: string;
+  occupied?: boolean;
+  executable?: boolean;
+};
+type FileChunk = { contentBase64: string; size: number; eof: boolean };
+
 export class NodeFiles {
   private readonly uploads = new Map<
     string,
@@ -78,6 +95,8 @@ export class NodeFiles {
       overwrite: boolean;
       /** Replace only while the destination still has this hash (`null`: is absent). */
       expectedSha256?: string | null;
+      guarded?: GuardedNodeUpload;
+      executable?: boolean;
     }
   >();
 
@@ -87,7 +106,11 @@ export class NodeFiles {
 
   constructor(
     private readonly storage: StorageService,
-    private readonly options: { uploadTtlMs?: number } = {},
+    private readonly options: {
+      uploadTtlMs?: number;
+      execContainer?: typeof dockerExec;
+      beforeGuardedPublish?: () => Promise<void>;
+    } = {},
   ) {}
 
   /** Receiving-only nodes must also expire transfers abandoned before delivery. */
@@ -217,17 +240,56 @@ export class NodeFiles {
     let real: string;
     try {
       real = await fs.realpath(target);
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOTDIR") {
+        throw Object.assign(new Error("The file path is occupied."), { code: "not-regular" });
+      }
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      // A dangling link is still an occupied destination.
+      const entry = await fs.lstat(target).catch((failure: NodeJS.ErrnoException) => {
+        if (failure.code === "ENOENT") return null;
+        throw failure;
+      });
+      if (entry)
+        throw Object.assign(new Error("The file path is occupied."), { code: "not-regular" });
       throw Object.assign(new Error(`File not found: ${safe}`), { code: "not-found" });
     }
     if (!isPathInsideRoot(real, root)) throw new Error("The file path leaves its scope.");
     return real;
   }
 
-  async stat(
-    scope: NodeFileScope,
+  private async containerSource(scope: NodeFileScope): Promise<string | null> {
+    if (!("environmentId" in scope)) return null;
+    const environment = await this.storage.getEnvironment(scope.environmentId);
+    if (environment?.environmentType !== "containerized") return null;
+    if (environment.status !== "running" || !environment.containerId) {
+      throw new Error("Start the container workspace before syncing its files.");
+    }
+    return environment.containerId;
+  }
+
+  private async readContainer<T>(
+    containerId: string,
     relativePath: string,
-  ): Promise<{ exists: boolean; size?: number; sha256?: string }> {
+    mode: "node-file-stat" | "node-file-read",
+    offset = 0,
+    length = 0,
+  ): Promise<T> {
+    const target = workspaceFilePath(relativePath);
+    if (relativePath.split(/[\\/]/).some((part) => part.toLowerCase() === ".git")) {
+      throw new Error("Git metadata cannot be transferred.");
+    }
+    const exec = this.options.execContainer ?? dockerExec;
+    const answer = await exec(
+      containerId,
+      `node -e ${quoteShell(CONTAINER_SAFE_BASE64_READER)} -- /workspace ${quoteShell(target)} ${MAX_NODE_FILE_BYTES} ${mode} ${offset} ${length}`,
+    );
+    return JSON.parse(answer) as T;
+  }
+
+  async stat(scope: NodeFileScope, relativePath: string): Promise<FileStat> {
+    const container = await this.containerSource(scope);
+    if (container) return this.readContainer(container, relativePath, "node-file-stat");
     let file: string;
     try {
       file = await this.resolve(scope, relativePath, false);
@@ -236,8 +298,13 @@ export class NodeFiles {
       throw error;
     }
     const stats = await fs.stat(file);
-    if (!stats.isFile()) return { exists: false };
-    return { exists: true, size: stats.size, sha256: await sha256File(file) };
+    if (!stats.isFile()) return { exists: false, occupied: true };
+    return {
+      exists: true,
+      size: stats.size,
+      sha256: await sha256File(file),
+      executable: (stats.mode & 0o111) !== 0,
+    };
   }
 
   /** One chunk of a file, base64. */
@@ -246,12 +313,15 @@ export class NodeFiles {
     relativePath: string,
     offset: number,
     length: number,
-  ): Promise<{ contentBase64: string; size: number; eof: boolean }> {
+  ): Promise<FileChunk> {
+    const bounded = Math.max(0, Math.min(length, NODE_FILE_CHUNK_BYTES));
+    const container = await this.containerSource(scope);
+    if (container)
+      return this.readContainer(container, relativePath, "node-file-read", offset, bounded);
     const file = await this.resolve(scope, relativePath, false);
     const stats = await fs.stat(file);
     if (!stats.isFile()) throw new Error("Only regular files can be transferred.");
     if (stats.size > MAX_NODE_FILE_BYTES) throw new Error("The file is larger than 64 MiB.");
-    const bounded = Math.max(0, Math.min(length, NODE_FILE_CHUNK_BYTES));
     const handle = await fs.open(file, fsConstants.O_RDONLY);
     try {
       const buffer = Buffer.alloc(Math.max(0, Math.min(bounded, stats.size - offset)));
@@ -278,6 +348,7 @@ export class NodeFiles {
      * it is still absent (`null`); checked here and again at commit.
      */
     expectedSha256?: string | null;
+    executable?: boolean;
   }): Promise<{ uploadId: string }> {
     if (!Number.isSafeInteger(input.size) || input.size < 0 || input.size > MAX_NODE_FILE_BYTES) {
       throw new Error("The file is larger than 64 MiB.");
@@ -292,21 +363,41 @@ export class NodeFiles {
     }
     if (this.uploads.size >= 64) throw new Error("Too many open file uploads.");
     if (input.path === SEED_MANIFEST) throw new Error("Protected seed manifest.");
-    const target = await this.resolve(input.scope, input.path, true);
-    if (input.expectedSha256 !== undefined) {
-      await assertDestinationUnchanged(target, input.path, input.expectedSha256);
-    }
-    if (!input.overwrite) {
-      const exists = await fs.stat(target).then(
-        () => true,
-        () => false,
-      );
-      if (exists)
-        throw Object.assign(new Error(`${input.path} already exists there.`), { code: "exists" });
-    }
     const uploadId = randomUUID();
-    const temp = path.join(path.dirname(target), `${UPLOAD_PREFIX}${uploadId}`);
-    await fs.writeFile(temp, Buffer.alloc(0), { mode: 0o600, flag: "wx" });
+    const temporaryName = `${UPLOAD_PREFIX}${uploadId}`;
+    const relativePath = validateRelativeFilePath(input.path);
+    let guarded: GuardedNodeUpload | undefined;
+    let target: string;
+    if (input.expectedSha256 !== undefined) {
+      if (relativePath.split(path.sep).some((part) => part.toLowerCase() === ".git")) {
+        throw new Error("Writing Git metadata is not allowed.");
+      }
+      if (!input.overwrite && input.expectedSha256 !== null) {
+        throw new Error("The guarded write mode does not match its destination condition.");
+      }
+      const root = await fs.realpath(await this.root(input.scope, { create: true }));
+      target = path.join(root, relativePath);
+      guarded = new GuardedNodeUpload(root, relativePath, temporaryName);
+      try {
+        await guarded.checkDestination(input.expectedSha256, MAX_NODE_FILE_BYTES, input.path);
+      } catch (error) {
+        guarded.close();
+        throw error;
+      }
+    } else {
+      target = await this.resolve(input.scope, input.path, true);
+      if (
+        !input.overwrite &&
+        (await fs.stat(target).then(
+          () => true,
+          () => false,
+        ))
+      ) {
+        throw Object.assign(new Error(`${input.path} already exists there.`), { code: "exists" });
+      }
+    }
+    const temp = path.join(path.dirname(target), temporaryName);
+    if (!guarded) await fs.writeFile(temp, Buffer.alloc(0), { mode: 0o600, flag: "wx" });
     const expiry = setTimeout(
       () => {
         void this.abortWrite(uploadId).catch(() => undefined);
@@ -324,26 +415,38 @@ export class NodeFiles {
       written: 0,
       sha256: input.sha256,
       overwrite: input.overwrite,
+      guarded,
+      executable: input.executable,
       ...(input.expectedSha256 !== undefined ? { expectedSha256: input.expectedSha256 } : {}),
     });
     return { uploadId };
   }
 
   async appendWrite(uploadId: string, contentBase64: string): Promise<{ written: number }> {
-    const upload = this.uploads.get(uploadId);
-    if (!upload) throw new Error("That upload is not open.");
-    const chunk = Buffer.from(contentBase64, "base64");
-    if (chunk.length > NODE_FILE_CHUNK_BYTES) throw new Error("A chunk is at most 4 MiB.");
-    if (upload.written + chunk.length > upload.size) {
-      await this.abortWrite(uploadId);
-      throw new Error("The upload is larger than announced.");
-    }
-    await fs.appendFile(upload.temp, chunk);
-    upload.written += chunk.length;
-    return { written: upload.written };
+    return serializeFileWrite(`node-upload:${uploadId}`, async () => {
+      const upload = this.uploads.get(uploadId);
+      if (!upload) throw new Error("That upload is not open.");
+      const chunk = Buffer.from(contentBase64, "base64");
+      if (chunk.length > NODE_FILE_CHUNK_BYTES) throw new Error("A chunk is at most 4 MiB.");
+      if (upload.written + chunk.length > upload.size) {
+        this.uploads.delete(uploadId);
+        clearTimeout(upload.expiry);
+        if (upload.guarded) upload.guarded.close();
+        else await fs.rm(upload.temp, { force: true });
+        throw new Error("The upload is larger than announced.");
+      }
+      if (upload.guarded) await upload.guarded.append(chunk, upload.written);
+      else await fs.appendFile(upload.temp, chunk);
+      upload.written += chunk.length;
+      return { written: upload.written };
+    });
   }
 
   async commitWrite(uploadId: string): Promise<{ bytes: number; sha256: string }> {
+    return serializeFileWrite(`node-upload:${uploadId}`, () => this.commitUpload(uploadId));
+  }
+
+  private async commitUpload(uploadId: string): Promise<{ bytes: number; sha256: string }> {
     const upload = this.uploads.get(uploadId);
     if (!upload) throw new Error("That upload is not open.");
     this.uploads.delete(uploadId);
@@ -351,38 +454,40 @@ export class NodeFiles {
       this.committingMailBatches.set(uploadId, upload.scope.mailAttachments);
     clearTimeout(upload.expiry);
     try {
-      if ((await this.resolve(upload.scope, upload.relativePath, true)) !== upload.target) {
-        await fs.rm(upload.temp, { force: true });
-        throw new Error("The upload destination changed.");
-      }
-      const actual = await sha256File(upload.temp);
-      if (upload.written !== upload.size || actual !== upload.sha256) {
-        await fs.rm(upload.temp, { force: true });
-        throw new Error(
-          "The transferred file did not match its size or hash; nothing was written.",
-        );
-      }
-      if (upload.expectedSha256 !== undefined) {
-        await assertDestinationUnchanged(
-          upload.target,
-          upload.relativePath,
-          upload.expectedSha256,
-        ).catch(async (error: unknown) => {
-          await fs.rm(upload.temp, { force: true });
-          throw error;
-        });
-      }
-      if (!upload.overwrite) {
-        await fs.link(upload.temp, upload.target).catch(async (error: unknown) => {
-          await fs.rm(upload.temp, { force: true });
-          throw Object.assign(new Error("The destination appeared during the transfer."), {
-            code: (error as { code?: unknown }).code === "EEXIST" ? "exists" : "failed",
+      await serializeFileWrite(`node-destination:${upload.target}`, async () => {
+        if (upload.guarded && upload.expectedSha256 !== undefined) {
+          if (upload.written !== upload.size)
+            throw new Error("The transferred file did not match its size.");
+          const staged = await upload.guarded.verify(upload.size, upload.sha256);
+          const root = await this.root(upload.scope);
+          const previous = await upload.guarded.checkDestination(
+            upload.expectedSha256,
+            MAX_NODE_FILE_BYTES,
+            upload.relativePath,
+          );
+          await this.options.beforeGuardedPublish?.();
+          upload.guarded.publish(root, previous, staged, upload.executable === true);
+          return;
+        }
+        if ((await this.resolve(upload.scope, upload.relativePath, true)) !== upload.target) {
+          throw new Error("The upload destination changed.");
+        }
+        const actual = await sha256File(upload.temp);
+        if (upload.written !== upload.size || actual !== upload.sha256) {
+          throw new Error(
+            "The transferred file did not match its size or hash; nothing was written.",
+          );
+        }
+        if (upload.overwrite) {
+          await fs.rename(upload.temp, upload.target);
+        } else {
+          await fs.link(upload.temp, upload.target).catch((error: unknown) => {
+            throw Object.assign(new Error("The destination appeared during the transfer."), {
+              code: (error as { code?: unknown }).code === "EEXIST" ? "exists" : "failed",
+            });
           });
-        });
-        await fs.rm(upload.temp, { force: true });
-      } else {
-        await fs.rename(upload.temp, upload.target);
-      }
+        }
+      });
       if ("seedEnvironmentId" in upload.scope) {
         const root = await this.root(upload.scope);
         const previous = this.envWrites.get(root) ?? Promise.resolve();
@@ -396,20 +501,24 @@ export class NodeFiles {
         void record.then(cleanup, cleanup);
         await record;
       }
-      return { bytes: upload.written, sha256: actual };
+      return { bytes: upload.written, sha256: upload.sha256 };
     } finally {
       this.committingMailBatches.delete(uploadId);
-      await fs.rm(upload.temp, { force: true }).catch(() => undefined);
+      if (upload.guarded) upload.guarded.close();
+      else await fs.rm(upload.temp, { force: true }).catch(() => undefined);
     }
   }
 
   async abortWrite(uploadId: string): Promise<{ aborted: boolean }> {
-    const upload = this.uploads.get(uploadId);
-    if (!upload) return { aborted: false };
-    this.uploads.delete(uploadId);
-    clearTimeout(upload.expiry);
-    await fs.rm(upload.temp, { force: true });
-    return { aborted: true };
+    return serializeFileWrite(`node-upload:${uploadId}`, async () => {
+      const upload = this.uploads.get(uploadId);
+      if (!upload) return { aborted: false };
+      this.uploads.delete(uploadId);
+      clearTimeout(upload.expiry);
+      if (upload.guarded) upload.guarded.close();
+      else await fs.rm(upload.temp, { force: true });
+      return { aborted: true };
+    });
   }
 
   /**
@@ -648,36 +757,6 @@ export class NodeFiles {
     };
     void run.then(cleanup, cleanup);
     return run;
-  }
-}
-
-/**
- * Refuse a write whose destination is no longer what the user compared: a
- * different hash, a file where none was (`expected` null), none where one
- * was, or something other than a regular file. The error names the path only.
- */
-async function assertDestinationUnchanged(
-  target: string,
-  relativePath: string,
-  expected: string | null,
-): Promise<void> {
-  const existing = await fs.lstat(target).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  });
-  if (existing && !existing.isFile()) {
-    throw Object.assign(
-      new Error(`${relativePath} is not a regular file there; it was not replaced.`),
-      {
-        code: "not-regular",
-      },
-    );
-  }
-  const current = existing ? await sha256File(target) : null;
-  if (current !== expected) {
-    throw Object.assign(new Error(`${relativePath} changed there since it was compared.`), {
-      code: "changed",
-    });
   }
 }
 

@@ -59,10 +59,12 @@ export interface FileSyncMachines {
  * - `same`: identical, so a sync skips it;
  * - `new`: the machine has no file at that path;
  * - `text`: both are text within {@link MAX_FILE_SYNC_TEXT_BYTES}; counts given;
+ * - `text-uncounted`: both are previewable text, but counting exceeded its budget;
  * - `differs`: they differ but one is binary or over the size bound;
  * - `error`: the comparison failed (`error` names paths and machines only).
  */
-export type FileSyncComparisonStatus = "same" | "new" | "text" | "differs" | "error";
+export type FileSyncComparisonStatus =
+  "same" | "new" | "text" | "text-uncounted" | "differs" | "error";
 
 export interface FileSyncComparison {
   nodeId: string;
@@ -106,9 +108,10 @@ export interface FileSyncTarget {
  * - `skipped`: identical already;
  * - `changed`: the target (or the source) changed since it was compared, so
  *   nothing was written; compare again;
+ * - `unknown`: the destination may have committed before the reply was lost;
  * - `failed`: the copy did not happen (`error` says why, without content).
  */
-export type FileSyncOutcome = "written" | "created" | "skipped" | "changed" | "failed";
+export type FileSyncOutcome = "written" | "created" | "skipped" | "changed" | "failed" | "unknown";
 
 export interface FileSyncResult {
   nodeId: string;
@@ -119,6 +122,3 @@ export interface FileSyncResult {
 export interface FileSyncResults {
   results: FileSyncResult[];
 }
-
-/** The fingerprint of a file a machine does not have. */
-export const FILE_SYNC_ABSENT_FINGERPRINT = "absent";

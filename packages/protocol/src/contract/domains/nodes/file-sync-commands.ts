@@ -84,6 +84,8 @@ export const readFileSyncDiffCommand = defineCommand({
     source: optionalUnknown,
     path: optionalUnknown,
     nodeId: optionalUnknown,
+    sourceFingerprint: optionalUnknown,
+    targetFingerprint: optionalUnknown,
   }),
   result: FileSyncDiffSchema,
   critical: [],

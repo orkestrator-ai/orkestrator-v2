@@ -22,7 +22,7 @@ const FileSyncContext = createContext<((path: string) => void) | null>(null);
 /**
  * The All Files menu's "Sync across machines…" action for the panel's
  * workspace, or null when it is not offered: no other machine is attached,
- * or the workspace cannot be read across machines (a container).
+ * or the workspace is unavailable.
  */
 export function useFileSyncAcrossMachines(): ((path: string) => void) | null {
   return useContext(FileSyncContext);

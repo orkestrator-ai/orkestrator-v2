@@ -699,7 +699,7 @@
       "access": "internal",
       "read": false,
       "critical": ["sha256"],
-      "argsDigest": "sha256:0683fe109457ed4084538790ec0dfde4b765ce255a8026d81d41a655f724440a",
+      "argsDigest": "sha256:5937e9f9784eb7a11edecff08a056a1d1087ca6dc51d7a49dd4cb86483b6dfa9",
       "resultDigest": "sha256:4f21483d94b47a91068f71175ad9a31dcff9364db25fbc8f533b5a35fe80ebbc"
     },
     "begin_prompt_queue_message_edit": {
@@ -6753,7 +6753,7 @@
       "access": "admin",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:d88eda3826b6cbc34e5ecf67b00e48aea79ee9392f724dd0a7d6312bc20e7361",
+      "argsDigest": "sha256:4231dbd87ef79acd9d131c4dcab74ebbab56ad5eeaeab79b60b00a20ca459ba9",
       "resultDigest": "sha256:93d7eee0c22957bc9693b83e53ef9874e02ee987ce6b47ee20d32792a68b72b2"
     },
     "read_github_api": {
@@ -8797,7 +8797,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:20af5c19da3bf7a3679a9edab599b05ad1b0cb84bb7a6c486f90657d4c4ade11",
-      "resultDigest": "sha256:f476acd0cfc9f6a2ae9d0d0e5b39172ec07961914c381c2e93bd79b02572d860"
+      "resultDigest": "sha256:0a0eeb647cb515094cc3f8097ab28f58ec81a52ae2cc15b5b5e4633179d36e66"
     },
     "status_review_validation": {
       "domain": "multi-review",

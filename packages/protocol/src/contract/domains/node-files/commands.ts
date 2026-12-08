@@ -29,7 +29,13 @@ export const statNodeFileCommand = defineCommand({
   access: "internal",
   read: false,
   args: Schema.Struct({ scope: optionalUnknown, path: optionalUnknown }),
-  result: Schema.Struct({ exists: optionalBoolean, size: optionalSize, sha256: optionalString }),
+  result: Schema.Struct({
+    exists: optionalBoolean,
+    size: optionalSize,
+    sha256: optionalString,
+    occupied: optionalBoolean,
+    executable: optionalBoolean,
+  }),
   critical: [],
 });
 
@@ -75,6 +81,7 @@ export const beginNodeFileWriteCommand = defineCommand({
      * only to a node advertising the `node-file-sync` capability.
      */
     expectedSha256: optionalUnknown,
+    executable: optionalBoolean,
   }),
   result: Schema.Struct({ uploadId: optionalString }),
   // sha256: the destination verifies the file against it before it appears;

@@ -50,6 +50,7 @@ export function FilesPanel() {
     projectScopeProjectId,
     changeEnvironmentId,
     isLocalEnvironment,
+    isAvailable,
     worktreePath,
   } = useFilesPanel();
 
@@ -200,7 +201,7 @@ export function FilesPanel() {
                 scope={
                   projectScopeProjectId
                     ? { projectId: projectScopeProjectId }
-                    : environmentId && isLocalEnvironment
+                    : environmentId && isAvailable
                       ? { environmentId }
                       : null
                 }

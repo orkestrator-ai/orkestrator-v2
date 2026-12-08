@@ -4568,7 +4568,7 @@ describe("PersistentTerminal", () => {
       );
     });
     expect(portalStoreActions.recreateTerminal).not.toHaveBeenCalled();
-    expect(portalTerminal.open).not.toHaveBeenCalled();
+    expect(portalTerminal!.open).not.toHaveBeenCalled();
     expect(view.container.contains(xtermElement)).toBe(true);
     expect(view.container.contains(emptyStoredContainer)).toBe(false);
   });
@@ -4598,7 +4598,7 @@ describe("PersistentTerminal", () => {
     await waitFor(() => {
       expect(portalStoreActions.markTerminalOpened).toHaveBeenCalled();
     });
-    expect(portalTerminal.open).not.toHaveBeenCalled();
+    expect(portalTerminal!.open).not.toHaveBeenCalled();
     expect(portalStoreActions.recreateTerminal).not.toHaveBeenCalled();
     expect(view.container.contains(xtermElement)).toBe(true);
   });

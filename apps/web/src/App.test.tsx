@@ -4596,6 +4596,7 @@ describe("App startup surface (UI-performance 2002)", () => {
           id: "startup-snapshot",
           name: "Snapshot project",
           gitUrl: "https://example.test/snapshot.git",
+          localPath: null,
           addedAt: "2026-12-08T00:00:00.000Z",
           order: 0,
         },

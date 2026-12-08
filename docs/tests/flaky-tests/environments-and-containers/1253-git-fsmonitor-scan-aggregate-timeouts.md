@@ -621,3 +621,37 @@ returned `open`.
   daemon rejection's cause remains unconfirmed.
 - **Evidence**. `validation-02.stderr.txt` under
   `.orkestrator/review-artifacts/review-validation-e58462c3-0bb4-4474-b5f0-072a043dcd46/`.
+
+## Flaky sweep — 2026-12-08 (stays open; diagnostic added)
+
+- **Base:** `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; beelink, Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5.
+- **Finding:** every recorded failure of
+  `project-home status auto-starts and preserves the configured daemon` took
+  11.3–11.9 s. `ProjectGitService.status` reads with
+  `runGitWithFsmonitorFallback` under a 10 s deadline. When that read times
+  out, `retryGitWithoutFsmonitorOnTimeout` reads again with fsmonitor off, which
+  starts no daemon. `status()` then answers normally, and the following
+  `git fsmonitor--daemon status` rejects. That matches the recorded
+  signature: the rejection comes after the service status returned, and it
+  is not Bun's deadline. When the first read runs out of time, the
+  `git fsmonitor--daemon start` it spawned can be killed with the read's
+  process group before the daemon detaches.
+- **Not reproduced on Linux:** the daemon starts well inside the deadline
+  here. Fresh processes of the single test under
+  `mise run test:contention -- --burners 8` passed 6 of 6 (22–26 s each,
+  including startup), and under `--burners 24` passed 4 of 4 (68–73 s each).
+  All recurrences were on the macOS hosts (`/var/folders/…` evidence paths).
+  There the daemon registers an FSEvents stream, and the same host's
+  `fseventsd` was saturated in [5061](5061-real-git-owner-saturated-fseventsd.md),
+  [6613](6613-worktree-watcher-real-control-delivery-deadline.md) and
+  [9821](9821-worktree-watcher-real-in-process-watch-saturated-fseventsd.md).
+- **Change:** the daemon assertion includes the deadline if the initial
+  porcelain status read timed out and retried with fsmonitor off. Auxiliary
+  Git lookups do not contribute to that diagnostic. During the original sweep,
+  forcing a 1 ms deadline on the initial status read exposed the fallback.
+  The complete owner passed alone (25 pass) before review.
+- **Needed:** on the next macOS recurrence, read that message. If it names a
+  timed-out read, the cause is the daemon's startup against the 10 s status
+  deadline. The fix is then a product decision: start the daemon outside the
+  status read, or give its first start its own budget. If the diagnostic is absent, capture the
+  daemon log to see what happened during or after startup.

@@ -79,6 +79,11 @@ const FRAMES_DIR = process.env.ORKESTRATOR_INTERACTION_TIMING_FRAMES ?? null;
 const RUNS = Number(process.env.ORKESTRATOR_INTERACTION_TIMING_RUNS ?? "1");
 const REPORT = process.env.ORKESTRATOR_INTERACTION_TIMING_REPORT;
 const PROFILE_FLAGS = process.env.ORKESTRATOR_INTERACTION_TIMING_PROFILE_FLAGS;
+/** `--production-renderer`: the profile serves a `vite build` bundle through `vite preview`. */
+const RENDERER =
+  process.env.ORKESTRATOR_INTERACTION_TIMING_PRODUCTION_RENDERER === "1"
+    ? "dev:test production renderer (vite build, served by vite preview)"
+    : "dev:test Vite dev server (unbundled modules)";
 const profile = process.env.ORKESTRATOR_AGENT_TEST_PROFILE ?? "qa-interaction-timing";
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 
@@ -829,7 +834,7 @@ test("interaction timing", async ({ browser }) => {
       finishedAt: new Date().toISOString(),
       host: { ...hostDescription(), loadAverageStart: loadBefore, loadAverageEnd: os.loadavg() },
       browser: { name: browser.browserType().name(), version: browser.version(), headless: true },
-      renderer: "dev:test Vite dev server (unbundled modules)",
+      renderer: RENDERER,
       viewport: VIEWPORT,
       profile: {
         name: profile,
@@ -1011,11 +1016,15 @@ test("environment switch timing", async ({ browser }) => {
       const nodes = readings
         .map((entry) => entry.domNodes)
         .filter((value): value is number => value !== null);
+      const attached = readings
+        .map((entry) => entry.attachedDomNodes)
+        .filter((value): value is number => value !== null);
       return {
         visited,
         readings: readings.length,
         medianUsedHeapMiB: median(values),
         medianDomNodes: median(nodes),
+        medianAttachedDomNodes: median(attached),
       };
     });
     const table = [
@@ -1027,9 +1036,10 @@ test("environment switch timing", async ({ browser }) => {
           `${row.switch} | ${row.samples} | ${row.sidebarHighlightMedianMs?.toFixed(1) ?? "-"} | ${row.lastPaintMedianMs?.toFixed(1) ?? "-"} | ${row.lastPaintWorstMs?.toFixed(1) ?? "-"} | ${row.readsMedian ?? "-"} | ${row.scrollKept ?? "-"}`,
       ),
       "",
-      "Environments visited | median used JS heap MiB | median DOM nodes",
+      "Environments visited | median used JS heap MiB | median DOM nodes | median attached DOM nodes",
       ...heapByVisited.map(
-        (row) => `${row.visited} | ${row.medianUsedHeapMiB ?? "-"} | ${row.medianDomNodes ?? "-"}`,
+        (row) =>
+          `${row.visited} | ${row.medianUsedHeapMiB ?? "-"} | ${row.medianDomNodes ?? "-"} | ${row.medianAttachedDomNodes ?? "-"}`,
       ),
       "",
       `Inactive path: ${inactivePath ? JSON.stringify(inactivePath) : "not completed"}`,
@@ -1043,7 +1053,7 @@ test("environment switch timing", async ({ browser }) => {
       finishedAt: new Date().toISOString(),
       host: { ...hostDescription(), loadAverageStart: loadBefore, loadAverageEnd: os.loadavg() },
       browser: { name: browser.browserType().name(), version: browser.version(), headless: true },
-      renderer: "dev:test Vite dev server (unbundled modules)",
+      renderer: RENDERER,
       viewport: VIEWPORT,
       profile: {
         name: profile,

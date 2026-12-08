@@ -38,6 +38,7 @@ import {
   configuredDevWorktreeRoot,
   profileWorktreeLocation,
   rendererDevServerEnv,
+  rendererServerCommand,
 } from "./lifecycle.js";
 
 // This file starts a real shell; allow subprocess startup under aggregate load.
@@ -75,6 +76,11 @@ describe("renderer dev server environment", () => {
       VITE_ORKESTRATOR_PROFILE_FLAVOR: "agent-test",
       ORKESTRATOR_RENDERER_INSTANCE: "instance-1",
     });
+  });
+
+  test("serves the bundle with vite preview only for --production-renderer", () => {
+    expect(rendererServerCommand({})).toEqual(["run", "dev"]);
+    expect(rendererServerCommand({ productionRenderer: true })).toEqual(["run", "preview"]);
   });
 
   test("keeps any other NODE_ENV", () => {

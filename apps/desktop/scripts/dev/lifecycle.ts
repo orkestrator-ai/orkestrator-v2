@@ -522,6 +522,15 @@ export function rendererDevServerEnv(
   return env;
 }
 
+/**
+ * The renderer server's `bun` arguments: the Vite dev server, or with
+ * `--production-renderer` `vite preview` over the bundle `vite build` wrote
+ * (it reads the same port, host and instance header from `vite.config.ts`).
+ */
+export function rendererServerCommand(args: Pick<DevArguments, "productionRenderer">): string[] {
+  return args.productionRenderer ? ["run", "preview"] : ["run", "dev"];
+}
+
 export type ProfileSeedDependencies = {
   seedModelCatalogCaches?: typeof seedInstalledModelCatalogCaches;
   seedProviderCredentials?: typeof seedAgentTestProviderCredentials;
@@ -1149,9 +1158,29 @@ export async function startDevelopment(
     ]);
     let viteTail: () => string = () => "";
     let viteExited: Promise<ChildExit> | null = null;
+    if (args.productionRenderer) {
+      // `--production-renderer`: bundle once, then serve the bundle below.
+      console.log("Building the production renderer (vite build)...");
+      const build = (dependencies.spawn ?? spawn)("bun", ["run", "build"], {
+        cwd: webRoot,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: rendererDevServerEnv(launchEnv, profile, "production-build"),
+      });
+      const buildExited = childExit(build);
+      attachLog(build, path.join(profile.logDir, "vite.log"));
+      const buildTail = outputTail(build);
+      const built = await buildExited;
+      if (built.code !== 0) {
+        throw new Error(
+          withOutputTails(`Renderer build failed (code ${built.code ?? "unknown"})`, {
+            Build: buildTail,
+          }),
+        );
+      }
+    }
     for (let attempt = 1; ; attempt += 1) {
       const rendererInstance = crypto.randomUUID();
-      vite = (dependencies.spawn ?? spawn)("bun", ["run", "dev"], {
+      vite = (dependencies.spawn ?? spawn)("bun", rendererServerCommand(args), {
         cwd: webRoot,
         detached: true,
         stdio: ["ignore", "pipe", "pipe"],

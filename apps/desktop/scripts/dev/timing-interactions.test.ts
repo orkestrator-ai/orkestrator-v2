@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { parseTimingArguments, timingProfileArgs } from "../timing-interactions.js";
+import {
+  parseTimingArguments,
+  timingProfileArgs,
+  timingProfileArgsFor,
+} from "../timing-interactions.js";
 import { isolatedProfileArguments } from "./isolated-browser.js";
 
 test("interaction timing arguments keep every run isolated from the host installation", () => {
@@ -7,6 +11,7 @@ test("interaction timing arguments keep every run isolated from the host install
     selfTest: false,
     slowLink: false,
     environmentSwitch: false,
+    productionRenderer: false,
     runs: 5,
   });
   expect(parseTimingArguments(["--self-test"]).runs).toBe(1);
@@ -15,6 +20,7 @@ test("interaction timing arguments keep every run isolated from the host install
     selfTest: false,
     slowLink: true,
     environmentSwitch: false,
+    productionRenderer: false,
     runs: 1,
   });
   expect(parseTimingArguments(["--environment-switch", "--runs", "3"])).toMatchObject({
@@ -34,4 +40,13 @@ test("interaction timing arguments keep every run isolated from the host install
   expect(flags).toContain("--no-host-seed");
   expect(flags).toContain("--no-agent-credentials");
   expect(flags).not.toContain("--host-seed");
+  expect(flags).not.toContain("--production-renderer");
+});
+
+test("--production-renderer asks the profile for a bundled renderer", () => {
+  const options = parseTimingArguments(["--environment-switch", "--production-renderer"]);
+  expect(options).toMatchObject({ environmentSwitch: true, productionRenderer: true });
+  const flags = isolatedProfileArguments(timingProfileArgsFor(options));
+  expect(flags).toContain("--production-renderer");
+  expect(flags).toContain("--no-host-seed");
 });

@@ -206,8 +206,21 @@ export interface SwitchHeapReading {
   visited: number;
   usedHeapMiB: number;
   domNodes: number | null;
+  /**
+   * Nodes reachable from the document. `domNodes` (Chromium's `Nodes`) also
+   * counts detached nodes still referenced, such as the xterm elements a
+   * hidden environment's terminals keep in `terminalPortalStore`.
+   */
+  attachedDomNodes: number | null;
   jsEventListeners: number | null;
 }
+
+const COUNT_ATTACHED_NODES = `(() => {
+  const walker = document.createTreeWalker(document, NodeFilter.SHOW_ALL);
+  let count = 1;
+  while (walker.nextNode()) count += 1;
+  return count;
+})()`;
 
 export async function readHeap(cdp: CDPSession, run: number, visited: number) {
   await cdp.send("HeapProfiler.collectGarbage");
@@ -216,11 +229,15 @@ export async function readHeap(cdp: CDPSession, run: number, visited: number) {
     metrics: Array<{ name: string; value: number }>;
   };
   const metric = (name: string) => metrics.find((entry) => entry.name === name)?.value ?? null;
+  const attached = (await cdp
+    .send("Runtime.evaluate", { expression: COUNT_ATTACHED_NODES, returnByValue: true })
+    .catch(() => null)) as { result?: { value?: unknown } } | null;
   return {
     run,
     visited,
     usedHeapMiB: Math.round((usage.usedSize / 1024 ** 2) * 10) / 10,
     domNodes: metric("Nodes"),
+    attachedDomNodes: typeof attached?.result?.value === "number" ? attached.result.value : null,
     jsEventListeners: metric("JSEventListeners"),
   } satisfies SwitchHeapReading;
 }

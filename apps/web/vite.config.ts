@@ -54,4 +54,9 @@ export default defineConfig(async () => ({
       ignored: ["**/apps/desktop/dist/**"],
     },
   },
+  // `dev:test --production-renderer` serves the bundle on the renderer port;
+  // host, strict port and headers fall back to `server`.
+  preview: {
+    port,
+  },
 }));

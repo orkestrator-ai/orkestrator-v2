@@ -206,9 +206,17 @@ Updated 2026-12-06: efficiency plan item
 window while the backend starts) added one Cross-cutting check: the first
 window and the mounted workspace timed on your real install.
 
+Updated 2026-12-08: the
+[2026-12-07 Antigravity review](../../reports/2026-12-07-antigravity-review.md)
+added five Agent engines checks that need a signed-in agy or a remote
+headless machine: 8320 tasks 3 and 5 (first-turn tool delivery; completion,
+background work and steer versus Stop), 8366 task 1 (`agy usage --json`),
+8368 task 2 (a PDF attachment) and 8372 task 1 (sign-in on a headless remote
+machine).
+
 ### Tasks
 
-1. **Manual tests and live checks** (375 items): run each check under
+1. **Manual tests and live checks** (380 items): run each check under
 
    [Manual tests and live checks](#manual-tests-and-live-checks) and record
    its result. Status: open.
@@ -386,7 +394,7 @@ agent can apply it.
 
 | Area | Manual tests and live checks | Decisions, approvals and outward actions |
 | --- | --- | --- |
-| Agent engines and provider SDKs | 77 | 2 |
+| Agent engines and provider SDKs | 82 | 2 |
 | CLI and slash commands | 6 | 0 |
 | Containers and environments | 34 | 1 |
 | Coordinator and Multi Review | 87 | 3 |
@@ -395,7 +403,7 @@ agent can apply it.
 | MCP | 8 | 0 |
 | Service previews and web annotations | 19 | 0 |
 | Transcripts, observation and bandwidth | 30 | 0 |
-| **Total** | 376 | 11 |
+| **Total** | 381 | 11 |
 
 
 
@@ -419,6 +427,11 @@ agent can apply it.
   Record: pass/fail per step with result paths, under each provider's section in [upgrade-agents.md](../../development/upgrade-agents.md).
 - [ ] **[0007](../agent-engines/0007-provider-sdk-adoption-backlog.md) task 15: live checks of the new cross-provider features.** Billed; same profile as the item above. For each provider that feeds the feature ([agent-engines.md](../../architecture/agent-engines.md)), check the shared presentation once with a real model: the interruption row names who stopped the turn; coded notices (reconnecting, configuration not applied, MCP starting, extension diagnostic) use the same wording on every provider; the background panel shows each task's kind and duration and a stop control only when it can be cancelled; rate-limit detail (limit, remaining, reset, retry-after) shows in the usage panel and on the failure, and an unattended pipeline step waits at least the retry-after; sub-agent spend is included in the turn's cost; the todo panel renders from the normalised snapshot after a reload for Claude, Codex, OpenCode, Cursor, Pi and Grok. Record per feature and provider: pass/fail with result paths, in agent-engines.md beside the feature.
 - [ ] **[8320](../agent-engines/8320-antigravity-live-qualification.md) task 1: a signed-in Antigravity session.** Sign in with `agy acp --login` on the host (Settings → Antigravity → Sign in), then in a disposable profile (`mise run dev:test --profile qa-antigravity --fixture --agent-platforms antigravity`) open an Antigravity tab in a local fixture environment. Send a prompt that edits a file, one that makes agy ask a question, then Stop a long turn, reload, and reopen the tab after restarting the profile; also switch to another environment while a turn runs and come back. Record in 8320 task 1: the date and agy version, whether the session started without a sign-in prompt, whether the edit showed as a native diff, the question card and the option agy received, and whether resume kept the transcript without duplicate rows.
+- [ ] **[8320](../agent-engines/8320-antigravity-live-qualification.md) task 3: first-turn Orkestrator tool delivery on a signed-in agy.** Real model turns on your Google login. After the task 1 item, in a disposable profile with replay recording on (`ACP_BRIDGE_RECORD_*`), run the cases in 8320 task 3: two new tabs with different grants each call an allowed Orkestrator tool on the first prompt; resume one with a rotated grant and repeat; in a purpose-built workflow qualification run submit one valid result to the active attempt and try one for a stale attempt; call an artifact tool separately. Record in 8320 task 3: the date and agy version, per case the backend's result and originating tab (from the backend, not the transcript), whether the stale attempt was refused, and the path of the scrubbed recording; record in 8320 task 2 whether agy's proxy call carried `ServerName`, `ToolName` and `Arguments`.
+- [ ] **[8320](../agent-engines/8320-antigravity-live-qualification.md) task 5: completion, provider failure, background work and steer versus Stop on a signed-in agy.** Real model turns on your Google login. In the same kind of profile, run the part B cases in 8320 task 5 (a short turn, a command that outlives its prompt, a late approval, a question left unanswered past five minutes, Stop, a provider error reported as `end_turn` if one can be provoked, and an ordinary message quoting that error text) and the part C cases (steer during a slow command with a child active, a steer racing the end of the prompt, Stop). Record in 8320 task 5: the date and agy version, per case whether the transcript, activity indicator, dispatch journal and workflow completion agreed, how sub-agents were reported (standard `subagent_update`s or native `invoke_subagent`/swarm tool calls), and the scrubbed recording paths.
+- [ ] **[8366](../agent-engines/8366-antigravity-account-quota.md) task 1: record `agy usage --json`.** On the host where agy is signed in, run `AGY_CLI_DISABLE_AUTO_UPDATE=1 agy usage --json` with the managed binary. Record in 8366 task 1: the date, agy version and exit status, and the output with account identifiers removed (or the error it printed).
+- [ ] **[8368](../agent-engines/8368-antigravity-pdf-attachments.md) task 2: a PDF reaches agy's model.** Once 8368 task 1 has merged, in a disposable profile with Antigravity signed in and PDF attachments turned on for the test, attach a one-page PDF containing a known phrase and ask agy to quote it. Record in 8368 task 2: the date and agy version, and whether the reply quoted the phrase, refused the attachment, or answered without it.
+- [ ] **[8372](../agent-engines/8372-antigravity-remote-sign-in.md) task 1: agy sign-in on a headless remote machine.** On a remote machine with no display, reached over SSH, run `AGY_CLI_DISABLE_AUTO_UPDATE=1 agy acp --login` with the managed binary. Record in 8372 task 1: the date and agy version, and whether agy printed a link or code you could complete in a browser elsewhere, waited, or failed (with its message, credentials removed).
 - [ ] **0006 (retired) task 6: Cursor fork and rewind on a real login.** In a disposable profile with Cursor signed in (`mise run dev:test --profile <name> --fixture --credential-source cursor --agent-platforms cursor`), hold a three-turn Cursor conversation. Fork at the first response, then rewind the original to before its second prompt, then restart the bridge (or the profile) and reopen both tabs. Record in [agent-engines.md](../../architecture/agent-engines.md#qualification-of-fork-rewind-and-titles) ("Qualification of fork, rewind and titles"; 0006 was retired on 2026-11-14): the date, the `@cursor/sdk` version, whether the fork holds only turn 1, and whether the rewind drops turns 2 and 3 and they stay dropped after the reload.
 - [ ] **0006 (retired) task 7: signed-in title run with real cost.** In a disposable profile with real Codex and Claude logins, open a new interactive session on each platform you can sign in to, send a first message, and wait for the backend title. Repeat once with **Session titles** set to none, to confirm the first-message fallback. Record in [agent-engines.md](../../architecture/agent-engines.md#qualification-of-fork-rewind-and-titles) (0006 was retired on 2026-11-14), per platform: the title shown, which generator wrote it (Codex or Claude), the latency, and the cost per title from the provider's usage page.
 - [ ] **0190 (retired) task 3: read-only Claude turn on Windows.** (Background: [Read-only review turns without a working sandbox](../../architecture/coordinator.md#read-only-review-turns-without-a-working-sandbox).) On a Windows host, run a Multi Review with a Claude reviewer and a Claude consolidation step. Check that the read-only turns run on the hook alone (0190's decision A5: a platform other than macOS and Linux asks for no command sandbox, because the pinned CLI's Windows sandbox is off behind a vendor flag): a reading command runs, a write such as `touch x` and Git are refused by the hook, and the sandbox-off note shows on the reviewer and consolidation steps and in Agent Info. Record the Windows and Claude CLI versions and the outcome in that section of coordinator.md, or reply to the coordinator.

@@ -85,3 +85,36 @@
 ## Triage note (2026-11-15)
 
 Left `open` by the Playwright default-deadline triage. The first observation is an explicit 30 s wait in the spec that met `Another container operation is running`, a wrong state; the later 5 s Resources misses showed the section still on "Checking recovery copies…". The 2026-11-15 `expect: { timeout: 30_000 }` change in `e2e/agent-testing/playwright.browser.config.ts` may cover the latter but not the former.
+
+## Flaky sweep — 2026-12-08 (stays open; guard added)
+
+- **Base:** `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; beelink, Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5. The restricted fixture could not start here:
+  the egress gateway could not apply its network policy (`not-ready`) on this
+  host's rootless Docker. The run used `--fixture-network full`, as the
+  2026-10-23 recurrence did. The profile `flaky-ec-49c7` was
+  started with `--fixture --fixture-environments local,container
+  --fixture-network full --no-agent-credentials --agent-platforms
+  codex,grok,opencode --no-host-seed --headless`, then stopped and reset.
+- **Unchanged specs:** `container-rebuild-cycle.spec.ts` then
+  `container-settings.spec.ts`, `--workers=1 --retries=0`: 5 passed (1.7 min).
+- **Premise checked:** the refusal text in the first observation came
+  from the environment's container lifecycle record still holding an
+  operation (`lifecycle-service.ts`). Polled through
+  `get_container_lifecycle_snapshot` at the point the rebuild spec used to
+  finish, the operation had already cleared (69 ms after the rebuild button
+  reappeared). On this idle host the rebuild spec did not leave an operation
+  running, so the refusal was not reproduced.
+- **Change:** `waitForContainerOperationToSettle` in
+  `container-wiring-support.ts` polls that snapshot until it holds no
+  operation. The settings spec waits for it before opening settings and checking
+  the idle rebuild controls, with a 4 min allowance in its test budget.
+  The helper reports an operation that needs manual attention immediately. The rebuild spec
+  waits for it before its reload, so it no longer ends with its own operation
+  still running. This is a precondition guard. Without a reproduction it is
+  not proven to remove the recorded refusal. The later "Resources" 5 s misses
+  fall under the 30 s expectation default from 2026-11-15, and no recurrence has been
+  recorded since.
+- **After the change:** both files `--repeat-each=3 --workers=1 --retries=0`:
+  15 passed (3.4 min).
+- **Needed:** a recurrence-free `mise run test:agent:docker:isolated` under
+  load on a host where the restricted fixture starts.

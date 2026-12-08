@@ -10,6 +10,7 @@
  * either. Coordinator report 0390 measured both.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { forgetRememberedCoordinators } from "@/test/coordinator-snapshots";
 import { memo } from "react";
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
@@ -194,6 +195,8 @@ async function renderPanel() {
 }
 
 useAsyncUtilHangWatchdog();
+
+beforeEach(forgetRememberedCoordinators);
 
 describe("CoordinatorPanel render cost", () => {
   const previousEnvironments = appCommandStore(environmentStore).getState().environments;

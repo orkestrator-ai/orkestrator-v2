@@ -102,7 +102,12 @@ export function GitHubCliSetup({
           if (cancelled) return;
           setLogin(next);
           setError(null);
-          if (next.state !== "pending") await refresh();
+          if (next.state !== "pending") {
+            // Settled: stop here rather than in the cleanup the re-render
+            // brings, which can run after one or more further intervals.
+            stopPolling();
+            await refresh();
+          }
         } catch (cause) {
           if (!cancelled) setError(messageOf(cause));
         }

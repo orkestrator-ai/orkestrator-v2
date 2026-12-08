@@ -655,11 +655,85 @@ export function parseJUnitXml(
   return cases;
 }
 
+/**
+ * Bounded report discovery, shared by the before-command snapshot and the
+ * post-exit collector. A missing default directory is normal.
+ */
+export function scanValidationReportFiles(
+  root: string,
+  cwd: string,
+  reportDir: string | null,
+  req: (id: string) => any,
+): { files: string[]; partial: boolean } {
+  const fs = req("node:fs");
+  const path = req("node:path");
+  const files = new Set<string>();
+  const seenDirectories = new Set<string>();
+  let partial = false;
+  let inspected = 0;
+  const walk = (directory: string, depth: number, pattern: RegExp) => {
+    if (seenDirectories.has(directory)) return;
+    if (inspected >= 10_000) {
+      partial = true;
+      return;
+    }
+    let handle;
+    try {
+      if (directory !== root && !directory.startsWith(root + path.sep)) return;
+      if (fs.realpathSync(directory) !== directory) return;
+      handle = fs.opendirSync(directory);
+      seenDirectories.add(directory);
+      for (let entry = handle.readSync(); entry; entry = handle.readSync()) {
+        if (++inspected > 10_000 || files.size >= 200) {
+          partial = true;
+          break;
+        }
+        const full = path.join(directory, entry.name);
+        if (entry.isFile() && pattern.test(entry.name)) files.add(full);
+        else if (entry.isDirectory() && depth > 0 && !["node_modules", ".git"].includes(entry.name))
+          walk(full, depth - 1, pattern);
+      }
+    } catch (error) {
+      if (!["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? ""))
+        partial = true;
+    } finally {
+      try {
+        handle?.closeSync();
+      } catch {}
+    }
+  };
+  if (reportDir) walk(reportDir, 4, /\.xml$/i);
+  else {
+    for (const [folder, depth] of [
+      ["target/surefire-reports", 1],
+      ["target/failsafe-reports", 1],
+      ["build/test-results", 3],
+      ["test-results", 1],
+      ["reports", 1],
+    ] as const)
+      walk(path.join(cwd, folder), depth, /\.xml$/i);
+    walk(cwd, 0, /^(?:TEST-.+|.*junit.*|test-results?|report)\.xml$/i);
+  }
+  return { files: Array.from(files).sort(), partial };
+}
+
+/** Identifies unchanged default reports without relying on wall clock precision. */
+export function validationReportStamp(
+  file: string,
+  info: { dev: number; ino: number; size: number; ctimeMs: number; mtimeMs: number },
+  req: (id: string) => any,
+): string {
+  return req("node:crypto")
+    .createHash("sha256")
+    .update(JSON.stringify([file, info.dev, info.ino, info.size, info.ctimeMs, info.mtimeMs]))
+    .digest("base64url");
+}
+
 export interface CollectValidationTestsOptions {
   reportDir: string;
   cwd: string;
   root: string;
-  startedAtMs: number;
+  defaultReportSnapshot?: string[] | null;
   finishedAtMs?: number;
   consoleCases:
     | ReviewValidationTestCase[]
@@ -671,6 +745,8 @@ export interface CollectValidationTestsOptions {
   maxArtifactBytes?: number;
   withArtifact?: typeof withValidationArtifact;
   readArtifact?: typeof readValidationArtifact;
+  scanReports?: typeof scanValidationReportFiles;
+  reportStamp?: typeof validationReportStamp;
 }
 
 /** Count every readable case and retain a bounded, failure-first list. */
@@ -684,7 +760,6 @@ export function collectValidationTests(
   const path = req("node:path");
   const MAX_TESTS = 20_000;
   const MAX_MESSAGES = 1_000;
-  const MAX_FILES = 200;
   const MAX_FILE_BYTES = 32 * 1024 * 1024;
   const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
   // Reserve space for the summary, omitted count and enclosing JSON.
@@ -745,74 +820,35 @@ export function collectValidationTests(
     else otherBytes += bytes;
     target.push({ test: bounded, bytes, order });
   };
-  const reports = new Map<string, boolean>();
-  const seenDirectories = new Set<string>();
-  let partial = false;
-  let inspected = 0;
-  // A file in the start clock tick may predate this command, since Date.now()
-  // has millisecond precision but the filesystem can report fractions.
-  const recent = (info: { mtimeMs: number; ctimeMs: number }) =>
-    Math.floor(info.mtimeMs) > options.startedAtMs &&
-    Math.floor(info.ctimeMs) > options.startedAtMs &&
-    (options.finishedAtMs === undefined ||
-      Math.max(info.mtimeMs, info.ctimeMs) <= options.finishedAtMs);
-  const consider = (file: string, recentOnly: boolean) => {
-    try {
-      const info = fs.lstatSync(file);
-      if (!info.isFile() || (recentOnly && !recent(info)) || reports.has(file)) return;
-      if (reports.size >= MAX_FILES) {
-        partial = true;
-        return;
-      }
-      reports.set(file, recentOnly);
-    } catch {}
-  };
-  const walk = (directory: string, depth: number, recentOnly: boolean, pattern: RegExp) => {
-    if (inspected >= 10_000 || seenDirectories.has(directory)) return;
-    let handle;
-    try {
-      if (!inside(directory) || fs.realpathSync(directory) !== directory) return;
-      handle = fs.opendirSync(directory);
-      seenDirectories.add(directory);
-      for (let entry = handle.readSync(); entry; entry = handle.readSync()) {
-        if (++inspected > 10_000) {
-          partial = true;
-          break;
-        }
-        const full = path.join(directory, entry.name);
-        if (entry.isFile() && pattern.test(entry.name)) consider(full, recentOnly);
-        else if (entry.isDirectory() && depth > 0 && !["node_modules", ".git"].includes(entry.name))
-          walk(full, depth - 1, recentOnly, pattern);
-      }
-    } catch {
-      // A default report directory need not exist.
-    } finally {
-      try {
-        handle?.closeSync();
-      } catch {}
-    }
-  };
-  walk(reportDir, 4, false, /\.xml$/i);
+  const scanReports = options.scanReports ?? scanValidationReportFiles;
+  const reportStamp = options.reportStamp ?? validationReportStamp;
+  let reports = scanReports(root, cwd, reportDir, req);
+  let defaultSnapshot: Set<string> | undefined;
+  let partial = reports.partial;
   // Explicit per-command reports take precedence over shared runner defaults.
-  if (reports.size === 0) {
-    for (const [folder, depth] of [
-      ["target/surefire-reports", 1],
-      ["target/failsafe-reports", 1],
-      ["build/test-results", 3],
-      ["test-results", 1],
-      ["reports", 1],
-    ] as const)
-      walk(path.join(cwd, folder), depth, true, /\.xml$/i);
-    walk(cwd, 0, true, /^(?:TEST-.+|.*junit.*|test-results?|report)\.xml$/i);
+  if (reports.files.length === 0 && !partial) {
+    if (options.defaultReportSnapshot) {
+      defaultSnapshot = new Set(options.defaultReportSnapshot);
+      reports = scanReports(root, cwd, null, req);
+      partial = reports.partial;
+    } else if (options.defaultReportSnapshot === null) {
+      partial = true;
+    }
   }
   let totalBytes = 0;
-  for (const [file, recentOnly] of [...reports].sort(([a], [b]) => a.localeCompare(b))) {
+  for (const file of reports.files) {
     const xml = withArtifact(
       file,
       Math.min(MAX_FILE_BYTES, MAX_TOTAL_BYTES - totalBytes),
       req,
       (fd, info) => {
-        if (recentOnly && !recent(info)) return "";
+        if (
+          defaultSnapshot &&
+          (defaultSnapshot.has(reportStamp(file, info, req)) ||
+            (options.finishedAtMs !== undefined &&
+              Math.max(info.mtimeMs, info.ctimeMs) > options.finishedAtMs + 1))
+        )
+          return "";
         totalBytes += info.size;
         return readArtifact(fs, fd, info.size)?.toString("utf8") ?? null;
       },

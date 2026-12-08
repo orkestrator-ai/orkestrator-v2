@@ -6,8 +6,8 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
-  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -20,6 +20,7 @@ import {
   collectValidationTests,
   createValidationTestCaseScanner,
   parseJUnitXml,
+  validationReportStamp,
 } from "./validation-test-cases.js";
 
 function scan(output: string, stream = 1) {
@@ -371,7 +372,6 @@ describe("collectValidationTests", () => {
         reportDir,
         cwd: root,
         root,
-        startedAtMs: Date.now(),
         consoleCases: [consoleCase],
         parseJUnit: parseJUnitXml,
       },
@@ -386,16 +386,15 @@ describe("collectValidationTests", () => {
     mkdirSync(path.join(root, "target", "surefire-reports"), { recursive: true });
     const fresh = path.join(root, "target", "surefire-reports", "TEST-Fresh.xml");
     const stale = path.join(root, "junit.xml");
-    writeFileSync(fresh, junit("fresh"));
     writeFileSync(stale, junit("stale"));
-    const old = new Date(Date.now() - 60_000);
-    utimesSync(stale, old, old);
+    const defaultReportSnapshot = [validationReportStamp(stale, statSync(stale), require)];
+    writeFileSync(fresh, junit("fresh"));
     const report = collectValidationTests(
       {
         reportDir,
         cwd: root,
         root,
-        startedAtMs: Date.now() - 1_000,
+        defaultReportSnapshot,
         consoleCases: [],
         parseJUnit: parseJUnitXml,
       },
@@ -410,7 +409,6 @@ describe("collectValidationTests", () => {
       reportDir,
       cwd: root,
       root,
-      startedAtMs: Date.now(),
       parseJUnit: parseJUnitXml,
     };
     expect(
@@ -423,15 +421,12 @@ describe("collectValidationTests", () => {
     const { root, reportDir } = workspace();
     const old = path.join(root, "junit.xml");
     writeFileSync(old, junit("earlier command"));
-    const startedAtMs = Date.now();
-    // The previous command can finish in the same wall-clock tick.
-    const previousReportTime = (startedAtMs + 0.5) / 1_000;
-    utimesSync(old, previousReportTime, previousReportTime);
+    const defaultReportSnapshot = [validationReportStamp(old, statSync(old), require)];
     const options = {
       reportDir,
       cwd: root,
       root,
-      startedAtMs,
+      defaultReportSnapshot,
       consoleCases: [consoleCase],
       parseJUnit: parseJUnitXml,
     };
@@ -464,7 +459,6 @@ describe("collectValidationTests", () => {
         reportDir,
         cwd: root,
         root,
-        startedAtMs: Date.now(),
         consoleCases: [],
         parseJUnit: parseJUnitXml,
       },
@@ -488,7 +482,6 @@ describe("collectValidationTests", () => {
       root,
       cwd: root,
       reportDir,
-      startedAtMs: Date.now(),
       parseJUnit: parseJUnitXml,
     };
     const report = collectValidationTests({ ...options, consoleCases: tests }, require)!;
@@ -547,7 +540,6 @@ describe("collectValidationTests", () => {
         reportDir,
         cwd: root,
         root,
-        startedAtMs: Date.now(),
         consoleCases: many,
         parseJUnit: parseJUnitXml,
       },

@@ -406,8 +406,8 @@ time-bounded subprocess (`review/validation-test-collector.ts`). It writes
 
 1. **JUnit XML.** Each command gets an empty, private
    `ORKESTRATOR_TEST_REPORT_DIR`. The worker reads every report written there,
-   or, when no private reports exist, the default JUnit files updated during
-   the command: Maven's `target/surefire-reports` and `failsafe-reports`,
+   or, when no private reports exist, the default JUnit files that differ
+   from a bounded metadata snapshot taken at launch: Maven's `target/surefire-reports` and `failsafe-reports`,
    Gradle's `build/test-results`, `test-results/`, `reports/`, and JUnit-named
    files at the command's working directory. Bun, Playwright, pytest, Jest,
    Vitest, Go (through `gotestsum`), Maven, Gradle and .NET loggers all write

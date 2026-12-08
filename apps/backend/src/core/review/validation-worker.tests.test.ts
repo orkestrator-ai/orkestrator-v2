@@ -101,6 +101,19 @@ test("records each command's tests from its JUnit report or its printed lines", 
   ).toBe(1);
 });
 
+test("a subsequent command cannot inherit unchanged default XML from its predecessor", async () => {
+  const { root, run } = await fixture([
+    command(
+      "first",
+      "printf '<testsuite><testcase name=\"first result\"/></testsuite>' > junit.xml",
+    ),
+    command("next", "printf 'a.test.ts:\\n(pass) next result\\n' >&2", { dependsOn: ["first"] }),
+  ]);
+  const done = await completed(root, run);
+  expect(readTests(root, done, "first").tests.map((test) => test.name)).toEqual(["first result"]);
+  expect(readTests(root, done, "next").tests.map((test) => test.name)).toEqual(["next result"]);
+});
+
 test("the registered reader joins a real non-root package and recovers from damaged optional evidence", async () => {
   const { root, run, git } = await fixture([
     command("printed", "printf 'a.test.ts:\\n(fail) Group > breaks\\n' >&2; exit 1", {

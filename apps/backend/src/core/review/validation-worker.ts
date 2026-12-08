@@ -14,7 +14,10 @@ import {
   changedScopeTestCountFailure,
   createValidationTestCountScanner,
 } from "./validation-test-counts.js";
-import { REVIEW_VALIDATION_TEST_COLLECTOR } from "./validation-test-collector.js";
+import {
+  REVIEW_VALIDATION_REPORT_SNAPSHOT,
+  REVIEW_VALIDATION_TEST_COLLECTOR,
+} from "./validation-test-collector.js";
 
 /**
  * Environment-side worker, launched with the application's Bun runtime from a
@@ -57,6 +60,7 @@ const parseSchedulingPolicy = (${TEST_SCHEDULING_POLICY_SOURCE});
 const createTestCountScanner = (${createValidationTestCountScanner.toString()});
 const changedScopeTestCountFailure = (${changedScopeTestCountFailure.toString()});
 const collectorSource = ${JSON.stringify(REVIEW_VALIDATION_TEST_COLLECTOR)};
+const snapshotSource = ${JSON.stringify(REVIEW_VALIDATION_REPORT_SNAPSHOT)};
 const collectors = new Set();
 const collectionTasks = new Set();
 let collectionTail = Promise.resolve();
@@ -89,36 +93,40 @@ function stop(reason) {
   for (const job of active.values()) job.stop(reason);
   for (const child of collectors) child.kill("SIGKILL");
 }
+function runEvidenceProcess(source, options, maxBytes, timeoutMs) {
+  return new Promise(resolve => {
+    const child = spawn(process.execPath, ["--no-env-file", "-e", source, JSON.stringify(options)], {
+      cwd: "/", stdio: ["ignore", "pipe", "ignore"],
+    });
+    collectors.add(child);
+    const deadline = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+    let output = "";
+    child.stdout.on("data", chunk => {
+      if (output.length + chunk.length <= maxBytes) output += chunk.toString();
+      else child.kill("SIGKILL");
+    });
+    child.on("error", () => {});
+    child.on("close", code => {
+      clearTimeout(deadline);
+      collectors.delete(child);
+      try { resolve(code === 0 && output ? JSON.parse(output) : null); }
+      catch { resolve(null); }
+    });
+  }).catch(() => null);
+}
 function collectEvidence(options, result) {
   // Serialize collectors so a burst of completed commands cannot spawn a
-  // competing pool of heavyweight parsers. Pending work owns only paths.
-  const task = collectionTail.then(() => {
+  // competing pool of heavyweight parsers.
+  const task = collectionTail.then(async () => {
     if (stopping) return;
-    return new Promise(resolve => {
-      const child = spawn(process.execPath, ["--no-env-file", "-e", collectorSource, JSON.stringify(options)], {
-        cwd: "/", stdio: ["ignore", "pipe", "ignore"],
-      });
-      collectors.add(child);
-      const deadline = setTimeout(() => child.kill("SIGKILL"), 20000);
-      let summary = "";
-      child.stdout.on("data", chunk => {
-        if (summary.length + chunk.length <= 1024) summary += chunk.toString();
-        else child.kill("SIGKILL");
-      });
-      child.on("error", () => {});
-      child.on("close", code => {
-        clearTimeout(deadline);
-        collectors.delete(child);
-        try {
-          if (code === 0 && summary) {
-            result.testSummary = JSON.parse(summary);
-            persist();
-          }
-          fs.rmSync(options.temp, { force: true });
-        } catch {}
-        resolve();
-      });
-    });
+    const summary = await runEvidenceProcess(collectorSource, options, 1024, 20000);
+    try {
+      if (summary) {
+        result.testSummary = summary;
+        persist();
+      }
+      fs.rmSync(options.temp, { force: true });
+    } catch {}
   }).catch(() => {});
   collectionTail = task;
   collectionTasks.add(task);
@@ -299,14 +307,17 @@ async function execute(cmd, index, readyAt) {
     const localQueuedMs = result.queuedMs;
     if (stopping) throw new Error("Validation was cancelled before execution");
     if (stoppedCommands.has(cmd.id)) throw new Error(STOPPED_BEFORE_START);
-    if (!headMatches()) {
-      run.error = "Repository HEAD changed while validation was queued; rediscover against the current snapshot";
-      stop(run.error);
-      throw new Error(run.error);
-    }
-    noteWorktreeDrift();
   const cwd = fs.realpathSync(path.resolve(root, cmd.cwd));
   if (cwd !== root && !cwd.startsWith(root + path.sep)) throw new Error("Validation working directory escapes the workspace");
+  const defaultReportSnapshot = await runEvidenceProcess(snapshotSource, { root, cwd }, 10000, 2000);
+  if (stopping) throw new Error("Validation was cancelled before execution");
+  if (stoppedCommands.has(cmd.id)) throw new Error(STOPPED_BEFORE_START);
+  if (!headMatches()) {
+    run.error = "Repository HEAD changed while validation was queued";
+    stop(run.error);
+    throw new Error(run.error);
+  }
+  noteWorktreeDrift();
   const ordinal = String(index + 1).padStart(2, "0");
   // Open both artifacts before recording either path. A one-sided pair is
   // rejected by the preparation contract, so failing the second open must not
@@ -362,7 +373,6 @@ async function execute(cmd, index, readyAt) {
     if (!cooperative) env.ORKESTRATOR_TEST_PARENT_RESERVATION = run.id;
     if (cooperative) env.ORKESTRATOR_VALIDATION_RESOURCES = JSON.stringify(resources);
     if (cooperative) { env.ORKESTRATOR_VALIDATION_SCHEDULER_STATE = channel; env.ORKESTRATOR_VALIDATION_HEAD_REF = run.plan.headRef; }
-    const startedAtMs = Date.now();
     const child = spawn("bash", ["-lc", shell, "review-validation", cmd.command, String(process.pid), cpuPath], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     let failure;
     let forceKill;
@@ -497,7 +507,7 @@ async function execute(cmd, index, readyAt) {
         persist();
         const file = path.join(directory, "validation-" + ordinal + ".tests.json");
         collectEvidence({
-          root, cwd, reportDir, startedAtMs, finishedAtMs, file,
+          root, cwd, reportDir, defaultReportSnapshot, finishedAtMs, file,
           temp: file + "." + process.pid + ".tmp",
           maxStreamBytes: MAX_STREAM_BYTES,
           streams: streams.map(stream => stream.file),

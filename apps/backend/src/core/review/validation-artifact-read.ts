@@ -6,7 +6,10 @@ export function withValidationArtifact<T>(
   file: string,
   maxBytes: number,
   req: (id: string) => any,
-  read: (fd: number, info: { size: number; mtimeMs: number; ctimeMs: number }) => T,
+  read: (
+    fd: number,
+    info: { dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number },
+  ) => T,
 ): T | null {
   const fs = req("node:fs");
   try {

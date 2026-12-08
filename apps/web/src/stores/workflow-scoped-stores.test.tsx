@@ -204,7 +204,7 @@ describe("each workflow store, per node scope", () => {
 
 describe("reads go to their own node", () => {
   test("Kanban and feature plans load from the scope's node", async () => {
-    const task = { id: "task-b", environmentId: "env-b" };
+    const task = { id: "task-b", projectId: "project-1", environmentId: "env-b" };
     const { a, b, clientA, clientB } = twoScopes(
       {},
       { get_kanban_tasks: [task], get_feature_plans: [] },

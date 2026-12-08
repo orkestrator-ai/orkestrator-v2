@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:e0699b73adcc76f3ab2509699e20c42a44a0290a03c76148770ca12f139b5c48",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "expandedPaths": {
+          "items": {
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "maxItems": 1000,
+          "type": "array"
+        },
+        "knownDigest": {},
+        "refresh": {},
+        "worktreePath": {
+          "type": "string"
+        }
+      },
+      "required": ["worktreePath"],
+      "type": "object"
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:ecd24ed47193c0916bad6ebc85c47892c68af1daa3908393785389f6d4f27238",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "environmentIds": {},
+        "omitWorkflowDetail": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    }
+  }
+}

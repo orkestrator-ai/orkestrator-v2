@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:45bff09f3d5cd8e7813458fe4c552930f769674c26804bf30d8cbdca21e9bf33",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "containerId": {
+          "type": "string"
+        },
+        "expandedPaths": {
+          "items": {
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "maxItems": 1000,
+          "type": "array"
+        },
+        "knownDigest": {},
+        "refresh": {}
+      },
+      "required": ["containerId"],
+      "type": "object"
+    }
+  }
+}

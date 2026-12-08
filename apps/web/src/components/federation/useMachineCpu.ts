@@ -1,13 +1,22 @@
 import { useCallback } from "react";
 import type { BackendId } from "@orkestrator/protocol/federation";
-import { useMachineSystemUsage } from "@/hooks/useSystemUsage";
+import {
+  SYSTEM_USAGE_IDLE_POLL_MS,
+  SYSTEM_USAGE_IDLE_STALE_AFTER_MS,
+  useMachineSystemUsage,
+} from "@/hooks/useSystemUsage";
 import type { MachineView } from "@/lib/federation/aggregate";
 import type { NodeScope, NodeScopeTier } from "@/lib/node-scope/node-scope";
 import { useScopesWithCommandFallback, useSignal } from "@/lib/node-scope/providers";
 import { constantSignal } from "@/lib/node-scope/signal";
 
-/** The cadence of the title bar's own meters, which the window's machine shares a read with. */
-const MACHINE_CPU_POLL_INTERVAL_MS = 5_000;
+/**
+ * A tile's cadence: the idle cadence of the title bar's meters, whose read the
+ * window's own machine shares (plan item 2005, PL-6b). A tile asking for five
+ * seconds would hold that shared read at five seconds while the usage popover
+ * is closed; an open popover still speeds it up for both.
+ */
+export const MACHINE_CPU_POLL_INTERVAL_MS = SYSTEM_USAGE_IDLE_POLL_MS;
 
 /** The tier read for a machine the window holds no scope for. */
 const NO_SCOPE_TIER = constantSignal<NodeScopeTier>("summary");
@@ -60,6 +69,7 @@ export function useMachineCpu({
     nodeId,
     bound,
     intervalMs: MACHINE_CPU_POLL_INTERVAL_MS,
+    staleAfterMs: SYSTEM_USAGE_IDLE_STALE_AFTER_MS,
     active: connected,
     scope: shownScope,
   });

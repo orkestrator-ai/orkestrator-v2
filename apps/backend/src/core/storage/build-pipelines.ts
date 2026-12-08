@@ -4,6 +4,7 @@ import type {
   PipelineTranscriptReference,
 } from "@orkestrator/protocol/build-pipeline";
 import { pipelineWorkers, type PipelineWorker } from "@orkestrator/protocol/pipeline-worker-mail";
+import { omitBuildPipelineListDetail } from "@orkestrator/protocol/build-pipeline-detail";
 import * as shared from "./shared.js";
 import {
   activeBuildAdmissionKey,
@@ -553,6 +554,35 @@ export class BuildPipelinesRepository {
       .filter((pipeline) => pipeline.projectId === projectId)
       .sort((left, right) => left.updatedAt.localeCompare(right.updatedAt))
       .map((record) => structuredClone(record));
+  }
+
+  /**
+   * One project's records as list rows without their detail
+   * (`omitBuildPipelineListDetail`), each with the fingerprint a point read
+   * would answer (`null` when its detail cannot be split, and the row then
+   * keeps it). Only the summary is copied, never the whole record.
+   */
+  async listBuildPipelineSummaries(
+    projectId: string,
+  ): Promise<Array<{ record: PersistedBuildPipeline; detailFingerprint: string | null }>> {
+    if (!isNonBlankString(projectId)) {
+      throw new Error("Build pipeline project ID must not be blank");
+    }
+    return Object.values(await this.loadBuildPipelines())
+      .filter((pipeline) => pipeline.projectId === projectId)
+      .sort((left, right) => left.updatedAt.localeCompare(right.updatedAt))
+      .map((record) => {
+        let detailFingerprint = this.detailFingerprints.get(record);
+        if (detailFingerprint === undefined) {
+          detailFingerprint = buildPipelineDetailFingerprint(record.snapshot);
+          this.detailFingerprints.set(record, detailFingerprint);
+        }
+        const summary =
+          detailFingerprint === null
+            ? record
+            : { ...record, snapshot: omitBuildPipelineListDetail(record.snapshot) };
+        return { record: structuredClone(summary), detailFingerprint };
+      });
   }
 
   /**

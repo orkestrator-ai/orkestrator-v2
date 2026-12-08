@@ -61,6 +61,7 @@ import {
   type NodeSnapshotStore,
   type SnapshotConfig,
   type SnapshotEnvironment,
+  type SnapshotListRevisions,
   type SnapshotPaneLayout,
   type SnapshotPaneShapeNode,
   type SnapshotPaneTab,
@@ -74,6 +75,13 @@ import {
   scopeSnapshotSync,
 } from "@/lib/node-scope/snapshot-sync";
 import { COMMAND_STORAGE_NODE, nodeStorageKey } from "@/lib/persistence-keys";
+import { forgetListRevision, listRevisionFor, recordListRevision } from "@/lib/list-revisions";
+import {
+  pruneListCachesOnDemand,
+  requestListCacheOpen,
+  startListCacheWriterOnDemand,
+  undoListCache,
+} from "@/lib/list-cache-opening";
 import { portalStore } from "@/lib/portal/portal-store";
 import type { PortalState } from "@/lib/portal/portal-store";
 import { configStore } from "@/stores/configStore";
@@ -279,6 +287,32 @@ function captureProject(project: Project): SnapshotProject {
   };
 }
 
+/** Whether `captured` holds every field of `project` exactly (nothing cut or dropped). */
+function capturedWhole(project: Project, captured: SnapshotProject): boolean {
+  const kept = captured as Record<string, unknown>;
+  return Object.entries(project).every(
+    ([key, value]) => value === undefined || kept[key] === value,
+  );
+}
+
+/**
+ * The revisions to keep with a capture: the projects' when the store's rows
+ * are the ones its last read confirmed and the snapshot keeps them whole.
+ */
+function captureListRevisions(
+  scope: NodeScope,
+  projects: Project[],
+  captured: SnapshotProject[],
+): SnapshotListRevisions | undefined {
+  if (projects.length !== captured.length) return undefined;
+  const known = listRevisionFor(scope, "project", projects);
+  if (!known) return undefined;
+  if (!projects.every((project, index) => capturedWhole(project, captured[index]!))) {
+    return undefined;
+  }
+  return { generation: known.generation, project: known.revision };
+}
+
 function captureEnvironment(environment: Environment): SnapshotEnvironment {
   return {
     id: text(environment.id),
@@ -428,6 +462,8 @@ export function captureNodeSnapshot(scope: NodeScope, savedAt = Date.now()): Nod
   const environments = scope.store(environmentStore).getState().environments;
   const config = scope.store(configStore).getState();
   const ui = scope.store(uiStore).getState();
+  const capturedProjects = projects.slice(0, SNAPSHOT_LIMITS.projects).map(captureProject);
+  const listRevisions = captureListRevisions(scope, projects, capturedProjects);
   const selectedEnvironment = environments.find((env) => env.id === ui.selectedEnvironmentId);
   const showBoard = showsProjectBoard(
     ui.selectedProjectId,
@@ -438,7 +474,7 @@ export function captureNodeSnapshot(scope: NodeScope, savedAt = Date.now()): Nod
     version: NODE_SNAPSHOT_VERSION,
     nodeId: scope.nodeId,
     savedAt,
-    projects: projects.slice(0, SNAPSHOT_LIMITS.projects).map(captureProject),
+    projects: capturedProjects,
     environments: environments.slice(0, SNAPSHOT_LIMITS.environments).map(captureEnvironment),
     config: config.hasLoaded ? captureConfig(config.config) : null,
     paneLayouts: capturePaneLayouts(scope, showBoard ? null : ui.selectedEnvironmentId),
@@ -447,6 +483,7 @@ export function captureNodeSnapshot(scope: NodeScope, savedAt = Date.now()): Nod
       environmentId: ui.selectedEnvironmentId === null ? null : text(ui.selectedEnvironmentId),
       ...(selectedEnvironment?.projectHome && !showBoard ? { projectHomeVisible: true } : {}),
     },
+    ...(listRevisions ? { listRevisions } : {}),
   };
 }
 
@@ -539,6 +576,17 @@ export function hydrateScopeFromSnapshot(
   projects.setState({
     projects: [...snapshot.projects].sort((a, b) => a.order - b.order) as Project[],
   });
+  // The snapshot kept the rows whole and says which revision they are: the
+  // first projects read names it, and an unchanged answer confirms them.
+  const projectRevision = snapshot.listRevisions?.project;
+  if (snapshot.listRevisions && projectRevision) {
+    recordListRevision(
+      scope,
+      "project",
+      { generation: snapshot.listRevisions.generation, revision: projectRevision },
+      projects.getState().projects,
+    );
+  }
   const environments = scope.store(environmentStore);
   const fillEnvironments = environments.getState().environments.length === 0;
   if (fillEnvironments) {
@@ -559,6 +607,8 @@ export function hydrateScopeFromSnapshot(
   noteWhenLoaded(scope, "project", projects, (state) => state.hasLoaded);
   noteWhenLoaded(scope, "config", config, (state) => state.hasLoaded);
   markScopeResyncing(scope, snapshot.savedAt);
+  // The environment and pipeline lists, from their sealed cache (item 2005).
+  requestListCacheOpen(scope, snapshot.nodeId);
   return true;
 }
 
@@ -582,10 +632,14 @@ export function undoSnapshotHydration(scope: NodeScope): boolean {
   const hydration = hydrations.get(scope);
   if (!hydration) return false;
   hydrations.delete(scope);
+  undoListCache(scope);
   if (!scope.disposed) {
     // Until a store's authoritative read, what it holds stands on the snapshot.
     const projects = scope.store(projectStore);
-    if (!projects.getState().hasLoaded) projects.setState({ projects: [] });
+    if (!projects.getState().hasLoaded) {
+      projects.setState({ projects: [] });
+      forgetListRevision(scope, "project");
+    }
     if (hydration.environments && !hasAuthoritativeReads(scope, ["environment"])) {
       scope.store(environmentStore).getState().setEnvironments([]);
     }
@@ -760,6 +814,7 @@ export function startSnapshotRegistryWatch(
     if (key === lastKey) return;
     lastKey = key;
     void pruneNodeSnapshots(known, store);
+    pruneListCachesOnDemand(known);
   };
   check(source.getState());
   return source.subscribe(check);
@@ -929,6 +984,7 @@ export function startCommandScopeSnapshot(
     remember(proven.get());
   }
   stops.push(startNodeSnapshotWriter(scope, store, options));
+  stops.push(startListCacheWriterOnDemand(scope));
   stops.push(startSnapshotRegistryWatch(store, options.registry));
   return () => {
     for (const stop of stops.splice(0)) stop();
@@ -944,6 +1000,9 @@ export function startCommandScopeSnapshot(
 export const nodeSnapshotService = defineScopedService("node-snapshot", (scope) => {
   const store = nodeSnapshotStore();
   if (!store) return { stop: () => undefined };
-  if (scope.role === "leaf") return { stop: startNodeSnapshotWriter(scope, store) };
+  if (scope.role === "leaf") {
+    const stops = [startNodeSnapshotWriter(scope, store), startListCacheWriterOnDemand(scope)];
+    return { stop: () => stops.forEach((stop) => stop()) };
+  }
   return { stop: startCommandScopeSnapshot(scope, store) };
 });

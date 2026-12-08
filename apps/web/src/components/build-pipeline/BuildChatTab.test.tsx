@@ -1,6 +1,11 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { REVIEW_PACKAGE_SESSION_LABEL } from "@orkestrator/protocol/build-pipeline";
+import {
+  BUILD_PIPELINE_VERSION,
+  REVIEW_PACKAGE_SESSION_LABEL,
+} from "@orkestrator/protocol/build-pipeline";
+import { hydrateBuildPipelinesForProject } from "@/lib/build-pipeline-persistence";
+import { omitBuildPipelineListDetail } from "@orkestrator/protocol/build-pipeline-detail";
 import type { BuildPipeline } from "@/stores/buildPipelineStore";
 import { mockToastError, mockToastSuccess } from "../../../../../tests/mocks/sonner";
 import { setMobileViewport } from "../../../../../tests/mocks/match-media";
@@ -11,6 +16,8 @@ import {
   tabData,
   cancelBuildPipelineMock,
   getBuildPipelineConditionalMock,
+  getBuildPipelineControlMock,
+  buildChatScope,
   graphNode,
   headerText,
   inspector,
@@ -89,6 +96,51 @@ describe("BuildChatTab backend projection", () => {
     selectNode("Build");
     expect(screen.getByText("Implementation complete")).toBeTruthy();
     expect(pipelineStore().getState().viewedSessionIds.get(pipeline.id)).toBe("build-session");
+  });
+
+  test("keeps the selected build view mounted while resync refreshes held detail", async () => {
+    renderInBuildChat(<BuildChatTab data={tabData} />);
+    selectNode("Verify");
+    const graph = graphNode("Verify");
+    const response = Promise.withResolvers<unknown>();
+    getBuildPipelineControlMock.mockClear();
+    getBuildPipelineControlMock.mockImplementationOnce(() => response.promise);
+    const newer = { ...pipeline, backendRevision: pipeline.backendRevision + 1 };
+    const record = {
+      version: BUILD_PIPELINE_VERSION,
+      id: newer.id,
+      projectId: newer.projectId,
+      environmentId: newer.environmentId,
+      snapshot: newer,
+      revision: newer.backendRevision,
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    };
+    await act(() =>
+      hydrateBuildPipelinesForProject(
+        newer.projectId,
+        async () => [
+          {
+            ...record,
+            snapshot: omitBuildPipelineListDetail(newer) as BuildPipeline,
+            detailOmitted: true,
+            detailFingerprint: "f".repeat(64),
+          },
+        ],
+        buildChatScope(),
+      ),
+    );
+
+    expect(getBuildPipelineControlMock).toHaveBeenCalledTimes(1);
+    expect(graphNode("Verify")).toBe(graph);
+    expect(screen.getByText("All criteria pass")).toBeTruthy();
+
+    await act(async () => response.resolve(record));
+    await waitFor(() =>
+      expect(pipelineStore().getState().pipelines.get(newer.id)?.backendRevision).toBe(
+        newer.backendRevision,
+      ),
+    );
+    expect(graphNode("Verify")).toBe(graph);
   });
 
   test("offers restart from a graph node's context menu", async () => {

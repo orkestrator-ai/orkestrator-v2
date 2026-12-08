@@ -1,4 +1,8 @@
 import type { FileNode, FileSubtree } from "@/lib/backend";
+import {
+  MAX_FILE_TREE_EXPANDED_PATH_CHARS,
+  MAX_FILE_TREE_EXPANDED_PATHS,
+} from "@orkestrator/protocol/contract/domains/files";
 
 /**
  * The file tree is read with a node budget, so a large workspace leaves deeper
@@ -78,4 +82,47 @@ export function expandedTruncatedDirectories(
   expandedFolders: ReadonlySet<string>,
 ): string[] {
   return expandedDirectories(tree, expandedFolders, true);
+}
+
+/**
+ * The expanded directories a tree read sends (`expandedPaths`, plan item 2005,
+ * PL-6c): those whose ancestors are all expanded, so they can be on screen,
+ * shallowest first and at most the command's bound. A directory left out
+ * comes back unloaded and is read with the subtree command, as before.
+ */
+export function expandedTreeReadPaths(expandedFolders: readonly string[]): string[] {
+  const expanded = new Set(expandedFolders);
+  const reachable = (path: string) => {
+    for (let slash = path.indexOf("/"); slash !== -1; slash = path.indexOf("/", slash + 1)) {
+      if (!expanded.has(path.slice(0, slash))) return false;
+    }
+    return true;
+  };
+  return [...expanded]
+    .filter(
+      (path) =>
+        path.length > 0 && path.length <= MAX_FILE_TREE_EXPANDED_PATH_CHARS && reachable(path),
+    )
+    .sort((a, b) => depthOf(a) - depthOf(b) || a.localeCompare(b))
+    .slice(0, MAX_FILE_TREE_EXPANDED_PATHS);
+}
+
+/**
+ * Whether `tree` lists `directory` with all its entries. A loaded subtree of
+ * such a directory is never grafted ({@link mergeFileSubtrees}), so it need
+ * not be read again.
+ */
+export function listsDirectoryInFull(tree: readonly FileNode[], directory: string): boolean {
+  let nodes: readonly FileNode[] | undefined = tree;
+  while (nodes) {
+    const node: FileNode | undefined = nodes.find(
+      (candidate) =>
+        candidate.isDirectory &&
+        (candidate.path === directory || directory.startsWith(`${candidate.path}/`)),
+    );
+    if (!node) return false;
+    if (node.path === directory) return !node.truncated;
+    nodes = node.children;
+  }
+  return false;
 }

@@ -127,6 +127,12 @@ describe("Electron backend command registry", () => {
         snapshot: [],
       },
       {
+        command: "get_environments",
+        resource: "environment",
+        args: { projectId: "project-1" },
+        snapshot: [],
+      },
+      {
         command: "get_sessions_by_environment",
         resource: "session",
         args: { environmentId: "env-1" },

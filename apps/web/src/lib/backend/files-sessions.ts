@@ -101,6 +101,28 @@ function refreshArgs(options: SnapshotReadOptions | undefined): { refresh?: true
   return options?.refresh ? { refresh: true } : {};
 }
 
+/** Options for the files panel's tree read. */
+export interface FileTreeReadOptions extends SnapshotReadOptions {
+  /**
+   * The panel's expanded directories (plan item 2005, PL-6c): the answer is
+   * the root level plus these directories' contents, every other directory
+   * an unloaded (`truncated`) node read through the subtree command when it
+   * is expanded. Omitted, the read is the whole bounded tree (file search,
+   * mentions). An older backend ignores it and answers the whole tree.
+   */
+  expandedPaths?: readonly string[];
+}
+
+function treeReadArgs(options: FileTreeReadOptions | undefined): {
+  refresh?: true;
+  expandedPaths?: readonly string[];
+} {
+  return {
+    ...refreshArgs(options),
+    ...(options?.expandedPaths ? { expandedPaths: options.expandedPaths } : {}),
+  };
+}
+
 function normalizeConditionalArraySnapshot<T>(
   response: unknown,
   command: string,
@@ -247,12 +269,12 @@ export function createFilesSessionsApi(client: BackendClient) {
   async function getFileTreeSnapshot(
     containerId: string,
     knownDigest?: string,
-    options?: SnapshotReadOptions,
+    options?: FileTreeReadOptions,
   ): Promise<ConditionalSnapshot<FileNode[]>> {
     const response: unknown = await filesDomain().get_file_tree({
       containerId,
       knownDigest: knownDigest ?? "",
-      ...refreshArgs(options),
+      ...treeReadArgs(options),
     });
     return normalizeConditionalArraySnapshot<FileNode>(response, "get_file_tree");
   }
@@ -262,11 +284,13 @@ export function createFilesSessionsApi(client: BackendClient) {
     containerId: string,
     directory: string,
     knownDigest?: string,
+    directChildren?: boolean,
   ): Promise<ConditionalSnapshot<FileSubtree>> {
     const response: unknown = await filesDomain().get_file_subtree({
       containerId,
       directory,
       knownDigest: knownDigest ?? "",
+      ...(directChildren ? { directChildren } : {}),
     });
     return normalizeFileSubtreeSnapshot(response, "get_file_subtree");
   }
@@ -550,12 +574,12 @@ export function createFilesSessionsApi(client: BackendClient) {
   async function getLocalFileTreeSnapshot(
     worktreePath: string,
     knownDigest?: string,
-    options?: SnapshotReadOptions,
+    options?: FileTreeReadOptions,
   ): Promise<ConditionalSnapshot<FileNode[]>> {
     const response: unknown = await filesDomain().get_local_file_tree({
       worktreePath,
       knownDigest: knownDigest ?? "",
-      ...refreshArgs(options),
+      ...treeReadArgs(options),
     });
     return normalizeConditionalArraySnapshot<FileNode>(response, "get_local_file_tree");
   }
@@ -565,11 +589,13 @@ export function createFilesSessionsApi(client: BackendClient) {
     worktreePath: string,
     directory: string,
     knownDigest?: string,
+    directChildren?: boolean,
   ): Promise<ConditionalSnapshot<FileSubtree>> {
     const response: unknown = await filesDomain().get_local_file_subtree({
       worktreePath,
       directory,
       knownDigest: knownDigest ?? "",
+      ...(directChildren ? { directChildren } : {}),
     });
     return normalizeFileSubtreeSnapshot(response, "get_local_file_subtree");
   }

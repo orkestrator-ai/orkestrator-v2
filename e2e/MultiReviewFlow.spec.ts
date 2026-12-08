@@ -45,6 +45,45 @@ test("Address Findings offers Skip and code rewind from its context menu", async
   await expect(page.getByRole("menuitem", { name: "Rewind code to here…" })).toBeVisible();
 });
 
+test("a held Multi Review summary offers a keyboard retry for its detail", async ({
+  page,
+}, testInfo) => {
+  const release = Promise.withResolvers<void>();
+  let reads = 0;
+  await page.route("**/fixture-multi-review-detail", async (route) => {
+    reads++;
+    if (reads === 1) {
+      await release.promise;
+      await route.fulfill({ status: 503 });
+    } else {
+      await route.fulfill({ status: 204 });
+    }
+  });
+  const capture = (state: string) =>
+    page.screenshot({
+      path: `output/visual-previews/multi-review-detail-${state}-${testInfo.project.name}.png`,
+    });
+  await page.goto("/multi-review-flow?phase=preparing&summaryRetry");
+  try {
+    await expect(page.getByText("Loading Multi Review details…")).toBeVisible();
+    await capture("pending");
+  } finally {
+    release.resolve();
+  }
+  const retry = page.getByRole("button", { name: "Retry", exact: true });
+  await expect(retry).toBeVisible();
+  expect(reads).toBe(1);
+  await capture("failed");
+  await retry.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("region", { name: "Review validation" })).toBeVisible();
+  expect(reads).toBe(2);
+  await capture("restored");
+  await page.reload();
+  await expect(page.getByRole("region", { name: "Review validation" })).toBeVisible();
+  expect(reads).toBe(3);
+});
+
 function pipeline(page: Page) {
   return page.getByRole("tablist", { name: "Multi Review pipeline" });
 }

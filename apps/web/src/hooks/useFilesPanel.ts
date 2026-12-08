@@ -20,7 +20,9 @@ import * as backend from "@/lib/backend";
 import { backendForScope } from "@/lib/backend/scope-backend";
 import {
   expandedDirectories,
+  expandedTreeReadPaths,
   expandedTruncatedDirectories,
+  listsDirectoryInFull,
   mergeFileSubtrees,
 } from "@/lib/file-subtrees";
 import { loadFileSubtree } from "@/lib/file-subtree-loads";
@@ -571,17 +573,23 @@ export function useFilesPanel() {
       const request = (async () => {
         let snapshot: backend.ConditionalSnapshot<backend.FileNode[]>;
         const knownDigest = knownTreeDigest(environmentSnapshotKey);
+        // The root and the expanded directories only (PL-6c): any other
+        // directory comes back unloaded and is read when it is expanded.
+        const treeOptions: backend.FileTreeReadOptions = {
+          ...options,
+          expandedPaths: expandedTreeReadPaths(filesPanel.getState().expandedFolders),
+        };
         if (isLocalEnvironment && worktreePath) {
           snapshot = await backendForScope(scope).getLocalFileTreeSnapshot(
             worktreePath,
             knownDigest,
-            ...readOptionArgs(options),
+            treeOptions,
           );
         } else if (containerId) {
           snapshot = await backendForScope(scope).getFileTreeSnapshot(
             containerId,
             knownDigest,
-            ...readOptionArgs(options),
+            treeOptions,
           );
         } else {
           return;
@@ -638,10 +646,11 @@ export function useFilesPanel() {
             worktreePath,
             directory,
             knownDigest,
+            true,
           );
         }
         return containerId
-          ? backendForScope(scope).getFileSubtreeSnapshot(containerId, directory, knownDigest)
+          ? backendForScope(scope).getFileSubtreeSnapshot(containerId, directory, knownDigest, true)
           : null;
       }),
     [scope, isLocalEnvironment, worktreePath, containerId, environmentSnapshotKey],
@@ -650,7 +659,9 @@ export function useFilesPanel() {
   // Subtrees are outside the bounded snapshot's digest. Refresh every visible
   // loaded, failed or pending directory, even when that digest is unchanged.
   // Each read carries its own directory's digest, so an unchanged one returns
-  // no contents and leaves the merged tree alone.
+  // no contents and leaves the merged tree alone. A loaded directory the tree
+  // now lists in full (expanded since, so the tree read carries it) is
+  // skipped: its subtree is no longer grafted.
   const reloadFolders = useCallback(async () => {
     const state = filesPanel.getState();
     if (state.fileSubtreeKey !== environmentSnapshotKey) return;
@@ -661,7 +672,9 @@ export function useFilesPanel() {
       ),
     );
     const directories = new Set([
-      ...Object.keys(state.fileSubtrees),
+      ...Object.keys(state.fileSubtrees).filter(
+        (path) => !listsDirectoryInFull(state.fileTree, path),
+      ),
       ...state.failedFolders,
       ...state.loadingFolders,
     ]);

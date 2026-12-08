@@ -2,6 +2,7 @@ import * as backend from "@/lib/backend";
 import { backendApiForScope } from "@/lib/backend/client";
 import {
   createGithubPullRequestsApi,
+  type GitHubPullRequestConditionalRead,
   type GitHubPullRequestStateAction,
 } from "@/lib/backend/github-pull-requests";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
@@ -159,6 +160,15 @@ function nextRequest(requestSequence: RequestSequence, key: string): number {
   return id;
 }
 
+/**
+ * `background`: a poll. It does not mark the resource loading, and when the
+ * backend answers that the held copy is current it leaves the state object
+ * untouched (plan item 2005, PL-6a).
+ */
+export interface PullRequestReadOptions {
+  background?: boolean;
+}
+
 export interface PullRequestsState {
   details: Map<string, GitHubPullRequestDetail>;
   timelines: Map<string, GitHubPullRequestTimeline>;
@@ -175,7 +185,7 @@ export interface PullRequestsState {
   /** Mutation keys in flight (`${action}:${prKey}[:${target}]`). */
   mutations: Set<string>;
 
-  loadDetail: (ref: GitHubPullRequestRef) => Promise<void>;
+  loadDetail: (ref: GitHubPullRequestRef, options?: PullRequestReadOptions) => Promise<void>;
   loadTimeline: (ref: GitHubPullRequestRef) => Promise<void>;
   loadFiles: (ref: GitHubPullRequestRef) => Promise<void>;
   /**
@@ -190,6 +200,7 @@ export interface PullRequestsState {
     projectId: string,
     filter: GitHubPullRequestListFilter,
     query?: string,
+    options?: PullRequestReadOptions,
   ) => Promise<void>;
   /** Re-fetch the detail plus any timeline/files already loaded for this PR. */
   refreshAll: (ref: GitHubPullRequestRef) => Promise<void>;
@@ -272,6 +283,69 @@ async function runLoad<T>(
   }
 }
 
+/**
+ * Fingerprint of each cached detail or list as the backend sent it, keyed by
+ * the cached object: an entry replaced by a mutation or evicted has none, so
+ * the next read asks for the whole record.
+ */
+type Fingerprints = WeakMap<object, string>;
+
+/**
+ * `runLoad` for a fingerprinted read (plan item 2005, PL-6a): sends the held
+ * entry's fingerprint and, on `unchanged`, keeps the entry object. A
+ * background read of a held entry does not mark it loading, and on
+ * `unchanged` with nothing to clear makes no `set` at all (so `loadedAt`
+ * keeps the last read that brought a body).
+ */
+async function runConditionalLoad<T extends object>(
+  set: SetState,
+  get: () => PullRequestsState,
+  requestSequence: RequestSequence,
+  fingerprints: Fingerprints,
+  loadKey: string,
+  held: (state: PullRequestsState) => T | undefined,
+  fetcher: (knownFingerprint: string) => Promise<GitHubPullRequestConditionalRead<T>>,
+  apply: (state: PullRequestsState, data: T) => Partial<PullRequestsState>,
+  fallback: string,
+  background: boolean,
+): Promise<void> {
+  const requestId = nextRequest(requestSequence, loadKey);
+  const entry = held(get());
+  const knownFingerprint = (entry && fingerprints.get(entry)) ?? "";
+  // A poll of a held entry refreshes quietly; with nothing held it shows loading as before.
+  const quiet = background && entry !== undefined;
+  if (!quiet) set((state) => ({ loading: withAdded(state.loading, loadKey) }));
+  try {
+    const read = await fetcher(knownFingerprint);
+    if (requestSequence.get(loadKey) !== requestId) return;
+    if (read.unchanged) {
+      const state = get();
+      const evicted = entry !== undefined && held(state) === undefined;
+      if (!evicted && quiet && !state.loading.has(loadKey) && !state.errors.has(loadKey)) return;
+      set((current) => ({
+        ...(evicted ? apply(current, entry) : {}),
+        loading: without(current.loading, loadKey),
+        errors: mapWithout(current.errors, loadKey),
+        loadedAt: new Map(current.loadedAt).set(loadKey, Date.now()),
+      }));
+      return;
+    }
+    if (read.fingerprint) fingerprints.set(read.value, read.fingerprint);
+    set((state) => ({
+      ...apply(state, read.value),
+      loading: without(state.loading, loadKey),
+      errors: mapWithout(state.errors, loadKey),
+      loadedAt: new Map(state.loadedAt).set(loadKey, Date.now()),
+    }));
+  } catch (error) {
+    if (requestSequence.get(loadKey) !== requestId) return;
+    set((state) => ({
+      loading: without(state.loading, loadKey),
+      errors: new Map(state.errors).set(loadKey, errorMessage(error, fallback)),
+    }));
+  }
+}
+
 async function runMutation<T>(
   set: SetState,
   get: () => PullRequestsState,
@@ -317,6 +391,7 @@ export const pullRequestsStore = defineScopedStore<PullRequestsState>(
   "pull-requests",
   (scope) => (set, get) => {
     const requestSequence: RequestSequence = new Map();
+    const fingerprints: Fingerprints = new WeakMap();
     const fileListReads = new Map<string, Promise<void>>();
     /** The scope's node's GitHub commands (the named exports on the app's command scope). */
     const api = () => backendApiForScope(scope, createGithubPullRequestsApi, backend);
@@ -337,17 +412,21 @@ export const pullRequestsStore = defineScopedStore<PullRequestsState>(
       loadedAt: new Map(),
       mutations: new Set(),
 
-      loadDetail: (ref) => {
+      loadDetail: (ref, options) => {
         const key = gitHubPullRequestKey(ref);
-        return runLoad(
+        return runConditionalLoad(
           set,
+          get,
           requestSequence,
+          fingerprints,
           resourceKey("detail", key),
-          () => api().getGitHubPullRequest(ref),
+          (state) => state.details.get(key),
+          (knownFingerprint) => api().readGitHubPullRequest(ref, knownFingerprint),
           (state, detail) => ({
             details: setCapped(state.details, key, detail, MAX_CACHED_PULL_REQUESTS),
           }),
           "Could not load this pull request.",
+          options?.background === true,
         );
       },
 
@@ -431,17 +510,22 @@ export const pullRequestsStore = defineScopedStore<PullRequestsState>(
         );
       },
 
-      loadList: (projectId, filter, query = "") => {
+      loadList: (projectId, filter, query = "", options) => {
         const key = pullRequestListKey(projectId, filter, query);
-        return runLoad(
+        return runConditionalLoad(
           set,
+          get,
           requestSequence,
+          fingerprints,
           resourceKey("list", key),
-          () => api().listGitHubPullRequests(projectId, filter, query),
+          (state) => state.lists.get(key),
+          (knownFingerprint) =>
+            api().readGitHubPullRequestList(projectId, filter, query, knownFingerprint),
           (state, list) => ({
             lists: setCapped(state.lists, key, list, MAX_CACHED_PULL_REQUEST_LISTS),
           }),
           "Could not load pull requests.",
+          options?.background === true,
         );
       },
 
@@ -704,7 +788,7 @@ export function startPullRequestDetailPolling(
 ): () => void {
   const store = scope.store(pullRequestsStore);
   return startVisiblePolling(PULL_REQUEST_DETAIL_POLL_MS, () => {
-    if (!scope.disposed) void store.getState().loadDetail(ref);
+    if (!scope.disposed) void store.getState().loadDetail(ref, { background: true });
   });
 }
 
@@ -717,6 +801,8 @@ export function startPullRequestListPolling(
 ): () => void {
   const store = scope.store(pullRequestsStore);
   return startVisiblePolling(PULL_REQUEST_LIST_POLL_MS, () => {
-    if (!scope.disposed) void store.getState().loadList(projectId, filter, query);
+    if (!scope.disposed) {
+      void store.getState().loadList(projectId, filter, query, { background: true });
+    }
   });
 }

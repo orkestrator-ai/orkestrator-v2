@@ -78,6 +78,12 @@ export const MultiReviewWorkflowRecordSchema = openRecord({
   snapshot: Schema.optional(Schema.Unknown),
   updatedAt: Schema.String,
   revision: Schema.Finite,
+  /**
+   * A list row read with `omitDetail` whose snapshot lacks its detail
+   * (`omitMultiReviewListDetail`, `@orkestrator/protocol/multi-review`).
+   * Absent on whole records.
+   */
+  detailOmitted: Schema.optional(Schema.Literal(true)),
 });
 export type MultiReviewWorkflowRecord = Mutable<typeof MultiReviewWorkflowRecordSchema.Type>;
 

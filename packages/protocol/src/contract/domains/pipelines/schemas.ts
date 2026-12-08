@@ -163,14 +163,35 @@ export function conditionalSnapshotOf<S extends Schema.Top>(snapshot: S) {
   ]);
 }
 
+/**
+ * A `list_build_pipelines` row. With `omitDetail`, a record whose detail could
+ * be split is sent without it (`omitBuildPipelineListDetail`,
+ * `@orkestrator/protocol/build-pipeline-detail`): `detailOmitted` says so and
+ * `detailFingerprint` is the fingerprint a point read would answer, so a
+ * renderer holding that detail can merge it back. Without `omitDetail` the
+ * rows are today's records, with neither field.
+ */
+export const BuildPipelineListRecordSchema = openRecord({
+  version: Schema.Finite,
+  id: Schema.String,
+  projectId: Schema.String,
+  environmentId: Schema.String,
+  snapshot: Schema.Unknown,
+  updatedAt: Schema.String,
+  activityEndedAt: optionalString,
+  revision: Schema.Finite,
+  detailOmitted: Schema.optional(Schema.Literal(true)),
+  detailFingerprint: optionalString,
+});
+
 /** `list_build_pipelines` with `knownRevisions`: every id, and the records that changed. */
 export const BuildPipelineDeltaSchema = Schema.Struct({
   ids: mutableArray(Schema.String),
-  records: mutableArray(BuildPipelineRecordSchema),
+  records: mutableArray(BuildPipelineListRecordSchema),
 });
 
 const BuildPipelineListSchema = Schema.Union([
-  mutableArray(BuildPipelineRecordSchema),
+  mutableArray(BuildPipelineListRecordSchema),
   BuildPipelineDeltaSchema,
 ]);
 
@@ -179,7 +200,7 @@ const BuildPipelineListSchema = Schema.Union([
  * either inside a manifest-conditional snapshot (`knownManifestGeneration`).
  */
 export const ListBuildPipelinesResultSchema = Schema.Union([
-  mutableArray(BuildPipelineRecordSchema),
+  mutableArray(BuildPipelineListRecordSchema),
   BuildPipelineDeltaSchema,
   conditionalSnapshotOf(BuildPipelineListSchema),
 ]);

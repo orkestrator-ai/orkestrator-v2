@@ -1,5 +1,6 @@
 import { readActiveAgentAccountUsage } from "../agent-accounts/accounts.js";
 import { boundSummaryIcons } from "../nodes/index.js";
+import { randomBytes } from "node:crypto";
 import nodePath from "node:path";
 import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
 import { isGitRemoteUrl } from "@orkestrator/protocol/git-remote-url";
@@ -35,6 +36,7 @@ import {
   getGitRemoteUrlCommand,
   getProjectCommand,
   getProjectSetupRequirementsCommand,
+  getListCacheKeyCommand,
   getProjectsCommand,
   listGitHubCloneAccountsCommand,
   listGitHubCloneRepositoriesCommand,
@@ -478,6 +480,14 @@ export function registerProjectCommands(
       responseBytes += bytes;
     }
     return { entries };
+  });
+
+  // One key per backend process, never written down (plan item 2005, PL-1):
+  // a client's sealed list cache opens only while this process answers it.
+  let listCacheKey: string | null = null;
+  register(getListCacheKeyCommand, () => {
+    listCacheKey ??= randomBytes(32).toString("base64url");
+    return { key: listCacheKey };
   });
 
   register(getProjectsCommand, async (args, { storage }) => {

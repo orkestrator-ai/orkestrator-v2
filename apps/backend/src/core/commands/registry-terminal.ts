@@ -194,6 +194,7 @@ import {
   containerMoveFileCommand,
   containerCreateFolderCommand,
   buildFileSubtree,
+  pruneFileTreeToExpanded,
   validateFileTreeDirectory,
   CONTAINER_FILE_TREE_LISTER,
   MAX_FILE_TREE_NODES,
@@ -329,6 +330,30 @@ function snapshotResponse<T>(
     ...(unchanged ? {} : { value }),
     ...(view ? { view } : {}),
   };
+}
+
+/**
+ * Answers a tree read. Without `expandedPaths` the whole bounded tree, exactly
+ * as {@link snapshotResponse} always has. With it, the files panel's view
+ * ({@link pruneFileTreeToExpanded}) under its own digest, so a file added or
+ * removed in a collapsed directory leaves the answer `unchanged`.
+ */
+function fileTreeResponse(
+  read: { tree: unknown[]; digest: string; view?: WorktreeReadStamp },
+  knownDigest: unknown,
+  expandedPaths: readonly string[] | undefined,
+) {
+  // The owner's tree is the walker's `FileTreeNode[]` (`files.ts`).
+  const tree = read.tree as readonly FileTreeNode[];
+  if (expandedPaths === undefined) {
+    return snapshotResponse("file-tree-read", tree, read.digest, knownDigest, read.view);
+  }
+  const value = pruneFileTreeToExpanded(tree, new Set(expandedPaths));
+  const digest =
+    knownDigest === undefined
+      ? ""
+      : createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  return snapshotResponse("file-tree-read", value, digest, knownDigest, read.view);
 }
 
 function refreshRequested(value: unknown): boolean {
@@ -1068,19 +1093,12 @@ export function registerTerminalCommands(
 
   register(
     getLocalFileTreeCommand,
-    async ({ worktreePath, knownDigest, refresh }, context) => {
+    async ({ worktreePath, knownDigest, refresh, expandedPaths }, context) => {
       const read = await context.runtime.diffStats.service.readTree({
         lookup: { worktreePath },
         refresh: refreshRequested(refresh),
       });
-      return snapshotResponse(
-        "file-tree-read",
-        // The owner's tree is the walker's `FileTreeNode[]` (`files.ts`).
-        read.tree as readonly FileTreeNode[],
-        read.digest,
-        knownDigest,
-        read.view,
-      );
+      return fileTreeResponse(read, knownDigest, expandedPaths);
     },
     ASYNC_HANDLER,
   );
@@ -1089,8 +1107,11 @@ export function registerTerminalCommands(
   // `knownDigest` an unchanged directory answers with no contents.
   register(
     getLocalFileSubtreeCommand,
-    async ({ worktreePath, directory, knownDigest }) =>
-      conditionalSnapshot(await buildFileSubtree(worktreePath, directory), knownDigest),
+    async ({ worktreePath, directory, knownDigest, directChildren }) =>
+      conditionalSnapshot(
+        await buildFileSubtree(worktreePath, directory, undefined, directChildren),
+        knownDigest,
+      ),
     ASYNC_HANDLER,
   );
   register(
@@ -1410,31 +1431,24 @@ export function registerTerminalCommands(
   );
   register(
     getFileTreeCommand,
-    async ({ containerId, knownDigest, refresh }, context) => {
+    async ({ containerId, knownDigest, refresh, expandedPaths }, context) => {
       const read = await context.runtime.diffStats.service.readTree({
         lookup: { containerId },
         refresh: refreshRequested(refresh),
       });
-      return snapshotResponse(
-        "file-tree-read",
-        // The owner's tree is the walker's `FileTreeNode[]` (`files.ts`).
-        read.tree as readonly FileTreeNode[],
-        read.digest,
-        knownDigest,
-        read.view,
-      );
+      return fileTreeResponse(read, knownDigest, expandedPaths);
     },
     ASYNC_HANDLER,
   );
   register(
     getFileSubtreeCommand,
-    async ({ containerId, directory, knownDigest }) => {
+    async ({ containerId, directory, knownDigest, directChildren }) => {
       const target = validateFileTreeDirectory(directory);
       return conditionalSnapshot(
         parseContainerFileSubtree(
           await dockerExec(
             containerId,
-            `node -e ${quoteShell(CONTAINER_FILE_TREE_LISTER)} -- /workspace ${MAX_FILE_TREE_NODES} ${quoteShell(target)}`,
+            `node -e ${quoteShell(CONTAINER_FILE_TREE_LISTER)} -- /workspace ${MAX_FILE_TREE_NODES} ${quoteShell(target)}${directChildren ? " '[]' direct" : ""}`,
           ),
           target,
         ),

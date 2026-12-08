@@ -175,6 +175,11 @@ export const listMultiReviewWorkflowsCommand = defineCommand({
     environmentId: Schema.String,
     knownManifestGeneration: checked,
     knownResourceRevision: checked,
+    /**
+     * Rows without their detail (`detailOmitted`): what a list shows. The
+     * review tab reads the whole workflow. An older backend ignores it.
+     */
+    omitDetail: Schema.optionalKey(Schema.Boolean),
   }),
   result: ListMultiReviewWorkflowsResultSchema,
   critical: [],

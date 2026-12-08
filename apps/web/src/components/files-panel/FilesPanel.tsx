@@ -52,6 +52,7 @@ export function FilesPanel() {
     isLocalEnvironment,
     isAvailable,
     worktreePath,
+    containerId,
   } = useFilesPanel();
 
   // The project root has no editor panes of its own. Opening a file there
@@ -219,6 +220,7 @@ export function FilesPanel() {
                   onRename={renameFile}
                   movePending={fileActionPending !== null}
                   onOpenFile={onOpenFile}
+                  workspace={{ containerId, worktreePath }}
                 />
               </FileSyncAcrossMachinesProvider>
             )}

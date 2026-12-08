@@ -29,7 +29,27 @@ function workflowReadsApi(scope: NodeScope) {
   });
 }
 
-function snapshot(entry: PersistedWorkflowRecord<unknown>): MultiReviewWorkflow | null {
+/**
+ * Renderer-only marker on a stored workflow installed from a list row without
+ * its detail (`omitDetail`). The review tab reads the workflow whole whenever
+ * it is shown, and that point read never names the revision of such a record.
+ */
+interface DetailOmittedMarker {
+  detailOmitted?: true;
+}
+
+/** Whether `workflow` is a list row stored without its detail. */
+export function isMultiReviewWorkflowDetailOmitted(
+  workflow: MultiReviewWorkflow | undefined,
+): boolean {
+  return (
+    (workflow as (MultiReviewWorkflow & DetailOmittedMarker) | undefined)?.detailOmitted === true
+  );
+}
+
+function snapshot(
+  entry: PersistedWorkflowRecord<unknown> & DetailOmittedMarker,
+): MultiReviewWorkflow | null {
   const workflow = entry.snapshot;
   if (
     !isMultiReviewWorkflow(workflow) ||
@@ -37,7 +57,11 @@ function snapshot(entry: PersistedWorkflowRecord<unknown>): MultiReviewWorkflow 
     workflow.environmentId !== entry.environmentId
   )
     return null;
-  return { ...workflow, backendRevision: entry.revision };
+  return {
+    ...workflow,
+    backendRevision: entry.revision,
+    ...(entry.detailOmitted === true ? { detailOmitted: true } : {}),
+  } as MultiReviewWorkflow;
 }
 
 /** Upper bound on remembered unavailable workflow ids; the oldest is forgotten first. */
@@ -204,8 +228,9 @@ async function hydrateMultiReviewWorkflowOnce(
   const { unavailableWorkflows } = persistenceState(scope);
   const api = workflowReadsApi(scope);
   const held = store.getState().workflows.get(workflowId);
+  // A list row held without its detail is read whole, never as `unchanged`.
   const entry =
-    held === undefined
+    held === undefined || isMultiReviewWorkflowDetailOmitted(held)
       ? await api.getMultiReviewWorkflow(workflowId)
       : await api.getMultiReviewWorkflowConditional(workflowId, held.backendRevision);
   if (entry && "unchanged" in entry) {
@@ -233,10 +258,13 @@ export async function hydrateMultiReviewWorkflowsForEnvironment(
 ): Promise<MultiReviewWorkflow[]> {
   const store = scope.store(multiReviewStore);
   const { unavailableWorkflows } = persistenceState(scope);
-  const read = workflowReadsApi(scope).listMultiReviewWorkflows(environmentId);
+  const read = workflowReadsApi(scope)
+    .listMultiReviewWorkflows(environmentId, { omitDetail: true })
+    .then((entries) =>
+      installEnvironmentWorkflows(store, unavailableWorkflows, environmentId, entries),
+    );
   trackMultiReviewEnvironmentList(environmentId, read, scope);
-  const entries = await read;
-  return installEnvironmentWorkflows(store, unavailableWorkflows, environmentId, entries);
+  return read;
 }
 
 /**
@@ -272,11 +300,25 @@ function installEnvironmentWorkflows(
       store.getState().removeWorkflow(id);
     }
   }
+  const installed: MultiReviewWorkflow[] = [];
   for (const workflow of workflows) {
     unavailableWorkflows.delete(workflow.id);
+    const held = store.getState().workflows.get(workflow.id);
+    // A whole record at the same or a newer revision is kept over a list row
+    // without its detail.
+    if (
+      held &&
+      isMultiReviewWorkflowDetailOmitted(workflow) &&
+      !isMultiReviewWorkflowDetailOmitted(held) &&
+      held.backendRevision >= workflow.backendRevision
+    ) {
+      installed.push(held);
+      continue;
+    }
     store.getState().replaceWorkflow(workflow);
+    installed.push(workflow);
   }
-  return workflows;
+  return installed;
 }
 
 /**

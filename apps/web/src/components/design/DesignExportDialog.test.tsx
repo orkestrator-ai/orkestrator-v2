@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import type {
@@ -9,8 +9,10 @@ import type {
   DesignWorkspaceMeta,
 } from "@orkestrator/protocol/design-operations";
 import { emptyProjection, type DesignIntent, type DesignProjection } from "@/stores/designStore";
-import { filesPanelStore } from "@/stores";
+import { environmentStore, filesPanelStore } from "@/stores";
 import type { FileNode } from "@/lib/backend";
+import * as backend from "@/lib/backend";
+import type { Environment } from "@/types";
 import { DesignClientError } from "@/lib/design-client";
 import type { DesignCanvasController } from "./design-controller";
 import { DesignExportDialog, type DesignExportApi } from "./DesignExportDialog";
@@ -184,6 +186,48 @@ describe("DesignExportDialog", () => {
       ),
     ).toEqual(["designs", "mocks", "mocks/ui"]);
   });
+  test("folder suggestions come from the whole tree, read only while the dialog is open", async () => {
+    // The panel's tree carries only its expanded folders (plan item 2005).
+    appCommandStore(filesPanelStore).setState({
+      fileTree: [
+        { name: "mocks", path: "mocks", isDirectory: true, children: [], truncated: true },
+      ],
+    });
+    appCommandStore(environmentStore).setState({
+      environments: [
+        { id: environmentId, environmentType: "local", worktreePath: "/w" } as Environment,
+      ],
+    });
+    const read = spyOn(backend, "getLocalFileTree").mockImplementation(async () => [
+      {
+        name: "mocks",
+        path: "mocks",
+        isDirectory: true,
+        children: [{ name: "ui", path: "mocks/ui", isDirectory: true, children: [] }],
+      },
+    ]);
+    try {
+      exportPreview.mockResolvedValue(preview());
+      const props = { onOpenChange: () => {}, controller, api, projection: projection() };
+      const view = renderInAppCommandScope(<DesignExportDialog {...props} open={false} />);
+      await act(async () => undefined);
+      expect(read).not.toHaveBeenCalled();
+
+      view.rerender(<DesignExportDialog {...props} open />);
+      await waitFor(() =>
+        expect(
+          Array.from(document.querySelectorAll("#design-export-folders option")).map((option) =>
+            option.getAttribute("value"),
+          ),
+        ).toEqual(["designs", "mocks", "mocks/ui"]),
+      );
+      expect(read.mock.calls).toEqual([["/w"]]);
+    } finally {
+      read.mockRestore();
+      appCommandStore(environmentStore).setState({ environments: [] });
+    }
+  });
+
   test("previews the suggested path, exports that revision and flags newer workspace changes", async () => {
     exportPreview.mockImplementation(async (_env, _canvas, path) => preview(path ?? suggested));
     exportSave.mockResolvedValue(receipt(suggested, 7));

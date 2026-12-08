@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { FakeNodeClient } from "@/test/render-in-node-scope";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
@@ -135,4 +135,117 @@ test("a project mutation on one node does not make the other node's read stale",
       .getState()
       .projects.map(({ name }) => name),
   ).toEqual(["project-b"]);
+});
+
+describe("conditional list reads (UI-performance item 2005)", () => {
+  const GENERATION = "a".repeat(32);
+  const R1 = "1".repeat(32);
+  const R2 = "2".repeat(32);
+
+  /** A node that answers `unchanged` when the read names its current revision. */
+  function conditionalNode(state: {
+    projects: Project[];
+    environments: Environment[];
+    projectRevision: string;
+    environmentRevision: string;
+  }): FakeNodeClient {
+    const answer = (rows: unknown[], revision: string, args: Readonly<Record<string, unknown>>) =>
+      args.knownManifestGeneration === GENERATION && args.knownResourceRevision === revision
+        ? { status: "unchanged", generation: GENERATION, revision }
+        : { status: "changed", generation: GENERATION, revision, snapshot: rows };
+    return new FakeNodeClient({
+      nodeId: "bk_conditional" as BackendId,
+      invoke: {
+        get_projects: (args: Readonly<Record<string, unknown>>) =>
+          answer(state.projects, state.projectRevision, args),
+        get_environment_snapshots: (args: Readonly<Record<string, unknown>>) =>
+          answer(
+            state.environments.filter(({ projectId }) => projectId === args.projectId),
+            state.environmentRevision,
+            args,
+          ),
+      },
+    });
+  }
+
+  test("an unchanged node confirms the held rows without a body", async () => {
+    const state = {
+      projects: [project("p-1", "one")],
+      environments: [environment("env-1", "p-1", "env-one")],
+      projectRevision: R1,
+      environmentRevision: R1,
+    };
+    const client = conditionalNode(state);
+    const scope = windowScope.open({ role: "leaf", client });
+    stops.push(startStoreResourceSync({}, { scope, handlers: HANDLERS }));
+
+    requestResourceResync(scope);
+    await settle();
+    expect(client.calls("get_projects")[0]?.args.knownResourceRevision).toBe("0".repeat(32));
+    const projectsHeld = scope.store(projectStore).getState().projects;
+    const environmentsHeld = scope.store(environmentStore).getState().environments;
+    expect(projectsHeld.map(({ name }) => name)).toEqual(["one"]);
+    expect(environmentsHeld.map(({ name }) => name)).toEqual(["env-one"]);
+
+    requestResourceResync(scope);
+    await settle();
+    expect(client.calls("get_projects")[1]?.args.knownResourceRevision).toBe(R1);
+    expect(client.calls("get_environment_snapshots")[1]?.args.knownResourceRevision).toBe(R1);
+    expect(scope.store(projectStore).getState().projects).toEqual(projectsHeld);
+    // The confirmed rows are held at R1, so the next read names it again.
+    requestResourceResync(scope);
+    await settle();
+    expect(client.calls("get_projects")[2]?.args.knownResourceRevision).toBe(R1);
+    expect(client.calls("get_environment_snapshots")[2]?.args.knownResourceRevision).toBe(R1);
+    expect(
+      scope
+        .store(environmentStore)
+        .getState()
+        .environments.map(({ name }) => name),
+    ).toEqual(["env-one"]);
+
+    // A changed node answers the list and the new revision.
+    state.projects = [project("p-1", "renamed")];
+    state.projectRevision = R2;
+    requestResourceResync(scope);
+    await settle();
+    expect(
+      scope
+        .store(projectStore)
+        .getState()
+        .projects.map(({ name }) => name),
+    ).toEqual(["renamed"]);
+  });
+
+  test("a store written since the read, or a project the held rows never covered, names no revision", async () => {
+    const state = {
+      projects: [project("p-1", "one")],
+      environments: [environment("env-1", "p-1", "env-one")],
+      projectRevision: R1,
+      environmentRevision: R1,
+    };
+    const client = conditionalNode(state);
+    const scope = windowScope.open({ role: "leaf", client });
+    stops.push(startStoreResourceSync({}, { scope, handlers: HANDLERS }));
+    requestResourceResync(scope);
+    await settle();
+
+    // A local write replaces the array the revision was recorded against.
+    scope.store(projectStore).getState().addProject(project("p-2", "two"));
+    state.projects = [project("p-1", "one"), project("p-2", "two")];
+    state.environments = [...state.environments, environment("env-2", "p-2", "env-two")];
+    requestResourceResync(scope);
+    await settle();
+    const projectReads = client.calls("get_projects");
+    expect(projectReads.at(-1)?.args.knownResourceRevision).toBe("0".repeat(32));
+    // p-2 was never read at R1, so its read names no copy and its rows arrive.
+    const p2Read = client
+      .calls("get_environment_snapshots")
+      .filter(({ args }) => args.projectId === "p-2")
+      .at(-1);
+    expect(p2Read?.args.knownResourceRevision).toBe("0".repeat(32));
+    expect(scope.store(environmentStore).getState().getEnvironmentById("env-2")?.name).toBe(
+      "env-two",
+    );
+  });
 });

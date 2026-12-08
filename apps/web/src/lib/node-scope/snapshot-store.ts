@@ -194,6 +194,21 @@ export const SnapshotConfigSchema = Schema.Struct({
   ),
 });
 
+/** An opaque manifest generation or resource revision (128-bit hex). */
+const RevisionText = Schema.String.check(Schema.isPattern(/^[a-f0-9]{32}$/u));
+
+/**
+ * The manifest generation and revisions the snapshot's lists were read at
+ * (UI-performance item 2005), so the next boot can name them and an unchanged
+ * list is confirmed without its body. Only lists the snapshot holds whole are
+ * named: the projects, when every row was kept exactly. Absent in a snapshot
+ * written by an older build, whose boot reads every list in full.
+ */
+export const SnapshotListRevisionsSchema = Schema.Struct({
+  generation: RevisionText,
+  project: Schema.optionalKey(RevisionText),
+});
+
 export const SnapshotSelectionSchema = Schema.Struct({
   projectId: Schema.NullOr(Text),
   environmentId: Schema.NullOr(Text),
@@ -217,6 +232,7 @@ export const NodeSnapshotSchema = Schema.Struct({
     ),
   ),
   selection: SnapshotSelectionSchema,
+  listRevisions: Schema.optionalKey(SnapshotListRevisionsSchema),
 });
 
 export type NodeSnapshot = typeof NodeSnapshotSchema.Type;
@@ -226,6 +242,7 @@ export type SnapshotPaneLayout = typeof SnapshotPaneLayoutSchema.Type;
 export type SnapshotPaneTab = typeof SnapshotPaneTabSchema.Type;
 export type SnapshotPaneShapeNode = typeof SnapshotPaneShapeNodeSchema.Type;
 export type SnapshotConfig = typeof SnapshotConfigSchema.Type;
+export type SnapshotListRevisions = typeof SnapshotListRevisionsSchema.Type;
 
 const decodeStrict = Schema.decodeUnknownSync(NodeSnapshotSchema, {
   onExcessProperty: "error",

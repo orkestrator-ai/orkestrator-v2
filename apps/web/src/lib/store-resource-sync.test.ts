@@ -494,6 +494,71 @@ describe("kanban and notes bindings", () => {
     expect(loadTasks).toHaveBeenCalledWith("project-1");
   });
 
+  test("a change naming one ticket re-reads that ticket, not the board (PL-3)", async () => {
+    const loadTasks = mock(async () => {});
+    const refreshTask = mock(async (_projectId: string, _taskId: string) => {});
+    appCommandStore(kanbanStore).setState({
+      currentProjectId: "project-1",
+      loadTasks,
+      refreshTask,
+    } as never);
+
+    dispatchResourceChange({ resource: "kanban", id: "project-1", recordId: "t-1", revision: 1 });
+    dispatchResourceChange({ resource: "kanban", id: "project-1", recordId: "t-1", revision: 2 });
+    await tick();
+
+    expect(refreshTask).toHaveBeenCalledTimes(1);
+    expect(refreshTask).toHaveBeenCalledWith("project-1", "t-1");
+    expect(loadTasks).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ["two tickets", "t-2"],
+    ["a ticket and a board-wide change", undefined],
+  ])("%s in one window coalesce into one board read", async (_name, second) => {
+    const loadTasks = mock(async () => {});
+    const refreshTask = mock(async (_projectId: string, _taskId: string) => {});
+    appCommandStore(kanbanStore).setState({
+      currentProjectId: "project-1",
+      loadTasks,
+      refreshTask,
+    } as never);
+
+    dispatchResourceChange({ resource: "kanban", id: "project-1", recordId: "t-1", revision: 1 });
+    dispatchResourceChange({
+      resource: "kanban",
+      id: "project-1",
+      ...(second ? { recordId: second } : {}),
+      revision: 2,
+    });
+    await tick();
+
+    expect(loadTasks).toHaveBeenCalledTimes(1);
+    expect(loadTasks).toHaveBeenCalledWith("project-1");
+    expect(refreshTask).not.toHaveBeenCalled();
+  });
+
+  test("a ticket change replayed by the manifest reads the board (reconciliation)", async () => {
+    const loadTasks = mock(async () => {});
+    const refreshTask = mock(async (_projectId: string, _taskId: string) => {});
+    appCommandStore(kanbanStore).setState({
+      currentProjectId: "project-1",
+      loadTasks,
+      refreshTask,
+    } as never);
+
+    startResourceSync({
+      loadScopedManifest: async () =>
+        scopedManifest({
+          changes: [{ resource: "kanban", id: "project-1", recordId: "t-1", revision: 1 }],
+        }),
+    });
+    await tick();
+
+    expect(loadTasks).toHaveBeenCalledWith("project-1");
+    expect(refreshTask).not.toHaveBeenCalled();
+  });
+
   test("ignores a board change for a project the user has navigated away from", async () => {
     const loadTasks = mock(async () => {});
     appCommandStore(kanbanStore).setState({ currentProjectId: "project-1", loadTasks } as never);

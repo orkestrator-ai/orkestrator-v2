@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:a658bd313c1bd8e80a2af30bfe2d2ef5583979b62ac1b59d3b14c06c9628ad5e",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "containerId": {
+          "type": "string"
+        },
+        "directChildren": {
+          "type": "boolean"
+        },
+        "directory": {
+          "type": "string"
+        },
+        "knownDigest": {}
+      },
+      "required": ["containerId", "directory"],
+      "type": "object"
+    }
+  }
+}

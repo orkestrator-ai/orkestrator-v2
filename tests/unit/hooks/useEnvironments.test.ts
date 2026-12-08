@@ -136,6 +136,18 @@ const mockClearEnvironmentPr = mock<(environmentId: string) => Promise<void>>(()
 mock.module("@/lib/backend", () => ({
   getEnvironments: mockGetEnvironments,
   getEnvironmentSnapshots: mockGetEnvironmentSnapshots,
+  // `loadEnvironments` reads conditionally (plan item 2005, PL-1); these
+  // answer as a backend without revisions would, through the list mocks.
+  getEnvironmentsConditional: async (projectId: string) => ({
+    status: "changed" as const,
+    rows: await mockGetEnvironments(projectId),
+    knowledge: null,
+  }),
+  getEnvironmentSnapshotsConditional: async (projectId: string) => ({
+    status: "changed" as const,
+    rows: await mockGetEnvironmentSnapshots(projectId),
+    knowledge: null,
+  }),
   getEnvironment: mockGetEnvironment,
   getEnvironmentSetupSession: mockGetEnvironmentSetupSession,
   createEnvironment: mockCreateEnvironment,

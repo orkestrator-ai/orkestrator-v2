@@ -15,6 +15,7 @@ import {
   addKanbanCommentCommand,
   addKanbanTaskCommand,
   getFeaturePlansCommand,
+  getKanbanTaskCommand,
   getKanbanTasksCommand,
   KANBAN_COMMANDS,
   kanbanClient,
@@ -25,6 +26,7 @@ import {
 /** The keys each handler read before (2026-11-07), strict or lenient. */
 const HANDLER_KEYS: Record<string, readonly string[]> = {
   get_kanban_tasks: ["projectId", "knownManifestGeneration", "knownResourceRevision"],
+  get_kanban_task: ["projectId", "taskId"],
   add_kanban_task: [
     "requestId",
     "kind",
@@ -126,8 +128,9 @@ const HANDLER_KEYS: Record<string, readonly string[]> = {
   copy_linear_connection_from_node: ["nodeId"],
 };
 
-/** The Linear board commands, new in domain version 2. */
+/** The Linear board commands and the one-ticket read (PL-3), new in domain version 2. */
 const SINCE_2 = new Set([
+  "get_kanban_task",
   "get_linear_teams",
   "get_linear_board_link",
   "set_linear_board_link",
@@ -165,9 +168,9 @@ function argsError(def: AnyCommandDef, raw: unknown): string {
 }
 
 describe("kanban definitions", () => {
-  it("cover the 43 commands once, the Linear board ones since version 2", () => {
-    expect(ALL).toHaveLength(43);
-    expect(new Set(ALL.map((def) => def.name)).size).toBe(43);
+  it("cover the 44 commands once, the Linear board ones and the ticket read since version 2", () => {
+    expect(ALL).toHaveLength(44);
+    expect(new Set(ALL.map((def) => def.name)).size).toBe(44);
     expect(ALL.map((def) => def.name).sort()).toEqual(Object.keys(HANDLER_KEYS).sort());
     for (const def of ALL) {
       expect({ name: def.name, since: def.since, domain: def.domain.name }).toEqual({
@@ -285,6 +288,16 @@ describe("kanban definitions", () => {
     // A ticket without its identity is refused.
     const { id: _id, ...anonymous } = task;
     expect(Result.isFailure(decodeCommandResult(addKanbanTaskCommand, anonymous))).toBe(true);
+  });
+
+  it("read one ticket as a board row, or null when it is gone (PL-3)", () => {
+    const one = decodeCommandResult(getKanbanTaskCommand, task);
+    expect(Result.isSuccess(one) && one.success).toEqual(task);
+    const gone = decodeCommandResult(getKanbanTaskCommand, null);
+    expect(Result.isSuccess(gone) && gone.success).toBeNull();
+    const { id: _id, ...anonymous } = task;
+    expect(Result.isFailure(decodeCommandResult(getKanbanTaskCommand, anonymous))).toBe(true);
+    expect(argsError(getKanbanTaskCommand, { projectId: "p-1" })).toContain('["taskId"]');
   });
 });
 

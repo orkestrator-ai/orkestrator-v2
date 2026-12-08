@@ -528,7 +528,9 @@ describe("useFilesPanel", () => {
       "develop",
       "changes-v1",
     );
-    expect(mockGetFileTreeSnapshot).toHaveBeenNthCalledWith(2, "container-1", "tree-v1");
+    expect(mockGetFileTreeSnapshot).toHaveBeenNthCalledWith(2, "container-1", "tree-v1", {
+      expandedPaths: [],
+    });
     expect(appCommandStore(filesPanelStore).getState().changes).toBe(changesBefore);
     expect(appCommandStore(filesPanelStore).getState().fileTree).toBe(treeBefore);
 
@@ -542,7 +544,9 @@ describe("useFilesPanel", () => {
       "develop",
       "changes-v1",
     );
-    expect(mockGetFileTreeSnapshot).toHaveBeenNthCalledWith(3, "container-1", "tree-v1");
+    expect(mockGetFileTreeSnapshot).toHaveBeenNthCalledWith(3, "container-1", "tree-v1", {
+      expandedPaths: [],
+    });
     expect(appCommandStore(filesPanelStore).getState().changes).toEqual([nextChange]);
     expect(appCommandStore(filesPanelStore).getState().fileTree).toEqual(nextTree);
   });

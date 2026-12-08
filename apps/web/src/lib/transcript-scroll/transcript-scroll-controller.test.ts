@@ -3,6 +3,7 @@ import {
   INNER_SEEK_EVENT,
   MIN_FRAMES_BEFORE_DEADLINE,
   TranscriptScrollController,
+  type OperationBudget,
 } from "./transcript-scroll-controller";
 import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout";
 
@@ -12,7 +13,7 @@ afterEach(() => {
 });
 
 /** One measured row with controllable reflow and native scroll movement. */
-function harness() {
+function harness(budget?: OperationBudget) {
   let top = 4400;
   let height = 5000;
   let rowTop = 2000;
@@ -36,13 +37,16 @@ function harness() {
     ({ top: rowTop - top, bottom: rowTop - top + 200, height: 200 }) as DOMRect;
   document.body.appendChild(scroller);
   const scrollToIndex = mock((_location: unknown) => {});
-  const controller = new TranscriptScrollController({
-    current: {
-      scrollToIndex,
-      scrollTo: mock(() => {}),
-      cancelPendingNavigation: mock(() => {}),
+  const controller = new TranscriptScrollController(
+    {
+      current: {
+        scrollToIndex,
+        scrollTo: mock(() => {}),
+        cancelPendingNavigation: mock(() => {}),
+      },
     },
-  });
+    { budget },
+  );
   controller.attachScroller(scroller);
   disposals.push(() => {
     controller.dispose();
@@ -810,6 +814,26 @@ describe("transcript reading ownership", () => {
       frames += 1;
     }
     expect(frames).toBe(MIN_FRAMES_BEFORE_DEADLINE);
+    expect(view.controller.diagnostics().lastOutcome).toBe("expired");
+  });
+
+  test("slow frames respect a custom frame limit below the deadline minimum", () => {
+    const slowFrame = slowFrames();
+    const view = harness({ maxFrames: 3, maxMs: 100 });
+    const measure = () => {
+      view.changeHeightAbove(10);
+      view.controller.notifyLayout("resize");
+    };
+    expect(
+      view.controller.navigateTo({ kind: "row", index: 5, key: "k5", offsetPx: 80 }, "history"),
+    ).toBe(true);
+    // Each frame takes 190 ms, so the deadline has passed by the first frame.
+    slowFrame(measure);
+    expect(view.controller.currentOwner).toBe("history");
+    slowFrame(measure);
+    expect(view.controller.currentOwner).toBe("history");
+    slowFrame(measure);
+    expect(view.controller.currentOwner).toBeNull();
     expect(view.controller.diagnostics().lastOutcome).toBe("expired");
   });
 

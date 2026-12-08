@@ -212,6 +212,13 @@ kept the blurred "Checking Docker availability..." overlay over the whole
 window for the full 20 s; the after build showed the usable sidebar with
 "Checking Docker…" in the title bar (images below).
 
+In the review-fix profile `startup-review-browser-dc8f4b`, Playwright opened
+the real sidebar's **New environment** dialog at 1440 × 900 and 390 × 900
+while the first Docker reply was held. In both viewports, submitting showed
+the pending notice and sent no create request. The container default stayed
+selected when the probe returned available. The authenticated browser smoke
+also passed through a local environment start and a reload during backend work.
+
 **Evidence.** Images (not committed; attached to the pull request), each at
 1440×900 and 390×844, before and after: `first-paint`, `docker-checking`,
 `docker-unavailable`, `permission-missing`, in

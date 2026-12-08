@@ -133,19 +133,23 @@
       }
     },
     "mise run format:check": {
+      "contention": "tolerant",
       "resources": [],
       "workers": 1,
       "memoryMiB": 256
     },
     "mise run lint": {
+      "contention": "tolerant",
       "resources": [],
       "workers": 1,
       "memoryMiB": 512
     },
     "mise run typecheck": {
+      "contention": "tolerant",
       "resources": []
     },
     "mise tasks validate": {
+      "contention": "tolerant",
       "resources": [],
       "workers": 1,
       "memoryMiB": 128

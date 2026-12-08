@@ -3,13 +3,13 @@ id: 2004
 title: "First-visit reads, pointer-down selection, instant tab close"
 phase: 2
 plan: "NV-3, NV-4, NV-6, FB-5"
-status: not-started
+status: done
 depends_on: [2001]
 blocked_by: ""
-owner: ""
-branch: ""
+owner: "build pipeline"
+branch: "ui-performance-997789d6e869-r1"
 pr: ""
-updated: 2026-12-07
+updated: 2026-12-08
 ---
 
 # 2004 · First-visit reads, pointer-down selection, instant tab close
@@ -38,26 +38,26 @@ once.
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] **NV-3.** Remove the per-environment Multi Review list read from the hydration gate where boot hydration has already loaded it; keep it for an environment boot hydration did not cover.
-- [ ] **NV-3.** Add a prefetch of the pane layout that fills the same cache hydration reads: on `pointerenter` and `pointerdown` of a sidebar row, and for the most recently used few environments when the window is idle after boot.
-- [ ] **NV-4.** Start the transcript read beside the adopt for any tab with a persisted provider session id, not only when a cached projection matches. First check it against the establishment-failure handling at `hooks/useNativeAgentSession.ts:2500-2509`: a read that returns before a failed adopt must not leave rows on screen for a session that was not established.
-- [ ] **NV-4.** On `pointerenter` of an inactive tab that has never been read this session, start its read early. Confirm with `bridges/AGENTS.md` that the read used does not count as a liveness touch that would keep an idle session attached; if it does, drop this box and keep only the parallel read.
-- [ ] **NV-6.** Select on `pointerdown` for the primary button with no modifier held, for pane tabs and sidebar rows. Keep `onClick` for keyboard activation and assistive technology.
-- [ ] **NV-6.** Check the sidebar row's drag threshold before changing it (it was not checked for the report). If a press-and-drag would now select first, select on `pointerdown` only for tabs.
-- [ ] **FB-5.** Remove the tab from the pane at once and run the draft discard behind it. On a `DraftRevisionConflictError`, bring the tab back and say why.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] **NV-3.** Remove the per-environment Multi Review list read from the hydration gate where boot hydration has already loaded it; keep it for an environment boot hydration did not cover.
+- [x] **NV-3.** Add a prefetch of the pane layout that fills the same cache hydration reads: on `pointerenter` and `pointerdown` of a sidebar row, and for the most recently used few environments when the window is idle after boot.
+- [x] **NV-4.** Start the transcript read beside the adopt for any tab with a persisted provider session id, not only when a cached projection matches. First check it against the establishment-failure handling at `hooks/useNativeAgentSession.ts:2500-2509`: a read that returns before a failed adopt must not leave rows on screen for a session that was not established.
+- [x] ~~**NV-4.** On `pointerenter` of an inactive tab that has never been read this session, start its read early. Confirm with `bridges/AGENTS.md` that the read used does not count as a liveness touch that would keep an idle session attached; if it does, drop this box and keep only the parallel read.~~ Dropped 2026-12-08: the tab's first read includes its session-state read, which on Claude is `GET /session/:id`, a liveness touch that also hydrates the transcript (`bridges/AGENTS.md`). Only the parallel read was built (see Notes).
+- [x] **NV-6.** Select on `pointerdown` for the primary button with no modifier held, for pane tabs and sidebar rows. Keep `onClick` for keyboard activation and assistive technology.
+- [x] **NV-6.** Check the sidebar row's drag threshold before changing it (it was not checked for the report). If a press-and-drag would now select first, select on `pointerdown` only for tabs.
+- [x] **FB-5.** Remove the tab from the pane at once and run the draft discard behind it. On a `DraftRevisionConflictError`, bring the tab back and say why.
 
 ## Tests
 
-- [ ] Hydrating an environment that boot hydration covered issues no second Multi Review list read.
-- [ ] A prefetched layout is used by hydration without a second `get_pane_layout`.
-- [ ] A prefetch for an environment the user never opens changes no visible state.
-- [ ] For a tab with a provider session id and no cached projection, the transcript read is issued before the adopt resolves.
-- [ ] A failed adopt leaves no rows from the early read.
-- [ ] A primary-button press without modifiers selects on `pointerdown`; with a modifier it does what it does today; a drag past the threshold still drags.
-- [ ] Enter and Space still select.
-- [ ] Closing an agent tab removes it before the discard resolves; a revision conflict restores it.
-- [ ] Closing a file tab with unsaved edits still asks first.
+- [x] Hydrating an environment that boot hydration covered issues no second Multi Review list read.
+- [x] A prefetched layout is used by hydration without a second `get_pane_layout`.
+- [x] A prefetch for an environment the user never opens changes no visible state.
+- [x] For a tab with a provider session id and no cached projection, the transcript read is issued before the adopt resolves.
+- [x] A failed adopt leaves no rows from the early read.
+- [x] A primary-button press without modifiers selects on `pointerdown`; with a modifier it does what it does today; a drag past the threshold still drags.
+- [x] Enter and Space still select.
+- [x] Closing an agent tab removes it before the discard resolves; a revision conflict restores it.
+- [x] Closing a file tab with unsaved edits still asks first.
 
 ## Invariants to keep
 
@@ -79,8 +79,8 @@ once.
 
 ## Done when
 
-- [ ] The number of backend reads between a click on an unvisited environment and its tabs appearing is recorded before and after in Notes.
-- [ ] Tab close and selection are shown with key frames.
+- [x] The number of backend reads between a click on an unvisited environment and its tabs appearing is recorded before and after in Notes.
+- [x] Tab close and selection are shown with key frames.
 
 ## Validation
 
@@ -93,4 +93,140 @@ preparation runs `mise run test`.
 
 ## Notes
 
-None yet.
+### 2026-12-08, build
+
+**Re-check of the cited sites.** Every site was re-opened on `main` at
+`8bbb014b2` (2001, 2002 and 2003 merged). None had changed in substance; the
+line numbers had moved:
+
+- NV-3: the hydration gate is in `TerminalContainer.view.tsx` at about
+  876-1135 (cited 901-921). It still awaited `get_pane_layout` and
+  `hydrateMultiReviewWorkflowsForEnvironment` together before
+  `finishHydration`. `WorkspaceContent.tsx`'s boot hydration
+  (`useHydrateOncePerEnvironment`) is now at 100-127 (cited 116-126).
+  `pane-layout-authoritative.ts` needed no change.
+- NV-4: `connect` in `useNativeAgentSession.ts` is now at about 2559-2720
+  (cited 2500-2605). The early read still ran only when a cached projection
+  matched (`cachedSessionMatches`).
+- NV-6: `DraggableTab.tsx:444` and `EnvironmentRow.tsx:655` were still
+  `onClick`, as cited.
+- FB-5: `closeTabs` in `DraggableTabBar.tsx` (about 242-292) still awaited
+  every discard before removing any tab. `compose-draft-persistence.ts:258-281`
+  was as cited.
+- New finding: the close path discarded drafts only under the platform's key
+  (`claude:…`). The shared native composer saves every draft under
+  `agent-native:…` (`AgentNativeTab.controller.tsx`), so a tab whose platform
+  was not settled never waited, and its draft was deleted only by the
+  composer's unmount flush. FB-5 now discards both keys.
+
+**What was built.**
+
+- **NV-3, Multi Review list.** Boot hydration records each environment's
+  list read (`trackMultiReviewEnvironmentList`, at most 1024 environments,
+  least recently read dropped first; a failed read is forgotten).
+  The gate calls `ensureMultiReviewWorkflowsForEnvironment`. It reuses a
+  recorded read, falls back to a fresh read if that one failed, and lists
+  only for an environment boot hydration did not cover.
+- **NV-3, layout prefetch.** `lib/pane-layout-prefetch.ts` holds per node
+  scope up to 16 layout reads, each answered at most once and only for 20 s.
+  - Sidebar rows call it on `pointerenter` and `pointerdown`, except the
+    selected row.
+  - `useRecentPaneLayoutPrefetch` reads ahead 3 environments once, at idle
+    after boot. It takes the window's recents for this node first, then the
+    most recently active, skipping the selected environment and any whose
+    panes would not hydrate yet. It is skipped under Save-Data.
+  - The gate takes a held read instead of calling `get_pane_layout`.
+  - A held read is dropped on a `pane-layout` change announcement, on setup
+    completion and on a resync that includes pane layouts. A change to an
+    environment that is not hydrated is otherwise ignored, so a held read
+    could have predated it.
+  - A prefetch is a backend store read only. It touches no bridge, no
+    liveness and no visible state, and CAS revisions and
+    `finishHydration` are unchanged.
+- **NV-4.** A tab with a saved provider session id and no cached projection
+  starts its transcript read beside the adopt. If the adopt fails, the
+  sequences are bumped, the projection and progressive tokens are cleared and
+  the transcript is marked unavailable, so neither a returned nor a late read
+  leaves rows.
+- **NV-6.** `lib/select-on-press.ts` selects on `pointerdown` for a mouse's
+  primary button with no modifier. It focuses the element first and suppresses
+  the click that follows that press, so selection happens once.
+  - Touch and pen keep the click, so scrolling a list does not select.
+    Modifiers and other buttons also keep the click.
+  - Enter and Space still select, and a key resets any half-finished press.
+  - Tabs use it except on their close button. A drag past the sensor's 8 px
+    threshold still drags, after selecting the tab.
+  - Sidebar rows use it too, because their drag starts only from the separate
+    grip (`SortableEnvironmentRowFrame`). They are left out while
+    multi-select is active and inside a surface that closes when a row opens
+    (`onOpened`).
+- **FB-5.** `closeAgentTabsAtOnce` (`DraggableTabBar.tsx`, with
+  `close-agent-tab.ts`):
+  - It records each agent tab's position and unsent draft, starts its draft
+    discards, and removes it at once.
+  - If a discard is refused, the tab goes back where it was, with its draft,
+    and a toast says why. A revision conflict uses
+    `compose-draft-conflict:<key>`, the id the composer itself uses, with the
+    same "Discard saved draft" action. Any other failure says the tab could
+    not be closed.
+  - File tabs, the unsaved-file confirmation and Multi Review teardown keep
+    the awaited path unchanged. Closing still never deletes the conversation
+    (`teardown_tab` is the same retaining close).
+
+**Backend reads, click on an unvisited environment to its tabs.** These
+numbers come from the isolated `dev:test` profile `ui-perf-2004`:
+- three local environments, each with a saved layout;
+- the page reloaded, so each environment was unvisited;
+- the pointer resting 150 ms on the row, then a click.
+
+"Before" is base `8bbb014b2`, served from the same profile with the changed
+web files swapped in; "after" is this branch. The raw command lists are in
+[`evidence/2004/2004-first-open-reads.json`](evidence/2004/2004-first-open-reads.json).
+
+| Case | Reads gating hydration after the press | Read issued on hover | All invokes press→tabs | Press→tabs |
+| --- | --- | --- | --- | --- |
+| Before (visit-2, visit-4) | 2: `get_pane_layout`, `list_multi_review_workflows` | none | 20, 18 | 123 ms, 116 ms |
+| After, soon after boot (idle read-ahead) | 0 | none (already held) | 17, 16 | 129 ms, 125 ms |
+| After, 25 s after boot (read-ahead expired) | 0 | 1 `get_pane_layout` | 18, 19 | 145 ms, 137 ms |
+
+The other invokes in that window belong to the tabs and to the environment
+being left (terminal sessions, draft reads, buffers); 2004 does not change them.
+On loopback each read takes milliseconds, so the press-to-tabs time did not
+fall measurably here. The saving is two round trips on a slow or remote link,
+plus the release delay that select-on-press removes. At boot the gate's list
+reads fell from 5 `list_multi_review_workflows` calls to 3. This profile's
+`list_environment_hydration` batch fell back to one list read per environment;
+that path belongs to 2005 and was not changed.
+
+**Key frames** (`evidence/2004/`, from the same profile; the Claude tab ran one
+turn against the loopback model in `e2e/agent-testing/idle-observation-fake-claude.ts`):
+
+- `2004-tab-select-frames-{before,after}.png`: with the button still held on
+  Terminal 1, the base build keeps the previous tab selected; this branch
+  has already switched.
+- `2004-sidebar-row-press.png`: the same for a sidebar row held for 400 ms.
+- `2004-tab-close-frames-{before,after}.png`: `delete_compose_draft` was held
+  for 1.5 s in the browser, standing in for a delete queued behind draft
+  saves. 40 ms after the click, the base build still shows the tab (it left
+  the layout at about 1.66 s). This branch had removed it.
+- `2004-tab-close-conflict-after.png`: the delete answered with a revision
+  conflict. The tab and its typed draft come back in place, with the conflict
+  notice.
+
+Also checked live: a tab dragged past the threshold reorders. Cmd and Shift
+clicks on sidebar rows multi-select without opening. Opening a Claude tab
+not yet visited this session sent its transcript read (6781 ms) before the
+adopt finished (6800 ms). The profile was stopped and reset afterwards.
+
+**Decisions.**
+
+1. Prefetch trigger: pointer intent plus 3 recent environments at idle (the
+   recommended option). Reads are bounded (16 held, 20 s) and the idle pass
+   runs once per node scope.
+2. Select on press: pane tabs and sidebar rows (the recommended option), since
+   the row's drag starts only from its grip. Mouse only; touch and pen keep
+   the click.
+3. NV-4 hover read: dropped, as the box allowed (see Work).
+4. FB-5 scope: agent tabs only. File tabs keep the confirmation and awaited
+   discard, because their dirty state can change while the discard runs (the
+   existing recheck). Multi Review parents keep their awaited teardown.

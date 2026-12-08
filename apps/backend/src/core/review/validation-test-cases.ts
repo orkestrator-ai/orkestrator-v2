@@ -749,9 +749,11 @@ export function collectValidationTests(
   const seenDirectories = new Set<string>();
   let partial = false;
   let inspected = 0;
+  // A file in the start clock tick may predate this command, since Date.now()
+  // has millisecond precision but the filesystem can report fractions.
   const recent = (info: { mtimeMs: number; ctimeMs: number }) =>
-    info.mtimeMs > options.startedAtMs &&
-    info.ctimeMs > options.startedAtMs &&
+    Math.floor(info.mtimeMs) > options.startedAtMs &&
+    Math.floor(info.ctimeMs) > options.startedAtMs &&
     (options.finishedAtMs === undefined ||
       Math.max(info.mtimeMs, info.ctimeMs) <= options.finishedAtMs);
   const consider = (file: string, recentOnly: boolean) => {

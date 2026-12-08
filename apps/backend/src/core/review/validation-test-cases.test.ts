@@ -423,11 +423,15 @@ describe("collectValidationTests", () => {
     const { root, reportDir } = workspace();
     const old = path.join(root, "junit.xml");
     writeFileSync(old, junit("earlier command"));
+    const startedAtMs = Date.now();
+    // The previous command can finish in the same wall-clock tick.
+    const previousReportTime = (startedAtMs + 0.5) / 1_000;
+    utimesSync(old, previousReportTime, previousReportTime);
     const options = {
       reportDir,
       cwd: root,
       root,
-      startedAtMs: Date.now() + 1,
+      startedAtMs,
       consoleCases: [consoleCase],
       parseJUnit: parseJUnitXml,
     };

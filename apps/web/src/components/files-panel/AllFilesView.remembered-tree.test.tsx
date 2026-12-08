@@ -128,7 +128,7 @@ describe("the file tree after an environment switch (plan item 2003)", () => {
 
     // env-b has nothing kept: its spinner, and never env-a's tree.
     select("env-b");
-    expect(screen.queryByText("a.txt")).toBeNull();
+    expect(screen.queryByText("a.txt") === null).toBe(true);
     expect(screen.getByText("Loading files...")).toBeTruthy();
     await answerTree("env-b", ["b.txt"]);
     expect(screen.getByText("b.txt")).toBeTruthy();
@@ -136,8 +136,8 @@ describe("the file tree after an environment switch (plan item 2003)", () => {
     // Back to env-a: its tree at once, no spinner, a small indicator.
     select("env-a");
     expect(screen.getByText("a.txt")).toBeTruthy();
-    expect(screen.queryByText("b.txt")).toBeNull();
-    expect(screen.queryByText("Loading files...")).toBeNull();
+    expect(screen.queryByText("b.txt") === null).toBe(true);
+    expect(screen.queryByText("Loading files...") === null).toBe(true);
     expect(screen.getByTestId("files-tree-refreshing")).toBeTruthy();
     // The revalidation still runs, and sends the digest it holds.
     expect(treeReads).toEqual(["/env-a", "/env-b", "/env-a"]);
@@ -145,7 +145,7 @@ describe("the file tree after an environment switch (plan item 2003)", () => {
 
     await answerTree("env-a", ["a.txt", "new.txt"]);
     expect(screen.getByText("new.txt")).toBeTruthy();
-    expect(screen.queryByTestId("files-tree-refreshing")).toBeNull();
+    expect(screen.queryByTestId("files-tree-refreshing") === null).toBe(true);
   });
 
   test("an unchanged answer keeps the kept tree", async () => {
@@ -164,7 +164,7 @@ describe("the file tree after an environment switch (plan item 2003)", () => {
       await Promise.resolve();
     });
     expect(screen.getByText("a.txt")).toBeTruthy();
-    expect(screen.queryByTestId("files-tree-refreshing")).toBeNull();
+    expect(screen.queryByTestId("files-tree-refreshing") === null).toBe(true);
   });
 
   test("the limit drops the least recently shown environment's tree", async () => {
@@ -212,7 +212,7 @@ describe("the file tree after an environment switch (plan item 2003)", () => {
       </TerminalProvider>,
     );
     expect(screen.getByText("a.txt")).toBeTruthy();
-    expect(screen.queryByText("Loading files...")).toBeNull();
+    expect(screen.queryByText("Loading files...") === null).toBe(true);
     expect(treeReads).toEqual(["/env-a", "/env-a"]);
   });
 });

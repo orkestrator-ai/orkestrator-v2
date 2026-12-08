@@ -146,7 +146,7 @@ describe("opening a file", () => {
       expect(editor()).toBeNull();
       await answerRead("hello");
       expect(editor()?.value).toBe("hello");
-      expect(screen.queryByTestId("tab-launch-shimmer")).toBeNull();
+      expect(screen.queryByTestId("tab-launch-shimmer") === null).toBe(true);
     } finally {
       observer.disconnect();
     }
@@ -162,7 +162,7 @@ describe("returning to a file tab (an environment switch remounts it)", () => {
 
     renderInAppCommandScope(tab());
     // No placeholder: the buffer is on screen while disk is read again.
-    expect(screen.queryByTestId("tab-launch-shimmer")).toBeNull();
+    expect(screen.queryByTestId("tab-launch-shimmer") === null).toBe(true);
     expect(editor()?.value).toBe("version 1");
     expect(readLocalFileMock).toHaveBeenCalledTimes(2);
 

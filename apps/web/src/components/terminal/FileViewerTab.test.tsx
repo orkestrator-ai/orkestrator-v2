@@ -315,7 +315,7 @@ describe("FileViewerTab component", () => {
 
     // One file-shaped placeholder, no loading text (plan item 2003).
     expect(screen.getByTestId("tab-launch-shimmer").dataset.surface).toBe("file");
-    expect(screen.queryByText("Loading file...")).toBeNull();
+    expect(screen.queryByText("Loading file...") === null).toBe(true);
     expect(await screen.findByTestId("markdown-file-editor")).toBeTruthy();
     expect(screen.getByText("# Loaded Markdown")).toBeTruthy();
     expect(readLocalFileMock).toHaveBeenCalledWith("/repo", "README.md");

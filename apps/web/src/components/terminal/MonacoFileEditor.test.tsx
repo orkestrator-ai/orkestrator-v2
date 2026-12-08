@@ -452,7 +452,7 @@ describe("MonacoFileEditor component", () => {
     );
     // Configuring Monaco: the placeholder, not the editor's own spinner.
     expect(screen.getByTestId("file-placeholder")).toBeTruthy();
-    expect(document.querySelector(".animate-spin")).toBeNull();
+    expect(document.querySelector(".animate-spin") === null).toBe(true);
 
     resolveConfiguration();
     await screen.findByRole("textbox", { name: "Mock Monaco editor" });
@@ -463,6 +463,6 @@ describe("MonacoFileEditor component", () => {
     const editor = { setPosition() {}, revealPositionInCenter() {}, focus() {}, addCommand() {} };
     const monaco = { KeyMod: { CtrlCmd: 1 }, KeyCode: { KeyS: 2 } };
     act(() => renderedEditorProps?.onMount?.(editor, monaco));
-    expect(screen.queryByTestId("file-placeholder")).toBeNull();
+    expect(screen.queryByTestId("file-placeholder") === null).toBe(true);
   });
 });

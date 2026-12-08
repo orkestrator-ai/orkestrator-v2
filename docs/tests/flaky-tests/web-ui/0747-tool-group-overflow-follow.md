@@ -401,3 +401,44 @@ Branch `gateway-terminal-work-79e4287be5c5-r1` at `a298886b8`, base `064bbf4bb`,
 - `mise run test:logged -- --name toolgroupfold -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/ToolGroupFold.spec.ts`: the complete owner passed (23.1 s).
 
 Status stays `open`; the cause is unconfirmed.
+
+## Investigation (2026-12-08)
+
+Branch `flaky-web-ui-9dd57a63722b-r1`, base `922113751` (`main`). No commit on
+`main` since 2026-11-13 changes this test or the inner group's follow:
+`055d961ac` changed other tests in the spec. Not reproduced; stays `open`.
+
+- **Runs** (test now at `e2e/ToolGroupFold.spec.ts:615`):
+  - The complete owner alone, `mise run test:logged -- --name tgf-owner -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=1 --retries=0 --output output/playwright/flaky-tgf e2e/ToolGroupFold.spec.ts`:
+    passed (80.2 s).
+  - `--workers=8 --repeat-each=10 -g "growing|survives nearby|waiting group"`:
+    this case passed 20 of 20 (host load average 10 to 30).
+  - With Chromium throttled 6x (`Emulation.setCPUThrottlingRate`, temporary
+    `beforeEach` in the spec), `--workers=8 --repeat-each=40 -g "waiting group"`
+    (`--name tgf-0747-thr6-unpatched`): 80 of 80 passed; at 10x
+    (`--name tgf-9980-0747-thr10`, `--repeat-each=16`): 32 of 32 passed.
+  - With case 0793's Virtuoso patch, 80 of 80 passed at 6x and 32 of 32 at 10x,
+    and the whole owner passed `--repeat-each=5 --workers=9` (one unrelated
+    failure, see 0793).
+  - `bun scripts/test-under-contention.ts --burners 16` could not start the
+    fixture server within Playwright's 120 s `webServer` timeout, so it gave no
+    result.
+- **A mechanism that produces this test's failure:** a first draft of 0793's
+  patch kept Virtuoso's scroll direction "up" after the browser clamped the
+  inner list. A follow's `scrollTo` past the new end is clamped when appended
+  calls measure shorter than their 40 px estimate (936 → 896), and Virtuoso
+  reads 480 → 448 as an upward move. Its upward compensation then answered
+  the follow's own measurement with `scrollBy(-8)`. The inner list stopped
+  8 px from its end and stopped following, and 14 of 80 runs failed the
+  `gap <= 2` polls (lines 632 and 636). Without the patch, the stock 50 ms reset
+  ran before that measurement in every run here. A recurrence whose
+  measurement lands inside that 50 ms window would fail the same way, and
+  later the `tool-5027` or `Fold 36` locators would find nothing (2026-11-13
+  `toBeVisible` "no element"). This is a candidate only: no unpatched run
+  failed, and the 2026-12-06 message was never read.
+- **Needed:** the failure message and trace of the next recurrence. If it is
+  `gap` 8 or a lost follow, a probe of the inner scroller's `scrollBy` calls
+  with Virtuoso's direction would confirm the mechanism above. The fix would
+  then belong in the inner list's follow (re-pin while `following` after a
+  compensation) or in the patch's clamp rule.
+

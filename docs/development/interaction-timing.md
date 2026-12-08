@@ -127,8 +127,10 @@ in each page; nothing is added to the application.
 - **Result:** a mutation observer and animation-frame checks look for the
   visible result, including changes made by application callbacks in the
   same frame. A message-channel task after the frame verifies that the
-  result still holds and records its timestamp. A result after the deadline
-  is a timeout. The deadline starts at the input event's timestamp.
+  result still holds and records its timestamp. If the next frame starts
+  first, the probe uses the last visible observation from the completed
+  frame. A result after the deadline is a timeout. The deadline starts
+  at the input event's timestamp.
 - **Event Timing:** alongside, the report keeps each input's Event Timing
   duration (input to the first paint after its handlers) and input delay.
   Chromium reports an entry only for events of 16 ms and longer, rounded to
@@ -173,7 +175,11 @@ is a fresh page load that:
 1. opens `switch-a`, scrolls its first terminal into the middle of the fill
    lines and reads the heap (one environment visited);
 2. switches to `switch-b` (heap: two visited), back to `switch-a`, to
-   `switch-c` (heap: three visited) and back to `switch-a`.
+   `switch-c` (heap: three visited) and back to `switch-a`;
+3. clicks the second Claude tab in the loaded `switch-a` pane for the first
+   time in that page, and measures its editable composer and first visible
+   seeded transcript row separately from the sidebar switch. Setup seeds
+   the transcript with a fake-model turn in a separate browser context.
 
 For every switch it records:
 
@@ -205,7 +211,8 @@ sleep) and a 40-delta agent answer in `switch-a`, switches to `switch-b`
 until both finish, returns, and then reloads. The report says whether the
 terminal lines and agent steps were present once each and in order, before
 and after the reload. The command fails after saving the report if any of
-these four checks fail, if either switch kind has no complete paint sample,
+these four checks fail, if a first-chat milestone is missing, if either
+switch kind has no complete paint sample,
 or if a complete sample shows the sidebar highlight or tab bar arriving
 with or after a pane body.
 

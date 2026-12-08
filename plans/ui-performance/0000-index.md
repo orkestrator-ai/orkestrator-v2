@@ -154,7 +154,7 @@ second.
 | 3001 | [3001-environment-keep-alive.md](3001-environment-keep-alive.md) | done (step 3 not needed: 138.4 ms switch back on a production build, under the 150 ms target) | 1004, 2003, 2007 | NV-1 (steps 2, 3), NV-8 | Make terminal re-attach take the delta path; keep the last few environments mounted; let the selection highlight paint before the panes. |
 | 3002 | [3002-urgent-and-deferred-updates.md](3002-urgent-and-deferred-updates.md) | done | 2001, 2007 | IN-5, IN-6a, IN-6d | Re-measure typing beside a streaming agent, then mark stream commits as transitions, move the settle parse off the hot path and memoise or window the long lists. |
 | 3003 | [3003-startup-shape.md](3003-startup-shape.md) | done | 1001, 2002, 2007 | LA-6, LA-7, LA-8a, LA-8b | Draw the real layout from the snapshot; move the files panel and three dialogs out of the shell; decide chunk grouping for remote loads; defer the terminal fonts. |
-| 3004 | [3004-experiments.md](3004-experiments.md) | not-started | 1004, 2004, 2007 | IN-3, PL-4, PL-5 | Three experiments, each kept only if it shows a gain: the WebGL terminal renderer, skipping schema decoding for large list reads, and one "open environment" read with a smaller first transcript window. |
+| 3004 | [3004-experiments.md](3004-experiments.md) | in-progress (IN-3 removed, PL-4 closed; PL-5 design waits for the maintainer) | 1004, 2004, 2007 | IN-3, PL-4, PL-5 | Three experiments, each kept only if it shows a gain: the WebGL terminal renderer, skipping schema decoding for large list reads, and one "open environment" read with a smaller first transcript window. |
 
 ## Finding to item
 

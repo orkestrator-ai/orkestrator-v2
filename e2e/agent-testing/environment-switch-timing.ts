@@ -26,7 +26,7 @@ import { expect, type BrowserContext, type CDPSession, type Page } from "@playwr
 import { timeInteraction, type ResultCondition } from "./interaction-timing-probe";
 import { isNodeReadCommand } from "@orkestrator/protocol/command-nodes";
 import { median, type InteractionSample } from "./interaction-timing-reducer";
-import { hasCompleteStream } from "./interaction-timing-samples";
+import { hasCompleteStream, submittedUserRow } from "./interaction-timing-samples";
 
 export const SWITCH_ENVIRONMENT_KEYS = ["a", "b", "c"] as const;
 export type SwitchEnvironmentKey = (typeof SWITCH_ENVIRONMENT_KEYS)[number];
@@ -69,7 +69,11 @@ export function switchIds(key: SwitchEnvironmentKey): SwitchIds {
 }
 
 /** Two terminals | (two Claude tabs over a file tab). */
-export function switchLayout(environmentId: string, key: SwitchEnvironmentKey) {
+export function switchLayout(
+  environmentId: string,
+  key: SwitchEnvironmentKey,
+  activeAgent: "first" | "second" = "first",
+) {
   const ids = switchIds(key);
   const agent = (id: string, title: string) => ({
     id,
@@ -104,7 +108,7 @@ export function switchLayout(environmentId: string, key: SwitchEnvironmentKey) {
           {
             kind: "leaf",
             id: ids.agentsPane,
-            activeTabId: ids.firstAgent,
+            activeTabId: activeAgent === "first" ? ids.firstAgent : ids.secondAgent,
             tabs: [
               agent(ids.firstAgent, "Switch agent 1"),
               agent(ids.secondAgent, "Switch agent 2"),
@@ -137,6 +141,15 @@ export function lateOutputCommand(): string {
 const paneTab = (environmentId: string, paneId: string, tabId: string) =>
   ["pane-tab", environmentId, paneId, tabId].map((part) => encodeURIComponent(part)).join(":");
 
+export const CHAT_OPEN_MARKER = "TIMINGCHATOPENX";
+
+const switchAgentTab = (environmentId: string, key: SwitchEnvironmentKey, tab: string) =>
+  `[id="${paneTab(environmentId, switchIds(key).agentsPane, tab)}"]`;
+
+function agentPanel(environmentId: string, key: SwitchEnvironmentKey, tab: string) {
+  return `[role="tabpanel"][aria-labelledby="${paneTab(environmentId, switchIds(key).agentsPane, tab)}"]`;
+}
+
 function terminalRows(tabId: string): string {
   return `[data-terminal-tab-id="${tabId}"]:not(.opacity-0) .xterm-rows > div`;
 }
@@ -147,6 +160,7 @@ export const SWITCH_PARTS = ["sidebar highlight", "tab bar", "terminal", "agent"
 export function switchConditions(
   environmentId: string,
   key: SwitchEnvironmentKey,
+  agentTabId = switchIds(key).firstAgent,
 ): ResultCondition[] {
   const ids = switchIds(key);
   const panel = (pane: string, tab: string) =>
@@ -156,7 +170,7 @@ export function switchConditions(
     { selector: `[id="${paneTab(environmentId, ids.terminalsPane, ids.firstTerminal)}"]` },
     { selector: terminalRows(ids.firstTerminal), text: "SWFILL" },
     {
-      selector: `${panel(ids.agentsPane, ids.firstAgent)} [data-testid="shared-native-compose-bar"] [role="textbox"]`,
+      selector: `${panel(ids.agentsPane, agentTabId)} [data-testid="shared-native-compose-bar"] [role="textbox"]`,
     },
     { selector: `${panel(ids.filesPane, ids.file)} .monaco-editor .view-lines .view-line` },
   ];
@@ -167,12 +181,19 @@ export async function waitForSwitchEnvironment(
   page: Page,
   environmentId: string,
   key: SwitchEnvironmentKey,
+  agentTabId?: string,
 ) {
-  for (const condition of switchConditions(environmentId, key)) {
+  for (const [index, condition] of switchConditions(environmentId, key, agentTabId).entries()) {
     const locator = page.locator(condition.selector);
-    await expect(
-      condition.text ? locator.filter({ hasText: condition.text }).first() : locator.first(),
-    ).toBeVisible({ timeout: 180_000 });
+    try {
+      await expect(
+        condition.text ? locator.filter({ hasText: condition.text }).first() : locator.first(),
+      ).toBeVisible({ timeout: 180_000 });
+    } catch (cause) {
+      const error = new Error("Switch fixture did not become ready.", { cause });
+      error.name = `SwitchFixtureNotReady (${SWITCH_PARTS[index]})`;
+      throw error;
+    }
   }
 }
 
@@ -442,6 +463,37 @@ export async function performSwitchRun(context: SwitchRunContext) {
       heap.push(await readHeap(cdp, run, visited.size));
     }
   }
+  // A is already loaded and the second chat has never been selected in this
+  // browser context. Keep this click outside the environment-switch samples.
+  await settle(page);
+  const secondAgent = switchIds("a").secondAgent;
+  const secondPanel = agentPanel(environments.a.id, "a", secondAgent);
+  const seed = submittedUserRow(CHAT_OPEN_MARKER);
+  const chatOpen = await timeInteraction(
+    page,
+    [
+      {
+        selector: `${secondPanel} [data-testid="shared-native-compose-bar"] [role="textbox"][contenteditable="true"]`,
+      },
+      { ...seed, selector: `${secondPanel} ${seed.selector}` },
+    ],
+    () => page.locator(switchAgentTab(environments.a.id, "a", secondAgent)).click(),
+    context.resultTimeoutMs,
+  );
+  samples.push(
+    {
+      interaction: "Open unvisited chat tab: editable composer",
+      run,
+      occurrence: 1,
+      durationMs: chatOpen.durationsMs[0] ?? null,
+    },
+    {
+      interaction: "Open unvisited chat tab: first seeded transcript row",
+      run,
+      occurrence: 1,
+      durationMs: chatOpen.durationsMs[1] ?? null,
+    },
+  );
   await cdp.detach().catch(() => undefined);
   return { measurements, heap, samples };
 }

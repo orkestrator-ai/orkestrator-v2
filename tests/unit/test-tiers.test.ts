@@ -6,6 +6,8 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -195,7 +197,12 @@ describe("test tier selection", () => {
 function packageFixture() {
   const context = fixture();
   context.write("scripts/placeholder", "");
-  for (const file of ["bun-test-tier.ts", "test-progress-dots.ts", "test-tiers.ts"])
+  for (const file of [
+    "bun-test-tier.ts",
+    "test-progress-dots.ts",
+    "test-report-dir.ts",
+    "test-tiers.ts",
+  ])
     copyFileSync(
       path.join(repositoryRoot, "scripts", file),
       path.join(context.root, "scripts", file),
@@ -314,6 +321,29 @@ describe("package tier wrapper", () => {
       timeout: 10_000,
     });
     expect(child.status, child.stdout + child.stderr).toBe(0);
+  });
+
+  test("the real Bun tier writes passing cases with only-failures, dots and JUnit", () => {
+    const context = packageFixture();
+    context.write(
+      "apps/backend/src/junit.test.ts",
+      'import { test } from "bun:test"; test("report this pass", () => {});',
+    );
+    context.write("apps/backend/tests/placeholder", "");
+    const reportDir = path.join(context.root, "reports");
+    mkdirSync(reportDir);
+    const child = spawnSync(process.execPath, ["--no-env-file", "run", "test:workspace"], {
+      cwd: context.cwd,
+      env: { ...context.environment(), ORKESTRATOR_TEST_REPORT_DIR: reportDir },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    expect(child.status, child.stdout + child.stderr).toBe(0);
+    const reports = readdirSync(reportDir).filter((name) => name.endsWith(".xml"));
+    expect(reports).toHaveLength(1);
+    const xml = path.join(reportDir, reports[0]!);
+    expect(readFileSync(xml, "utf8")).toContain('name="report this pass"');
+    expect(readFileSync(xml + ".cwd", "utf8")).toBe(realpathSync(context.cwd));
   });
 
   test("a failing child fails the package command with its diagnostics", () => {

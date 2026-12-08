@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { nativeFetch, sharedBridge, waitFor } from "./acp-test-harness.js";
+import {
+  ANTIGRAVITY_QUESTION_ELICITATION,
+  ANTIGRAVITY_QUESTION_FORM_SCHEMA,
+} from "@orkestrator/protocol/testing/antigravity-question-form";
 
 // One Antigravity bridge (built-in launcher record, fake agent) for the file.
 const shared = sharedBridge({ ACP_PROVIDER: "antigravity" });
@@ -123,6 +127,57 @@ describe("Antigravity questions over the ACP bridge", () => {
       expect(response.ok).toBe(true);
       await waitFor(readActivity, (value) => value.activity === "idle");
       expect(await transcriptText(id)).not.toContain("Tool call ended without a result");
+    },
+  );
+
+  test.each(["answer", "stop"])(
+    "an ask_question form elicitation is a form card; %s settles it and ends the turn",
+    async (action) => {
+      const id = await openSession();
+      const { base, headers } = shared;
+      const prompt = await nativeFetch(`${base}/session/${id}/prompt`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          prompt: `ELICIT:${JSON.stringify(ANTIGRAVITY_QUESTION_ELICITATION)}`,
+          policy: autoApprove,
+        }),
+      });
+      expect(prompt.status).toBe(202);
+      const parked = await waitFor(
+        () =>
+          nativeFetch(`${base}/session/${id}/interactions`, { headers }).then((response) =>
+            response.json(),
+          ) as Promise<{ interactions: Array<Interaction & { schema?: unknown }> }>,
+        (value) => value.interactions.length > 0,
+      );
+      // Parked for the person even under auto-approval, with the schema intact.
+      const card = parked.interactions[0]!;
+      expect(card).toMatchObject({ kind: "mcp-form", schema: ANTIGRAVITY_QUESTION_FORM_SCHEMA });
+      const content = { q2: "db-1", q10: ["chk-2", "chk-3"], q2_other: "Also keep a backup" };
+      const response = await nativeFetch(
+        action === "stop"
+          ? `${base}/session/${id}/cancel`
+          : `${base}/session/${id}/interactions/${encodeURIComponent(card.id)}`,
+        { method: "POST", headers, body: JSON.stringify({ action: "accept", content }) },
+      );
+      expect(response.ok).toBe(true);
+      const expected =
+        action === "stop"
+          ? JSON.stringify({ action: "cancel" })
+          : JSON.stringify({ action: "accept", content });
+      await waitFor(
+        () => transcriptText(id),
+        (text) => text.includes(JSON.stringify(`elicited:${expected}`).slice(1, -1)),
+      );
+      const activity = await waitFor(
+        () =>
+          nativeFetch(`${base}/session/${id}/activity`, { headers }).then((value) =>
+            value.json(),
+          ) as Promise<{ activity: string }>,
+        (value) => value.activity === "idle",
+      );
+      expect(activity.activity).toBe("idle");
     },
   );
 });

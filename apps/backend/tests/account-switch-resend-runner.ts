@@ -11,6 +11,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 
 import { policyQualificationCli } from "../../../tests/conformance/execution-policy/vendor-cli";
+import { scenarioFailureOutput } from "./account-switch-evidence";
 import {
   createStackPaths,
   removeStackPaths,
@@ -25,24 +26,6 @@ const repositoryRoot = path.resolve(import.meta.dir, "../../..");
 
 /** Each scenario waits out a 20 s settle window, so the budget covers boot plus that. */
 export const SCENARIO_TIMEOUT_MS = 240_000;
-
-/**
- * How much of each host stream a failure keeps. A single 4,000-character tail
- * of stdout and stderr joined was too little to show why a reviewer's resend
- * never reached the model (flakes 9967 and 9968), so each stream now keeps
- * its own, still bounded, tail.
- */
-export const FAILURE_OUTPUT_TAIL_CHARS = 24_000;
-
-/** The bounded tails a failed scenario reports, one per stream, labelled. */
-export function scenarioFailureOutput(stdout: string, stderr: string): string {
-  const tail = (label: string, text: string) => {
-    if (text.length <= FAILURE_OUTPUT_TAIL_CHARS) return `--- ${label} ---\n${text}`;
-    const dropped = text.length - FAILURE_OUTPUT_TAIL_CHARS;
-    return `--- ${label} (last ${FAILURE_OUTPUT_TAIL_CHARS} of ${text.length} characters; ${dropped} dropped) ---\n${text.slice(-FAILURE_OUTPUT_TAIL_CHARS)}`;
-  };
-  return `${tail("stdout", stdout)}\n${tail("stderr", stderr)}`;
-}
 
 export const CLIS: Record<StackPlatform, string | undefined> = {
   claude: policyQualificationCli("claude"),

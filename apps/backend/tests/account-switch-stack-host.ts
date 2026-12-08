@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-import { USAGE_LIMIT_RESEND_MARKER } from "@orkestrator/protocol/agent-account-auto-switch";
+import { isResendTurn, summarizeModelCalls } from "./account-switch-evidence";
 
 import {
   fixtureToken,
@@ -18,7 +18,6 @@ import {
   stackPathsFromEnvironment,
   startScriptedProvider,
   writeFixtureLogin,
-  type ModelCall,
   type StackAccountName,
   type StackEvidence,
   type StackPlatform,
@@ -175,42 +174,8 @@ async function until(condition: () => boolean, what: string, timeoutMs = 120_000
   }
 }
 
-/** A native resend carries the marker; a workflow's continuation says it in its own words. */
-const WORKFLOW_RESEND_WORDS = "weekly usage limit ran out, and this session has moved";
-const isResendTurn = (call: ModelCall) => {
-  const prompt = call.userTexts.at(-1) ?? "";
-  return prompt.includes(USAGE_LIMIT_RESEND_MARKER) || prompt.includes(WORKFLOW_RESEND_WORDS);
-};
-
-/** The prompt each refused call was carrying, as its last user message. */
-const refusedPrompts = () =>
-  provider.calls.flatMap((call) => (call.refused && call.userTexts.at(-1)) || []);
-
-/** The kind of a call's last user message, for the evidence; never its text. */
-const lastUserKind = (call: ModelCall): StackEvidence["calls"][number]["lastUser"] => {
-  const prompt = call.userTexts.at(-1);
-  if (prompt === undefined) return "none";
-  if (prompt.includes(USAGE_LIMIT_RESEND_MARKER)) return "resend-marker";
-  if (prompt.includes(WORKFLOW_RESEND_WORDS)) return "workflow-resend";
-  if (refusedPrompts().includes(prompt)) return "stopped-prompt";
-  return "other";
-};
-
 function summary(): StackEvidence["calls"] {
-  return provider.calls.map((call) => ({
-    account: call.account,
-    refused: call.refused,
-    resendTurn: isResendTurn(call),
-    // How many times the stopped prompts appear in what this call sent: one from
-    // the transcript is a continuation, none lost the conversation, two ran it twice.
-    stoppedPromptCopies: Math.max(
-      0,
-      ...refusedPrompts().map((prompt) => call.userTexts.filter((text) => text === prompt).length),
-    ),
-    plan: call.userTexts.at(-1)?.includes("You are in Orkestrator plan mode") === true,
-    lastUser: lastUserKind(call),
-    userMessages: call.userTexts.length,
-  }));
+  return summarizeModelCalls(provider.calls);
 }
 
 const refusals = () => provider.calls.filter((call) => call.refused).length;

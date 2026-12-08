@@ -84,12 +84,12 @@ bridge never answered health, or could not bind its port).
 - **Change: the evidence now says which.** Each call in the scenario's
   evidence (`StackEvidence.calls`, `apps/backend/tests/account-switch-stack.ts`,
   filled in by `account-switch-stack-host.ts`) gains `lastUser`, the kind of
-  its last user message: `resend-marker`, `workflow-resend`,
-  `stopped-prompt` (the stopped prompt sent again verbatim), `other` or
+  its last user message: `resend-marker`, `workflow-resend`, `refused`,
+  `stopped-prompt` (a previously refused prompt sent again verbatim), `other` or
   `none`. It also gains `userMessages`, the count. Both are content-free, and
   the wait's timeout prints them. A failed scenario now reports up to 24,000
   characters of the host's stdout and, separately, of its stderr
-  (`scenarioFailureOutput` in `account-switch-resend-runner.ts`). The old
+  (`scenarioFailureOutput` in `account-switch-evidence.ts`). The old
   report was the last 4,000 characters of both joined, which held none of the
   backend's resend decisions. No assertion, budget or skip changed.
 - **Not reproduced:** with the pinned CLIs downloaded into the worktree (see

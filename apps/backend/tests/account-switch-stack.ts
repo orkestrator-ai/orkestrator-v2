@@ -372,11 +372,11 @@ export interface StackEvidence {
     plan: boolean;
     /**
      * The kind of the call's last user message, never its text: the native
-     * resend marker, a workflow's own continuation, a stopped prompt sent
-     * again verbatim, anything else, or no user message. Says what a session
-     * was sent instead when its resend never arrived (flake 9968).
+     * resend marker, a workflow's own continuation, a refusal, a previously
+     * refused prompt sent again verbatim, anything else, or no user message.
+     * Says what a session was sent instead when its resend never arrived (flake 9968).
      */
-    lastUser: "resend-marker" | "workflow-resend" | "stopped-prompt" | "other" | "none";
+    lastUser: "resend-marker" | "workflow-resend" | "refused" | "stopped-prompt" | "other" | "none";
     /** How many user messages the call carried. */
     userMessages: number;
   }>;

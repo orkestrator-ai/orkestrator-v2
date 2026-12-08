@@ -264,58 +264,80 @@ describe("capacity retry", () => {
     ]);
   });
 
-  test("Stop while the continuation is starting interrupts it once app-server names it", async () => {
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let turns = 0;
-    // What app-server has persisted. Stop's escalation reads it when the
-    // terminal event is late (30 ms in this harness, easily exceeded on a
-    // loaded runner): a real app-server reports the interrupted turn there, so
-    // the fake must too, or the escalation restarts the child and its
-    // recovery forgets the request (flake 10138).
-    const persisted: Array<{ id: string; status: string; items: [] }> = [];
-    const h = await harness(
-      {
-        "turn/start": () => {
-          turns += 1;
-          const turn = { turn: { id: `turn-${turns}` } };
-          return turns === 1 ? turn : gate.then(() => turn);
+  test.each(["terminal event", "persisted state"] as const)(
+    "Stop while the continuation is starting settles through %s",
+    async (settlesThrough) => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let turns = 0;
+      // What app-server has persisted. Stop's escalation reads it when the
+      // terminal event is late (30 ms in this harness, easily exceeded on a
+      // loaded runner): a real app-server reports the interrupted turn there, so
+      // the fake must too, or the escalation restarts the child and its
+      // recovery forgets the request (flake 10138).
+      const persisted: Array<{ id: string; status: string; items: [] }> = [];
+      const h = await harness(
+        {
+          "turn/start": () => {
+            turns += 1;
+            const turn = { turn: { id: `turn-${turns}` } };
+            return turns === 1 ? turn : gate.then(() => turn);
+          },
+          "turn/interrupt": (params) => {
+            persisted.push({ id: String(params.turnId), status: "interrupted", items: [] });
+            return {};
+          },
+          "thread/read": () => ({ thread: threadPayload("thread-1", { turns: persisted }) }),
         },
-        "turn/interrupt": (params) => {
-          persisted.push({ id: String(params.turnId), status: "interrupted", items: [] });
-          return {};
-        },
-        "thread/read": () => ({ thread: threadPayload("thread-1", { turns: persisted }) }),
-      },
-      { capacityRetry: FAST, capacityRetryRandom: () => 1 },
-    );
-    const { sessionId } = h.runtime.createSession({ mode: "build" });
-    await h.runtime.prompt(sessionId, { prompt: "go", requestId: "req-1", attachments: [] });
-    failTurn(h, "turn-1");
-    await h.child().waitForRequest("turn/start", 2);
+        { capacityRetry: FAST, capacityRetryRandom: () => 1 },
+      );
+      const { sessionId } = h.runtime.createSession({ mode: "build" });
+      await h.runtime.prompt(sessionId, { prompt: "go", requestId: "req-1", attachments: [] });
+      failTurn(h, "turn-1");
+      await h.child().waitForRequest("turn/start", 2);
 
-    expect(await h.runtime.abort(sessionId)).toEqual({ status: "cancelling", phase: "cancelling" });
-    release();
-    await h.child().waitForRequest("turn/interrupt");
-    const interrupt = h.child().requests.find((request) => request.method === "turn/interrupt");
-    expect(interrupt!.params).toMatchObject({ threadId: "thread-1", turnId: "turn-2" });
-    h.child().notify("turn/completed", {
-      threadId: "thread-1",
-      turn: { id: "turn-2", status: "interrupted" },
-    });
-    await h.drain();
+      expect(await h.runtime.abort(sessionId)).toEqual({
+        status: "cancelling",
+        phase: "cancelling",
+      });
+      release();
+      await h.child().waitForRequest("turn/interrupt");
+      const interrupt = h.child().requests.find((request) => request.method === "turn/interrupt");
+      expect(interrupt!.params).toMatchObject({ threadId: "thread-1", turnId: "turn-2" });
+      if (settlesThrough === "terminal event") {
+        h.child().notify("turn/completed", {
+          threadId: "thread-1",
+          turn: { id: "turn-2", status: "interrupted" },
+        });
+      } else {
+        // Withhold the event until Stop settles. Both terminal waits must
+        // expire and the original child must answer the reconciliation read.
+        const child = h.child();
+        await child.waitForRequest("thread/read");
+        expect(
+          child.requests.filter((request) => request.method === "turn/interrupt"),
+        ).toHaveLength(2);
+        expect(
+          child.requests.find((request) => request.method === "thread/read")?.params,
+        ).toMatchObject({
+          threadId: "thread-1",
+          includeTurns: true,
+        });
+      }
+      await h.drain();
 
-    // Stop never needed the last resort: app-server was not replaced.
-    expect(h.children).toHaveLength(1);
-    expect(h.runtime.getStatus(sessionId)).toMatchObject({ status: "idle" });
-    expect(h.runtime.getJournal().get("req-1")).toMatchObject({ terminalStatus: "interrupted" });
-    expect(errors(h)).toEqual([]);
-    expect(await retryCards(h, sessionId)).toEqual([
-      { content: CAPACITY_RETRY_CANCELLED_TEXT, toolState: "failure" },
-    ]);
-  });
+      // Stop never needed the last resort: app-server was not replaced.
+      expect(h.children).toHaveLength(1);
+      expect(h.runtime.getStatus(sessionId)).toMatchObject({ status: "idle" });
+      expect(h.runtime.getJournal().get("req-1")).toMatchObject({ terminalStatus: "interrupted" });
+      expect(errors(h)).toEqual([]);
+      expect(await retryCards(h, sessionId)).toEqual([
+        { content: CAPACITY_RETRY_CANCELLED_TEXT, toolState: "failure" },
+      ]);
+    },
+  );
 
   test("an unattended schema turn reads running throughout and is credited after the retry", async () => {
     const h = await harness(numberedTurns(), {

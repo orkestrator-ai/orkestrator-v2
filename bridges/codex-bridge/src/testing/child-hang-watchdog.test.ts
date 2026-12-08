@@ -18,29 +18,35 @@ function shell(script: string): ChildProcess {
   return child;
 }
 
-function closed(child: ChildProcess): Promise<number | null> {
-  return new Promise((resolve) => child.once("close", resolve));
-}
-
 describe("child hang watchdog", () => {
-  test("settles with the work when the child closes", async () => {
-    const child = shell("printf hi");
+  test("settles with the work when the child closes and counts multibyte output", async () => {
+    const child = shell("printf 'é'; printf '雪' >&2");
+    child.stdout!.setEncoding("utf8");
+    child.stderr!.setEncoding("utf8");
     const watch = watchChildProcess(child, "quick");
-    expect(await withChildHangReport(closed(child), () => watch.report())).toBe(0);
+    const code = await withChildHangReport(
+      () => new Promise<number | null>((resolve) => child.once("close", resolve)),
+      [watch],
+    );
+    expect(code).toBe(0);
     const report = watch.report();
     expect(report).toContain("quick: pid=");
     expect(report).toContain("alive=reaped");
     expect(report).toMatch(/exit=\+\d+ms \(code=0 signal=null\)/);
     expect(report).toMatch(/close=\+\d+ms/);
-    expect(report).toContain("stdout=2B ended");
+    expect(report).toContain(`stdout=${Buffer.byteLength("é")}B ended`);
+    expect(report).toContain(`stderr=${Buffer.byteLength("雪")}B ended`);
   });
 
-  test("rejects with what was and was not seen when the child never settles", async () => {
+  test("captures the hang report before stopping the child", async () => {
     const child = shell("printf started; exec sleep 30");
     const watch = watchChildProcess(child, "stuck");
     // Proceed only once the child has written, so the report has output to count.
     await new Promise<void>((resolve) => child.stdout!.once("data", () => resolve()));
-    const error = await withChildHangReport(closed(child), () => watch.report(), 50).then(
+    const closed = new Promise<NodeJS.Signals | null>((resolve) =>
+      child.once("close", (_code, signal) => resolve(signal)),
+    );
+    const error = await withChildHangReport(() => closed, [watch], 50).then(
       () => undefined,
       (caught: unknown) => caught as Error,
     );
@@ -49,5 +55,7 @@ describe("child hang watchdog", () => {
     expect(error?.message).toContain("exit=never");
     expect(error?.message).toContain("close=never");
     expect(error?.message).toContain("stdout=7B open");
+    expect(await closed).toBe("SIGKILL");
+    expect(watch.report()).toContain("alive=reaped");
   });
 });

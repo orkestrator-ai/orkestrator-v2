@@ -66,9 +66,9 @@
   `bridges/codex-bridge` in 40 fresh processes. Six burners were pinned with
   it to one core, on base `922113751`. Result: PASS, 40 of 40, 51.6 s. Before
   the fix, the same 40-run loop also passed (46.8 s). Contention did not
-  stall the test for the 60 ms the race needs, so the delay injection above
-  is the evidence that the fix works. The stress run shows only that it
-  breaks nothing.
+  stall the test for the 60 ms the race needs. The committed regression
+  test now withholds the terminal event and checks that Stop reads the
+  persisted result, records the interruption, and keeps the original child.
 
 `--rerun-each` is not usable for this file: from the third repetition every
 test fails within a few milliseconds (seen on the unchanged file too, for

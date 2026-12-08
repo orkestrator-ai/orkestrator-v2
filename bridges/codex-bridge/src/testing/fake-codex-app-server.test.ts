@@ -21,10 +21,11 @@ async function runOnce(args: string[]): Promise<{
   child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
   child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
   const code = await withChildHangReport(
-    new Promise<number | null>((resolve) => {
-      child.once("close", resolve);
-    }),
-    () => watch.report(),
+    () =>
+      new Promise<number | null>((resolve) => {
+        child.once("close", resolve);
+      }),
+    [watch],
   );
   return {
     code,

@@ -23,6 +23,7 @@ export const CHILD_HANG_WATCHDOG_MS = 45_000;
 export interface ChildProcessWatch {
   /** One line naming what was and was not seen; content-free. */
   report(): string;
+  stop(): void;
 }
 
 interface ChildLifecycle {
@@ -64,13 +65,13 @@ export function watchChildProcess(child: ChildProcess, label: string): ChildProc
     state.error = error.name;
   });
   child.stdout?.on("data", (chunk: Buffer | string) => {
-    state.stdoutBytes += chunk.length;
+    state.stdoutBytes += Buffer.byteLength(chunk);
   });
   child.stdout?.once("end", () => {
     state.stdoutEnded = true;
   });
   child.stderr?.on("data", (chunk: Buffer | string) => {
-    state.stderrBytes += chunk.length;
+    state.stderrBytes += Buffer.byteLength(chunk);
   });
   child.stderr?.once("end", () => {
     state.stderrEnded = true;
@@ -79,6 +80,13 @@ export function watchChildProcess(child: ChildProcess, label: string): ChildProc
   const since = (at: number | undefined) =>
     at === undefined ? "never" : `+${at - state.startedAt}ms`;
   return {
+    stop: () => {
+      if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGKILL");
+      }
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    },
     report: () =>
       [
         `${state.label}: pid=${state.pid ?? "none"}`,
@@ -96,22 +104,27 @@ export function watchChildProcess(child: ChildProcess, label: string): ChildProc
 
 /**
  * Settles with `work`, or rejects after {@link CHILD_HANG_WATCHDOG_MS} with the
- * reports of the children watched so far (`describe` is read at that moment,
- * so a child spawned after the call is included).
+ * reports of the children watched so far, captured before stopping them.
+ * The signal lets work awaiting preparation refuse to spawn after timeout.
  */
 export async function withChildHangReport<T>(
-  work: Promise<T>,
-  describe: () => string,
+  work: (signal: AbortSignal) => Promise<T>,
+  watches: readonly ChildProcessWatch[],
   timeoutMs = CHILD_HANG_WATCHDOG_MS,
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const controller = new AbortController();
   const watchdog = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      reject(new Error(`child process did not settle within ${timeoutMs} ms: ${describe()}`));
+      const report = watches.map((watch) => watch.report()).join("; ") || "no child was spawned";
+      const error = new Error(`child process did not settle within ${timeoutMs} ms: ${report}`);
+      reject(error);
+      controller.abort(error);
+      for (const watch of watches) watch.stop();
     }, timeoutMs);
   });
   try {
-    return await Promise.race([work, watchdog]);
+    return await Promise.race([work(controller.signal), watchdog]);
   } finally {
     clearTimeout(timer);
   }

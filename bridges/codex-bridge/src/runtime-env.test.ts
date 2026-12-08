@@ -214,16 +214,17 @@ describe("runtime environment refresh", () => {
       // Flake 0093: the production executor, watched, so a recurrence names
       // whether the shell was spawned, exited or closed.
       const watches: ChildProcessWatch[] = [];
-      const run = ((...args: Parameters<typeof execFileAsync>) => {
-        const pending = execFileAsync(...args);
-        watches.push(watchChildProcess(pending.child, "runtime-env shell"));
-        return pending;
-      }) as typeof execFileAsync;
-      await withChildHangReport(__testing.refreshRuntimeEnvironment(run), () =>
-        watches.length === 0
-          ? "no shell was spawned (still reading the helper's inputs)"
-          : watches.map((watch) => watch.report()).join("; "),
-      );
+      await withChildHangReport((signal) => {
+        const run: Parameters<typeof __testing.refreshRuntimeEnvironment>[0] = async (...args) => {
+          signal.throwIfAborted();
+          const pending = execFileAsync(...args);
+          watches.push(watchChildProcess(pending.child, "runtime-env shell"));
+          const output = await pending;
+          signal.throwIfAborted();
+          return output;
+        };
+        return __testing.refreshRuntimeEnvironment(run);
+      }, watches);
 
       expect(process.env.PATH).toBe(`${refreshedPath}:/usr/bin:/bin`);
       expect(process.env.BUN_INSTALL).toBe(bunInstall);

@@ -18,12 +18,14 @@ import {
   type GitHubPullRequestFilePatchInput,
   type GitHubPullRequestFiles,
   type GitHubPullRequestInlineCommentInput,
+  type GitHubPullRequestLabel,
   type GitHubPullRequestListFilter,
   type GitHubPullRequestListResult,
   type GitHubPullRequestMergeMethod,
   type GitHubPullRequestMergeResult,
   type GitHubPullRequestRef,
   type GitHubPullRequestReviewEvent,
+  type GitHubPullRequestReviewer,
   type GitHubPullRequestReviewThreadComment,
   type GitHubPullRequestTimeline,
 } from "@orkestrator/protocol/github-pull-requests";
@@ -243,11 +245,26 @@ export interface PullRequestsState {
     resolved: boolean,
   ) => Promise<void>;
   setFileViewed: (ref: GitHubPullRequestRef, path: string, viewed: boolean) => Promise<void>;
+  /**
+   * Requests or withdraws reviews. Shown at once and rolled back when GitHub
+   * refuses (ui-performance 2006, FB-10b); `people` supplies the avatars of
+   * those added, when the caller has them.
+   */
   setReviewers: (
     ref: GitHubPullRequestRef,
     changes: { add: string[]; remove: string[] },
+    people?: readonly { login: string; avatarUrl?: string }[],
   ) => Promise<void>;
-  changeLabel: (ref: GitHubPullRequestRef, name: string, present: boolean) => Promise<void>;
+  /**
+   * Adds or removes one label. Shown at once and rolled back when GitHub
+   * refuses (FB-10b); `label` supplies its colour and description when added.
+   */
+  changeLabel: (
+    ref: GitHubPullRequestRef,
+    name: string,
+    present: boolean,
+    label?: GitHubPullRequestLabel,
+  ) => Promise<void>;
   setLabels: (ref: GitHubPullRequestRef, labels: string[]) => Promise<void>;
 }
 
@@ -371,6 +388,59 @@ function patchDetail(
   const detail = state.details.get(key);
   if (!detail) return {};
   return { details: new Map(state.details).set(key, patch(detail)) };
+}
+
+/** The reviewers as they will be once GitHub accepts `changes` (FB-10b). */
+export function optimisticReviewers(
+  reviewers: readonly GitHubPullRequestReviewer[],
+  changes: { add: readonly string[]; remove: readonly string[] },
+  people: readonly { login: string; avatarUrl?: string }[] = [],
+): GitHubPullRequestReviewer[] {
+  const removed = new Set(changes.remove.map((login) => login.toLowerCase()));
+  const next: GitHubPullRequestReviewer[] = [];
+  for (const reviewer of reviewers) {
+    if (reviewer.kind !== "user" || !removed.has(reviewer.login.toLowerCase())) {
+      next.push(reviewer);
+    } else if (reviewer.state) {
+      // Someone who already reviewed stays listed; only the request goes.
+      next.push({ ...reviewer, requested: false });
+    }
+  }
+  for (const login of changes.add) {
+    const index = next.findIndex(
+      (reviewer) =>
+        reviewer.kind === "user" && reviewer.login.toLowerCase() === login.toLowerCase(),
+    );
+    if (index >= 0) {
+      next[index] = { ...next[index]!, requested: true };
+      continue;
+    }
+    const person = people.find(
+      (candidate) => candidate.login.toLowerCase() === login.toLowerCase(),
+    );
+    next.push({
+      login,
+      kind: "user",
+      requested: true,
+      ...(person?.avatarUrl ? { avatarUrl: person.avatarUrl } : {}),
+    });
+  }
+  return next;
+}
+
+/**
+ * Puts back the entries a refused request changed, leaving every other
+ * reviewer as it is now: another toggle may have landed meanwhile.
+ */
+function revertReviewers(
+  current: readonly GitHubPullRequestReviewer[],
+  previous: readonly GitHubPullRequestReviewer[],
+  logins: readonly string[],
+): GitHubPullRequestReviewer[] {
+  const touched = new Set(logins);
+  const isTouched = (reviewer: GitHubPullRequestReviewer) =>
+    reviewer.kind === "user" && touched.has(reviewer.login.toLowerCase());
+  return [...current.filter((reviewer) => !isTouched(reviewer)), ...previous.filter(isTouched)];
 }
 
 function patchFiles(
@@ -697,29 +767,79 @@ export const pullRequestsStore = defineScopedStore<PullRequestsState>(
           }
         }),
 
-      setReviewers: (ref, changes) =>
-        runMutation(set, get, `reviewers:${gitHubPullRequestKey(ref)}`, async () => {
-          const detail = await api().setGitHubPullRequestReviewers(ref, changes);
-          const key = gitHubPullRequestKey(ref);
-          nextRequest(requestSequence, resourceKey("detail", key));
-          set((state) => ({
-            details: setCapped(state.details, key, detail, MAX_CACHED_PULL_REQUESTS),
-            loading: without(state.loading, resourceKey("detail", key)),
-          }));
-          void reloadTimelineIfLoaded(ref);
-        }),
+      setReviewers: (ref, changes, people) => {
+        const key = gitHubPullRequestKey(ref);
+        // One key per person, so toggling someone else is not refused while
+        // this request is in flight.
+        const logins = [...changes.add, ...changes.remove].map((login) => login.toLowerCase());
+        return runMutation(
+          set,
+          get,
+          `reviewers:${key}:${[...new Set(logins)].sort().join(",")}`,
+          async () => {
+            const previous = get().details.get(key)?.reviewers ?? [];
+            // A read that started before the toggle must not undo it.
+            nextRequest(requestSequence, resourceKey("detail", key));
+            set((state) =>
+              patchDetail(state, key, (detail) => ({
+                ...detail,
+                reviewers: optimisticReviewers(detail.reviewers, changes, people),
+              })),
+            );
+            try {
+              const detail = await api().setGitHubPullRequestReviewers(ref, changes);
+              nextRequest(requestSequence, resourceKey("detail", key));
+              set((state) => ({
+                details: setCapped(state.details, key, detail, MAX_CACHED_PULL_REQUESTS),
+                loading: without(state.loading, resourceKey("detail", key)),
+              }));
+            } catch (error) {
+              nextRequest(requestSequence, resourceKey("detail", key));
+              set((state) =>
+                patchDetail(state, key, (detail) => ({
+                  ...detail,
+                  reviewers: revertReviewers(detail.reviewers, previous, logins),
+                })),
+              );
+              void reloadDetail(ref);
+              throw error;
+            }
+            void reloadTimelineIfLoaded(ref);
+          },
+        );
+      },
 
-      changeLabel: (ref, name, present) =>
-        runMutation(set, get, `labels:${gitHubPullRequestKey(ref)}`, async () => {
-          const labels = await api().changeGitHubPullRequestLabel(ref, name, present);
-          const key = gitHubPullRequestKey(ref);
+      changeLabel: (ref, name, present, label) => {
+        const key = gitHubPullRequestKey(ref);
+        return runMutation(set, get, `labels:${key}:${name}`, async () => {
+          const previous = get()
+            .details.get(key)
+            ?.labels.find((candidate) => candidate.name === name);
+          const apply = (shown: GitHubPullRequestLabel | null) =>
+            set((state) =>
+              patchDetail(state, key, (detail) => {
+                const others = detail.labels.filter((candidate) => candidate.name !== name);
+                return { ...detail, labels: shown ? [...others, shown] : others };
+              }),
+            );
           nextRequest(requestSequence, resourceKey("detail", key));
-          set((state) => ({
-            ...patchDetail(state, key, (detail) => ({ ...detail, labels })),
-            loading: without(state.loading, resourceKey("detail", key)),
-          }));
+          apply(present ? (previous ?? label ?? { name, color: "" }) : null);
+          try {
+            const labels = await api().changeGitHubPullRequestLabel(ref, name, present);
+            nextRequest(requestSequence, resourceKey("detail", key));
+            set((state) => ({
+              ...patchDetail(state, key, (detail) => ({ ...detail, labels })),
+              loading: without(state.loading, resourceKey("detail", key)),
+            }));
+          } catch (error) {
+            nextRequest(requestSequence, resourceKey("detail", key));
+            apply(previous ?? null);
+            void reloadDetail(ref);
+            throw error;
+          }
           void Promise.all([reloadDetail(ref), reloadTimelineIfLoaded(ref)]);
-        }),
+        });
+      },
 
       setLabels: (ref, labels) =>
         runMutation(set, get, `labels:${gitHubPullRequestKey(ref)}`, async () => {

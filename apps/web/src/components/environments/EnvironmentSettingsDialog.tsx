@@ -96,6 +96,11 @@ import { useScopeBackend } from "@/hooks/useScopeBackend";
 
 const log = createLogger("web.environment");
 
+/** The same entries in the same order: the list the backend already holds. */
+export function sameDomainList(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((domain, index) => domain === right[index]);
+}
+
 interface EnvironmentSettingsDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -811,10 +816,12 @@ export function EnvironmentSettingsDialog({
         updated = await nodeBackend.renameEnvironment(environment.id, trimmedName);
       }
 
-      // Update domains if not in full access mode
+      // Update domains only when they changed (ui-performance 2006, FB-10g): a
+      // rename must not rewrite them. A real change still goes through the
+      // backend, which applies it to a running container.
       const isFullAccess = (environment.networkAccessMode ?? "restricted") === "full";
-      if (!isFullAccess) {
-        const domainsToSave = useGlobalDefaults ? [] : domains || [];
+      const domainsToSave = useGlobalDefaults ? [] : domains || [];
+      if (!isFullAccess && !sameDomainList(domainsToSave, environment.allowedDomains ?? [])) {
         updated = await nodeBackend.updateEnvironmentAllowedDomains(environment.id, domainsToSave);
       }
 

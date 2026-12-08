@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { FilesPanel } from "@/components/files-panel";
+import { LazyFilesPanel } from "@/components/files-panel/LazyFilesPanel";
 import { NodeWorkspaceLayout } from "@/components/layout/NodeWorkspaceLayout";
 import { OpenFileDialog } from "@/components/layout/OpenFileDialog";
 import {
@@ -62,7 +62,7 @@ function InTreeNodeWorkspace({
       >
         <NodeWorkspaceHost />
         {shown && phone && filesPanelOpen && mobileFilesHost
-          ? createPortal(<FilesPanel />, mobileFilesHost)
+          ? createPortal(<LazyFilesPanel />, mobileFilesHost)
           : null}
         {/* The window's ⌘⇧P steps aside while this node is shown (`AppShell`). */}
         <OpenFileDialog enabled={shown} />

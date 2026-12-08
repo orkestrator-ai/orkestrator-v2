@@ -66,7 +66,7 @@ import { uiStore, useUIStore } from "@/stores/uiStore";
 import { useUIChromeStore } from "@/stores/uiChromeStore";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { useNodeScope } from "@/lib/node-scope/providers";
-import { drainProjectHomeEnsures } from "@/hooks/useFilesPanel";
+import { drainProjectHomeEnsures } from "@/lib/project-home-ensures";
 import { useEnvironmentDiffStats } from "@/hooks/useEnvironmentDiffStats";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import type { Environment, EnvironmentType, Project } from "@/types";

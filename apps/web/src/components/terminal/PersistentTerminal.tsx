@@ -15,6 +15,7 @@ import { useClipboardImagePaste } from "@/hooks/useClipboardImagePaste";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { shouldPublishTerminalGeometry } from "@/lib/terminal-geometry-owner";
 import { TerminalResizeCoalescer } from "@/lib/terminal-resize-coalescer";
+import { afterTerminalFontLoads } from "@/lib/terminal-fonts";
 import { createXtermTerminal } from "@/lib/terminal-xterm";
 import { escapePathForTerminalInput, handleTerminalPaste } from "@/lib/terminal-paste";
 import {
@@ -1430,19 +1431,16 @@ export function PersistentTerminal({
       fitToLaidOutPane(fitAddon, terminalRef.current);
 
       scheduleFit();
-      if (document?.fonts?.ready) {
-        document.fonts.ready
-          .then(() => {
-            // Force xterm to re-measure character dimensions by re-setting font options
-            // This is critical: if fonts weren't fully loaded when terminal.open() was called,
-            // xterm measured fallback fonts and cached those cell dimensions.
-            // Re-setting fontSize triggers xterm to recalculate character metrics.
-            const { fontSize } = terminal.options;
-            if (fontSize) terminal.options.fontSize = fontSize;
-            scheduleFit();
-          })
-          .catch(() => {});
-      }
+      // If the font face had not arrived when terminal.open() ran, xterm
+      // measured a fallback font and cached those cell dimensions. Wait for the
+      // face itself (not `document.fonts.ready`, which settles before a face
+      // nobody has requested yet), then re-set fontSize, which makes xterm
+      // recalculate its character metrics, and refit.
+      afterTerminalFontLoads(terminal.options.fontFamily, terminal.options.fontSize, () => {
+        const { fontSize } = terminal.options;
+        if (fontSize) terminal.options.fontSize = fontSize;
+        scheduleFit();
+      });
       setTimeout(() => {
         // Also force font re-measurement in timeout as a fallback
         const { fontSize } = terminal.options;

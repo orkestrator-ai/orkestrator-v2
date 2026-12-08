@@ -86,7 +86,7 @@ describe("NodeSnapshotPreview's layout replica (3003)", () => {
       />,
     );
     const replica = screen.getByTestId("snapshot-layout-replica");
-    expect(screen.queryByTestId("node-snapshot-preview")).toBeNull();
+    expect(screen.queryByTestId("node-snapshot-preview") === null).toBe(true);
     expect(replica.querySelectorAll("[data-replica-pane]")).toHaveLength(2);
     expect(replica.querySelectorAll("[data-replica-tab-strip]")).toHaveLength(2);
     const labels = Array.from(replica.querySelectorAll("[data-replica-tab]"), (tab) =>
@@ -138,7 +138,7 @@ describe("NodeSnapshotPreview's layout replica (3003)", () => {
         now={NOW}
       />,
     );
-    expect(screen.queryByTestId("snapshot-layout-replica")).toBeNull();
+    expect(screen.queryByTestId("snapshot-layout-replica") === null).toBe(true);
     expect(screen.getByTestId("node-snapshot-preview")).toBeDefined();
     expect(screen.getByText("Checkout")).toBeDefined();
   });

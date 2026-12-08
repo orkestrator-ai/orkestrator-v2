@@ -4,7 +4,7 @@ import {
   parseNativeAgentActivityAnnouncement,
 } from "@orkestrator/protocol/native-agent-observation";
 import type { ViewRevisionStamp } from "@orkestrator/protocol/view-sync";
-import { nativeAgentSessionActivityEvent } from "@orkestrator/protocol/contract/domains/events";
+import { nativeAgentSessionActivityEvent } from "@orkestrator/protocol/contract/domains/native-sessions/events";
 import type { NativeEvent, UnlistenFn } from "@/lib/native/events";
 import { createLogger, formatLogError } from "@/lib/logger";
 import type { NodeScope } from "@/lib/node-scope/node-scope";

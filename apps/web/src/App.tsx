@@ -19,9 +19,9 @@ import { hydrateCommandScopeFromSnapshot } from "@/lib/node-snapshots";
 import { Toaster } from "@/components/ui/sonner";
 import { LazyArtifactLiveHost } from "@/components/chat/rich/LazyArtifactLiveHost";
 import { ErrorDetailsDialog } from "@/components/errors";
-import { HostPathPickerDialog } from "@/components/host-path/HostPathPickerDialog";
+import { LazyHostPathPickerDialog } from "@/components/host-path/LazyHostPathPickerDialog";
 import { ContainerHostReachabilityNotice } from "@/components/docker/ContainerHostReachabilityNotice";
-import { GitHubCliSetup } from "@/components/github/GitHubCliSetup";
+import { LazyGitHubCliSetup } from "@/components/github/LazyGitHubCliSetup";
 import { Checkbox } from "@/components/ui/checkbox";
 import { BackendVersionReminder } from "@/components/BackendVersionReminder";
 import { HostUpdateBanner } from "@/components/HostUpdateBanner";
@@ -81,7 +81,7 @@ import { SshPromptDialog } from "@/components/federation/SshPromptDialog";
 import { FederationEffects } from "@/components/federation/FederationEffects";
 import { NodeActionRequestsDialog } from "@/components/federation/NodeActionRequestsDialog";
 import { CoordinatorAccountSwitchNotices } from "@/components/federation/CoordinatorAccountSwitchNotices";
-import { ProjectCopyDialog } from "@/components/federation/ProjectCopyDialog";
+import { LazyProjectCopyDialog } from "@/components/federation/LazyProjectCopyDialog";
 import { CommandHandoverDialog } from "@/components/federation/CommandHandoverDialog";
 import { NodeSshPromptDialog } from "@/components/settings/machines/NodeSshPromptDialog";
 import { createLogger, formatLogError } from "@/lib/logger";
@@ -1039,7 +1039,7 @@ function ConnectedApp() {
           {/* The window's single live interactive-artifact host, owned outside every transcript. */}
           <LazyArtifactLiveHost />
           <ErrorDetailsDialog />
-          <HostPathPickerDialog />
+          <LazyHostPathPickerDialog />
           <ContainerHostReachabilityNotice />
           <BackendVersionReminder />
           <HostUpdateBanner />
@@ -1381,7 +1381,7 @@ function ConnectedApp() {
                     : "Orkestrator uses the GitHub CLI for PR detection, reviews and cloning private repositories. While not required, sign in to use them."}
                 </AlertDialogDescription>
               </AlertDialogHeader>
-              <GitHubCliSetup onStatusChange={setGithubCliSetupStatus} />
+              <LazyGitHubCliSetup onStatusChange={setGithubCliSetupStatus} />
               <AlertDialogFooter>
                 {githubCliSetupStatus?.authenticated ? null : (
                   <label className="mr-auto flex items-center gap-2 text-sm text-muted-foreground">
@@ -1408,7 +1408,7 @@ function ConnectedApp() {
         <FederationEffects />
         <NodeActionRequestsDialog />
         <CoordinatorAccountSwitchNotices />
-        <ProjectCopyDialog />
+        <LazyProjectCopyDialog />
         <CommandHandoverDialog />
         {/* SSH prompts from this node's own tunnels to the nodes it commands. */}
         <NodeSshPromptDialog />

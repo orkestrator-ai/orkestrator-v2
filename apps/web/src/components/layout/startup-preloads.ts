@@ -1,8 +1,14 @@
 import { useEffect } from "react";
+import { preloadBugReportSheet } from "@/components/bug-report/LazyBugReportSheetHost";
 import { preloadCreateEnvironmentDialog } from "@/components/environments/LazyCreateEnvironmentFlowDialog";
+import { preloadProjectCopyDialog } from "@/components/federation/LazyProjectCopyDialog";
+import { preloadFilesPanel } from "@/components/files-panel/LazyFilesPanel";
+import { preloadGitHubCliSetup } from "@/components/github/LazyGitHubCliSetup";
+import { preloadHostPathPickerDialog } from "@/components/host-path/LazyHostPathPickerDialog";
 import { preloadProjectSearch } from "@/components/sidebar/LazyProjectSearchBar";
 import { preloadTerminalPortalHost } from "@/components/terminal/LazyTerminalPortalHost";
 import { runIdlePreloads, type IdlePreload } from "@/lib/idle-preload";
+import { preloadTerminalFonts } from "@/lib/terminal-fonts";
 import { ACTION_BAR_DIALOGS } from "./ActionBar.view";
 import { preloadOpenFileDialog } from "./OpenFileDialog";
 import { preloadGlobalSettings } from "./lazy-settings-page";
@@ -11,18 +17,28 @@ import { preloadGlobalSettings } from "./lazy-settings-page";
  * What the window fetches while idle after its first paint (plan item 1001),
  * most wanted first: ⌘K and ⌘, give no warning to preload on, and New
  * environment, the first terminal and the launch dialogs are the next things
- * a session opens. Each entry is a dynamic import of code only; none reads
- * from the backend.
+ * a session opens. Each entry fetches bundled code or a bundled asset (the
+ * terminal font); none reads from the backend. Plan item 3003 moved the files panel, the bug-report
+ * sheet and the host folder, project copy and GitHub sign-in dialogs out of
+ * the shell and added them at the end, so their first open does not wait,
+ * and put the terminal font beside the terminal code so the first terminal
+ * usually opens with its face already loaded.
  */
 export const STARTUP_IDLE_PRELOADS: readonly IdlePreload[] = [
   preloadProjectSearch,
   preloadCreateEnvironmentDialog,
   preloadTerminalPortalHost,
+  preloadTerminalFonts,
   ACTION_BAR_DIALOGS.review.preload,
   ACTION_BAR_DIALOGS.multiReview.preload,
   ACTION_BAR_DIALOGS.agent.preload,
   preloadGlobalSettings,
   preloadOpenFileDialog,
+  preloadFilesPanel,
+  preloadBugReportSheet,
+  preloadHostPathPickerDialog,
+  preloadGitHubCliSetup,
+  preloadProjectCopyDialog,
 ];
 
 /** Runs the idle list once the shell has painted; stops it on unmount. */

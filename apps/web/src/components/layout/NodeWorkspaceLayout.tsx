@@ -1,7 +1,7 @@
 import { useEffect, useMemo, type CSSProperties, type ReactNode } from "react";
 import { usePanelRef } from "react-resizable-panels";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
-import { FilesPanel } from "@/components/files-panel";
+import { LazyFilesPanel } from "@/components/files-panel/LazyFilesPanel";
 import { DEFAULT_TERMINAL_APPEARANCE, resolveTerminalBackgroundColor } from "@/constants/terminal";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { getAllLeaves, usePaneLayoutStore } from "@/stores/paneLayoutStore";
@@ -157,7 +157,7 @@ export function NodeWorkspaceLayout({
               maxSize={FILES_PANEL_MAX_SIZE}
               panelRef={filesPanelRef}
             >
-              <FilesPanel />
+              <LazyFilesPanel />
             </ResizablePanel>
           </>
         )}

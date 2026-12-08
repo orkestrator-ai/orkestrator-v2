@@ -33,7 +33,7 @@
  * `stop()` (invariant 15).
  */
 
-import { environmentAttentionEvent } from "@orkestrator/protocol/contract/domains/events";
+import { environmentAttentionEvent } from "@orkestrator/protocol/contract/domains/environments/events";
 import {
   ENVIRONMENT_ATTENTION_EVENT,
   isEnvironmentAttentionEvent,

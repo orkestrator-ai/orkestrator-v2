@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { environmentDiffStatsChangedEvent } from "@orkestrator/protocol/contract/domains/events";
+import { environmentDiffStatsChangedEvent } from "@orkestrator/protocol/contract/domains/git/events";
 import {
   isEnvironmentDiffStatsEvent,
   isEnvironmentDiffStatsSnapshot,

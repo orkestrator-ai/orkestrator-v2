@@ -1,4 +1,5 @@
 import { intentPreloadHandlers } from "@/lib/idle-preload";
+import { preloadFilesPanel } from "@/components/files-panel/LazyFilesPanel";
 import { isEnvironmentOwnedBranch } from "@orkestrator/protocol/environment-branch";
 import { DesignLaunchButton } from "@/components/design/DesignLaunchButton";
 import { RunGraphButton } from "@/components/graph-launch/RunGraphButton";
@@ -143,6 +144,9 @@ function launchIntent(preload: () => Promise<unknown>) {
 const reviewDialogIntent = launchIntent(() => ReviewLaunchDialog.preload());
 const multiReviewDialogIntent = launchIntent(() => MultiReviewLaunchDialog.preload());
 const agentLaunchDialogIntent = launchIntent(() => AgentLaunchDialog.preload());
+
+// The files panel loads on demand (plan item 3003); the button warms it on intent.
+const filesPanelIntent = intentPreloadHandlers(preloadFilesPanel);
 
 const mergeDialogIntent = launchIntent(() =>
   Promise.all([MergePrDialog.preload(), AgentLaunchDialog.preload()]),
@@ -1656,6 +1660,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                         "bg-elevated text-foreground hover:bg-elevated-hover hover:text-foreground",
                     )}
                     onClick={toggleFilesPanel}
+                    {...filesPanelIntent}
                     aria-label={`${filesPanelOpen ? "Hide" : "Show"} file panel`}
                     aria-pressed={filesPanelOpen}
                     disabled={!canToggleFilesPanel}

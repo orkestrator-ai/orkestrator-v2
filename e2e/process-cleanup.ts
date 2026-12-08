@@ -1,4 +1,4 @@
-import { spawnSync, type ChildProcess } from "node:child_process";
+import { execFile, spawnSync, type ChildProcess } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 
 /** Preserve the journey failure and every cleanup failure, while attempting all cleanups. */
@@ -20,6 +20,10 @@ export async function withCleanup(work: () => Promise<void>, cleanups: Array<() 
   if (errors.length > 1) throw new AggregateError(errors, "Journey and cleanup failures");
 }
 
+function isLiveGroupMember(state: string | undefined): boolean {
+  return !!state && !state.startsWith("Z");
+}
+
 export function processAlive(pid: number): boolean {
   if (pid < 0) {
     // Group existence alone does not prove a live member remains. Enumerate
@@ -28,7 +32,7 @@ export function processAlive(pid: number): boolean {
     if (result.status !== 0) throw new Error("Could not enumerate owned process group");
     return result.stdout.split("\n").some((line) => {
       const [group, state] = line.trim().split(/\s+/);
-      return Number(group) === -pid && state && !state.startsWith("Z");
+      return Number(group) === -pid && isLiveGroupMember(state);
     });
   }
   try {
@@ -40,12 +44,63 @@ export function processAlive(pid: number): boolean {
   }
 }
 
-export async function waitForStopped(pids: number[], timeoutMs: number): Promise<void> {
+/** Most survivor rows a timeout message lists; the rest are counted. */
+const MAX_SURVIVOR_ROWS = 20;
+
+/**
+ * The owned processes still alive, one `pid ppid stat executable` row each,
+ * for a timeout message (flake 1131 never captured which process outlived a
+ * quit). A negative id stands for its whole group. Only the executable name is
+ * read, never the arguments, which can carry tokens.
+ */
+export async function describeSurvivors(pids: number[]): Promise<string> {
+  if (process.platform === "win32") return "process table not read on Windows";
+  const stdout = await new Promise<string | undefined>((resolve) => {
+    execFile(
+      "ps",
+      ["-axo", "pid=,ppid=,pgid=,stat=,comm="],
+      { encoding: "utf8", timeout: 500, maxBuffer: 1024 * 1024, killSignal: "SIGKILL" },
+      (error, output) => resolve(error ? undefined : output),
+    );
+  });
+  if (stdout === undefined) return "process table unavailable";
+  const owned = new Set(pids.filter((pid) => pid > 0));
+  const groups = new Set(pids.filter((pid) => pid < 0).map((pid) => -pid));
+  const rows = stdout
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/))
+    .filter(
+      ([pid, , group, state]) =>
+        owned.has(Number(pid)) || (groups.has(Number(group)) && isLiveGroupMember(state)),
+    )
+    .map(([pid, parent, , state, ...name]) => `${pid} ${parent} ${state} ${name.join(" ")}`);
+  if (!rows.length) return "none found in the process table";
+  const shown = rows.slice(0, MAX_SURVIVOR_ROWS);
+  if (rows.length > shown.length) shown.push(`and ${rows.length - shown.length} more`);
+  return shown.join("; ");
+}
+
+/** Poll through a grace period before escalation, without collecting diagnostics. */
+export async function waitForExit(pids: number[], timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (pids.some(processAlive)) {
-    if (Date.now() >= deadline) throw new Error("Owned processes did not exit");
+    if (Date.now() >= deadline) return false;
     await delay(25);
   }
+  return true;
+}
+
+export async function waitForStopped(pids: number[], timeoutMs: number): Promise<void> {
+  if (!(await waitForExit(pids, timeoutMs))) {
+    throw await ownedProcessTimeout(pids);
+  }
+}
+
+export async function ownedProcessTimeout(pids: number[]): Promise<Error> {
+  const survivors = await describeSurvivors(pids).catch(() => "process table unavailable");
+  return new Error(
+    `Owned processes did not exit (pid ppid stat executable: ${survivors}). Waited for IDs: ${pids.join(", ")}`,
+  );
 }
 
 export function signalProcess(pid: number, signal: NodeJS.Signals): void {
@@ -112,11 +167,7 @@ export async function stopProcessGroup(child: ChildProcess, timeoutMs = 5_000): 
     // ignored SIGTERM; a group SIGTERM now would recreate the race above.
     if (leaderExited(child) && processAlive(group)) {
       signalProcess(group, "SIGTERM");
-      try {
-        await waitForStopped([group], timeoutMs);
-      } catch {
-        // Escalated below.
-      }
+      await waitForExit([group], timeoutMs).catch(() => undefined);
     }
     if (processAlive(group)) {
       signalProcess(group, "SIGKILL");

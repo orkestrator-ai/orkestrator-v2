@@ -69,3 +69,34 @@ ORKESTRATOR_REVIEW_VALIDATION=1 mise run test:logged -- --name review-browser-fl
 Exit 0 in 14.9 s. `mise run flaky:recurrence -- 7150 --base 259e88d90c9cb3e6e24de95d8333dbc5a12cbef2`
 confirmed that the base contains the prior timeout fix. Reopened for the focus
 failure. The cause is unconfirmed.
+
+## Sweep note (2026-12-08): focus failure not reproduced, still open
+
+On Linux (12 cores) at `922113751`, the desktop case
+`coordinator splits keep notices in their conversation pane` passed every run:
+
+- Pinned to one core with three busy-loop burners:
+  `mise run test:logged -- --name c7150-contention -- bun scripts/test-under-contention.ts --core 9 --burners 3 -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/FloatingNotices.spec.ts --project desktop-chromium -g "coordinator splits keep notices" --repeat-each=8 --retries=0 --workers=1`:
+  exit 0 with `--retries=0`, 168.3 s (passing output deleted by the logged runner).
+- A temporary copy of the spec (not committed) with Chromium's renderer CPU
+  throttled 20 times through CDP (`Emulation.setCPUThrottlingRate`), four
+  workers, `--repeat-each=8`, `--retries=0`: exit 0, 202.9 s.
+- A temporary probe (not committed) that delayed every script requested
+  after navigation by 4 s, to test whether a late lazy chunk (the
+  conversation's `LazyAgentNativeTab`) takes focus from the pill: focus stayed
+  on the pill after Minimize and through a further 5.5 s hold, in both panes.
+
+Code reading of `apps/web/src/components/ui/floating-notice.tsx` gives one
+unconfirmed lead: the pill gets focus only from the effect that runs when
+`open` changes, after a Minimize click sets `moveFocus`. If the notice's
+placement (`floatingNoticeLayout`, from the anchor's measured width) changed
+after that, the remembered choice would no longer apply and the card or a
+remounted pill would replace the focused one with nothing moving focus. No
+run showed the placement changing in this scene.
+
+Needed to make progress: the failing attempt's trace. The 2026-11-18
+observation recorded only the log, not a trace; a recurrence should keep the
+failing attempt's `trace.zip` from its output directory, which shows what
+held focus at the deadline. The deadline part
+of this case stays resolved by the 2026-11-15 config change; the focus failure
+keeps the case open.

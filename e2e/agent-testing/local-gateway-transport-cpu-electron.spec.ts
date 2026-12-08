@@ -12,7 +12,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { ownProcessGroup, stopProcessGroup, waitForStopped } from "../process-cleanup";
+import { ownProcessGroup, stopProcessGroup, waitForExit } from "../process-cleanup";
 import { recordProcessOutput } from "./electron-diagnostics";
 import { expect, test } from "./electron-fixtures";
 import { ELECTRON_TEST_SWITCHES } from "./electron-launch-switches";
@@ -545,7 +545,7 @@ async function measureRun(mode: TransportMode, run: number, root: string): Promi
     }
     if (electron?.pid) {
       // A graceful quit stops the backend; the group is killed only if it hangs.
-      await waitForStopped([-electron.pid], 30_000).catch(() => undefined);
+      await waitForExit([-electron.pid], 30_000).catch(() => undefined);
       await stopProcessGroup(electron).catch(() => undefined);
     }
     if (vite) await stopProcessGroup(vite).catch(() => undefined);

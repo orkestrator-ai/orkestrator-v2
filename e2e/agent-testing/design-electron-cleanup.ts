@@ -1,6 +1,13 @@
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import type { ElectronApplication } from "playwright";
-import { processAlive, signalProcess, waitForStopped, withCleanup } from "../process-cleanup";
+import {
+  ownedProcessTimeout,
+  processAlive,
+  signalProcess,
+  waitForExit,
+  waitForStopped,
+  withCleanup,
+} from "../process-cleanup";
 
 /** Snapshot exact owned descendants before quitting, while parent links still exist. */
 export function electronProcessTree(
@@ -96,33 +103,23 @@ export async function closeElectron(
   owned: number[],
   timeoutMs = 30_000,
 ): Promise<void> {
+  const grace = Math.min(5_000, timeoutMs);
+  let forcedCleanup: Promise<void> | undefined;
   await withCleanup(async () => {
     // Quitting can disconnect evaluate before its response is delivered.
     await bounded(
       app.evaluate(({ app: electronApp }) => electronApp.quit()).catch(() => undefined),
-      Math.min(5_000, timeoutMs),
+      grace,
     );
-    await waitForStopped(owned, timeoutMs);
+    if (!(await waitForExit(owned, timeoutMs))) {
+      const timeout = ownedProcessTimeout(owned);
+      forcedCleanup = forceStopElectron(owned, grace);
+      // withCleanup observes this result after the graceful timeout is reported.
+      void forcedCleanup.catch(() => undefined);
+      throw await timeout;
+    }
   }, [
-    async () => {
-      const grace = Math.min(5_000, timeoutMs);
-      // `owned[0]` is Electron's top process. While it runs, SIGTERM goes to it
-      // alone: killing its GPU process and zygote under a live browser makes
-      // it die on `LOG(FATAL) "GPU process isn't usable"` with a core dump (see
-      // `stopProcessGroup`). Its helpers get SIGTERM only once it has gone.
-      const [root] = owned;
-      if (root !== undefined && processAlive(root)) {
-        signalProcess(root, "SIGTERM");
-        await waitForStopped([root], grace).catch(() => undefined);
-      }
-      const remaining = owned.filter(processAlive);
-      if (root === undefined || !processAlive(root)) {
-        for (const pid of remaining) signalProcess(pid, "SIGTERM");
-        await waitForStopped(remaining, grace).catch(() => undefined);
-      }
-      for (const pid of remaining.filter(processAlive)) signalProcess(pid, "SIGKILL");
-      await waitForStopped(remaining, grace);
-    },
+    () => forcedCleanup ?? forceStopElectron(owned, grace),
     // Playwright may have already lost the connection after app.quit().
     () =>
       bounded(
@@ -130,6 +127,25 @@ export async function closeElectron(
         Math.min(10_000, timeoutMs),
       ),
   ]);
+}
+
+async function forceStopElectron(owned: number[], grace: number): Promise<void> {
+  // `owned[0]` is Electron's top process. While it runs, SIGTERM goes to it
+  // alone: killing its GPU process and zygote under a live browser makes
+  // it die on `LOG(FATAL) "GPU process isn't usable"` with a core dump (see
+  // `stopProcessGroup`). Its helpers get SIGTERM only once it has gone.
+  const [root] = owned;
+  if (root !== undefined && processAlive(root)) {
+    signalProcess(root, "SIGTERM");
+    await waitForExit([root], grace).catch(() => undefined);
+  }
+  const remaining = owned.filter(processAlive);
+  if (root === undefined || !processAlive(root)) {
+    for (const pid of remaining) signalProcess(pid, "SIGTERM");
+    await waitForExit(remaining, grace).catch(() => undefined);
+  }
+  for (const pid of remaining.filter(processAlive)) signalProcess(pid, "SIGKILL");
+  await waitForStopped(remaining, grace);
 }
 
 /** How long Electron's descendants may take to follow its browser process out after `close()`. */
@@ -168,7 +184,7 @@ export async function closeElectronWithin(
   // them a bounded grace, only after a settled close; a timed-out close is
   // still killed at once, and a descendant that outlives the grace still is.
   if (settled) {
-    await waitForStopped(owned, CLOSED_HELPER_EXIT_GRACE_MS).catch(() => undefined);
+    await waitForExit(owned, CLOSED_HELPER_EXIT_GRACE_MS).catch(() => undefined);
   }
   if (!owned.some(processAlive)) return "closed";
   for (const pid of owned.filter(processAlive)) signalProcess(pid, "SIGKILL");

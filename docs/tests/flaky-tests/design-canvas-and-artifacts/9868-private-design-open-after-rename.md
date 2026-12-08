@@ -28,3 +28,25 @@
 ## Triage note (2026-11-15)
 
 Not changed. The `Open beside` action was missing for 15 s after a rename while renderer sources were being edited (Vite refresh), and the owner passed alone with frozen sources. No timed check in the spec is implicated. The Vite-reload explanation is unconfirmed, and the live suite was not run. Stays `open`.
+
+## Sweep runs on Linux (2026-12-08): separate whole-test timeout
+
+Six runs of the complete owner on Linux (omarchy-hp, 12 cores, headless,
+credential-free), base `922113751`, each
+`ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run test:logged -- --name design-isolated-N -- mise run test:agent:design:isolated --no-agent-credentials --no-host-seed --agent-platforms codex`
+on a fresh disposable profile (one worker); no renderer source was edited
+during any run.
+
+- Runs 1 to 5: this test passed.
+- Run 6: `Test timeout of 120000ms exceeded`, with no step named in the error.
+  The same run took 9.6 min (run 4: 3.6 min), and the host's load average was
+  18.9, 29.7 and 28.0 (1, 5, 15 min) when read just after it; the trace
+  exceeded the 64 MiB sanitization bound and was removed at teardown.
+
+The relationship between run 6 and the original missing `Open beside` action
+is unknown. Run 6 gives no step-level evidence, and the Vite reload
+hypothesis remains unconfirmed. Case 9868 stays open.
+
+**Needed:** a recurrence that names its step, or a run that triggers a Vite
+reload between the rename and `Open beside` to show whether a reload alone
+produces the original symptom.

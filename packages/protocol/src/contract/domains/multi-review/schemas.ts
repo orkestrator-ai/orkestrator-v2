@@ -27,6 +27,7 @@ import type {
   ReviewValidationOutputStream,
   ReviewValidationRun,
 } from "../../../review-validation.js";
+import type { ReviewValidationTestReport } from "../../../review-validation-tests.js";
 import type { Mutable } from "effect/Types";
 import {
   asModel,
@@ -164,6 +165,17 @@ const OutputStreamSchema = modelRecord<ReviewValidationOutputStream>()({
   startOffset: Schema.Finite,
   anchor: optionalString,
   mode: optionalString,
+});
+
+/**
+ * `get_review_validation_tests`: one command's per-test results. The backend
+ * checks the whole report with `isReviewValidationTestReport` before answering.
+ */
+export const ReviewValidationTestReportSchema = modelRecord<ReviewValidationTestReport>()({
+  resultId: Schema.String,
+  status: Schema.String,
+  tests: Schema.Array(OpaqueObject),
+  omitted: Schema.Finite,
 });
 
 /** `get_review_validation_output`: one command's bounded output tails. */

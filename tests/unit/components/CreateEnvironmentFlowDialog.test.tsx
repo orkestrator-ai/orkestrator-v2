@@ -15,7 +15,7 @@ import { buildPipelineStore } from "@/stores/buildPipelineStore";
 import { environmentStore } from "@/stores/environmentStore";
 import { buildPipelineFixture } from "@/test/build-pipeline-fixture";
 import { DockerAvailabilityProvider } from "@/contexts/DockerAvailabilityContext";
-import { mockToastError } from "../../mocks/sonner";
+import { mockToastError, mockToastWarning } from "../../mocks/sonner";
 import { consumeWindowStartupAgentActivation } from "@/lib/pane-selection-storage";
 
 // Snapshot the real module before replacing it, and restore it afterwards, so
@@ -211,6 +211,37 @@ describe("CreateEnvironmentFlowDialog", () => {
       selectedEnvironmentId: "env-previous",
       collapsedProjects: ["project-1"],
     });
+  });
+
+  test("preserves a container default and reports a refused submit during the first Docker check", () => {
+    const createEnvironment = mock(async () => ({ id: "env-new" }) as Environment);
+    const flow = (ready: boolean) => (
+      <DockerAvailabilityProvider available={ready} ready={ready}>
+        <CreateEnvironmentFlowDialog
+          open
+          onOpenChange={() => {}}
+          projectId="project-1"
+          createEnvironment={createEnvironment}
+          updateEnvironment={() => {}}
+          startEnvironment={async () => {}}
+        />
+      </DockerAvailabilityProvider>
+    );
+    mockToastWarning.mockClear();
+    const view = renderInAppCommandScope(flow(false));
+    const container = () => screen.getByRole("button", { name: /Containerized/ });
+    expect(container().getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("Docker is still being checked")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
+    expect(mockToastWarning).toHaveBeenCalledWith(
+      "Docker is still being checked",
+      expect.anything(),
+    );
+    expect(createEnvironment).not.toHaveBeenCalled();
+
+    view.rerender(flow(true));
+    expect(container().getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByText("Docker is still being checked") === null).toBe(true);
   });
 
   test("does not submit a forced local fallback for a remote-only project", async () => {

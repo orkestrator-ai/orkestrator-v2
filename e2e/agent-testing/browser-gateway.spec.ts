@@ -1227,9 +1227,8 @@ test("build pipeline live steering persists while inactive and rehydrates after 
     const openEnvironment = async (name: string) => {
       const expand = page.getByRole("button", { name: `Expand project ${fixture!.name}` });
       const entry = page.getByText(name, { exact: true }).first();
-      await expect(
-        page.getByText(/^(Checking Docker availability|Checking CLI tools installation)\.\.\.$/),
-      ).toBeHidden({
+      // The startup checks report in the title bar (UI-performance item 2002).
+      await expect(page.getByTestId("title-bar-startup-status")).toBeHidden({
         timeout: 30_000,
       });
       // The startup handlers own the prompts. Wait for the sidebar to become

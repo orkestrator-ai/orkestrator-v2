@@ -61,6 +61,8 @@ test("the built startup document preloads the renderer's static closure after it
     expect(new Set(hrefs).size).toBe(hrefs.length);
     for (const link of preloads) expect(head.indexOf(link)).toBeGreaterThan(csp);
 
+    // The static startup frame ships in the built document (UI-performance 2002).
+    expect(page.querySelector("#root [data-startup-frame]")?.textContent).toContain("Starting…");
     const scripts = Array.from(page.querySelectorAll("script"));
     expect(scripts.length).toBeGreaterThan(0);
     for (const script of scripts) {

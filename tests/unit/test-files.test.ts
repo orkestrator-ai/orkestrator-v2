@@ -510,6 +510,7 @@ async function withFocusedFixture(run: (root: string) => Promise<void>): Promise
       [
         "scripts/test-files.ts",
         "scripts/test-tiers.ts",
+        "scripts/test-report-dir.ts",
         // The root node set (V-7) the focused runner splits root files by.
         "scripts/root-test-sets.ts",
         "scripts/root-node-test-files.ts",

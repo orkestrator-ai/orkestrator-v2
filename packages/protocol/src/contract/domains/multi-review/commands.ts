@@ -27,6 +27,7 @@ import {
   MultiReviewWorkflowSchema,
   ReviewValidationOutputSchema,
   ReviewValidationRunSchema,
+  ReviewValidationTestReportSchema,
 } from "./schemas.js";
 
 const checked = Schema.optionalKey(Schema.Unknown);
@@ -128,6 +129,26 @@ export const getReviewValidationOutputCommand = defineCommand({
     known: checked,
   }),
   result: ReviewValidationOutputSchema,
+  critical: [],
+});
+
+/**
+ * One command's per-test results, for the Tests table's expanded row: what
+ * the worker saved after the command exited, with the failure triage's
+ * verdicts when a review package was sealed for the run.
+ */
+export const getReviewValidationTestsCommand = defineCommand({
+  domain: multiReviewDomain,
+  name: "get_review_validation_tests",
+  since: 1,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct({
+    environmentId: Schema.String,
+    runId: Schema.String,
+    resultId: Schema.String,
+  }),
+  result: ReviewValidationTestReportSchema,
   critical: [],
 });
 
@@ -373,6 +394,7 @@ export const MULTI_REVIEW_COMMANDS = [
   stopReviewValidationCommandCommand,
   runReviewValidationCommandNowCommand,
   getReviewValidationOutputCommand,
+  getReviewValidationTestsCommand,
   getMultiReviewWorkflowCommand,
   listMultiReviewWorkflowsCommand,
   getMultiReviewReviewerTranscriptCommand,

@@ -12,15 +12,27 @@ import { getNativeAgentData, type PaneLeaf, type TabInfo } from "@/types/paneLay
  * conversation; this changes only when the tab disappears.
  */
 
-/** The compose-draft key an agent tab's close discards, or `null` for a tab with none. */
-export function agentTabDraftKey(tab: TabInfo, environmentId: string): string | null {
-  const platform = getNativeAgentData(tab)?.platform;
-  const namespace =
-    platform === "claude" || platform === "codex" || platform === "opencode" || platform === "pi"
-      ? platform
-      : null;
-  if (!namespace) return null;
-  return composeDraftKey(namespace, environmentId, createSessionKey(environmentId, tab.id));
+/**
+ * The compose-draft keys an agent tab's close discards, empty for a tab that
+ * is not an agent tab. The shared composer saves under `agent-native` whatever
+ * the platform (`AgentNativeTab.controller.tsx`); a tab whose platform is
+ * known may still hold a draft under that platform's own, older key.
+ */
+export function agentTabDraftKeys(tab: TabInfo, environmentId: string): string[] {
+  const data = getNativeAgentData(tab);
+  if (!data) return [];
+  const sessionKey = createSessionKey(environmentId, tab.id);
+  const keys = [composeDraftKey("agent-native", environmentId, sessionKey)];
+  const platform = data.platform;
+  if (
+    platform === "claude" ||
+    platform === "codex" ||
+    platform === "opencode" ||
+    platform === "pi"
+  ) {
+    keys.push(composeDraftKey(platform, environmentId, sessionKey));
+  }
+  return keys;
 }
 
 /** Where a closed agent tab was, and the unsent text it held, to put it back. */

@@ -40,8 +40,12 @@ function Strip() {
   );
 }
 
-/** Seeds a plain terminal, then a Claude tab (active) with a typed draft, then another terminal. */
-function seed(agentTabId: string) {
+/**
+ * Seeds a plain terminal, then an agent tab (active) with a typed draft, then
+ * another terminal. Without `platform`, the tab is one whose platform the
+ * composer has not settled yet.
+ */
+function seed(agentTabId: string, platform: "claude" | undefined = "claude") {
   const store = appCommandStore(paneLayoutStore).getState();
   store.initialize("container", environmentId);
   store.addTab("default", { id: "before", type: "plain" }, environmentId);
@@ -50,7 +54,11 @@ function seed(agentTabId: string) {
     {
       id: agentTabId,
       type: "agent-native",
-      nativeAgentData: { platform: "claude", environmentId, containerId: "container" },
+      nativeAgentData: {
+        ...(platform ? { platform } : {}),
+        environmentId,
+        containerId: "container",
+      },
     },
     environmentId,
   );
@@ -77,6 +85,13 @@ function tabIds(): string[] {
 
 function closeButtonOf(tabName: RegExp): HTMLElement {
   return screen.getByRole("button", { name: tabName });
+}
+
+/** The draft keys `delete_compose_draft` was called with. */
+function deletedDraftKeys(): string[] {
+  return invokeMock.mock.calls
+    .filter(([command]) => command === "delete_compose_draft")
+    .map(([, args]) => (args as { draftKey: string }).draftKey);
 }
 
 /** Holds every `delete_compose_draft` until the test settles it. */
@@ -118,9 +133,14 @@ describe("closing an agent tab", () => {
 
     // Gone at once, while the draft delete is still in flight.
     expect(tabIds()).toEqual(["before", "after"]);
+    // The shared composer's key and the platform's older one.
+    const sessionKey = encodeURIComponent(createSessionKey(environmentId, "instant-tab"));
     await waitFor(() =>
-      expect(invokeMock.mock.calls.some(([command]) => command === "delete_compose_draft")).toBe(
-        true,
+      expect(deletedDraftKeys()).toEqual(
+        expect.arrayContaining([
+          `agent-native:${environmentId}:${sessionKey}`,
+          `claude:${environmentId}:${sessionKey}`,
+        ]),
       ),
     );
     settle.resolve();
@@ -160,5 +180,25 @@ describe("closing an agent tab", () => {
     await waitFor(() => expect(tabIds()).toEqual(["before", "failed-tab", "after"]));
     await waitFor(() => expect(mockToastError).toHaveBeenCalled());
     expect(mockToastError.mock.calls.at(-1)?.[0]).toBe("The tab could not be closed");
+  });
+
+  test("a tab whose platform is not settled yet closes at once and comes back on a conflict", async () => {
+    const settle = holdDraftDelete();
+    seed("unsettled-tab", undefined);
+    fireEvent.click(closeButtonOf(/^Close (?!Terminal)/));
+    expect(tabIds()).toEqual(["before", "after"]);
+    const sessionKey = encodeURIComponent(createSessionKey(environmentId, "unsettled-tab"));
+    await waitFor(() =>
+      expect(deletedDraftKeys()).toContain(`agent-native:${environmentId}:${sessionKey}`),
+    );
+
+    settle.reject(new Error("Compose draft revision conflict"));
+    await waitFor(() => expect(tabIds()).toEqual(["before", "unsettled-tab", "after"]));
+    await waitFor(() => expect(mockToastError).toHaveBeenCalled());
+    const [message, options] = mockToastError.mock.calls.at(-1)!;
+    expect(message).toBe("Draft changed in another window");
+    expect((options as { id?: string }).id).toBe(
+      `compose-draft-conflict:agent-native:${environmentId}:${sessionKey}`,
+    );
   });
 });

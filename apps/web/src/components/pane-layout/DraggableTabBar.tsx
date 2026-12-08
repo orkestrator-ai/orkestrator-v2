@@ -23,7 +23,7 @@ import {
 } from "@/lib/compose-draft-persistence";
 import { visibleTabsOf, withEmbeddedTabIds } from "@/lib/pane-layout-embedded";
 import { DraggableTab } from "./DraggableTab";
-import { agentTabDraftKey, captureClosedAgentTab, restoreClosedAgentTab } from "./close-agent-tab";
+import { agentTabDraftKeys, captureClosedAgentTab, restoreClosedAgentTab } from "./close-agent-tab";
 import { TabLaunchPlaceholder, useEnvironmentTabLaunches } from "./TabLaunchShimmer";
 import { moveTabFocus, TAB_STRIP_CLASS } from "./TabShell";
 import {
@@ -240,18 +240,20 @@ export function DraggableTabBar({
   const closeAgentTabsAtOnce = useCallback(
     (tabIds: string[]): string[] => {
       const rest: string[] = [];
-      const agentTabs: Array<{ tab: TabInfo; draftKey: string }> = [];
+      const agentTabs: Array<{ tab: TabInfo; draftKeys: string[] }> = [];
       for (const tabId of tabIds) {
         const tab = pane.tabs.find((candidate) => candidate.id === tabId);
-        const draftKey = tab ? agentTabDraftKey(tab, environmentId) : null;
-        if (tab && draftKey) agentTabs.push({ tab, draftKey });
+        const draftKeys = tab ? agentTabDraftKeys(tab, environmentId) : [];
+        if (tab && draftKeys.length > 0) agentTabs.push({ tab, draftKeys });
         else rest.push(tabId);
       }
       for (let i = agentTabs.length - 1; i >= 0; i--) {
-        const { tab, draftKey } = agentTabs[i]!;
+        const { tab, draftKeys } = agentTabs[i]!;
         const closed = captureClosedAgentTab(pane, tab, environmentId, draftScope);
         // Queued before the composer's own flush on unmount, on the same chain.
-        const discard = discardComposeDraft(draftKey, undefined, draftScope);
+        const discard = Promise.all(
+          draftKeys.map((draftKey) => discardComposeDraft(draftKey, undefined, draftScope)),
+        );
         clearDirty(tab.id);
         removeTab(pane.id, tab.id, environmentId);
         void discard.catch((error) => {
@@ -264,6 +266,7 @@ export function DraggableTabBar({
             error: formatLogError(error),
           });
           if (error instanceof DraftRevisionConflictError) {
+            const draftKey = error.draftKey;
             toast.error("Draft changed in another window", {
               // The composer reports the same conflict under this id.
               id: `compose-draft-conflict:${draftKey}`,
@@ -289,7 +292,7 @@ export function DraggableTabBar({
             return;
           }
           toast.error("The tab could not be closed", {
-            id: `compose-draft-close-failed:${draftKey}`,
+            id: `compose-draft-close-failed:${tab.id}`,
             description: restored
               ? "Its saved draft could not be discarded, so the tab was reopened. Try closing it again."
               : "Its saved draft could not be discarded.",

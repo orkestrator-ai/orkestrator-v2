@@ -119,7 +119,7 @@ export class GuardedNodeUpload {
     }
     try {
       this.assertDirectory(root);
-      this.fd = libc().openat(
+      const fd = libc().openat(
         this.parent,
         ptr(this.temp),
         constants.O_RDWR |
@@ -129,7 +129,18 @@ export class GuardedNodeUpload {
           closeOnExec,
         0o600,
       );
-      if (this.fd < 0) throw new Error("Could not stage the guarded upload.");
+      if (fd < 0) throw new Error("Could not stage the guarded upload.");
+      try {
+        // Darwin arm64 passes openat's variadic mode differently from the
+        // fixed Bun FFI signature. Set permissions on the empty file before
+        // any bytes can be written or the file is reopened for publication.
+        fchmodSync(fd, 0o600);
+      } catch (error) {
+        libc().unlinkat(this.parent, ptr(this.temp), 0);
+        closeSync(fd);
+        throw error;
+      }
+      this.fd = fd;
     } catch (error) {
       closeSync(this.parent);
       throw error;

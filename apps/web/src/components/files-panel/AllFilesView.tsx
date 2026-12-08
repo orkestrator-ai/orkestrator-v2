@@ -85,7 +85,7 @@ function RefreshingTree() {
   return (
     <div
       role="status"
-      className="pointer-events-none sticky top-0 z-10 flex h-0 justify-end"
+      className="pointer-events-none sticky top-0 z-10 flex h-0 items-start justify-end"
       data-testid="files-tree-refreshing"
     >
       <span className="mr-1 flex items-center gap-1 rounded-full border border-border/60 bg-background/90 px-1.5 py-0.5 text-[10px] text-muted-foreground">

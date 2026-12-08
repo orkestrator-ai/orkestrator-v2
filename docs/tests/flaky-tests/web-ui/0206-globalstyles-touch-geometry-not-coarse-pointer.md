@@ -28,3 +28,27 @@ Class A candidate (Playwright's default 5 s assertion / 30 s test deadline expir
 ## Triage note (2026-11-15, after the config change)
 
 Follow-up: the hang-watchdog defaults this note deferred have now landed (`e2e/playwright.config.ts`: `timeout: 120_000`, `expect: { timeout: 30_000 }`), but this case stays `open`: the recorded failure is a wrong value (`matchMedia("(hover: none) and (pointer: coarse)")` returned `false`), not an expired wait.
+
+## Investigation (2026-12-08)
+
+Checked on base `922113751`. The only commit that changed the owning spec
+since the last note, `ab25de23e` (static fixture build), does not touch this
+case or the device emulation. The `mobile-chromium` project still emulates a
+phone with `hasTouch: true` alone (`e2e/playwright.config.ts`); the
+`(hover: none) and (pointer: coarse)` result comes from Chromium's touch
+emulation, which Playwright applies when it creates the page, not from product
+code. Nothing in the app or the `/styles` fixture can make that query false.
+
+- `mise run test:logged -- --name flaky-globalstyles -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=1 --retries=0 --output output/playwright/flaky-9856-0206 e2e/GlobalStyles.spec.ts`
+  passed (exit 0, 13.8 s).
+- `mise run test:logged -- --name flaky-0206-9856-contention -- bun scripts/test-under-contention.ts --core 9 --burners 3 -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=1 --retries=0 --output output/playwright/flaky-0206-9856 e2e/GlobalStyles.spec.ts --repeat-each=10`
+  passed (exit 0, 526.5 s, 140 cases; this case ten times on mobile).
+- The same query, read after a `page.reload()` at two widths, passed 20 times
+  in `e2e/TerminalCornerToolbar.spec.ts` under the same contention (see
+  [0237](0237-terminal-toolbar-reload-duplicate-ready.md#resolution-2026-12-08)).
+
+Not reproduced. Stays `open`. Needed: a recurrence with its trace, to see
+whether the touch emulation was missing for the whole page (a browser-side
+emulation race on page creation) or the page was replaced, before deciding
+between a harness fix (for example waiting for the emulated media state before
+the first navigation) and a Chromium report.

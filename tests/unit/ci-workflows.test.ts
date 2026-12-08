@@ -15,6 +15,7 @@ const read = (relativePath: string) =>
   readFileSync(join(import.meta.dir, "..", "..", relativePath), "utf8");
 
 type Workflow = {
+  env?: Record<string, string>;
   concurrency: { group: string; "cancel-in-progress": string };
   jobs: Record<
     string,
@@ -23,6 +24,7 @@ type Workflow = {
       needs?: string | string[];
       if?: string;
       "runs-on"?: string;
+      "timeout-minutes"?: number;
       permissions?: Record<string, string>;
       outputs?: Record<string, string>;
       env?: Record<string, string>;
@@ -41,6 +43,8 @@ type Workflow = {
       steps?: {
         id?: string;
         name?: string;
+        "timeout-minutes"?: number;
+        "continue-on-error"?: boolean;
         uses?: string;
         run?: string;
         env?: Record<string, string>;
@@ -273,9 +277,7 @@ describe("CI workflow contracts", () => {
     expect(parity.strategy?.matrix.runner).toEqual(["ubuntu-24.04-arm", "macos-15"]);
     for (const job of [baseline, parity]) {
       expect(job.permissions).toEqual({ contents: "read" });
-      expect(
-        job.steps?.some((step) => step.uses === "./.github/actions/install-dependencies"),
-      ).toBe(true);
+      expect(job.steps?.some((step) => step.id === "bun-cache-restore")).toBe(true);
       const stage = job.steps?.find((step) =>
         step.run?.includes("bun docker/artifact-preview-worker/stage-context.ts"),
       );
@@ -624,7 +626,6 @@ describe("CI path gating (efficiency item 2007, V-4)", () => {
       "bun.lock",
       "mise.toml",
       ".github/workflows/ci.yml",
-      ".github/actions/install-dependencies/action.yml",
       "scripts/ci-changes.ts",
     ])
       expect({ shared, flags: changeFlags([shared]) }).toEqual({ shared, flags: allFlags() });
@@ -688,39 +689,82 @@ describe("CI caches (efficiency item 2007, V-3)", () => {
   const turboKey = (scope: string) =>
     `turbo-v1-\${{ runner.os }}-\${{ runner.arch }}-${scope}-${LOCK_HASH}`;
 
-  test("every job installs through the cached install action, never a bare install", () => {
-    const source = read(".github/workflows/ci.yml");
-    expect(source).not.toContain("run: bun install");
-    for (const [id, job] of Object.entries(jobs)) {
-      if (id === "changes" || id === "test") continue;
-      expect({
-        id,
-        install: job.steps?.some((step) => step.uses === "./.github/actions/install-dependencies"),
-      }).toEqual({
-        id,
-        install: true,
+  test("each Bun restore has a total deadline and the frozen install still runs on failure", () => {
+    const key = `bun-install-v1-\${{ runner.os }}-\${{ runner.arch }}-${LOCK_HASH}`;
+    for (const [job, config] of Object.entries(jobs)) {
+      if (job === "changes" || job === "test") continue;
+
+      const steps = config.steps!;
+      const resolve = steps.findIndex((step) => step.id === "bun-cache");
+      expect({ job, resolvesCacheDir: resolve >= 0 }).toEqual({ job, resolvesCacheDir: true });
+      const [cacheDir, restore, install, save] = steps.slice(resolve, resolve + 4);
+      expect(cacheDir?.run).toContain('dir="$(bun pm cache)"');
+      expect(restore).toMatchObject({
+        id: "bun-cache-restore",
+        "timeout-minutes": 2,
+        "continue-on-error": true,
       });
+      expect(restore?.uses).toStartWith("actions/cache/restore@");
+      expect(restore?.with).toEqual({ path: "${{ steps.bun-cache.outputs.dir }}", key });
+      expect(restore?.if).toBeUndefined();
+      expect(restore?.["timeout-minutes"]).toBeLessThanOrEqual(config["timeout-minutes"]! / 2);
+      expect(install?.env?.BUN_CACHE_RESTORE_OUTCOME).toBe(
+        "${{ steps.bun-cache-restore.outcome }}",
+      );
+      expect(install?.run).toContain("bun install --frozen-lockfile");
+      expect(steps.filter((step) => step.run?.includes("bun install"))).toHaveLength(1);
+      expect(install?.if).toBeUndefined();
+      expect(install?.["continue-on-error"]).toBeUndefined();
+      expect(save?.uses).toStartWith("actions/cache/save@");
+      expect(save?.with).toEqual(restore?.with);
+      expect(save?.if).toBe(
+        "${{ steps.bun-cache-restore.outcome == 'success' && steps.bun-cache-restore.outputs.cache-hit != 'true' }}",
+      );
     }
   });
 
-  test("the install action restores and saves Bun's install cache keyed on the lockfiles", () => {
-    const action = Bun.YAML.parse(read(".github/actions/install-dependencies/action.yml")) as {
-      runs: { using: string; steps: NonNullable<Workflow["jobs"][string]["steps"]> };
-    };
-    expect(action.runs.using).toBe("composite");
-    const steps = action.runs.steps;
-    const restore = steps.find((step) => step.id === "bun-cache-restore")!;
-    const install = steps.find((step) => step.run === "bun install --frozen-lockfile")!;
-    const save = steps.find((step) => step.uses?.startsWith("actions/cache/save@"))!;
-    expect(restore.uses).toStartWith("actions/cache/restore@");
-    const key = `bun-install-v1-\${{ runner.os }}-\${{ runner.arch }}-${LOCK_HASH}`;
-    expect(restore.with).toEqual({ path: "${{ steps.bun-cache.outputs.dir }}", key });
-    expect(save.with).toEqual(restore.with);
-    expect(save.if).toBe("${{ steps.bun-cache-restore.outputs.cache-hit != 'true' }}");
-    expect(steps.indexOf(restore)).toBeLessThan(steps.indexOf(install));
-    expect(steps.indexOf(install)).toBeLessThan(steps.indexOf(save));
-    // The cache directory is Bun's own package store, asked of Bun.
-    expect(steps.find((step) => step.id === "bun-cache")?.run).toContain('dir="$(bun pm cache)"');
+  test.each([
+    ["failed restore", "failure", ["pm cache rm", "install --frozen-lockfile"]],
+    ["completed restore", "success", ["install --frozen-lockfile"]],
+  ] as const)("uses the frozen install after a %s", (_name, status, calls) => {
+    const steps = jobs.oxc!.steps!;
+    const install = steps.find((step) => step.name === "Install dependencies")!;
+    const lint = steps.find((step) => step.run === "mise run lint")!;
+    expect(steps.indexOf(install)).toBeLessThan(steps.indexOf(lint));
+    const result = Bun.spawnSync(
+      ["bash", "-c", 'bun() { printf "%s\\n" "$*"; }\n' + install.run!],
+      { env: { ...process.env, BUN_CACHE_RESTORE_OUTCOME: status } },
+    );
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.toString().trim().split("\n")).toEqual([...calls]);
+  });
+
+  test("short jobs bypass mise caching, and all other cache restores bound each segment", () => {
+    const ci = workflow("ci");
+    for (const job of ["changes", "oxc"]) {
+      const mise = ci.jobs[job]!.steps!.find((step) => step.uses?.startsWith("jdx/mise-action@"));
+      expect(mise?.with?.cache).toBe("false");
+    }
+
+    for (const [job, config] of Object.entries(ci.jobs)) {
+      for (const step of config.steps ?? []) {
+        const cacheEnabled =
+          step.uses?.startsWith("actions/cache/restore@") ||
+          (step.uses?.startsWith("jdx/mise-action@") && step.with?.cache !== "false");
+        if (!cacheEnabled) continue;
+
+        const minutes = Number(
+          step.env?.SEGMENT_DOWNLOAD_TIMEOUT_MINS ??
+            config.env?.SEGMENT_DOWNLOAD_TIMEOUT_MINS ??
+            ci.env?.SEGMENT_DOWNLOAD_TIMEOUT_MINS,
+        );
+        expect({
+          job,
+          step: step.name,
+          bounded: minutes > 0 && minutes * 2 <= config["timeout-minutes"]!,
+        }).toEqual({ job, step: step.name, bounded: true });
+      }
+    }
   });
 
   for (const [id, scope] of [

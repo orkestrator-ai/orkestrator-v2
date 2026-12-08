@@ -20,3 +20,21 @@ Not changed. The owner is an `e2e/agent-testing` spec run through `playwright.br
 ## Triage note (2026-11-15, after the config change)
 
 Follow-up: `playwright.browser.config.ts` now sets `expect: { timeout: 30_000 }` (its `timeout: 120_000` was already in place), but this case stays `open`: the test already exceeded the 120 s budget, on the app's "couldn't connect" startup screen; a wrong state, not a short deadline.
+
+## Investigation (2026-12-08)
+
+Stays `open`. No fix on `main`: since the last observation the owner changed
+only in `5e04db61d` (label casing: "Repository settings", "Continue without
+…"). Nothing changed the renderer's "Orkestrator couldn't connect" startup
+path that the failure showed.
+The owner was run once in this session on fixture profile `flaky9dd-webui` (`NODE_ENV= ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run dev:test --profile flaky9dd-webui --fixture --headless --no-agent-credentials --agent-platforms claude`) with
+`ORKESTRATOR_AGENT_TEST_PROFILE=flaky9dd-webui ORKESTRATOR_AGENT_TEST_RUN_ID=flaky9dd-webui-a mise run test:logged -- --name flaky9dd-agent-specs -- bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts e2e/agent-testing/cli-ui.spec.ts e2e/agent-testing/graph-designer-editing.spec.ts e2e/agent-testing/graph-designer-mock.spec.ts e2e/agent-testing/graph-run-view.spec.ts --workers=1 --retries=0`.
+That run says nothing about this case. This session's user cannot reach the
+Docker daemon (`docker info` exit 1), so the app opened its modal "Docker
+permission required" dialog. Every graph test timed out in
+`ensureProjectExpanded` behind that dialog. Both `cli-ui` tests failed
+earlier with `orkestrator project list printed no envelope (1)`, which was
+not investigated (7 failed, 4 skipped). The profile
+was stopped and reset with `dev:stop`/`dev:reset`. Needed: a run of the
+unchanged owner on a host session with Docker access, or through
+`mise run test:agent:browser:isolated`.

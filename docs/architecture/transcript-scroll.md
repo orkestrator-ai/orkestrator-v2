@@ -19,7 +19,7 @@ writes the transcript's scroll position; React Virtuoso renders and measures.
 | `apps/web/src/lib/transcript-scroll/arrivals.ts` | Live arrivals: which appended rows and group calls grow in, and their entrance |
 | `apps/web/src/hooks/useVirtuosoScrollState.ts` | Hook: lifetime, persistence, activation policy, compatible return shape |
 | `apps/web/src/hooks/useHeldTranscriptPlace.ts` | History paging: semantic place, source indexes, pre-commit re-capture |
-| `patches/react-virtuoso@4.18.19.patch` | `cancelPendingNavigation()` on the Virtuoso handle |
+| `patches/react-virtuoso@4.18.19.patch` | `cancelPendingNavigation()` on the Virtuoso handle; upward compensation that survives slow frames |
 
 ## Intent and ownership
 
@@ -357,6 +357,17 @@ keeps it, so nothing is written there). That `scroll` is the browser's, not the
 reader's: it does not release a follower. A navigation started since the show
 (activation) owns the viewport, so the old offset is not written over it.
 
+Both of these run from a `scroll` listener in the window's capture phase, which
+sees the scroller's events before any listener on the scroller, Virtuoso's
+included. A `scroll` that reaches it while the scroller has no box (one queued
+before a hide and dispatched in the frame after it, reading 0 for every
+metric) notes the hide and is stopped there: read by Virtuoso it rendered the
+list's first rows, and the offset the engine restored on show was clamped to
+their shorter range. The write-back on show happens there too, before
+Virtuoso reads the clamped offset and renders an unmeasured row at it, which
+would clamp the write-back again
+([flake 9981](../tests/flaky-tests/web-ui/9981-inspector-reader-place-webkit-restore.md)).
+
 CI runs `InspectorTranscriptHide.spec.ts` in both Chromium and WebKit, in
 both viewport projects. It records the reader's offset once it has held for 5
 animation frames (WebKit animates the wheel, and Virtuoso then corrects row
@@ -463,6 +474,8 @@ runner read them; nothing else does.
   (browser-tested). Correcting it from outside cannot tell the reader's own
   animated scroll from the library's write (`scrollend` fires more than once
   per wheel gesture), so it is left to a future library patch or migration.
+  The patch keeps "up" for up to two frames longer after an upward move that
+  ends away from the end (below), which widens this window by those frames.
 - Find indexes text parts only (as before); tool entries inside a group are
   not searched, so inner virtualization cannot shift find's pairing.
 - Exact reading-line preservation inside a reflowed paragraph is block-level:
@@ -484,6 +497,22 @@ and `dist/index.d.ts`:
   fixed-size frame), its size-increase trap and `scrollIntoViewOnChange` with
   a generation, and exposes `cancelPendingNavigation`, which retires both
   systems at once.
+- The state-flags system's scroll direction no longer falls back to "none"
+  on a bare 50 ms timer after an upward move that ends away from the end. A
+  row that move mounts above the viewport is placed at its estimate and
+  measured two frames later (resize delivery waits for an animation frame),
+  and upward compensation only runs while the direction is "up". On a busy
+  page those frames arrive after 50 ms, so the shrink went uncompensated and
+  the reader's place jumped toward the end (flake
+  [0793](../tests/flaky-tests/web-ui/0793-live-tool-group-overscan.md)). The
+  direction now resets after two frames have also run (or after a second
+  without frames), unless the list scrolled again. An upward move that ends
+  at the end is the browser clamping a shrinking list, such as a following
+  inner group whose appended calls measured shorter; it resets on the timer as
+  before, or a follower's own growth would be compensated off the end.
+  `ToolGroupFold.spec.ts` (`a reader scrolling up into unmeasured rows keeps
+  their place across slow frames`) slows the frames after each scroll; without
+  this it failed 13 of 16 runs.
 
 The dependency is pinned exactly. [`virtuoso-cancellation.test.tsx`](../../apps/web/src/lib/transcript-scroll/virtuoso-cancellation.test.tsx) exercises
 the real patched library (a control run proves the retry and the queued

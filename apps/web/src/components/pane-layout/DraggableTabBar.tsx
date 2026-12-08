@@ -6,7 +6,7 @@ import { multiReviewStore } from "@/stores/multiReviewStore";
 import { usePaneLayoutStore } from "@/stores/paneLayoutStore";
 import { useFileDirtyStore } from "@/stores/fileDirtyStore";
 import { useNodeScope } from "@/lib/node-scope/providers";
-import type { PaneLeaf } from "@/types/paneLayout";
+import type { PaneLeaf, TabInfo } from "@/types/paneLayout";
 import { createDraggableTabId, getNativeAgentData, parseDraggableTabId } from "@/types/paneLayout";
 import { cn, createSessionKey } from "@/lib/utils";
 import {
@@ -23,6 +23,7 @@ import {
 } from "@/lib/compose-draft-persistence";
 import { visibleTabsOf, withEmbeddedTabIds } from "@/lib/pane-layout-embedded";
 import { DraggableTab } from "./DraggableTab";
+import { agentTabDraftKey, captureClosedAgentTab, restoreClosedAgentTab } from "./close-agent-tab";
 import { TabLaunchPlaceholder, useEnvironmentTabLaunches } from "./TabLaunchShimmer";
 import { moveTabFocus, TAB_STRIP_CLASS } from "./TabShell";
 import {
@@ -229,6 +230,77 @@ export function DraggableTabBar({
 
   const keyboardClosedTabRef = useRef<{ tabId: string; index: number } | null>(null);
 
+  /**
+   * Removes the agent tabs among `tabIds` at once and discards their saved
+   * compose drafts behind them (ui-performance plan item 2004, FB-5). A
+   * refused discard (a newer draft saved in another window, or a failure that
+   * will not be retried) puts the tab back where it was and says why. Returns
+   * the other tabs, which close as before, after their own cleanup.
+   */
+  const closeAgentTabsAtOnce = useCallback(
+    (tabIds: string[]): string[] => {
+      const rest: string[] = [];
+      const agentTabs: Array<{ tab: TabInfo; draftKey: string }> = [];
+      for (const tabId of tabIds) {
+        const tab = pane.tabs.find((candidate) => candidate.id === tabId);
+        const draftKey = tab ? agentTabDraftKey(tab, environmentId) : null;
+        if (tab && draftKey) agentTabs.push({ tab, draftKey });
+        else rest.push(tabId);
+      }
+      for (let i = agentTabs.length - 1; i >= 0; i--) {
+        const { tab, draftKey } = agentTabs[i]!;
+        const closed = captureClosedAgentTab(pane, tab, environmentId, draftScope);
+        // Queued before the composer's own flush on unmount, on the same chain.
+        const discard = discardComposeDraft(draftKey, undefined, draftScope);
+        clearDirty(tab.id);
+        removeTab(pane.id, tab.id, environmentId);
+        void discard.catch((error) => {
+          if (keyboardClosedTabRef.current?.tabId === tab.id) keyboardClosedTabRef.current = null;
+          const restored = restoreClosedAgentTab(closed, environmentId, draftScope);
+          log.warn("draft.discard-failed", {
+            environmentId,
+            tabCount: 1,
+            restored,
+            error: formatLogError(error),
+          });
+          if (error instanceof DraftRevisionConflictError) {
+            toast.error("Draft changed in another window", {
+              // The composer reports the same conflict under this id.
+              id: `compose-draft-conflict:${draftKey}`,
+              description: restored
+                ? "The tab was reopened. Discard the newer saved draft explicitly, then close it again."
+                : "Discard the newer saved draft explicitly to finish closing the tab.",
+              action: {
+                label: "Discard saved draft",
+                onClick: () => {
+                  void resolveComposeDraftDiscardConflict(draftKey, undefined, draftScope).catch(
+                    (retryError) => {
+                      log.warn("draft.compose-conflict-resolve-failed", {
+                        environmentId,
+                        tabId: tab.id,
+                        error: formatLogError(retryError),
+                      });
+                      toast.error("The saved draft changed again. Try discarding it once more.");
+                    },
+                  );
+                },
+              },
+            });
+            return;
+          }
+          toast.error("The tab could not be closed", {
+            id: `compose-draft-close-failed:${draftKey}`,
+            description: restored
+              ? "Its saved draft could not be discarded, so the tab was reopened. Try closing it again."
+              : "Its saved draft could not be discarded.",
+          });
+        });
+      }
+      return rest;
+    },
+    [clearDirty, draftScope, environmentId, pane, removeTab],
+  );
+
   const closeTabs = useCallback(
     async (tabIds: string[]) => {
       // A design closes together with the agent shown inside it.
@@ -256,21 +328,25 @@ export function DraggableTabBar({
         return;
       }
 
+      // Agent tabs leave at once; their drafts are discarded behind them.
+      const awaitedIds = closeAgentTabsAtOnce(idsInPane);
+      if (awaitedIds.length === 0) return;
+
       try {
-        await Promise.all(idsInPane.map(discardTabDraft));
+        await Promise.all(awaitedIds.map(discardTabDraft));
       } catch (error) {
         keyboardClosedTabRef.current = null;
         log.warn("draft.discard-failed", {
           environmentId,
-          tabCount: idsInPane.length,
+          tabCount: awaitedIds.length,
           error: formatLogError(error),
         });
         return;
       }
 
-      const becameDirty = idsInPane.filter((tabId) => isDirty(tabId));
+      const becameDirty = awaitedIds.filter((tabId) => isDirty(tabId));
       if (becameDirty.length > 0) {
-        setPendingCloseTabIds(idsInPane);
+        setPendingCloseTabIds(awaitedIds);
         setPendingCloseTabNames(
           becameDirty.map((tabId) => {
             const dirtyTab = pane.tabs.find((tab) => tab.id === tabId);
@@ -280,11 +356,11 @@ export function DraggableTabBar({
         return;
       }
 
-      const failedTabIds = await closeParentMultiReviews(idsInPane);
+      const failedTabIds = await closeParentMultiReviews(awaitedIds);
       if (keyboardClosedTabRef.current && failedTabIds.has(keyboardClosedTabRef.current.tabId)) {
         keyboardClosedTabRef.current = null;
       }
-      const closableTabIds = idsInPane.filter((tabId) => !failedTabIds.has(tabId));
+      const closableTabIds = awaitedIds.filter((tabId) => !failedTabIds.has(tabId));
 
       for (let i = closableTabIds.length - 1; i >= 0; i--) {
         clearDirty(closableTabIds[i]!);
@@ -293,6 +369,7 @@ export function DraggableTabBar({
     },
     [
       clearDirty,
+      closeAgentTabsAtOnce,
       closeParentMultiReviews,
       discardTabDraft,
       environmentId,

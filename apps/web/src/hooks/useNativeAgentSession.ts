@@ -2593,8 +2593,13 @@ export function useNativeAgentSession<TMessage = unknown>({
     );
     // On an environment remount the durable mapping has already been adopted.
     // Start the transcript read alongside the liveness/adoption check so the
-    // common path pays the slower operation once, not both in series.
-    const cachedSessionRefresh = cachedSessionMatches ? refresh() : null;
+    // common path pays the slower operation once, not both in series. A tab
+    // with a saved provider session and nothing cached (its first open this
+    // run) reads early too (ui-performance plan item 2004, NV-4): the backend
+    // usually still maps it. Nothing such a read installs survives a failed
+    // adopt (see the catch below).
+    const earlyReadWithoutCache = Boolean(initialProviderSessionId) && cached === null;
+    const cachedSessionRefresh = cachedSessionMatches || earlyReadWithoutCache ? refresh() : null;
     // The backend's session for this tab: the one it maps, or a new one.
     const ensureTabSession = () =>
       backendForScope(scope).ensureNativeAgentSession({
@@ -2688,6 +2693,26 @@ export function useNativeAgentSession<TMessage = unknown>({
       // loop — report the same failure rather than overwriting it.
       settleEstablishing();
       establishmentFailureRef.current = true;
+      if (earlyReadWithoutCache) {
+        // The early read belongs to a session that was never established:
+        // retire it if it is still in flight, and take down any rows it
+        // already installed, so the tab shows only the failure.
+        refreshSequenceRef.current += 1;
+        historyPageSequenceRef.current += 1;
+        progressiveTranscriptTokenRef.current = undefined;
+        progressiveStateTokenRef.current = undefined;
+        lastTranscriptViewRef.current = null;
+        resetSyncState();
+        if (projectionRef.current) applyProjection(null);
+        markTranscriptAvailability("unavailable");
+        updateProgressiveCache({
+          transcriptToken: undefined,
+          transcriptAvailability: "unavailable",
+          transcriptRefreshing: false,
+          stateToken: undefined,
+          stateAvailability: "unavailable",
+        });
+      }
       // A coded error from desktop IPC leads with `[code] `; show its own text.
       setRuntimeError(ipcErrorText(error instanceof Error ? error.message : String(error)));
       setIsRefreshing(false);
@@ -2705,6 +2730,10 @@ export function useNativeAgentSession<TMessage = unknown>({
   }, [
     scope,
     acknowledgeInitialLaunchOptions,
+    applyProjection,
+    markTranscriptAvailability,
+    resetSyncState,
+    updateProgressiveCache,
     defaultAgentModel,
     defaultFastMode,
     defaultParameterValues,

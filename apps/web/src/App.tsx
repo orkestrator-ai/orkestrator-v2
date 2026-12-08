@@ -92,6 +92,7 @@ import {
   WindowScopeProvider,
 } from "@/lib/node-scope/providers";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
+import { useRecentPaneLayoutPrefetch } from "@/hooks/useRecentPaneLayoutPrefetch";
 import { NodeErrorBoundary } from "@/components/federation/NodeErrorBoundary";
 import { ScopeSnapshotGate } from "@/components/federation/ScopeSnapshotGate";
 import {
@@ -279,6 +280,8 @@ function CommandScopeServices({ scope }: { scope: NodeScope }): null {
   // Renderer stores are projections of backend-owned queues and pipelines,
   // restored after the services above (`useNodeBootHydration`).
   useNodeBootHydration(scope);
+  // A few recently used environments' pane layouts, read ahead at idle.
+  useRecentPaneLayoutPrefetch(scope);
   return null;
 }
 

@@ -90,7 +90,8 @@ import { createOrkestratorScriptPrompt } from "@/prompts";
 import { isEnvironmentSetupSettled } from "@orkestrator/protocol/environment-readiness";
 import { buildPipelineStore } from "@/stores/buildPipelineStore";
 import { multiReviewStore } from "@/stores/multiReviewStore";
-import { hydrateMultiReviewWorkflowsForEnvironment } from "@/lib/multi-review-persistence";
+import { ensureMultiReviewWorkflowsForEnvironment } from "@/lib/multi-review-persistence";
+import { takePrefetchedPaneLayout } from "@/lib/pane-layout-prefetch";
 import { PaneTree } from "@/components/pane-layout";
 import {
   EnvironmentTabsShimmer,
@@ -908,9 +909,13 @@ export function TerminalContainer({
         getPaneLayout: backend.getPaneLayout,
         deletePaneLayout: backend.deletePaneLayout,
       });
+      // A layout prefetched on pointer intent or at idle answers this read
+      // once; the workflow list boot hydration already read is not read again
+      // (ui-performance plan item 2004).
       void Promise.allSettled([
-        layoutBackend.getPaneLayout(environmentId),
-        hydrateMultiReviewWorkflowsForEnvironment(environmentId, multiReviewScope),
+        takePrefetchedPaneLayout(environmentId, paneLayoutScope) ??
+          layoutBackend.getPaneLayout(environmentId),
+        ensureMultiReviewWorkflowsForEnvironment(environmentId, multiReviewScope),
       ]).then(async ([layoutResult, multiReviewResult]) => {
         // These independent snapshots need not describe the same instant.
         // A launch between the list read and the layout read must not make

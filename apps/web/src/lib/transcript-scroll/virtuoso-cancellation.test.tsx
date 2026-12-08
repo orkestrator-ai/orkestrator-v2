@@ -103,6 +103,10 @@ function Harness({
 
 const wait = (ms: number) => act(() => new Promise((resolve) => setTimeout(resolve, ms)));
 
+// "within hold" is the case that needs the current patch's frame-held "up"
+// direction. If it alone fails, even with the file run on its own, the
+// checkout is probably linking a copy installed with an older patch:
+// `mise run guards -- --only patched-dependencies` says so (flake 10202).
 describe("patched Virtuoso upward compensation", () => {
   test.each(["within hold", "after fallback", "clamped to end"] as const)(
     "%s with animation frames paused",

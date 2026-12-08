@@ -57,3 +57,11 @@ and the setup check's message (and the `toolbar-window-adjust` annotation)
 carries the window size, minimum size, content width, maximized state, zoom
 factor, viewport width and every panel's width. The next failure will show
 which part of the window took the width.
+
+## Sweep note (2026-12-08)
+
+Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`: `mise run flaky:stale -- --group previews-annotations-and-gateway`, then the commits after the last observation.
+
+- **Checked:** The owning spec changed in three commits after the last observation (#2588 profile isolation, #2421 label casing, #2355 two mbp3 failures that recorded 9807); none of them targets this symptom. The case's own change (wait for the viewport to equal the window, and a detailed setup message) is on `main` at `922113751`; it adds evidence rather than fixing a cause.
+- **Tried:** Not run in this sweep: it is a real-stack Electron case, which needs a disposable `dev:test` profile and many minutes of a shared host per whole-file run, and the sweep spent its runs on the cases it could reproduce at unit and component level (10081, 10123, 1310).
+- **Needed:** one failure with the new setup message, which names the window, viewport and panel widths.

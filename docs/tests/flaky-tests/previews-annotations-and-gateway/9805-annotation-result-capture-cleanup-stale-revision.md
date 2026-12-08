@@ -33,3 +33,11 @@
   not. Not established: it has not been reproduced, so nothing was changed.
   A fix would retry the cancel once on `conflict` after re-reading, after
   first reproducing the conflict (for example by delaying the cancel).
+
+## Sweep note (2026-12-08)
+
+Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`: `mise run flaky:stale -- --group previews-annotations-and-gateway`, then the commits after the last observation.
+
+- **Checked:** The owning spec changed in nine commits after the last observation (latest #2671 component groups, #2602 capture paint wait for 9806, #2559 focus diagnostics for 10057); none of them targets this symptom.
+- **Tried:** Not run in this sweep: it is a real-stack Electron case, which needs a disposable `dev:test` profile and many minutes of a shared host per whole-file run, and the sweep spent its runs on the cases it could reproduce at unit and component level (10081, 10123, 1310).
+- **Needed:** whether something else revised the request between the cleanup's read and its cancel (an agent tab, a reload, the capture finishing), from the request's revision history in a failing run.

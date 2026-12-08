@@ -23,3 +23,11 @@
   but the desktop sidebar had no projects. The browser's project hydration
   path needs reproduction before attributing this to a missed update or adding
   test synchronization.
+
+## Sweep note (2026-12-08)
+
+Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`: `mise run flaky:stale -- --group previews-annotations-and-gateway`, then the commits after the last observation.
+
+- **Checked:** The owning spec changed in #2478 and #2533 after the observation. #2558 (`2478cf993`) keeps an environment listed while a list read is in flight; this case's empty list was of projects, so that change is not shown to address it.
+- **Tried:** Not run in this sweep: it needs a real-stack `dev:test` profile.
+- **Needed:** the sidebar's project-list reads and events in a failing run, to show whether the list was read before the fixture project existed and never refreshed.

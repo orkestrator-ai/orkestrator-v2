@@ -47,3 +47,11 @@ The test and call site match the previous observation. The suite recorded
 - `mise run flaky:recurrence -- 9977 --base 259e88d90c9cb3e6e24de95d8333dbc5a12cbef2`
   reported the case open. The label-casing diff in the seeded spec changes
   comments and a failure diagnostic in a later case.
+
+## Sweep note (2026-12-08)
+
+Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`: `mise run flaky:stale -- --group previews-annotations-and-gateway`, then the commits after the last observation.
+
+- **Checked:** After the latest recurrence (2026-11-18, base `259e88d90c`) the owning spec changed only in #2421 (label casing); it does not target this symptom.
+- **Tried:** Not run in this sweep: it is a real-stack Electron case, which needs a disposable `dev:test` profile and many minutes of a shared host per whole-file run, and the sweep spent its runs on the cases it could reproduce at unit and component level (10081, 10123, 1310).
+- **Needed:** whether environment B's preview view existed but was hidden or was never created, from the native view list at the failure.

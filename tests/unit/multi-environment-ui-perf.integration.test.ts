@@ -211,4 +211,35 @@ describe.skipIf(!CHROMIUM)("in-page deadlines", () => {
       }
     }, 30_000);
   }
+  // A renderer starved past the whole window before the loops first run (a
+  // loaded CI runner) once produced a window with no invokes at all.
+  test("samples one invoke and one timer when the page stalls past the window", async () => {
+    const page = await browser.newPage();
+    try {
+      await page.evaluate(() => {
+        Object.assign(window, { __uiLoadProbe: { longTasks: [], slowEvents: [] } });
+        window.fetch = (async () => {
+          throw new Error("network failed");
+        }) as typeof window.fetch;
+        const request = window.requestAnimationFrame.bind(window);
+        let stalled = false;
+        // watchWindow asks for its first frame right after taking its start.
+        window.requestAnimationFrame = (callback) => {
+          if (!stalled) {
+            stalled = true;
+            const end = performance.now() + 120;
+            while (performance.now() < end) {
+              // Hold the renderer past the 80 ms window.
+            }
+          }
+          return request(callback);
+        };
+      });
+      const watch = await watchWindow(page, 80, "project");
+      expect(watch.invokeMs).toEqual([null]);
+      expect(watch.timerLagMs).toHaveLength(1);
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
 });

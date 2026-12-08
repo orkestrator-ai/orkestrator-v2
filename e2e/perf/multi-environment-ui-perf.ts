@@ -344,18 +344,21 @@ export async function watchWindow(
       const controller = new AbortController();
       const deadline = setTimeout(() => controller.abort(), durationMs);
 
+      // Both loops take their first sample before checking the window: a
+      // renderer stalled past the whole window before they start would
+      // otherwise report no timers and no invokes rather than the stall.
       const timerLagMs: number[] = [];
       const timers = (async () => {
-        while (performance.now() - start < durationMs) {
+        do {
           const scheduled = performance.now();
           const delay = Math.min(timerIntervalMs, Math.max(0, durationMs - (scheduled - start)));
           await new Promise((resolve) => setTimeout(resolve, delay));
           timerLagMs.push(Math.max(0, performance.now() - scheduled - delay));
-        }
+        } while (performance.now() - start < durationMs);
       })();
       const invokeMs: Array<number | null> = [];
       const invokes = (async () => {
-        while (!controller.signal.aborted && performance.now() - start < durationMs) {
+        do {
           const sent = performance.now();
           try {
             const response = await fetch("/__orkestrator/invoke", {
@@ -378,7 +381,7 @@ export async function watchWindow(
                 Math.min(wait, Math.max(0, durationMs - (performance.now() - start))),
               ),
             );
-        }
+        } while (!controller.signal.aborted && performance.now() - start < durationMs);
       })();
       try {
         await Promise.all([timers, invokes]);

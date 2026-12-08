@@ -26,7 +26,7 @@ import { expect, type BrowserContext, type CDPSession, type Page } from "@playwr
 import { timeInteraction, type ResultCondition } from "./interaction-timing-probe";
 import { isNodeReadCommand } from "@orkestrator/protocol/command-nodes";
 import { median, type InteractionSample } from "./interaction-timing-reducer";
-import { hasCompleteStream } from "./interaction-timing-samples";
+import { hasCompleteStream, submittedUserRow } from "./interaction-timing-samples";
 
 export const SWITCH_ENVIRONMENT_KEYS = ["a", "b", "c"] as const;
 export type SwitchEnvironmentKey = (typeof SWITCH_ENVIRONMENT_KEYS)[number];
@@ -136,6 +136,15 @@ export function lateOutputCommand(): string {
 
 const paneTab = (environmentId: string, paneId: string, tabId: string) =>
   ["pane-tab", environmentId, paneId, tabId].map((part) => encodeURIComponent(part)).join(":");
+
+export const CHAT_OPEN_MARKER = "TIMINGCHATOPENX";
+
+export const switchAgentTab = (environmentId: string, key: SwitchEnvironmentKey, tab: string) =>
+  `[id="${paneTab(environmentId, switchIds(key).agentsPane, tab)}"]`;
+
+function agentPanel(environmentId: string, key: SwitchEnvironmentKey, tab: string) {
+  return `[role="tabpanel"][aria-labelledby="${paneTab(environmentId, switchIds(key).agentsPane, tab)}"]`;
+}
 
 function terminalRows(tabId: string): string {
   return `[data-terminal-tab-id="${tabId}"]:not(.opacity-0) .xterm-rows > div`;
@@ -442,6 +451,37 @@ export async function performSwitchRun(context: SwitchRunContext) {
       heap.push(await readHeap(cdp, run, visited.size));
     }
   }
+  // A is already loaded and the second chat has never been selected in this
+  // browser context. Keep this click outside the environment-switch samples.
+  await settle(page);
+  const secondAgent = switchIds("a").secondAgent;
+  const secondPanel = agentPanel(environments.a.id, "a", secondAgent);
+  const seed = submittedUserRow(CHAT_OPEN_MARKER);
+  const chatOpen = await timeInteraction(
+    page,
+    [
+      {
+        selector: `${secondPanel} [data-testid="shared-native-compose-bar"] [role="textbox"][contenteditable="true"]`,
+      },
+      { ...seed, selector: `${secondPanel} ${seed.selector}` },
+    ],
+    () => page.locator(switchAgentTab(environments.a.id, "a", secondAgent)).click(),
+    context.resultTimeoutMs,
+  );
+  samples.push(
+    {
+      interaction: "Open unvisited chat tab: editable composer",
+      run,
+      occurrence: 1,
+      durationMs: chatOpen.durationsMs[0] ?? null,
+    },
+    {
+      interaction: "Open unvisited chat tab: first seeded transcript row",
+      run,
+      occurrence: 1,
+      durationMs: chatOpen.durationsMs[1] ?? null,
+    },
+  );
   await cdp.detach().catch(() => undefined);
   return { measurements, heap, samples };
 }

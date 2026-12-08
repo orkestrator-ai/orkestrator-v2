@@ -39,6 +39,7 @@ import {
 } from "./interaction-timing-probe";
 import { formatTable, median, reduceTimings } from "./interaction-timing-reducer";
 import {
+  CHAT_OPEN_MARKER,
   fillCommand,
   followInactivePath,
   LAST_LATE_LINE,
@@ -48,6 +49,7 @@ import {
   SWITCH_ENVIRONMENT_KEYS,
   SWITCH_PARTS,
   SWITCH_SEQUENCE,
+  switchAgentTab,
   switchEnvironmentName,
   switchIds,
   switchLayout,
@@ -1026,6 +1028,17 @@ test("environment switch timing", async ({ browser }) => {
     for (const key of SWITCH_ENVIRONMENT_KEYS) {
       await sidebarEnvironment(controlPage, switchEnvironmentName(key)).click();
       await waitForSwitchEnvironment(controlPage, environments[key].id, key);
+      if (key === "a") {
+        const ids = switchIds(key);
+        await controlPage.locator(switchAgentTab(environments.a.id, key, ids.secondAgent)).click();
+        await fillComposer(controlPage, CHAT_OPEN_MARKER);
+        await composer(controlPage).press("Enter");
+        await expect(controlPage.locator(assistantRow(CHAT_OPEN_MARKER)).first()).toBeVisible({
+          timeout: 180_000,
+        });
+        await expect(stopButton(controlPage)).toHaveCount(0, { timeout: 120_000 });
+        await controlPage.locator(switchAgentTab(environments.a.id, key, ids.firstAgent)).click();
+      }
     }
     await controlPage.goto("about:blank");
 
@@ -1061,6 +1074,7 @@ test("environment switch timing", async ({ browser }) => {
     }
 
     progress("environment switch: inactive-environment path");
+    await seedLayout(invoke, environments.a.id, switchLayout(environments.a.id, "a"));
     const { context, page } = await newRunPage(browser, gatewayUrl, project);
     contexts.push(context);
     const finishedModel = model;
@@ -1156,7 +1170,7 @@ test("environment switch timing", async ({ browser }) => {
       runs: RUNS,
       slowLink: SLOW_LINK ? { ...SLOW_LINK_PROFILE, appliedAfter: "first page load" } : null,
       method:
-        "per switch: input event timeStamp to the frame that rendered each part (sidebar highlight, tab bar, terminal, agent, file); last paint is the latest of them. Requests are tracked from the click until 1.5 s of quiet. Read invokes, other invokes, and event-stream opens are counted separately. Heap is Runtime.getHeapUsage after HeapProfiler.collectGarbage.",
+        "Per switch: input event timeStamp to the frame that rendered the sidebar highlight, tab bar, terminal, agent, or file; last paint is the latest. Requests are tracked from the click until 1.5 s of quiet. Heap is Runtime.getHeapUsage after HeapProfiler.collectGarbage. A separate first activation of the second chat tab in the loaded first environment times the editable composer and first seeded transcript row.",
       rows,
       samples,
       environmentSwitch: { summary, measurements, heap, heapByVisited, inactivePath },
@@ -1168,6 +1182,14 @@ test("environment switch timing", async ({ browser }) => {
     console.log(`\n${table}\n`);
   }
   expect(errors, "every run completed").toEqual([]);
+  const firstChat = samples.filter(({ interaction }) =>
+    interaction.startsWith("Open unvisited chat tab:"),
+  );
+  expect(firstChat, "both first-chat milestones were sampled in each run").toHaveLength(RUNS * 2);
+  expect(
+    firstChat.every(({ durationMs }) => durationMs !== null),
+    "both first-chat milestones paint",
+  ).toBe(true);
   expect(inactivePath, "terminal and agent output must be complete on return and reload").toEqual({
     terminalComplete: true,
     agentComplete: true,

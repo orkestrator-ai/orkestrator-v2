@@ -9,7 +9,7 @@
  * - `get_local_file_tree` at the backend's 5,000-node cap
  *   (`MAX_FILE_TREE_NODES`), in the conditional form the files panel reads
  *   (`{ unchanged: false, digest, value, view }`) and the bare form. The tree
- *   is this checkout, walked by the backend's own `buildFileTree`;
+ *   is a fixed synthetic workspace tree;
  * - `list_build_pipelines` for a project with 10 and 50 completed pipelines,
  *   synthetic records shaped like the stored envelope (transcript bodies
  *   stripped, as the handler answers) with one to three rounds each;
@@ -29,8 +29,7 @@
  * sub-schemas compiled by earlier ones, the cold figure is also taken in a
  * fresh browser context per case (several samples).
  *
- * Synthetic content only, except the file names of this checkout. No backend,
- * bridge or network is involved.
+ * Synthetic content only. No backend, bridge or network is involved.
  *
  *   bun scripts/benchmark-list-decode.ts
  *   bun scripts/benchmark-list-decode.ts --iterations=50 --cold-pages=7
@@ -42,7 +41,7 @@ import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { buildFileTree, MAX_FILE_TREE_NODES } from "../apps/backend/src/core/commands/files";
+import { MAX_FILE_TREE_NODES, type FileTreeNode } from "../apps/backend/src/core/commands/files";
 import { decodeCommandResult, type AnyCommandDef } from "../packages/protocol/src/contract/command";
 import { getLocalFileTreeCommand } from "../packages/protocol/src/contract/domains/files/commands";
 import { listBuildPipelinesCommand } from "../packages/protocol/src/contract/domains/pipelines/commands";
@@ -65,12 +64,17 @@ function numberFlag(name: string, fallback: number): number {
 const ITERATIONS = numberFlag("iterations", 30);
 const COLD_PAGES = numberFlag("cold-pages", 5);
 /** CPU slowdown factors (CDP `Emulation.setCPUThrottlingRate`); 1 is unthrottled. */
-const THROTTLE_RATES = (
-  process.argv.find((value) => value.startsWith("--cpu-throttle="))?.slice(15) ?? "1,4"
-)
-  .split(",")
-  .map(Number)
-  .filter((rate) => Number.isFinite(rate) && rate >= 1);
+export function parseThrottleRates(args: readonly string[]): number[] {
+  const flag = "--cpu-throttle";
+  const argument = args.find((value) => value === flag || value.startsWith(`${flag}=`));
+  const rates = (argument === undefined ? "1,4" : argument.slice(flag.length + 1))
+    .split(",")
+    .map(Number);
+  if (rates.some((rate) => !Number.isFinite(rate) || rate < 1)) {
+    throw new Error("--cpu-throttle expects comma-separated finite rates of at least 1, e.g. 1,4");
+  }
+  return rates;
+}
 
 // ------------------------------------------------------------------ text
 
@@ -123,16 +127,42 @@ function at(minutes: number): string {
 
 // ------------------------------------------------------------------ file tree
 
-async function fileTreeFixtures(): Promise<{ bare: unknown; conditional: unknown; nodes: number }> {
-  const tree = await buildFileTree(ROOT);
-  let nodes = 0;
-  const count = (list: readonly { children?: readonly unknown[] }[]) => {
-    for (const node of list) {
-      nodes += 1;
-      if (node.children) count(node.children as { children?: readonly unknown[] }[]);
-    }
+export function fileTreeFixtures() {
+  const roots = 10;
+  const packagesPerRoot = 8;
+  const areas = ["components", "handlers", "services", "stores", "tests"];
+  const leafDirectories = roots * packagesPerRoot * areas.length;
+  const directoryCount = roots + roots * packagesPerRoot + leafDirectories;
+  const files = MAX_FILE_TREE_NODES - directoryCount;
+  const directory = (parent: string, name: string, children: (base: string) => FileTreeNode[]) => {
+    const relativePath = parent ? `${parent}/${name}` : name;
+    return { name, path: relativePath, isDirectory: true, children: children(relativePath) };
   };
-  count(tree);
+  let leaf = 0;
+  const tree = Array.from({ length: roots }, (_, root) =>
+    directory("", `workspace-${root}`, (base) =>
+      Array.from({ length: packagesPerRoot }, (_, pkg) =>
+        directory(base, `package-${pkg}`, (pkgPath) =>
+          areas.map((area) =>
+            directory(pkgPath, area, (areaPath) => {
+              const count =
+                Math.floor(files / leafDirectories) + Number(leaf++ < files % leafDirectories);
+              return Array.from({ length: count }, (_, index) => {
+                const name = `environment-transcript-${String(index).padStart(2, "0")}.ts`;
+                return { name, path: `${areaPath}/${name}`, isDirectory: false, extension: ".ts" };
+              });
+            }),
+          ),
+        ),
+      ),
+    ),
+  );
+  const countNodes = (level: FileTreeNode[]): number =>
+    level.reduce((count, node) => count + 1 + countNodes(node.children ?? []), 0);
+  const nodes = countNodes(tree);
+  if (nodes !== MAX_FILE_TREE_NODES) {
+    throw new Error(`File-tree fixture has ${nodes} nodes, expected ${MAX_FILE_TREE_NODES}`);
+  }
   const digest = createHash("sha256").update(JSON.stringify(tree)).digest("hex");
   return {
     bare: tree,
@@ -598,8 +628,7 @@ function assertDecodes(name: string, def: AnyCommandDef, value: unknown): void {
   }
 }
 
-async function buildCases(): Promise<Case[]> {
-  const tree = await fileTreeFixtures();
+function buildCases(tree: ReturnType<typeof fileTreeFixtures>): Case[] {
   const pipelines = (count: number) =>
     Array.from({ length: count }, (_, i) => completedPipelineRecord(i));
   const environments = (count: number, snapshotRow: boolean) =>
@@ -788,7 +817,9 @@ function runIn(page: Page, testCase: Case, iterations: number): Promise<RunResul
 }
 
 async function main(): Promise<void> {
-  const cases = await buildCases();
+  const throttleRates = parseThrottleRates(process.argv.slice(2));
+  const tree = fileTreeFixtures();
+  const cases = buildCases(tree);
   const { code, bytes: bundleBytes } = await bundle();
   const { chromium } = await import("playwright");
   const browser = await chromium.launch({ headless: true });
@@ -808,7 +839,7 @@ async function main(): Promise<void> {
 
     const hotPath: Record<string, boolean> = {};
     const rows = [];
-    for (const rate of THROTTLE_RATES) {
+    for (const rate of throttleRates) {
       // Shared page: first call, then warm iterations, cases in order.
       const shared = await openPage(rate);
       const sharedResults: Record<string, RunResult> = {};
@@ -908,8 +939,9 @@ async function main(): Promise<void> {
           bundleBytes,
           iterations: ITERATIONS,
           coldPages: COLD_PAGES,
-          cpuThrottleRates: THROTTLE_RATES,
+          cpuThrottleRates: throttleRates,
           fileTreeCap: MAX_FILE_TREE_NODES,
+          fileTreeDigest: tree.conditional.digest,
           rows,
         },
         null,
@@ -922,4 +954,4 @@ async function main(): Promise<void> {
   }
 }
 
-await main();
+if (import.meta.main) await main();

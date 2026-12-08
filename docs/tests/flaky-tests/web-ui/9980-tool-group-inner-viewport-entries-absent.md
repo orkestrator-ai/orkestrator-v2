@@ -123,3 +123,43 @@ Branch `container-live-evidence-4156bad5e3b0-r1` at `eedd4f1ba`, base `17d28238c
 ## Triage note (2026-11-15)
 
 Not changed. The recorded failures are value mismatches in real scroll/layout measurements (scroll offsets, fold gaps, sampled frames), not expired waits, so a larger Playwright budget does not address them; each needs its own live reproduction (WebKit, CPU throttling) first. Stays `open`; nothing verified in this pass.
+
+## Investigation (2026-12-08)
+
+Branch `flaky-web-ui-9dd57a63722b-r1`, base `922113751` (`main`). No commit on
+`main` since 2026-11-13 changes these tests or the press-deferred focus
+protection: `055d961ac` changed other tests in the spec. Not reproduced;
+stays `open`.
+
+- **Budget at the recurrence:** the 2026-11-13 failure ran at base `17d28238c`,
+  whose `e2e/playwright.config.ts` had no `expect` timeout. Its "0 entries"
+  therefore covered Playwright's 5 s default. `6302f96c6` (2026-11-16) made it a
+  30 s watchdog. So that recurrence does not show whether the click was lost
+  or the 1,500-call group opened slowly. A raised budget is not counted as a
+  fix here.
+- **Runs** (tests now at `e2e/ToolGroupFold.spec.ts:546` and `:586`):
+  - The complete owner alone (`--name tgf-owner`, `--workers=1`): passed
+    (80.2 s).
+  - `--workers=8 --repeat-each=10 -g "growing|survives nearby|waiting group"`:
+    both tests passed 40 of 40.
+  - With Chromium throttled 6x (temporary `beforeEach` in the spec),
+    `--repeat-each=8` then (with 0793's patch) `--repeat-each=16`: 32 of 32 and
+    64 of 64 passed.
+  - At 10x, `-g "survives nearby|waiting group|released just above" --repeat-each=16`
+    (`--name tgf-9980-0747-thr10`): both tests passed 64 of 64. The committed
+    regression for this case's mechanism, `a reader released just above the
+    end opens a long group with one click` (mobile), failed once in 16: the
+    inner viewport never appeared, the lost-click symptom. Repeating only that
+    test at 10x, `--project=mobile-chromium --repeat-each=48`, passed 48 of 48
+    with the unpatched library and 48 of 48 with 0793's patch. So a press can
+    still lose its click about once in a few hundred runs under 10x
+    throttling, from a cause not identified here.
+  - `bun scripts/test-under-contention.ts --burners 16` could not start the
+    fixture server within Playwright's 120 s `webServer` timeout.
+- **Needed:** a recurrence under the current 30 s watchdog, with its trace. If
+  the group never opened, rerun the 2026-11-11 pointer-event probe (pointerdown
+  and pointerup targets, `scrollTop` between them) at 10x on the one-click
+  regression to find what still moves the head line between press and
+  release. A count that is merely slow would need a wait on the group's own
+  open state, not a longer budget.
+

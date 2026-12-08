@@ -1,9 +1,11 @@
 // Minimal preload for backend, bridge, protocol, CLI, and desktop-script tests.
 // Renderer tests use tests/setup.ts, which installs Happy DOM and native mocks.
+// First, as in tests/setup.ts: the isolation modules' cleanup hooks get the
+// suite's floor only if it is set before they register (flaky case 10010).
+import "./default-test-timeout";
 import "./isolate-git-config";
 import "./isolate-worktree-dir";
 import "./isolate-tmpdir";
-import "./default-test-timeout";
 import { installBoundedConsoleDiagnostics } from "./bounded-console-diagnostics";
 import { setClaudeLinuxSandboxStatusForTests } from "@orkestrator/protocol/node/claude-linux-sandbox";
 

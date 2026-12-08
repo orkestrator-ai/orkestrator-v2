@@ -1548,10 +1548,12 @@ export class TranscriptScrollController {
    * before the first frame's animation callbacks. Chromium keeps the offset,
    * so there this writes nothing.
    *
-   * Runs from that `scroll` or from the resize delivery that measures the
-   * scroller again, whichever comes first; both are before paint, and the
-   * `scroll` is before activation's frame. Returns true when the position is
-   * the browser's rather than the reader's: still hidden, or just put back.
+   * Runs from that `scroll`, in the window's capture phase so that it is put
+   * back before the virtualizer's own listener reads it, or from the resize
+   * delivery that measures the scroller again, whichever comes first; both
+   * are before paint, and the `scroll` is before activation's frame. Returns
+   * true when the position is the browser's rather than the reader's: still
+   * hidden, or just put back.
    */
   private keepOffsetAcrossHide(el: HTMLElement): boolean {
     if (!this.hiddenByLayout) return false;
@@ -1689,7 +1691,43 @@ export class TranscriptScrollController {
         this.userInput(null);
       }
     };
-    const onScroll = () => this.handleScroll(el);
+    /*
+     * Scroll events on the scroller are seen at the window first, in the
+     * capture phase, ahead of every listener on the scroller itself, so a
+     * hide's effects are dealt with before Virtuoso's listener reads the
+     * offset (flake 9981).
+     *
+     * - A `scroll` queued while the scroller was shown (the tail of a wheel, a
+     *   compensation write) is still dispatched in the next frame when it has
+     *   been hidden since, before any resize delivery reports the hide, and
+     *   every metric it reads is then the hidden box's 0. Virtuoso took that 0
+     *   as the offset and rendered the list's first rows; the engine then
+     *   clamped the offset it restored on show to their shorter range, so a
+     *   reader came back hundreds of pixels up. That event reaches no
+     *   listener on the scroller, this controller's included.
+     * - The `scroll` WebKit fires at an offset it clamped on show (see
+     *   `keepOffsetAcrossHide`) is put back here. Read first by Virtuoso, it
+     *   rendered a row it had not measured at the clamped offset, and the
+     *   list stayed short of that row's estimate until the row was measured,
+     *   so the offset put back was clamped again, to that shorter range.
+     */
+    let browserScroll: Event | null = null;
+    const onScrollCapture = (event: Event) => {
+      if (event.target !== el) return;
+      if (el.clientHeight === 0 && el.scrollHeight === 0) {
+        this.hiddenByLayout = true;
+        event.stopPropagation();
+        return;
+      }
+      if (this.keepOffsetAcrossHide(el)) browserScroll = event;
+    };
+    const onScroll = (event: Event) => {
+      if (event === browserScroll) {
+        browserScroll = null;
+        return;
+      }
+      this.handleScroll(el);
+    };
     const onPointerDown = (event: PointerEvent) => {
       this.pointerHeld = true;
       this.pointerOnScroller = event.target === el;
@@ -1738,6 +1776,7 @@ export class TranscriptScrollController {
     const passive = { passive: true } as const;
     el.addEventListener("wheel", onWheel, passive);
     el.addEventListener("scroll", onScroll, passive);
+    view.addEventListener("scroll", onScrollCapture, { passive: true, capture: true });
     el.addEventListener("pointerdown", onPointerDown, passive);
     doc.addEventListener("pointerdown", onDocumentPointerDown, { passive: true, capture: true });
     // The pointer is often released outside the scroller (or over its gutter).
@@ -1840,6 +1879,7 @@ export class TranscriptScrollController {
       mutationObserver?.disconnect();
       el.removeEventListener("wheel", onWheel);
       el.removeEventListener("scroll", onScroll);
+      view.removeEventListener("scroll", onScrollCapture, { capture: true });
       el.removeEventListener("pointerdown", onPointerDown);
       doc.removeEventListener("pointerdown", onDocumentPointerDown, { capture: true });
       view.removeEventListener("pointerup", onPointerRelease);

@@ -61,6 +61,11 @@ export const TERMINAL_LOG_AREAS = defineLogAreas({
       "clipboard.image-failed": "An image pasted into a terminal could not be saved.",
       "clipboard.copy-failed": "Copying a terminal selection to the clipboard failed.",
       "clipboard.osc52-copy-failed": "A program's OSC 52 clipboard write could not be copied.",
+      "renderer.webgl-unavailable":
+        "The WebGL renderer experiment could not load or create a context; terminals keep the DOM renderer for this page.",
+      "renderer.webgl-context-lost":
+        "The browser took the focused terminal's WebGL context; it fell back to the DOM renderer.",
+      "renderer.webgl-dispose-failed": "Releasing a terminal's WebGL renderer threw.",
       "clipboard.paste-failed": "A paste into a terminal failed; `target` says which path.",
       "clipboard.process-failed": "Reading or storing clipboard data for a paste failed.",
       "clipboard.image-save-failed": "An image from a paste event could not be written to disk.",

@@ -25,6 +25,14 @@
  * - `hidden-tabs-direct`: `hidden-tabs` with the renderer's measurement switch
  *   off, so hidden tabs write straight into xterm.js as before to-do 8312.
  *
+ * `ORKESTRATOR_AGENT_TEST_ECHO_RENDERERS=dom,webgl` (ui-performance 3004, IN-3)
+ * runs every variant once per renderer in each round, reloading the page with
+ * the WebGL experiment's switch (`apps/web/src/lib/terminal-webgl-renderer.ts`)
+ * set or cleared, and times echoes from xterm's render event for both, since
+ * the WebGL renderer has no DOM rows. On macOS it launches Chromium with
+ * `--use-angle=metal` so WebGL runs on the GPU rather than SwiftShader; the
+ * evidence records the GL renderer string and the WebGL contexts in use.
+ *
  * Opt-in (`ORKESTRATOR_AGENT_TEST_LIVE_TERMINAL_ECHO=1`), against a
  * credential-free profile of its own:
  *
@@ -51,6 +59,7 @@ import type { BrowserContext } from "@playwright/test";
 import { sanitizeAgentTestingArtifacts } from "./artifact-sanitizer";
 import { traceCellArtifacts, traceSelection } from "./terminal-echo-capture";
 import {
+  exposeProbeTerminal,
   finishProbeMeasurement,
   installProbe,
   KEY_GAP_MS,
@@ -60,31 +69,34 @@ import {
 } from "./terminal-echo-probe";
 import { expect, fetchModulesOutsideChromium, test, type Page } from "./browser-test";
 import {
+  bunPath,
+  countWebglContexts,
+  createLocalEnvironment,
+  dismissStartupDialogs as dismissStartupDialogs_,
+  glRenderer,
+  invokeThrough,
+  mintProfileLoginUrl,
+  profileRuntime,
+  readyProfileStatus,
+  selectEnvironment,
+  terminalSession,
+  terminalWrite,
+  webglState,
+  GPU_WEBGL_LAUNCH_ARGS,
+  type Environment,
+  type Invoke,
+  type Project,
+  type Status,
+} from "./terminal-live-support";
+import {
   fakeModelClaudeSettings,
   MAX_STREAM_DELTAS,
   startFakeAnthropicModel,
   type FakeAnthropicModel,
 } from "./fake-anthropic-model";
-import {
-  loadRuntimeProfileSync,
-  resolveRuntimeProfile,
-  statusManifestPath,
-} from "../../apps/desktop/electron/runtime-profile";
 
-type Status = {
-  status: string;
-  profile: string;
-  flavor: string;
-  dataDir: string;
-  statusPath: string;
-  browserUrl: string;
-  testProject: string;
-  live: Record<string, boolean>;
-};
-type Project = { id: string; name: string; localPath: string | null };
-type Environment = { id: string; name: string; status?: string };
-type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 type Variant = "idle" | "backend-only" | "agent-visible" | "hidden-tabs" | "hidden-tabs-direct";
+type Renderer = "dom" | "webgl";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const profile = process.env.ORKESTRATOR_AGENT_TEST_PROFILE ?? "echo8312";
@@ -99,6 +111,9 @@ const ALL_VARIANTS: Variant[] = [
 ];
 /** The renderer's measurement switch (`terminal-background-writes.ts`). */
 const BACKGROUND_WRITES_KEY = "orkestrator-terminal-background-writes";
+/** The WebGL renderer experiment's switch (`terminal-webgl-renderer.ts`). */
+const RENDERER_KEY = "orkestrator-terminal-renderer";
+const ALL_RENDERERS: Renderer[] = ["dom", "webgl"];
 function parseIntegerOption(name: string, raw: string | number, min: number, max: number) {
   const value = typeof raw === "string" && !raw.trim() ? NaN : Number(raw);
   if (!Number.isSafeInteger(value) || value < min || value > max) {
@@ -120,6 +135,32 @@ function parseVariants(option: string): Variant[] {
     throw new Error("ORKESTRATOR_AGENT_TEST_ECHO_VARIANTS must list distinct supported variants");
   }
   return variants as Variant[];
+}
+
+function parseRenderers(option: string): Renderer[] {
+  const renderers = option.split(",").map((renderer) => renderer.trim());
+  if (
+    renderers.some((renderer) => !ALL_RENDERERS.includes(renderer as Renderer)) ||
+    new Set(renderers).size !== renderers.length
+  ) {
+    throw new Error(
+      "ORKESTRATOR_AGENT_TEST_ECHO_RENDERERS must list distinct renderers: dom, webgl",
+    );
+  }
+  return renderers as Renderer[];
+}
+
+/** Unset: the original harness (DOM renderer, rows detector, no reloads). */
+const RENDERERS: Renderer[] | null =
+  LIVE && process.env.ORKESTRATOR_AGENT_TEST_ECHO_RENDERERS
+    ? parseRenderers(process.env.ORKESTRATOR_AGENT_TEST_ECHO_RENDERERS)
+    : null;
+const ECHO_DETECTOR = RENDERERS ? "render" : "rows";
+/** The typing terminal's drawing surface, present with either renderer. */
+const TYPING_SURFACE = RENDERERS ? ".xterm-screen" : ".xterm-rows";
+// Headless Chromium on macOS uses SwiftShader for WebGL unless told to use Metal.
+if (RENDERERS && GPU_WEBGL_LAUNCH_ARGS.length > 0) {
+  test.use({ launchOptions: { args: GPU_WEBGL_LAUNCH_ARGS } });
 }
 
 const PAGE_TRACE = LIVE && process.env.ORKESTRATOR_AGENT_TEST_ECHO_TRACE === "1";
@@ -186,55 +227,9 @@ const AGENT_TAB = "echo-agent";
 test.describe.configure({ mode: "serial" });
 test.use({ trace: "off", screenshot: "off", video: "off" });
 
-function runtime() {
-  return resolveRuntimeProfile({ repositoryRoot, requestedId: profile, flavor: "agent-test" });
-}
-
-function readyStatus(): Status {
-  const command = spawnSync("mise", ["run", "dev:status", "--profile", profile, "--json"], {
-    cwd: repositoryRoot,
-    encoding: "utf8",
-  });
-  if (command.status !== 0) throw new Error("The benchmark needs a running fixture profile");
-  const status = JSON.parse(command.stdout) as Status;
-  expect(status.profile, "dev:status answered for a different profile").toBe(profile);
-  expect(status.status, `profile "${profile}" is not running`).toBe("ready");
-  const expected = runtime();
-  expect(status.flavor).toBe("agent-test");
-  expect(status.statusPath).toBe(statusManifestPath(expected));
-  expect(status.dataDir).toBe(expected.dataDir);
-  expect(status.testProject).toBe(path.join(expected.fixtureDir, "test-project"));
-  const gateway = new URL(status.browserUrl);
-  expect(gateway.protocol).toBe("http:");
-  expect(gateway.hostname).toBe("127.0.0.1");
-  for (const service of ["launcher", "vite", "electron", "backend"]) {
-    expect(status.live[service], `${service} is running`).toBe(true);
-  }
-  const config = loadRuntimeProfileSync(path.join(expected.profileRoot, "profile.json"));
-  expect(config.id).toBe(status.profile);
-  expect(config.dataDir).toBe(status.dataDir);
-  expect(config.hostSeedDisabled, "start with --no-host-seed").toBe(true);
-  expect(config.credentialSources, "start with --no-agent-credentials").toEqual([]);
-  return status;
-}
-
-function mintLoginUrl(): string {
-  // The one-shot login URL is parsed in memory and never copied into output.
-  const command = spawnSync("mise", ["run", "dev:login", "--profile", profile, "--json"], {
-    cwd: repositoryRoot,
-    encoding: "utf8",
-  });
-  if (command.status !== 0) throw new Error(command.stderr || "dev:login failed");
-  const login = JSON.parse(command.stdout) as { loginUrl?: unknown };
-  if (typeof login.loginUrl !== "string") throw new Error("dev:login returned no login URL");
-  return login.loginUrl;
-}
-
-function bunPath(): string {
-  const found = spawnSync("mise", ["which", "bun"], { cwd: repositoryRoot, encoding: "utf8" });
-  return found.status === 0 && found.stdout.trim() ? found.stdout.trim() : "bun";
-}
-
+const runtime = () => profileRuntime(profile);
+const readyStatus = () => readyProfileStatus(profile);
+const mintLoginUrl = () => mintProfileLoginUrl(profile);
 function progress(step: string): void {
   console.log(`[terminal-echo] ${new Date().toISOString()} ${step}`);
 }
@@ -261,16 +256,6 @@ function summarise(values: number[]) {
 
 // ---------------------------------------------------------------------------
 // Environments
-
-function invokeThrough(page: Page, gatewayUrl: string): Invoke {
-  return async <T>(command: string, args: Record<string, unknown> = {}): Promise<T> => {
-    const response = await page.request.post(new URL("/__orkestrator/invoke", gatewayUrl).href, {
-      data: { command, args },
-    });
-    expect(response.ok(), `${command}: HTTP ${response.status()}`).toBe(true);
-    return ((await response.json()) as { result: T }).result;
-  };
-}
 
 type Leaf = { kind: "leaf"; id: string; activeTabId: string; tabs: Record<string, unknown>[] };
 
@@ -325,102 +310,30 @@ function split(children: Leaf[]) {
   };
 }
 
-async function createEnvironment(
+function createEnvironment(
   invoke: Invoke,
   fixture: Project,
   label: string,
   createdEnvironments: Environment[],
 ) {
-  const created = await invoke<Environment>("create_environment", {
-    projectId: fixture.id,
-    name: `echo-${label}-${Date.now().toString(36)}`,
-    environmentType: "local",
-    networkAccessMode: "restricted",
-  });
-  createdEnvironments.push(created);
-  await invoke("start_environment", { environmentId: created.id });
-  await expect
-    .poll(
-      async () =>
-        (await invoke<Environment>("get_environment", { environmentId: created.id })).status,
-      { timeout: 180_000 },
-    )
-    .toBe("running");
-  return invoke<Environment>("get_environment", { environmentId: created.id });
+  const name = `echo-${label}-${Date.now().toString(36)}`;
+  return createLocalEnvironment(invoke, fixture, name, createdEnvironments);
 }
 
-/** The backend-owned session behind a terminal key (a tab id, or a key no tab has). */
-async function terminalSession(invoke: Invoke, environmentId: string, key: string) {
-  const created = await invoke<{ sessionId: string } | string>("create_local_terminal_session", {
-    environmentId,
-    cols: 120,
-    rows: 30,
-    trackEnvironmentActivity: false,
-    terminalKey: key,
-  });
-  const sessionId = typeof created === "string" ? created : created.sessionId;
-  await invoke("start_local_terminal_session", { sessionId }).catch(() => undefined);
-  return sessionId;
-}
-
+const dismissStartupDialogs = (page: Page, fixtureName: string) =>
+  dismissStartupDialogs_(page, fixtureName, "echo-");
 function composer(page: Page) {
   return page
     .getByTestId("shared-native-compose-bar")
     .getByRole("textbox", { name: /^Message Claude/ });
 }
 
-const STARTUP_BUTTONS = [
-  "Continue without Docker",
-  "Continue without GitHub CLI",
-  "Continue without Claude",
-];
-
-/** Answers the startup checks' dialogs (no Docker, GitHub CLI or Claude login here). */
-async function dismissStartupDialogs(page: Page, fixtureName: string) {
-  const expand = page.getByRole("button", { name: `Expand project ${fixtureName}` });
-  const dialog = page.getByRole("alertdialog");
-  let quietSince = Date.now();
-  for (const deadline = Date.now() + 90_000; Date.now() < deadline;) {
-    for (const label of STARTUP_BUTTONS) {
-      const button = page.getByRole("button", { name: label, exact: true });
-      if (await button.isVisible()) await button.click({ timeout: 5_000 }).catch(() => undefined);
-    }
-    if (await dialog.first().isVisible()) quietSince = Date.now();
-    else if (
-      !(await expand
-        .or(page.getByText("echo-", { exact: false }).first())
-        .first()
-        .isVisible())
-    )
-      quietSince = Date.now();
-    else if (Date.now() - quietSince >= 3_000) break;
-    await page.waitForTimeout(200);
-  }
-  if (await dialog.first().isVisible()) {
-    const title = await dialog
-      .first()
-      .getByRole("heading")
-      .first()
-      .textContent()
-      .catch(() => null);
-    throw new Error(`an unexpected dialog stayed open: ${title ?? "(untitled)"}`);
-  }
-  if (await expand.isVisible()) await expand.click();
-}
-
-async function selectEnvironment(page: Page, environment: Environment) {
-  for (const label of STARTUP_BUTTONS) {
-    const button = page.getByRole("button", { name: label, exact: true });
-    if (await button.isVisible()) await button.click({ timeout: 5_000 }).catch(() => undefined);
-  }
-  await page.mouse.move(1100, 20);
-  await page.getByText(environment.name, { exact: true }).first().click({ timeout: 15_000 });
-}
-
 async function openEnvironment(page: Page, environment: Environment, withAgent: boolean) {
   await selectEnvironment(page, environment);
   if (withAgent) await expect(composer(page)).toBeVisible({ timeout: 90_000 });
-  await expect(page.locator(`[data-terminal-tab-id="${TYPING_TAB}"] .xterm-rows`)).toBeVisible({
+  await expect(
+    page.locator(`[data-terminal-tab-id="${TYPING_TAB}"] ${TYPING_SURFACE}`),
+  ).toBeVisible({
     timeout: 90_000,
   });
 }
@@ -431,8 +344,14 @@ async function openEnvironment(page: Page, environment: Environment, withAgent: 
 /** Every key typed into each typing session so far, so a suffix stays unique across runs. */
 const typedCount = new Map<string, number>();
 
-async function typeAndTime(page: Page, sessionId: string, profileName?: string) {
-  await installProbe(page, TYPING_TAB, sessionId);
+async function typeAndTime(
+  page: Page,
+  environmentId: string,
+  sessionId: string,
+  profileName?: string,
+) {
+  if (ECHO_DETECTOR === "render") await exposeProbeTerminal(page, environmentId, TYPING_TAB);
+  await installProbe(page, TYPING_TAB, sessionId, ECHO_DETECTOR);
   const browser = PAGE_TRACE && profileName ? page.context().browser()! : null;
   const cdp = profileName && PAGE_CPU_PROFILE ? await page.context().newCDPSession(page) : null;
   const writeCapture = browser ? traceCellArtifacts() : fs.writeFile;
@@ -443,6 +362,8 @@ async function typeAndTime(page: Page, sessionId: string, profileName?: string) 
       await cdp.send("Profiler.setSamplingInterval", { interval: 500 });
     }
     await page.locator(`[data-terminal-tab-id="${TYPING_TAB}"]`).click();
+    // The click focuses the typing pane, which is what gives it the WebGL
+    // context; the warm-up keys absorb the context's creation.
     const latencies: number[] = [];
     const phases: number[] = [];
     let timeouts = 0;
@@ -577,11 +498,6 @@ function loopDelta(before: LoopReading, after: LoopReading) {
   return { ticks, lateTicks, stalls };
 }
 
-async function terminalWrite(invoke: Invoke, sessionId: string, data: string) {
-  const result = await invoke<{ delivered: boolean }>("local_terminal_write", { sessionId, data });
-  expect(result.delivered, `PTY write delivered to ${sessionId}`).toBe(true);
-}
-
 type OutputCursor = { generation: number; revision: number };
 
 async function outputCursors(invoke: Invoke, sessions: string[]) {
@@ -687,6 +603,7 @@ test("key-to-echo latency per load variant", async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width, height: 900 } });
     contexts.push(context);
     await fetchModulesOutsideChromium(context);
+    if (RENDERERS) await countWebglContexts(context);
     const page = await context.newPage();
     page.setDefaultTimeout(30_000);
     const login = new URL(mintLoginUrl());
@@ -698,6 +615,11 @@ test("key-to-echo latency per load variant", async ({ browser }) => {
   };
   try {
     const measured = await signedInPage(1440);
+    if (RENDERERS) {
+      evidence.run.renderers = RENDERERS;
+      evidence.run.echoDetector = ECHO_DETECTOR;
+      evidence.run.glRenderer = await glRenderer(measured);
+    }
     invoke = invokeThrough(measured, gatewayUrl);
     const command = invoke;
     const fakeModel = await startFakeAnthropicModel(FAKE_MODEL_PORT);
@@ -827,10 +749,15 @@ test("key-to-echo latency per load variant", async ({ browser }) => {
       }
     };
 
+    const cellKinds = VARIANTS.flatMap((variant) =>
+      (RENDERERS ?? [null]).map((renderer) => ({ variant, renderer })),
+    );
+    /** The renderer the measured page was loaded with (`dom` until a cell asks otherwise). */
+    let pageRenderer: Renderer = "dom";
     for (let round = 0; round < ROUNDS; round += 1) {
       // Rotate the order so host drift does not always favour one variant.
-      const order = VARIANTS.map((_, index) => VARIANTS[(index + round) % VARIANTS.length]!);
-      for (const variant of order) {
+      const order = cellKinds.map((_, index) => cellKinds[(index + round) % cellKinds.length]!);
+      for (const { variant, renderer } of order) {
         const hiddenTabs = variant === "hidden-tabs" || variant === "hidden-tabs-direct";
         const environment = hiddenTabs
           ? withHidden
@@ -839,7 +766,7 @@ test("key-to-echo latency per load variant", async ({ browser }) => {
             : terminalOnly;
         const loaded = variant !== "idle";
         const loadSessions = hiddenTabs ? hiddenSessions : unseenSessions;
-        progress(`round ${round + 1}: ${variant}`);
+        progress(`round ${round + 1}: ${variant}${renderer ? ` (${renderer})` : ""}`);
         let words: string[] = [];
         if (loaded) words = await startAgents(environment);
         const directWrites = variant === "hidden-tabs-direct";
@@ -850,9 +777,19 @@ test("key-to-echo latency per load variant", async ({ browser }) => {
           },
           [BACKGROUND_WRITES_KEY, directWrites] as const,
         );
-        // The setting is read at mount. Reload both A/B variants to start
+        if (renderer) {
+          await measured.evaluate(
+            ([key, webgl]) => {
+              if (webgl) localStorage.setItem(key, "webgl");
+              else localStorage.removeItem(key);
+            },
+            [RENDERER_KEY, renderer === "webgl"] as const,
+          );
+        }
+        // The settings are read at mount. Reload both A/B variants to start
         // with the intended mode even when an inactive environment stays mounted.
-        if (hiddenTabs) {
+        if (hiddenTabs || (renderer !== null && renderer !== pageRenderer)) {
+          pageRenderer = renderer ?? pageRenderer;
           await measured.reload({ waitUntil: "domcontentloaded" });
           await dismissStartupDialogs(measured, fixture!.name);
         }
@@ -875,9 +812,19 @@ test("key-to-echo latency per load variant", async ({ browser }) => {
         const monotonicAtStart = process.hrtime.bigint();
         const { endedAt, ...result } = await typeAndTime(
           measured,
+          environment.id,
           typing.get(environment.id)!,
-          PAGE_CPU_PROFILE || PAGE_TRACE ? `${variant}-r${round + 1}` : undefined,
+          PAGE_CPU_PROFILE || PAGE_TRACE
+            ? `${variant}${renderer ? `-${renderer}` : ""}-r${round + 1}`
+            : undefined,
         );
+        const webgl = renderer ? await webglState(measured) : null;
+        if (renderer === "webgl") {
+          expect(webgl!.tabs, "only the focused typing terminal draws with WebGL").toEqual([
+            TYPING_TAB,
+          ]);
+        }
+        if (renderer === "dom") expect(webgl!.contextsInUse, "no WebGL context").toBe(0);
         const hiddenIdleSlices =
           slicesBefore === null ? null : (await idleSlices(measured)) - slicesBefore;
         if (hiddenIdleSlices !== null && loadSessions.length > 0) {
@@ -899,6 +846,7 @@ test("key-to-echo latency per load variant", async ({ browser }) => {
         assertCellLoad(loadBefore, loadAfter, agentsStreamedThroughout, result.keyToEchoMs);
         const cell = {
           variant,
+          ...(renderer ? { renderer, webgl } : {}),
           round: round + 1,
           startedAt: new Date(startedAt).toISOString(),
           /** The runner's monotonic clock at `startedAt`, to slice a `--cpu-prof` profile. */
@@ -929,7 +877,7 @@ test("key-to-echo latency per load variant", async ({ browser }) => {
         }
       }
     }
-    expect(evidence.cells).toHaveLength(ROUNDS * VARIANTS.length);
+    expect(evidence.cells).toHaveLength(ROUNDS * cellKinds.length);
   } finally {
     for (const environment of created) {
       if (!invoke) break;

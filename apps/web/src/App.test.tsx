@@ -1,3 +1,4 @@
+import { HierarchicalSidebar } from "@/components/sidebar/HierarchicalSidebar";
 import { MODAL_CONTENT_CLASS_NAME } from "@/components/ui/modal-theme";
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { unknownBackendCommandMessage } from "@orkestrator/protocol/unknown-command";
@@ -146,6 +147,7 @@ async function dockerAnswered() {
 
 // Counts root re-renders: the shell's children are new on every root render.
 let appShellRenders = 0;
+let showSnapshotSidebar = false;
 mock.module("@/components/layout", () => ({
   AppShell: ({ children }: { children: React.ReactNode }) => {
     appShellRenders += 1;
@@ -156,6 +158,7 @@ mock.module("@/components/layout", () => ({
         data-docker-ready={String(useDockerAvailabilityReady())}
         data-startup-status={useStartupStatus() ?? ""}
       >
+        {showSnapshotSidebar && <HierarchicalSidebar />}
         {children}
       </div>
     );
@@ -301,6 +304,7 @@ mock.module("@/hooks", () => ({
   useEnvironmentLifecycleService: mockUseEnvironmentLifecycleService,
   useEnvironmentActions: () => ({
     startEnvironment: mockStartEnvironment,
+    loadEnvironments: async () => [],
     createEnvironment: mockCreateEnvironment,
     updateEnvironment: mockUpdateEnvironment,
   }),
@@ -4558,6 +4562,66 @@ describe("App startup surface (UI-performance 2002)", () => {
     });
     await waitFor(() => expect(getMacOsStatus).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(mockCheckDocker).toHaveBeenCalledTimes(1));
+  });
+
+  test("reveals a snapshot project in the sidebar before a remote connection answers", async () => {
+    const list = {
+      ...localList,
+      activeConnectionId: "remote",
+      connections: [
+        {
+          id: "remote",
+          name: "gateway-host",
+          address: "https://gateway.example",
+          kind: "remote" as const,
+          active: true,
+          requiresToken: false,
+        },
+      ],
+    };
+    const connection = Promise.withResolvers<typeof list>();
+    const getMacOsStatus = mock(async () => ({ supported: true, missing: [] }));
+    mockCheckDocker.mockImplementation(() => new Promise<DockerAvailability>(() => undefined));
+    window.orkestrator = desktopApi({
+      connections: { list: () => connection.promise },
+      permissions: { getMacOsStatus },
+    });
+    const priming = primeStartupHandoff();
+    resetStores({ environments: [], selectedProjectId: null, selectedEnvironmentId: null });
+    const projects = appCommandStore(projectStore);
+    const { hasLoaded } = projects.getState();
+    projects.setState({
+      projects: [
+        {
+          id: "startup-snapshot",
+          name: "Snapshot project",
+          gitUrl: "https://example.test/snapshot.git",
+          addedAt: "2026-12-08T00:00:00.000Z",
+          order: 0,
+        },
+      ],
+      hasLoaded: true,
+    });
+    showSnapshotSidebar = true;
+    try {
+      render(<App />);
+      expect(startupStatus()).toBe("Starting…");
+      const sidebarProject = screen.getByRole("button", { name: "Snapshot project" });
+      fireEvent.click(sidebarProject);
+      expect(appCommandStore(uiStore).getState().selectedProjectId).toBe("startup-snapshot");
+      expect(mockCheckDocker).not.toHaveBeenCalled();
+      expect(getMacOsStatus).not.toHaveBeenCalled();
+
+      await act(async () => connection.resolve(list));
+      await priming;
+      expect(startupStatus()).toBe("Connecting to gateway-host…");
+      expect(getMacOsStatus).not.toHaveBeenCalled();
+    } finally {
+      connection.resolve(list);
+      cleanup();
+      showSnapshotSidebar = false;
+      projects.setState({ hasLoaded });
+    }
   });
 
   test("keeps the primed remote connection when its live refresh fails", async () => {

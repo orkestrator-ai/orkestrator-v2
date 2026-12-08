@@ -29,6 +29,7 @@ import type { AppConfig, Environment, Project } from "@/types";
 import type { TabInfo } from "@/types/paneLayout";
 import {
   captureNodeSnapshot,
+  capturePaneShape,
   clearAllNodeSnapshots,
   clearNodeSnapshot,
   configureNodeSnapshots,
@@ -106,7 +107,9 @@ function loadAuthoritative(scope: NodeScope) {
             tabs: [
               {
                 id: "tab-1",
-                type: "native-agent",
+                type: "agent-native",
+                displayTitle: "SECRET-TAB-TITLE",
+                nativeAgentData: { platform: "claude", sessionId: "SECRET-SESSION" },
                 initialPrompt: "SECRET-TAB-PROMPT",
                 fileData: { path: "a.ts", content: "SECRET-FILE" },
               } as unknown as TabInfo,
@@ -161,13 +164,82 @@ describe("capture: list metadata only (invariant 12)", () => {
       environmentType: "local",
       projectHome: false,
     });
+    // The selected environment's layout also keeps its shape: tab types, never titles (3003).
     expect(snapshot.paneLayouts).toEqual([
-      { environmentId: "env-1", activePaneId: "pane-1", activeTabId: "tab-1", tabIds: ["tab-1"] },
+      {
+        environmentId: "env-1",
+        activePaneId: "pane-1",
+        activeTabId: "tab-1",
+        tabIds: ["tab-1"],
+        shape: [
+          {
+            kind: "leaf",
+            id: "pane-1",
+            active: 0,
+            tabs: [{ type: "agent-native", platform: "claude" }],
+          },
+        ],
+      },
     ]);
     expect(snapshot.config?.repositories).toEqual([
       { projectId: project.id, defaultBranch: "main", prBaseBranch: "develop" },
     ]);
     expect(snapshot.selection).toEqual({ projectId: project.id, environmentId: "env-1" });
+  });
+
+  test("only the selected environment's layout keeps a shape, splits included (3003)", () => {
+    const { scope } = openLeaf();
+    loadAuthoritative(scope);
+    const tab = (id: string, type: string) => ({ id, type }) as unknown as TabInfo;
+    const layouts = new Map(scope.store(paneLayoutStore).getState().environments);
+    layouts.set("env-1", {
+      root: {
+        kind: "split",
+        id: "split-1",
+        direction: "vertical",
+        depth: 1,
+        sizes: [70, 30],
+        children: [
+          {
+            kind: "leaf",
+            id: "top",
+            tabs: [tab("a", "plain"), tab("b", "file")],
+            activeTabId: "b",
+          },
+          { kind: "leaf", id: "bottom", tabs: [tab("c", "not-a-tab-type")], activeTabId: "c" },
+        ],
+      },
+      activePaneId: "top",
+      containerId: null,
+    });
+    layouts.set("env-2", {
+      root: { kind: "leaf", id: "other", tabs: [tab("d", "plain")], activeTabId: "d" },
+      activePaneId: "other",
+      containerId: null,
+    });
+    scope.store(paneLayoutStore).setState({ environments: layouts });
+    const snapshot = captureNodeSnapshot(scope, 5_000);
+    const selected = snapshot.paneLayouts.find((layout) => layout.environmentId === "env-1");
+    expect(selected?.shape).toEqual([
+      { kind: "split", direction: "vertical", sizes: [70, 30] },
+      { kind: "leaf", id: "top", active: 1, tabs: [{ type: "plain" }, { type: "file" }] },
+      { kind: "leaf", id: "bottom", active: null, tabs: [] },
+    ]);
+    const other = snapshot.paneLayouts.find((layout) => layout.environmentId === "env-2");
+    expect(other).toBeDefined();
+    expect("shape" in other!).toBe(false);
+  });
+
+  test("a pane tree past the shape bounds is captured without a shape", () => {
+    const tabs = Array.from({ length: 65 }, (_, index) => ({ id: `t${index}`, type: "plain" }));
+    expect(
+      capturePaneShape({
+        kind: "leaf",
+        id: "p",
+        tabs: tabs as unknown as TabInfo[],
+        activeTabId: null,
+      }),
+    ).toBeNull();
   });
 
   test("a config the node has not answered yet is not captured", () => {

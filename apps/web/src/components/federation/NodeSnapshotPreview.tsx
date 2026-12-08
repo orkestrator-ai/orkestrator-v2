@@ -5,8 +5,10 @@ import { useSignal } from "@/lib/node-scope/providers";
 import { constantSignal } from "@/lib/node-scope/signal";
 import type { NodeSnapshot, SnapshotEnvironment } from "@/lib/node-scope/snapshot-store";
 import { scopeSnapshotSync, type ScopeSnapshotSync } from "@/lib/node-scope/snapshot-sync";
+import { snapshotLayoutReplica } from "@/lib/node-scope/snapshot-layout";
 import { readNodeSnapshot } from "@/lib/node-snapshots";
 import { cn } from "@/lib/utils";
+import { SnapshotLayoutReplica } from "./SnapshotLayoutReplica";
 import { SnapshotStaleMarker } from "./SnapshotStaleMarker";
 
 const STATUS_DOT: Record<SnapshotEnvironment["status"], string> = {
@@ -23,6 +25,10 @@ const STATUS_DOT: Record<SnapshotEnvironment["status"], string> = {
  * projects and environments, with the last selection marked. It is read-only
  * (nothing here acts on the node) and carries the stale marker; the real
  * workspace replaces it once the node's first authoritative read has landed.
+ * When the snapshot holds the selected environment's pane shape (plan item
+ * 3003), it draws that environment's tab bar and panes instead
+ * (`SnapshotLayoutReplica`); a snapshot without one (an earlier build's)
+ * shows the project list.
  */
 export function NodeSnapshotPreview({
   snapshot,
@@ -35,6 +41,12 @@ export function NodeSnapshotPreview({
   phase: "connecting" | "refreshing";
   now?: Date;
 }) {
+  const replica = snapshotLayoutReplica(snapshot);
+  if (replica) {
+    return (
+      <SnapshotLayoutReplica model={replica} savedAt={snapshot.savedAt} phase={phase} now={now} />
+    );
+  }
   const { selection } = snapshot;
   const byProject = new Map<string, SnapshotEnvironment[]>();
   for (const environment of snapshot.environments) {

@@ -60,6 +60,18 @@ export interface OperationBudget {
 }
 export const DEFAULT_OPERATION_BUDGET: OperationBudget = { maxFrames: 30, maxMs: 750 };
 
+/**
+ * Frames a navigation always gets before its `maxMs` deadline may end it.
+ * Convergence is counted in frames: an index navigation, the frames in which
+ * the virtualizer measures the rows it mounted, then `CONVERGED_FRAMES` without
+ * a change; a history jump in the long transcript fixture takes 7 or 8. On a
+ * starved renderer (a slow machine, a loaded host) frames arrive 150–200 ms
+ * apart, so 750 ms was only 4 or 5 of them and a jump ended `expired` half
+ * way through its corrections (flake 10128). The frame bound still ends a
+ * navigation that never settles, and reader input still cancels it at once.
+ */
+export const MIN_FRAMES_BEFORE_DEADLINE = 12;
+
 /** Room for a glide's legs, the wait for a distant row, and settling (at 120 Hz). */
 const GLIDE_BUDGET: OperationBudget = { maxFrames: 360, maxMs: 2_500 };
 /** A glide across rendered rows: scaled to its distance, within these bounds. */
@@ -1061,7 +1073,11 @@ export class TranscriptScrollController {
         return;
       }
       if (this.op !== op) return;
-      if (op.frames >= op.budget.maxFrames || now() - op.startedAt >= op.budget.maxMs) {
+      if (
+        op.frames >= op.budget.maxFrames ||
+        (op.frames >= Math.min(MIN_FRAMES_BEFORE_DEADLINE, op.budget.maxFrames) &&
+          now() - op.startedAt >= op.budget.maxMs)
+      ) {
         this.finish(
           op,
           this.resolve(op.target) === null && op.target.kind !== "latest"

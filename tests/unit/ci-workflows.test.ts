@@ -631,6 +631,14 @@ describe("CI path gating (efficiency item 2007, V-4)", () => {
       expect({ shared, flags: changeFlags([shared]) }).toEqual({ shared, flags: allFlags() });
   });
 
+  test("patched-dependency guard changes run the jobs that use the test runner", () => {
+    expect(changeFlags(["tests/source-guards/patched-dependencies.ts"])).toEqual({
+      "worker-context": false,
+      "mobile-shell": true,
+      "claude-windows": true,
+    });
+  });
+
   test.each([
     [
       "worker-context",

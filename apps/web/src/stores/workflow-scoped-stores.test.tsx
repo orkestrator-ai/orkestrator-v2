@@ -33,6 +33,7 @@ import type { ScopedStoreDef } from "@/lib/node-scope/scoped-store";
 import type { ScopedStoreHook } from "@/lib/node-scope/scoped-store";
 import { WindowScope } from "@/lib/node-scope/window-scope";
 import { buildPipelineFixture } from "@/test/build-pipeline-fixture";
+import { kanbanTask } from "@/test/kanban-task";
 import { cleanupNodeScopes, FakeNodeClient, renderInNodeScope } from "@/test/render-in-node-scope";
 import type { PersistedBuildPipeline } from "@/types";
 import {
@@ -204,7 +205,19 @@ describe("each workflow store, per node scope", () => {
 
 describe("reads go to their own node", () => {
   test("Kanban and feature plans load from the scope's node", async () => {
-    const task = { id: "task-b", environmentId: "env-b" };
+    const task = kanbanTask({
+      id: "task-b",
+      projectId: "project-1",
+      environmentId: "env-b",
+      title: "Task on node B",
+      description: "",
+      acceptanceCriteria: "",
+      status: "backlog",
+      order: 0,
+      createdAt: "2026-11-07T00:00:00.000Z",
+      comments: [],
+      images: [],
+    });
     const { a, b, clientA, clientB } = twoScopes(
       {},
       { get_kanban_tasks: [task], get_feature_plans: [] },
@@ -214,7 +227,7 @@ describe("reads go to their own node", () => {
     expect(clientB.calls("get_kanban_tasks")).toHaveLength(1);
     expect(clientB.calls("get_feature_plans")).toHaveLength(1);
     expect(clientA.invocations).toHaveLength(0);
-    expect(b.store(kanbanStore).getState().tasks).toEqual([task] as never);
+    expect(b.store(kanbanStore).getState().tasks).toEqual([task]);
     expect(a.store(kanbanStore).getState().tasks).toEqual([]);
     expect(findTaskForEnvironment("env-b", b).taskId).toBe("task-b");
     expect(findTaskForEnvironment("env-b", a).taskId).toBeUndefined();

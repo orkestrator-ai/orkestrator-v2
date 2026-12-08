@@ -23,6 +23,7 @@ type Workflow = {
       needs?: string | string[];
       if?: string;
       "runs-on"?: string;
+      "timeout-minutes"?: number;
       permissions?: Record<string, string>;
       outputs?: Record<string, string>;
       env?: Record<string, string>;
@@ -721,6 +722,41 @@ describe("CI caches (efficiency item 2007, V-3)", () => {
     expect(steps.indexOf(install)).toBeLessThan(steps.indexOf(save));
     // The cache directory is Bun's own package store, asked of Bun.
     expect(steps.find((step) => step.id === "bun-cache")?.run).toContain('dir="$(bun pm cache)"');
+  });
+
+  test("every cache restore gives up on a stalled download well inside its job's limit", () => {
+    // actions/cache abandons a segment after SEGMENT_DOWNLOAD_TIMEOUT_MINS
+    // (default 10) and continues as a cache miss. The default equals the lint
+    // job's limit, so a stall failed the job instead of falling back.
+    const action = Bun.YAML.parse(read(".github/actions/install-dependencies/action.yml")) as {
+      runs: { steps: NonNullable<Workflow["jobs"][string]["steps"]> };
+    };
+    const restores = [
+      ...action.runs.steps.map((step) => ({ job: "install-dependencies", step })),
+      ...Object.entries(jobs).flatMap(([id, job]) =>
+        (job.steps ?? []).map((step) => ({ job: id, step })),
+      ),
+    ].filter(({ step }) => step.uses?.startsWith("actions/cache/restore@"));
+    expect(restores.length).toBeGreaterThanOrEqual(5);
+    const shortestJobLimit = Math.min(
+      ...Object.values(jobs)
+        .filter((job) =>
+          job.steps?.some(
+            (step) =>
+              step.uses?.startsWith("actions/cache/") ||
+              step.uses === "./.github/actions/install-dependencies",
+          ),
+        )
+        .flatMap((job) => (job["timeout-minutes"] === undefined ? [] : [job["timeout-minutes"]])),
+    );
+    for (const { job, step } of restores) {
+      const minutes = Number(step.env?.SEGMENT_DOWNLOAD_TIMEOUT_MINS);
+      expect({
+        job,
+        step: step.name,
+        bounded: minutes > 0 && minutes * 2 <= shortestJobLimit,
+      }).toEqual({ job, step: step.name, bounded: true });
+    }
   });
 
   for (const [id, scope] of [

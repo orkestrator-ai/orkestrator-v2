@@ -204,7 +204,9 @@ describe("each workflow store, per node scope", () => {
 
 describe("reads go to their own node", () => {
   test("Kanban and feature plans load from the scope's node", async () => {
-    const task = { id: "task-b", environmentId: "env-b" };
+    // A ticket of the loaded project, as the backend returns it: every record
+    // carries its projectId, and the store keeps a board's cards by project.
+    const task = { id: "task-b", projectId: "project-1", environmentId: "env-b" };
     const { a, b, clientA, clientB } = twoScopes(
       {},
       { get_kanban_tasks: [task], get_feature_plans: [] },

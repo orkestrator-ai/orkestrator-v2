@@ -173,6 +173,9 @@ jobs:
       - name: Restore Playwright browser cache
         id: browser-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        # A stalled segment gives up and the job continues without the cache.
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
         with:
           path: ~/.cache/ms-playwright
           key: ${{ steps.install-cache-keys.outputs.browser-key }}
@@ -181,6 +184,9 @@ jobs:
       - name: Restore APT archive cache
         id: apt-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        # A stalled segment gives up and the job continues without the cache.
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
         with:
           path: ~/.cache/orkestrator-apt-archives
           key: ${{ steps.install-cache-keys.outputs.apt-key }}
@@ -351,6 +357,9 @@ jobs:
       # outputs and logs live under .turbo/cache, never .env files.
       - name: Restore Turbo cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        # A stalled segment gives up and the job continues without the cache.
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
         with:
           path: .turbo/cache
           key: turbo-v1-${{ runner.os }}-${{ runner.arch }}-typecheck-${{ hashFiles('bun.lock', 'bridges/claude-bridge/bun.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -449,6 +458,9 @@ jobs:
       - name: Restore Turbo cache
         if: ${{ matrix.turbo-cache }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        # A stalled segment gives up and the job continues without the cache.
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
         with:
           path: .turbo/cache
           key: turbo-v1-${{ runner.os }}-${{ runner.arch }}-test-${{ matrix.shard }}-${{ hashFiles('bun.lock', 'bridges/claude-bridge/bun.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}

@@ -22,9 +22,17 @@ runs:
     # One exact key per host and lockfile pair, with no prefix fallback: an
     # older store would be carried into every later save and grow without
     # bound, and a lockfile change costs one network install per host.
+    #
+    # actions/cache downloads in 128 MB segments and abandons a stalled one
+    # after SEGMENT_DOWNLOAD_TIMEOUT_MINS, then continues as a cache miss. Its
+    # default, 10 minutes, equals the lint job's whole time limit, so a stall
+    # (run 47929418658) failed the job instead of falling back to a network
+    # install. Every cache restore in ci.yml sets the same bound.
     - name: Restore Bun's install cache
       id: bun-cache-restore
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      env:
+        SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
       with:
         path: ${{ steps.bun-cache.outputs.dir }}
         key: bun-install-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock', 'bridges/claude-bridge/bun.lock') }}

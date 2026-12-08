@@ -871,9 +871,10 @@ function hideableHarness(initialTop: number) {
       top = value;
       deliverScroll();
     },
-    hide() {
+    /** Hide; `resize: false` stops before the resize delivery that reports it. */
+    hide(options: { resize?: boolean } = {}) {
       shown = false;
-      deliverResize();
+      if (options.resize !== false) deliverResize();
     },
     /** Show again; the engine either keeps the offset or clamps it and fires `scroll`. */
     show(clampTo?: number, options: { width?: number; scroll?: boolean } = {}) {
@@ -933,6 +934,45 @@ describe("an offset across a hide", () => {
     expect(view.scroller.scrollTop).toBe(4070);
     expect(view.controller.currentOwner).toBeNull();
     expect(view.controller.diagnostics().operationsStarted).toBe(before.operationsStarted + 1);
+    expect(view.controller.wantsFollow).toBe(false);
+  });
+
+  // A scroll queued while shown is dispatched after the hide, before the
+  // resize delivery that reports it. Virtuoso's listener rendered the first
+  // rows for its zeroes, and the controller kept 0 as the offset to put back
+  // (flake 9981).
+  test("a scroll dispatched after the hide reaches no scroller listener", () => {
+    const view = hideableHarness(4400);
+    view.readTo(3800);
+    const virtualizer = mock(() => {});
+    view.scroller.addEventListener("scroll", virtualizer);
+    view.hide({ resize: false });
+    view.deliverScroll();
+    expect(virtualizer).not.toHaveBeenCalled();
+    view.deliverResize();
+    view.show(3334);
+    expect(virtualizer).toHaveBeenCalledTimes(1);
+    expect(view.scroller.scrollTop).toBe(3800);
+    expect(view.controller.diagnostics().writes).toBe(1);
+    expect(view.controller.wantsFollow).toBe(false);
+  });
+
+  // Virtuoso's listener on the scroller can run before the controller's. Read
+  // at the clamped offset, it rendered a row it had not measured there, and
+  // the list stayed short until that row was measured, so the offset put back
+  // was clamped again (flake 9981).
+  test("the virtualizer reads the offset put back, not the engine's clamp", () => {
+    const view = hideableHarness(4400);
+    const seen: number[] = [];
+    view.controller.attachScroller(null);
+    view.scroller.addEventListener("scroll", () => seen.push(view.scroller.scrollTop));
+    view.controller.attachScroller(view.scroller);
+    view.readTo(3800);
+    view.hide();
+    view.show(3334);
+    expect(seen).toEqual([3800, 3800]);
+    expect(view.scroller.scrollTop).toBe(3800);
+    expect(view.controller.diagnostics().writes).toBe(1);
     expect(view.controller.wantsFollow).toBe(false);
   });
 

@@ -354,6 +354,17 @@ keeps it, so nothing is written there). That `scroll` is the browser's, not the
 reader's: it does not release a follower. A navigation started since the show
 (activation) owns the viewport, so the old offset is not written over it.
 
+Both of these run from a `scroll` listener in the window's capture phase, which
+sees the scroller's events before any listener on the scroller, Virtuoso's
+included. A `scroll` that reaches it while the scroller has no box (one queued
+before a hide and dispatched in the frame after it, reading 0 for every
+metric) notes the hide and is stopped there: read by Virtuoso it rendered the
+list's first rows, and the offset the engine restored on show was clamped to
+their shorter range. The write-back on show happens there too, before
+Virtuoso reads the clamped offset and renders an unmeasured row at it, which
+would clamp the write-back again
+([flake 9981](../tests/flaky-tests/web-ui/9981-inspector-reader-place-webkit-restore.md)).
+
 CI runs `InspectorTranscriptHide.spec.ts` in both Chromium and WebKit, in
 both viewport projects. It records the reader's offset once it has held for 5
 animation frames (WebKit animates the wheel, and Virtuoso then corrects row

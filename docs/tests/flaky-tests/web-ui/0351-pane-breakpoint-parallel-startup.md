@@ -289,3 +289,26 @@ The aggregate report is in
 `/var/folders/hc/8ntcxqnj4916wj9cxy6vx16c0000gn/T/orkestrator-test-run.GmSFXR/browser-tests.log.gz`.
 The owner passed without changes to the pane fixture, assertions, skips or
 timeouts. The cause of the intermittent anchor shift remains undetermined.
+
+## Startup shape review recurrence, 2026-12-08
+
+On reviewed head `06f233aa89c4b769a49a35f9472601419a94ecb0`, with base
+`10972e28d61df472c36c53f99c3c8d2dd28a90bc`, the eight-worker preparation
+command `mise run test:logged -- --name browser -- mise run test:browser`
+reported 2,082 passed, 2 flaky, 2 failed and 166 skipped (19.9 minutes).
+The mobile test `split panes keep terminal output, scroll positions and the
+draft across the breakpoint (pane tree, moveBefore)` at
+`e2e/PaneBreakpoint.spec.ts:103` expected `Transcript message 36.` and
+received `Transcript message 35.` at line 145. It passed on its automatic
+retry. The preserved diagnostic is
+`validation-06.stderr.txt` in review package `review-validation-6ed21dff-ba7e-43c7-9813-a768ec012d45`.
+
+The complete owning file passed (exit 0, 36.9 s) with one worker:
+
+```sh
+ORKESTRATOR_E2E_PORT=56429 mise run test:logged -- --name startup-pane-owner -- bunx playwright test --config e2e/playwright.config.ts e2e/PaneBreakpoint.spec.ts --workers=1 --output output/playwright/startup-pane-owner-final
+```
+
+`mise run flaky:recurrence -- 0351 --base 10972e28d61df472c36c53f99c3c8d2dd28a90bc --registry-ref origin/main`
+reported the case open. The transcript anchor mismatch recurred. Its cause
+remains unconfirmed. The owning spec and fixture kept their existing assertions.

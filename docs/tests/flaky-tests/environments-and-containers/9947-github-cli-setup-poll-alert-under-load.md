@@ -67,3 +67,25 @@ On macOS, branch `image-copy-download-aeea21f2f5ef-r1`, pre-merge head
 - `mise run flaky:recurrence -- 9947 --base 00a44c9eb581a28cc7c5462eda5028e0f96c68bf --registry-ref origin/main`
   reported the case open (registry `e6ab012fac`). The first attempt's trace is
   under `output/playwright/test-results/GitHubCliSetup-GitHub-setu-9e118-and-rehydrates-after-reload-mobile-chromium/`.
+
+## Startup shape review recurrence, 2026-12-08
+
+On reviewed head `06f233aa89c4b769a49a35f9472601419a94ecb0`, with base
+`10972e28d61df472c36c53f99c3c8d2dd28a90bc`, the eight-worker preparation
+command `mise run test:logged -- --name browser -- mise run test:browser`
+reported 2,082 passed, 2 flaky, 2 failed and 166 skipped (19.9 minutes).
+The desktop test `GitHub setup retries status and polling failures and
+rehydrates after reload` (`e2e/GitHubCliSetup.spec.ts:3`) again missed the
+`Poll temporarily unavailable` alert at line 15 within 30 seconds. It
+passed on its automatic retry. The preserved diagnostic is
+`validation-06.stderr.txt` in review package `review-validation-6ed21dff-ba7e-43c7-9813-a768ec012d45`.
+
+The complete owning file passed (exit 0, 14.1 s) with one worker:
+
+```sh
+ORKESTRATOR_E2E_PORT=56429 mise run test:logged -- --name startup-github-owner -- bunx playwright test --config e2e/playwright.config.ts e2e/GitHubCliSetup.spec.ts --workers=1 --output output/playwright/startup-github-owner
+```
+
+`mise run flaky:recurrence -- 9947 --base 10972e28d61df472c36c53f99c3c8d2dd28a90bc --registry-ref origin/main`
+reported the case open. The existing transient-alert hypothesis fits the
+observation. The owning spec and polling fixture kept their existing assertions.

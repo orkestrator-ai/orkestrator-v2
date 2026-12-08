@@ -1,7 +1,7 @@
 # To-do 6602 preparation: backend owners triaged `related` to a CLI test change
 
 - **ID:** 6880
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-06
 - **Original command:** `mise run test:logged -- --name review-default-tests -- mise run test` in review preparation for branch `macos-service-install-a16e2242456d-r1` at `87105bf47`, macOS arm64, Bun 1.4.4, 10 CPUs. It ended incomplete (exit 1).
 - **Evidence:** `.orkestrator/review-artifacts/review-validation-144d8053-87f3-45ad-aa36-2269d5bbb14e/validation-04.stdout.txt` and the review package beside it (preserved, not committed).
@@ -36,3 +36,32 @@ Each ran through `mise run test:logged` as `bun --cwd=apps/backend test <file> -
 ## Fix
 
 None here. No assertion, deadline or fixture changed. The tests belong to other areas. To-do 6601 fixed the classifier match; to-do 6920 then limited how far a changed import may be before it alone makes a failure `related` ([failure triage](../../../architecture/review-preparation.md#failure-triage)).
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** the goals case (2026-11-06) hit Bun's 5 s default budget on
+  a loaded host (the test set no budget of its own) and passed alone; the
+  portable-input stamp timeouts are the load-dependent boot latency recorded
+  as environmental in 5561; the hook-counter mismatch is tracked by 1102.
+- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
+  60 s hang watchdog (`tests/default-test-timeout.ts`); otherwise none in this
+  change.
+- **Owning cases:**
+  - `setting a goal > the same requestId sets one goal, even after that goal
+    was cleared` (`apps/backend/src/core/control-mcp/coordinator-goals.test.ts`):
+    fixed by `6302f96c6`; the same file's other 5 s case is
+    [1651](../coordinator-and-multi-review/1651-coordinator-tools-list-timeout-under-load.md) (resolved).
+  - The three `portable-inputs-stamps` cases
+    (`apps/backend/tests/portable-inputs-stamps.test.ts`):
+    [5561](../environments-and-containers/5561-portable-input-stamps-spawn-latency-deadline.md) (environmental).
+  - `hook writers serialize counters and retain a completed turn without any
+    config` (`apps/backend/tests/claude-state-signal-integration.test.ts`):
+    [1102](../native-agents-and-transcripts/1102-claude-hook-concurrent-counter-snapshot.md) (resolved).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

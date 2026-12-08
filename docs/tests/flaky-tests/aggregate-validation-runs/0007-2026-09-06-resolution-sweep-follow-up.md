@@ -47,3 +47,54 @@ New open observations from the later aggregate runs:
   `bridges/acp-bridge/src/acp-transcript.test.ts` exceeded ordinary state waits.
 - One run also observed isolated `useVirtuosoScrollState` and Codex lifecycle
   assertion failures. Neither has an established cause, so both remain open.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open. The table's fixes landed in `22b097e6f` (#589,
+2026-09-06, in `922113751`); only the "New open observations" list is
+judged here.
+
+- **Covered:**
+  - `Pi bridge runtime vendoring` (`tests/unit/pi-bridge-vendor.test.ts`):
+    [0178](../agent-bridges/0178-pi-vendor-runtime-aggregate-timeout.md)
+    (resolved).
+  - CreateEnvironmentDialog large-attachment cases and the follow-on
+    submission failure (`tests/unit/components/CreateEnvironmentDialog.test.tsx`):
+    fixed by `6302f96c6` (#2306); five-second default deadline, observed
+    before 2026-11-16.
+  - Codex turn accumulator and sub-agent transcript
+    (`bridges/codex-bridge/src/sessions/turn-accumulator.test.ts`,
+    `bridges/codex-bridge/src/subagent-transcript.test.ts`): fixed by
+    `6302f96c6` (#2306); five-second default deadline.
+  - ACP state waits (`bridges/acp-bridge/src/acp-http.test.ts`):
+    [0034](../agent-bridges/0034-acp-bridge-reaps-a-session-process-when-the-crea.md),
+    [0035](../agent-bridges/0035-acp-bridge-announces-overflow-when-earlier-strea.md)
+    (resolved).
+  - ACP state waits (`bridges/acp-bridge/src/acp-transcript.test.ts`):
+    [0127](../agent-bridges/0127-acp-bridge-keeps-a-completed-turn-idle-when-curs.md)
+    (resolved) and the other acp-transcript rows in agent-bridges.
+  - `useVirtuosoScrollState` assertion
+    (`tests/unit/hooks/useVirtuosoScrollState.test.ts`):
+    [0135](../native-agents-and-transcripts/0135-usevirtuososcrollstate-scroll-state-persistence-.md),
+    [0381](../native-agents-and-transcripts/0381-virtuoso-scroll-watch-expiry-under-load.md)
+    (resolved).
+  - Codex lifecycle assertion (no test or file named here; the Codex
+    lifecycle owner is `bridges/codex-bridge/src/app-server-runtime-lifecycle.test.ts`):
+    [0214](../agent-bridges/0214-codex-escalation-restart-backstop-timing.md),
+    [0463](../agent-bridges/0463-codex-generation-recovery-order-timing.md)
+    (resolved).
+- **Still uncovered:**
+  - `tests/unit/test-diagnostic-bounds.test.ts` (no test named) - last
+    observed here 2026-09-06, exceeded its explicit 30-second budget (case
+    0625 also saw the owner time out alone, 40.1 s, on 2026-10-21); no owning
+    case. The 60 s default does not cover an explicit budget.
+- **Tried:** searched every group index for `test-diagnostic-bounds` (no
+  row). Reran the owner alone on `922113751` with
+  `NODE_ENV=test mise run test:files -- tests/unit/test-diagnostic-bounds.test.ts`:
+  15 pass, 0 fail, 0.63 s. The file is in the slow tier
+  (`scripts/test-tiers.ts`), which is context, not a fix.
+- **Needed:** an owning case for `test-diagnostic-bounds.test.ts` in
+  backend-services-and-tooling (test-runner scripts), or a commit recorded
+  as having removed the slow work behind the 30 s timeouts. Then this record
+  can be resolved.

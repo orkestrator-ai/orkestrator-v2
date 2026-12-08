@@ -89,3 +89,54 @@
   from `apps/backend` passed 10 of 10 runs (35 pass each) at load average
   about 45 on 2026-10-25.
 - The rest of this case (the 2026-09-08 aggregate timeout cluster) stays open.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `remote gateway > closes an established event stream when its agent-test
+    session expires` (`apps/backend/tests/gateway-auth.test.ts`): fixed by the
+    2026-09-21 fixture correction above, recorded resolved in this case on
+    2026-10-25 (`182a40315`, #1265).
+  - `Pi bridge runtime vendoring > loads Pi's undeclared server import from
+    the staged runtime closure` (`tests/unit/pi-bridge-vendor.test.ts`, now
+    `loads Pi's supported SDK from the staged runtime closure`):
+    [0178](../agent-bridges/0178-pi-vendor-runtime-aggregate-timeout.md)
+    (resolved).
+  - `persists safe cleanup failure details and permits a backend deletion
+    retry` (`apps/backend/tests/commands-integration.test.ts`):
+    [0211](../environments-and-containers/0211-cleanup-retry-aggregate-timeout.md)
+    (resolved).
+  - `persists merge cleanup intent before dispatch and completes local cleanup
+    in the backend` and `continues confirmed cleanup when persisting merged PR
+    state fails once` (`apps/backend/tests/commands-registry-pr.test.ts`),
+    `reports the HEAD and uncommitted paths of a local environment worktree`
+    (`apps/backend/tests/commands-io-coverage.test.ts`), `accepts twenty
+    attachments and rejects the twenty-first` and `allocates a safe unique name
+    for every hostile or colliding attachment name`
+    (`apps/backend/src/core/commands/state-sync.test.ts`): fixed by
+    `6302f96c6` (Bun 5 s default deadlines, all observed before 2026-11-16).
+  - `project coordinator > retention never removes an open conversation`
+    (`apps/backend/src/core/coordinator/service.test.ts`):
+    [0266](../coordinator-and-multi-review/0266-coordinator-retention-open-conversation-timeout.md)
+    (resolved).
+  - `ACP bridge > reaps a session process when the creating HTTP client
+    disconnects` (`bridges/acp-bridge/src/acp-http.test.ts`):
+    [0034](../agent-bridges/0034-acp-bridge-reaps-a-session-process-when-the-crea.md)
+    (resolved).
+  - The import-cycle and unbounded DOM assertion failures: not a flake
+    (deterministic defects corrected in the 2026-09-08 change).
+- **Still uncovered:**
+  - `Electron backend command registry > rejects a local HEAD that git did not
+    report as a commit sha` (`apps/backend/tests/commands-environment.test.ts`)
+    - last observed 2026-09-08, fixture `git commit -m base` killed by SIGKILL
+    with no output at 77 ms (not a deadline); no owning case.
+- **Tried:** searched every group index for `commands-environment`, the test
+  name and `SIGKILL`; no matching case. Reran the owner alone on `922113751`
+  with `NODE_ENV=test mise run test:files --
+  ./apps/backend/tests/commands-environment.test.ts`: 7 pass, 0 fail.
+- **Needed:** an owning case in environments-and-containers for the fixture
+  SIGKILL (ideally with the sender identified) when it recurs, or a fix for
+  it; this case can then close.

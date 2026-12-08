@@ -1,7 +1,7 @@
 # Queued-steer main merge validation — 2026-10-19
 
 - **ID:** 0501
-- **Status:** open
+- **Status:** resolved
 
 ## Scope
 
@@ -163,3 +163,32 @@ are under `output/agent-testing/qa-browser-1beb44c3-c3d/browser/results.json`.
 Electron, CLI, Docker and iOS scenario suites were omitted for this further
 merge because those areas did not change. Credentialed live-provider tests
 retained their opt-ins.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** each failure is a flake already tracked by its owning case:
+  coordinator and deletion timeouts at Bun's 5 s default (5,212.81 and
+  5,942.27 ms), Pi runtime staging at its 30 s budget, the Claude `.claude`
+  fixture `EISDIR` races, the narrow host picker and Cursor authentication
+  readiness. The desktop bundle failure was a setup failure before the newly
+  merged dependency was linked, not a flake.
+- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
+  60 s hang watchdog (`tests/default-test-timeout.ts`), which covers the two
+  backend 5 s timeouts; otherwise none in this change.
+- **Owning cases:**
+  - `project coordinator > bound discard confirmations refuse stale, sequencer, nested, and failed switches` (`apps/backend/src/core/coordinator/service.test.ts`): [0165](../coordinator-and-multi-review/0165-coordinator-bound-discard-timeout.md) (open); also fixed by `6302f96c6`.
+  - `retains the environment and process ownership when deletion cannot reap a server` (`apps/backend/tests/commands-registry-environments.test.ts`): [0226](../environments-and-containers/0226-deletion-reap-failure-aggregate-timeout.md) (resolved); also fixed by `6302f96c6`.
+  - `Pi bridge runtime vendoring > loads Pi's supported SDK from the staged runtime closure` (`tests/unit/pi-bridge-vendor.test.ts`): [0178](../agent-bridges/0178-pi-vendor-runtime-aggregate-timeout.md) (resolved).
+  - `plan approval flow > denies EnterPlanMode when its durable preference cannot be written` (`bridges/claude-bridge/src/services/session-manager-interactions.test.ts`): [0385](../agent-bridges/0385-claude-enter-plan-fixture-directory-race.md) (resolved).
+  - `a warm Claude CLI between turns > failed plan-mode admission rechecks capacity after restoring idle ownership` (`bridges/claude-bridge/src/services/session-manager-runtime-idle.test.ts`): [0510](../agent-bridges/0510-claude-idle-admission-fixture-directory-race.md) (resolved).
+  - `host picker creates and browses folders through the authenticated gateway above fullscreen settings (narrow)` (`e2e/agent-testing/browser-gateway.spec.ts`): [0224](../previews-annotations-and-gateway/0224-host-picker-narrow-tools-popover.md) (resolved).
+  - `authentication > reports an authenticated credential as ready` (`bridges/cursor-bridge/src/http.test.ts`): [0182](../agent-bridges/0182-cursor-auth-readiness-aggregate-timeout.md) (resolved).
+  - Electron bundle test (`apps/desktop/scripts/electron-bundle.test.ts`): not a flake (setup failure: `builder-util-runtime` not yet linked).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

@@ -1,7 +1,7 @@
 # Five-hour account switching branch validation
 
 - **ID:** 5702
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-05
 - **Branch:** `auto-switching-window-b27fbfabc033-r1` at `e480b72d0`, on merge base `00948752f`.
 - **Original command:** `mise run test`, run by review validation with the package-configured workers. The exact worker grant is not in the review package.
@@ -63,3 +63,77 @@ These are not flakes and stay out of this case:
 - `tests/unit/flaky-tests-index.test.ts`: the case 4312 and 5701 files lacked their ID lines, which is a register defect rather than a timing failure.
 
 No assertion, timeout or skip changed in any owner.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** the run of 2026-11-05 took about six times its usual
+  duration; most failures were starved deadlines of Bun's 5 s default budget,
+  each owner passing alone and in the next aggregate. The others (readiness
+  bounds, 60 s entrypoint boots, the hook counter and the empty process
+  group) are flakes tracked by their owning cases. The standalone service
+  install and the register metadata failures are not flakes.
+- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
+  60 s hang watchdog (`tests/default-test-timeout.ts`); none in this change
+  for the owning cases.
+- **Owning cases:**
+  - 5 s default timeouts in `tests/unit/workspace-setup-preserve.test.ts` (5),
+    `apps/backend/tests/portable-inputs-user-extensions.test.ts` (2),
+    `apps/backend/tests/commands-container-exec.test.ts` (credential helper),
+    `tests/unit/workspace-setup-git-mirror.test.ts` (14),
+    `tests/unit/container-account-markers.test.ts` (1),
+    `apps/backend/tests/staged-input-relay.test.ts` (5),
+    `apps/desktop/scripts/dev/fixture.test.ts` (6),
+    `apps/backend/src/core/commands/files-local-scan.test.ts` (1),
+    `apps/backend/src/core/coordinator/mail-attachments.test.ts` (1),
+    `apps/backend/src/core/change-tracking/measurement-file-cap.test.ts` (1),
+    and the four unlocated tests (`cleanup after failed container start
+    removes only successfully created resources`, `stop_worker_turn > an idle
+    tab answers plainly, and nothing is marked or stopped`, `git fsmonitor >
+    project-home status auto-starts and preserves the configured daemon`,
+    `reset and orphan prune preserve linked worktrees without external
+    ownership`): fixed by `6302f96c6`.
+  - Shell completion, 5 s (`packages/cli/tests/command-surface.test.ts`):
+    fixed by `6302f96c6`; also
+    [0955](../backend-services-and-tooling/0955-cli-fish-completion-aggregate-timeout.md)
+    and
+    [9944](../backend-services-and-tooling/9944-cli-bash-completion-aggregate-timeout.md)
+    (resolved).
+  - `pruneProfiles`, 5 s (`apps/desktop/scripts/dev/profile-cleanup.test.ts`):
+    fixed by `6302f96c6`; also
+    [1100](../electron-and-desktop/1100-profile-cleanup-macos-keychain-warning.md)
+    (resolved).
+  - `NativeResumeSessionDialog`, 5 s
+    (`apps/web/src/components/chat/NativeResumeSessionDialog.test.tsx`):
+    fixed by `6302f96c6`; also
+    [1653](../native-agents-and-transcripts/1653-resume-dialog-archived-restore-timeout.md)
+    (resolved).
+  - Readiness bound and renewed wait
+    (`apps/backend/tests/container-readiness.test.ts`):
+    [0230](../environments-and-containers/0230-container-readiness-aggregate-timeouts.md)
+    and
+    [1461](../environments-and-containers/1461-container-readiness-early-probe-count.md)
+    (resolved).
+  - Entrypoint boots at the 60 s deadline
+    (`apps/backend/tests/portable-inputs-stamps.test.ts`):
+    [5561](../environments-and-containers/5561-portable-input-stamps-spawn-latency-deadline.md)
+    (environmental).
+  - `working 5 0` hook counter
+    (`apps/backend/tests/claude-state-signal-integration.test.ts`):
+    [1102](../native-agents-and-transcripts/1102-claude-hook-concurrent-counter-snapshot.md)
+    (resolved).
+  - Empty group reported live (`apps/backend/src/core/shell-process-state.test.ts`,
+    now `packages/protocol/src/node/shell-process-state.test.ts`):
+    [9840](../backend-services-and-tooling/9840-empty-process-group-observation.md)
+    (resolved).
+  - `a release without a published lockfile still installs, resolving afresh`
+    (`packages/protocol/src/node/standalone-service-install.test.ts`): not a
+    flake (fails alone).
+  - `tests/unit/flaky-tests-index.test.ts`: not a flake (missing ID lines).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

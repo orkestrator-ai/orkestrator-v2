@@ -194,3 +194,91 @@ Dedicated Electron, Docker lifecycle, billed provider and iOS qualification
 were not selected: the incoming code changes affect attachment/review layout,
 with no Electron, Docker lifecycle or iOS implementation changes. Browser
 coverage includes transcript remount geometry and the isolated app flows.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - Mobile `DesignCanvas` timeout (`e2e/DesignCanvas.spec.ts`):
+    [0174](../design-canvas-and-artifacts/0174-design-canvas-parallel-browser-timeout.md)
+    (resolved).
+  - `PaneBreakpoint` startup failures (`e2e/PaneBreakpoint.spec.ts`):
+    [0342](../web-ui/0342-pane-breakpoint-terminal-startup.md) (resolved),
+    [0351](../web-ui/0351-pane-breakpoint-parallel-startup.md) (open).
+  - `SetupRecovery` missing overlay and `NativeHeldSend` (`e2e/*.spec.ts`):
+    [0382](../web-ui/0382-component-browser-parallel-load.md) (open).
+  - `touch history is visible and opens on tap at phone and tablet widths`
+    (`e2e/TerminalCornerToolbar.spec.ts`):
+    [0237](../web-ui/0237-terminal-toolbar-reload-duplicate-ready.md) (open).
+  - Disk report timeouts (`tests/unit/disk-report.test.ts`):
+    [0259](../environments-and-containers/0259-disk-report-aggregate-timeout.md)
+    (resolved).
+  - `bounded concurrency and queues; caches converge within bounds over 20
+    scroll/expand cycles`
+    (`apps/web/src/components/chat/rich-transcript.long-fixture.test.tsx`):
+    [0627](../native-agents-and-transcripts/0627-long-transcript-fixture-aggregate-timeout.md)
+    (open).
+  - `generated blocking hooks use an integer timeout and fail closed on expiry`
+    (`apps/backend/tests/tmux-commands.test.ts`):
+    [0141](../backend-services-and-tooling/0141-tmux-generated-blocking-hooks-under-the-aggregat.md)
+    (resolved).
+  - `the same login cannot be added twice`
+    (`apps/backend/src/core/agent-accounts/accounts.test.ts`):
+    [0239](../backend-services-and-tooling/0239-agent-account-duplicate-directory-cleanup.md)
+    (resolved).
+  - Narrow gateway host picker (`e2e/agent-testing/browser-gateway.spec.ts`):
+    [0494](../previews-annotations-and-gateway/0494-gateway-picker-diff-and-fixture-visibility.md)
+    (open).
+  - Pi runtime vendoring (`tests/unit/pi-bridge-vendor.test.ts`):
+    [0178](../agent-bridges/0178-pi-vendor-runtime-aggregate-timeout.md)
+    (resolved).
+  - Main-refresh component owners: `AgentUsage`
+    [0749](../web-ui/0749-agent-usage-browser-startup-timeout.md) (resolved),
+    `GitHubCliSetup`
+    [9947](../environments-and-containers/9947-github-cli-setup-poll-alert-under-load.md)
+    (open), `ClaudeInteractions`
+    [0252](../native-agents-and-transcripts/0252-claude-paused-question-route-disposal.md)
+    (resolved), `GlobalStyles`
+    [9856](../web-ui/9856-globalstyles-reduced-motion-page-crash.md) and
+    [0206](../web-ui/0206-globalstyles-touch-geometry-not-coarse-pointer.md)
+    (open), `MonacoRuntime`
+    [9865](../web-ui/9865-monaco-runtime-browser-startup.md) (resolved), and
+    the rest as above.
+  - Design-canvas hidden-file pane persistence
+    (`e2e/agent-testing/design-canvas.spec.ts`):
+    [0380](../design-canvas-and-artifacts/0380-design-text-fallback-pane-persistence.md)
+    (open).
+  - Fake Codex subprocess probe
+    (`bridges/codex-bridge/src/testing/fake-codex-app-server.test.ts`):
+    [0210](../agent-bridges/0210-fake-codex-process-timeout.md) (open).
+  - Mermaid watchdog elapsed bound
+    (`apps/backend/src/core/transcript-artifacts/mermaid-render.test.ts`):
+    [9866](../design-canvas-and-artifacts/9866-mermaid-watchdog-aggregate-deadline.md)
+    (resolved).
+  - Firewall GitHub-range deadline (`tests/unit/firewall-policy.test.ts`):
+    [0192](../environments-and-containers/0192-firewall-bootstrap-shell-timeout.md)
+    (resolved).
+  - Cooperative validation-worker `incomplete` result
+    (`apps/backend/src/core/review-validation-worker.test.ts`):
+    [0227](../coordinator-and-multi-review/0227-validation-cooperative-groups-incomplete.md)
+    (resolved).
+  - `selects a native branch suggestion with the keyboard and confirms`
+    (`e2e/AgentLaunchDialog.spec.ts`): not a flake (reproduced in the
+    complete owner alone). The register metadata failure and the
+    `build:all` ENOENT are not test flakes.
+- **Still uncovered:**
+  - OpenCode execution-policy conformance
+    (`apps/backend/src/core/conformance-execution-policy.test.ts`) - last
+    observed 2026-10-21, exceeded the file's explicit 20 s budget
+    (`timeoutMs: 20_000`, still set on `HEAD`); no owning case. Case
+    [0740](0740-agent-accounts-sign-in-0003-validation.md) records a version
+    mismatch in this file, a different symptom.
+- **Tried:** searched every group index for `conformance-execution-policy`,
+  `execution policy` and `opencode`; only Claude live qualification cases
+  (1125, 1165, 1201) and aggregate records match. No rerun (the file runs the
+  real pinned OpenCode CLI).
+- **Needed:** an owning case for the OpenCode execution-policy conformance
+  timeout in agent-bridges or backend-services-and-tooling, with an isolated
+  rerun, or a note there that no recurrence has been seen since 2026-10-21.

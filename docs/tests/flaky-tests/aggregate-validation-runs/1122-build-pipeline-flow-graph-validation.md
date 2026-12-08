@@ -1,7 +1,7 @@
 # Build pipeline flow graph branch validation
 
 - **ID:** 1122
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-27
 - **Branch:** `pipeline-flow-graph-d2d5436138ad-r1` at `e0c97e076`, which merges
   `origin/main` `863b57821`. The branch changes `apps/web` (build pipeline,
@@ -175,3 +175,118 @@ in 5.4 s (two desktop cases and two mobile skips); see
 Live-provider, Docker, Electron and device qualification were not run; the
 changed pipeline behaviors were covered by unit/service tests and phone and
 desktop fixture-browser cases.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** the intermittent failures are flakes already tracked by
+  their owning cases, plus one starved 5 s default deadline
+  (`backend-core.test.ts`). The owners that failed the same way alone on a
+  clean `origin/main` clone (Docker image identity, staged input relay,
+  worktree location, migration copy, the native branch picker) are
+  macOS-host failures, not flakes, as the case concludes. The final
+  aggregate's 55 backend failures are counted but not named, so they are
+  not individually mapped here.
+- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
+  60 s hang watchdog (`tests/default-test-timeout.ts`).
+- **Owning cases:**
+  - Move, recovery and rollback cases (`apps/backend/src/core/environments/move.test.ts`):
+    [0621](../environments-and-containers/0621-environment-move-nested-submodules-aggregate-timeout.md),
+    [0935](../environments-and-containers/0935-environment-move-cursor-read-failure-timeout.md)
+    (resolved); the cases that also failed alone on `origin/main` are not
+    flakes.
+  - `real Git through the shared owner` (`apps/backend/src/core/worktrees/snapshots-git.test.ts`):
+    [0180](../environments-and-containers/0180-worktree-tracked-edit-cache-hit.md)
+    (open),
+    [0957](../environments-and-containers/0957-worktree-index-and-shared-ref-aggregate-timeouts.md)
+    (resolved).
+  - Explicit and configured roots; alias retargeting
+    (`apps/backend/src/core/commands/environment-worktree-location.test.ts`):
+    not a flake (identical failures alone on `origin/main`).
+  - `injects workspace artifact git excludes into local worktrees before
+    status reads` (`apps/backend/tests/commands-integration.test.ts`):
+    [0187](../environments-and-containers/0187-workspace-artifact-git-excludes-timeout.md)
+    (resolved); scan caches:
+    [9854](../environments-and-containers/9854-electron-diff-statistics-aggregate-timeout.md)
+    (resolved).
+  - `startWorktreeWatcher > observes a real file write`
+    (`apps/backend/tests/worktree-watcher.test.ts`):
+    [0091](../environments-and-containers/0091-startworktreewatcher-observes-a-real-file-write.md)
+    (resolved).
+  - Two `pinned image identity` cases (`apps/backend/tests/docker-image.test.ts`):
+    not a flake (deterministic on this host and on `origin/main`).
+  - Four `staged input relay` cases (`apps/backend/tests/staged-input-relay.test.ts`):
+    not a flake (deterministic on this host and on `origin/main`).
+  - Two `pruneProfiles` cases (`apps/desktop/scripts/dev/profile-cleanup.test.ts`):
+    [1100](../electron-and-desktop/1100-profile-cleanup-macos-keychain-warning.md)
+    (resolved).
+  - `a missing listing/root completion times out as extract-failed`
+    (`tests/unit/migrate-copy.test.ts`): not a flake (identical failures
+    alone on `origin/main`).
+  - `starts a local fork from the source commit rather than origin/main`
+    (`apps/backend/tests/commands-environment-fork.test.ts`):
+    [1105](../environments-and-containers/1105-environment-fork-source-commit-timeout.md)
+    (resolved).
+  - Three local-worktree lifecycle cases
+    (`apps/backend/tests/commands-registry-environments.test.ts`): that
+    file's rows, for example
+    [0188](../environments-and-containers/0188-environment-worktree-aggregate-timeouts.md)
+    and
+    [0194](../environments-and-containers/0194-environment-lifecycle-deletion-aggregate-timeout.md)
+    (resolved).
+  - `Claude CLI execution policy qualification > network`
+    (`bridges/claude-bridge/src/conformance-execution-policy-live.test.ts`):
+    [1201](../agent-bridges/1201-claude-execution-policy-network-timeout.md)
+    (resolved).
+  - `coordinator-sandbox-refuses`, `unavailable-hook-reads`
+    (`bridges/claude-bridge/src/conformance-coordinator-sandbox-live.test.ts`):
+    [1125](../agent-bridges/1125-claude-offline-cli-qualification-deadlines.md),
+    [1165](../agent-bridges/1165-claude-live-cli-qualification-aggregate-timeouts.md)
+    (resolved).
+  - `OrkestratorBackend > shuts down idempotently and rejects later command
+    invocations` (`apps/backend/tests/backend-core.test.ts`): fixed by
+    `6302f96c6` (6035.48 ms against the 5 s default, no explicit budget,
+    2026-10-27).
+  - `selects a native branch suggestion with the keyboard and confirms`
+    (`e2e/AgentLaunchDialog.spec.ts`): not a flake (fails alone with one
+    worker).
+  - `design service startup > removes the recorded profile of a backend that
+    was killed` (`apps/backend/src/core/design/browser-profiles.test.ts`):
+    [1314](../design-canvas-and-artifacts/1314-design-profile-ledger-cleanup-race.md)
+    (resolved).
+  - Backup descendant exit (`apps/backend/src/core/storage/backups.test.ts`):
+    [1317](../backend-services-and-tooling/1317-storage-backup-descendant-exit-race.md)
+    (resolved).
+  - Disk report five-second timeout (`tests/unit/disk-report.test.ts`):
+    [0259](../environments-and-containers/0259-disk-report-aggregate-timeout.md)
+    (resolved).
+  - Cold app-server first-answer settling
+    (`bridges/codex-bridge/src/commands/codex-command-catalogue.test.ts`):
+    [9889](../agent-bridges/9889-codex-command-catalogue-stale-race.md)
+    (resolved).
+  - Mobile fold gap (`e2e/ToolGroupFold.spec.ts`):
+    [1012](../web-ui/1012-live-tool-fold-threshold-gap.md) (resolved).
+  - Desktop bridge startup (`apps/desktop/scripts/dev/bridge-builds.test.ts`):
+    [1202](../electron-and-desktop/1202-bridge-build-startup-aggregate-timeout.md)
+    (resolved).
+  - Rich-content sibling ledger
+    (`apps/web/src/lib/chat/rich-conversation-revocation.test.tsx`):
+    [0626](../native-agents-and-transcripts/0626-rich-content-sibling-ledger-aggregate.md)
+    (resolved).
+  - Native activity batch sweep
+    (`apps/backend/src/core/native-agent/service-activity-batch.test.ts`):
+    [0247](../native-agents-and-transcripts/0247-activity-batch-sweep-no-requests.md)
+    (resolved).
+  - Desktop Cursor steer capacity (`e2e/CloseRetention.spec.ts`):
+    [0963](../web-ui/0963-close-retention-cursor-cases-under-load.md)
+    (resolved).
+  - Scroll-follow (`e2e/VirtuosoFollow.spec.ts`):
+    [0153](../native-agents-and-transcripts/0153-virtuoso-follow-parallel-scroll-release.md)
+    (open).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

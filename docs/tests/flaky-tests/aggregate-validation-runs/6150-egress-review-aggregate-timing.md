@@ -3,7 +3,7 @@
 Current path for the relocated file: `apps/backend/src/core/native-agent/goal-check.test.ts`.
 
 - **ID:** 6150
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-05
 
 Original command: `mise run test:logged -- --name review-default-tests -- mise run test`.
@@ -173,3 +173,78 @@ startup case 1202. An isolated pass is not an environmental exemption.
 - **Failure:** `no backend file imports zod` (`apps/backend/src/core/no-zod.test.ts`) timed out after 5000 ms, reported at 22,217.19 ms.
 - **Owning-file rerun:** the runner's isolated rerun passed unchanged in 365 ms.
 - **Evidence:** `orkestrator-test-run.PS6O8Y/workspace-web-backend-desktop-web-public-cli-protocol-toolchain.log.gz` under the host temporary directory. The same run's other failures are under [9936](../backend-services-and-tooling/9936-checkout-template-copy-races-git-maintenance-lock.md) and [9944](../backend-services-and-tooling/9944-cli-bash-completion-aggregate-timeout.md).
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** the constants, preview-relay, store-writer scan,
+  container-exec credential-helper, goal fingerprint and no-zod failures were
+  starved deadlines of Bun's 5 s default on loaded hosts, each owner passing
+  alone; the readiness, listener, bridge-startup, protocol process-group and
+  measurement-cap failures are flakes tracked by their owning cases. The
+  validation-service evidence test no longer exists. The installer
+  `node_modules/leaf/package.json` failure and the duplicate registry ID
+  5105 are not flakes. The second run's other backend, web and protocol
+  failures are counted but not named, so they are not individually mapped
+  here.
+- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
+  60 s hang watchdog (`tests/default-test-timeout.ts`). The store-writer scan
+  repair recorded above (2026-11-10, shared tree read and
+  `WHOLE_TREE_SCAN_TIMEOUT_MS`) also addresses that row.
+- **Owning cases:**
+  - `APP_VERSION > resolves a absent / empty / whitespace environment value
+    on import` (`apps/backend/src/core/constants.test.ts`): fixed by
+    `6302f96c6` (5000.76 to 5002.53 ms against the 5 s default, no explicit
+    budget, 2026-11-05).
+  - `PreviewRelaySupervisor (local relay process) > uploads are delivered in
+    order under credit flow control` (`apps/backend/src/preview-relay-supervisor.test.ts`):
+    fixed by `6302f96c6` (5006.13 ms against the 5 s default; the file's
+    30 s budget belongs to another test, 2026-11-05).
+  - `StorageService store writers > no backend class outside the scan calls
+    the store write primitives` (`apps/backend/src/core/storage/writer-guards.test.ts`):
+    fixed by `6302f96c6` (7508.21 ms and 7810.10 ms against the 5 s default,
+    last observed 2026-11-10) and by the 2026-11-10 repair above.
+  - Measurement cap (`apps/backend/src/core/change-tracking/measurement-file-cap.test.ts`):
+    [5360](../coordinator-and-multi-review/5360-measurement-file-cap-restore-plan-parallel-timeout.md)
+    (resolved).
+  - Installer `node_modules/leaf/package.json` and duplicate registry ID
+    5105: not a flake (reproduced alone, per the case).
+  - Protocol process-group assertion (`packages/protocol/src/node/shell-process-state.test.ts`):
+    [9840](../backend-services-and-tooling/9840-empty-process-group-observation.md)
+    (resolved).
+  - Three `GitHub credential helper` cases
+    (`apps/backend/tests/commands-container-exec.test.ts`): fixed by
+    `6302f96c6` (5005.28 to 5011.93 ms against the 5 s default, no explicit
+    budget, 2026-11-10).
+  - `bounded in-container boot wait > a pending shell probe is clipped to
+    the remaining overall deadline` and `… > renews an expired shell wait
+    window and accepts readiness in the next exec`
+    (`apps/backend/tests/container-readiness.test.ts`):
+    [0230](../environments-and-containers/0230-container-readiness-aggregate-timeouts.md)
+    (resolved), the related case this record names.
+  - `LoopbackListenerOwnership on this host > attributes a real :: listener
+    and refuses another environment` (`apps/backend/src/core/previews/listener-ownership.test.ts`):
+    [1410](../previews-annotations-and-gateway/1410-listener-ownership-free-port-race.md)
+    (resolved).
+  - `real backend runner seals hashed evidence and refuses a moved head or
+    replaced log` (`apps/backend/src/core/review/validation-service.test.ts`):
+    test removed in `cb4907a25` (#2369); the file remains.
+  - `goalWorkspaceFingerprint > changes with a new file, an edit and a
+    commit, and not otherwise` (`apps/backend/src/core/native-agent-goal-check.test.ts`,
+    now `native-agent/goal-check.test.ts`): fixed by `6302f96c6` (5000.98 ms
+    against the 5 s default, no explicit budget, 2026-11-10).
+  - `no backend file imports zod` (`apps/backend/src/core/no-zod.test.ts`):
+    fixed by `6302f96c6` (12,686.14 ms on 2026-11-10 and 22,217.19 ms on
+    2026-11-11, against the 5 s default, no explicit budget).
+  - `dev:test bridge builds > a successful start records bridges before
+    launching the runtime and accepts backend readiness`
+    (`apps/desktop/scripts/dev/bridge-builds.test.ts`):
+    [1202](../electron-and-desktop/1202-bridge-build-startup-aggregate-timeout.md)
+    (resolved).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

@@ -268,3 +268,74 @@ mise run test:logged -- --name watcher-triage-delete-folder -- bun test --cwd ap
 `mise run flaky:recurrence -- 9839 --base 08d3da4a23cfe2ecc34fba663ca27e765f7924a9 --registry-ref origin/main` reported the case open; this records a recurrence.
 
 Evidence: `/private/var/folders/hc/8ntcxqnj4916wj9cxy6vx16c0000gn/T/orkestrator-test-run.dH765N/` (compressed group logs); JUnit under `/private/tmp/ork-watcher-failure-triage.0oarZv/`. [The complete report](../../../development/worktree-watcher-validation.md) contains the exact group outcomes, commands and non-green isolated owners. Passing alone establishes intermittence, not a cause or a fix. No related assertion, timeout, skip or implementation changed.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `fallback to the ordinary clone > an object lost from deep in the
+    history, which only the clone can find` (`tests/unit/workspace-setup-git-mirror.test.ts`):
+    [6081](../environments-and-containers/6081-workspace-git-mirror-setup-deadline.md)
+    (resolved; same file) and fixed by `ee2cc8423` (#1951, 2026-11-06), which
+    gave the file a 30 s budget, and `6302f96c6` (#2306). Observed once, at
+    6,809.93 ms on the 5 s default at `9f94b1142`.
+  - `native shell completion execution > zsh bashcompinit parses option
+    values and offers short flags` (`packages/cli/tests/command-surface.test.ts`):
+    [0955](../backend-services-and-tooling/0955-cli-fish-completion-aggregate-timeout.md)
+    and [9944](../backend-services-and-tooling/9944-cli-bash-completion-aggregate-timeout.md)
+    (resolved; same file); also fixed by `6302f96c6` (5,004.27 ms on
+    2026-11-06).
+  - `container removal safety and shared revert behavior > revert refuses a
+    newly added folder containing a nested repository without mutation` and
+    `… revert restores a tracked file from the base`
+    (`apps/backend/src/core/commands/files-delete-folder.test.ts`): fixed by
+    `6302f96c6` (5,305.84, 5,031.36 and 6,123.11 ms on Bun's 5 s default,
+    2026-11-06 to 2026-11-10; the file set no budget at `08d3da4a2`); a
+    raised budget is weaker evidence than a reproduced fix.
+  - `never runs the worktree's fsmonitor hook or takes optional locks (node)`
+    (`apps/backend/src/core/review/worktree-fingerprint.test.ts`):
+    [1491](../environments-and-containers/1491-review-fingerprint-fsmonitor-hook-pids-missing.md)
+    (resolved; same file); also fixed by `6302f96c6` (5,054.04 ms).
+  - `bounded in-container boot wait` probe-time cases (`returns as soon as
+    the current boot is ready…`, `a pending shell probe is clipped to the
+    remaining overall deadline`, `renews an expired shell wait window…`;
+    `apps/backend/tests/container-readiness.test.ts`):
+    [1461](../environments-and-containers/1461-container-readiness-early-probe-count.md)
+    and [1490](../environments-and-containers/1490-container-boot-wait-spacing-one-probe.md)
+    (resolved; same describe block). The complete owner passed alone on
+    `922113751` (see Tried).
+  - Recurrences already linked:
+    [0210](../agent-bridges/0210-fake-codex-process-timeout.md) (open),
+    [6193](../backend-services-and-tooling/6193-webkit-generation-reader-einval.md)
+    (open), [4843](4843-e8-recorded-backend-failures.md) (open),
+    [6603](../environments-and-containers/6603-container-status-excludes-aggregate-timeout.md)
+    and
+    [5360](../coordinator-and-multi-review/5360-measurement-file-cap-restore-plan-parallel-timeout.md)
+    (resolved).
+  - `logins > Codex: a rotation and then a sign-out reach the home`
+    (`apps/backend/tests/portable-inputs-stamps.test.ts`):
+    [5561](../environments-and-containers/5561-portable-input-stamps-spawn-latency-deadline.md)
+    (environmental).
+  - Not a flake (the case says so): the duplicate registry ID, the
+    in-progress row assertion, `shell-process-state.test.ts` (fails alone),
+    `packages/cli/tests/cli.test.ts` packaged backend (fails alone),
+    `packaged-electron-app.test.ts` (macOS path), the gateway smoke failures,
+    `TabLaunchOverride.spec.ts` (fails alone), the DOM scan, test-ownership
+    and packaged-path checks.
+- **Still uncovered:**
+  - The two CLI project-expansion cases and the terminal-input-resume case
+    from the 2026-11-06 review preparation's browser run - last observed
+    2026-11-06; triaged `undetermined`, test names and symptoms not recorded,
+    never rerun; no owning case can be matched (the terminal case may be
+    [1320](../electron-and-desktop/1320-terminal-resume-environment-entry-startup.md),
+    open).
+- **Tried:** searched every group index for each test and owning file;
+  checked budgets at `9f94b1142` and `08d3da4a2` with `git show`; reran
+  `NODE_ENV=test mise run test:files -- apps/backend/tests/container-readiness.test.ts`
+  on `922113751`: 16 pass, 0 fail (2.20 s).
+- **Needed:** the names of the three undetermined review-preparation
+  failures with owner reruns recorded against owning cases, or a lead
+  decision that unnamed, never-rerun preparation failures need no further
+  tracking.

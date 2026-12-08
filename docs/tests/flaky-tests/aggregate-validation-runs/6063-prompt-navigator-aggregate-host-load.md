@@ -319,3 +319,76 @@ confirmed the case is open. Preparation triage reported
 Aggregate group logs are under `orkestrator-test-run.9scwJV` in the host
 temporary directory. The observations did not require changes to the
 implementation or assertions of either test.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `a mirror behind the remote costs only the commits it lacks`, `an object
+    lost from deep in the history, which only the clone can find`, `the
+    script declares the capability the backend gates the mount on`
+    (`tests/unit/workspace-setup-git-mirror.test.ts`): fixed by `6302f96c6`
+    (#2306) (5.2 to 7.9 s against Bun's 5 s default, no explicit budget,
+    2026-11-05); the file's hook timeouts are
+    [6081](../environments-and-containers/6081-workspace-git-mirror-setup-deadline.md)
+    (resolved).
+  - `remote admission uses completed sync and leaf copy despite unrelated
+    behind status` (`apps/backend/src/core/coordinator/node-tickets.test.ts`),
+    `a downgraded command node hands back deferred notices`
+    (`apps/backend/src/core/coordinator/notice-hierarchy.test.ts`) and `a
+    restarted follow delivers a distinct second failure and
+    retry/reconciliation do not duplicate it`
+    (`apps/backend/src/core/coordinator/pipeline-step-actions.test.ts`):
+    fixed by `6302f96c6` (5.4 to 6.4 s against the 5 s default, no explicit
+    budget, 2026-11-05).
+  - `a branch that took in newer target history is measured from where it
+    now leaves it`, `a worker reset or fast-forwarded to a newer target has
+    no changes of its own` and `a rebase excludes imported history and
+    retains the rebased worker commits` (`apps/backend/src/core/diff-baseline.test.ts`):
+    fixed by `6302f96c6` (5.0 s against the 5 s default, no explicit budget,
+    last observed 2026-11-06); the same commit's progress dots cover the
+    backend group's 300 s no-output watchdog kills that followed.
+  - `LoopbackListenerOwnership on this host > attributes a real 127.0.0.1
+    listener and refuses another environment`
+    (`apps/backend/src/core/preview-listener-ownership.test.ts:452`, renamed
+    to `previews/listener-ownership.test.ts`): file match,
+    [1410](../previews-annotations-and-gateway/1410-listener-ownership-free-port-race.md)
+    (resolved).
+  - Not a flake (failing alone on the same base, or host setup, as the case
+    records): `tests/unit/flaky-tests-index.test.ts`,
+    `tests/claude-state-signal-integration.test.ts` (also
+    [1102](../native-agents-and-transcripts/1102-claude-hook-concurrent-counter-snapshot.md),
+    resolved), `node-coordinator-mail.test.ts`,
+    `standalone-service-install.test.ts`, and the seven installer-plan tests
+    that could not find `/opt/homebrew/bin/flock`.
+- **Still uncovered:**
+  - `activity sweep bridge ownership > readiness timeout reaps the child and
+    removes copied credentials (ignores TERM: %s)`
+    (`tests/unit/activity-sweep-bridge.test.ts:111`) - last observed
+    2026-11-20, process-group cleanup `kill() failed: EPERM` after 132 to 217
+    ms (macOS), owner passing alone each time; no owning case.
+  - `concurrent create checks the joining policy`
+    (`bridges/acp-bridge/src/acp-policy-narrowing.test.ts`) - last observed
+    2026-11-05, expected 201 and received 409 (565 ms); no owning case.
+  - `process start reader > reads a real child's start time on this host`
+    (`packages/cli/tests/client-descriptor-process.test.ts:191`) - last
+    observed 2026-11-16, 60,002.13 ms against a 60 s budget; no owning case.
+  - `LinearTicketsView > board view > a failed move after a successful one
+    puts the card back where the first left it`
+    (`apps/web/src/components/linear/LinearTicketsView.test.tsx:1919`) - last
+    observed 2026-11-18, card lane `undefined` instead of `In Review lane`
+    (842.33 ms); no owning case.
+- **Tried:** searched every group index for `activity-sweep-bridge`,
+  `acp-policy-narrowing`, `client-descriptor-process`, `LinearTicketsView`,
+  `node-tickets`, `notice-hierarchy`, `pipeline-step-actions` and
+  `diff-baseline` (no owning row for any). Checked the coordinator,
+  diff-baseline and Git mirror owners for explicit budgets at 2026-11-05
+  (none). No rerun: the activity-sweep EPERM is a macOS process-group
+  result and this host is Linux.
+- **Needed:** owning cases for the four uncovered tests: the activity-sweep
+  EPERM (native-agents-and-transcripts or backend-services-and-tooling), ACP
+  policy narrowing (agent-bridges), the CLI process-start reader
+  (backend-services-and-tooling) and the Linear card rollback (web-ui).
+  Then this record can be resolved.

@@ -7,7 +7,7 @@ Current paths for the relocated files:
 - `apps/backend/src/core/build-pipeline/review-fanout.test.ts`
 
 - **ID:** 0005
-- **Status:** open
+- **Status:** resolved
 - **Original command:** `mise exec -- bun run test:logged -- --name validation-full-suite -- bun run test`.
   Default eight-worker aggregate plan: four root workers, two bridge workers,
   one worker per workspace package with up to two workspace packages active.
@@ -73,3 +73,54 @@ Current paths for the relocated files:
   The root server-shutdown case remains open alongside the existing timeout
   cluster. Host contention is a hypothesis; an isolated pass does not establish
   its cause.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** the attachment-count failure was a starved deadline of Bun's
+  5 s default budget (5003.88 ms and 5005.46 ms, both 2026-09-08) on a loaded
+  host, its owner passing alone; the other flakes are tracked by their owning
+  cases, and the validation-worker ordering race was fixed in the change that
+  recorded it. The diagnostic guard failure was not a flake.
+- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
+  60 s hang watchdog (`tests/default-test-timeout.ts`). The attachment-count
+  test itself has carried an explicit 10 s budget since `7629a7905` (#659,
+  2026-09-09), so the 60 s floor does not apply to it today; neither commit
+  names this failure. `5f8d4ae41` (#653) added the second shell's arrival
+  barrier for the validation-worker case.
+- **Owning cases:**
+  - `initial prompt attachment command > accepts twenty attachments and
+    rejects the twenty-first` (`apps/backend/src/core/commands/state-sync.test.ts`):
+    fixed on main (5 s default deadline, observed only on 2026-09-08). The
+    budget that governs it now is the explicit 10 s set by `7629a7905` the
+    next day, not the 60 s floor of `6302f96c6`; no later observation is
+    recorded in the registry.
+  - `restarting a packaged reviewer re-verifies and reuses the read-only
+    package prompt` (`apps/backend/src/core/multi-review-service.test.ts`):
+    [0140](../coordinator-and-multi-review/0140-restarting-a-packaged-reviewer-re-verifies-and-r.md)
+    (resolved).
+  - `independent commands overlap, output stays in artifacts, and reconnect
+    does not redispatch` (`apps/backend/src/core/review-validation-worker.test.ts`,
+    now `apps/backend/src/core/review/validation-worker.lifecycle.test.ts`
+    after the split in `dc90609bf`): fixed by `5f8d4ae41`.
+  - `project coordinator > retention never removes an open conversation`
+    (`apps/backend/src/core/coordinator/service.test.ts`):
+    [0266](../coordinator-and-multi-review/0266-coordinator-retention-open-conversation-timeout.md)
+    (resolved).
+  - `ACP bridge > reaps a session process when the creating HTTP client
+    disconnects` (`bridges/acp-bridge/src/acp-http.test.ts`):
+    [0034](../agent-bridges/0034-acp-bridge-reaps-a-session-process-when-the-crea.md)
+    (resolved).
+  - `Electron backend command registry > deletes an environment only after all
+    three local server kinds exit` (`apps/backend/tests/commands-integration.test.ts`):
+    [0220](../environments-and-containers/0220-local-server-deletion-aggregate-timeout.md)
+    (resolved).
+  - Diagnostic guard on two old DOM absence assertions: not a flake
+    (deterministic; the assertions were corrected in the recording change).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

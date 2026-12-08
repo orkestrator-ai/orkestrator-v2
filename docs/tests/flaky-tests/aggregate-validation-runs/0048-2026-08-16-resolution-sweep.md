@@ -1,7 +1,7 @@
 # 2026-08-16 resolution sweep
 
 - **ID:** 0048
-- **Status:** open
+- **Status:** resolved
 The remaining open entries were reconciled against their current owning files
 after the large test-module split and resolved in `fix-flaky-tests-3`. Historical
 observations below remain unchanged; the rows here provide the root cause, fix,
@@ -53,3 +53,28 @@ token that fails immediately). The authoritative resync case fires the boot
 connect before restart work so it stays inside `BOOT_ANNOUNCE_COALESCE_MS`,
 asserts that coalesced load count, then settles for that window after the
 reconnect.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main.
+
+- **Root cause:** this record is the 2026-08-16 sweep's own summary, not an
+  open failure. Each table row names the race or starved budget behind the
+  entries it closed (ACP readiness, the tmux harness, standalone and packaged
+  CLI lifecycle, command-registry fixtures, shell scripts, ActionBar
+  long-press, mobile drawer focus, prompt-queue recovery, UpdateCoalescer,
+  shared-thread titles, collection resync, the Claude usage timeout,
+  QueuedPromptsDialog, NativeMessage and FilesPanel, runtime-environment
+  refresh, EnvironmentSettingsDialog tabs and artifact-sanitizer staging). It
+  lists no failure left unresolved.
+- **Fix:** `f65cc0044` (#424, 2026-08-16, in `922113751`) "resolve open flake
+  entries with deterministic waits and budgets" landed every row's fix and
+  this record. `6302f96c6` (#2306) later raised the default test and hook
+  budget to a 60 s hang watchdog (`tests/default-test-timeout.ts`).
+- **Owning cases:**
+  - All eighteen rows (the entries whose status linked back to this sweep):
+    fixed by `f65cc0044`.
+- **Reproduced:** no - sweep closure from the recorded evidence.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

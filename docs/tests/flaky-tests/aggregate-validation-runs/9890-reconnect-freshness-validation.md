@@ -5,7 +5,7 @@ Current path for the recorded account file is `apps/backend/src/core/agent-accou
 Current path for the relocated file: `apps/backend/src/core/native-agent/command-catalogue-scale.test.ts`.
 
 - **ID:** 9890
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-25
 - **Change under test:** `33b96fb48`, renderer tests for App transport activation,
   retry lifecycle, terminal recovery, gateway state listeners and PR tooltips.
@@ -82,3 +82,45 @@ two concurrent login reads while refreshing a file; a refresh/read race is a
 hypothesis, not a demonstrated diagnosis. The baseline and command-catalogue scale timeouts remain unresolved
 because they also failed in the owning-file reruns. No assertion, timeout or skip in
 these unrelated owners was changed.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** each backend failure (2026-10-25) is a flake already tracked
+  by its owning case; the observation-baseline and command-catalogue scale
+  failures were also deadlines of Bun's 5 s default budget on a loaded host
+  (they exceeded it alone too, at about 5.2 to 6.5 s). The root
+  assertion-diagnostics violation was a test defect of the change under
+  test, corrected before the final run, not a flake.
+- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
+  60 s hang watchdog (`tests/default-test-timeout.ts`); the owning cases record
+  their own fixes; otherwise none in this change.
+- **Owning cases:**
+  - `durable tab teardown commands > times out a hanging provider delete
+    without blocking other intents`
+    (`apps/backend/src/core/commands/state-sync.test.ts`):
+    [0460](../backend-services-and-tooling/0460-tab-teardown-hanging-delete-elapsed-bound.md) (resolved).
+  - `driven native observation baseline (step 07) > is deterministic,
+    content-free, and sharing drops reads without losing edges`
+    (`apps/backend/tests/recurring-baseline.test.ts`):
+    [0177](../native-agents-and-transcripts/0177-driven-observation-baseline-timeout.md) (resolved); fixed by `6302f96c6`.
+  - `renews an expired owner login without ordinary sessions before the
+    coordinator handoff` (`apps/backend/src/core/agent-accounts/active.test.ts`):
+    [0930](../backend-services-and-tooling/0930-coordinator-codex-login-renewal-loginless.md) (resolved).
+  - `command catalogue under load > 256 maximal inventories stay within the
+    byte budget with exact accounting and LRU eviction`
+    (`apps/backend/src/core/native-agent/command-catalogue-scale.test.ts`):
+    [0826](../native-agents-and-transcripts/0826-command-catalogue-maximal-inventories-timeout.md) (resolved); fixed by `6302f96c6`.
+  - `tab close retains conversation history > a bridge close can finish after
+    the legacy request budget`
+    (`apps/backend/src/core/commands/registry-teardown.test.ts`):
+    [0442](../backend-services-and-tooling/0442-backend-aggregate-probe-and-deadline-cluster.md) (resolved).
+  - Root assertion-diagnostics violation (first run): not a flake (a test
+    defect of the change, corrected).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

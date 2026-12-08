@@ -3,7 +3,7 @@
 Current path for the recorded account file is `apps/backend/src/core/agent-accounts/accounts.test.ts`.
 
 - **ID:** 1101
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-26
 - **Branch:** `prompt-display-bug-7b20be78777d-r1` at `fdcb5345d`, based on
   `origin/main` `ce205ad34`. The branch changes only `bridges/codex-bridge`,
@@ -141,3 +141,99 @@ links into the build worktree; removed afterwards):
 The diff-stats and registry-environments failures come and go on identical
 files under this load; the others fail on the base too. No assertion,
 deadline, skip or implementation was changed.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** the real-Git, watcher and fixture deadlines are flakes (or
+  host-load failures that also failed on `origin/main`) tracked by their
+  owning cases; the scan-cache, registry and gateway queue failures were
+  starved 5 s deadlines (Bun's default, and Playwright's default assertion
+  timeout) observed only before 2026-11-16. The profile-cleanup and
+  migrate-copy failures were deterministic on this macOS host, not flakes.
+- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
+  60 s hang watchdog (`tests/default-test-timeout.ts`) and gave the browser
+  Playwright config a 30 s assertion watchdog; none in this change for the
+  rest.
+- **Owning cases:**
+  - Nested-submodule moves, same disk and copy
+    (`apps/backend/src/core/environments/move.test.ts`):
+    [0621](../environments-and-containers/0621-environment-move-nested-submodules-aggregate-timeout.md)
+    (resolved).
+  - Failed submodule re-link (same file):
+    [0291](../environments-and-containers/0291-environment-move-submodule-aggregate-timeout.md)
+    (resolved).
+  - Restart re-link (same file):
+    [0248](../environments-and-containers/0248-move-restart-recovery-submodule-timeout.md)
+    (resolved).
+  - `rejected path commit clears the journal and preserves subsequent edits`
+    (both; now `apps/backend/src/core/environments/move.recovery.test.ts`):
+    [9822](../environments-and-containers/9822-environment-move-rejected-commit-worktree-unregistered.md)
+    (open).
+  - Cursor read failure retention (same file):
+    [0935](../environments-and-containers/0935-environment-move-cursor-read-failure-timeout.md)
+    (resolved).
+  - Rejected-commit rollback, abandoned final copy, source cleanup, nonzero
+    Git exit after rename and cleanup retries (same file):
+    [1106](../environments-and-containers/1106-environment-move-git-fixtures-under-host-load.md)
+    (resolved).
+  - `real Git through the shared owner > a tracked edit that never touches the
+    index is detected` (`apps/backend/src/core/worktrees/snapshots-git.test.ts`):
+    [0180](../environments-and-containers/0180-worktree-tracked-edit-cache-hit.md)
+    (open); linked-worktree staging and shared-ref baseline (same file):
+    [0957](../environments-and-containers/0957-worktree-index-and-shared-ref-aggregate-timeouts.md)
+    (resolved).
+  - `startWorktreeWatcher > observes a real file write`
+    (`apps/backend/tests/worktree-watcher.test.ts`):
+    [0091](../environments-and-containers/0091-startworktreewatcher-observes-a-real-file-write.md)
+    (resolved).
+  - `injects workspace artifact git excludes into local worktrees before
+    status reads` (`apps/backend/tests/commands-integration.test.ts`):
+    [0187](../environments-and-containers/0187-workspace-artifact-git-excludes-timeout.md)
+    (resolved); enabling Git scan caches (same file, 6152.58 ms): fixed by
+    `6302f96c6`.
+  - Creating a local worktree from the fetched remote base branch
+    (`apps/backend/tests/commands-registry-environments.test.ts`, 7149.64 ms):
+    [0384](../environments-and-containers/0384-environment-lifecycle-aggregate-git-lock-and-timeout.md)
+    (resolved); fixed by `6302f96c6`.
+  - Two `pruneProfiles` cases (`apps/desktop/scripts/dev/profile-cleanup.test.ts`):
+    [1100](../electron-and-desktop/1100-profile-cleanup-macos-keychain-warning.md)
+    (resolved); not a flake (deterministic macOS host dependence).
+  - `verified copy helper > a missing listing/root completion times out as
+    extract-failed` (`tests/unit/migrate-copy.test.ts`): not a flake
+    (deterministic on this host); later fixture-timeout flake tracked in
+    [10009](../environments-and-containers/10009-migrate-copy-fixture-shell-timeout.md)
+    (open).
+  - `real browser gateway exercises an authoritative local environment`
+    (`e2e/agent-testing/browser-gateway.spec.ts`):
+    [2401](../previews-annotations-and-gateway/2401-browser-smoke-terminal-history-marker.md)
+    (resolved).
+  - `capped file tree loads subtrees, retries failures and refreshes across
+    inactive views and reload` (same file):
+    [2930](../previews-annotations-and-gateway/2930-capped-file-tree-exceeds-test-budget.md)
+    (open).
+  - `review validation queues across worktrees and runs while its environment
+    is inactive` (same file, 5 s assertion): fixed by `6302f96c6`.
+  - Unnamed failures in `apps/backend/src/core/agent-accounts/accounts.test.ts`
+    and `apps/backend/src/core/public-api/public-api-projects.test.ts` (ship
+    verification, both passed alone): owning-file cases
+    [0770](../backend-services-and-tooling/0770-agent-account-login-cancel-spawn-wait.md),
+    [9850](../backend-services-and-tooling/9850-agent-account-old-result-login-wait.md)
+    and
+    [0905](../backend-services-and-tooling/0905-public-api-environment-create-replay-timeout.md)
+    (all resolved).
+  - Retarget timeout (`apps/backend/src/core/diff-stats-tracking.test.ts`):
+    [1110](../coordinator-and-multi-review/1110-diff-stats-reset-baseline-deadline.md)
+    (resolved).
+  - Alias retargeting (`apps/backend/src/core/commands/environment-worktree-location.test.ts`):
+    [1107](../environments-and-containers/1107-worktree-location-aggregate-timeouts.md)
+    (resolved).
+  - The isolated browser run reaching its 900 s suite deadline: not a test
+    failure (no case was attributed).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

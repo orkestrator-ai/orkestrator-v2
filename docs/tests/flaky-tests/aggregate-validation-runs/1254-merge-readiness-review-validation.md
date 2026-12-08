@@ -235,3 +235,78 @@ Evidence is
 under the host temporary directory. No design cleanup implementation,
 assertion, timeout or skip changed. The full default and browser commands
 remain non-green because of these recorded unrelated failures.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - Codex runtime helper refresh (`bridges/codex-bridge/src/runtime-env.test.ts`):
+    [0093](../agent-bridges/0093-runtime-environment-refresh-sources-configured-r.md)
+    (open).
+  - Codex catalogue settling read
+    (`bridges/codex-bridge/src/commands/codex-command-catalogue.test.ts`):
+    [9889](../agent-bridges/9889-codex-command-catalogue-stale-race.md) and
+    [0800](../agent-bridges/0800-codex-command-catalogue-armed-delay-race.md)
+    (resolved). The case's "0791" for this race names an unrelated
+    annotation case.
+  - Shared observations fixture
+    (`apps/backend/src/core/native-agent/service-reconciliation.test.ts`):
+    [0672](../native-agents-and-transcripts/0672-shared-observation-http-aggregate-miss.md)
+    (resolved).
+  - Public API restart case (`apps/backend/src/core/public-api/test-support.test.ts`):
+    [1240](../backend-services-and-tooling/1240-public-api-harness-tracking-timeouts.md)
+    and [1245](../backend-services-and-tooling/1245-public-api-test-support-harness-timeout-under-load.md)
+    (resolved).
+  - `escalates SIGTERM to SIGKILL after the grace period`
+    (`apps/backend/tests/standalone-ready.test.ts`):
+    [0491](../backend-services-and-tooling/0491-standalone-ready-sigkill-escalation-aggregate.md)
+    (resolved).
+  - Disk-report isolated checkout (`tests/unit/disk-report.test.ts`):
+    [0259](../environments-and-containers/0259-disk-report-aggregate-timeout.md)
+    (resolved).
+  - Claude runtime preference retention
+    [1221](../agent-bridges/1221-claude-resumed-root-preferences-retention.md)
+    (resolved); fsmonitor deadlines
+    [1253](../environments-and-containers/1253-git-fsmonitor-scan-aggregate-timeouts.md)
+    (open).
+  - Component browser: `ClaudeInteractions.spec.ts` paused question
+    [0252](../native-agents-and-transcripts/0252-claude-paused-question-route-disposal.md),
+    `DataSavingGateway.spec.ts`
+    [1310](../previews-annotations-and-gateway/1310-data-saving-gateway-browser-timeout.md)
+    (open), `DesignCanvas.spec.ts` edit/isolation/reload
+    [0174](../design-canvas-and-artifacts/0174-design-canvas-parallel-browser-timeout.md),
+    `NativeHeldSend.spec.ts` device code
+    [0382](../web-ui/0382-component-browser-parallel-load.md) (open),
+    `PaneBreakpoint.spec.ts` moveBefore cases
+    [0342](../web-ui/0342-pane-breakpoint-terminal-startup.md) and
+    [0351](../web-ui/0351-pane-breakpoint-parallel-startup.md) (open),
+    `KeyboardShortcuts.spec.ts` mobile Meta+I
+    [1902](../web-ui/1902-assigned-composer-shortcut-startup.md),
+    `PipelineFlow`
+    [1121](../coordinator-and-multi-review/1121-pipeline-flow-rehydrate-load-timeout.md),
+    `StreamingTranscript`
+    [0767](../native-agents-and-transcripts/0767-streaming-find-convergence-aggregate-timeout.md),
+    `ToolGroupFold` [1012](../web-ui/1012-live-tool-fold-threshold-gap.md),
+    [0747](../web-ui/0747-tool-group-overflow-follow.md) (open) and
+    [0793](../web-ui/0793-live-tool-group-overscan.md) (open); the others
+    resolved.
+  - Design browser-profile cleanup (`apps/backend/src/core/design/browser-profiles.test.ts`):
+    [1314](../design-canvas-and-artifacts/1314-design-profile-ledger-cleanup-race.md)
+    (resolved).
+  - Not a flake: the `AgentLaunchDialog.spec.ts` native branch selection
+    (fails alone; persistent limitation), the Docker scenario suite (image
+    unavailable, profile offline), and the scheduler Settings-switch fixture
+    defect fixed in `150886d88`.
+- **Still uncovered:**
+  - `uses dispatch time for reply timeout and resets attempt time on retry`
+    (`apps/backend/src/core/features/planning.test.ts`) - last observed
+    2026-10-28, `failed` instead of `running` at 222.85 ms; passed alone
+    (9.6 s); no owning case.
+- **Tried:** searched every group index for the test name and owning file;
+  reran it alone on `922113751` with
+  `NODE_ENV=test mise run test:files -- apps/backend/src/core/features/planning.test.ts`:
+  44 pass, 0 fail (1.53 s).
+- **Needed:** an owning case for the feature-planning test in its owning
+  group, with an isolated rerun, or a recurrence.

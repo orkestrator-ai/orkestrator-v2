@@ -101,3 +101,67 @@ Evidence remains in the private host temporary directories
 and `orkestrator-test-run.be8qTT` (browser). Browser traces are under
 `output/playwright/test-results/`; CLI manifests are under
 `output/cli-scenarios/`. These generated artifacts are not committed.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `resource exclusion, queue bounds, cancellation and frozen budgets`
+    (`tests/unit/host-test-scheduler.test.ts`, 6,551.39 ms), `matches the
+    quadratic reference exactly…` (`packages/protocol/src/node/transcript-budget.test.ts`,
+    6,078.56 ms) and the two `AgentNativeTab.test.tsx` cases (legacy workflow
+    dataset fallback, pending-device-login rehydration; 5,752.99 and
+    5,645.34 ms; `apps/web/src/components/native-agent/AgentNativeTab.test.tsx`):
+    fixed by `6302f96c6` (#2306). Each was a 5 s default deadline on
+    2026-10-25 with no explicit budget on that test; a raised budget is
+    weaker evidence than a reproduced fix.
+  - `long transcript fixture` (`apps/web/src/components/chat/rich-transcript.long-fixture.test.tsx`):
+    [0627](../native-agents-and-transcripts/0627-long-transcript-fixture-aggregate-timeout.md)
+    (open).
+  - Mermaid SVG boundary `render_timeout`
+    (`apps/backend/src/core/transcript-artifacts/mermaid-render.test.ts`):
+    [0879](../design-canvas-and-artifacts/0879-mermaid-limits-render-deadline-on-ci.md)
+    and [0841](../design-canvas-and-artifacts/0841-mermaid-boundary-render-deadline-under-load.md)
+    (resolved).
+  - OpenCode research-server registration:
+    [0785](../coordinator-and-multi-review/0785-opencode-research-server-registration-timeout.md)
+    (resolved; file deleted in `c7538c7a9`).
+  - Claude coordinator sandbox fixtures
+    (`bridges/claude-bridge/src/conformance-coordinator-sandbox-live.test.ts`):
+    [1165](../agent-bridges/1165-claude-live-cli-qualification-aggregate-timeouts.md)
+    and [1125](../agent-bridges/1125-claude-offline-cli-qualification-deadlines.md)
+    (resolved).
+  - Codex escalation restart count
+    (`bridges/codex-bridge/src/app-server-runtime-lifecycle.test.ts`):
+    [0214](../agent-bridges/0214-codex-escalation-restart-backstop-timing.md)
+    (resolved).
+  - CLI `local-lifecycle` scenario at `stale config set`:
+    [1007](../backend-services-and-tooling/1007-cli-local-lifecycle-backend-stop-null.md)
+    and [10092](../backend-services-and-tooling/10092-cli-isolated-backend-unbounded-start-stop.md)
+    (open; same scenario).
+  - zsh completion (`packages/cli/tests/command-surface.test.ts`): not a
+    flake (`zsh` was absent from PATH on the host).
+- **Still uncovered:**
+  - Forward-search performance assertion (`packages/protocol/src/schedule-time.test.ts`) -
+    last observed 2026-10-25, 2,609.55 ms against a fixed `< 2_000` ms
+    wall-clock bound that is unchanged at HEAD; no owning case.
+  - Streaming-input/background-process compatibility
+    (`bridges/claude-bridge/src/sdk-compatibility.test.ts`) - last observed
+    2026-10-25, symptom not recorded, not rerun; no owning case.
+  - Session-without-plan-or-client-key metadata case
+    (`bridges/claude-bridge/src/services/session-manager-lifecycle.test.ts`) -
+    last observed 2026-10-25, symptom not recorded, not rerun; no owning case.
+  - Ten component-browser failures and six interrupted cases (blank pages,
+    `net::ERR_NETWORK_CHANGED` loading local Vite modules) and the undiagnosed
+    Settings worker exit - last observed 2026-10-25, tests not named; the
+    two owners rerun (`AgentAccountStatus.spec.ts`, `AddProjectDialog.spec.ts`)
+    passed; no owning case.
+- **Tried:** searched every group index for each test and owning file;
+  confirmed the schedule-time bound at HEAD with `grep`; no rerun.
+- **Needed:** an owning case in backend-services-and-tooling for the
+  schedule-time wall-clock bound (a deterministic measure instead of
+  `performance.now()` would close it), owning cases in agent-bridges for the
+  two Claude bridge failures with isolated reruns, and a lead decision on the
+  unnamed browser-infrastructure failures.

@@ -1,7 +1,7 @@
 # Stale local preview worker (todo 0385) branch validation
 
 - **ID:** 1285
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-28
 - **Command:** `mise run test`, on the todo 0385 branch (one commit on
   `6a6009a09`, which was also `origin/main` at the time).
@@ -24,3 +24,34 @@ protocol status field, the preview worker prepare card and `build.sh`. None of
 these owners import them, and no assertion, wait, timeout or skip in them was
 changed. The two web owners fail the same way on clean `main` under this load,
 so they are not attributed to the branch.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: covered by
+owning-group cases.
+
+- **Root cause:** each failure is a flake (or, for the two web owners, a
+  failure that also reproduced alone on clean `main` under load) already
+  tracked by its owning case.
+- **Fix:** none in this change.
+- **Owning cases:**
+  - `concurrent cancels for one claim > repeat cancels of an accepted run
+    share one abort` (`bridges/pi-bridge/src/prompt-cancel-preflight.test.ts`):
+    [1002](../agent-bridges/1002-pi-repeat-cancels-share-one-abort.md)
+    (resolved).
+  - `hook writers serialize counters and retain a completed turn without any
+    config` (`apps/backend/tests/claude-state-signal-integration.test.ts`):
+    [1102](../native-agents-and-transcripts/1102-claude-hook-concurrent-counter-snapshot.md)
+    (resolved).
+  - `AgentNativeTab commands > typing after the sigil filters a maximal list
+    without fetching, refreshing or scanning`
+    (`apps/web/src/components/native-agent/AgentNativeTab.commands.test.tsx`):
+    [0722](../native-agents-and-transcripts/0722-native-command-filter-projection-read.md)
+    (resolved).
+  - `root-change approval handles over-limit and still permits rejection`
+    (`apps/web/src/components/federation/node-action-requests.test.tsx`):
+    [2402](../web-ui/2402-root-change-approval-over-limit.md) (resolved).
+- **Reproduced:** no - sweep closure from the recorded evidence.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

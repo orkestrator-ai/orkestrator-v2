@@ -158,3 +158,52 @@ backend seed-file code, `docker/workspace-setup.sh`, tests and docs; neither
 owner imports a changed file. `mise run flaky:recurrence -- 9999 --base
 f53768371` answered open. No assertion, timeout or skip changed. Evidence:
 `orkestrator-test-run.vonYRa` under the host temporary directory.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `agent mail store size benchmark > rejects malformed, empty, missing and
+    nonpositive sizes` and `… > rejects exhaustion including the warm-up
+    sample before measuring` (`apps/backend/tests/agent-mail-store-size-bench.test.ts`):
+    fixed by `6302f96c6` (#2306; every observation, 2026-11-13 to
+    2026-11-15, was `this test timed out after 5000ms` on Bun's default).
+  - `apps/web/src/components/terminal/TerminalContainer.notes.test.tsx`
+    (non-green alone in the macOS merge validation, test not named):
+    owning-file case [10000](../web-ui/10000-terminal-notes-tab-appearance.md)
+    (resolved).
+- **Still uncovered:**
+  - `a remote workspace opens Docker in parent Settings and every action
+    targets its selected host` (`apps/web/src/components/settings/SettingsPage.test.tsx`)
+    - last observed 2026-11-13, failed after 1,277 ms (not a deadline); no
+    owning case.
+  - `counting link > a reset drops what is queued for the connection and
+    counts it as dropped` (`e2e/agent-testing/remote-bandwidth-meter.test.ts`)
+    - last observed 2026-11-13, `droppedBytes` 0 at `:397`; no owning case.
+  - `AgentNativeTab > capability-driven parity > passes the complete composer
+    control set when resuming`
+    (`apps/web/src/components/native-agent/AgentNativeTab.parity.test.tsx`)
+    - last observed 2026-11-15, `Earlier work` absent after 116 ms; no owning
+    case.
+  - `documented Vite 7/plugin-react 5 config gates emitted paths`
+    (`apps/desktop/tests/source-hint-emitter-vite.integration.test.ts`) - last
+    observed 2026-11-15, child exited 143 after 25,031 ms (the test's own
+    deadline, not the default); no owning case.
+  - An unnamed failure in `apps/backend/src/core/diff-baseline.test.ts` - last
+    observed 2026-11-15, non-green alone (six pass, one fail, one error); no
+    owning case.
+- **Tried:** searched every group index for each owning file and test name;
+  only 10000 matched. Reran on `922113751`, each alone:
+  `NODE_ENV=test mise run test:files -- ./apps/web/src/components/settings/SettingsPage.test.tsx`
+  (9 pass, 0 fail),
+  `NODE_ENV=test mise run test:files -- ./e2e/agent-testing/remote-bandwidth-meter.test.ts`
+  (27 pass, 0 fail) and
+  `NODE_ENV=test mise run test:files -- ./apps/web/src/components/native-agent/AgentNativeTab.parity.test.tsx`
+  (150 pass, 0 fail).
+- **Needed:** owning cases in web-ui (SettingsPage), previews-annotations-and-gateway
+  or backend-services-and-tooling (bandwidth meter),
+  native-agents-and-transcripts (AgentNativeTab parity),
+  electron-and-desktop (Vite source-hint emitter) and the diff-baseline owner's
+  group, each with an isolated rerun, or fixes; this case can then close.

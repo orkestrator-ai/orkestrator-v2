@@ -323,3 +323,70 @@ timeout changed.
 ## Recurrence — 2026-11-13 (snapshot head recovery review)
 
 Observed on `mise run test:logged -- --name browser-rerun -- mise run test:browser` (rerun of review preparation's incomplete browser command) at `8f5280090`, branch `snapshot-head-recovery-8d306f0af39d-r1`, base `17d28238c098b4443d1289df5c4ed75e7cc2802e`. The branch changes backend transcript projection, one backend test and docs, plus a comment in `e2e/agent-testing/conditional-reads-live.spec.ts`; it changes no `apps/web` or component-spec code. The run reached case 1,780 of 1,884 before the 1,800 s group deadline (load average 37 to 44) with three failures. The three owners were then rerun together with one worker: `mise run test:logged -- --name browser-three-owners -- bun scripts/loopback-network.ts -- bunx playwright test --config e2e/playwright.config.ts e2e/ClaudeInteractions.spec.ts e2e/CoordinatorActions.spec.ts e2e/ToolGroupFold.spec.ts --workers=1` (82 passed, 1 failed, 1 skipped; 7.5 min). `mise run flaky:recurrence -- 9924 --base 17d28238c0` answered "open. Record the failure as a recurrence". mobile-chromium `e2e/CoordinatorActions.spec.ts:445` (`the wide choice persists across reload, other windows and narrow resizes`) timed out in `page.goto("/coordinator-actions")` for the second page at line 460; desktop passed. The complete unchanged owner passed in both projects in the one-worker rerun. No assertion or timeout changed.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - The component browser failures of 2026-11-10 to 2026-11-13, mostly 30 s
+    `page.goto`, `page.reload` and test deadlines (the component suite's then
+    default) across the named owners: fixed by `6302f96c6` (component test
+    budget 120 s, assertion watchdog 30 s). Owners with their own cases:
+    `SidebarDrag` [5361](../web-ui/5361-sidebar-drag-timeouts-under-load.md)
+    (resolved); `StreamingTranscript` find predicate
+    [0767](../native-agents-and-transcripts/0767-streaming-find-convergence-aggregate-timeout.md)
+    (resolved); `DataSavingGateway` 60 s cleanup
+    [1310](../previews-annotations-and-gateway/1310-data-saving-gateway-browser-timeout.md)
+    (open); `TerminalCornerToolbar`
+    [0237](../web-ui/0237-terminal-toolbar-reload-duplicate-ready.md) (open);
+    `TranscriptPaging`
+    [0483](../native-agents-and-transcripts/0483-transcript-paging-prepend-index-timing.md)
+    (resolved); `CoordinatorPaneTree` and `FloatingNotices`
+    [7150](../coordinator-and-multi-review/7150-coordinator-browser-navigation-timeouts.md)
+    (open); `GitHubCliSetup`
+    [9947](../environments-and-containers/9947-github-cli-setup-poll-alert-under-load.md)
+    (open); `GlobalSettings` and the other undetermined owners
+    [0382](../web-ui/0382-component-browser-parallel-load.md) (open).
+  - `reduced motion shows and hides without a transition in both modes`
+    (`e2e/CoordinatorActions.spec.ts`, 5 s assertion):
+    [9920](../web-ui/9920-coordinator-actions-focus-after-resize.md)
+    (resolved). The later `CoordinatorActions` `page.goto` deadlines (lines
+    368 and 445, 2026-11-11 and 2026-11-13) were the 30 s default: fixed by
+    `6302f96c6`.
+  - Claude paused-question route disposal:
+    [0252](../native-agents-and-transcripts/0252-claude-paused-question-route-disposal.md)
+    (resolved).
+  - Workspace reruns of 2026-11-10 at Bun's 5 s default: credential helper
+    (`apps/backend/tests/commands-container-exec.test.ts`), shared-skills
+    relay and linked-skill imports, `diff-baseline`, `zsh bashcompinit`
+    (`packages/cli/tests/command-surface.test.ts`) and `hook writers serialize
+    counters…` ([1102](../native-agents-and-transcripts/1102-claude-hook-concurrent-counter-snapshot.md),
+    resolved): fixed by `6302f96c6`.
+  - Readiness probe clipping and renewed wait
+    (`apps/backend/tests/container-readiness.test.ts`):
+    [0230](../environments-and-containers/0230-container-readiness-aggregate-timeouts.md)
+    and
+    [1461](../environments-and-containers/1461-container-readiness-early-probe-count.md)
+    (resolved).
+  - Portable stamps no-output watchdog and booting cases
+    (`apps/backend/tests/portable-inputs-stamps.test.ts`):
+    [5561](../environments-and-containers/5561-portable-input-stamps-spawn-latency-deadline.md)
+    (environmental).
+  - `bounded test diagnostics > never passes a DOM-producing query result
+    directly to toBeNull`: not a flake (a branch test defect, fixed).
+- **Still uncovered:**
+  - `LoopbackListenerOwnership on this host > attributes a real 127.0.0.1
+    listener and refuses another environment` and the other real-listener
+    test (`apps/backend/src/core/previews/listener-ownership.test.ts`) - last
+    observed 2026-11-10 here (2026-11-17 in case 4843), `unchecked` from the
+    checker's 2 s `lsof` deadline, failing alone at that load; no owning case
+    outside this group (see case 4843).
+- **Tried:** searched every group index for `listener-ownership` and each
+  named browser owner. Reran
+  `mise run test:files -- apps/backend/src/core/previews/listener-ownership.test.ts`
+  alone on `922113751`: 25 pass, 0 fail (0.3 s).
+- **Needed:** an owning case for the listener checker's `lsof` deadline in
+  previews-annotations-and-gateway (shared with case 4843), with an isolated
+  rerun under load or a fix.

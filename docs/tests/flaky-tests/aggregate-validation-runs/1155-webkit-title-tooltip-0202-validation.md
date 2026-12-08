@@ -1,7 +1,7 @@
 # WebKit title tooltip (todo 0202) branch validation
 
 - **ID:** 1155
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-27
 - **Branch:** `todo-0202-webkit-title-tooltip-tap-ed0f7c01042b`, based on
   `origin/main` `863b57821`. The branch changes only
@@ -91,3 +91,75 @@ Starting head: `d5f1d65d5`. The review adds CI wiring and a fixture click-throug
 Compressed logs beneath the host temporary directory: component run `orkestrator-test-run.DTrkVE`, root/workspace groups `orkestrator-test-run.bJSskQ`, gateway owner `orkestrator-test-run.4Gpi2e`, firewall owner `orkestrator-test-run.vAmrps`, migration owner `orkestrator-test-run.oPNDVh`, disk-report owner `orkestrator-test-run.69pULu`, profile-cleanup owner `orkestrator-test-run.RIYEQs`, validation-worker owner `orkestrator-test-run.mZWUOD`, and native branch owner `orkestrator-test-run.w828s4`. Sanitized application evidence is under `output/agent-testing/<profile>/browser/`; the oversized trace was rejected rather than retained unsanitized.
 
 No assertion, timeout, skip, or unrelated implementation was changed to mask these results. Static checks, the focused unit owner, and both Chromium and WebKit mobile-shell qualification passed.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** the case's own conclusion stands: every non-browser
+  failure in the first run, the firewall-policy owner and the native branch
+  picker reproduce alone and on `origin/main`, so they are macOS-host
+  failures, not flakes. The intermittent failures are flakes already tracked
+  by their owning cases, plus one starved 5 s default deadline in the CLI
+  fix-command owner.
+- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
+  60 s hang watchdog (`tests/default-test-timeout.ts`).
+- **Owning cases:**
+  - Four `staged input relay` cases (`apps/backend/tests/staged-input-relay.test.ts`):
+    not a flake (deterministic on the host and on `origin/main`).
+  - Two `pinned image identity` cases (`apps/backend/tests/docker-image.test.ts`):
+    not a flake (deterministic on the host and on `origin/main`).
+  - Two `pruneProfiles` cases (`apps/desktop/scripts/dev/profile-cleanup.test.ts`):
+    [1100](../electron-and-desktop/1100-profile-cleanup-macos-keychain-warning.md)
+    (resolved; macOS-only, deterministic).
+  - `verified copy helper > a missing listing/root completion times out as
+    extract-failed` (`tests/unit/migrate-copy.test.ts`): not a flake
+    (deterministic on the host and on `origin/main`).
+  - `the root entrypoint runs the firewall itself and records the outcome
+    per mode` and the other five-second firewall cases
+    (`tests/unit/firewall-policy.test.ts`):
+    [0983](../environments-and-containers/0983-firewall-root-entrypoint-shell-timeout.md),
+    [0632](../environments-and-containers/0632-firewall-policy-probe-budget.md)
+    (resolved); they also failed alone, so this run's failures are not
+    flakes.
+  - `selects a native branch suggestion with the keyboard and confirms`
+    (`e2e/AgentLaunchDialog.spec.ts`): not a flake (deterministic; needs a
+    graphical Chrome channel).
+  - `a waiting group that fits its cap follows appended calls as it starts
+    overflowing` (`e2e/ToolGroupFold.spec.ts`):
+    [0747](../web-ui/0747-tool-group-overflow-follow.md) (open).
+  - `live child suppresses parent SIGINT, receives termination signals, and
+    releases listeners` (`packages/cli/tests/fix-command.test.ts`): fixed by
+    `6302f96c6` (5024.32 ms against the 5 s default, no explicit budget,
+    2026-10-27); same file as
+    [1008](../backend-services-and-tooling/1008-cli-fix-command-worker-sigkill.md)
+    (open).
+  - Desktop small-wheel follow (`e2e/VirtuosoFollow.spec.ts`):
+    [0153](../native-agents-and-transcripts/0153-virtuoso-follow-parallel-scroll-release.md)
+    (open).
+  - Terminal resize (`apps/backend/src/core/pty.test.ts`):
+    [0481](../backend-services-and-tooling/0481-pty-resize-before-stty.md)
+    (resolved).
+  - Desktop Cursor session replacement, close/resume and full steer history
+    (`e2e/CloseRetention.spec.ts`):
+    [0963](../web-ui/0963-close-retention-cursor-cases-under-load.md)
+    (resolved).
+  - Disk report five-second deadline (`tests/unit/disk-report.test.ts`):
+    [0259](../environments-and-containers/0259-disk-report-aggregate-timeout.md)
+    (resolved).
+  - `cooperative parallel groups do not multiply queue or execution
+    deadlines` (`apps/backend/src/core/review-validation-worker.test.ts`):
+    [0227](../coordinator-and-multi-review/0227-validation-cooperative-groups-incomplete.md)
+    (resolved).
+  - Capped file tree and narrow maintenance
+    (`e2e/agent-testing/browser-gateway.spec.ts`):
+    [0494](../previews-annotations-and-gateway/0494-gateway-picker-diff-and-fixture-visibility.md)
+    (open).
+  - Trace above the 16 MiB sanitization bound: not a flake (artifact size
+    bound, not a test assertion).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

@@ -1,7 +1,7 @@
 # Coordinator worker surfaces (todo 0142) branch validation
 
 - **ID:** 1200
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-27
 - **Branch:** `todo-0142-coordinator-product-surfaces-1d2b5f278d51` at
   `1d08f0e01`, based on `origin/main` `863b57821`. The branch changes
@@ -123,3 +123,109 @@ for native prompts and new coordinator delegations, so a retained tab cannot
 start fresh work while reconciliation still owns its teardown intent. The
 close/coordinator regression run passed (16.9 s), followed by all 30 native
 agent service test files (11.8 s) and another complete `mise run check` (5.0 s).
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** the backend, protocol and CLI failures were five- or
+  six-second deadlines of Bun's 5 s default budget on a host at load 58-290
+  (2026-10-27); the owners the case does not name a test for set no explicit
+  budget at `863b57821`. Every named failure is tracked by its owning case.
+  The migrate-copy, profile-cleanup, docker-image and staged-input-relay
+  failures were deterministic on this macOS host and on `origin/main`, not
+  flakes.
+- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
+  60 s hang watchdog (`tests/default-test-timeout.ts`).
+- **Owning cases:**
+  - Environment move and move-recovery deadlines
+    (`apps/backend/src/core/environments/move.test.ts`):
+    [1106](../environments-and-containers/1106-environment-move-git-fixtures-under-host-load.md)
+    (resolved).
+  - Coordinator-service Git status cases
+    (`apps/backend/src/core/coordinator/service.test.ts`):
+    [0945](../coordinator-and-multi-review/0945-coordinator-dirty-submodule-switch-timeout.md)
+    (resolved) and
+    [0461](../coordinator-and-multi-review/0461-coordinator-fetch-remotes-submodule-timeout.md)
+    (resolved).
+  - Worktree location and alias deadlines
+    (`apps/backend/src/core/commands/environment-worktree-location.test.ts`):
+    [1107](../environments-and-containers/1107-worktree-location-aggregate-timeouts.md)
+    (resolved).
+  - Terminal history deadline (`apps/backend/src/core/terminal-history.test.ts`):
+    [0213](../backend-services-and-tooling/0213-terminal-history-aggregate-timeout.md)
+    (resolved) and
+    [0954](../backend-services-and-tooling/0954-terminal-history-paging-aggregate-timeout.md)
+    (resolved).
+  - Change-tracking review-regression deadlines
+    (`apps/backend/src/core/change-tracking/review-regressions.test.ts`):
+    [0512](../coordinator-and-multi-review/0512-change-tracking-deadline-wall-clock.md)
+    (resolved).
+  - Review-validation worker deadline
+    (`apps/backend/src/core/review-validation-worker.test.ts`, split into
+    `apps/backend/src/core/review/validation-worker.*.test.ts` in
+    `dc90609bf`): fixed by `6302f96c6`.
+  - Agent-accounts containers deadline
+    (`apps/backend/src/core/agent-accounts-containers.test.ts`, now
+    `apps/backend/src/core/agent-accounts/containers.test.ts`): fixed by
+    `6302f96c6`.
+  - Leaf-node MCP list deadline (`apps/backend/src/core/control-mcp/leaf-nodes.test.ts`):
+    [9900](../backend-services-and-tooling/9900-control-mcp-pagination-fixture-commits.md)
+    (resolved).
+  - Storage writer-guard deadline (`apps/backend/src/core/storage/writer-guards.test.ts`):
+    [1309](../backend-services-and-tooling/1309-storage-writer-guard-raw-scan-timeout.md)
+    (resolved); also fixed by `6302f96c6`.
+  - Fork, worktree creation, diff-statistics and watcher deadlines in the
+    affected-test run: [1105](../environments-and-containers/1105-environment-fork-source-commit-timeout.md),
+    [0188](../environments-and-containers/0188-environment-worktree-aggregate-timeouts.md),
+    [0962](../coordinator-and-multi-review/0962-diff-stats-in-flight-baseline-aggregate-timeout.md),
+    [1110](../coordinator-and-multi-review/1110-diff-stats-reset-baseline-deadline.md)
+    and [0091](../environments-and-containers/0091-startworktreewatcher-observes-a-real-file-write.md)
+    (all resolved).
+  - `opencode-host-start.test.ts` and `native-agent-service-activity-batch.test.ts`
+    fast failures (`apps/backend/src/core/`):
+    [0723](../backend-services-and-tooling/0723-opencode-host-shutdown-retry-race.md),
+    [1000](../backend-services-and-tooling/1000-opencode-host-start-concurrent-launch.md)
+    and [0247](../native-agents-and-transcripts/0247-activity-batch-sweep-no-requests.md)
+    (all resolved).
+  - `native shell completion execution > fish parses collisions …`
+    (`packages/cli/tests/command-surface.test.ts`):
+    [0955](../backend-services-and-tooling/0955-cli-fish-completion-aggregate-timeout.md)
+    (resolved).
+  - `AgentNativeTab commands > typing after the sigil filters a maximal list…`
+    (`apps/web/src/components/native-agent/AgentNativeTab.commands.test.tsx`):
+    [0722](../native-agents-and-transcripts/0722-native-command-filter-projection-read.md)
+    (resolved).
+  - `long transcript fixture > … 20 scroll/expand cycles`
+    (`apps/web/src/components/chat/rich-transcript.long-fixture.test.tsx`):
+    [0627](../native-agents-and-transcripts/0627-long-transcript-fixture-aggregate-timeout.md)
+    (open).
+  - `WorkspaceChangeProbe > stops measuring a repository whose snapshots are
+    repeatedly slow` (`packages/protocol/src/node/workspace-change-probe.test.ts`,
+    5.2 s): [0256](../backend-services-and-tooling/0256-workspace-change-probe-aggregate-timeout.md)
+    (resolved); also fixed by `6302f96c6`.
+  - Claude coordinator sandbox cases
+    (`bridges/claude-bridge/src/conformance-coordinator-sandbox-live.test.ts`):
+    [1165](../agent-bridges/1165-claude-live-cli-qualification-aggregate-timeouts.md)
+    (resolved) and
+    [1125](../agent-bridges/1125-claude-offline-cli-qualification-deadlines.md)
+    (resolved).
+  - `Claude CLI execution policy qualification > network`
+    (`bridges/claude-bridge/src/conformance-execution-policy-live.test.ts`):
+    [1201](../agent-bridges/1201-claude-execution-policy-network-timeout.md)
+    (resolved).
+  - Two `pruneProfiles` cases (`apps/desktop/scripts/dev/profile-cleanup.test.ts`):
+    [1100](../electron-and-desktop/1100-profile-cleanup-macos-keychain-warning.md)
+    (resolved; deterministic on macOS, not a flake).
+  - Two `verified copy helper` cases (`tests/unit/migrate-copy.test.ts`),
+    two `pinned image identity` cases (`apps/backend/tests/docker-image.test.ts`)
+    and four `staged input relay` cases (`apps/backend/tests/staged-input-relay.test.ts`):
+    not a flake (failed alone and on `origin/main`; recorded as deterministic
+    `main` failures in [1140](1140-direct-history-cursors-0232-validation.md),
+    environmental).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

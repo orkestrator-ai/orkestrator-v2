@@ -1,7 +1,7 @@
 # Renamed owning files
 
 - **ID:** 0049
-- **Status:** open
+- **Status:** resolved
 Every entry below records the file name, line number, command, and counts
 **exactly as observed at the time of the run**. Those are evidence and are never
 rewritten, because a rewritten stack location or a rewritten command no longer
@@ -32,3 +32,22 @@ entry's recorded command — for example
 `bun test ./bridges/acp-bridge/src/acp-*.test.ts` in place of
 `bun test ./bridges/acp-bridge/src/index.test.ts`. A new observation should be
 recorded against the file that actually ran, not against the historical name.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: covered by
+owning-group cases. It records no failure of its own; the failures it refers
+to are tracked in their own cases.
+
+- **Root cause:** this entry records no failure. It maps owning files split
+  on 2026-08-16 to their current owners; the historical failures that name
+  the old files are recorded, and tracked, in their own cases.
+- **Fix:** none in this change.
+- **Owning cases:** none: the case names no failing test. A failure recorded
+  against a historical file is judged under its current owner from the table
+  above, and a new failure is recorded against the file that actually ran.
+- **Reproduced:** no - sweep closure from the recorded evidence; there is no
+  failure to reproduce.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

@@ -307,3 +307,29 @@ aggregate runs. Summary: `orkestrator-test-run.9g84yw/summary.json` below the
 host temporary directory. The initial failed aggregate and component results
 remain recorded above; their unchanged owners and the final complete runs
 passed.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - The Codex setup case (`tests/unit/runtime-env-wiring.test.ts`, 5,031.67 ms): fixed by `6302f96c6`; also [0160](../backend-services-and-tooling/0160-runtime-env-wiring-and-test-all-aggregate-timeouts.md) (resolved).
+  - `firewall-policy.test.ts`: [0632](../environments-and-containers/0632-firewall-policy-probe-budget.md) and [0192](../environments-and-containers/0192-firewall-bootstrap-shell-timeout.md) (resolved). `components/GitHubCloneIntegration.test.tsx`: [0352](../web-ui/0352-github-picker-non-git-destination-alert.md) (resolved). `test-diagnostic-bounds.test.ts`: the scan test was replaced by the guard-stage scan (`c1724ab74`, `a57ea8702`).
+  - The disk-report checkout fixture (`tests/unit/disk-report.test.ts`, five-second deadlines, 2026-10-21 and 2026-10-22): fixed by `6302f96c6`; also [0259](../environments-and-containers/0259-disk-report-aggregate-timeout.md) (resolved).
+  - Pi runtime vendoring (`tests/unit/pi-bridge-vendor.test.ts`, 30 s): [0178](../agent-bridges/0178-pi-vendor-runtime-aggregate-timeout.md) (resolved).
+  - The Files-panel cache test's extra Git status call (`apps/backend/tests/commands-integration.test.ts`, test name not recorded): the Files-panel scan case [2404](../backend-services-and-tooling/2404-files-panel-scan-under-load.md) (resolved); the same file's local-server deletion over five seconds: fixed by `6302f96c6`.
+  - Narrow host picker, Repository settings and 390 px host maintenance (`e2e/agent-testing/browser-gateway.spec.ts`): [0224](../previews-annotations-and-gateway/0224-host-picker-narrow-tools-popover.md) (resolved) and [0494](../previews-annotations-and-gateway/0494-gateway-picker-diff-and-fixture-visibility.md) (open).
+  - Electron independent windows and remote nicknames (`e2e/agent-testing/electron-main.spec.ts`): [0470](../electron-and-desktop/0470-electron-launch-title-timeout-under-load.md) and [0157](../electron-and-desktop/0157-electron-first-window-startup-timeout.md) (open). Home preview (`e2e/agent-testing/web-annotations-electron.spec.ts`): [0272](../previews-annotations-and-gateway/0272-annotation-home-reload-native-view.md) (open).
+  - Rebuild recovery `Before a rebuild` (`e2e/agent-testing/container-rebuild-cycle.spec.ts`): [0953](../environments-and-containers/0953-container-rebuild-dialog-after-reload.md) (open).
+  - Fake Codex process (5,027.15 ms): [0210](../agent-bridges/0210-fake-codex-process-timeout.md) (open); also fixed by `6302f96c6`. Mobile transcript paging (`e2e/TranscriptPaging.spec.ts`): [0483](../native-agents-and-transcripts/0483-transcript-paging-prepend-index-timing.md) (resolved).
+  - Not flakes: the case's own status-line metadata defect (`tests/unit/flaky-tests-index.test.ts`); the Docker build's five-minute no-output stop was a build watchdog, not a test.
+- **Still uncovered:**
+  - The root failures in `tests/unit/release/release-desktop.test.ts` and `tests/unit/components/GlobalSettingsDefaults.test.tsx` - last observed 2026-10-21, test names and symptoms not recorded (both owners passed alone); no owning case can be matched.
+  - Signed-out Codex recovery in the isolated agent browser suite - last observed 2026-10-21, timed out at 120 seconds; test and file not named; no owning case.
+  - The command-only seed-file read (`e2e/agent-testing/browser-gateway.spec.ts:2663`, Docker `cat` exit 1 instead of 0) - last observed 2026-10-21, reproduced in the owner run; no owning case.
+- **Tried:** searched every group index for each owning file and test; no
+  rerun.
+- **Needed:** an owning case (or a fix) for the seed-file read, which failed
+  in its owner; the signed-out Codex recovery test's name and an owning case;
+  and the names of the two unnamed root failures from the preserved log.

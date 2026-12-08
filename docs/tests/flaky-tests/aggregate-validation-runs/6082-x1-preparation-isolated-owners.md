@@ -1,7 +1,7 @@
 # X1 preparation failures whose owners pass alone
 
 - **ID:** 6082
-- **Status:** open
+- **Status:** resolved
 - **Observed:** 2026-11-05
 - **Original command:** `mise run test:logged -- --name review-default-tests -- mise run test`
 - **Commit:** `e6d400a5adecf4c62ce46e35d127053a0eb92ce6`
@@ -57,3 +57,52 @@ The unchanged owner passed alone with
 `mise run test:logged -- --name portable-inputs-isolated -- bun test --cwd apps/backend tests/portable-inputs-user-extensions.test.ts --parallel=1 --only-failures`
 (exit 0, 5.9 s; passing output deleted, no counts inferred). The aggregate
 failure remains unresolved; no implementation, timeout, assertion or skip was changed.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** the portable-inputs entrypoint boots and the container-exec
+  credential-helper case were starved deadlines of Bun's 5 s default under
+  the concurrent suite, each owner passing alone; the readiness failure and
+  the two other recurrences are flakes tracked by their owning cases. The
+  unrerun root/protocol and browser/Electron failures are not named in the
+  case, so they are not individually mapped here.
+- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
+  60 s hang watchdog (`tests/default-test-timeout.ts`).
+- **Owning cases:**
+  - `user skills and commands in containers > the entrypoint imports them
+    where Claude and Grok read user resources` and `… > withholds nested
+    credentials before staging and import while preserving safe resources`
+    (`apps/backend/tests/portable-inputs-user-extensions.test.ts`): fixed by
+    `6302f96c6` (5071.14 ms on 2026-11-05 and 5157.37 ms on 2026-11-06,
+    against the 5 s default; the file's explicit `timeout` values are for
+    child processes, not these tests).
+  - `shared skills root (task 1) > the entrypoint imports it into
+    ~/.agents/skills, from the relay when node cannot read the mount`
+    (`apps/backend/tests/portable-inputs-shared-skills.test.ts`): fixed by
+    `6302f96c6` (5124.55 ms against the 5 s default, no explicit budget,
+    2026-11-05).
+  - `Electron backend command registry > GitHub credential helper > keeps
+    working after setup clears credential.helper, on either order`
+    (`apps/backend/tests/commands-container-exec.test.ts`): fixed by
+    `6302f96c6` (5001.86 ms against the 5 s default, no explicit budget,
+    2026-11-05).
+  - `bounded in-container boot wait > renews an expired shell wait window and
+    accepts readiness in the next exec` (`apps/backend/tests/container-readiness.test.ts`):
+    [0230](../environments-and-containers/0230-container-readiness-aggregate-timeouts.md)
+    (resolved; aggregate timeout and container-exited readiness cases in the
+    same file).
+  - Hook counter snapshot (`apps/backend/tests/claude-state-signal-integration.test.ts`):
+    [1102](../native-agents-and-transcripts/1102-claude-hook-concurrent-counter-snapshot.md)
+    (resolved).
+  - Packaged CLI readiness (`packages/cli/tests/cli.test.ts`, now
+    `cli-packaged-backend.test.ts`):
+    [0080](../backend-services-and-tooling/0080-orkestrator-cli-package-packaged-backend-lifecyc.md)
+    (resolved).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

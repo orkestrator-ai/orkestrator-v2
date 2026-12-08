@@ -36,3 +36,61 @@ The inner runner completed after approximately 1919.2 seconds including queue ti
 - Final failure artifacts: `/tmp/orkestrator-test-run.CpFgAB/summary.json`, `workspace-web-backend-desktop-web-public-cli-protocol-toolchain.log.gz`, `bridges.log.gz`, `root-and-agent-support-tests.log.gz`, `codex-protocol-lockfile.log.gz`.
 
 The focused conflict test, format, lint, typecheck and flake-registry metadata checks passed. Browser, Docker, Electron and iOS scenario suites were not added for this test-and-documentation conflict resolution.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `orkestrator-worktree-signal > start writes a private config from stdin
+    and launches the watcher` (`apps/backend/src/core/containers/worktree-signal-install.test.ts`):
+    [0946](../environments-and-containers/0946-worktree-signal-start-ready-ring.md)
+    (resolved).
+  - `OpenCode coordinator research servers > registers a research server and
+    allows exactly its tools` (`apps/backend/src/core/opencode-coordinator-research-live.test.ts`):
+    [0785](../coordinator-and-multi-review/0785-opencode-research-server-registration-timeout.md)
+    (resolved); the file was deleted in `c7538c7a9`.
+  - `command catalogue under load > 256 maximal inventories …`
+    (`apps/backend/src/core/native-agent/command-catalogue-scale.test.ts`):
+    [0826](../native-agents-and-transcripts/0826-command-catalogue-maximal-inventories-timeout.md)
+    (resolved).
+  - `an exited container's final boot record > a fail-closed boot that exited
+    reports its own code, not container-exited` (`apps/backend/tests/container-readiness.test.ts`):
+    the file's owning cases are
+    [0230](../environments-and-containers/0230-container-readiness-aggregate-timeouts.md),
+    [1461](../environments-and-containers/1461-container-readiness-early-probe-count.md)
+    and [1490](../environments-and-containers/1490-container-boot-wait-spacing-one-probe.md)
+    (all resolved); none names this case. It failed alone on 2026-10-26; the
+    complete owner passed alone on `922113751` (see Tried).
+- **Still uncovered:**
+  - `picks, saves and resets both locations; cancelled picks make no write`
+    (`apps/web/src/components/settings/DiskUsageSettings.test.tsx`) - last
+    observed 2026-10-26, path-picker request `null` after 1778.62 ms; no
+    owning case.
+  - `DesignRenderer with real Chromium > (unnamed)` hook
+    (`apps/backend/src/core/design/renderer.test.ts`) - last observed
+    2026-10-26, `page.screenshot` `Target crashed` after 971.59 ms; the file's
+    cases [0246](../design-canvas-and-artifacts/0246-design-renderer-real-chromium-launch-deadline.md)
+    and [2403](../design-canvas-and-artifacts/2403-renderer-killed-backend-sweep.md)
+    track other failures, and this case calls the crash distinct from 0246.
+  - `coordinator command registry > deduplicates concurrent build starts`
+    (`apps/backend/src/core/commands/registry-coordinator.test.ts`) - last
+    observed 2026-10-26, `Associated build pipeline was not found` after
+    169.18 ms; no owning case.
+  - `claude-bridge:test:bridge` - last observed 2026-10-26, task killed with
+    SIGKILL (exit 137) with no failing assertion; cause unknown, no owning case.
+  - `apps/backend/src/core/transcript-artifacts/service-gaps.test.ts` - last
+    observed 2026-10-26, Bun `worker crashed: SIGKILL` without an assertion;
+    cause unknown, no owning case.
+- **Tried:** searched every group index for each test name and owning file;
+  reran two owners alone on `922113751`:
+  `NODE_ENV=test mise run test:files -- apps/backend/tests/container-readiness.test.ts`:
+  16 pass, 0 fail (2.20 s);
+  `NODE_ENV=test mise run test:files -- apps/web/src/components/settings/DiskUsageSettings.test.tsx`:
+  14 pass, 0 fail (1.29 s).
+- **Needed:** owning cases in web-ui (DiskUsageSettings),
+  design-canvas-and-artifacts (renderer `Target crashed`) and
+  coordinator-and-multi-review (registry dedupe) with an isolated rerun; for
+  the two SIGKILLs, a recurrence that captures the killing signal source, or a
+  lead decision that an unexplained one-off worker kill needs no tracking.

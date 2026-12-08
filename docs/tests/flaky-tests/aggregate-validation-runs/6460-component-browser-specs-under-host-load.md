@@ -1,7 +1,7 @@
 # Environment tab semantics: component browser specs failing under host load
 
 - **ID:** 6460
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-05
 - **Change under test:** to-do 5200, which gives the environment tab strip tab
   semantics (`DraggableTab.tsx`, `DraggableTabBar.tsx`, `PaneLeafContainer.tsx`).
@@ -113,3 +113,63 @@ Desktop Chromium failed `a Grok tab that started its own session closes it when 
 The aggregate command was `ORKESTRATOR_REVIEW_VALIDATION=1 ORKESTRATOR_VALIDATION_GRANTED_WORKERS=9 ORKESTRATOR_TEST_GROUP_TIMEOUT_MS=7200000 mise run test:logged -- --name browser -- mise run test:browser`. The nine-worker component suite completed with 1,783 passed, 155 skipped, and two retry passes among 1,940 cases. All 20 public-site cases passed. The branch base was `259e88d90c9cb3e6e24de95d8333dbc5a12cbef2` and the tested fix was `eac72b3b7`.
 
 The isolated owning spec command `ORKESTRATOR_REVIEW_VALIDATION=1 mise run test:logged -- --name address-fill-rule-close-retention-owner -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx --no-install playwright test --config e2e/playwright.config.ts e2e/CloseRetention.spec.ts --workers=1 --retries=0 --output output/address-findings-00005/close-retention-owner` passed in 258.8 s. `mise run flaky:recurrence` confirmed case 6460 is open on the observing base. The tested fix affects the design evidence page and the Claude tmux approval card. The failure occurred in the Grok session resume fixture. The cause remains open.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: covered by
+owning-group cases.
+
+- **Root cause:** each failure is a component-browser flake under host load
+  already tracked by the owning case for its spec (CloseRetention,
+  PipelineFlow, PaneBreakpoint); the strict-mode PaneBreakpoint lookup was a
+  deterministic branch defect fixed in the same change, not a flake.
+- **Fix:** none in this change.
+- **Owning cases:**
+  - `closing a … tab keeps the conversation` (`:328`), `a … tab that started
+    its own session closes it when a resume replaces it` (`:290`), `closing a
+    … tab during a turn stops it and keeps the conversation` (`:432`),
+    `closing a Cursor tab while its agent is still starting does no late
+    work, and the tab stays closed` (`:603`), `stopping a Pi prompt before Pi
+    accepts it …` (`:848`) (`e2e/CloseRetention.spec.ts`, `New agent tab`
+    missing):
+    [0471](../web-ui/0471-close-retention-fixture-startup.md) (open; the
+    same startup symptom) and, for `:328`,
+    [3600](../web-ui/3600-close-retention-pi-composer-missing-under-load.md)
+    (open).
+  - `a Cursor transcript shed from persistence comes back truncated after a
+    bridge restart, on the same conversation` (`e2e/CloseRetention.spec.ts:815`):
+    [0963](../web-ui/0963-close-retention-cursor-cases-under-load.md)
+    (resolved).
+  - PipelineFlow tablist node and 30 s click timeouts, including `nested
+    rewind history retains every transcript and validation across reload`
+    (`:781`, 2026-11-13) (`e2e/PipelineFlow.spec.ts`):
+    [1121](../coordinator-and-multi-review/1121-pipeline-flow-rehydrate-load-timeout.md)
+    (resolved; that spec's load-timeout case).
+  - `split panes keep terminal output, scroll positions and the draft across
+    the breakpoint` (`e2e/PaneBreakpoint.spec.ts:103`):
+    [0342](../web-ui/0342-pane-breakpoint-terminal-startup.md) (resolved),
+    [0351](../web-ui/0351-pane-breakpoint-parallel-startup.md) (open).
+  - `switching panes on a phone keeps each pane's scroll position and the
+    terminal's size` (`e2e/PaneBreakpoint.spec.ts`): not a flake (strict-mode
+    violation from the branch, fixed in it).
+  - `closing a OpenCode tab during a turn stops it and keeps the
+    conversation` (`e2e/CloseRetention.spec.ts:432`, 2026-11-13, twice):
+    [0471](../web-ui/0471-close-retention-fixture-startup.md) (open; same
+    spec's close/resume record).
+  - The 2026-11-13 high-load run's `page.reload` and visibility timeouts in
+    MultiReviewFlow, PipelineFlow, SidebarDrag and others:
+    [1120](../coordinator-and-multi-review/1120-multireview-flow-parallel-reload-timeouts.md),
+    [1121](../coordinator-and-multi-review/1121-pipeline-flow-rehydrate-load-timeout.md)
+    (resolved) and
+    [0382](../web-ui/0382-component-browser-parallel-load.md) (open).
+  - The sibling failures named in the 2026-11-13 recurrences:
+    [1012](../web-ui/1012-live-tool-fold-threshold-gap.md) (resolved) and
+    [0252](../native-agents-and-transcripts/0252-claude-paused-question-route-disposal.md) (resolved).
+  - `a Grok tab that started its own session closes it when a resume
+    replaces it` (`e2e/CloseRetention.spec.ts:289`, 2026-11-18):
+    [0471](../web-ui/0471-close-retention-fixture-startup.md) (open; the
+    Grok close/resume record for this spec).
+- **Reproduced:** no - sweep closure from the recorded evidence.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

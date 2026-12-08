@@ -4,6 +4,7 @@
  * tab click, and the labelled loading state.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { forgetRememberedCoordinators } from "@/test/coordinator-snapshots";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import {
@@ -244,6 +245,8 @@ mock.module("@/components/native-agent", () => ({
 import { CoordinatorPanel } from "./CoordinatorPanel";
 import { resetReadCoordinatorForTests } from "@/lib/read-coordinator";
 import { appCommandStore } from "@/test/app-command-store";
+
+beforeEach(forgetRememberedCoordinators);
 
 describe("CoordinatorPanel tab strip", () => {
   beforeEach(() => {

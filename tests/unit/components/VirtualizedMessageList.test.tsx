@@ -1000,12 +1000,13 @@ describe("VirtualizedMessageList", () => {
 
   test("bounds materialization retries when the current row is still unmounted", () => {
     renderedItemIndexes = new Set([0]);
-    let frameCount = 0;
-    globalThis.requestAnimationFrame = ((callback: FrameRequestCallback) => {
-      frameCount += 1;
-      callback(frameCount);
-      return frameCount;
-    }) as typeof requestAnimationFrame;
+    const paintFrames: FrameRequestCallback[] = [];
+    const runHighlightFrame = (callback: FrameRequestCallback) => {
+      highlightFrames += 1;
+      callback(highlightFrames);
+      return highlightFrames;
+    };
+    let highlightFrames = 0;
 
     render(
       <VirtualizedMessageList
@@ -1028,9 +1029,18 @@ describe("VirtualizedMessageList", () => {
     );
 
     fireEvent.keyDown(document, { key: "f", metaKey: true });
+    globalThis.requestAnimationFrame = (callback) => paintFrames.push(callback);
     fireEvent.change(screen.getByRole("textbox", { name: "Find in chat" }), {
       target: { value: "needle" },
     });
-    expect(frameCount).toBeLessThanOrEqual(6);
+    expect(paintFrames).toHaveLength(1);
+    act(() => paintFrames.shift()!(0));
+    expect(paintFrames).toHaveLength(1);
+
+    // The next frame releases the search. Count only its highlight work.
+    globalThis.requestAnimationFrame = runHighlightFrame;
+    act(() => paintFrames.shift()!(0));
+    expect(highlightFrames).toBeGreaterThan(0);
+    expect(highlightFrames).toBeLessThanOrEqual(6);
   });
 });

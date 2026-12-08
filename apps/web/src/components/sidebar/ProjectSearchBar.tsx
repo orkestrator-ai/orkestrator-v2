@@ -333,6 +333,7 @@ export function ProjectSearchBar({
   commandHandlers = NO_HANDLERS,
   iconOnly = false,
   defaultOpen = false,
+  initialQuery = "",
   restoreFocusTo = null,
 }: {
   iconOnly?: boolean;
@@ -341,6 +342,11 @@ export function ProjectSearchBar({
    * palette on its first activation and hands over to it already open.
    */
   defaultOpen?: boolean;
+  /**
+   * With `defaultOpen`, what was typed while the launcher loaded this
+   * palette's code: the field opens with it and the caret after it.
+   */
+  initialQuery?: string;
   /**
    * With `defaultOpen`, where focus was when the launcher was activated;
    * `"trigger"` when it was the launcher's own trigger, which this palette's
@@ -365,7 +371,7 @@ export function ProjectSearchBar({
   commandHandlers?: CommandPaletteHandlers;
 }) {
   const [open, setOpen] = useState(defaultOpen);
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(defaultOpen ? initialQuery : "");
   const [filter, setFilter] = useState<PaletteFilter>("all");
   const [machineFilterChoice, setMachineFilter] =
     useState<ProjectSearchMachineFilter>(ALL_MACHINES);
@@ -378,6 +384,8 @@ export function ProjectSearchBar({
   const [confirmation, setConfirmation] = useState<PendingConfirmation | null>(null);
   const [now, setNow] = useState(() => new Date());
   const inputRef = useRef<HTMLInputElement>(null);
+  /** The first open keeps a typed-ahead query whole rather than selecting it. */
+  const keepTypedAheadRef = useRef(defaultOpen && initialQuery !== "");
   const selectedItemRef = useRef<HTMLButtonElement | null>(null);
   /** Where focus was when the palette opened; dismissing returns it there. */
   const restoreFocusRef = useRef<HTMLElement | "trigger" | null>(restoreFocusTo);
@@ -625,8 +633,14 @@ export function ProjectSearchBar({
   useEffect(() => {
     if (!open) return;
     const timeoutId = window.setTimeout(() => {
-      inputRef.current?.focus();
-      inputRef.current?.select();
+      const input = inputRef.current;
+      input?.focus();
+      if (keepTypedAheadRef.current && input) {
+        keepTypedAheadRef.current = false;
+        input.setSelectionRange(input.value.length, input.value.length);
+      } else {
+        input?.select();
+      }
     }, 0);
     return () => window.clearTimeout(timeoutId);
   }, [open]);

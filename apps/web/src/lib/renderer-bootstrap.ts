@@ -68,12 +68,22 @@ export async function bootstrapRenderer({
     log.error("rejection.unhandled", { error: formatLogError(event.reason) });
   });
 
+  // Local listeners are already installed when preparation starts the import.
+  // Backend uploaders start only once the connection check allows startup.
+  let rendererLoad: Promise<RendererModule> | undefined;
+  const loadOnce = () => (rendererLoad ??= loadRenderer());
+
   try {
     await startDesktop({
+      prepare: () => {
+        // `start` awaits the same promise and reports a failure; this only
+        // keeps an early rejection from counting as unhandled meanwhile.
+        loadOnce().catch(() => undefined);
+      },
       start: async () => {
-        startDiagnostics();
         try {
-          const { startRenderer } = await loadRenderer();
+          startDiagnostics();
+          const { startRenderer } = await loadOnce();
           await startRenderer({ reportStartupError });
         } catch (error) {
           recordRendererFailure(error, "window");

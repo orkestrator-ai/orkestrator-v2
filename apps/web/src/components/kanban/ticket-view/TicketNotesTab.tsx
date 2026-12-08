@@ -1,3 +1,4 @@
+import { prMergeability } from "@/lib/pr-target-mismatch";
 import { useRef, useState } from "react";
 import { GitMerge, GitPullRequest, Loader2 } from "lucide-react";
 import { toast } from "sonner";
@@ -6,7 +7,7 @@ import { pipelineFollowUps } from "@orkestrator/protocol/build-pipeline-notes";
 import { KeyInformationDocument } from "@/components/build-pipeline/PipelineKeyInformationTab";
 import { PipelineNeedsALook } from "@/components/build-pipeline/PipelineNeedsALook";
 import { AutoMergeToggleButton } from "@/components/layout/AutoMergeToggleButton";
-import { MergePrDialog, prMergeability } from "@/components/layout/MergePrDialog";
+import { MergePrDialog } from "@/components/layout/MergePrDialog";
 import { armAutoMergeCleanup } from "@/components/layout/auto-merge-cleanup";
 import { useAutoMergeToggle } from "@/components/layout/useAutoMergeToggle";
 import { Button } from "@/components/ui/button";

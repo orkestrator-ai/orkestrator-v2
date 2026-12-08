@@ -2,6 +2,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import path from "path";
+import { rendererPreloadPlugin } from "./vite-plugin-renderer-preload";
 import { rendererSecurityPlugin } from "./vite-plugin-renderer-security";
 import { reactCompilerExperimentPlugins } from "./react-compiler-experiment";
 
@@ -23,6 +24,8 @@ export default defineConfig(async () => ({
     react(),
     tailwindcss(),
     rendererSecurityPlugin(),
+    // UI-performance item 1003: preload the renderer entry's chunks.
+    rendererPreloadPlugin(),
   ],
 
   resolve: {

@@ -239,8 +239,11 @@ export function createKanbanApi(client: BackendClient) {
     projectId: string,
     title: string,
     description: string,
+    requestId?: string,
   ): Promise<KanbanTask> {
-    return asKanbanModel<KanbanTask>(domain().add_kanban_task({ projectId, title, description }));
+    return asKanbanModel<KanbanTask>(
+      domain().add_kanban_task({ projectId, title, description, requestId }),
+    );
   }
 
   async function updateKanbanTask(

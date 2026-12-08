@@ -325,7 +325,7 @@ describe("CreateEnvironmentDialog initial prompt attachments", () => {
     expect(dialog.style.getPropertyValue("--color-background")).toBe("");
     expect(header?.className).toContain("bg-background");
     expect(overlay?.className).toContain("bg-black/75");
-    expect(overlay?.className).toContain("backdrop-blur-md");
+    expect(overlay?.className).not.toContain("backdrop-blur");
   });
 
   test("creates a local environment in a folder picked next to its name", async () => {
@@ -1184,4 +1184,28 @@ test("container and pipeline admission keep an Antigravity opening draft and use
       }),
     ),
   );
+});
+
+test("the connecting label waits again when the pending machine changes", async () => {
+  const dialog = (target: string, key = target) => (
+    <DockerAvailabilityProvider available>
+      <CreateEnvironmentDialog
+        open
+        onOpenChange={() => undefined}
+        onCreate={async () => true}
+        projectId="project-1"
+        switchingTo={target}
+        selectedMachineKey={key}
+      />
+    </DockerAvailabilityProvider>
+  );
+  const view = renderInAppCommandScope(dialog("Machine A"));
+  expect(await screen.findByText("Connecting to Machine A…")).toBeTruthy();
+  view.rerender(dialog("Machine B"));
+  expect(screen.queryByText("Connecting to Machine B…") === null).toBe(true);
+  view.rerender(dialog("Machine C"));
+  expect(screen.queryByText(/Connecting to/) === null).toBe(true);
+  expect(await screen.findByText("Connecting to Machine C…")).toBeTruthy();
+  view.rerender(dialog("Machine C", "another-machine-with-the-same-name"));
+  expect(screen.queryByText(/Connecting to/) === null).toBe(true);
 });

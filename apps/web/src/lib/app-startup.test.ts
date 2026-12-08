@@ -1,6 +1,6 @@
 import { describe, expect, mock, spyOn, test } from "bun:test";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
-import { startApp } from "./app-startup";
+import { FIRST_RENDER_READY_BUDGET_MS, startApp } from "./app-startup";
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -12,31 +12,41 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+/** Timers keyed by delay: the first-render budget and the seed's bound. */
 function controlledTimer() {
-  let callback: (() => void) | undefined;
-  const handle = {};
-  const set = mock((nextCallback: () => void, _delayMs: number) => {
-    callback = nextCallback;
-    return handle;
+  const pending = new Map<number, () => void>();
+  const set = mock((callback: () => void, delayMs: number) => {
+    pending.set(delayMs, callback);
+    return delayMs;
   });
-  const clear = mock((_handle: unknown) => {});
+  const clear = mock((handle: unknown) => {
+    pending.delete(handle as number);
+  });
   return {
     timer: { set, clear },
-    fire: () => callback?.(),
-    handle,
-    set,
-    clear,
+    fire(delayMs: number) {
+      const callback = pending.get(delayMs);
+      pending.delete(delayMs);
+      callback?.();
+    },
+    pending,
   };
 }
 
-describe("startApp", () => {
-  test("hydrates before rendering and clears the pending timeout", async () => {
-    const order: string[] = [];
-    const timer = controlledTimer();
+const ticks = async (count = 20) => {
+  for (let tick = 0; tick < count; tick += 1) await Promise.resolve();
+};
 
+describe("startApp", () => {
+  test("renders without waiting for the catalogue read, which fills the stores when it lands", async () => {
+    const read = deferred<void>();
+    const order: string[] = [];
+    const time = controlledTimer();
     await startApp({
       hydrate: async () => {
-        order.push("hydrate");
+        order.push("read-started");
+        await read.promise;
+        order.push("stores-filled");
       },
       seed: async () => {
         order.push("seed");
@@ -44,68 +54,88 @@ describe("startApp", () => {
       render: () => {
         order.push("render");
       },
-      timer: timer.timer,
+      timer: time.timer,
     });
 
-    expect(order).toEqual(["hydrate", "render"]);
-    for (let tick = 0; tick < 3; tick += 1) await Promise.resolve();
-    expect(order).toEqual(["hydrate", "render", "seed"]);
-    expect(timer.set).toHaveBeenCalledWith(expect.any(Function), 2_000);
-    expect(timer.clear).toHaveBeenCalledWith(timer.handle);
+    // The read left before the render and is still out.
+    expect(order).toEqual(["read-started", "render"]);
+    read.resolve();
+    await ticks();
+    expect(order).toEqual(["read-started", "render", "stores-filled", "seed"]);
+    expect(time.pending.size).toBe(0);
+  });
+
+  test("the first render waits for the snapshot read when it settles within its budget", async () => {
+    const snapshot = deferred<void>();
+    const render = mock(() => {});
+    const time = controlledTimer();
+    const startup = startApp({
+      ready: snapshot.promise,
+      hydrate: () => new Promise<void>(() => {}),
+      seed: async () => {},
+      render,
+      timer: time.timer,
+    });
+
+    await ticks();
+    expect(render).not.toHaveBeenCalled();
+    expect(time.timer.set).toHaveBeenCalledWith(expect.any(Function), FIRST_RENDER_READY_BUDGET_MS);
+    snapshot.resolve();
+    await startup;
+    expect(render).toHaveBeenCalledTimes(1);
+    expect(time.pending.has(FIRST_RENDER_READY_BUDGET_MS)).toBe(false);
+  });
+
+  test("a slow snapshot read cannot hold the first render beyond its budget", async () => {
+    const render = mock(() => {});
+    const time = controlledTimer();
+    const startup = startApp({
+      ready: new Promise(() => {}),
+      hydrate: async () => {},
+      seed: async () => {},
+      render,
+      readyBudgetMs: 40,
+      timer: time.timer,
+    });
+
+    await ticks();
+    expect(render).not.toHaveBeenCalled();
+    time.fire(40);
+    await startup;
+    expect(render).toHaveBeenCalledTimes(1);
+  });
+
+  test("a failed snapshot read does not stop the render", async () => {
+    const render = mock(() => {});
+    await startApp({
+      ready: Promise.reject(new Error("indexeddb unavailable")),
+      hydrate: async () => {},
+      seed: async () => {},
+      render,
+      timer: controlledTimer().timer,
+    });
+    expect(render).toHaveBeenCalledTimes(1);
   });
 
   test("warns and still renders when hydration rejects", async () => {
     const error = new Error("cache unavailable");
     const render = mock(() => {});
     const logs = captureLogs();
-    const timer = controlledTimer();
-
-    await startApp({
-      hydrate: () => Promise.reject(error),
-      seed: async () => {},
-      render,
-      timer: timer.timer,
-    });
-
-    expect(logs.records().map(({ level, area, event }) => [level, area, event])).toEqual([
-      ["warn", "web.startup", "model-catalogue.restore-failed"],
-    ]);
-    logs.restore();
-    expect(timer.clear).toHaveBeenCalledWith(timer.handle);
-    expect(render).toHaveBeenCalledTimes(1);
-  });
-
-  test("renders after the timeout while allowing late hydration to finish", async () => {
-    const hydration = deferred<void>();
-    const render = mock(() => {});
-    const timer = controlledTimer();
-    let hydrationFinished = false;
-    const startup = startApp({
-      hydrate: async () => {
-        await hydration.promise;
-        hydrationFinished = true;
-      },
-      seed: async () => {},
-      render,
-      timeoutMs: 25,
-      timer: timer.timer,
-    });
-
-    expect(render).not.toHaveBeenCalled();
-    expect(timer.set).toHaveBeenCalledWith(expect.any(Function), 25);
-    timer.fire();
-    await startup;
-
-    expect(timer.clear).toHaveBeenCalledWith(timer.handle);
-    expect(render).toHaveBeenCalledTimes(1);
-    expect(hydrationFinished).toBe(false);
-
-    hydration.resolve();
-    await hydration.promise;
-    await Promise.resolve();
-
-    expect(hydrationFinished).toBe(true);
-    expect(render).toHaveBeenCalledTimes(1);
+    try {
+      await startApp({
+        hydrate: () => Promise.reject(error),
+        seed: async () => {},
+        render,
+        timer: controlledTimer().timer,
+      });
+      await ticks();
+      expect(logs.records().map(({ level, area, event }) => [level, area, event])).toEqual([
+        ["warn", "web.startup", "model-catalogue.restore-failed"],
+      ]);
+      expect(render).toHaveBeenCalledTimes(1);
+    } finally {
+      logs.restore();
+    }
   });
 
   test("renders before a slow seed resolves, and the seed then updates the stores", async () => {
@@ -127,19 +157,16 @@ describe("startApp", () => {
       timer: controlledTimer().timer,
     });
 
-    expect(order).toEqual(["cached-read", "render"]);
-    await Promise.resolve();
-    await Promise.resolve();
+    await ticks();
     expect(order).toEqual(["cached-read", "render", "seed-started"]);
     expect(seeded).toBe(false);
 
     seed.resolve();
-    await seed.promise;
-    await Promise.resolve();
+    await ticks();
     expect(seeded).toBe(true);
   });
 
-  test("renders from the cached read when the seed fails, and warns once", async () => {
+  test("renders when the seed fails, and warns once", async () => {
     const render = mock(() => {});
     const logs = captureLogs();
     try {
@@ -150,55 +177,34 @@ describe("startApp", () => {
         timer: controlledTimer().timer,
       });
       expect(render).toHaveBeenCalledTimes(1);
-      for (let tick = 0; tick < 5; tick += 1) await Promise.resolve();
+      await ticks();
       expect(logs.records().map(({ level, event }) => [level, event])).toEqual([
         ["warn", "model-catalogue.seed-failed"],
       ]);
-      expect(render).toHaveBeenCalledTimes(1);
     } finally {
       logs.restore();
     }
   });
 
-  test("starts the seed once after timeout and does not repeat it when the read settles", async () => {
+  test("a never-settling cached read starts the seed once, after its bound", async () => {
     const read = deferred<void>();
     const seed = mock(async () => {});
     const render = mock(() => {});
-    const timer = controlledTimer();
-    const startup = startApp({ hydrate: () => read.promise, seed, render, timer: timer.timer });
+    const time = controlledTimer();
+    await startApp({ hydrate: () => read.promise, seed, render, timer: time.timer });
 
-    await Promise.resolve();
-    timer.fire();
-    await startup;
     expect(render).toHaveBeenCalledTimes(1);
-    for (let tick = 0; tick < 5; tick += 1) await Promise.resolve();
+    await ticks();
+    expect(seed).not.toHaveBeenCalled();
+    expect(time.timer.set).toHaveBeenCalledWith(expect.any(Function), 2_000);
+    time.fire(2_000);
+    await ticks();
     expect(seed).toHaveBeenCalledTimes(1);
 
     read.resolve();
-    for (let tick = 0; tick < 5; tick += 1) await Promise.resolve();
+    await ticks();
     expect(seed).toHaveBeenCalledTimes(1);
-  });
-
-  test("a never-settling cached read cannot suppress rendering or background seeding", async () => {
-    const order: string[] = [];
-    const timer = controlledTimer();
-    const startup = startApp({
-      hydrate: () => new Promise<void>(() => {}),
-      seed: async () => {
-        order.push("seed");
-      },
-      render: () => {
-        order.push("render");
-      },
-      timer: timer.timer,
-    });
-    await Promise.resolve();
-    expect(order).toEqual([]);
-    timer.fire();
-    await startup;
-    for (let tick = 0; tick < 5; tick += 1) await Promise.resolve();
-    expect(order).toEqual(["render", "seed"]);
-    expect(timer.clear).toHaveBeenCalledWith(timer.handle);
+    expect(time.pending.size).toBe(0);
   });
 
   test("the default first read asks for the stored cache only", async () => {
@@ -215,7 +221,7 @@ describe("startApp", () => {
     try {
       await startApp({ render, timer: controlledTimer().timer });
       expect(render).toHaveBeenCalledTimes(1);
-      for (let tick = 0; tick < 5; tick += 1) await Promise.resolve();
+      await ticks(10);
       expect(calls).toEqual([{ seed: false }, { seed: true }]);
     } finally {
       spy.mockRestore();

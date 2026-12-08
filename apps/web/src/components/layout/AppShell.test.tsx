@@ -137,7 +137,10 @@ mock.module("./Sidebar", () => ({
     </div>
   ),
 }));
-mock.module("./OpenFileDialog", () => ({ OpenFileDialog: () => null }));
+mock.module("./OpenFileDialog", () => ({
+  OpenFileDialog: () => null,
+  preloadOpenFileDialog: async () => undefined,
+}));
 // Stubbed (with restore) so the tab AppShell derives is observable as a prop
 // rather than through the real popover's rendering.
 mock.module("./AgentInfoButton", () => ({

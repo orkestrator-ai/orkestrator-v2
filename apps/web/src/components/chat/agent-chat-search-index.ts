@@ -52,6 +52,38 @@ export class AgentChatSearchIndex<TItem> {
     return texts;
   }
 
+  /**
+   * Reads the search text of rows from `start` on into the index, ahead of the
+   * first query, until `shouldYield` answers true. Returns the index to resume
+   * from, or `null` once every row is held. A later `texts()` reuses what this
+   * read under the same rule it uses for its own entries (the same row, or one
+   * with the same content), so the matches are the same as without it. Rows
+   * with an artifact part are left to `texts()`, which tracks the artifact
+   * body revision they depend on.
+   */
+  prepare(
+    items: readonly TItem[],
+    getSearchText: (item: TItem) => string,
+    start: number,
+    shouldYield: () => boolean,
+  ): number | null {
+    if (getSearchText !== this.getSearchText) {
+      this.entries.clear();
+      this.getSearchText = getSearchText;
+    }
+    for (let index = start; index < items.length; index += 1) {
+      if (index > start && shouldYield()) return index;
+      const item = items[index]!;
+      const parts = (item as { parts?: Array<{ type?: string }> } | null)?.parts;
+      if (parts?.some((part) => part.type === "artifact")) continue;
+      const key = itemKey(item, index);
+      const held = this.entries.get(key);
+      if (held && held.item === item) continue;
+      this.entries.set(key, { item, text: getSearchText(item) });
+    }
+    return null;
+  }
+
   clear(): void {
     this.entries.clear();
     this.getSearchText = null;

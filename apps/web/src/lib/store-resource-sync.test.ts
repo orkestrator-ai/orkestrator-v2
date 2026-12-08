@@ -3327,6 +3327,11 @@ describe("authoritative resync", () => {
       })
       .mockImplementation(async () => [authoritativeEnvironment]);
     appCommandStore(projectStore).setState({ projects: [project] });
+    const environmentState = appCommandStore(environmentStore);
+    environmentState.setState({
+      authoritativeProjectIds: new Set(),
+      failedInitialProjectIds: new Set(),
+    });
     detach = startTestStoreResourceSync({
       getProjects: getProjects as never,
       getEnvironmentSnapshots: getEnvironmentSnapshots as never,
@@ -3334,9 +3339,11 @@ describe("authoritative resync", () => {
 
     requestResourceResync();
     await tick();
+    expect(environmentState.getState().failedInitialProjectIds.has("project-1")).toBe(true);
     requestResourceResync();
     await tick();
 
+    expect(environmentState.getState().failedInitialProjectIds.size).toBe(0);
     expect(getProjects).toHaveBeenCalledTimes(2);
     expect(getEnvironmentSnapshots).toHaveBeenCalledTimes(2);
     expect(appCommandStore(environmentStore).getState().environments).toEqual([

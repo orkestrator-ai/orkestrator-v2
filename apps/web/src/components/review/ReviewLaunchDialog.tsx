@@ -127,68 +127,26 @@ export function ReviewLaunchDialog({
     () => (enabledPlatforms.length > 0 ? enabledPlatforms : [defaultEnabledTabType]),
     [enabledPlatforms, defaultEnabledTabType],
   );
-  const initialModel = firstModelFor(
-    getReviewAgent(defaultEnabledTabType),
-    catalog,
-    preferredModels,
-  );
-  const [tabType, setTabType] = useState(defaultEnabledTabType);
-  const [model, setModel] = useState(initialModel);
-  const [reasoningEffort, setReasoningEffort] = useState(() =>
-    defaultEffortFor(
-      getReviewAgent(defaultEnabledTabType),
-      initialModel,
-      catalog,
-      preferredReasoningEfforts,
-    ),
-  );
-  const [fastMode, setFastMode] = useState(() =>
-    defaultFastModeFor(
-      getReviewAgent(defaultEnabledTabType),
-      initialModel,
-      catalog,
-      preferredFastModes,
-    ),
-  );
+  const [selection, setSelection] = useState<ReviewLaunchSelection>();
   const wasOpenRef = useRef(false);
 
   useLayoutEffect(() => {
     const justOpened = open && !wasOpenRef.current;
     wasOpenRef.current = open;
-    if (!justOpened) return;
-    const nextModel = firstModelFor(
-      getReviewAgent(defaultEnabledTabType),
-      catalog,
-      preferredModels,
-    );
-    setTabType(defaultEnabledTabType);
-    setModel(nextModel);
-    setReasoningEffort(
-      defaultEffortFor(
-        getReviewAgent(defaultEnabledTabType),
-        nextModel,
-        catalog,
-        preferredReasoningEfforts,
-      ),
-    );
-    setFastMode(
-      defaultFastModeFor(
-        getReviewAgent(defaultEnabledTabType),
-        nextModel,
-        catalog,
-        preferredFastModes,
-      ),
-    );
-  }, [
-    catalog,
-    defaultEnabledTabType,
-    open,
-    preferredFastModes,
-    preferredModels,
-    preferredReasoningEfforts,
-  ]);
+    if (justOpened) setSelection(undefined);
+  }, [open]);
 
+  // The catalogue may arrive after the dialog opens. Only a picker edit
+  // turns the current defaults into a fixed selection for this open dialog.
+  const tabType = selection?.tabType ?? defaultEnabledTabType;
   const agent = getReviewAgent(tabType);
+  const model = selection?.model ?? firstModelFor(agent, catalog, preferredModels);
+  const reasoningEffort = selection
+    ? (selection.reasoningEffort ?? "default")
+    : defaultEffortFor(agent, model, catalog, preferredReasoningEfforts);
+  const fastMode = selection
+    ? selection.fastMode
+    : defaultFastModeFor(agent, model, catalog, preferredFastModes);
   const models = modelsForAgent(catalog, agent);
   const selectedModel = models.find((option) => option.id === model) ?? models[0];
   const reasoningEfforts = selectedModel?.reasoningEfforts ?? [];
@@ -247,10 +205,12 @@ export function ReviewLaunchDialog({
   const handleAgentChange = (nextAgent: ReviewAgent) => {
     if (nextAgent === agent) return;
     const nextModel = firstModelFor(nextAgent, catalog, preferredModels);
-    setTabType(nativeTabType(nextAgent));
-    setModel(nextModel);
-    setReasoningEffort(defaultEffortFor(nextAgent, nextModel, catalog, preferredReasoningEfforts));
-    setFastMode(defaultFastModeFor(nextAgent, nextModel, catalog, preferredFastModes));
+    setSelection({
+      tabType: nativeTabType(nextAgent),
+      model: nextModel,
+      reasoningEffort: defaultEffortFor(nextAgent, nextModel, catalog, preferredReasoningEfforts),
+      fastMode: defaultFastModeFor(nextAgent, nextModel, catalog, preferredFastModes),
+    });
   };
 
   /**
@@ -263,17 +223,20 @@ export function ReviewLaunchDialog({
   const handleModelSelect = (nextModel: AgentModel) => {
     const nextAgent = nextModel.platform as ReviewAgent;
     const previousFastMode = nextAgent === agent ? fastMode : undefined;
-    setTabType(nativeTabType(nextAgent));
-    setModel(nextModel.id);
-    setReasoningEffort(
-      defaultEffortFor(nextAgent, nextModel.id, catalog, preferredReasoningEfforts),
-    );
-    setFastMode(
-      defaultFastModeFor(nextAgent, nextModel.id, catalog, {
+    setSelection({
+      tabType: nativeTabType(nextAgent),
+      model: nextModel.id,
+      reasoningEffort: defaultEffortFor(
+        nextAgent,
+        nextModel.id,
+        catalog,
+        preferredReasoningEfforts,
+      ),
+      fastMode: defaultFastModeFor(nextAgent, nextModel.id, catalog, {
         ...preferredFastModes,
         ...(typeof previousFastMode === "boolean" ? { [nextAgent]: previousFastMode } : {}),
       }),
-    );
+    });
   };
 
   const handleModelChange = (nextModel: string) => {
@@ -358,11 +321,28 @@ export function ReviewLaunchDialog({
                   selectedReasoningLabel={
                     reasoningOptions.find((option) => option.id === effectiveEffort)?.label
                   }
-                  onReasoningChange={setReasoningEffort}
+                  onReasoningChange={(reasoningEffort) =>
+                    setSelection({
+                      tabType,
+                      model: selectedModel?.id ?? model,
+                      reasoningEffort,
+                      fastMode,
+                    })
+                  }
                   speedCapable={speedCapable}
                   fastModeAvailable={speedAvailable}
                   fastModeEnabled={speedAvailable ? (fastMode ?? false) : false}
-                  onFastModeChange={speedAvailable ? setFastMode : undefined}
+                  onFastModeChange={
+                    speedAvailable
+                      ? (fastMode) =>
+                          setSelection({
+                            tabType,
+                            model: selectedModel?.id ?? model,
+                            reasoningEffort,
+                            fastMode,
+                          })
+                      : undefined
+                  }
                   title="Choose the review agent, model and reasoning"
                   className="min-h-11 w-full max-w-none border border-zinc-700/80 bg-zinc-900 py-2.5 text-sm text-foreground md:max-w-none md:flex-1"
                 />

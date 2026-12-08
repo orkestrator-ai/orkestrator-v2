@@ -3301,6 +3301,52 @@ describe("AgentNativeTab", () => {
     );
   });
 
+  test("a mounted tab uses host catalogue speed support when ensuring its session", async () => {
+    const catalogue = appCommandStore(agentModelCatalogStore);
+    const previous = catalogue.getState().claudeModels;
+    const model = "opus[1m]";
+    const tabId = "tab-speed-catalogue-hydration";
+    const logicalSessionKey = createSessionKey("env-1", tabId);
+    catalogue.setState({ claudeModels: [] });
+    appCommandStore(configStore)
+      .getState()
+      .updateGlobalConfig({
+        agentSettings: { platforms: { claude: { model, fastMode: true } } },
+      });
+    const { unmount } = renderInAppCommandScope(
+      <AgentNativeTab
+        tabId={tabId}
+        data={{ environmentId: "env-1", platform: "claude" }}
+        isActive
+      />,
+    );
+    try {
+      await waitFor(() =>
+        expect(ensureNativeAgentSessionMock).toHaveBeenLastCalledWith(
+          expect.objectContaining({ logicalSessionKey, model, fastMode: true }),
+        ),
+      );
+
+      const liveModel = { id: model, name: "Opus", supportsFastMode: false };
+      act(() => catalogue.getState().setClaudeModels([liveModel]));
+      await waitFor(() =>
+        expect(ensureNativeAgentSessionMock).toHaveBeenLastCalledWith(
+          expect.objectContaining({ logicalSessionKey, model, fastMode: undefined }),
+        ),
+      );
+
+      act(() => catalogue.getState().setClaudeModels([{ ...liveModel, supportsFastMode: true }]));
+      await waitFor(() =>
+        expect(ensureNativeAgentSessionMock).toHaveBeenLastCalledWith(
+          expect.objectContaining({ logicalSessionKey, model, fastMode: true }),
+        ),
+      );
+    } finally {
+      unmount();
+      catalogue.setState({ claudeModels: previous });
+    }
+  });
+
   test("keeps a still-supported effort when the model switch stays on one platform", async () => {
     const reasoning = [
       { id: "low", label: "Low" },

@@ -47,6 +47,21 @@ test("pins the element's animations to the timeline origin before paint", () => 
   expect(animations.map((animation) => animation.startTime)).toEqual([0, 0]);
 });
 
+test("reads the animations of the element's pseudo-elements too", () => {
+  const options: unknown[] = [];
+  Object.defineProperty(Element.prototype, "getAnimations", {
+    configurable: true,
+    value: (option?: unknown) => {
+      options.push(option);
+      return animations;
+    },
+  });
+  animations = [loop(4321)];
+  render(<Ring state="working" />);
+  expect(options).toEqual([{ subtree: true }]);
+  expect(animations[0]!.startTime).toBe(0);
+});
+
 test("re-pins when the key brings in a new animation", () => {
   const { rerender } = render(<Ring state="idle" />);
   animations = [loop(987)];

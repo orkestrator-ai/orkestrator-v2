@@ -1,10 +1,20 @@
-import { lazy, type ComponentProps } from "react";
+import { type ComponentProps } from "react";
+import { lazyWithPreload } from "@/components/lazy-with-preload";
 import { LazyDialogSlot } from "@/components/LazyDialogSlot";
 import type { CreateEnvironmentFlowDialog as CreateEnvironmentFlowDialogType } from "./CreateEnvironmentFlowDialog";
 
-const CreateEnvironmentFlowDialog = lazy(async () => ({
-  default: (await import("./CreateEnvironmentFlowDialog")).CreateEnvironmentFlowDialog,
-}));
+const CreateEnvironmentFlowDialog = lazyWithPreload(
+  async () => (await import("./CreateEnvironmentFlowDialog")).CreateEnvironmentFlowDialog,
+);
+
+/**
+ * Fetches the New Environment dialog's code ahead of its first open (plan
+ * item 1001): from the idle list after first paint, and on intent at its
+ * triggers.
+ */
+export function preloadCreateEnvironmentDialog(): Promise<unknown> {
+  return CreateEnvironmentFlowDialog.preload();
+}
 
 /**
  * The New Environment dialog, loaded on its first open rather than with the
@@ -16,6 +26,7 @@ export function LazyCreateEnvironmentFlowDialog(
 ) {
   return (
     <LazyDialogSlot
+      isLoading={CreateEnvironmentFlowDialog.isLoading}
       onCancel={() => props.onOpenChange(false)}
       open={props.open}
       label="Loading environment options…"

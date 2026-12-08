@@ -22,7 +22,7 @@ function SheetContent({
         className={cn(
           "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 fixed inset-0 z-50",
           MODAL_OVERLAY_CLASS_NAME,
-          "bg-black/40 backdrop-blur-none",
+          "bg-black/40",
         )}
       />
       <DialogPrimitive.Content

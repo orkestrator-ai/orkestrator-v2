@@ -1,3 +1,4 @@
+import { kanbanStore, type KanbanTask } from "@/stores/kanbanStore";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -511,7 +512,7 @@ describe("graph schedules", () => {
   const invokeMock = nativeInvoke as unknown as ReturnType<typeof mock>;
   const optionQueries: Record<string, unknown>[] = [];
 
-  function installGraphBackend() {
+  function installGraphBackend(options = graphScheduleOptions()) {
     optionQueries.length = 0;
     appCommandStore(projectStore).setState({ projects: [{ id: "p1", name: "Shop" } as Project] });
     invokeMock.mockImplementation(async (command: string, args: Record<string, unknown> = {}) => {
@@ -532,7 +533,7 @@ describe("graph schedules", () => {
       }
       if (command === "graph_launch_options") {
         optionQueries.push(args);
-        return graphScheduleOptions();
+        return options;
       }
       return undefined;
     });
@@ -554,6 +555,41 @@ describe("graph schedules", () => {
     fireEvent.change(template, { target: { value: "user:nightly-review" } });
     await within(dialog).findByRole("radiogroup", { name: "Environment" });
   }
+
+  test("the graph schedule ticket picker excludes in-flight creates", async () => {
+    const pending = { id: "pending-ticket:42", projectId: "p1", title: "Saving" } as KanbanTask;
+    const saved = { id: "saved-1", projectId: "p1", title: "Ready" } as KanbanTask;
+    const store = appCommandStore(kanbanStore);
+    const state = store.getState();
+    store.setState({ tasks: [saved], pendingTasks: [pending], loadTasks: async () => {} });
+    try {
+      installGraphBackend(
+        graphScheduleOptions({
+          inputs: [
+            {
+              name: "ticket",
+              label: "Ticket",
+              type: "ticket@1",
+              required: false,
+              launchable: true,
+              ticket: true,
+            },
+          ],
+        }),
+      );
+      renderInAppCommandScope(<SchedulesSettings />);
+      await screen.findAllByTestId("schedule-row");
+      fireEvent.click(screen.getByRole("button", { name: "New schedule" }));
+      const dialog = await screen.findByRole("dialog");
+      await chooseGraphAction(dialog);
+      const picker = (await within(dialog).findByLabelText(/^Ticket/)) as HTMLSelectElement;
+      const values = Array.from(picker.options).map((option) => option.value);
+      expect(values).toContain(saved.id);
+      expect(values).not.toContain(pending.id);
+    } finally {
+      store.setState(state, true);
+    }
+  });
 
   test("creates a graph schedule that uses the saved launch defaults", async () => {
     installGraphBackend();

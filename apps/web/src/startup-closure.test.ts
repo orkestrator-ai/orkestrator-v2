@@ -29,6 +29,9 @@ const ON_DEMAND_MODULES = [
   // The title bar shows the trigger; the popover and its panels load on first use (2011).
   "components/layout/AgentInfoButton.panels.tsx",
   "components/layout/AgentInfoPopover.tsx",
+  "components/layout/MergePrDialog.tsx",
+  "components/layout/NonTargetBranchConfirmation.tsx",
+  "components/layout/OpenFileSearchDialog.tsx",
   "components/launch/AgentLaunchDialog.tsx",
   "components/native-agent/AgentNativeTab.tsx",
   "components/projects/ProjectWorkspace.tsx",

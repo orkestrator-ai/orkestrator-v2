@@ -987,8 +987,8 @@ export function createWorkflowsApi(client: BackendClient) {
     cols: number,
     rows: number,
     clientId?: string,
-  ): Promise<void> {
-    await terminalsDomain().local_terminal_resize({
+  ) {
+    return terminalsDomain().local_terminal_resize({
       sessionId,
       cols,
       rows,

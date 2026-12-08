@@ -169,6 +169,35 @@ interface KanbanCardProps {
   onDelete?: (task: KanbanTask) => void;
 }
 
+/**
+ * A ticket the board shows while the backend creates it. Its id is
+ * temporary, so the card offers nothing that would send it anywhere: no
+ * open, drag, menu or link. The board swaps in the real card when the create
+ * answers.
+ */
+export function KanbanPendingCard({ task }: { task: KanbanTask }) {
+  const blurb = task.sections.summary ?? task.sections.problem ?? task.sections.context ?? "";
+  return (
+    <div
+      data-testid="kanban-card-pending"
+      aria-busy="true"
+      className="relative overflow-hidden rounded-lg border border-dashed border-border bg-card/70 p-3 pl-4"
+    >
+      <span
+        aria-hidden="true"
+        className={cn("absolute inset-y-0 left-0 w-[3px] opacity-60", STATUS_ACCENT[task.status])}
+      />
+      <div className="min-w-0 flex-1 pb-8">
+        <h4 className="truncate text-sm font-medium text-foreground/80">{task.title}</h4>
+        {blurb && <p className="mt-1 text-xs text-muted-foreground line-clamp-2">{blurb}</p>}
+      </div>
+      <span className="absolute bottom-3 left-4 text-[11px] leading-4 text-muted-foreground/70">
+        Saving…
+      </span>
+    </div>
+  );
+}
+
 /** Whether a ticket's build still holds it: the ticket dialog's Build… is off until it ends. */
 export function isKanbanBuildRunning(phase: BuildPhase | undefined): boolean {
   return phase !== undefined && phase !== "complete" && phase !== "failed";

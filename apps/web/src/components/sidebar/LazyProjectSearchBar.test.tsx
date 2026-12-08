@@ -42,6 +42,23 @@ describe("LazyProjectSearchBar", () => {
     expect(screen.queryAllByRole("dialog")).toHaveLength(0);
   });
 
+  // Plan item 1001 (LZ-2). Runs before any test here loads the palette's code.
+  test("keys typed while the palette loads appear in its field once it mounts", async () => {
+    renderSearch();
+    screen.getByRole("button", { name: "Elsewhere" }).focus();
+    act(() => requestAppShortcut("search-projects"));
+    const loading = screen.getByRole("textbox", { name: "Loading search…" });
+    expect(document.activeElement).toBe(loading);
+    fireEvent.input(loading, { target: { value: "dev😀" } });
+
+    await screen.findByRole("dialog", PALETTE);
+    const field = screen.getByRole("combobox", PALETTE) as HTMLInputElement;
+    expect(field.value).toBe("dev😀");
+    await waitFor(() => expect(document.activeElement).toBe(field));
+    // The caret follows what was typed; nothing is selected for replacement.
+    expect([field.selectionStart, field.selectionEnd]).toEqual([5, 5]);
+  });
+
   test("a click on the trigger opens the palette, and dismissing returns focus to the trigger", async () => {
     renderSearch();
     const trigger = screen.getByTestId("project-search-trigger");

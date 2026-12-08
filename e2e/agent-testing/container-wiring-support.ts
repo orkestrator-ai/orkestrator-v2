@@ -19,7 +19,7 @@ export const localName = process.env.ORKESTRATOR_AGENT_TEST_LOCAL_ENV ?? "fixtur
 /** The Files panel poll (5 s), a read, and margin for a loaded host. */
 export const POLL_BUDGET_MS = 20_000;
 
-type Status = { browserUrl?: string; authFile?: string; dataDir?: string };
+type Status = { browserUrl?: string; authFile?: string; dataDir?: string; testProject?: string };
 export type Environment = {
   id: string;
   name: string;

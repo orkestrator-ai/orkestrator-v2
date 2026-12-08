@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { lazy, type ReactNode } from "react";
+import { lazyWithPreload } from "./lazy-with-preload";
 import {
   createLazyLoadFailureDiagnostic,
   isModuleLoadError,
+  LAZY_DIALOG_OVERLAY_DELAY_MS,
   LazyDialogLoadingFallback,
   LazyLoadBoundary,
   LazyLoadInlineErrorFallback,
@@ -444,8 +446,156 @@ describe("LazyLoadBoundary", () => {
   });
 
   test("renders a blocking dialog loading status", () => {
-    render(<LazyDialogLoadingFallback label="Loading settings…" />);
+    render(<LazyDialogLoadingFallback label="Loading settings…" delayMs={0} />);
 
     expect(screen.getByRole("status", { name: "Loading settings…" })).toBeTruthy();
+  });
+});
+
+// Plan item 1001 (LZ-2): the overlay holds back, takes focus without handing
+// it to Cancel, and keeps what is typed meanwhile.
+describe("LazyDialogLoadingFallback", () => {
+  /** Records whether a loading status ever reached the DOM. */
+  function watchForStatus(): { seen: () => boolean; stop: () => void } {
+    let seen = false;
+    const observer = new MutationObserver(() => {
+      if (document.querySelector('[role="status"]')) seen = true;
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    return { seen: () => seen, stop: () => observer.disconnect() };
+  }
+
+  function deferredView() {
+    let arrive!: () => void;
+    const View = lazyWithPreload(
+      () =>
+        new Promise<() => ReactNode>((resolve) => {
+          arrive = () => resolve(() => <div>Loaded dialog</div>);
+        }),
+    );
+    return { View, arrive: () => arrive() };
+  }
+
+  test("holds the overlay back, then shows it for a slower load", async () => {
+    render(<LazyDialogLoadingFallback label="Loading settings…" />);
+    expect(screen.getByTestId("lazy-dialog-loading").dataset.state).toBe("pending");
+    expect(screen.queryByRole("status") === null).toBe(true);
+
+    expect(await screen.findByRole("status", { name: "Loading settings…" })).toBeTruthy();
+    expect(screen.getByTestId("lazy-dialog-loading").dataset.state).toBe("visible");
+    expect(LAZY_DIALOG_OVERLAY_DELAY_MS).toBe(150);
+  });
+
+  test("a load that settles inside the delay never renders the overlay", async () => {
+    const { View, arrive } = deferredView();
+    const watch = watchForStatus();
+    try {
+      render(
+        <LazyLoadBoundary
+          loadingFallback={
+            <LazyDialogLoadingFallback
+              label="Loading thing…"
+              onCancel={() => {}}
+              isLoading={View.isLoading}
+            />
+          }
+        >
+          <View />
+        </LazyLoadBoundary>,
+      );
+      expect(screen.getByTestId("lazy-dialog-loading")).toBeTruthy();
+      // Settle outside act so React can retain the fallback through its retry delay.
+      arrive();
+      await View.preload();
+      expect(await screen.findByText("Loaded dialog")).toBeTruthy();
+      await act(
+        () => new Promise((resolve) => setTimeout(resolve, LAZY_DIALOG_OVERLAY_DELAY_MS + 50)),
+      );
+      expect(watch.seen()).toBe(false);
+      expect(screen.queryByTestId("lazy-dialog-loading") === null).toBe(true);
+    } finally {
+      watch.stop();
+    }
+  });
+
+  test("Space and Enter do not cancel unless the user moved focus to Cancel", async () => {
+    const onCancel = mock(() => undefined);
+    render(
+      <>
+        <button type="button">Trigger</button>
+        <LazyDialogLoadingFallback label="Loading thing…" onCancel={onCancel} delayMs={0} />
+      </>,
+    );
+    const overlay = screen.getByTestId("lazy-dialog-loading");
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    expect(document.activeElement).toBe(overlay);
+
+    for (const key of ["Enter", " "]) {
+      expect(fireEvent.keyDown(document.activeElement!, { key })).toBe(false);
+    }
+    expect(onCancel).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(document.activeElement!, { key: "Tab" });
+    expect(document.activeElement).toBe(cancel);
+    // On Cancel, the keys reach the button and press it as usual.
+    expect(fireEvent.keyDown(cancel, { key: "Enter" })).toBe(true);
+    fireEvent.click(cancel);
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  test("Escape cancels and returns focus to where it was", () => {
+    const onCancel = mock(() => undefined);
+    const { rerender } = render(<button type="button">Trigger</button>);
+    const trigger = screen.getByRole("button", { name: "Trigger" });
+    trigger.focus();
+    rerender(
+      <>
+        <button type="button">Trigger</button>
+        <LazyDialogLoadingFallback label="Loading thing…" onCancel={onCancel} />
+      </>,
+    );
+    expect(document.activeElement).toBe(screen.getByTestId("lazy-dialog-loading"));
+    // Escape works while the overlay is still held back.
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  test("forwards native text edits and committed composition", () => {
+    const onTypeAhead = mock((_value: string) => undefined);
+    render(
+      <LazyDialogLoadingFallback
+        label="Loading search…"
+        onCancel={() => {}}
+        onTypeAhead={onTypeAhead}
+      />,
+    );
+    const field = screen.getByRole("textbox", { name: "Loading search…" });
+    expect(document.activeElement).toBe(field);
+    expect(fireEvent.keyDown(field, { key: "@", ctrlKey: true, altKey: true })).toBe(true);
+    fireEvent.input(field, { target: { value: "@😀" } });
+    expect(onTypeAhead).toHaveBeenLastCalledWith("@😀");
+    fireEvent.compositionStart(field);
+    fireEvent.input(field, { target: { value: "@😀n" }, isComposing: true });
+    expect(onTypeAhead).toHaveBeenCalledTimes(1);
+    fireEvent.compositionEnd(field, { target: { value: "@😀你" }, data: "你" });
+    expect(onTypeAhead).toHaveBeenLastCalledWith("@😀你");
+  });
+
+  test("lets another focused field receive text and Escape", () => {
+    const onTypeAhead = mock(() => undefined);
+    const onCancel = mock(() => undefined);
+    render(
+      <>
+        <input aria-label="Other" />
+        <LazyDialogLoadingFallback onCancel={onCancel} onTypeAhead={onTypeAhead} />
+      </>,
+    );
+    const other = screen.getByRole("textbox", { name: "Other" });
+    other.focus();
+    expect(fireEvent.keyDown(other, { key: "a" })).toBe(true);
+    expect(fireEvent.keyDown(other, { key: "Escape" })).toBe(true);
+    expect(onTypeAhead).not.toHaveBeenCalled();
+    expect(onCancel).not.toHaveBeenCalled();
   });
 });

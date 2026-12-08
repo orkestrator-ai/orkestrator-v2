@@ -147,6 +147,8 @@ export function createTestAdmission(
     queuePollMs?: number;
     /** Tests: the shortest gap between two pressure-gate reads (250 ms by default). */
     pressureCheckMs?: number;
+    /** Tests: the hardware the host budget derives from; this host's by default. */
+    hardware?: { cores: number; memoryMiB: number };
   } = {},
 ) {
   const clock = options.clock ?? (() => performance.now());
@@ -179,6 +181,7 @@ export function createTestAdmission(
     directory: env.ORKESTRATOR_TEST_SCHEDULER_DIR,
     workers: Number(env.ORKESTRATOR_TEST_HOST_WORKERS),
     memoryMiB: Number(env.ORKESTRATOR_TEST_HOST_MEMORY_MIB),
+    ...(options.hardware ? { hardware: options.hardware } : {}),
   });
   const capacity = scheduler.capacity();
   const owner = scheduler.owner(root);

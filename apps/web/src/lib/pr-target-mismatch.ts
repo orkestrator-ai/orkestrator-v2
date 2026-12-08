@@ -71,3 +71,15 @@ export function pullRequestLabel(url: string | null | undefined): string {
   const number = url?.match(/\/pull\/(\d+)/)?.[1];
   return number ? `pull request #${number}` : "this pull request";
 }
+
+/**
+ * What GitHub last said about merging the pull request: it can merge, it has
+ * conflicts, or it is still computing (`hasMergeConflicts === null`).
+ */
+export type PrMergeability = "mergeable" | "conflicts" | "checking";
+
+export function prMergeability(hasMergeConflicts: boolean | null | undefined): PrMergeability {
+  if (hasMergeConflicts === true) return "conflicts";
+  if (hasMergeConflicts === false) return "mergeable";
+  return "checking";
+}

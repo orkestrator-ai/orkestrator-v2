@@ -1,8 +1,10 @@
-import { lazy, useCallback, useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo } from "react";
+import { lazyWithPreload } from "@/components/lazy-with-preload";
 import { toast } from "sonner";
 import { createLogger, formatLogError } from "@/lib/logger";
 import { LazyLoadBoundary, LazyLoadInlineErrorFallback } from "@/components/LazyLoadBoundary";
 import { ProjectLauncher } from "@/components/projects";
+import { ProjectBoardPlaceholder } from "./ProjectBoardPlaceholder";
 import { TerminalContainer } from "@/components/terminal";
 import { useEnvironmentActions } from "@/hooks/useEnvironments";
 import { useEnvironmentLifecycleService } from "@/hooks/useEnvironments";
@@ -40,9 +42,9 @@ import type { Environment } from "@/types";
 const log = createLogger("web.app");
 
 // Kanban, issues, pull requests and the coordinator: nothing there is needed until a project board opens.
-const LazyProjectWorkspace = lazy(async () => ({
-  default: (await import("@/components/projects/ProjectWorkspace")).ProjectWorkspace,
-}));
+const LazyProjectWorkspace = lazyWithPreload(
+  async () => (await import("@/components/projects/ProjectWorkspace")).ProjectWorkspace,
+);
 
 /**
  * Setup can fail after Docker has successfully created and started the
@@ -415,7 +417,10 @@ export function WorkspaceContent({
       )}
       {showProjectBoard && selectedProjectId && (
         <div className="absolute inset-0 z-20 bg-background">
-          <LazyLoadBoundary renderError={(details) => <LazyLoadInlineErrorFallback {...details} />}>
+          <LazyLoadBoundary
+            loadingFallback={<ProjectBoardPlaceholder />}
+            renderError={(details) => <LazyLoadInlineErrorFallback {...details} />}
+          >
             <LazyProjectWorkspace
               projectId={selectedProjectId}
               homeError={projectHomeActivation.error}

@@ -47,6 +47,8 @@ const sameEnvironments = (a: readonly Environment[], b: readonly Environment[]):
 export interface EnvironmentState {
   environments: Environment[];
   authoritativeProjectIds: ReadonlySet<string>;
+  failedInitialProjectIds: ReadonlySet<string>;
+  markInitialProjectReadFailed: (projectId: string) => void;
   isLoading: boolean;
   error: string | null;
   deletingEnvironments: Set<string>;
@@ -90,6 +92,13 @@ export const environmentStore = defineScopedStore<EnvironmentState>(
   () => (set, get) => ({
     environments: [],
     authoritativeProjectIds: new Set(),
+    failedInitialProjectIds: new Set(),
+    markInitialProjectReadFailed: (projectId) =>
+      set((state) =>
+        state.authoritativeProjectIds.has(projectId) || state.failedInitialProjectIds.has(projectId)
+          ? state
+          : { failedInitialProjectIds: new Set(state.failedInitialProjectIds).add(projectId) },
+      ),
     isLoading: false,
     error: null,
     deletingEnvironments: new Set<string>(),
@@ -101,6 +110,9 @@ export const environmentStore = defineScopedStore<EnvironmentState>(
         const updates = {
           environments: sameEnvironments(state.environments, sorted) ? state.environments : sorted,
           authoritativeProjectIds: state.authoritativeProjectIds,
+          failedInitialProjectIds: state.failedInitialProjectIds.size
+            ? new Set<string>()
+            : state.failedInitialProjectIds,
         };
         if (
           projectIds.length !== state.authoritativeProjectIds.size ||
@@ -109,7 +121,8 @@ export const environmentStore = defineScopedStore<EnvironmentState>(
           updates.authoritativeProjectIds = new Set(projectIds);
         }
         return updates.environments === state.environments &&
-          updates.authoritativeProjectIds === state.authoritativeProjectIds
+          updates.authoritativeProjectIds === state.authoritativeProjectIds &&
+          updates.failedInitialProjectIds === state.failedInitialProjectIds
           ? state
           : updates;
       }),
@@ -124,13 +137,19 @@ export const environmentStore = defineScopedStore<EnvironmentState>(
           authoritative && !state.authoritativeProjectIds.has(projectId)
             ? new Set(state.authoritativeProjectIds).add(projectId)
             : state.authoritativeProjectIds;
+        const failedInitialProjectIds =
+          authoritative && state.failedInitialProjectIds.has(projectId)
+            ? new Set(Array.from(state.failedInitialProjectIds).filter((id) => id !== projectId))
+            : state.failedInitialProjectIds;
         if (sameEnvironments(current, sorted)) {
-          return authoritativeProjectIds === state.authoritativeProjectIds
+          return authoritativeProjectIds === state.authoritativeProjectIds &&
+            failedInitialProjectIds === state.failedInitialProjectIds
             ? state
-            : { authoritativeProjectIds };
+            : { authoritativeProjectIds, failedInitialProjectIds };
         }
         return {
           authoritativeProjectIds,
+          failedInitialProjectIds,
           environments: sortByOrder([
             ...state.environments.filter((environment) => environment.projectId !== projectId),
             ...sorted,

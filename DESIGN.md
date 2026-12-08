@@ -365,7 +365,7 @@ The public site uses a 1180px content column with 24px gutters, 96px hero top pa
 
 ## Elevation & Depth
 
-The app is flat. Depth comes from tonal layers (sidebar darkest, then background, card, chrome, elevated) and 1px hairlines (`divider`, `border`). Shadow is reserved for things that float above the work: modals, menus, popovers and toasts. A modal sits on a 75% black backdrop with a medium blur. The site is allowed more atmosphere: faint radial blue and green glows on the page ground, and product "windows" with an inner top highlight and a deep drop shadow.
+The app is flat. Depth comes from tonal layers (sidebar darkest, then background, card, chrome, elevated) and 1px hairlines (`divider`, `border`). Shadow is reserved for things that float above the work: modals, menus, popovers and toasts. A modal sits on a 75% black backdrop, unblurred: the layer already hides what a blur would soften, and a blur repaints the whole window. The site is allowed more atmosphere: faint radial blue and green glows on the page ground, and product "windows" with an inner top highlight and a deep drop shadow.
 
 ### Shadow Vocabulary
 - **Modal** (`box-shadow: 0 28px 90px rgba(0,0,0,0.72)`): dialogs and alert dialogs, with a 16px radius and a `zinc-700` hairline at 70%.
@@ -461,7 +461,7 @@ Agent mail announces itself in a floating notice at the top right of the agent p
 - **Placement:** beside the centered 56rem column when the pane has room (covering nothing), over the content when it does not, and folded into a 28px pill (icon, count, tone dot) on narrow panes. In an agent tab it sits 40px from the top to clear the thread-changes row.
 
 ### Modal
-A 16px-radius panel on the ground color, with header and footer bands separated by `divider` hairlines, centered on a blurred 75% black scrim. Fields inside use `input-surface`, so every control in a dialog reads as one raised surface. The footer stacks buttons in reverse on phones and right-aligns them from `sm`.
+A 16px-radius panel on the ground color, with header and footer bands separated by `divider` hairlines, centered on a 75% black scrim. Fields inside use `input-surface`, so every control in a dialog reads as one raised surface. The footer stacks buttons in reverse on phones and right-aligns them from `sm`.
 
 ## Do's and Don'ts
 

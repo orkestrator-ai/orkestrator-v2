@@ -295,7 +295,17 @@ export function KanbanTaskDialog({
   /** The whole ticket as markdown while an existing ticket is being edited. */
   const [editMarkdown, setEditMarkdown] = useState("");
   const [editKind, setEditKind] = useState<TicketKind>("feature");
-  const [commentText, setCommentText] = useState("");
+  const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
+  const commentText = task ? (commentDrafts[task.id] ?? "") : "";
+  const setCommentText = (text: string) => {
+    if (!task) return;
+    setCommentDrafts((drafts) => {
+      const next = { ...drafts };
+      if (text) next[task.id] = text;
+      else delete next[task.id];
+      return next;
+    });
+  };
 
   // Image state
   const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
@@ -743,7 +753,15 @@ export function KanbanTaskDialog({
 
   const handleAddComment = () => {
     if (commentText.trim() && task) {
-      void addComment(task.id, commentText.trim());
+      const text = commentText.trim();
+      // The comment shows at once; a failed save removes it and puts the
+      // text back, unless something new has been typed since.
+      const taskId = task.id;
+      void addComment(taskId, text).then((saved) => {
+        if (!saved) {
+          setCommentDrafts((drafts) => (drafts[taskId] ? drafts : { ...drafts, [taskId]: text }));
+        }
+      });
       setCommentText("");
     }
   };
@@ -782,11 +800,9 @@ export function KanbanTaskDialog({
     // build then starts in the background, as for an existing ticket.
     setIsBuildStarting(true);
     try {
+      // The store has already said why a create failed.
       const newTaskId = await addTaskStore(createForProjectId, title, description);
-      if (!newTaskId) {
-        toast.error("Failed to create task");
-        return;
-      }
+      if (!newTaskId) return;
 
       if (ac) {
         try {

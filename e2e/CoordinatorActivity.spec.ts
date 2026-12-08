@@ -1,9 +1,12 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-/** Whether the ring's own spinner animation is running. */
+/**
+ * Whether the ring's spinner animation is running. A square ring turns the
+ * gradient layer it clips (`::before`), so its pseudo-elements count.
+ */
 const spinning = (ring: Locator) =>
   ring.evaluate((element) =>
-    element.getAnimations().some((animation) => animation.playState === "running"),
+    element.getAnimations({ subtree: true }).some((animation) => animation.playState === "running"),
   );
 
 const coordinatorTab = (page: Page) => page.getByRole("tab", { name: "Coordinator", exact: true });
@@ -139,10 +142,12 @@ test("the tab's spinner follows its outline, unclipped, on the shared timeline",
   });
   const tabRadius = await tab.evaluate((element) => getComputedStyle(element).borderRadius);
   expect(tabRadius).toBe("8px");
-  const ringRadius = await ring.evaluate((element) => {
-    return getComputedStyle(element, "::before").borderRadius;
+  // The ring clips the turning gradient to the tab's corners.
+  const ringClip = await ring.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { radius: style.borderRadius, overflow: style.overflow };
   });
-  expect(ringRadius).toBe(tabRadius);
+  expect(ringClip).toEqual({ radius: tabRadius, overflow: "hidden" });
 
   // Drawn within the tab, it gives the scrolling bar nothing to clip or scroll.
   const tablist = page.getByRole("tablist", { name: "Project navigation" });
@@ -155,7 +160,8 @@ test("the tab's spinner follows its outline, unclipped, on the shared timeline",
 
   // In step with the environment spinners.
   const marker = page.getByTestId("environment-status-ring");
-  const startTimes = (element: Element) => element.getAnimations().map((a) => a.startTime);
+  const startTimes = (element: Element) =>
+    element.getAnimations({ subtree: true }).map((a) => a.startTime);
   expect(await ring.evaluate(startTimes)).toEqual([0]);
   expect(await marker.evaluate(startTimes)).toEqual([0]);
 
@@ -404,7 +410,7 @@ for (const presentation of ["bar", "grid"] as const) {
         ],
         box: { left: box.left, right: box.right, top: box.top, bottom: box.bottom },
         tabRadius: getComputedStyle(element).borderRadius,
-        ringRadius: getComputedStyle(ring, "::before").borderRadius,
+        ringRadius: getComputedStyle(ring).borderRadius,
       };
     });
     const clip = await scrollport.evaluate((element) => {

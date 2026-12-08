@@ -1,4 +1,14 @@
-import { afterAll, afterEach, beforeEach, describe, expect, jest, mock, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  mock,
+  spyOn,
+  test,
+} from "bun:test";
 import { formatPreviewIntentUri } from "@orkestrator/protocol/preview-services";
 import { captureLogs, type LogCapture } from "@orkestrator/protocol/testing/log-capture";
 import {
@@ -870,13 +880,21 @@ mock.module("@/stores/kanbanStore", () => ({
   findTaskForEnvironment: () => currentTaskAssociation,
 }));
 
-const [{ ActionBar, preloadActionBarDialogs }, { OpenFileDialog }] = await Promise.all([
+const [
+  { ActionBar, ACTION_BAR_DIALOGS },
+  { OpenFileDialog },
+  { preloadNonTargetBranchConfirmation },
+] = await Promise.all([
   import("./ActionBar.view"),
   import("./OpenFileDialog"),
+  import("./useAutoMergeConfirmation"),
 ]);
 // The launch dialogs load on their first open (plan item 2003). Loaded here,
 // each opens in the same render whatever order the tests run in.
-await preloadActionBarDialogs();
+await Promise.all([
+  ...Object.values(ACTION_BAR_DIALOGS).map((dialog) => dialog.preload()),
+  preloadNonTargetBranchConfirmation(),
+]);
 
 afterAll(() => {
   restoreLongPressTimingsForTests();
@@ -2301,6 +2319,33 @@ describe("ActionBar editor and run commands", () => {
 });
 
 describe("ActionBar toolbar interactions", () => {
+  test.each([
+    ["Code review", "review"],
+    ["Multi Review", "multiReview"],
+    ["Run commands", "agent"],
+    ["Create PR", "agent"],
+    ["Merge PR", "agent"],
+  ] as const)("preloads the %s launch dialog on press alone", (name, dialog) => {
+    currentWorkspaceReady = true;
+    currentEnvironment = {
+      ...selectedEnvironment,
+      prUrl: name === "Merge PR" ? "https://github.com/org/repo/pull/1" : null,
+      prState: name === "Merge PR" ? "open" : null,
+      hasMergeConflicts: name === "Merge PR",
+    };
+    const preload = spyOn(ACTION_BAR_DIALOGS[dialog], "preload");
+    try {
+      renderInAppCommandScope(<ActionBar />);
+      const button = screen.getByRole("button", { name });
+      fireEvent.pointerDown(button, { button: 0, pointerType: "touch", pointerId: 1 });
+      fireEvent.pointerUp(button, { button: 0, pointerType: "touch", pointerId: 1 });
+      expect(preload).toHaveBeenCalledTimes(1);
+      expect(screen.queryAllByRole("dialog")).toHaveLength(0);
+    } finally {
+      preload.mockRestore();
+    }
+  });
+
   test("leaves global, repository and environment settings to the sidebar", () => {
     renderInAppCommandScope(<ActionBar />);
 

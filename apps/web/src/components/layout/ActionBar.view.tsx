@@ -1,3 +1,4 @@
+import { intentPreloadHandlers } from "@/lib/idle-preload";
 import { isEnvironmentOwnedBranch } from "@orkestrator/protocol/environment-branch";
 import { DesignLaunchButton } from "@/components/design/DesignLaunchButton";
 import { RunGraphButton } from "@/components/graph-launch/RunGraphButton";
@@ -85,11 +86,10 @@ import { LocalEnvironmentDeleteDialog } from "@/components/environments/LocalEnv
 import { resolveDefaultReviewTabType } from "@/lib/review-launch-options";
 import { MOBILE_SHELL_MEDIA_QUERY, MOBILE_TOOLS_TRIGGER_SELECTOR } from "./MobileAppShellLayout";
 import { isEditableShortcutTarget, useActionBarController } from "./useActionBarController";
-import { pullRequestLabel } from "@/lib/pr-target-mismatch";
+import { prMergeability, pullRequestLabel } from "@/lib/pr-target-mismatch";
 import { ProjectMachineSwitcher } from "./ProjectMachineSwitcher";
 import { useAutoMergeConfirmation } from "./useAutoMergeConfirmation";
 import { useAutoMergeToggle } from "./useAutoMergeToggle";
-import { MergePrDialog, prMergeability } from "./MergePrDialog";
 import { armAutoMergeCleanup } from "./auto-merge-cleanup";
 import { useAutoMergeHold } from "@/hooks/useEnvironmentNameSignal";
 import {
@@ -121,17 +121,32 @@ const AgentLaunchDialog = lazyWithPreload(
   async () => (await import("@/components/launch/AgentLaunchDialog")).AgentLaunchDialog,
 );
 
-/**
- * Fetches the launch dialogs' code ahead of their first open, after which
- * they open in the same render as an eagerly imported dialog would.
- */
-export function preloadActionBarDialogs(): Promise<unknown> {
-  return Promise.all([
-    ReviewLaunchDialog.preload(),
-    MultiReviewLaunchDialog.preload(),
-    AgentLaunchDialog.preload(),
-  ]);
+const MergePrDialog = lazyWithPreload(async () => (await import("./MergePrDialog")).MergePrDialog);
+
+export const ACTION_BAR_DIALOGS = {
+  review: ReviewLaunchDialog,
+  multiReview: MultiReviewLaunchDialog,
+  agent: AgentLaunchDialog,
+  merge: MergePrDialog,
+};
+
+function launchIntent(preload: () => Promise<unknown>) {
+  const intent = intentPreloadHandlers(preload);
+  return (onPointerDown: React.PointerEventHandler<HTMLButtonElement>) => ({
+    ...intent,
+    onPointerDown(event: React.PointerEvent<HTMLButtonElement>) {
+      onPointerDown(event);
+      intent.onPointerDown();
+    },
+  });
 }
+const reviewDialogIntent = launchIntent(() => ReviewLaunchDialog.preload());
+const multiReviewDialogIntent = launchIntent(() => MultiReviewLaunchDialog.preload());
+const agentLaunchDialogIntent = launchIntent(() => AgentLaunchDialog.preload());
+
+const mergeDialogIntent = launchIntent(() =>
+  Promise.all([MergePrDialog.preload(), AgentLaunchDialog.preload()]),
+);
 
 const ToolbarTooltipsEnabledContext = createContext(true);
 
@@ -626,6 +641,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
           openPrDialog();
         }}
         {...prLongPress.handlers}
+        {...agentLaunchDialogIntent(prLongPress.handlers.onPointerDown)}
         data-toolbar-custom-context-menu="true"
         disabled={!isRunning || !canLaunchBackendJob || createPrLaunchPending}
         // The visible label is shortened to fit the toolbar, but "PR" on its own
@@ -1048,6 +1064,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                         openReviewDialog();
                       }}
                       {...reviewLongPress.handlers}
+                      {...reviewDialogIntent(reviewLongPress.handlers.onPointerDown)}
                       data-toolbar-custom-context-menu="true"
                       disabled={!selectedEnvironment || !canCreateTab}
                       aria-label="Code review"
@@ -1089,6 +1106,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                         openMultiReviewDialog();
                       }}
                       {...multiReviewLongPress.handlers}
+                      {...multiReviewDialogIntent(multiReviewLongPress.handlers.onPointerDown)}
                       data-toolbar-custom-context-menu="true"
                       disabled={
                         !selectedEnvironment ||
@@ -1185,6 +1203,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                         openScriptDialog();
                       }}
                       {...scriptLongPress.handlers}
+                      {...agentLaunchDialogIntent(scriptLongPress.handlers.onPointerDown)}
                       data-toolbar-custom-context-menu="true"
                       aria-disabled={!canRunCommands}
                       aria-label="Run commands"
@@ -1396,6 +1415,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                           !autoMerge.enabled && mergeTargetMismatch && "text-failure",
                         )}
                         onClick={autoMergeConfirmation.toggle}
+                        {...autoMergeConfirmation.intent}
                         aria-label="Auto-merge"
                         aria-pressed={autoMerge.enabled}
                         disabled={autoMergeConfirmation.disabled}
@@ -1481,6 +1501,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                           openResolveDialog();
                         }}
                         {...resolveLongPress.handlers}
+                        {...mergeDialogIntent(resolveLongPress.handlers.onPointerDown)}
                         data-toolbar-custom-context-menu={canConfigureResolve ? "true" : undefined}
                         disabled={isMerging}
                       >
@@ -1686,6 +1707,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
       </ToolbarTooltipsEnabledContext.Provider>
 
       <LazyDialogSlot
+        isLoading={ReviewLaunchDialog.isLoading}
         open={reviewDialogOpen}
         label="Loading review options…"
         getReturnFocus={() => launchReturnFocus(reviewButtonRef.current)}
@@ -1710,6 +1732,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
         />
       </LazyDialogSlot>
       <LazyDialogSlot
+        isLoading={MultiReviewLaunchDialog.isLoading}
         open={multiReviewDialogOpen}
         label="Loading Multi Review options…"
         getReturnFocus={() => launchReturnFocus(multiReviewButtonRef.current)}
@@ -1736,6 +1759,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
         />
       </LazyDialogSlot>
       <LazyDialogSlot
+        isLoading={AgentLaunchDialog.isLoading}
         open={scriptDialogOpen}
         label="Loading script options…"
         onCancel={closeScriptDialog}
@@ -1765,6 +1789,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
         />
       </LazyDialogSlot>
       <LazyDialogSlot
+        isLoading={AgentLaunchDialog.isLoading}
         open={prDialogOpen}
         label="Loading pull request options…"
         onCancel={closePrDialog}
@@ -1801,6 +1826,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
         />
       </LazyDialogSlot>
       <LazyDialogSlot
+        isLoading={AgentLaunchDialog.isLoading}
         open={resolveDialogOpen}
         label="Loading conflict resolution options…"
         onCancel={closeResolveDialog}
@@ -1913,80 +1939,88 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
 
       {/* Merge PR options: merge, merge & cleanup, resolve, auto-merge & cleanup */}
       {autoMergeConfirmation.confirmation}
-      <MergePrDialog
+      <LazyDialogSlot
         open={mergeDialogOpen}
-        onOpenChange={setMergeDialogOpenClearingError}
-        mergeability={mergeability}
-        sourceBranch={<BranchName>{sourceBranch}</BranchName>}
-        targetBranch={
-          mergeTargetBranch && (
-            <BranchName mismatch={mergeTargetMismatch !== null}>{mergeTargetBranch}</BranchName>
-          )
-        }
-        targetMismatch={mergeTargetMismatch}
-        prIdentity={mergePrIdentity ?? undefined}
-        prLabel={pullRequestLabel(mergeDestination?.expectedPrUrl)}
-        deletesBranch={Boolean(
-          selectedEnvironment &&
-          isEnvironmentOwnedBranch(selectedEnvironment.id, selectedEnvironment.branch),
-        )}
-        mergeError={mergeError}
-        merge={{
-          disabledReason: isMerging
-            ? "A merge is already in progress."
-            : !isRunning
-              ? isLocalEnvironment
-                ? "The environment must be ready to merge."
-                : "The container must be running to merge."
-              : mergeability === "checking"
-                ? "Available once GitHub finishes checking whether this PR can be merged."
-                : mergeability === "conflicts"
-                  ? "Resolve the merge conflicts before merging."
-                  : null,
-          onMerge: (cleanupAfterMerge) => void handleMergePR(cleanupAfterMerge),
-        }}
-        resolve={{
-          disabledReason:
-            mergeability === "mergeable"
-              ? "GitHub reports no merge conflicts to resolve."
+        isLoading={MergePrDialog.isLoading}
+        label="Loading merge options…"
+        onCancel={() => setMergeDialogOpenClearingError(false)}
+        getReturnFocus={() => launchReturnFocus(resolveButtonRef.current)}
+      >
+        <MergePrDialog
+          open={mergeDialogOpen}
+          onOpenChange={setMergeDialogOpenClearingError}
+          mergeability={mergeability}
+          sourceBranch={<BranchName>{sourceBranch}</BranchName>}
+          targetBranch={
+            mergeTargetBranch && (
+              <BranchName mismatch={mergeTargetMismatch !== null}>{mergeTargetBranch}</BranchName>
+            )
+          }
+          targetMismatch={mergeTargetMismatch}
+          prIdentity={mergePrIdentity ?? undefined}
+          prLabel={pullRequestLabel(mergeDestination?.expectedPrUrl)}
+          deletesBranch={Boolean(
+            selectedEnvironment &&
+            isEnvironmentOwnedBranch(selectedEnvironment.id, selectedEnvironment.branch),
+          )}
+          mergeError={mergeError}
+          merge={{
+            disabledReason: isMerging
+              ? "A merge is already in progress."
               : !isRunning
                 ? isLocalEnvironment
-                  ? "The environment must be ready to resolve conflicts."
-                  : "The container must be running to resolve conflicts."
-                : !canLaunchResolve
-                  ? `All ${MAX_TABS} tabs are in use. Close one first.`
-                  : null,
-          busy: resolveLaunchInFlight,
-          onResolve: () => {
-            setMergeDialogOpenClearingError(false);
-            void handleResolveConflicts();
-          },
-          onConfigure: canConfigureResolve
-            ? () => {
-                setMergeDialogOpenClearingError(false);
-                openResolveDialog();
+                  ? "The environment must be ready to merge."
+                  : "The container must be running to merge."
+                : mergeability === "checking"
+                  ? "Available once GitHub finishes checking whether this PR can be merged."
+                  : mergeability === "conflicts"
+                    ? "Resolve the merge conflicts before merging."
+                    : null,
+            onMerge: (cleanupAfterMerge) => void handleMergePR(cleanupAfterMerge),
+          }}
+          resolve={{
+            disabledReason:
+              mergeability === "mergeable"
+                ? "GitHub reports no merge conflicts to resolve."
+                : !isRunning
+                  ? isLocalEnvironment
+                    ? "The environment must be ready to resolve conflicts."
+                    : "The container must be running to resolve conflicts."
+                  : !canLaunchResolve
+                    ? `All ${MAX_TABS} tabs are in use. Close one first.`
+                    : null,
+            busy: resolveLaunchInFlight,
+            onResolve: () => {
+              setMergeDialogOpenClearingError(false);
+              void handleResolveConflicts();
+            },
+            onConfigure: canConfigureResolve
+              ? () => {
+                  setMergeDialogOpenClearingError(false);
+                  openResolveDialog();
+                }
+              : null,
+          }}
+          autoMergeCleanup={{
+            disabledReason: selectedEnvironment?.projectHome
+              ? "The project's home environment is never deleted; use the auto-merge toggle instead."
+              : null,
+            active: autoMerge.cleanup,
+            saving: autoMerge.saving,
+            hold: autoMergeHold,
+            onArm: () => {
+              setMergeDialogOpenClearingError(false);
+              if (selectedEnvironment && mergeDestination) {
+                void armAutoMergeCleanup(
+                  selectedEnvironment.id,
+                  (enabled, cleanup) => autoMerge.set(enabled, cleanup, mergeDestination),
+                  autoMergeHold,
+                );
               }
-            : null,
-        }}
-        autoMergeCleanup={{
-          disabledReason: selectedEnvironment?.projectHome
-            ? "The project's home environment is never deleted; use the auto-merge toggle instead."
-            : null,
-          active: autoMerge.cleanup,
-          saving: autoMerge.saving,
-          hold: autoMergeHold,
-          onArm: () => {
-            setMergeDialogOpenClearingError(false);
-            if (selectedEnvironment && mergeDestination) {
-              void armAutoMergeCleanup(
-                selectedEnvironment.id,
-                (enabled, cleanup) => autoMerge.set(enabled, cleanup, mergeDestination),
-                autoMergeHold,
-              );
-            }
-          },
-        }}
-      />
+            },
+          }}
+        />
+      </LazyDialogSlot>
     </>
   );
 }

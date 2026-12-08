@@ -82,10 +82,18 @@ const acknowledgeTerminalSnapshotMock = mock(
 const rejectTerminalSnapshotMock = mock(async () => undefined);
 const detachTerminalMock = mock(async (_sessionId: string) => undefined);
 const resizeLocalTerminalMock = mock(
-  async (_sessionId: string, _cols: number, _rows: number) => undefined,
+  async (
+    _sessionId: string,
+    _cols: number,
+    _rows: number,
+  ): Promise<{ delivered: boolean; applied?: boolean } | undefined> => undefined,
 );
 const resizeTerminalMock = mock(
-  async (_sessionId: string, _cols: number, _rows: number) => undefined,
+  async (
+    _sessionId: string,
+    _cols: number,
+    _rows: number,
+  ): Promise<{ delivered: boolean; applied?: boolean } | undefined> => undefined,
 );
 // Both resolve to the backend's delivery verdict, so the default is a
 // keystroke that actually reached a shell.
@@ -94,9 +102,17 @@ const writeTerminalMock = mock(async (_sessionId: string, _data: string) => true
 const resumeTerminalInputMock = mock(
   async (_sessionId: string, _options?: { local?: boolean }) => true,
 );
-// True: the backend knows size ownership. False: it predates the command.
+// Modern backends report whether the claim applied.
 const claimTerminalSizeMock = mock(
-  async (_sessionId: string, _cols: number, _rows: number, _clientId: string) => true,
+  async (
+    _sessionId: string,
+    _cols: number,
+    _rows: number,
+    _clientId: string,
+  ): Promise<{ delivered: boolean; applied?: boolean } | "unsupported"> => ({
+    delivered: true,
+    applied: true,
+  }),
 );
 const releaseTerminalSizeMock = mock(async (_sessionId: string, _clientId: string) => undefined);
 
@@ -239,7 +255,7 @@ describe("useTerminal reconnect behavior", () => {
     writeLocalTerminalMock.mockImplementation(async () => true);
     writeTerminalMock.mockImplementation(async () => true);
     resumeTerminalInputMock.mockImplementation(async () => true);
-    claimTerminalSizeMock.mockImplementation(async () => true);
+    claimTerminalSizeMock.mockImplementation(async () => ({ delivered: true, applied: true }));
     releaseTerminalSizeMock.mockImplementation(async () => undefined);
     listenMock.mockImplementation(async () => unlistenMock);
   });
@@ -858,6 +874,23 @@ describe("useTerminal reconnect behavior", () => {
     expect(writeTerminalMock).toHaveBeenCalledWith("session-new-container", "echo ok\r");
   });
 
+  it("reports a resize that was not delivered or applied as unsuccessful", async () => {
+    const { result } = renderHookInAppCommandScope(() =>
+      useTerminal({ containerId: "container-1", isLocal: false, persistSession: true }),
+    );
+    expect(await result.current.resize(132, 43)).toBe(false);
+    await act(async () => result.current.connect());
+    resizeTerminalMock.mockResolvedValueOnce({ delivered: false });
+    expect(await result.current.resize(132, 43)).toBe(false);
+    resizeTerminalMock.mockResolvedValueOnce({ delivered: true, applied: false });
+    expect(await result.current.resize(132, 43)).toBe(false);
+    resizeTerminalMock.mockRejectedValueOnce(new Error("Session not found"));
+    expect(await result.current.resize(132, 43)).toBe(false);
+    resizeTerminalMock.mockResolvedValueOnce({ delivered: true, applied: true });
+    expect(await result.current.resize(132, 43)).toBe(true);
+    expect(await result.current.resize(132, 43)).toBe(true); // Legacy acknowledgement.
+  });
+
   it("claims the size through its own command, for container and local sessions alike", async () => {
     const { result } = renderHookInAppCommandScope(() =>
       useTerminal({ containerId: "container-1", isLocal: false, persistSession: true }),
@@ -881,7 +914,7 @@ describe("useTerminal reconnect behavior", () => {
   });
 
   it("falls back to an ordinary resize once, and then always, on a backend without claims", async () => {
-    claimTerminalSizeMock.mockImplementation(async () => false);
+    claimTerminalSizeMock.mockImplementation(async () => "unsupported");
     const { result } = renderHookInAppCommandScope(() =>
       useTerminal({ containerId: "container-1", isLocal: false, persistSession: true }),
     );
@@ -925,7 +958,7 @@ describe("useTerminal reconnect behavior", () => {
 
   it("drains a queued resize and an in-flight claim before releasing on teardown", async () => {
     const resizeGate = Promise.withResolvers<undefined>();
-    const claimGate = Promise.withResolvers<boolean>();
+    const claimGate = Promise.withResolvers<"unsupported">();
     resizeTerminalMock.mockImplementationOnce(() => resizeGate.promise);
     claimTerminalSizeMock.mockImplementationOnce(() => claimGate.promise);
     const { result, unmount } = renderHookInAppCommandScope(() =>
@@ -939,7 +972,7 @@ describe("useTerminal reconnect behavior", () => {
     expect(resizeTerminalMock).toHaveBeenCalledTimes(1);
     expect(claimTerminalSizeMock).toHaveBeenCalledTimes(1);
     unmount();
-    claimGate.resolve(false); // A retired view also skips the legacy fallback.
+    claimGate.resolve("unsupported"); // A retired view also skips the legacy fallback.
     await claim;
     expect(resizeTerminalMock).toHaveBeenCalledTimes(1);
     expect(releaseTerminalSizeMock).not.toHaveBeenCalled();

@@ -147,6 +147,23 @@ describe("ProjectLauncher", () => {
     expect(screen.getByText("No projects yet")).toBeTruthy();
   });
 
+  test("offers retry after an initial failure instead of the first-project prompt", () => {
+    const retry = mock(() => {});
+    renderInAppCommandScope(
+      <ProjectLauncherContent
+        projects={[]}
+        isLoading={false}
+        onRetryProjects={retry}
+        onOpenProject={() => {}}
+        onCreateEnvironment={() => {}}
+      />,
+    );
+    expect(screen.getByRole("alert").textContent).toBe("Could not load projects.");
+    expect(screen.queryByText("No projects yet") === null).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
   test("keeps available projects visible while a refresh is loading", () => {
     renderInAppCommandScope(
       <ProjectLauncherContent

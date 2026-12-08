@@ -23,6 +23,11 @@ declare global {
   }
 }
 
+function measureFindSearchText(row: Message): string {
+  performance.mark("transcript-find-search-text");
+  return getNativeMessageSearchText(row);
+}
+
 const command = (index: number): NativeMessagePart => ({
   type: "tool-invocation",
   content: "",
@@ -373,7 +378,12 @@ export function StreamingTranscriptFixture() {
           )}
           scrollProps={{ ...scrollProps, restoreStateFrom }}
           virtuosoRef={virtuosoRef}
-          find={{ isActive: !query.has("prPane"), getSearchText: getNativeMessageSearchText }}
+          find={{
+            isActive: !query.has("prPane"),
+            getSearchText: query.has("measureFind")
+              ? measureFindSearchText
+              : getNativeMessageSearchText,
+          }}
         />
       </div>
     </main>

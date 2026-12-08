@@ -11,7 +11,7 @@ type DiagnosticsScope = Pick<
   "orkestrator" | "orkestratorDesktopHost" | "orkestratorGateway" | "location" | "navigator"
 >;
 
-/** Start after preload readiness, before importing App or composing gateway transports. */
+/** Start after the desktop startup check allows the app to mount. */
 export function startRendererDiagnostics(
   scope: Partial<DiagnosticsScope> = window,
   upload = startRendererErrorUpload,

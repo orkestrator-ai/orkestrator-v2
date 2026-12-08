@@ -585,6 +585,74 @@ the spec sets two test-only timings (from to-do 7569, retired 2026-11-11):
   has not acknowledged its revision, so an ignored override cannot make the
   window shorter than the real cache.
 
+The spec does not assume the fixture environments start read. Playwright runs
+a shard's files in path order, so `container-fake-engines.spec.ts` finishes
+agent turns on the fixture container just before this spec opens it. Opening
+an unread environment shows its unread toast at the top right, over the Files
+panel header, and Sonner keeps a toast open while the pointer is on it, so a
+retried click on the Changes tab never got through (to-do 8348, retired
+2026-12-07). The spec now uses `e2e/agent-testing/unread-toast-support.ts`:
+
+- `recordToasts` records unread notification titles and descriptions from
+  document start. A load that restores the selection can show a toast that
+  expires before the spec inspects it.
+- The spec reads the environment's unread revision before selection or
+  navigation. `dismissUnreadToast` waits for a matching toast in that page
+  or for the selected renderer to see a read row at that revision or later.
+  Another window can acknowledge unread work between the sample and activation.
+- The helper clicks any matching live toast and checks that it is gone. Each
+  selection records what it saw in an `unread-toast` annotation.
+
+Selecting the container does not clear it. The Cursor and Pi cells' sessions
+are not the tab a selection shows, so each later activation shows the toast
+again. `container-settings.spec.ts` meets it too: at 390 px the toast spans
+the top of the window, over "Open projects and environments". Its narrow flow
+dismisses the toast after selecting `fixture-container`, and before the first
+drawer click after a reload that restores that selection. The window keeps its
+selection in session storage, so the spec reads it before reloading.
+
+To check the order dependence, start a fresh disposable profile. Substitute
+a unique profile name if this name is already in use.
+
+```bash
+mise run dev:test --profile files-toast-8348 --fixture --fixture-environments local,container \
+  --no-agent-credentials --no-host-seed --agent-platforms cursor,pi --headless
+```
+
+Once the profile is ready, run the fake-engine cells and Files spec together
+from another terminal.
+
+```bash
+ORKESTRATOR_AGENT_TEST_PROFILE=files-toast-8348 mise run test:agent:docker -- \
+  container-fake-engines.spec.ts container-files-wiring.spec.ts --workers=1
+```
+
+For the Files spec alone, omit `container-fake-engines.spec.ts` and use a
+fresh profile. Follow the [profile cleanup instructions](#stop-and-reset)
+after each run.
+
+Results on beelink (2026-12-07). Each run used a fresh profile that was
+stopped and reset afterwards, with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`.
+
+| Commit | Run | Exit | Result |
+| --- | --- | --- | --- |
+| `5bdc0b951` | Fake-engine cells, then the Files spec (`--workers=1`) | 0 | 7 passed |
+| `5bdc0b951` | Files spec alone | 0 | 3 passed |
+| `5bdc0b951` | `mise run test:agent:docker:isolated` | 1 | Shard 1 (7 files): 11 passed, 3 skipped, 1 failed, plus 1 error outside any test. Shard 2 (12 files): 16 passed, 5 skipped. |
+| `530998ece` | `container-settings.spec.ts` alone (`--workers=1`) | 0 | 3 passed |
+| `530998ece` | `mise run test:agent:docker:isolated` | 0 | Shard 1 (7 files): 12 passed, 3 skipped. Shard 2 (12 files): 16 passed, 5 skipped. 225 s. |
+
+At `5bdc0b951` the Files spec passed in shard 1. The failure was the narrow
+`container-settings.spec.ts` case. It hit the 120 s test timeout because its
+click on "Open projects and environments" kept landing on the toast "Agent
+finished — fixture-container: The agent completed its work." The error
+outside any test was global teardown refusing that case's trace, which was
+larger than the 67 108 864-byte sanitization limit.
+
+At `530998ece` the narrow settings case and the withheld-login case each
+annotated `unread true`, with the toast shown and clicked away both after
+selection and after the restoring reload.
+
 `e2e/agent-testing/container-app-wiring.spec.ts` covers the rest of the
 container UI on the same profile:
 

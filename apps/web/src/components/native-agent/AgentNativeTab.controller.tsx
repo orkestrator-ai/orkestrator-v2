@@ -238,7 +238,7 @@ import {
   nativeNoticeToastType,
 } from "./native-notice-identity";
 import { multiReviewStore, useMultiReviewStore } from "@/stores/multiReviewStore";
-import { agentModelCatalogStore } from "@/stores/agentModelCatalogStore";
+import { useAgentModelCatalogStore } from "@/stores/agentModelCatalogStore";
 import type { FileCandidate } from "@/types";
 import {
   openWebAnnotationRequest,
@@ -450,13 +450,21 @@ export function SharedNativeAgentController({
   );
   const configuredModel = configured.model;
   const configuredReasoning = configured.reasoningEffort;
-  // Read once per tab, as before: a tab's environment never changes, and the
-  // catalog reads the provider stores through getState() without subscribing.
-  const modelCatalog = useNodeScope().store(agentModelCatalogStore);
-  const speedCatalog = useMemo(
-    () => buildReviewModelCatalog(modelCatalog.getState()),
-    [modelCatalog],
+  // Subscribed to the host-wide lists only: the first render no longer waits
+  // for the startup catalogue read (UI-performance item 1003), so a tab
+  // restored before it lands starts on the bundled fallback and must follow
+  // the real catalogue when it arrives rather than keep the fallback's answer.
+  const catalogModels = useAgentModelCatalogStore(
+    useShallow((state) => ({
+      claudeModels: state.claudeModels,
+      codexModels: state.codexModels,
+      cursorModels: state.cursorModels,
+      grokModels: state.grokModels,
+      piModels: state.piModels,
+      antigravityModels: state.antigravityModels,
+    })),
   );
+  const speedCatalog = useMemo(() => buildReviewModelCatalog(catalogModels), [catalogModels]);
   const multiReviews = useNodeScope().store(multiReviewStore);
   // The node this tab's drafts live on: the scope `useNativeComposeStore` reads.
   const composeScope = useNodeScope();

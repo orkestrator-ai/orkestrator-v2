@@ -14,3 +14,13 @@
 ## Investigation (2026-11-15, status stays open)
 
 No change. The failure is a live Cursor bridge start-up under four concurrent providers (`cursor bridge is unavailable`), and the 120 s figure is Playwright's request timeout on a real dispatch. No safe, verifiable spec change was identified without a live run; e2e live suites were not run.
+
+## Note (2026-12-08, flake sweep): still open
+
+- **Not run:** the owner is a live Cursor spec
+  (`ORKESTRATOR_AGENT_TEST_LIVE_MCP=1`) that makes paid provider calls. This
+  sweep runs fake or loopback models only, so it was neither reproduced nor
+  stressed.
+- **Needed:** a user-approved live run, one provider at a time, with the
+  profile's `electron.log` kept, to see whether the Cursor bridge start-up
+  under four concurrent providers still fails.

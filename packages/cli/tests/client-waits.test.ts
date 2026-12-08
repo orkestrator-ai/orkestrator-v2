@@ -511,6 +511,8 @@ describe("environment --wait through a lost submission response", () => {
       /** Runs when the gateway receives the submission, before it answers. */
       onSubmit?: () => void;
       readDelay?: "run.get" | "environment.get";
+      /** Runs when the gateway starts the stalled `readDelay` read. */
+      onStalledRead?: () => void;
       environment?: PublicEnvironmentSummary | null;
       /** Cases whose subject is real elapsed time keep the real clock. */
       realClock?: boolean;
@@ -537,7 +539,10 @@ describe("environment --wait through a lost submission response", () => {
               publicErrorEnvelope("run.get", { code: "not-found", message: "not admitted yet" }),
             );
       }
-      if (called === options.readDelay && input.requestId === undefined) await Bun.sleep(1_500);
+      if (called === options.readDelay && input.requestId === undefined) {
+        options.onStalledRead?.();
+        await Bun.sleep(1_500);
+      }
       if (called === "run.get") {
         const next = byId.length > 1 ? byId.shift()! : byId[0]!;
         return envelope(publicSuccessEnvelope("run.get", null, next));
@@ -792,14 +797,37 @@ describe("environment --wait through a lost submission response", () => {
     "recovered lifecycle bounds a stalled %s read by the remaining deadline",
     async (readDelay) => {
       const running = startReceipt({ state: "running", stage: "setup", completedAt: undefined });
+      // The submission spends 9.5 s of a 10 s budget on a virtual clock the
+      // gateway advances when it answers, leaving 500 ms for the stalled read
+      // (1.5 s real). A real 400 ms submission inside 600 ms let a loaded host
+      // spend the whole budget before recovery (flake 9880, exit 4 not 5).
+      const start = 1_790_000_000_000;
+      let time = start;
+      let stalledReads = 0;
       const { box, submissions } = await lostEnvironmentMutation(
         "environment.start",
         [running],
         [startReceipt({})],
-        { mutationDelay: 400, readDelay, realClock: true },
+        {
+          readDelay,
+          realClock: true,
+          onSubmit: () => {
+            time += 9_500;
+          },
+          onStalledRead: () => {
+            stalledReads += 1;
+          },
+        },
       );
-      const started = Date.now();
-      const result = await box.run([...START, "--wait", "ready", "--timeout", "600ms"]);
+      const io = captureIo(box.env);
+      io.now = () => time;
+      io.sleep = async (ms) => {
+        time += ms;
+      };
+      const result = await box.run([...START, "--wait", "ready", "--timeout", "10s"], io);
+      // Had the stalled read been allowed to finish, it would report the
+      // environment ready (exit 0); exit 5 means the deadline cut it.
+      expect(stalledReads).toBe(1);
       expect(result.code).toBe(5);
       expect(JSON.parse(result.out)).toMatchObject({
         error: { code: "deadline-exceeded" },
@@ -809,7 +837,8 @@ describe("environment --wait through a lost submission response", () => {
           state: readDelay === "run.get" ? "running" : "succeeded",
         },
       });
-      expect(Date.now() - started).toBeLessThan(950);
+      // A fresh budget after recovery would run past 9.5 + 10 s.
+      expect(time - start).toBeLessThanOrEqual(10_000);
       expect(submissions()).toBe(1);
     },
   );

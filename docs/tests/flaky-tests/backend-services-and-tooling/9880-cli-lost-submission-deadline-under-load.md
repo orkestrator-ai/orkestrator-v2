@@ -1,7 +1,7 @@
 # CLI lost-submission lookup misses the shared deadline under load
 
 - **ID:** 9880
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-22
 - **Test:** `waiting through a lost submission response > submission and an absent-key lookup share one deadline`
 - **File:** `packages/cli/tests/client-waits.test.ts:351`
@@ -113,3 +113,34 @@ Full failure names, counts, evidence paths and unresolved limitations are in [98
   This reopens the case for the sibling that still uses a 400 ms real
   submission delay inside a 600 ms deadline. The cause of the failed run
   remains unconfirmed.
+
+## Resolution (2026-12-08)
+
+- **Root cause:** a test budget, not the client. The reopened sibling,
+  `recovered lifecycle bounds a stalled %s read by the remaining deadline`,
+  ran on the real clock with a 400 ms submission delay inside a 600 ms
+  `--timeout`. The client then has to find the lost submission by its
+  request key (`run.get` with `requestId`) before it reaches the stalled read
+  the test is about. On a loaded host that lookup, plus process and gateway
+  scheduling, used the remaining 200 ms, so the wait ended before recovery
+  had a receipt and the CLI exited 4 (the lost response still uncertain) instead of 5
+  (`deadline-exceeded` with the recovered receipt).
+- **Fix:** `packages/cli/tests/client-waits.test.ts`. The case keeps the real
+  clock for the stalled read (1.5 s real) but gives the CLI a virtual clock
+  (`io.now`, `io.sleep`) that the gateway advances by 9.5 s when it answers
+  the submission, inside a 10 s `--timeout`. 500 ms of virtual budget remain
+  for recovery, and the by-key lookup no longer races real time. The case
+  now asserts that the stalled read was reached exactly once
+  (`onStalledRead`), that the CLI exits 5 with the recovered receipt, and that
+  the whole wait used no more than the original 10 s of virtual time (a fresh
+  budget after recovery would run past 19.5 s). The real-elapsed `< 950 ms`
+  bound is gone. Nothing was loosened: the deadline the client must honour
+  is still the one given on the command line.
+- **Reproduced:** yes. The unchanged case (from `HEAD`, `922113751`) with a
+  250 ms `Bun.sleep` injected into the gateway's by-key `run.get` lookup
+  failed 10 of 10 with `Expected: 5 Received: 4`, the recorded failure. The
+  changed case with the same injection passed 10 of 10. Contention alone
+  (8 burners pinned to the test's core) did not reproduce it in 30 runs, so
+  the injected delay stands in for the host load of the 2026-11-20 run.
+- **Stress:** `mise run test:logged -- --name client-waits-9880-stress -- bun scripts/test-under-contention.ts --core 11 --burners 6 -- bun test --cwd packages/cli --preload ../../tests/setup-node.ts ./tests/client-waits.test.ts --rerun-each=20`
+  passed (exit 0, 46.0 s) on omarchy-hp, base `922113751`, Bun 1.4.4.

@@ -53,11 +53,22 @@ describe("environment.exec", () => {
   });
   execTest("reports the process's own exit status and keeps streams separate", async (scope) => {
     const { harness } = await scope.setup();
+    // The start control answers with the one state it reads after spawning the
+    // worker, and a command that has already exited is reported as completed
+    // (`exec-failed`), not accepted. So the command waits for a file this test
+    // creates only once the start has answered (flake case 0624).
+    const release = path.join(harness.root, "x1-release");
     const started = await exec(harness, "x1", {
-      argv: ["sh", "-c", "echo out; echo err >&2; exit 3"],
+      argv: [
+        "sh",
+        "-c",
+        'while [ ! -e "$RELEASE" ]; do sleep 0.01; done; echo out; echo err >&2; exit 3',
+      ],
+      env: { RELEASE: release },
     });
-    // The whole response, so a refused start (case 0624) names its error code.
+    // The whole response, so a refused start names its error code.
     expect(started).toMatchObject({ ok: true });
+    await fs.writeFile(release, "");
     const final = await waitTerminal(harness, started.receipt!.operationId);
     expect(final.state).toBe("failed");
     expect(final.error?.code).toBe("exec-failed");

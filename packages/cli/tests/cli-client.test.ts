@@ -19,7 +19,19 @@ import {
  * initialise a backend — and that the packaged client drives a real backend.
  */
 
-jest.setTimeout(120_000);
+const TEST_TIMEOUT_MS = 120_000;
+jest.setTimeout(TEST_TIMEOUT_MS);
+
+/*
+ * A real-backend scenario must fail by name inside this file's test timeout.
+ * Its stages, then its cleanup commands, each get a deadline measured from the
+ * test's start, leaving room for the backend's stop (at most 25 s) and the
+ * driver's 5 s settle grace. Before these bounds a stalled stage (60 s), one
+ * stalled cleanup command (60 s) and the stop together outran the timeout,
+ * so CI reported only "timed out after 120000ms" (flake 1001, 2026-12-07).
+ */
+const SCENARIO_STAGES_BUDGET_MS = 65_000;
+const SCENARIO_CLEANUP_BUDGET_MS = 80_000;
 
 const packageRoot = path.resolve(import.meta.dir, "..");
 const bin = path.join(packageRoot, "bin", "orkestrator.js");
@@ -169,6 +181,20 @@ describe("packaged client entrypoint", () => {
  * only waits on subprocesses, so they run concurrently: the file then costs its
  * slowest scenario (`setup-failure`) instead of the sum of all of them.
  */
+/**
+ * Appends when the backend became ready and each stage's exit code and
+ * duration, so a failure shows which stage was slow. Stage labels are fixed
+ * strings; no argv, output or identifier is included.
+ */
+function withStageTimeline(error: unknown, readyAfterMs: number, manifest: RunManifest): unknown {
+  if (!(error instanceof Error)) return error;
+  const stages = manifest.entries
+    .map((entry) => `${entry.stage} (exit ${entry.code}, ${entry.durationMs} ms)`)
+    .join("; ");
+  error.message += `\nbackend ready after ${readyAfterMs} ms; stages: ${stages || "none"}`;
+  return error;
+}
+
 describe("packaged client against a real backend", () => {
   test.concurrent(
     "publishes a private instance descriptor without the credential and removes it on shutdown",
@@ -194,9 +220,11 @@ describe("packaged client against a real backend", () => {
 
   for (const name of ["read-only", "local-lifecycle", "retry-and-retention", "setup-failure"]) {
     test.concurrent(`scenario: ${name}`, async () => {
+      const startedAt = Date.now();
       const definition = SCENARIOS.find((scenario) => scenario.name === name)!;
       const root = await newScenarioRoot(name);
       const backend = await startIsolatedBackend({ root });
+      const readyAfterMs = Date.now() - startedAt;
       const manifest = new RunManifest(null);
       const context: ScenarioContext = {
         name,
@@ -218,9 +246,13 @@ describe("packaged client against a real backend", () => {
         cleanup: [],
         environmentType: "local",
       };
+      context.cli.stopCommandsAt(startedAt + SCENARIO_STAGES_BUDGET_MS);
       try {
         await definition.run(context);
+      } catch (error) {
+        throw withStageTimeline(error, readyAfterMs, manifest);
       } finally {
+        context.cli.stopCommandsAt(startedAt + SCENARIO_CLEANUP_BUDGET_MS);
         for (const step of context.cleanup) await step.run().catch(() => undefined);
         expect(await backend.stop()).toBe(0);
         expect(await readdir(backend.worktreeDir).catch(() => [])).toEqual([]);

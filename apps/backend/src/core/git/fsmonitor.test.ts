@@ -70,6 +70,17 @@ async function readConfig(file: string, key: string): Promise<string> {
   );
 }
 
+/** Whether the checkout's fsmonitor daemon reports watching before `timeoutMs` passes. */
+async function daemonWatchingWithin(cwd: string, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const answer = await git(cwd, ["fsmonitor--daemon", "status"]).catch(() => "");
+    if (answer.includes("is watching")) return true;
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
 /** A repository with one commit and one linked worktree. */
 async function createRepositoryWithWorktree(): Promise<{ project: string; worktree: string }> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "ork-fsmonitor-"));
@@ -279,13 +290,36 @@ describe("git fsmonitor", () => {
       await storage.init();
       const record = await storage.addProject(createProject("remote", project));
       await git(project, ["config", "core.fsmonitor", "true"]);
+      // Each working-tree status read the service makes, and how it ended.
+      const statusReads: Array<{ fsmonitorDisabled: boolean; timedOut: boolean }> = [];
+      const original = shell.runCommand;
+      spyOn(shell, "runCommand").mockImplementation(async (command, args = [], options) => {
+        if (!args.includes("status") || args.includes("fsmonitor--daemon")) {
+          return original(command, args, options);
+        }
+        const read = { fsmonitorDisabled: args.includes("core.fsmonitor=false"), timedOut: false };
+        statusReads.push(read);
+        try {
+          return await original(command, args, options);
+        } catch (error) {
+          read.timedOut = error instanceof CommandFailedError && error.timedOut;
+          throw error;
+        }
+      });
       try {
         await expect(git(project, ["fsmonitor--daemon", "status"])).rejects.toThrow();
         const status = await new ProjectGitService(storage).status(record.id);
         expect(status.branch).toBe("main");
-        await expect(git(project, ["fsmonitor--daemon", "status"])).resolves.toContain(
-          "is watching",
-        );
+        // The user's checkout keeps its daemon: the first read consults it.
+        expect(statusReads[0]).toMatchObject({ fsmonitorDisabled: false });
+        // Git starts the daemon itself and may still be bringing it up (on a
+        // loaded macOS host it outlived the service's 10 s read deadline; flake
+        // case 1253), so wait for it to answer instead of assuming it already does.
+        if (!(await daemonWatchingWithin(project, 30_000))) {
+          throw new Error(
+            `fsmonitor daemon not watching 30 s after status; status reads: ${JSON.stringify(statusReads)}`,
+          );
+        }
         await expect(
           readConfig(path.join(project, ".git", "config"), "core.fsmonitor"),
         ).resolves.toBe("true");

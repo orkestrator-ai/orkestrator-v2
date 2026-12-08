@@ -1,7 +1,7 @@
 # Playwright private TMPDIR wiring: fixture spec times out on the CI runner
 
 - **ID:** 2931
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-02 (GitHub Actions CI run 41548937096, `main` at `a4e6c3087`)
 - **Tests:** `Playwright private TMPDIR wiring > e2e/playwright.config.ts: runner and worker share a directory that is removed on exit`
   and `... that is retained for a live browser`
@@ -51,3 +51,34 @@
 ## Investigation (2026-11-15, status stays open)
 
 `tests/unit/private-tmpdir-playwright.integration.test.ts` no longer carries the nested 30 s Playwright test budget (`timeout: 0` in the generated config, `chromium.launch` `timeout: 0`) or the 20 s `DevToolsActivePort` poll (it waits for the file itself). The outer `spawnSync` watchdog is 110 s inside a 120 s test budget; the detached-child case waits on its ready/result files without 5 s deadlines. `e2e/playwright.config.ts` alone passed under `bun scripts/test-under-contention.ts --core 5 --burners 6` (19.1 s). In a heavier single-core run of seven root owners with `--rerun-each=2`, three nested runs still hit the 110 s watchdog (`Running 1 test using 1 worker` only), so extreme starvation can still exceed it. Kept open until CI shows the original failure gone.
+
+## Resolution (2026-12-08)
+
+- **Root cause:** the owner's nested Playwright runs carried their own short
+  budgets: a 30 s fixture-spec timeout and a 5 s `DevToolsActivePort` poll.
+  The first Chromium start in the file (and on 2026-11-02 the second) ran
+  past them on a CI shard whose other test groups were running at the same
+  time. The 2026-11-06 analysis points to a cold first start of the runner's
+  browser; that part is inferred from the pattern and was never measured on
+  a runner.
+- **Fix:** already on `main`. `6302f96c6` (#2306, 2026-11-16) removed the
+  nested budgets (`timeout: 0` in the generated config, `chromium.launch`
+  `timeout: 0`, the poll waits for the file itself). The only bound left is
+  the outer 110 s `spawnSync` watchdog inside the 120 s test budget. The
+  `beforeAll` browser warm-up from `ee2cc8423` (#1951, 2026-11-06) stays.
+- **Reproduced:** no. The failure needs a cold CI runner with concurrent
+  groups, which this host cannot provide. The 2026-11-15 note records that
+  extreme single-core starvation (seven owners, `--rerun-each=2`) can still
+  reach the 110 s watchdog. That is a host far slower than the CI runners,
+  not the recorded failure.
+- **CI evidence instead:** since `6302f96c6` merged, CI recorded 518 failed,
+  102 successful and 292 cancelled runs of the CI workflow (2026-11-16 to
+  2026-12-08, `gh run list --workflow ci.yml`). The failed-job logs of 509 of
+  those failed runs were scanned; 242 include a failed `Tests (root-bridges)`
+  job. None mentions `private-tmpdir-playwright` or "Playwright private
+  TMPDIR wiring". The case's condition for closing, "CI shows the original
+  failure gone", is met.
+- **Stress:** `mise run test:logged -- --name pw-tmpdir-2931-stress -- bash -c 'for i in 1 2 3; do bun scripts/test-under-contention.ts --core 9 --burners 6 -- bun test --preload ./tests/setup-node.ts tests/unit/private-tmpdir-playwright.integration.test.ts --parallel=1 || exit 1; done'`
+  passed 3 of 3 (exit 0, 205.3 s) on omarchy-hp, base `922113751`, load
+  average about 30. This is evidence from a stress run, not from a
+  reproduction.

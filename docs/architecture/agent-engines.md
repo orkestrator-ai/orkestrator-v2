@@ -1945,6 +1945,38 @@ background tasks (kind `agent`), stoppable while they run when agy granted
 cancel; 1.5.23's binary names none of the stable sub-agent, plan-removal or
 compaction updates, so these wait on a release that sends them.
 
+### Tool calls
+
+Two of agy's tool-call quirks are normalized in the shared ACP bridge, keyed
+on the provider id, so every other ACP agent's calls render exactly as before.
+The helpers live in `antigravity-acp.ts`; `acp-tools.ts` applies them.
+
+- **Failed commands.** agy reports a `run_command` call as ACP `completed`
+  even when the shell exited non-zero; only `rawOutput.exitCode` (or
+  `exit_code`) says so. After a frame's fields are merged into the call, a
+  finished `execute` call with a non-zero code is rendered as a failed card
+  whose error is `Command exited with code N`, with the command's output kept
+  beside it. The bridge keeps the wire status, so a later frame re-derives
+  the card instead of inheriting it. The derived exit code survives source
+  reconstruction from the saved card. A zero or missing code, a call still
+  running and any other kind of tool keep their own state. Only the card
+  fails: the turn ends however the agent ends it, so an agent that fixes the
+  problem still finishes successfully.
+- **Checklist.** agy never sends ACP `plan`; its checklist is a native tool
+  call titled `Run update_steps` (kind `other` or none) with the list in
+  `rawInput.steps` (`title`, `status`). Each frame of such a call that carries
+  steps goes through the same plan reducer as ACP `plan`
+  (`applyAntigravityUpdateSteps`), so the turn's one plan card updates in
+  place, with agy's `done` shown as `completed`. The bridge remembers a
+  fixed-size digest of the call ID and its owning turn, up to 128 calls per
+  session. Late step updates revise the owning turn's retained plan when its
+  turn boundary is still known. ID-only tails add nothing. A new tool call
+  can claim the same ID. Ordinary ACP `plan` updates keep their own route.
+
+The fixtures are `bridges/acp-bridge/src/testing/antigravity-replay/`, driven
+live, across a restart and through `session/load` replay by
+`acp-antigravity-normalization.test.ts`.
+
 ### What is not offered yet
 
 These are explicit gates, not omissions; each needs live qualification first:

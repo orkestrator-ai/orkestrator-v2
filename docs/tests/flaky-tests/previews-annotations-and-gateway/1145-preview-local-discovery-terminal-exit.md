@@ -92,3 +92,11 @@ without an apostrophe and notes the rule beside the script; the same command
 then passed (19 tests, 4.8 s). The default suite does not run this owner
 (it is in the slow tier), which is why aggregates stayed green. The original
 intermittent `terminal exited 0` is still unexplained.
+
+## Sweep note (2026-12-08)
+
+Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`: `mise run flaky:stale -- --group previews-annotations-and-gateway`, then the commits after the last observation.
+
+- **Checked:** the owning test changed only by the terminals-domain move (#2533) after the last observation.
+- **Tried:** a stress run of the unchanged owner on this sweep's branch (base `922113751`; the branch does not touch preview discovery): `NODE_ENV=test mise run test:logged -- --name stress-1145 --show-output -- bun scripts/test-under-contention.ts --burners 6 -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/previews/local-discovery.test.ts --parallel=1 --rerun-each=10` passed 190 of 190 (macOS, burners unpinned, host load average about 24). Not reproduced.
+- **Needed, unchanged from 2026-11-10:** on a recurrence, keep the fixture script's stderr in the failure message; the `; true` wrapper turns any early exit of the script into `terminal exited 0`, so the symptom alone does not say why it exited.

@@ -97,6 +97,7 @@ import { PipelineFlowFixture } from "./PipelineFlowFixture";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { StrictMode, Suspense, lazy, createRef, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { startRendererLogVocabulary } from "../../apps/web/src/lib/logger";
 import {
   CommandNodeScopeProvider,
   WindowScopeProvider,
@@ -2582,3 +2583,9 @@ createRoot(document.getElementById("root")!).render(
     </WindowScopeProvider>
   </StrictMode>,
 );
+// The renderer holds every log entry until its first frame has painted and
+// `renderer-entry.tsx` starts the log vocabulary (efficiency item 2011). This
+// entry replaces that one, so it starts the vocabulary itself: specs that wait
+// on a logged event, such as the gateway's `events.disconnected` in
+// `DataSavingGateway.spec.ts` (flake 1310), otherwise never see it.
+startRendererLogVocabulary();

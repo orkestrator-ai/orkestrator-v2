@@ -1,7 +1,7 @@
 # Data-saving gateway browser test times out in the aggregate
 
 - **ID:** 1310
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-29
 - **Test:** `[mobile-chromium] data saving survives reload, stays client-local and preserves event latency through resume and reconnect`
 - **File:** `e2e/DataSavingGateway.spec.ts:18`
@@ -343,3 +343,58 @@ No assertion, skip or timeout changed; root cause remains unconfirmed.
 ## Triage note (2026-11-15)
 
 Partly addressed, not resolved. The test's `test.setTimeout` is now 120 s (was 60 s) and the disposable gateway's readiness-line wait 30 s (was 10 s), both hang watchdogs on real signals. The spec's cadence assertions (reads counted over a fixed 4.2 s window, event latency under 2 s and 3 s budgets, a 1.5 s hidden-tab window) measure the product's timing by design and still depend on the host being fast enough; making them deterministic needs a controllable clock in the fixture gateway, which this pass did not build. Not run. Stays `open`.
+
+## Outage step fails every run on main (2026-12-08)
+
+- **Observing branch:** `flaky-sweep-previews-af14c4f8a00a-r1`, base
+  `922113751` (`main`). `mise run flaky:recurrence -- 1310 --base 922113751 --registry-ref origin/main`
+  reported the case open.
+- **Command:** `ORKESTRATOR_E2E_PORT=15422 mise run test:logged -- --name datasaving-owner-unchanged --show-output -- bunx playwright test --config e2e/playwright.config.ts e2e/DataSavingGateway.spec.ts --workers=1 --reporter=line`
+  on macOS (18 cores, load average about 24 to 31 from other worktrees).
+- **Failure:** both viewports, every run (2 failed of 2, and 4 of 4 and 6 of
+  6 in the throttled copies below, including at CPU throttling rate 1):
+  `Error: the page never saw its event stream drop`, `Timeout 15000ms exceeded
+  while waiting on the predicate`, in `stream.cut()`
+  (`e2e/agent-testing/event-stream-outage.ts`). This is not the earlier 60 s
+  deadline: the scenario reached the outage step within its budget.
+- **What the page did:** a traced copy of the spec logged the main `/events`
+  stream being aborted (`net::ERR_ABORTED`) and retried while offline
+  (`net::ERR_INTERNET_DISCONNECTED`), so the gateway client did see the drop
+  and reconnect. What was missing was the console line the helper counts,
+  `[web.gateway] events.disconnected`.
+
+## Resolution (2026-12-08)
+
+- **Root cause:** two separate causes, one per symptom.
+  - *The outage step (2026-12-08).* Efficiency item 2011 (#2674, `2e45482d4`,
+    2026-12-07) made the renderer hold every log entry until
+    `startRendererLogVocabulary()` runs, which `apps/web/src/renderer-entry.tsx`
+    calls after the first painted frame. The component fixture page
+    (`e2e/fixture/main.tsx`) is its own entry point and never called it, so the
+    gateway's `events.disconnected` warning stayed queued and never reached the
+    console. `watchEventStream` counts drops from that line, so `cut()` waited
+    out its 15 s poll on a drop that had happened. The product reconnected
+    correctly throughout.
+  - *The 60 s deadline (2026-10-29 to 2026-11-13).* Under CPU starvation the
+    whole scenario slowed past the 60 s test budget (reproduced 2026-11-01 at
+    CDP throttling rate 20: 1 of 4 failed). #2306 (`6302f96c6`, 2026-11-16)
+    made the budget a 120 s hang watchdog and the gateway readiness wait 30 s.
+    No recurrence of the deadline has been recorded since.
+- **Fix:** `e2e/fixture/main.tsx` now calls `startRendererLogVocabulary()`
+  once it has rendered the fixture, as the real renderer entry does. The spec,
+  its assertions, budgets and the outage helper are unchanged.
+- **Reproduced:** yes, both symptoms.
+  - Outage step: on `922113751` the unchanged owner failed 2 of 2 as above;
+    with the fixture change the same command passed 2 of 2 (48.1 s).
+  - Deadline: a temporary, uncommitted copy of the spec applied CDP
+    `Emulation.setCPUThrottlingRate` at rate 20 to both pages, as on
+    2026-11-01. With the fixture change it passed 6 of 6
+    (`--repeat-each=3`, one worker, 3.9 min), each run taking 29 to 49 s
+    against the 120 s budget; the 2026-11-01 failure at that rate ran past
+    60 s. The raised budget is a hang watchdog for genuinely slow work rather
+    than a removed cause, which is weaker evidence than a code fix. The
+    spec's cadence and latency assertions (reads over 4.2 s, event latency
+    under 2 s and 3 s) still measure the product's timing by design and
+    passed in every throttled run.
+- **Stress:** `ORKESTRATOR_E2E_PORT=15422 mise run test:logged -- --name stress-1310 --show-output -- bunx playwright test --config e2e/playwright.config.ts e2e/DataSavingGateway.spec.ts --workers=4 --repeat-each=5 --reporter=line`
+  passed 10 of 10 (56.6 s) on the same loaded host.

@@ -75,3 +75,11 @@ Not changed. Recorded failure: HMR not applied within 30 s, also failing alone a
 - **Original command:** `ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run test:logged -- --name agent-electron -- mise run test:agent:electron` (one Playwright worker) on this Mac (macOS 27.2, Apple silicon) with the load average between 20 and 30 from other builds. Suite: 76 passed, 3 failed, 11 skipped, 6 did not run, 12.3 min. This test was one of the three failures (the others were a missing-build precondition and `relayed-events-electron.spec.ts:132`, which also fails alone on the base commit).
 - **Rerun alone:** `bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts … service-preview-electron.spec.ts:2243` through `test:logged` passed. Unlike the 2026-11-13 runs, it did not fail alone this time.
 - **Changes:** evidence only.
+
+## Sweep note (2026-12-08)
+
+Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`: `mise run flaky:stale -- --group previews-annotations-and-gateway`, then the commits after the last observation.
+
+- **Checked:** The latest recurrence (2026-12-07, base `8c206a56f`) is on a base that contains every change to the owning spec; nothing since targets this symptom.
+- **Tried:** Not run in this sweep: it is a real-stack Electron case, which needs a disposable `dev:test` profile and many minutes of a shared host per whole-file run, and the sweep spent its runs on the cases it could reproduce at unit and component level (10081, 10123, 1310).
+- **Needed:** the HMR socket's frames in a failing run (whether the update message arrived and whether `label.js` was fetched), which 2881's private-origin case could also provide outside Electron.

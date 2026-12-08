@@ -1,7 +1,7 @@
 # Preview websocket: failed under two overlapped aggregate runs
 
 - **ID:** 10123
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-12-06
 
 File: `packages/protocol/src/node/preview-websocket.test.ts`. The failing
@@ -57,3 +57,54 @@ the other five overlapped runs.
 If it recurs, record the test name and message. Before changing a bound, ask
 whether a slow machine would see the same gap in the product (the preview
 websocket's close and drain deadlines) or only in the test's poll.
+
+## Resolution (2026-12-08)
+
+- **Root cause:** the test's waits. Every case in the `preview websocket`
+  describe waited for bytes, messages or the server's accept with
+  `for (attempt < 100) await Bun.sleep(2)` (500 attempts for the 64-bit case),
+  about 200 ms of wall clock, then asserted on whatever had arrived. Delivery
+  later than that, as on a worker starved of CPU, failed the assertion
+  although the endpoint was correct. The failing test's name was not retained,
+  so which of these polls failed on 2026-12-06 is not known; every one of them
+  has the same shape and fails the same way under delay (below).
+- **Fix:** `packages/protocol/src/node/preview-websocket.test.ts` waits on the
+  events themselves: a small `signal()` helper wakes waiters from the raw
+  client's `data` and `close` events and from the endpoint's `message` event,
+  `rawClient().receivedAtLeast(n)` resolves once `n` frame bytes arrived or the
+  socket closed (so a closed socket still fails fast on its assertion), and
+  `echoServer().firstAccepted` resolves from the server's `upgrade`. The
+  test's own timeout is the hang watchdog. The product's close and drain
+  deadlines are not involved and are unchanged; no assertion was removed or
+  loosened. The two `Bun.sleep(200)` waits in the real-TCP close cases are
+  kept: they wait for kernel write callbacks before asserting a full send
+  buffer, well inside the 2 s and 600 ms bounds they test.
+- **Reproduced:** yes, by injected delay. A test-only preload
+  (`output/flaky-sweep/delay-socket-writes.ts`, uncommitted) carries out every
+  `net.Socket` write, end and destroy 300 ms late and in order. With it, the
+  six polling cases failed 5 of 6 before the fix (`toContain`/`toEqual` on
+  missing bytes; the close-handshake case alone passed) and passed 6 of 6
+  after. Command shape, from the repository root:
+  `env -u NODE_ENV mise run test:logged -- --name repro-10123-after --show-output -- bash -c "cd packages/protocol && bun test --preload ../../tests/setup-node.ts --preload ../../output/flaky-sweep/delay-socket-writes.ts src/node/preview-websocket.test.ts --parallel=1 -t '^preview websocket (echoes|reassembles|unmasked|64-bit|a close frame|close handshake)'"`.
+  The real-TCP close cases were excluded from this run because the preload's
+  always-`true` write return removes the back-pressure they measure.
+- **Stress:** `env -u NODE_ENV mise run test:logged -- --name stress-10123 --show-output -- bun scripts/test-under-contention.ts --burners 6 -- bash -c 'cd packages/protocol && bun test src/node/preview-websocket.test.ts --preload ../../tests/setup-node.ts --parallel=1 --rerun-each=20'`
+  passed 240 of 240 (macOS, burners unpinned).
+
+The reproduction preload, saved as `output/flaky-sweep/delay-socket-writes.ts` (git-ignored) for the commands above:
+
+```ts
+// Reproduction preload for flake 10123: every TCP write, end and destroy is
+// carried out 300 ms late and in order, the way a starved worker delivers it.
+import { Socket } from "node:net";
+for (const name of ["write", "end", "destroy"] as const) {
+  const original = Socket.prototype[name] as (...args: unknown[]) => unknown;
+  (Socket.prototype as unknown as Record<string, unknown>)[name] = function (
+    this: Socket,
+    ...args: unknown[]
+  ) {
+    setTimeout(() => original.apply(this, args), 300);
+    return name === "write" ? true : this;
+  };
+}
+```

@@ -1,7 +1,7 @@
 # Independent windows: the keyboard shortcuts search box was not found (`electron-main.spec.ts`)
 
 - **ID:** 9815
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-16
 - **Base:** `a8b89f1541e7abb6af36d45121593ae14640a3ca`.
 - **Observed head:** branch `legacy-retirement-8d61cbbc6765-r1` at
@@ -65,3 +65,39 @@ falls back to a dispatched click when the pointer click does not land.
 - **Reproduced:** no (the alert's timing against the menu item); the handler's
   fallback is covered by `electron-startup-dialogs.test.ts`.
 - **Stays open** until the Electron qualification passes the step.
+
+## Resolution (2026-12-08)
+
+The case stayed open only for an Electron qualification run that passes the
+step. Seven runs of `.github/workflows/electron-qualification.yml` (the whole
+`mise run test:agent:electron` suite under `xvfb-run` on `ubuntu-latest`, one
+worker) have run since, every one on a head that contains the fix
+(`git merge-base --is-ancestor 2478cf993 <head>`), and
+`real Electron main process shares one backend across independent windows`
+passed in all seven, first attempt, no retries. Their `results.json`
+artifacts were read for this resolution.
+
+| Run | Date | Event | Head | Result for this test |
+| --- | --- | --- | --- | --- |
+| 45517819970 | 2026-11-25 | pull request (`fix-failing-ci-9dd12337882d-r1`, the fix's own branch) | `a371c9e9d2` | passed |
+| 46091207436 | 2026-11-28 | pull request | `fb6d5d5e97` | passed |
+| 46450708732 | 2026-11-30 | weekly schedule on `main` | `53a82bbb79` | passed |
+| 47592531531 | 2026-12-06 | pull request | `98e9541726` | passed |
+| 47639200085 | 2026-12-06 | pull request | `da1dbace33` | passed |
+| 47649684107 | 2026-12-06 | pull request | `009ff3685c` | passed |
+| 47853451976 | 2026-12-07 | weekly schedule on `main` | `1ab38ccb2b` | passed |
+
+- **Root cause:** the "GitHub CLI not found" alert opened while the Keyboard
+  Shortcuts dialog was open. The alert hid the search box from role queries,
+  and the startup-dialog handler's pointer click on `Continue without GitHub
+  CLI` could not land through the shortcuts overlay, so Playwright waited for
+  it to hide for the rest of the 30 s.
+- **Fix:** `2478cf993` (#2558): `dismissStartupDialogsOnPage`
+  (`e2e/agent-testing/electron-startup-dialogs.ts`) bounds the pointer click
+  and falls back to a dispatched click.
+- **Reproduced:** no — the alert's timing against the menu item was not
+  forced; the handler's fallback is covered by `electron-startup-dialogs.test.ts`.
+  Proven by the passing runs only, which is weaker evidence.
+- **Stress:** the seven Electron qualification runs above, 7 of 7 passed. No
+  stress run was made on this host: `electron-main.spec.ts` shows its windows
+  on macOS, and this sweep runs only hidden-window Electron specs here.

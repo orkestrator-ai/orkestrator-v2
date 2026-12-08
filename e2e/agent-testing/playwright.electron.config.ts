@@ -1,11 +1,20 @@
 import { defineConfig } from "@playwright/test";
 import path from "node:path";
+import { installSocketTypeOfServiceGuard } from "../../apps/desktop/electron/socket-tos-guard";
 import { enterPrivateTestTmpdir } from "../../tests/private-tmpdir";
 
 // Workers inherit a private TMPDIR, so the browser profiles of a worker that is
 // killed land where a later run can remove them (#1425, #1463). Workers load this
 // file too and reuse the runner's directory.
 process.once("exit", enterPrivateTestTmpdir());
+
+// The specs poll servers they are still starting (Vite, fixtures) with `fetch`.
+// Under a Node whose bundled undici calls `setTypeOfService` unguarded (Node 24
+// up to 24.21), a poll that meets a reset connection on macOS throws EINVAL
+// from a socket handler, and the worker fails the running test with no source
+// location (flake 9937). The guard Electron's main installs makes that call
+// best-effort, so the poll rejects like any refused connection and retries.
+installSocketTypeOfServiceGuard();
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const runId = process.env.ORKESTRATOR_AGENT_TEST_RUN_ID ?? "electron-smoke";

@@ -93,3 +93,27 @@ answered "open". No other job of either run failed; the second run's macOS
 job was cancelled. The artifacts hold `error-context.md` and `trace.zip` but no
 exit code or crash dump, so the question under "Next evidence" is still open.
 Nothing was changed.
+
+## Recurrence on Linux (2026-12-03), recorded 2026-12-08
+
+First seen off Windows. `Native menu (ubuntu-latest)` in
+`native-application-menu.yml` run 47081388477 (job 144165962471), pull
+request branch `validation-host-conflicts-193b15811c86-r1` at `0db36cb0e30b`,
+merge base with `main` `11ffd16be3`. Command:
+`xvfb-run -a mise run test:logged -- --name native-menu-linux -- bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts application-menu-electron.spec.ts electron-cleanup.spec.ts …`
+with `--repeat-each=5 --retries=0`: 24 passed, 1 failed (repetition 5 of 5,
+artifact `…-repeat4`). The failure is the same as on Windows:
+`electronApplication.evaluate: Target page, context or browser has been
+closed` at line 100, the `devtools-closed` evaluate, right after
+`expect.poll(devToolsOpen).toBe(true)` passed. The browser log ends with
+Chromium's D-Bus and WebGL blocklist lines; there is no crashpad line, as
+there is none on Linux. The only other run of this workflow on that branch,
+47009645472 (2026-12-03 01:12, before this one), passed every job.
+`mise run flaky:recurrence -- 9929 --base 11ffd16be3 --registry-ref origin/main`
+answered "open", so this counts as a recurrence.
+
+So the process or its only window goes away right after DevTools opens on
+Linux too; the cause is still unconfirmed. "Next evidence" above still
+applies: a failing run needs the main process's exit code or a crash dump,
+which neither platform's artifacts hold. This sweep could not run the spec on
+`windows-latest` or a Linux display, so nothing changed.

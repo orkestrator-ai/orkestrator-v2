@@ -1,7 +1,7 @@
 # Terminal resume environment entry misses its startup deadline
 
 - **ID:** 1320
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-30
 - **Test:** `Electron keeps a lost terminal write fenced until Resume, without restarting the PTY`
 - **File:** `e2e/agent-testing/terminal-input-resume-electron.spec.ts:100`
@@ -137,3 +137,78 @@ confirmed that the base contains the prior fix (`0d2439d6d3`).
 - **Failure** At line 356, `locator.evaluate: Timeout 60000ms exceeded` while looking for `Expand project origin`. The test had passed its sidebar readiness check but had yet to install the stand-in startup dialog. The diagnostics reported a missing GitHub CLI. A real startup dialog could have hidden the locator in that interval. The cause of this occurrence remains unconfirmed.
 - **Owning-file rerun** `XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 ORKESTRATOR_AGENT_TEST_RUN_ID=findings-2011-terminal-recheck-85ab3b mise run test:logged -- --name findings-electron-terminal-recheck -- env -u WAYLAND_DISPLAY -u ELECTRON_OZONE_PLATFORM_HINT xvfb-run -a mise run test:agent:electron -- terminal-input-resume-electron.spec.ts` (one worker, one passed in 19.4 s).
 - **Evidence** `output/agent-testing/findings-2011-85ab3b/electron/results.json` and the owning rerun's `output/agent-testing/findings-2011-terminal-recheck-85ab3b/electron/results.json`.
+
+## Resolution (2026-12-08)
+
+This covers the Linux/Xvfb recurrence above and the macOS one recorded on
+2026-12-08 by the UI-performance 2002 branch
+(`ui-performance-startup-c9c40530f180-r1`, not yet on `main`): the stand-in's
+dismiss click waited 60 s for `getByRole('button', { name: 'Dismiss test
+startup dialog', exact: true })` after a real startup modal hid it. All
+evidence below is from this Mac (macOS 27.2, Apple silicon, Node 22.23.1,
+load averages 25 to 30 from other builds), the spec's window hidden as
+always, branch `flaky-sweep-electron-fb66e2523dea-r1` on `main` at
+`922113751`. Injections are temporary edits, never committed, applied by a
+script under the worktree's git-ignored `output/`.
+
+- **Root cause:** three spec races in the startup step, none in the product.
+  1. *The project was not collapsed.* The sidebar collapses a project only
+     once it has seen it with no environments (`collapseEmptyProjects`), and
+     the test creates both environments right after adding the project. When
+     the renderer never saw it empty, the project stayed expanded across the
+     reload, `expand.or(entry)` passed on the entry, and the stand-in's
+     `expand.evaluate` waited 60 s for an `Expand` button that does not
+     exist. That is the Linux failure, and the ×10 run below met this state
+     for real once (its run 9: the project collapsed only once the test made
+     it).
+  2. *A real modal over the stand-in.* The stand-in's locator handler clicked
+     its role locator without a bound. When a real startup modal (GitHub CLI
+     missing) opens after the handler started, the stand-in leaves the role
+     tree, the click's retry cannot resolve it, and the click waits out the
+     page's 60 s action timeout. That is the 2026-12-08 macOS failure.
+  3. *The entry locator was not scoped.* `getByText(name).first()` also
+     matched the workspace's own list of environments, so with the project
+     collapsed the `or` matched two elements and failed strict mode at once.
+     Seen in the first stress run of this fix (below), not in a recorded
+     failure.
+- **Fix:** `e2e/agent-testing/terminal-input-resume-electron.spec.ts`:
+  - before the stand-in step, collapse the project and wait until `Expand`
+    shows and the environment's row has left the sidebar, retried inside
+    `toPass` (the role names change with the state, so a retry cannot
+    reverse it);
+  - install the stand-in through `button[aria-label="Expand project …"]`,
+    which `aria-hidden` cannot hide;
+  - bound the stand-in handler's click to 5 s and fall back to a dispatched
+    click on the stand-in by CSS (`dialog[data-test-startup-stand-in]`), as
+    the shared startup-dialog handlers do, and check by CSS that the stand-in
+    is gone;
+  - find the environment's row inside the sidebar list (`[data-sidebar-scroll]`).
+
+  The 60 s budgets, the stand-in itself, the check that it hides `Expand` from
+  role queries and every later terminal assertion are unchanged.
+- **Reproduced:** yes, for 1 and 2.
+  - 1: before the reload, expand the project and let the state persist.
+    `main`'s spec failed with the Linux error and call log
+    (`locator.evaluate: Timeout 60000ms exceeded`, `waiting for
+    getByRole('button', { name: 'Expand project origin' })`, run
+    `f1320-head-C`, 77 s). The fixed spec passed under the same injection
+    (`f1320-fixed-C`, then `f1320-fixed2-C` 3 of 3).
+  - 2: open a modal `<dialog>` with a `Continue without GitHub CLI` button,
+    marking every other `body` child `aria-hidden`, when the pointer reaches
+    the stand-in's dismiss button, so it lands during the handler's click.
+    `main`'s spec failed with the macOS call log (`locator.click: Timeout
+    60000ms exceeded`, `waiting for getByRole('button', { name: 'Dismiss
+    test startup dialog', exact: true })`, run `f1320-head-B`, 76 s). The
+    fixed spec passed (`f1320-fixed-B`, then `f1320-fixed2-B` 3 of 3).
+  - A modal opened right after the ready check, with the project collapsed,
+    did not reproduce anything on `main` (`f1320-head-A`, passed): the shared
+    handler dismissed it while `evaluate` waited.
+  - 3: not reproduced on `main`; it failed 1 of 10 in the stress run of the
+    first version of this fix, whose trace shows the strict-mode error 10 ms
+    into the ready check with the project collapsed.
+- **Stress:**
+  `ORKESTRATOR_AGENT_TEST_RUN_ID=f1320-fixed2-x10 mise run test:logged -- --name f1320-fixed2-x10 -- bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts terminal-input-resume-electron.spec.ts --repeat-each=10`
+  passed 10 of 10 (277.6 s; each run 24.3 to 32.3 s; load average about 28).
+  With the injections: 3 of 3 for each of 1 and 2 (`--repeat-each=3`).
+  Evidence: `output/agent-testing/f1320-*/electron/results.json` in this
+  worktree (git-ignored).

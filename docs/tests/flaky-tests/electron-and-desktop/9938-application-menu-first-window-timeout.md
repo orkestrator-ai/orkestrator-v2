@@ -1,7 +1,7 @@
 # Application menu case: the Electron window never appeared within 30 s (`e2e/agent-testing/application-menu-electron.spec.ts`)
 
 - **ID:** 9938
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-15
 - **Test:** `Help offers Open Developer Tools only while a renderer has debug logging on`
 - **File:** `e2e/agent-testing/application-menu-electron.spec.ts:30` (line 30 at `a8b89f154` and now)
@@ -26,3 +26,28 @@
   `6302f96c6` (#2306) gave this launch and its `firstWindow` a 60 s
   watchdog and the title wait 60 s; whether that is enough on a loaded
   shared Mac has not been observed, so the case stays open.
+
+## Resolution (2026-12-08)
+
+`mise run flaky:stale -- --group electron-and-desktop` listed this case (last
+observed 2026-11-15, owning file changed since); it has not recurred.
+
+- **Root cause:** Electron's start, from launch to its first window, took
+  longer than Playwright's 30 s `firstWindow` default at load averages of 79
+  to 169 on 18 cores. Nothing in the test raced.
+- **Fix:** `6302f96c6` (#2306) gave this spec's `electron.launch` and both
+  `firstWindow` waits a 60 s watchdog
+  (`application-menu-electron.spec.ts:63` and `:158`). They wait on real
+  signals, so the figure only bounds a hang. This is a raised timeout, which
+  is weaker evidence than a fix to a race.
+- **Reproduced:** no — the recorded load cannot be held on purpose, and this
+  spec shows its windows on macOS, which this sweep does not run here.
+- **Stress:** Seven runs of `.github/workflows/electron-qualification.yml` (the whole `mise run test:agent:electron` suite under `xvfb-run` on `ubuntu-latest`, one worker) ran between 2026-11-25 and 2026-12-07 (runs 45517819970, 46091207436, 46450708732, 47592531531, 47639200085, 47649684107 and 47853451976; the 2026-11-30 and 2026-12-07 ones are the weekly schedule on `main`). Their `results.json` artifacts, read for this sweep, show this test passing in all seven, first attempt, no retries. The pull request workflow `native-application-menu.yml`
+  runs this spec five times per platform; in its runs from 2026-11-24 to
+  2026-12-07 the only failed jobs were the later DevTools-closed symptom of
+  [9929](9929-windows-native-menu-devtools-app-closed.md) and an unrelated
+  case ([10133](10133-electron-cleanup-before-quit-marker-empty.md)), never
+  a first-window timeout. Two full `test:agent:electron` runs on a shared macOS host at load averages 20 to 30 list their failures, and this test is not among them: the UI-performance 1003 run of 2026-12-07, recorded in [1303](../previews-annotations-and-gateway/1303-vite-hmr-preview-fails-alone.md), and the UI-performance 2002 run of 2026-12-08, recorded on that branch (`ui-performance-startup-c9c40530f180-r1`, not yet on `main`). Those runs were not made in this sweep.
+
+Reopen if the first window misses the 60 s watchdog at a load average below
+the host's core count.

@@ -1,7 +1,7 @@
 # Codex sub-agent cards: projection wait timeout (`apps/backend/tests/codex-subagent-cards.test.ts`)
 
 - **ID:** 0310
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-17
 - **Test:** `Codex sub-agent cards through the bridge and backend projection > each child keeps one card, its transcript and status across a fresh backend and a cold restart`
 - **Owning file:** `apps/backend/tests/codex-subagent-cards.test.ts:125`
@@ -332,3 +332,36 @@ remains open; no cause or fix is established by this observation.
 ### Investigation — 2026-11-06
 
 - `mise run test:logged -- --name n0310-baseline -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./tests/codex-subagent-cards.test.ts --rerun-each=8 --only-failures` passed all 8 runs (11.8 s) at a load average above 20. The 2026-11-05 15.2 s failure printed no assertion that was retained, and no evidence for it survives under `/tmp`. The earlier `recovering` and partial-hydration variants are already fixed (see above), so the remaining variant cannot be identified. One single-read step is still left: `reopenBackend()` followed by one `projection()`. Its result is compared against the running cards. It is a candidate if a recurrence fails at that line. Status stays open.
+
+## Resolution (2026-12-08)
+
+- **Root cause:** three variants, each fixed on `main`; no recurrence of any of
+  them has been recorded since the last fix (2026-11-06, 32 days before this
+  resolution).
+  1. Cold-restart `recovering` instead of `idle` (line 170): the test read the
+     first projection after the restart, while the fresh bridge still
+     reported `starting`. Fixed in `b88623136` (#1660), which waits for the
+     turn to leave `recovering` before asserting.
+  2. Partial hydration (fallback names, empty actions at line 140): the wait
+     could pass before child activity hydration finished. Fixed in
+     `09b3cbdb9` (#1775), which waits for the expected names and tool actions.
+  3. Projection wait timeout (line 132): a sub-agent card is named only by a
+     transcript probe, which ran only inside a publish triggered by a parent
+     event; after the spawn burst nothing triggered another probe. Fixed in
+     `5480b951f` (#1937) by `scheduleSubagentProbe`
+     (`bridges/codex-bridge/src/app-server-runtime-rows.ts`), with the
+     regression test `sub-agent probes while the parent is quiet`.
+  The 15.2 s aggregate failure of 2026-11-05 kept no assertion and no
+  evidence, so it cannot be attributed; it predates fix 3, which addresses
+  the only variant that produced a long wait.
+- **Fix:** `b88623136`, `09b3cbdb9` and `5480b951f` above. No test changed in
+  this resolution.
+- **Reproduced:** yes, for variant 3 — recorded under "Wait-timeout variant
+  fixed — 2026-11-06": 19 of 20 passed before the fix at load average 43,
+  60 of 60 after. Not reproduced here: the owner did not fail once on
+  `922113751` (below).
+- **Stress:** on `922113751` (macOS arm64, 18 cores, load average 22–31 from
+  other sessions; the burners are unpinned on macOS):
+  `mise run test:logged -- --name n0310-soak100 -- bun scripts/test-under-contention.ts --burners 12 -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./tests/codex-subagent-cards.test.ts --rerun-each=100 --reporter=junit --reporter-outfile=<file>`
+  passed 100 of 100 (JUnit: 100 tests, 1,200 assertions, 0 failures,
+  67.8 s). An earlier `--burners 8 --rerun-each=40` run also passed.

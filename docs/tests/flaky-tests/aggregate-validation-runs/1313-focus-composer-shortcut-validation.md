@@ -146,3 +146,24 @@ complete owner passed alone with
 (exit zero, 7.3 s). Preparation evidence is
 `.orkestrator/review-artifacts/review-validation-b8f98852-001a-4729-aa23-7e07f56c9ac5/validation-04.stdout.txt`.
 No owner implementation, assertion, timeout or skip changed.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `root-change approval handles over-limit and still permits rejection` (`apps/web/src/components/federation/node-action-requests.test.tsx`, 5,125.50 to 7,052.91 ms against the 5,000 ms default, 2026-10-29 to 2026-11-01): fixed by `6302f96c6`; also [2402](../web-ui/2402-root-change-approval-over-limit.md) (resolved).
+  - `raw StorageDatabase writers outside StorageService > name the store they write` (`apps/backend/src/core/storage/writer-guards.test.ts`, 5,781.68 ms): fixed by `6302f96c6`; also [1309](../backend-services-and-tooling/1309-storage-writer-guard-raw-scan-timeout.md) (resolved).
+  - `each child keeps one card, its transcript and status across a fresh backend and a cold restart` (`apps/backend/tests/codex-subagent-cards.test.ts`): [0310](../native-agents-and-transcripts/0310-codex-subagent-cards-projection-wait-timeout.md) (open).
+  - The projection-read failure cited as 0722: [0722](../native-agents-and-transcripts/0722-native-command-filter-projection-read.md) (resolved).
+  - Not flakes, as the case records: the existing DOM-diagnostic guard violations and the settings guard references to a removed component.
+- **Still uncovered:**
+  - The "unchanged ACP child-limit assertion" in the 2026-10-31 `mise run test:full` run - last observed 2026-10-31; neither test nor file is named; no owning case can be matched.
+  - The 68 component-browser failures of the 2026-10-29 broad run (Design Canvas, GitHub setup, mail, shimmer, Multi Review, sidebar drag, streaming/folding/paging, launch-dialog and data-saving tests) - last observed 2026-10-29, cut off by the 1,800 s group deadline; test names and symptoms not recorded; not rerun.
+- **Tried:** searched every group index for the owning files and for an ACP
+  child-limit test; no rerun.
+- **Needed:** the names of the ACP child-limit test and the broad browser
+  failures from the preserved logs, then owning cases with isolated reruns;
+  or a decision that unnamed failures cannot be tracked, which would let this
+  case close as fixed on main and covered.

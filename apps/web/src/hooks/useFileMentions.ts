@@ -190,42 +190,8 @@ export function useFileMentions({
     [closeMenu, filteredFiles, handleMenuKey, isMenuOpen, safeSelectedIndex, onEmptyEnter],
   );
 
-  /**
-   * Serialize text for LLM by replacing @filename with markdown link.
-   * Format: [@filename](path/to/file.txt)
-   * This allows the mention to be rendered as a clickable link in messages.
-   */
-  const serializeForLLM = useCallback((text: string, mentions: FileMention[]): string => {
-    if (mentions.length === 0) {
-      return text;
-    }
-
-    let result = text;
-
-    // Sort by filename length descending to avoid partial replacements
-    const sorted = [...mentions].sort((a, b) => b.filename.length - a.filename.length);
-
-    for (const mention of sorted) {
-      // Replace @filename with markdown link: [@filename](relativePath)
-      result = result.replace(
-        new RegExp(`@${escapeRegExp(mention.filename)}`, "g"),
-        `[@${mention.filename}](${mention.relativePath})`,
-      );
-    }
-
-    return result;
-  }, []);
-
-  /**
-   * Create a FileMention from a FileCandidate.
-   */
-  const createMention = useCallback((file: FileCandidate): FileMention => {
-    return {
-      id: createUuid(),
-      filename: file.filename,
-      relativePath: file.relativePath,
-    };
-  }, []);
+  const serializeForLLM = serializeMentionsForLLM;
+  const createMention = createFileMention;
 
   return {
     isMenuOpen,
@@ -238,6 +204,42 @@ export function useFileMentions({
     setSelectedIndex,
     serializeForLLM,
     createMention,
+  };
+}
+
+/**
+ * Serialize text for LLM by replacing @filename with markdown link.
+ * Format: [@filename](path/to/file.txt)
+ * This allows the mention to be rendered as a clickable link in messages.
+ * Pure, so a sender can call it without the menu's state.
+ */
+export function serializeMentionsForLLM(text: string, mentions: FileMention[]): string {
+  if (mentions.length === 0) {
+    return text;
+  }
+
+  let result = text;
+
+  // Sort by filename length descending to avoid partial replacements
+  const sorted = [...mentions].sort((a, b) => b.filename.length - a.filename.length);
+
+  for (const mention of sorted) {
+    // Replace @filename with markdown link: [@filename](relativePath)
+    result = result.replace(
+      new RegExp(`@${escapeRegExp(mention.filename)}`, "g"),
+      `[@${mention.filename}](${mention.relativePath})`,
+    );
+  }
+
+  return result;
+}
+
+/** Create a FileMention from a FileCandidate. */
+export function createFileMention(file: FileCandidate): FileMention {
+  return {
+    id: createUuid(),
+    filename: file.filename,
+    relativePath: file.relativePath,
   };
 }
 

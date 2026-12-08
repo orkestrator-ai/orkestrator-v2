@@ -1,7 +1,7 @@
 # Suborks branch validation: component-browser failures not caused by the branch
 
 - **ID:** 4350
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-04
 - **Branch:** `subork-agent-command-19d44fc3d0c3-r1` (todo
   4340 (retired; in Git history at `14d8ce8db`)),
@@ -81,3 +81,42 @@ The complete unchanged owner passed alone, exit 0, in 27.6 s:
 `ORKESTRATOR_E2E_PORT=14841 mise run test:logged -- --name repair-CodexSubagentCards-alone -- bunx playwright test --config e2e/playwright.config.ts --output output/playwright/repair-CodexSubagentCards-alone e2e/CodexSubagentCards.spec.ts`.
 Both viewports ran with the config's default worker allocation. No assertion,
 timeout or skip changed. This records intermittence, not a confirmed cause.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** the one flake this case records, the missing Codex
+  sub-agent trigger after the cold restart (2026-11-04 and 2026-11-06), is a
+  card-count assertion at Playwright's then-default 5 s deadline on a loaded
+  host; the spec set no explicit budget for it. The two ToolGroupFold cases
+  are tracked by their owning cases. The other owners failed the same way
+  with the branch's renderer files set back to the merge base, which this
+  case classifies as deterministic at that load, not flaky.
+- **Fix:** `6302f96c6` (#2306) gave the component Playwright config a 30 s
+  assertion watchdog and a 120 s test budget (`e2e/playwright.config.ts`);
+  none in this change for the owning cases.
+- **Owning cases:**
+  - `Codex sub-agent cards stay one per child through reload and a cold
+    restart` (`e2e/CodexSubagentCards.spec.ts:185`): fixed by `6302f96c6`.
+  - `a live group crossing the fold threshold folds into its line`
+    (`e2e/ToolGroupFold.spec.ts:79`):
+    [1012](../web-ui/1012-live-tool-fold-threshold-gap.md) (resolved).
+  - `a live group growing below a released reader preserves their place`
+    (`e2e/ToolGroupFold.spec.ts:153`):
+    [0793](../web-ui/0793-live-tool-group-overscan.md) (open).
+  - `a failed preview can be retried without approving it`
+    (`e2e/AgentsMdApproval.spec.ts:208`): not a flake (failed the same way
+    without the branch; recorded as deterministic).
+  - Mobile detail-line overflow (`e2e/MultiReviewFlow.spec.ts:107`): not a
+    flake (same).
+  - `package validation and transcript fit a 1408px container`
+    (`e2e/MultiReviewPackageLayout.spec.ts:4`): not a flake (same).
+  - Retried field (`e2e/SettingsMachineRouting.spec.ts:74`): not a flake
+    (same).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

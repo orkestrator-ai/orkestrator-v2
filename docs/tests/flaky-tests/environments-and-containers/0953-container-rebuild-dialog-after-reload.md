@@ -27,3 +27,24 @@ Passing isolated output was removed by the logged runner.
 ## Triage note (2026-11-15)
 
 Left `open` by the Playwright default-deadline triage. The recorded failure is the spec's own 15 s wait for `Before a rebuild`, smaller than the new default and not changed by the 2026-11-15 config change.
+
+## Flaky sweep — 2026-12-08 (stays open; a related race fixed)
+
+- **Base and profile:** as in [0506](0506-container-settings-rebuild-operation-pending.md#flaky-sweep--2026-12-08-stays-open-guard-added)
+  (full-network fixture, beelink).
+- **A related race, reproduced:** the test counted `Before a rebuild` copies
+  2 s after opening the section, from the page. A second run on the same
+  profile failed: the count read 0 while the section was still loading, and
+  after the rebuild the page showed 2, the earlier run's copy and the new one.
+  The error was `toHaveCount` "Expected: 1, Received: 2", logged 457 times.
+  The test now counts `rebuild-source` copies from the backend
+  (`list_recovery_copies`) instead of the page, and the fixed 2 s sleep is
+  gone. The assertion that the page shows exactly one more copy is unchanged.
+- **The recorded symptom:** `Before a rebuild` was not visible within 15 s
+  after the reload. That was not reproduced: both files passed 15 of 15 with
+  `--repeat-each=3` after the change. The test now also waits for the
+  rebuild's lifecycle operation to settle before reloading, so the reload
+  reads the finished record. Whether an unfinished operation slowed the
+  recorded post-reload read is unproven.
+- **Needed:** the Docker suite under load on a host where the restricted
+  fixture starts.

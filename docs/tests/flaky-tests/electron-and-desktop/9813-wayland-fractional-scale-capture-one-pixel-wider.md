@@ -51,3 +51,34 @@ assertion's exact equality too strict for a display-dependent width, but it
 has not been checked against the compositor's value. Do not loosen the
 assertion until a failing run records the content width and scale that
 produced it.
+
+## Note, 2026-12-08 (case stays open)
+
+`mise run flaky:stale -- --group electron-and-desktop` listed this case (last
+observed 2026-11-16). It is skipped everywhere except a Linux Wayland display
+(all seven Xvfb Electron qualification runs since 2026-11-25 skip it), so
+there is no later evidence for or against it.
+
+What the recorded numbers show. The scale is forced to 1.25
+(`--force-device-scale-factor=1.25`). The expected widths 1896 and 941 come
+from content widths of 1517 and 753 DIPs. The received widths, 1897 and 942,
+are physical widths whose DIP size is 1517.6 and 753.6, which is what
+Chromium reports as 1517 and 753 if it floors physical pixels to DIPs. The
+test's `Math.round(contentWidth × 1.25)` then cannot give back every physical
+width. At 1.25, a width of 5k + 1 or 5k + 2 pixels comes back one pixel short;
+both recorded widths are of the second kind (1897 = 5 × 379 + 2,
+942 = 5 × 188 + 2). The tiling compositor picks the window's physical width,
+not the test, so whether a run fails depends on the tile's width. Both
+recorded failures fit this exactly. Rounding to the nearest DIP instead of
+flooring would have given expected widths of 1898 and 943, which does not
+match.
+
+What is needed before changing anything. A run on a fractional-scale Wayland
+display that records the window's physical width next to `contentWidth`, to
+confirm the floor. Then compare the capture with the exact physical size the
+renderer reports, for example
+`ResizeObserver`'s `devicePixelContentBoxSize` on the root element, rather than
+recomputing it from DIPs. That keeps an exact equality instead of widening the
+assertion. Neither was possible in this sweep: this host is macOS, and the
+only Wayland displays are users' signed-in desktops, which this sweep does
+not use. No code changed.

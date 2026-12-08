@@ -1,0 +1,170 @@
+[
+  {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "cmd-exit-camel",
+    "title": "run_command",
+    "kind": "execute",
+    "status": "pending",
+    "rawInput": {
+      "CommandLine": "test -f missing.txt",
+      "Cwd": "/workspace"
+    }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "cmd-exit-camel",
+    "status": "completed",
+    "rawOutput": {
+      "commandLine": "test -f missing.txt",
+      "workingDir": "/workspace",
+      "exitCode": 7,
+      "combinedOutput": "missing.txt: not found\n"
+    }
+  },
+  {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "cmd-exit-snake",
+    "title": "run_command",
+    "kind": "execute",
+    "status": "pending",
+    "rawInput": {
+      "CommandLine": "./check.sh",
+      "Cwd": "/workspace"
+    }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "cmd-exit-snake",
+    "status": "completed",
+    "rawOutput": {
+      "command_line": "./check.sh",
+      "working_dir": "/workspace",
+      "exit_code": 7,
+      "combined_output": "check failed\n"
+    }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "cmd-exit-snake"
+  },
+  {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "cmd-exit-zero",
+    "title": "run_command",
+    "kind": "execute",
+    "status": "pending",
+    "rawInput": {
+      "CommandLine": "cat notes.txt"
+    }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "cmd-exit-zero",
+    "status": "completed",
+    "rawOutput": {
+      "exitCode": 0,
+      "exit_code": 0,
+      "combinedOutput": "notes\n"
+    }
+  },
+  {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "cmd-no-code",
+    "title": "run_command",
+    "kind": "execute",
+    "status": "pending",
+    "rawInput": {
+      "CommandLine": "ls"
+    }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "cmd-no-code",
+    "status": "completed",
+    "rawOutput": {
+      "combinedOutput": "done\n"
+    }
+  },
+  {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "read-exit",
+    "title": "view_file",
+    "kind": "read",
+    "status": "pending",
+    "rawInput": {
+      "AbsolutePath": "/workspace/notes.txt"
+    }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "read-exit",
+    "status": "completed",
+    "rawOutput": {
+      "exitCode": 7
+    }
+  },
+  {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "steps-1",
+    "title": "Run update_steps",
+    "kind": "other",
+    "status": "in_progress",
+    "rawInput": {
+      "steps": [
+        {
+          "title": "Inspect the failure",
+          "status": "in_progress"
+        },
+        {
+          "title": "Fix the check",
+          "status": "pending"
+        }
+      ]
+    }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "steps-1",
+    "rawInput": {
+      "steps": [
+        {
+          "title": "Inspect the failure",
+          "status": "done"
+        },
+        {
+          "title": "Fix the check",
+          "status": "in_progress"
+        }
+      ]
+    }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "steps-1",
+    "status": "completed",
+    "rawInput": {
+      "steps": [
+        {
+          "title": "Inspect the failure",
+          "status": "done"
+        },
+        {
+          "title": "Fix the check",
+          "status": "done"
+        }
+      ]
+    }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "steps-1",
+    "status": "completed"
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+      "type": "text",
+      "text": "Fixed the check."
+    }
+  }
+]

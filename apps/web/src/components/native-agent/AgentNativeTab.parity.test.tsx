@@ -4384,7 +4384,10 @@ describe("AgentNativeTab", () => {
         <AgentNativeTab tabId="tab-resume-detail" data={identity("claude")} isActive />,
       );
 
-      fireEvent.click((await screen.findAllByRole("button", { name: /Resume session/ }))[0]!);
+      // An established conversation opens in the bottom layout (LZ-8a), where
+      // the dock keeps its Resume action out of the accessibility tree, so it
+      // is found by its text rather than its role.
+      fireEvent.click((await screen.findAllByText("Resume session"))[0]!.closest("button")!);
       const dialog = await screen.findByRole("dialog", { name: "Resume session" });
       expect(within(dialog).getByText("Earlier work")).toBeTruthy();
       expect(within(dialog).getByText("12 messages")).toBeTruthy();
@@ -4418,7 +4421,10 @@ describe("AgentNativeTab", () => {
         <AgentNativeTab tabId="tab-resume-controls" data={identity("claude")} isActive />,
       );
 
-      fireEvent.click((await screen.findAllByRole("button", { name: /Resume session/ }))[0]!);
+      // An established conversation opens in the bottom layout (LZ-8a), where
+      // the dock keeps its Resume action out of the accessibility tree, so it
+      // is found by its text rather than its role.
+      fireEvent.click((await screen.findAllByText("Resume session"))[0]!.closest("button")!);
       const dialog = await screen.findByRole("dialog", { name: "Resume session" });
       fireEvent.click(within(dialog).getByRole("button", { name: /Earlier work/ }));
       await waitFor(() =>
@@ -4468,7 +4474,10 @@ describe("AgentNativeTab", () => {
       });
 
       renderInAppCommandScope(<PaneBackedAgentNativeTab tabId={tabId} />);
-      fireEvent.click((await screen.findAllByRole("button", { name: /Resume session/ }))[0]!);
+      // An established conversation opens in the bottom layout (LZ-8a), where
+      // the dock keeps its Resume action out of the accessibility tree, so it
+      // is found by its text rather than its role.
+      fireEvent.click((await screen.findAllByText("Resume session"))[0]!.closest("button")!);
       const dialog = await screen.findByRole("dialog", { name: "Resume session" });
       fireEvent.click(within(dialog).getByRole("button", { name: /Earlier work/ }));
 
@@ -4516,7 +4525,10 @@ describe("AgentNativeTab", () => {
       });
 
       renderInAppCommandScope(<PaneBackedAgentNativeTab tabId={tabId} />);
-      fireEvent.click((await screen.findAllByRole("button", { name: /Resume session/ }))[0]!);
+      // An established conversation opens in the bottom layout (LZ-8a), where
+      // the dock keeps its Resume action out of the accessibility tree, so it
+      // is found by its text rather than its role.
+      fireEvent.click((await screen.findAllByText("Resume session"))[0]!.closest("button")!);
       const dialog = await screen.findByRole("dialog", { name: "Resume session" });
       expect(within(dialog).queryByRole("button", { name: /Current destination/ }) === null).toBe(
         true,
@@ -4558,7 +4570,10 @@ describe("AgentNativeTab", () => {
       });
 
       renderInAppCommandScope(<PaneBackedAgentNativeTab tabId={tabId} />);
-      fireEvent.click((await screen.findAllByRole("button", { name: /Resume session/ }))[0]!);
+      // An established conversation opens in the bottom layout (LZ-8a), where
+      // the dock keeps its Resume action out of the accessibility tree, so it
+      // is found by its text rather than its role.
+      fireEvent.click((await screen.findAllByText("Resume session"))[0]!.closest("button")!);
       const dialog = await screen.findByRole("dialog", { name: "Resume session" });
       fireEvent.click(within(dialog).getByRole("button", { name: /Earlier work/ }));
 

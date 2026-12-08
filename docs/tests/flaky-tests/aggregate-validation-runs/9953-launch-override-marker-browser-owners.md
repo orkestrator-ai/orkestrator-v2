@@ -70,3 +70,64 @@ default workers passed that case but failed `SidebarMotion.spec.ts:26` (three
 sizes, bound two), as in the table above; the complete owner then passed with
 `--workers=1` (35.0 s). `mise run flaky:recurrence 9953 --base a8b89f154`
 reported `open`. No assertion, deadline, retry or skip changed.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `TabLaunchOverride.spec.ts` command-node reads: not a flake (a product
+    race fixed on the branch in `a600bdd5a`).
+  - `a coordinator turn delegates through Orkestrator tools, is refused a
+    write and asks a question` (`e2e/InteractionPolicyChecks.spec.ts`):
+    [9913](../coordinator-and-multi-review/9913-interaction-policy-route-response-disposed.md)
+    (resolved).
+  - `split panes keep terminal output, scroll positions and the draft across
+    the breakpoint` (`e2e/PaneBreakpoint.spec.ts`):
+    [0342](../web-ui/0342-pane-breakpoint-terminal-startup.md) (resolved),
+    [0351](../web-ui/0351-pane-breakpoint-parallel-startup.md) (open).
+  - `data saving survives reload…` (`e2e/DataSavingGateway.spec.ts`):
+    [1310](../previews-annotations-and-gateway/1310-data-saving-gateway-browser-timeout.md)
+    (open).
+  - `an unreachable image stream retries base64 and releases its capability`
+    (`e2e/ChangeTracking.spec.ts:137`):
+    [6660](../web-ui/6660-change-tracking-image-reload.md) (resolved).
+  - `real change commands retain history and tool evidence…`
+    (`e2e/ChangeTracking.spec.ts:80`, the component suite's then 30 s
+    default): fixed by `6302f96c6`.
+  - `Codex sub-agent cards stay one per child through reload and a cold
+    restart` (`e2e/CodexSubagentCards.spec.ts`, card count at the then 5 s
+    assertion default): fixed by `6302f96c6`.
+  - `canvas edits, script isolation, missed events, conflict and reload`
+    (`e2e/DesignCanvas.spec.ts`):
+    [0174](../design-canvas-and-artifacts/0174-design-canvas-parallel-browser-timeout.md)
+    (resolved).
+  - `native: paging before prose holds the original tool position`
+    (`e2e/TranscriptPaging.spec.ts`):
+    [0483](../native-agents-and-transcripts/0483-transcript-paging-prepend-index-timing.md)
+    (resolved).
+  - The 2026-11-15 run's other failure:
+    [0252](../native-agents-and-transcripts/0252-claude-paused-question-route-disposal.md)
+    (resolved).
+- **Still uncovered:**
+  - `real panels restore width, bound reversal pins and release once`
+    (`e2e/SidebarMotion.spec.ts:26`) - last observed 2026-11-15, three sizes
+    against a bound of two; no owning case.
+  - `root CSS zoom 0.8 keeps pins in layout pixels` and `root CSS zoom 1.25
+    keeps pins in layout pixels` (`e2e/SidebarMotion.spec.ts:167`) - last
+    observed 2026-11-15, `NaN` against `<= 487.5` (0.8) and a desktop failure
+    (1.25); no owning case.
+- **Tried:** searched every group index for `SidebarMotion`; only
+  [4291](../web-ui/4291-sidebar-motion-network-change.md) (environmental,
+  `ERR_NETWORK_CHANGED` at fixture startup) and aggregate records match.
+  `672c26a57` (#2483, case
+  [4290](../web-ui/4290-sidebar-consumer-show-layout.md), resolved) changed
+  `useSidebarPanelMotion` so pins are not released before a late-starting
+  show transition ends, and touched `e2e/SidebarMotion.spec.ts`; it may
+  address the three-sizes symptom, but neither that case nor the commit names
+  these tests. No rerun (browser spec).
+- **Needed:** an owning case for the `SidebarMotion` pin assertions in
+  web-ui, recording whether `672c26a57` fixed the three-sizes failure (a
+  throttled rerun of `e2e/SidebarMotion.spec.ts` before and after it), and
+  the cause of the `NaN` zoom measurement.

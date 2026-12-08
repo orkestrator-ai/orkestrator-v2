@@ -115,3 +115,11 @@ observation. A missing click leaves click delivery open as a cause, while
 an observed click confirms delivery to the probe and leaves the handler's
 outcome open. The integration test exercises the diagnostic by suppressing
 the click before both the probe and the capture handler.
+
+## Sweep note (2026-12-08)
+
+Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`: `mise run flaky:stale -- --group previews-annotations-and-gateway`, then the commits after the last observation.
+
+- **Checked:** Nothing on `main` at `922113751` targets this symptom; the 2026-12-03 investigation's local attempts with system Chrome did not reproduce it.
+- **Tried:** Not run in this sweep: it has failed only in CI with the runner's system Chrome.
+- **Needed:** a CI run of the frame cases with the capture's selection events recorded, as the case's next step says.

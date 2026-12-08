@@ -725,6 +725,12 @@ export function normalizeBridgePart(
       : undefined;
   const toolOutput = boundedString(value.toolOutput, MAX_TOOL_OUTPUT_BYTES);
   const toolError = boundedString(value.toolError, MAX_TOOL_OUTPUT_BYTES);
+  const commandFailureCode =
+    typeof value.commandFailureCode === "number" &&
+    Number.isInteger(value.commandFailureCode) &&
+    value.commandFailureCode !== 0
+      ? value.commandFailureCode
+      : undefined;
   const toolDiff = normalizeBridgeToolDiff(value.toolDiff);
   // Held to the journal's bounds, so a restored badge and a reloaded one agree.
   const commandChanges = parseMeasuredWorkspaceChange(value.commandChanges);
@@ -744,6 +750,7 @@ export function normalizeBridgePart(
     ...(toolTitle ? { toolTitle } : {}),
     ...(toolOutput !== undefined ? { toolOutput } : {}),
     ...(toolError !== undefined ? { toolError } : {}),
+    ...(commandFailureCode !== undefined ? { commandFailureCode } : {}),
     ...(toolDiff ? { toolDiff } : {}),
     ...(commandChanges && hasMeasuredChanges(commandChanges) ? { commandChanges } : {}),
     ...(parentTaskUseId ? { parentTaskUseId } : {}),

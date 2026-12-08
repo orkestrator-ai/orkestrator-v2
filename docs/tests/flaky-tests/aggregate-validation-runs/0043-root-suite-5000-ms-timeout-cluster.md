@@ -1,7 +1,7 @@
 # Root-suite 5000 ms timeout cluster (`tests/unit/electron/`, `tests/unit/test-diagnostic-bounds.test.ts`)
 
 - **ID:** 0043
-- **Status:** open
+- **Status:** resolved
 Three tests failed together in one root-suite run, and three further runs each
 failed a different subset. They are recorded as one entry because the evidence
 points at a single shared cause — starvation against a fixed 5000 ms deadline —
@@ -127,3 +127,35 @@ together; it is not a loaded-host aggregate rerun.
   environmental cause or a green default suite. No deadline or assertion was
   changed. The separate stamp owner reproduced timeouts and is not classified
   as a flake from its one selected Grok pass.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** apart from two failures, the recorded failures were starved
+  deadlines of Bun's 5 s default budget on a loaded host, each owner passing
+  alone (2026-08-17 to 2026-08-27, and the 2026-11-10 scans at 9,331.77 and
+  20,479.55 ms against 5,000 ms). The gateway proxy's `502` is a flake tracked
+  by its owning case. The 30 s timeouts of 2026-10-24 were the whole-repository
+  DOM-absence scan run as a test; that test no longer exists.
+- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
+  60 s hang watchdog (`tests/default-test-timeout.ts`). `c1724ab74` (#1908)
+  split the DOM-absence scan out of `test-diagnostic-bounds.test.ts` (the
+  2026-11-06 repair recorded above), and `a57ea8702` (#2095) moved the
+  real-repository scan into `mise run guards`; `tests/unit/dom-absence-scan.test.ts`
+  now holds only fixture tests.
+- **Owning cases:**
+  - `remote gateway > keeps a slow but progressing proxy body alive past the idle timeout` (`apps/backend/tests/gateway-proxy.test.ts`): [0037](../previews-annotations-and-gateway/0037-remote-gateway-keeps-a-slow-but-progressing-prox.md) (resolved).
+  - `remote gateway > serializes invoke results once and keeps command metrics private and bounded` (`apps/backend/tests/gateway-support-extra.test.ts`, 5,034.33 and 5,059.89 ms): fixed by `6302f96c6`.
+  - The `Electron backend command registry` cases in `apps/backend/tests/commands-registry-environments.test.ts` (four), `commands-registry-terminal.test.ts` (one), `commands-registry-pr.test.ts` (three) and `commands-registry-tools.test.ts` (one), 5,002.20 to 5,025.65 ms: fixed by `6302f96c6`.
+  - `verifies a PR against the trusted project and environment branches` and `falls back to the parent directory when Linux FileManager1 fails` (owners not recorded, 5,021.86 and 5,001.17 ms): fixed by `6302f96c6`.
+  - `scripts/test-all.ts > the non-iOS groups run concurrently, not one after another` (`tests/unit/test-all.test.ts`): [0055](../backend-services-and-tooling/0055-scripts-test-all-ts-the-non-ios-groups-run-concu.md) (resolved).
+  - `bounded test diagnostics > never passes a DOM-producing query result directly to toBeNull` (`tests/unit/test-diagnostic-bounds.test.ts`): 5,011.17 ms on 2026-08-17 fixed by `6302f96c6`; the three 30 s timeouts of 2026-10-24 fixed by `c1724ab74` and `a57ea8702` (the test was replaced by the guard-stage scan).
+  - `auth-secret canary coverage > apps/backend/src/core/opencode-capabilities.ts keeps a canary test beside it` (`tests/unit/auth-secret-guards.test.ts`) and `the committed adapter list > holds every domain client definition in the repository` (`packages/protocol/src/contract/client-adapters.test.ts`): fixed by `6302f96c6`.
+  - The Grok stamp timeout counted in the 2026-11-10 totals: not a flake as recorded here (a separate owner that reproduced the timeouts alone); portable-input stamp boots are tracked in [5561](../environments-and-containers/5561-portable-input-stamps-spawn-latency-deadline.md) (environmental).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

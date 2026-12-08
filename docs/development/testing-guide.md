@@ -196,6 +196,9 @@ Tailwind's CSS unoptimized and nothing minified.
   that patches `portalStore` patches the store the page reads.
   `tests/unit/component-fixture-server.test.ts` fails on a `/@fs` path in a
   component spec.
+- Fixture entry points mount through `e2e/fixture/render-fixture-root.ts`,
+  which starts the renderer's log vocabulary. The same unit test guards
+  against a fixture entry mounting a React root directly.
 - The build is never reused. Playwright refuses an occupied port at launch.
   Before any spec runs, global setup also checks the preview's per-run
   identity in case another listener took the port during the build. The
@@ -487,8 +490,12 @@ queued for over an hour (2026-11-10: 218 queued, 14 running). So:
   only when their flag is set, so a documentation-only pull request skips them. Lint,
   typecheck and the test shards always run, and a push to `main` runs every
   job, so a missing pattern costs one pull request's signal at most.
-- Every job installs through `.github/actions/install-dependencies`, which
-  restores and saves Bun's install cache keyed on the lockfiles. The backend
+- CI jobs that install dependencies share steps in [ci.yml](../../.github/workflows/ci.yml).
+  They restore Bun's install cache by lockfile key with a two-minute step limit.
+  If the restore fails, the frozen install clears the partial cache and runs
+  without it. Successful restores that report a miss can save the installed cache.
+  The changed-path and lint jobs skip mise caching. Other cache restores inherit
+  a two-minute limit per download segment. The backend
   and workspace shards and the typecheck job restore Turbo's local cache
   (`.turbo/cache`) from an earlier run, keyed on the lockfiles with a per-run
   suffix, and save it when pruning succeeds and keeps at least one entry

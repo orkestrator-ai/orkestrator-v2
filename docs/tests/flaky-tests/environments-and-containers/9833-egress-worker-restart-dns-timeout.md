@@ -48,3 +48,27 @@ step passed on this pull request's previous run (45091972830, head
 change under `docker/` adds the Antigravity CLI to `docker/Dockerfile`; it
 does not touch the gateway or the egress filter. `mise run flaky:recurrence -- 9833`
 reported the case open.
+
+## Flaky sweep — 2026-12-08 (stays open)
+
+- **CI since the last recurrence:** the "Live egress name checks (M12)" step
+  passed on both architectures in every run of "Container live
+  qualification" from run 45517820144 (2026-11-25) to run 47851359550
+  (2026-12-07): ten completed runs (one cancelled run excluded), 20 job
+  executions, none failed. No change to the
+  test, `docker/orkestrator-egress-filter.pl` or the gateway scripts after
+  2026-11-11 addresses this case (`git log` since 2026-11-04 lists refactors,
+  `646a64d15` from before the 2026-11-23 recurrence, and `c42ce97a9`, a start
+  path change).
+- **Live run on beelink:** a qualification image built from the base
+  (`orkestrator-v2:flaky-sweep-<session>`, removed afterwards). The file ran
+  with `RUN_LIVE_DOCKER_TESTS=1`: 1 pass, 1 skip, 4 fail. Every failure
+  happened before any name check: `startRuntime` threw
+  `ContainerLifecycleError:not-ready` ("The environment's egress gateway
+  could not apply its network policy"). This host's rootless Docker cannot
+  run the gateway's firewall, and this sweep may not change the host's
+  network or firewall, so the case cannot be exercised here. The suite
+  removed its own containers.
+- **Needed:** a recurrence with the gateway's log and the filter worker's
+  restart time beside the failing `dig`. Both recorded failures are the first
+  `dig` after a worker restart answering "no servers could be reached".

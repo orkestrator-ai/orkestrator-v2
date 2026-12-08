@@ -1,7 +1,7 @@
 # Worktree deletion descendant readiness
 
 - **ID:** 9899
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-07
 - **Test:** `delete_environment host cleanup > a hung worktree removal is stopped at its deadline, says why, and a retry finishes it`
 - **Owner:** `apps/backend/src/core/commands/environment-cleanup.test.ts`
@@ -27,3 +27,32 @@
 - **Aggregate:** `mise run test:logged -- --name review-default-tests -- mise run test`, with six workspace worker slots during the contract support-floor review repair. The backend group reported 20,405 passed, 153 skipped and three failed.
 - **Failure:** after the controlled deadline and exit gates were released, line 715 expected the leader PID from the fixture's PID file to be gone. The signal-zero probe returned true instead. The test took 145.81 ms. This differs from the early-settlement assertion fixed in the original case. The aggregate output does not establish which process the PID still identified.
 - **Owning-file rerun:** `mise run test:logged -- --name findings-worktree-cleanup-owner -- bun --cwd=apps/backend test --preload ../../tests/setup-node.ts src/core/commands/environment-cleanup.test.ts --parallel=1 --only-failures` passed unchanged, exit 0, 6.6 s.
+
+## Resolution (2026-12-08)
+
+- **Base:** `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; beelink, Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5.
+- **Root cause (test):** the fixture's `echo $$ > pid-file` creates the file
+  before it writes the PID. The test waited only for the file to exist, then
+  fired the deadline. When the deadline's SIGKILL reached the fixture shell
+  between those two steps, the file stayed empty. `Number("")` is `0`, and
+  `process.kill(0, 0)` signals the test's own process group, so it succeeds:
+  the line 715 probe `expect(() => process.kill(pid, 0)).toThrow()` failed
+  with "Received value: true". The leader itself had already been reaped; no
+  process was left behind. The Docker-stage deadline tests in the same file
+  read their PID file the same way.
+- **Fix:** `publishedPid()` in `environment-cleanup.test.ts` returns a PID only
+  once the file holds a complete positive integer. Both the worktree-removal
+  test and the Docker-stage deadline tests wait for it before firing the
+  deadline, and the worktree test also checks it is the spawned leader's PID.
+  No assertion, deadline or skip was loosened.
+- **Reproduced:** yes. With the fixture changed temporarily to
+  `exec 3>pid-file; sleep 0.3; echo $$ >&3`, which widens the gap between creating the
+  file and writing it, the unchanged test failed at line 715 with
+  "Received function did not throw / Received value: true" in 92 ms, the
+  recorded signature
+  (`mise run test:logged -- --name ec-9899-repro-before -- bun --cwd=apps/backend test --preload ../../tests/setup-node.ts src/core/commands/environment-cleanup.test.ts -t 'a hung worktree removal'`).
+  With the fix and the same temporary delay, the same command passed
+  (`--name ec-9899-repro-after`, exit 0). The temporary delay was removed.
+- **Stress:** `mise run test:logged -- --name ec-9899-stress -- bun scripts/test-under-contention.ts --burners 6 -- bun --cwd=apps/backend test --preload ../../tests/setup-node.ts src/core/commands/environment-cleanup.test.ts -t 'a hung worktree removal|container stage deadline' --isolate --rerun-each=20`
+  passed (seven tests × 20, exit 0, 206.3 s). The whole owner then passed
+  alone: 39 pass, 0 fail.

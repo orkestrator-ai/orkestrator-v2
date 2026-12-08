@@ -1,7 +1,7 @@
 # AGENTS.md ## Orkestrator decisions branch validation
 
 - **ID:** 1220
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-27
 - **Branch:** `agents-decision-pr-350b9400f5bb-r1` at `c6c9ae9ac`, based on
   `origin/main` `405bb445e`. The branch adds the coordinator's
@@ -181,3 +181,93 @@ portal over a simulated authenticated network. Electron, Docker scenarios and
 iOS were not selected for these backend/protocol and component-control fixes.
 No dev:test profile was created; Playwright owned and stopped its fixture
 servers. No failing test was skipped, loosened or changed to mask a failure.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: covered by
+owning-group cases.
+
+- **Root cause:** each intermittent failure is a flake already tracked by its
+  owning case. The owners that failed the same way alone on a clean
+  `origin/main` clone (staged input relay, Docker image identity, worktree
+  location, the two Claude session-manager `sessionManagerTestHome`
+  failures, migration copy, the native branch picker) are host or
+  pre-existing failures, not flakes. The retry-notice assertion overlapped an
+  in-progress edit and is not a flake either.
+- **Fix:** none in this change.
+- **Owning cases:**
+  - Four `staged input relay` cases (`apps/backend/tests/staged-input-relay.test.ts`)
+    and two `pinned image identity` cases (`apps/backend/tests/docker-image.test.ts`):
+    not a flake (identical failures alone on `origin/main`).
+  - `startWorktreeWatcher > observes a real file write`
+    (`apps/backend/tests/worktree-watcher.test.ts`):
+    [0091](../environments-and-containers/0091-startworktreewatcher-observes-a-real-file-write.md)
+    (resolved).
+  - `move_environment`, `interrupted move recovery`, `move failure
+    boundaries` (`apps/backend/src/core/environments/move.test.ts`):
+    [0621](../environments-and-containers/0621-environment-move-nested-submodules-aggregate-timeout.md),
+    [0935](../environments-and-containers/0935-environment-move-cursor-read-failure-timeout.md),
+    [0248](../environments-and-containers/0248-move-restart-recovery-submodule-timeout.md)
+    (resolved); they also failed alone on both trees.
+  - Alias retargeting and explicit/configured roots
+    (`apps/backend/src/core/commands/environment-worktree-location.test.ts`):
+    not a flake (identical failures alone on `origin/main`).
+  - `a worker that takes in newer target history is retargeted…`
+    (`apps/backend/src/core/diff-stats-tracking.test.ts`): that file's
+    coordinator-and-multi-review rows
+    [0962](../coordinator-and-multi-review/0962-diff-stats-in-flight-baseline-aggregate-timeout.md) and
+    [1110](../coordinator-and-multi-review/1110-diff-stats-reset-baseline-deadline.md) (resolved).
+  - `V09: environments aliasing one checkout share one watcher and scan…`
+    (`apps/backend/src/core/change-tracking/acceptance-sharing.test.ts`):
+    [1185](../coordinator-and-multi-review/1185-acceptance-sharing-queued-write-aggregate-timeout.md)
+    (resolved; same file).
+  - Two `pruneProfiles` cases (`apps/desktop/scripts/dev/profile-cleanup.test.ts`):
+    [1100](../electron-and-desktop/1100-profile-cleanup-macos-keychain-warning.md)
+    (resolved).
+  - `session lifecycle > a complete journal proves an unclaimed id absent…`
+    (`bridges/claude-bridge/src/services/session-manager-lifecycle.test.ts`)
+    and `reconcilePersistedSessions > restores journal completeness only from
+    a marked journal…` (`bridges/claude-bridge/src/services/session-manager-persistence.test.ts`):
+    not a flake (the same `ReferenceError` alone on `origin/main`).
+  - `project.init > initializes a local repository…`
+    (`apps/backend/src/core/public-api/public-api-project-init-cascade.test.ts`):
+    [1109](../environments-and-containers/1109-project-init-hook-aggregate-timeout.md)
+    (resolved).
+  - `injects workspace artifact git excludes…`
+    (`apps/backend/tests/commands-integration.test.ts`):
+    [0187](../environments-and-containers/0187-workspace-artifact-git-excludes-timeout.md)
+    (resolved).
+  - Nine coordinator-sandbox and four execution-policy qualification cases
+    (`bridges/claude-bridge/src/conformance-coordinator-sandbox-live.test.ts`,
+    `conformance-execution-policy-live.test.ts`):
+    [1125](../agent-bridges/1125-claude-offline-cli-qualification-deadlines.md),
+    [1165](../agent-bridges/1165-claude-live-cli-qualification-aggregate-timeouts.md),
+    [1201](../agent-bridges/1201-claude-execution-policy-network-timeout.md)
+    (resolved).
+  - `ACP bridge > one aborted resume waiter does not kill the shared
+    session/load` (`bridges/acp-bridge/src/acp-session.test.ts`): file match,
+    [0136](../agent-bridges/0136-acp-bridge-omits-model-attribution-entirely-when.md)
+    (resolved).
+  - `authentication > reports an authenticated credential as ready`
+    (`bridges/cursor-bridge/src/http.test.ts`):
+    [0182](../agent-bridges/0182-cursor-auth-readiness-aggregate-timeout.md)
+    (resolved).
+  - `a running Claude CLI unloads removed and renamed MCP servers`
+    (`bridges/claude-bridge/src/services/session-manager-prompt-mcp-sync.live.test.ts`):
+    [9873](../agent-bridges/9873-claude-mcp-live-probe-silent-hang.md)
+    (resolved). The table's 0671 link points at an unrelated `fixPath` case.
+  - Two coordinator-service deadlines (`apps/backend/src/core/coordinator-service.test.ts`):
+    [0165](../coordinator-and-multi-review/0165-coordinator-bound-discard-timeout.md)
+    (open).
+  - Retry-notice regression assertion: not a flake (the aggregate overlapped
+    the last retry-cleanup edit; the final focused runs passed).
+  - `tests/unit/migrate-copy.test.ts` (two cases): not a flake (deterministic
+    alone).
+  - Native branch picker (`e2e/AgentLaunchDialog.spec.ts`): not a flake
+    (fails alone).
+  - Desktop waiting tool group (`e2e/ToolGroupFold.spec.ts`):
+    [0747](../web-ui/0747-tool-group-overflow-follow.md) (open).
+- **Reproduced:** no - sweep closure from the recorded evidence.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

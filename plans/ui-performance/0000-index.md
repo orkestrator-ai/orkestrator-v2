@@ -139,7 +139,7 @@ second.
 
 | ID | File | Status | Depends on | Findings | Summary |
 | --- | --- | --- | --- | --- | --- |
-| 2001 | [2001-composer.md](2001-composer.md) | not-started | 1002 | FB-1, FB-2, IN-1, IN-6b, LZ-8a | Clear and unlock the composer at send; draw a queued message once; move the composer into its own component so typing stops re-rendering the tab; keep the composer at the bottom while a cold transcript loads. |
+| 2001 | [2001-composer.md](2001-composer.md) | done | 1002 | FB-1, FB-2, IN-1, IN-6b, LZ-8a | Clear and unlock the composer at send; draw a queued message once; move the composer into its own component so typing stops re-rendering the tab; keep the composer at the bottom while a cold transcript loads. |
 | 2002 | [2002-startup-surface.md](2002-startup-surface.md) | done | 1001, 1003 | LA-1, LA-2 | Replace the full-screen Docker, CLI and permission checks with a non-blocking status; put a static frame in `index.html`. |
 | 2003 | [2003-remembered-views.md](2003-remembered-views.md) | done | 1001 | NV-1 (step 1), NV-2, NV-5, LZ-3 | Show the Coordinator's last snapshot, the last file tree and retained file buffers at once and revalidate behind them; open a file through one placeholder. |
 | 2004 | [2004-first-visit-reads.md](2004-first-visit-reads.md) | not-started | 2001 | NV-3, NV-4, NV-6, FB-5 | Prefetch the pane layout on intent; read the transcript beside the adopt; select on pointer-down; close a tab at once. |

@@ -889,3 +889,28 @@ classified it as an open recurrence.
 ```sh
 mise run test:logged -- --name findings-machine-owner -- env PLAYWRIGHT_HTML_OPEN=never bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/ProjectMachineSwitcher.spec.ts --workers=1 --retries=0 --reporter=line --output=output/playwright/findings-machine
 ```
+
+## Sweep note (2026-12-08, web-ui flake sweep)
+
+Stays `open`; not worked directly. This umbrella closes only as its owners
+do, and its recent recurrences (2026-12-06 and 2026-12-07) name owners with
+causes of their own rather than one shared lever:
+
+- `e2e/CoordinatorActions.spec.ts:4` (the `anchor` output stayed empty), the
+  most frequent owner since 2026-11-15. Not investigated: the Coordinator
+  panel is being changed by the in-flight ui-performance 2003 work, which this
+  sweep was told to leave alone. It needs its own case once that lands.
+- `e2e/ProjectMachineSwitcher.spec.ts:25` (Machine combobox not focused at
+  the deadline). The same sweep resolved
+  [10118](10118-project-search-machine-filter-focus.md), a Radix menu whose
+  focus moves in a timeout after the key, which a loop pressing keys faster
+  than that loses; this owner presses no ArrowDown loop, so that cause is
+  not assumed here.
+- `e2e/TranscriptArrival.spec.ts:288` (four entrance samples, more
+  expected). Not investigated.
+
+Owners resolved by this sweep that the umbrella's earlier runs listed:
+`ToolGroupFold.spec.ts` growing groups ([0793](0793-live-tool-group-overscan.md))
+and `InspectorTranscriptHide.spec.ts` ([9981](9981-inspector-reader-place-webkit-restore.md)).
+`mise run flaky:recurrence -- 0382 --base 922113751 --registry-ref origin/main`
+answered `open`. Needed: one case per remaining owner with its trace.

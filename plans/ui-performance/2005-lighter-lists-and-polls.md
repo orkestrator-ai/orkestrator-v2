@@ -240,6 +240,12 @@ explicit full-board read on the same fixture returned 671 bytes. A local
 subtree read was 305 bytes with recursion and 226 bytes for direct children.
 The nested file arrived on its own expansion request (140 bytes).
 
+During 32-second windows with the compact sidebar, the host meter made
+one request (122 bytes) with the popover closed and six (730 bytes) with it
+open. With the full sidebar, the machine CPU tiles held the shared read at
+five seconds, and both windows recorded six requests. The 30-second
+reduction applies when no faster view shares the read.
+
 These samples compare request shapes against one backend. The complete
 before-and-after workload on a second machine remains open.
 

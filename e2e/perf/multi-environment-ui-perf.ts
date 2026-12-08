@@ -334,6 +334,7 @@ export async function watchWindow(
         }
       ).__uiLoadProbe;
       const start = performance.now();
+      const deadline = start + durationMs;
       const frames: number[] = [];
       let running = true;
       const frame = (time: number) => {
@@ -342,21 +343,30 @@ export async function watchWindow(
       };
       let lastFrame = requestAnimationFrame(frame);
       const controller = new AbortController();
-      const deadline = setTimeout(() => controller.abort(), durationMs);
+      const abortTimer = setTimeout(
+        () => controller.abort(),
+        Math.max(0, Math.ceil(deadline - performance.now())),
+      );
 
       const timerLagMs: number[] = [];
       const timers = (async () => {
-        while (performance.now() - start < durationMs) {
-          const scheduled = performance.now();
-          const delay = Math.min(timerIntervalMs, Math.max(0, durationMs - (scheduled - start)));
+        // The first tick was due relative to the start, even if startup
+        // stalled before the renderer could arm the timer.
+        let due = Math.min(start + timerIntervalMs, deadline);
+        let observed: number;
+        do {
+          const delay = Math.max(0, Math.ceil(due - performance.now()));
           await new Promise((resolve) => setTimeout(resolve, delay));
-          timerLagMs.push(Math.max(0, performance.now() - scheduled - delay));
-        }
+          observed = performance.now();
+          timerLagMs.push(Math.max(0, observed - due));
+          due = Math.min(observed + timerIntervalMs, deadline);
+        } while (observed < deadline);
       })();
       const invokeMs: Array<number | null> = [];
       const invokes = (async () => {
-        while (!controller.signal.aborted && performance.now() - start < durationMs) {
+        while (!controller.signal.aborted) {
           const sent = performance.now();
+          if (sent >= deadline) break;
           try {
             const response = await fetch("/__orkestrator/invoke", {
               signal: controller.signal,
@@ -366,26 +376,23 @@ export async function watchWindow(
               body: JSON.stringify({ command: "get_environments", args: { projectId } }),
             });
             await response.text();
-            invokeMs.push(response.ok ? performance.now() - sent : null);
+            const received = performance.now();
+            invokeMs.push(response.ok && received < deadline ? received - sent : null);
           } catch {
             invokeMs.push(null);
           }
-          const wait = invokeIntervalMs - (performance.now() - sent);
-          if (wait > 0)
-            await new Promise((resolve) =>
-              setTimeout(
-                resolve,
-                Math.min(wait, Math.max(0, durationMs - (performance.now() - start))),
-              ),
-            );
+          const wait = Math.min(sent + invokeIntervalMs, deadline) - performance.now();
+          if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
         }
+        // A window that expired during startup still records a missed sample.
+        if (invokeMs.length === 0) invokeMs.push(null);
       })();
       try {
         await Promise.all([timers, invokes]);
       } finally {
         running = false;
         cancelAnimationFrame(lastFrame);
-        clearTimeout(deadline);
+        clearTimeout(abortTimer);
         controller.abort();
       }
       const end = performance.now();

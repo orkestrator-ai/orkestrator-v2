@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
-import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { COORDINATOR_ACTIVITY_COMMAND } from "@orkestrator/protocol/coordinator-activity";
 import {
   environmentKey,
   environmentRef,
@@ -10,8 +11,10 @@ import {
 import { emptyPortalLayout } from "@orkestrator/protocol/portal-layout";
 import type { MachineView } from "@/lib/federation/aggregate";
 import type { FederatedEnvironment } from "@/lib/federation/summaries";
+import { invoke as nativeInvoke } from "@/lib/native/backend";
 import { portalLayoutStore } from "@/lib/portal/portal-layout";
 import { portalStore } from "@/lib/portal/portal-store";
+import { coordinatorActivityStore } from "@/stores/coordinatorActivityStore";
 import { useMachineViewStore } from "@/stores/machineViewStore";
 import { useAppDialogStore } from "@/stores/appDialogStore";
 import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
@@ -22,15 +25,18 @@ import {
   sharedIdDataset,
   uninstallDesktopFake,
 } from "@/test/federation-desktop-fake";
+import { appCommandStore } from "@/test/app-command-store";
 import { machineView, renderWithFederation } from "./federation-ui-test-fixture";
 import {
   RepositoryEnvironmentList,
+  repositoryCoordinatorActivity,
   repositorySubtitle,
   type BoundEnvironmentRendering,
 } from "./RepositoryEnvironmentList";
 import { repositoryCollapseKey } from "./useRevealMachineProject";
 
 const REPO = "github.com/acme/app";
+const invokeMock = nativeInvoke as unknown as ReturnType<typeof mock>;
 const MACHINE_VIEW_STORAGE_KEY = "machine-view-storage";
 const INITIAL_MACHINE_VIEW_STATE = useMachineViewStore.getState();
 const INITIAL_REMOTE_WORKSPACE_STATE = useRemoteWorkspaceStore.getState();
@@ -111,6 +117,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup();
+  appCommandStore(coordinatorActivityStore).getState().reset();
   useAppDialogStore.getState().close();
   uninstallDesktopFake();
   useMachineViewStore.setState(INITIAL_MACHINE_VIEW_STATE, true);
@@ -424,4 +431,89 @@ test("rehydrates a collapse saved by the repository chevron", async () => {
   expect(again.chevron().getAttribute("aria-label")).toBe("Expand project acme/app");
   expect(again.chevron().getAttribute("aria-expanded")).toBe("false");
   expect(screen.queryAllByTestId("federated-environment-row")).toHaveLength(0);
+});
+
+function boundCopy() {
+  const ref = projectRef("bk_self" as BackendId, "local-project");
+  return machineView({
+    connectionId: "bk_self",
+    backendId: ref.backendId,
+    name: "Desk",
+    bound: true,
+    projects: [{ ref, key: projectKey(ref), name: "app", order: 0, repositoryHint: REPO }],
+    environmentsByProject: new Map([["local-project", []]]),
+  });
+}
+
+test("the coordinator's activity rings the repository heading's tile", async () => {
+  invokeMock.mockImplementation(async (command: string) =>
+    command === COORDINATOR_ACTIVITY_COMMAND ? { projects: { "local-project": "working" } } : [],
+  );
+  try {
+    renderWithFederation(
+      <RepositoryEnvironmentList
+        machines={[boundCopy(), ...fleet()]}
+        shownIds={new Set(["bk_self", "bk_mini", "bk_bee"])}
+        ordering="machine"
+        bound={bound()}
+      />,
+    );
+    const icon = () =>
+      within(screen.getByTestId("federated-repository-list")).getByTestId(
+        "coordinator-activity-icon",
+      );
+    await waitFor(() => expect(icon().dataset.state).toBe("working"));
+    // The tile sits inside the ring, and the heading names the state in text.
+    expect(within(icon()).getByTestId("command-node-home-icon")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: /^Open acme\/app.*, Coordinator working$/ }),
+    ).toBeTruthy();
+
+    act(() =>
+      appCommandStore(coordinatorActivityStore).setState({
+        projects: new Map([["local-project", "waiting"]]),
+      }),
+    );
+    expect(icon().dataset.state).toBe("waiting");
+    expect(
+      screen.getByRole("button", { name: /^Open acme\/app.*, Coordinator waiting for you$/ }),
+    ).toBeTruthy();
+
+    act(() => appCommandStore(coordinatorActivityStore).setState({ projects: new Map() }));
+    expect(icon().dataset.state).toBe("idle");
+    expect(screen.queryByRole("button", { name: /Coordinator/ }) === null).toBe(true);
+  } finally {
+    invokeMock.mockReset();
+  }
+});
+
+test("a heading's ring reads only this window's coordinators, the working one winning", () => {
+  const local = boundCopy();
+  const [mini] = fleet();
+  const member = (machine: MachineView) => ({
+    id: machine.projects[0]!.key,
+    name: machine.projects[0]!.name,
+    folder: null,
+    machine,
+    project: machine.projects[0]!,
+  });
+  const second = machineView({
+    ...local,
+    projects: [{ ...local.projects[0]!, ref: projectRef("bk_self" as BackendId, "other") }],
+  });
+  const members = [member(mini!), member(local), member(second)];
+  // Another machine shares the project id, but its coordinator is not this window's.
+  expect(repositoryCoordinatorActivity(members, new Map([["project-1", "working"]]))).toBeNull();
+  expect(
+    repositoryCoordinatorActivity(
+      members,
+      new Map([
+        ["local-project", "waiting"],
+        ["other", "working"],
+      ]),
+    ),
+  ).toBe("working");
+  expect(repositoryCoordinatorActivity(members, new Map([["local-project", "waiting"]]))).toBe(
+    "waiting",
+  );
 });

@@ -1,7 +1,7 @@
 # Never-shown window polls: the fixture page did not load within 90 s (`e2e/agent-testing/window-visibility-polls-electron.spec.ts`)
 
 - **ID:** 9949
-- **Status:** open
+- **Status:** environmental
 - **Date observed:** 2026-11-15
 - **Test:** `a hidden window's polls read only while Electron reports it visible`
 - **File:** `e2e/agent-testing/window-visibility-polls-electron.spec.ts:456` at
@@ -26,3 +26,19 @@
   background-throttled window took longer than the case's 90 s budget at
   load averages near 145 on 18 cores; the step lines that would confirm where
   it stopped did not exist yet.
+
+## Classified environmental (2026-12-08)
+
+`mise run flaky:stale -- --group electron-and-desktop` listed this case (last
+observed 2026-11-15). Both failures were solo reruns at a load average near
+145 on 18 cores, where a never-shown, background-throttled window's fixture
+page did not finish loading within the case's 90 s. The same case passed in
+that host's full suite and in its other solo runs, and the fixture now prints
+its step lines, so a hang at normal load would name its step.
+
+Since then, seven runs of `.github/workflows/electron-qualification.yml` (the whole `mise run test:agent:electron` suite under `xvfb-run` on `ubuntu-latest`, one worker) ran between 2026-11-25 and 2026-12-07 (runs 45517819970, 46091207436, 46450708732, 47592531531, 47639200085, 47649684107 and 47853451976; the 2026-11-30 and 2026-12-07 ones are the weekly schedule on `main`). Their `results.json` artifacts, read for this sweep, show this test passing in all seven, first attempt, no retries.
+
+- **Matches when:** the never-shown window's page load runs out the 90 s case
+  timeout while the host's load average is far above its core count.
+- **Reopen when:** it recurs at a load average below the host's core count,
+  or the printed step lines show a hang after the page loaded.

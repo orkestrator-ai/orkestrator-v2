@@ -24,3 +24,25 @@
 ## Triage note (2026-11-15)
 
 Not changed. `page.goto: Page crashed` is the browser process dying on a saturated host, not a test deadline; no test-side signal can prevent it. Stays `open` until it recurs on an idle host (then it is a product or browser bug) or is reclassified `environmental` by the owner of the host evidence.
+
+## Investigation (2026-12-08)
+
+Checked on base `922113751`. The one commit that changed the owning spec
+since the last note, `ab25de23e` (component fixture served as a static build),
+only taught the touch-callout case to read linked stylesheets; it does not
+touch this case. It does make every fixture page load a few hundred built
+chunks instead of the dev server's ~1,900 modules, which lowers the per-page
+renderer cost, but nothing measures whether that removes the crash, so it is
+not counted as a fix. No product or spec change was made.
+
+- `mise run test:logged -- --name flaky-globalstyles -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=1 --retries=0 --output output/playwright/flaky-9856-0206 e2e/GlobalStyles.spec.ts`
+  passed (exit 0, 13.8 s, 14 cases across both projects).
+- `mise run test:logged -- --name flaky-0206-9856-contention -- bun scripts/test-under-contention.ts --core 9 --burners 3 -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=1 --retries=0 --output output/playwright/flaky-0206-9856 e2e/GlobalStyles.spec.ts --repeat-each=10`
+  passed (exit 0, 526.5 s, 140 cases, this case ten times on desktop).
+
+CPU starvation does not reproduce `page.goto: Page crashed`; the recorded
+condition was host memory pressure, which was not reproduced and has no
+recorded measurement. Stays `open`. Needed: a recurrence with the host's
+memory state (free memory, the browser's exit reason or the kernel OOM log)
+captured, which would either support reclassifying it `environmental` or,
+on an idle host, point at a renderer bug.

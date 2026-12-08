@@ -67,7 +67,7 @@ function isBlockElement(el: HTMLElement): boolean {
   return tag === "DIV" || tag === "P" || tag === "BLOCKQUOTE";
 }
 
-function extractText(element: HTMLElement): string {
+export function extractText(element: HTMLElement): string {
   let text = "";
   for (const node of element.childNodes) {
     if (node.nodeType === Node.TEXT_NODE) {
@@ -109,6 +109,93 @@ export function isEditorVisuallyEmpty(element: HTMLElement): boolean {
   );
 }
 
+/**
+ * The text before `(container, offset)`, measured the way `extractText` reads
+ * the editor, without copying anything. Mirrors cloning the range from the
+ * editor's start to the caret and extracting the clone's text: a partly
+ * covered node counts only the part before the caret, and a partly covered
+ * block still gets the newline it would start with. One pass per level.
+ */
+interface CaretTextMeasure {
+  length: number;
+  last: string;
+  reached: boolean;
+}
+
+function measureTextBefore(parent: Node, container: Node, offset: number): CaretTextMeasure {
+  let length = 0;
+  let last = "";
+  const add = (count: number, lastCharacter: string) => {
+    if (count === 0) return;
+    length += count;
+    last = lastCharacter;
+  };
+  const children = parent.childNodes;
+  for (let index = 0; index < children.length; index += 1) {
+    if (parent === container && index >= offset) return { length, last, reached: true };
+    const node = children[index]!;
+    const holdsCaret = node === container || node.contains(container);
+    if (node.nodeType === Node.TEXT_NODE) {
+      const text = node.textContent ?? "";
+      const counted = holdsCaret ? text.slice(0, offset) : text;
+      add(counted.length, counted.at(-1) ?? "");
+      if (holdsCaret) return { length, last, reached: true };
+      continue;
+    }
+    if (!(node instanceof HTMLElement)) {
+      if (holdsCaret) return { length, last, reached: true };
+      continue;
+    }
+    if (node.dataset.mention === "true") {
+      const text = holdsCaret ? plainTextBefore(node, container, offset) : (node.textContent ?? "");
+      add(text.length, text.at(-1) ?? "");
+    } else if (node.tagName === "BR") {
+      add(1, "\n");
+    } else {
+      if (isBlockElement(node) && length > 0 && last !== "\n") add(1, "\n");
+      const inner = holdsCaret
+        ? measureTextBefore(node, container, offset)
+        : measureTextBefore(node, node, Number.POSITIVE_INFINITY);
+      add(inner.length, inner.last);
+    }
+    if (holdsCaret) return { length, last, reached: true };
+  }
+  return { length, last, reached: parent === container };
+}
+
+/** A mention's own text before the caret: it is read as plain text. */
+function plainTextBefore(element: Node, container: Node, offset: number): string {
+  let text = "";
+  const visit = (node: Node): boolean => {
+    if (node === container && node.nodeType !== Node.TEXT_NODE) {
+      const children = node.childNodes;
+      for (let index = 0; index < Math.min(offset, children.length); index += 1) {
+        text += children[index]!.textContent ?? "";
+      }
+      return true;
+    }
+    if (node.nodeType === Node.TEXT_NODE) {
+      if (node === container) {
+        text += (node.textContent ?? "").slice(0, offset);
+        return true;
+      }
+      text += node.textContent ?? "";
+      return false;
+    }
+    for (const child of node.childNodes) {
+      if (visit(child)) return true;
+    }
+    return false;
+  };
+  visit(element);
+  return text;
+}
+
+/** Text offset of a DOM position inside `element`, as `extractText` counts it. */
+export function textOffsetAt(element: HTMLElement, container: Node, offset: number): number {
+  return measureTextBefore(element, container, offset).length;
+}
+
 function getCursorOffset(element: HTMLElement): number {
   const selection = window.getSelection();
   if (!selection || selection.rangeCount === 0) {
@@ -119,15 +206,7 @@ function getCursorOffset(element: HTMLElement): number {
   if (!element.contains(range.startContainer)) {
     return extractText(element).length;
   }
-
-  const preCaretRange = range.cloneRange();
-  preCaretRange.selectNodeContents(element);
-  preCaretRange.setEnd(range.startContainer, range.startOffset);
-
-  const fragment = preCaretRange.cloneContents();
-  const div = document.createElement("div");
-  div.appendChild(fragment);
-  return extractText(div).length;
+  return textOffsetAt(element, range.startContainer, range.startOffset);
 }
 
 function caretTop(range: Range): number | null {

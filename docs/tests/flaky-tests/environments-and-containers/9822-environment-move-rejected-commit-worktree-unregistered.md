@@ -65,3 +65,17 @@ passed (32.2 s, 60 runs). Reading `moveEnvironmentTask` for the
 `removeLocalWorktree`, `cleanupFailedLocalWorktree` and environment cleanup.
 The missing admin directory is still unexplained. The next step recorded
 above stands; it needs a Linux host under load.
+
+## Flaky sweep — 2026-12-08 (stays open)
+
+Base `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; beelink, Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5. This is the loaded Linux host the next step asked
+for:
+`mise run test:contention -- --burners 6 -- bun --cwd=apps/backend test --preload ../../tests/setup-node.ts ./src/core/environments/move.recovery.test.ts -t "rejected path commit" --isolate --rerun-each=30`
+passed 60 of 60 (126.5 s). Reading the `forceCopy=false` rollback again
+confirmed that the move's catch block runs `git worktree move to from`, then
+`context.runtime.diffStats.sync`. The recorded `scan.watcher-failed ENOENT` came
+from that sync, so the Git admin directory was already missing straight after a
+rollback that exited 0. Nothing in that path prunes. Not reproduced, and
+nothing changed. Needed: CI's own configuration (backend group, two worker
+slots on a four-CPU runner), with `git worktree list --porcelain` and the
+existence of `.git/worktrees/<name>` logged around the rollback.

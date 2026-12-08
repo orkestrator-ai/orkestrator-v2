@@ -94,6 +94,8 @@ interface SortableProjectFolderProps {
   repositorySeparator?: boolean;
   /** A repository group's leading icon, spanning both lines of its heading. */
   icon?: ReactNode;
+  /** What the icon's activity ring shows, in words (e.g. "Coordinator working"). */
+  activityLabel?: string | null;
   /** A repository group's second line. */
   subtitle?: string;
   /** Clicking the name opens this instead of toggling; the chevron still toggles. */
@@ -137,6 +139,7 @@ export function SortableProjectFolder({
   repository = false,
   repositorySeparator = false,
   icon,
+  activityLabel = null,
   subtitle,
   onOpen,
   selected = false,
@@ -189,6 +192,7 @@ export function SortableProjectFolder({
   const canHighlightDrop =
     !repository || (active && parseProjectFolderDragId(String(active.id)) !== null);
   const destination = openMachineName ? ` on ${openMachineName}` : "";
+  const activity = activityLabel ? `, ${activityLabel}` : "";
 
   const style = {
     transform: CSS.Translate.toString(transform),
@@ -242,10 +246,10 @@ export function SortableProjectFolder({
       // A heading that opens is not the disclosure: its chevron reports the state.
       aria-expanded={onOpen ? undefined : !isCollapsed}
       aria-current={selected ? "page" : undefined}
-      aria-label={onOpen ? `Open ${label}${destination}` : undefined}
+      aria-label={onOpen ? `Open ${label}${destination}${activity}` : undefined}
       title={
         onOpen
-          ? `Open ${name}${destination}`
+          ? `Open ${name}${destination}${activity}`
           : isCollapsed
             ? `Expand folder ${label}`
             : `Collapse folder ${label}`

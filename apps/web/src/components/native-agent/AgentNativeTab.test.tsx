@@ -4765,11 +4765,15 @@ describe("AgentNativeTab", () => {
     const pendingDraft = appCommandStore(nativeComposeStore).getState().drafts.get(sessionKey);
     expect(pendingDraft?.text).toBe("Keep this first prompt");
     expect(pendingDraft?.requestId).toMatch(/\S/);
-    await waitFor(() => expect(screen.queryByTitle("Send") === null).toBe(true));
-    expect(input.getAttribute("aria-disabled")).toBe("true");
+    // Released at Send (FB-1): the composer is empty and editable while the
+    // draft waits in the store under its request id, and Enter sends nothing.
+    expect(input.textContent).toBe("");
+    expect(input.getAttribute("aria-disabled")).not.toBe("true");
     fireEvent.keyDown(input, { key: "Enter" });
     expect(dispatchNativeAgentIntentMock).toHaveBeenCalledTimes(1);
 
+    // The row that drew it unmounts with the tab, so a remount shows the
+    // draft again, still under the same request id.
     view.unmount();
     expect(appCommandStore(nativeComposeStore).getState().drafts.get(sessionKey)?.text).toBe(
       "Keep this first prompt",

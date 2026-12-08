@@ -4,7 +4,7 @@ import {
   isAgentAccountsChangedEvent,
   type AgentAccountPlatform,
 } from "@orkestrator/protocol/agent-accounts";
-import { agentAccountsChangedEvent } from "@orkestrator/protocol/contract/domains/events";
+import { agentAccountsChangedEvent } from "@orkestrator/protocol/contract/domains/accounts/events";
 import { listenAuthoritative } from "@/lib/native/authoritative-events";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { isAppCommandScope, listenInScope, onReconnectInScope } from "@/lib/node-scope-slots";

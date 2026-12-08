@@ -1,7 +1,7 @@
 # Terminal toolbar reload briefly exposes duplicate readiness outputs
 
 - **ID:** 0237
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-15
 - **Test:** `[mobile-chromium] › e2e/TerminalCornerToolbar.spec.ts:72 › touch
   history is visible and opens on tap at phone and tablet widths`.
@@ -51,3 +51,41 @@ Class A candidate (Playwright's default 5 s assertion / 30 s test deadline expir
 ## Triage note (2026-11-15, after the config change)
 
 Follow-up: the hang-watchdog defaults this note deferred have now landed (`e2e/playwright.config.ts`: `timeout: 120_000`, `expect: { timeout: 30_000 }`), but this case stays `open`: the original failure is a strict-mode violation (two `terminal-ready` outputs), not an expired wait.
+
+## Resolution (2026-12-08)
+
+- **Root cause:** two copies of the fixture in one document. The terminal
+  fixture (`e2e/fixture/TerminalCornerToolbarFixture.tsx`) renders exactly one
+  `terminal-ready` output, and the fixture page's only `createRoot` is the one
+  in `e2e/fixture/main.tsx`; two outputs, both `false` straight after a
+  reload, mean that entry ran twice in that document and mounted a second,
+  not yet ready tree beside the first. Only Vite's dev server can do that: it
+  re-executes modules on hot updates, and outside CI the suite reused a
+  dev server already running for the checkout, while other sessions edited
+  its sources. The same suite's
+  [0234](0234-project-navigation-browser-startup.md) run logged repeated
+  `createRoot()` calls during HMR with duplicate navigation elements. The
+  2026-11-10 recurrence was a reload that missed the then 30 s test budget in
+  an aggregate that hit its 1,800 s deadline with 69 failures, a saturated
+  host rather than this state.
+- **Fix:** already on main in `ab25de23e` (#2551, 2026-11-23). The component
+  suite now builds the fixture once per run and serves the build with
+  `vite preview` (`e2e/playwright.config.ts`, `fixtureWebServer`;
+  `e2e/fixture-server-mode.ts` defaults to `build`), never reusing another
+  server (`reuseExistingServer: false`) and checking the listener is this
+  run's preview (`e2e/fixture-server-setup.ts`). A build has no HMR client,
+  so the entry chunk runs once per document and a second tree cannot appear.
+  The reload-timeout variant is covered only by `6302f96c6` (120 s test
+  budget, 30 s assertion watchdog) and the lighter built page, which is a
+  raised budget and weaker evidence.
+- **Reproduced:** no. A dev server with the fixture config, driven by a
+  throwaway script outside the tracked tree (`output/playwright/flaky-hmr/`),
+  hot-updated `e2e/fixture/main.tsx`, the terminal fixture,
+  `TerminalCornerToolbar.tsx` and `lib/utils.ts` through
+  `server.reloadModule`, and then really edited and restored the fixture and
+  `main.tsx`; each produced a fast refresh or a full page reload, never a
+  second tree, so today's Vite does not show the exact trigger. The fix rests
+  on the build removing module re-execution altogether.
+- **Stress:** `mise run test:logged -- --name flaky-0237-contention -- bun scripts/test-under-contention.ts --core 9 --burners 3 -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=1 --retries=0 --output output/playwright/flaky-0237 e2e/TerminalCornerToolbar.spec.ts --repeat-each=10`
+  passed (exit 0, 398.8 s, 60 cases scheduled; the mobile touch case ten
+  times, 20 reloads, each with a single `terminal-ready`).

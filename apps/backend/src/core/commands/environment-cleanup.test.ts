@@ -106,6 +106,17 @@ async function exists(target: string): Promise<boolean> {
   );
 }
 
+/**
+ * The PID a fixture wrote to `file`, once it is all there. A shell's `>` and
+ * `writeFileSync` create the file before they write to it, so existence alone
+ * can read as an empty file, and `Number("")` is 0: `process.kill(0, 0)` then
+ * signals this test's own process group and succeeds (flake case 9899).
+ */
+async function publishedPid(file: string): Promise<number | undefined> {
+  const text = await fs.readFile(file, "utf8").catch(() => "");
+  return /^[1-9]\d*\n?$/.test(text) ? Number(text.trim()) : undefined;
+}
+
 /** A worktree leftover inside the workspaces root, with no project checkout. */
 async function seedWorktree(storage: StorageService): Promise<string> {
   const worktreePath = path.join(storage.getDataDir(), "workspaces", "project-e1");
@@ -676,9 +687,13 @@ describe("delete_environment host cleanup", () => {
           });
         let error: unknown;
         try {
-          for (let attempt = 0; attempt < 500 && !existsSync(pidFile); attempt++)
+          let leaderPid: number | undefined;
+          for (let attempt = 0; attempt < 500; attempt++) {
+            leaderPid = await publishedPid(pidFile);
+            if (leaderPid !== undefined) break;
             await Bun.sleep(5);
-          expect(existsSync(pidFile)).toBe(true);
+          }
+          expect(leaderPid).toBe(childPid);
           expire();
           await killed;
           await exited;
@@ -711,8 +726,9 @@ describe("delete_environment host cleanup", () => {
         expect((error as Error).message).toBe(
           "Deletion stopped while removing the worktree: it took longer than 1 min. Retry to continue.",
         );
-        const pid = Number((await fs.readFile(pidFile, "utf8")).trim());
-        expect(() => process.kill(pid, 0)).toThrow();
+        const pid = await publishedPid(pidFile);
+        expect(pid).toBe(childPid);
+        expect(() => process.kill(pid!, 0)).toThrow();
         expect(await exists(worktreePath)).toBe(true);
         expect(await storage.getEnvironment("e1")).toMatchObject({
           lifecycleOperation: "deleting",
@@ -809,7 +825,7 @@ else if (args[1] === "inspect") console.log(JSON.stringify({ app: "orkestrator-v
           try {
             if (blocked !== "success" && blocked !== "no-container-work") {
               const startupDeadline = Date.now() + 10_000;
-              while (!(await exists(pidFile))) {
+              while ((await publishedPid(pidFile)) === undefined) {
                 if (settled || Date.now() > startupDeadline)
                   throw new Error("Docker fixture did not reach the intended stage");
                 await Bun.sleep(10);
@@ -843,8 +859,9 @@ else if (args[1] === "inspect") console.log(JSON.stringify({ app: "orkestrator-v
             } else {
               expect((error as Error).name).toBe("EnvironmentDeletionDeadlineError");
               expect(calls.at(-1)?.stage).toBe(blocked);
-              const pid = Number(await fs.readFile(pidFile, "utf8"));
-              expect(() => process.kill(pid, 0)).toThrow();
+              const pid = await publishedPid(pidFile);
+              expect(pid).toBeGreaterThan(0);
+              expect(() => process.kill(pid!, 0)).toThrow();
               expect(await storage.getEnvironment("e1")).toMatchObject({
                 deletionStep: "container",
                 deletionError: (error as Error).message,

@@ -440,6 +440,12 @@ export const listBuildPipelinesCommand = defineCommand({
     knownRevisions: checked,
     knownManifestGeneration: checked,
     knownResourceRevision: checked,
+    /**
+     * Rows without their detail (`detailOmitted`, `detailFingerprint`): what a
+     * list shows. A build tab reads the detail through `get_build_pipeline`.
+     * An older backend ignores it and answers whole records.
+     */
+    omitDetail: Schema.optionalKey(Schema.Boolean),
   }),
   result: ListBuildPipelinesResultSchema,
   critical: [],

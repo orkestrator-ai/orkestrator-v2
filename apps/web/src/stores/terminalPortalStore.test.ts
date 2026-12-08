@@ -283,6 +283,23 @@ describe.each([
   });
 });
 
+describe("terminal resume slot", () => {
+  test("keeps one slot per xterm across store updates, mutated in place", () => {
+    const data = createTerminal();
+    const slot = data.resumeSlot;
+    expect(slot).toEqual({ cursor: null, settled: expect.any(Promise) });
+    const before = useTerminalPortalStore.getState().terminals;
+    slot!.cursor = { sessionId: "session-1", generation: 1, revision: 3 };
+    // Writing the cursor is not a store update: nothing re-renders per frame.
+    expect(useTerminalPortalStore.getState().terminals).toBe(before);
+    useTerminalPortalStore.getState().setTerminalPane(NODE, "env-1", "tab-1", "pane-2");
+    useTerminalPortalStore.getState().markTerminalOpened(NODE, "env-1", "tab-1");
+    expect(useTerminalPortalStore.getState().getTerminal(NODE, "env-1", "tab-1")?.resumeSlot).toBe(
+      slot,
+    );
+  });
+});
+
 describe("terminal lifecycle mutations", () => {
   test("updates pane, opened, and container fields and ignores missing terminals", () => {
     const data = createTerminal();
@@ -413,6 +430,9 @@ describe("terminal recreation", () => {
     expect(parent.childElementCount).toBe(0);
     expect(recreated).not.toBe(old);
     expect(recreated.terminal).not.toBe(old.terminal);
+    // The stream cursor described the disposed buffer; the new one starts empty.
+    expect(recreated.resumeSlot).not.toBe(old.resumeSlot);
+    expect(recreated.resumeSlot?.cursor).toBeNull();
     expect(recreated).toMatchObject({
       tabId: "tab-custom",
       environmentId: "env-custom",

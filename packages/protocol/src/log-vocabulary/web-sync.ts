@@ -16,6 +16,18 @@ export const WEB_SYNC_LOG_AREAS = defineLogAreas({
         "The command node proved another id than its snapshot's; the snapshot's data was taken back.",
     },
   },
+  "web.list-cache": {
+    description:
+      "The sealed local copy of each node's environment and pipeline lists, confirmed on reload without a body.",
+    events: {
+      opened: "A reload filled a node's lists from its sealed cache before the first reads.",
+      "open-failed": "Opening a node's sealed list cache failed; the node reads its lists in full.",
+      "write-failed": "Writing a node's sealed list cache failed; the next interval tries again.",
+      refused: "A sealed list cache was larger than its per-node bound; nothing was written.",
+      evicted: "Least recently used list caches were dropped to keep the total bounds.",
+      "clear-failed": "Dropping one or every sealed list cache failed.",
+    },
+  },
   "web.resource-sync": {
     description: "Keeping renderer stores current with backend resources.",
     events: {

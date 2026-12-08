@@ -305,3 +305,4 @@ fails the root typecheck (`window.orkestrator` at line 198). They are left to
 ## Work log
 
 - 2026-12-06: built the V-7 split, ran the baseline and the V-1 experiment on beelink2, recorded case 10123 and a file-level observation in case 9931; Decision 1 awaits the maintainer.
+- 2026-12-08: the complete-run lock now covers only contention-sensitive groups (the slow tier and the default-tier files listed in `CONTENTION_SENSITIVE_TESTS`, including `preview-websocket.test.ts` and `gateway-sse-gzip-routes.test.ts` from this experiment). Contention-tolerant groups of two runs overlap without it, up to twice the slot budget; see [Contention classes](../../docs/development/testing-guide.md#contention-classes). The pressure gate is unchanged and still governs only the sensitive groups.

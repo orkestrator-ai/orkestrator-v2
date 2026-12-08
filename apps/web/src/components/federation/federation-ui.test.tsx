@@ -710,8 +710,10 @@ describe("repository headings lead with their machine", () => {
       ),
     ).toEqual(["teal", "rose"]);
     const heading = projectHeading("app", "Machine A");
-    // The home leads the heading, before the name.
-    expect(heading.firstElementChild?.getAttribute("data-testid")).toBe("command-node-home-icon");
+    // The home leads the heading, before the name, inside the coordinator's activity ring.
+    const lead = heading.firstElementChild as HTMLElement;
+    expect(lead.getAttribute("data-testid")).toBe("coordinator-activity-icon");
+    expect(within(lead).getByTestId("command-node-home-icon")).toBeTruthy();
   });
 
   test("a project's own icon replaces the home and keeps the machine's colour", async () => {

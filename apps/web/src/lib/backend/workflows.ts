@@ -132,7 +132,7 @@ export type NativeAgentSuborkTranscript =
 
 // --- Build pipelines and Multi Review: `build-pipelines.ts`, `multi-reviews.ts` ---
 
-export type { ConditionalBuildPipeline } from "./build-pipelines";
+export type { BuildPipelineListRow, ConditionalBuildPipeline } from "./build-pipelines";
 
 // --- Prompt Queues ---
 
@@ -755,11 +755,16 @@ export function createWorkflowsApi(client: BackendClient) {
    * backend before this command rejects it as unknown; callers fall back to the
    * per-environment reads (`boot-hydration.ts`).
    */
+  /** With `omitWorkflowDetail` the workflows are list rows without their detail. */
   async function listEnvironmentHydration(
     environmentIds: string[],
+    options: { omitWorkflowDetail?: boolean } = {},
   ): Promise<EnvironmentHydrationBatch<PersistedPromptQueue, PersistedWorkflowRecord<unknown>>> {
     const response = await hydrationRequests.run(() =>
-      native().list_environment_hydration({ environmentIds }),
+      native().list_environment_hydration({
+        environmentIds,
+        ...(options.omitWorkflowDetail ? { omitWorkflowDetail: true } : {}),
+      }),
     );
     if (!isEnvironmentHydrationBatch(response)) {
       throw new Error(`Invalid ${LIST_ENVIRONMENT_HYDRATION_COMMAND} response`);
@@ -1176,6 +1181,7 @@ export {
 } from "./build-pipelines";
 export {
   getReviewValidationOutput,
+  getReviewValidationTests,
   stopReviewValidationCommand,
   runReviewValidationCommandNow,
   startMultiReview,

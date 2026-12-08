@@ -8,7 +8,12 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { useFilesPanelStore } from "@/stores/filesPanelStore";
+import { useShallow } from "zustand/react/shallow";
+import {
+  optimisticallyRemovedPaths,
+  useFilesPanelStore,
+  withoutRemovedNodes,
+} from "@/stores/filesPanelStore";
 import type { ExternalFileDrop } from "@/lib/external-file-drop";
 import { useFilesPanelChromeStore } from "@/stores/filesPanelChromeStore";
 import { useTerminalContext, type CreateFileTabOptions } from "@/contexts";
@@ -26,6 +31,7 @@ import { CreateFolderDialog } from "./CreateFolderDialog";
 import { RenameFileDialog } from "./RenameFileDialog";
 import { FilePlus, Loader2, Folder, FolderPlus, FolderTree } from "lucide-react";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { useFileSearch } from "@/hooks/useFileSearch";
 import {
   Dialog,
   DialogContent,
@@ -75,6 +81,30 @@ interface AllFilesViewProps {
   movePending?: boolean;
   /** Opens a file when no environment panes are mounted (the project root). */
   onOpenFile?: (path: string, options?: CreateFileTabOptions) => void;
+  /**
+   * The workspace the tree shows. The Move to list reads its whole tree when
+   * it opens: the panel's own tree carries only the expanded folders.
+   */
+  workspace?: { containerId?: string | null; worktreePath?: string | null };
+}
+
+/**
+ * The small sign that a kept tree is being read again: no height of its own,
+ * so the rows below never move when it comes and goes.
+ */
+function RefreshingTree() {
+  return (
+    <div
+      role="status"
+      className="pointer-events-none sticky top-0 z-10 flex h-0 items-start justify-end"
+      data-testid="files-tree-refreshing"
+    >
+      <span className="mr-1 flex items-center gap-1 rounded-full border border-border/60 bg-background/90 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+        Refreshing
+      </span>
+    </div>
+  );
 }
 
 /** The workspace root's own menu: what can be created at the root. */
@@ -123,16 +153,25 @@ export function AllFilesView({
   onRename,
   movePending = false,
   onOpenFile,
+  workspace,
 }: AllFilesViewProps = {}) {
   const boundedTree = useFilesPanelStore((state) => state.fileTree);
   const fileSubtrees = useFilesPanelStore((state) => state.fileSubtrees);
+  // A delete the user confirmed hides its entries at once (ui-performance
+  // 2006, FB-10c); they return if it fails.
+  const removed = useFilesPanelStore(
+    useShallow((state) => optimisticallyRemovedPaths(state, "tree")),
+  );
   // Directories the bounded tree truncated are read when expanded.
   const fileTree = useMemo(
-    () => mergeFileSubtrees(boundedTree, fileSubtrees),
-    [boundedTree, fileSubtrees],
+    () => withoutRemovedNodes(mergeFileSubtrees(boundedTree, fileSubtrees), removed),
+    [boundedTree, fileSubtrees, removed],
   );
   const changes = useFilesPanelStore((state) => state.changes);
   const isLoadingTree = useFilesPanelStore((state) => state.isLoadingTree);
+  // A tree kept for this environment is drawn while the read runs behind it.
+  const hasFileTree = useFilesPanelStore((state) => state.hasFileTree);
+  const treeLoadFailed = useFilesPanelStore((state) => state.treeLoadFailed);
   const expandedFolders = useFilesPanelStore((state) => state.expandedFolders);
   const closePanel = useFilesPanelChromeStore((state) => state.closePanel);
   const setFolderExpanded = useFilesPanelStore((state) => state.setFolderExpanded);
@@ -149,6 +188,22 @@ export function AllFilesView({
   const [anchorPath, setAnchorPath] = useState<string | null>(null);
   const changedPaths = useMemo(() => new Set(changes.map((change) => change.path)), [changes]);
   const directories = useMemo(() => collectDirectories(fileTree), [fileTree]);
+  // Every folder for the Move to list, read only while it is open; the
+  // panel's folders stand in until the read lands.
+  const { flatFiles: wholeTree } = useFileSearch(
+    workspace?.containerId ?? undefined,
+    workspace?.worktreePath ?? undefined,
+    moveSourcePaths !== null,
+  );
+  const moveDestinations = useMemo(
+    () => [
+      ...new Set([
+        ...wholeTree.filter((entry) => entry.isDirectory).map((entry) => entry.relativePath),
+        ...directories.map((directory) => directory.path),
+      ]),
+    ],
+    [wholeTree, directories],
+  );
   const visibleFilePaths = useMemo(
     () => collectVisibleFilePaths(fileTree, expandedFolders),
     [fileTree, expandedFolders],
@@ -346,7 +401,7 @@ export function AllFilesView({
       (sourcePath) => workspaceParentDirectory(sourcePath) !== destinationDirectory,
     );
 
-  if (isLoadingTree) {
+  if (isLoadingTree && !hasFileTree) {
     return (
       <div className="flex flex-col items-center justify-center py-8 text-muted-foreground">
         <Loader2 className="mb-2 h-6 w-6 animate-spin" />
@@ -358,6 +413,7 @@ export function AllFilesView({
   if (fileTree.length === 0) {
     return (
       <>
+        {isLoadingTree && <RefreshingTree />}
         <WorkspaceCreateMenu
           disabled={movePending}
           onRequestFile={requestCreateFile}
@@ -384,7 +440,7 @@ export function AllFilesView({
             )}
           >
             <FolderTree className="mb-2 h-8 w-8 opacity-50" />
-            <p className="text-sm">No files found</p>
+            <p className="text-sm">{treeLoadFailed ? "Could not load files" : "No files found"}</p>
           </div>
         </WorkspaceCreateMenu>
         <CreateFolderDialog
@@ -443,6 +499,7 @@ export function AllFilesView({
       {/* Fills the scrolling pane, so the empty space below the last row
           reaches the pane's bottom edge and opens the workspace menu. */}
       <div className="flex min-h-full select-none flex-col px-2 pt-2">
+        {isLoadingTree && <RefreshingTree />}
         {workspaceRootTarget && (
           <WorkspaceCreateMenu
             disabled={movePending}
@@ -531,18 +588,18 @@ export function AllFilesView({
               <Folder className="h-4 w-4" />
               Workspace root
             </button>
-            {directories.map((directory) => (
+            {moveDestinations.map((directory) => (
               <button
-                key={directory.path}
+                key={directory}
                 type="button"
                 role="option"
                 aria-selected="false"
-                disabled={destinationDisabled(directory.path)}
-                onClick={() => moveTo(directory.path)}
+                disabled={destinationDisabled(directory)}
+                onClick={() => moveTo(directory)}
                 className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-accent disabled:opacity-40"
               >
                 <Folder className="h-4 w-4" />
-                {directory.path}
+                {directory}
               </button>
             ))}
           </div>

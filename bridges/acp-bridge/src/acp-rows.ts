@@ -83,13 +83,14 @@ export function findToolPart(
   return undefined;
 }
 
-/** The newest part of the current turn that matches, wherever its row is. */
+/** The newest matching part in a turn's row range. Defaults to the current turn. */
 export function findTurnPart<TPart extends BridgeMessagePart>(
   state: SessionState,
   matches: (part: BridgeMessagePart) => part is TPart,
+  start = turnStartIndex(state),
+  end = state.messages.length,
 ): { owner: BridgeMessage; part: TPart } | undefined {
-  const start = turnStartIndex(state);
-  for (let index = state.messages.length - 1; index >= start; index -= 1) {
+  for (let index = end - 1; index >= start; index -= 1) {
     const owner = state.messages[index]!;
     for (let partIndex = owner.parts.length - 1; partIndex >= 0; partIndex -= 1) {
       const part = owner.parts[partIndex]!;

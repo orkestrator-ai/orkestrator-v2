@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo } from "react";
+import { useRecentPaneLayoutPrefetch } from "@/hooks/useRecentPaneLayoutPrefetch";
+import {
+  startTransition,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import { lazyWithPreload } from "@/components/lazy-with-preload";
 import { toast } from "sonner";
 import { createLogger, formatLogError } from "@/lib/logger";
@@ -32,10 +40,12 @@ import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { createPromptQueueSources } from "@/lib/prompt-queue-sources";
 import { cn } from "@/lib/utils";
+import { useDockerCheckFailed } from "@/contexts/DockerAvailabilityContext";
+import { dockerNotReadyState, warnDockerNotReady } from "@/lib/docker-readiness";
 import { claudeOptionsStore, useClaudeOptionsStore } from "@/stores/claudeOptionsStore";
 import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
 import { useConfigStore } from "@/stores/configStore";
-import { useUIStore } from "@/stores/uiStore";
+import { showsProjectBoard, useUIStore } from "@/stores/uiStore";
 import { useProjectStore } from "@/stores/projectStore";
 import type { Environment } from "@/types";
 
@@ -98,6 +108,7 @@ function warnMultiReviewRestoreFailed(environmentId: string, error: unknown): vo
  * prompt queues and its reviews the leaf's workflows (plan item 4007).
  */
 export function useNodeBootHydration(scope: NodeScope): void {
+  useRecentPaneLayoutPrefetch(scope);
   const environments = useEnvironmentStore((state) => state.environments);
   const promptQueueSources = useMemo(() => createPromptQueueSources(scope), [scope]);
   const hydratePromptQueues = useCallback(
@@ -173,9 +184,26 @@ export function WorkspaceContent({
   dockerAvailable,
 }: WorkspaceContentProps) {
   const scope = useNodeScope();
+  const dockerCheckFailed = useDockerCheckFailed();
   const selectedEnvironmentId = useUIStore((state) => state.selectedEnvironmentId);
-  const selectedProjectId = useUIStore((state) => state.selectedProjectId);
-  const projectBoardTab = useUIStore((state) => state.projectBoardTab);
+  const [paneBodyEnvironmentId, setPaneBodyEnvironmentId] = useState(selectedEnvironmentId);
+  useEffect(() => {
+    if (paneBodyEnvironmentId === selectedEnvironmentId) return;
+    // Let the sidebar and the incoming pane tab bars reach a frame before
+    // mounting the expensive pane contents (ui-performance 3001, NV-8).
+    let bodyFrame = 0;
+    const tabFrame = requestAnimationFrame(() => {
+      bodyFrame = requestAnimationFrame(() => {
+        startTransition(() => setPaneBodyEnvironmentId(selectedEnvironmentId));
+      });
+    });
+    return () => {
+      cancelAnimationFrame(tabFrame);
+      cancelAnimationFrame(bodyFrame);
+    };
+  }, [paneBodyEnvironmentId, selectedEnvironmentId]);
+  const selectedProjectId = useDeferredValue(useUIStore((state) => state.selectedProjectId));
+  const projectBoardTab = useDeferredValue(useUIStore((state) => state.projectBoardTab));
   const setProjectBoardTab = useUIStore((state) => state.setProjectBoardTab);
   // The selected record only: a change to any other environment must not
   // re-render the workspace (efficiency finding R-1). Records keep their
@@ -195,19 +223,27 @@ export function WorkspaceContent({
   const isProjectHomeSelected = selectedEnvironment?.projectHome === true;
   // A project's page runs on its project home: the board panels cover the
   // home's own tabs, which stay mounted so toolbar actions can open tabs there.
-  const showProjectBoard =
-    !!selectedProjectId &&
-    (!selectedEnvironment || (isProjectHomeSelected && projectBoardTab !== "home"));
+  const showProjectBoard = showsProjectBoard(
+    selectedProjectId,
+    selectedEnvironment,
+    projectBoardTab,
+  );
   const revealProjectHome = useCallback(() => setProjectBoardTab("home"), [setProjectBoardTab]);
 
   const handleStartEnvironmentFromOverlay = useCallback(
     async (environmentId: string, initialPrompt?: string): Promise<boolean> => {
       if (!startAllowed) return false;
       const environment = getEnvironmentById(environmentId);
-      if (environment?.environmentType !== "local" && dockerAvailable === false) {
-        toast.warning("Docker is not running", {
-          description: "Container environments are disabled until Docker is available.",
-        });
+      // Container starts wait for a successful probe and explain what blocked them.
+      const dockerState =
+        environment?.environmentType === "local"
+          ? null
+          : dockerNotReadyState(dockerAvailable, dockerCheckFailed);
+      if (dockerState) {
+        warnDockerNotReady(
+          dockerState,
+          "Container environments are disabled until Docker is available.",
+        );
         return false;
       }
       const explicitPrompt = initialPrompt?.trim();
@@ -330,6 +366,7 @@ export function WorkspaceContent({
       scope,
       config,
       dockerAvailable,
+      dockerCheckFailed,
       getEnvironmentById,
       startAllowed,
       setClaudeOptions,
@@ -403,6 +440,7 @@ export function WorkspaceContent({
             isContainerRunning={isEnvironmentContainerAvailable(selectedEnvironment)}
             isContainerCreating={selectedEnvironment.status === "creating"}
             isActive
+            showPaneContents={paneBodyEnvironmentId === selectedEnvironmentId}
             className="h-full"
             onStartContainer={(initialPrompt) => {
               void handleStartEnvironmentFromOverlay(selectedEnvironment.id, initialPrompt);

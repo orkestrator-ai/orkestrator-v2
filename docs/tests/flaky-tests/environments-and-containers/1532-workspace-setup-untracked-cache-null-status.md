@@ -44,3 +44,15 @@ the fix. Raising the budget would not be. Status left open.
 No recurrence recorded since 2026-10-24, and none was reproduced. The fixture
 still calls `spawnSync` directly; moving it to a bounded helper remains the
 fix if a recurrence shows a zombie child. No code changed.
+
+## Flaky sweep — 2026-12-08 (stays open)
+
+Base `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; beelink, Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5. Since this observation, `a57ea8702` (2026-11-10) runs
+the three Git scan cache cases through one harness in `beforeAll`. The
+2026-11-15 preload change raised the default test and hook budget to 60 s.
+The harness still calls `spawnSync` without a subprocess deadline. If a child
+event is lost, the blocked worker cannot enforce the hook budget and the
+aggregate can still stall. The suspected cause remains unconfirmed. Ten fresh
+processes of `tests/unit/workspace-setup-preserve.test.ts` under
+`mise run test:contention -- --burners 6` passed 10 of 10. Needed: the same
+`ps` sample of the stuck child as before, on a macOS recurrence.

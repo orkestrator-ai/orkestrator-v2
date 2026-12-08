@@ -23,6 +23,8 @@ import type { GraphTemplateSummary } from "@orkestrator/protocol/graphs/library"
 import type { GraphLayoutPoint } from "@orkestrator/protocol/graphs/template";
 import type { GraphDesignerSelection } from "@/stores/graphDesignerStore";
 import { cn } from "@/lib/utils";
+// React Flow's styles load with the canvas, not with the shell (plan item 3003).
+import "./graph-canvas.css";
 import { GRAPH_CANVAS_NODE_TYPES, GraphCanvasConnectContext } from "./GraphCanvasNodes";
 import { GraphPalette } from "./GraphPalette";
 import type { GraphConnectEnd, GraphConnectionVerdict } from "./graph-designer-connect";

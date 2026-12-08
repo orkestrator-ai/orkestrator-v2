@@ -1,7 +1,7 @@
 # Public exec start is refused in aggregate validation
 
 - **ID:** 0624
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-21
 - **Test:** `environment.exec > reports the process's own exit status and keeps streams separate`
 - **Owner:** `apps/backend/src/core/public-api/public-api-exec.test.ts:147`
@@ -76,3 +76,53 @@
   control read the already-exited state. The contract decision recorded above
   is still the next step.
 
+
+## Recurrence (2026-12-04): same `exec-failed` start response
+
+- **Run:** CI run 47247130583, job `Tests (backend)`, pull request branch
+  `agent-todo-judgment-7e998c9ff433-r1` at `3e6bde12f`, merge base
+  `d7ffd11cd`. `mise run flaky:recurrence -- 0624 --base d7ffd11cd --registry-ref origin/main`
+  answered "open. Record the failure as a recurrence".
+- **Failure:** `public-api-exec-processes.test.ts:60`,
+  `expect(started).toMatchObject({ ok: true })`, with the same response as
+  2026-11-18 and 2026-11-25: `exec-failed`, "The command exited with 3".
+  Backend group: 24,339 pass, 4 fail, 387 skip across 1,704 files.
+
+## Recurrence (2026-11-20, recorded 2026-12-08): same line on `main`
+
+- **Run:** CI run 44643605046, job `Tests (backend)`, push to `main` at
+  `0b778d995` (the run's base is its own commit). Found in the 2026-12-08
+  scan of failed CI logs; it was not recorded at the time.
+  `mise run flaky:recurrence -- 0624 --base 0b778d995 --registry-ref origin/main`
+  answered "open. Record the failure as a recurrence".
+- **Failure:** `environment.exec > reports the process's own exit status and
+  keeps streams separate` failed at `public-api-exec-processes.test.ts:60`
+  (`expect(started).toMatchObject(...)`) after 861.95 ms. Backend group:
+  23,387 pass, 2 fail, 381 skip.
+
+## Resolution (2026-12-08)
+
+- **Root cause:** a test assumption, not a product race. After it spawns the
+  worker, the start control (`exec-worker.ts`, `action: "start"`) returns the
+  one state it reads, and `actions-exec.ts` deliberately answers a terminal
+  state with the completed outcome (`exec-failed` for a non-zero exit) instead
+  of an accepted start. The test's command (`echo out; echo err >&2; exit 3`)
+  needs a few milliseconds, so on a loaded host it had already exited when the
+  control read its state, and the start answered `ok: false` as designed. The
+  contract question left open on 2026-11-18 is answered by that existing code:
+  the start reports a terminal outcome when the control observes one.
+- **Fix:** `apps/backend/src/core/public-api/public-api-exec-processes.test.ts`.
+  The command now waits for a file (`$RELEASE`) that the test creates only
+  after `exec` has answered, so the start always sees a running command and
+  the test still asserts the accepted start, the failed receipt, exit code 3
+  and both streams. No assertion was removed and no product code changed.
+
+## Verification (2026-12-08)
+
+- **Reproduced:** yes. A temporary 300 ms block before the start control's
+  `readState()` (an `Atomics.wait` in `exec-worker.ts`, removed again) made
+  the unchanged test fail at once with the recorded response (`exec-failed`,
+  "The command exited with 3"). With the same injection the fixed test
+  passed.
+- **Stress:** `mise run test:logged -- --name exec-0624-stress -- bun scripts/test-under-contention.ts --core 11 --burners 6 -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/public-api/public-api-exec-processes.test.ts --rerun-each=10`
+  passed (exit 0, 99.3 s) on omarchy-hp (Linux x64), base `922113751`.

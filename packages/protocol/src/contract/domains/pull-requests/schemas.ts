@@ -190,6 +190,34 @@ export const GitHubPullRequestDetailSchema = modelRecord<GitHubPullRequestDetail
   }),
 }).annotate({ identifier: "GitHubPullRequestDetail" });
 
+/**
+ * `list_github_pull_requests` / `get_github_pull_request` (plan item 2005,
+ * PL-6a): the bare record without `knownFingerprint`, exactly as before. With
+ * it (`""` when the caller holds no copy), the conditional
+ * `{ unchanged, fingerprint, value? }` answer: `value` is absent when
+ * `fingerprint` equals the one sent, so a poll of an unchanged pull request
+ * carries no body.
+ */
+export const GitHubPullRequestListReadSchema = Schema.Union([
+  GitHubPullRequestListResultSchema,
+  Schema.Struct({
+    unchanged: Schema.Boolean,
+    fingerprint: Schema.String,
+    value: Schema.optional(GitHubPullRequestListResultSchema),
+  }),
+]).annotate({ identifier: "GitHubPullRequestListRead" });
+export type GitHubPullRequestListRead = typeof GitHubPullRequestListReadSchema.Type;
+
+export const GitHubPullRequestDetailReadSchema = Schema.Union([
+  GitHubPullRequestDetailSchema,
+  Schema.Struct({
+    unchanged: Schema.Boolean,
+    fingerprint: Schema.String,
+    value: Schema.optional(GitHubPullRequestDetailSchema),
+  }),
+]).annotate({ identifier: "GitHubPullRequestDetailRead" });
+export type GitHubPullRequestDetailRead = typeof GitHubPullRequestDetailReadSchema.Type;
+
 export const GitHubPullRequestTimelineSchema = modelRecord<GitHubPullRequestTimeline>()({
   ref: PullRequestRefSchema,
   items: Schema.Array(openRecord({ kind: Schema.String, id: Schema.String })),

@@ -29,7 +29,13 @@ export const statNodeFileCommand = defineCommand({
   access: "internal",
   read: false,
   args: Schema.Struct({ scope: optionalUnknown, path: optionalUnknown }),
-  result: Schema.Struct({ exists: optionalBoolean, size: optionalSize, sha256: optionalString }),
+  result: Schema.Struct({
+    exists: optionalBoolean,
+    size: optionalSize,
+    sha256: optionalString,
+    occupied: optionalBoolean,
+    executable: optionalBoolean,
+  }),
   critical: [],
 });
 
@@ -67,11 +73,22 @@ export const beginNodeFileWriteCommand = defineCommand({
     size: optionalUnknown,
     sha256: optionalUnknown,
     overwrite: optionalUnknown,
+    /**
+     * With `overwrite`: replace the file only while its SHA-256 is still this
+     * (checked at begin and again at commit), so a file that changed since the
+     * user compared it is refused with "changed there since it was compared".
+     * A node that predates it would ignore it and overwrite, so it is sent
+     * only to a node advertising the `node-file-sync` capability.
+     */
+    expectedSha256: optionalUnknown,
+    executable: optionalBoolean,
   }),
   result: Schema.Struct({ uploadId: optionalString }),
   // sha256: the destination verifies the file against it before it appears;
   // ignoring it would accept a corrupted copy. (An ignored `overwrite` falls
-  // back to refusing to replace a file, which is safe.)
+  // back to refusing to replace a file, which is safe.) `expectedSha256` is
+  // capability-gated rather than critical: adding a critical key would bump
+  // the domain.
   critical: ["sha256"],
 });
 

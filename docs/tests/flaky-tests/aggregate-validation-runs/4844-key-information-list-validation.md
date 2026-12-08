@@ -1,7 +1,7 @@
 # Key information list repair validation
 
 - **ID:** 4844
-- **Status:** open
+- **Status:** resolved
 - **Observed:** 2026-11-05 at `76e0fef73`
 
 `mise run test:logged -- --name address-default -- mise run test` waited
@@ -45,3 +45,43 @@ Passing owner logs were removed by the logged runner. The original preparation
 artifacts remain unchanged. The unrelated-area browser failures from preparation
 remain undetermined, not excused: GitHub setup polling (mobile) and Settings
 Debug spacing (desktop and mobile); no branch changes reach those features.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** the five root failures (2026-11-05) were starved deadlines
+  of Bun's 5 s default budget: whole-repository scans and a child-process
+  probe that exceeded 5 s on a loaded host (the scan owners also exceeded it
+  alone). None of the files set an explicit test budget at the time. The
+  Settings Debug spacing failure was a deterministic layout count, not a
+  flake: case 0493 (Tab-launch main merge, 2026-11-04) reproduced `gaps.length`
+  5 against an expected 4, and `1a66d95c3` (#1845) updated the expectation
+  for the Debug section's new controls.
+- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
+  60 s hang watchdog (`tests/default-test-timeout.ts`); otherwise none in this
+  change.
+- **Owning cases:**
+  - `the backend and bridge module graphs are acyclic`
+    (`tests/unit/module-import-cycles.test.ts`): fixed by `6302f96c6`; file
+    deleted in `a57ea8702`.
+  - `no component draws its own focus ring instead of the shared hairline`
+    (`tests/unit/dark-mode-theme.test.ts`): fixed by `6302f96c6`.
+  - `every test importing createFixture from MCP test-support awaits or
+    returns cleanup` (`tests/unit/mcp-fixture-cleanup.test.ts`): fixed by
+    `6302f96c6`.
+  - `no linted source holds a raw console site`
+    (`tests/unit/raw-console.test.ts`): fixed by `6302f96c6`.
+  - `a nonexistent CODEX_PROTOCOL_BINARY fails instead of falling back`
+    (`tests/unit/codex-app-server-protocol.test.ts`): fixed by `6302f96c6`.
+  - GitHub setup polling, mobile (`e2e/GitHubCliSetup.spec.ts`):
+    [9947](../environments-and-containers/9947-github-cli-setup-poll-alert-under-load.md) (open).
+  - `related Debug controls and notes use section spacing`
+    (`e2e/SettingsPageLayout.spec.ts`): not a flake (deterministic gap count;
+    expectation updated in `1a66d95c3`).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

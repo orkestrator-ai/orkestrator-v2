@@ -12,6 +12,21 @@
  * with a median of 3 s or more across recent aggregate runs, plus UI files whose
  * whole purpose is a long or real-time fixture. Prefer making a slow test
  * deterministic (fake clocks, in-process fakes) over adding it here.
+ *
+ * Contention classes: whether a test file may run on a busy host.
+ *
+ * Independently of the tier, every test file is either contention-tolerant or
+ * contention-sensitive. A tolerant file has no wall-clock budget that a busy
+ * host could make it miss: on a congested machine it only finishes later. A
+ * sensitive file can time out or miss a real deadline when it shares the CPU,
+ * so it must wait until the host has room. Every slow-tier file is sensitive
+ * by definition, and {@link CONTENTION_SENSITIVE_TESTS} names the default-tier
+ * files that are too. Everything else is tolerant.
+ *
+ * The aggregate runner (`test-all.ts`) runs the two classes as separate
+ * groups: tolerant groups start at once, even when another worktree's suite is
+ * running, and sensitive groups queue for free host capacity and for the
+ * host-wide complete-run lock (`test-admission.ts`).
  */
 import { readdirSync, statSync, type Dirent } from "node:fs";
 import path from "node:path";
@@ -178,6 +193,7 @@ export const SLOW_TESTS: Readonly<Record<string, readonly string[]>> = {
     "src/hooks/useArtifactPublications.test.ts",
     "src/lib/store-resource-sync.test.ts",
     "src/lib/vite-plugin-renderer-preload.integration.test.ts",
+    "src/lib/vite-plugin-startup-chunks.integration.test.ts",
   ],
   "bridges/acp-bridge": [
     "src/acp-context.test.ts",
@@ -217,6 +233,103 @@ export const SLOW_TESTS: Readonly<Record<string, readonly string[]>> = {
     "src/node/preview-forward.test.ts",
   ],
 };
+
+/**
+ * Default-tier files that are contention-sensitive, per package as in
+ * {@link SLOW_TESTS}: each has failed only on a busy host (overlapped or
+ * parallel runs, `mise run test:contention`) and passed alone, because it
+ * waits on something real (a socket, a subprocess, a timer) against a
+ * wall-clock budget. They stay in the default tier, so `mise run test` still
+ * runs them, but in a group that waits for a quiet host. A slow-tier file is
+ * already sensitive and must not be listed here.
+ *
+ * Prefer removing the wall-clock dependency (fake clocks, in-process fakes)
+ * over adding a file. Add one when a flake case shows a load-only failure,
+ * and cite the case beside it.
+ */
+export const CONTENTION_SENSITIVE_TESTS: Readonly<Record<string, readonly string[]>> = {
+  ".": [
+    // Real socket reset and delivery polling showed load-only failure (9999).
+    "e2e/agent-testing/remote-bandwidth-meter.test.ts",
+    // Runs the real disk-report script; its child timed out under load (0259).
+    "tests/unit/disk-report.test.ts",
+    // Real scheduler subprocesses and timed admission waits (9891).
+    "tests/unit/host-test-scheduler.test.ts",
+    "tests/unit/host-test-scheduler-contention.test.ts",
+    // Real child processes reaped at a deadline (6063).
+    "tests/unit/activity-sweep-bridge.test.ts",
+  ],
+  "apps/backend": [
+    // Real Git, subprocess, socket or timer waits against deadlines; each
+    // failed only in loaded aggregate runs (flake cases cited).
+    "src/core/build-pipeline/scheduling.test.ts", // 0205
+    "tests/commands-registry-coverage.test.ts", // 0633
+    "src/core/git/fsmonitor.test.ts", // 1253
+    "src/core/commands/review.test.ts", // 0711
+    "tests/codex-subagent-cards.test.ts", // 0310
+    "tests/commands-container-exec.test.ts", // 0154
+    "tests/container-readiness.test.ts", // 0230
+    "tests/portable-inputs-user-extensions.test.ts", // 6082
+    "tests/portable-inputs-shared-skills.test.ts", // 6082
+    "src/core/previews/listener-ownership.test.ts", // 4843
+    "tests/shell.test.ts", // 4471, 7341
+    "src/core/diff-baseline.test.ts", // 6063
+    "src/core/commands/files-delete-folder.test.ts", // 9839
+    "src/core/review/worktree-fingerprint.test.ts", // 1491
+    "src/core/coordinator/worker-turns.test.ts", // 6600
+    "src/core/commands/environment-cleanup.test.ts", // 9879
+    "tests/gateway-proxy.test.ts", // 9998
+    "src/core/agent-tools-peer-gate.test.ts", // 9959
+    "tests/gateway-sse-gzip-routes.test.ts", // 9931
+    "tests/standalone-ready.test.ts", // 0491, 4045
+    "src/core/storage/backups.test.ts", // 1317
+    "src/core/containers/host-reachability.test.ts", // 6601
+    "src/core/session-title-runners.test.ts", // 1460
+    "src/core/fix-path.test.ts", // 0671
+    "tests/claude-credential-injection.test.ts", // 0163, 0748
+    "tests/commands-files.test.ts", // 9852
+    "src/core/command-failed-error-print.test.ts", // 4044
+    "src/preview-relay-supervisor.test.ts", // 6150
+    "src/core/design/cross-process.test.ts", // 0978
+  ],
+  "apps/desktop": [
+    "tests/preview-external-forward.test.ts", // 10081
+    "scripts/dev/coordinator-live-runner.test.ts", // 9870
+    "scripts/dev/fixture.test.ts", // 9912
+  ],
+  "bridges/acp-bridge": ["src/acp-generalization.test.ts"], // 0219
+  "bridges/claude-bridge": ["src/services/runtime-env.test.ts"], // 0197
+  "bridges/codex-bridge": [
+    "src/runtime-env.test.ts", // 0093
+    "src/testing/fake-codex-app-server.test.ts", // 0210
+  ],
+  "bridges/cursor-bridge": [
+    "src/http.test.ts", // 0185
+    "src/config.test.ts", // 0158
+  ],
+  "bridges/pi-bridge": ["src/prompt-cancel-preflight.test.ts"], // 1002
+  "packages/cli": [
+    "tests/fix-command.test.ts", // 0746, 1008
+    "tests/command-surface.test.ts", // 0955, 9944
+  ],
+  "packages/protocol": ["src/node/preview-websocket.test.ts"], // 10123
+  "packages/toolchain": ["src/manager.test.ts"], // 0149
+};
+
+/** Selects one contention class in package scripts (`bun-test-tier.ts`). */
+export const TEST_CONTENTION_ENV = "ORKESTRATOR_TEST_CONTENTION";
+export const TEST_CONTENTIONS = ["tolerant", "sensitive"] as const;
+export type TestContention = (typeof TEST_CONTENTIONS)[number];
+
+/** The contention class `env` selects, or `undefined` for both classes. */
+export function testContention(env: NodeJS.ProcessEnv): TestContention | undefined {
+  const value = env[TEST_CONTENTION_ENV];
+  if (value === undefined || value === "") return undefined;
+  if ((TEST_CONTENTIONS as readonly string[]).includes(value)) return value as TestContention;
+  throw new Error(
+    `${TEST_CONTENTION_ENV} must be one of ${TEST_CONTENTIONS.join(", ")}; got ${value}`,
+  );
+}
 
 export function testTier(env: NodeJS.ProcessEnv): TestTier {
   const value = env[TEST_TIER_ENV];
@@ -281,9 +394,30 @@ function isFile(file: string): boolean {
 
 /** Slow-tier files that exist under `directory`, relative to it, sorted. */
 export function slowTestFiles(root: string, packageDirectory: string): string[] {
+  return matchingTestFiles(root, packageDirectory, SLOW_TESTS[packageDirectory] ?? []);
+}
+
+/**
+ * Default-tier contention-sensitive files ({@link CONTENTION_SENSITIVE_TESTS})
+ * that exist under `directory`, relative to it, sorted.
+ */
+export function contentionSensitiveTestFiles(root: string, packageDirectory: string): string[] {
+  return matchingTestFiles(
+    root,
+    packageDirectory,
+    CONTENTION_SENSITIVE_TESTS[packageDirectory] ?? [],
+  );
+}
+
+/** Files under `directory` matching any of `patterns`, relative to it, sorted. */
+function matchingTestFiles(
+  root: string,
+  packageDirectory: string,
+  patterns: readonly string[],
+): string[] {
   const directory = path.join(root, packageDirectory);
   const files = new Set<string>();
-  for (const pattern of SLOW_TESTS[packageDirectory] ?? []) {
+  for (const pattern of patterns) {
     const segments = pattern.split("/");
     const firstGlob = segments.findIndex((segment) => GLOB_SEGMENT.test(segment));
     const candidates =
@@ -302,27 +436,50 @@ export function slowTestFiles(root: string, packageDirectory: string): string[] 
 }
 
 /**
- * Bun arguments that select one package's tier. `paths` are the package's
- * normal discovery roots. Returns `undefined` when the tier has nothing to run
- * in this package.
+ * Bun arguments that select one package's tier and, optionally, one contention
+ * class within it. `paths` are the package's normal discovery roots. Returns
+ * `undefined` when the selection has nothing to run in this package.
+ *
+ * - No class: the whole tier, as before contention classes existed.
+ * - `tolerant`: the default tier's files minus the contention-sensitive ones,
+ *   for the default and full tiers; nothing for the slow tier, whose files are
+ *   all sensitive.
+ * - `sensitive`: the tier's contention-sensitive files by explicit path (the
+ *   default tier's listed files, every slow-tier file, or both for `all`).
  */
 export function tierArguments(
   tier: TestTier,
   root: string,
   packageDirectory: string,
   paths: readonly string[],
+  contention?: TestContention,
 ): string[] | undefined {
-  if (tier === "all") return [...paths];
-  if (tier === "default") {
+  const ignore = (patterns: readonly string[] | undefined) =>
+    (patterns ?? []).map((pattern) => `--path-ignore-patterns=${pattern}`);
+  if (contention === "tolerant") {
+    if (tier === "slow") return undefined;
     return [
       ...paths,
-      ...(SLOW_TESTS[packageDirectory] ?? []).map((pattern) => `--path-ignore-patterns=${pattern}`),
+      ...ignore(SLOW_TESTS[packageDirectory]),
+      ...ignore(CONTENTION_SENSITIVE_TESTS[packageDirectory]),
     ];
   }
-  // Discovery roots may be directories or single files; keep slow files under them.
+  if (contention === undefined) {
+    if (tier === "all") return [...paths];
+    if (tier === "default") return [...paths, ...ignore(SLOW_TESTS[packageDirectory])];
+  }
+  // Explicit files: discovery roots may be directories or single files; keep
+  // only the selected files under them.
+  const selected = new Set<string>();
+  if (tier !== "default")
+    for (const file of slowTestFiles(root, packageDirectory)) selected.add(file);
+  if (contention === "sensitive" && tier !== "slow")
+    for (const file of contentionSensitiveTestFiles(root, packageDirectory)) selected.add(file);
   const roots = paths.map((entry) => entry.replace(/^\.\//, "").replace(/\/$/, ""));
-  const files = slowTestFiles(root, packageDirectory).filter((file) =>
-    roots.some((entry) => entry === "." || file === entry || file.startsWith(`${entry}/`)),
-  );
+  const files = Array.from(selected)
+    .sort()
+    .filter((file) =>
+      roots.some((entry) => entry === "." || file === entry || file.startsWith(`${entry}/`)),
+    );
   return files.length > 0 ? files.map((file) => `./${file}`) : undefined;
 }

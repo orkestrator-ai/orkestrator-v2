@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { FileNode } from "@/lib/backend";
-import { expandedTruncatedDirectories, mergeFileSubtrees } from "./file-subtrees";
+import { MAX_FILE_TREE_EXPANDED_PATHS } from "@orkestrator/protocol/contract/domains/files";
+import {
+  expandedTreeReadPaths,
+  expandedTruncatedDirectories,
+  listsDirectoryInFull,
+  mergeFileSubtrees,
+} from "./file-subtrees";
 
 const file = (path: string): FileNode => ({
   name: path.split("/").at(-1)!,
@@ -73,5 +79,28 @@ describe("expandedTruncatedDirectories", () => {
     expect(
       expandedTruncatedDirectories(tree, new Set([".claude", ".claude/skills/release"])),
     ).toEqual([]);
+  });
+});
+
+describe("expandedTreeReadPaths", () => {
+  test("keeps folders whose ancestors are expanded, shallowest first", () => {
+    expect(
+      expandedTreeReadPaths(["src/lib", "docs/a/b", "src", "docs/a", "", "x".repeat(5_000)]),
+    ).toEqual(["src", "src/lib"]);
+  });
+
+  test("is bounded by the command's limit", () => {
+    const many = Array.from({ length: MAX_FILE_TREE_EXPANDED_PATHS + 10 }, (_, i) => `d${i}`);
+    expect(expandedTreeReadPaths(many)).toHaveLength(MAX_FILE_TREE_EXPANDED_PATHS);
+  });
+});
+
+describe("listsDirectoryInFull", () => {
+  test("is true only for a directory the tree lists without truncation", () => {
+    expect(listsDirectoryInFull(tree, ".claude/skills")).toBe(true);
+    expect(listsDirectoryInFull(tree, ".claude/skills/release")).toBe(false);
+    expect(listsDirectoryInFull(tree, ".turbo")).toBe(false);
+    expect(listsDirectoryInFull(tree, "missing")).toBe(false);
+    expect(listsDirectoryInFull(tree, "README.md")).toBe(false);
   });
 });

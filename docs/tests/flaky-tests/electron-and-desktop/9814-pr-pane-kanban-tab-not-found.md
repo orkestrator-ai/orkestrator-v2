@@ -1,7 +1,7 @@
 # PR pane native focus: the project's Kanban tab was not found (`pull-request-pane-electron.spec.ts`)
 
 - **ID:** 9814
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-14 to 2026-11-16
 - **Base:** `a8b89f1541e7abb6af36d45121593ae14640a3ca`.
 - **Observed head:** branch `legacy-retirement-8d61cbbc6765-r1` at
@@ -80,3 +80,41 @@ from its answer. A real deletion is announced on its own.
   still removes a deleted environment. The Electron spec itself passes
   headless on this host with and without the fix.
 - **Stays open** until the Electron qualification passes the spec on Xvfb.
+
+## Resolution (2026-12-08)
+
+- **Root cause:** `loadEnvironments` (`apps/web/src/hooks/useEnvironments.ts`)
+  replaced a project's environments with a list read that began before the
+  project home was ensured. Installing that list removed the home from the
+  store, the cleanup selection sync read it as a deletion, and the project
+  was deselected, so its `Kanban` tab never appeared.
+- **Fix:** `2478cf993` (#2558): `loadEnvironments` keeps an environment that
+  entered the store while the read was in flight and is absent from its
+  answer; a real deletion is announced on its own.
+- **Reproduced:** yes — `apps/web/src/hooks/useEnvironments.scopes.test.tsx`
+  holds the list answer until the home is ensured and selected; the home and
+  the selection were lost before the fix and are kept after it (recorded
+  2026-11-24 above).
+- **Stress:** the seven Electron qualification runs listed below, 7 of 7 passed. No
+  stress run was made on this host: the spec shows its windows on macOS, and
+  this sweep runs only hidden-window Electron specs here.
+
+## Qualification evidence (2026-12-08)
+
+The case stayed open only for an Xvfb run of the Electron qualification on the
+fix. Seven runs of `.github/workflows/electron-qualification.yml` (the whole
+`mise run test:agent:electron` suite under `xvfb-run` on `ubuntu-latest`, one
+worker) have run since, every one on a head that contains the fix
+(`git merge-base --is-ancestor 2478cf993 <head>`), and this test passed in all
+seven, first attempt, no retries. Their `results.json` artifacts were read for
+this resolution.
+
+| Run | Date | Event | Head | Result for this test |
+| --- | --- | --- | --- | --- |
+| 45517819970 | 2026-11-25 | pull request (`fix-failing-ci-9dd12337882d-r1`, the fix's own branch) | `a371c9e9d2` | passed |
+| 46091207436 | 2026-11-28 | pull request | `fb6d5d5e97` | passed |
+| 46450708732 | 2026-11-30 | weekly schedule on `main` | `53a82bbb79` | passed |
+| 47592531531 | 2026-12-06 | pull request | `98e9541726` | passed |
+| 47639200085 | 2026-12-06 | pull request | `da1dbace33` | passed |
+| 47649684107 | 2026-12-06 | pull request | `009ff3685c` | passed |
+| 47853451976 | 2026-12-07 | weekly schedule on `main` | `1ab38ccb2b` | passed |

@@ -57,3 +57,26 @@ root test. This does not establish a green full-suite result. Evidence:
 temporary directory. Slow, browser, Electron, Docker, CLI scenario, and iOS
 suites were not selected for these documentation and unit-test changes.
 The original measurement-retention failure is resolved in [1222](../coordinator-and-multi-review/1222-measurement-retention-backlog-aggregate-timeout.md).
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - The backlog and large-measurement cases (`apps/backend/src/core/change-tracking/measurement-retention.test.ts`): [1222](../coordinator-and-multi-review/1222-measurement-retention-backlog-aggregate-timeout.md) (resolved).
+  - `a cold app-server child > two pre-plugin answers ...` (`bridges/codex-bridge/src/commands/codex-command-catalogue.test.ts`): [9889](../agent-bridges/9889-codex-command-catalogue-stale-race.md) (resolved).
+  - The isolated-checkout case (`tests/unit/disk-report.test.ts`, 5,046.05 ms): fixed by `6302f96c6`; also [0259](../environments-and-containers/0259-disk-report-aggregate-timeout.md) (resolved).
+  - The cold-restart projection (`apps/backend/tests/codex-subagent-cards.test.ts`): [0310](../native-agents-and-transcripts/0310-codex-subagent-cards-projection-wait-timeout.md) (open).
+  - The background configuration count (`apps/backend/src/core/commands-agent-tools.test.ts`): [0280](../native-agents-and-transcripts/0280-agent-tools-background-configuration-timing.md) and [0320](../native-agents-and-transcripts/0320-opencode-agent-tools-background-reconcile.md) (both resolved).
+  - `root-change approval handles over-limit and still permits rejection` (`apps/web/src/components/federation/node-action-requests.test.tsx`, 5,605.61 ms, and 5,483.42 ms alone): fixed by `6302f96c6` (5 s default); also [2402](../web-ui/2402-root-change-approval-over-limit.md) (resolved).
+  - Sign-in routing extra node calls (`apps/web/src/components/settings/machine-sign-in-routing.test.tsx`): [1321](../web-ui/1321-machine-sign-in-routing-background-calls.md) (resolved).
+- **Still uncovered:**
+  - The icon-only assistant-metadata copy button (`apps/web/src/components/chat/NativeMessage.test.tsx`; today's matching test is `renders an icon-only copy button in the assistant metadata row`) - last observed 2026-10-28, copy-button lookup failed at 308.30 ms; no owning case.
+- **Tried:** searched every group index for each owning file and test;
+  reran it alone on `922113751` with
+  `NODE_ENV=test mise run test:files -- ./apps/web/src/components/chat/NativeMessage.test.tsx`:
+  301 passed, 0 failed (3.71 s).
+- **Needed:** an owning case in native-agents-and-transcripts for the
+  NativeMessage copy-button lookup, which can cite this isolated pass and
+  the 2026-10-28 aggregate failure.

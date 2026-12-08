@@ -16,6 +16,7 @@ import {
   type ProjectArrangementIntent,
 } from "@orkestrator/protocol/project-arrangement";
 import { onResourceChanged, onResourceResync } from "@/lib/resource-sync";
+import { readListRows, recordListRevision } from "@/lib/list-revisions";
 
 interface ProjectLoad {
   mutationVersion: number;
@@ -41,6 +42,7 @@ function projectsApi(scope: NodeScope) {
     | "arrangeProjectsByIntent"
     | "createProjectFromScratch"
     | "getProjects"
+    | "getProjectsConditional"
     | "removeProject"
     | "reorderProjects"
     | "updateProject"
@@ -65,8 +67,20 @@ export const loadProjectsFromBackend = (scope: NodeScope): Promise<void> => {
   let promise!: Promise<void>;
   promise = (async () => {
     try {
-      const projects = await projectsApi(scope).getProjects();
-      store.getState().applySnapshot(projects, mutationVersion);
+      const api = projectsApi(scope);
+      const rowsAtRequest = store.getState().projects;
+      // Names the revision of the rows held (a snapshot's, or the last read's),
+      // so an unchanged list is confirmed without its body.
+      const read = await readListRows(
+        scope,
+        "project",
+        rowsAtRequest,
+        { full: () => api.getProjects(), conditional: api.getProjectsConditional },
+        () => store.getState().projects,
+      );
+      if (read && store.getState().applySnapshot(read.rows, mutationVersion)) {
+        recordListRevision(scope, "project", read.knowledge, store.getState().projects);
+      }
     } catch (err) {
       // A failure from an obsolete read is no longer relevant to current data.
       if (store.getState().getMutationVersion() === mutationVersion) {

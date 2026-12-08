@@ -151,3 +151,15 @@ filter assertion's evidence; they do not resolve the broader native delivery cas
   path for the moved commands file. The cause of the extra hint remains open.
 - **Evidence:** `orkestrator-test-run.HXr6eF` in the host temporary directory,
   including the workspace log and `rerun-apps-backend-src-core-worktrees-snapshots-git-test-ts.log.gz`.
+
+## Flaky sweep — 2026-12-08 (stays open)
+
+Base `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; beelink, Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5. Ten fresh processes of the owner under
+`mise run test:contention -- --burners 6` passed 10 of 10 (110.8 s). That is
+expected: Linux uses inotify, and both open symptoms (a lost single-write event, and
+the unexpected `node_modules/pkg` hint at about 810 ms) were seen only on
+macOS. Needed: on the next macOS recurrence of the unexpected hint, record
+which event path produced it, for example with the watcher's debug log of
+the hint path and its event. That shows whether a late event from the
+`node_modules` setup write, delivered after the test started listening,
+explains it.

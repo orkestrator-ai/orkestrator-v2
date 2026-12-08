@@ -218,6 +218,49 @@ export function createSerializedMacOsPermissionProbe(
   };
 }
 
+/** Discard a launch result if the first workspace takes too long to open. */
+export const MACOS_PERMISSION_HANDOFF_MAX_AGE_MS = 10 * 60_000;
+
+export type MacOsPermissionSource = {
+  probe(): Promise<MacOsPermissionsStatus>;
+  probeForLaunch(): Promise<MacOsPermissionsStatus>;
+  takeLaunchHandoff(): MacOsPermissionsStatus | null;
+};
+
+export function createMacOsPermissionSource({
+  probe,
+  applies,
+  now = Date.now,
+  maxAgeMs = MACOS_PERMISSION_HANDOFF_MAX_AGE_MS,
+}: {
+  probe: () => Promise<MacOsPermissionsStatus>;
+  /** False where `probeMacOsPermissions` answers "not supported" without walking. */
+  applies: boolean;
+  now?: () => number;
+  maxAgeMs?: number;
+}): MacOsPermissionSource {
+  let launchResult: { status: MacOsPermissionsStatus; at: number } | null = null;
+  const serialized = createSerializedMacOsPermissionProbe(probe);
+  return {
+    probe: serialized,
+    async probeForLaunch() {
+      launchResult = null;
+      const status = await serialized();
+      if (!status.error && status.missing.length === 0) {
+        launchResult = { status, at: now() };
+      }
+      return status;
+    },
+    takeLaunchHandoff() {
+      if (!applies) return { supported: false, missing: [] };
+      const result = launchResult;
+      launchResult = null;
+      if (!result || now() - result.at > maxAgeMs) return null;
+      return { supported: result.status.supported, missing: [] };
+    },
+  };
+}
+
 export function peekPersistedActiveConnectionId(
   dataDir: string,
   readFile: (filePath: string, encoding: BufferEncoding) => string = readFileSync,

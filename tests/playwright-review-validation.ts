@@ -1,3 +1,4 @@
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { PlaywrightTestConfig } from "@playwright/test";
 
@@ -21,6 +22,23 @@ export const REVIEW_VALIDATION_REPORTER: PlaywrightTestConfig["reporter"] = [
 export type ReviewValidationRunOptions = Pick<PlaywrightTestConfig, "reporter" | "globalTimeout">;
 
 /**
+ * The review reporters, plus a JUnit report in the command's
+ * `ORKESTRATOR_TEST_REPORT_DIR` when the worker gave it one, so the Tests
+ * table lists each test with its error (`scripts/test-report-dir.ts`).
+ */
+function reviewValidationReporter(env: NodeJS.ProcessEnv): PlaywrightTestConfig["reporter"] {
+  const directory = env.ORKESTRATOR_TEST_REPORT_DIR?.trim();
+  if (!directory || !path.isAbsolute(directory)) return REVIEW_VALIDATION_REPORTER;
+  return [
+    ...(REVIEW_VALIDATION_REPORTER as Exclude<
+      PlaywrightTestConfig["reporter"],
+      string | undefined
+    >),
+    ["junit", { outputFile: path.join(directory, `playwright-${process.pid}.xml`) }],
+  ];
+}
+
+/**
  * The reporter and global timeout to spread into `defineConfig`. Outside
  * review validation it keeps `defaultReporter` and sets no global timeout.
  * `ORKESTRATOR_VALIDATION_DEADLINE_MS` is the epoch millisecond at which the
@@ -34,10 +52,11 @@ export function reviewValidationRunOptions(
   if (env.ORKESTRATOR_REVIEW_VALIDATION !== "1") return { reporter: defaultReporter };
   const raw = env.ORKESTRATOR_VALIDATION_DEADLINE_MS?.trim() ?? "";
   const deadline = /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
-  if (!Number.isSafeInteger(deadline)) return { reporter: REVIEW_VALIDATION_REPORTER };
+  const reporter = reviewValidationReporter(env);
+  if (!Number.isSafeInteger(deadline)) return { reporter };
   const remaining = deadline - now;
   return {
-    reporter: REVIEW_VALIDATION_REPORTER,
+    reporter,
     globalTimeout: Math.max(
       1,
       remaining - Math.min(REVIEW_VALIDATION_DEADLINE_MARGIN_MS, Math.ceil(remaining / 5)),

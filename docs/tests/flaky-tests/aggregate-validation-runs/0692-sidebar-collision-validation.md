@@ -1,7 +1,7 @@
 # Sidebar collision validation under aggregate load
 
 - **ID:** 0692
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-22.
 - **Baseline:** `60f703d21`, with sidebar collision fixes and regression tests in the working tree.
 - **Original commands:** `mise run test:logged -- --name sidebar-full-suite -- mise run test` and `ORKESTRATOR_E2E_PORT=15429 mise run test:logged -- --name sidebar-browser-suite -- mise run test:browser`.
@@ -48,3 +48,42 @@ Existing related cases: [long transcript 0627](../native-agents-and-transcripts/
 - A disposable, credential-free real-backend profile passed `real browser gateway exercises an authoritative local environment` (one test, 14.6 s). The launcher was stopped and the profile reset; `dev:status` reported `missing` with no live processes.
 
 These owner passes confirm intermittent aggregate failures for this observation. They do not make either original aggregate exit green. Platform-specific Electron, Docker, CLI-scenario and iOS suites were outside this sidebar-only change.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** each recorded failure (2026-10-22) is a flake already tracked
+  by its owning case; the environment-move and disk-report failures were
+  also starved deadlines of Bun's 5 s default budget on a loaded host.
+- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
+  60 s hang watchdog (`tests/default-test-timeout.ts`) and the component suite
+  test budget to 120 s; otherwise none in this change.
+- **Owning cases:**
+  - `long transcript fixture` 20-cycle case
+    (`apps/web/src/components/chat/rich-transcript.long-fixture.test.tsx`):
+    [0627](../native-agents-and-transcripts/0627-long-transcript-fixture-aggregate-timeout.md) (open).
+  - Codex executable probe (`packages/toolchain/src/manager.test.ts`):
+    [0290](../backend-services-and-tooling/0290-toolchain-version-probe-empty-output.md) (resolved).
+  - Nested-submodule same-disk and copy moves
+    (`apps/backend/src/core/environments/move.test.ts`):
+    [0621](../environments-and-containers/0621-environment-move-nested-submodules-aggregate-timeout.md) (resolved); fixed by `6302f96c6`.
+  - SDK runtime staging (`tests/unit/pi-bridge-vendor.test.ts`):
+    [9860](../agent-bridges/9860-pi-bridge-vendor-timeout-under-load.md) (resolved).
+  - `disk report > reports an isolated checkout ...`
+    (`tests/unit/disk-report.test.ts`):
+    [0259](../environments-and-containers/0259-disk-report-aggregate-timeout.md) (resolved); fixed by `6302f96c6`.
+  - Mobile subagent and task-group usage (`e2e/AgentUsage.spec.ts`):
+    [0749](../web-ui/0749-agent-usage-browser-startup-timeout.md) (resolved);
+    30 s test deadline, fixed by `6302f96c6`.
+  - Mobile canvas case (`e2e/DesignCanvas.spec.ts`):
+    [0174](../design-canvas-and-artifacts/0174-design-canvas-parallel-browser-timeout.md) (resolved).
+  - Mobile pane-tree terminal startup (`e2e/PaneBreakpoint.spec.ts`):
+    [0351](../web-ui/0351-pane-breakpoint-parallel-startup.md) (open) and
+    [0382](../web-ui/0382-component-browser-parallel-load.md) (open).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

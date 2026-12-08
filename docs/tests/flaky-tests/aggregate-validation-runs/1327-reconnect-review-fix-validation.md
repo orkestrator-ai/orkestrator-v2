@@ -68,3 +68,73 @@ against the real stack and passed both transports.
 - Other reruns: `/tmp/reconnect-fix-browser.log`, `/tmp/reconnect-fix-electron.log`, `/tmp/reconnect-fix-agent-browser.log`.
 - Passing live recovery run: `/tmp/reconnect-fix-outage-complete.log`; `output/agent-testing/qa-browser-2140d65a-ada/browser/results.json`.
 - The live recovery profile and every earlier disposable profile created for the focused restart checks were stopped and reset. No live launcher remained for those profiles. The unrelated profile that automatic pruning refused because of uncommitted work was retained.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `CoordinatorPanel > focus entry and stopped pointer bubbling transfer
+    shortcut ownership` (`apps/web/src/components/projects/CoordinatorPanel.test.tsx`):
+    [1326](../coordinator-and-multi-review/1326-coordinator-shortcut-focus-transfer.md)
+    (resolved).
+  - `AgentNativeTab` maximal command-list filtering
+    (`apps/web/src/components/native-agent/AgentNativeTab.commands.test.tsx`):
+    [0722](../native-agents-and-transcripts/0722-native-command-filter-projection-read.md)
+    (resolved).
+  - Root-change approval over-limit
+    (`apps/web/src/components/federation/node-action-requests.test.tsx`):
+    [2402](../web-ui/2402-root-change-approval-over-limit.md) (resolved).
+  - Codex child-card cold restart (`apps/backend/tests/codex-subagent-cards.test.ts`):
+    [0310](../native-agents-and-transcripts/0310-codex-subagent-cards-projection-wait-timeout.md)
+    (open).
+  - Pinned Codex title-parser arguments
+    (`apps/backend/src/core/session-title-runners.test.ts`):
+    [1460](../native-agents-and-transcripts/1460-codex-title-parser-first-exec-timeout.md)
+    (resolved).
+  - Storage-writer scan (`apps/backend/src/core/storage/writer-guards.test.ts`):
+    [1309](../backend-services-and-tooling/1309-storage-writer-guard-raw-scan-timeout.md)
+    (resolved).
+  - zsh bashcompinit completion execution (`packages/cli/tests/command-surface.test.ts`):
+    [0955](../backend-services-and-tooling/0955-cli-fish-completion-aggregate-timeout.md)
+    and [9944](../backend-services-and-tooling/9944-cli-bash-completion-aggregate-timeout.md)
+    (resolved; same file).
+  - Disk-report checkout fixture (`tests/unit/disk-report.test.ts`):
+    [0259](../environments-and-containers/0259-disk-report-aggregate-timeout.md)
+    (resolved).
+  - Codex catalogue settling re-read
+    (`bridges/codex-bridge/src/commands/codex-command-catalogue.test.ts`):
+    [9889](../agent-bridges/9889-codex-command-catalogue-stale-race.md) and
+    [0800](../agent-bridges/0800-codex-command-catalogue-armed-delay-race.md)
+    (resolved).
+  - Cross-backend service-preview windows
+    (`e2e/agent-testing/service-preview-electron.spec.ts`):
+    [0622](../previews-annotations-and-gateway/0622-service-preview-window-close-remote-release.md)
+    (resolved).
+  - Central workspace region (`e2e/agent-testing/workspace-realm-electron.spec.ts`):
+    [0941](../electron-and-desktop/0941-workspace-realm-profile-cleanup-enotempty.md)
+    and [1302](../electron-and-desktop/1302-workspace-realm-startup-points.md)
+    (resolved).
+  - Capped file tree (`e2e/agent-testing/browser-gateway.spec.ts`):
+    [2930](../previews-annotations-and-gateway/2930-capped-file-tree-exceeds-test-budget.md)
+    (open).
+- **Still uncovered:**
+  - Design recycle-bin retention (backend; the case names neither the test
+    nor the file, probably `apps/backend/src/core/design/lifecycle.test.ts`) -
+    last observed 2026-10-31, symptom not recorded; no owning case.
+  - Keyboard annotation handoff (Electron; probably `keyboard alone creates a
+    note and sends it, with focus handed to the native view and back` in
+    `e2e/agent-testing/web-annotations-electron.spec.ts`) - last observed
+    2026-10-31, symptom not recorded, owner not rerun; no owning case names
+    it.
+  - 50 component-browser failures (`mise run test:browser`, design,
+    keyboard/focus, task outcome, review/pipeline, setup, attachment and
+    transcript owners) - last observed 2026-10-31, tests not named, no owner
+    reruns; no owning case can be matched.
+- **Tried:** searched every group index for each named test and probable
+  file; no rerun.
+- **Needed:** the failing test names for the recycle-bin, annotation-handoff
+  and browser failures (with isolated owner reruns recorded against owning
+  cases), or a lead decision that unnamed, never-rerun failures from a
+  2026-10-31 validation need no further tracking.

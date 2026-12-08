@@ -30,6 +30,7 @@ export const SHARED_PATHS = [
   "scripts/test-all.ts",
   "scripts/test-admission.ts",
   "scripts/test-files.ts",
+  "scripts/test-report-dir.ts",
   "scripts/test-tiers.ts",
   // The root group's node set (V-7), imported by the runners above.
   "scripts/root-test-sets.ts",
@@ -48,6 +49,9 @@ export const SHARED_PATHS = [
   "patches/**",
 ] as const;
 
+// These jobs use test:logged, whose runner imports the patched-install check.
+const LOGGED_TEST_PATHS = ["tests/source-guards/patched-dependencies.ts"] as const;
+
 export const CHANGE_FLAGS = {
   /** `worker-context` and `worker-context-parity` (three runs). */
   "worker-context": [
@@ -60,6 +64,7 @@ export const CHANGE_FLAGS = {
   ],
   /** `mobile-shell-browser` (two runs): the web app served from the e2e fixture. */
   "mobile-shell": [
+    ...LOGGED_TEST_PATHS,
     "apps/web/**",
     // The shared browser fixture renders the permission-rule panel.
     "apps/backend/src/core/permission-rules/request-detail.ts",
@@ -70,6 +75,7 @@ export const CHANGE_FLAGS = {
   ],
   /** `claude-hook-only-windows` (one run). */
   "claude-windows": [
+    ...LOGGED_TEST_PATHS,
     "bridges/claude-bridge/**",
     "packages/**",
     "tests/conformance/**",

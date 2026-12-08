@@ -131,6 +131,37 @@ describe("conditional backend wrappers", () => {
     );
   });
 
+  test("requests summary rows and preserves conditional list knowledge", async () => {
+    const known = { generation: "a".repeat(32), revision: "b".repeat(32) };
+    const next = { ...known, revision: "c".repeat(32) };
+    const snapshot = {
+      ids: ["pipeline-1"],
+      records: [
+        {
+          ...pipelineRecord("pipeline-1"),
+          detailOmitted: true as const,
+          detailFingerprint: "f".repeat(64),
+        },
+      ],
+    };
+    invokeMock
+      .mockResolvedValueOnce({ status: "unchanged", ...known })
+      .mockResolvedValueOnce({ status: "changed", ...next, snapshot })
+      .mockResolvedValueOnce(snapshot);
+
+    const load = () => listBuildPipelinesConditional("project-1", {}, { omitDetail: true, known });
+    await expect(load()).resolves.toEqual({ unchanged: true, knowledge: known });
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "list_build_pipelines", {
+      projectId: "project-1",
+      knownRevisions: {},
+      omitDetail: true,
+      knownManifestGeneration: known.generation,
+      knownResourceRevision: known.revision,
+    });
+    await expect(load()).resolves.toEqual({ ...snapshot, knowledge: next });
+    await expect(load()).resolves.toEqual({ ...snapshot, knowledge: null });
+  });
+
   test("validates conditional build-pipeline point-read envelopes", async () => {
     const legacy = pipelineRecord("pipeline-1");
     const changed: ConditionalBuildPipeline<unknown> = {

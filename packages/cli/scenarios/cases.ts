@@ -65,7 +65,9 @@ export async function addFixtureProject(
   name: string,
   files?: Record<string, string>,
 ) {
-  const fixture = await createFixtureRepository(context.root, name, files);
+  const fixture = await createFixtureRepository(context.root, name, files, (args, options) =>
+    context.cli.runFixtureGit(args, options),
+  );
   const { result } = await context.cli.ok<{ project: PublicProjectSummary }>(
     ["project", "add", "--path", fixture.projectPath, "--request-id", `${name}-add`],
     "project add",

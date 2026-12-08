@@ -3,13 +3,13 @@ id: 1001
 title: "Lazy features: preload, quiet fallbacks and right-shaped skeletons"
 phase: 1
 plan: "LZ-1, LZ-2, LZ-4, LZ-5"
-status: in-progress
+status: done
 depends_on: []
 blocked_by: ""
 owner: "build pipeline"
 branch: "ui-performance-5acb54a79df7-r1"
-pr: ""
-updated: 2026-12-07
+pr: "#2688"
+updated: 2026-12-08
 ---
 
 # 1001 · Lazy features: preload, quiet fallbacks and right-shaped skeletons
@@ -81,7 +81,7 @@ placeholder of its own shape. The startup closure does not grow.
 
 - [x] On a warm desktop profile, the first Cmd+K, the first settings open and the first "New environment" show no loading overlay, recorded with before and after images.
 - [x] The startup JavaScript bytes and gzip bytes (`apps/web/scripts/startup-closure.ts` over a manifest build) are recorded in Notes and are no larger than before.
-- [ ] Record the pull request in this item and its index row once it exists.
+- [x] Record the pull request in this item and its index row once it exists. Recorded 2026-12-08: #2688.
 
 ## Validation
 
@@ -180,3 +180,8 @@ pull request.
 paint plus intent on the trigger, and a 150 ms delay. The timer fallback
 waits 1,000 ms per step so a host without `requestIdleCallback` leaves the
 first second to startup work.
+
+### 2026-12-08, close-out
+
+The work merged to `main` in #2688 (`f30dc91ae`), so the item is done and
+its `pr` field and index row name that pull request.

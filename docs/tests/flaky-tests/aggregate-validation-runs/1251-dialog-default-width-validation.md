@@ -96,3 +96,58 @@ not appearing. No new isolated diagnosis is claimed for those failures.
 Playwright owns the component fixture server and disposable Electron fixtures.
 No named `dev:test` profile was started by this repair; no matching live test
 launcher remained after the runs. Compressed failure logs and Electron artifacts were retained.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `selects a native branch suggestion with the keyboard and confirms`
+    (`e2e/AgentLaunchDialog.spec.ts`): not a flake (failed alone and on
+    `origin/main` sources), fixed by `ca85b9ce4` (#1530).
+  - Mobile app-shell `moveBefore` (`e2e/PaneBreakpoint.spec.ts`):
+    [0351](../web-ui/0351-pane-breakpoint-parallel-startup.md) (open).
+  - `a waiting group that fits its cap follows appended calls as it starts
+    overflowing` (`e2e/ToolGroupFold.spec.ts`):
+    [0747](../web-ui/0747-tool-group-overflow-follow.md) (open).
+  - `Add machine keeps the viewport gutter and responsive cap at 639px`
+    (`e2e/MachinesSettings.spec.ts`) and `caps the dialog width at 2xl`
+    (`tests/unit/components/AddProjectDialog.test.tsx`): not a flake (branch
+    defects fixed in the change).
+  - `Enter on a layer of an unrendered frame announces the wait and selects
+    once it renders` (`e2e/DesignCanvasAccessibility.spec.ts`):
+    [1249](../design-canvas-and-artifacts/1249-design-layer-tree-unrendered-row.md)
+    (open).
+  - `source viewer preserves its expanded width inside the viewport`
+    (`e2e/ExpandedViewers.spec.ts`, 30 s `page.goto` test deadline) and the
+    unnamed review-repair navigation, reload and interaction timeouts: short
+    Playwright test and assertion timeouts observed only before 2026-11-16,
+    fixed by `6302f96c6` (#2306: 120 s component test budget, 30 s assertion
+    watchdog).
+  - Design graceful quit (`e2e/agent-testing/design-canvas-electron.spec.ts`):
+    [1131](../design-canvas-and-artifacts/1131-design-electron-graceful-quit-deadline.md)
+    (open).
+  - Service-preview HMR not applied in place
+    (`e2e/agent-testing/service-preview-electron.spec.ts`):
+    [1303](../previews-annotations-and-gateway/1303-vite-hmr-preview-fails-alone.md)
+    (open).
+  - Annotation descendants alive after quit
+    (`e2e/agent-testing/web-annotations-electron.spec.ts`):
+    [7432](../previews-annotations-and-gateway/7432-annotation-restart-electron-child-outlives-quit.md)
+    (open).
+  - Workspace-realm startup (`e2e/agent-testing/workspace-realm-electron.spec.ts`):
+    [1302](../electron-and-desktop/1302-workspace-realm-startup-points.md)
+    (resolved).
+- **Still uncovered:**
+  - `Codex sub-agent cards stay one per child through reload and a cold
+    restart` (`e2e/CodexSubagentCards.spec.ts`, desktop) - last observed
+    2026-10-28 in the nine-worker component suite, symptom not recorded;
+    passed in the one-worker owner rerun; no owning case.
+- **Tried:** searched every group index for `CodexSubagentCards` and the test
+  name; the only related row (0310) owns the backend
+  `codex-subagent-cards.test.ts`, not this spec. No rerun (Playwright specs
+  are outside this sweep's rerun scope).
+- **Needed:** an owning case in native-agents-and-transcripts (or web-ui) for
+  the spec, with its symptom and an isolated rerun, when it recurs; this case
+  can then close.

@@ -1,5 +1,6 @@
 import type { LineCount } from "@orkestrator/protocol/change-measurements";
 import type { ChangeFileRow, ChangeFileStatus } from "@orkestrator/protocol/change-resources";
+import { memo } from "react";
 import { Copy, FolderOpen, RotateCcw, Trash2 } from "lucide-react";
 import {
   ContextMenu,
@@ -9,6 +10,7 @@ import {
 } from "@/components/ui/context-menu";
 import { TruncatedPath } from "@/components/ui/truncated-path";
 import { changeReason, formatLineCount } from "@/lib/changes/labels";
+import { rowPropsEqual } from "@/lib/row-props-equal";
 import { cn } from "@/lib/utils";
 import { copyFilePath } from "./copy-file-path";
 import { FileIcon } from "./FileIcon";
@@ -69,8 +71,12 @@ interface ChangeFileRowItemProps {
  * One row of a backend change projection. Status, rename pair, counts (with
  * their quality: unknown shows `?`, binary shows no counts) and reason text are
  * rendered exactly as the backend measured them.
+ *
+ * Memoised (ui-performance 3002, IN-6d): each page or revision delivers rows
+ * as fresh objects, so the row is compared structurally and only a row whose
+ * file changed re-renders.
  */
-export function ChangeFileRowItem({
+export const ChangeFileRowItem = memo(function ChangeFileRowItem({
   row,
   onClick,
   onReveal,
@@ -188,4 +194,4 @@ export function ChangeFileRowItem({
       </ContextMenuContent>
     </ContextMenu>
   );
-}
+}, rowPropsEqual<ChangeFileRowItemProps>("row"));

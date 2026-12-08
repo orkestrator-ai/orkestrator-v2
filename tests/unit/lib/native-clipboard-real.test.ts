@@ -60,6 +60,60 @@ describe("native clipboard wrapper", () => {
     }
   });
 
+  test.each(["desktop", "browser fallback"])(
+    "pending text respects a later copy on %s",
+    async (mode) => {
+      const { writePendingText, writeText } = await loadNativeClipboard();
+      const pending = Promise.withResolvers<string>();
+      const plain = mock(async (_text: string) => {});
+      const descriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+      try {
+        if (mode === "desktop") window.orkestrator = { clipboard: { writeText: plain } } as never;
+        else
+          Object.defineProperty(navigator, "clipboard", {
+            configurable: true,
+            value: { writeText: plain },
+          });
+        const older = writePendingText(pending.promise);
+        await writeText("newer");
+        pending.resolve("older");
+        await older;
+        expect(plain.mock.calls).toEqual([["newer"]]);
+        await writePendingText(Promise.resolve("current"));
+        expect(plain.mock.calls.at(-1)).toEqual(["current"]);
+      } finally {
+        if (descriptor) Object.defineProperty(navigator, "clipboard", descriptor);
+        else Reflect.deleteProperty(navigator, "clipboard");
+      }
+    },
+  );
+
+  test("hands pending text to the browser clipboard during the original gesture", async () => {
+    const { writePendingText } = await loadNativeClipboard();
+    const pending = Promise.withResolvers<string>();
+    const itemDescriptor = Object.getOwnPropertyDescriptor(globalThis, "ClipboardItem");
+    const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    class Item {
+      constructor(readonly content: Record<string, Promise<Blob>>) {}
+    }
+    const write = mock(async ([item]: [Item]) => {
+      expect(await (await item.content["text/plain"]!).text()).toBe("copied text");
+    });
+    Object.defineProperty(globalThis, "ClipboardItem", { configurable: true, value: Item });
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { write } });
+    try {
+      const copying = writePendingText(pending.promise);
+      expect(write).toHaveBeenCalledTimes(1);
+      pending.resolve("copied text");
+      await copying;
+    } finally {
+      if (itemDescriptor) Object.defineProperty(globalThis, "ClipboardItem", itemDescriptor);
+      else Reflect.deleteProperty(globalThis, "ClipboardItem");
+      if (clipboardDescriptor) Object.defineProperty(navigator, "clipboard", clipboardDescriptor);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
   test("decodes a browser Blob once with bounded bitmap options and releases it", async () => {
     const { readImage } = await loadNativeClipboard();
     const nativeReadImage = mock(async () => null);

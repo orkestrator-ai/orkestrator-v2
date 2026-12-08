@@ -97,3 +97,43 @@ failures (this one, CoordinatorActions line 383 in case 9924 and flake 1602).
 The complete owner then passed alone:
 `ORKESTRATOR_E2E_PORT=1497 mise run test:logged -- --name owner-SidebarMotion -- bunx playwright test --config e2e/playwright.config.ts e2e/SidebarMotion.spec.ts --retries=0`
 (exit 0, 30.5 s). No assertion, timeout or sidebar implementation changed.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - The four `e2e/RemoteMachineTree.spec.ts` failures (`:30`, `:60`, `:157`,
+    `:174`): file deleted in `0237134fd` (#2479), not renamed.
+  - Data-saving gateway (`e2e/DataSavingGateway.spec.ts`):
+    [1310](../previews-annotations-and-gateway/1310-data-saving-gateway-browser-timeout.md) (open).
+  - `TabLaunchOverride` both viewports: not a flake (a StrictMode double read,
+    fixed by `a600bdd5a` as recorded in
+    [9953](9953-launch-override-marker-browser-owners.md)).
+- **Still uncovered:**
+  - `delayed failure retains a user-activated browser escape after a blocked
+    popup` (`e2e/PullRequestTranscriptPane.spec.ts:117`) - last observed
+    2026-11-06, `Open on GitHub` missing after the spec's explicit 15 s
+    assertion timeout (`toBeVisible({ timeout: 15000 })`, so the 30 s
+    assertion floor does not cover it); no owning case.
+  - `hidden documents stop coordinated reads and resume reconciles critical
+    reads first` (`e2e/ReadCoordinator.spec.ts:25`) - last observed
+    2026-11-06, reconciliation order differed (an assertion, not a
+    deadline); no owning case.
+  - `real panels restore width, bound reversal pins and release once`
+    (`e2e/SidebarMotion.spec.ts:26`, line 47) - last observed 2026-11-11,
+    three content sizes instead of at most two; no owning case.
+    [4291](../web-ui/4291-sidebar-motion-network-change.md) (environmental)
+    owns the file but a different symptom, as this case notes. The 4290 fix
+    in `672c26a57` (#2483, 2026-11-19) stopped the motion hook releasing its
+    pins before a late show transition and changed this spec, but neither
+    the commit nor 4290 names this test, so it is not counted as its fix.
+- **Tried:** searched every group index and case file for
+  `PullRequestTranscriptPane`, `ReadCoordinator` and `SidebarMotion`; checked
+  the owning specs at the observation date; no rerun (Playwright specs are
+  outside this sweep's rerun scope).
+- **Needed:** owning cases in [Web UI](../web-ui/0000-index.md) for the three
+  uncovered tests with an isolated rerun each, or, for SidebarMotion,
+  evidence that `672c26a57` fixed this assertion (for example a reproduction
+  under CPU throttling before and a pass after).

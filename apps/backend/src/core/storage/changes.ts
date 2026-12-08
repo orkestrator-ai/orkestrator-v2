@@ -127,6 +127,9 @@ export class StorageChanges {
    * A `native-agent-session` change carries its `cause` (#1659)
    * and is counted by it in `nativeSessionInvalidationMetrics`; one that
    * arrives without a cause is counted as a dropped label.
+   *
+   * `recordId` names the one record of a collection-scoped resource the
+   * mutation touched (`announceRecord`); leave it out for a bulk change.
    */
   announce(
     resource: ResourceKind,
@@ -135,11 +138,12 @@ export class StorageChanges {
     scope_?: { agent: string; logicalSessionKey: string },
     deleted = false,
     cause?: NativeSessionInvalidationCause,
+    recordId?: string,
   ): void {
     // Announce-after-commit: an open atomic scope commits first, then replays these.
     if (
       this.context.deferUntilCommit(() =>
-        this.announce(resource, id, projectId, scope_, deleted, cause),
+        this.announce(resource, id, projectId, scope_, deleted, cause, recordId),
       )
     ) {
       return;
@@ -153,6 +157,7 @@ export class StorageChanges {
       ...(scope_ ? scope_ : {}),
       ...(deleted ? { deleted: true } : {}),
       ...(cause ? { cause } : {}),
+      ...(recordId ? { recordId } : {}),
     };
     if (resource === "native-agent-session") {
       nativeSessionInvalidationMetrics.record(
@@ -187,6 +192,16 @@ export class StorageChanges {
         log.error("listener.change-failed", { error: formatLogError(error) });
       }
     }
+  }
+
+  /**
+   * Announces a mutation of exactly one record inside a collection-scoped
+   * resource: for `kanban`, `id` is the project and `recordId` the ticket
+   * (created, edited, moved, commented on or deleted). A client may re-read
+   * that ticket alone (`get_kanban_task`); the board read stays authoritative.
+   */
+  announceRecord(resource: ResourceKind, id: string, recordId: string): void {
+    this.announce(resource, id, undefined, undefined, false, undefined, recordId);
   }
 
   /**

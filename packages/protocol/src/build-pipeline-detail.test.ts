@@ -5,6 +5,7 @@ import {
   extractBuildPipelineDetail,
   mergeBuildPipelineDetail,
   omitBuildPipelineDetail,
+  omitBuildPipelineListDetail,
 } from "./build-pipeline-detail";
 
 function snapshot() {
@@ -33,6 +34,23 @@ function snapshot() {
 }
 
 describe("build pipeline detail", () => {
+  test("a list row keeps only the detail the pipeline guard requires", () => {
+    const full = snapshot();
+    const row = omitBuildPipelineListDetail(full);
+    expect(row.taskSnapshot).toBe(full.taskSnapshot);
+    expect(row.sessions[0]!.interactionPolicy).toBe(full.sessions[0]!.interactionPolicy);
+    for (const key of BUILD_PIPELINE_DETAIL_FIELDS) {
+      if (key !== "taskSnapshot") expect(key in row).toBe(false);
+    }
+    for (const session of row.sessions) {
+      for (const key of BUILD_PIPELINE_SESSION_DETAIL_FIELDS) {
+        if (key !== "interactionPolicy") expect(key in session).toBe(false);
+      }
+    }
+    expect(full).toEqual(snapshot());
+    expect(mergeBuildPipelineDetail(row, extractBuildPipelineDetail(full)!)).toEqual(full);
+  });
+
   test("omitting and merging back reproduces the snapshot exactly", () => {
     const full = snapshot();
     const detail = extractBuildPipelineDetail(full);

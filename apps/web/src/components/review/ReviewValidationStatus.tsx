@@ -14,14 +14,16 @@ import {
   useMemo,
   useRef,
   useState,
+  Fragment,
 } from "react";
 import { useCoordinatedRead } from "@/hooks/useCoordinatedRead";
 import { RuntimeClockContext, useRuntimeClockNow } from "@/lib/review/runtime-clock";
 import { knownValidationOutput, mergeValidationOutput } from "./validation-output-merge";
-import { Copy, Loader2, Play, RefreshCw, Square, SquareTerminal } from "lucide-react";
+import { ChevronRight, Copy, Loader2, Play, RefreshCw, Square, SquareTerminal } from "lucide-react";
 import { toast } from "sonner";
 import type {
   getReviewValidationOutput,
+  getReviewValidationTests,
   runReviewValidationCommandNow,
   stopReviewValidationCommand,
 } from "@/lib/backend";
@@ -35,6 +37,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
+import { cn } from "@/lib/utils";
+import { ValidationTestTree } from "./ValidationTestTree";
 
 /** Live output cadence while the modal is open on a queued or running command. */
 export const VALIDATION_OUTPUT_POLL_INTERVAL_MS = 2_000;
@@ -398,8 +402,10 @@ export function changedTestsSummary(run: ReviewValidationRun): string | null {
 export function ReviewValidationStatus({
   environmentId,
   run,
+  reviewPackage,
   now: liveNow,
   loadOutput: loadOutputOverride,
+  loadTests: loadTestsOverride,
   stopCommand: stopCommandOverride,
   runNowCommand: runNowCommandOverride,
   onStop,
@@ -407,6 +413,7 @@ export function ReviewValidationStatus({
 }: {
   environmentId: string;
   run: ReviewValidationRun;
+  reviewPackage?: { id: string; sha256?: string };
   /**
    * Parent-owned live time, so every running row advances on the same tick.
    * Without it the surrounding `RuntimeClockContext` is read, so the owner
@@ -414,6 +421,8 @@ export function ReviewValidationStatus({
    */
   now?: number;
   loadOutput?: typeof getReviewValidationOutput;
+  /** Reads one command's per-test results for its expanded row. */
+  loadTests?: typeof getReviewValidationTests;
   /**
    * Stops one unsettled command; the rest of the run continues. Pass `null` to
    * hide per-command stop controls.
@@ -431,6 +440,8 @@ export function ReviewValidationStatus({
   const nodeBackend = useScopeBackend();
   const loadOutput =
     loadOutputOverride === undefined ? nodeBackend.getReviewValidationOutput : loadOutputOverride;
+  const loadTests =
+    loadTestsOverride === undefined ? nodeBackend.getReviewValidationTests : loadTestsOverride;
   const stopCommand =
     stopCommandOverride === undefined
       ? nodeBackend.stopReviewValidationCommand
@@ -449,6 +460,18 @@ export function ReviewValidationStatus({
   const changedIds = changedTestIds(run);
   const changedSummary = changedTestsSummary(run);
   const [selectedResultId, setSelectedResultId] = useState<string | null>(null);
+  // Rows opened to show their tests, per run.
+  const [expandedRows, setExpandedRows] = useState<{ runId: string; ids: Set<string> }>(() => ({
+    runId: run.id,
+    ids: new Set(),
+  }));
+  const expandedIds = expandedRows.runId === run.id ? expandedRows.ids : new Set<string>();
+  const toggleRow = (id: string) => {
+    const ids = new Set(expandedIds);
+    if (ids.has(id)) ids.delete(id);
+    else ids.add(id);
+    setExpandedRows({ runId: run.id, ids });
+  };
   const selectedResult = run.results.find((result) => result.id === selectedResultId);
   const runActive = run.status === "running";
   const statusLabel = run.status === "cancelled" ? "canceled" : run.status;
@@ -561,7 +584,8 @@ export function ReviewValidationStatus({
           {run.queueReason}
         </p>
       )}
-      <div className="overflow-x-auto rounded-md border border-border">
+      {/* A size container, so an expanded row's tests can keep to the visible width. */}
+      <div className="@container overflow-x-auto rounded-md border border-border">
         <table
           aria-label="Validation commands"
           className="w-full min-w-[36rem] table-fixed border-collapse text-left"
@@ -603,153 +627,222 @@ export function ReviewValidationStatus({
                 !stopping &&
                 !stoppingResult &&
                 result.status === "queued";
+              const expanded = expandedIds.has(result.id);
               return (
-                <tr
-                  key={result.id}
-                  className="divide-x divide-border transition-colors hover:bg-accent/50"
-                  onClick={() => setSelectedResultId(result.id)}
-                >
-                  <td className="cursor-pointer px-2 py-2 align-top">
-                    {changedIds.has(result.id) && (
-                      <span
-                        data-slot="validation-changed-tests"
-                        className="mb-1 mr-1 inline-block rounded border border-primary/40 px-1 py-px text-[10px] font-medium text-primary"
-                        title="Runs only the tests this change adds or edits; its result is reported on its own"
-                      >
-                        Changed tests
-                      </span>
+                <Fragment key={result.id}>
+                  <tr
+                    data-slot="validation-row"
+                    className={cn(
+                      "divide-x divide-border transition-colors hover:bg-accent/50",
+                      expanded && "bg-accent/25",
                     )}
-                    <code className="break-all">{result.command}</code>
-                    {result.queueReason && ["queued", "running"].includes(result.status) && (
-                      <div
-                        data-slot="validation-queue-reason"
-                        className="mt-1 break-words text-muted-foreground"
-                      >
-                        {result.queueReason}
-                      </div>
-                    )}
-                    {result.limitation && (
-                      <div
-                        data-slot="validation-limitation"
-                        className="mt-1 break-words text-muted-foreground"
-                      >
-                        <span className="sr-only">{result.command}: </span>
-                        {result.limitation}
-                      </div>
-                    )}
-                  </td>
-                  <td
-                    data-slot="validation-status"
-                    className="whitespace-nowrap px-2 py-2 align-top text-muted-foreground"
+                    onClick={() => toggleRow(result.id)}
                   >
-                    <div className="flex items-start justify-between gap-1">
-                      <span data-slot="validation-status-label">
-                        {stoppingResult && canStopResult
-                          ? "stopping"
-                          : startingResult && canRunNow
-                            ? "starting"
-                            : result.status === "queued"
-                              ? "waiting for capacity"
-                              : result.status}
-                      </span>
-                      <div className="flex shrink-0 items-start">
-                        {canRunNow && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="-my-1 size-6 shrink-0 text-muted-foreground hover:text-primary"
-                            aria-label={`Run ${result.command} now`}
-                            title="Run this command now without waiting for capacity"
-                            disabled={startingResult}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              void requestCommandAction("start", result);
-                            }}
-                            onKeyDown={(event) => event.stopPropagation()}
-                          >
-                            {startingResult ? (
-                              <Loader2 className="size-3.5 animate-spin" />
-                            ) : (
-                              <Play className="size-3" />
-                            )}
-                          </Button>
-                        )}
-                        {canStopResult && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="-my-1 size-6 shrink-0 text-muted-foreground hover:text-failure"
-                            aria-label={`Stop ${result.command}`}
-                            title={
-                              result.status === "running"
-                                ? "Stop this command; the remaining commands continue"
-                                : "Skip this command; the remaining commands continue"
-                            }
-                            disabled={stoppingResult}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              void requestCommandAction("stop", result);
-                            }}
-                            onKeyDown={(event) => event.stopPropagation()}
-                          >
-                            {stoppingResult ? (
-                              <Loader2 className="size-3.5 animate-spin" />
-                            ) : (
-                              <Square className="size-3" />
-                            )}
-                          </Button>
-                        )}
+                    <td className="cursor-pointer px-2 py-2 align-top">
+                      {/* The chevron has its own column, so the queue reason and
+                          limitation stay aligned under the command. */}
+                      <div className="flex items-start gap-1">
+                        <button
+                          type="button"
+                          aria-expanded={expanded}
+                          aria-label={`${expanded ? "Hide" : "Show"} tests for ${result.command}`}
+                          className="-ml-1 inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            toggleRow(result.id);
+                          }}
+                        >
+                          <ChevronRight
+                            aria-hidden="true"
+                            className={cn("size-3.5 transition-transform", expanded && "rotate-90")}
+                          />
+                        </button>
+                        <div className="min-w-0 flex-1">
+                          {changedIds.has(result.id) && (
+                            <span
+                              data-slot="validation-changed-tests"
+                              className="mb-1 mr-1 inline-block rounded border border-primary/40 px-1 py-px text-[10px] font-medium text-primary"
+                              title="Runs only the tests this change adds or edits; its result is reported on its own"
+                            >
+                              Changed tests
+                            </span>
+                          )}
+                          <code className="break-all">{result.command}</code>
+                          {result.queueReason && ["queued", "running"].includes(result.status) && (
+                            <div
+                              data-slot="validation-queue-reason"
+                              className="mt-1 break-words text-muted-foreground"
+                            >
+                              {result.queueReason}
+                            </div>
+                          )}
+                          {result.limitation && (
+                            <div
+                              data-slot="validation-limitation"
+                              className="mt-1 break-words text-muted-foreground"
+                            >
+                              <span className="sr-only">{result.command}: </span>
+                              {result.limitation}
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  </td>
-                  <td
-                    data-slot="validation-elapsed"
-                    className="px-2 py-2 text-right align-top tabular-nums text-muted-foreground"
-                  >
-                    {resultElapsedMs !== null ? formatSeconds(resultElapsedMs) : ""}
-                    {(result.reservedWorkers !== undefined ||
-                      (result.cpuMs !== undefined && result.durationMs >= 1000)) && (
-                      <div
-                        data-slot="validation-usage"
-                        className="mt-1 whitespace-nowrap"
-                        title="Average cores used (CPU time over wall time) and host scheduler slots reserved"
-                      >
-                        {result.cpuMs !== undefined && result.durationMs >= 1000 && (
-                          <div>{(result.cpuMs / result.durationMs).toFixed(1)} cores</div>
-                        )}
-                        {result.reservedWorkers !== undefined && (
-                          <div>
-                            {result.reservedWorkers}{" "}
-                            {result.reservedWorkers === 1 ? "slot" : "slots"}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </td>
-                  <td
-                    data-slot="validation-queued"
-                    className="px-2 py-2 text-right align-top tabular-nums text-muted-foreground"
-                  >
-                    {queuedMs > 0 ? formatSeconds(queuedMs) : ""}
-                  </td>
-                  <td className="px-1 py-1 text-center align-top">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="size-6 text-muted-foreground"
-                      aria-label={`View terminal output for ${result.command}`}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        setSelectedResultId(result.id);
-                      }}
+                    </td>
+                    <td
+                      data-slot="validation-status"
+                      className="whitespace-nowrap px-2 py-2 align-top text-muted-foreground"
                     >
-                      <SquareTerminal className="size-3.5" aria-hidden="true" />
-                    </Button>
-                  </td>
-                </tr>
+                      <div className="flex items-start justify-between gap-1">
+                        <span data-slot="validation-status-label">
+                          {stoppingResult && canStopResult
+                            ? "stopping"
+                            : startingResult && canRunNow
+                              ? "starting"
+                              : result.status === "queued"
+                                ? "waiting for capacity"
+                                : result.status}
+                          {result.testSummary && (
+                            <span
+                              data-slot="validation-test-counts"
+                              className="mt-1 block whitespace-normal"
+                            >
+                              {[
+                                ["failed", result.testSummary.failed, "text-failure"],
+                                ["passed", result.testSummary.passed, "text-success"],
+                                ["skipped", result.testSummary.skipped, ""],
+                              ]
+                                .filter(([, count]) => (count as number) > 0)
+                                .map(([label, count, tone], index) => (
+                                  <span key={label as string}>
+                                    {index > 0 && " · "}
+                                    <span className={tone as string}>
+                                      {count} {label}
+                                    </span>
+                                  </span>
+                                ))}
+                            </span>
+                          )}
+                        </span>
+                        <div className="flex shrink-0 items-start">
+                          {canRunNow && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="-my-1 size-6 shrink-0 text-muted-foreground hover:text-primary"
+                              aria-label={`Run ${result.command} now`}
+                              title="Run this command now without waiting for capacity"
+                              disabled={startingResult}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                void requestCommandAction("start", result);
+                              }}
+                              onKeyDown={(event) => event.stopPropagation()}
+                            >
+                              {startingResult ? (
+                                <Loader2 className="size-3.5 animate-spin" />
+                              ) : (
+                                <Play className="size-3" />
+                              )}
+                            </Button>
+                          )}
+                          {canStopResult && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="-my-1 size-6 shrink-0 text-muted-foreground hover:text-failure"
+                              aria-label={`Stop ${result.command}`}
+                              title={
+                                result.status === "running"
+                                  ? "Stop this command; the remaining commands continue"
+                                  : "Skip this command; the remaining commands continue"
+                              }
+                              disabled={stoppingResult}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                void requestCommandAction("stop", result);
+                              }}
+                              onKeyDown={(event) => event.stopPropagation()}
+                            >
+                              {stoppingResult ? (
+                                <Loader2 className="size-3.5 animate-spin" />
+                              ) : (
+                                <Square className="size-3" />
+                              )}
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    </td>
+                    <td
+                      data-slot="validation-elapsed"
+                      className="px-2 py-2 text-right align-top tabular-nums text-muted-foreground"
+                    >
+                      {resultElapsedMs !== null ? formatSeconds(resultElapsedMs) : ""}
+                      {(result.reservedWorkers !== undefined ||
+                        (result.cpuMs !== undefined && result.durationMs >= 1000)) && (
+                        <div
+                          data-slot="validation-usage"
+                          className="mt-1 whitespace-nowrap"
+                          title="Average cores used (CPU time over wall time) and host scheduler slots reserved"
+                        >
+                          {result.cpuMs !== undefined && result.durationMs >= 1000 && (
+                            <div>{(result.cpuMs / result.durationMs).toFixed(1)} cores</div>
+                          )}
+                          {result.reservedWorkers !== undefined && (
+                            <div>
+                              {result.reservedWorkers}{" "}
+                              {result.reservedWorkers === 1 ? "slot" : "slots"}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </td>
+                    <td
+                      data-slot="validation-queued"
+                      className="px-2 py-2 text-right align-top tabular-nums text-muted-foreground"
+                    >
+                      {queuedMs > 0 ? formatSeconds(queuedMs) : ""}
+                    </td>
+                    <td className="px-1 py-1 text-center align-top">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="size-6 text-muted-foreground"
+                        aria-label={`View terminal output for ${result.command}`}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setSelectedResultId(result.id);
+                        }}
+                      >
+                        <SquareTerminal className="size-3.5" aria-hidden="true" />
+                      </Button>
+                    </td>
+                  </tr>
+                  {expanded && (
+                    <tr data-slot="validation-tests-row" className="bg-background/30">
+                      <td colSpan={5} className="p-0">
+                        {/* On a narrow pane the table scrolls sideways; the tests stay
+                            pinned to the visible width so counts and errors are not
+                            pushed out of view. */}
+                        <div className="sticky left-0 w-[100cqw]">
+                          <ValidationTestTree
+                            environmentId={environmentId}
+                            run={run}
+                            result={result}
+                            loadTests={loadTests}
+                            packageRevision={
+                              reviewPackage?.id === run.id ? reviewPackage.sha256 : undefined
+                            }
+                            onViewOutput={() => setSelectedResultId(result.id)}
+                          />
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
               );
             })}
           </tbody>

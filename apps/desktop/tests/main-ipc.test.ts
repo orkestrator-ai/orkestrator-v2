@@ -105,6 +105,10 @@ function createHarness(
     supported: true,
     missing: [],
   }));
+  const getMacOsPermissionHandoff = mock((): { supported: boolean; missing: never[] } | null => ({
+    supported: true,
+    missing: [],
+  }));
   const webClientStatus = {
     enabled: true,
     running: true,
@@ -207,6 +211,7 @@ function createHarness(
     appApi,
     nativeImageApi: nativeImage,
     getMacOsPermissions,
+    getMacOsPermissionHandoff,
     getWebClientStatus,
     setWebClientEnabled,
     resetWebClientServe,
@@ -280,6 +285,7 @@ function createHarness(
     appApi,
     shellApi,
     getMacOsPermissions,
+    getMacOsPermissionHandoff,
     getWebClientStatus,
     setWebClientEnabled,
     resetWebClientServe,
@@ -418,6 +424,14 @@ describe("main IPC registration", () => {
       supported: true,
       missing: [],
     });
+    expect(harness.getMacOsPermissions).toHaveBeenCalledTimes(1);
+    // The hand-off answers what main already knows and never walks.
+    await expect(harness.invoke("orkestrator:permissions:macos-handoff")).resolves.toEqual({
+      supported: true,
+      missing: [],
+    });
+    harness.getMacOsPermissionHandoff.mockImplementationOnce(() => null);
+    await expect(harness.invoke("orkestrator:permissions:macos-handoff")).resolves.toBeNull();
     expect(harness.getMacOsPermissions).toHaveBeenCalledTimes(1);
     await harness.invoke("orkestrator:permissions:open-macos-settings", "full-disk-access");
     expect(harness.shellApi.openExternal).toHaveBeenCalledWith(

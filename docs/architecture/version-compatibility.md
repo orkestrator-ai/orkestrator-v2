@@ -532,7 +532,12 @@ settings, credentials, diagnostics and updates, which Settings reaches with
 Every backend event is defined in its domain's
 `packages/protocol/src/contract/domains/<domain>/events.ts` and listed in
 `BACKEND_EVENTS` (`@orkestrator/protocol/contract/domains/events`), which the
-manifest's `events` section is generated from.
+manifest's `events` section is generated from. Renderer code imports the one
+domain it listens to (`@orkestrator/protocol/contract/domains/<domain>/events`)
+rather than that aggregate, which would put every domain's payload schemas in
+the startup bundle (`apps/web/src/startup-closure.test.ts` keeps it out). A
+domain whose events the renderer has not listened to before needs its
+`./contract/domains/<domain>/events` entry in `packages/protocol/package.json`.
 
 - `defineEvent({ domain, name, payload })` names one event (lower kebab case,
   with at most one `:` suffix as in `claude-tmux:event`).
@@ -1183,7 +1188,7 @@ export const nodeMailClient = domainClient(nodeMail, {
   `pipelines` (40 commands: build launches, controls, reads, the unread
   badge and the workflow result metrics and rollout read), `graphs` (38: the
   template library, sharing, describe jobs, launches, runs and mock runs) and
-  `multi-review` (31: workflows and review validation runs). `pipelines` and
+  `multi-review` (32: workflows and review validation runs). `pipelines` and
   `graphs` are at version 2 and `multi-review` at version 1 (all min 1);
   each bump only removed commands, see Retired. Model records are `modelRecord`s typed as the protocol's own
   interfaces. **The graph guards are reused, not duplicated:** a graph

@@ -55,6 +55,14 @@ import {
   turnStartIndex,
 } from "./acp-rows.js";
 import { markStateChanged, markTranscriptChanged } from "./acp-state-revision.js";
+import {
+  ANTIGRAVITY_PROVIDER_ID,
+  antigravityCommandExitCode,
+  antigravityCommandExitError,
+  antigravityCommandFailureCode,
+  antigravityUpdateStepsFrame,
+  restoreAntigravityCommandFailureCode,
+} from "./antigravity-acp.js";
 
 export function pushToolPart(
   state: SessionState,
@@ -307,20 +315,7 @@ export function applyToolCallUpdate(
     }
   }
 
-  let source = acpToolSourceStates.get(part);
-  if (!source) {
-    source = {
-      title: part.toolTitle,
-      explicitName: part.toolName,
-      toolArgs: part.toolArgs,
-      toolState: part.toolState ?? (isInitial ? "pending" : undefined),
-      agentState: part.agentState,
-      rawOutput: part.toolOutput,
-      contentDiffs: part.toolDiff ? [part.toolDiff] : [],
-      commandChanges: part.commandChanges,
-    };
-    acpToolSourceStates.set(part, source);
-  }
+  const source = ensureAcpToolSource(part, isInitial ? "pending" : undefined);
   applyAcpToolSourcePatch(source, update);
   absorbCursorTodosFromToolArgs(state, source, update);
   renderAcpToolSource(part, source);
@@ -452,6 +447,10 @@ export function applyAcpToolSourcePatch(source: AcpToolSourceState, update: Json
   if ("rawOutput" in update) {
     source.rawOutput =
       update.rawOutput === null ? undefined : stringifyToolPayload(update.rawOutput);
+    // Merged like the rest: a frame without `rawOutput` keeps the code.
+    if (provider === ANTIGRAVITY_PROVIDER_ID) {
+      source.commandExitCode = antigravityCommandExitCode(update.rawOutput);
+    }
   }
 }
 
@@ -500,7 +499,12 @@ export function renderAcpToolSource(part: BridgeToolPart, source: AcpToolSourceS
     "toolArgs",
     wrapped ? wrapped.args : mergeCursorTaskArgs(source.toolArgs, source.cursorTask),
   );
-  setOptionalPartField(part, "toolState", source.toolState);
+  // Antigravity reports a command that exited non-zero as `completed`. The
+  // card shows it failed; `source.toolState` keeps the wire status, so a later
+  // frame re-derives this rather than inheriting it.
+  const exitFailure = antigravityCommandFailureCode(source);
+  setOptionalPartField(part, "commandFailureCode", exitFailure);
+  setOptionalPartField(part, "toolState", exitFailure === undefined ? source.toolState : "failure");
   part.content = source.title ?? toolName ?? "Tool call";
 
   const output = source.contentOutput ?? source.rawOutput;
@@ -518,11 +522,13 @@ export function renderAcpToolSource(part: BridgeToolPart, source: AcpToolSourceS
   setOptionalPartField(
     part,
     "toolError",
-    source.toolState === "failure"
-      ? (output ?? "Tool call failed")
-      : source.agentState === "failed"
-        ? source.lifecycleError
-        : undefined,
+    exitFailure !== undefined
+      ? antigravityCommandExitError(exitFailure)
+      : source.toolState === "failure"
+        ? (output ?? "Tool call failed")
+        : source.agentState === "failed"
+          ? source.lifecycleError
+          : undefined,
   );
 
   const diff = aggregateAcpToolDiffs(
@@ -601,14 +607,23 @@ export function acpSubagentState(
  * never saw the frames that produced it (a restored transcript, or a vendor
  * frame arriving before any update for that call).
  */
-export function ensureAcpToolSource(part: BridgeToolPart): AcpToolSourceState {
+export function ensureAcpToolSource(
+  part: BridgeToolPart,
+  fallbackState?: AcpToolSourceState["toolState"],
+): AcpToolSourceState {
   const existing = acpToolSourceStates.get(part);
   if (existing) return existing;
+  const commandExitCode =
+    part.commandFailureCode ??
+    (provider === ANTIGRAVITY_PROVIDER_ID && part.toolState === "failure" && !part.agentState
+      ? restoreAntigravityCommandFailureCode(part.toolError, part.toolOutput)
+      : undefined);
   const source: AcpToolSourceState = {
     title: part.toolTitle,
     explicitName: part.toolName,
     toolArgs: part.toolArgs,
-    toolState: part.toolState,
+    toolState: commandExitCode === undefined ? (part.toolState ?? fallbackState) : "success",
+    ...(commandExitCode === undefined ? {} : { kind: "execute", commandExitCode }),
     agentState: part.agentState,
     rawOutput: part.toolOutput,
     lifecycleError: part.agentState === "failed" ? part.toolError : undefined,
@@ -1062,12 +1077,12 @@ export function restoreCursorTodosFromMessages(
 
 export function stampCursorTodos(
   source: AcpToolSourceState,
-  state: SessionState,
+  todos: CursorTodoItem[],
   merge: boolean,
 ): void {
   source.toolArgs = {
     ...source.toolArgs,
-    todos: state.cursorTodos,
+    todos,
     merge,
   };
   if (!isAcpTodosToolName(acpToolSourceName(source))) {
@@ -1095,7 +1110,7 @@ export function absorbCursorTodosFromToolArgs(
   const merge = mergeFlagForTodoTool(toolName, source.toolArgs.merge);
   if (incoming.length === 0 && merge) return;
   state.cursorTodos = mergeCursorTodos(state.cursorTodos, incoming, merge);
-  stampCursorTodos(source, state, merge);
+  stampCursorTodos(source, state.cursorTodos, merge);
 }
 
 /**
@@ -1164,7 +1179,7 @@ export function applyCursorUpdateTodos(state: SessionState, params: JsonObject):
     };
     acpToolSourceStates.set(part, source);
   }
-  stampCursorTodos(source, state, merge);
+  stampCursorTodos(source, state.cursorTodos, merge);
   if (source.toolState === undefined) source.toolState = "success";
   renderAcpToolSource(part, source);
   commitToolPartMutation(state, part, source);
@@ -1190,13 +1205,27 @@ export function applyAcpPlanUpdate(
   update: JsonObject,
   /** Stable ACP `plan_update`'s `planId`, stamped on the card for `plan_removed`. */
   planId?: string,
+  /** Absolute first response row of a native checklist's owning turn. */
+  ownerTurnStart?: number,
 ): void {
   if (state.historyReplay === "ignore") return;
   const incoming = parseAcpPlanEntries(update);
   if (incoming === undefined) return;
-  state.cursorTodos = incoming;
-
-  let found = findTurnPart(state, isCurrentTodoToolPart);
+  const currentStart = turnStartIndex(state);
+  const ownerStart =
+    ownerTurnStart === undefined ? currentStart : ownerTurnStart - state.droppedMessages;
+  // Once the turn boundary is evicted we cannot safely tell which turn owns
+  // the retained prefix.
+  if (ownerStart < 0) return;
+  const isCurrent = ownerStart === currentStart;
+  let end = state.messages.length;
+  if (!isCurrent) {
+    end = ownerStart;
+    while (end < currentStart && state.messages[end]!.role !== "user") end += 1;
+  }
+  let found = findTurnPart(state, isCurrentTodoToolPart, ownerStart, end);
+  if (!found && !isCurrent) return;
+  if (isCurrent) state.cursorTodos = incoming;
   if (!found) {
     if (incoming.length === 0) {
       markTranscriptChanged(state);
@@ -1232,7 +1261,7 @@ export function applyAcpPlanUpdate(
     };
     acpToolSourceStates.set(part, source);
   }
-  stampCursorTodos(source, state, false);
+  stampCursorTodos(source, incoming, false);
   if (planId) {
     const { cleared: _cleared, ...args } = source.toolArgs ?? {};
     source.toolArgs = { ...args, planId };
@@ -1240,6 +1269,33 @@ export function applyAcpPlanUpdate(
   if (source.toolState === undefined) source.toolState = "success";
   renderAcpToolSource(part, source);
   commitToolPartMutation(state, part, source);
+}
+
+/**
+ * Antigravity reports its checklist only through its native `update_steps`
+ * tool (`Run update_steps`, steps in `rawInput.steps`), never as ACP `plan`.
+ * A frame of such a call goes through the plan reducer above instead of
+ * becoming a generic tool card; a frame naming the call without steps, such
+ * as its id-only completion tail, changes nothing. Returns whether the frame
+ * was such a call's, and so consumed. Other providers are never matched.
+ */
+export function applyAntigravityUpdateSteps(
+  state: SessionState,
+  update: JsonObject,
+  isInitial: boolean,
+): boolean {
+  if (provider !== ANTIGRAVITY_PROVIDER_ID) return false;
+  state.antigravityStepCalls ??= new Map();
+  const frame = antigravityUpdateStepsFrame(
+    state.antigravityStepCalls,
+    update,
+    isInitial,
+    () => state.droppedMessages + turnStartIndex(state),
+  );
+  if (!frame) return false;
+  if (frame.entries)
+    applyAcpPlanUpdate(state, { entries: frame.entries }, undefined, frame.turnStart);
+  return true;
 }
 
 /**

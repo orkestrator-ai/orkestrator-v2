@@ -123,3 +123,11 @@ Owner command: `ORKESTRATOR_AGENT_TEST_PROFILE=codex-auth-review-7ea5 ORKESTRATO
 Not changed. Recorded failure: narrow-picker and fixture-visibility waits in the agent-testing browser journey. The specs run through `e2e/preview/playwright.preview.config.ts` or `e2e/agent-testing/playwright.browser.config.ts`, which this pass did not change (shared configs; a global assertion budget could loosen latency rules like the banner delay). Not run. Stays `open`.
 
 Addendum (2026-11-15): `e2e/agent-testing/playwright.browser.config.ts` now sets `expect: { timeout: 30_000 }`. That covers only the 5 s visibility misses; the recorded `Select file` left disabled (wrong state), the 15 s `Repository settings` click and the 120 s test deadlines are not default deadlines, so the case stays `open`.
+
+## Sweep note (2026-12-08)
+
+Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`: `mise run flaky:stale -- --group previews-annotations-and-gateway`, then the commits after the last observation.
+
+- **Checked:** The owning spec changed in seven commits after the last observation (renames, copy and casing, the environments-domain move); none of them targets this symptom.
+- **Tried:** Not run in this sweep: it needs a real-stack `dev:test` profile and the agent-testing browser journey; the sweep spent its runs on cases reproducible at unit and component level.
+- **Needed:** a recurrence of `Select file` left disabled or the `Repository settings` click with the trace kept under the sanitization bound, to tell a wrong state from a late one.

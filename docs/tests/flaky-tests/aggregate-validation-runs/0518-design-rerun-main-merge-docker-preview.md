@@ -67,3 +67,24 @@ Profile `q0019-residuals`, started with `--fixture --fixture-environments local,
 With the checkout-specific development image and credential-free profile `mcp-overlay-docker` seeded using `dev:test --fixture --fixture-environments local,container --no-agent-credentials --agent-platforms codex`, `mise run test:logged -- --name agent-docker -- env ORKESTRATOR_AGENT_TEST_PROFILE=mcp-overlay-docker ORKESTRATOR_AGENT_TEST_RUN_ID=mcp-overlay-docker mise run test:agent:docker` reported seven passed, two skipped and three failed (286.2 s). Rebuild did not show its new `Before a rebuild` copy within four minutes. The deletion and command-only seed cases both failed during startup with `container-exited`.
 
 The complete unchanged `container-rebuild-cycle.spec.ts` owner passed with one worker (40.5 s). The command-only seed case passed in its owning-file rerun; deletion initially collided with the concurrently rebuilding shared fixture's volume list, then passed sequentially by itself (18.8 s). These owner commands used `ORKESTRATOR_AGENT_TEST_PROFILE=mcp-overlay-docker ORKESTRATOR_AGENT_TEST_DOCKER=1`, separate run IDs, `bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts <owner> --workers=1` through `test:logged`, with a name filter for the gateway cases. No implementation, assertion, timeout or skip changed in these owners. Evidence: host temporary directories `orkestrator-test-run.X10Fjb/agent-docker.log.gz` and `orkestrator-test-run.k07wyR/docker-gateway-owners.log.gz`. The original aggregate remains failed; its startup/rebuild causes are not established. The profile was stopped and reset after the reruns.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `Docker fixture rebuild keeps running while another environment is open and rehydrates` (`e2e/agent-testing/container-rebuild-cycle.spec.ts`, lines 69 and 102, 2026-10-21 to 2026-10-23): [0953](../environments-and-containers/0953-container-rebuild-dialog-after-reload.md) (open).
+  - The desktop container-settings case that missed `Resources` (`e2e/agent-testing/container-settings.spec.ts`): [0506](../environments-and-containers/0506-container-settings-rebuild-operation-pending.md) (open).
+  - The Codex and Grok setup allowlist cases (`tests/unit/runtime-env-wiring.test.ts`, two 5 s timeouts): fixed by `6302f96c6`; also [0160](../backend-services-and-tooling/0160-runtime-env-wiring-and-test-all-aggregate-timeouts.md) (resolved).
+  - `Pi bridge runtime vendoring > loads Pi's supported SDK from the staged runtime closure` (`tests/unit/pi-bridge-vendor.test.ts`, 30 s): [0178](../agent-bridges/0178-pi-vendor-runtime-aggregate-timeout.md) (resolved).
+  - Browser gateway coverage: [0494](../previews-annotations-and-gateway/0494-gateway-picker-diff-and-fixture-visibility.md) (open); Electron startup title: [0470](../electron-and-desktop/0470-electron-launch-title-timeout-under-load.md) (open).
+- **Still uncovered:**
+  - The Docker deletion and command-only seed cases (`e2e/agent-testing/browser-gateway.spec.ts`, gateway Docker cases) - last observed 2026-10-23, `container-exited` during startup; no owning case.
+  - Root failures of the 2026-10-21 run in firewall/runtime shell fixtures, release tagging and renderer settings - last observed 2026-10-21, test names and symptoms not recorded and owners not rerun; no owning case can be matched.
+- **Tried:** searched every group index for the rebuild, settings, runtime
+  environment, Pi vendoring, seed and deletion owners; no rerun (Playwright
+  and Docker specs are outside this sweep).
+- **Needed:** an owning case for the gateway Docker deletion and seed startup
+  failures with an isolated rerun, and either the names of the unnamed root
+  failures from the preserved log or a decision that they cannot be tracked.

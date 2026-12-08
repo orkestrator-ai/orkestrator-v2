@@ -44,6 +44,17 @@ export function deepEqualJson(a: unknown, b: unknown): boolean {
       continue;
     }
 
+    // Built-ins such as Date and Map can hold state outside their own keys.
+    // Only plain records are safe to compare by walking those keys.
+    const leftPrototype = Object.getPrototypeOf(left);
+    const rightPrototype = Object.getPrototypeOf(right);
+    if (
+      (leftPrototype !== Object.prototype && leftPrototype !== null) ||
+      (rightPrototype !== Object.prototype && rightPrototype !== null)
+    ) {
+      return false;
+    }
+
     const leftRecord = left as Record<string, unknown>;
     const rightRecord = right as Record<string, unknown>;
     const leftKeys = Object.keys(leftRecord);

@@ -35,3 +35,13 @@
 - **Disposition:** open.
 - **Evidence:** `start_claude_server` raises "Container is not running" when `isContainerRunning` returns false, and that function maps *any* `docker inspect` failure to false (`commands-container-exec.ts`). The 2026-10-27 recurrence was two five-second budget timeouts whose late rejection arrived after `withFakeDocker` had restored `PATH`, so the late inspect no longer reached the fake: that part is the default budget, now a 60 s hang watchdog (`tests/default-test-timeout.ts`). The first observation (3,415.90 ms, inside the budget) is not explained: some `docker` call in the test reached the no-docker socket rather than the fake. Not reproduced.
 - **Next step:** on recurrence inside the budget, record which `docker` binary and `PATH` the failing inspect used.
+
+## Note (2026-12-08, flake sweep): still open
+
+- **CI:** The failed-job logs of 509 failed CI runs from 2026-11-16 to 2026-12-07 (`gh run view --log-failed`) were searched for this case's test names and owning file; neither test failed. The last recorded failure is
+  2026-10-27.
+- **Tried:** nothing new. The 2026-10-27 timeout variant is covered by the
+  60 s default (`6302f96c6`). Why `start_claude_server` was rejected on
+  2026-10-24 was never recorded.
+- **Needed:** on a recurrence inside the budget, the `docker` binary and
+  `PATH` the failing `docker inspect` used (2026-11-15 triage).

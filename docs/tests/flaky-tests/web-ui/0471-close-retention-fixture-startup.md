@@ -1,7 +1,7 @@
 # Close-retention fixture misses its startup control under parallel load
 
 - **ID:** 0471
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-18
 - **Test:** `closing a Grok tab keeps the conversation; resume restores it and the next prompt continues it`
 - **Owning file:** `e2e/CloseRetention.spec.ts:264`
@@ -29,3 +29,41 @@ Class A candidate (Playwright's default 5 s assertion / 30 s test deadline expir
 ## Triage note (2026-11-15, after the config change)
 
 Follow-up: the hang-watchdog defaults this note deferred have now landed (`e2e/playwright.config.ts`: `timeout: 120_000`, `expect: { timeout: 30_000 }`), but this case stays `open`: the 2026-10-22 observation is a strict-mode violation (two `New agent tab` buttons), not an expired wait.
+
+## Resolution (2026-12-08)
+
+- **Root cause:** the 2026-10-22 state, two `New agent tab` buttons for a
+  moment, one disabled, is a second copy of the fixture in the same document.
+  `CloseRetentionFixture` (`e2e/fixture/CloseRetentionFixture.tsx`) renders one
+  such button, disabled until its page-wide hydration promise settles; the
+  page's only `createRoot` is in `e2e/fixture/main.tsx`. A second, still
+  disabled button beside the first means that entry ran again in the
+  document, which only Vite's dev server does (hot updates re-execute
+  modules). That run noted renderer source edits arriving while it ran, and
+  outside CI the suite reused a dev server already running for the checkout.
+  The 2026-10-18 miss was the then five-second assertion deadline expiring
+  while the dev-served page loaded about 1,900 modules on a host at load 47.
+- **Fix:** already on main. `ab25de23e` (#2551, 2026-11-23) serves the
+  component fixture as a static build made once per run, with
+  `reuseExistingServer: false` and a check that the listener is this run's
+  preview (`e2e/playwright.config.ts`, `e2e/fixture-server-mode.ts`,
+  `e2e/fixture-server-setup.ts`). A build has no HMR client, so the entry
+  runs once per document and cannot mount a second fixture; the page also
+  loads a few hundred chunks instead of ~1,900 modules. The startup-deadline
+  variant is otherwise covered only by `6302f96c6` (30 s assertion watchdog,
+  120 s test budget), which is a raised budget and weaker evidence.
+- **Reproduced:** no. Simulated hot updates and real, reverted edits of
+  `e2e/fixture/main.tsx` and a fixture module on today's dev server (recorded
+  in [0237](0237-terminal-toolbar-reload-duplicate-ready.md#resolution-2026-12-08))
+  each gave a fast refresh or a full reload, not a second tree, so the exact
+  dev-server trigger was not shown. The resolution rests on the build
+  removing module re-execution.
+- **Stress:** `mise run test:logged -- --name flaky-0471-3600-owner -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=1 --retries=0 --output output/playwright/flaky-0471-3600 e2e/CloseRetention.spec.ts`
+  passed (exit 0, 193.2 s, 40 cases). Then
+  `mise run test:logged -- --name flaky-0471-3600-contention -- bun scripts/test-under-contention.ts --core 10 --burners 3 -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=1 --retries=0 --output output/playwright/flaky-0471-3600-contention e2e/CloseRetention.spec.ts --grep "closing a (Grok|Pi) tab" --repeat-each=3`
+  passed (exit 0, 284.3 s, 24 cases: both Grok close cases, the Grok approval
+  case and the Pi case, three times per project, with the fixture host and its
+  bridges pinned to one core beside three busy-loop burners).
+
+The Pi composer miss in the same file stays open as
+[3600](3600-close-retention-pi-composer-missing-under-load.md).

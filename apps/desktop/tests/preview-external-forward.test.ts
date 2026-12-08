@@ -54,14 +54,34 @@ function get(
 /** Idle timers the test fires itself, so no test waits on the wall clock. */
 class ManualTimers implements ExternalForwardTimers {
   private next = 0;
+  private waiters: Array<() => void> = [];
   readonly pending = new Map<number, () => void>();
   set(callback: () => void): number {
     this.next += 1;
     this.pending.set(this.next, callback);
+    this.changed();
     return this.next;
   }
   clear(handle: unknown): void {
     this.pending.delete(handle as number);
+    this.changed();
+  }
+  /**
+   * Resolve once the forward has armed or cleared timers until `size` are
+   * pending. The forward does this from its socket events, so the wait follows
+   * those events rather than a count of polls that a starved worker can use up
+   * before the server sees the connection (flake 10081). The test's own
+   * timeout is the hang watchdog.
+   */
+  async settle(size: number): Promise<void> {
+    while (this.pending.size !== size) {
+      await new Promise<void>((resolve) => this.waiters.push(resolve));
+    }
+  }
+  private changed(): void {
+    const waiters = this.waiters;
+    this.waiters = [];
+    for (const resolve of waiters) resolve();
   }
   fire(): void {
     const callbacks = Array.from(this.pending.values());
@@ -351,11 +371,11 @@ describe("PreviewExternalForward", () => {
     const held = await new Promise<Socket>((resolve) => {
       const socket: Socket = netConnect(port, "127.0.0.1", () => resolve(socket));
     });
-    await until(() => timers.pending.size === 0);
+    await timers.settle(0);
     timers.fire();
     expect(onIdle).not.toHaveBeenCalled();
     held.destroy();
-    await until(() => timers.pending.size === 1);
+    await timers.settle(1);
     timers.fire();
     expect(onIdle).toHaveBeenCalledTimes(1);
     await created.close();
@@ -535,7 +555,7 @@ describe("PreviewTransportManager.forwardExternally (desktop tunnel end to end)"
     const url = await manager.forwardExternally(target());
     expect((await get(url)).status).toBe(200);
     // The request's connection has closed once the idle timer is re-armed.
-    await until(() => timers.pending.size === 1);
+    await timers.settle(1);
     timers.fire();
     await until(() => manager.stats().services === 0);
     await expect(get(url)).rejects.toThrow();

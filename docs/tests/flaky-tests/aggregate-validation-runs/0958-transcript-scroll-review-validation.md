@@ -1,7 +1,7 @@
 # Transcript-scroll review validation
 
 - **ID:** 0958
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-26
 - **Change under test:** release follow for idle, unclassified upward departures; document the public at-bottom UI contract; deterministic latest-arrival lifecycle and browser regressions.
 
@@ -79,3 +79,41 @@ directory. No native-picker code, assertion, timeout or skip changed.
 ## Triage (2026-11-15)
 
 Left open. `apps/backend/src/core/environments/move.test.ts` calls `setDefaultTimeout(30_000)`, smaller than the shared 60 s default in `tests/default-test-timeout.ts`, so that default does not govern the two submodule-move timeouts; [0248](../environments-and-containers/0248-move-restart-recovery-submodule-timeout.md) and [0291](../environments-and-containers/0291-environment-move-submodule-aggregate-timeout.md) own them. The root-group and browser items in this case are not default-budget failures.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** the two environment-move submodule timeouts are flakes
+  tracked by their owning cases. The root hook failure exercised an
+  intermediate implementation that was replaced, and the 20-failure browser
+  run ran while source edits continued; after the final change every browser
+  owner passed alone except the native branch suggestion, a deterministic
+  spec bug.
+- **Fix:** `ca85b9ce4` (#1530) fixed the native branch suggestion spec; none
+  in this change for the rest.
+- **Owning cases:**
+  - `move_environment > a failed submodule re-link restores the original
+    checkout` (`apps/backend/src/core/environments/move.test.ts`):
+    [0291](../environments-and-containers/0291-environment-move-submodule-aggregate-timeout.md)
+    (resolved).
+  - `restart recovery re-links submodules of an adopted or abandoned copy`
+    (same file):
+    [0248](../environments-and-containers/0248-move-restart-recovery-submodule-timeout.md)
+    (resolved).
+  - Growth/follow-pause hook regression (root group): not a flake
+    (intermediate implementation, replaced in the change).
+  - `selects a native branch suggestion with the keyboard and confirms`
+    (`e2e/AgentLaunchDialog.spec.ts`): not a flake, fixed by `ca85b9ce4`.
+  - `e2e/MonacoRuntime.spec.ts` (desktop):
+    [9865](../web-ui/9865-monaco-runtime-browser-startup.md) (resolved).
+  - Eight desktop phase cases (`e2e/MultiReviewFlow.spec.ts`):
+    [1120](../coordinator-and-multi-review/1120-multireview-flow-parallel-reload-timeouts.md)
+    (resolved).
+  - Nine desktop cases (`e2e/TranscriptArrival.spec.ts`):
+    [0382](../web-ui/0382-component-browser-parallel-load.md) (open).
+- **Reproduced:** no - sweep closure from the recorded evidence.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

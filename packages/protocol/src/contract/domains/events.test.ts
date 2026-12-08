@@ -61,6 +61,24 @@ describe("payload schemas", () => {
     expect(Result.isSuccess(decoded)).toBe(true);
   });
 
+  it("carry an optional record id on a resource change (PL-3), and refuse a non-string one", () => {
+    const base = { resource: "kanban", id: "project-1", revision: 4 };
+    expect(Result.isSuccess(validateEventPayload(resourceChangedEvent, base))).toBe(true);
+    expect(
+      Result.isSuccess(
+        validateEventPayload(resourceChangedEvent, { ...base, recordId: "ticket-1" }),
+      ),
+    ).toBe(true);
+    expect(
+      Result.isSuccess(
+        validateEventPayload(resourceChangedEvent, { ...base, recordId: undefined }),
+      ),
+    ).toBe(true);
+    expect(
+      Result.isFailure(validateEventPayload(resourceChangedEvent, { ...base, recordId: 7 })),
+    ).toBe(true);
+  });
+
   it("refuse a wrong type or a missing routing field", () => {
     expect(
       Result.isFailure(validateEventPayload(resourceChangedEvent, { resource: "kanban", id: "x" })),

@@ -34,3 +34,11 @@
   run did not record it. Not established; nothing was changed. The next step
   is to reproduce it with the whole `focused()` result in the failure message
   before choosing between polling the label and refocusing the window.
+
+## Sweep note (2026-12-08)
+
+Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`: `mise run flaky:stale -- --group previews-annotations-and-gateway`, then the commits after the last observation.
+
+- **Checked:** After the observation the owning spec changed in #2421 (label casing) and #2588 (profile isolation); #2355 recorded this case without changing the picker's focus return. None of them targets this symptom.
+- **Tried:** Not run in this sweep: it is a real-stack Electron case, which needs a disposable `dev:test` profile and many minutes of a shared host per whole-file run, and the sweep spent its runs on the cases it could reproduce at unit and component level (10081, 10123, 1310).
+- **Needed:** the focused element (tag and role) right after Escape in a failing run, to show whether focus returned late or went elsewhere.

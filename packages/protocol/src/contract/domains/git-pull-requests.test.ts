@@ -32,6 +32,7 @@ import {
   PULL_REQUESTS_COMMANDS,
   getGitHubPullRequestCommand,
   getPrMonitorStateCommand,
+  listGitHubPullRequestsCommand,
   mergeEnvironmentPrCommand,
   pullRequestsClient,
   pullRequestsDomain,
@@ -224,6 +225,30 @@ describe("git and pull-requests definitions", () => {
     expect(decodeCommandResult(getGitStatusCommand, { unchanged: true, digest: "d" })._tag).toBe(
       "Success",
     );
+  });
+
+  it("answers both forms of a fingerprinted pull request read (plan item 2005)", () => {
+    const list = { filter: "open", hasMore: false, pullRequests: [], viewer: { login: "v" } };
+    const bare = decodeCommandResult(listGitHubPullRequestsCommand, list);
+    expect(bare._tag).toBe("Success");
+    if (bare._tag === "Success") expect(bare.success as unknown).toEqual(list);
+    for (const answer of [
+      { unchanged: true, fingerprint: "f" },
+      { unchanged: false, fingerprint: "g", value: list },
+    ]) {
+      expect(decodeCommandResult(listGitHubPullRequestsCommand, answer)._tag).toBe("Success");
+    }
+    expect(
+      decodeCommandResult(getGitHubPullRequestCommand, { unchanged: true, fingerprint: "f" })._tag,
+    ).toBe("Success");
+    const args = decodeCommandArgs(getGitHubPullRequestCommand, {
+      owner: "o",
+      repo: "r",
+      number: 1,
+      knownFingerprint: "f",
+    });
+    expect(args._tag).toBe("Success");
+    if (args._tag === "Success") expect(args.success).toHaveProperty("knownFingerprint", "f");
   });
 
   it("describes a GitHub issue field for field", () => {

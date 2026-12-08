@@ -12,6 +12,7 @@ import {
   isStartMultiReviewCustomAddressFindingsInput,
   isStartMultiReviewInput,
   isLaunchMultiReviewActionInput,
+  omitMultiReviewListDetail,
 } from "./multi-review";
 import type { StructuredReviewReport } from "./structured-review";
 
@@ -912,4 +913,60 @@ test("preparation and immutable package references survive strict workflow valid
       reviewPackage: { ...reviewPackage, targetBranch: "other" },
     }),
   ).toBe(false);
+});
+
+describe("multi review list rows", () => {
+  const base = {
+    version: MULTI_REVIEW_WORKFLOW_VERSION,
+    controller: "backend",
+    id: "workflow-list",
+    environmentId: "env-1",
+    projectId: "project-1",
+    targetBranch: "main",
+    reviewers: [
+      {
+        id: "reviewer-1",
+        agent: "claude",
+        model: "opus",
+        status: "completed",
+        report,
+        continuationPrompt: "Continue",
+      },
+    ],
+    addressFindingsModel: { agent: "codex", model: "gpt-5.6" },
+    phase: "ready",
+    consolidatedReport: report,
+    reviewPackagePaths: ["a.ts"],
+    createdAt: new Date(0).toISOString(),
+    updatedAt: new Date(0).toISOString(),
+    backendRevision: 1,
+  };
+
+  test("leaves out evidence and prompts but keeps the reports the guard requires", () => {
+    expect(isMultiReviewWorkflow(base)).toBe(true);
+    const row = omitMultiReviewListDetail(base);
+    expect(isMultiReviewWorkflow(row)).toBe(true);
+    expect("reviewPackagePaths" in row).toBe(false);
+    expect("continuationPrompt" in row.reviewers[0]!).toBe(false);
+    expect(row.reviewers[0]!.report).toBe(report);
+    expect(row.consolidatedReport).toBe(report);
+    // The input is untouched.
+    expect(base.reviewers[0]!.continuationPrompt).toBe("Continue");
+    expect(base.reviewPackagePaths).toEqual(["a.ts"]);
+  });
+
+  test("a paused consolidation with no review package still passes the guard", () => {
+    const paused = {
+      ...base,
+      phase: "paused",
+      pausedFromPhase: "consolidating",
+      pausedStep: "consolidate",
+      consolidatedReport: undefined,
+    };
+    expect(isMultiReviewWorkflow(paused)).toBe(true);
+    const row = omitMultiReviewListDetail(paused);
+    expect(isMultiReviewWorkflow(row)).toBe(true);
+    expect(row.reviewers[0]!.report).toBe(report);
+    expect("reviewPackagePaths" in row).toBe(false);
+  });
 });

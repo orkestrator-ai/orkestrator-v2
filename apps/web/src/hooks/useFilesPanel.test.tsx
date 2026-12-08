@@ -1,6 +1,6 @@
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { act, cleanup } from "@testing-library/react";
+import { act, cleanup, waitFor } from "@testing-library/react";
 import { renderHookInAppCommandScope } from "@/test/render-in-node-scope";
 import { environmentStore, filesPanelStore, projectStore, uiStore } from "@/stores";
 import type { Environment, Project } from "@/types";
@@ -81,8 +81,17 @@ const refreshChangesMock = mock(async (_resourceKey: string): Promise<ChangesRef
   requiredObservationEpoch: 1,
 }));
 
+const revertLocalFileMock = mock(
+  async (_environmentId: string, _filePath: string, _comparisonRef?: string): Promise<void> => {},
+);
+const deleteLocalFileMock = mock(
+  async (_environmentId: string, _path: string): Promise<void> => {},
+);
+
 mock.module("@/lib/backend", () => ({
   ...realBackendSnapshot,
+  revertLocalFile: revertLocalFileMock,
+  deleteLocalFile: deleteLocalFileMock,
   ensureProjectHomeEnvironment: ensureProjectHomeEnvironmentMock,
   copyExternalFile: copyExternalFileMock,
   importExternalEntry: importExternalEntryMock,
@@ -187,6 +196,7 @@ beforeEach(() => {
     activeTab: "all-files",
     changes: [],
     fileTree: [],
+    optimisticRemovals: [],
   });
 });
 
@@ -612,6 +622,99 @@ describe("useFilesPanel external folder copies", () => {
   });
 });
 
+describe("useFilesPanel optimistic revert and delete (ui-performance 2006, FB-10c)", () => {
+  function removedNow() {
+    return filesPanelTestState().optimisticRemovals.map((removal) => ({
+      paths: removal.paths,
+      fromTree: removal.fromTree,
+    }));
+  }
+
+  test("a reverted row is hidden before the revert resolves and returns if it fails", async () => {
+    let rejectRevert!: (error: Error) => void;
+    const reverting = new Promise<void>((_resolve, reject) => (rejectRevert = reject));
+    revertLocalFileMock.mockImplementationOnce(() => reverting);
+    const { result } = renderHookInAppCommandScope(() => useFilesPanel());
+    let revert!: Promise<void>;
+    act(() => {
+      revert = result.current.revertFile("src/app.ts");
+    });
+    expect(removedNow()).toEqual([{ paths: ["src/app.ts"], fromTree: false }]);
+    await act(async () => {
+      rejectRevert(new Error("index locked"));
+      await revert.catch(() => undefined);
+    });
+    expect(removedNow()).toEqual([]);
+    expect(mockToastError).toHaveBeenCalledWith("Failed to revert file", {
+      description: "index locked",
+    });
+  });
+
+  test.each([false, true])(
+    "keeps a reverted row hidden through stale scans (switch away: %s)",
+    async (switchAway) => {
+      const projections = appCommandStore(changeProjectionStore).getState();
+      projections.applyProjection(environmentProjectionFixture("environment-1"));
+      let finish!: (result: ChangesRefreshResult) => void;
+      refreshChangesMock.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+      const { result } = renderHookInAppCommandScope(() => useFilesPanel());
+      let finishRevert!: () => void;
+      revertLocalFileMock.mockImplementationOnce(
+        () => new Promise((resolve) => (finishRevert = resolve)),
+      );
+      let reverting!: Promise<void>;
+      act(() => {
+        reverting = result.current.revertFile("src/a.ts");
+      });
+      await waitFor(() => expect(revertLocalFileMock).toHaveBeenCalled());
+      if (switchAway) act(() => appCommandStore(uiStore).setState({ selectedEnvironmentId: null }));
+      await act(async () => {
+        finishRevert();
+        await reverting;
+      });
+      act(() =>
+        projections.applyProjection(
+          environmentProjectionFixture("environment-1", {
+            revision: 2,
+            observationState: "stale",
+          }),
+        ),
+      );
+      expect(removedNow()).toEqual([{ paths: ["src/a.ts"], fromTree: false }]);
+      await act(async () =>
+        finish({
+          kind: "settled",
+          token: "post-revert",
+          requiredObservationEpoch: 3,
+          projection: environmentProjectionFixture("environment-1", {
+            revision: 3,
+            filePage: null,
+          }),
+        }),
+      );
+      expect(removedNow()).toEqual([]);
+    },
+  );
+
+  test("a deleted row leaves the tree and changes at once and is released once refreshed", async () => {
+    let resolveDelete!: () => void;
+    const deleting = new Promise<void>((resolve) => (resolveDelete = resolve));
+    deleteLocalFileMock.mockImplementationOnce(() => deleting);
+    const { result } = renderHookInAppCommandScope(() => useFilesPanel());
+    let removal!: Promise<void>;
+    act(() => {
+      removal = result.current.deleteFile("docs/old.md");
+    });
+    expect(removedNow()).toEqual([{ paths: ["docs/old.md"], fromTree: true }]);
+    await act(async () => {
+      resolveDelete();
+      await removal;
+    });
+    expect(removedNow()).toEqual([]);
+    expect(deleteLocalFileMock).toHaveBeenCalledWith("environment-1", "docs/old.md");
+  });
+});
+
 describe("useFilesPanel on the project root", () => {
   beforeEach(() => {
     appCommandStore(projectStore).setState({
@@ -1019,6 +1122,114 @@ describe("useFilesPanel truncated folders", () => {
     renderHookInAppCommandScope(() => useFilesPanel());
     await settle();
     expect(getLocalFileSubtreeMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("useFilesPanel expanded-only tree reads (PL-6c)", () => {
+  const unloaded = (name: string, path: string): realBackend.FileNode => ({
+    name,
+    path,
+    isDirectory: true,
+    children: [],
+    truncated: true,
+  });
+  const treeOptions = () =>
+    (getLocalFileTreeSnapshotMock.mock.calls.at(-1) as unknown[] | undefined)?.[2] as
+      realBackend.FileTreeReadOptions | undefined;
+
+  async function settle() {
+    for (let tick = 0; tick < 5; tick += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+  }
+
+  beforeEach(() => {
+    getLocalFileSubtreeMock.mockClear();
+    // What the backend answers for `expandedPaths: ["skills"]`: the root and
+    // `skills`' entries, its own directories unloaded.
+    getLocalFileTreeSnapshotMock.mockImplementation(async () => ({
+      unchanged: false,
+      digest: "expanded-skills",
+      value: [
+        {
+          name: "skills",
+          path: "skills",
+          isDirectory: true,
+          children: [unloaded("lib", "skills/lib"), unloaded("release", "skills/release")],
+        },
+        unloaded("docs", "docs"),
+      ] as never[],
+    }));
+    setFilesPanelTestState({
+      isOpen: true,
+      activeTab: "all-files",
+      // `other/x` sits under a collapsed folder, so it cannot be shown.
+      expandedFolders: ["skills", "other/x"],
+      fileSubtreeKey: "",
+      fileSubtrees: {},
+      loadingFolders: [],
+      failedFolders: [],
+    });
+  });
+
+  afterEach(() => {
+    getLocalFileTreeSnapshotMock.mockImplementation(async () => ({
+      unchanged: false,
+      digest: "tree",
+      value: [],
+    }));
+  });
+
+  test("the tree read sends only the expanded folders that can be shown", async () => {
+    installFakeReadCoordinator();
+    renderHookInAppCommandScope(() => useFilesPanel());
+    await settle();
+    expect(treeOptions()?.expandedPaths).toEqual(["skills"]);
+    // Everything shown came with the tree: no folder is read.
+    expect(getLocalFileSubtreeMock).not.toHaveBeenCalled();
+  });
+
+  test("expanding an unloaded folder reads just that folder, once", async () => {
+    const { clock } = installFakeReadCoordinator();
+    renderHookInAppCommandScope(() => useFilesPanel());
+    await settle();
+
+    act(() => appCommandStore(filesPanelStore).getState().setFolderExpanded("skills/lib", true));
+    await settle();
+    expect(getLocalFileSubtreeMock.mock.calls).toEqual([["/worktree", "skills/lib"]]);
+
+    // The next tree read carries the folder, so its loaded subtree is not
+    // read again when the new tree lands.
+    getLocalFileTreeSnapshotMock.mockImplementation(async () => ({
+      unchanged: false,
+      digest: "expanded-skills-lib",
+      value: [
+        {
+          name: "skills",
+          path: "skills",
+          isDirectory: true,
+          children: [
+            {
+              name: "lib",
+              path: "skills/lib",
+              isDirectory: true,
+              children: [{ name: "SKILL.md", path: "skills/lib/SKILL.md", isDirectory: false }],
+            },
+            unloaded("release", "skills/release"),
+          ],
+        },
+        unloaded("docs", "docs"),
+      ] as never[],
+    }));
+    await act(() => clock.advance(5_000));
+    await settle();
+    expect(treeOptions()?.expandedPaths).toEqual(["skills", "skills/lib"]);
+    expect(appCommandStore(filesPanelStore).getState().fileTree[0]?.children?.[0]?.truncated).toBe(
+      undefined,
+    );
+    expect(getLocalFileSubtreeMock).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -1,7 +1,7 @@
 # Environment-list UI main merge validation
 
 - **ID:** 0790
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-24
 - **Merge parents:** `7ae35091dd4016fe6ad4a6a092355c7eb6f87673` and `50bcccdae07e0668bf16ef82695e64c6fe2cd236`.
 - **Common ancestor:** `75a96ec9de97c6e1edf759652dcb3c0dd20ca2bb`.
@@ -63,3 +63,55 @@ The flake-registry integrity test passed after adding this record (`merge-flake-
 ## Triage 2026-10-25
 
 Stays open. Mermaid (0512), terminal history (0213), browser owners (0342, 0517, 0153, 0174, 0237) and gateway failures (0224, 0494) are tracked; native branch selection is the deterministic failure in [0493](0493-component-browser-aggregate-timeout-cluster.md). Next step: add a web-ui owner case for `apps/web/src/components/federation/RemoteWorkspaceRegion.test.tsx` (five `postMessage` calls instead of zero at line 819; owner passed alone in 2.7 s), and an Electron case for `workspace-realm-electron.spec.ts:409` (Agent information never focused; reproduces alone, so likely not a flake). Then mark this record resolved.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: covered by
+owning-group cases.
+
+- **Root cause:** each intermittent failure is a flake already tracked by its
+  owning case. The native branch-suggestion failure and the Electron realm
+  focus failure reproduced alone, and the trace-size teardown refusal is a
+  sanitizer bound; none of those is a flake.
+- **Fix:** none in this change.
+- **Owning cases:**
+  - Grouping delivery (`apps/web/src/components/federation/RemoteWorkspaceRegion.test.tsx`):
+    [1531](../web-ui/1531-remote-workspace-grouping-postmessage-count.md)
+    (resolved).
+  - External watchdog deadline (`apps/backend/src/core/transcript-artifacts/mermaid-render.test.ts`):
+    [9858](../design-canvas-and-artifacts/9858-mermaid-watchdog-elapsed-under-load.md)
+    (resolved).
+  - Chunk/page normalization and its null-cursor follow-on
+    (`apps/backend/src/core/terminal-history.test.ts`):
+    [0213](../backend-services-and-tooling/0213-terminal-history-aggregate-timeout.md)
+    (resolved).
+  - Mobile pane-tree `moveBefore` (`e2e/PaneBreakpoint.spec.ts`):
+    [0342](../web-ui/0342-pane-breakpoint-terminal-startup.md) (resolved).
+  - Mobile touch history (`e2e/TerminalCornerToolbar.spec.ts`):
+    [0237](../web-ui/0237-terminal-toolbar-reload-duplicate-ready.md) (open).
+  - Desktop canvas journey (`e2e/DesignCanvas.spec.ts`):
+    [0174](../design-canvas-and-artifacts/0174-design-canvas-parallel-browser-timeout.md)
+    (resolved).
+  - Desktop editor startup (`e2e/MonacoRuntime.spec.ts`):
+    [9865](../web-ui/9865-monaco-runtime-browser-startup.md) (resolved).
+  - Desktop small-wheel release (`e2e/VirtuosoFollow.spec.ts`):
+    [0153](../native-agents-and-transcripts/0153-virtuoso-follow-parallel-scroll-release.md)
+    (open).
+  - Native branch suggestions (`e2e/AgentLaunchDialog.spec.ts`): not a flake
+    (failed alone; the 2026-10-25 triage records it as deterministic).
+  - Narrow Repository settings click (`e2e/agent-testing/browser-gateway.spec.ts`):
+    [0224](../previews-annotations-and-gateway/0224-host-picker-narrow-tools-popover.md)
+    (resolved).
+  - Missing `build` folder after reload (`e2e/agent-testing/browser-gateway.spec.ts`):
+    [0494](../previews-annotations-and-gateway/0494-gateway-picker-diff-and-fixture-visibility.md)
+    (open).
+  - Gateway teardown trace above 16 MiB: not a flake (artifact sanitizer
+    size bound, not a test assertion).
+  - Agent information focus (`e2e/agent-testing/workspace-realm-electron.spec.ts:409`):
+    [0840](../electron-and-desktop/0840-workspace-realm-panel-dom-focus.md)
+    (resolved); it also reproduced alone, so this run's failure is not a
+    flake.
+- **Reproduced:** no - sweep closure from the recorded evidence.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

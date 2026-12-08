@@ -88,6 +88,8 @@ const PROFILE_FLAGS = new Set([
   "--no-host-seed",
   "--host-seed",
   "--use-dev-worktree-folder",
+  // A measurement of a bundled renderer (`timing:interactions --production-renderer`).
+  "--production-renderer",
 ]);
 /**
  * Keeps `dev:test`'s copy from the host installation for a credential-free

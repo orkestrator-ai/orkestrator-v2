@@ -289,3 +289,67 @@ The aggregate report is in
 `/var/folders/hc/8ntcxqnj4916wj9cxy6vx16c0000gn/T/orkestrator-test-run.GmSFXR/browser-tests.log.gz`.
 The owner passed without changes to the pane fixture, assertions, skips or
 timeouts. The cause of the intermittent anchor shift remains undetermined.
+
+## Startup shape review recurrence, 2026-12-08
+
+On reviewed head `06f233aa89c4b769a49a35f9472601419a94ecb0`, with base
+`10972e28d61df472c36c53f99c3c8d2dd28a90bc`, the eight-worker preparation
+command `mise run test:logged -- --name browser -- mise run test:browser`
+reported 2,082 passed, 2 flaky, 2 failed and 166 skipped (19.9 minutes).
+The mobile test `split panes keep terminal output, scroll positions and the
+draft across the breakpoint (pane tree, moveBefore)` at
+`e2e/PaneBreakpoint.spec.ts:103` expected `Transcript message 36.` and
+received `Transcript message 35.` at line 145. It passed on its automatic
+retry. The preserved diagnostic is
+`validation-06.stderr.txt` in review package `review-validation-6ed21dff-ba7e-43c7-9813-a768ec012d45`.
+
+The complete owning file passed (exit 0, 36.9 s) with one worker:
+
+```sh
+ORKESTRATOR_E2E_PORT=56429 mise run test:logged -- --name startup-pane-owner -- bunx playwright test --config e2e/playwright.config.ts e2e/PaneBreakpoint.spec.ts --workers=1 --output output/playwright/startup-pane-owner-final
+```
+
+`mise run flaky:recurrence -- 0351 --base 10972e28d61df472c36c53f99c3c8d2dd28a90bc --registry-ref origin/main`
+reported the case open. The transcript anchor mismatch recurred. Its cause
+remains unconfirmed. The owning spec and fixture kept their existing assertions.
+
+## Recurrence — 2026-12-08
+
+Review of `bc43ee4cb` on base `922113751a` observed this on 2026-12-08.
+The recorded command was `cd '.' && mise run test:logged -- --name browser -- mise run test:browser`
+with eight Playwright workers. The component suite reported 1,295 passed, 12
+flaky, 10 failed, 139 skipped and 786 not run when the command hit its group
+deadline. The automatic Playwright retry passed. The review package
+`review-validation-c913780b-cf05-4f5c-8918-0a84f28ed906`, `validation-06.stderr.txt`, contains
+the original failure and retry. No separate owning-file rerun was recorded.
+
+The mobile case `split panes keep terminal output, scroll positions and the draft across the breakpoint (in the app shell, appendChild fallback)` (`e2e/PaneBreakpoint.spec.ts:103`) observed transcript message 35 in place of 36 at the breakpoint (6.1 s total).
+
+The recurrence check against `922113751a` and `origin/main` reported this case open.
+
+## Investigation (2026-12-08)
+
+Checked on base `922113751`. Since the 2026-11-19 observation, the only change
+to the owner or its fixture is `0c0b50427`, which dropped the fixture's
+`get_native_agent_sync_capabilities` answer when that capability probe was
+retired; it does not touch scrolling or the breakpoint move. The static
+fixture build (`ab25de23e`, 2026-11-23) makes the page lighter but does not
+change how the transcript keeps its place. No fix for the anchor shift is on
+main.
+
+The shifted read is a single, unpolled `firstVisibleMessage` straight after
+the viewport crosses the breakpoint (`e2e/PaneBreakpoint.spec.ts`,
+`expectAgentPaneKept`); it takes the first item whose bottom is more than 1 px
+below the scroller's top, so a restored offset a few pixels short, or an item
+above that reflowed taller at the new width before the transcript
+re-anchored, reads as the previous message. Which of these happens is not
+established, and polling the read would hide a visible one-row jump, so the
+assertion was left as it is.
+
+- `mise run test:logged -- --name flaky-0351-contention -- bun scripts/test-under-contention.ts --core 10 --burners 3 -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=1 --retries=0 --output output/playwright/flaky-0351 e2e/PaneBreakpoint.spec.ts --project mobile-chromium --grep "split panes keep" --repeat-each=5`
+  passed (exit 0, 303.3 s, 20 cases: the four mobile variants five times).
+
+Not reproduced; cause not established. Stays `open`. Needed: a failing trace
+that records the scroller's `scrollTop` and the first item's offset just
+before and after the crossing, to tell an offset restored short from a
+re-anchor that lands a frame late.

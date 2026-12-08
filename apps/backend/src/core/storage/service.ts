@@ -1634,6 +1634,12 @@ export class StorageService {
     return this.repos.buildPipelines.listBuildPipelines(projectId);
   }
 
+  listBuildPipelineSummaries(
+    projectId: string,
+  ): Promise<Array<{ record: PersistedBuildPipeline; detailFingerprint: string | null }>> {
+    return this.repos.buildPipelines.listBuildPipelineSummaries(projectId);
+  }
+
   listAllBuildPipelines(): Promise<PersistedBuildPipeline[]> {
     return this.repos.buildPipelines.listAllBuildPipelines();
   }

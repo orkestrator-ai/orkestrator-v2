@@ -30,3 +30,11 @@
 ## Triage note (2026-11-15)
 
 Not changed. Recorded failure: a stray character in a pasted value (a real clipboard/focus interaction on a shared desktop), not a budget. Electron specs and their configs were not run or edited in this pass (shared with other groups, and unverifiable here); no spec-local explicit signal could be justified without a live reproduction. Stays `open`.
+
+## Sweep note (2026-12-08)
+
+Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`: `mise run flaky:stale -- --group previews-annotations-and-gateway`, then the commits after the last observation.
+
+- **Checked:** The owning spec changed in four commits after the last observation (#2588 profile isolation, #2421 label casing, #2355 two mbp3 failures that recorded 9807, #2319 legacy retirement); none of them targets this symptom.
+- **Tried:** Not run in this sweep: it is a real-stack Electron case, which needs a disposable `dev:test` profile and many minutes of a shared host per whole-file run, and the sweep spent its runs on the cases it could reproduce at unit and component level (10081, 10123, 1310).
+- **Needed:** a recurrence on a host where the Electron window is not on the user's shared desktop (headless or a disposable display), which would rule a stray real keystroke in or out.

@@ -559,6 +559,7 @@ export class GatewayAuth {
       capabilities[BACKEND_CAPABILITIES.nodeMailAttachments] = 1;
       capabilities[BACKEND_CAPABILITIES.nodeMailReturn] = 1;
       capabilities[BACKEND_CAPABILITIES.ticketSync] = 1;
+      capabilities[BACKEND_CAPABILITIES.nodeFileSync] = 1;
     }
     const hello: BackendHello = {
       schemaVersion: BACKEND_HELLO_SCHEMA_VERSION,

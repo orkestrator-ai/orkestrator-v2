@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:87580d8fded7fcec01e01e0e85506a4222f16794d7f33027cbb3c1893df7f372",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "filter": {
+          "enum": ["open", "mine", "review-requested", "closed"],
+          "type": "string"
+        },
+        "knownFingerprint": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "query": {}
+      },
+      "required": ["filter", "projectId"],
+      "type": "object"
+    }
+  }
+}

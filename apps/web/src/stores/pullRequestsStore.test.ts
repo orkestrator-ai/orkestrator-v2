@@ -23,6 +23,7 @@ import {
 } from "../../../../tests/helpers/controlled-timeout";
 import type { GitHubPullRequestFilePatch } from "@orkestrator/protocol/github-pull-requests";
 import {
+  MAX_CACHED_PULL_REQUESTS,
   MAX_CACHED_FILE_PATCHES,
   MAX_CACHED_FILE_PATCH_ROWS,
   PULL_REQUEST_DETAIL_POLL_MS,
@@ -79,6 +80,7 @@ describe("pullRequestsStore reads", () => {
       owner: "acme",
       repo: "widget",
       number: 42,
+      knownFingerprint: "",
     });
   });
 
@@ -110,9 +112,111 @@ describe("pullRequestsStore reads", () => {
     });
     await appCommandStore(pullRequestsStore).getState().loadList("p1", "mine", " bug ");
     expect(callsFor("list_github_pull_requests")).toEqual([
-      { projectId: "p1", filter: "mine", query: "bug" },
+      { projectId: "p1", filter: "mine", query: "bug", knownFingerprint: "" },
     ]);
     expect(appCommandStore(pullRequestsStore).getState().lists.has("p1:mine:bug")).toBe(true);
+  });
+});
+
+describe("pullRequestsStore fingerprinted reads (plan item 2005)", () => {
+  /** A backend that fingerprints: `fp-<n>` for the nth version of the body. */
+  function fingerprintingBackend(command: string, body: () => unknown, version = () => 1) {
+    return installBackend({
+      [command]: (args) => {
+        const fingerprint = `fp-${version()}`;
+        return args.knownFingerprint === fingerprint
+          ? { unchanged: true, fingerprint }
+          : { unchanged: false, fingerprint, value: body() };
+      },
+    });
+  }
+
+  test("a detail poll with a current fingerprint keeps the state object", async () => {
+    fingerprintingBackend("get_github_pull_request", () => makeDetail());
+    const store = appCommandStore(pullRequestsStore);
+    await store.getState().loadDetail(prRef);
+    const before = store.getState();
+    expect(before.details.get(key)?.title).toBe("feat: add usage history tab");
+
+    await store.getState().loadDetail(prRef, { background: true });
+
+    expect(callsFor("get_github_pull_request").at(-1)).toMatchObject({ knownFingerprint: "fp-1" });
+    expect(store.getState()).toBe(before);
+  });
+
+  test("an unchanged poll restores a detail evicted in flight", async () => {
+    const pending = deferred<{ unchanged: true; fingerprint: string }>();
+    installBackend({
+      get_github_pull_request: (args) =>
+        args.knownFingerprint
+          ? pending.promise
+          : { unchanged: false, fingerprint: "fp", value: makeDetail() },
+    });
+    const store = appCommandStore(pullRequestsStore);
+    await store.getState().loadDetail(prRef);
+    const detail = store.getState().details.get(key);
+    const poll = store.getState().loadDetail(prRef, { background: true });
+    for (let i = 1; i <= MAX_CACHED_PULL_REQUESTS; i += 1) {
+      await store.getState().loadDetail({ ...prRef, number: prRef.number + i });
+    }
+    expect(store.getState().details.has(key)).toBe(false);
+    pending.resolve({ unchanged: true, fingerprint: "fp" });
+    await poll;
+    expect(store.getState().details.get(key)).toBe(detail);
+  });
+
+  test("a list poll with a current fingerprint keeps the state object", async () => {
+    const list = () => ({
+      repository: { owner: "acme", repo: "widget", fullName: "acme/widget", htmlUrl: "" },
+      viewer: { login: "ada" },
+      filter: "open",
+      pullRequests: [],
+      hasMore: false,
+    });
+    fingerprintingBackend("list_github_pull_requests", list);
+    const store = appCommandStore(pullRequestsStore);
+    await store.getState().loadList("p1", "open");
+    const before = store.getState();
+
+    await store.getState().loadList("p1", "open", "", { background: true });
+
+    expect(callsFor("list_github_pull_requests").map((args) => args.knownFingerprint)).toEqual([
+      "",
+      "fp-1",
+    ]);
+    expect(store.getState()).toBe(before);
+  });
+
+  test("a changed fingerprint stores the new body; a foreground unchanged read keeps the entry", async () => {
+    let version = 1;
+    fingerprintingBackend(
+      "get_github_pull_request",
+      () => makeDetail({ title: `v${version}` }),
+      () => version,
+    );
+    const store = appCommandStore(pullRequestsStore);
+    await store.getState().loadDetail(prRef);
+    version = 2;
+    await store.getState().loadDetail(prRef, { background: true });
+    const entry = store.getState().details.get(key);
+    expect(entry?.title).toBe("v2");
+
+    await store.getState().loadDetail(prRef);
+    expect(callsFor("get_github_pull_request").at(-1)).toMatchObject({ knownFingerprint: "fp-2" });
+    expect(store.getState().details.get(key)).toBe(entry);
+    expect(store.getState().loading.has(resourceKey("detail", key))).toBe(false);
+  });
+
+  test("a backend without fingerprints answers the bare record, read in full each time", async () => {
+    installBackend({ get_github_pull_request: () => makeDetail() });
+    const store = appCommandStore(pullRequestsStore);
+    await store.getState().loadDetail(prRef);
+    await store.getState().loadDetail(prRef, { background: true });
+    expect(callsFor("get_github_pull_request").map((args) => args.knownFingerprint)).toEqual([
+      "",
+      "",
+    ]);
+    expect(store.getState().details.get(key)?.title).toBe("feat: add usage history tab");
   });
 });
 
@@ -310,6 +414,136 @@ describe("pullRequestsStore mutations", () => {
     expect(
       appCommandStore(pullRequestsStore).getState().files.get(key)?.files[0]?.viewedState,
     ).toBe("unviewed");
+  });
+
+  test("a label toggle renders before GitHub answers and rolls back on failure (FB-10b)", async () => {
+    const store = appCommandStore(pullRequestsStore);
+    store.setState({ details: new Map([[key, makeDetail()]]) });
+    const pending = deferred<never>();
+    installBackend({
+      change_github_pull_request_label: () => pending.promise,
+      get_github_pull_request: () => makeDetail(),
+    });
+
+    const write = store
+      .getState()
+      .changeLabel(prRef, "bug", true, { name: "bug", color: "d73a4a" });
+    expect(
+      store
+        .getState()
+        .details.get(key)
+        ?.labels.map((label) => label.name),
+    ).toEqual(["enhancement", "bug"]);
+    expect(store.getState().details.get(key)?.labels[1]?.color).toBe("d73a4a");
+    pending.reject(new Error("denied"));
+    await expect(write).rejects.toThrow("denied");
+    expect(
+      store
+        .getState()
+        .details.get(key)
+        ?.labels.map((label) => label.name),
+    ).toEqual(["enhancement"]);
+  });
+
+  test("removing a label shows at once and keeps GitHub's answer", async () => {
+    const store = appCommandStore(pullRequestsStore);
+    store.setState({ details: new Map([[key, makeDetail()]]) });
+    const pending = deferred<{ name: string; color: string }[]>();
+    installBackend({
+      change_github_pull_request_label: () => pending.promise,
+      get_github_pull_request: () => makeDetail({ labels: [] }),
+    });
+    const write = store.getState().changeLabel(prRef, "enhancement", false);
+    expect(store.getState().details.get(key)?.labels).toEqual([]);
+    pending.resolve([]);
+    await write;
+    expect(store.getState().details.get(key)?.labels).toEqual([]);
+  });
+
+  test("a reviewer toggle renders before GitHub answers and rolls back on failure (FB-10b)", async () => {
+    const store = appCommandStore(pullRequestsStore);
+    store.setState({ details: new Map([[key, makeDetail()]]) });
+    const pending = deferred<never>();
+    installBackend({
+      set_github_pull_request_reviewers: () => pending.promise,
+      get_github_pull_request: () => makeDetail(),
+    });
+
+    const write = store
+      .getState()
+      .setReviewers(prRef, { add: ["ada"], remove: ["linus"] }, [
+        { login: "ada", avatarUrl: "https://avatars/ada" },
+      ]);
+    const shown = store.getState().details.get(key)?.reviewers;
+    expect(shown?.map((reviewer) => [reviewer.login, reviewer.requested])).toEqual([
+      ["grace", false],
+      ["ada", true],
+    ]);
+    expect(shown?.[1]?.avatarUrl).toBe("https://avatars/ada");
+    // Another person's toggle is not refused while this one is in flight.
+    expect(store.getState().mutations.size).toBe(2);
+
+    pending.reject(new Error("denied"));
+    await expect(write).rejects.toThrow("denied");
+    expect(store.getState().details.get(key)?.reviewers).toEqual(makeDetail().reviewers);
+  });
+
+  test("label replies and a detail poll preserve a second pending label", async () => {
+    const store = appCommandStore(pullRequestsStore);
+    const baseline = makeDetail();
+    const first = deferred<typeof baseline.labels>();
+    const second = deferred<typeof baseline.labels>();
+    const bug = { name: "bug", color: "ff0000" };
+    store.setState({ details: new Map([[key, baseline]]) });
+    installBackend({
+      change_github_pull_request_label: (args) =>
+        args.name === "bug" ? first.promise : second.promise,
+      get_github_pull_request: () => baseline,
+    });
+    const writeBug = store.getState().changeLabel(prRef, "bug", true, bug);
+    const writeDocs = store.getState().changeLabel(prRef, "docs", true);
+    const names = () =>
+      store
+        .getState()
+        .details.get(key)
+        ?.labels.map(({ name }) => name);
+    await store.getState().loadDetail(prRef, { background: true });
+    expect(names()).toEqual(["enhancement", "bug", "docs"]);
+    first.resolve([...baseline.labels, bug]);
+    await writeBug;
+    expect(names()).toEqual(["enhancement", "bug", "docs"]);
+    second.reject(new Error("denied"));
+    await expect(writeDocs).rejects.toThrow("denied");
+    expect(names()).toEqual(["enhancement", "bug"]);
+  });
+
+  test("reviewer replies arriving in reverse order only change their own entries", async () => {
+    const store = appCommandStore(pullRequestsStore);
+    const baseline = makeDetail();
+    const older = deferred<typeof baseline>();
+    const newer = deferred<typeof baseline>();
+    const ada = { kind: "user", login: "ada", requested: true } as const;
+    const alan = { kind: "user", login: "alan", requested: true } as const;
+    store.setState({ details: new Map([[key, baseline]]) });
+    let requests = 0;
+    installBackend({
+      set_github_pull_request_reviewers: () => (++requests === 1 ? older.promise : newer.promise),
+      get_github_pull_request: () => baseline,
+    });
+    const writeAda = store.getState().setReviewers(prRef, { add: ["ada"], remove: [] }, []);
+    const writeAlan = store.getState().setReviewers(prRef, { add: ["alan"], remove: [] }, []);
+    const names = () =>
+      store
+        .getState()
+        .details.get(key)
+        ?.reviewers.map(({ login }) => login);
+    await store.getState().loadDetail(prRef, { background: true });
+    expect(names()).toEqual([...baseline.reviewers.map(({ login }) => login), "ada", "alan"]);
+    newer.resolve(makeDetail({ reviewers: [...baseline.reviewers, ada, alan] }));
+    await writeAlan;
+    older.resolve(makeDetail({ reviewers: [...baseline.reviewers, ada] }));
+    await writeAda;
+    expect(names()).toEqual([...baseline.reviewers.map(({ login }) => login), "alan", "ada"]);
   });
 
   test("updateState stores the returned detail and re-fetches a loaded timeline", async () => {

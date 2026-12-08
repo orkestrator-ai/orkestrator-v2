@@ -29,7 +29,27 @@ function workflowReadsApi(scope: NodeScope) {
   });
 }
 
-function snapshot(entry: PersistedWorkflowRecord<unknown>): MultiReviewWorkflow | null {
+/**
+ * Renderer-only marker on a stored workflow installed from a list row without
+ * its detail (`omitDetail`). The review tab reads the workflow whole whenever
+ * it is shown, and that point read never names the revision of such a record.
+ */
+interface DetailOmittedMarker {
+  detailOmitted?: true;
+}
+
+/** Whether `workflow` is a list row stored without its detail. */
+export function isMultiReviewWorkflowDetailOmitted(
+  workflow: MultiReviewWorkflow | undefined,
+): boolean {
+  return (
+    (workflow as (MultiReviewWorkflow & DetailOmittedMarker) | undefined)?.detailOmitted === true
+  );
+}
+
+function snapshot(
+  entry: PersistedWorkflowRecord<unknown> & DetailOmittedMarker,
+): MultiReviewWorkflow | null {
   const workflow = entry.snapshot;
   if (
     !isMultiReviewWorkflow(workflow) ||
@@ -37,7 +57,11 @@ function snapshot(entry: PersistedWorkflowRecord<unknown>): MultiReviewWorkflow 
     workflow.environmentId !== entry.environmentId
   )
     return null;
-  return { ...workflow, backendRevision: entry.revision };
+  return {
+    ...workflow,
+    backendRevision: entry.revision,
+    ...(entry.detailOmitted === true ? { detailOmitted: true } : {}),
+  } as MultiReviewWorkflow;
 }
 
 /** Upper bound on remembered unavailable workflow ids; the oldest is forgotten first. */
@@ -54,11 +78,25 @@ interface MultiReviewPersistenceState {
   readonly unavailableWorkflows: Set<string>;
   /** Point reads in flight, by workflow. */
   readonly workflowReads: Map<string, WorkflowRead>;
+  /**
+   * Environments whose workflow list this scope has read (settled) or is
+   * reading (pending), least recently read first. A failed read removes its
+   * entry. Once a list has landed, change events and the resync pass keep the
+   * store current, so pane-layout hydration need not read it again.
+   */
+  readonly environmentLists: Map<string, Promise<void>>;
 }
+
+/** Upper bound on remembered environment list reads; the oldest is forgotten first. */
+export const MAX_REMEMBERED_MULTI_REVIEW_LISTS = 1024;
 
 const persistenceState = defineScopedSlot<MultiReviewPersistenceState>(
   "multi-review-persistence",
-  () => ({ unavailableWorkflows: new Set(), workflowReads: new Map() }),
+  () => ({
+    unavailableWorkflows: new Set(),
+    workflowReads: new Map(),
+    environmentLists: new Map(),
+  }),
 );
 
 function markUnavailable(unavailableWorkflows: Set<string>, workflowId: string): void {
@@ -84,6 +122,47 @@ export function resetMultiReviewPersistenceForTests(scope: NodeScope = appComman
   const state = persistenceState(scope);
   state.unavailableWorkflows.clear();
   state.workflowReads.clear();
+  state.environmentLists.clear();
+}
+
+/**
+ * Records one read of an environment's workflow list (boot hydration's batch
+ * or a direct list read), so pane-layout hydration can reuse it.
+ */
+export function trackMultiReviewEnvironmentList(
+  environmentId: string,
+  read: Promise<unknown>,
+  scope: NodeScope = appCommandScope(),
+): void {
+  const { environmentLists } = persistenceState(scope);
+  const settled = read.then(() => undefined);
+  environmentLists.delete(environmentId);
+  environmentLists.set(environmentId, settled);
+  while (environmentLists.size > MAX_REMEMBERED_MULTI_REVIEW_LISTS) {
+    const oldest = environmentLists.keys().next().value;
+    if (oldest === undefined) break;
+    environmentLists.delete(oldest);
+  }
+  settled.catch(() => {
+    if (environmentLists.get(environmentId) === settled) environmentLists.delete(environmentId);
+  });
+}
+
+/**
+ * Settles once `scope`'s store holds the environment's workflows: at once
+ * when a list read already landed (boot hydration covers every environment),
+ * after the read in flight when one is, and otherwise (or when that read
+ * fails) after a list read of its own. Pane-layout hydration waits on this
+ * rather than reading the list a second time (ui-performance plan item 2004).
+ */
+export function ensureMultiReviewWorkflowsForEnvironment(
+  environmentId: string,
+  scope: NodeScope = appCommandScope(),
+): Promise<void> {
+  const read = () =>
+    hydrateMultiReviewWorkflowsForEnvironment(environmentId, scope).then(() => undefined);
+  const listed = persistenceState(scope).environmentLists.get(environmentId);
+  return listed ? listed.catch(read) : read();
 }
 
 type WorkflowRead = {
@@ -149,8 +228,9 @@ async function hydrateMultiReviewWorkflowOnce(
   const { unavailableWorkflows } = persistenceState(scope);
   const api = workflowReadsApi(scope);
   const held = store.getState().workflows.get(workflowId);
+  // A list row held without its detail is read whole, never as `unchanged`.
   const entry =
-    held === undefined
+    held === undefined || isMultiReviewWorkflowDetailOmitted(held)
       ? await api.getMultiReviewWorkflow(workflowId)
       : await api.getMultiReviewWorkflowConditional(workflowId, held.backendRevision);
   if (entry && "unchanged" in entry) {
@@ -178,8 +258,13 @@ export async function hydrateMultiReviewWorkflowsForEnvironment(
 ): Promise<MultiReviewWorkflow[]> {
   const store = scope.store(multiReviewStore);
   const { unavailableWorkflows } = persistenceState(scope);
-  const entries = await workflowReadsApi(scope).listMultiReviewWorkflows(environmentId);
-  return installEnvironmentWorkflows(store, unavailableWorkflows, environmentId, entries);
+  const read = workflowReadsApi(scope)
+    .listMultiReviewWorkflows(environmentId, { omitDetail: true })
+    .then((entries) =>
+      installEnvironmentWorkflows(store, unavailableWorkflows, environmentId, entries),
+    );
+  trackMultiReviewEnvironmentList(environmentId, read, scope);
+  return read;
 }
 
 /**
@@ -215,11 +300,25 @@ function installEnvironmentWorkflows(
       store.getState().removeWorkflow(id);
     }
   }
+  const installed: MultiReviewWorkflow[] = [];
   for (const workflow of workflows) {
     unavailableWorkflows.delete(workflow.id);
+    const held = store.getState().workflows.get(workflow.id);
+    // A whole record at the same or a newer revision is kept over a list row
+    // without its detail.
+    if (
+      held &&
+      isMultiReviewWorkflowDetailOmitted(workflow) &&
+      !isMultiReviewWorkflowDetailOmitted(held) &&
+      held.backendRevision >= workflow.backendRevision
+    ) {
+      installed.push(held);
+      continue;
+    }
     store.getState().replaceWorkflow(workflow);
+    installed.push(workflow);
   }
-  return workflows;
+  return installed;
 }
 
 /**

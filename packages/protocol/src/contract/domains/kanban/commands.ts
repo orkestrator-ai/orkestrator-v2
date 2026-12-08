@@ -70,6 +70,23 @@ export const getKanbanTasksCommand = defineCommand({
 });
 
 /**
+ * One ticket of a project on this node, in the shape `get_kanban_tasks` rows
+ * have, or `null` when it no longer exists there (deleted, or a ticket of
+ * another project with the same id). The renderer reads it when a `kanban`
+ * change names the ticket (`recordId`), instead of the whole board (PL-3).
+ */
+export const getKanbanTaskCommand = defineCommand({
+  domain: kanbanDomain,
+  name: "get_kanban_task",
+  since: 2,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct({ projectId: Schema.String, taskId: Schema.String }),
+  result: Schema.NullOr(KanbanTaskSchema),
+  critical: [],
+});
+
+/**
  * Creates a ticket. `description` may be left out when `markdown` or
  * `sections` carry the content. `requestId` makes a retry return the first
  * ticket.
@@ -521,6 +538,7 @@ export const postLinearCompletionCommentCommand = defineCommand({
 /** Every `kanban` command. */
 export const KANBAN_COMMANDS = [
   getKanbanTasksCommand,
+  getKanbanTaskCommand,
   addKanbanTaskCommand,
   updateKanbanTaskCommand,
   recordKanbanCriteriaChecksCommand,

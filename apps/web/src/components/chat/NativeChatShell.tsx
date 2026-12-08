@@ -21,6 +21,7 @@ import type { VirtuosoHandle } from "react-virtuoso";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { AlertCircle, ArrowDown, History, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { SessionRefreshShimmer } from "@/components/chat/SessionRefreshShimmer";
 import { AgentPlatformIcon } from "@/components/icons/AgentIcons";
@@ -87,6 +88,12 @@ interface NativeChatShellProps<TMessage extends NativeMessageType> {
    * shell suppresses it while this is set.
    */
   transcriptSettled?: boolean;
+  /**
+   * An established conversation whose transcript has not been read yet. The
+   * empty transcript is a skeleton shaped like messages, not "No messages
+   * yet", so the bottom layout is what the loaded history replaces (LZ-8a).
+   */
+  transcriptLoading?: boolean;
   /**
    * Whether a provider session already existed before the current connect.
    * Connecting is then a refresh, and cached content stays readable behind a
@@ -230,6 +237,7 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
   displayAvailable = false,
   transcriptRefreshing = false,
   transcriptSettled = false,
+  transcriptLoading = false,
   sessionEstablished = true,
   errorMessage,
   desynced = false,
@@ -403,7 +411,8 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
   const dockNoticeKind =
     displayAvailable && connectionState === "error"
       ? "connection"
-      : refreshingTranscript && (composerCentered || !isAtBottom)
+      : // A transcript still loading has no rows to show the refresh on.
+        refreshingTranscript && (composerCentered || transcriptLoading || !isAtBottom)
         ? "refresh"
         : desynced
           ? "desync"
@@ -453,7 +462,9 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
   );
   const emptyState = useMemo(
     () =>
-      !composerCentered ? (
+      transcriptLoading && !composerCentered ? (
+        <TranscriptSkeleton />
+      ) : !composerCentered ? (
         <div className="flex h-full min-h-[200px] flex-col items-center justify-center gap-3 text-muted-foreground">
           <p className="text-sm">
             {emptyStateMessage ?? `No messages yet. Start a conversation with ${agentLabel}!`}
@@ -466,7 +477,7 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
           )}
         </div>
       ) : undefined,
-    [agentLabel, composerCentered, emptyStateMessage, onResumeClick],
+    [agentLabel, composerCentered, emptyStateMessage, onResumeClick, transcriptLoading],
   );
   // An empty `.map()` result has a new identity every render and shows nothing.
   const footerCards = hasTranscriptCards ? transcriptCards : null;
@@ -500,9 +511,12 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
         {/*
             Only while the transcript is the visible surface. The centered
             layout fades it out, and a skeleton animating behind `opacity-0`
-            is work nobody sees.
+            is work nobody sees. While the skeleton stands in for the
+            transcript, it is the indicator.
           */}
-        <SessionRefreshShimmer active={refreshingTranscript && !composerCentered} />
+        <SessionRefreshShimmer
+          active={refreshingTranscript && !composerCentered && !transcriptLoading}
+        />
         {/*
             The dock floats over the transcript, so its full live height must
             be reserved here. That keeps a growing composer — plus any pinned
@@ -542,6 +556,7 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
       measuredDockHeight,
       refreshingTranscript,
       statusLabel,
+      transcriptLoading,
     ],
   );
 
@@ -824,6 +839,34 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
       </NativeComposeDock>
 
       {resumeDialog}
+    </div>
+  );
+}
+
+/**
+ * Rows shaped like a user prompt and two replies, sized like the history.
+ * `bg-muted` is nearly the transcript's own background, so the blocks use the
+ * foreground tint the Kanban skeleton uses.
+ */
+function TranscriptSkeleton() {
+  return (
+    <div
+      role="status"
+      aria-label="Loading conversation"
+      data-testid="native-transcript-skeleton"
+      className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-6"
+    >
+      <Skeleton className="ml-auto h-10 w-2/3 rounded-2xl bg-foreground/10" />
+      <div className="flex flex-col gap-2">
+        <Skeleton className="h-4 w-11/12 bg-foreground/10" />
+        <Skeleton className="h-4 w-10/12 bg-foreground/10" />
+        <Skeleton className="h-4 w-7/12 bg-foreground/10" />
+      </div>
+      <Skeleton className="ml-auto h-10 w-1/2 rounded-2xl bg-foreground/10" />
+      <div className="flex flex-col gap-2">
+        <Skeleton className="h-4 w-full bg-foreground/10" />
+        <Skeleton className="h-4 w-9/12 bg-foreground/10" />
+      </div>
     </div>
   );
 }

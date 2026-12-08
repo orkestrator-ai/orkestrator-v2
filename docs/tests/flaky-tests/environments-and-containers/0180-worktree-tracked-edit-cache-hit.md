@@ -342,3 +342,17 @@ case at 5000.27 ms (3 passed, 1 failed; 10.1 s logged;
 file passed with the same command and `--name backend-worktree-owner-final`
 (2.3 s logged). Reopened: the recurrence is intermittent, but its cause remains
 unconfirmed. No assertion, timeout or skip changed.
+
+## Flaky sweep — 2026-12-08 (stays open)
+
+Base `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; beelink, Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5. The stale report flagged the owner as changed since
+the last observation. Those commits (`d3fb25328`, `81a501415`,
+`08e22d577`) are module moves, so no new fix is on `main`. The 2026-10-20
+fix is in the base. Ten fresh processes of
+`apps/backend/src/core/worktrees/snapshots-git.test.ts` under
+`mise run test:contention -- --burners 6` passed 10 of 10 (110.8 s). The
+2026-10-26 recurrence was not reproduced, and its cause is unknown. The
+regression assertion that the scan leaves the index untouched passed, which
+rules out the index-write cause that was fixed. Needed: on the next
+recurrence, the scan timeline (`DiffScanEvent` hooks), to show which hint made
+the read join a rescan instead of hitting the cache.

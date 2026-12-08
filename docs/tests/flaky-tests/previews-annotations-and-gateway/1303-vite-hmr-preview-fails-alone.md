@@ -1,7 +1,7 @@
 # Vite HMR preview journey fails alone on this host, on origin/main too
 
 - **ID:** 1303
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-28
 - **Test:** `a Vite app keeps HMR updates made while its tab is hidden, unmounted or reloaded`
 - **File:** `e2e/agent-testing/service-preview-electron.spec.ts:1729`
@@ -75,3 +75,66 @@ Not changed. Recorded failure: HMR not applied within 30 s, also failing alone a
 - **Original command:** `ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run test:logged -- --name agent-electron -- mise run test:agent:electron` (one Playwright worker) on this Mac (macOS 27.2, Apple silicon) with the load average between 20 and 30 from other builds. Suite: 76 passed, 3 failed, 11 skipped, 6 did not run, 12.3 min. This test was one of the three failures (the others were a missing-build precondition and `relayed-events-electron.spec.ts:132`, which also fails alone on the base commit).
 - **Rerun alone:** `bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts … service-preview-electron.spec.ts:2243` through `test:logged` passed. Unlike the 2026-11-13 runs, it did not fail alone this time.
 - **Changes:** evidence only.
+
+## Sweep note (2026-12-08)
+
+Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`: `mise run flaky:stale -- --group previews-annotations-and-gateway`, then the commits after the last observation.
+
+- **Checked:** At the sweep's base, the latest recorded recurrence (2026-12-07, base `8c206a56f`) already included every change to the owning spec. The sweep found no later change targeting this symptom.
+- **Tried:** Not run in this sweep: it is a real-stack Electron case, which needs a disposable `dev:test` profile and many minutes of a shared host per whole-file run, and the sweep spent its runs on the cases it could reproduce at unit and component level (10081, 10123, 1310).
+- **Needed:** the HMR socket's frames in a failing run (whether the update message arrived and whether `label.js` was fetched), which 2881's private-origin case could also provide outside Electron.
+
+## UI-performance 2002 Electron run on macOS — 2026-12-08
+
+- **Branch and base:** `ui-performance-startup-c9c40530f180-r1`, base `f30dc91ae`. `mise run flaky:recurrence -- 1303 --base f30dc91ae`: open, record as a recurrence. The branch changes the renderer's startup surface (title-bar status instead of check overlays, a static frame in `index.html`, a permission hand-off from main); it does not touch this spec, the service preview code or HMR.
+- **Original command:** `ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run test:logged -- --name agent-electron -- mise run test:agent:electron` (one Playwright worker) on this Mac (macOS 27.2, Apple silicon) shared with other builds. Suite: 75 passed, 4 failed, 11 skipped, 6 did not run, 10.6 min. The other failures: a missing-build precondition (`local-gateway-transport-electron.spec.ts`, 3 of 3 passed alone once built), `terminal-input-resume-electron.spec.ts` (passed alone), and `relayed-events-electron.spec.ts:132`, which fails alone on clean `origin/main` too (Kanban ticket filed).
+- **Failure:** `HMR v2 not applied in place`.
+- **Rerun alone:** `bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts service-preview-electron.spec.ts -g "keeps HMR updates"` through `test:logged` failed the same way (0 passed, 1 failed, 41.0 s), as on 2026-11-13.
+- **Changes:** evidence only.
+
+## Resolution (2026-12-08)
+
+- **Root cause:** the fixture's Vite never learned of the edit. On macOS
+  Vite's bundled chokidar watches through FSEvents (`fsevents` 2.3.3 is
+  installed), and on this loaded Mac FSEvents delivered events for a fresh
+  temporary directory late or not at all. With no watcher event there is no
+  HMR update for the tunnel to carry, so `#app` kept the old label until the
+  30 s predicate gave up. Linux uses inotify, which is why all seven Xvfb
+  Electron qualification runs since 2026-11-25 passed this test, and why it
+  failed only on loaded macOS hosts, sometimes alone and sometimes not. The
+  preview tunnel and the hidden, unmounted and reloaded tab handling were not
+  involved.
+- **Fix:** `startViteApp` (`e2e/agent-testing/service-preview-electron.spec.ts`)
+  writes `server: { watch: { usePolling: true, interval: 100 } }` into the
+  fixture's `vite.config.mjs`. Every assertion is unchanged: each write must
+  still be applied in place through the tunnel, in the same document, with the
+  accept handler run again, within 30 s.
+- **Reproduced:** yes, outside Electron, on this Mac (macOS 27.2, Apple
+  silicon, Node 22.23.1, Vite 8.3.8, load averages 23 to 37 from other
+  builds). Two probes, kept under the worktree's git-ignored `output/`:
+  - A raw FSEvents probe: `fsevents.watch` on a fresh `mkdtemp` directory
+    holding `src/label.js`, rewrite the file 3 s later, wait 30 s. Three
+    runs: none delivered the modification. One delivered only the
+    directory's creation events, 2.3 s after the watch began; the other two
+    delivered nothing.
+  - An HMR probe with the spec's own fixture: copy `test-fixtures/preview-vite`
+    to a fresh `mkdtemp` directory, write a `vite.config.mjs` like the spec's
+    (plus a plugin logging `server.watcher` events and `hotUpdate`), start
+    `node apps/web/node_modules/vite/bin/vite.js --host 127.0.0.1 --port <p> --strictPort`
+    in it, load the page in Playwright's headless Chromium, then write
+    `label.js` as v2, v3 and v4 like the spec, each waited on for 30 s. Without
+    polling, 7 runs (first write 0.1, 3 or 8 s after the page loaded): 6
+    failed with `#app` still on the previous label and no watcher event logged
+    for the write (five at v2, one at v3 after v2 had taken 6.8 s). The one
+    that applied all three took 6.3 s, 0.9 s and 3.6 s.
+- **Stress:** the same HMR probe with the fix's `usePolling: true,
+  interval: 100`: 10 runs of v2, v3 and v4, 30 of 30 updates applied, each in
+  54 to 121 ms, under the same load. The Electron spec itself was not run on
+  this host: it shows its windows on macOS, and this sweep runs only
+  hidden-window Electron specs here. The first macOS `test:agent:electron` run
+  after this change is its confirmation; reopen this case if HMR still misses
+  the 30 s there.
+- **Related:** the opt-in Vite transport checks
+  (`apps/backend/src/preview-vite.test.ts`, `e2e/preview/private-origin.spec.ts`)
+  drive the pinned fixture installation with its own `vite.config.js` and
+  watch through FSEvents too; they were not changed.

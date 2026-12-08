@@ -1,7 +1,7 @@
 # Service preview rollout (0042) validation
 
 - **ID:** 0942
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-25
 - **Change under test:** todo 0042 on branch
   `todo-0042-service-preview-rollout-f64ae24ade8a` (head `59157d460` for the
@@ -221,3 +221,63 @@ implementation changed.
   log in `orkestrator-test-run.gStbzk/`, under the host temporary directory.
 - **Assessment:** the same host-port collision as the earlier observations;
   the owner passes alone on retry. Nothing was changed to hide it.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** the multi-review, diff-baseline and path-safety failures
+  were starved deadlines of Bun's 5 s default budget on a host at load 38 to
+  48, each owner passing alone; the other intermittent failures are flakes
+  tracked by their owning cases. The annotation evidence filename, the
+  BrowserTab toolbar row, the DOM `toBeNull` assertion and the toolbar class
+  contract were deterministic test or branch defects; the native branch
+  suggestion was a deterministic spec bug.
+- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
+  60 s hang watchdog (`tests/default-test-timeout.ts`); `ca85b9ce4` (#1530)
+  fixed the native branch suggestion spec.
+- **Owning cases:**
+  - `restart recovery re-links submodules of an adopted or abandoned copy`
+    (`apps/backend/src/core/environments/move.test.ts`):
+    [0248](../environments-and-containers/0248-move-restart-recovery-submodule-timeout.md)
+    (resolved).
+  - `moves a worktree with nested submodules (copy)` (same file):
+    [0621](../environments-and-containers/0621-environment-move-nested-submodules-aggregate-timeout.md)
+    (resolved).
+  - `native follow-up invalidates interactive PR authorization at restart`
+    (`apps/backend/src/core/multi-review-service.test.ts`, split in
+    `dc90609bf`; now `apps/backend/src/core/review/service-part-4.test.ts`):
+    fixed by `6302f96c6`.
+  - `a rebase excludes imported history and retains the rebased worker
+    commits` (`apps/backend/src/core/diff-baseline.test.ts`): fixed by
+    `6302f96c6`.
+  - `writeConfinedFile > rejects a symlinked ancestor and a regular file
+    standing in for one` (`apps/backend/src/core/path-safety.test.ts`): fixed
+    by `6302f96c6`.
+  - `escalates SIGTERM to SIGKILL after the grace period`
+    (`apps/backend/tests/standalone-ready.test.ts`):
+    [0491](../backend-services-and-tooling/0491-standalone-ready-sigkill-escalation-aggregate.md)
+    (resolved).
+  - `terminal history > normalizes lines, CRLF, Unicode, and ANSI across
+    transport chunks and pages` (`apps/backend/src/core/terminal-history.test.ts`):
+    [0213](../backend-services-and-tooling/0213-terminal-history-aggregate-timeout.md)
+    (resolved).
+  - `local preview service discovery on this host > two environments, a
+    restart on the reused port, and an auto-incremented port`
+    (`apps/backend/src/core/previews/local-discovery.test.ts`):
+    [1145](../previews-annotations-and-gateway/1145-preview-local-discovery-terminal-exit.md)
+    (open).
+  - `e2e/agent-testing/web-annotations-gateway.spec.ts:650` evidence filename:
+    not a flake (reproducible test-contract mismatch).
+  - `e2e/BrowserTab.spec.ts` toolbar row,
+    `tests/unit/test-diagnostic-bounds.test.ts` and
+    `tests/unit/mobile-responsive-contracts.test.ts`: not a flake (defects
+    fixed in the change).
+  - `selects a native branch suggestion with the keyboard and confirms`
+    (`e2e/AgentLaunchDialog.spec.ts`): not a flake, fixed by `ca85b9ce4`.
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

@@ -299,3 +299,79 @@ The complete owner passed unchanged with the package's normal preloads:
 no bridge code, assertion, timeout or skip changed. Evidence is
 `orkestrator-test-run.iEyQ7i/bridges.log.gz` below the host temporary directory
 after aggregate completion.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `concurrent cancels for one claim > repeat cancels of an accepted run
+    share one abort` (`bridges/pi-bridge/src/prompt-cancel-preflight.test.ts`):
+    [1002](../agent-bridges/1002-pi-repeat-cancels-share-one-abort.md)
+    (resolved).
+  - The existing-recurrence table:
+    [0093](../agent-bridges/0093-runtime-environment-refresh-sources-configured-r.md)
+    (open),
+    [0385](../agent-bridges/0385-claude-enter-plan-fixture-directory-race.md)
+    (resolved),
+    [0178](../agent-bridges/0178-pi-vendor-runtime-aggregate-timeout.md)
+    (resolved),
+    [0248](../environments-and-containers/0248-move-restart-recovery-submodule-timeout.md)
+    (resolved),
+    [0227](../coordinator-and-multi-review/0227-validation-cooperative-groups-incomplete.md)
+    (resolved),
+    [0259](../environments-and-containers/0259-disk-report-aggregate-timeout.md)
+    (resolved).
+  - Component browser owners:
+    [0173](../web-ui/0173-diff-viewer-parallel-monaco-startup.md) (resolved),
+    [0174](../design-canvas-and-artifacts/0174-design-canvas-parallel-browser-timeout.md)
+    (resolved), [0351](../web-ui/0351-pane-breakpoint-parallel-startup.md)
+    (open),
+    [0252](../native-agents-and-transcripts/0252-claude-paused-question-route-disposal.md)
+    (resolved).
+  - `selects a native branch suggestion with the keyboard and confirms`
+    (`e2e/AgentLaunchDialog.spec.ts`): not a flake (reproduced alone every
+    time; a spec bug on locked hosts), fixed by `ca85b9ce4` (#1530).
+  - The Notes-column case (`e2e/agent-testing/web-annotations-electron.spec.ts`):
+    [1400](../previews-annotations-and-gateway/1400-annotation-notes-column-native-view-visible-timeout.md)
+    (resolved).
+  - [0192](../environments-and-containers/0192-firewall-bootstrap-shell-timeout.md)
+    (resolved), [0210](../agent-bridges/0210-fake-codex-process-timeout.md)
+    (open),
+    [0502](../backend-services-and-tooling/0502-test-suite-ownership-git-timeout.md)
+    (resolved),
+    [0180](../environments-and-containers/0180-worktree-tracked-edit-cache-hit.md)
+    (open),
+    [0503](../backend-services-and-tooling/0503-backend-resource-event-aggregate-timeout.md)
+    (resolved),
+    [0224](../previews-annotations-and-gateway/0224-host-picker-narrow-tools-popover.md)
+    (resolved).
+  - `executable document policy in firefox > popups, new-window links and top
+    navigation reach the sink zero times`
+    (`apps/backend/src/core/transcript-artifacts/content-server.engines.test.ts`):
+    [0697](../design-canvas-and-artifacts/0697-artifact-engine-firefox-favicon-sink-hit.md)
+    (resolved).
+  - Not a flake: the shell, copy and Python fixture failures before the GNU
+    tools were installed (environmental), the `gateway-support-extra` command
+    capacity (deterministic, fixed in the merge) and the record-format error.
+- **Still uncovered:**
+  - `cancel while Pi's preflight is held > acknowledges as pending and aborts
+    the run the moment Pi accepts`
+    (`bridges/pi-bridge/src/prompt-cancel-preflight.test.ts`) - last observed
+    2026-10-25, its explicit 2,000 ms `waitFor` expired (2001.66 ms and
+    2206.84 ms), then a 5 s cleanup hook timeout; no owning case. The 60 s
+    floor does not cover the 2 s `waitFor`, which is unchanged on HEAD.
+  - `rotates the shared HTTP credential without losing command access`
+    (`apps/desktop/tests/backend-process.test.ts`) - last observed 2026-10-19,
+    an error at line 1665 with event-stream disconnect diagnostics; no owning
+    case.
+- **Tried:** searched every group index for both owning files and test names;
+  only 1002 (the other Pi test) and unrelated `backend-process.test.ts` rows
+  (0041, 0673) matched. Reran the Pi owner alone on `922113751` with
+  `NODE_ENV=test mise run test:files --
+  ./bridges/pi-bridge/src/prompt-cancel-preflight.test.ts`: 15 pass, 0 fail.
+  No rerun of the desktop owner.
+- **Needed:** owning cases in agent-bridges (Pi preflight cancel `waitFor`)
+  and electron-and-desktop (credential rotation) with isolated reruns, or
+  fixes for those two races; this case can then close.

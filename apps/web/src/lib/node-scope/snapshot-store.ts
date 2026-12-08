@@ -1,8 +1,9 @@
 /**
  * Bounded local snapshots of each node's light stores (plan item 4003,
  * report §8.3): what the window last saw of a node's projects, environments,
- * config, pane layout ids and selection, so a cold open of that node paints
- * at once and is then replaced by the authoritative read.
+ * config, pane layout ids (and the selected environment's pane shape: tab
+ * types and split geometry, never titles) and selection, so a cold open of
+ * that node paints at once and is then replaced by the authoritative read.
  *
  * Three parts:
  *
@@ -31,6 +32,7 @@
 
 import * as Data from "effect/Data";
 import * as Schema from "effect/Schema";
+import { AGENT_PLATFORMS } from "@orkestrator/protocol/agent-platforms";
 import {
   EnvironmentStatusSchema,
   EnvironmentTypeSchema,
@@ -49,6 +51,10 @@ export const SNAPSHOT_LIMITS = Object.freeze({
   environments: 2_000,
   paneLayouts: 500,
   tabIdsPerLayout: 64,
+  /** Nodes of one layout's shape: a split tree of up to 64 panes. */
+  shapeNodes: 127,
+  /** Layouts that carry a shape: only the selected environment's is captured. */
+  shapedLayouts: 4,
   repositories: 500,
   /** Ids, names, branches, paths and URLs. */
   text: 1_024,
@@ -102,12 +108,77 @@ export const SnapshotEnvironmentSchema = Schema.Struct({
   hasUnreadWork: Schema.optionalKey(Schema.Boolean),
 });
 
-/** Ids only: which panes and tabs an environment's layout had, never their titles or data. */
+/**
+ * Every tab type a pane can hold, as a closed list (plan item 3003, LA-6): a
+ * tab is drawn in the layout replica from its type alone, so a snapshot
+ * never needs a tab's title. `node-snapshots.ts` checks at compile time that
+ * the renderer's `TabType` and this list agree.
+ */
+export const SNAPSHOT_TAB_TYPES = Object.freeze([
+  "plain",
+  "claude",
+  "opencode",
+  "codex",
+  "cursor",
+  "grok",
+  "pi",
+  "antigravity",
+  "root",
+  "auto-pipeline",
+  "browser",
+  "design-canvas",
+  "graph-designer",
+  "graph-run",
+  "file",
+  "agent-native",
+  "claude-tmux",
+  "claude-build",
+  "key-information",
+  "multi-review",
+  "pull-request",
+] as const);
+
+/** A tab as the replica draws it: its type and, for a native agent, its platform. Never a title. */
+export const SnapshotPaneTabSchema = Schema.Struct({
+  type: Schema.Literals(SNAPSHOT_TAB_TYPES),
+  platform: Schema.optionalKey(Schema.Literals(AGENT_PLATFORMS)),
+});
+
+/**
+ * One node of a layout's pane tree, in pre-order: a split is followed by its
+ * first and then its second subtree. A leaf keeps its pane id, its tabs'
+ * types and the index of its selected tab; a split its direction and sizes.
+ */
+export const SnapshotPaneShapeNodeSchema = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("split"),
+    direction: Schema.Literals(["horizontal", "vertical"]),
+    sizes: Schema.Tuple([Schema.Finite, Schema.Finite]),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("leaf"),
+    id: Text,
+    active: Schema.NullOr(
+      Schema.Int.check(
+        Schema.isBetween({ minimum: 0, maximum: SNAPSHOT_LIMITS.tabIdsPerLayout - 1 }),
+      ),
+    ),
+    tabs: boundedArray(SnapshotPaneTabSchema, SNAPSHOT_LIMITS.tabIdsPerLayout),
+  }),
+]);
+
+/**
+ * Ids only: which panes and tabs an environment's layout had, never their
+ * titles or data. `shape` (plan item 3003) adds the pane tree's geometry and
+ * the tabs' types, for the layout replica; a record without it (written by
+ * an earlier build) still decodes, and the preview falls back to the list.
+ */
 export const SnapshotPaneLayoutSchema = Schema.Struct({
   environmentId: Text,
   activePaneId: Text,
   activeTabId: Schema.NullOr(Text),
   tabIds: boundedArray(Text, SNAPSHOT_LIMITS.tabIdsPerLayout),
+  shape: Schema.optionalKey(boundedArray(SnapshotPaneShapeNodeSchema, SNAPSHOT_LIMITS.shapeNodes)),
 });
 
 /** Presentation settings only: no credentials, instructions, prompts or connection records. */
@@ -123,9 +194,26 @@ export const SnapshotConfigSchema = Schema.Struct({
   ),
 });
 
+/** An opaque manifest generation or resource revision (128-bit hex). */
+const RevisionText = Schema.String.check(Schema.isPattern(/^[a-f0-9]{32}$/u));
+
+/**
+ * The manifest generation and revisions the snapshot's lists were read at
+ * (UI-performance item 2005), so the next boot can name them and an unchanged
+ * list is confirmed without its body. Only lists the snapshot holds whole are
+ * named: the projects, when every row was kept exactly. Absent in a snapshot
+ * written by an older build, whose boot reads every list in full.
+ */
+export const SnapshotListRevisionsSchema = Schema.Struct({
+  generation: RevisionText,
+  project: Schema.optionalKey(RevisionText),
+});
+
 export const SnapshotSelectionSchema = Schema.Struct({
   projectId: Schema.NullOr(Text),
   environmentId: Schema.NullOr(Text),
+  /** Older shaped snapshots did not distinguish Home from the project board. */
+  projectHomeVisible: Schema.optionalKey(Schema.Literal(true)),
 });
 
 export const NodeSnapshotSchema = Schema.Struct({
@@ -136,15 +224,25 @@ export const NodeSnapshotSchema = Schema.Struct({
   projects: boundedArray(SnapshotProjectSchema, SNAPSHOT_LIMITS.projects),
   environments: boundedArray(SnapshotEnvironmentSchema, SNAPSHOT_LIMITS.environments),
   config: Schema.NullOr(SnapshotConfigSchema),
-  paneLayouts: boundedArray(SnapshotPaneLayoutSchema, SNAPSHOT_LIMITS.paneLayouts),
+  paneLayouts: boundedArray(SnapshotPaneLayoutSchema, SNAPSHOT_LIMITS.paneLayouts).check(
+    Schema.makeFilter(
+      (layouts: ReadonlyArray<{ readonly shape?: unknown }>) =>
+        layouts.filter((layout) => layout.shape !== undefined).length <=
+          SNAPSHOT_LIMITS.shapedLayouts || "too many layout shapes",
+    ),
+  ),
   selection: SnapshotSelectionSchema,
+  listRevisions: Schema.optionalKey(SnapshotListRevisionsSchema),
 });
 
 export type NodeSnapshot = typeof NodeSnapshotSchema.Type;
 export type SnapshotProject = typeof SnapshotProjectSchema.Type;
 export type SnapshotEnvironment = typeof SnapshotEnvironmentSchema.Type;
 export type SnapshotPaneLayout = typeof SnapshotPaneLayoutSchema.Type;
+export type SnapshotPaneTab = typeof SnapshotPaneTabSchema.Type;
+export type SnapshotPaneShapeNode = typeof SnapshotPaneShapeNodeSchema.Type;
 export type SnapshotConfig = typeof SnapshotConfigSchema.Type;
+export type SnapshotListRevisions = typeof SnapshotListRevisionsSchema.Type;
 
 const decodeStrict = Schema.decodeUnknownSync(NodeSnapshotSchema, {
   onExcessProperty: "error",

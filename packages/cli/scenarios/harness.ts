@@ -1,6 +1,7 @@
 import { prepareIsolatedBackendEnvironment } from "./provider-homes.js";
 import { prepareProviderRuntime } from "./provider-runtime.js";
 import { randomUUID } from "node:crypto";
+import { closeSync, fstatSync, readSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +9,7 @@ import {
   parseBackendInstanceDescriptor,
   type BackendInstanceDescriptor,
 } from "@orkestrator/protocol/backend-instance";
+import { openCaptureFile } from "@orkestrator/protocol/node/command-capture";
 import { isPublicActionResponse, type PublicEnvelope } from "@orkestrator/protocol/public-api";
 import { runtimeTimeoutTimers, type TimeoutTimers } from "@orkestrator/protocol/timers";
 import { OBSERVING_RECORD_TYPE } from "../src/client/output.js";
@@ -339,6 +341,7 @@ export async function createFixtureRepository(
   root: string,
   name: string,
   files: Record<string, string> = { "README.md": `# ${name}\n` },
+  runFixtureGit: typeof runGit = runGit,
 ): Promise<{ projectPath: string; originPath: string; head: string }> {
   const projectPath = path.join(root, "fixtures", name);
   const originPath = path.join(root, "fixtures", "origin.git");
@@ -352,7 +355,7 @@ export async function createFixtureRepository(
     GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z",
     GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z",
   };
-  const git = (args: string[], cwd?: string) => runGit(args, { cwd, env });
+  const git = (args: string[], cwd?: string) => runFixtureGit(args, { cwd, env });
   await git(["init", "--bare", "-b", "main", originPath]);
   await git(["init", "-b", "main"], projectPath);
   for (const [file, contents] of Object.entries(files)) {
@@ -373,6 +376,49 @@ export async function createFixtureRepository(
 }
 
 /**
+ * One output stream of a child the harness waits on, captured in a private,
+ * already unlinked file rather than a pipe. Bun 1.4.4 can drop a pipe's
+ * end-of-stream when an awaited `expect(...).resolves` or `.rejects` elsewhere
+ * in the same process runs a nested event-loop tick, and that child's output
+ * then never settles although it has exited (flake 1001 on CI:
+ * `did not settle (stdout, stderr open; exitCode 0)`; the runtime fault is
+ * flake 1537 and to-do 6900). A file is read once, after the exit.
+ */
+class OutputCapture {
+  readonly fd = openCaptureFile();
+
+  /** The last {@link MAX_CAPTURE_BYTES} bytes written, as UTF-8. */
+  text(): string {
+    const size = fstatSync(this.fd).size;
+    const start = Math.max(0, size - MAX_CAPTURE_BYTES);
+    const buffer = Buffer.allocUnsafe(size - start);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const read = readSync(this.fd, buffer, offset, buffer.length - offset, start + offset);
+      if (read === 0) break;
+      offset += read;
+    }
+    return buffer.subarray(0, offset).toString("utf8");
+  }
+
+  close(): void {
+    try {
+      closeSync(this.fd);
+    } catch {
+      // Already closed.
+    }
+  }
+}
+
+interface HelperCommandOptions {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+  /** Report a timeout as a named scenario failure instead of returning its exit code. */
+  stage?: string;
+}
+
+/**
  * Runs a short helper command without blocking the event loop.
  *
  * Scenarios run concurrently in one test process (`cli-client.test.ts` uses
@@ -387,34 +433,58 @@ export async function createFixtureRepository(
  */
 export async function runCommand(
   argv: string[],
-  options: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {},
+  options: HelperCommandOptions = {},
 ): Promise<{ code: number; stdout: string; stderr: string }> {
-  const child = Bun.spawn(argv, {
-    ...(options.cwd ? { cwd: options.cwd } : {}),
-    env: options.env ?? process.env,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const deadline = setTimeout(() => child.kill("SIGKILL"), options.timeoutMs ?? HELPER_TIMEOUT_MS);
+  const stdout = new OutputCapture();
+  let stderr: OutputCapture | undefined;
   try {
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
-    return { code, stdout, stderr };
+    stderr = new OutputCapture();
+    const child = Bun.spawn(argv, {
+      ...(options.cwd ? { cwd: options.cwd } : {}),
+      env: options.env ?? process.env,
+      stdin: "ignore",
+      stdout: stdout.fd,
+      stderr: stderr.fd,
+    });
+    const limitMs = options.timeoutMs ?? HELPER_TIMEOUT_MS;
+    const stage = options.stage ?? argv[0];
+    let killed = false;
+    const deadline = setTimeout(() => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      child.kill("SIGKILL");
+      killed = true;
+    }, limitMs);
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const code = await Promise.race([
+        child.exited,
+        new Promise<never>((_, reject) => {
+          watchdog = setTimeout(
+            () =>
+              reject(
+                new ScenarioFailure(`[${stage}] did not settle after its ${limitMs} ms limit`),
+              ),
+            limitMs + UNSETTLED_GRACE_MS,
+          );
+        }),
+      ]);
+      if (killed && options.stage) {
+        throw new ScenarioFailure(`[${stage}] killed at its ${limitMs} ms limit (exit ${code})`);
+      }
+      return { code, stdout: stdout.text(), stderr: stderr.text() };
+    } finally {
+      clearTimeout(deadline);
+      clearTimeout(watchdog);
+    }
   } finally {
-    clearTimeout(deadline);
+    stdout.close();
+    stderr?.close();
   }
 }
 
 /** Runs `git` through {@link runCommand} and returns its trimmed stdout. */
-export async function runGit(
-  args: string[],
-  options: { cwd?: string; env?: NodeJS.ProcessEnv } = {},
-): Promise<string> {
-  const result = await runCommand(["git", ...args], options);
+export async function runGit(args: string[], options: HelperCommandOptions = {}): Promise<string> {
+  const result = await runCommand(["git", ...args], { stage: `git ${args[0]}`, ...options });
   if (result.code !== 0) throw new Error(`git ${args[0]} failed: ${result.stderr}`);
   return result.stdout.trim();
 }
@@ -477,7 +547,46 @@ export class CliDriver {
     readonly manifest: RunManifest,
     /** How long one command may take when the call names no limit of its own. */
     private readonly commandTimeoutMs = COMMAND_TIMEOUT_MS,
+    private readonly now: () => number = Date.now,
   ) {}
+
+  /** Absolute time after which no command starts, and by which a running one is killed. */
+  private stopAt: number | undefined;
+
+  /**
+   * Bounds every later command by an absolute deadline as well as its own
+   * limit, so a caller with a fixed budget (a test timeout that must still
+   * leave room for cleanup) sees a stalled stage fail by name instead of
+   * running into that timeout (flake 1001). `undefined` removes the bound.
+   */
+  stopCommandsAt(at: number | undefined): void {
+    this.stopAt = at;
+  }
+
+  /** This command's limit: its own, cut to whatever the deadline leaves. */
+  private limitFor(stage: string, timeoutMs: number | undefined): number {
+    const own = timeoutMs ?? this.commandTimeoutMs;
+    if (this.stopAt === undefined) return own;
+    const remaining = this.stopAt - this.now();
+    if (remaining <= 0) {
+      throw new ScenarioFailure(`[${stage}] not started: the scenario's command budget is spent`);
+    }
+    return Math.min(own, remaining);
+  }
+
+  runFixtureGit(args: string[], options: HelperCommandOptions = {}): Promise<string> {
+    const stage = `fixture git ${args[0]}`;
+    return runGit(args, {
+      ...options,
+      env: {
+        ...process.env,
+        ...options.env,
+        PATH: this.env.PATH ?? options.env?.PATH ?? process.env.PATH,
+      },
+      stage,
+      timeoutMs: this.limitFor(stage, HELPER_TIMEOUT_MS),
+    });
+  }
 
   async run(
     argv: string[],
@@ -495,13 +604,36 @@ export class CliDriver {
       signalWhenObserving?: "SIGINT" | "SIGTERM";
     },
   ): Promise<CliResult> {
+    const limitMs = this.limitFor(options.stage, options.timeoutMs);
+    const signal = options.signalWhenObserving;
+    // Files, not pipes (see OutputCapture). Only a run that must notice the
+    // `observing` record while the client is still running reads stderr live.
+    const stdoutCapture = new OutputCapture();
+    let stderrCapture: OutputCapture | undefined;
+    try {
+      stderrCapture = signal ? undefined : new OutputCapture();
+      return await this.capture(argv, options, limitMs, stdoutCapture, stderrCapture);
+    } finally {
+      stdoutCapture.close();
+      stderrCapture?.close();
+    }
+  }
+
+  private async capture(
+    argv: string[],
+    options: Parameters<CliDriver["run"]>[1],
+    limitMs: number,
+    stdoutCapture: OutputCapture,
+    stderrCapture: OutputCapture | undefined,
+  ): Promise<CliResult> {
+    const signal = options.signalWhenObserving;
     const started = Date.now();
     const child = Bun.spawn([process.execPath, BIN, ...argv], {
       cwd: this.env.ORKESTRATOR_SCENARIO_CWD ?? PACKAGE_ROOT,
       env: { ...process.env, ...this.env },
       stdin: options.stdin !== undefined ? new TextEncoder().encode(options.stdin) : "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
+      stdout: stdoutCapture.fd,
+      stderr: stderrCapture?.fd ?? "pipe",
     });
     let killed = false;
     const killIfRunning = () => {
@@ -509,14 +641,10 @@ export class CliDriver {
       child.kill("SIGKILL");
       killed = true;
     };
-    const deadline = setTimeout(killIfRunning, options.timeoutMs ?? this.commandTimeoutMs);
-    const bounded = async (stream: ReadableStream<Uint8Array>) => {
-      const text = await new Response(stream).text();
-      return text.length > MAX_CAPTURE_BYTES ? text.slice(-MAX_CAPTURE_BYTES) : text;
-    };
-    const signal = options.signalWhenObserving;
-    // Which of the child's three ends has settled, for the failure below.
-    const pending = new Set(["stdout", "stderr", "exit"]);
+    const deadline = setTimeout(killIfRunning, limitMs);
+    // Which of the child's ends has settled, for the failure below. Captured
+    // files are read after the exit, so only a piped stderr can be open.
+    const pending = new Set(stderrCapture ? ["exit"] : ["stderr", "exit"]);
     const settling = <T>(end: string, promise: Promise<T>) =>
       promise.finally(() => pending.delete(end));
     // A killed child whose ends still do not settle (flake 1001: Bun never saw
@@ -530,23 +658,22 @@ export class CliDriver {
               `[${options.stage}] pid ${child.pid} did not settle (${Array.from(pending).join(", ")} open; exitCode ${child.exitCode}, signal ${child.signalCode})`,
             ),
           ),
-        (options.timeoutMs ?? this.commandTimeoutMs) + UNSETTLED_GRACE_MS,
+        limitMs + UNSETTLED_GRACE_MS,
       );
     });
     const ends = [
-      settling("stdout", bounded(child.stdout)),
-      settling(
-        "stderr",
-        signal
-          ? captureUntilObserving(child.stderr, () => {
+      stderrCapture
+        ? Promise.resolve("")
+        : settling(
+            "stderr",
+            captureUntilObserving(child.stderr as ReadableStream<Uint8Array>, () => {
               if (!killed && child.exitCode === null && child.signalCode === null)
                 child.kill(signal);
-            })
-          : bounded(child.stderr),
-      ),
+            }),
+          ),
       settling("exit", child.exited),
     ] as const;
-    const [stdout, stderr, code] = await Promise.race([Promise.all(ends), watchdog])
+    const [pipedStderr, code] = await Promise.race([Promise.all(ends), watchdog])
       .catch(async (error: unknown) => {
         if (!killed) {
           let drain: ReturnType<typeof setTimeout> | undefined;
@@ -568,6 +695,8 @@ export class CliDriver {
         clearTimeout(deadline);
         clearTimeout(unsettled);
       });
+    const stdout = stdoutCapture.text();
+    const stderr = stderrCapture ? stderrCapture.text() : pipedStderr;
     const result: CliResult = {
       argv,
       code,
@@ -577,7 +706,8 @@ export class CliDriver {
       stderr,
       durationMs: Date.now() - started,
     };
-    if (argv.includes("--json")) {
+    // A killed JSON command may have written nothing. Record its exit without parsing.
+    if (!killed && argv.includes("--json")) {
       const lines = stdout.trim().split("\n").filter(Boolean);
       expectThat(
         lines.length === 1,
@@ -600,6 +730,11 @@ export class CliDriver {
       ...(result.envelope && !result.envelope.ok ? { errorCode: result.envelope.error.code } : {}),
       ...(result.envelope?.receipt ? { operationId: result.envelope.receipt.operationId } : {}),
     });
+    if (killed) {
+      throw new ScenarioFailure(
+        `[${options.stage}] killed at its ${limitMs} ms limit (exit ${code}, signal ${result.signal})\n${stderr.slice(-2_000)}`,
+      );
+    }
     if (options.expectCode !== undefined && code !== options.expectCode) {
       throw new ScenarioFailure(
         `[${options.stage}] expected exit ${options.expectCode}, got ${code}${

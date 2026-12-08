@@ -33,6 +33,20 @@
       "env": ["ORKESTRATOR_BUILD_COMMIT"],
       "outputs": ["dist/**"]
     },
+    "@orkestrator/web#build": {
+      "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!**/*.test.ts",
+        "!**/*.test.tsx",
+        "!**/__snapshots__/**",
+        "!tests/**",
+        "!test-fixtures/**",
+        "!tsconfig.test.json"
+      ],
+      "env": ["ORKESTRATOR_STARTUP_CHUNK_GROUPS"],
+      "outputs": ["dist/**"]
+    },
     "typecheck": {
       "dependsOn": ["^typecheck"],
       "outputs": []
@@ -68,6 +82,7 @@
         "$TURBO_ROOT$/tests/test-temp-sweeps.ts",
         "$TURBO_ROOT$/tests/conformance/**",
         "$TURBO_ROOT$/scripts/bun-test-tier.ts",
+        "$TURBO_ROOT$/scripts/test-report-dir.ts",
         "$TURBO_ROOT$/scripts/test-tiers.ts"
       ],
       "outputs": [],
@@ -75,8 +90,10 @@
         "ORKESTRATOR_TEST_WORKERS",
         "ORKESTRATOR_TEST_TIMINGS_DIR",
         "ORKESTRATOR_TEST_TIER",
+        "ORKESTRATOR_TEST_CONTENTION",
         "ORKESTRATOR_BACKEND_TEST_WORKERS",
-        "ORKESTRATOR_TEST_TEMP_SWEPT"
+        "ORKESTRATOR_TEST_TEMP_SWEPT",
+        "ORKESTRATOR_TEST_REPORT_DIR"
       ]
     },
     "test:bridge": {
@@ -91,6 +108,7 @@
         "$TURBO_ROOT$/tests/test-temp-sweeps.ts",
         "$TURBO_ROOT$/tests/conformance/**",
         "$TURBO_ROOT$/scripts/bun-test-tier.ts",
+        "$TURBO_ROOT$/scripts/test-report-dir.ts",
         "$TURBO_ROOT$/scripts/test-tiers.ts"
       ],
       "outputs": [],
@@ -98,7 +116,9 @@
         "ORKESTRATOR_TEST_WORKERS",
         "ORKESTRATOR_TEST_TIMINGS_DIR",
         "ORKESTRATOR_TEST_TIER",
-        "ORKESTRATOR_TEST_TEMP_SWEPT"
+        "ORKESTRATOR_TEST_CONTENTION",
+        "ORKESTRATOR_TEST_TEMP_SWEPT",
+        "ORKESTRATOR_TEST_REPORT_DIR"
       ]
     },
     "dev": {

@@ -4,8 +4,6 @@ import { createRef, type ReactNode } from "react";
 import * as realVirtuoso from "react-virtuoso";
 import type { TranscriptScrollController } from "@/lib/transcript-scroll/transcript-scroll-controller";
 
-let lastProps: Record<string, unknown> = {};
-
 // Renders every row with Virtuoso's absolute-index contract.
 const realVirtuosoSnapshot = { ...realVirtuoso };
 mock.module("react-virtuoso", () => ({
@@ -16,10 +14,13 @@ mock.module("react-virtuoso", () => ({
     itemContent: (index: number, item: unknown) => ReactNode;
     computeItemKey: (index: number, item: unknown) => string;
   }) => {
-    lastProps = props as unknown as Record<string, unknown>;
     const base = props.firstItemIndex ?? 0;
     return (
-      <div data-virtuoso-scroller="true">
+      <div
+        data-virtuoso-scroller="true"
+        data-testid="mock-virtuoso"
+        data-first-item-index={props.firstItemIndex}
+      >
         {props.data.map((item, index) => (
           <div key={props.computeItemKey(base + index, item)}>
             {props.itemContent(base + index, item)}
@@ -40,6 +41,9 @@ interface Row {
   text: string;
 }
 const rows = (...ids: string[]): Row[] => ids.map((id) => ({ id, text: `row ${id}` }));
+
+const renderedFirstItemIndex = () =>
+  Number(screen.getByTestId("mock-virtuoso").dataset.firstItemIndex);
 
 function fakeController() {
   const navigateTo = mock((_target: unknown, _owner: string) => true);
@@ -93,18 +97,18 @@ describe("VirtualizedMessageList navigation and index spaces", () => {
   test("a pure prepend lowers firstItemIndex by the display rows added; rows keep local indices", () => {
     const { controller } = fakeController();
     const view = render(<List messages={rows("c", "d")} controller={controller} />);
-    expect(lastProps.firstItemIndex).toBe(FIRST_ITEM_INDEX_BASE);
+    expect(renderedFirstItemIndex()).toBe(FIRST_ITEM_INDEX_BASE);
     view.rerender(<List messages={rows("a", "b", "c", "d")} controller={controller} />);
-    expect(lastProps.firstItemIndex).toBe(FIRST_ITEM_INDEX_BASE - 2);
+    expect(renderedFirstItemIndex()).toBe(FIRST_ITEM_INDEX_BASE - 2);
     view.rerender(
       <List messages={rows("y", "z", "a", "b", "c", "d", "e")} controller={controller} />,
     );
-    expect(lastProps.firstItemIndex).toBe(FIRST_ITEM_INDEX_BASE - 4);
+    expect(renderedFirstItemIndex()).toBe(FIRST_ITEM_INDEX_BASE - 4);
     // A streaming append does not move it.
     view.rerender(
       <List messages={rows("y", "z", "a", "b", "c", "d", "e", "f")} controller={controller} />,
     );
-    expect(lastProps.firstItemIndex).toBe(FIRST_ITEM_INDEX_BASE - 4);
+    expect(renderedFirstItemIndex()).toBe(FIRST_ITEM_INDEX_BASE - 4);
     const indices = Array.from(
       document.querySelectorAll<HTMLElement>("[data-chat-message-index]"),
     ).map((row) => row.dataset.chatMessageIndex);
@@ -124,7 +128,7 @@ describe("VirtualizedMessageList navigation and index spaces", () => {
         controller={controller}
       />,
     );
-    expect(lastProps.firstItemIndex).toBe(FIRST_ITEM_INDEX_BASE - 4);
+    expect(renderedFirstItemIndex()).toBe(FIRST_ITEM_INDEX_BASE - 4);
 
     fireEvent.keyDown(document, { key: "f", metaKey: true });
     const input = await screen.findByRole("textbox", { name: "Find in chat" });
@@ -132,7 +136,7 @@ describe("VirtualizedMessageList navigation and index spaces", () => {
       fireEvent.change(input, { target: { value: "needle" } });
     });
     expect(await screen.findByText("1 of 1")).toBeTruthy();
-    expect(navigateTo).toHaveBeenCalled();
+    await waitFor(() => expect(navigateTo).toHaveBeenCalled());
     const [target, owner] = navigateTo.mock.calls.at(-1)!;
     expect(owner).toBe("find");
     // Local index and identity: not the absolute index, not clamped to the end.
@@ -152,8 +156,8 @@ describe("VirtualizedMessageList navigation and index spaces", () => {
       fireEvent.change(input, { target: { value: "needle" } });
     });
     expect(await screen.findByText("1 of 1")).toBeTruthy();
+    await waitFor(() => expect(navigateTo).toHaveBeenCalled());
     const navigations = navigateTo.mock.calls.length;
-    expect(navigations).toBeGreaterThan(0);
     // `List` passes a new `computeItemKey` arrow on every render.
     for (let index = 0; index < 5; index += 1) {
       view.rerender(<List messages={messages} controller={controller} />);

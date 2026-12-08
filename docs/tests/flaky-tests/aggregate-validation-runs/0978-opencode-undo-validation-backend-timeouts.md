@@ -1,7 +1,7 @@
 # OpenCode undo (0175) validation: five-second timeouts across two aggregate runs
 
 - **ID:** 0978
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-26
 - **Change under test:** `44668a907` on
   `todo-0175-opencode-undo-3179a52c7d02`: OpenCode revert-marker handling in
@@ -72,3 +72,66 @@ Nothing was changed in these owners.
 | `apps/backend/src/core/worktrees/snapshots-git.test.ts` | `real Git through the shared owner > staging in a linked worktree (index outside the root) is detected` and `real Git through the shared owner > a shared ref moving the baseline outside the worktree is detected`: both timed out at 5,002.01 ms. | `mise run test:logged -- --name worktree-snapshots-owner-rerun -- bun test --cwd apps/backend ./src/core/worktrees/snapshots-git.test.ts --parallel=1 --only-failures` also failed both cases (5,002.02 / 5,002.01 ms): two passed, two failed in 11.21 seconds. Evidence: `orkestrator-test-run.LNBdEz/`. Unresolved; not classified as flakes. |
 
 The focused OpenCode revert/provider/snapshot regressions, formatting, lint and typechecking passed. Shared host contention is a possible contributor to timing failures, but the persistent isolated failures above do not establish that cause. No unrelated implementation, assertion, timeout or skip was changed.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** the coordinator, design cross-process, firewall-policy and
+  review-validation-worker failures were starved deadlines of Bun's 5 s
+  default budget while other worktrees held every host slot, each owner
+  passing alone; the looped-review owner no longer exists; the preview
+  transport, worktree watcher, environment move and worktree snapshot
+  failures are tracked by their owning cases. The duplicate flake-register ID
+  was a defect fixed in the change.
+- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
+  60 s hang watchdog (`tests/default-test-timeout.ts`).
+- **Owning cases:**
+  - `project coordinator > fetch force, fast-forward sync, remote switching,
+    and divergence stay safe` (`apps/backend/src/core/coordinator/service.test.ts`):
+    fixed by `6302f96c6`; also
+    [0165](../coordinator-and-multi-review/0165-coordinator-bound-discard-timeout.md)
+    (open).
+  - `design canvases across processes sharing one data directory > a lane
+    waits for another process's canvas lease before committing`
+    (`apps/backend/src/core/design/cross-process.test.ts`): fixed by
+    `6302f96c6`.
+  - `LoopedReviewService lifecycle guards > marks a pull request that never
+    completed as failed` (`apps/backend/src/core/looped-review-service.test.ts`):
+    file deleted in `e1865cf5e` (#1417).
+  - `container firewall policy > a gateway workload records its egress once
+    and verifies enforcement without running the firewall: the destination
+    answered` (`tests/unit/firewall-policy.test.ts`): fixed by `6302f96c6`.
+  - `precise repository resource profiles admit lightweight checks with spare
+    host capacity` (`apps/backend/src/core/review-validation-worker.test.ts`,
+    split in `dc90609bf`): fixed by `6302f96c6`.
+  - `PreviewTransportManager (desktop tunnel end to end) > hiding does not
+    close the listener; the last release retires it and frees the attachment`
+    (`apps/desktop/tests/preview-transport-manager.test.ts`):
+    [9887](../previews-annotations-and-gateway/9887-preview-transport-attachment-release-timing.md)
+    (resolved).
+  - `startWorktreeWatcher > observes a real file write`
+    (`apps/backend/tests/worktree-watcher.test.ts`):
+    [0091](../environments-and-containers/0091-startworktreewatcher-observes-a-real-file-write.md)
+    (resolved).
+  - `restart recovery re-links submodules of an adopted or abandoned copy` and
+    `move_environment > moves a worktree with nested submodules (same disk)`
+    (`apps/backend/src/core/environments/move.test.ts`):
+    [0248](../environments-and-containers/0248-move-restart-recovery-submodule-timeout.md)
+    (resolved),
+    [0621](../environments-and-containers/0621-environment-move-nested-submodules-aggregate-timeout.md)
+    (resolved).
+  - `real Git through the shared owner > staging in a linked worktree (index
+    outside the root) is detected` and `… > a shared ref moving the baseline
+    outside the worktree is detected`
+    (`apps/backend/src/core/worktrees/snapshots-git.test.ts`):
+    [0957](../environments-and-containers/0957-worktree-index-and-shared-ref-aggregate-timeouts.md)
+    (resolved).
+  - Flake-register duplicate ID (`tests/unit/flaky-tests-index.test.ts`): not
+    a flake (defect fixed in the change, 0977).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

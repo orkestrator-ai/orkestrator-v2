@@ -4,6 +4,8 @@
  * tab click, and the labelled loading state.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { coordinatorSnapshotStore } from "@/stores/coordinatorSnapshotStore";
+import { forgetRememberedCoordinators } from "@/test/coordinator-snapshots";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import {
@@ -244,6 +246,8 @@ mock.module("@/components/native-agent", () => ({
 import { CoordinatorPanel } from "./CoordinatorPanel";
 import { resetReadCoordinatorForTests } from "@/lib/read-coordinator";
 import { appCommandStore } from "@/test/app-command-store";
+
+beforeEach(forgetRememberedCoordinators);
 
 describe("CoordinatorPanel tab strip", () => {
   beforeEach(() => {
@@ -653,6 +657,40 @@ describe("CoordinatorPanel tab strip", () => {
     await waitFor(() => expect(select).toHaveBeenCalledWith("project-1", "side-2"));
     await waitFor(() => expect(storedLayout().activePaneId).toBe(right!.id));
     expect(select).toHaveBeenCalledTimes(1);
+  });
+
+  test("a remembered list cannot drop a newer persisted split before ensure answers", async () => {
+    appCommandStore(coordinatorSnapshotStore).getState().rememberSnapshot(baseSnapshot);
+    const single = reconcileCoordinatorLayout(null, ["conversation-1", "side-1"]);
+    const split = splitCoordinatorPaneAtEdge(
+      single,
+      single.activePaneId,
+      "right",
+      "side-1",
+      single.activePaneId,
+    );
+    appCommandStore(coordinatorPaneLayoutStore).getState().setLayout("project-1", split);
+    const savedLayout = storedLayout();
+    const expanded = withWorkspace({ conversations: [mainConversation, sideConversation] });
+    let resolveEnsure!: (value: CoordinatorSnapshot) => void;
+    ensure.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveEnsure = resolve;
+        }),
+    );
+
+    renderInAppCommandScope(<CoordinatorPanel projectId="project-1" />);
+    expect(await screen.findByRole("tab", { name: "Coordinator, Codex" })).toBeTruthy();
+    expect(collectCoordinatorLeaves(storedLayout().root)).toEqual(
+      collectCoordinatorLeaves(savedLayout.root),
+    );
+    ensuredSnapshot = expanded;
+    await act(async () => resolveEnsure(expanded));
+    expect(await screen.findByRole("tab", { name: "Side 1, Codex" })).toBeTruthy();
+    expect(collectCoordinatorLeaves(storedLayout().root)).toEqual(
+      collectCoordinatorLeaves(savedLayout.root),
+    );
   });
 
   test("tab groups that cannot be read show no groups and a Retry, never a default grouping", async () => {

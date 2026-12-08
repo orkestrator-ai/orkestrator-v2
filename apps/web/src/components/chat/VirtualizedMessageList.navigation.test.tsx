@@ -132,7 +132,7 @@ describe("VirtualizedMessageList navigation and index spaces", () => {
       fireEvent.change(input, { target: { value: "needle" } });
     });
     expect(await screen.findByText("1 of 1")).toBeTruthy();
-    expect(navigateTo).toHaveBeenCalled();
+    await waitFor(() => expect(navigateTo).toHaveBeenCalled());
     const [target, owner] = navigateTo.mock.calls.at(-1)!;
     expect(owner).toBe("find");
     // Local index and identity: not the absolute index, not clamped to the end.
@@ -152,8 +152,8 @@ describe("VirtualizedMessageList navigation and index spaces", () => {
       fireEvent.change(input, { target: { value: "needle" } });
     });
     expect(await screen.findByText("1 of 1")).toBeTruthy();
+    await waitFor(() => expect(navigateTo).toHaveBeenCalled());
     const navigations = navigateTo.mock.calls.length;
-    expect(navigations).toBeGreaterThan(0);
     // `List` passes a new `computeItemKey` arrow on every render.
     for (let index = 0; index < 5; index += 1) {
       view.rerender(<List messages={messages} controller={controller} />);

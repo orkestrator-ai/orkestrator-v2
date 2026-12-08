@@ -1,0 +1,27 @@
+# Deferred chat-find navigation after the match count renders
+
+- **ID:** 10170
+- **Status:** resolved
+- **Date observed:** 2026-12-08
+- **Base commit:** `922113751a42ebfbb30e5f03656ec6ccb55abcf6`.
+- **Tests:**
+  - `AgentChatFind.test.tsx`: `opens with Cmd+F, counts the full transcript, and navigates matches`.
+  - `VirtualizedMessageList.navigation.test.tsx`: `find navigates through the controller to the intended row after prepends, never the raw handle`.
+- **Original command:** `mise run test:logged -- --name review-default-tests -- mise run test`.
+  The workspace group used six worker slots. It failed three assertions
+  without a complete web test count.
+- **Failure:** The expected match count was visible, but the navigation spy
+  had zero calls in both cases (105.80 ms and 78.95 ms respectively).
+- **Isolated rerun:** The aggregate runner reran each owning file with one
+  worker slot. Both passed, in 817 ms and 830 ms respectively.
+
+## Resolution (2026-12-08)
+
+- **Root cause:** Chat find renders the count before its passive effect
+  dispatches navigation. The tests used the count as a signal that both
+  operations had completed.
+- **Fix:** Keep the existing count and navigation assertions and wait for the
+  navigation spy itself before checking the selected match or taking a call
+  count baseline.
+- **Verification:** Both chat-find owners passed with the scoped-store owner
+  in a three-worker run (41 tests total).

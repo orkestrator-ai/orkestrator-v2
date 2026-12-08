@@ -234,14 +234,16 @@ describe.skipIf(!CHROMIUM)("in-page deadlines", () => {
   }
   // A renderer starved past the whole window before the loops first run (a
   // loaded CI runner) once produced a window with no invokes at all.
-  test("samples one invoke and one timer when the page stalls past the window", async () => {
+  test("records a missed invoke and the timer lag when startup outlasts the window", async () => {
     const page = await browser.newPage();
     try {
       await page.evaluate(() => {
-        Object.assign(window, { __uiLoadProbe: { longTasks: [], slowEvents: [] } });
+        const probe = { longTasks: [], slowEvents: [], requests: 0 };
+        Object.assign(window, { __uiLoadProbe: probe });
         window.fetch = (async () => {
-          throw new Error("network failed");
-        }) as unknown as typeof window.fetch;
+          probe.requests++;
+          return new Response("[]");
+        }) as typeof window.fetch;
         const request = window.requestAnimationFrame.bind(window);
         let stalled = false;
         // watchWindow asks for its first frame right after taking its start.
@@ -259,6 +261,46 @@ describe.skipIf(!CHROMIUM)("in-page deadlines", () => {
       const watch = await watchWindow(page, 80, "project");
       expect(watch.invokeMs).toEqual([null]);
       expect(watch.timerLagMs).toHaveLength(1);
+      expect(watch.timerLagMs[0]).toBeGreaterThanOrEqual(40);
+      expect(await page.evaluate(() => Reflect.get(window, "__uiLoadProbe").requests)).toBe(0);
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
+
+  test("aborts a pending invoke at the original window deadline", async () => {
+    const page = await browser.newPage();
+    try {
+      await page.clock.install({ time: 0 });
+      await page.clock.pauseAt(1000);
+      await page.evaluate(() => {
+        const { promise: started, resolve: markStarted } = Promise.withResolvers<void>();
+        const probe = { longTasks: [], slowEvents: [], started, aborted: false };
+        Object.assign(window, { __uiLoadProbe: probe });
+        const now = performance.now.bind(performance);
+        const requestFrame = window.requestAnimationFrame.bind(window);
+        window.requestAnimationFrame = (callback) => {
+          // Simulate startup consuming 40 ms without dispatching any timers.
+          performance.now = () => now() + 40;
+          return requestFrame(callback);
+        };
+        window.fetch = (_input, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            init!.signal!.addEventListener("abort", () => {
+              probe.aborted = true;
+              reject(init!.signal!.reason);
+            });
+            markStarted();
+          });
+      });
+      const watch = watchWindow(page, 80, "project");
+      void watch.catch(() => {});
+      await page.evaluate(() => Reflect.get(window, "__uiLoadProbe").started);
+      await page.clock.runFor(39);
+      expect(await page.evaluate(() => Reflect.get(window, "__uiLoadProbe").aborted)).toBe(false);
+      await page.clock.runFor(1);
+      expect(await page.evaluate(() => Reflect.get(window, "__uiLoadProbe").aborted)).toBe(true);
+      expect((await watch).invokeMs).toEqual([null]);
     } finally {
       await page.close();
     }

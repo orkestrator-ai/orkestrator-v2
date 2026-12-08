@@ -29,6 +29,12 @@
     cures it.
 - **Isolated rerun:** `mise run test:logged -- --name tgf386-alone -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=1 --retries=0 --repeat-each=10 --output output/playwright/flaky-tgf386-alone --reporter=line e2e/ToolGroupFold.spec.ts -g "short and restored"`
   passed (exit 0, 91.4 s; both variants, both projects, ten times each).
+- **Review validation observation (2026-12-08, base `922113751`):**
+  `mise run test:logged -- --name browser -- mise run test:browser` ran the
+  component suite with eight workers. Mobile Chromium hit the same 30 s
+  missing-content assertion after remount and passed on retry. The suite
+  reported 2,075 passed, 166 skipped, one flaky, and two DataSavingGateway
+  failures. The earlier one-worker owning-spec rerun above also passed.
 - **Hypothesis:** not established. The reader's opening is written
   synchronously to the expansion store (`useMessagePartExpansion` in
   `NativeMessage.tool-group.tsx`), so it should survive the remount; the

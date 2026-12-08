@@ -25,12 +25,14 @@
   between those two points, both loops end without a sample and the window
   reports no invokes at all, so the probe hides exactly the stall it exists
   to measure.
-- **Fix:** both loops are `do … while`, so every window takes at least one
-  timer sample and one invoke before checking the clock. A new case,
-  `samples one invoke and one timer when the page stalls past the window`,
-  holds the renderer for 120 ms in the first `requestAnimationFrame` call
-  (made right after `start`) and asserts `invokeMs` is `[null]` and one timer
-  lag was recorded.
+- **Fix:** The probe measures one timer sample against its original due time
+  even when startup outlasts the window. It records a missed invoke without
+  sending a request after expiry. Pending invokes abort at the original
+  deadline, and responses finishing after it also count as misses.
+- **Regression coverage:** The 120 ms startup-stall case verifies that an
+  80 ms window records at least 40 ms of timer lag, returns `[null]` for invokes,
+  and never calls a successful fetch stub. A browser-clock test verifies that
+  a pending request is aborted at the same deadline after a 40 ms startup delay.
 - **Reproduced:** yes — a 100 ms busy wait injected in the test page's
   `requestAnimationFrame` wrapper made all three `stalled …` cases fail with
   the CI message (`Expected to contain: null`, `Received: []`); the new case

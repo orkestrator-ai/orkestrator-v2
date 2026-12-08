@@ -218,6 +218,64 @@ export function createSerializedMacOsPermissionProbe(
   };
 }
 
+/**
+ * How long a probe that found every permission granted may stand in for a
+ * window's own walk. Long enough to cover a launch (main's probe runs before
+ * the backend starts; the first window asks moments later) and the windows a
+ * user opens soon after; short enough that a window opened much later walks
+ * again rather than trusting a grant that may since have been revoked.
+ */
+export const MACOS_PERMISSION_HANDOFF_MAX_AGE_MS = 10 * 60_000;
+
+export type MacOsPermissionSource = {
+  /** The serialized walk (`createSerializedMacOsPermissionProbe`). */
+  probe(): Promise<MacOsPermissionsStatus>;
+  /**
+   * What a renderer may use instead of walking again (UI-performance item
+   * 2002, LA-1): the gate's "does not apply" answer where it does not apply,
+   * or the latest walk's result when that walk found nothing missing, no
+   * older than `MACOS_PERMISSION_HANDOFF_MAX_AGE_MS`. Anything else is
+   * `null`, and the renderer walks as before: a missing permission is always
+   * re-checked, never handed over.
+   */
+  handoff(): MacOsPermissionsStatus | null;
+};
+
+export function createMacOsPermissionSource({
+  probe,
+  applies,
+  now = Date.now,
+  maxAgeMs = MACOS_PERMISSION_HANDOFF_MAX_AGE_MS,
+}: {
+  probe: () => Promise<MacOsPermissionsStatus>;
+  /** False where `probeMacOsPermissions` answers "not supported" without walking. */
+  applies: boolean;
+  now?: () => number;
+  maxAgeMs?: number;
+}): MacOsPermissionSource {
+  let latest: { status: MacOsPermissionsStatus; at: number } | null = null;
+  const serialized = createSerializedMacOsPermissionProbe(async () => {
+    try {
+      const status = await probe();
+      latest = { status, at: now() };
+      return status;
+    } catch (error) {
+      latest = null;
+      throw error;
+    }
+  });
+  return {
+    probe: serialized,
+    handoff() {
+      if (!applies) return { supported: false, missing: [] };
+      if (!latest || now() - latest.at > maxAgeMs) return null;
+      const { status } = latest;
+      if (status.error || status.missing.length > 0) return null;
+      return { supported: status.supported, missing: [] };
+    },
+  };
+}
+
 export function peekPersistedActiveConnectionId(
   dataDir: string,
   readFile: (filePath: string, encoding: BufferEncoding) => string = readFileSync,

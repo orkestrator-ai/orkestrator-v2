@@ -156,6 +156,10 @@ interface Window {
       getMacOsStatus(): Promise<
         import("@orkestrator/protocol/macos-permissions").MacOsPermissionsStatus
       >;
+      /** Main's recent walk when it found everything granted, else `null`; never walks. */
+      getMacOsHandoff?(): Promise<
+        import("@orkestrator/protocol/macos-permissions").MacOsPermissionsStatus | null
+      >;
       openMacOsSettings(
         pane: import("@orkestrator/protocol/macos-permissions").MacOsPrivacySettingsPane,
       ): Promise<void>;

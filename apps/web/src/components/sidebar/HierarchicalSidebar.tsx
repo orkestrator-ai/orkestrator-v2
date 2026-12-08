@@ -121,7 +121,11 @@ import { useBuildPipelineStore } from "@/stores/buildPipelineStore";
 import { sidebarCollisionDetection } from "@/lib/sidebar-collision";
 import { withoutProjectHomes } from "@/lib/project-home";
 import { LazyDialogLoadingFallback, LazyLoadBoundary } from "@/components/LazyLoadBoundary";
-import { useDockerAvailability } from "@/contexts/DockerAvailabilityContext";
+import {
+  useDockerAvailability,
+  useDockerAvailabilityReady,
+} from "@/contexts/DockerAvailabilityContext";
+import { dockerContextNotReadyState, warnDockerNotReady } from "@/lib/docker-readiness";
 import {
   buildProjectTree,
   flattenProjectTree,
@@ -210,6 +214,8 @@ export async function forkSidebarEnvironment(
   options: {
     allEnvironments: Environment[];
     dockerAvailable: boolean;
+    /** False until Docker's first answer; a refusal then says "not yet". */
+    dockerReady?: boolean;
     projectsById: Map<string, Pick<Project, "localPath">>;
     forkEnvironment: (
       environmentId: string,
@@ -226,10 +232,12 @@ export async function forkSidebarEnvironment(
 ): Promise<void> {
   const source = options.allEnvironments.find((environment) => environment.id === environmentId);
   if (!source) return;
-  if (environmentType === "containerized" && !options.dockerAvailable) {
-    toast.warning("Docker is not running", {
-      description: "Start Docker before forking a container environment.",
-    });
+  const dockerState =
+    environmentType === "containerized"
+      ? dockerContextNotReadyState(options.dockerAvailable, options.dockerReady ?? true)
+      : null;
+  if (dockerState) {
+    warnDockerNotReady(dockerState, "Start Docker before forking a container environment.");
     return;
   }
   if (environmentType === "local") {
@@ -307,6 +315,7 @@ export async function deleteProjectAndEnvironments(
 
 export function HierarchicalSidebar() {
   const dockerAvailable = useDockerAvailability();
+  const dockerReady = useDockerAvailabilityReady();
   // Poll git diff stats for all environments
   useEnvironmentDiffStats();
   const [showAddProjectDialog, setShowAddProjectDialog] = useState(false);
@@ -872,6 +881,7 @@ export function HierarchicalSidebar() {
       forkSidebarEnvironment(environmentId, environmentType, {
         allEnvironments: environmentsRef.current,
         dockerAvailable,
+        dockerReady,
         projectsById,
         forkEnvironment,
         setProjectCollapsed,
@@ -880,6 +890,7 @@ export function HierarchicalSidebar() {
       }),
     [
       dockerAvailable,
+      dockerReady,
       forkEnvironment,
       projectsById,
       selectProjectAndEnvironment,

@@ -258,6 +258,8 @@ export type MainIpcDependencies = {
   appApi: AppLike;
   nativeImageApi: ClipboardNativeImageApi;
   getMacOsPermissions: () => Promise<MacOsPermissionsStatus>;
+  /** A recent walk a window may use instead of its own (`MacOsPermissionSource.handoff`). */
+  getMacOsPermissionHandoff?: () => MacOsPermissionsStatus | null;
   // Machine administration. `nodeId` names the machine; a leaf is refused.
   getWebClientStatus: (
     event?: IpcEventLike,
@@ -379,6 +381,7 @@ export function registerMainIpc({
   appApi,
   nativeImageApi,
   getMacOsPermissions,
+  getMacOsPermissionHandoff,
   getWebClientStatus,
   setWebClientEnabled,
   resetWebClientServe,
@@ -568,6 +571,8 @@ export function registerMainIpc({
     return Buffer.from(image.toPNG()).toString("base64");
   });
   handle("orkestrator:permissions:macos-status", () => getMacOsPermissions());
+  // Never walks: answers only what main already knows, else `null`.
+  handle("orkestrator:permissions:macos-handoff", () => getMacOsPermissionHandoff?.() ?? null);
   handle("orkestrator:permissions:open-macos-settings", (_event, pane: unknown) => {
     if (!isMacOsPrivacySettingsPane(pane)) {
       throw new Error("Expected a macOS privacy settings pane");

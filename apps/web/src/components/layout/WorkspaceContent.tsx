@@ -32,6 +32,7 @@ import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { createPromptQueueSources } from "@/lib/prompt-queue-sources";
 import { cn } from "@/lib/utils";
+import { dockerNotReadyState, warnDockerNotReady } from "@/lib/docker-readiness";
 import { claudeOptionsStore, useClaudeOptionsStore } from "@/stores/claudeOptionsStore";
 import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
 import { useConfigStore } from "@/stores/configStore";
@@ -204,10 +205,15 @@ export function WorkspaceContent({
     async (environmentId: string, initialPrompt?: string): Promise<boolean> => {
       if (!startAllowed) return false;
       const environment = getEnvironmentById(environmentId);
-      if (environment?.environmentType !== "local" && dockerAvailable === false) {
-        toast.warning("Docker is not running", {
-          description: "Container environments are disabled until Docker is available.",
-        });
+      // A container needs Docker's answer: `null` (not known yet, UI-performance
+      // item 2002) refuses as `false` does, with a "not yet" message.
+      const dockerState =
+        environment?.environmentType === "local" ? null : dockerNotReadyState(dockerAvailable);
+      if (dockerState) {
+        warnDockerNotReady(
+          dockerState,
+          "Container environments are disabled until Docker is available.",
+        );
         return false;
       }
       const explicitPrompt = initialPrompt?.trim();

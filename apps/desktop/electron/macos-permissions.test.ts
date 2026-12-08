@@ -3,7 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, mock, test } from "bun:test";
 import {
+  createMacOsPermissionSource,
   createSerializedMacOsPermissionProbe,
+  MACOS_PERMISSION_HANDOFF_MAX_AGE_MS,
   macOsPrivacySettingsUrl,
   peekPersistedActiveConnectionId,
   probeMacOsPermissions,
@@ -336,5 +338,53 @@ describe("macOS permission probing", () => {
         throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
       }),
     ).toBeNull();
+  });
+
+  describe("the window hand-off (UI-performance item 2002)", () => {
+    const documents = {
+      id: "documents" as const,
+      label: "Documents folder",
+      settingsPane: "files-and-folders" as const,
+      required: true,
+    };
+
+    test("hands over a recent walk that found everything granted, and never walks for it", async () => {
+      let now = 1_000;
+      const probe = mock(async () => ({ supported: true, missing: [] }));
+      const source = createMacOsPermissionSource({ probe, applies: true, now: () => now });
+      expect(source.handoff()).toBeNull();
+      await source.probe();
+      expect(source.handoff()).toEqual({ supported: true, missing: [] });
+      expect(source.handoff()).toEqual({ supported: true, missing: [] });
+      expect(probe).toHaveBeenCalledTimes(1);
+      now += MACOS_PERMISSION_HANDOFF_MAX_AGE_MS + 1;
+      expect(source.handoff()).toBeNull();
+    });
+
+    test("never hands over a missing permission, an error or a failed walk", async () => {
+      const probe = mock()
+        .mockImplementationOnce(async () => ({ supported: true, missing: [documents] }))
+        .mockImplementationOnce(async () => ({ supported: true, missing: [], error: "boom" }))
+        .mockImplementationOnce(async () => ({ supported: true, missing: [] }))
+        .mockImplementationOnce(async () => {
+          throw new Error("walk failed");
+        });
+      const source = createMacOsPermissionSource({ probe, applies: true });
+      await source.probe();
+      expect(source.handoff()).toBeNull();
+      await source.probe();
+      expect(source.handoff()).toBeNull();
+      await source.probe();
+      expect(source.handoff()).toEqual({ supported: true, missing: [] });
+      await expect(source.probe()).rejects.toThrow("walk failed");
+      expect(source.handoff()).toBeNull();
+    });
+
+    test("answers 'does not apply' where the gate does not apply, without a walk", () => {
+      const probe = mock(async () => ({ supported: false, missing: [] }));
+      const source = createMacOsPermissionSource({ probe, applies: false });
+      expect(source.handoff()).toEqual({ supported: false, missing: [] });
+      expect(probe).not.toHaveBeenCalled();
+    });
   });
 });

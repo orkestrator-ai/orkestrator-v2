@@ -195,7 +195,7 @@ import {
   rendererPartitionForWindow,
 } from "./desktop-window-lifecycle.js";
 import {
-  createSerializedMacOsPermissionProbe,
+  createMacOsPermissionSource,
   peekPersistedActiveConnectionId,
   probeMacOsPermissions,
   shouldProbeMacOsPermissionsBeforeBackend,
@@ -406,12 +406,17 @@ const windowRequestGate = new DesktopWindowRequestGate();
 const startupConnection = new StartupConnectionGate();
 let legacyRendererSessionClaimed = false;
 const backendProcess = new BackendProcess();
-const getMacOsPermissions = createSerializedMacOsPermissionProbe(() =>
-  probeMacOsPermissions({
-    runtimeFlavor,
-    homeDirectory: os.homedir(),
-  }),
-);
+// The launch gate's walk is handed to the first window, so it need not walk
+// again when every permission is granted (UI-performance item 2002).
+const macOsPermissions = createMacOsPermissionSource({
+  probe: () =>
+    probeMacOsPermissions({
+      runtimeFlavor,
+      homeDirectory: os.homedir(),
+    }),
+  applies: process.platform === "darwin" && runtimeFlavor !== "agent-test",
+});
+const getMacOsPermissions = macOsPermissions.probe;
 // Closing a main window may quit; the windowless moments before the first one,
 // between programmatic first-run setup handoffs, must not.
 const windowAllClosedQuit = registerWindowAllClosedQuit({
@@ -1330,6 +1335,7 @@ function registerIpc(): void {
     },
     nativeImageApi: nativeImage,
     getMacOsPermissions,
+    getMacOsPermissionHandoff: () => macOsPermissions.handoff(),
     listConnections: (event) => {
       // The startup document loaded before its connection: it keeps its
       // connecting state until main loads the window's workspace document.

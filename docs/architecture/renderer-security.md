@@ -54,6 +54,17 @@ What to keep in mind when changing it:
   and compile. They are links to `'self'` files governed by `script-src`, not
   scripts: the document still has no inline script, and nothing in the entry
   runs before `main.tsx` imports it once the preload is ready.
+- **`index.html` paints a static startup frame with CSS only.** The title
+  bar, sidebar column and main area, with a muted "Starting…", are markup
+  and one `<style>` element in `#root` (UI-performance item 2002). The policy
+  already allows inline styles (`style-src 'unsafe-inline'`) and nothing in
+  the frame is script, so the policy is unchanged. React's first commit
+  clears `#root`; the desktop failure screen replaces the frame.
+- **Main hands the window its launch permission walk.** When main's macOS
+  file-access probe found every permission granted (within ten minutes), the
+  read-only `orkestrator:permissions:macos-handoff` route returns it, and the
+  window skips its own walk; anything else answers `null` and the window
+  walks, as "Check again" always does (`createMacOsPermissionSource`).
 - **Only `index.html` and the two frame documents get a policy.** Worker
   scripts have none, so the highlighter's Oniguruma WebAssembly needs no
   `'wasm-unsafe-eval'` in the document's `script-src`.

@@ -42,6 +42,7 @@ import { useLocalEnvironmentAvailable } from "@/hooks/useLocalEnvironmentAvailab
 import { createLogger, formatLogError } from "@/lib/logger";
 import { startEnvironmentInBackground } from "./start-environment-in-background";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
+import { dockerContextNotReadyState, warnDockerNotReady } from "@/lib/docker-readiness";
 import {
   NodeScopeProvider,
   useScopesWithCommandFallback,
@@ -245,6 +246,7 @@ function CreateEnvironmentFlow({
     listenForRenameEvents: false,
   });
   const dockerAvailable = useDockerAvailability();
+  const dockerReady = useDockerAvailabilityReady();
   const [isCreating, setIsCreating] = useState(false);
   // What the busy button is doing, so a slow step reads as a named step.
   const [createStage, setCreateStage] = useState<string | null>(null);
@@ -252,6 +254,7 @@ function CreateEnvironmentFlow({
     useState<PendingGitHubCredentialWarning | null>(null);
   const mountedRef = useRef(true);
   const dockerAvailableRef = useRef(dockerAvailable);
+  const dockerReadyRef = useRef(dockerReady);
   const currentCredentialTarget = useRef<CredentialTarget | null>(null);
   const activePreflightRef = useRef<PendingGitHubCredentialPreflight | null>(null);
   const pendingCredentialWarningRef = useRef<PendingGitHubCredentialWarning | null>(null);
@@ -266,8 +269,9 @@ function CreateEnvironmentFlow({
   // Read after the credential preflight's await, so they track the latest commit.
   useLayoutEffect(() => {
     dockerAvailableRef.current = dockerAvailable;
+    dockerReadyRef.current = dockerReady;
     localEnvironmentAvailableRef.current = localEnvironmentAvailable;
-  }, [dockerAvailable, localEnvironmentAvailable]);
+  }, [dockerAvailable, dockerReady, localEnvironmentAvailable]);
   const projectName = providedProjectName ?? storedProjectName;
   const setProjectCollapsed = useUIStore((state) => state.setProjectCollapsed);
   const selectProjectAndEnvironment = useUIStore((state) => state.selectProjectAndEnvironment);
@@ -303,10 +307,12 @@ function CreateEnvironmentFlow({
   }, [settleCredentialWarning]);
 
   const canCreateEnvironment = useCallback((environmentType: EnvironmentType): boolean => {
-    if (environmentType === "containerized" && !dockerAvailableRef.current) {
-      toast.warning("Docker is not running", {
-        description: "Choose a local worktree environment or start Docker.",
-      });
+    const dockerState =
+      environmentType === "containerized"
+        ? dockerContextNotReadyState(dockerAvailableRef.current, dockerReadyRef.current)
+        : null;
+    if (dockerState) {
+      warnDockerNotReady(dockerState, "Choose a local worktree environment or start Docker.");
       return false;
     }
     if (environmentType === "local" && !localEnvironmentAvailableRef.current) {

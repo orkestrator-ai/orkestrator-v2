@@ -6,10 +6,98 @@
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Orkestrator AI</title>
+    <!--
+      The static startup frame (UI-performance item 2002, LA-2): the shell's
+      title bar, sidebar column and main area in their real sizes and colours,
+      painted before any script runs. CSS only; no inline script, so the
+      Content Security Policy is unchanged. React's first commit replaces
+      #root's children, and a failed start replaces it with the failure
+      screen. Keep the colours in step with `src/index.css` (a test checks).
+    -->
+    <style>
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+        background: #0e1014;
+      }
+      #root {
+        height: 100%;
+      }
+      .ork-startup-frame {
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+        background: #0e1014;
+        font-family:
+          -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      .ork-startup-title-bar {
+        box-sizing: border-box;
+        flex: none;
+        height: var(--desktop-title-bar-height, 37px);
+        border-bottom: 1px solid rgb(38 42 50 / 0.8);
+        background: #17191f;
+        app-region: drag;
+        -webkit-app-region: drag;
+      }
+      .ork-startup-body {
+        display: flex;
+        flex: 1;
+        min-height: 0;
+      }
+      .ork-startup-sidebar {
+        box-sizing: border-box;
+        flex: none;
+        width: clamp(280px, 28%, 400px);
+        border-right: 1px solid #262a32;
+        background: #101319;
+      }
+      .ork-startup-main {
+        display: flex;
+        flex: 1;
+        align-items: center;
+        justify-content: center;
+        min-width: 0;
+        background: #0e1014;
+      }
+      .ork-startup-status {
+        margin: 0;
+        color: #8d929e;
+        font-size: 12px;
+        line-height: 16px;
+      }
+      /* The phone layout: its own title bar over the projects drawer. */
+      @media (max-width: 767px) {
+        .ork-startup-title-bar {
+          height: 44px;
+          border-bottom-color: rgb(38 42 50 / 0.6);
+          background: #000;
+        }
+        .ork-startup-sidebar {
+          display: none;
+        }
+        .ork-startup-main {
+          background: #101319;
+        }
+      }
+    </style>
   </head>
 
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="ork-startup-frame" data-startup-frame aria-busy="true">
+        <div class="ork-startup-title-bar"></div>
+        <div class="ork-startup-body">
+          <div class="ork-startup-sidebar"></div>
+          <div class="ork-startup-main">
+            <p class="ork-startup-status" role="status">Starting…</p>
+          </div>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

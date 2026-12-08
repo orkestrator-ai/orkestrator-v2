@@ -4358,7 +4358,7 @@ describe("ActionBar workflow tabs", () => {
         fireEvent.contextMenu(button);
         await screen.findByRole("dialog", { name: "Configure pull request" });
         const branch = screen.getByRole("combobox", { name: "Target branch" });
-        expect((branch as HTMLInputElement).value).toBe("dev");
+        await waitFor(() => expect((branch as HTMLInputElement).value).toBe("dev"));
         if (launch === "edited") fireEvent.change(branch, { target: { value: "release" } });
         fireEvent.click(screen.getByRole("button", { name: "Create pull request" }));
       } else {
@@ -4674,7 +4674,7 @@ describe("ActionBar workflow tabs", () => {
     renderInAppCommandScope(<ActionBar />);
     fireEvent.contextMenu(mergePrButton());
     await screen.findByRole("dialog", { name: "Configure conflict resolution" });
-    expect(screen.getByText(/against dev/)).toBeTruthy();
+    expect(await screen.findByText(/against dev/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Resolve conflicts" }));
     await waitFor(() =>
       expect(launchNativeAgentJobMock).toHaveBeenCalledWith(
@@ -4682,6 +4682,33 @@ describe("ActionBar workflow tabs", () => {
       ),
     );
     expect(getRepositoryConfigMock).toHaveBeenCalledTimes(1);
+  });
+
+  test("the PR and Resolve dialogs open before the project's settings are read (ui-performance 2006, FB-10e)", async () => {
+    currentRepositoryConfig = {};
+    let answer!: (value: { prBaseBranch: string; defaultBranch: string }) => void;
+    getRepositoryConfigMock.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    currentEnvironment = { ...selectedEnvironment, prUrl: null, prState: null };
+    renderInAppCommandScope(<ActionBar />);
+
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Create PR" }));
+    // The dialog is drawn while the read is still out; only what needs it waits.
+    expect(await screen.findByRole("dialog", { name: "Configure pull request" })).toBeTruthy();
+    expect(getRepositoryConfigMock).toHaveBeenCalledWith("project-1");
+    const branch = screen.getByRole("combobox", { name: "Target branch" }) as HTMLInputElement;
+    const confirm = screen.getByRole("button", {
+      name: "Create pull request",
+    }) as HTMLButtonElement;
+    expect(branch.disabled).toBe(true);
+    expect(confirm.disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Cancel" }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+
+    await act(async () => answer({ prBaseBranch: "", defaultBranch: "dev" }));
+    await waitFor(() => expect(branch.value).toBe("dev"));
+    expect(branch.disabled).toBe(false);
+    expect(confirm.disabled).toBe(false);
   });
 
   test("reviews against the owning node's default branch when settings are missing", async () => {

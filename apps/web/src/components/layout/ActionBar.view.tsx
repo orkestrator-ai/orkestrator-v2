@@ -1816,6 +1816,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
           targetBranch={prDialogTarget?.targetBranch ?? targetBranch}
           editableTargetBranch
           targetBranchSuggestions={prBranchSuggestions}
+          targetBranchPending={prDialogTarget?.targetBranchPending === true}
           returnFocusRef={createPrButtonRef}
           // Below the mobile breakpoint this toolbar lives inside the tools
           // popover, which collapses as the dialog opens. The trigger stays
@@ -1852,6 +1853,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
           preferredReasoningEfforts={resolveLaunchDefaults.preferredReasoningEfforts}
           preferredFastModes={resolveLaunchDefaults.preferredFastModes}
           targetBranch={resolveDialogTarget?.targetBranch ?? targetBranch}
+          targetBranchPending={resolveDialogTarget?.targetBranchPending === true}
           returnFocusRef={resolveButtonRef}
           returnFocusFallback={() =>
             window.matchMedia(MOBILE_SHELL_MEDIA_QUERY).matches

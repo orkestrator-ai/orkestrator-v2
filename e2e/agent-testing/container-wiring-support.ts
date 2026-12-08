@@ -2,6 +2,7 @@ import { expect, type BrowserContext, type Page, type TestInfo } from "@playwrig
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import type { ContainerLifecycleSnapshot } from "@orkestrator/protocol/container-lifecycle";
 import { loadAppWithDevRetry } from "./dev-startup-retry";
 
 /**
@@ -132,13 +133,18 @@ export async function waitForContainerOperationToSettle(
 ): Promise<void> {
   await expect
     .poll(
-      async () =>
-        (
-          await invoke<{ operation: { kind: string; status: string } | null }>(
-            "get_container_lifecycle_snapshot",
-            { environmentId },
-          )
-        ).operation,
+      async () => {
+        const { operation } = await invoke<ContainerLifecycleSnapshot>(
+          "get_container_lifecycle_snapshot",
+          { environmentId },
+        );
+        if (operation?.status === "needs-attention") {
+          throw new Error(
+            `Container operation ${operation.kind} needs attention (failure code: ${operation.failureCode ?? "unknown"})`,
+          );
+        }
+        return operation;
+      },
       { timeout: timeoutMs, intervals: [500, 1_000, 2_000] },
     )
     .toBeNull();

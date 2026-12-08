@@ -625,16 +625,13 @@ returned `open`.
   `fseventsd` was saturated in [5061](5061-real-git-owner-saturated-fseventsd.md),
   [6613](6613-worktree-watcher-real-control-delivery-deadline.md) and
   [9821](9821-worktree-watcher-real-in-process-watch-saturated-fseventsd.md).
-- **Change:** the test now records any `git` read that ran out of its
-  deadline, and asserts that list is empty before checking the daemon, with
-  the message "a status read timed out, so its fallback ran with fsmonitor
-  off". With a 1 ms deadline forced on the first status read (temporarily),
-  it fails with
-  `status --porcelain=v2 --branch --untracked-files=normal (timeout 10000 ms)`
-  instead of a bare rejection. The temporary change was removed. Nothing was
-  loosened, and the complete owner passed alone (25 pass).
+- **Change:** the daemon assertion includes the deadline if the initial
+  porcelain status read timed out and retried with fsmonitor off. Auxiliary
+  Git lookups do not contribute to that diagnostic. During the original sweep,
+  forcing a 1 ms deadline on the initial status read exposed the fallback.
+  The complete owner passed alone (25 pass) before review.
 - **Needed:** on the next macOS recurrence, read that message. If it names a
   timed-out read, the cause is the daemon's startup against the 10 s status
   deadline. The fix is then a product decision: start the daemon outside the
-  status read, or give its first start its own budget. If the list is empty,
-  the daemon started and died, and its own log is the next thing to capture.
+  status read, or give its first start its own budget. If the diagnostic is absent, capture the
+  daemon log to see what happened during or after startup.

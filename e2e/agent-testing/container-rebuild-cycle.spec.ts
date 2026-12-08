@@ -3,7 +3,9 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { loadAppWithDevRetry } from "./dev-startup-retry";
 import {
+  containerName,
   fixtureEnvironment,
+  localName,
   invoke,
   waitForContainerOperationToSettle,
 } from "./container-wiring-support";
@@ -58,7 +60,7 @@ async function environmentItem(page: Page, name: string) {
 }
 
 async function openContainerSection(page: Page) {
-  const item = await environmentItem(page, "fixture-container");
+  const item = await environmentItem(page, containerName);
   await item.click({ button: "right" });
   await page.getByRole("menuitem", { name: "Settings" }).click();
   await page
@@ -140,7 +142,7 @@ test("Docker fixture rebuild keeps running while another environment is open and
   // Earlier runs may have left copies; this rebuild must add exactly one.
   // Count them from the backend: the section shows none while it is still
   // loading, so a count read from the page could start from zero.
-  const containerId = (await fixtureEnvironment("fixture-container")).id;
+  const containerId = (await fixtureEnvironment(containerName)).id;
   const copiesBefore = (
     await invoke<{ copies: Array<{ reason: string }> }>("list_recovery_copies", {
       environmentId: containerId,
@@ -164,7 +166,7 @@ test("Docker fixture rebuild keeps running while another environment is open and
   await page.getByRole("button", { name: "Rebuild", exact: true }).click();
 
   // Switch away at once: the initiating settings view is gone.
-  await (await environmentItem(page, "fixture-local")).click();
+  await (await environmentItem(page, localName)).click();
   await page.waitForTimeout(2_000);
 
   // Back: the section reads progress (or the finished result) from the

@@ -65,13 +65,15 @@ function runSync(
   stdin: string,
   env: NodeJS.ProcessEnv = {},
 ): { stdout: string; stderr: string; status: number | null } {
+  const shellEnv = { ...process.env, HOME: LOGIN_HOME, ...env };
+  delete shellEnv.BASH_ENV;
   const result = spawnSync(
     "bash",
     ["-lc", buildSyncContainerClaudeCredentialCommand(credentialFile)],
     {
       input: stdin,
       encoding: "utf8",
-      env: { ...process.env, HOME: LOGIN_HOME, ...env },
+      env: shellEnv,
       timeout: LOGIN_SHELL_DEADLINE_MS,
       killSignal: "SIGKILL",
     },

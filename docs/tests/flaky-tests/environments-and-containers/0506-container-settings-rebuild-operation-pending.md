@@ -106,8 +106,9 @@ Left `open` by the Playwright default-deadline triage. The first observation is 
   running, so the refusal was not reproduced.
 - **Change:** `waitForContainerOperationToSettle` in
   `container-wiring-support.ts` polls that snapshot until it holds no
-  operation. The settings spec waits for it before opening the rebuild
-  preview, with a 4 min allowance added to its test budget. The rebuild spec
+  operation. The settings spec waits for it before opening settings and checking
+  the idle rebuild controls, with a 4 min allowance in its test budget.
+  The helper reports an operation that needs manual attention immediately. The rebuild spec
   waits for it before its reload, so it no longer ends with its own operation
   still running. This is a precondition guard. Without a reproduction it is
   not proven to remove the recorded refusal. The later "Resources" 5 s misses

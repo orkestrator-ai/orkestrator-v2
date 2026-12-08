@@ -279,17 +279,25 @@ describe("git fsmonitor", () => {
       await storage.init();
       const record = await storage.addProject(createProject("remote", project));
       await git(project, ["config", "core.fsmonitor", "true"]);
-      // Record any status read that ran out of its deadline. Its fallback
-      // reads with fsmonitor off, so it starts no daemon, and the "is
-      // watching" check below then fails without saying why (flake case 1253).
+      // Only a timeout on the first porcelain read triggers its fsmonitor-off
+      // fallback. Report that deadline if the daemon is not watching (case 1253).
       const original = shell.runCommand;
-      const timedOutReads: string[] = [];
+      let sawPorcelainRead = false;
+      let porcelainTimeout: string | undefined;
       spyOn(shell, "runCommand").mockImplementation(async (command, args = [], options) => {
+        const firstPorcelainRead =
+          !sawPorcelainRead && command === "git" && args.includes("--porcelain=v2");
+        if (firstPorcelainRead) sawPorcelainRead = true;
         try {
           return await original(command, args, options);
         } catch (error) {
-          if (command === "git" && error instanceof CommandFailedError && error.timedOut) {
-            timedOutReads.push(`${args.join(" ")} (timeout ${options?.timeoutMs} ms)`);
+          if (
+            firstPorcelainRead &&
+            error instanceof CommandFailedError &&
+            error.timedOut &&
+            !error.outputCloseTimedOut
+          ) {
+            porcelainTimeout = `Initial porcelain status timed out after ${options?.timeoutMs} ms and retried with fsmonitor off`;
           }
           throw error;
         }
@@ -298,13 +306,10 @@ describe("git fsmonitor", () => {
         await expect(git(project, ["fsmonitor--daemon", "status"])).rejects.toThrow();
         const status = await new ProjectGitService(storage).status(record.id);
         expect(status.branch).toBe("main");
-        expect(
-          timedOutReads,
-          "a status read timed out, so its fallback ran with fsmonitor off",
-        ).toEqual([]);
-        await expect(git(project, ["fsmonitor--daemon", "status"])).resolves.toContain(
-          "is watching",
-        );
+        await expect(
+          git(project, ["fsmonitor--daemon", "status"]),
+          porcelainTimeout,
+        ).resolves.toContain("is watching");
         await expect(
           readConfig(path.join(project, ".git", "config"), "core.fsmonitor"),
         ).resolves.toBe("true");

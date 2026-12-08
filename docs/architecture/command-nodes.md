@@ -1025,6 +1025,51 @@ selected files across every node that has the project:
   by the file-transfer framework without passing through the model, and the
   user approves the update, which lists the nodes and files.
 
+### Syncing a file across machines
+
+The All Files browser offers **Sync across machines…** on a file's menu
+(never on a folder) when the window's command node has at least one other
+machine attached, and the panel shows an environment's local workspace or a
+project's own checkout (a container's workspace cannot be read across
+machines yet). It copies that one file to the same relative path in other
+machines' copies of the same project. The command node runs every step,
+whichever machines the file and its targets are on
+(`nodes/node-file-sync.ts`, `@orkestrator/protocol/file-sync`):
+
+- **Machines** (`get_file_sync_machines`): every machine except the file's
+  own, the command node included. Copies are matched by repository identity,
+  as for project-file comparison. A machine that is not connected, has no
+  copy of the project, or runs an Orkestrator that does not advertise the
+  `node-file-sync` capability is listed with the reason ("Update Orkestrator
+  on … to sync files to it") and cannot be ticked.
+- **Comparison** (`compare_file_across_machines`, per ticked machine): the
+  command node reads both files through the node file commands, counts lines
+  (`countRawLineChanges`, the same raw-lines count as the Changes tab) and
+  keeps nothing. The dialog shows `+added −removed`, "New file (+N)" when the
+  machine has none, "Same" (skipped by a sync), or "Differs" without counts
+  when either file is binary or over 1 MiB. Each answer carries an opaque
+  fingerprint: an HMAC of the content hash under a key that never leaves the
+  command node's process, never the hash itself.
+- **Preview** (`read_file_sync_diff`): clicking the counts opens a read-only
+  Monaco diff of that machine's copy against the file. This is the only
+  command that returns content, and only to the user's own window.
+- **Sync** (`sync_file_to_machines`): after a confirmation ("You're about to
+  overwrite N files on M machines and create the file on K machines"), the
+  file is copied by the node file transfer to each ticked machine that
+  differs. Each target is written only while it still has the fingerprint
+  the user saw: the command node checks it first, then the destination
+  itself checks the expected SHA-256 at `begin_node_file_write` and again at
+  commit (`expectedSha256`, sent only to `node-file-sync` machines, because
+  an older node would ignore it and overwrite). A target or source that
+  changed is reported as "changed since it was compared" and left alone,
+  and the dialog offers to compare again. Machines run independently: one
+  failing does not stop the others, and each one's outcome is shown.
+- Writes land only under the target's project root: the destination's
+  `NodeFiles` refuses absolute paths, `..`, `.git` and any path whose real
+  location leaves the root, and never replaces a symbolic link. File content
+  is never logged or put in an error, receipt or result; the log event
+  `file-sync.finished` carries outcome counts only.
+
 ## Security
 
 - Leaf credentials live only on the command node's backend, in its

@@ -109,6 +109,12 @@ export class NodeFileTransfer {
     overwrite: boolean;
     /** With `overwrite` off: leave a file the destination already has and go on. */
     skipExisting?: boolean;
+    /**
+     * Per source path: replace the destination only while its SHA-256 is
+     * still this, or while it is still absent (`null`). Send it only to a node
+     * that advertises `node-file-sync`; an older one ignores it.
+     */
+    expectedDestinationSha256?: Readonly<Record<string, string | null>>;
     actor: string;
     /** Called after each file is copied or skipped, for progress. */
     onFile?: (file: { path: string; bytes: number; skipped: boolean }) => void;
@@ -151,6 +157,10 @@ export class NodeFileTransfer {
             size: stat.size,
             sha256: stat.sha256,
             overwrite: input.overwrite,
+            ...(input.expectedDestinationSha256 &&
+            Object.hasOwn(input.expectedDestinationSha256, path)
+              ? { expectedSha256: input.expectedDestinationSha256[path] }
+              : {}),
           });
           if (!begun.uploadId) throw new Error(`${target} could not be opened there.`);
           uploadId = begun.uploadId;

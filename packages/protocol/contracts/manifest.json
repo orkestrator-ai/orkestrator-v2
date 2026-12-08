@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1103,
-    "defined": 1103,
+    "commands": 1107,
+    "defined": 1107,
     "untyped": 0,
     "events": 48
   },
@@ -699,7 +699,7 @@
       "access": "internal",
       "read": false,
       "critical": ["sha256"],
-      "argsDigest": "sha256:11835cd316f3ea624625e53d1b8175d96971145338cc745cdb4bd4770a6e45b0",
+      "argsDigest": "sha256:0683fe109457ed4084538790ec0dfde4b765ce255a8026d81d41a655f724440a",
       "resultDigest": "sha256:4f21483d94b47a91068f71175ad9a31dcff9364db25fbc8f533b5a35fe80ebbc"
     },
     "begin_prompt_queue_message_edit": {
@@ -1493,6 +1493,15 @@
       "critical": [],
       "argsDigest": "sha256:e64a47314eb18ea4bfcb9dd2867a4643a21b4d165e552c97e639faf1f0fd9a27",
       "resultDigest": "sha256:0b2ec8d0b1ea53167abe6b6d0c8f42c80629eae6eb42a8cc12ce775d16f12920"
+    },
+    "compare_file_across_machines": {
+      "domain": "nodes",
+      "since": 1,
+      "access": "admin",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:dfe2ea9e3117792a1fb92c45f317d0c5f91bae1407efbff58d4f3e1007e908a7",
+      "resultDigest": "sha256:d1fbbeaebeff4bd3420adb9309901e90d39da39069006f034c307ab41396e53f"
     },
     "compare_project_files": {
       "domain": "nodes",
@@ -3679,6 +3688,15 @@
       "critical": [],
       "argsDigest": "sha256:b1cd3e95ad70e98cc0783b8329ceb84c9b17d936acb43f479f1a31dad7598369",
       "resultDigest": "sha256:ed6d3d7bdb0c55533d8550a4cea8c114e93a5a8f4d0fc81330c23ce53d86e51e"
+    },
+    "get_file_sync_machines": {
+      "domain": "nodes",
+      "since": 1,
+      "access": "admin",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:a6e221c20f2f41327f79202279faa3370d9f969418de664382d9dfaac82533ea",
+      "resultDigest": "sha256:44c667db9f1b490ced69add2eaf1a5993cc60bcbda02883ec7dac26264284915"
     },
     "get_file_tree": {
       "domain": "files",
@@ -6729,6 +6747,15 @@
       "argsDigest": "sha256:9a2dc87c50b80260e3ee12f536791a512b68a50e231d8a8c4213a34ee7204de7",
       "resultDigest": "sha256:dd2532aa083889f46af56d8f31c3d4cb39a0e37a5b60c02a4a4c19ecb256a426"
     },
+    "read_file_sync_diff": {
+      "domain": "nodes",
+      "since": 1,
+      "access": "admin",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:d88eda3826b6cbc34e5ecf67b00e48aea79ee9392f724dd0a7d6312bc20e7361",
+      "resultDigest": "sha256:93d7eee0c22957bc9693b83e53ef9874e02ee987ce6b47ee20d32792a68b72b2"
+    },
     "read_github_api": {
       "domain": "pull-requests",
       "since": 4,
@@ -9086,6 +9113,15 @@
       "critical": [],
       "argsDigest": "sha256:a3638ecb0be67a4a6e7a8e598863384d9a730da4a8c542c7b326c3b494624f4e",
       "resultDigest": "sha256:dc2265e4e317a651c2f8224b1034fdc67ae19908687fa09336f574700a94e480"
+    },
+    "sync_file_to_machines": {
+      "domain": "nodes",
+      "since": 1,
+      "access": "admin",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:67ea4505ebb50d2867a35f5d881a8389d20684f761b5f5a13d622bddb9360de9",
+      "resultDigest": "sha256:231cbbbc189958a6ddeaf1f7d3dec9b9a5726741dc79553328954c8725c0ff6f"
     },
     "sync_node_tickets": {
       "domain": "ticket-sync",

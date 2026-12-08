@@ -76,6 +76,8 @@ export class NodeFiles {
       written: number;
       sha256: string;
       overwrite: boolean;
+      /** Replace only while the destination still has this hash (`null`: is absent). */
+      expectedSha256?: string | null;
     }
   >();
 
@@ -271,14 +273,29 @@ export class NodeFiles {
     size: number;
     sha256: string;
     overwrite: boolean;
+    /**
+     * Replace the destination only while its SHA-256 is still this, or while
+     * it is still absent (`null`); checked here and again at commit.
+     */
+    expectedSha256?: string | null;
   }): Promise<{ uploadId: string }> {
     if (!Number.isSafeInteger(input.size) || input.size < 0 || input.size > MAX_NODE_FILE_BYTES) {
       throw new Error("The file is larger than 64 MiB.");
     }
     if (!/^[0-9a-f]{64}$/.test(input.sha256)) throw new Error("Expected a sha256 hash.");
+    if (
+      input.expectedSha256 !== undefined &&
+      input.expectedSha256 !== null &&
+      !/^[0-9a-f]{64}$/.test(input.expectedSha256)
+    ) {
+      throw new Error("Expected an expected sha256 hash or null.");
+    }
     if (this.uploads.size >= 64) throw new Error("Too many open file uploads.");
     if (input.path === SEED_MANIFEST) throw new Error("Protected seed manifest.");
     const target = await this.resolve(input.scope, input.path, true);
+    if (input.expectedSha256 !== undefined) {
+      await assertDestinationUnchanged(target, input.path, input.expectedSha256);
+    }
     if (!input.overwrite) {
       const exists = await fs.stat(target).then(
         () => true,
@@ -307,6 +324,7 @@ export class NodeFiles {
       written: 0,
       sha256: input.sha256,
       overwrite: input.overwrite,
+      ...(input.expectedSha256 !== undefined ? { expectedSha256: input.expectedSha256 } : {}),
     });
     return { uploadId };
   }
@@ -343,6 +361,16 @@ export class NodeFiles {
         throw new Error(
           "The transferred file did not match its size or hash; nothing was written.",
         );
+      }
+      if (upload.expectedSha256 !== undefined) {
+        await assertDestinationUnchanged(
+          upload.target,
+          upload.relativePath,
+          upload.expectedSha256,
+        ).catch(async (error: unknown) => {
+          await fs.rm(upload.temp, { force: true });
+          throw error;
+        });
       }
       if (!upload.overwrite) {
         await fs.link(upload.temp, upload.target).catch(async (error: unknown) => {
@@ -620,6 +648,36 @@ export class NodeFiles {
     };
     void run.then(cleanup, cleanup);
     return run;
+  }
+}
+
+/**
+ * Refuse a write whose destination is no longer what the user compared: a
+ * different hash, a file where none was (`expected` null), none where one
+ * was, or something other than a regular file. The error names the path only.
+ */
+async function assertDestinationUnchanged(
+  target: string,
+  relativePath: string,
+  expected: string | null,
+): Promise<void> {
+  const existing = await fs.lstat(target).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (existing && !existing.isFile()) {
+    throw Object.assign(
+      new Error(`${relativePath} is not a regular file there; it was not replaced.`),
+      {
+        code: "not-regular",
+      },
+    );
+  }
+  const current = existing ? await sha256File(target) : null;
+  if (current !== expected) {
+    throw Object.assign(new Error(`${relativePath} changed there since it was compared.`), {
+      code: "changed",
+    });
   }
 }
 

@@ -188,6 +188,7 @@
     "./node-summaries": "./src/node-summaries.ts",
     "./node-client": "./src/node-client.ts",
     "./project-copy": "./src/project-copy.ts",
+    "./file-sync": "./src/file-sync.ts",
     "./portal-layout": "./src/portal-layout.ts",
     "./coordinator-web-research": "./src/coordinator-web-research.ts",
     "./coordinator-surfaces": "./src/coordinator-surfaces.ts",

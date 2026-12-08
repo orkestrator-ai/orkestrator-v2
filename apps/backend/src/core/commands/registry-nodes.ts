@@ -8,6 +8,7 @@ import {
   approveSetupCommandsOnNodesCommand,
   attachControllerCommand,
   closeNodeWorkspaceCommand,
+  compareFileAcrossMachinesCommand,
   compareProjectFilesCommand,
   copyProjectToNodeCommand,
   createClientGrantCommand,
@@ -20,6 +21,7 @@ import {
   getNodeStatusCommand,
   getNodeSummariesCommand,
   getPortalLayoutCommand,
+  getFileSyncMachinesCommand,
   getProjectCopyOptionsCommand,
   getProjectSeedFilesCommand,
   handOverCommandCommand,
@@ -36,6 +38,7 @@ import {
   probeNodeHostKeyCommand,
   readEnvValuesCommand,
   readEnvironmentDetailsCommand,
+  readFileSyncDiffCommand,
   reconnectNodeCommand,
   renewClientGrantCommand,
   renewNodeWorkspaceCommand,
@@ -44,6 +47,7 @@ import {
   runTimerAgentAccountSwitchCommand,
   setCommandNodeEnabledCommand,
   syncControllerSettingsCommand,
+  syncFileToMachinesCommand,
   trustNodeHostKeyCommand,
   unwatchNodeEventsCommand,
   updateNodeCommand,
@@ -86,6 +90,10 @@ import type { CommandRegistrar } from "./registry-types.js";
 import { coordinatorDeliverNowResult, settleCoordinatorDeliverNow } from "../coordinator/index.js";
 import {
   approveSetupCommandsOnNodes,
+  parseFileSyncNodeIds,
+  parseFileSyncPath,
+  parseFileSyncSource,
+  parseFileSyncTargets,
   parseNodeActionApproval,
   parseNodeFileScope,
   runGrantedAccountSwitch,
@@ -484,6 +492,11 @@ export function registerNodeCommands(register: CommandRegistrar): void {
       size: safeInteger(args.size, "size"),
       sha256: String(args.sha256),
       overwrite: args.overwrite === true,
+      ...(args.expectedSha256 === null
+        ? { expectedSha256: null }
+        : args.expectedSha256 !== undefined
+          ? { expectedSha256: String(args.expectedSha256) }
+          : {}),
     });
   });
 
@@ -599,6 +612,44 @@ export function registerNodeCommands(register: CommandRegistrar): void {
     return coordination(context).projectFiles.compare(
       String(args.projectId),
       Array.isArray(args.nodeIds) ? args.nodeIds.map(String) : undefined,
+    );
+  });
+
+  // Command node: syncing one file across machines (the user's action from
+  // the All Files browser). Errors and results name paths and machines only.
+  register(getFileSyncMachinesCommand, async (args, context) => {
+    return coordination(context).fileSync.machines(
+      parseFileSyncSource(args.source),
+      parseFileSyncPath(args.path),
+    );
+  });
+
+  register(compareFileAcrossMachinesCommand, async (args, context) => {
+    return coordination(context).fileSync.compare(
+      parseFileSyncSource(args.source),
+      parseFileSyncPath(args.path),
+      parseFileSyncNodeIds(args.nodeIds),
+    );
+  });
+
+  register(readFileSyncDiffCommand, async (args, context) => {
+    if (typeof args.nodeId !== "string" || !args.nodeId) throw new Error("Expected nodeId.");
+    return coordination(context).fileSync.diff(
+      parseFileSyncSource(args.source),
+      parseFileSyncPath(args.path),
+      args.nodeId,
+    );
+  });
+
+  register(syncFileToMachinesCommand, async (args, context) => {
+    if (typeof args.sourceFingerprint !== "string" || args.sourceFingerprint.length > 128) {
+      throw new Error("Expected sourceFingerprint.");
+    }
+    return coordination(context).fileSync.sync(
+      parseFileSyncSource(args.source),
+      parseFileSyncPath(args.path),
+      args.sourceFingerprint,
+      parseFileSyncTargets(args.targets),
     );
   });
 

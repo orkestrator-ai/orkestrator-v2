@@ -4,7 +4,11 @@ import { errorText } from "@/components/settings/machines/machine-ui";
 import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
 import { uiStore, useUIStore } from "@/stores/uiStore";
 import { useProjectStore } from "@/stores/projectStore";
-import { ensureProjectHomeInStore, isProjectHomeDeletionInProgress } from "@/hooks/useFilesPanel";
+// From their own module: `useFilesPanel` (the files panel's hook) loads with the panel (plan item 3003).
+import {
+  ensureProjectHomeInStore,
+  isProjectHomeDeletionInProgress,
+} from "@/lib/project-home-ensures";
 import { filesPanelStore, projectRootFilesTargetId } from "@/stores/filesPanelStore";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { findProjectHomeEnvironment } from "@/lib/project-home";

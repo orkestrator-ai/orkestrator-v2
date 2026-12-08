@@ -84,3 +84,33 @@ by the branch.
   ORKESTRATOR_E2E_PORT -- bunx playwright test --config
   e2e/playwright.config.ts e2e/CompactRepositoryPopover.spec.ts
   --repeat-each 3`: 18 passed, 18 skipped, 15.5 s.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `scrolling during drag keeps the pointer's before/after placement`
+    (`e2e/LinearBoardDrag.spec.ts`):
+    [9991](../web-ui/9991-linear-board-drag-edge-scroll.md) (resolved).
+  - `e2e/ToolGroupFold.spec.ts:127`:
+    [1012](../web-ui/1012-live-tool-fold-threshold-gap.md) (resolved), as
+    recorded above.
+  - `e2e/CoordinatorActivity.spec.ts:360` and `e2e/HoverWashes.spec.ts:71`:
+    not a flake (deterministic, also on `origin/main`, fixed in the branch).
+- **Still uncovered:**
+  - `refresh moves between the pinned notice and footer as the reader returns
+    to latest` (`e2e/NativeChatShellDockNotice.spec.ts:119`, mobile) - last
+    observed 2026-11-23, `session-refresh-shimmer-pinned` not found within
+    30 s; no owning case.
+  - `closing restores focus and makes the exiting rows inert`
+    (`e2e/CompactRepositoryPopover.spec.ts:86`, desktop) - last observed
+    2026-12-06, `compact-repository-popover` not found within 30 s while
+    waiting for `data-state="closed"`; no owning case.
+- **Tried:** searched every group index for both spec names and test names;
+  no matching case. No rerun (Playwright specs are outside this sweep's rerun
+  scope).
+- **Needed:** owning cases in web-ui (or the feature group that owns these
+  components) with the isolated reruns recorded above, or fixes for the two
+  waits; this case can then close.

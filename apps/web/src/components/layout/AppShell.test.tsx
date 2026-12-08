@@ -4,7 +4,7 @@ import { normalizeAgentMessagingSettings } from "@orkestrator/protocol/agent-mai
 import { useEffect, useState } from "react";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import * as realResizable from "@/components/ui/resizable";
-import * as realFilesPanelComponents from "@/components/files-panel";
+import * as realLazyFilesPanel from "@/components/files-panel/LazyFilesPanel";
 import * as realStores from "@/stores";
 import * as realFilesPanelChrome from "@/stores/filesPanelChromeStore";
 import * as realHooks from "@/hooks";
@@ -62,7 +62,7 @@ const realSystemUsageIndicatorSnapshot = { ...realSystemUsageIndicator };
 const INITIAL_PORTAL = portalStore.getState();
 const INITIAL_REMOTE = useRemoteWorkspaceStore.getState();
 const realResizableSnapshot = { ...realResizable };
-const realFilesPanelComponentsSnapshot = { ...realFilesPanelComponents };
+const realLazyFilesPanelSnapshot = { ...realLazyFilesPanel };
 const realStoresSnapshot = { ...realStores };
 const realFilesPanelChromeSnapshot = { ...realFilesPanelChrome };
 const realHooksSnapshot = { ...realHooks };
@@ -112,8 +112,10 @@ mock.module("@/components/ui/resizable", () => ({
   ),
 }));
 
-mock.module("@/components/files-panel", () => ({
-  FilesPanel: () => <div>Files panel</div>,
+// The shell's layout, not the panel's lazy loading (plan item 3003), is under test here.
+mock.module("@/components/files-panel/LazyFilesPanel", () => ({
+  ...realLazyFilesPanelSnapshot,
+  LazyFilesPanel: () => <div>Files panel</div>,
 }));
 
 mock.module("./ActionBar", () => ({
@@ -215,7 +217,7 @@ const { AppShell } = await import("./AppShell");
 
 afterAll(() => {
   mock.module("@/components/ui/resizable", () => realResizableSnapshot);
-  mock.module("@/components/files-panel", () => realFilesPanelComponentsSnapshot);
+  mock.module("@/components/files-panel/LazyFilesPanel", () => realLazyFilesPanelSnapshot);
   mock.module("@/stores", () => realStoresSnapshot);
   mock.module("@/stores/filesPanelChromeStore", () => realFilesPanelChromeSnapshot);
   mock.module("@/hooks", () => realHooksSnapshot);

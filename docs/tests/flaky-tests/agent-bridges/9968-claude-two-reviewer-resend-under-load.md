@@ -56,3 +56,26 @@ the 4,000-character tail) before raising any budget. Compare
 [9967](9967-codex-account-switch-bridge-health-under-load.md), the Codex
 file's load flake in the same suite, whose recorded cause is different (the
 bridge never answered health, or could not bind its port).
+
+## Recurrence on 2026-12-08
+
+The contention-split branch's `mise run test:logged -- --name full-tests --
+mise run test:full` run started at `ec209c186` against merge base
+`78220966c8f5c806e514d158d69c27fb15e96361`. The sensitive workspace group
+reserved four slots. The backend reported 4,472 passed, two failed and
+187 skipped across 282 files in 856.81 s. This scenario failed in
+124,246.03 ms with `Timed out waiting for both reviewers' resends`. Both
+reviewers reached the first account and only one resend reached the second.
+The workspace output was captured under `orkestrator-test-run.GKbbhR`.
+
+`mise run flaky:recurrence -- 9968 --base 78220966c8f5c806e514d158d69c27fb15e96361`
+confirmed this is a recurrence of the open case. The complete owner passed
+alone, 10 of 10 tests in 47.31 s, with:
+
+```sh
+mise run test:logged -- --name claude-account-switch-owner --show-output -- mise run test:files -- ./apps/backend/tests/account-switch-claude-live.test.ts
+```
+
+This run does not establish why the second resend missed the deadline.
+The same backend group also had the Codex all-accounts-out assertion
+tracked in [10183](10183-codex-all-accounts-out-resend-missing.md).

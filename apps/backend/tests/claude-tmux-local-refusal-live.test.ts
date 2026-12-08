@@ -14,7 +14,7 @@
  */
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -102,6 +102,9 @@ async function claudeTmuxFixture(origin: string, token: string | undefined) {
     join(config, "settings.json"),
     JSON.stringify({ env, skipDangerousModePermissionPrompt: true }),
   );
+  // Seed trust for the physical cwd tmux hands to Claude. On macOS the
+  // temporary directory may be spelled through /var rather than /private/var.
+  const trustedWorkspace = realpathSync(workspace);
   // The first-run screens an interactive CLI would stop at, already answered.
   writeFileSync(
     join(config, ".claude.json"),
@@ -109,7 +112,7 @@ async function claudeTmuxFixture(origin: string, token: string | undefined) {
       hasCompletedOnboarding: true,
       bypassPermissionsModeAccepted: true,
       hasSeenAutoDefaultNudge: true,
-      projects: { [workspace]: { hasTrustDialogAccepted: true } },
+      projects: { [trustedWorkspace]: { hasTrustDialogAccepted: true } },
     }),
   );
 
@@ -124,8 +127,12 @@ async function claudeTmuxFixture(origin: string, token: string | undefined) {
 
   // A private server: its socket is in the fixture, so nothing else's tmux is touched.
   const tmuxEnv = { ...process.env, TMUX_TMPDIR: root, TMUX: "" };
-  const tmux = (...args: string[]) =>
-    spawnSync("tmux", ["-L", "ork-8094", ...args], { encoding: "utf8", env: tmuxEnv });
+  const tmux = (args: string[], input?: string) =>
+    spawnSync("tmux", ["-f", "/dev/null", "-L", "ork-8094", ...args], {
+      encoding: "utf8",
+      env: tmuxEnv,
+      input,
+    });
   const command = [
     "exec env -i",
     `PATH='${process.env.PATH ?? "/usr/bin:/bin"}'`,
@@ -133,7 +140,7 @@ async function claudeTmuxFixture(origin: string, token: string | undefined) {
     `HOME='${home}' CLAUDE_CONFIG_DIR='${config}'`,
     `'${cli}' --dangerously-skip-permissions --session-id ${sessionId}`,
   ].join(" ");
-  const started = tmux(
+  const started = tmux([
     "new-session",
     "-d",
     "-s",
@@ -145,10 +152,14 @@ async function claudeTmuxFixture(origin: string, token: string | undefined) {
     "-c",
     workspace,
     command,
-  );
+  ]);
   expect(started.status).toBe(0);
-  cleanups.push(() => void tmux("kill-server"));
-  const pane = () => tmux("capture-pane", "-p", "-t", "claude").stdout ?? "";
+  cleanups.push(() => void tmux(["kill-server"]));
+  const pane = () => {
+    const capture = tmux(["capture-pane", "-p", "-t", "claude"]);
+    expect(capture.status, "the Claude pane is still available").toBe(0);
+    return capture.stdout;
+  };
 
   const emitted = new Set<string>();
   const drain = async (): Promise<PendingHookEvent[]> => {
@@ -158,9 +169,17 @@ async function claudeTmuxFixture(origin: string, token: string | undefined) {
 
   /** Submits one prompt and returns the hooks of its turn once it ends, or after `TURN_MS`. */
   const prompt = async (text: string) => {
-    tmux("send-keys", "-t", "claude", "-l", text);
-    await Bun.sleep(300);
-    tmux("send-keys", "-t", "claude", "Enter");
+    const turnDeadline = Date.now() + TURN_MS;
+    // Match the tab's bracketed paste. A burst of literal keys followed by a
+    // fixed sleep can be read in the same input batch as Enter on a busy host,
+    // leaving the prompt in the composer. Submit only once it has rendered.
+    expect(tmux(["load-buffer", "-b", "prompt", "-"], text).status).toBe(0);
+    expect(tmux(["paste-buffer", "-p", "-d", "-b", "prompt", "-t", "claude"]).status).toBe(0);
+    expect(
+      await until(() => pane().includes(text), turnDeadline - Date.now()),
+      "the CLI rendered the pasted prompt before submission",
+    ).toBe(true);
+    expect(tmux(["send-keys", "-t", "claude", "Enter"]).status).toBe(0);
     const events: PendingHookEvent[] = [];
     await until(async () => {
       events.push(...(await drain()));
@@ -169,7 +188,7 @@ async function claudeTmuxFixture(origin: string, token: string | undefined) {
         kinds.includes("UserPromptSubmit") &&
         (kinds.includes("Stop") || kinds.includes("StopFailure"))
       );
-    }, TURN_MS);
+    }, turnDeadline - Date.now());
     return events;
   };
 

@@ -1,7 +1,7 @@
 # Storage files over the size limit (todo 0214) branch validation
 
 - **ID:** 1150
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-27
 - **Branch:** `todo-0214-storage-files-over-size-limit-e4d9bb3f3d4f` at
   `555cf0282`, based on `main` `863b5782`. The branch moves storage code
@@ -41,3 +41,48 @@ changed by #1307), not to this branch; they are not flakes and get no case
 of their own here. Profile-cleanup and migrate-copy repeat their known
 deterministic failures. No assertion, deadline, skip or implementation was
 changed.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** the copy-plan failure was a starved deadline of Bun's 5 s
+  default budget (5002.36 ms, 2026-10-27) on a loaded host, its owner passing
+  alone; the other two deadlines are tracked by their owning cases. The
+  staged-input-relay, docker-image, profile-cleanup and migrate-copy failures
+  were deterministic on this macOS host and on the base, not flakes.
+- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
+  60 s hang watchdog (`tests/default-test-timeout.ts`); the copy-plan test set
+  no explicit budget at `863b57821`.
+- **Owning cases:**
+  - `copy plan > only the daemon's answer that a path is missing counts as
+    nothing to copy` (`apps/backend/tests/container-replacement.test.ts`):
+    fixed by `6302f96c6`.
+  - `restart reconciliation > a kill at any phase before the commit write
+    leaves the original authoritative` (`apps/backend/tests/container-replacement.test.ts`):
+    [0244](../environments-and-containers/0244-container-replacement-reconciliation-timeout.md)
+    (resolved).
+  - `storage helper > reports unknown content and foreign markers without
+    touching data` (`apps/backend/tests/container-storage.test.ts`):
+    [9875](../environments-and-containers/9875-container-storage-marker-aggregate-timeout.md)
+    (resolved).
+  - Four `staged input relay` cases (`apps/backend/tests/staged-input-relay.test.ts`):
+    not a flake (failed alone on the branch and on base `863b5782`; also
+    recorded as deterministic `main` failures in
+    [1140](1140-direct-history-cursors-0232-validation.md), environmental).
+  - Two `pinned image identity` host-address cases
+    (`apps/backend/tests/docker-image.test.ts`): not a flake (failed alone on
+    the branch and the base; see 1140).
+  - Two `pruneProfiles` `keychainWarning` cases
+    (`apps/desktop/scripts/dev/profile-cleanup.test.ts`):
+    [1100](../electron-and-desktop/1100-profile-cleanup-macos-keychain-warning.md)
+    (resolved; deterministic on macOS, not a flake).
+  - Two `verified copy helper` extraction-status cases
+    (`tests/unit/migrate-copy.test.ts`): not a flake (failed alone on the
+    branch and the base; see 1140).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

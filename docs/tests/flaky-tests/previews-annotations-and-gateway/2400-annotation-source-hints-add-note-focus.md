@@ -17,3 +17,11 @@
 Not changed. Recorded failure: focus loss on an added note in the full Electron suite. Electron specs and their configs were not run or edited in this pass (shared with other groups, and unverifiable here); no spec-local explicit signal could be justified without a live reproduction. Stays `open`.
 
 Addendum (2026-11-15): the Electron config's new `expect: { timeout: 30_000 }` lengthens this `toBeFocused` wait, but the recorded symptom is focus having moved elsewhere (a wrong state, not a late signal), so the case stays `open`.
+
+## Sweep note (2026-12-08)
+
+Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`: `mise run flaky:stale -- --group previews-annotations-and-gateway`, then the commits after the last observation.
+
+- **Checked:** The owning spec changed in 11 commits after the last observation (latest #2671 component groups, #2602 capture paint wait for 9806, #2559 focus diagnostics for 10057); none of them targets this symptom. #2559 fixed which window the focus diagnostics read on Linux; this case was on macOS and is a wrong-focus state, not a diagnostic.
+- **Tried:** Not run in this sweep: it is a real-stack Electron case, which needs a disposable `dev:test` profile and many minutes of a shared host per whole-file run, and the sweep spent its runs on the cases it could reproduce at unit and component level (10081, 10123, 1310).
+- **Needed:** the element that held focus at the failure (the spec's focus diagnostics now name the host window), to show what took it from `Add note`.

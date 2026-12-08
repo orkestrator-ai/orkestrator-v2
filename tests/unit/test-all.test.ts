@@ -285,6 +285,20 @@ const ROOT = "root and agent-support tests";
 const ROOT_NODE = "root node-only tests";
 const BRIDGES = "bridges";
 const PROTOCOL = "codex protocol lockfile";
+/** A contention-sensitive group's name beside its tolerant counterpart (test-tiers.ts). */
+const SENSITIVE = (name: string) => `${name} (contention-sensitive)`;
+/** Every group of a split default-tier run: the tolerant ones, then the sensitive ones. */
+const DEFAULT_RUN_GROUPS = [
+  WORKSPACE,
+  ROOT,
+  ROOT_NODE,
+  BRIDGES,
+  PROTOCOL,
+  SENSITIVE(WORKSPACE),
+  SENSITIVE(ROOT),
+  SENSITIVE(ROOT_NODE),
+  SENSITIVE(BRIDGES),
+];
 
 function isolatedRunnerEnvironment(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const environment = { ...process.env };
@@ -300,9 +314,7 @@ describe("scripts/test-all.ts", () => {
     const { dependencies, invocations } = createDependencies();
 
     expect(await runAllTests(dependencies)).toBe(0);
-    expect(invocations.map((entry) => entry.name).sort()).toEqual(
-      [WORKSPACE, ROOT, ROOT_NODE, BRIDGES, PROTOCOL].sort(),
-    );
+    expect(invocations.map((entry) => entry.name).sort()).toEqual(DEFAULT_RUN_GROUPS.sort());
     for (const invocation of invocations) {
       // Every group inherits the parent environment. Group-specific variables
       // must be layered onto it rather than replacing it.
@@ -312,6 +324,7 @@ describe("scripts/test-all.ts", () => {
     expect(invocations.find((entry) => entry.name === BRIDGES)?.env).toEqual({
       ...dependencies.env,
       [WORKSPACE_WORKERS_ENV]: "1",
+      ORKESTRATOR_TEST_CONTENTION: "tolerant",
     });
     expect(invocations.find((entry) => entry.name === PROTOCOL)?.env).toMatchObject({
       ...dependencies.env,
@@ -467,9 +480,7 @@ describe("scripts/test-all.ts", () => {
       expect(await runAllTests(dependencies)).toBe(0);
       expect(guardRuns).toEqual([{ group: GUARD_STAGE, startedGroups: 0 }]);
       expect(GUARD_STAGE.args).toEqual(["scripts/guards.ts"]);
-      expect(invocations.map((entry) => entry.name).sort()).toEqual(
-        [WORKSPACE, ROOT, ROOT_NODE, BRIDGES, PROTOCOL].sort(),
-      );
+      expect(invocations.map((entry) => entry.name).sort()).toEqual(DEFAULT_RUN_GROUPS.sort());
       const rootArgs = invocations.find((entry) => entry.name === ROOT)!.args;
       for (const file of GUARD_STAGE_TEST_FILES)
         expect(rootArgs).toContain(`--path-ignore-patterns=${file}`);
@@ -611,7 +622,15 @@ describe("scripts/test-all.ts", () => {
 
     expect(await runAllTests(dependencies)).toBe(0);
     expect(invocations.map((entry) => entry.name).sort()).toEqual(
-      [BRIDGES, PROTOCOL, ROOT, ROOT_NODE].sort(),
+      [
+        BRIDGES,
+        PROTOCOL,
+        ROOT,
+        ROOT_NODE,
+        SENSITIVE(BRIDGES),
+        SENSITIVE(ROOT),
+        SENSITIVE(ROOT_NODE),
+      ].sort(),
     );
   });
 
@@ -633,11 +652,23 @@ describe("scripts/test-all.ts", () => {
     ) as {
       jobs: { "test-shard": { strategy: { matrix: { include: { groups: string }[] } } } };
     };
+    // Each shard runs its contention-tolerant groups and, separately, its
+    // contention-sensitive ones (the slow tier plus the listed default files).
     const expectedNames = [
-      ["backend"],
-      ["workspace (web, desktop, web-public, cli, protocol, toolchain)"],
-      // The node set starts once the DOM set has finished: root has one worker.
-      [ROOT, BRIDGES, PROTOCOL, ROOT_NODE],
+      ["backend", SENSITIVE("backend")],
+      [
+        "workspace (web, desktop, web-public, cli, protocol, toolchain)",
+        SENSITIVE("workspace (web, desktop, web-public, cli, protocol, toolchain)"),
+      ],
+      [
+        ROOT,
+        BRIDGES,
+        PROTOCOL,
+        ROOT_NODE,
+        SENSITIVE(ROOT),
+        SENSITIVE(BRIDGES),
+        SENSITIVE(ROOT_NODE),
+      ],
     ];
     const shards = workflow.jobs["test-shard"].strategy.matrix.include;
     expect(shards).toHaveLength(expectedNames.length);
@@ -652,12 +683,16 @@ describe("scripts/test-all.ts", () => {
           statusByName: failedGroup ? { [failedGroup]: 1 } : undefined,
         });
         expect(await runAllTests(dependencies)).toBe(failedGroup ? 1 : 0);
-        expect(invocations.map((entry) => entry.name)).toEqual(names);
+        expect(invocations.map((entry) => entry.name).sort()).toEqual([...names].sort());
         for (const invocation of invocations) {
           expect(invocation.env[TEST_TIER_ENV]).toBe("all");
           if (invocation.name === "backend") {
-            expect(invocation.env[BACKEND_WORKERS_ENV]).toBe("2");
+            // Tolerant backend files keep the default tier's ceiling; the
+            // sensitive ones the slow tier's qualified two workers.
+            expect(invocation.env[BACKEND_WORKERS_ENV]).toBe("3");
             expect(invocation.args).toContain("--filter=@orkestrator/backend");
+          } else if (invocation.name === SENSITIVE("backend")) {
+            expect(invocation.env[BACKEND_WORKERS_ENV]).toBe("2");
           } else if (invocation.name === names[0] && index === 1) {
             // Alone on its four-core runner: three workers, one package at a time (V-2).
             expect(invocation.env[WORKSPACE_WORKERS_ENV]).toBe("3");
@@ -1076,10 +1111,18 @@ describe("scripts/test-all.ts", () => {
     expect(await runAllTests(dependencies)).toBe(0);
     expect(invocations.length).toBeGreaterThan(0);
     for (const invocation of invocations) {
-      expect(invocation.env[TEST_TIMINGS_DIRECTORY_ENV]).toBe(timingsDirectory);
+      // Sensitive package groups keep their durations files apart.
+      expect(invocation.env[TEST_TIMINGS_DIRECTORY_ENV]).toBe(
+        [SENSITIVE(WORKSPACE), SENSITIVE(BRIDGES)].includes(invocation.name)
+          ? path.join(timingsDirectory, "contention-sensitive")
+          : timingsDirectory,
+      );
     }
     expect(invocations.find((entry) => entry.name === ROOT)?.args).toContain(
       path.join(timingsDirectory, "root.json"),
+    );
+    expect(invocations.find((entry) => entry.name === SENSITIVE(ROOT))?.args).toContain(
+      path.join(timingsDirectory, "root-contention-sensitive.json"),
     );
   });
 
@@ -1091,7 +1134,7 @@ describe("scripts/test-all.ts", () => {
     expect(await runAllTests(dependencies)).toBe(7);
     // Every group still ran (the root node set too, after the failed DOM
     // set); a re-run should not be needed to see both failures.
-    expect(invocations).toHaveLength(5);
+    expect(invocations).toHaveLength(DEFAULT_RUN_GROUPS.length);
     const report = logs.join("\n");
     expect(report).toContain(`FAIL  ${ROOT}`);
     expect(report).toContain(`FAIL  ${BRIDGES}`);
@@ -1267,7 +1310,7 @@ describe("scripts/test-all.ts", () => {
     });
 
     expect(await runAllTests(dependencies)).toBe(10);
-    expect(invocations).toHaveLength(6);
+    expect(invocations).toHaveLength(DEFAULT_RUN_GROUPS.length + 1);
   });
 
   test("skips iOS tests when Xcode is missing on macOS", async () => {
@@ -1279,7 +1322,7 @@ describe("scripts/test-all.ts", () => {
 
     expect(await runAllTests(dependencies)).toBe(0);
     expect(existsChecks).toHaveLength(1);
-    expect(invocations).toHaveLength(5);
+    expect(invocations).toHaveLength(DEFAULT_RUN_GROUPS.length);
   });
 
   test("does not inspect Xcode or run iOS tests on non-macOS platforms", async () => {
@@ -1291,7 +1334,7 @@ describe("scripts/test-all.ts", () => {
 
     expect(await runAllTests(dependencies)).toBe(0);
     expect(existsChecks).toHaveLength(0);
-    expect(invocations).toHaveLength(5);
+    expect(invocations).toHaveLength(DEFAULT_RUN_GROUPS.length);
   });
 
   test("keeps the default suite platform-independent and leaves iOS opt-in", async () => {
@@ -2098,14 +2141,14 @@ describe("group CPU observation", () => {
 
     expect(await runAllTests(dependencies)).toBe(0);
     const lines = finishLines(logs);
-    expect(lines).toHaveLength(5);
+    expect(lines).toHaveLength(9);
     expect(lines.filter((line) => line.includes("observed"))).toHaveLength(1);
-    expect(lines.find((line) => line.includes(BRIDGES))).toMatch(
-      /^PASS bridges finished \(\d\/5, [\d.]+m?s, observed 1\.4 cores of 6 slots\)$/,
+    expect(lines.find((line) => line.startsWith(`PASS ${BRIDGES} finished`))).toMatch(
+      /^PASS bridges finished \(\d\/9, [\d.]+m?s, observed 1\.4 cores of 6 slots\)$/,
     );
     // Everything else keeps today's exact format.
-    for (const line of lines.filter((entry) => !entry.includes(BRIDGES)))
-      expect(line).toMatch(/^PASS .+ finished \(\d\/5, [\d.]+m?s\)$/);
+    for (const line of lines.filter((entry) => !entry.startsWith(`PASS ${BRIDGES} finished`)))
+      expect(line).toMatch(/^PASS .+ finished \(\d\/9, [\d.]+m?s\)$/);
   });
 
   test("a half-measured result adds nothing to the finish line", async () => {

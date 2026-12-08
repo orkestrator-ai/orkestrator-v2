@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "./browser-test";
+import type { NodeSummariesResult, NodeSummary } from "@orkestrator/protocol/node-summaries";
 import { invoke, login, profileStatus, type Environment } from "./container-wiring-support";
 
 async function fixtureProject() {
@@ -24,7 +25,7 @@ function skipIdlePreloads(page: Page) {
 }
 
 async function holdChunk(page: Page, module: string) {
-  const url = new RegExp(`/${module}\\.tsx(?:\\?|$)`);
+  const url = new RegExp(`/${module}\\.tsx?(?:\\?|$)`);
   const release = Promise.withResolvers<"load" | "reject">();
   await page.route(url, async (route) => {
     if ((await release.promise) === "reject") await route.abort();
@@ -485,6 +486,247 @@ test("idle launch preloads wait for settlement and continue after a rejection", 
     }
   } finally {
     for (const chunk of chunks) chunk.release();
+  }
+});
+
+test("idle code preloads start while the terminal font responses are held", async ({
+  page,
+}, testInfo) => {
+  const fonts = /\/FiraCodeNerdFont-(?:Regular|Bold)\.woff2(?:\?|$)/;
+  const release = Promise.withResolvers<void>();
+  const requests = new Set<string>();
+  await page.route(fonts, async (route) => {
+    requests.add(new URL(route.request().url()).pathname);
+    await release.promise;
+    await route.fallback();
+  });
+  try {
+    const review = page.waitForRequest(/\/ReviewLaunchDialog\.tsx(?:\?|$)/);
+    await login(page, testInfo);
+    await review;
+    await expect.poll(() => requests.size).toBe(2);
+  } finally {
+    release.resolve();
+  }
+});
+
+test("the cold files panel can close before its shared module arrives", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await skipIdlePreloads(page);
+  const project = await fixtureProject();
+  const chunk = await holdChunk(page, "shell-features");
+  try {
+    await login(page, testInfo);
+    await page.getByText(project.name, { exact: true }).first().click();
+    const show = page.getByRole("button", { name: "Show file panel", exact: true });
+    const hide = page.getByRole("button", { name: "Hide file panel", exact: true });
+    const loading = page.getByRole("status", { name: "Loading files panel" });
+    await show.click();
+    await expect(loading).toBeVisible();
+    await hide.click();
+    await expect(loading).toHaveCount(0);
+    chunk.release();
+    const tabs = page.getByRole("tablist", { name: "Files panel views" });
+    await expect(tabs).toHaveCount(0);
+    await show.click();
+    await expect(tabs).toBeVisible();
+  } finally {
+    chunk.release();
+  }
+});
+
+test("a cold folder picker can cancel from the real repository settings trigger", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await skipIdlePreloads(page);
+  const project = await fixtureProject();
+  const chunk = await holdChunk(page, "shell-features");
+  try {
+    await login(page, testInfo);
+    await page.getByText(project.name, { exact: true }).first().click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Repository settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Repository settings", exact: true });
+    const browse = settings.getByRole("button", { name: "Browse for local path" });
+    await browse.click();
+    const loading = page.getByRole("status", { name: "Loading the folder picker…" });
+    await expect(loading).toBeVisible();
+    await expect(page.getByTestId("lazy-dialog-loading")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(loading).toHaveCount(0);
+    await expect(browse).toBeFocused();
+    chunk.release();
+    const picker = page.getByRole("dialog", { name: "Select repository directory" });
+    await expect(picker).toHaveCount(0);
+    await browse.click();
+    await expect(picker).toBeVisible();
+  } finally {
+    chunk.release();
+  }
+});
+
+test("a cold project copy can cancel from the sidebar menu", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await skipIdlePreloads(page);
+  const project = await fixtureProject();
+  const peerId = "bk_startup_copy_test" as NodeSummary["nodeId"];
+  const peer: NodeSummary = {
+    nodeId: peerId,
+    view: {
+      nodeId: peerId,
+      enabled: true,
+      displayName: "Copy destination",
+      fallbackName: "Copy destination",
+      routes: [],
+      routeOrder: [],
+      hasCredential: false,
+      attachment: { status: "pending" },
+      connection: { state: "unavailable", epoch: 0 },
+      addedAt: "2026-12-01T00:00:00.000Z",
+      source: "portal",
+    },
+    available: false,
+    freshness: "stale",
+    loadedAt: null,
+    truncated: false,
+    lastError: null,
+    projects: [],
+    environments: [],
+  };
+  await page.route("**/__orkestrator/invoke", async (route) => {
+    if (route.request().postDataJSON()?.command !== "get_node_summaries") return route.fallback();
+    const response = await route.fetch();
+    const { result } = (await response.json()) as { result: NodeSummariesResult };
+    await route.fulfill({ response, json: { result: { ...result, nodes: [peer] } } });
+  });
+  const chunk = await holdChunk(page, "shell-features");
+  try {
+    await login(page, testInfo);
+    const open = async () => {
+      await page.getByText(project.name, { exact: true }).first().click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Copy to Machine…" }).click();
+    };
+    await open();
+    const loading = page.getByRole("status", { name: "Loading the project copy…" });
+    await expect(loading).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(loading).toHaveCount(0);
+    chunk.release();
+    const dialog = page.getByTestId("project-copy-dialog");
+    await expect(dialog).toHaveCount(0);
+    await open();
+    await expect(dialog).toBeVisible();
+  } finally {
+    chunk.release();
+  }
+});
+
+for (const [connectionName, connection] of [
+  ["Save-Data", { saveData: true }],
+  ["slow 2G", { effectiveType: "slow-2g" }],
+  ["2G", { effectiveType: "2g" }],
+] as const) {
+  test(`the bug report stays cold while idle with ${connectionName} and cancels while loading`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript((hint) => {
+      Object.defineProperty(navigator, "connection", { value: hint });
+      const idle = window.requestIdleCallback.bind(window);
+      window.requestIdleCallback = (callback, options) =>
+        idle((deadline) => {
+          document.documentElement.dataset.idleRan = "true";
+          callback(deadline);
+        }, options);
+      idle(() => {
+        document.documentElement.dataset.idleRan = "true";
+      });
+    }, connection);
+    const chunk = await holdChunk(page, "shell-features");
+    const requests: string[] = [];
+    page.on("request", (request) => {
+      if (chunk.url.test(request.url())) requests.push(new URL(request.url()).pathname);
+    });
+    try {
+      await login(page, testInfo);
+      const trigger = page.getByRole("button", { name: "Report a bug", exact: true });
+      await expect(trigger).toBeVisible();
+      await expect(page.locator("html")).toHaveAttribute("data-idle-ran", "true");
+      // Drain idle work scheduled by the mounted shell before firing user intent.
+      await page.evaluate(
+        () => new Promise((done) => requestIdleCallback(() => requestIdleCallback(done))),
+      );
+      expect(requests).toHaveLength(0);
+      await trigger.focus();
+      await page.keyboard.press("Enter");
+      const loading = page.getByRole("status", { name: "Loading bug report…" });
+      await expect(loading).toBeVisible();
+      expect(requests).toHaveLength(1);
+      if (connectionName === "Save-Data")
+        await page.screenshot({ path: testInfo.outputPath("bug-report-loading.png") });
+      await page.keyboard.press("Escape");
+      await expect(loading).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+      chunk.release();
+      const sheet = page.getByRole("dialog", { name: "Report a bug" });
+      await expect(sheet).toHaveCount(0);
+      await trigger.click();
+      await expect(sheet).toBeVisible();
+    } finally {
+      chunk.release();
+    }
+  });
+}
+
+test("the cold GitHub reminder reserves room for its load error and dismissal", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await skipIdlePreloads(page);
+  let offerReminder = false;
+  await page.route("**/__orkestrator/invoke", (route) => {
+    const command = route.request().postDataJSON()?.command;
+    if (command === "get_github_cli_status") {
+      return route.fulfill({
+        json: {
+          result: {
+            installed: true,
+            authenticated: !offerReminder,
+            canSignIn: true,
+            reminderDismissed: false,
+          },
+        },
+      });
+    }
+    if (command === "check_claude_cli") return route.fulfill({ json: { result: false } });
+    if (command === "get_available_ai_cli") return route.fulfill({ json: { result: "codex" } });
+    return route.fallback();
+  });
+  const chunk = await holdChunk(page, "shell-features");
+  try {
+    await login(page, testInfo);
+    offerReminder = true;
+    // The login helper waits for the sidebar. On reload the modal can take focus first.
+    await page.reload({ waitUntil: "domcontentloaded" });
+    const reminder = page.getByRole("alertdialog", { name: "Sign in to GitHub" });
+    await expect(reminder.getByRole("status", { name: "Loading GitHub sign-in" })).toBeVisible();
+    chunk.reject();
+    const error = reminder.getByRole("alert");
+    const dismiss = reminder.getByRole("button", { name: "Not now" });
+    await expect(error).toBeVisible();
+    await expect(error.getByRole("button", { name: "Reload application" })).toBeEnabled();
+    const header = await reminder.getByRole("heading").boundingBox();
+    const panel = await error.boundingBox();
+    const footer = await dismiss.boundingBox();
+    expect(panel!.y).toBeGreaterThan(header!.y + header!.height);
+    expect(panel!.y + panel!.height).toBeLessThan(footer!.y);
+    await page.screenshot({ path: testInfo.outputPath("github-reminder-load-error.png") });
+    await dismiss.click();
+    await expect(reminder).toHaveCount(0);
+  } finally {
+    chunk.release();
   }
 });
 

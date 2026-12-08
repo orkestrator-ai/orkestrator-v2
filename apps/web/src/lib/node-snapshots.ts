@@ -5,7 +5,8 @@
  *
  * - **Capture** (`captureNodeSnapshot`) copies list metadata out of a scope's
  *   light stores: projects, environments, presentation config, pane layout
- *   ids and the last selection. It picks fields one by one; the store's schema
+ *   ids, the selected environment's pane shape (tab types and split
+ *   geometry, never titles; plan item 3003) and the last selection. It picks fields one by one; the store's schema
  *   then refuses anything outside its allow-list (invariant 12).
  * - **Writes** (`nodeSnapshotService`, a warm service of every leaf scope)
  *   happen periodically, when the scope turns `live`, and when it stops, and
@@ -43,6 +44,7 @@
 import { isProvisionalBackendId, type BackendId } from "@orkestrator/protocol/federation";
 import type { NodeClient, ReadableSignal } from "@orkestrator/protocol/node-client";
 import { createLogger, logErrorKind } from "@/lib/logger";
+import { visibleTabsOf } from "@/lib/pane-layout-embedded";
 import { registerProtectedRichCache } from "@/lib/chat/rich-content-reset";
 import { commandNodeIdFromPage } from "@/lib/node-scope/app-window-scope";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
@@ -52,6 +54,7 @@ import {
   indexedDbSnapshotBackend,
   NODE_SNAPSHOT_VERSION,
   SNAPSHOT_LIMITS,
+  SNAPSHOT_TAB_TYPES,
   SnapshotContentError,
   SnapshotTooLargeError,
   type NodeSnapshot,
@@ -59,6 +62,8 @@ import {
   type SnapshotConfig,
   type SnapshotEnvironment,
   type SnapshotPaneLayout,
+  type SnapshotPaneShapeNode,
+  type SnapshotPaneTab,
   type SnapshotProject,
 } from "@/lib/node-scope/snapshot-store";
 import {
@@ -75,9 +80,11 @@ import { configStore } from "@/stores/configStore";
 import { environmentStore } from "@/stores/environmentStore";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import { projectStore } from "@/stores/projectStore";
-import { uiStore } from "@/stores/uiStore";
+import { showsProjectBoard, uiStore } from "@/stores/uiStore";
 import type { AppConfig, Environment, Project, RepositoryConfig } from "@/types";
-import type { PaneNode } from "@/types/paneLayout";
+import type { PaneNode, TabInfo } from "@/types/paneLayout";
+import type { TabType } from "@/contexts/TerminalContext";
+import { AGENT_PLATFORMS } from "@orkestrator/protocol/agent-platforms";
 
 const log = createLogger("web.node-snapshot");
 
@@ -330,12 +337,75 @@ function leavesOf(node: PaneNode): Array<Extract<PaneNode, { kind: "leaf" }>> {
   return node.kind === "leaf" ? [node] : node.children.flatMap(leavesOf);
 }
 
-function capturePaneLayouts(scope: NodeScope): SnapshotPaneLayout[] {
+// The snapshot's closed list of tab types and the renderer's `TabType` must
+// name the same types: a new tab type fails the typecheck here until it is
+// added to `SNAPSHOT_TAB_TYPES` (plan item 3003).
+type SnapshotTabTypeName = (typeof SNAPSHOT_TAB_TYPES)[number];
+const TAB_TYPES_AGREE: [TabType] extends [SnapshotTabTypeName]
+  ? [SnapshotTabTypeName] extends [TabType]
+    ? true
+    : never
+  : never = true;
+void TAB_TYPES_AGREE;
+
+const SNAPSHOT_TAB_TYPE_SET: ReadonlySet<string> = new Set(SNAPSHOT_TAB_TYPES);
+const AGENT_PLATFORM_SET: ReadonlySet<string> = new Set(AGENT_PLATFORMS);
+
+function captureTab(tab: TabInfo): SnapshotPaneTab {
+  const platform = tab.type === "agent-native" ? tab.nativeAgentData?.platform : undefined;
+  return {
+    type: tab.type as SnapshotTabTypeName,
+    ...(platform && AGENT_PLATFORM_SET.has(platform) ? { platform } : {}),
+  };
+}
+
+/**
+ * The pane tree's geometry and its tabs' types, in pre-order (plan item 3003,
+ * LA-6): what the layout replica draws. It never reads titles or prompts.
+ * `null` when the tree is larger than the bounds allow; the preview then
+ * shows the project list.
+ */
+export function capturePaneShape(root: PaneNode): SnapshotPaneShapeNode[] | null {
+  const nodes: SnapshotPaneShapeNode[] = [];
+  let tabs = 0;
+  const visit = (node: PaneNode): boolean => {
+    if (nodes.length >= SNAPSHOT_LIMITS.shapeNodes) return false;
+    if (node.kind === "split") {
+      nodes.push({
+        kind: "split",
+        direction: node.direction,
+        sizes: [finite(node.sizes[0]), finite(node.sizes[1])],
+      });
+      return visit(node.children[0]) && visit(node.children[1]);
+    }
+    const kept = visibleTabsOf(node.tabs).filter((tab) => SNAPSHOT_TAB_TYPE_SET.has(tab.type));
+    const captured = kept.map(captureTab);
+    tabs += captured.length;
+    if (tabs > SNAPSHOT_LIMITS.tabIdsPerLayout) return false;
+    const activeTab = node.tabs.find((tab) => tab.id === node.activeTabId);
+    const active = kept.findIndex((tab) => tab.id === (activeTab?.embeddedIn ?? node.activeTabId));
+    nodes.push({
+      kind: "leaf",
+      id: text(node.id),
+      active: active < 0 ? null : active,
+      tabs: captured,
+    });
+    return true;
+  };
+  return visit(root) ? nodes : null;
+}
+
+function capturePaneLayouts(
+  scope: NodeScope,
+  shapedEnvironmentId: string | null,
+): SnapshotPaneLayout[] {
   const layouts: SnapshotPaneLayout[] = [];
   for (const [environmentId, state] of scope.store(paneLayoutStore).getState().environments) {
     if (layouts.length >= SNAPSHOT_LIMITS.paneLayouts) break;
     const leaves = leavesOf(state.root);
     const active = leaves.find((leaf) => leaf.id === state.activePaneId) ?? leaves[0];
+    // Only the selected environment's layout is drawn at the next start.
+    const shape = environmentId === shapedEnvironmentId ? capturePaneShape(state.root) : null;
     layouts.push({
       environmentId: text(environmentId),
       activePaneId: text(state.activePaneId),
@@ -343,6 +413,7 @@ function capturePaneLayouts(scope: NodeScope): SnapshotPaneLayout[] {
       tabIds: leaves
         .flatMap((leaf) => leaf.tabs.map((tab) => text(tab.id)))
         .slice(0, SNAPSHOT_LIMITS.tabIdsPerLayout),
+      ...(shape ? { shape } : {}),
     });
   }
   return layouts;
@@ -357,6 +428,12 @@ export function captureNodeSnapshot(scope: NodeScope, savedAt = Date.now()): Nod
   const environments = scope.store(environmentStore).getState().environments;
   const config = scope.store(configStore).getState();
   const ui = scope.store(uiStore).getState();
+  const selectedEnvironment = environments.find((env) => env.id === ui.selectedEnvironmentId);
+  const showBoard = showsProjectBoard(
+    ui.selectedProjectId,
+    selectedEnvironment,
+    ui.projectBoardTab,
+  );
   return {
     version: NODE_SNAPSHOT_VERSION,
     nodeId: scope.nodeId,
@@ -364,10 +441,11 @@ export function captureNodeSnapshot(scope: NodeScope, savedAt = Date.now()): Nod
     projects: projects.slice(0, SNAPSHOT_LIMITS.projects).map(captureProject),
     environments: environments.slice(0, SNAPSHOT_LIMITS.environments).map(captureEnvironment),
     config: config.hasLoaded ? captureConfig(config.config) : null,
-    paneLayouts: capturePaneLayouts(scope),
+    paneLayouts: capturePaneLayouts(scope, showBoard ? null : ui.selectedEnvironmentId),
     selection: {
       projectId: ui.selectedProjectId === null ? null : text(ui.selectedProjectId),
       environmentId: ui.selectedEnvironmentId === null ? null : text(ui.selectedEnvironmentId),
+      ...(selectedEnvironment?.projectHome && !showBoard ? { projectHomeVisible: true } : {}),
     },
   };
 }

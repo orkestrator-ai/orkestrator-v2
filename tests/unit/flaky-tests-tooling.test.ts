@@ -13,7 +13,10 @@ import {
   parseIndexRows,
   resolutionText,
 } from "../../scripts/flaky-tests/registry";
-import { parseArguments as parseStale } from "../../scripts/flaky-tests/stale-report";
+import {
+  lastObservationDate,
+  parseArguments as parseStale,
+} from "../../scripts/flaky-tests/stale-report";
 
 describe("flake registry parsing", () => {
   test("cites backticked hashes of any shape and bare ones only when they mix digits and letters", () => {
@@ -57,6 +60,17 @@ describe("flake registry parsing", () => {
     expect(newestDate(text, "2026-11-06")).toBe("2026-10-17");
     expect(newestDate("no dates", "2026-11-06")).toBeUndefined();
     expect(daysBetween("2026-10-17", "2026-11-06")).toBe(20);
+  });
+
+  test("ignores dates in sweep notes and keeps observations that follow them", () => {
+    const observation = "- **Date observed:** 2026-11-13";
+    const sweep = "## Sweep note (2026-12-08)\n### Evidence\nReviewed CI from 2026-12-07.";
+    const recurrence = "## Recurrence (2026-12-10)\nThe owning file failed again.";
+    expect(lastObservationDate(`${observation}\n${sweep}`, "2026-12-08")).toBe("2026-11-13");
+    expect(lastObservationDate(sweep, "2026-12-08")).toBeUndefined();
+    expect(lastObservationDate(`${observation}\n${sweep}\n${recurrence}`, "2026-12-10")).toBe(
+      "2026-12-10",
+    );
   });
 
   test("reads owning files from every File column shape", () => {

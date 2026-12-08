@@ -24,10 +24,20 @@ export function terminalMarker(tabId: string): string {
   return `TIMING-READY-${tabId}`;
 }
 
+function displayedDeltas(text: string, total: number): number[] {
+  return Array.from(text.matchAll(new RegExp(`step (\\d+) of ${total}:`, "g")), (match) =>
+    Number(match[1]),
+  );
+}
+
 /** Number of the last fixture delta actually present in the assistant row. */
 export function displayedDelta(text: string, total: number): number {
-  const last = Array.from(text.matchAll(new RegExp(`step (\\d+) of ${total}:`, "g"))).at(-1);
-  return last ? Number(last[1]) : 0;
+  return displayedDeltas(text, total).at(-1) ?? 0;
+}
+
+export function hasCompleteStream(text: string, total: number): boolean {
+  const steps = displayedDeltas(text, total);
+  return steps.length === total && steps.every((step, index) => step === index + 1);
 }
 
 export async function collectStreamTyping({

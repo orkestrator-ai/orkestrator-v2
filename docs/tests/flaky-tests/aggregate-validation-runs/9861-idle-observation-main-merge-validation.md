@@ -195,3 +195,84 @@ a passing aggregate.
 ## Resource budget review cache recurrence — 2026-10-25
 
 The workspace group of `mise run test:logged -- --name resource-tests -- mise run test` repeated `Electron backend command registry > backend-owned diff statistics > serves the Files panel from the scan the badge already ran` (1586.44 ms). The supposedly empty Git log contained one `status --porcelain=v1 -z --untracked-files=all` command with `--no-optional-locks` and `diff.autoRefreshIndex=false`. The complete unchanged owner passed alone: `mise run test:logged -- --name diff-statistics-owner -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./tests/commands-integration.test.ts --parallel=1 --only-failures` (exit 0, 14.4 seconds logged). Evidence: host temporary artifact `orkestrator-test-run.9oxrhT/workspace-web-backend-desktop-web-public-cli-protocol-toolchain.log`, compressed after aggregate finalization. This confirms an intermittent recurrence; no diff-cache implementation, assertion, deadline or skip changed.
+
+## Sweep note (2026-12-08)
+
+The Docker fixture run stopped at the logger's 300 s no-output watchdog.
+The two backend timeouts hit Bun's then-default 5 s budget. The initial
+terminal-resume environment-entry timeout has an owning case.
+
+- **Covered:**
+  - `Electron backend command registry > backend-owned diff statistics >
+    serves the Files panel from the scan the badge already ran`
+    (`apps/backend/tests/commands-integration.test.ts`):
+    [2404](../backend-services-and-tooling/2404-files-panel-scan-under-load.md)
+    (resolved).
+  - `Electron backend command registry > deletes an environment only after all
+    three local server kinds exit` (same file, 5,088.99 ms): fixed by
+    `6302f96c6`; also
+    [0220](../environments-and-containers/0220-local-server-deletion-aggregate-timeout.md)
+    (resolved).
+  - `container runtime environment wiring > Codex setup copies the complete
+    allowlist, secures auth, and excludes plugin runtime state`
+    (`tests/unit/runtime-env-wiring.test.ts`, 5,056.80 ms): fixed by
+    `6302f96c6`; also
+    [0160](../backend-services-and-tooling/0160-runtime-env-wiring-and-test-all-aggregate-timeouts.md)
+    (resolved).
+  - Terminal-resume environment-entry visibility timeout
+    (`e2e/agent-testing/terminal-input-resume-electron.spec.ts`):
+    [1320](../electron-and-desktop/1320-terminal-resume-environment-entry-startup.md)
+    (open).
+  - Independent-window and remote-nickname Electron cases
+    (`e2e/agent-testing/electron-main.spec.ts`):
+    [0470](../electron-and-desktop/0470-electron-launch-title-timeout-under-load.md)
+    (open),
+    [0157](../electron-and-desktop/0157-electron-first-window-startup-timeout.md)
+    (open),
+    [9863](../electron-and-desktop/9863-electron-nickname-reload-timeout.md)
+    (resolved).
+  - Web-annotation keyboard case's native preview focus poll
+    (`e2e/agent-testing/web-annotations-electron.spec.ts`):
+    [0271](../electron-and-desktop/0271-electron-native-focus-shared-macos-desktop.md)
+    (environmental),
+    [2400](../previews-annotations-and-gateway/2400-annotation-source-hints-add-note-focus.md)
+    (open).
+  - Docker rebuild scenario stopped by the logger's no-output watchdog
+    (`e2e/agent-testing/container-rebuild-cycle.spec.ts`):
+    [0953](../environments-and-containers/0953-container-rebuild-dialog-after-reload.md)
+    (open).
+  - Gateway narrow picker, narrow drawer, SSH-socket selection, rename and
+    desktop maintenance (`e2e/agent-testing/browser-gateway.spec.ts`):
+    [0224](../previews-annotations-and-gateway/0224-host-picker-narrow-tools-popover.md)
+    (resolved),
+    [0494](../previews-annotations-and-gateway/0494-gateway-picker-diff-and-fixture-visibility.md)
+    (open),
+    [0484](../previews-annotations-and-gateway/0484-gateway-late-suite-maintenance-and-diff.md)
+    (resolved).
+  - Capped file tree (`e2e/agent-testing/browser-gateway.spec.ts`):
+    [2930](../previews-annotations-and-gateway/2930-capped-file-tree-exceeds-test-budget.md)
+    (open).
+  - `real browser gateway exercises an authoritative local environment`
+    (same file):
+    [2401](../previews-annotations-and-gateway/2401-browser-smoke-terminal-history-marker.md)
+    (resolved).
+  - Component owners `AddProjectDialog`, `AgentLaunchDialog`,
+    `AgentModelPicker` (`e2e/*.spec.ts`):
+    [0382](../web-ui/0382-component-browser-parallel-load.md) (open);
+    `AgentUsage`:
+    [0749](../web-ui/0749-agent-usage-browser-startup-timeout.md) (resolved);
+    `DesignCanvas`:
+    [0174](../design-canvas-and-artifacts/0174-design-canvas-parallel-browser-timeout.md)
+    (resolved); `MonacoRuntime`:
+    [9865](../web-ui/9865-monaco-runtime-browser-startup.md) (resolved).
+  - `Pi bridge runtime vendoring > loads Pi's supported SDK from the staged
+    runtime closure` (`tests/unit/pi-bridge-vendor.test.ts`):
+    [0178](../agent-bridges/0178-pi-vendor-runtime-aggregate-timeout.md)
+    (resolved).
+  - Public-exec restart cleanup `EPERM`:
+    [0341](../backend-services-and-tooling/0341-public-exec-restart-cleanup-eperm.md)
+    (resolved).
+- **Still uncovered:**
+  - `e2e/agent-testing/terminal-input-resume-electron.spec.ts`: the owner
+    rerun reached the shell PID poll but observed no PID within five seconds.
+- **Needed:** An Electron owning case or verified fix for the shell PID poll.

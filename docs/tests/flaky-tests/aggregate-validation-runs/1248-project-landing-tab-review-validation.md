@@ -95,3 +95,69 @@ This includes the truncated-summary scenario that timed out during aggregate
 navigation. No browser test assertion or timeout was changed. A final process
 check found no Electron main or backend test process referencing this checkout;
 the isolated Electron profiles were handled by their test cleanup routines.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - New `RemoteWorkspaceRegion` regression missing `boardTab`: not a flake
+    (the aggregate overlapped an unfinished edit, as the case records).
+  - Concurrent hook counters
+    (`apps/backend/tests/claude-state-signal-integration.test.ts`):
+    [1102](../native-agents-and-transcripts/1102-claude-hook-concurrent-counter-snapshot.md) (resolved).
+  - Maximal-list filtering projection reads
+    (`apps/web/src/components/native-agent/AgentNativeTab.commands.test.tsx`):
+    [0722](../native-agents-and-transcripts/0722-native-command-filter-projection-read.md) (resolved).
+  - `root-change approval handles over-limit and still permits rejection`
+    (`apps/web/src/components/federation/node-action-requests.test.tsx`,
+    5,484.61 ms): [2402](../web-ui/2402-root-change-approval-over-limit.md)
+    (resolved); fixed by `6302f96c6`.
+  - `raw StorageDatabase writers outside StorageService > name the store they
+    write` (`apps/backend/src/core/storage/writer-guards.test.ts`, 5,297.47 ms):
+    [1309](../backend-services-and-tooling/1309-storage-writer-guard-raw-scan-timeout.md) (resolved); fixed by `6302f96c6`.
+  - Persisted-fixture transitions
+    (`apps/backend/src/core/looped-review-scheduling.test.ts`, 5,003.21 ms):
+    [0189](../coordinator-and-multi-review/0189-looped-review-scheduling-timeout.md) (resolved); fixed by `6302f96c6`.
+  - Electron run: design-canvas process cleanup
+    ([9872](../design-canvas-and-artifacts/9872-design-electron-preview-group-shutdown.md), open),
+    native nickname refresh
+    ([9863](../electron-and-desktop/9863-electron-nickname-reload-timeout.md), resolved),
+    Vite HMR after a hidden/reloaded tab
+    ([1303](../previews-annotations-and-gateway/1303-vite-hmr-preview-fails-alone.md), open)
+    and annotation capture pixels
+    ([10082](../previews-annotations-and-gateway/10082-annotation-first-click-after-launch-not-selected.md), open).
+  - Final default suite: desktop backend exit deadline
+    (`apps/desktop/tests/backend-lifecycle.test.ts`,
+    [1534](../electron-and-desktop/1534-backend-lifecycle-exit-deadline-aggregate.md), resolved);
+    disk report (`tests/unit/disk-report.test.ts`,
+    [0259](../environments-and-containers/0259-disk-report-aggregate-timeout.md), resolved);
+    private-origin handoff cleanup (`tests/unit/preview-latency-baseline.test.ts`,
+    [0771](../previews-annotations-and-gateway/0771-preview-baseline-attachment-release-timeout.md), resolved);
+    fake Codex app-server version
+    (`bridges/codex-bridge/src/testing/fake-codex-app-server.test.ts`,
+    [0210](../agent-bridges/0210-fake-codex-process-timeout.md), open).
+  - Component browser rerun's 44 failures (navigation and control timeouts,
+    not individually recorded): [0382](../web-ui/0382-component-browser-parallel-load.md)
+    (open); their 30 s test deadlines predate the 120 s component budget of
+    `6302f96c6`. The native branch picker: not a flake (deterministic spec
+    defect, fixed by `ca85b9ce4`). The sidebar truncated-summary navigation
+    timeout (`e2e/RemoteMachineTree.spec.ts`): file deleted in `0237134fd`.
+- **Still uncovered:**
+  - `GlobalSettings > copies the gateway token`
+    (`tests/unit/components/GlobalSettings.test.tsx`) - last observed
+    2026-10-28, could not find its control after 156.53 ms; no owning case.
+    The test still asserts `getByRole("button", { name: "Gateway token
+    copied" })` synchronously after only waiting for the clipboard call,
+    the race that 9918 fixed for the sibling web-client URL test by awaiting
+    the copied button.
+- **Tried:** searched every group index and case file for
+  `GlobalSettings.test`, `copies the gateway token` (only aggregate cases and
+  the 9918 sibling fix); reran
+  `NODE_ENV=test mise run test:files -- tests/unit/components/GlobalSettings.test.tsx`
+  alone on `922113751`: 132 pass, 0 fail.
+- **Needed:** an owning case in [Web UI](../web-ui/0000-index.md) for the
+  gateway-token copy, ideally with the 9918 fix applied to it (await
+  `findByRole` for `Gateway token copied`); then this case can close as
+  covered.

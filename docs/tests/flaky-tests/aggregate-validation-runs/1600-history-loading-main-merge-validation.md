@@ -1,7 +1,7 @@
 # Automatic history loading main-merge validation
 
 - **ID:** 1600
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-31
 - **Test:** transcript paging, tool-group folding, transcript follow, and unrelated repository/browser validation failures
 - **File:** `e2e/TranscriptPaging.spec.ts`; `e2e/ToolGroupFold.spec.ts`; `e2e/VirtuosoFollow.spec.ts`; `e2e/MultiReviewFlow.spec.ts`; `e2e/MultiReviewPackageLayout.spec.ts`; `apps/web/src/components/settings/SettingsPageLayout.test.tsx`
@@ -93,3 +93,45 @@ Passing raw output is removed by the logged runner. Broad repository/browser
 validation remains non-green despite the passing native-agent checks and
 complete paging/fold/follow owners. Live-agent, Electron and Docker suites
 were outside this merge-conflict scope; no isolated live profile was started.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: covered by
+owning-group cases.
+
+- **Root cause:** each intermittent browser failure is a flake already
+  tracked by its owning case. The remaining failures are not flakes: the
+  settings-layout ENOENT failed deterministically on the target main, the
+  launch-dialog cases lacked Chrome, and the multi-review label and package
+  layout assertions failed again in their complete owners.
+- **Fix:** none in this change.
+- **Owning cases:**
+  - `follows the environment preview services component` and `no settings page
+    centers or sizes itself instead of using SettingsPageLayout`
+    (`apps/web/src/components/settings/SettingsPageLayout.test.tsx`): not a
+    flake (deterministic ENOENT on the target main).
+  - Four `e2e/AgentLaunchDialog.spec.ts` cases: not a flake (Chrome missing
+    at `/opt/google/chrome/chrome`).
+  - `puts a running node's elapsed time and tokens on its own third row`
+    (`e2e/MultiReviewFlow.spec.ts`): not a flake (failed again alone).
+  - `package validation and transcript fit a 1408px container`
+    (`e2e/MultiReviewPackageLayout.spec.ts`): not a flake (failed again
+    alone).
+  - `a live group crossing the fold threshold folds into its line with
+    no-preference motion` (`e2e/ToolGroupFold.spec.ts:79`):
+    [1012](../web-ui/1012-live-tool-fold-threshold-gap.md) (resolved).
+  - `a live group growing below a released reader preserves their place with
+    no-preference motion` (`e2e/ToolGroupFold.spec.ts:153`):
+    [0793](../web-ui/0793-live-tool-group-overscan.md) (open).
+  - `native: paging before prose holds the original tool position` and its
+    byte-bounded variant (`e2e/TranscriptPaging.spec.ts`):
+    [0483](../native-agents-and-transcripts/0483-transcript-paging-prepend-index-timing.md)
+    (resolved).
+  - `a small wheel release stays unfollowed through growth inside the bottom
+    band` (`e2e/VirtuosoFollow.spec.ts`):
+    [0153](../native-agents-and-transcripts/0153-virtuoso-follow-parallel-scroll-release.md)
+    (open).
+- **Reproduced:** no - sweep closure from the recorded evidence.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

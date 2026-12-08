@@ -115,3 +115,91 @@ uses the root configuration):
 
 These owning files still failed, so no new flake claim, assertion relaxation,
 skip or unrelated implementation fix was made for them.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `apps/backend/src/core/environments/move.test.ts` deadlines:
+    [1106](../environments-and-containers/1106-environment-move-git-fixtures-under-host-load.md)
+    (resolved).
+  - `apps/backend/tests/commands-integration.test.ts` artifact excludes and
+    scan caches:
+    [0187](../environments-and-containers/0187-workspace-artifact-git-excludes-timeout.md)
+    and [9854](../environments-and-containers/9854-electron-diff-statistics-aggregate-timeout.md)
+    (resolved).
+  - `apps/backend/src/core/worktrees/snapshots-git.test.ts` deadlines:
+    [0957](../environments-and-containers/0957-worktree-index-and-shared-ref-aggregate-timeouts.md)
+    (resolved) and
+    [0180](../environments-and-containers/0180-worktree-tracked-edit-cache-hit.md)
+    (open).
+  - `startWorktreeWatcher > observes a real file write`
+    (`apps/backend/tests/worktree-watcher.test.ts`):
+    [0091](../environments-and-containers/0091-startworktreewatcher-observes-a-real-file-write.md)
+    (resolved).
+  - `acceptance-sharing`, `diff-stats-tracking`, worktree location and
+    environment fork timing failures:
+    [1185](../coordinator-and-multi-review/1185-acceptance-sharing-queued-write-aggregate-timeout.md),
+    [0962](../coordinator-and-multi-review/0962-diff-stats-in-flight-baseline-aggregate-timeout.md),
+    [1110](../coordinator-and-multi-review/1110-diff-stats-reset-baseline-deadline.md),
+    [1107](../environments-and-containers/1107-worktree-location-aggregate-timeouts.md)
+    and [1105](../environments-and-containers/1105-environment-fork-source-commit-timeout.md)
+    (all resolved).
+  - Aggregate-only timing failures with owning cases on the same file:
+    `tests/commands-registry-environments.test.ts`
+    ([0130](../environments-and-containers/0130-electron-command-registry-fixture-shim-timeouts.md),
+    [0188](../environments-and-containers/0188-environment-worktree-aggregate-timeouts.md),
+    [0384](../environments-and-containers/0384-environment-lifecycle-aggregate-git-lock-and-timeout.md);
+    also the review-fix owner failures alone),
+    `tests/tmux-commands-teardown.test.ts`
+    ([0236](../backend-services-and-tooling/0236-tmux-teardown-cleanup-rejection.md),
+    [0245](../backend-services-and-tooling/0245-tmux-orphan-hook-restore.md),
+    [0786](../backend-services-and-tooling/0786-tmux-interactive-polling-teardown-rejection.md)),
+    `public-api-project-init-cascade.test.ts`
+    ([1109](../environments-and-containers/1109-project-init-hook-aggregate-timeout.md))
+    and `tests/unit/test-all.test.ts`
+    ([0160](../backend-services-and-tooling/0160-runtime-env-wiring-and-test-all-aggregate-timeouts.md));
+    all resolved.
+  - Claude live-CLI qualification aborts
+    (`bridges/claude-bridge/src/conformance-execution-policy-live.test.ts`,
+    `conformance-coordinator-sandbox-live.test.ts`):
+    [1165](../agent-bridges/1165-claude-live-cli-qualification-aggregate-timeouts.md)
+    and [1125](../agent-bridges/1125-claude-offline-cli-qualification-deadlines.md)
+    (resolved).
+  - Design canvas Electron quit deadline:
+    [1131](../design-canvas-and-artifacts/1131-design-electron-graceful-quit-deadline.md)
+    (open). Mobile Monaco startup in `e2e/KeyboardShortcuts.spec.ts`:
+    [0792](../web-ui/0792-keyboard-shortcuts-monaco-startup.md) (resolved).
+  - `HMR v2 not applied in place` (`e2e/agent-testing/service-preview-electron.spec.ts`):
+    [1303](../previews-annotations-and-gateway/1303-vite-hmr-preview-fails-alone.md)
+    (open).
+  - DPR/zoom scenario `closeElectron` child-count predicate
+    (`e2e/agent-testing/web-annotations-electron.spec.ts`):
+    [9806](../previews-annotations-and-gateway/9806-annotation-capture-stale-frame-after-dpr2-relaunch.md)
+    (resolved; same scenario).
+  - Cursor readiness:
+    [0182](../agent-bridges/0182-cursor-auth-readiness-aggregate-timeout.md)
+    (resolved).
+  - `staged-input-relay.test.ts`, `docker-image.test.ts` pinned image identity
+    and `migrate-copy.test.ts`: not a flake (failed alone on the branch and on
+    `origin/main`; deterministic `main` failures in
+    [1140](1140-direct-history-cursors-0232-validation.md), environmental).
+    `profile-cleanup.test.ts`:
+    [1100](../electron-and-desktop/1100-profile-cleanup-macos-keychain-warning.md)
+    (resolved; not a flake).
+- **Still uncovered:**
+  - `apps/backend/tests/backend-core.test.ts` - last observed 2026-10-27,
+    "aggregate-only timing failure" with no test name or elapsed time
+    recorded; passed alone; no owning case.
+  - `apps/web/src/components/chat/MessageRenderBoundary.test.tsx` - last
+    observed 2026-10-27, same unnamed aggregate-only timing failure; passed
+    alone; no owning case.
+- **Tried:** searched every group index for both files; neither file set an
+  explicit test budget at `863b57821` (`git show`), so a 5 s default deadline
+  is likely but not recorded; no rerun.
+- **Needed:** the failing test names and elapsed times (the case records
+  only file-level dispositions), or a lead decision
+  that an unnamed pre-2026-11-16 timing failure in a file without explicit
+  budgets counts as a 5 s default deadline fixed by `6302f96c6`.

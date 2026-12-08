@@ -1,7 +1,7 @@
 # Dependency upgrades (0032) validation: backend timeouts and browser-suite failures
 
 - **ID:** 0825
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-25
 - **Change under test:** Electron 45, electron-builder 26.18, electron-updater 6.8.11, in-range `bun audit fix` (undici, body-parser, fast-uri, ip-address, happy-dom), `tsx` removed from two bridges, and the React Compiler lint burn-down across `apps/web` and `e2e/fixture` (todo 0032). No backend source changed.
 - **Original command:** `mise run test:logged -- --name full-test -- mise run test` (default reservations; worktree on an external Lexar drive, other worktrees validating on the same host).
@@ -200,3 +200,86 @@ root, bridges and the protocol lockfile. Its only remaining failure was the
 existing desktop log-flush timing case, whose complete unchanged owner
 passed alone. Exact counts, command and evidence are recorded in
 [0712](../electron-and-desktop/0712-application-logging-flush-deadline-under-load.md#project-checkout-review-validation--2026-10-31).
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** each intermittent failure is a flake already tracked by its
+  owning case. The native branch suggestion was a deterministic spec bug, not
+  a flake; DesignCanvasAccessibility and the `toBeNull` diagnostic were
+  branch defects fixed in the change.
+- **Fix:** `ca85b9ce4` (#1530) fixed the native branch suggestion spec; none
+  in this change for the rest.
+- **Owning cases:**
+  - `project coordinator > discards an unborn HEAD and a dirty remote-tracking
+    switch` and `… > fetch force, fast-forward sync, remote switching, and
+    divergence stay safe` (`apps/backend/src/core/coordinator/service.test.ts`):
+    [0165](../coordinator-and-multi-review/0165-coordinator-bound-discard-timeout.md)
+    (open).
+  - `move_environment > moves a worktree with nested submodules (copy)`
+    (`apps/backend/src/core/environments/move.test.ts`):
+    [0621](../environments-and-containers/0621-environment-move-nested-submodules-aggregate-timeout.md)
+    (resolved).
+  - `restart recovery re-links submodules of an adopted or abandoned copy`
+    (same file):
+    [0248](../environments-and-containers/0248-move-restart-recovery-submodule-timeout.md)
+    (resolved).
+  - `streamed media in Chromium > (unnamed)`
+    (`apps/backend/src/core/transcript-artifacts/media-stream.browser.test.ts`):
+    [1108](../design-canvas-and-artifacts/1108-media-stream-chromium-launch-hook-deadline.md)
+    (resolved).
+  - `mermaid rendering > the external watchdog ends a blocked render within
+    the deadline and the browser is gone`
+    (`apps/backend/src/core/transcript-artifacts/mermaid-render.test.ts`):
+    [9858](../design-canvas-and-artifacts/9858-mermaid-watchdog-elapsed-under-load.md)
+    (resolved).
+  - `local OpenCode server starts on one host > shutdown between
+    database-lock attempts prevents a retry spawn`
+    (`apps/backend/src/core/opencode-host-start.test.ts`):
+    [0723](../backend-services-and-tooling/0723-opencode-host-shutdown-retry-race.md)
+    (resolved).
+  - `selects a native branch suggestion with the keyboard and confirms`
+    (`e2e/AgentLaunchDialog.spec.ts`): not a flake (failed alone and on the
+    base), fixed by `ca85b9ce4`.
+  - `e2e/MonacoRuntime.spec.ts` (desktop):
+    [9865](../web-ui/9865-monaco-runtime-browser-startup.md) (resolved).
+  - `e2e/ToolGroupFold.spec.ts`: waiting group follows appended calls,
+    [0747](../web-ui/0747-tool-group-overflow-follow.md) (open); live group
+    above a released reader (`:153`),
+    [0793](../web-ui/0793-live-tool-group-overscan.md) (open); live group
+    crossing the fold threshold (`:79`),
+    [1012](../web-ui/1012-live-tool-fold-threshold-gap.md) (resolved); base
+    failure in the same file, [9883](../web-ui/9883-tool-fold-history-anchor.md)
+    (resolved).
+  - `e2e/DesignCanvas.spec.ts` (30 s):
+    [0174](../design-canvas-and-artifacts/0174-design-canvas-parallel-browser-timeout.md)
+    (resolved).
+  - `e2e/PaneBreakpoint.spec.ts` app-shell `appendChild fallback` message 35
+    instead of 36: [0351](../web-ui/0351-pane-breakpoint-parallel-startup.md)
+    (open).
+  - `machine name pointer reorder persists and restores focus`
+    (`e2e/SidebarDrag.spec.ts`):
+    [5361](../web-ui/5361-sidebar-drag-timeouts-under-load.md) (resolved).
+  - `native: paging before prose holds the original tool position`
+    (`e2e/TranscriptPaging.spec.ts`):
+    [0483](../native-agents-and-transcripts/0483-transcript-paging-prepend-index-timing.md)
+    (resolved).
+  - Small-wheel release (`e2e/VirtuosoFollow.spec.ts`):
+    [0153](../native-agents-and-transcripts/0153-virtuoso-follow-parallel-scroll-release.md)
+    (open).
+  - `scrollbar departure after find stays put when streaming reapplies
+    highlights` (`e2e/StreamingTranscript.spec.ts`):
+    [0767](../native-agents-and-transcripts/0767-streaming-find-convergence-aggregate-timeout.md)
+    (resolved).
+  - Desktop log-flush deadline:
+    [0712](../electron-and-desktop/0712-application-logging-flush-deadline-under-load.md)
+    (resolved).
+  - `e2e/DesignCanvasAccessibility.spec.ts` and
+    `tests/unit/test-diagnostic-bounds.test.ts`: not a flake (branch defects
+    fixed in the change).
+- **Reproduced:** no - sweep closure from the recorded evidence.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

@@ -1,7 +1,7 @@
 # Preview forwarding times out waiting to register a held connection
 
 - **ID:** 10081
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-26
 - **Test:** `PreviewExternalForward > reports idle only once no connection is open, then closes cleanly`
 - **File:** `apps/desktop/tests/preview-external-forward.test.ts`
@@ -34,3 +34,49 @@ the socket. The cause remains unconfirmed. A client-side connect callback does
 not establish when the server's connection handler ran or whether the timer
 transition was visible to the poll. Capture the server-side connection event
 and timer bookkeeping under contention to distinguish those possibilities.
+
+## Resolution (2026-12-08)
+
+- **Root cause:** the test, not the forward. `until()` polled
+  `timers.pending.size` with at most 2,000 `Bun.sleep(1)` attempts, about
+  2 to 3 s of wall clock. The forward clears its idle timer from the server's
+  `connection` event, which runs after the client's connect callback. On a
+  worker starved of CPU the attempts ran out before that event did, which is
+  exactly the recorded `Condition was not reached.` at line 358 after
+  2,896.72 ms. The forward has no deadline here; a late `connection` event
+  only delays when idleness is counted.
+- **Fix:** `ManualTimers` in `apps/desktop/tests/preview-external-forward.test.ts`
+  wakes waiters from its own `set` and `clear`, and `settle(size)` waits for
+  the forward to arm or clear its timers rather than for a number of polls.
+  The three waits on the timer count use it; the test's own timeout is the hang
+  watchdog. The waits on `manager.stats()` keep `until()`. No assertion was
+  removed or loosened.
+- **Reproduced:** yes. A test-only preload
+  (`output/flaky-sweep/delay-forward-connection.ts`, uncommitted) delivered the
+  forward's connection bookkeeping (`clearIdle` with a socket open) 3.5 s late.
+  Before the fix the test failed with `Condition was not reached.` at the same
+  first wait after 2,814.64 ms; after it, it passed under the same preload.
+  Commands, from the repository root:
+  `env -u NODE_ENV mise run test:logged -- --name repro-10081-before -- bun test --cwd apps/desktop --preload ../../tests/setup-node.ts --preload ../../output/flaky-sweep/delay-forward-connection.ts ./tests/preview-external-forward.test.ts --parallel=1 -t "reports idle only once"`
+  (and `repro-10081-after`).
+- **Stress:** `env -u NODE_ENV mise run test:logged -- --name stress-10081 --show-output -- bun scripts/test-under-contention.ts --burners 6 -- bun test --cwd apps/desktop --preload ../../tests/setup-node.ts ./tests/preview-external-forward.test.ts --parallel=1 --rerun-each=20`
+  passed 500 of 500 (macOS, burners unpinned because `taskset` is Linux-only;
+  host load average about 30).
+
+The reproduction preload, saved as `output/flaky-sweep/delay-forward-connection.ts` (git-ignored) for the commands above:
+
+```ts
+// Reproduction preload for flake 10081: deliver the forward's server-side
+// connection bookkeeping 3.5 s late, the way a starved worker would.
+import { PreviewExternalForward } from "../../apps/desktop/electron/preview-external-forward";
+const proto = PreviewExternalForward.prototype as unknown as { clearIdle(): void };
+const original = proto.clearIdle;
+proto.clearIdle = function (this: { sockets?: Set<unknown> }) {
+  // Only the connection path clears while sockets exist; delay that one.
+  if ((this.sockets?.size ?? 0) > 0) {
+    setTimeout(() => original.call(this), 3_500);
+    return;
+  }
+  original.call(this);
+};
+```

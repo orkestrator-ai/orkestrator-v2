@@ -73,6 +73,9 @@ const NOT_FOLLOWED_MODULES: ReadonlySet<string> = new Set([
  * counts them nor follows their imports. Module id → why.
  */
 export const WORKSPACE_EXEMPT_MODULES: Readonly<Record<string, string>> = {
+  [`${WEB_SOURCE_ROOT}/components/github/GitHubCliSetup`]:
+    "The window's sign-in reminder and Global Settings configure GitHub CLI on the command " +
+    "node. The workspace reaches this module only through the shared lazy shell chunk.",
   [`${WEB_SOURCE_ROOT}/lib/federation/in-tree-scopes`]:
     "The window opens another node's scope (the New Environment dialog's target machine) and " +
     "starts its services, whose command-bound reads are the app command scope's own branch.",

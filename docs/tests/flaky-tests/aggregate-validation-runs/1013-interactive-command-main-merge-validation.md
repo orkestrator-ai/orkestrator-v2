@@ -132,3 +132,83 @@ All other results remain failures, not new flake classifications. Their causes
 were not established, and no assertion, deadline or skip was changed. No new
 renderer flow or lifecycle implementation was part of the resolution, so
 additional browser, real Docker, Electron and iOS scenario suites were not run.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `coordinator schedules > a scheduled launch runs the coordinator's own
+    launch_environment with the base resolved at fire time`
+    (`apps/backend/src/core/scheduled-jobs/coordinator-schedules.test.ts`):
+    fixed by `6302f96c6` (#2306; 8092.19 ms on Bun's 5 s default, no explicit
+    budget at `6048aad1a`, observed only on 2026-10-26; a raised budget is
+    weaker evidence than a reproduced fix).
+  - `BuildPipelineService > retries an addressing interaction with the
+    findings prompt in build mode` (`apps/backend/src/core/build-pipeline/service-interactions.test.ts`):
+    [0886](../environments-and-containers/0886-build-pipeline-stolen-fence-timeout.md)
+    (resolved; same owning file).
+  - Recurrences the case already links:
+    [0205](../backend-services-and-tooling/0205-build-pipeline-scheduling-timeouts.md)
+    (open),
+    [0340](../previews-annotations-and-gateway/0340-preview-relay-read-after-eof.md),
+    [0690](../environments-and-containers/0690-github-missing-pat-scratch-directory-left.md),
+    [0259](../environments-and-containers/0259-disk-report-aggregate-timeout.md),
+    [0983](../environments-and-containers/0983-firewall-root-entrypoint-shell-timeout.md),
+    [0187](../environments-and-containers/0187-workspace-artifact-git-excludes-timeout.md),
+    [0621](../environments-and-containers/0621-environment-move-nested-submodules-aggregate-timeout.md),
+    [0248](../environments-and-containers/0248-move-restart-recovery-submodule-timeout.md),
+    [0291](../environments-and-containers/0291-environment-move-submodule-aggregate-timeout.md),
+    [0957](../environments-and-containers/0957-worktree-index-and-shared-ref-aggregate-timeouts.md),
+    [1107](../environments-and-containers/1107-worktree-location-aggregate-timeouts.md),
+    [0945](../coordinator-and-multi-review/0945-coordinator-dirty-submodule-switch-timeout.md)
+    and [1105](../environments-and-containers/1105-environment-fork-source-commit-timeout.md)
+    (all resolved).
+  - Latest-merge owners that failed alone: `environments/move.test.ts`
+    [1106](../environments-and-containers/1106-environment-move-git-fixtures-under-host-load.md),
+    `commands-integration.test.ts` scan-cache hook
+    [9854](../environments-and-containers/9854-electron-diff-statistics-aggregate-timeout.md),
+    `acceptance-sharing.test.ts` V09
+    [1185](../coordinator-and-multi-review/1185-acceptance-sharing-queued-write-aggregate-timeout.md)
+    and `worktree-watcher.test.ts`
+    [0091](../environments-and-containers/0091-startworktreewatcher-observes-a-real-file-write.md)
+    (all resolved).
+  - `profile-cleanup.test.ts` `keychainWarning` cases:
+    [1100](../electron-and-desktop/1100-profile-cleanup-macos-keychain-warning.md)
+    (resolved; not a flake). `migrate-copy.test.ts` extraction-status cases,
+    `staged-input-relay.test.ts` and the `docker-image.test.ts`
+    `host.docker.internal` cases: not a flake (failed alone and on the merge
+    base; deterministic `main` failures in
+    [1140](1140-direct-history-cursors-0232-validation.md), environmental).
+  - Both native branch-suggestion cases (`e2e/AgentLaunchDialog.spec.ts`):
+    not a flake (failed alone; persistent native-control limitation).
+- **Still uncovered:**
+  - `ClaudeStatePollManager > rechecks and retires an unchanged poll after
+    fifteen seconds` (`apps/backend/tests/tmux-poll.test.ts`) - last observed
+    2026-10-26, wait-condition timeout at 68,361 ms on the 5 s default; no
+    owning case.
+  - `session.start delivery options > a first prompt can be literal and carry
+    attachments` (`apps/backend/src/core/public-api/public-api-command-surface.test.ts`) -
+    last observed 2026-10-26, undefined recorded prompt at 68,710 ms; no
+    owning case.
+  - `topology gate > a budget a rootless daemon cannot enforce is refused
+    before anything is created` (110,210 ms) and `with no budget set a new
+    runtime gets the built-in default…` (unexpected resource argument,
+    236 ms) (`apps/backend/tests/docker-image.test.ts`) - last observed
+    2026-10-26; no owning case (1140 covers only the host-address cases).
+  - `served executable document in Chromium > runs inside a permitted
+    ancestor's sandboxed iframe and is refused elsewhere`
+    (`apps/backend/src/core/transcript-artifacts/content-server.browser.test.ts`) -
+    last observed 2026-10-26, 113,719 ms against its explicit 60 s budget; no
+    owning case.
+  - `Tailscale Serve manager > runs the default command runner through an
+    executable boundary` (`apps/backend/src/tailscale-serve.test.ts`) - last
+    observed 2026-10-26, rejected promise at 130,532 ms; no owning case.
+- **Tried:** searched every group index for each test name and owning file;
+  checked budgets at `6048aad1a` with `git show`; no rerun.
+- **Needed:** owning cases in backend-services-and-tooling (tmux poll, public
+  API command surface, Tailscale Serve), environments-and-containers
+  (docker-image topology gate) and design-canvas-and-artifacts (content-server
+  browser) with an isolated rerun, or a lead decision that reports above the
+  60 s watchdog from a stalled host need no further tracking.

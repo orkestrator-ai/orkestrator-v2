@@ -37,6 +37,9 @@ mise run timing:interactions -- --runs 3
 # The harness's own check: two interactions, one run, exits 0
 mise run timing:interactions -- --self-test
 
+# The environment-switch measurement (below) instead of the list
+mise run timing:interactions -- --environment-switch --runs 3
+
 # Through test:logged, as validation records it
 mise run test:logged -- --name interaction-timing -- mise run timing:interactions
 ```
@@ -151,6 +154,56 @@ hide cold-chunk cost and bypass the throttle. A host interface change can
 abort a Chromium load on Linux (flake 2340): the sign-in is retried, and a
 lost chunk shows as a failed or timed-out interaction.
 
+## Environment-switch mode
+
+`--environment-switch` replaces the interaction list with the measurement
+[ui-performance 3001](../../plans/ui-performance/3001-environment-keep-alive.md)
+needs (`e2e/agent-testing/environment-switch-timing.ts`). It creates three
+local environments, `switch-a`, `switch-b` and `switch-c`, each with two
+terminal tabs, two Claude tabs and a `server.ts` file tab in three panes. The
+first terminal of each prints a marker and 120 numbered fill lines. Each run
+is a fresh page load that:
+
+1. opens `switch-a`, scrolls its first terminal into the middle of the fill
+   lines and reads the heap (one environment visited);
+2. switches to `switch-b` (heap: two visited), back to `switch-a`, to
+   `switch-c` (heap: three visited) and back to `switch-a`.
+
+For every switch it records:
+
+- the time from the click to the frame that showed each part of the incoming
+  environment: the sidebar row's highlight (`aria-current`), the first
+  terminal's tab in the tab bar, the first terminal's rows, the first Claude
+  tab's composer and the file tab's first editor line. **Last paint** is the
+  latest of the five;
+- **reads**: read invokes classified by the protocol's node command classifier.
+  Other invokes and event-stream opens have separate counts. A breakdown by
+  command covers all gateway requests from the click until 1.5 s of quiet
+  (10 s at most);
+- on a switch back to `switch-a`, whether the first terminal still shows the
+  fill lines it was left on (**scroll kept**).
+
+Heap is `Runtime.getHeapUsage` after `HeapProfiler.collectGarbage`, with the
+DOM node and listener counts from `Performance.getMetrics`. The first run
+saves screenshots of `switch-a`'s first terminal before it is left and after
+each switch back, beside the report as `<report>-frames/`. The fixture shell
+prompt is set to `$ ` so they show no user or host name.
+
+After the runs, one more page load follows the inactive-environment path
+from `AGENTS.md`: it starts 12 numbered terminal lines (after a two-second
+sleep) and a 40-delta agent answer in `switch-a`, switches to `switch-b`
+until both finish, returns, and then reloads. The report says whether the
+terminal lines and agent steps were present once each and in order, before
+and after the reload. The command fails after saving the report if any of
+these four checks fail, if either switch kind has no complete paint sample,
+or if a complete sample shows the sidebar highlight or tab bar arriving
+with or after a pane body.
+
+Use `mise run test:agent:environment-switch` for a single-run validation of
+paint order and the inactive path with a credential-free loopback model.
+The review scheduler lists this command for changes to the switch surfaces
+and the timing harness.
+
 ## The report
 
 `output/interaction-timing/<time>-<mode>-<id>.json` (git-ignored) holds:
@@ -162,7 +215,8 @@ lost chunk shows as a failed or timed-out interaction.
 - `browser` (Chromium's version, headless), `viewport` (1440×900), `renderer`
   (the `dev:test` Vite server's unbundled modules);
 - `profile`: the profile's name and its `dev:test` flags;
-- `runs`, `mode` (`normal`, `slow-link` or `self-test`) and `slowLink`;
+- `runs`, `mode` (`normal`, `slow-link`, `self-test`, `environment-switch` or
+  `environment-switch-slow-link`) and `slowLink`;
 - `rows`: the table's figures; `samples`: every timed interaction (name, run,
   occurrence, milliseconds); `eventTiming`: Event Timing per sample;
 - `streamCoveredTyping`: per run, whether the agent was still streaming for
@@ -170,6 +224,9 @@ lost chunk shows as a failed or timed-out interaction.
 - `streamTypingLongTasks`: per run, the long-task count and total duration in
   milliseconds for a confirmed streaming typing batch, or `null` when no
   such batch was measured;
+- `environmentSwitch` (environment-switch mode only): the per-switch
+  measurements, their summary, the heap readings by environments visited and
+  the inactive-path result;
 - `errors`: interaction names and error classes only;
 - `table`: the printed table.
 

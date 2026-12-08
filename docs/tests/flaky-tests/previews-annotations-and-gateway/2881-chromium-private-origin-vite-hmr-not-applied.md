@@ -14,3 +14,11 @@
 ## Triage note (2026-11-15)
 
 Not changed. Recorded failure: HMR v2 applied within 5 s. The specs run through `e2e/preview/playwright.preview.config.ts` or `e2e/agent-testing/playwright.browser.config.ts`, which this pass did not change (shared configs; a global assertion budget could loosen latency rules like the banner delay). Not run. Stays `open`.
+
+## Sweep note (2026-12-08)
+
+Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`: `mise run flaky:stale -- --group previews-annotations-and-gateway`, then the commits after the last observation.
+
+- **Checked:** `mise run flaky:stale` reports the owning spec unchanged since the last observation; nothing on `main` at `922113751` targets this symptom.
+- **Tried:** Not run in this sweep, for the same reason as 2880.
+- **Needed:** whether the HMR update frame reached the page in a failing run, shared with 1303.

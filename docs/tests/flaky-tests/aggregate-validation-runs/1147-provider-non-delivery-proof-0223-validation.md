@@ -12,7 +12,7 @@ Current paths for the relocated files:
 Current path for the recorded account file is `apps/backend/src/core/agent-accounts/active.test.ts`.
 
 - **ID:** 1147
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-27
 - **Branch:** `todo-0223-provider-non-delivery-proof-13033aea66e1`, based on
   `origin/main` `863b57821`. The branch changes the backend dispatch recovery
@@ -116,3 +116,72 @@ skip was changed for them. Format, lint and typechecking passed through
 saved-result regressions passed in their focused suites. Signed-in restart
 qualification for Claude, Codex and Pi and the remaining Cursor/Grok limits are
 recorded in to-do 0223 (retired 2026-11-14; `git show dc90609bf:docs/todo/coordinator-and-multi-review/0223-provider-non-delivery-proof.md`).
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** the aggregate-only failures are flakes tracked by their
+  owning cases, or 5 s default deadlines observed before 2026-11-16. The
+  staged-input relay, Docker image and profile-cleanup failures were macOS
+  host dependence and migrate-copy was deterministic on this host; the two
+  build-pipeline and Claude cold-dispatch failures were this branch's own
+  defects, fixed in the change. None of those is a flake.
+- **Fix:** `beb1ec4c8` (#1365) made the three host-dependent owners
+  host-independent; `6302f96c6` (#2306) raised the default test and hook
+  budget to a 60 s hang watchdog (`tests/default-test-timeout.ts`).
+- **Owning cases:**
+  - `redispatches a lost prompt with the step's own model and effort`
+    (`apps/backend/src/core/build-pipeline-steps.test.ts`), the recovery
+    review fixture cases in the same file, and the resend step in
+    `apps/backend/tests/claude-cold-dispatch-restart.test.ts`: not a flake
+    (branch defects fixed in the change).
+  - Four relay cases (`apps/backend/tests/staged-input-relay.test.ts`) and two
+    `pinned image identity` cases (`apps/backend/tests/docker-image.test.ts`):
+    not a flake (host dependence), fixed by `beb1ec4c8`.
+  - Two `pruneProfiles` cases (`apps/desktop/scripts/dev/profile-cleanup.test.ts`):
+    [1100](../electron-and-desktop/1100-profile-cleanup-macos-keychain-warning.md)
+    (resolved); fixed by `beb1ec4c8`.
+  - Both `verified copy helper` extraction cases
+    (`tests/unit/migrate-copy.test.ts`): not a flake (deterministic on this
+    host).
+  - Eight 5 s deadlines (`tests/unit/firewall-policy.test.ts`):
+    [0632](../environments-and-containers/0632-firewall-policy-probe-budget.md),
+    [0983](../environments-and-containers/0983-firewall-root-entrypoint-shell-timeout.md)
+    (resolved); fixed by `6302f96c6`.
+  - `tests/unit/disk-report.test.ts`:
+    [0259](../environments-and-containers/0259-disk-report-aggregate-timeout.md)
+    (resolved); `tests/unit/firewall-refresh.test.ts`:
+    [0199](../environments-and-containers/0199-firewall-refresh-aggregate-timeouts.md)
+    (resolved).
+  - Nested-submodule moves, failed re-link, restart re-link
+    (`apps/backend/src/core/environments/move.test.ts`):
+    [0291](../environments-and-containers/0291-environment-move-submodule-aggregate-timeout.md)
+    (resolved).
+  - Dirty submodule switch confirmation, recorded above under
+    `registry-coordinator.test.ts` but defined at the base in
+    `apps/backend/src/core/coordinator-service.test.ts` (`project coordinator
+    > a dirty submodule needs enhanced confirmation before a discarding
+    switch`):
+    [0945](../coordinator-and-multi-review/0945-coordinator-dirty-submodule-switch-timeout.md)
+    (resolved).
+  - Owner login renewal before the coordinator handoff
+    (`apps/backend/src/core/agent-accounts/active.test.ts`):
+    [0930](../backend-services-and-tooling/0930-coordinator-codex-login-renewal-loginless.md)
+    (resolved).
+  - `its first answer is stale until a settling re-read…`
+    (`bridges/codex-bridge/src/commands/codex-command-catalogue.test.ts`):
+    [9889](../agent-bridges/9889-codex-command-catalogue-stale-race.md)
+    (resolved).
+  - `terminal exited 0` (`apps/backend/src/core/previews/local-discovery.test.ts`):
+    [1145](../previews-annotations-and-gateway/1145-preview-local-discovery-terminal-exit.md)
+    (open).
+  - Body `{}` instead of `ok` (`apps/backend/src/core/opencode-sdk-fetch.test.ts`):
+    [1146](../backend-services-and-tooling/1146-opencode-sdk-fetch-aggregate-body.md)
+    (resolved).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

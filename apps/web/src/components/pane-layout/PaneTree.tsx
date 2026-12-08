@@ -21,6 +21,7 @@ interface PaneTreeProps {
   containerId: string | null;
   environmentId: string;
   isActive: boolean;
+  showContents?: boolean;
   /** Currently dragged tab ID (for cross-pane visual feedback) */
   activeDragId?: string | null;
   /** Pane ID currently being dragged over */
@@ -50,6 +51,7 @@ export const PaneTree = memo(function PaneTree({
   containerId,
   environmentId,
   isActive,
+  showContents,
   activeDragId,
   dragOverPaneId,
 }: PaneTreeProps) {
@@ -86,6 +88,7 @@ export const PaneTree = memo(function PaneTree({
             containerId={containerId}
             environmentId={environmentId}
             isActive={isActive && (switcherPaneId === null || switcherPaneId === leaf.id)}
+            showContents={showContents}
             hiddenByLayout={isActive && switcherPaneId !== null && switcherPaneId !== leaf.id}
             activeDragId={activeDragId}
             dragOverPaneId={dragOverPaneId}

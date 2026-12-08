@@ -262,7 +262,7 @@ describe("Files panel components", () => {
 
     const fileButton = screen.getByTitle("src/components/Button.tsx");
     fireEvent.click(fileButton);
-    expect(onClick).toHaveBeenCalledWith("src/components/Button.tsx");
+    expect(onClick).toHaveBeenCalledWith("src/components/Button.tsx", "M");
   });
 
   test("ChangedFileItem exposes revert and delete context actions", () => {

@@ -20,10 +20,8 @@ import {
 import {
   SortableContext,
   sortableKeyboardCoordinates,
-  useSortable,
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
 import { ChevronDown, ChevronLeft, ChevronRight, RefreshCw, Star, Zap } from "lucide-react";
 import { favoriteModelKey, reorderFavoriteModels } from "@/hooks/useAgentModelFavorites";
 import {
@@ -38,6 +36,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { useStableOptionalCallback } from "@/hooks/useStableCallback";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import type {
   AgentModel,
@@ -48,6 +47,14 @@ import { synthesizedOpenCodeAgentModel } from "@orkestrator/protocol/native-agen
 import { AgentPlatformIcon } from "@/components/icons/AgentIcons";
 import { Button } from "@/components/ui/button";
 import { disambiguatingProviderLabel } from "./model-label-disambiguation";
+import {
+  ModelRow,
+  RADIO_ROW_CLASS,
+  SortableModelRow,
+  keepPickerOpen,
+  modelRowKey,
+  type PickerModel,
+} from "./AgentModelPickerRows";
 
 /**
  * A short named property of a platform, shown on its rail row and as a pill in
@@ -134,15 +141,7 @@ interface AgentModelPickerProps {
   openRequest?: number;
 }
 
-const MODEL_ROW_HEIGHT_CLASS = "h-14";
 const VISIBLE_MODEL_ROWS = 5;
-/**
- * Radix leaves the radio indicator at its static position, which on a two-line
- * row lands between the two lines instead of on the name. Anchor it to the
- * first line box (row padding + one `text-sm` line) so the bullet reads as
- * belonging to the model name.
- */
-const RADIO_ROW_CLASS = "items-start py-2 [&>span:first-child]:top-2 [&>span:first-child]:h-5";
 export const FAVORITE_LONG_PRESS_MS = 400;
 const FAVORITE_DRAG_TOLERANCE_PX = 8;
 const REASONING_EFFORT_RANK: ReadonlyMap<string, number> = new Map([
@@ -187,16 +186,6 @@ const FAVORITE_REORDER_HINTS = {
 } as const;
 type FavoriteReorderMode = keyof typeof FAVORITE_REORDER_HINTS;
 type MobileSubmenu = "reasoning" | "speed";
-
-const PLATFORM_LABELS: Record<AgentPlatform, string> = {
-  claude: "Claude",
-  codex: "Codex",
-  opencode: "OpenCode",
-  cursor: "Cursor",
-  grok: "Grok",
-  pi: "Pi",
-  antigravity: "Antigravity",
-};
 
 function PlatformIcon({ platform }: { platform: AgentPlatform }) {
   return <AgentPlatformIcon platform={platform} className="size-4" />;
@@ -291,21 +280,7 @@ function ModelListLabel({ reorderMode }: { reorderMode?: FavoriteReorderMode }) 
   );
 }
 
-function modelRowKey(model: AgentModel): string {
-  return `${model.platform}:${model.id}`;
-}
-
 const UNAVAILABLE_DESCRIPTION = "Unavailable in the current catalog";
-
-/**
- * A picker row plus its UI-only availability flag.
- *
- * `unavailable` is what disables a row, never the description text. A catalogue
- * entry is free to carry any description — including this one — without
- * silently becoming unselectable, and the copy can be reworded or localized
- * without re-enabling rows nothing can serve.
- */
-type PickerModel = AgentModel & { unavailable?: boolean };
 
 function favoritePlaceholder(favorite: AgentModelRef): PickerModel {
   const fallback: PickerModel = {
@@ -330,120 +305,6 @@ function preferredCatalogView(
   return favorites.length > 0
     ? "favorites"
     : (selectedPlatform ?? models[0]?.platform ?? "favorites");
-}
-
-/**
- * Keeps the picker open after a model, reasoning, or speed choice.
- *
- * The three choices are made together, so closing on each one would force a
- * reopen per column. Radix still delivers the radio group's `onValueChange`
- * when an item's select event is cancelled; only the close is skipped.
- */
-function keepPickerOpen(event: Event) {
-  event.preventDefault();
-}
-
-function ModelRow({
-  model,
-  isFavorite,
-  disabled,
-  sortable = false,
-  onToggleFavorite,
-}: {
-  model: PickerModel;
-  isFavorite: boolean;
-  disabled?: boolean;
-  sortable?: boolean;
-  onToggleFavorite?: (model: AgentModel) => void;
-}) {
-  const modelKey = modelRowKey(model);
-  return (
-    <div className="relative">
-      <DropdownMenuRadioItem
-        value={modelKey}
-        disabled={disabled || model.unavailable === true}
-        onSelect={keepPickerOpen}
-        className={cn(
-          MODEL_ROW_HEIGHT_CLASS,
-          RADIO_ROW_CLASS,
-          onToggleFavorite && "pr-9",
-          sortable && "cursor-grab active:cursor-grabbing",
-        )}
-      >
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex min-w-0 items-center gap-1.5">
-            <span className="min-w-0 truncate text-sm font-medium">{model.label}</span>
-          </span>
-          <span className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground/80">
-            <span
-              data-native-model-row-platform={model.platform}
-              className="flex shrink-0"
-              aria-hidden="true"
-            >
-              <AgentPlatformIcon platform={model.platform} accent className="size-3" />
-            </span>
-            <span className="truncate">
-              {model.providerLabel ?? PLATFORM_LABELS[model.platform]}
-            </span>
-            {model.connected === false ? (
-              // Still selectable: the report can predate a sign-in.
-              <span className="shrink-0 text-amber-300/90">· Not connected</span>
-            ) : null}
-          </span>
-        </span>
-      </DropdownMenuRadioItem>
-      {onToggleFavorite ? (
-        <button
-          type="button"
-          aria-label={`${isFavorite ? "Remove" : "Add"} ${model.label} ${isFavorite ? "from" : "to"} favorites`}
-          aria-pressed={isFavorite}
-          onPointerDown={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-          }}
-          onClick={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            onToggleFavorite(model);
-          }}
-          className="absolute right-1 top-1/2 z-10 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-amber-400"
-        >
-          <Star className={cn("size-3.5", isFavorite && "fill-amber-400 text-amber-400")} />
-        </button>
-      ) : null}
-    </div>
-  );
-}
-
-function SortableModelRow({
-  model,
-  isFavorite,
-  disabled,
-  onToggleFavorite,
-}: Omit<Parameters<typeof ModelRow>[0], "sortable">) {
-  const modelKey = modelRowKey(model);
-  const { setNodeRef, attributes, listeners, transform, transition, isDragging } = useSortable({
-    id: modelKey,
-  });
-  return (
-    <div
-      ref={setNodeRef}
-      data-favorite-sortable={modelKey}
-      style={{ transform: CSS.Translate.toString(transform), transition }}
-      className={cn("select-none", isDragging && "z-10 opacity-50")}
-      onContextMenu={(event) => event.preventDefault()}
-      {...attributes}
-      {...listeners}
-    >
-      <ModelRow
-        model={model}
-        isFavorite={isFavorite}
-        disabled={disabled}
-        sortable
-        onToggleFavorite={onToggleFavorite}
-      />
-    </div>
-  );
 }
 
 function SortableFavoriteItems({
@@ -557,6 +418,8 @@ function ModelItems({
   isMobile?: boolean;
   onSelect: (model: AgentModel) => void;
 }) {
+  // One identity for every row: the rows are memoised.
+  const toggleFavorite = useStableOptionalCallback(onToggleFavorite);
   const favoriteKeys = new Set(favorites.map(favoriteModelKey));
   const selectedModelKey = selectedModelId
     ? `${selectedPlatform ?? models.find((model) => model.id === selectedModelId)?.platform}:${selectedModelId}`
@@ -573,7 +436,7 @@ function ModelItems({
         disabled={disabled}
         isMobile={isMobile}
         onSelect={onSelect}
-        onToggleFavorite={onToggleFavorite}
+        onToggleFavorite={toggleFavorite}
         onReorderFavorites={onReorderFavorites}
       />
     );
@@ -594,7 +457,7 @@ function ModelItems({
           model={model}
           isFavorite={favoriteKeys.has(modelRowKey(model))}
           disabled={disabled}
-          onToggleFavorite={onToggleFavorite}
+          onToggleFavorite={toggleFavorite}
         />
       ))}
     </DropdownMenuRadioGroup>

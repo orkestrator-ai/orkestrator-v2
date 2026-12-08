@@ -76,6 +76,14 @@ does not use, and a cold load over a slow link makes fewer requests.
    - Group the startup closure into a few chunks: fewer round trips on HTTP/1.1. Con: hand-maintained chunk rules, and a cache miss on one module re-downloads its whole group.
    - A service worker: repeat loads become local. Con: a new piece with its own update and security rules; out of scope for this item if chosen, and it gets its own ID.
 
+   **Taken by the maintainer (2026-12-08): group the startup closure**, as a
+   follow-up to this item, on condition that a test fails if on-demand code
+   ever enters a startup group. The hand-maintained rule is avoided: group
+   membership is derived from each build's own static import graph, and the
+   build fails, naming the module, if anything outside the startup closure
+   lands in a group. Efficiency item 2003's decision 3 is superseded for the
+   startup closure. Figures and design in Notes, "2026-12-08, follow-up".
+
 ## Done when
 
 - [x] The closure, launch and slow-link figures are recorded before and after in Notes.
@@ -91,7 +99,8 @@ Review preparation runs `mise run test`.
 
 ## Needs live evidence or user approval
 
-- Decisions 1 (if titles are wanted) and 2 are the maintainer's.
+- Decision 1, if titles are wanted, is the maintainer's. Decision 2 was taken
+  by the maintainer on 2026-12-08 (group the closure, with a guard).
 - A cold load from a second real machine needs two machines; the throttled
   browser is the agent-side proof.
 
@@ -101,7 +110,7 @@ Review preparation runs `mise run test`.
 
 **Decisions taken.** Decision 1: tab types and pane shape only, with generic
 labels; no tab title enters the snapshot. Decision 2: Vite's default chunks
-are kept. The grouping trial below was measured and not shipped; it showed a
+are kept (superseded on 2026-12-08: see the follow-up below). The grouping trial below was measured and not shipped; it showed a
 clear gain on the slow link, so the pull request brings the figure back to
 the maintainer.
 
@@ -220,3 +229,107 @@ Flow's styles applied, the same as before.
 **Not done here.** A cold load from a second real machine (needs two
 machines). The launch recordings are browser reloads on the fixture with the
 environment read held for a moment, not a native-window capture.
+
+### 2026-12-08, follow-up: the startup closure ships grouped (Decision 2)
+
+The maintainer took Decision 2: ship the grouping, guarded by a test that
+fails if on-demand code enters a startup group, with membership derived
+mechanically rather than from a hand list. Built on `main` at `bd1a063ed`.
+Efficiency item 2003's decision 3 is superseded for the startup closure (a
+line in that plan records it).
+
+**Options checked first.** Vite 8.3.8 bundles Rolldown 1.2.19, whose
+`output.codeSplitting.groups` (set through `build.rolldownOptions`) takes a
+`test(id)` function, a `priority`, size limits and a built-in `$initial` tag.
+`$initial` covers only the static closure of user-defined entries, which here
+is `index.html` → `main.tsx`; the renderer entry is reached by `import()`, so
+the tag would miss the whole renderer closure. A group captures its modules'
+static dependencies recursively (`includeDependenciesRecursively`, default
+on), and a higher-priority group claims a module first. Rolldown's runtime
+helper is never offered to a group, so it stays a chunk of its own.
+
+**What changed.**
+
+- `apps/web/vite-plugin-startup-chunks.ts`, registered in `vite.config.ts`
+  for builds only. Once the module graph is complete (`buildEnd`), it walks
+  static imports from the HTML entry (the boot closure) and from
+  `src/renderer-entry.tsx` (the renderer closure). Three groups, highest
+  priority first: `startup-shared` (modules in both closures; the boot entry
+  imports this chunk, so App's modules and stores still evaluate only after
+  the connection is ready, as `main.tsx` requires), `startup-vendor`
+  (renderer-only `node_modules`) and `startup-app` (renderer-only app and
+  protocol code). Entry modules keep their own chunks. A module only
+  reachable through `import()` is in neither closure and keeps Rolldown's
+  default chunking.
+- The guard runs in `generateBundle` on every production build and fails the
+  build with a list naming each module at fault: a module in a group chunk
+  that does not belong to that group, any module in a chunk a launch loads
+  that only `import()` reaches, a group split into several chunks, more than
+  6 startup chunks, or more than 2,700,000 bytes of startup JavaScript
+  (2,668,570 at this commit; the budget only goes down).
+  `ORKESTRATOR_STARTUP_CHUNK_GROUPS=off` builds the default split for
+  measurement; the on-demand check still applies then.
+- Tests: `src/lib/vite-plugin-startup-chunks.test.ts` (default tier: the
+  closure walk, group assignment, and the guard naming an on-demand module in
+  a group, a renderer module in the boot chunk, an on-demand chunk loaded at
+  startup, the chunk limit and byte budget) and
+  `src/lib/vite-plugin-startup-chunks.integration.test.ts` (slow tier: the
+  real build grouped and ungrouped, with every one of the 127 dynamic entries
+  still its own chunk and none at startup; and a fixture whose drifted group
+  rule admits an `import()`-only module, which fails the build naming
+  `src/lazy.ts`). The source-graph test `startup-closure.test.ts` is
+  unchanged and still names the import chain that pulls a module into the
+  closure.
+
+**Figures.** Before is `bd1a063ed`'s default split; after is this branch. Both
+on this machine (mini), measured back to back.
+
+| Measure | Before | After |
+| --- | --- | --- |
+| Startup closure (`scripts/startup-closure.ts`, manifest build) | 140 chunks, 2,652,162 B, 847,466 B gzip | 6 chunks, 2,668,570 B, 806,367 B gzip |
+| Build output (all chunks) | 445 JavaScript files, 127 dynamic entries | 264 JavaScript files, the same 127 dynamic entries |
+| Cold browser load to the shell's first frame, slow link (5 runs, median) | 5,985 ms (5,981–5,994) | 3,977 ms (3,972–3,977) |
+| Requests before the first frame (each run) | 200: 171 scripts, 26 fetches, document, stylesheet, event stream | 53: 23 scripts, 27 fetches, document, stylesheet, event stream |
+| Bytes transferred before the first frame | 795,293 B | 679,557 B |
+| Warm launch to workspace mounted (`measure-launch.ts --mode warm --runs 5`, median) | 2,211 ms (2,164–2,332) | 2,255 ms (2,248–3,577) |
+| Warm launch to first window shown (same runs, median) | 434 ms | 411 ms |
+
+- Startup chunks after: `startup-app` 1,921,236 B, `startup-vendor` 609,666 B,
+  `startup-shared` 126,807 B, the HTML entry 9,111 B, `renderer-entry`
+  1,024 B and Rolldown's runtime 726 B. What the boot entry loads grew from
+  35,683 B (15,635 B gzip; the entry and two shared chunks) to 135,918 B
+  (46,492 B gzip; the entry and `startup-shared`): the boot closure is walked
+  over static imports before tree-shaking, so it also holds modules
+  `main.tsx`'s graph imports but does not use, such as Effect Schema, which
+  the renderer needs in the same launch. Its own app modules are the logger,
+  the error and usage rings, `failure-diagnostic.ts` and protocol contract
+  definitions (21 of its 94 modules, beside Vite's preload helper and
+  Effect); no transport or desktop-API module (`lib/native/*`) is among
+  them. The other startup chunks download in
+  parallel through their `modulepreload` links, so the first frame still
+  arrives 2.0 s sooner.
+- Raw bytes grew by 16,408 (0.6%) and gzip bytes fell by 41,099 (4.9%).
+- Slow link: the same method as the first Notes above, a standalone backend
+  from source (`--port 0`, a throwaway data directory,
+  `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`) serving each precompressed
+  manifest build through `--renderer-root`; headless Chromium, a fresh
+  context per run (gateway cookie only, empty cache) after one discarded
+  warm-up run; item 2007's profile (150 ms, 1.6 Mbit/s down, 750 kbit/s up)
+  applied before navigation; the first frame is the shell's `<main>` in the
+  DOM. The before figure reproduces the first Notes' 5,981–5,986 ms. Request
+  counts here are every request Chromium sent before the frame (the earlier
+  Notes counted differently, 134–138), so compare them only within this
+  table. The trial in the first Notes measured 3,978 ms.
+- Launch: one disposable `dev:test` profile (`--headless --agent-platforms
+  claude`, host seeding and credentials off), a discarded warm-up launch,
+  then five runs with `main`'s `vite.config.ts` and five with this branch's.
+  `dev:test` serves the renderer through Vite's dev server, where the plugin
+  does not run (`apply: "build"`), so launch cannot reflect chunking; the
+  difference is noise. The after series' first run (3,577 ms) paid Vite's
+  dependency re-optimisation, which a changed config triggers; the other four
+  were 2,248–2,336 ms. The profile was stopped and reset.
+
+**Not done here.** A cold load from a second real machine (needs two
+machines). A packaged Electron launch, which loads the built renderer from
+disk rather than over a network, was not measured; there the change is fewer
+module files to read.

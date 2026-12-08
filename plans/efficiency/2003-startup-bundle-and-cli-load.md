@@ -9,7 +9,7 @@ blocked_by: ""
 owner: "Claude (build pipeline worker)"
 branch: "startup-bundle-cli-523d05885fdc-r1"
 pr: ""
-updated: 2026-12-06
+updated: 2026-12-08
 ---
 
 # 2003 · Renderer startup bundle and CLI load
@@ -222,6 +222,18 @@ first paint and lowered the budget; its Notes have the figures.
    `web_annotation` prefixes, and a test pins that every command of those
    domains carries its prefix.
 3. **`manualChunks`:** not added (recommended).
+   **Superseded for the startup closure (2026-12-08).** The maintainer chose
+   to group the startup closure into a few chunks
+   ([ui-performance 3003](../ui-performance/3003-startup-shape.md), Decision
+   2): on item 2007's slow link a cold load reached the shell's first frame in
+   3,977 ms instead of 5,985 ms (median of 5), with 23 script requests instead
+   of 171. The concern behind this decision is met by deriving each group's
+   members from the build's own static import graph rather than a hand list,
+   and by a guard (`apps/web/vite-plugin-startup-chunks.ts`) that fails the
+   build, naming the module, if anything outside the startup closure lands in
+   a group or loads at startup. On-demand code keeps Rolldown's automatic
+   splitting, and the source-graph guard in `startup-closure.test.ts` still
+   reports which import pulled a module into the closure.
 
 No option needing maintainer or user sign-off was taken or is open.
 

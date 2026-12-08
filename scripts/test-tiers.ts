@@ -193,6 +193,7 @@ export const SLOW_TESTS: Readonly<Record<string, readonly string[]>> = {
     "src/hooks/useArtifactPublications.test.ts",
     "src/lib/store-resource-sync.test.ts",
     "src/lib/vite-plugin-renderer-preload.integration.test.ts",
+    "src/lib/vite-plugin-startup-chunks.integration.test.ts",
   ],
   "bridges/acp-bridge": [
     "src/acp-context.test.ts",

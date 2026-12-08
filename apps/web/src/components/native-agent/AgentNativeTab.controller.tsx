@@ -2365,8 +2365,10 @@ export function SharedNativeAgentController({
       const cancelHeldFollowUp = (message: string) => {
         const { heldSubmit, submissionError } = currentDraft();
         if (!ownsDraft || !heldSubmit?.behindSend) return;
-        settleHeldSubmit(submissionError ? `${submissionError} ${message}` : message);
-        setSendError(null);
+        const errorWithFollowUp = submissionError ? `${submissionError} ${message}` : message;
+        settleHeldSubmit(errorWithFollowUp);
+        // The local error also retires a failed opening prompt's preview.
+        setSendError((error) => (error === null ? null : errorWithFollowUp));
       };
       const restoreComposerFocus = Boolean(
         inputContainerRef.current?.contains(document.activeElement),

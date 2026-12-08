@@ -967,6 +967,7 @@ test("environment switch timing", async ({ browser }) => {
         page,
         environments,
         settle,
+        afterReload: (reloaded) => dismissStartupDialogs(reloaded, project.name),
         writeFirstTerminal: async (data) => {
           const result = await invoke<{ delivered: boolean }>("local_terminal_write", {
             sessionId: firstTerminalOfA,

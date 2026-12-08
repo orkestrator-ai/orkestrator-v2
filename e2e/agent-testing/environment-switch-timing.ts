@@ -453,6 +453,8 @@ export async function followInactivePath(options: {
   writeFirstTerminal: (data: string) => Promise<void>;
   agentFinished: (marker: string) => boolean;
   settle: (page: Page) => Promise<void>;
+  /** Clears the startup dialogs a reload shows again (the profile has no agent login). */
+  afterReload: (page: Page) => Promise<void>;
 }): Promise<InactivePathResult> {
   const { page, environments, settle } = options;
   const ids = switchIds("a");
@@ -504,6 +506,7 @@ export async function followInactivePath(options: {
   };
 
   await page.reload({ waitUntil: "domcontentloaded" });
+  await options.afterReload(page);
   if (
     !(await sidebar("a")
       .isVisible()

@@ -100,6 +100,8 @@ export class NodeFiles {
     }
   >();
 
+  private openingUploads = 0;
+
   private readonly committingMailBatches = new Map<string, string>();
 
   private readonly envWrites = new Map<string, Promise<unknown>>();
@@ -361,7 +363,19 @@ export class NodeFiles {
     ) {
       throw new Error("Expected an expected sha256 hash or null.");
     }
-    if (this.uploads.size >= 64) throw new Error("Too many open file uploads.");
+    if (this.uploads.size + this.openingUploads >= 64)
+      throw new Error("Too many open file uploads.");
+    this.openingUploads += 1;
+    try {
+      return await this.openUpload(input);
+    } finally {
+      this.openingUploads -= 1;
+    }
+  }
+
+  private async openUpload(
+    input: Parameters<NodeFiles["beginWrite"]>[0],
+  ): Promise<{ uploadId: string }> {
     if (input.path === SEED_MANIFEST) throw new Error("Protected seed manifest.");
     const uploadId = randomUUID();
     const temporaryName = `${UPLOAD_PREFIX}${uploadId}`;
@@ -449,7 +463,6 @@ export class NodeFiles {
   private async commitUpload(uploadId: string): Promise<{ bytes: number; sha256: string }> {
     const upload = this.uploads.get(uploadId);
     if (!upload) throw new Error("That upload is not open.");
-    this.uploads.delete(uploadId);
     if ("mailAttachments" in upload.scope)
       this.committingMailBatches.set(uploadId, upload.scope.mailAttachments);
     clearTimeout(upload.expiry);
@@ -503,6 +516,7 @@ export class NodeFiles {
       }
       return { bytes: upload.written, sha256: upload.sha256 };
     } finally {
+      this.uploads.delete(uploadId);
       this.committingMailBatches.delete(uploadId);
       if (upload.guarded) upload.guarded.close();
       else await fs.rm(upload.temp, { force: true }).catch(() => undefined);

@@ -339,7 +339,7 @@ describe("Sync across machines…", () => {
     await screen.findByText("New file (+3)");
     fireEvent.click(screen.getByRole("button", { name: "Sync" }));
     expect(await screen.findByText(/file changed while the machines were compared/)).toBeTruthy();
-    expect(screen.queryByTestId("file-sync-confirm")).toBeNull();
+    expect(screen.queryByTestId("file-sync-confirm") === null).toBe(true);
     expect(
       calls.filter((call) => call.command === "compare_file_across_machines").at(-1)?.args.nodeIds,
     ).toEqual(["bk_a", "bk_b"]);

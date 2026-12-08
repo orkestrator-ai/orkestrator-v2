@@ -4,6 +4,7 @@
  * transcript visible, separate errors, and the main-only close confirmation.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { forgetRememberedCoordinators } from "@/test/coordinator-snapshots";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import {
@@ -353,6 +354,8 @@ function installPendingMail(): void {
     refreshMailbox: async () => undefined,
   });
 }
+
+beforeEach(forgetRememberedCoordinators);
 
 describe("CoordinatorPanel outcome-first wording and banners", () => {
   beforeEach(() => {

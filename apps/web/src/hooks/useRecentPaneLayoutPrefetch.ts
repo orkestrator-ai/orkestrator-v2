@@ -17,10 +17,8 @@ function canHydratePanes(environment: Environment): boolean {
   return Boolean(environment.containerId) && environment.status === "running";
 }
 
-function activityTime(environment: Environment): number {
-  const time = Date.parse(environment.lastActivityAt ?? environment.createdAt ?? "");
-  return Number.isFinite(time) ? time : 0;
-}
+const activityTime = (environment: Environment) =>
+  Date.parse(environment.lastActivityAt ?? environment.createdAt ?? "") || 0;
 
 /**
  * The environments whose layouts to read ahead: the most recently used ones
@@ -46,15 +44,14 @@ export function recentPaneLayoutPrefetchCandidates(
   for (const key of recentKeys) {
     if (chosen.length >= limit) return chosen;
     const ref = parseEnvironmentKey(key);
-    if (!ref || ref.backendId !== nodeId || !eligible.has(ref.environmentId)) continue;
-    if (!chosen.includes(ref.environmentId)) chosen.push(ref.environmentId);
+    if (ref?.backendId === nodeId && eligible.delete(ref.environmentId)) {
+      chosen.push(ref.environmentId);
+    }
   }
-  const byActivity = Array.from(eligible.values()).sort(
-    (a, b) => activityTime(b) - activityTime(a),
-  );
-  for (const environment of byActivity) {
+  const remaining = Array.from(eligible.values()).sort((a, b) => activityTime(b) - activityTime(a));
+  for (const { id } of remaining) {
     if (chosen.length >= limit) break;
-    if (!chosen.includes(environment.id)) chosen.push(environment.id);
+    chosen.push(id);
   }
   return chosen;
 }

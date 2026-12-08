@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2, Play, ScanSearch } from "lucide-react";
 import type {
   SelfImprovementRunRefusal,
@@ -125,8 +125,14 @@ export function SelfImprovementSettings({
   } | null>(null);
   const windowMachine = isWindowMachine(machine);
 
+  /**
+   * Settings shown ahead of the backend while a save is in flight
+   * (ui-performance 2006, FB-10a): a status read meanwhile keeps them.
+   */
+  const optimisticSettingsRef = useRef<Settings | null>(null);
   const applyStatus = useCallback((value: SelfImprovementStatus) => {
-    setStatus(value);
+    const optimistic = optimisticSettingsRef.current;
+    setStatus(optimistic ? { ...value, settings: { ...value.settings, ...optimistic } } : value);
     setReceivedAt(Date.now());
   }, []);
   const showStatus = useCallback(
@@ -179,11 +185,20 @@ export function SelfImprovementSettings({
       dailyRun: status.settings.dailyRun,
       ...change,
     };
+    const previous = status.settings;
+    // The switch or select shows the change at once; a refusal puts it back.
+    optimisticSettingsRef.current = next;
+    setStatus((current) =>
+      current ? { ...current, settings: { ...current.settings, ...next } } : current,
+    );
     setBusy(true);
     try {
       setConfig(await api.patchGlobalConfig({ selfImprovement: next }));
+      optimisticSettingsRef.current = null;
       await refresh();
     } catch (caught) {
+      optimisticSettingsRef.current = null;
+      setStatus((current) => (current ? { ...current, settings: previous } : current));
       log.warn("self-improvement.save-failed", { error: formatLogError(caught) });
       setError("Could not save the setting. Try again.");
     } finally {

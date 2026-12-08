@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type {
   SelfImprovementRunStart,
   SelfImprovementRunSummary,
@@ -263,6 +263,23 @@ describe("Settings → Self-improvement", () => {
         selfImprovement: { projectId: "p1", conversationReview: false, dailyRun: true },
       }),
     );
+  });
+
+  test("a switch flips before the save answers and rolls back when it fails (ui-performance 2006, FB-10a)", async () => {
+    const api = fakeApi(status());
+    let reject!: (error: Error) => void;
+    api.patchGlobalConfig.mockImplementationOnce(
+      () => new Promise<AppConfig>((_resolve, fail) => (reject = fail)),
+    );
+    render(api);
+    const daily = await screen.findByRole("switch", { name: "Run daily" });
+    expect(daily.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(daily);
+    expect(daily.getAttribute("aria-checked")).toBe("true");
+    await waitFor(() => expect(api.patchGlobalConfig).toHaveBeenCalledTimes(1));
+    await act(async () => reject(new Error("offline")));
+    await waitFor(() => expect(daily.getAttribute("aria-checked")).toBe("false"));
+    expect(await screen.findByText("Could not save the setting. Try again.")).toBeTruthy();
   });
 
   test("a tracked ticket shows when it was created instead of its ticket id", async () => {

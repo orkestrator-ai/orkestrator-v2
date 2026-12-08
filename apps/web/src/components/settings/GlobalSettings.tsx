@@ -69,7 +69,11 @@ import { MAX_DEFAULT_PROJECTS_DIRECTORY_CHARS } from "@orkestrator/protocol/proj
 import { settingValuesEqual } from "@orkestrator/protocol/setting-sources";
 import { parseAllowlistEntry } from "@orkestrator/protocol/network-allowlist";
 import { GlobalSettingsSections } from "./GlobalSettings.sections";
-import { globalConfigPatchFromCoreFields, type CoreFieldsSnapshot } from "./global-settings-patch";
+import {
+  debouncedCoreFieldsSignature,
+  globalConfigPatchFromCoreFields,
+  type CoreFieldsSnapshot,
+} from "./global-settings-patch";
 import { SETTINGS_PAGE_DEFAULT_WIDTH_CLASS } from "./SettingsPageLayout";
 import { cn } from "@/lib/utils";
 import { SETTINGS_CATALOG } from "@/lib/settings-catalog/catalog";
@@ -80,7 +84,8 @@ import { createLogger, formatLogError } from "@/lib/logger";
 const log = createLogger("web.settings");
 
 // Long enough that a slider drag or a fast typist produces one write, short
-// enough that releasing a control feels like it saved immediately.
+// enough that releasing a control feels like it saved immediately. Switches
+// and selects skip it (ui-performance 2006, FB-10a): see `DEBOUNCED_CORE_FIELDS`.
 export const AUTO_SAVE_DEBOUNCE_MS = 400;
 
 const DEFAULT_CODEX_MAX_CONCURRENT_THREADS = 5;
@@ -829,6 +834,10 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
     ],
   );
   const localCoreSignature = useMemo(() => JSON.stringify(localCoreFields), [localCoreFields]);
+  const typedCoreSignature = useMemo(
+    () => debouncedCoreFieldsSignature(localCoreFields),
+    [localCoreFields],
+  );
   const storedCoreSignature = useMemo(() => JSON.stringify(storedCoreFields(global)), [global]);
   const coreHasChanges =
     localCoreSignature !== storedCoreSignature || githubCredentialPropagationPending;
@@ -1459,19 +1468,34 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
     persistCoreRef.current = persistCore;
   });
 
-  // Debounced auto-save. `coreHasChanges` flips as the form diverges from the
-  // persisted config. The effect depends on the local signature, so every edit
-  // clears and re-arms the timer and only the final value is written. A rejected
+  // Auto-save. `coreHasChanges` flips as the form diverges from the persisted
+  // config. The effect depends on the local signature, so every edit clears and
+  // re-arms the timer and only the final value is written. A typed edit waits
+  // out the debounce; a switch or select is written at once (ui-performance
+  // 2006, FB-10a), together with any typed edit still waiting. A rejected
   // signature is not retried until the value changes again.
+  const lastSignaturesRef = useRef({ local: localCoreSignature, typed: typedCoreSignature });
+  // Set by a switch or select edit until a save starts, so an edit made while
+  // a save is running is still written at once when it ends. A retry after a
+  // failure has no new edit and keeps the debounce.
+  const instantSaveDueRef = useRef(false);
   useEffect(() => {
+    const previous = lastSignaturesRef.current;
+    lastSignaturesRef.current = { local: localCoreSignature, typed: typedCoreSignature };
+    if (previous.typed !== typedCoreSignature) instantSaveDueRef.current = false;
+    else if (previous.local !== localCoreSignature) instantSaveDueRef.current = true;
     if (!machineReady || !coreHasChanges || isSaving || saveBlocker || unconfirmedSave.current)
       return;
     if (failedCoreSignatureRef.current === localCoreSignature) return;
-    const timer = setTimeout(() => {
-      void persistCoreRef.current();
-    }, AUTO_SAVE_DEBOUNCE_MS);
+    const timer = setTimeout(
+      () => {
+        instantSaveDueRef.current = false;
+        void persistCoreRef.current();
+      },
+      instantSaveDueRef.current ? 0 : AUTO_SAVE_DEBOUNCE_MS,
+    );
     return () => clearTimeout(timer);
-  }, [coreHasChanges, localCoreSignature, isSaving, saveBlocker, machineReady]);
+  }, [coreHasChanges, localCoreSignature, typedCoreSignature, isSaving, saveBlocker, machineReady]);
 
   // Closing Settings, or switching to Messaging/Skills/MCP/Connections, unmounts
   // this form. Flush a still-debounced edit so it is not silently dropped when

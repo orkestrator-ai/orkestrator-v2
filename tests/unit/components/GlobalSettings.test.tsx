@@ -3273,11 +3273,14 @@ describe("GlobalSettings", () => {
     renderInAppCommandScope(<GlobalSettings activeSection="version-control" />);
     await chooseContainerCredential("Personal access token");
 
-    // The source change propagates once; each failure keeps the form dirty and
+    // The source change is a select, so it is saved and propagated at once
+    // (ui-performance 2006, FB-10a); each failure keeps the form dirty and
     // re-arms the debounce until the bounded retries are spent.
     for (let attempt = 1; attempt <= 3; attempt += 1) {
-      await waitFor(() => expect(autoSaveClock.pendingCount()).toBe(1));
-      await flushAutoSave();
+      if (attempt > 1) {
+        await waitFor(() => expect(autoSaveClock.pendingCount()).toBe(1));
+        await flushAutoSave();
+      }
       await waitFor(() =>
         expect(mockPropagateGithubCredentialsToContainers).toHaveBeenCalledTimes(attempt),
       );

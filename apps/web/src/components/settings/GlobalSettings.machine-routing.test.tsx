@@ -22,6 +22,16 @@ async function fireAutoSave() {
     await Promise.resolve();
   });
 }
+/**
+ * A switch is saved at once, without the typing debounce (ui-performance
+ * 2006, FB-10a): it arms no debounced timer, only an immediate one.
+ */
+async function letSwitchSave() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(autoSaveClock.pendingCount()).toBe(0);
+}
 beforeEach(() => {
   autoSaveClock = installControlledTimeout(AUTO_SAVE_DEBOUNCE_MS, {
     label: "GlobalSettings auto-save debounce",
@@ -83,7 +93,7 @@ for (const machine of ["other"]) {
     });
     expect(requireChecks.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(requireChecks);
-    await fireAutoSave();
+    await letSwitchSave();
     await waitFor(() =>
       expect(save).toHaveBeenCalledWith(
         expect.objectContaining({ autoMergeRequireChecks: false }),
@@ -179,7 +189,7 @@ test("a different selected backend never changes this window's web server", asyn
   } as never);
   mount("web-client");
   fireEvent.click(await screen.findByRole("switch", { name: "Allow web access" }));
-  await fireAutoSave();
+  await letSwitchSave();
   await waitFor(() =>
     expect(save).toHaveBeenCalledWith({ webClientEnabled: false }, { unset: [], machine: "other" }),
   );
@@ -193,7 +203,7 @@ for (const machine of ["leaf", "other", null]) {
     );
     mount("general", machine);
     fireEvent.click(await screen.findByRole("switch", { name: "Auto-steer" }));
-    await fireAutoSave();
+    await letSwitchSave();
     await waitFor(() =>
       expect(save).toHaveBeenCalledWith({ autoSteer: true }, { unset: [], machine }),
     );
@@ -213,7 +223,7 @@ for (const inherited of [false, true]) {
     const toggle = await screen.findByRole("switch", { name: "Auto-steer" });
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-checked")).toBe(String(!inherited));
-    await fireAutoSave();
+    await letSwitchSave();
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe(String(inherited)));
     // The adopted value re-arms no second debounce (and any that had been
@@ -246,12 +256,34 @@ test("an Auto-steer edit made during a save survives the earlier response", asyn
   renderInAppCommandScope(<GlobalSettings activeSection="general" />);
   const toggle = await screen.findByRole("switch", { name: "Auto-steer" });
   fireEvent.click(toggle);
-  await fireAutoSave();
+  await letSwitchSave();
   await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
   fireEvent.click(toggle);
   finishSave({ ...initial, global: { ...initial.global, autoSteer: true } });
-  await fireAutoSave();
+  await letSwitchSave();
   await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
   expect(toggle.getAttribute("aria-checked")).toBe("false");
   expect(save).toHaveBeenLastCalledWith({}, { unset: ["autoSteer"], machine: undefined });
+});
+
+test("a switch saves without the debounce while a typed field still waits for it (ui-performance 2006, FB-10a)", async () => {
+  const save = spyOn(backend, "patchGlobalConfig").mockImplementation(
+    async (patch) => (selected = { ...selected, global: { ...selected.global, ...patch } }),
+  );
+  mount("general", "other");
+  const path = await screen.findByLabelText("Default projects folder");
+  fireEvent.change(path, { target: { value: "/typed/projects" } });
+  await waitFor(() => expect(autoSaveClock.pendingCount()).toBe(1));
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(save).not.toHaveBeenCalled();
+  await fireAutoSave();
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+
+  fireEvent.click(await screen.findByRole("switch", { name: "Auto-steer" }));
+  await letSwitchSave();
+  await waitFor(() =>
+    expect(save).toHaveBeenLastCalledWith({ autoSteer: true }, { unset: [], machine: "other" }),
+  );
 });

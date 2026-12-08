@@ -487,6 +487,7 @@ export const pullRequestsStore = defineScopedStore<PullRequestsState>(
       {
         base: GitHubPullRequestDetail | undefined;
         pending: Map<string, DetailEdit>;
+        overlapped: boolean;
       }
     >();
     const overlay = (key: string, detail: GitHubPullRequestDetail) => {
@@ -502,7 +503,9 @@ export const pullRequestsStore = defineScopedStore<PullRequestsState>(
       key: string,
       mutationKeys: string[],
       edit: DetailEdit,
-      write: () => Promise<DetailEdit>,
+      write: () => Promise<
+        (detail: GitHubPullRequestDetail, isolated: boolean) => GitHubPullRequestDetail
+      >,
     ) => {
       const [mutationKey, ...otherKeys] = mutationKeys;
       if (!mutationKey || mutationKeys.some((item) => get().mutations.has(item))) {
@@ -510,7 +513,13 @@ export const pullRequestsStore = defineScopedStore<PullRequestsState>(
       }
       return runMutation(set, get, mutationKey, async () => {
         const loadKey = resourceKey("detail", key);
-        const active = editing.get(key) ?? { base: get().details.get(key), pending: new Map() };
+        const active = editing.get(key) ?? {
+          base: get().details.get(key),
+          pending: new Map(),
+          overlapped: false,
+        };
+        if (active.pending.size > 0) active.overlapped = true;
+        const before = active.base;
         editing.set(key, active);
         active.pending.set(mutationKey, edit);
         nextRequest(requestSequence, loadKey);
@@ -521,7 +530,9 @@ export const pullRequestsStore = defineScopedStore<PullRequestsState>(
         }));
         try {
           const apply = await write();
-          if (active.base) active.base = apply(active.base);
+          if (active.base) {
+            active.base = apply(active.base, !active.overlapped && before === active.base);
+          }
         } finally {
           nextRequest(requestSequence, loadKey);
           active.pending.delete(mutationKey);
@@ -896,9 +907,11 @@ export const pullRequestsStore = defineScopedStore<PullRequestsState>(
           }),
           async () => {
             const labels = await api().changeGitHubPullRequestLabel(ref, name, present);
-            return (detail) => ({
+            return (detail, isolated) => ({
               ...detail,
-              labels: reconcileEntries(detail.labels, labels, isTouched, (entry) => entry.name),
+              labels: isolated
+                ? labels
+                : reconcileEntries(detail.labels, labels, isTouched, (entry) => entry.name),
             });
           },
         );

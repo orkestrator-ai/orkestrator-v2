@@ -186,6 +186,16 @@ const isResendTurn = (call: ModelCall) => {
 const refusedPrompts = () =>
   provider.calls.flatMap((call) => (call.refused && call.userTexts.at(-1)) || []);
 
+/** The kind of a call's last user message, for the evidence; never its text. */
+const lastUserKind = (call: ModelCall): StackEvidence["calls"][number]["lastUser"] => {
+  const prompt = call.userTexts.at(-1);
+  if (prompt === undefined) return "none";
+  if (prompt.includes(USAGE_LIMIT_RESEND_MARKER)) return "resend-marker";
+  if (prompt.includes(WORKFLOW_RESEND_WORDS)) return "workflow-resend";
+  if (refusedPrompts().includes(prompt)) return "stopped-prompt";
+  return "other";
+};
+
 function summary(): StackEvidence["calls"] {
   return provider.calls.map((call) => ({
     account: call.account,
@@ -198,6 +208,8 @@ function summary(): StackEvidence["calls"] {
       ...refusedPrompts().map((prompt) => call.userTexts.filter((text) => text === prompt).length),
     ),
     plan: call.userTexts.at(-1)?.includes("You are in Orkestrator plan mode") === true,
+    lastUser: lastUserKind(call),
+    userMessages: call.userTexts.length,
   }));
 }
 

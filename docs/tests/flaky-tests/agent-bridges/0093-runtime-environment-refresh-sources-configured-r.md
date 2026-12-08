@@ -290,3 +290,38 @@ still record whether the child was alive and whether `exit` fired without
 - **Base:** `5e9835d0a6981a8d2c217d8941e2e065abbe3008`. The recurrence check confirmed case 0093 was open on this base.
 - **Aggregate:** `mise run test:logged -- --name review-default-tests -- mise run test`, with six workspace, one root, two bridge and one protocol-lockfile worker slots. The Codex test timed out at 60,000.01 ms. Codex reported 2,544 passed, 70 skipped and one failed across 127 files.
 - **Focused rerun:** `mise run test:logged -- --name el01-codex-runtime -- bun --cwd=bridges/codex-bridge test src/runtime-env.test.ts --parallel=2 --only-failures` passed in 0.2 s. The bridge group’s log is in the host’s `orkestrator-test-run.4kGq9J` directory. No bridge source or test changed.
+
+## Sweep (2026-12-08): not reproduced; still open, now self-reporting
+
+- **No recurrence on CI since 2026-11-19:** the logs of all 31 failed
+  `Tests (root-bridges)` jobs of the "CI" workflow since 2026-11-25 (179 more
+  passed) list no failure of this owner (`gh run view <run> --log-failed
+  --job <job>`, every `(fail)` line). The recorded observations were mostly
+  local `mise run test` aggregates, which this sweep cannot see.
+- **Not reproduced on Linux:** `mise run test:logged -- --name
+  stress-0093-0210-0219 -- bun scripts/test-under-contention.ts --
+  <loop>` (six CPU burners pinned with the command to one core, base
+  `922113751`). The loop made 30 fresh-process runs of `bun test
+  ./src/runtime-env.test.ts ./src/testing/fake-codex-app-server.test.ts
+  --preload ../../tests/setup-node.ts --parallel=2` (from
+  `bridges/codex-bridge`) and 30 of `bun test ./src/acp-generalization.test.ts
+  --preload ../../tests/setup-node.ts --parallel=1` (from
+  `bridges/acp-bridge`). PASS, 60 of 60, 113.0 s.
+- **Change: the test now reports the hang itself.** Every note since
+  2026-11-06 asks the next recurrence to say whether the child was still
+  alive and whether `exit` fired without `close`; a bare timeout says
+  neither. `bridges/codex-bridge/src/testing/child-hang-watchdog.ts` records
+  the child's spawn, `exit`, `close`, output and stream ends as they happen.
+  At 45 s, below the 60 s test floor, it fails the test with that record
+  (for example `alive=yes exit=never close=never stdout=0B open`).
+  It wraps the production executor in
+  `sources configured runtime helper and applies refreshed shell
+  environment` (passed to `refreshRuntimeEnvironment` as `run`), and says
+  "no shell was spawned" when the stall is before the spawn (the helper's
+  input reads).
+  The watchdog only replaces the bare timeout with that report. It is not a
+  shorter deadline: these children take milliseconds. No assertion changed.
+- **Needed to close:** one recurrence with that report. A `close` that never
+  arrives after `exit` points at stream handling in Bun's child process; a
+  child that is alive with no output points at its start; neither seen
+  points at the parent's event loop.

@@ -26,6 +26,24 @@ const repositoryRoot = path.resolve(import.meta.dir, "../../..");
 /** Each scenario waits out a 20 s settle window, so the budget covers boot plus that. */
 export const SCENARIO_TIMEOUT_MS = 240_000;
 
+/**
+ * How much of each host stream a failure keeps. A single 4,000-character tail
+ * of stdout and stderr joined was too little to show why a reviewer's resend
+ * never reached the model (flakes 9967 and 9968), so each stream now keeps
+ * its own, still bounded, tail.
+ */
+export const FAILURE_OUTPUT_TAIL_CHARS = 24_000;
+
+/** The bounded tails a failed scenario reports, one per stream, labelled. */
+export function scenarioFailureOutput(stdout: string, stderr: string): string {
+  const tail = (label: string, text: string) => {
+    if (text.length <= FAILURE_OUTPUT_TAIL_CHARS) return `--- ${label} ---\n${text}`;
+    const dropped = text.length - FAILURE_OUTPUT_TAIL_CHARS;
+    return `--- ${label} (last ${FAILURE_OUTPUT_TAIL_CHARS} of ${text.length} characters; ${dropped} dropped) ---\n${text.slice(-FAILURE_OUTPUT_TAIL_CHARS)}`;
+  };
+  return `${tail("stdout", stdout)}\n${tail("stderr", stderr)}`;
+}
+
 export const CLIS: Record<StackPlatform, string | undefined> = {
   claude: policyQualificationCli("claude"),
   codex:
@@ -86,10 +104,14 @@ export async function runScenario(
     ]);
     clearTimeout(timer);
     if (status !== 0) {
-      throw new Error(`The scenario exited ${status}:\n${(stdout + stderr).slice(-4_000)}`);
+      throw new Error(`The scenario exited ${status}:\n${scenarioFailureOutput(stdout, stderr)}`);
     }
     const line = stdout.split("\n").find((text) => text.startsWith(STACK_EVIDENCE_PREFIX));
-    if (!line) throw new Error(`The scenario printed no evidence:\n${stdout.slice(-4_000)}`);
+    if (!line) {
+      throw new Error(
+        `The scenario printed no evidence:\n${scenarioFailureOutput(stdout, stderr)}`,
+      );
+    }
     const evidence = JSON.parse(line.slice(STACK_EVIDENCE_PREFIX.length)) as StackEvidence;
     // --only-failures suppresses passing tests; keep the bounded runner informed
     // that this multi-scenario suite is progressing without printing call content.

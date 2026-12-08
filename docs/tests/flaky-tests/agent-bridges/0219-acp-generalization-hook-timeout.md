@@ -151,3 +151,31 @@ that exit go unobserved:
 Neither reproduced a lost exit, so no code changed. The next recurrence should
 still record whether the child was alive and whether `exit` fired without
 `close`.
+
+## Sweep (2026-12-08): not reproduced; still open
+
+- **No recurrence on CI since 2026-11-19:** the logs of all 31 failed
+  `Tests (root-bridges)` jobs of the "CI" workflow since 2026-11-25 (179 more
+  passed) list no failure of this owner (`gh run view <run> --log-failed
+  --job <job>`, every `(fail)` line). The recorded observations were mostly
+  local `mise run test` aggregates, which this sweep cannot see.
+- **Not reproduced on Linux:** `mise run test:logged -- --name
+  stress-0093-0210-0219 -- bun scripts/test-under-contention.ts --
+  <loop>` (six CPU burners pinned with the command to one core, base
+  `922113751`). The loop made 30 fresh-process runs of `bun test
+  ./src/runtime-env.test.ts ./src/testing/fake-codex-app-server.test.ts
+  --preload ../../tests/setup-node.ts --parallel=2` (from
+  `bridges/codex-bridge`) and 30 of `bun test ./src/acp-generalization.test.ts
+  --preload ../../tests/setup-node.ts --parallel=1` (from
+  `bridges/acp-bridge`). PASS, 60 of 60, 113.0 s.
+- **No change made.** The hook that timed out in every observation, the
+  per-test bridge stop, has not run for this file since `dc90609bf`
+  (2026-11-14). The file now starts one shared bridge in `beforeAll` and
+  stops it in `afterAll`. Every recorded failure (the last on 2026-10-24)
+  predates that change. A fix written now would target a hook that no longer
+  exists.
+- **Needed to close:** a recurrence on a base containing `dc90609bf`, with
+  how long the shared bridge took to exit after SIGTERM and which of its
+  children were still alive. Or, if none arrives, a later sweep can close the
+  case on the age of its last observation together with that change.
+

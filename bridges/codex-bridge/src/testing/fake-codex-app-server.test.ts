@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 
+import { watchChildProcess, withChildHangReport } from "./child-hang-watchdog.js";
+
 const fakeCodex = join(import.meta.dir, "fake-codex-app-server.mjs");
 
 async function runOnce(args: string[]): Promise<{
@@ -12,13 +14,18 @@ async function runOnce(args: string[]): Promise<{
   const child = spawn(process.execPath, [fakeCodex, ...args], {
     stdio: ["ignore", "pipe", "pipe"],
   });
+  // Flake 0210: a recurrence names whether the child exited, closed or lives on.
+  const watch = watchChildProcess(child, `fake codex ${args.join(" ")}`);
   const stdout: Buffer[] = [];
   const stderr: Buffer[] = [];
   child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
   child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
-  const code = await new Promise<number | null>((resolve) => {
-    child.once("close", resolve);
-  });
+  const code = await withChildHangReport(
+    new Promise<number | null>((resolve) => {
+      child.once("close", resolve);
+    }),
+    () => watch.report(),
+  );
   return {
     code,
     stdout: Buffer.concat(stdout).toString("utf8"),

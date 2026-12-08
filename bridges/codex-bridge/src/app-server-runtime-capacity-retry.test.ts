@@ -270,6 +270,12 @@ describe("capacity retry", () => {
       release = resolve;
     });
     let turns = 0;
+    // What app-server has persisted. Stop's escalation reads it when the
+    // terminal event is late (30 ms in this harness, easily exceeded on a
+    // loaded runner): a real app-server reports the interrupted turn there, so
+    // the fake must too, or the escalation restarts the child and its
+    // recovery forgets the request (flake 10138).
+    const persisted: Array<{ id: string; status: string; items: [] }> = [];
     const h = await harness(
       {
         "turn/start": () => {
@@ -277,6 +283,11 @@ describe("capacity retry", () => {
           const turn = { turn: { id: `turn-${turns}` } };
           return turns === 1 ? turn : gate.then(() => turn);
         },
+        "turn/interrupt": (params) => {
+          persisted.push({ id: String(params.turnId), status: "interrupted", items: [] });
+          return {};
+        },
+        "thread/read": () => ({ thread: threadPayload("thread-1", { turns: persisted }) }),
       },
       { capacityRetry: FAST, capacityRetryRandom: () => 1 },
     );
@@ -296,6 +307,8 @@ describe("capacity retry", () => {
     });
     await h.drain();
 
+    // Stop never needed the last resort: app-server was not replaced.
+    expect(h.children).toHaveLength(1);
     expect(h.runtime.getStatus(sessionId)).toMatchObject({ status: "idle" });
     expect(h.runtime.getJournal().get("req-1")).toMatchObject({ terminalStatus: "interrupted" });
     expect(errors(h)).toEqual([]);

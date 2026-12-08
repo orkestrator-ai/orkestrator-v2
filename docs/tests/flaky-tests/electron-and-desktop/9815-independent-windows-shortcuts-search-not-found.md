@@ -68,6 +68,23 @@ falls back to a dispatched click when the pointer click does not land.
 
 ## Resolution (2026-12-08)
 
+- **Root cause:** the "GitHub CLI not found" alert opened while the Keyboard
+  Shortcuts dialog was open. The alert hid the search box from role queries,
+  and the startup-dialog handler's pointer click on `Continue without GitHub
+  CLI` could not land through the shortcuts overlay, so Playwright waited for
+  it to hide for the rest of the 30 s.
+- **Fix:** `2478cf993` (#2558): `dismissStartupDialogsOnPage`
+  (`e2e/agent-testing/electron-startup-dialogs.ts`) bounds the pointer click
+  and falls back to a dispatched click.
+- **Reproduced:** no — the alert's timing against the menu item was not
+  forced; the handler's fallback is covered by `electron-startup-dialogs.test.ts`.
+  Proven by the passing runs only, which is weaker evidence.
+- **Stress:** the seven Electron qualification runs listed below, 7 of 7 passed. No
+  stress run was made on this host: `electron-main.spec.ts` shows its windows
+  on macOS, and this sweep runs only hidden-window Electron specs here.
+
+## Qualification evidence (2026-12-08)
+
 The case stayed open only for an Electron qualification run that passes the
 step. Seven runs of `.github/workflows/electron-qualification.yml` (the whole
 `mise run test:agent:electron` suite under `xvfb-run` on `ubuntu-latest`, one
@@ -86,18 +103,3 @@ artifacts were read for this resolution.
 | 47639200085 | 2026-12-06 | pull request | `da1dbace33` | passed |
 | 47649684107 | 2026-12-06 | pull request | `009ff3685c` | passed |
 | 47853451976 | 2026-12-07 | weekly schedule on `main` | `1ab38ccb2b` | passed |
-
-- **Root cause:** the "GitHub CLI not found" alert opened while the Keyboard
-  Shortcuts dialog was open. The alert hid the search box from role queries,
-  and the startup-dialog handler's pointer click on `Continue without GitHub
-  CLI` could not land through the shortcuts overlay, so Playwright waited for
-  it to hide for the rest of the 30 s.
-- **Fix:** `2478cf993` (#2558): `dismissStartupDialogsOnPage`
-  (`e2e/agent-testing/electron-startup-dialogs.ts`) bounds the pointer click
-  and falls back to a dispatched click.
-- **Reproduced:** no — the alert's timing against the menu item was not
-  forced; the handler's fallback is covered by `electron-startup-dialogs.test.ts`.
-  Proven by the passing runs only, which is weaker evidence.
-- **Stress:** the seven Electron qualification runs above, 7 of 7 passed. No
-  stress run was made on this host: `electron-main.spec.ts` shows its windows
-  on macOS, and this sweep runs only hidden-window Electron specs here.

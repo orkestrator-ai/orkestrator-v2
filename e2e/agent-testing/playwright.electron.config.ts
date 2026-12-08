@@ -9,11 +9,9 @@ import { enterPrivateTestTmpdir } from "../../tests/private-tmpdir";
 process.once("exit", enterPrivateTestTmpdir());
 
 // The specs poll servers they are still starting (Vite, fixtures) with `fetch`.
-// Under a Node whose bundled undici calls `setTypeOfService` unguarded (Node 24
-// up to 24.21), a poll that meets a reset connection on macOS throws EINVAL
-// from a socket handler, and the worker fails the running test with no source
-// location (flake 9937). The guard Electron's main installs makes that call
-// best-effort, so the poll rejects like any refused connection and retries.
+// Older bundled undici versions (such as 7.29.1 in Node 24.21.0) can throw
+// EINVAL from a socket handler when a macOS peer resets the connection.
+// Reuse Electron main's guard so the poll rejects normally and retries.
 installSocketTypeOfServiceGuard();
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
@@ -34,6 +32,7 @@ export default defineConfig({
     "quit-signals-electron.spec.ts",
     "web-annotations-electron.spec.ts",
     "terminal-input-resume-electron.spec.ts",
+    "socket-tos-guard-electron.spec.ts",
     "service-preview-electron.spec.ts",
     "service-preview-seeded-electron.spec.ts",
     "artifact-host-electron.spec.ts",

@@ -138,18 +138,21 @@ confirmed that the base contains the prior fix (`0d2439d6d3`).
 - **Owning-file rerun** `XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 ORKESTRATOR_AGENT_TEST_RUN_ID=findings-2011-terminal-recheck-85ab3b mise run test:logged -- --name findings-electron-terminal-recheck -- env -u WAYLAND_DISPLAY -u ELECTRON_OZONE_PLATFORM_HINT xvfb-run -a mise run test:agent:electron -- terminal-input-resume-electron.spec.ts` (one worker, one passed in 19.4 s).
 - **Evidence** `output/agent-testing/findings-2011-85ab3b/electron/results.json` and the owning rerun's `output/agent-testing/findings-2011-terminal-recheck-85ab3b/electron/results.json`.
 
+## Experiment setup (2026-12-08)
+
+The December 8 experiments ran on macOS 27.2 (Apple silicon, Node 22.23.1,
+load averages 25 to 30), with the spec's window hidden. The branch
+`flaky-sweep-electron-fb66e2523dea-r1` was based on `main` at
+`922113751`. Injections are temporary edits, never committed, applied by a
+script under the worktree's git-ignored `output/`.
+
 ## Resolution (2026-12-08)
 
 This covers the Linux/Xvfb recurrence above and the macOS one recorded on
 2026-12-08 by the UI-performance 2002 branch
 (`ui-performance-startup-c9c40530f180-r1`, not yet on `main`): the stand-in's
 dismiss click waited 60 s for `getByRole('button', { name: 'Dismiss test
-startup dialog', exact: true })` after a real startup modal hid it. All
-evidence below is from this Mac (macOS 27.2, Apple silicon, Node 22.23.1,
-load averages 25 to 30 from other builds), the spec's window hidden as
-always, branch `flaky-sweep-electron-fb66e2523dea-r1` on `main` at
-`922113751`. Injections are temporary edits, never committed, applied by a
-script under the worktree's git-ignored `output/`.
+startup dialog', exact: true })` after a real startup modal hid it.
 
 - **Root cause:** three spec races in the startup step, none in the product.
   1. *The project was not collapsed.* The sidebar collapses a project only
@@ -212,3 +215,10 @@ script under the worktree's git-ignored `output/`.
   With the injections: 3 of 3 for each of 1 and 2 (`--repeat-each=3`).
   Evidence: `output/agent-testing/f1320-*/electron/results.json` in this
   worktree (git-ignored).
+
+- **Deterministic dismiss overlap:** the committed spec opens a second
+  modal after Playwright starts the stand-in's handler. The role locator
+  disappears, the CSS-dispatched click removes the stand-in while the second
+  modal is open, and the environment still opens. The hidden-window spec
+  passed 3 of 3 with `--repeat-each=3`. Evidence:
+  `output/agent-testing/review-address-terminal-overlap/electron/results.json`.

@@ -1,7 +1,7 @@
 # Electron launch title check times out under heavy host load
 
 - **ID:** 0470
-- **Status:** environmental
+- **Status:** open
 - **Date observed:** 2026-10-18
 - **Tests:**
   - `real Electron main process shares one backend across independent windows`
@@ -142,22 +142,18 @@ startup timeout was changed.
 
 The first-title waits already use `startup.waitForTitle(..., 60_000)` (with the ERR_NETWORK_CHANGED reload). The remaining 120 s test-deadline and 60 s title failures were recorded at host load 132 and no test-side wait explains them, so no further assertion changed for this case. Launch and `firstWindow` now carry a 60 s watchdog in the owning specs (see 0157), and the nickname reload poll was fixed under [0515](0515-electron-nickname-reload-deadline.md). Nothing was run.
 
-## Classified environmental (2026-12-08)
+## Load evidence and qualification (2026-12-08)
 
-`mise run flaky:stale -- --group electron-and-desktop` listed this case (last
-note 2026-11-15, owning files changed since). Every recorded failure came at
-a host load far above its core count: 132 on 18 logical cores for the
-2026-10-21 title and 120 s test deadlines, and a qualification rerun on
-2026-11-04 in which five unrelated specs hit their title waits in the same
-run. Each of those waits is a 60 s watchdog on a real signal (the first title,
-with the `ERR_NETWORK_CHANGED` reload of `watchElectronStartup`), and no
-test-side race has been found in three investigations. A host that starved
-can miss any deadline, so this records the host condition rather than a
-defect in the tests.
+The October 21 title and 120 s test deadlines were missed at a recorded
+load average of 132 on 18 logical cores. Treat those observations as
+environmental. On November 4 several specs missed their title waits in the
+same headless run and the owning file passed alone. That run has no recorded
+load measurement or confirmed cause, so it stays unclassified and this case
+stays open. The title waits use a 60 s watchdog on the first title, with
+the `ERR_NETWORK_CHANGED` reload of `watchElectronStartup`.
 
 Since then, seven runs of `.github/workflows/electron-qualification.yml` (the whole `mise run test:agent:electron` suite under `xvfb-run` on `ubuntu-latest`, one worker) ran between 2026-11-25 and 2026-12-07 (runs 45517819970, 46091207436, 46450708732, 47592531531, 47639200085, 47649684107 and 47853451976; the 2026-11-30 and 2026-12-07 ones are the weekly schedule on `main`). Their `results.json` artifacts, read for this sweep, show this case's three tests passing in all seven, first attempt, no retries. Two full `test:agent:electron` runs on a shared macOS host at load averages 20 to 30 list their failures, and none has this case's startup-title or test-deadline symptom (terminal resume failed in the second, with the stand-in symptom of [1320](1320-terminal-resume-environment-entry-startup.md)): the UI-performance 1003 run of 2026-12-07, recorded in [1303](../previews-annotations-and-gateway/1303-vite-hmr-preview-fails-alone.md), and the UI-performance 2002 run of 2026-12-08, recorded on that branch (`ui-performance-startup-c9c40530f180-r1`, not yet on `main`). Those runs were not made in this sweep.
 
-- **Matches when:** the first-title wait or a main-window test deadline is
-  missed while the host's load average is well above its core count.
-- **Reopen when:** the same symptom recurs at a load average below the
-  host's core count; that would be a defect, not the host.
+For the next matching failure, record host load and logical core count,
+capture the startup diagnostics, and rerun the owning file alone. Use the
+measured load when assessing whether the host contributed to the failure.

@@ -356,6 +356,8 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
       const dismiss = window.getByRole("button", { name: dismissLabel, exact: true });
       // The stand-in by CSS, which a real modal's aria-hidden cannot hide.
       const standIn = window.locator("dialog[data-test-startup-stand-in]");
+      const overlap = window.locator("dialog[data-test-startup-overlap]");
+      let dismissedThroughFallback = false;
       // A real startup dialog (GitHub CLI missing) can open over the stand-in
       // after this handler started: Radix marks the stand-in aria-hidden, the
       // role locator stops resolving and an unbounded click waits out the
@@ -365,11 +367,29 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
       await window.addLocatorHandler(
         dismiss,
         async (button) => {
-          await button
-            .click({ timeout: 5_000 })
-            .catch(() =>
-              standIn.locator("button").dispatchEvent("click", undefined, { timeout: 5_000 }),
-            );
+          // Force the second modal to arrive after Playwright has matched the
+          // handler trigger. Mirror Radix hiding the stand-in from role queries.
+          await standIn.evaluate((dialog) => {
+            const other = document.createElement("dialog");
+            other.dataset.testStartupOverlap = "";
+            other.textContent = "Overlapping startup dialog";
+            document.body.append(other);
+            other.showModal();
+            dialog.setAttribute("aria-hidden", "true");
+          });
+          try {
+            await expect(dismiss).toHaveCount(0);
+            await button.click({ timeout: 5_000 }).catch(async () => {
+              await standIn.locator("button").dispatchEvent("click", undefined, { timeout: 5_000 });
+              dismissedThroughFallback = true;
+            });
+            await expect(standIn).toHaveCount(0);
+          } finally {
+            await overlap.evaluate((dialog: HTMLDialogElement) => {
+              dialog.close();
+              dialog.remove();
+            });
+          }
         },
         { times: 1 },
       );
@@ -423,6 +443,7 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
       });
       // By CSS: a role count would also read 0 while another modal hid it.
       await expect(standIn).toHaveCount(0);
+      expect(dismissedThroughFallback).toBe(true);
     });
     await focusTerminal();
 

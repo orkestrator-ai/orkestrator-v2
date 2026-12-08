@@ -1,7 +1,7 @@
 # Terminal input resume spec fails with `setTypeOfService EINVAL` while Vite starts (`e2e/agent-testing/terminal-input-resume-electron.spec.ts`)
 
 - **ID:** 9937
-- **Status:** resolved
+- **Status:** open
 - **Date observed:** 2026-11-15
 - **Test:** `Electron keeps a lost terminal write fenced until Resume, without restarting the PTY`
 - **File:** `e2e/agent-testing/terminal-input-resume-electron.spec.ts:108`
@@ -35,33 +35,23 @@
   crashes with an uncaught `setTypeOfService EINVAL` under Node 24.21.0
   (undici 7.29.1), but under Electron 45.4.1's Node 24.22.3 (undici 7.30.2)
   undici never calls the setter for a default `fetch` and wraps it in a
-  try/catch when it does. Which undici the Playwright worker's Node 24.22.1
-  bundles was not checked; if it is 7.30.x this hypothesis no longer applies
-  to that runtime. The probe also calls the guarded native setter on a
-  separate reset socket so it can verify suppression independently of
+  try/catch when it does. The probe also calls the guarded native setter on
+  a separate reset socket so it can verify suppression independently of
   Undici. The [testing guide](../../../development/testing-guide.md#logged-commands-and-failure-artifacts)
   shows how to display the probe's result.
 
-## Resolution (2026-12-08)
+## Worker guard and runtime verification (2026-12-08)
 
-- **Root cause:** the Playwright worker's own `fetch`. The spec polls its Vite
-  server with `fetch` while Vite starts (`waitForUrl`). The undici bundled
-  with Node 24 up to 24.21 (7.29.x) calls `socket.setTypeOfService` on every
-  HTTP/1.1 request without a try/catch, and on macOS `setsockopt` answers
-  EINVAL once the peer has reset the connection. The exception is thrown from
-  a socket event handler, so the poll's `.catch(() => false)` never sees it;
-  it escapes as an uncaught `Error: setTypeOfService EINVAL` with no source
-  location, which Playwright charges to the running test. The worker's Node is
-  whatever `node` the runner's PATH gives `bunx playwright`; mbp3's was
-  24.22.1, whose undici was not checked. Node 22 (undici 6.27.0, on this host's
-  PATH) has no `setTypeOfService` at all.
-- **Fix:** `e2e/agent-testing/playwright.electron.config.ts`, which every
-  worker of the Electron suite loads, installs the guard Electron's main
-  already uses (`installSocketTypeOfServiceGuard`,
-  `apps/desktop/electron/socket-tos-guard.ts`). That makes the call
-  best-effort, so a poll that meets a reset connection rejects with
-  `fetch failed` and is retried like a refused connection. No wait,
-  assertion or timeout changed.
+The official macOS arm64 Node 24.22.1 binary reports Undici 7.30.1 via
+`node -p process.versions.undici`, matching the
+[Node release notes](https://nodejs.org/en/blog/release/v24.22.1/).
+The unguarded default-fetch path reproduced on Undici 7.29.1 therefore
+does not explain the reported failure on Node 24.22.1. The request and call
+stack from that occurrence are still unknown. Keep this case open.
+
+- **Guard:** `e2e/agent-testing/playwright.electron.config.ts` installs the
+  socket guard used by Electron main. It keeps the setter best-effort on
+  runtimes such as Node 24.21.0 so the fetch rejects normally on a reset.
 - **Reproduced:** yes, at the fetch level, on this Mac (macOS 27.2, Apple
   silicon). The repository's reset-socket fixture
   (`apps/desktop/tests/fixtures/socket-tos-guard-runtime.ts`, bundled with
@@ -77,3 +67,9 @@
   [1320](1320-terminal-resume-environment-entry-startup.md#resolution-2026-12-08)
   under this host's Node 22, which only shows the config still loads; it
   does not exercise the guard.
+- **Playwright worker coverage:** on macOS arm64, Node 24.21.0 and Undici
+  7.29.1, the worker used the Electron config's installed guard and the
+  shared loopback reset peer. All 10 fetches reached the TOS setter and
+  rejected normally after the reset. Command:
+  `mise exec node@24.21.0 -- node node_modules/@playwright/test/cli.js test --config e2e/agent-testing/playwright.electron.config.ts socket-tos-guard-electron.spec.ts --repeat-each=10`.
+  Evidence: `output/agent-testing/review-address-socket-worker-fixed/electron/results.json`.

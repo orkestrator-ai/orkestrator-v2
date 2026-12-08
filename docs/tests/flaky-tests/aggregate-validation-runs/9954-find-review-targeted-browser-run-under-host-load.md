@@ -1,7 +1,7 @@
 # Find review repair: targeted browser run under shared-host load
 
 - **ID:** 9954
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-11
 - **Snapshot:** `bdc583ce4` on `document-find-bug-3a3f9ad04ef2-r1` (base `498b68766`), the review repair for to-do 5780.
 - **Why this run:** the recorded `mise run test:browser` was incomplete (it timed out after 1,800 s with no output). A rerun on the default port 1422 refused to start because another checkout's fixture server held it. A rerun with `ORKESTRATOR_E2E_PORT=15941` reached 122 of 1,848 tests in 11 minutes while another checkout's full browser suite ran on the same host, so it was stopped and the specs that cover the changed paths were run instead.
@@ -54,3 +54,39 @@ and 1310 open. This repair changed only static-document cards and Find's
 static-document index; the data-saving gateway path is untouched. No
 assertion, timeout or skip was changed. The full `mise run test:browser`
 remains not completed on this branch.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** the five mobile `MailTiles` failures were Playwright's
+  default 30 s test timeout (`page.goto`) on a host at load 30-36, the owner
+  passing alone; neither `e2e/MailTiles.spec.ts` nor `e2e/playwright.config.ts`
+  set a test budget at base `498b68766`. Every other failure is a flake
+  already tracked by its owning case.
+- **Fix:** `6302f96c6` (#2306) gave the component suite a 120 s test budget
+  and 30 s assertion watchdogs (`e2e/playwright.config.ts`).
+- **Owning cases:**
+  - Five mobile cases in `e2e/MailTiles.spec.ts` (all of its cases): fixed by
+    `6302f96c6` (30 s default test timeout, observed only on 2026-11-11).
+  - Four mobile cases in `e2e/StaticHtmlArtifact.spec.ts`:
+    [6040](../design-canvas-and-artifacts/6040-static-html-specs-under-host-load.md)
+    (resolved).
+  - `native: paging before prose …` and `native: a same-minute page growing
+    row zero…` (`e2e/TranscriptPaging.spec.ts`):
+    [0483](../native-agents-and-transcripts/0483-transcript-paging-prepend-index-timing.md)
+    (resolved).
+  - `native: history pages in without a click, opening with a page and paging
+    near the top` (`e2e/TranscriptPaging.spec.ts`):
+    [1602](../native-agents-and-transcripts/1602-automatic-paging-reaches-first-row-timing.md)
+    (resolved).
+  - `data saving survives reload, stays client-local and preserves event
+    latency through resume and reconnect` (`e2e/DataSavingGateway.spec.ts`):
+    [1310](../previews-annotations-and-gateway/1310-data-saving-gateway-browser-timeout.md)
+    (open).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

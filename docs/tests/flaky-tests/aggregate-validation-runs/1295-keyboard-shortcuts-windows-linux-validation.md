@@ -1,7 +1,7 @@
 # Keyboard shortcuts Windows/Linux (todo 0325) branch validation
 
 - **ID:** 1295
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-28
 - **Command:** `mise run test:logged -- --name full-test -- mise run test` on
   branch `todo-0325-keyboard-shortcuts-desktop-7ea8707afcbb` (one commit on
@@ -46,3 +46,41 @@ loaded.
 ## Triage (2026-11-15)
 
 Left open. The group ended on `test:logged`'s 1,800 s absolute deadline after a 989 s capacity wait for other worktrees' leases, which is a host-capacity condition, not a test budget. The `storage-writer-guards.test.ts` and `node-action-requests.test.tsx` timeouts failed alone on a clean `origin/main` too, and the Codex cards and native-commands failures are assertion mismatches.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** the two 5,000 ms timeouts (2026-10-28) were deadlines of
+  Bun's 5 s default budget, diagnosed for the writer-guard scan in 1309 as a
+  CPU-bound scan that only fits 5 s on a lightly loaded host; the two
+  assertion mismatches are tracked by their owning cases. The group's end on
+  `test:logged`'s 1,800 s absolute deadline after a 989 s admission wait is a
+  host-capacity condition, not a test failure.
+- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
+  60 s hang watchdog (`tests/default-test-timeout.ts`); otherwise none in this
+  change.
+- **Owning cases:**
+  - `raw StorageDatabase writers outside StorageService > name the store they
+    write` (`apps/backend/src/core/storage/writer-guards.test.ts`, now
+    `writer-guards-raw.test.ts`):
+    [1309](../backend-services-and-tooling/1309-storage-writer-guard-raw-scan-timeout.md) (resolved); fixed by `6302f96c6`.
+  - Cold projection `recovering` instead of `idle`
+    (`apps/backend/tests/codex-subagent-cards.test.ts`):
+    [0310](../native-agents-and-transcripts/0310-codex-subagent-cards-projection-wait-timeout.md) (open).
+  - `typing after the sigil filters a maximal list without fetching,
+    refreshing or scanning`
+    (`apps/web/src/components/native-agent/AgentNativeTab.commands.test.tsx`):
+    [0722](../native-agents-and-transcripts/0722-native-command-filter-projection-read.md) (resolved).
+  - `root-change approval handles over-limit and still permits rejection`
+    (`apps/web/src/components/federation/node-action-requests.test.tsx`):
+    [2402](../web-ui/2402-root-change-approval-over-limit.md) (resolved); fixed
+    by `6302f96c6`.
+  - Aggregate 1,800 s runner deadline: not a flake (host admission capacity,
+    as the 2026-11-15 triage records).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

@@ -243,3 +243,30 @@ were not opted in; iOS and the separate published-CLI scenario matrix were
 not selected because this incoming merge did not change those implementations.
 The two narrow gateway navigation failures and initial Docker seed-file
 failure remain the validation limitations described above.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `container runtime environment wiring > Codex setup copies the complete allowlist, secures auth, and excludes plugin runtime state` (`tests/unit/runtime-env-wiring.test.ts`, 5,374.65 ms): fixed by `6302f96c6`; also [0160](../backend-services-and-tooling/0160-runtime-env-wiring-and-test-all-aggregate-timeouts.md) (resolved).
+  - `GitHub picker to project registration > handles a missing destination through the real add_project handler` (`tests/unit/components/GitHubCloneIntegration.test.tsx`): [0352](../web-ui/0352-github-picker-non-git-destination-alert.md) (resolved).
+  - The disk-report and release fixtures (`tests/unit/disk-report.test.ts`, `tests/unit/release/release-desktop.test.ts`, five-second deadlines): fixed by `6302f96c6`; disk report also [0259](../environments-and-containers/0259-disk-report-aggregate-timeout.md) (resolved).
+  - The diagnostic scan (`tests/unit/test-diagnostic-bounds.test.ts`, over 30 s): fixed by `c1724ab74` (#1908) and `a57ea8702` (#2095), which moved the real-repository scan to `mise run guards`.
+  - Pi vendoring (`tests/unit/pi-bridge-vendor.test.ts`): [0178](../agent-bridges/0178-pi-vendor-runtime-aggregate-timeout.md) (resolved). Move recovery (`apps/backend/src/core/environments/move.test.ts`): [0248](../environments-and-containers/0248-move-restart-recovery-submodule-timeout.md) (resolved). Public exec: [0624](../backend-services-and-tooling/0624-public-exec-start-refused-in-aggregate.md) (open).
+  - Narrow Repository settings and host-maintenance navigation (`e2e/agent-testing/browser-gateway.spec.ts`): [0224](../previews-annotations-and-gateway/0224-host-picker-narrow-tools-popover.md) (resolved) and [0494](../previews-annotations-and-gateway/0494-gateway-picker-diff-and-fixture-visibility.md) (open). Narrow Docker settings `Resources` (`e2e/agent-testing/container-settings.spec.ts`): [0506](../environments-and-containers/0506-container-settings-rebuild-operation-pending.md) (open). Electron main windows (`e2e/agent-testing/electron-main.spec.ts`): [0470](../electron-and-desktop/0470-electron-launch-title-timeout-under-load.md) (open).
+  - The Claude approved-exit `EISDIR` (cited as 0513): [9859](../agent-bridges/9859-claude-bridge-plan-exit-persistence.md) (resolved). Duplicate flake-index rows: not a flake.
+  - The other eleven confirmed-intermittent rows (`RepositorySettings`, `GlobalSettings` x3, `GlobalSettingsDefaults`, `CreateEnvironmentFlowDialog`, `useNativeAgentSession.accounting`, `content-server.engines` chromium, `BuildChatTab`, `AgentDefaultsPane`, `BuildLaunchDialog`) ran 5,224.86 to 9,044.04 ms; the case records no symptom, so they are only probably 5 s default deadlines fixed by `6302f96c6`.
+- **Still uncovered:**
+  - `MCP editor: preview intent > the shared preview is requested with save-and-apply, so the stdio warning shows` (`apps/web/src/components/settings/mcp-servers/McpEditorFlows.test.tsx`) - last observed 2026-10-21, failed at 3,300.44 ms (below any deadline, symptom not recorded); no owning case.
+  - `enable/disable goes through a review > disabling previews the fallback it reveals, then saves set-enabled` and `> a toggle retried after a lost response keeps its request id and pinned revision` (`apps/web/src/components/settings/mcp-servers/McpEntryFlows.test.tsx`) - last observed 2026-10-21, 3,186.61 and 2,098.43 ms; no owning case.
+  - The Electron two-backend preview attachment URL poll (`e2e/agent-testing/service-preview-electron.spec.ts`) - last observed 2026-10-21, 30 s poll; no owning case for this stage.
+  - The command-only seed-file check (`e2e/agent-testing/browser-gateway.spec.ts`, Docker `cat` exit 1) - last observed 2026-10-21; no owning case.
+  - The non-green owner reruns of ACP (60 s lifecycle hook), `ActionBar.test.tsx`, `App.test.tsx`, `useTerminal.test.tsx`, `preview-runaway.test.ts`, `review-validation-worker.test.ts` and the annotation capture-pixel case - last observed 2026-10-21, test names not recorded; no owning case can be matched.
+- **Tried:** searched every group index for each owning file and test; no
+  rerun.
+- **Needed:** owning cases (web-ui for the MCP settings flows,
+  previews-annotations-and-gateway for the Electron preview poll and the
+  seed-file read) with isolated reruns, and the test names of the non-green
+  owner reruns from the preserved logs.

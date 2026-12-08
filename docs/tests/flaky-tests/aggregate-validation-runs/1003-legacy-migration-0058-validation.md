@@ -67,3 +67,30 @@ The storage deadline and four teardown failures passed in unchanged owners,
 confirming intermittency without establishing a cause. The other three failures
 remain reproducible. No backend implementation, assertion, deadline or skip
 changed; the aggregate result remains failed.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `raw StorageDatabase writers outside StorageService > name the store they write` (`apps/backend/src/core/storage/writer-guards.test.ts`, 6,324 and 6,450.34 ms): fixed by `6302f96c6`; also [1309](../backend-services-and-tooling/1309-storage-writer-guard-raw-scan-timeout.md) (resolved).
+  - `ActionBar workflow tabs > maps every configured native review provider and closes without launch on Cancel` (`apps/web/src/components/layout/ActionBar.test.tsx`, 5,585 ms) and `packaged client against a real backend > scenario: setup-failure` (`packages/cli/tests/cli-client.test.ts`, 5,290 ms): fixed by `6302f96c6`.
+  - `typing after the sigil filters a maximal list without fetching, refreshing or scanning` (`apps/web/src/components/native-agent/AgentNativeTab.commands.test.tsx`): [0722](../native-agents-and-transcripts/0722-native-command-filter-projection-read.md) (resolved).
+  - OpenCode research-server registration (`apps/backend/src/core/opencode-coordinator-research-live.test.ts`): [0785](../coordinator-and-multi-review/0785-opencode-research-server-registration-timeout.md) (resolved); file deleted in `c7538c7a9`.
+  - The tmux teardown cases (`apps/backend/tests/tmux-commands-teardown.test.ts`): [0236](../backend-services-and-tooling/0236-tmux-teardown-cleanup-rejection.md), [0245](../backend-services-and-tooling/0245-tmux-orphan-hook-restore.md) and [0786](../backend-services-and-tooling/0786-tmux-interactive-polling-teardown-rejection.md) (all resolved).
+  - The missing `- **ID:**` line (`tests/unit/flaky-tests-index.test.ts`): not a flake.
+- **Still uncovered:**
+  - `mermaid rendering > strips script, foreignObject and external references; directives cannot relax policy` (`apps/backend/src/core/transcript-artifacts/mermaid-render.test.ts`) - last observed 2026-10-26, failed at 3,624 ms; no owning case.
+  - `GlobalSettings > copies the gateway token` (`tests/unit/components/GlobalSettings.test.tsx`) - last observed 2026-10-26, failed at 238 ms; no owning case.
+  - `kills live unready children after a bounded grace period and restores the previous release` (`packages/cli/tests/launcher.test.ts`) - last observed 2026-10-26, expected 2 entries, received 1; no owning case.
+  - The tmux teardown case `environment teardown kills live sessions` (`apps/backend/tests/tmux-commands-teardown.test.ts`) - last observed 2026-10-26, rejected at 62.78 ms; no owning case names it.
+  - The first-prompt naming cleanup (`apps/backend/tests/tmux-commands-mcp.test.ts`) - last observed 2026-10-26, rejected and reproduced alone; no owning case.
+  - The exited fail-closed boot (`apps/backend/tests/container-readiness.test.ts`) - last observed 2026-10-26, `container-exited` instead of `firewall-missing`, reproduced alone; no owning case.
+- **Tried:** searched every group index for each owning file and test; no
+  rerun.
+- **Needed:** owning cases (design-canvas-and-artifacts for the Mermaid
+  policy case, web-ui for the gateway-token copy, backend-services-and-tooling
+  for the launcher and tmux cases, environments-and-containers for the
+  fail-closed boot) with isolated reruns; the two failures that reproduced
+  alone need a fix or a non-flake classification.

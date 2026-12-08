@@ -830,3 +830,95 @@ and `orkestrator-test-run.TaUoiD/merge-check.log.gz`.
 ```sh
 ORKESTRATOR_REVIEW_VALIDATION=1 mise run test:logged -- --name design-service-client-isolated -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --project mobile-chromium --workers=1 --retries=0 --output output/agent-testing/design-00004-review-design-service design-service-client.spec.ts
 ```
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - Component-browser owners observed 2026-10-18 to 2026-11-04 (AgentUsage,
+    BackgroundTaskOutcome, ClaudeInteractions, CloseRetention, DesignCanvas,
+    DesignHistoryLayout, DiffViewerMobile, EnvironmentSettingsDrawer,
+    FullscreenSettingsLayout, GitHubCliSetup, GlobalSettings, GlobalStyles,
+    MonacoRuntime, MultiReviewFlow, NativeHeldSend, PaneBreakpoint,
+    SetupRecovery, TerminalCornerToolbar, AddProjectDialog, MailTiles,
+    OpenCodePipelineTranscript, PlanUsage, ReviewValidationOutput,
+    KeyboardShortcuts, PipelineFlow, DataSavingGateway, TranscriptPaging,
+    ToolGroupFold, VirtuosoFollow): [0382](../web-ui/0382-component-browser-parallel-load.md)
+    (open), plus per-owner cases [0174](../design-canvas-and-artifacts/0174-design-canvas-parallel-browser-timeout.md) (resolved),
+    [0351](../web-ui/0351-pane-breakpoint-parallel-startup.md) (open),
+    [0749](../web-ui/0749-agent-usage-browser-startup-timeout.md) (resolved),
+    [0153](../native-agents-and-transcripts/0153-virtuoso-follow-parallel-scroll-release.md) (open),
+    [0747](../web-ui/0747-tool-group-overflow-follow.md) (open),
+    [1012](../web-ui/1012-live-tool-fold-threshold-gap.md) (resolved),
+    [0767](../native-agents-and-transcripts/0767-streaming-find-convergence-aggregate-timeout.md) (resolved),
+    [1249](../design-canvas-and-artifacts/1249-design-layer-tree-unrendered-row.md) (open),
+    [1310](../previews-annotations-and-gateway/1310-data-saving-gateway-browser-timeout.md) (open),
+    [0963](../web-ui/0963-close-retention-cursor-cases-under-load.md) (resolved),
+    [0784](../previews-annotations-and-gateway/0784-annotation-destination-browser-load-timeout.md) (environmental, AnnotationDestinationLayout)
+    and [0228](../web-ui/0228-mobile-title-space-tooltip-dismissal.md) (open, MobileAppShellLayout).
+    Their 30 s test and 5 s assertion deadlines predate `6302f96c6`, which
+    raised the component test budget to 120 s and assertions to 30 s.
+  - Native branch suggestion (`e2e/AgentLaunchDialog.spec.ts`), every
+    observation: not a flake (failed alone every time; spec defect fixed by
+    `ca85b9ce4`, #1530).
+  - SettingsPageLayout Debug spacing (2026-11-04): not a flake
+    (deterministic `gaps.length`; expectation updated in `1a66d95c3`).
+  - Sidebar drag fixture (`e2e/MergedProjectList.spec.ts`, 2026-10-23): not a
+    flake (fixture defect fixed on that branch). `e2e/RemoteMachineTree.spec.ts`
+    cases: file deleted in `0237134fd`.
+  - OpenCode conformance version assertions
+    (`apps/backend/src/core/conformance-execution-policy.test.ts`): not a
+    flake (deterministic `1.19.0` against the pinned `1.19.4`).
+  - Isolated-stack and repository failures recorded with links in the
+    sections above: [0224](../previews-annotations-and-gateway/0224-host-picker-narrow-tools-popover.md),
+    [0494](../previews-annotations-and-gateway/0494-gateway-picker-diff-and-fixture-visibility.md),
+    [0380](../design-canvas-and-artifacts/0380-design-text-fallback-pane-persistence.md),
+    [0259](../environments-and-containers/0259-disk-report-aggregate-timeout.md),
+    [0632](../environments-and-containers/0632-firewall-policy-probe-budget.md),
+    [0192](../environments-and-containers/0192-firewall-bootstrap-shell-timeout.md),
+    [0199](../environments-and-containers/0199-firewall-refresh-aggregate-timeouts.md),
+    [0766](../environments-and-containers/0766-docker-registry-credential-error-aggregate-timeout.md),
+    [0177](../native-agents-and-transcripts/0177-driven-observation-baseline-timeout.md),
+    [0310](../native-agents-and-transcripts/0310-codex-subagent-cards-projection-wait-timeout.md),
+    [0722](../native-agents-and-transcripts/0722-native-command-filter-projection-read.md),
+    [0661](../coordinator-and-multi-review/0661-agent-mail-backlog-aggregate-timeout.md),
+    [0258](../coordinator-and-multi-review/0258-coordinator-fixture-digest-aggregate-timeout.md),
+    [0290](../backend-services-and-tooling/0290-toolchain-version-probe-empty-output.md),
+    [0239](../backend-services-and-tooling/0239-agent-account-duplicate-directory-cleanup.md),
+    [0341](../backend-services-and-tooling/0341-public-exec-restart-cleanup-eperm.md),
+    [0723](../backend-services-and-tooling/0723-opencode-host-shutdown-retry-race.md),
+    [0748](../backend-services-and-tooling/0748-claude-keychain-fallback-aggregate-timeout.md),
+    [0481](../backend-services-and-tooling/0481-pty-resize-before-stty.md),
+    [0932](../backend-services-and-tooling/0932-mcp-source-lock-setup-under-load.md),
+    [9858](../design-canvas-and-artifacts/9858-mermaid-watchdog-elapsed-under-load.md),
+    [0514](../design-canvas-and-artifacts/0514-runtime-listener-port-reservation.md),
+    [0517](../design-canvas-and-artifacts/0517-container-preview-containment-merge-timeout.md),
+    [0093](../agent-bridges/0093-runtime-environment-refresh-sources-configured-r.md),
+    [0182](../agent-bridges/0182-cursor-auth-readiness-aggregate-timeout.md),
+    [0219](../agent-bridges/0219-acp-generalization-hook-timeout.md),
+    [1303](../previews-annotations-and-gateway/1303-vite-hmr-preview-fails-alone.md) and
+    [9863](../electron-and-desktop/9863-electron-nickname-reload-timeout.md).
+- **Still uncovered:**
+  - `design service host lifecycle > kills a host that replies but never
+    exits` (`e2e/design-service-client.spec.ts:28`) - last observed
+    2026-11-18 (after `6302f96c6`), mobile host shutdown took 3,215 ms
+    against the test's own 2,000 ms bound; passed alone; no owning case.
+  - Component owners with no owning case in any group, observed 2026-10-18
+    or 2026-10-22 with no per-test symptom recorded (so not shown to be a
+    30 s deadline): `e2e/MachinesSettings.spec.ts` (six desktop cases),
+    `e2e/PullRequestCheckStatus.spec.ts` (three mobile cases),
+    `e2e/ReviewLaunchDialog.spec.ts:3`, `e2e/AgentModelPicker.spec.ts:3`,
+    `e2e/ReadCoordinator.spec.ts:25` and `e2e/CodexSubagentCards.spec.ts:163`;
+    each complete owner passed alone.
+- **Tried:** searched every group index for each owning spec and for
+  `design-service-client` and `kills a host`; no rerun (Playwright specs are
+  outside this sweep's rerun scope).
+- **Needed:** an owning case in
+  [Design canvas and transcript artifacts](../design-canvas-and-artifacts/0000-index.md)
+  for the host-lifecycle timing bound (recorded here only because the
+  observer found four-digit numbers exhausted; five-digit cases such as
+  10009 exist), and owning cases in [Web UI](../web-ui/0000-index.md) for the six
+  component owners above, or evidence they no longer recur; then this case can
+  close as covered.

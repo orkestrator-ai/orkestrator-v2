@@ -146,3 +146,93 @@ Evidence: `/var/folders/hc/8ntcxqnj4916wj9cxy6vx16c0000gn/T/orkestrator-test-run
 and sibling directory `orkestrator-test-run.cRDXEd/root-and-agent-support-tests.log`.
 Timing contention is a hypothesis, not an established cause. No test deadline,
 assertion or production code was changed to obtain the isolated pass.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - Environment move (`apps/backend/src/core/environments/move.test.ts`):
+    [0621](../environments-and-containers/0621-environment-move-nested-submodules-aggregate-timeout.md),
+    [0291](../environments-and-containers/0291-environment-move-submodule-aggregate-timeout.md),
+    [0248](../environments-and-containers/0248-move-restart-recovery-submodule-timeout.md),
+    [1106](../environments-and-containers/1106-environment-move-git-fixtures-under-host-load.md)
+    (all resolved).
+  - Real-Git snapshot cases (`apps/backend/src/core/worktrees/snapshots-git.test.ts`):
+    [0957](../environments-and-containers/0957-worktree-index-and-shared-ref-aggregate-timeouts.md)
+    (resolved),
+    [0180](../environments-and-containers/0180-worktree-tracked-edit-cache-hit.md)
+    (open).
+  - Relay and `--add-host` cases (`apps/backend/tests/staged-input-relay.test.ts`,
+    `apps/backend/tests/docker-image.test.ts`): not a flake (host
+    dependence), fixed by `beb1ec4c8` (#1365).
+  - `apps/backend/src/core/commands/environment-worktree-location.test.ts`:
+    [1107](../environments-and-containers/1107-worktree-location-aggregate-timeouts.md)
+    (resolved).
+  - `project.init` local repository
+    (`apps/backend/src/core/public-api/public-api-project-init-cascade.test.ts`):
+    [1109](../environments-and-containers/1109-project-init-hook-aggregate-timeout.md)
+    (resolved).
+  - `apps/backend/src/core/diff-stats-tracking.test.ts` (one case):
+    [1110](../coordinator-and-multi-review/1110-diff-stats-reset-baseline-deadline.md)
+    (resolved).
+  - Local fork from the source commit
+    (`apps/backend/tests/commands-environment-fork.test.ts`):
+    [1105](../environments-and-containers/1105-environment-fork-source-commit-timeout.md)
+    (resolved).
+  - `apps/backend/tests/commands-integration.test.ts`: artifact Git excludes,
+    [0187](../environments-and-containers/0187-workspace-artifact-git-excludes-timeout.md)
+    (resolved); scan-cache, PR-polling and config-retarget setup timeouts
+    (2026-10-27): fixed by `6302f96c6` (#2306).
+  - Remote-base worktree creation
+    (`apps/backend/tests/commands-registry-environments.test.ts`):
+    [0384](../environments-and-containers/0384-environment-lifecycle-aggregate-git-lock-and-timeout.md)
+    (resolved).
+  - `startWorktreeWatcher > observes a real file write`
+    (`apps/backend/tests/worktree-watcher.test.ts`):
+    [0091](../environments-and-containers/0091-startworktreewatcher-observes-a-real-file-write.md)
+    (resolved).
+  - `apps/backend/src/core/change-tracking/acceptance-sharing.test.ts`:
+    [1185](../coordinator-and-multi-review/1185-acceptance-sharing-queued-write-aggregate-timeout.md)
+    (resolved).
+  - Two `pruneProfiles` cases (`apps/desktop/scripts/dev/profile-cleanup.test.ts`):
+    [1100](../electron-and-desktop/1100-profile-cleanup-macos-keychain-warning.md)
+    (resolved). `tests/unit/migrate-copy.test.ts`: not a flake (deterministic
+    on this host).
+  - `a deadline during setup stops the abandoned probe from spawning a server`
+    (`scripts/opencode-live-compatibility-probe.test.ts`): file deleted in
+    `c7538c7a9` (#2167).
+  - Renderer-error cases (`apps/web/src/components/build-pipeline/BuildChatTab.test.tsx`):
+    owning-file case
+    [0075](../native-agents-and-transcripts/0075-buildchattab-agent-messaging-disables-the-send-b.md)
+    (resolved).
+  - Six sandbox cases and `escape`/`network`
+    (`bridges/claude-bridge/src/conformance-coordinator-sandbox-live.test.ts`,
+    `conformance-execution-policy-live.test.ts`):
+    [1125](../agent-bridges/1125-claude-offline-cli-qualification-deadlines.md)
+    (resolved).
+  - `renderer code has no counting, diffing or provider-classification
+    engine` (`tests/unit/change-tracking-boundaries.test.ts`, 5,988 ms) and
+    `generator binary resolution > a nonexistent CODEX_PROTOCOL_BINARY fails
+    instead of falling back` (`tests/unit/codex-app-server-protocol.test.ts`,
+    5,002 ms on 2026-10-27 and 2026-11-05): fixed by `6302f96c6`.
+  - Non-git destination alert
+    (`tests/unit/components/GitHubCloneIntegration.test.tsx`):
+    [0352](../web-ui/0352-github-picker-non-git-destination-alert.md)
+    (resolved).
+- **Still uncovered:**
+  - One unnamed test in `tests/unit/hooks/useEnvironmentListSync.test.ts` -
+    last observed 2026-10-27 at load 95 to 176, symptom not recorded; the
+    owner passed alone (18 pass); no owning case.
+  - One unnamed test in `apps/web/src/hooks/useManualSessionRefresh.test.tsx`
+    - last observed 2026-10-27, symptom not recorded; the owner passed alone
+    (6 pass); no owning case. `c1e18edda` (#2445, 2026-11-18) later moved
+    this file's timers to a manual clock, but without a test name the failure
+    cannot be attributed to that change.
+- **Tried:** searched every group index for both owning files; no matching
+  case in any group. No rerun (a passing rerun of an unnamed failure would
+  add nothing).
+- **Needed:** a recurrence that names the failing test and its symptom, then
+  an owning case in web-ui with an isolated rerun; or a decision to retire
+  these two unnamed 2026-10-27 observations.

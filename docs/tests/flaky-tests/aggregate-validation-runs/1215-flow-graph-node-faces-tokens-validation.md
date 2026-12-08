@@ -93,3 +93,25 @@ The isolated failed-owner artifacts are `orkestrator-test-run.OPz7Wm`,
 `orkestrator-test-run.Nw7myU` under the host temporary directory. The aggregate
 run uses `orkestrator-test-run.4jZ6Sl` with group logs in
 `orkestrator-test-run.wzP9nR`.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - Environment move, recovery and rollback cases (`apps/backend/src/core/environments/move.test.ts`): [0621](../environments-and-containers/0621-environment-move-nested-submodules-aggregate-timeout.md) and [0291](../environments-and-containers/0291-environment-move-submodule-aggregate-timeout.md) (both resolved).
+  - Tracked edit and rejected path commit (`apps/backend/src/core/worktrees/snapshots-git.test.ts`): [0180](../environments-and-containers/0180-worktree-tracked-edit-cache-hit.md) (open) and [0957](../environments-and-containers/0957-worktree-index-and-shared-ref-aggregate-timeouts.md) (resolved).
+  - The queued-write candidate (`apps/backend/src/core/change-tracking/acceptance-sharing.test.ts`): [1185](../coordinator-and-multi-review/1185-acceptance-sharing-queued-write-aggregate-timeout.md) (resolved).
+  - `fork_environment > starts a local fork from the source commit rather than origin/main` (`apps/backend/tests/commands-environment-fork.test.ts`): [1105](../environments-and-containers/1105-environment-fork-source-commit-timeout.md) (resolved).
+  - `project.init` (`apps/backend/src/core/public-api/public-api-project-init-cascade.test.ts`): [1109](../environments-and-containers/1109-project-init-hook-aggregate-timeout.md) (resolved).
+  - Not flakes on this evidence: the branch's own `toBeNull` defect (`tests/unit/test-diagnostic-bounds.test.ts`), and the owners that failed identically alone on both the branch and a clean `origin/main` clone on the `noowners` volume (`environment-worktree-location`, `staged-input-relay`, `docker-image`, `worktree-watcher`, `profile-cleanup`, `migrate-copy`, and the Claude session-manager journal cases, whose reruns hit an undefined `sessionManagerTestHome` in cleanup).
+- **Still uncovered:**
+  - The V09 alias watcher and scan case (`apps/backend/src/core/change-tracking/acceptance-sharing.test.ts`) - last observed 2026-10-27, failed once alone on the branch, then passed twice; symptom not recorded; no owning case.
+  - Lifecycle hook deadlines and the missing local Git push configuration (`apps/backend/tests/commands-registry-environments.test.ts`, five failures and a between-test error) and the persisted prompt-rename hook deadline (`apps/backend/tests/commands-registry-environments-create.test.ts`) - last observed 2026-10-27, failed in owner reruns; durations and test names not recorded; no owning case.
+- **Tried:** searched every group index for each owning file and test; no
+  rerun.
+- **Needed:** an owning case in coordinator-and-multi-review for the V09
+  alias watcher case, and the names and budgets of the command-registry hook
+  failures (which failed alone, so they need a fix or a non-flake
+  classification).

@@ -97,3 +97,58 @@ The four-worker `ORKESTRATOR_E2E_PORT=15473 ORKESTRATOR_VALIDATION_GRANTED_WORKE
 Branch command: `ORKESTRATOR_E2E_PORT=15475 mise run test:logged -- --name browser-specific-owner -- bunx playwright test --config e2e/playwright.config.ts e2e/CodexSubagentCards.spec.ts e2e/CreateEnvironmentDialog.spec.ts --project=desktop-chromium --workers=2 --output=output/visual-previews/browser-specific-results`. Aggregate evidence: host temporary directory `orkestrator-test-run.ZlAiMU/browser.log` (compressed at finalization). No owner, assertion, deadline or skip changed.
 
 Final MCP provenance browser rerun: the wrapper hit its 1,800-second deadline after starting case 995 of 1,206, so no final pass total is available. Both source-layout viewport cases ran; the separate source-layout owner passed. Eleven browser failures were reported before termination, including two design-canvas failures. Compressed evidence: `orkestrator-test-run.ZlAiMU/browser.log.gz` under the host temporary directory, copied to `output/visual-previews/review-validation-evidence/` in the provenance worktree. The public-site stage was not reached. This incomplete run remains failed.
+
+## Sweep note (2026-12-08)
+
+The missing Codex sub-agent card hit Playwright's then-default 5 s assertion
+budget. The owning links and isolated failures below cover the named cases.
+
+- **Covered:**
+  - `a cold app-server child > an explicit refresh cannot replace the baseline
+    for an already armed delay` (Codex command catalogue):
+    [0800](../agent-bridges/0800-codex-command-catalogue-armed-delay-race.md)
+    (resolved).
+  - Firewall policy-2 host-port fixture (`tests/unit/firewall-policy.test.ts`):
+    [0192](../environments-and-containers/0192-firewall-bootstrap-shell-timeout.md)
+    (resolved).
+  - Disk report (`tests/unit/disk-report.test.ts`):
+    [0259](../environments-and-containers/0259-disk-report-aggregate-timeout.md)
+    (resolved).
+  - Mermaid watchdog elapsed bound
+    (`apps/backend/src/core/transcript-artifacts/mermaid-render.test.ts`):
+    [9858](../design-canvas-and-artifacts/9858-mermaid-watchdog-elapsed-under-load.md)
+    (resolved).
+  - `orkestrator-worktree-signal > start writes a private config from stdin
+    and launches the watcher`
+    (`apps/backend/src/core/containers/worktree-signal-install.test.ts`):
+    [0946](../environments-and-containers/0946-worktree-signal-start-ready-ring.md)
+    (resolved).
+  - `bounded bridge output > the writer stays bounded on output without a
+    single newline` and `the writer rotates by size, keeps N files and cuts
+    oversize lines` (`apps/backend/tests/container-log-service.test.ts`): not
+    a flake (both failed again in the complete owner alone).
+  - Agent-lifecycle adapter regression: not a flake (an in-flight run loaded
+    an earlier implementation).
+  - `Codex sub-agent cards stay one per child through reload and a cold
+    restart` (`e2e/CodexSubagentCards.spec.ts`): fixed by `6302f96c6`.
+  - `canvas edits, script isolation, missed events, conflict and reload`
+    (`e2e/DesignCanvas.spec.ts`):
+    [0174](../design-canvas-and-artifacts/0174-design-canvas-parallel-browser-timeout.md)
+    (resolved).
+  - `Meta shortcut wins over Monaco Delete Line`
+    (`e2e/KeyboardShortcuts.spec.ts`):
+    [0792](../web-ui/0792-keyboard-shortcuts-monaco-startup.md) (resolved).
+  - `split panes keep terminal output, scroll positions and the draft across
+    the breakpoint (pane tree, moveBefore)` (`e2e/PaneBreakpoint.spec.ts`):
+    [0342](../web-ui/0342-pane-breakpoint-terminal-startup.md) (resolved).
+  - `a waiting group that fits its cap follows appended calls as it starts
+    overflowing` (`e2e/ToolGroupFold.spec.ts`):
+    [0747](../web-ui/0747-tool-group-overflow-follow.md) (open).
+  - `selects a native branch suggestion with the keyboard and confirms`
+    (`e2e/AgentLaunchDialog.spec.ts`): not a flake (failed again in the
+    complete owner at both viewports).
+- **Still uncovered:**
+  - Nine of the eleven failures from the incomplete 2026-11-02 rerun are
+    unnamed. Only two design-canvas failures are identified in the record.
+- **Tried:** the existing rerun notes identify the two design-canvas failures.
+- **Needed:** Recover the nine names and symptoms from the original rerun and record their owner results or disposition.

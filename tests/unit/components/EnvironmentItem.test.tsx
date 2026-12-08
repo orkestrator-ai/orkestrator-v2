@@ -127,6 +127,11 @@ import { projectStore } from "../../../apps/web/src/stores/projectStore";
 import { useAppDialogStore } from "../../../apps/web/src/stores/appDialogStore";
 import { useMergePrRequestStore } from "../../../apps/web/src/stores/mergePrRequestStore";
 import {
+  resetEnvironmentCreateStoreForTests,
+  setEnvironmentCreateNotice,
+  useEnvironmentCreateStore,
+} from "../../../apps/web/src/stores/environmentCreateStore";
+import {
   environmentMarkerState,
   sidebarActivityFromMarkerState,
 } from "../../../e2e/agent-testing/idle-observation-live-support";
@@ -1732,5 +1737,38 @@ describe("EnvironmentItem Merge PR", () => {
       expect(contextMenuLabels(container)).not.toContain("Merge PR");
       unmount();
     }
+  });
+});
+
+describe("EnvironmentItem create notice (ui-performance 2006, FB-6)", () => {
+  afterEach(() => resetEnvironmentCreateStoreForTests());
+
+  test("shows a create warning on the row until it is dismissed", () => {
+    act(() =>
+      setEnvironmentCreateNotice("env-notice", {
+        title: "No GitHub CLI credentials found",
+        description: "Private repositories will not clone.",
+      }),
+    );
+    const onSelect = mock(() => {});
+    renderItem(makeEnvironment({ id: "env-notice" }), { onSelect });
+
+    const notice = screen.getByTestId("environment-create-notice");
+    expect(notice.textContent).toBe("No GitHub CLI credentials found");
+    expect(notice.getAttribute("title")).toBe("Private repositories will not clone.");
+
+    // Dismissing is its own control: it does not select the row.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Dismiss: No GitHub CLI credentials found" }),
+    );
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("environment-create-notice") === null).toBe(true);
+    expect(useEnvironmentCreateStore.getState().notices.size).toBe(0);
+  });
+
+  test("shows nothing for a row with no notice", () => {
+    renderItem(makeEnvironment({ id: "env-quiet" }));
+    expect(screen.queryByTestId("environment-create-notice") === null).toBe(true);
+    expect(screen.queryByRole("button", { name: /^Dismiss/ }) === null).toBe(true);
   });
 });

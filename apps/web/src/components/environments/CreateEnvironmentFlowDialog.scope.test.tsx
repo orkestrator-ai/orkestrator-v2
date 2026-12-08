@@ -8,6 +8,10 @@ import { WindowScope } from "@/lib/node-scope/window-scope";
 import { projectStore } from "@/stores/projectStore";
 import { uiStore } from "@/stores/uiStore";
 import { FakeNodeClient } from "@/test/render-in-node-scope";
+import {
+  resetEnvironmentCreateStoreForTests,
+  useEnvironmentCreateStore,
+} from "@/stores/environmentCreateStore";
 import type { Environment, Project } from "@/types";
 
 // The inner form is stubbed to submit one feature build or one plain
@@ -78,6 +82,7 @@ const scopes: WindowScope[] = [];
 afterEach(() => {
   cleanup();
   mock.restore();
+  resetEnvironmentCreateStoreForTests();
   for (const scope of scopes.splice(0)) scope.dispose();
 });
 
@@ -177,7 +182,14 @@ test("a plain environment created on another node arms its startup agent tab on 
   // Armed for the leaf, never the command node the window defaults to.
   expect(arm.mock.calls[0]?.[0]).toBe("env-leaf");
   expect(arm.mock.calls[0]?.[1]).toBe(leaf);
-  expect(leafClient.calls("update_environment_agent_settings")).toHaveLength(1);
+  // The agent settings and the launch go with the create (ui-performance 2006,
+  // FB-6); with no interaction mode or attachments nothing follows it.
+  expect(leafClient.calls("create_environment")[0]?.args).toMatchObject({
+    projectId: "project-leaf",
+    agentSettings: expect.anything(),
+    pendingAgentLaunch: true,
+  });
+  expect(leafClient.calls("update_environment_agent_settings")).toHaveLength(0);
   expect(leaf.store(uiStore).getState().selectedEnvironmentId).toBe("env-leaf");
   expect(command.store(uiStore).getState().selectedEnvironmentId).toBeNull();
 });
@@ -245,47 +257,46 @@ async function click(name: string) {
   });
 }
 
-test("a container environment names each step, then returns to idle", async () => {
+test("a container create runs beside its credential check and never holds the button", async () => {
   const credential = gate<unknown>();
-  const settings = gate<unknown>();
   const created = gate<Environment>();
   const client = new FakeNodeClient({
     invoke: {
       get_container_github_credential_status: () => credential.promise,
-      update_environment_agent_settings: () => settings.promise,
-    },
-  });
-  renderStagedDialog(client, () => created.promise);
-
-  await click("Create container environment");
-  expect(busyLabel()).toBe("Checking GitHub access…");
-  await act(async () => credential.release(CREDENTIAL_OK));
-  await waitFor(() => expect(busyLabel()).toBe("Creating environment…"));
-  await act(async () =>
-    created.release({ id: "env-staged", projectId: "project-staged" } as Environment),
-  );
-  await waitFor(() => expect(busyLabel()).toBe("Saving agent settings…"));
-  await act(async () =>
-    settings.release({ id: "env-staged", projectId: "project-staged" } as Environment),
-  );
-  await waitFor(() => expect(busyLabel()).toBe("idle"));
-});
-
-test("a local environment is named as a worktree", async () => {
-  const created = gate<Environment>();
-  const client = new FakeNodeClient({
-    invoke: {
       update_environment_agent_settings: { id: "env-staged", projectId: "project-staged" },
     },
   });
   renderStagedDialog(client, () => created.promise);
 
-  await click("Create environment");
-  expect(busyLabel()).toBe("Creating git worktree…");
+  await click("Create container environment");
+  // The form hands the create off (ui-performance 2006, FB-6): no step holds it.
+  expect(busyLabel()).toBe("idle");
+  expect(client.calls("create_environment")).toHaveLength(1);
+  expect(client.calls("get_container_github_credential_status")).toHaveLength(1);
   await act(async () =>
     created.release({ id: "env-staged", projectId: "project-staged" } as Environment),
   );
-  await waitFor(() => expect(busyLabel()).toBe("idle"));
+  await act(async () => credential.release({ available: false, source: "none" }));
+  await waitFor(() =>
+    expect(useEnvironmentCreateStore.getState().notices.get("env-staged")?.title).toBe(
+      "This container will have no GitHub access",
+    ),
+  );
+  expect(busyLabel()).toBe("idle");
+});
+
+test("a local environment checks no GitHub credential", async () => {
+  const client = new FakeNodeClient({
+    invoke: {
+      update_environment_agent_settings: { id: "env-staged", projectId: "project-staged" },
+    },
+  });
+  renderStagedDialog(client);
+
+  await click("Create environment");
+  expect(busyLabel()).toBe("idle");
+  await waitFor(() => expect(client.calls("create_environment")).toHaveLength(1));
+  expect(client.calls("get_container_github_credential_status")).toHaveLength(0);
 });
 
 test("a container feature build leaves the credential label once the check passes", async () => {
@@ -341,7 +352,8 @@ test("closing the dialog during the credential check returns the button to idle"
   });
   const { rerender } = renderStagedDialog(client, createEnvironment);
 
-  await click("Create container environment");
+  // A feature build still waits for the check before its one request.
+  await click("Build container feature");
   expect(busyLabel()).toBe("Checking GitHub access…");
   await act(async () => rerender({ open: false }));
   await waitFor(() => expect(busyLabel()).toBe("idle"));
@@ -349,6 +361,7 @@ test("closing the dialog during the credential check returns the button to idle"
   await act(async () => credential.release(CREDENTIAL_OK));
   expect(busyLabel()).toBe("idle");
   expect(createEnvironment).not.toHaveBeenCalled();
+  expect(client.calls("create_feature_build")).toHaveLength(0);
 });
 
 test("changing project during the credential check returns the button to idle", async () => {
@@ -359,10 +372,11 @@ test("changing project during the credential check returns the button to idle", 
   });
   const { rerender } = renderStagedDialog(client, createEnvironment);
 
-  await click("Create container environment");
+  await click("Build container feature");
   expect(busyLabel()).toBe("Checking GitHub access…");
   await act(async () => rerender({ projectId: "project-other" }));
   await act(async () => credential.release(CREDENTIAL_OK));
   await waitFor(() => expect(busyLabel()).toBe("idle"));
   expect(createEnvironment).not.toHaveBeenCalled();
+  expect(client.calls("create_feature_build")).toHaveLength(0);
 });

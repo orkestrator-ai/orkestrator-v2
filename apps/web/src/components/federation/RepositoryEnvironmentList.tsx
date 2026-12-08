@@ -20,6 +20,7 @@ import {
   CoordinatorActivityIcon,
   coordinatorActivityLabel,
 } from "@/components/projects/CoordinatorActivityIcon";
+import { PendingEnvironmentRows } from "@/components/sidebar/PendingEnvironmentRows";
 import { SortableProjectFolder } from "@/components/sidebar/SortableProjectFolder";
 import { SortableEnvironmentRowFrame } from "@/components/sidebar/EnvironmentRowFrame";
 import { SidebarDragOverlay, type SidebarDragItem } from "@/components/sidebar/SidebarDragOverlay";
@@ -356,6 +357,12 @@ export function RepositoryEnvironmentList({
             onRemoteReorder={(row, overId) => reorder(row.machine, row.project, row.id, overId)}
           />
         ) : null}
+        <PendingEnvironmentRows
+          targets={entry.members.map((member) => ({
+            nodeId: member.machine.backendId,
+            projectId: member.project.ref.projectId,
+          }))}
+        />
       </SortableProjectFolder>
     );
   };

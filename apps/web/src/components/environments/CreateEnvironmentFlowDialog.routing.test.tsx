@@ -490,6 +490,10 @@ for (const warningShown of [false, true]) {
     leaf.respond("get_container_github_credential_status", () => status.promise);
     open(commandId, commandProject);
     await screen.findByRole("dialog");
+    // A plain create no longer waits for the check (ui-performance 2006,
+    // FB-6); a Pipeline build still does.
+    fireEvent.click(screen.getByRole("button", { name: "Pipeline" }));
+    fireEvent.change(screen.getByLabelText(/Feature name/), { target: { value: "Search" } });
     await pick("Studio");
     await screen.findByText("Isolated Docker environment on Studio");
     expect(createButton().disabled).toBe(false);
@@ -507,7 +511,7 @@ for (const warningShown of [false, true]) {
     });
     await targetIs("This machine");
     expect(screen.queryByRole("alertdialog") === null).toBe(true);
-    expect(leaf.calls("create_environment")).toHaveLength(0);
+    expect(leaf.calls("create_feature_build")).toHaveLength(0);
     expect(createButton().disabled).toBe(false);
   });
 }
@@ -854,8 +858,9 @@ for (const editOnLeaf of [false, true]) {
     }
     await act(async () => snapshot.resolve(catalog));
     fireEvent.click(createButton());
-    await waitFor(() => expect(leaf.calls("update_environment_agent_settings")).toHaveLength(1));
-    const args = leaf.calls("update_environment_agent_settings")[0]!.args;
+    // The launch goes with the create (ui-performance 2006, FB-6).
+    await waitFor(() => expect(leaf.calls("create_environment")).toHaveLength(1));
+    const args = leaf.calls("create_environment")[0]!.args;
     if (editOnLeaf) {
       expect(args.agentSettings).toMatchObject({ defaultAgent: "codex" });
       expect(args.initialAgentModel).not.toBe("provider/shared");
@@ -933,8 +938,6 @@ test("preserves edited ports and each host's worktree location while applying ta
   await waitFor(() => expect(leaf.calls("update_environment_agent_settings")).toHaveLength(1));
   expect(leaf.calls("create_environment")[0]!.args).toMatchObject({
     worktreeBaseDir: "/leaf/worktrees",
-  });
-  expect(leaf.calls("update_environment_agent_settings")[0]!.args).toMatchObject({
     agentSettings: { platforms: { codex: { mode: "terminal" } } },
   });
 });

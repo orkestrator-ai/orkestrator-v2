@@ -61,6 +61,10 @@ import {
 import { writeText } from "@/lib/native/clipboard";
 import { isUnreadFinishReason } from "@/lib/unread-result-view";
 import { useSidebarActionStore } from "@/stores/sidebarActionStore";
+import {
+  dismissEnvironmentCreateNotice,
+  useEnvironmentCreateStore,
+} from "@/stores/environmentCreateStore";
 import { cn } from "@/lib/utils";
 import { useSelectOnPress } from "@/lib/select-on-press";
 import type { FreshnessNotice } from "@/lib/view-freshness";
@@ -530,6 +534,8 @@ export function EnvironmentRow({
     state.pending.has(multiSelect?.id ?? facts.environmentId),
   );
   const model = environmentRowModel({ ...facts, busy: facts.busy || pending });
+  // A warning from this window's create, e.g. no GitHub access (ui-performance 2006, FB-6).
+  const createNotice = useEnvironmentCreateStore((state) => state.notices.get(facts.environmentId));
   const [deleteOpen, setDeleteOpenState] = useState(false);
   const setDeleteOpen = (open: boolean) => {
     setDeleteOpenState(open);
@@ -787,6 +793,15 @@ export function EnvironmentRow({
                 {facts.deleting && facts.deletingSince && (
                   <SlowDeleteNotice since={facts.deletingSince} step={facts.deletingStep} />
                 )}
+                {createNotice && (
+                  <span
+                    data-testid="environment-create-notice"
+                    className="truncate text-[11px] font-normal leading-4 text-amber-600 dark:text-amber-400"
+                    title={createNotice.description}
+                  >
+                    {createNotice.title}
+                  </span>
+                )}
               </span>
               {!countsAfterRetry && changeBadge}
             </div>
@@ -798,6 +813,16 @@ export function EnvironmentRow({
                 aria-describedby={nameId}
               >
                 Retry
+              </button>
+            )}
+            {createNotice && (
+              <button
+                type="button"
+                onClick={() => dismissEnvironmentCreateNotice(facts.environmentId)}
+                className="shrink-0 rounded px-1.5 text-[11px] leading-5 text-muted-foreground transition-colors hover:bg-zinc-700/60 hover:text-foreground focus-hairline"
+                aria-label={`Dismiss: ${createNotice.title}`}
+              >
+                Dismiss
               </button>
             )}
             {countsAfterRetry && changeBadge}

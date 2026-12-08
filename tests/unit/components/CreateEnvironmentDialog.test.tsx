@@ -711,6 +711,50 @@ describe("resolveAgentDefaults", () => {
     expect((screen.getByLabelText(/Initial prompt/i) as HTMLTextAreaElement).value).toBe("");
   });
 
+  for (const succeeded of [true, false]) {
+    test(`a background create ${succeeded ? "clears" : "keeps"} the prompt draft when it ${succeeded ? "succeeds" : "fails"} (ui-performance 2006, FB-6)`, async () => {
+      const projectId = `draft-background-${succeeded}`;
+      let settle!: (created: boolean) => void;
+      const settled = new Promise<boolean>((resolve) => {
+        settle = resolve;
+      });
+      const onOpenChange = mock((_open: boolean) => {});
+      const props = {
+        onOpenChange,
+        onCreate: mock(async () => ({ settled })),
+        projectId,
+      };
+      const first = renderInAppCommandScope(<CreateEnvironmentDialog open={true} {...props} />);
+      fireEvent.change(screen.getByLabelText(/Initial prompt/i), {
+        target: { value: "Build the report" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
+      // The form closes before the create has answered.
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      first.unmount();
+
+      // Still in flight: the draft is the user's until the create succeeds.
+      const second = renderInAppCommandScope(<CreateEnvironmentDialog open={true} {...props} />);
+      await waitFor(() =>
+        expect((screen.getByLabelText(/Initial prompt/i) as HTMLTextAreaElement).value).toBe(
+          "Build the report",
+        ),
+      );
+      second.unmount();
+
+      await act(async () => {
+        settle(succeeded);
+        await settled;
+      });
+      renderInAppCommandScope(<CreateEnvironmentDialog open={true} {...props} />);
+      await waitFor(() =>
+        expect((screen.getByLabelText(/Initial prompt/i) as HTMLTextAreaElement).value).toBe(
+          succeeded ? "" : "Build the report",
+        ),
+      );
+    });
+  }
+
   test("submits the selected restricted network mode", async () => {
     const onCreate = mock(async () => {});
     renderInAppCommandScope(

@@ -348,42 +348,52 @@ describe("macOS permission probing", () => {
       required: true,
     };
 
-    test("hands over a recent walk that found everything granted, and never walks for it", async () => {
-      let now = 1_000;
-      const probe = mock(async () => ({ supported: true, missing: [] }));
-      const source = createMacOsPermissionSource({ probe, applies: true, now: () => now });
-      expect(source.handoff()).toBeNull();
-      await source.probe();
-      expect(source.handoff()).toEqual({ supported: true, missing: [] });
-      expect(source.handoff()).toEqual({ supported: true, missing: [] });
-      expect(probe).toHaveBeenCalledTimes(1);
-      now += MACOS_PERMISSION_HANDOFF_MAX_AGE_MS + 1;
-      expect(source.handoff()).toBeNull();
+    test("hands the launch grant to one renderer and later windows walk again", async () => {
+      const probe = mock()
+        .mockResolvedValueOnce({ supported: true, missing: [] })
+        .mockResolvedValueOnce({ supported: true, missing: [documents] });
+      const source = createMacOsPermissionSource({ probe, applies: true });
+      expect(source.takeLaunchHandoff()).toBeNull();
+      await source.probeForLaunch();
+      expect(source.takeLaunchHandoff()).toEqual({ supported: true, missing: [] });
+      expect(source.takeLaunchHandoff()).toBeNull();
+      expect(await source.probe()).toEqual({ supported: true, missing: [documents] });
+      expect(probe).toHaveBeenCalledTimes(2);
     });
 
-    test("never hands over a missing permission, an error or a failed walk", async () => {
+    test("expires an unused launch result", async () => {
+      let now = 1_000;
+      const source = createMacOsPermissionSource({
+        probe: async () => ({ supported: true, missing: [] }),
+        applies: true,
+        now: () => now,
+      });
+      await source.probeForLaunch();
+      now += MACOS_PERMISSION_HANDOFF_MAX_AGE_MS + 1;
+      expect(source.takeLaunchHandoff()).toBeNull();
+    });
+
+    test("never hands over a missing permission, an error or a later renderer walk", async () => {
       const probe = mock()
-        .mockImplementationOnce(async () => ({ supported: true, missing: [documents] }))
-        .mockImplementationOnce(async () => ({ supported: true, missing: [], error: "boom" }))
-        .mockImplementationOnce(async () => ({ supported: true, missing: [] }))
-        .mockImplementationOnce(async () => {
-          throw new Error("walk failed");
-        });
+        .mockResolvedValueOnce({ supported: true, missing: [documents] })
+        .mockResolvedValueOnce({ supported: true, missing: [], error: "boom" })
+        .mockRejectedValueOnce(new Error("walk failed"))
+        .mockResolvedValueOnce({ supported: true, missing: [] });
       const source = createMacOsPermissionSource({ probe, applies: true });
+      await source.probeForLaunch();
+      expect(source.takeLaunchHandoff()).toBeNull();
+      await source.probeForLaunch();
+      expect(source.takeLaunchHandoff()).toBeNull();
+      await expect(source.probeForLaunch()).rejects.toThrow("walk failed");
+      expect(source.takeLaunchHandoff()).toBeNull();
       await source.probe();
-      expect(source.handoff()).toBeNull();
-      await source.probe();
-      expect(source.handoff()).toBeNull();
-      await source.probe();
-      expect(source.handoff()).toEqual({ supported: true, missing: [] });
-      await expect(source.probe()).rejects.toThrow("walk failed");
-      expect(source.handoff()).toBeNull();
+      expect(source.takeLaunchHandoff()).toBeNull();
     });
 
     test("answers 'does not apply' where the gate does not apply, without a walk", () => {
       const probe = mock(async () => ({ supported: false, missing: [] }));
       const source = createMacOsPermissionSource({ probe, applies: false });
-      expect(source.handoff()).toEqual({ supported: false, missing: [] });
+      expect(source.takeLaunchHandoff()).toEqual({ supported: false, missing: [] });
       expect(probe).not.toHaveBeenCalled();
     });
   });

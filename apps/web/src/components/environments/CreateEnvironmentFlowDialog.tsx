@@ -35,6 +35,8 @@ import {
   DockerAvailabilityProvider,
   useDockerAvailability,
   useDockerAvailabilityReady,
+  useDockerCheckFailed,
+  useDockerNotReadyState,
 } from "@/contexts/DockerAvailabilityContext";
 import { useCreateEnvironmentTarget } from "./useCreateEnvironmentTarget";
 import { useEnvironmentActions } from "@/hooks";
@@ -42,7 +44,11 @@ import { useLocalEnvironmentAvailable } from "@/hooks/useLocalEnvironmentAvailab
 import { createLogger, formatLogError } from "@/lib/logger";
 import { startEnvironmentInBackground } from "./start-environment-in-background";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
-import { dockerContextNotReadyState, warnDockerNotReady } from "@/lib/docker-readiness";
+import {
+  useStartupActionsAllowed,
+  warnStartupActionsBlocked,
+} from "@/contexts/StartupStatusContext";
+import { dockerReadinessHint, warnDockerNotReady } from "@/lib/docker-readiness";
 import {
   NodeScopeProvider,
   useScopesWithCommandFallback,
@@ -168,6 +174,7 @@ export function CreateEnvironmentFlowDialog({
   const { windowScope, scope: origin } = useScopesWithCommandFallback();
   const originDockerAvailable = useDockerAvailability();
   const originDockerReady = useDockerAvailabilityReady();
+  const originDockerCheckFailed = useDockerCheckFailed();
   const machines = useCreateEnvironmentMachines(open ? projectId : null);
   const { target, originAvailable, dockerAvailable, selectedKey, switchingTo, select } =
     useCreateEnvironmentTarget({
@@ -186,6 +193,7 @@ export function CreateEnvironmentFlowDialog({
         <DockerAvailabilityProvider
           available={target ? dockerAvailable : originAvailable && originDockerAvailable}
           ready={target ? true : originDockerReady}
+          checkFailed={!target && originDockerCheckFailed}
         >
           <CreateEnvironmentFlow
             open={open}
@@ -246,15 +254,16 @@ function CreateEnvironmentFlow({
     listenForRenameEvents: false,
   });
   const dockerAvailable = useDockerAvailability();
-  const dockerReady = useDockerAvailabilityReady();
+  const dockerState = useDockerNotReadyState();
+  const startupActionsAllowed = useStartupActionsAllowed();
   const [isCreating, setIsCreating] = useState(false);
   // What the busy button is doing, so a slow step reads as a named step.
   const [createStage, setCreateStage] = useState<string | null>(null);
   const [pendingCredentialWarning, setPendingCredentialWarning] =
     useState<PendingGitHubCredentialWarning | null>(null);
   const mountedRef = useRef(true);
-  const dockerAvailableRef = useRef(dockerAvailable);
-  const dockerReadyRef = useRef(dockerReady);
+  const dockerStateRef = useRef(dockerState);
+  const startupActionsAllowedRef = useRef(startupActionsAllowed);
   const currentCredentialTarget = useRef<CredentialTarget | null>(null);
   const activePreflightRef = useRef<PendingGitHubCredentialPreflight | null>(null);
   const pendingCredentialWarningRef = useRef<PendingGitHubCredentialWarning | null>(null);
@@ -268,10 +277,10 @@ function CreateEnvironmentFlow({
   const localEnvironmentAvailableRef = useRef(localEnvironmentAvailable);
   // Read after the credential preflight's await, so they track the latest commit.
   useLayoutEffect(() => {
-    dockerAvailableRef.current = dockerAvailable;
-    dockerReadyRef.current = dockerReady;
+    dockerStateRef.current = dockerState;
+    startupActionsAllowedRef.current = startupActionsAllowed;
     localEnvironmentAvailableRef.current = localEnvironmentAvailable;
-  }, [dockerAvailable, dockerReady, localEnvironmentAvailable]);
+  }, [dockerState, startupActionsAllowed, localEnvironmentAvailable]);
   const projectName = providedProjectName ?? storedProjectName;
   const setProjectCollapsed = useUIStore((state) => state.setProjectCollapsed);
   const selectProjectAndEnvironment = useUIStore((state) => state.selectProjectAndEnvironment);
@@ -307,12 +316,13 @@ function CreateEnvironmentFlow({
   }, [settleCredentialWarning]);
 
   const canCreateEnvironment = useCallback((environmentType: EnvironmentType): boolean => {
-    const dockerState =
-      environmentType === "containerized"
-        ? dockerContextNotReadyState(dockerAvailableRef.current, dockerReadyRef.current)
-        : null;
+    const dockerState = environmentType === "containerized" ? dockerStateRef.current : null;
     if (dockerState) {
       warnDockerNotReady(dockerState, "Choose a local worktree environment or start Docker.");
+      return false;
+    }
+    if (environmentType === "local" && !startupActionsAllowedRef.current) {
+      warnStartupActionsBlocked();
       return false;
     }
     if (environmentType === "local" && !localEnvironmentAvailableRef.current) {
@@ -679,9 +689,10 @@ function CreateEnvironmentFlow({
               type="button"
               onClick={() => void createWithoutGitHubCredential()}
               disabled={isCreating || !dockerAvailable}
-              title={
-                !dockerAvailable ? "Start Docker to create a container environment" : undefined
-              }
+              title={dockerReadinessHint(
+                dockerState,
+                "Start Docker to create a container environment",
+              )}
             >
               {isCreating ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
               Create anyway

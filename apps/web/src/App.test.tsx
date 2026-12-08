@@ -2096,7 +2096,7 @@ describe("App Docker availability", () => {
     }
   });
 
-  test("ignores a stale permission probe once a newer check has started", async () => {
+  test("allows navigation while a permission probe is pending and ignores it after unmount", async () => {
     const originalOrkestrator = window.orkestrator;
     let releaseFirst: (() => void) | undefined;
     const firstStatus = new Promise<void>((resolve) => {
@@ -2128,10 +2128,17 @@ describe("App Docker availability", () => {
 
     try {
       resetStores({ environments: [], selectedProjectId: null, selectedEnvironmentId: null });
-      render(<App />);
+      const view = render(<App />);
 
-      expect(await screen.findByText("Checking macOS file access...")).toBeTruthy();
-      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+      expect(screen.getByTestId("app-shell")).toBeTruthy();
+      expect(screen.getByTestId("app-shell").getAttribute("data-startup-status")).toBe(
+        "Checking macOS file access…",
+      );
+      expect(screen.queryByRole("heading", { name: "macOS file access" }) === null).toBe(true);
+      await waitFor(() => expect(getMacOsStatus).toHaveBeenCalledTimes(1));
+      expect(mockCheckDocker).not.toHaveBeenCalled();
+      view.unmount();
+      render(<App />);
       await waitFor(() => expect(mockCheckDocker).toHaveBeenCalledTimes(1));
       releaseFirst?.();
       await act(async () => {
@@ -2419,6 +2426,13 @@ describe("App Docker availability", () => {
       expect(screen.getByText(/could not check Docker availability/i)).toBeTruthy();
       expect(screen.getByTestId("app-shell").getAttribute("data-docker-ready")).toBe("true");
       expect(screen.getByTestId("app-shell").getAttribute("data-docker-available")).toBe("false");
+
+      act(() => screen.getByTestId("start-env-unknown").click());
+      expect(mockStartEnvironment).not.toHaveBeenCalled();
+      expect(mockToastWarning).toHaveBeenCalledWith(
+        "Could not check Docker availability",
+        expect.objectContaining({ description: expect.stringContaining("Check Docker again") }),
+      );
 
       act(() => screen.getByRole("button", { name: "Check Docker again" }).click());
       await waitFor(() => {
@@ -4544,6 +4558,39 @@ describe("App startup surface (UI-performance 2002)", () => {
     });
     await waitFor(() => expect(getMacOsStatus).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(mockCheckDocker).toHaveBeenCalledTimes(1));
+  });
+
+  test("keeps the primed remote connection when its live refresh fails", async () => {
+    const remote = {
+      ...localList,
+      activeConnectionId: "remote-1",
+      connections: [
+        {
+          id: "remote-1",
+          name: "gateway-host",
+          address: "https://gateway.example",
+          kind: "remote" as const,
+          active: true,
+          requiresToken: false,
+        },
+      ],
+    };
+    const refresh = Promise.withResolvers<typeof remote>();
+    const list = mock()
+      .mockResolvedValueOnce(remote)
+      .mockImplementation(() => refresh.promise);
+    const getMacOsStatus = mock(async () => ({ supported: true, missing: [] }));
+    mockCheckDocker.mockImplementation(() => new Promise<DockerAvailability>(() => undefined));
+    window.orkestrator = desktopApi({
+      connections: { list },
+      permissions: { getMacOsStatus },
+    });
+    await primeStartupHandoff();
+    resetStores({ environments: [], selectedProjectId: null, selectedEnvironmentId: null });
+    render(<App />);
+    await act(async () => refresh.reject(new Error("connection catalogue unavailable")));
+    expect(startupStatus()).toBe("Connecting to gateway-host…");
+    expect(getMacOsStatus).not.toHaveBeenCalled();
   });
 
   test("a remote window connects behind a title-bar status, not an overlay", async () => {

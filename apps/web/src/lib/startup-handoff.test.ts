@@ -35,6 +35,25 @@ describe("startup hand-off", () => {
     expect(startupMacOsPermissions()).toBeNull();
   });
 
+  test("discards IPC replies that arrive after the first mount clears its seed", async () => {
+    const connections = Promise.withResolvers<typeof list>();
+    const grant = { supported: true, missing: [] };
+    const permissions = Promise.withResolvers<typeof grant>();
+    const prime = primeStartupHandoff(
+      source({
+        connections: { list: () => connections.promise },
+        permissions: { getMacOsHandoff: () => permissions.promise },
+      }),
+    );
+    // The renderer has committed after its budget elapsed.
+    clearStartupHandoff();
+    connections.resolve(list);
+    permissions.resolve(grant);
+    await prime;
+    expect(startupConnectionList()).toBeNull();
+    expect(startupMacOsPermissions()).toBeNull();
+  });
+
   test("a missing permission or a probe error is never taken: the renderer walks", async () => {
     await primeStartupHandoff(
       source({

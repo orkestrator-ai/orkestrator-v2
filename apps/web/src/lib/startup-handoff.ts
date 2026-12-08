@@ -23,6 +23,8 @@ type HandoffSource = Pick<Window, "orkestrator">;
 
 /** Reads both; resolves when both have settled. Never rejects. */
 export async function primeStartupHandoff(target: HandoffSource = window): Promise<void> {
+  const launch: StartupHandoff = { connections: null, macOsPermissions: null };
+  handoff = launch;
   const api = target.orkestrator;
   const connections = api?.connections;
   const permissions = api?.permissions;
@@ -30,7 +32,7 @@ export async function primeStartupHandoff(target: HandoffSource = window): Promi
     typeof connections?.list === "function"
       ? connections.list().then(
           (list) => {
-            handoff = { ...handoff, connections: list };
+            launch.connections = list;
           },
           () => undefined,
         )
@@ -39,7 +41,7 @@ export async function primeStartupHandoff(target: HandoffSource = window): Promi
       ? permissions.getMacOsHandoff().then(
           (status) => {
             if (status && !status.error && status.missing.length === 0) {
-              handoff = { ...handoff, macOsPermissions: status };
+              launch.macOsPermissions = status;
             }
           },
           // An older main has no such route: the renderer walks, as before.

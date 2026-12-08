@@ -45,3 +45,48 @@ test("the first render waits for the primed snapshot and the startup hand-off", 
     prime.mockRestore();
   }
 });
+
+test("a connection reply after the first-render deadline is discarded", async () => {
+  const list = { activeConnectionId: "local", localAvailable: true, connections: [] };
+  const connections = Promise.withResolvers<typeof list>();
+  const priorApi = window.orkestrator;
+  window.orkestrator = {
+    connections: { list: () => connections.promise },
+  } as unknown as NonNullable<Window["orkestrator"]>;
+  const prime = spyOn(snapshots, "primeCommandScopeSnapshot").mockResolvedValue();
+  const render = spyOn(root, "renderReactRoot").mockImplementation(handoff.clearStartupHandoff);
+  const startApp = startup.startApp;
+  let expire!: () => void;
+  const start = spyOn(startup, "startApp").mockImplementation((options) =>
+    startApp({
+      ...options,
+      hydrate: async () => {},
+      seed: async () => {},
+      timer: {
+        set: (callback, ms) => {
+          if (ms === 300) expire = callback;
+          return undefined;
+        },
+        clear: () => {},
+      },
+    }),
+  );
+  try {
+    const ready = startRenderer();
+    expect(render).not.toHaveBeenCalled();
+    expect(expire).toBeDefined();
+    expire();
+    await ready;
+    expect(render).toHaveBeenCalledTimes(1);
+    connections.resolve(list);
+    await start.mock.calls[0]![0].ready;
+    expect(handoff.startupConnectionList()).toBeNull();
+  } finally {
+    connections.resolve(list);
+    handoff.clearStartupHandoff();
+    window.orkestrator = priorApi;
+    start.mockRestore();
+    render.mockRestore();
+    prime.mockRestore();
+  }
+});

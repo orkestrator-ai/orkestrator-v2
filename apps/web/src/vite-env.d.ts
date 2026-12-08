@@ -156,7 +156,7 @@ interface Window {
       getMacOsStatus(): Promise<
         import("@orkestrator/protocol/macos-permissions").MacOsPermissionsStatus
       >;
-      /** Main's recent walk when it found everything granted, else `null`; never walks. */
+      /** The initial Local workspace's launch grant, consumed once. This call never walks. */
       getMacOsHandoff?(): Promise<
         import("@orkestrator/protocol/macos-permissions").MacOsPermissionsStatus | null
       >;

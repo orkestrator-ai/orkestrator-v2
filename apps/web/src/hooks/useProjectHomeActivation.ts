@@ -13,7 +13,7 @@ const CLEANUP_IN_PROGRESS_MESSAGE =
   "Project home cleanup is in progress. Retry after cleanup finishes.";
 
 /** Keep toolbar targeting on Home while board panels can obscure its panes. */
-export function useProjectHomeActivation() {
+export function useProjectHomeActivation(startAllowed = true) {
   const selectedProjectId = useUIStore((state) => state.selectedProjectId);
   const selectionRevision = useUIStore((state) => state.projectSelectionRevision);
   const selectedEnvironmentId = useUIStore((state) => state.selectedEnvironmentId);
@@ -104,7 +104,7 @@ export function useProjectHomeActivation() {
       uiApi.getState().selectEnvironment(known.id);
       return;
     }
-    if (reconciled.current === key) return;
+    if (!startAllowed || reconciled.current === key) return;
     let cancelled = false;
     void ensureProjectHomeInStore(selectedProjectId, scope)
       .then((home) => {
@@ -157,6 +157,7 @@ export function useProjectHomeActivation() {
     key,
     retry,
     scope,
+    startAllowed,
   ]);
 
   return { error: failure?.key === key ? failure.message : null, retry };

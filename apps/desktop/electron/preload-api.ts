@@ -612,7 +612,7 @@ export function createOrkestratorElectronApi(rawIpcRenderer: IpcRendererLike) {
       getMacOsStatus(): Promise<MacOsPermissionsStatus> {
         return ipcRenderer.invoke("orkestrator:permissions:macos-status");
       },
-      /** Main's recent walk when it found everything granted, else `null`; never walks. */
+      /** The initial Local workspace's launch grant, consumed once. This call never walks. */
       getMacOsHandoff(): Promise<MacOsPermissionsStatus | null> {
         return ipcRenderer.invoke("orkestrator:permissions:macos-handoff");
       },

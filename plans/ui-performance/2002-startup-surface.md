@@ -37,7 +37,8 @@ blocks the window only when the user has a decision to make.
 ## Work
 
 - [x] Re-open each cited site on the current tree and record drift in Notes.
-- [x] **Baseline.** With `apps/desktop/scripts/measure-launch.ts` on a throwaway `dev:test` profile, record first window shown, first React render, and the moment the sidebar becomes clickable (the last overlay gone), five warm and five cold.
+- [x] **Baseline.** With `apps/desktop/scripts/measure-launch.ts` on a throwaway `dev:test` profile, record first window shown and first React render over five warm and five cold launches.
+- [ ] Record a verified sidebar click on the original desktop baseline. The saved browser baseline used hit-testing.
 - [x] **LA-1, permissions.** Hand the main process's probe result to the renderer so that, when every permission is granted, the renderer does not repeat the walk before starting its other checks. Keep "Check again".
 - [x] **LA-1, Docker.** Replace the "Checking Docker availability…" overlay with a small status in the title bar or sidebar footer. Keep the Docker-not-available dialog for a `false` answer.
 - [x] **LA-1, unknown state.** Make every action that needs Docker treat `null` (not yet known) as "not yet", with a short message, as it already treats `false`: starting a container (`WorkspaceContent.tsx:205`), creating a container environment, and anything else found by searching for `dockerAvailable`.
@@ -127,31 +128,21 @@ an empty `#root`.
 
 **What changed.**
 
-- *Permissions.* `createMacOsPermissionSource` (`electron/macos-permissions.ts`)
-  wraps the serialized probe and keeps its latest result. A new read-only
-  channel, `orkestrator:permissions:macos-handoff`, returns that result only
-  when the walk succeeded with nothing missing and is under ten minutes old
-  (`null` otherwise; `{supported: false}` off macOS and in agent-test
-  profiles). The renderer reads it during startup (`lib/startup-handoff.ts`,
-  alongside the connection list) and, when every permission is granted, starts
-  without its own walk. A missing permission, an error or no hand-off still
-  walks and still blocks behind the existing panel. "Check again" still
-  re-probes.
-- *Docker, CLI, remote.* The three full-window overlays are gone. A
-  `TitleBarStartupStatus` (`role="status"`) shows "Starting…", "Checking
-  Docker…", "Connecting to <machine>…" or "Checking CLI tools…" beside the
-  usage meters (and in the phone header). The Docker-not-available dialog,
-  the CLI onboarding and the permission panel are unchanged.
-- *Unknown Docker state.* `lib/docker-readiness.ts` gives every Docker action
-  one rule: `null` is "not yet" with the toast "Docker is still being checked"
-  ("Try again in a moment, once Docker has answered."), `false` keeps the
-  existing "not running" message. Applied to starting a container from the
-  overlay (`WorkspaceContent`), forking an environment from the sidebar
-  (`HierarchicalSidebar`) and creating a container environment
-  (`CreateEnvironmentFlowDialog`). A search for `dockerAvailable` found one
-  more reader: `useEnvironmentDisplayActivity` showed a running container as
-  stopped while Docker was unknown; it now does so only once Docker is known
-  to be down. `isContainerRunning` is still not gated on Docker.
+- *Permissions.* `createMacOsPermissionSource` wraps the serialized probe.
+  The first Local workspace can take the launch walk's fully granted result
+  once, within ten minutes. Later Local windows and "Check again" run a fresh
+  walk. Progress appears in the title bar and permission-dependent host actions
+  wait until it resolves. A missing permission or probe error opens the
+  existing decision panel.
+- *Startup checks.* `TitleBarStartupStatus` (`role="status"`) names connection,
+  macOS file access, Docker and CLI progress beside the usage meters and in the
+  phone header. The Docker-not-available dialog and CLI onboarding still handle
+  decisions.
+- *Docker status.* Container starts, creates, forks and builds use the shared
+  readiness messages for a pending check, failed check or confirmed outage.
+  Create and build defaults preserve the container selection while waiting.
+  The preview's environment-start action uses the Docker state of its own node.
+  Running containers keep their recorded state until Docker is known to be down.
 - *Static frame.* `index.html` carries a title bar, sidebar column and main
   area in inline CSS (mobile-first, with a `min-width: 768px` query, so the
   minified CSS contains no "<"), using the app's colours and the
@@ -178,15 +169,30 @@ launch):
 | cold | before | 966 | 2051 | 2142 | 4073 |
 | cold | after | 410 | 1127 | 1188 | 2439 |
 
-`measure-launch.ts` has no "sidebar clickable" stage. After the change the
-sidebar is clickable at the mounted frame (no overlay is left); before, it
-waited for the Docker overlay, which the browser figures below measure. The
-before and after desktop runs are not a clean comparison: the host's load
+`measure-launch.ts` records workspace mount. The desktop figures in this
+table are mount timings. The browser figures below used hit-testing to measure
+when the sidebar would accept a click. The host's load
 average was about 25 during the before runs and about 15 during the after
 runs, and the backend's own start (which this item does not touch) was also
 faster. The figure this item owns is loaded→mounted, which fell from about
 1940 ms to about 1250 ms in both modes; one before-warm run (3423/8958) was an
 outlier and is excluded by the median.
+
+**Desktop sidebar interaction after review fixes.** On the credential-free
+`startup-review-2002-dc8f4b` fixture profile, Playwright attached to the real
+headless Electron renderer over loopback. It clicked the sidebar's **Add
+project** button on each launch and waited for the menu or dialog to appear.
+Where startup decision dialogs were present, the run dismissed them first.
+The cold runs reset profile storage and kept the installed toolchain.
+
+| Mode | Verified sidebar opens | Median from workspace navigation | Range |
+| --- | ---: | ---: | ---: |
+| warm | 5 | 2051 ms | 1971–2526 ms |
+| cold | 5 | 2235 ms | 1940–3320 ms |
+
+The measurements include test-driver and decision-dismissal time. The original
+desktop baseline has mount timings only, so there is no comparable desktop
+click timing from before the startup-surface change.
 
 Browser client (profile `ui-perf-2002-browser`, Playwright Chromium at
 1440×900, ms since navigation, medians of five; "sidebar clickable" is when

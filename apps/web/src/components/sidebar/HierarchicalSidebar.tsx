@@ -124,7 +124,12 @@ import { LazyDialogLoadingFallback, LazyLoadBoundary } from "@/components/LazyLo
 import {
   useDockerAvailability,
   useDockerAvailabilityReady,
+  useDockerCheckFailed,
 } from "@/contexts/DockerAvailabilityContext";
+import {
+  useStartupActionsAllowed,
+  warnStartupActionsBlocked,
+} from "@/contexts/StartupStatusContext";
 import { dockerContextNotReadyState, warnDockerNotReady } from "@/lib/docker-readiness";
 import {
   buildProjectTree,
@@ -216,6 +221,7 @@ export async function forkSidebarEnvironment(
     dockerAvailable: boolean;
     /** False until Docker's first answer; a refusal then says "not yet". */
     dockerReady?: boolean;
+    dockerCheckFailed?: boolean;
     projectsById: Map<string, Pick<Project, "localPath">>;
     forkEnvironment: (
       environmentId: string,
@@ -234,7 +240,11 @@ export async function forkSidebarEnvironment(
   if (!source) return;
   const dockerState =
     environmentType === "containerized"
-      ? dockerContextNotReadyState(options.dockerAvailable, options.dockerReady ?? true)
+      ? dockerContextNotReadyState(
+          options.dockerAvailable,
+          options.dockerReady ?? true,
+          options.dockerCheckFailed,
+        )
       : null;
   if (dockerState) {
     warnDockerNotReady(dockerState, "Start Docker before forking a container environment.");
@@ -316,6 +326,8 @@ export async function deleteProjectAndEnvironments(
 export function HierarchicalSidebar() {
   const dockerAvailable = useDockerAvailability();
   const dockerReady = useDockerAvailabilityReady();
+  const dockerCheckFailed = useDockerCheckFailed();
+  const startupActionsAllowed = useStartupActionsAllowed();
   // Poll git diff stats for all environments
   useEnvironmentDiffStats();
   const [showAddProjectDialog, setShowAddProjectDialog] = useState(false);
@@ -785,7 +797,7 @@ export function HierarchicalSidebar() {
         // The phone drawer closes even when this is the environment already shown.
         noteDrawerNavigation();
         // Auto-start local environments on selection so a terminal can open
-        if (startsOnSelection(environment)) {
+        if (startupActionsAllowed && startsOnSelection(environment)) {
           log.info("auto-start.started", {
             environmentId: environment.id,
             status: environment.status,
@@ -804,7 +816,13 @@ export function HierarchicalSidebar() {
         // phase from the persisted environment snapshot.
       }
     },
-    [isMobile, clearMultiSelection, selectProjectAndEnvironment, startEnvironment],
+    [
+      isMobile,
+      clearMultiSelection,
+      selectProjectAndEnvironment,
+      startEnvironment,
+      startupActionsAllowed,
+    ],
   );
 
   const revealProject = useCallback(
@@ -877,20 +895,28 @@ export function HierarchicalSidebar() {
   const selectionSpansMachines = selection.selected.some((entry) => entry.remote);
 
   const handleForkEnvironment = useCallback(
-    (environmentId: string, environmentType: EnvironmentType) =>
-      forkSidebarEnvironment(environmentId, environmentType, {
+    async (environmentId: string, environmentType: EnvironmentType) => {
+      if (environmentType === "local" && !startupActionsAllowed) {
+        warnStartupActionsBlocked();
+        return;
+      }
+      return forkSidebarEnvironment(environmentId, environmentType, {
         allEnvironments: environmentsRef.current,
         dockerAvailable,
         dockerReady,
+        dockerCheckFailed,
         projectsById,
         forkEnvironment,
         setProjectCollapsed,
         selectProjectAndEnvironment,
         startEnvironment,
-      }),
+      });
+    },
     [
+      startupActionsAllowed,
       dockerAvailable,
       dockerReady,
+      dockerCheckFailed,
       forkEnvironment,
       projectsById,
       selectProjectAndEnvironment,

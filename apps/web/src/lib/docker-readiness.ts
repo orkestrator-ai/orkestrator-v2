@@ -1,30 +1,32 @@
 import { toast } from "sonner";
 
-/**
- * Why a container action cannot run yet. `pending` is Docker's first answer
- * still out (UI-performance item 2002, LA-1): the window no longer waits
- * behind an overlay for it, so every action that needs the daemon refuses
- * with this "not yet" notice, as it refuses with `unavailable` once Docker is
- * known to be down.
- */
-export type DockerNotReadyState = "pending" | "unavailable";
+export type DockerNotReadyState = "pending" | "unavailable" | "check-failed";
 
-/** The daemon state an action sees: `true`, `false`, or `null` (not known yet). */
-export function dockerNotReadyState(available: boolean | null): DockerNotReadyState | null {
+export function dockerNotReadyState(
+  available: boolean | null,
+  checkFailed = false,
+): DockerNotReadyState | null {
   if (available === true) return null;
-  return available === null ? "pending" : "unavailable";
+  if (available === false) return "unavailable";
+  return checkFailed ? "check-failed" : "pending";
 }
 
-/** The same, from the window's Docker context (`available`, `ready`). */
 export function dockerContextNotReadyState(
   available: boolean,
   ready: boolean,
+  checkFailed = false,
 ): DockerNotReadyState | null {
-  if (available) return null;
-  return ready ? "unavailable" : "pending";
+  return dockerNotReadyState(available ? true : ready && !checkFailed ? false : null, checkFailed);
 }
 
 export const DOCKER_PENDING_TITLE = "Docker is still being checked";
+export const DOCKER_CHECK_FAILED_TITLE = "Could not check Docker availability";
+
+export function dockerReadinessHint(state: DockerNotReadyState | null, unavailable: string) {
+  if (state === "pending") return DOCKER_PENDING_TITLE;
+  if (state === "check-failed") return DOCKER_CHECK_FAILED_TITLE;
+  return state === "unavailable" ? unavailable : undefined;
+}
 
 /**
  * Shows the refusal. `unavailableDescription` is the action's own advice for
@@ -37,6 +39,12 @@ export function warnDockerNotReady(
   if (state === "pending") {
     toast.warning(DOCKER_PENDING_TITLE, {
       description: "Try again in a moment, once Docker has answered.",
+    });
+    return;
+  }
+  if (state === "check-failed") {
+    toast.warning(DOCKER_CHECK_FAILED_TITLE, {
+      description: "Check Docker again, then retry this action.",
     });
     return;
   }

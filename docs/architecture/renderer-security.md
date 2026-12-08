@@ -60,11 +60,12 @@ What to keep in mind when changing it:
   already allows inline styles (`style-src 'unsafe-inline'`) and nothing in
   the frame is script, so the policy is unchanged. React's first commit
   clears `#root`; the desktop failure screen replaces the frame.
-- **Main hands the window its launch permission walk.** When main's macOS
-  file-access probe found every permission granted (within ten minutes), the
-  read-only `orkestrator:permissions:macos-handoff` route returns it, and the
-  window skips its own walk; anything else answers `null` and the window
-  walks, as "Check again" always does (`createMacOsPermissionSource`).
+- **Main hands its launch permission result to the first Local workspace.**
+  When the launch probe found every macOS permission granted within ten minutes,
+  the read-only `orkestrator:permissions:macos-handoff` route gives that result
+  to the startup workspace once. Later Local windows and "Check again" run a fresh
+  walk. Any missing permission or probe error requires a fresh walk
+  (`createMacOsPermissionSource`).
 - **Only `index.html` and the two frame documents get a policy.** Worker
   scripts have none, so the highlighter's Oniguruma WebAssembly needs no
   `'wasm-unsafe-eval'` in the document's `script-src`.

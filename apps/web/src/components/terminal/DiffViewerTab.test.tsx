@@ -561,6 +561,27 @@ describe("DiffViewerTab historical targets", () => {
     expect(calls("changes_get_diff")).toHaveLength(1);
   });
 
+  test("an unmounted diff tab rereads its body when the environment returns", async () => {
+    handlers.changes_get_diff = () =>
+      diffBody(fileIdentity("diff-h"), [fileBody("src/app.ts", [line("add", "old body")])]);
+    const first = renderInAppCommandScope(<DiffViewerTab target={historical} isActive />);
+    expect(await screen.findByText("+old body")).toBeTruthy();
+    first.unmount();
+
+    const reply = deferred<ChangesGetDiffResult>();
+    handlers.changes_get_diff = () => reply.promise;
+    renderInAppCommandScope(<DiffViewerTab target={historical} isActive />);
+    expect(screen.getByText("Loading diff...")).toBeTruthy();
+    expect(screen.queryAllByText("+old body")).toHaveLength(0);
+    await act(async () =>
+      reply.resolve(
+        diffBody(fileIdentity("diff-h"), [fileBody("src/app.ts", [line("add", "new body")])]),
+      ),
+    );
+    expect(await screen.findByText("+new body")).toBeTruthy();
+    expect(calls("changes_get_diff")).toHaveLength(2);
+  });
+
   test("hides an inactive view without dropping its content", async () => {
     handlers.changes_get_diff = () =>
       diffBody(fileIdentity("diff-h"), [fileBody("src/app.ts", [line("add", "kept")])]);

@@ -19,6 +19,7 @@ import { useScopeBackend } from "@/hooks/useScopeBackend";
 interface UseCoordinatorSelectionOptions {
   projectId: string;
   snapshot: CoordinatorSnapshot | null;
+  snapshotConfirmed: boolean;
   /** The open conversations, in tab order. */
   conversationIds: string[];
   setSnapshot: (snapshot: CoordinatorSnapshot) => void;
@@ -30,6 +31,7 @@ interface UseCoordinatorSelectionOptions {
 export function useCoordinatorSelection({
   projectId,
   snapshot,
+  snapshotConfirmed,
   conversationIds,
   setSnapshot,
   invalidateView,
@@ -70,28 +72,32 @@ export function useCoordinatorSelection({
     [conversationIds, snapshot, storedLayout, storedLayoutReady],
   );
   const layoutRef = useRef(layout);
+  const snapshotConfirmedRef = useRef(snapshotConfirmed);
   // Before the effects and handlers below read them.
   useLayoutEffect(() => {
     conversationIdsRef.current = conversationIds;
     layoutRef.current = layout;
+    snapshotConfirmedRef.current = snapshotConfirmed;
   });
   const updateLayout = useCallback(
     (change: (layout: CoordinatorPaneLayout) => CoordinatorPaneLayout) => {
+      if (!snapshotConfirmedRef.current) return false;
       const current = selectCoordinatorPaneLayout(projectId)(paneLayouts.getState());
-      if (!current && !layoutRef.current) return;
+      if (!current && !layoutRef.current) return false;
       setStoredLayout(
         projectId,
         change(
           reconcileCoordinatorLayout(current ?? layoutRef.current, conversationIdsRef.current),
         ),
       );
+      return true;
     },
     [paneLayouts, projectId, setStoredLayout],
   );
   const backendSelectedId = snapshot?.workspace.selectedConversationId ?? null;
   useEffect(() => {
-    if (layout && layout !== storedLayout) setStoredLayout(projectId, layout);
-  }, [layout, projectId, setStoredLayout, storedLayout]);
+    if (snapshotConfirmed && layout && layout !== storedLayout) setStoredLayout(projectId, layout);
+  }, [layout, projectId, setStoredLayout, snapshotConfirmed, storedLayout]);
   // Selection intent outlives an individual request. Serialize writes so an
   // older answer (or its reconciliation read) cannot reveal a superseded pane.
   const selectionRef = useRef<{
@@ -109,11 +115,11 @@ export function useCoordinatorSelection({
   }, [projectId]);
   useEffect(() => {
     const selection = selectionRef.current;
-    if (!selection || selection.pending) return;
+    if (!snapshotConfirmed || !selection || selection.pending) return;
     if (backendSelectedId) {
       updateLayout((current) => revealCoordinatorConversation(current, backendSelectedId));
     }
-  }, [backendSelectedId, snapshot, updateLayout]);
+  }, [backendSelectedId, snapshot, snapshotConfirmed, updateLayout]);
   const selectConversation = useCallback(
     (conversationId: string) => {
       const selection = selectionRef.current;
@@ -154,7 +160,7 @@ export function useCoordinatorSelection({
    */
   const changeLayout = useCallback(
     (change: (layout: CoordinatorPaneLayout) => CoordinatorPaneLayout) => {
-      updateLayout(change);
+      if (!updateLayout(change)) return;
       const current = selectCoordinatorPaneLayout(projectId)(paneLayouts.getState());
       const focused = current ? focusedCoordinatorConversationId(current) : null;
       if (focused && focused !== (selectionRef.current?.desired ?? backendSelectedId)) {

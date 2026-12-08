@@ -313,7 +313,9 @@ describe("FileViewerTab component", () => {
       />,
     );
 
-    expect(screen.getByText("Loading file...")).toBeTruthy();
+    // One file-shaped placeholder, no loading text (plan item 2003).
+    expect(screen.getByTestId("tab-launch-shimmer").dataset.surface).toBe("file");
+    expect(screen.queryByText("Loading file...") === null).toBe(true);
     expect(await screen.findByTestId("markdown-file-editor")).toBeTruthy();
     expect(screen.getByText("# Loaded Markdown")).toBeTruthy();
     expect(readLocalFileMock).toHaveBeenCalledWith("/repo", "README.md");
@@ -832,6 +834,7 @@ describe("FileViewerTab component", () => {
       originalContent: "container text",
       // A save still checks what the buffer was edited from, not the newer read.
       baseContent: "older disk",
+      diskRevision: 1,
     });
   });
 
@@ -904,6 +907,7 @@ describe("FileViewerTab component", () => {
       content: "newer on disk",
       originalContent: "newer on disk",
       documentRevision: 1,
+      diskRevision: 2,
     });
     expect(screen.queryByRole("alert", { name: "File changed on disk" }) === null).toBe(true);
 
@@ -917,6 +921,7 @@ describe("FileViewerTab component", () => {
       content: "mine",
       originalContent: "newer on disk",
       documentRevision: 2,
+      diskRevision: 3,
     });
   });
 

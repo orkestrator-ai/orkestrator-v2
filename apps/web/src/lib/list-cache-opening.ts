@@ -5,7 +5,7 @@
  * protected-content clear (a whole-window clear is recorded first).
  */
 import { registerProtectedRichCache } from "@/lib/chat/rich-content-reset";
-import { forgetListParts } from "@/lib/list-revisions";
+import { forgetListParts, invalidateListCache, listCacheClearEpoch } from "@/lib/list-revisions";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 
 /** How long the boot reads wait for a scope's list cache to open. */
@@ -16,6 +16,7 @@ export const LIST_CACHE_PENDING_CLEAR_KEY = "orkestrator-list-cache-clear-pendin
 
 export interface ListCacheOpening {
   readonly settled: Promise<void>;
+  readonly clearEpoch: number;
   /** Once true, a late open installs nothing. */
   readonly expired: boolean;
   /** Ends the opening; idempotent. */
@@ -38,8 +39,9 @@ export function listCacheOpening(scope: NodeScope): Promise<void> | null {
 export function beginListCacheOpening(
   scope: NodeScope,
   budgetMs: number = LIST_CACHE_OPEN_BUDGET_MS,
+  nodeId: string = scope.nodeId,
 ): ListCacheOpening | null {
-  if (openings.has(scope) || scope.disposed) return null;
+  if (openings.has(scope) || scope.disposed || listCacheClearPending(nodeId)) return null;
   let finish!: () => void;
   let expired = false;
   const settled = new Promise<void>((resolve) => {
@@ -52,6 +54,7 @@ export function beginListCacheOpening(
   };
   const opening: ListCacheOpening = {
     settled,
+    clearEpoch: listCacheClearEpoch(nodeId),
     get expired() {
       return expired;
     },
@@ -66,7 +69,7 @@ export function beginListCacheOpening(
 
 /** Opens `nodeId`'s cache into `scope`, just hydrated from its snapshot. */
 export function requestListCacheOpen(scope: NodeScope, nodeId: string): void {
-  const opening = beginListCacheOpening(scope);
+  const opening = beginListCacheOpening(scope, LIST_CACHE_OPEN_BUDGET_MS, nodeId);
   if (!opening) return;
   void loadListCache().then(
     (cache) => cache.runListCacheOpen(scope, nodeId, opening),
@@ -120,18 +123,29 @@ function markPendingClear(): void {
   }
 }
 
-// Content from a node under a credential: cleared with it, as the snapshots are.
-registerProtectedRichCache("list-cache", {
-  clearAll: () => {
-    markPendingClear();
-    void loadListCache().then(
-      (cache) => cache.clearAllListCaches(),
+const pendingClears = new Map<string, object>();
+
+export function listCacheClearPending(nodeId: string): boolean {
+  return pendingClears.has(nodeId) || pendingClears.has("");
+}
+
+function clearProtectedListCache(nodeId = ""): void {
+  invalidateListCache(nodeId || undefined);
+  if (!nodeId) markPendingClear();
+  const token = {};
+  pendingClears.set(nodeId, token);
+  void loadListCache()
+    .then((cache) => (nodeId ? cache.clearListCache(nodeId) : cache.clearAllListCaches()))
+    .then(
+      () => {
+        if (pendingClears.get(nodeId) === token) pendingClears.delete(nodeId);
+      },
       () => undefined,
     );
-  },
-  clearBackend: (nodeId) =>
-    void loadListCache().then(
-      (cache) => cache.clearListCache(nodeId),
-      () => undefined,
-    ),
+}
+
+// Content from a node under a credential clears with it, as the snapshots do.
+registerProtectedRichCache("list-cache", {
+  clearAll: () => clearProtectedListCache(),
+  clearBackend: (nodeId) => clearProtectedListCache(nodeId),
 });

@@ -1005,6 +1005,36 @@ describe("MultiReviewTab backend snapshot viewer", () => {
     );
   });
 
+  test("reads a held summary once and retries failed validation detail", async () => {
+    const workflow = validatingWorkflow();
+    const store = appCommandStore(multiReviewStore);
+    const summary = { ...omitMultiReviewListDetail(workflow), detailOmitted: true };
+    store.getState().replaceWorkflow(summary);
+    const first = Promise.withResolvers<MultiReviewWorkflow>();
+    const hydrateWorkflow = mock(() => first.promise);
+    renderInAppCommandScope(
+      <MultiReviewTab
+        data={{ environmentId: "env-1", workflowId: workflow.id, isLocal: true }}
+        isActive
+        hydrateWorkflow={hydrateWorkflow}
+      />,
+    );
+    expect(hydrateWorkflow).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Loading Multi Review details…")).toBeTruthy();
+    expect(screen.queryByLabelText("Review validation") === null).toBe(true);
+    await act(async () => first.reject(new Error("Detail read failed")));
+    expect(screen.getByText("Detail read failed")).toBeTruthy();
+
+    hydrateWorkflow.mockImplementationOnce(async () => {
+      store.getState().replaceWorkflow(workflow);
+      return workflow;
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Retry$/ }));
+    await screen.findByLabelText("Review validation");
+    expect(hydrateWorkflow).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText("Detail read failed") === null).toBe(true);
+  });
+
   test("reads detail when a newer list summary replaces the shown workflow", async () => {
     const workflow = { ...reviewingWorkflow(), backendRevision: 30 };
     const newer = { ...workflow, backendRevision: 31 };

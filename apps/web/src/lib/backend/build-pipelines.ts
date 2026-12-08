@@ -468,7 +468,7 @@ export function createBuildPipelinesApi(client: BackendClient) {
     return {
       ids: delta.ids as string[],
       records: delta.records as unknown as Array<BuildPipelineListRow<T>>,
-      knowledge,
+      ...(options.known ? { knowledge } : {}),
     };
   }
 

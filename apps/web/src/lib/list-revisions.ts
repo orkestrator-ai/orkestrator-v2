@@ -133,7 +133,37 @@ export async function readListRows<T>(
 /** The lists read and held one project at a time. */
 export type ListPartKey = "environment" | "pipeline";
 
+let nextClearEpoch = 0;
+let windowClearEpoch = 0;
+const nodeClearEpochs = new Map<string, number>();
+
+export function listCacheClearEpoch(nodeId: string): number {
+  return nodeClearEpochs.get(nodeId) ?? windowClearEpoch;
+}
+
+/** Synchronously invalidates observations and jobs admitted under the old credential. */
+export function invalidateListCache(nodeId?: string): void {
+  const epoch = ++nextClearEpoch;
+  if (nodeId !== undefined && nodeClearEpochs.size < 128) {
+    nodeClearEpochs.set(nodeId, epoch);
+  } else {
+    windowClearEpoch = epoch;
+    nodeClearEpochs.clear();
+  }
+}
+
+const listObservations = new WeakMap<NodeScope, { generation: string; count: number }>();
+
+export function listObservationCount(scope: NodeScope): number {
+  return listObservations.get(scope)?.count ?? 0;
+}
+
+export function listManifestGeneration(scope: NodeScope): string | undefined {
+  return listObservations.get(scope)?.generation;
+}
+
 interface HeldListPart extends ListRevisionKnowledge {
+  readonly clearEpoch: number;
   /** The project's rows (or row tokens) this revision describes, element by element. */
   readonly rows: readonly unknown[];
 }
@@ -167,13 +197,20 @@ export function recordListPart(
   part: string,
   knowledge: ListRevisionKnowledge | null,
   rows: readonly unknown[],
+  clearEpoch = listCacheClearEpoch(scope.nodeId),
 ): void {
+  if (scope.disposed || clearEpoch !== listCacheClearEpoch(scope.nodeId)) return;
   const parts = partsOf(scope, key);
   if (!knowledge) {
     parts.delete(part);
     return;
   }
+  listObservations.set(scope, {
+    generation: knowledge.generation,
+    count: listObservationCount(scope) + 1,
+  });
   parts.set(part, {
+    clearEpoch,
     generation: knowledge.generation,
     revision: knowledge.revision,
     rows: Array.from(rows),
@@ -191,7 +228,8 @@ export function listPartRevisionFor(
   rows: readonly unknown[],
 ): ListRevisionKnowledge | null {
   const held = partsOf(scope, key).get(part);
-  if (!held || !sameRows(held.rows, rows)) return null;
+  if (!held || held.clearEpoch !== listCacheClearEpoch(scope.nodeId) || !sameRows(held.rows, rows))
+    return null;
   return { generation: held.generation, revision: held.revision };
 }
 
@@ -200,11 +238,18 @@ export function heldListParts(
   scope: NodeScope,
   key: ListPartKey,
 ): Array<{ part: string; knowledge: ListRevisionKnowledge; rows: readonly unknown[] }> {
-  return Array.from(partsOf(scope, key), ([part, held]) => ({
-    part,
-    knowledge: { generation: held.generation, revision: held.revision },
-    rows: held.rows,
-  }));
+  const clearEpoch = listCacheClearEpoch(scope.nodeId);
+  return Array.from(partsOf(scope, key)).flatMap(([part, held]) =>
+    held.clearEpoch === clearEpoch
+      ? [
+          {
+            part,
+            knowledge: { generation: held.generation, revision: held.revision },
+            rows: held.rows,
+          },
+        ]
+      : [],
+  );
 }
 
 /** Forgets every part of `key`. */

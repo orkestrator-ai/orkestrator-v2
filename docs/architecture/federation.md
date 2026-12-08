@@ -686,7 +686,10 @@ reads name its revisions, so an unchanged node answers its project,
 environment and pipeline lists without a body. It is bounded (2 MiB per
 node, 8 MiB in total, 32 nodes, least recently used evicted), written only
 for a `live` scope under a proven node id, pruned with the registry and
-cleared with protected content.
+cleared with protected content. A protected clear fences in-flight opens and
+writes, and the writer waits for fresh list observations. After reconnect,
+a changed connection or manifest generation makes the writer fetch the key
+again.
 
 ### Summaries and scopes together
 

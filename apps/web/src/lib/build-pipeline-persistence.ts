@@ -11,7 +11,12 @@ import { createWorkflowsApi } from "@/lib/backend/workflows";
 import { hydrationActivity } from "@/lib/hydration-activity";
 import { UNKNOWN_LIST_REVISION } from "@/lib/backend/projects-environments";
 import { listCacheOpening } from "@/lib/list-cache-opening";
-import { listPartRevisionFor, pipelineListTokens, recordListPart } from "@/lib/list-revisions";
+import {
+  listCacheClearEpoch,
+  listPartRevisionFor,
+  pipelineListTokens,
+  recordListPart,
+} from "@/lib/list-revisions";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { appCommandScope, defineScopedSlot } from "@/lib/node-scope-slots";
 import {
@@ -664,37 +669,33 @@ async function hydrateBuildPipelineOnce(
  * What a list row installs. A row sent whole is the record. A row without its
  * detail gets back the detail a point read last held under the same
  * fingerprint, which makes it the whole record again; failing that, a stored
- * whole record at the same or a newer revision is kept (`keep-local`), and
- * otherwise the row is stored marked as lacking its detail.
+ * whole record is kept while a newer one is fetched (`refresh-local`). A
+ * record at the same or a newer revision needs no refresh (`keep-local`).
+ * Without held detail, the row is stored marked as lacking it.
  */
 function withListDetail(
   state: BuildPipelinePersistenceState,
   entry: backend.BuildPipelineListRow<BuildPipeline>,
   local: BuildPipeline | undefined,
 ):
-  | { record: PersistedBuildPipeline<BuildPipeline>; detailOmitted: boolean; refresh: boolean }
-  | "keep-local" {
+  | { record: PersistedBuildPipeline<BuildPipeline>; detailOmitted: boolean }
+  | "keep-local"
+  | "refresh-local" {
   const { detailOmitted, detailFingerprint, ...record } = entry;
-  if (detailOmitted !== true) return { record, detailOmitted: false, refresh: false };
+  if (detailOmitted !== true) return { record, detailOmitted: false };
   const held = state.heldDetails.get(entry.id);
   if (held && detailFingerprint !== undefined && held.fingerprint === detailFingerprint) {
     const snapshot = mergeBuildPipelineDetail(record.snapshot, held.detail);
-    if (snapshot) return { record: { ...record, snapshot }, detailOmitted: false, refresh: false };
+    if (snapshot) return { record: { ...record, snapshot }, detailOmitted: false };
   }
   if (!local || isBuildPipelineDetailOmitted(local)) {
-    return { record, detailOmitted: true, refresh: false };
+    return { record, detailOmitted: true };
   }
   if (local.backendRevision >= entry.revision) return "keep-local";
-  // A whole record superseded by a row without detail: keep showing the
-  // detail held (marked, so it is not taken as current) and read the
-  // pipeline, so the store holds the whole record again.
-  const localDetail = extractBuildPipelineDetail(local);
-  const snapshot = localDetail ? mergeBuildPipelineDetail(record.snapshot, localDetail) : null;
-  return {
-    record: snapshot ? { ...record, snapshot } : record,
-    detailOmitted: true,
-    refresh: true,
-  };
+  // Keep the whole record and its revision until the point read lands.
+  // A failed or pending refresh leaves the open views mounted, and a later
+  // list read can still detect that the held detail needs refreshing.
+  return "refresh-local";
 }
 
 /** Replaces the project projection with backend snapshots. */
@@ -730,10 +731,15 @@ async function restoreBuildPipelinesForProject(
   const opening = list ? null : listCacheOpening(node.scope);
   if (opening) await opening;
   const localBefore = projectPipelines();
-  const knownRevisions = Object.fromEntries(
-    localBefore.map((pipeline) => [pipeline.id, pipeline.backendRevision]),
-  );
+  const clearEpoch = listCacheClearEpoch(node.scope.nodeId);
   const tokensBefore = pipelineListTokens(localBefore);
+  const known = listPartRevisionFor(node.scope, "pipeline", projectId, tokensBefore);
+  // After a protected clear, a delta may only reuse rows that an authorized
+  // list read confirmed after that clear.
+  const reuseLocalRows = clearEpoch === 0 || known !== null;
+  const knownRevisions: Record<string, number> = reuseLocalRows
+    ? Object.fromEntries(localBefore.map((pipeline) => [pipeline.id, pipeline.backendRevision]))
+    : {};
   const read = list
     ? null
     : await pipelineReadsApi(node.scope).listBuildPipelinesConditional<BuildPipeline>(
@@ -745,9 +751,7 @@ async function restoreBuildPipelinesForProject(
           // The revision this project's pipelines were read at, while the
           // store still holds them: an unchanged list answers without a body
           // (plan item 2005, PL-1). Unknown, it learns the revision.
-          known:
-            listPartRevisionFor(node.scope, "pipeline", projectId, tokensBefore) ??
-            UNKNOWN_LIST_REVISION,
+          known: known ?? UNKNOWN_LIST_REVISION,
         },
       );
   if (projectHydrationGenerations.get(projectId) !== generation) {
@@ -760,7 +764,14 @@ async function restoreBuildPipelinesForProject(
     const tokens = pipelineListTokens(current);
     const same =
       tokens.length === tokensBefore.length && tokens.every((t, i) => t === tokensBefore[i]);
-    recordListPart(node.scope, "pipeline", projectId, same ? read.knowledge : null, tokens);
+    recordListPart(
+      node.scope,
+      "pipeline",
+      projectId,
+      same ? read.knowledge : null,
+      tokens,
+      clearEpoch,
+    );
     for (const pipeline of current) unavailablePipelines.delete(pipeline.id);
     return current;
   }
@@ -781,13 +792,15 @@ async function restoreBuildPipelinesForProject(
     // project hydration from resurrecting a pipeline deleted in the meantime.
     if ((pipelineDeletionGenerations.get(entry.id) ?? 0) > generation) continue;
     const local = store.getState().pipelines.get(entry.id);
-    const row = withListDetail(state, entry, local);
-    if (row === "keep-local") {
+    const row = reuseLocalRows
+      ? withListDetail(state, entry, local)
+      : { record: entry, detailOmitted: entry.detailOmitted === true };
+    if (row === "keep-local" || row === "refresh-local") {
+      if (row === "refresh-local") refresh.push(entry.id);
       unavailablePipelines.delete(entry.id);
       restored.push(local!);
       continue;
     }
-    if (row.refresh) refresh.push(entry.id);
     // List entries are control state only; keep the transcript bodies this
     // renderer already fetched rather than blanking every open build tab.
     const merged = withLocalTranscripts(row.record, local);
@@ -828,6 +841,7 @@ async function restoreBuildPipelinesForProject(
       projectId,
       exact ? (conditional.knowledge ?? null) : null,
       tokens,
+      clearEpoch,
     );
   }
   for (const pipelineId of refresh) {

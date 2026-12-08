@@ -33,7 +33,7 @@ import {
   type ListRevisionKnowledge,
 } from "@/lib/backend/projects-environments";
 import { listCacheOpening } from "@/lib/list-cache-opening";
-import { listPartRevisionFor, recordListPart } from "@/lib/list-revisions";
+import { listCacheClearEpoch, listPartRevisionFor, recordListPart } from "@/lib/list-revisions";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { appCommandScope, defineScopedSlot, listenInScope } from "@/lib/node-scope-slots";
@@ -1009,6 +1009,7 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
       }
       try {
         const attemptRevisions = lifecycleAttemptRevisions(node);
+        const clearEpoch = listCacheClearEpoch(scope.nodeId);
         const { rows: envs, knowledge } = await readProjectEnvironments(
           scope,
           api,
@@ -1065,6 +1066,7 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
             pid,
             addedDuringRead.length === 0 && surviving.length === envs.length ? knowledge : null,
             node.environments.getState().getEnvironmentsByProjectId(pid),
+            clearEpoch,
           );
           reconcileNodeLifecycleErrors(node);
         }

@@ -55,6 +55,9 @@ import {
 } from "@/lib/backend/projects-environments";
 import {
   heldListParts,
+  listCacheClearEpoch,
+  listManifestGeneration,
+  listObservationCount,
   listPartRevisionFor,
   pipelineListTokens,
   recordListPart,
@@ -62,6 +65,7 @@ import {
 import {
   beginListCacheOpening,
   LIST_CACHE_OPEN_BUDGET_MS,
+  listCacheClearPending,
   LIST_CACHE_PENDING_CLEAR_KEY,
   type ListCacheOpening,
 } from "@/lib/list-cache-opening";
@@ -418,8 +422,6 @@ export function createListCacheStore(
 
 let configured: { store: ListCacheStore | null } | null = null;
 let appStore: ListCacheStore | null | undefined;
-/** Bumped by every clear, so a writer rewrites what a clear removed. */
-let clearGeneration = 0;
 
 function localStorageOrNull(): Storage | null {
   try {
@@ -436,7 +438,8 @@ export function listCacheStore(): ListCacheStore | null {
   const storage = indexedDbSnapshotBackend(undefined, LIST_CACHE_DATABASE);
   appStore = storage ? createListCacheStore(storage) : null;
   // A clear the last page could not finish (a sign-out reloads at once).
-  if (appStore && localStorageOrNull()?.getItem(PENDING_CLEAR_KEY)) void clearAllListCaches();
+  if (appStore && localStorageOrNull()?.getItem(PENDING_CLEAR_KEY))
+    void clearAllListCaches().catch(() => undefined);
   return appStore;
 }
 
@@ -451,17 +454,16 @@ export function configureListCache(store: ListCacheStore | null): () => void {
 
 /** Drops `nodeId`'s entry. */
 export function clearListCache(nodeId: string): Promise<void> {
-  clearGeneration += 1;
   const store = listCacheStore();
   if (!store) return Promise.resolve();
   return store.clear(nodeId).catch((error: unknown) => {
     log.warn("clear-failed", { error: logErrorKind(error) });
+    throw error;
   });
 }
 
 /** Drops every entry; recorded first, so a reload right after still clears. */
 export function clearAllListCaches(): Promise<void> {
-  clearGeneration += 1;
   const store = listCacheStore();
   if (!store) return Promise.resolve();
   const storage = localStorageOrNull();
@@ -478,7 +480,10 @@ export function clearAllListCaches(): Promise<void> {
         // Retried on the next start.
       }
     },
-    (error: unknown) => log.warn("clear-failed", { error: logErrorKind(error) }),
+    (error: unknown) => {
+      log.warn("clear-failed", { error: logErrorKind(error) });
+      throw error;
+    },
   );
 }
 
@@ -489,7 +494,7 @@ export async function pruneListCaches(
 ): Promise<void> {
   if (!store) return;
   try {
-    if ((await store.prune(known)).length > 0) clearGeneration += 1;
+    await store.prune(known);
   } catch (error) {
     log.warn("clear-failed", { error: logErrorKind(error) });
   }
@@ -497,26 +502,43 @@ export async function pruneListCaches(
 
 // --- The key ---------------------------------------------------------------------
 
-const keys = new WeakMap<NodeScope, Promise<CryptoKey | null>>();
+const keys = new WeakMap<
+  NodeScope,
+  {
+    nodeId: string;
+    domains: ReturnType<NodeScope["client"]["domains"]["get"]>;
+    clearEpoch: number;
+    manifestGeneration: string | undefined;
+    read: Promise<CryptoKey | null>;
+  }
+>();
 
-/**
- * The key `scope`'s backend process gives for its list cache, fetched once per
- * scope; `null` from a backend without the command (or when the read fails,
- * after which the next call asks again).
- */
+/** The backend's process key, held only for the current authorized connection. */
 export function listCacheKey(scope: NodeScope): Promise<CryptoKey | null> {
+  const { nodeId } = scope;
+  const domains = scope.client.domains.get();
+  const clearEpoch = listCacheClearEpoch(nodeId);
+  const manifestGeneration = listManifestGeneration(scope);
   const held = keys.get(scope);
-  if (held) return held;
-  const read = (async () => {
+  if (
+    held?.nodeId === nodeId &&
+    held.domains === domains &&
+    held.clearEpoch === clearEpoch &&
+    (held.manifestGeneration === undefined || held.manifestGeneration === manifestGeneration)
+  ) {
+    held.manifestGeneration = manifestGeneration;
+    return held.read;
+  }
+  const read = Promise.resolve().then(async () => {
     try {
       const api = backendApiForScope(scope, createProjectsEnvironmentsApi, backend);
       return await importListCacheKey(await api.getListCacheKey());
     } catch {
-      keys.delete(scope);
+      if (keys.get(scope)?.read === read) keys.delete(scope);
       return null;
     }
-  })();
-  keys.set(scope, read);
+  });
+  keys.set(scope, { nodeId, domains, clearEpoch, manifestGeneration, read });
   return read;
 }
 
@@ -556,14 +578,17 @@ function knowledgeOf(part: { knowledge: ListRevisionKnowledge }) {
 export function captureListCache(scope: NodeScope): ListCachePayload {
   const environments = scope.store(environmentStore).getState().environments;
   const pipelines = Array.from(scope.store(buildPipelineStore).getState().pipelines.values());
+  const generation = listManifestGeneration(scope);
   const environmentParts: Array<ListCachePart<Environment>> = [];
   for (const part of heldListParts(scope, "environment")) {
+    if (part.knowledge.generation !== generation) continue;
     const rows = environments.filter((environment) => environment.projectId === part.part);
     if (!listPartRevisionFor(scope, "environment", part.part, rows)) continue;
     environmentParts.push({ projectId: part.part, ...knowledgeOf(part), rows });
   }
   const pipelineParts: Array<ListCachePart<BuildPipeline>> = [];
   for (const part of heldListParts(scope, "pipeline")) {
+    if (part.knowledge.generation !== generation) continue;
     const rows = pipelines.filter((pipeline) => pipeline.projectId === part.part);
     if (!listPartRevisionFor(scope, "pipeline", part.part, pipelineListTokens(rows))) continue;
     pipelineParts.push({ projectId: part.part, ...knowledgeOf(part), rows: rows.map(pipelineRow) });
@@ -654,7 +679,11 @@ export function openListCache(
 ): void {
   const store = options.store === undefined ? listCacheStore() : options.store;
   if (!store) return;
-  const opening = beginListCacheOpening(scope, options.budgetMs ?? LIST_CACHE_OPEN_BUDGET_MS);
+  const opening = beginListCacheOpening(
+    scope,
+    options.budgetMs ?? LIST_CACHE_OPEN_BUDGET_MS,
+    nodeId,
+  );
   if (opening) openInto(scope, nodeId, store, opening);
 }
 
@@ -678,18 +707,28 @@ function openInto(
   store: ListCacheStore,
   opening: ListCacheOpening,
 ): void {
+  const initialNodeId = scope.nodeId;
+  const current = () =>
+    !opening.expired &&
+    !scope.disposed &&
+    (scope.nodeId === initialNodeId || scope.nodeId === nodeId) &&
+    opening.clearEpoch === listCacheClearEpoch(nodeId) &&
+    !listCacheClearPending(nodeId) &&
+    !localStorageOrNull()?.getItem(PENDING_CLEAR_KEY);
   void (async () => {
+    if (!current()) return;
     const entry = await store.read(nodeId);
-    if (!entry || opening.expired) return;
+    if (!entry || !current()) return;
+    const domains = scope.client.domains.get();
     const key = await listCacheKey(scope);
-    if (!key || opening.expired) return;
+    if (!key || !current()) return;
     const payload = await openSealedListCache(entry, key);
+    if (!current() || (domains !== null && scope.client.domains.get() !== domains)) return;
     if (!payload) {
       // Sealed by an earlier backend process (or damaged): it can never open.
       await store.clear(nodeId);
       return;
     }
-    if (opening.expired || scope.disposed) return;
     const installed = new Map<string, BuildPipeline>();
     opening.undoInstalled = () => {
       const pipelines = scope.store(buildPipelineStore);
@@ -701,6 +740,8 @@ function openInto(
       installed.clear();
     };
     const parts = install(scope, payload, installed);
+    const memo = keys.get(scope);
+    if (memo) memo.manifestGeneration ??= listManifestGeneration(scope);
     log.info("opened", { parts });
   })()
     .catch((error: unknown) => log.warn("open-failed", { error: logErrorKind(error) }))
@@ -730,10 +771,17 @@ export function startListCacheWriter(
   if (!store) return () => undefined;
   const intervalMs = options.intervalMs ?? LIST_CACHE_WRITE_INTERVAL_MS;
   const now = options.now ?? Date.now;
-  let last: { plain: string; generation: number; nodeId: string } | null = null;
+  let last: {
+    plain: string;
+    clearEpoch: number;
+    nodeId: string;
+    domains: ReturnType<NodeScope["client"]["domains"]["get"]>;
+    manifestGeneration: string | undefined;
+  } | null = null;
   let writing = false;
   let stopped = false;
   let dirty = true;
+  let capturedObservation = -1;
   const markDirty = () => {
     dirty = true;
   };
@@ -748,14 +796,28 @@ export function startListCacheWriter(
   const write = (): void => {
     if (writing) return;
     const nodeId = scope.nodeId;
-    if (!dirty && last?.generation === clearGeneration && last.nodeId === nodeId) return;
+    const clearEpoch = listCacheClearEpoch(nodeId);
+    const domains = scope.client.domains.get();
+    const manifestGeneration = listManifestGeneration(scope);
+    const sameSource =
+      last?.clearEpoch === clearEpoch &&
+      last.nodeId === nodeId &&
+      last.domains === domains &&
+      last.manifestGeneration === manifestGeneration;
+    const observation = listObservationCount(scope);
+    if (!dirty && sameSource && capturedObservation === observation) return;
+    const current = () =>
+      !scope.disposed &&
+      scope.nodeId === nodeId &&
+      clearEpoch === listCacheClearEpoch(nodeId) &&
+      !listCacheClearPending(nodeId) &&
+      !localStorageOrNull()?.getItem(PENDING_CLEAR_KEY) &&
+      scope.client.domains.get() === domains &&
+      listManifestGeneration(scope) === manifestGeneration &&
+      scopeSnapshotSync(scope).get().state === "live";
     let payload: ListCachePayload;
     try {
-      if (
-        scope.disposed ||
-        isProvisionalBackendId(nodeId) ||
-        scopeSnapshotSync(scope).get().state !== "live"
-      ) {
+      if (isProvisionalBackendId(nodeId) || !current()) {
         return;
       }
       payload = captureListCache(scope);
@@ -763,9 +825,10 @@ export function startListCacheWriter(
       return;
     }
     dirty = unsubscribes.length === 0;
+    capturedObservation = observation;
     const plain = JSON.stringify(payload);
-    const generation = clearGeneration;
-    if (last?.plain === plain && last.generation === generation && last.nodeId === nodeId) return;
+    if (payload.environments.length === 0 && payload.pipelines.length === 0) return;
+    if (sameSource && last?.plain === plain) return;
     writing = true;
     void (async () => {
       const key = await listCacheKey(scope);
@@ -773,19 +836,27 @@ export function startListCacheWriter(
         dirty = true;
         return;
       }
-      let written: { readonly evicted: string[] };
+      if (!current()) return;
+      const sealAndWrite = async (value: ListCachePayload) => {
+        const sealed = await sealListCache(value, key, nodeId, now());
+        // The store serializes enqueues. A later clear deletes this write,
+        // and an earlier clear invalidates it before it can be enqueued.
+        return current() ? store.write(sealed) : null;
+      };
+      let written: Awaited<ReturnType<ListCacheStore["write"]>> | null;
       try {
-        written = await store.write(await sealListCache(payload, key, nodeId, now()));
+        written = await sealAndWrite(payload);
       } catch (error) {
         if (!(error instanceof ListCacheTooLargeError) || payload.pipelines.length === 0)
           throw error;
+        if (!current()) return;
         // Pipelines are the large part: keep the environments alone.
         log.warn("refused", { bytes: error.bytes });
-        const environmentsOnly = { ...payload, pipelines: [] };
-        written = await store.write(await sealListCache(environmentsOnly, key, nodeId, now()));
+        written = await sealAndWrite({ ...payload, pipelines: [] });
       }
+      if (!written) return;
       if (written.evicted.length > 0) log.info("evicted", { count: written.evicted.length });
-      last = { plain, generation, nodeId };
+      last = { plain, clearEpoch, nodeId, domains, manifestGeneration };
     })()
       .catch((error: unknown) => {
         dirty = true;

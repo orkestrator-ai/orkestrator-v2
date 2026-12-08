@@ -22,6 +22,7 @@ import {
   listPartRevisionFor,
   readListRows,
   recordListPart,
+  listCacheClearEpoch,
   recordListRevision,
 } from "@/lib/list-revisions";
 import { listCacheOpening } from "@/lib/list-cache-opening";
@@ -129,6 +130,7 @@ function registerEnvironments(context: StoreResourceSyncContext): void {
         knowledge: { generation: answer.generation, revision: answer.revision },
       };
     };
+    const clearEpoch = listCacheClearEpoch(context.scope.nodeId);
     const results = await Promise.all(
       projectIds.map(async (projectId) => {
         try {
@@ -161,6 +163,7 @@ function registerEnvironments(context: StoreResourceSyncContext): void {
           projectId,
           results[index]?.knowledge ?? null,
           installed.filter((environment) => environment.projectId === projectId),
+          clearEpoch,
         );
       });
       // A scope painted from its local snapshot waits for this (plan item 4003).

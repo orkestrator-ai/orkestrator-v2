@@ -570,18 +570,18 @@ describe("build pipeline read model", () => {
     });
     await hydrateBuildPipelinesForProject("project-1");
     const stored = appCommandStore(buildPipelineStore).getState().pipelines.get("pipeline-1");
-    expect(stored?.phase).toBe("reviewing");
-    expect(stored?.verificationFeedback).toBe("Fix the header");
-    expect(isBuildPipelineDetailOmitted(stored)).toBe(true);
+    expect(stored).toBe(whole);
+    expect(isBuildPipelineDetailOmitted(stored)).toBe(false);
     expect(invokeMock).toHaveBeenCalledWith("get_build_pipeline", {
       pipelineId: "pipeline-1",
-      knownRevision: undefined,
+      knownRevision: 2,
       knownDetailFingerprint: "",
     });
     point.resolve(record({ ...whole, phase: "reviewing", verificationFeedback: "Newer" }, 5));
     await Promise.resolve();
     await new Promise((resolve) => setTimeout(resolve, 0));
     const refreshed = appCommandStore(buildPipelineStore).getState().pipelines.get("pipeline-1");
+    expect(refreshed?.phase).toBe("reviewing");
     expect(refreshed?.verificationFeedback).toBe("Newer");
     expect(isBuildPipelineDetailOmitted(refreshed)).toBe(false);
     invokeMock.mockReset();

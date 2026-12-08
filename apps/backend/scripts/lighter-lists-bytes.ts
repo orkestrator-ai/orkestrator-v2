@@ -1,6 +1,6 @@
 /**
  * UI-performance item 2005 (lighter lists and polls): request and byte figures
- * for a reload (lists changed, and an unchanged node), one Kanban ticket edit
+ * for a first visit, two warm reloads, one Kanban ticket edit
  * and five idle minutes, before and after.
  *
  *   mise exec -- bun apps/backend/scripts/lighter-lists-bytes.ts [--projects 4] \
@@ -29,9 +29,8 @@ import os from "node:os";
 import path from "node:path";
 
 import { omitBuildPipelineListDetail } from "@orkestrator/protocol/build-pipeline-detail";
-import { omitMultiReviewListDetail } from "@orkestrator/protocol/multi-review";
 
-import { toEnvironmentListRow } from "../src/core/commands/terminal.js";
+import { toEnvironmentListRow, workflowListRow } from "../src/core/commands/terminal.js";
 import { createSystemUsageReader, hostRamReader } from "../src/core/system-usage.js";
 import type { Environment } from "../src/core/models.js";
 
@@ -106,7 +105,7 @@ function pipeline(projectId: string, index: number) {
   };
 }
 
-function workflow(environmentId: string, index: number) {
+function workflow(environmentId: string, projectId: string, index: number) {
   const reviewer = (id: string) => ({
     id,
     status: "completed",
@@ -117,6 +116,7 @@ function workflow(environmentId: string, index: number) {
     version: 1,
     id: `${environmentId}-review-${index}`,
     environmentId,
+    projectId,
     revision: 9,
     updatedAt: "2026-12-01T00:00:00.000Z",
     snapshot: {
@@ -151,7 +151,7 @@ const pipelinesByProject = projects.map(({ id }) =>
 const workflows = environmentsByProject
   .flat()
   .filter((_, index) => index % 2 === 0)
-  .map(({ id }) => workflow(id, 0));
+  .map(({ id, projectId }) => workflow(id, projectId, 0));
 const ticket = (index: number) => ({
   id: `task-${index}`,
   title: `Ticket ${index}`,
@@ -168,9 +168,23 @@ const sum = (figures: Figure[]): Figure => ({
   bytes: figures.reduce((total, { bytes }) => total + bytes, 0),
 });
 
-// A reload whose lists changed since the window last read them (or a first
-// visit): projects, each project's environments (rows without settled
-// prompts) and pipelines (summaries) are read with their bodies.
+function workflowBatch(omitDetail: boolean) {
+  const byEnvironment = new Map(workflows.map((row) => [row.environmentId, row]));
+  return {
+    environments: environmentsByProject.flat().map(({ id }) => {
+      const row = byEnvironment.get(id);
+      return {
+        environmentId: id,
+        promptQueues: { status: "ok", records: [] },
+        multiReviewWorkflows: {
+          status: "ok",
+          records: row ? [workflowListRow(row, omitDetail)] : [],
+        },
+      };
+    }),
+  };
+}
+
 const reloadBefore = sum([
   { requests: 1, bytes: bytesOf(projects) },
   ...environmentsByProject.map((rows) => ({
@@ -178,64 +192,66 @@ const reloadBefore = sum([
     bytes: bytesOf(rows.map((row) => toEnvironmentListRow(row, false))),
   })),
   ...pipelinesByProject.map((rows) => ({ requests: 1, bytes: bytesOf(rows) })),
-  { requests: 1, bytes: bytesOf(workflows) },
+  { requests: 1, bytes: bytesOf(workflowBatch(false)) },
 ]);
-const reloadAfter = sum([
-  { requests: 1, bytes: bytesOf(unchangedListAnswer) },
-  ...environmentsByProject.map((rows) => ({
-    requests: 1,
-    bytes: bytesOf({
-      status: "changed",
-      generation: GENERATION,
-      revision: "b".repeat(32),
-      snapshot: rows.map((row) => toEnvironmentListRow(row, true)),
-    }),
-  })),
-  ...pipelinesByProject.map((rows) => ({
-    requests: 1,
-    bytes: bytesOf({
-      ids: rows.map(({ id }) => id),
-      records: rows.map((row) => ({
+// The boot callers always supply the manifest fields, even on a first visit.
+const changedListAnswer = (snapshot: unknown) => ({
+  ...unchangedListAnswer,
+  status: "changed",
+  snapshot,
+});
+const pipelineListAnswer = (rows: ReturnType<typeof pipeline>[], known: Record<string, number>) =>
+  changedListAnswer({
+    ids: rows.map(({ id }) => id),
+    records: rows
+      .filter((row) => known[row.id] !== row.revision)
+      .map((row) => ({
         ...row,
         snapshot: omitBuildPipelineListDetail(row.snapshot),
         detailOmitted: true,
         detailFingerprint: "f".repeat(64),
       })),
-    }),
-  })),
-  {
-    requests: 1,
-    bytes: bytesOf(
-      workflows.map((row) => ({
-        ...row,
-        snapshot: omitMultiReviewListDetail(row.snapshot),
-        detailOmitted: true,
-      })),
-    ),
-  },
+  });
+
+const workflowSummaries = workflowBatch(true);
+const listCacheKeyAnswer = { key: "k".repeat(43) };
+const figure = (value: unknown): Figure => ({ requests: 1, bytes: bytesOf(value) });
+
+const firstVisit = sum([
+  figure(changedListAnswer(projects)),
+  ...environmentsByProject.map((rows) =>
+    figure(changedListAnswer(rows.map((row) => toEnvironmentListRow(row, true)))),
+  ),
+  ...pipelinesByProject.map((rows) => figure(pipelineListAnswer(rows, {}))),
+  figure(workflowSummaries),
 ]);
 
-// A reload of an unchanged node. The snapshot names the projects' revision and
-// the sealed list cache the environments' and pipelines' (one key request
-// opens it), so those lists answer without a body. Multi Review workflows are
-// not cached, so they are still read as summaries.
-const listCacheKeyAnswer = { key: "k".repeat(43) };
-const reloadUnchanged = sum([
-  { requests: 1, bytes: bytesOf(listCacheKeyAnswer) },
-  { requests: 1, bytes: bytesOf(unchangedListAnswer) },
-  ...environmentsByProject.map(() => ({ requests: 1, bytes: bytesOf(unchangedListAnswer) })),
-  ...pipelinesByProject.map(() => ({ requests: 1, bytes: bytesOf(unchangedListAnswer) })),
-  {
-    requests: 1,
-    bytes: bytesOf(
-      workflows.map((row) => ({
-        ...row,
-        snapshot: omitMultiReviewListDetail(row.snapshot),
-        detailOmitted: true,
-      })),
+function warmReload(pipelineChanged: boolean): Figure {
+  return sum([
+    figure(listCacheKeyAnswer),
+    figure(unchangedListAnswer),
+    ...environmentsByProject.map(() => figure(unchangedListAnswer)),
+    ...pipelinesByProject.map((rows, projectIndex) =>
+      pipelineChanged && PIPELINES > 0
+        ? figure(
+            pipelineListAnswer(
+              rows,
+              // The manifest revision belongs to the whole pipeline store.
+              // All projects get a changed envelope, with records only
+              // for revisions the renderer does not already hold.
+              Object.fromEntries(
+                rows.slice(projectIndex === 0 ? 1 : 0).map(({ id, revision }) => [id, revision]),
+              ),
+            ),
+          )
+        : figure(unchangedListAnswer),
     ),
-  },
-]);
+    figure(workflowSummaries),
+  ]);
+}
+
+const reloadAfter = warmReload(true);
+const reloadUnchanged = warmReload(false);
 
 // One ticket edit: the event names the ticket, so one ticket is read instead
 // of the board.
@@ -268,6 +284,7 @@ const result = {
     pipelines: PIPELINES,
     tickets: TICKETS,
   },
+  firstVisit: { before: reloadBefore, after: firstVisit },
   reload: { before: reloadBefore, after: reloadAfter },
   reloadUnchanged: { before: reloadBefore, after: reloadUnchanged },
   kanbanEdit: { before: kanbanBefore, after: kanbanAfter },
@@ -286,7 +303,8 @@ if (process.argv.includes("--json")) {
     `| ${name} | ${before.requests} / ${kib(before.bytes)} | ${after.requests} / ${kib(after.bytes)} |`;
   console.log("| Scenario | Before (requests / body bytes) | After (requests / body bytes) |");
   console.log("| --- | --- | --- |");
-  console.log(row("Reload, lists changed", reloadBefore, reloadAfter));
+  console.log(row("First visit", reloadBefore, firstVisit));
+  console.log(row("Warm reload, one pipeline changed", reloadBefore, reloadAfter));
   console.log(row("Reload, unchanged node", reloadBefore, reloadUnchanged));
   console.log(row("One Kanban ticket edit", kanbanBefore, kanbanAfter));
   console.log(row("Five idle minutes", idleBefore, idleAfter));

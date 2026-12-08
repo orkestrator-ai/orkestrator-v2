@@ -527,6 +527,8 @@ function MultiReviewOverviewTab({
   const commands =
     workflow?.engine === "graph" ? withoutBespokeStepControls(providedCommands) : providedCommands;
   const [error, setError] = useState<string | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const detailRead = useRef(0);
   const [presentationNotice, setPresentationNotice] = useState<string | null>(null);
   const [openAfterDelivery, setOpenAfterDelivery] = useState(false);
   const [pending, setPending] = useState(false);
@@ -637,46 +639,65 @@ function MultiReviewOverviewTab({
     if (!isActive) setOpenAfterDelivery(false);
   }
 
-  /** Reads the workflow without clearing the last error; `hydrate` does both. */
-  const fetchWorkflow = useCallback(
-    () =>
-      // The executor turns a synchronous throw into a rejection, as `await` did.
-      new Promise<Awaited<ReturnType<typeof hydrateWorkflow>>>((resolve) =>
-        resolve(hydrateWorkflow(data.workflowId, workflowScope)),
-      ).then(
-        (result) => {
-          if (!result) setError("The authoritative Multi Review workflow could not be found.");
-        },
-        (reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason)),
-      ),
-    [data.workflowId, hydrateWorkflow, workflowScope],
-  );
+  const fetchWorkflow = useCallback(async () => {
+    const request = ++detailRead.current;
+    try {
+      const result = await hydrateWorkflow(data.workflowId, workflowScope);
+      if (request === detailRead.current) {
+        setDetailError(
+          result ? null : "The authoritative Multi Review workflow could not be found.",
+        );
+      }
+    } catch (reason) {
+      if (request === detailRead.current) {
+        setDetailError(reason instanceof Error ? reason.message : String(reason));
+      }
+    }
+  }, [data.workflowId, hydrateWorkflow, workflowScope]);
 
   const hydrate = () => {
-    setError(null);
+    setDetailError(null);
     void fetchWorkflow();
   };
 
-  // Every (re)activation reads the workflow again, starting without an error.
-  const [hydratedFor, setHydratedFor] = useState({ fetchWorkflow, isActive });
-  if (hydratedFor.fetchWorkflow !== fetchWorkflow || hydratedFor.isActive !== isActive) {
-    setHydratedFor({ fetchWorkflow, isActive });
+  // Every activation reads the workflow again, starting without an error.
+  const workflowId = data.workflowId;
+  const [hydratedFor, setHydratedFor] = useState({
+    workflowId,
+    hydrateWorkflow,
+    workflowScope,
+    isActive,
+  });
+  if (
+    hydratedFor.workflowId !== workflowId ||
+    hydratedFor.hydrateWorkflow !== hydrateWorkflow ||
+    hydratedFor.workflowScope !== workflowScope ||
+    hydratedFor.isActive !== isActive
+  ) {
+    setHydratedFor({ workflowId, hydrateWorkflow, workflowScope, isActive });
     setError(null);
+    setDetailError(null);
   }
 
-  useEffect(() => {
-    void fetchWorkflow();
-  }, [fetchWorkflow, isActive]);
-
-  // A list read can replace the shown workflow with a row without its detail
-  // (a newer revision whose change event this tab has not read yet): read it
-  // whole, once per revision.
   const detailOmittedRevision = isMultiReviewWorkflowDetailOmitted(workflow)
     ? workflow?.backendRevision
     : undefined;
+  const lastRead = useRef<{
+    fetchWorkflow: typeof fetchWorkflow;
+    isActive: boolean;
+    detailOmittedRevision: number | undefined;
+  } | null>(null);
   useEffect(() => {
-    if (detailOmittedRevision !== undefined) void fetchWorkflow();
-  }, [detailOmittedRevision, fetchWorkflow]);
+    const previous = lastRead.current;
+    const activation = previous?.fetchWorkflow !== fetchWorkflow || previous.isActive !== isActive;
+    const newSummary =
+      detailOmittedRevision !== undefined &&
+      detailOmittedRevision !== previous?.detailOmittedRevision;
+    lastRead.current = { fetchWorkflow, isActive, detailOmittedRevision };
+    // Activation and a summary can arrive together. When detail lands there
+    // is nothing else to read, and an effect replay repeats neither trigger.
+    if (activation || newSummary) void fetchWorkflow();
+  }, [detailOmittedRevision, fetchWorkflow, isActive]);
 
   const openAddressFindingsSession = useCallback(
     (target: MultiReviewWorkflow | undefined): FixSessionOpenOutcome => {
@@ -1021,13 +1042,15 @@ function MultiReviewOverviewTab({
     return (
       <div className="grid h-full place-items-center p-6 text-center">
         <div>
-          {error ? (
+          {detailError ? (
             <AlertCircle className="mx-auto mb-3 size-6 text-failure" />
           ) : (
             <Loader2 className="mx-auto mb-3 size-6 animate-spin text-primary" />
           )}
-          <p className="text-sm text-muted-foreground">{error ?? "Restoring Multi Review…"}</p>
-          {error && (
+          <p className="text-sm text-muted-foreground">
+            {detailError ?? "Restoring Multi Review…"}
+          </p>
+          {detailError && (
             <Button className="mt-4" variant="outline" size="sm" onClick={hydrate}>
               <RefreshCw className="mr-2 size-3.5" />
               Retry
@@ -2001,6 +2024,22 @@ function MultiReviewOverviewTab({
         failures={reviewerStartFailures}
         panelSize={workflow.reviewers.length}
       />,
+    );
+  }
+  if (detailOmittedRevision !== undefined || detailError) {
+    notices.push(
+      <div
+        key="workflow-detail"
+        className="flex flex-wrap items-center gap-2 rounded-lg border border-border/60 bg-muted/30 p-3 text-sm"
+      >
+        <span role="status">{detailError ?? "Loading Multi Review details…"}</span>
+        {detailError && (
+          <Button variant="outline" size="sm" onClick={hydrate}>
+            <RefreshCw className="mr-2 size-3.5" />
+            Retry
+          </Button>
+        )}
+      </div>,
     );
   }
   if (error || workflow.error) {

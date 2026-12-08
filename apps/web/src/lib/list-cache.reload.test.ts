@@ -19,7 +19,14 @@ import {
   hydrateBuildPipelinesForProject,
   isBuildPipelineDetailOmitted,
 } from "./build-pipeline-persistence";
-import { configureListCache, createListCacheStore, startListCacheWriter } from "./list-cache";
+import {
+  configureListCache,
+  createListCacheStore,
+  importListCacheKey,
+  openSealedListCache,
+  startListCacheWriter,
+  type ListCachePayload,
+} from "./list-cache";
 import {
   configureNodeSnapshots,
   captureNodeSnapshot,
@@ -355,4 +362,38 @@ test("after a backend restart the cache cannot open: it is dropped and the lists
   expect(backend.answered("list_build_pipelines")).toEqual(["changed"]);
   expect(listBackend.bodies.has(LEAF)).toBe(false);
   expect(scope.store(environmentStore).getState().environments).toEqual([environment]);
+});
+
+test("a running writer reseals authoritative lists after its backend restarts", async () => {
+  const backend = new FakeBackend();
+  const { scope } = await pageLoad(backend, { hydrate: false });
+  const stop = startListCacheWriter(scope, { firstWriteMs: 0, intervalMs: 5 });
+  stops.push(stop);
+  for (let round = 0; round < 30 && !listBackend.bodies.has(LEAF); round += 1) await flush();
+  const sealedBefore = listBackend.bodies.get(LEAF);
+  expect(sealedBefore).toBeDefined();
+
+  backend.restart();
+  requestResourceResync(scope);
+  await settle();
+  await hydrateBuildPipelinesForProject(project.id, undefined, scope);
+  const key = await importListCacheKey(backend.key);
+  let rewritten: ListCachePayload | null = null;
+  for (let round = 0; round < 50; round += 1) {
+    const body = listBackend.bodies.get(LEAF);
+    if (body && body !== sealedBefore) {
+      rewritten = await openSealedListCache(JSON.parse(body), key);
+      if (rewritten?.pipelines[0]?.generation === backend.generation) break;
+    }
+    await flush();
+  }
+  expect(rewritten?.environments[0]?.generation).toBe(backend.generation);
+  expect(rewritten?.pipelines[0]?.generation).toBe(backend.generation);
+  await snapshotStore.write(captureNodeSnapshot(scope));
+  stop();
+  backend.answers.length = 0;
+
+  await pageLoad(backend, { hydrate: true });
+  expect(backend.answered("get_environment_snapshots")).toEqual(["unchanged"]);
+  expect(backend.answered("list_build_pipelines")).toEqual(["unchanged"]);
 });

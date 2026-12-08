@@ -236,10 +236,17 @@ compression and HTTP framing. Request counts follow the renderer's schedule.
 
 | Scenario | Before (requests / body bytes) | After (requests / body bytes) |
 | --- | --- | --- |
-| Reload, lists changed (or a first visit) | 10 / 3,637.9 KiB | 10 / 925.0 KiB |
-| Reload, unchanged node (rework) | 10 / 3,637.9 KiB | 11 / 310.9 KiB |
+| First visit | 10 / 3,641.3 KiB | 10 / 929.6 KiB |
+| Warm reload, one pipeline changed | 10 / 3,641.3 KiB | 11 / 345.1 KiB |
+| Reload, unchanged node (rework) | 10 / 3,641.3 KiB | 11 / 314.3 KiB |
 | One Kanban ticket edit | 1 / 5,480.6 KiB | 1 / 7.2 KiB |
 | Five idle minutes (usage popover closed, either sidebar) | 60 / 6.6 KiB | 10 / 1.1 KiB |
+
+On a first visit, every conditional list returns a changed envelope with its
+snapshot. A warm reload after one pipeline edit gets a changed envelope for
+each project because pipelines share one store revision. Each envelope lists
+its pipeline IDs, and only the edited pipeline returns a summary. The Multi
+Review total includes the environment hydration envelope with empty prompt queues.
 
 On an unchanged reload the projects, each project's environments and each
 project's pipelines are answered `unchanged` (116 bytes each); the extra

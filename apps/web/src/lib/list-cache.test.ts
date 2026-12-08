@@ -2,8 +2,9 @@
  * The sealed list cache (plan item 2005, PL-1): what it seals, what it keeps,
  * its bounds, and how it opens into a scope and is taken back.
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { randomBytes } from "node:crypto";
+import { clearProtectedRichContent } from "@/lib/chat/rich-content-reset";
 import { provisionalBackendId, type BackendId } from "@orkestrator/protocol/federation";
 import {
   captureListCache,
@@ -115,7 +116,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  for (const restore of restores.splice(0)) restore();
+  for (const restore of restores.splice(0).reverse()) restore();
   for (const windowScope of windows.splice(0)) windowScope.dispose();
 });
 
@@ -392,8 +393,8 @@ describe("opening", () => {
 });
 
 describe("the writer", () => {
-  async function confirmedScope(nodeId: BackendId = LEAF) {
-    const { scope } = openLeaf(rawKey(), nodeId);
+  async function confirmedScope(nodeId: BackendId = LEAF, key = rawKey()) {
+    const { scope } = openLeaf(key, nodeId);
     scope
       .store(environmentStore)
       .getState()
@@ -421,6 +422,100 @@ describe("the writer", () => {
     const body = backend.bodies.get(LEAF);
     expect(body).toBeDefined();
     expect(body).not.toContain("/srv/worktrees");
+  });
+
+  test.each([
+    ["node", false],
+    ["window", false],
+    ["node", true],
+    ["window", true],
+  ] as const)(
+    "a %s clear fences a paused write (environments-only fallback: %s)",
+    async (target, fallback) => {
+      const key = rawKey();
+      const scope = await confirmedScope(LEAF, key);
+      scope.store(buildPipelineStore).getState().replacePipeline(pipeline());
+      recordListPart(scope, "pipeline", "project-1", KNOWLEDGE, ["pipeline-1@3"]);
+      const store = createListCacheStore(backend);
+      const restoreStore = configureListCache(store);
+      restores.push(restoreStore);
+      await store.write(
+        await sealListCache(
+          payloadOf(environment("previous")),
+          await importListCacheKey(key),
+          LEAF,
+        ),
+      );
+      const write = spyOn(store, "write");
+      if (fallback) write.mockRejectedValueOnce(new ListCacheTooLargeError(200, 100));
+      const encrypt = crypto.subtle.encrypt.bind(crypto.subtle);
+      const release = Promise.withResolvers<void>();
+      const paused = Promise.withResolvers<void>();
+      let count = 0;
+      const spy = spyOn(crypto.subtle, "encrypt").mockImplementation(async (...args) => {
+        count++;
+        if (count === (fallback ? 2 : 1)) {
+          paused.resolve();
+          await release.promise;
+        }
+        return encrypt(...args);
+      });
+      const stop = startListCacheWriter(scope, { store, firstWriteMs: 0, intervalMs: 5 });
+      try {
+        await paused.promise;
+        clearProtectedRichContent("credentials", target === "node" ? { nodeId: LEAF } : {});
+        for (let round = 0; round < 30 && backend.bodies.has(LEAF); round += 1) await flush();
+        expect(backend.bodies.has(LEAF)).toBe(false);
+        release.resolve();
+        for (let round = 0; round < 20; round += 1) await flush();
+        expect(write).toHaveBeenCalledTimes(fallback ? 1 : 0);
+        expect(backend.bodies.has(LEAF)).toBe(false);
+        const next = openLeaf(key).scope;
+        openListCache(next, LEAF, { store });
+        await listCacheOpening(next);
+        expect(next.store(environmentStore).getState().environments).toEqual([]);
+        expect(scope.store(environmentStore).getState().environments).toHaveLength(1);
+        // A new authorized observation enables persistence again.
+        recordListPart(
+          scope,
+          "environment",
+          "project-1",
+          KNOWLEDGE,
+          scope.store(environmentStore).getState().environments,
+        );
+        for (let round = 0; round < 30 && !backend.bodies.has(LEAF); round += 1) await flush();
+        expect(backend.bodies.has(LEAF)).toBe(true);
+      } finally {
+        release.resolve();
+        stop();
+        spy.mockRestore();
+        write.mockRestore();
+      }
+    },
+  );
+
+  test("clearing during key retrieval prevents a pending open from installing old rows", async () => {
+    const key = rawKey();
+    const store = await seal(key, payloadOf(environment("previous")));
+    restores.push(configureListCache(store));
+    const { scope, client } = openLeaf(key);
+    const release = Promise.withResolvers<{ key: string }>();
+    const requested = Promise.withResolvers<void>();
+    const invoke = client.invokeRaw.bind(client);
+    client.invokeRaw = async <T>(command: string) => {
+      if (command !== "get_list_cache_key") return invoke<T>(command);
+      requested.resolve();
+      return release.promise as Promise<T>;
+    };
+    openListCache(scope, LEAF, { store });
+    await requested.promise;
+    clearProtectedRichContent("credentials", { nodeId: LEAF });
+    for (let round = 0; round < 30 && backend.bodies.has(LEAF); round += 1) await flush();
+    release.resolve({ key });
+    await listCacheOpening(scope);
+
+    expect(backend.bodies.has(LEAF)).toBe(false);
+    expect(scope.store(environmentStore).getState().environments).toEqual([]);
   });
 
   test("writes nothing for a scope still showing its snapshot", async () => {

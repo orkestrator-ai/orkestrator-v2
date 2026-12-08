@@ -1,4 +1,7 @@
 import { expect, mock, test } from "bun:test";
+import { rm } from "node:fs/promises";
+import { createOwnedTempDir } from "../../../tests/temp-sweep";
+import { StorageService } from "../src/core/storage/service";
 
 import { omitBuildPipelineListDetail } from "@orkestrator/protocol/build-pipeline-detail";
 import { buildPipelineDetailFingerprint } from "../src/core/build-pipeline/detail-fingerprint";
@@ -76,6 +79,79 @@ test("list_build_pipelines with omitDetail answers rows without detail and names
   )) as Array<Record<string, unknown>>;
   expect(listBuildPipelines).toHaveBeenCalledTimes(1);
   expect(whole).toEqual([record]);
+});
+
+test("first visits and warm pipeline edits return the list envelopes used by the reload model", async () => {
+  const environment = createEnvironment();
+  const { context } = createContext(environment);
+  const directory = createOwnedTempDir("orkestrator-lighter-list-shapes-");
+  const storage = new StorageService(directory);
+  try {
+    const commands = createCommandRegistry();
+    const actual = { ...context, storage };
+    const original = pipelineRecord(environment.projectId, environment.id);
+    const otherEnvironment = createEnvironment({ id: "env-other", projectId: "project-2" });
+    await storage.addEnvironment(environment);
+    await storage.addEnvironment(otherEnvironment);
+    const save = (id: string, target: typeof environment, phase: string) =>
+      storage.saveBuildPipeline(id, target.projectId, target.id, original.version, {
+        ...original.snapshot,
+        id,
+        phase,
+      });
+    const first = await save(original.id, environment, "building");
+    const other = await save("pipeline-2", otherEnvironment, "building");
+    const cold = {
+      knownManifestGeneration: "0".repeat(32),
+      knownResourceRevision: "0".repeat(32),
+    };
+    await expect(commands.get("get_projects")?.(cold, actual)).resolves.toMatchObject({
+      status: "changed",
+      generation: storage.getResourceGeneration(),
+      snapshot: [],
+    });
+    const list = (projectId: string, knownRevisions: Record<string, number>, known = cold) =>
+      commands.get("list_build_pipelines")?.(
+        { projectId, knownRevisions, omitDetail: true, ...known },
+        actual,
+      );
+    const revision = await storage.getResourceSnapshotRevision("build-pipeline");
+    await expect(list(first.projectId, {})).resolves.toMatchObject({
+      status: "changed",
+      generation: storage.getResourceGeneration(),
+      revision,
+      snapshot: { ids: [first.id], records: [{ id: first.id, detailOmitted: true }] },
+    });
+
+    const warm = {
+      knownManifestGeneration: storage.getResourceGeneration(),
+      knownResourceRevision: revision,
+    };
+    await expect(list(first.projectId, { [first.id]: first.revision }, warm)).resolves.toEqual({
+      status: "unchanged",
+      generation: warm.knownManifestGeneration,
+      revision,
+    });
+    const edited = await save(first.id, environment, "reviewing");
+    await expect(
+      list(first.projectId, { [first.id]: first.revision }, warm),
+    ).resolves.toMatchObject({
+      status: "changed",
+      snapshot: {
+        ids: [first.id],
+        records: [{ id: first.id, revision: edited.revision, detailOmitted: true }],
+      },
+    });
+    await expect(
+      list(other.projectId, { [other.id]: other.revision }, warm),
+    ).resolves.toMatchObject({
+      status: "changed",
+      snapshot: { ids: [other.id], records: [] },
+    });
+  } finally {
+    storage.close();
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("list_build_pipelines keeps the detail of a row whose detail cannot be split", async () => {

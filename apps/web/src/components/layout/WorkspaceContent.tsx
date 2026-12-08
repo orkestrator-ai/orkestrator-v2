@@ -1,4 +1,11 @@
-import { useCallback, useDeferredValue, useEffect, useMemo } from "react";
+import {
+  startTransition,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import { lazyWithPreload } from "@/components/lazy-with-preload";
 import { toast } from "sonner";
 import { createLogger, formatLogError } from "@/lib/logger";
@@ -176,12 +183,23 @@ export function WorkspaceContent({
 }: WorkspaceContentProps) {
   const scope = useNodeScope();
   const dockerCheckFailed = useDockerCheckFailed();
-  // Deferred (ui-performance 3001, NV-8): the sidebar reads the selection
-  // directly, so its highlight paints in the click's own frame and the
-  // incoming environment renders after it, interruptibly.
-  const selectedEnvironmentId = useDeferredValue(
-    useUIStore((state) => state.selectedEnvironmentId),
-  );
+  const selectedEnvironmentId = useUIStore((state) => state.selectedEnvironmentId);
+  const [paneBodyEnvironmentId, setPaneBodyEnvironmentId] = useState(selectedEnvironmentId);
+  useEffect(() => {
+    if (paneBodyEnvironmentId === selectedEnvironmentId) return;
+    // Let the sidebar and the incoming pane tab bars reach a frame before
+    // mounting the expensive pane contents (ui-performance 3001, NV-8).
+    let bodyFrame = 0;
+    const tabFrame = requestAnimationFrame(() => {
+      bodyFrame = requestAnimationFrame(() => {
+        startTransition(() => setPaneBodyEnvironmentId(selectedEnvironmentId));
+      });
+    });
+    return () => {
+      cancelAnimationFrame(tabFrame);
+      cancelAnimationFrame(bodyFrame);
+    };
+  }, [paneBodyEnvironmentId, selectedEnvironmentId]);
   const selectedProjectId = useDeferredValue(useUIStore((state) => state.selectedProjectId));
   const projectBoardTab = useDeferredValue(useUIStore((state) => state.projectBoardTab));
   const setProjectBoardTab = useUIStore((state) => state.setProjectBoardTab);
@@ -418,6 +436,7 @@ export function WorkspaceContent({
             isContainerRunning={isEnvironmentContainerAvailable(selectedEnvironment)}
             isContainerCreating={selectedEnvironment.status === "creating"}
             isActive
+            showPaneContents={paneBodyEnvironmentId === selectedEnvironmentId}
             className="h-full"
             onStartContainer={(initialPrompt) => {
               void handleStartEnvironmentFromOverlay(selectedEnvironment.id, initialPrompt);

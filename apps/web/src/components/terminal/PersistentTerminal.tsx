@@ -1,3 +1,4 @@
+import type { Terminal } from "@xterm/xterm";
 import {
   bindOsc52ClipboardGestures,
   suppressBackgroundOsc52Clipboard,
@@ -165,6 +166,10 @@ interface PersistentTerminalProps {
   onWrite?: (write: (data: string) => Promise<void>) => void;
 }
 
+// A retained xterm keeps its parsed output across attachments. An opened
+// xterm may still be empty while its saved history loads.
+const terminalsWithOutput = new WeakSet<Terminal>();
+
 /**
  * PersistentTerminal component - handles PTY connection for a pre-created xterm.js Terminal.
  *
@@ -237,10 +242,6 @@ export function PersistentTerminal({
   const connectionAttemptInFlightRef = useRef<symbol | null>(null);
   const connectionRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [connectionAttemptSettledRevision, setConnectionAttemptSettledRevision] = useState(0);
-  // An xterm that was already opened keeps what it rendered across a remount
-  // (an environment switch). Its own buffer is then the view to keep: the
-  // serialized copy taken at unmount must not be replayed over it.
-  const hasRenderedOutputRef = useRef(terminalData.isOpened);
   // Render-visible, not a ref: the redraw effect below is a different effect
   // from the one that moves the DOM node, so a ref mutation would not schedule
   // it. A pane move that changes `paneId` without remounting re-runs only the
@@ -547,11 +548,11 @@ export function PersistentTerminal({
         clearTimeout(connectionRetryTimerRef.current);
         connectionRetryTimerRef.current = null;
       }
-      hasRenderedOutputRef.current = false;
+      terminalsWithOutput.delete(terminal);
       initialRestorationCompleteRef.current = false;
       previousContainerIdRef.current = containerId;
     }
-  }, [containerId, tabId]);
+  }, [containerId, tabId, terminal]);
 
   // NOTE: Pane tracking is updated in the main DOM attachment effect
   // We used to have a separate effect here, but it caused timing issues
@@ -589,6 +590,7 @@ export function PersistentTerminal({
           data,
           () => {
             releaseClipboard();
+            if (data.length > 0) terminalsWithOutput.add(terminal);
             onApplied?.();
             resolve();
           },
@@ -601,9 +603,6 @@ export function PersistentTerminal({
           },
         ),
       );
-      if (data.length > 0) {
-        hasRenderedOutputRef.current = true;
-      }
 
       // Readiness detection is the only decoded-text consumer. Once ready,
       // bytes go straight to xterm without allocating a decoder and a
@@ -700,6 +699,7 @@ export function PersistentTerminal({
       hiddenWrites.afterParsed(() => {
         terminal.clear();
         terminal.reset();
+        terminalsWithOutput.delete(terminal);
       });
       await handleData(data, undefined, true);
       terminal.scrollToBottom();
@@ -745,7 +745,7 @@ export function PersistentTerminal({
       // the existing parser state and wait for post-cursor live output.
       if (degraded) {
         pendingDurableReplayRef.current = null;
-        if (serializedBuffer && !hasRenderedOutputRef.current) {
+        if (serializedBuffer && !terminalsWithOutput.has(terminal)) {
           await resetAndReplay(new TextEncoder().encode(serializedBuffer));
         } else if (persistentBufferLoadPendingRef.current) {
           // Do not retain a truncated snapshot for the later reset. Only bytes
@@ -803,7 +803,8 @@ export function PersistentTerminal({
       // Its durable checkpoint is therefore the only authoritative view. Render
       // it directly instead of waiting for an onReplay callback that cannot
       // arrive from attachExistingOnly without an existing session id.
-      if (!isBackendManagedSetupTab || existingSessionId || hasRenderedOutputRef.current) return;
+      if (!isBackendManagedSetupTab || existingSessionId || terminalsWithOutput.has(terminal))
+        return;
       void resetAndReplay(new TextEncoder().encode(serializedBuffer)).catch(
         reportDurableReplayFailure,
       );
@@ -829,7 +830,7 @@ export function PersistentTerminal({
       log.error("buffer.restore-failed", { error: formatLogError(error) });
       setReplayWarning("Saved terminal history could not be restored.");
     }
-  }, [existingSessionId, resetAndReplay, isBackendManagedSetupTab, serializedBuffer]);
+  }, [existingSessionId, resetAndReplay, isBackendManagedSetupTab, serializedBuffer, terminal]);
 
   // Register an invisible OSC escape handler for setup completion detection.
   // When the setup command finishes, it emits an OSC sequence that xterm.js

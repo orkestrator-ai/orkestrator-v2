@@ -24,8 +24,9 @@
  */
 import { expect, type BrowserContext, type CDPSession, type Page } from "@playwright/test";
 import { timeInteraction, type ResultCondition } from "./interaction-timing-probe";
-import type { InteractionSample } from "./interaction-timing-reducer";
-import { displayedDelta } from "./interaction-timing-samples";
+import { isNodeReadCommand } from "@orkestrator/protocol/command-nodes";
+import { median, type InteractionSample } from "./interaction-timing-reducer";
+import { hasCompleteStream } from "./interaction-timing-samples";
 
 export const SWITCH_ENVIRONMENT_KEYS = ["a", "b", "c"] as const;
 export type SwitchEnvironmentKey = (typeof SWITCH_ENVIRONMENT_KEYS)[number];
@@ -35,8 +36,9 @@ export const switchEnvironmentName = (key: SwitchEnvironmentKey) => `switch-${ke
 /** Lines printed into each first terminal, so it has scrollback to scroll. */
 export const FILL_LINES = 120;
 const LATE_LINES = 12;
+export const LAST_LATE_LINE = `SWLATE-${LATE_LINES}`;
 const AGENT_STREAM_DELTAS = 40;
-/** A switch has settled once no read was sent for this long after its last result. */
+/** A switch has settled once no request was sent for this long after its last result. */
 const READ_QUIET_MS = 1_500;
 const READ_WINDOW_MAX_MS = 10_000;
 
@@ -224,8 +226,8 @@ export async function readHeap(cdp: CDPSession, run: number, visited: number) {
 }
 
 /** Records every command the page invokes, by name only, with the Node-side time. */
-export function recordReads(page: Page) {
-  const reads: Array<{ at: number; command: string }> = [];
+export function recordRequests(page: Page) {
+  const requests: Array<{ at: number; command: string }> = [];
   page.on("request", (request) => {
     const url = request.url();
     if (!url.includes("/__orkestrator/")) return;
@@ -237,35 +239,42 @@ export function recordReads(page: Page) {
       } catch {
         // An unparseable body still counts, under its route.
       }
-      reads.push({ at: Date.now(), command });
+      requests.push({ at: Date.now(), command });
     } else if (url.includes("/__orkestrator/events")) {
-      reads.push({ at: Date.now(), command: "(event stream)" });
+      requests.push({ at: Date.now(), command: "(event stream)" });
     }
   });
-  return reads;
+  return requests;
 }
 
-/** Waits until no read was sent for READ_QUIET_MS, then counts the window's reads. */
-export async function readsSince(
+/** Waits for gateway traffic to settle, then counts requests in the switch window. */
+export async function requestsSince(
   page: Page,
-  reads: ReadonlyArray<{ at: number; command: string }>,
+  requests: ReadonlyArray<{ at: number; command: string }>,
   start: number,
 ) {
   const deadline = start + READ_WINDOW_MAX_MS;
   for (;;) {
-    const last = reads.at(-1)?.at ?? start;
+    const last = requests.at(-1)?.at ?? start;
     const quietFor = Date.now() - Math.max(last, start);
     if (quietFor >= READ_QUIET_MS || Date.now() >= deadline) break;
     await page.waitForTimeout(Math.min(250, READ_QUIET_MS - quietFor));
   }
+  return summarizeRequests(requests.filter((request) => request.at >= start));
+}
+
+export function summarizeRequests(requests: ReadonlyArray<{ command: string }>) {
   const byCommand: Record<string, number> = {};
-  let total = 0;
-  for (const read of reads) {
-    if (read.at < start) continue;
-    total += 1;
-    byCommand[read.command] = (byCommand[read.command] ?? 0) + 1;
+  let reads = 0;
+  let streamOpens = 0;
+  let otherInvokes = 0;
+  for (const { command } of requests) {
+    if (command === "(event stream)") streamOpens += 1;
+    else if (isNodeReadCommand(command)) reads += 1;
+    else otherInvokes += 1;
+    byCommand[command] = (byCommand[command] ?? 0) + 1;
   }
-  return { total, byCommand };
+  return { total: requests.length, reads, streamOpens, otherInvokes, byCommand };
 }
 
 export interface SwitchMeasurement {
@@ -277,7 +286,7 @@ export interface SwitchMeasurement {
   partsMs: Array<number | null>;
   lastPaintMs: number | null;
   eventDurationMs: number | null;
-  reads: { total: number; byCommand: Record<string, number> };
+  requests: ReturnType<typeof summarizeRequests>;
   /** Switches back to A only: whether its first terminal showed the lines it was left on. */
   scrollKept: boolean | null;
   /** Switches back to A only: whether its first terminal is the same xterm instance it left. */
@@ -328,7 +337,7 @@ export const SWITCH_SEQUENCE: Array<{
 
 export async function performSwitchRun(context: SwitchRunContext) {
   const { page, run, environments, settle } = context;
-  const reads = recordReads(page);
+  const requests = recordRequests(page);
   const cdp = await context.context.newCDPSession(page);
   await cdp.send("Performance.enable");
   const sidebar = (key: SwitchEnvironmentKey) =>
@@ -371,7 +380,7 @@ export async function performSwitchRun(context: SwitchRunContext) {
     const lastPaintMs = partsMs.some((value) => value === null)
       ? null
       : Math.max(...(partsMs as number[]));
-    const readCounts = await readsSince(page, reads, start);
+    const requestCounts = await requestsSince(page, requests, start);
     let scrollKept: boolean | null = null;
     let sameXterm: boolean | null = null;
     if (step.to === "a") {
@@ -393,7 +402,7 @@ export async function performSwitchRun(context: SwitchRunContext) {
       partsMs,
       lastPaintMs,
       eventDurationMs: timed.eventDurationMs,
-      reads: readCounts,
+      requests: requestCounts,
       scrollKept,
       sameXterm,
     });
@@ -452,6 +461,7 @@ export async function followInactivePath(options: {
   environments: Record<SwitchEnvironmentKey, { id: string }>;
   writeFirstTerminal: (data: string) => Promise<void>;
   agentFinished: (marker: string) => boolean;
+  terminalFinished: () => Promise<boolean>;
   settle: (page: Page) => Promise<void>;
   /** Clears the startup dialogs a reload shows again (the profile has no agent login). */
   afterReload: (page: Page) => Promise<void>;
@@ -471,11 +481,10 @@ export async function followInactivePath(options: {
     `[data-testid="transcript-region"] [data-transcript-item="message"].justify-start:has-text("${marker}")`,
   );
   const agentComplete = async () =>
-    displayedDelta((await assistant.last().textContent()) ?? "", AGENT_STREAM_DELTAS) ===
-    AGENT_STREAM_DELTAS;
+    hasCompleteStream((await assistant.allTextContents()).join("\n"), AGENT_STREAM_DELTAS);
   const terminalDone = page
     .locator(terminalRows(ids.firstTerminal))
-    .filter({ hasText: "SWLATE-12" });
+    .filter({ hasText: LAST_LATE_LINE });
 
   await sidebar("a").click();
   await waitForSwitchEnvironment(page, environments.a.id, "a");
@@ -487,8 +496,10 @@ export async function followInactivePath(options: {
   // Leave while both are still producing output.
   await sidebar("b").click();
   await waitForSwitchEnvironment(page, environments.b.id, "b");
-  await expect.poll(() => options.agentFinished(marker), { timeout: 120_000 }).toBe(true);
-  await page.waitForTimeout(4_000);
+  await Promise.all([
+    expect.poll(() => options.agentFinished(marker), { timeout: 120_000 }).toBe(true),
+    expect.poll(options.terminalFinished, { timeout: 30_000 }).toBe(true),
+  ]);
 
   await sidebar("a").click();
   await expect(terminalDone).toBeVisible({ timeout: 60_000 });
@@ -529,18 +540,12 @@ export async function followInactivePath(options: {
 
 /** One table row per switch kind: medians of last paint, highlight, reads; scroll kept. */
 export function summarizeSwitches(measurements: readonly SwitchMeasurement[]) {
-  const median = (values: number[]) => {
-    if (!values.length) return null;
-    const sorted = [...values].sort((x, y) => x - y);
-    const middle = Math.floor(sorted.length / 2);
-    return sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2;
-  };
   const names = Array.from(new Set(measurements.map((entry) => entry.switch)));
   return names.map((name) => {
     const entries = measurements.filter((entry) => entry.switch === name);
     const numbers = (pick: (entry: SwitchMeasurement) => number | null) =>
       entries.map(pick).filter((value): value is number => value !== null);
-    const reads = numbers((entry) => entry.reads.total);
+    const reads = numbers((entry) => entry.requests.reads);
     const kept = entries.filter((entry) => entry.scrollKept !== null);
     return {
       switch: name,

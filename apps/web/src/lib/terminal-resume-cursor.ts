@@ -32,6 +32,8 @@ export interface TerminalOutputCursor {
 export interface TerminalResumeSlot {
   cursor: TerminalOutputCursor | null;
   settled: Promise<void>;
+  /** The attachment allowed to update the cursor after the handoff wait. */
+  owner?: symbol;
 }
 
 export function createTerminalResumeSlot(): TerminalResumeSlot {

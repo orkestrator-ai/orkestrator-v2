@@ -10,7 +10,12 @@ import { act, cleanup, waitFor } from "@testing-library/react";
 import { renderHookInAppCommandScope } from "@/test/render-in-node-scope";
 import { listen } from "@/lib/native/events";
 import * as realBackend from "@/lib/backend";
-import { createTerminalResumeSlot, type TerminalResumeSlot } from "@/lib/terminal-resume-cursor";
+import {
+  createTerminalResumeSlot,
+  TERMINAL_RESUME_SETTLE_TIMEOUT_MS,
+  type TerminalResumeSlot,
+} from "@/lib/terminal-resume-cursor";
+import { installControlledTimeout } from "../../../../tests/helpers/controlled-timeout";
 
 type Snapshot = {
   mode?: "delta" | "full";
@@ -140,6 +145,7 @@ describe("useTerminal re-attach with a kept stream cursor", () => {
       running: true,
     }));
     getTerminalStateSnapshotMock.mockImplementation(async () => null);
+    acknowledgeTerminalSnapshotMock.mockImplementation(async () => undefined);
     emitOutput = null;
     listenMock.mockImplementation(async (event: string, handler: (event: unknown) => void) => {
       if (event === `terminal-output-${SESSION}`) {
@@ -293,7 +299,7 @@ describe("useTerminal re-attach with a kept stream cursor", () => {
     expect(getTerminalStateSnapshotMock).toHaveBeenCalledTimes(1);
   });
 
-  it("waits for writes the previous attachment started before reading the cursor", async () => {
+  it("keeps the previous parser barrier across a short-lived intermediate attachment", async () => {
     const slot = createTerminalResumeSlot();
     const applied: Applied = [];
     let finishParse: () => void = () => undefined;
@@ -324,22 +330,98 @@ describe("useTerminal re-attach with a kept stream cursor", () => {
       revision: 5,
       generation: 1,
     }));
+    const clock = installControlledTimeout(TERMINAL_RESUME_SETTLE_TIMEOUT_MS, { maxPending: 2 });
     const second = mountTerminal(slot, applied);
-    const connecting = act(async () => {
-      await second.result.current.connect();
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(getTerminalOutputSnapshotMock).not.toHaveBeenCalled();
-
-    // The frame reaches the buffer after the unmount; the cursor follows it.
-    finishParse();
-    await connecting;
+    const secondConnection = second.result.current.connect();
+    try {
+      await waitFor(() => expect(clock.pendingCount()).toBe(1));
+      second.unmount();
+      const third = mountTerminal(slot, applied);
+      const thirdConnection = third.result.current.connect();
+      // Both waits have reached the handoff barrier. Neither can bypass A.
+      await waitFor(() => expect(clock.pendingCount()).toBe(2));
+      expect(getTerminalOutputSnapshotMock).not.toHaveBeenCalled();
+      finishParse();
+      await act(async () => {
+        await Promise.all([secondConnection, thirdConnection]);
+      });
+      clock.assertDrained();
+    } finally {
+      finishParse();
+      clock.restore();
+    }
     await waitFor(() => expect(getTerminalOutputSnapshotMock).toHaveBeenCalledTimes(1));
     expect(getTerminalOutputSnapshotMock).toHaveBeenCalledWith(SESSION, {
       revision: 4,
       generation: 1,
     });
     await waitFor(() => expect(slot.cursor?.revision).toBe(5));
+    expect(applied).toEqual([
+      { kind: "replay", text: "abc" },
+      { kind: "live", text: "d" },
+      { kind: "append", text: "e" },
+    ]);
+  });
+
+  it("ignores buffered frames after a disposed attachment's acknowledgement arrives late", async () => {
+    const slot = createTerminalResumeSlot();
+    const applied: Applied = [];
+    const acknowledgement = Promise.withResolvers<undefined>();
+    acknowledgeTerminalSnapshotMock.mockImplementationOnce(() => acknowledgement.promise);
+    getTerminalStateSnapshotMock.mockImplementationOnce(async () => stateSnapshot("abc", 3, 1));
+    const first = mountTerminal(slot, applied);
+    const firstConnection = first.result.current.connect();
+    await waitFor(() => expect(acknowledgeTerminalSnapshotMock).toHaveBeenCalledTimes(1));
+    act(() => {
+      emitOutput!({ text: "d", revision: 4, generation: 1 });
+    });
+    first.unmount();
+
+    getTerminalStateSnapshotMock.mockImplementationOnce(async () => stateSnapshot("abcd", 4, 1));
+    const clock = installControlledTimeout(TERMINAL_RESUME_SETTLE_TIMEOUT_MS);
+    try {
+      const second = mountTerminal(slot, applied);
+      const secondConnection = second.result.current.connect();
+      await waitFor(() => expect(clock.pendingCount()).toBe(1));
+      await act(async () => {
+        clock.advance();
+        await secondConnection;
+      });
+      await waitFor(() => expect(slot.cursor?.revision).toBe(4));
+      await act(async () => {
+        acknowledgement.resolve(undefined);
+        await firstConnection;
+        await slot.settled;
+      });
+      expect(applied).toEqual([
+        { kind: "replay", text: "abc" },
+        { kind: "replay", text: "abcd" },
+      ]);
+      expect(slot.cursor).toEqual({ sessionId: SESSION, generation: 1, revision: 4 });
+    } finally {
+      acknowledgement.resolve(undefined);
+      clock.restore();
+    }
+  });
+
+  it("recovers from a failed delta read with a full state snapshot on a quiet stream", async () => {
+    const slot = createTerminalResumeSlot();
+    slot.cursor = { sessionId: SESSION, generation: 1, revision: 3 };
+    getTerminalOutputSnapshotMock.mockImplementationOnce(async () => {
+      throw new Error("delta unavailable");
+    });
+    getTerminalStateSnapshotMock.mockImplementationOnce(async () => stateSnapshot("abcd", 4, 1));
+    const applied: Applied = [];
+
+    await connect(mountTerminal(slot, applied));
+
+    expect(getTerminalOutputSnapshotMock).toHaveBeenCalledWith(SESSION, {
+      revision: 3,
+      generation: 1,
+    });
+    expect(getTerminalStateSnapshotMock).toHaveBeenCalledWith(SESSION);
+    expect(applied).toEqual([{ kind: "replay", text: "abcd" }]);
+    expect(slot.cursor).toEqual({ sessionId: SESSION, generation: 1, revision: 4 });
   });
 
   it("keeps no cursor while a replay that was interrupted may have half-written the buffer", async () => {

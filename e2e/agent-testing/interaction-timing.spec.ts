@@ -37,13 +37,16 @@ import {
   type ResultCondition,
   type TimedResult,
 } from "./interaction-timing-probe";
-import { formatTable, reduceTimings } from "./interaction-timing-reducer";
+import { formatTable, median, reduceTimings } from "./interaction-timing-reducer";
 import {
   fillCommand,
   followInactivePath,
+  LAST_LATE_LINE,
   performSwitchRun,
   summarizeSwitches,
   SWITCH_ENVIRONMENT_KEYS,
+  SWITCH_PARTS,
+  SWITCH_SEQUENCE,
   switchEnvironmentName,
   switchIds,
   switchLayout,
@@ -977,6 +980,12 @@ test("environment switch timing", async ({ browser }) => {
         },
         agentFinished: (marker) =>
           finishedModel.callsWith(marker).some((call) => Boolean(call.streamedAt)),
+        terminalFinished: async () => {
+          const { output } = await invoke<{ output: string }>("get_terminal_output_snapshot", {
+            sessionId: firstTerminalOfA,
+          });
+          return output.includes(LAST_LATE_LINE);
+        },
       });
     } catch (error) {
       const kind = error instanceof Error ? error.name : "Error";
@@ -998,16 +1007,15 @@ test("environment switch timing", async ({ browser }) => {
     const summary = summarizeSwitches(measurements);
     const heapByVisited = [1, 2, 3].map((visited) => {
       const readings = heap.filter((entry) => entry.visited === visited);
-      const values = readings.map((entry) => entry.usedHeapMiB).sort((x, y) => x - y);
+      const values = readings.map((entry) => entry.usedHeapMiB);
       const nodes = readings
         .map((entry) => entry.domNodes)
-        .filter((value): value is number => value !== null)
-        .sort((x, y) => x - y);
+        .filter((value): value is number => value !== null);
       return {
         visited,
         readings: readings.length,
-        medianUsedHeapMiB: values.length ? values[Math.floor(values.length / 2)]! : null,
-        medianDomNodes: nodes.length ? nodes[Math.floor(nodes.length / 2)]! : null,
+        medianUsedHeapMiB: median(values),
+        medianDomNodes: median(nodes),
       };
     });
     const table = [
@@ -1044,7 +1052,7 @@ test("environment switch timing", async ({ browser }) => {
       runs: RUNS,
       slowLink: SLOW_LINK ? { ...SLOW_LINK_PROFILE, appliedAfter: "first page load" } : null,
       method:
-        "per switch: input event timeStamp to the frame that rendered each part (sidebar highlight, tab bar, terminal, agent, file); last paint is the latest of them. Reads are invoke commands and event-stream requests from the click until 1.5 s without one. Heap is Runtime.getHeapUsage after HeapProfiler.collectGarbage.",
+        "per switch: input event timeStamp to the frame that rendered each part (sidebar highlight, tab bar, terminal, agent, file); last paint is the latest of them. Requests are tracked from the click until 1.5 s of quiet. Read invokes, other invokes, and event-stream opens are counted separately. Heap is Runtime.getHeapUsage after HeapProfiler.collectGarbage.",
       rows,
       samples,
       environmentSwitch: { summary, measurements, heap, heapByVisited, inactivePath },
@@ -1056,5 +1064,26 @@ test("environment switch timing", async ({ browser }) => {
     console.log(`\n${table}\n`);
   }
   expect(errors, "every run completed").toEqual([]);
-  expect(inactivePath, "the inactive-environment path completed").not.toBeNull();
+  expect(inactivePath, "terminal and agent output must be complete on return and reload").toEqual({
+    terminalComplete: true,
+    agentComplete: true,
+    terminalCompleteAfterReload: true,
+    agentCompleteAfterReload: true,
+  });
+  for (const kind of new Set(SWITCH_SEQUENCE.map((step) => step.name))) {
+    const complete = measurements.filter(
+      (entry) => entry.switch === kind && entry.lastPaintMs !== null,
+    );
+    expect(
+      complete.length,
+      `${kind}: observed all parts (${SWITCH_PARTS.join(", ")})`,
+    ).toBeGreaterThan(0);
+    for (const { run, partsMs } of complete) {
+      const [highlight, tabBar, ...panes] = partsMs as number[];
+      expect(
+        Math.max(highlight!, tabBar!),
+        `${kind}, run ${run}: highlight and tab bar paint before the pane bodies`,
+      ).toBeLessThan(Math.min(...panes));
+    }
+  }
 });

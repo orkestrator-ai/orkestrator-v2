@@ -172,9 +172,10 @@ For every switch it records:
   terminal's tab in the tab bar, the first terminal's rows, the first Claude
   tab's composer and the file tab's first editor line. **Last paint** is the
   latest of the five;
-- **reads**: every `/__orkestrator/invoke` command (by name only) and every
-  event-stream request the page sent from the click until 1.5 s passed
-  without one (10 s at most);
+- **reads**: read invokes classified by the protocol's node command classifier.
+  Other invokes and event-stream opens have separate counts. A breakdown by
+  command covers all gateway requests from the click until 1.5 s of quiet
+  (10 s at most);
 - on a switch back to `switch-a`, whether the first terminal still shows the
   fill lines it was left on (**scroll kept**).
 
@@ -188,8 +189,16 @@ After the runs, one more page load follows the inactive-environment path
 from `AGENTS.md`: it starts 12 numbered terminal lines (after a two-second
 sleep) and a 40-delta agent answer in `switch-a`, switches to `switch-b`
 until both finish, returns, and then reloads. The report says whether the
-lines were present once each and in order and whether the answer was
-complete, before and after the reload.
+terminal lines and agent steps were present once each and in order, before
+and after the reload. The command fails after saving the report if any of
+these four checks fail, if either switch kind has no complete paint sample,
+or if a complete sample shows the sidebar highlight or tab bar arriving
+with or after a pane body.
+
+Use `mise run test:agent:environment-switch` for a single-run validation of
+paint order and the inactive path with a credential-free loopback model.
+The review scheduler lists this command for changes to the switch surfaces
+and the timing harness.
 
 ## The report
 

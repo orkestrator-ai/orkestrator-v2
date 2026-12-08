@@ -646,9 +646,10 @@ export function useTerminal({
       // only while it describes the buffer exactly: after a snapshot or delta
       // was applied, and as each later frame is parsed.
       const resume = replayOutputBuffer ? resumeSlotRef.current : undefined;
+      const cursorOwner = Symbol();
       let cursorTrusted = false;
       const publishCursor = (): void => {
-        if (!resume) return;
+        if (!resume || resume.owner !== cursorOwner) return;
         resume.cursor =
           cursorTrusted && activeGeneration !== null
             ? { sessionId: id, generation: activeGeneration, revision: lastAppliedRevision }
@@ -678,8 +679,8 @@ export function useTerminal({
         data: Uint8Array,
         metadata: Parameters<NonNullable<UseTerminalOptions["onReplay"]>>[1],
       ): Promise<void> => {
+        if (disposed || !isCurrentConnect()) throw new DOMException("Aborted", "AbortError");
         const application = Promise.resolve(onReplayRef.current?.(data, metadata));
-        if (listenAbortController.signal.aborted) throw new DOMException("Aborted", "AbortError");
         let onAbort: (() => void) | null = null;
         const aborted = new Promise<never>((_resolve, reject) => {
           onAbort = () => reject(new DOMException("Aborted", "AbortError"));
@@ -747,15 +748,24 @@ export function useTerminal({
         distrustCursor();
         try {
           await liveApplicationTail;
+          if (disposed || !isCurrentConnect()) return;
           const requestedCursor =
             activeGeneration === null
               ? undefined
               : { revision: lastAppliedRevision, generation: activeGeneration };
           let snapshot: backend.TerminalOutputSnapshot | backend.TerminalStateSnapshot | null =
-            requestedCursor ? await api.getTerminalOutputSnapshot(id, requestedCursor) : null;
+            requestedCursor
+              ? await api.getTerminalOutputSnapshot(id, requestedCursor).catch(() => null)
+              : null;
+          if (disposed || !isCurrentConnect()) return;
+          // A delta from a different generation cannot restore the screen.
+          if (snapshot?.mode === "delta" && snapshot.generation !== requestedCursor?.generation) {
+            snapshot = null;
+          }
           let stateSnapshot: Awaited<ReturnType<typeof backend.getTerminalStateSnapshot>> = null;
           if (!snapshot || snapshot.mode !== "delta") {
             stateSnapshot = await api.getTerminalStateSnapshot(id).catch(() => null);
+            if (disposed || !isCurrentConnect()) return;
             if (!stateSnapshot && !snapshot) snapshot = await api.getTerminalOutputSnapshot(id);
           }
           if (disposed || !isCurrentConnect()) return;
@@ -794,13 +804,12 @@ export function useTerminal({
           if (disposed || !isCurrentConnect()) return;
           if (!snapshot) throw new Error("Backend returned no terminal recovery snapshot");
           await api.acknowledgeTerminalSnapshot(id, snapshot).catch(() => undefined);
+          if (disposed || !isCurrentConnect()) return;
           activeGeneration = snapshot.generation;
           lastAppliedRevision = snapshot.revision;
           lastReceivedRevision = snapshot.revision;
-          if (!disposed && isCurrentConnect()) {
-            cursorTrusted = true;
-            publishCursor();
-          }
+          cursorTrusted = true;
+          publishCursor();
           if (snapshotErrorActive) {
             snapshotErrorActive = false;
             setError(null);
@@ -815,6 +824,7 @@ export function useTerminal({
           }
           snapshotPending = false;
           for (const pending of buffered) {
+            if (disposed || !isCurrentConnect()) return;
             if (pending.revision === null || pending.generation === null) {
               await applyLiveOutput(pending);
               continue;
@@ -850,8 +860,9 @@ export function useTerminal({
               error: message,
             });
           } catch {
-            if (disposed || !isCurrentConnect()) return;
+            // The degraded replay can fail too. Live output can still be delivered.
           }
+          if (disposed || !isCurrentConnect()) return;
           void api.rejectTerminalSnapshot(id).catch(() => undefined);
 
           // Keep the existing view. Live output should continue even though
@@ -931,6 +942,7 @@ export function useTerminal({
       };
 
       const handleOutput = (payload: TerminalOutputPayload) => {
+        if (disposed || !isCurrentConnect()) return;
         const data = decodeTerminalOutputPayload(payload);
         if (data === null) {
           void releaseIfSessionStopped();
@@ -1021,10 +1033,11 @@ export function useTerminal({
           // Writes already handed to xterm still land after this, and keep
           // the cursor current as they do; the next attachment waits for them.
           const pendingReplay = reconciliationPromise;
-          resume.settled = Promise.all([liveApplicationTail, pendingReplay]).then(
-            () => undefined,
-            () => undefined,
-          );
+          resume.settled = Promise.allSettled([
+            resume.settled,
+            liveApplicationTail,
+            pendingReplay,
+          ]).then(() => undefined);
         }
         listenAbortController.abort();
         if (listenAbortControllerRef.current === listenAbortController) {
@@ -1087,6 +1100,9 @@ export function useTerminal({
           if (resume) {
             const cursor = await resumableCursor(resume, id);
             if (disposed || !isCurrentConnect()) return;
+            // Claim publication after the wait. An older write can still finish
+            // after the deadline, but its cursor cannot describe this recovery.
+            resume.owner = cursorOwner;
             if (cursor && activeGeneration === null) {
               activeGeneration = cursor.generation;
               lastAppliedRevision = cursor.revision;

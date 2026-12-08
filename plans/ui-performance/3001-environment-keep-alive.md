@@ -155,12 +155,12 @@ unchanged.
   `terminal.element` as the authority: a terminal xterm already opened is
   adopted into the stored container rather than opened again. This bug
   predates this item; it was found by the new `sameXterm` probe.
-- **NV-8.** `WorkspaceContent` reads `selectedEnvironmentId`,
-  `selectedProjectId` and `projectBoardTab` through `useDeferredValue`. The
-  sidebar, the action bar and the files panel read the selection directly,
-  so the click's urgent render paints the highlight and the workspace renders
-  afterwards, interruptibly. `paneLayoutStore.activeEnvironmentId` follows
-  the `TerminalContainer` prop, so it stays consistent with the deferred id.
+- **NV-8.** `WorkspaceContent` uses the immediate environment selection for
+  the incoming tab bars. It gives the sidebar and tab bars a frame to paint,
+  then mounts the pane bodies and terminal portal host in a transition.
+  Project and board tab selection still use `useDeferredValue`. The
+  environment-switch fixture checks the ordering and complete output on
+  return and reload with `mise run test:agent:environment-switch`.
 - **Harness.** Item 2007's harness gained an environment-switch mode
   (`mise run timing:interactions -- --environment-switch`), documented in
   `docs/development/interaction-timing.md`: three fixture environments, each
@@ -229,11 +229,10 @@ the workspace renders after the highlight's frame instead of in it: on a
 repeat switch back the panes painted at 328.8 ms instead of 235.9 ms, and an
 unvisited switch's highlight moved from 90.1 to 112.0 ms. Memoising the
 `TerminalContainer` element, so the urgent render skips the outgoing
-environment, was tried and saved under 10 ms; it was not kept. The pane tab
-strip is inside the deferred workspace, so it paints with the panes; what
-paints with the highlight is everything that reads the selection directly
-(the sidebar, the action bar, the files panel). Only the highlight was timed
-among those.
+environment, was tried and saved under 10 ms. In the measured build the
+pane tab strip painted with the panes. The review repair subsequently moved
+the incoming tab strip ahead of the pane bodies. These historical timings
+predate that repair, and their request totals included writes and event opens.
 
 **Step 3.** Not built. After step 2 a switch back keeps the scroll, takes
 only the missed output and no longer replays (the first-use terminal paint

@@ -57,6 +57,27 @@
         ]
       }
     },
+    "mise run test:agent:environment-switch": {
+      "resources": ["workspace:*"],
+      "workers": 2,
+      "memoryMiB": 3072,
+      "noProgressTimeoutMs": 600000,
+      "onDemand": {
+        "when": [
+          "apps/web/src/components/layout/WorkspaceContent.tsx",
+          "apps/web/src/components/pane-layout/**",
+          "apps/web/src/components/terminal/PersistentTerminal.tsx",
+          "apps/web/src/components/terminal/TerminalContainer*.tsx",
+          "apps/web/src/components/terminal/use-hidden-terminal-writes.ts",
+          "apps/web/src/hooks/useTerminal.ts",
+          "apps/web/src/lib/terminal-resume-cursor.ts",
+          "apps/web/src/stores/terminalPortalStore.ts",
+          "apps/desktop/scripts/timing-interactions.ts",
+          "e2e/agent-testing/environment-switch-timing.ts",
+          "e2e/agent-testing/interaction-timing*.ts"
+        ]
+      }
+    },
     "mise run test:package:security": {
       "resources": ["workspace:build-outputs", "workspace:release"],
       "workers": 2,

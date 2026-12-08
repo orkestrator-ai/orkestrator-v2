@@ -2591,6 +2591,11 @@ describe("PersistentTerminal", () => {
     });
     const terminalData = createTerminalData({ isOpened: true });
     const terminal = terminalData.terminal as unknown as MockTerminal;
+    const initial = renderRemountedTerminal(terminalData);
+    await act(async () => {
+      await lastUseTerminalOptions!.onData!(new TextEncoder().encode("retained output"));
+    });
+    initial.unmount();
     renderRemountedTerminal(terminalData);
     await waitFor(() => expect(lastUseTerminalOptions?.onReplay).toBeDefined());
 
@@ -5434,7 +5439,7 @@ describe("PersistentTerminal", () => {
     });
   });
 
-  it("waits for session hydration and paints a saved setup terminal without a live PTY", async () => {
+  it("restores a saved setup terminal after an empty xterm remounts without a live PTY", async () => {
     useTerminalSessionId = null;
     useTerminalIsConnected = false;
     persistentSessionStore.sessionSnapshotGenerations = new Map();
@@ -5442,9 +5447,9 @@ describe("PersistentTerminal", () => {
     persistentSessionStore.loadSessionsForEnvironment.mockImplementationOnce(
       async () => hydration.promise,
     );
-    persistentSessionStore.loadSessionBuffer.mockResolvedValue(
-      "saved setup output\r\n\u001b[32m❯\u001b[0m ",
-    );
+    const savedHistory = "saved setup output\r\n\u001b[32m❯\u001b[0m ";
+    const buffer = deferred<string>();
+    persistentSessionStore.loadSessionBuffer.mockReturnValue(buffer.promise);
     persistentSessionStore.getSessionsByEnvironment = () => [
       {
         id: "saved-setup-session",
@@ -5474,7 +5479,7 @@ describe("PersistentTerminal", () => {
       paneId: "pane-1",
       isSetupTab: true,
     };
-    const view = renderInAppCommandScope(<PersistentTerminal {...props} />);
+    const first = renderInAppCommandScope(<PersistentTerminal {...props} />);
 
     await act(async () => {
       await Promise.resolve();
@@ -5488,8 +5493,19 @@ describe("PersistentTerminal", () => {
       await hydration.promise;
     });
 
+    await waitFor(() =>
+      expect(persistentSessionStore.loadSessionBuffer).toHaveBeenCalledWith("saved-setup-session"),
+    );
+    first.unmount();
+    const view = renderInAppCommandScope(
+      <PersistentTerminal {...props} terminalData={{ ...terminalData, isOpened: true }} />,
+    );
+    await act(async () => {
+      buffer.resolve(savedHistory);
+      await buffer.promise;
+    });
+
     await waitFor(() => {
-      expect(persistentSessionStore.loadSessionBuffer).toHaveBeenCalledWith("saved-setup-session");
       const writes = terminal.write.mock.calls.map(([data]) =>
         data instanceof Uint8Array ? new TextDecoder().decode(data) : String(data),
       );

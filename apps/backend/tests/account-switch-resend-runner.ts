@@ -11,6 +11,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 
 import { policyQualificationCli } from "../../../tests/conformance/execution-policy/vendor-cli";
+import { scenarioFailureOutput } from "./account-switch-evidence";
 import {
   createStackPaths,
   removeStackPaths,
@@ -86,10 +87,14 @@ export async function runScenario(
     ]);
     clearTimeout(timer);
     if (status !== 0) {
-      throw new Error(`The scenario exited ${status}:\n${(stdout + stderr).slice(-4_000)}`);
+      throw new Error(`The scenario exited ${status}:\n${scenarioFailureOutput(stdout, stderr)}`);
     }
     const line = stdout.split("\n").find((text) => text.startsWith(STACK_EVIDENCE_PREFIX));
-    if (!line) throw new Error(`The scenario printed no evidence:\n${stdout.slice(-4_000)}`);
+    if (!line) {
+      throw new Error(
+        `The scenario printed no evidence:\n${scenarioFailureOutput(stdout, stderr)}`,
+      );
+    }
     const evidence = JSON.parse(line.slice(STACK_EVIDENCE_PREFIX.length)) as StackEvidence;
     // --only-failures suppresses passing tests; keep the bounded runner informed
     // that this multi-scenario suite is progressing without printing call content.

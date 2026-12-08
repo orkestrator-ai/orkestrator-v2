@@ -245,3 +245,55 @@ output does not show why the second reviewer's resend did not run.
   changed there. The next step is to keep more of the scenario's output (or
   each reviewer's resend decision) on failure, so a recurrence shows why a
   refused turn was not resent.
+
+## Sweep (2026-12-08): reproduced under local load; still open
+
+Base `922113751`. The 2026-11-30 recurrence above has a different symptom
+(no bridge start failed; one reviewer's resend never reached the model). It
+is the symptom of [9968](9968-claude-two-reviewer-resend-under-load.md), which
+now tracks it for both platforms. This case keeps the failed bridge start.
+
+- **On CI the fixes on `main` look effective.** The port race was fixed by
+  `e891aad16` (#2446, 2026-11-18): a taken port fails the start at once, health
+  is confirmed against the start's own token, and the start is retried on a
+  fresh port. `055d961ac` (#2560, 2026-11-25) turned the boot Docker check off
+  for the scenario hosts (`ORKESTRATOR_HOST_REACHABILITY_CHECK=off` in
+  `apps/backend/tests/account-switch-stack.ts`). Since 2026-11-25, 210 runs of
+  the "CI" workflow completed their "Tests (backend)" job (103 passed, 107
+  failed on other tests). That job downloads the pinned Codex CLI into
+  `binaries/codex`, which the runner falls back to, so this owner ran there.
+  This was checked from the workflow, not per run: passing output is not
+  kept. The failed jobs' logs (`gh run view <run> --log-failed --job <job>`)
+  show one failure of this owner, the 2026-11-30 resend timeout, and no failed
+  bridge start or port-taken error. The two weeks before had nine
+  recurrences.
+- **But CPU load alone still produces the failed start.** On this Linux host
+  (12 CPUs, load average 33 to 40 from other agents' work as well), with the
+  pinned CLIs downloaded into the worktree (`mise run download:codex`,
+  `mise run download:claude`, and `ORKESTRATOR_POLICY_CLAUDE_PATH` and
+  `ORKESTRATOR_POLICY_CODEX_PATH` pointing there):
+  - One copy of `mise run verify:accounts:resend-live`'s command
+    (`env -u NODE_ENV bun test --cwd apps/backend
+    ./tests/account-switch-claude-live.test.ts
+    ./tests/account-switch-codex-live.test.ts --preload
+    ../../tests/setup-node.ts --parallel=2`, through `test:logged`, name
+    `resend-live-1`) passed in 72.6 s.
+  - Two copies started together (`resend-live-load-a`, `-b`) failed 7 and 11
+    of 20 scenarios, in 170 s. Every failure was a bridge that did not become
+    healthy within its budget: `Server on port N did not become healthy`,
+    with the Docker check off. 17 such stops were logged: 12 Claude bridges
+    and 5 Codex bridges. Each resend-wait timeout among them had an empty call
+    list, so no bridge ever served a model call.
+  The 2026-11-25 note found that CPU starvation of one copy did not produce
+  this. Forty concurrent scenario hosts do. The Docker check was one source of
+  load, not the whole cause. The CI backend shard runs one copy beside the
+  rest of the backend suite, which has not been enough to recur since.
+- **Not changed:** the health budgets. The Codex and Claude bridges wait
+  `LOCAL_SERVER_HEALTH_ATTEMPTS` (75 polls at 200 ms, counted from spawn,
+  cold start included), against about 24 s for Cursor, Grok and Pi. Raising
+  that budget would hide the failure without explaining it.
+- **Needed to close:** the bridge's time to its first healthy answer under
+  this load, and whether a bridge that misses the budget is still booting or
+  is stuck. The two-copy command above reproduces it on this host in one run.
+  With that measured, decide between a longer cold-start budget (a user on a
+  slow machine hits the same failed start) and whatever slows the start.

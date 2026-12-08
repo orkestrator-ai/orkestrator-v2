@@ -1,7 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { execFile } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
+
+import {
+  watchChildProcess,
+  withChildHangReport,
+  type ChildProcessWatch,
+} from "./testing/child-hang-watchdog.js";
 
 process.env.CODEX_BRIDGE_NO_SERVER = "1";
 // Importing index.ts otherwise spawns a real app-server child, whose environment
@@ -10,6 +18,8 @@ process.env.CODEX_BRIDGE_NO_ENGINE = "1";
 
 const { __testing } = await import("./index.js");
 const { fingerprintRuntimeEnvironment } = await import("./runtime-env.js");
+
+const execFileAsync = promisify(execFile);
 
 const originalPath = process.env.PATH;
 const originalBunInstall = process.env.BUN_INSTALL;
@@ -201,7 +211,20 @@ describe("runtime environment refresh", () => {
       process.env.CODEX_PATH = "codex";
       delete process.env.BUN_INSTALL;
 
-      await __testing.refreshRuntimeEnvironment();
+      // Flake 0093: the production executor, watched, so a recurrence names
+      // whether the shell was spawned, exited or closed.
+      const watches: ChildProcessWatch[] = [];
+      await withChildHangReport((signal) => {
+        const run: Parameters<typeof __testing.refreshRuntimeEnvironment>[0] = async (...args) => {
+          signal.throwIfAborted();
+          const pending = execFileAsync(...args);
+          watches.push(watchChildProcess(pending.child, "runtime-env shell"));
+          const output = await pending;
+          signal.throwIfAborted();
+          return output;
+        };
+        return __testing.refreshRuntimeEnvironment(run);
+      }, watches);
 
       expect(process.env.PATH).toBe(`${refreshedPath}:/usr/bin:/bin`);
       expect(process.env.BUN_INSTALL).toBe(bunInstall);

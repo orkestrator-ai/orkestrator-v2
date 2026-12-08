@@ -57,7 +57,55 @@ the 4,000-character tail) before raising any budget. Compare
 file's load flake in the same suite, whose recorded cause is different (the
 bridge never answered health, or could not bind its port).
 
-## Recurrence on 2026-12-08
+## Recurrence on the Codex file, and a sweep (2026-12-08): still open
+
+- **Recurrence (recorded first in 9967):** CI run 46490581041, job
+  142101943109 "Tests (backend)", a push to `main` at `d7ecb7b91` on
+  2026-11-30. `automatic switching on the pinned codex > two reviewers on one
+  bridge each continue once, still read-only` failed after 134,053.26 ms
+  (24,202 passed, 1 failed) with this case's symptom: both reviewers were
+  refused on `soonest`, the bridge was replaced, and one resend turn reached
+  `later`. The runner's rerun of the file alone passed (42.8 s).
+  `mise run flaky:recurrence -- 9968 --base d7ecb7b91 --registry-ref
+  origin/main` answered `open`. This case now covers the scenario on both
+  platforms. The test name above names the Claude file.
+- **What the two failures share:** in both, the reviewer whose resend
+  "never arrived" was still sent something on the new account. After the one
+  resend turn there are further `later` calls with `resendTurn: false` (three
+  on 2026-11-17, two on 2026-11-30). On 2026-11-17 two of them carried the
+  stopped prompt once (`stoppedPromptCopies: 1`), so that session continued
+  its conversation. The host recognises a resend only by the last user
+  message: the native marker, or a workflow's own continuation wording. Those
+  calls ended with something else. So the second reviewer may have been
+  continued another way (the 2026-11-30 output shows the coordinator's mail
+  inject answered `outcome=retry reason=rejected` repeatedly in that window).
+  Its resend may also have been dropped or merged. The evidence cannot tell
+  which.
+- **Change: the evidence now says which.** Each call in the scenario's
+  evidence (`StackEvidence.calls`, `apps/backend/tests/account-switch-stack.ts`,
+  filled in by `account-switch-stack-host.ts`) gains `lastUser`, the kind of
+  its last user message: `resend-marker`, `workflow-resend`, `refused`,
+  `stopped-prompt` (a previously refused prompt sent again verbatim), `other` or
+  `none`. It also gains `userMessages`, the count. Both are content-free, and
+  the wait's timeout prints them. A failed scenario now reports up to 24,000
+  characters of the host's stdout and, separately, of its stderr
+  (`scenarioFailureOutput` in `account-switch-evidence.ts`). The old
+  report was the last 4,000 characters of both joined, which held none of the
+  backend's resend decisions. No assertion, budget or skip changed.
+- **Not reproduced:** with the pinned CLIs downloaded into the worktree (see
+  9967's 2026-12-08 section), one copy of the
+  `verify:accounts:resend-live` command passed (72.6 s). Two copies at once
+  failed 18 scenarios, all with 9967's failed bridge start (empty call
+  lists), none with this symptom.
+- **Needed to close:** one recurrence with the new `lastUser` kinds and the
+  longer tails. `other` on the second reviewer's later calls would mean its
+  session was continued by another message (mail or a workflow nudge) instead
+  of the resend. That would be a product race between the resend and other
+  input to the same tab, to fix in the backend. `stopped-prompt` would mean
+  the resend went out without its marker.
+
+
+## Recurrence on 2026-12-08 (contention-split run)
 
 The contention-split branch's `mise run test:logged -- --name full-tests --
 mise run test:full` run started at `ec209c186` against merge base

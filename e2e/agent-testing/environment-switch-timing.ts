@@ -124,7 +124,8 @@ export function switchLayout(environmentId: string, key: SwitchEnvironmentKey) {
 export function fillCommand(tabId: string): string {
   const marker = `SW-READY-${tabId}`;
   // Split arguments, so the command's own echo cannot satisfy a probe.
-  return `printf '%s%s\\n' '${marker.slice(0, 6)}' '${marker.slice(6)}'; printf 'SWFILL-%03d\\n' $(seq 1 ${FILL_LINES})\n`;
+  // A neutral prompt keeps the user and host names out of key frames.
+  return `PS1='$ '; printf '%s%s\\n' '${marker.slice(0, 6)}' '${marker.slice(6)}'; printf 'SWFILL-%03d\\n' $(seq 1 ${FILL_LINES})\n`;
 }
 
 export function lateOutputCommand(): string {

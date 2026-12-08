@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo } from "react";
 import { lazyWithPreload } from "@/components/lazy-with-preload";
 import { toast } from "sonner";
 import { createLogger, formatLogError } from "@/lib/logger";
@@ -176,9 +176,14 @@ export function WorkspaceContent({
 }: WorkspaceContentProps) {
   const scope = useNodeScope();
   const dockerCheckFailed = useDockerCheckFailed();
-  const selectedEnvironmentId = useUIStore((state) => state.selectedEnvironmentId);
-  const selectedProjectId = useUIStore((state) => state.selectedProjectId);
-  const projectBoardTab = useUIStore((state) => state.projectBoardTab);
+  // Deferred (ui-performance 3001, NV-8): the sidebar reads the selection
+  // directly, so its highlight paints in the click's own frame and the
+  // incoming environment renders after it, interruptibly.
+  const selectedEnvironmentId = useDeferredValue(
+    useUIStore((state) => state.selectedEnvironmentId),
+  );
+  const selectedProjectId = useDeferredValue(useUIStore((state) => state.selectedProjectId));
+  const projectBoardTab = useDeferredValue(useUIStore((state) => state.projectBoardTab));
   const setProjectBoardTab = useUIStore((state) => state.setProjectBoardTab);
   // The selected record only: a change to any other environment must not
   // re-render the workspace (efficiency finding R-1). Records keep their

@@ -237,7 +237,10 @@ export function PersistentTerminal({
   const connectionAttemptInFlightRef = useRef<symbol | null>(null);
   const connectionRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [connectionAttemptSettledRevision, setConnectionAttemptSettledRevision] = useState(0);
-  const hasRenderedOutputRef = useRef(false);
+  // An xterm that was already opened keeps what it rendered across a remount
+  // (an environment switch). Its own buffer is then the view to keep: the
+  // serialized copy taken at unmount must not be replayed over it.
+  const hasRenderedOutputRef = useRef(terminalData.isOpened);
   // Render-visible, not a ref: the redraw effect below is a different effect
   // from the one that moves the DOM node, so a ref mutation would not schedule
   // it. A pane move that changes `paneId` without remounting re-runs only the
@@ -728,8 +731,10 @@ export function PersistentTerminal({
       }
 
       if (append) {
+        // Output missed while detached, after what the buffer already shows.
+        // It is ordinary output: xterm follows it when the view is at the
+        // bottom and leaves a scrolled-back view where the user left it.
         await handleData(data, undefined, true);
-        terminal.scrollToBottom();
         return;
       }
 
@@ -888,6 +893,7 @@ export function PersistentTerminal({
     outputVisible: isActive && isEnvironmentVisible,
     attachExistingOnly,
     trackEnvironmentActivity,
+    resumeSlot: terminalData.resumeSlot,
     onReconnectRequest:
       backendManagedTerminal && !isBackendManagedSetupTab
         ? requestLaunchedShellReconnect

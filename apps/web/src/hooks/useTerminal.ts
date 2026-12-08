@@ -22,6 +22,7 @@ import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { isAppCommandScope, onReconnectInScope } from "@/lib/node-scope-slots";
 import { createTerminalTargetIdentity } from "./terminal-target-identity";
+import { resumableCursor, type TerminalResumeSlot } from "@/lib/terminal-resume-cursor";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 
 // Reaches the browser console only: the desktop saves nothing from the renderer
@@ -152,6 +153,13 @@ interface UseTerminalOptions {
   attachExistingOnly?: boolean;
   /** Persist prompt and settled-output activity for this environment-owned agent PTY. */
   trackEnvironmentActivity?: boolean;
+  /**
+   * Where the xterm buffer this hook writes into stands in the session's
+   * output stream, kept beside the xterm instance across remounts
+   * (`terminal-resume-cursor.ts`). A replaying attachment resumes from it,
+   * asking only for the output it missed, and keeps it current.
+   */
+  resumeSlot?: TerminalResumeSlot;
   /**
    * What the input-failure toast's Reconnect does, when the owner recovers a
    * terminal differently from a plain reattach (a launched tab asks the backend
@@ -307,6 +315,7 @@ export function useTerminal({
   attachExistingOnly = false,
   trackEnvironmentActivity = false,
   onReconnectRequest,
+  resumeSlot,
 }: UseTerminalOptions): UseTerminalReturn {
   const nodeBackend = useScopeBackend();
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -331,6 +340,7 @@ export function useTerminal({
   const listenAbortControllerRef = useRef<AbortController | null>(null);
   const onDataRef = useRef(onData);
   const onReplayRef = useRef(onReplay);
+  const resumeSlotRef = useRef(resumeSlot);
   const isConnectedRef = useRef(false);
   const isConnectingRef = useRef(false);
   const connectGenerationRef = useRef(0);
@@ -348,6 +358,11 @@ export function useTerminal({
   useEffect(() => {
     onReplayRef.current = onReplay;
   }, [onReplay]);
+
+  // A layout effect, so a connect started by a mount effect already sees it.
+  useLayoutEffect(() => {
+    resumeSlotRef.current = resumeSlot;
+  }, [resumeSlot]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -627,6 +642,22 @@ export function useTerminal({
       let reconciliationPromise: Promise<void> | null = null;
       let reconciliationRetryTimer: ReturnType<typeof setTimeout> | null = null;
       let snapshotErrorActive = false;
+      // The xterm buffer outlives this attachment. Its cursor is published
+      // only while it describes the buffer exactly: after a snapshot or delta
+      // was applied, and as each later frame is parsed.
+      const resume = replayOutputBuffer ? resumeSlotRef.current : undefined;
+      let cursorTrusted = false;
+      const publishCursor = (): void => {
+        if (!resume) return;
+        resume.cursor =
+          cursorTrusted && activeGeneration !== null
+            ? { sessionId: id, generation: activeGeneration, revision: lastAppliedRevision }
+            : null;
+      };
+      const distrustCursor = (): void => {
+        cursorTrusted = false;
+        publishCursor();
+      };
 
       const bufferLiveOutput = (pending: PendingOutput): void => {
         if (
@@ -678,11 +709,13 @@ export function useTerminal({
           ) {
             lastAppliedRevision = Math.max(lastAppliedRevision, pending.revision);
           }
+          publishCursor();
         });
         liveApplicationTail = application.catch(() => {
           // A rejected parser write can have applied part of its frame. Only
           // a replacement snapshot can recover the exact parser state.
           activeGeneration = null;
+          distrustCursor();
           if (replayOutputBuffer) snapshotPending = true;
           void reconcileSnapshot();
         });
@@ -700,6 +733,7 @@ export function useTerminal({
           activeGeneration = pending.generation;
           lastAppliedRevision = 0;
           lastReceivedRevision = 0;
+          distrustCursor();
         }
         if (pending.revision <= lastReceivedRevision) return;
         lastReceivedRevision = pending.revision;
@@ -708,6 +742,9 @@ export function useTerminal({
 
       const reconcileOnce = async (): Promise<void> => {
         snapshotPending = true;
+        // Whatever this reconciliation writes replaces or extends the buffer;
+        // until it has, the kept cursor no longer describes it.
+        distrustCursor();
         try {
           await liveApplicationTail;
           const requestedCursor =
@@ -760,6 +797,10 @@ export function useTerminal({
           activeGeneration = snapshot.generation;
           lastAppliedRevision = snapshot.revision;
           lastReceivedRevision = snapshot.revision;
+          if (!disposed && isCurrentConnect()) {
+            cursorTrusted = true;
+            publishCursor();
+          }
           if (snapshotErrorActive) {
             snapshotErrorActive = false;
             setError(null);
@@ -976,6 +1017,15 @@ export function useTerminal({
       const dispose = () => {
         if (disposed) return;
         disposed = true;
+        if (resume) {
+          // Writes already handed to xterm still land after this, and keep
+          // the cursor current as they do; the next attachment waits for them.
+          const pendingReplay = reconciliationPromise;
+          resume.settled = Promise.all([liveApplicationTail, pendingReplay]).then(
+            () => undefined,
+            () => undefined,
+          );
+        }
         listenAbortController.abort();
         if (listenAbortControllerRef.current === listenAbortController) {
           listenAbortControllerRef.current = null;
@@ -1030,7 +1080,19 @@ export function useTerminal({
 
       return {
         dispose,
-        reconcileInitial: () => {
+        reconcileInitial: async () => {
+          // A buffer that already holds this session's output up to a kept
+          // cursor asks only for what came after it. The reconciliation below
+          // falls back to the full snapshot when the backend no longer has it.
+          if (resume) {
+            const cursor = await resumableCursor(resume, id);
+            if (disposed || !isCurrentConnect()) return;
+            if (cursor && activeGeneration === null) {
+              activeGeneration = cursor.generation;
+              lastAppliedRevision = cursor.revision;
+              lastReceivedRevision = cursor.revision;
+            }
+          }
           initialSnapshotRequested = true;
           return reconcileWhenReady();
         },

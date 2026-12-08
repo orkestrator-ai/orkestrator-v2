@@ -27,16 +27,19 @@ import { SUPERVISED_FLAG, ownerAbortSignal, runUnderSupervisor } from "./dev/own
  *                         interaction list (ui-performance 3001): switch timings,
  *                         reads per switch, renderer heap with one, two and three
  *                         environments visited, key frames and the inactive path
+ *   --production-renderer the profile serves a `vite build` bundle (dev:test
+ *                         --production-renderer) instead of the Vite dev server
  */
 
 const repositoryRoot = path.resolve(import.meta.dir, "../../..");
 const USAGE =
-  "Usage: mise run timing:interactions [-- [--self-test | --environment-switch] [--slow-link] [--runs <n>]]";
+  "Usage: mise run timing:interactions [-- [--self-test | --environment-switch] [--slow-link] [--production-renderer] [--runs <n>]]";
 
 interface TimingArguments {
   selfTest: boolean;
   slowLink: boolean;
   environmentSwitch: boolean;
+  productionRenderer: boolean;
   runs: number;
 }
 
@@ -45,6 +48,7 @@ export function parseTimingArguments(input: readonly string[]): TimingArguments 
     selfTest: false,
     slowLink: false,
     environmentSwitch: false,
+    productionRenderer: false,
     runs: 5,
   };
   let runsGiven = false;
@@ -54,6 +58,7 @@ export function parseTimingArguments(input: readonly string[]): TimingArguments 
     if (argument === "--self-test") result.selfTest = true;
     else if (argument === "--slow-link") result.slowLink = true;
     else if (argument === "--environment-switch") result.environmentSwitch = true;
+    else if (argument === "--production-renderer") result.productionRenderer = true;
     else if (argument === "--runs") {
       const value = Number(input[++index]);
       if (!Number.isSafeInteger(value) || value < 1 || value > 20)
@@ -74,6 +79,13 @@ export const timingProfileArgs = [
   "--agent-platforms",
   "claude",
 ] as const;
+
+/** The profile flags for one measurement: `timingProfileArgs`, plus the renderer choice. */
+export function timingProfileArgsFor(options: Pick<TimingArguments, "productionRenderer">) {
+  return options.productionRenderer
+    ? [...timingProfileArgs, "--production-renderer"]
+    : [...timingProfileArgs];
+}
 
 async function main() {
   installFatalRejectionGuard({ label: "[interaction-timing]" });
@@ -97,16 +109,19 @@ async function main() {
           : options.slowLink
             ? "slow-link"
             : "normal";
+      const profileArgs = timingProfileArgsFor(options);
       const report = path.join(
         repositoryRoot,
         "output",
         "interaction-timing",
-        `${stamp}-${mode}-${id}.json`,
+        `${stamp}-${mode}${options.productionRenderer ? "-production" : ""}-${id}.json`,
       );
-      console.log(`[interaction-timing] profile ${profile}, ${mode}, ${options.runs} run(s)`);
+      console.log(
+        `[interaction-timing] profile ${profile}, ${mode}${options.productionRenderer ? " (production renderer)" : ""}, ${options.runs} run(s)`,
+      );
       const code = await runIsolatedBrowser({
         profile,
-        profileArgs: timingProfileArgs,
+        profileArgs,
         env: { ...process.env, ORKESTRATOR_HOST_REACHABILITY_CHECK: "off" },
         suite: {
           label: "interaction timing",
@@ -120,10 +135,13 @@ async function main() {
               : "0",
             // Key frames of the scrolled-terminal switch (environment-switch mode only).
             ORKESTRATOR_INTERACTION_TIMING_FRAMES: report.replace(/\.json$/, "-frames"),
+            ORKESTRATOR_INTERACTION_TIMING_PRODUCTION_RENDERER: options.productionRenderer
+              ? "1"
+              : "0",
             ORKESTRATOR_INTERACTION_TIMING_RUNS: String(options.runs),
             ORKESTRATOR_INTERACTION_TIMING_REPORT: report,
             ORKESTRATOR_INTERACTION_TIMING_PROFILE_FLAGS: JSON.stringify(
-              isolatedProfileArguments(timingProfileArgs),
+              isolatedProfileArguments(profileArgs),
             ),
           },
         },

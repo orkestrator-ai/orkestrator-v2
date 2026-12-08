@@ -953,6 +953,22 @@ use. When only records in use are left before the requested count is reached,
 seeding stops there with the store full and the summary names how many were
 refused, so `full` on a profile with other live work seeds fewer than 2,000.
 
+### A production renderer: `--production-renderer`
+
+`dev:test --production-renderer` builds the renderer with `vite build` and
+serves the bundle with `vite preview` on the profile's renderer port, in
+place of the Vite dev server. The build, precompression and preview use
+`runtime/renderer-dist` inside the profile. The backend gateway and Electron reach it
+exactly as they reach the dev server, so `browserUrl` serves production React
+and bundled chunks. Use it for timing that must match a packaged build, as
+`mise run timing:interactions -- --production-renderer` does
+([interaction-timing.md](interaction-timing.md)). There is no hot reload, and
+the agent-test harnesses gated on `import.meta.env.DEV` (the scope-proof
+harness, the Files panel poll override) are absent, so suites that rely on
+them need the dev server. The build adds a few seconds to the start and its
+output goes to `vite.log`. It is chosen per start, not recorded in the
+profile. `dev:test` only; `dev` rejects it.
+
 ## Sign a browser in
 
 ```bash

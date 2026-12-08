@@ -7,6 +7,7 @@ import { rendererSecurityPlugin } from "./vite-plugin-renderer-security";
 import { startupChunksPlugin } from "./vite-plugin-startup-chunks";
 import { reactCompilerExperimentPlugins } from "./react-compiler-experiment";
 
+const profileOutDir = process.env.ORKESTRATOR_RENDERER_OUT_DIR;
 const host = process.env.VITE_DEV_HOST;
 const configuredPort = Number.parseInt(process.env.VITE_DEV_PORT ?? "1420", 10);
 const port =
@@ -38,6 +39,8 @@ export default defineConfig(async () => ({
     },
   },
 
+  ...(profileOutDir ? { build: { outDir: profileOutDir, emptyOutDir: true } } : {}),
+
   clearScreen: false,
   server: {
     port,
@@ -57,5 +60,10 @@ export default defineConfig(async () => ({
     watch: {
       ignored: ["**/apps/desktop/dist/**"],
     },
+  },
+  // `dev:test --production-renderer` serves the bundle on the renderer port;
+  // host, strict port and headers fall back to `server`.
+  preview: {
+    port,
   },
 }));

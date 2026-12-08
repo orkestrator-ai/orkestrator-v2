@@ -267,13 +267,21 @@ export function createMultiReviewsApi(client: BackendClient) {
     return response as unknown as PersistedWorkflowRecord<T>;
   }
 
+  /**
+   * An environment's workflows. With `omitDetail` they are list rows without
+   * their detail (`detailOmitted`); an older backend ignores it.
+   */
   async function listMultiReviewWorkflows<T = unknown>(
     environmentId: string,
+    options: { omitDetail?: boolean } = {},
   ): Promise<Array<PersistedWorkflowRecord<T>>> {
     // Without a manifest generation the answer is the record list.
     return hydrationRequests.run(() =>
       asWebModel<Array<PersistedWorkflowRecord<T>>>(
-        domain().list_multi_review_workflows({ environmentId }),
+        domain().list_multi_review_workflows({
+          environmentId,
+          ...(options.omitDetail ? { omitDetail: true } : {}),
+        }),
       ),
     );
   }

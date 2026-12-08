@@ -31,12 +31,13 @@ import {
   GitHubIssuesSnapshotSchema,
   GitHubPullRequestCommentSchema,
   GitHubPullRequestComparisonBaseSchema,
+  GitHubPullRequestDetailReadSchema,
   GitHubPullRequestDetailSchema,
   GitHubPullRequestFilePatchSchema,
   GitHubPullRequestFilesSchema,
   GitHubPullRequestFileViewedSchema,
   GitHubPullRequestLabelSchema,
-  GitHubPullRequestListResultSchema,
+  GitHubPullRequestListReadSchema,
   GitHubPullRequestMergeResultSchema,
   GitHubPullRequestReviewSubmittedSchema,
   GitHubPullRequestReviewThreadCommentSchema,
@@ -197,8 +198,10 @@ export const listGitHubPullRequestsCommand = defineCommand({
     filter: oneOf("filter", ["open", "mine", "review-requested", "closed"]),
     // Trimmed and bounded (256 characters) by the handler.
     query: optionalUnknown,
+    /** The fingerprint of the caller's copy (`""` for none): asks for the conditional answer. */
+    knownFingerprint: Schema.optionalKey(Schema.String),
   }),
-  result: GitHubPullRequestListResultSchema,
+  result: GitHubPullRequestListReadSchema,
   critical: [],
 });
 
@@ -208,8 +211,12 @@ export const getGitHubPullRequestCommand = defineCommand({
   since: 1,
   access: "workspace",
   read: true,
-  args: Schema.Struct(pullRequestRef),
-  result: GitHubPullRequestDetailSchema,
+  args: Schema.Struct({
+    ...pullRequestRef,
+    /** The fingerprint of the caller's copy (`""` for none): asks for the conditional answer. */
+    knownFingerprint: Schema.optionalKey(Schema.String),
+  }),
+  result: GitHubPullRequestDetailReadSchema,
   critical: [],
 });
 

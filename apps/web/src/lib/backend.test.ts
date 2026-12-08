@@ -609,7 +609,7 @@ describe("backend setup wrappers", () => {
 
     await expect(getEnvironmentSnapshots("project-1")).resolves.toEqual([]);
     expect(invokeMock.mock.calls).toEqual([
-      ["get_environment_snapshots", { projectId: "project-1" }],
+      ["get_environment_snapshots", { projectId: "project-1", omitSettledInitialPrompt: true }],
     ]);
   });
 

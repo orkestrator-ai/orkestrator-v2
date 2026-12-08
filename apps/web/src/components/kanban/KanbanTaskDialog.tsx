@@ -67,6 +67,10 @@ import type { KanbanTask, KanbanStatus } from "@/stores/kanbanStore";
 import { kanbanStore, useKanbanStore } from "@/stores/kanbanStore";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { useBuildPipelineStore } from "@/stores/buildPipelineStore";
+import {
+  hydrateBuildPipeline,
+  isBuildPipelineDetailOmitted,
+} from "@/lib/build-pipeline-persistence";
 import { useLocalEnvironmentAvailable } from "@/hooks/useLocalEnvironmentAvailable";
 import { useBuildPipeline } from "@/hooks/useBuildPipeline";
 import { startKanbanBuildInBackground } from "./kanban-build-start";
@@ -254,7 +258,16 @@ export function KanbanTaskDialog({
   const ticketEnvironment = useEnvironmentStore((s) =>
     task?.environmentId ? s.getEnvironmentById(task.environmentId) : undefined,
   );
-  const notes = ticketNotesAvailability(task ?? {}, ticketPipeline);
+  // A pipeline stored from a list row has no Notes yet: read it whole.
+  const ticketPipelineDetailOmitted = isBuildPipelineDetailOmitted(ticketPipeline);
+  const ticketPipelineId = ticketPipeline?.id;
+  useEffect(() => {
+    if (!open || !ticketPipelineId || !ticketPipelineDetailOmitted) return;
+    void hydrateBuildPipeline(ticketPipelineId, undefined, undefined, scope).catch((error) => {
+      log.warn("notes.pipeline-read-failed", { error: formatLogError(error) });
+    });
+  }, [open, scope, ticketPipelineDetailOmitted, ticketPipelineId]);
+  const notes = ticketNotesAvailability(task ?? {}, ticketPipeline, ticketPipelineDetailOmitted);
   // The tab the user picked for this ticket; until then, the default for the
   // column it was opened from. Cleared on close, so a reopen starts afresh.
   const [chosenTab, setChosenTab] = useState<{ taskId: string; tab: TicketViewTab } | null>(null);

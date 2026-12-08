@@ -139,6 +139,36 @@ function sortFileTree(nodes: FileTreeNode[]): FileTreeNode[] {
 }
 
 /**
+ * The files panel's view of a bounded tree (`expandedPaths`, plan item 2005,
+ * PL-6c): the root level, and the contents of each directory in `expanded`
+ * whose ancestors are expanded too. Every other directory is listed with no
+ * children and `truncated`, as the walk lists one it never opened, so the
+ * panel reads it with `get_file_subtree` when it is expanded. A directory the
+ * walk itself left truncated stays truncated. Only the kept levels are
+ * visited and copied; the tree itself is not changed.
+ */
+export function pruneFileTreeToExpanded<
+  T extends { path: string; isDirectory: boolean; children?: readonly T[] },
+>(nodes: readonly T[], expanded: ReadonlySet<string>): T[] {
+  return nodes.map((node) => {
+    if (!node.isDirectory) return node;
+    if (expanded.has(node.path)) {
+      return node.children
+        ? { ...node, children: pruneFileTreeToExpanded(node.children, expanded) }
+        : node;
+    }
+    const {
+      children: _children,
+      truncated: _truncated,
+      ...rest
+    } = node as T & {
+      truncated?: boolean;
+    };
+    return { ...rest, children: [], truncated: true } as unknown as T;
+  });
+}
+
+/**
  * Enumerates one container workspace without giving filenames control over the
  * record framing. The container already ships Node for the safe base64 reader,
  * so using it here also makes the production traversal directly testable

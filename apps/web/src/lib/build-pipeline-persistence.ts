@@ -182,6 +182,22 @@ function toSnapshot(persisted: PersistedBuildPipeline<BuildPipeline>): BuildPipe
 }
 
 /**
+ * Renderer-only marker on a stored pipeline installed from a list row without
+ * its detail (`list_build_pipelines` with `omitDetail`). Views that show
+ * detail read the pipeline (`hydrateBuildPipeline`) when they find it, and the
+ * point read never names the revision of such a record, so the answer is the
+ * whole record rather than `unchanged`.
+ */
+interface DetailOmittedMarker {
+  detailOmitted?: true;
+}
+
+/** Whether `pipeline` is a list row stored without its detail. */
+export function isBuildPipelineDetailOmitted(pipeline: BuildPipeline | undefined): boolean {
+  return (pipeline as (BuildPipeline & DetailOmittedMarker) | undefined)?.detailOmitted === true;
+}
+
+/**
  * Renderer-only transcript state carried on a cached session.
  *
  * The backend's control record says which transcript revision is committed
@@ -532,16 +548,21 @@ async function hydrateBuildPipelineOnce(
   const localSessions = new Map<string, CachedSession>(
     localBefore?.sessions.map((session) => [session.sessionKey, session]) ?? [],
   );
+  // A list row held without its detail is not "the record at that revision":
+  // naming its revision would answer `unchanged` and leave the detail out.
+  const knownRevision = isBuildPipelineDetailOmitted(localBefore)
+    ? undefined
+    : localBefore?.backendRevision;
   const pointRead = (held: HeldDetail | undefined): Promise<PointRead> =>
     !options.transcripts
       ? reads.getBuildPipelineControl<BuildPipeline>(
           pipelineId,
-          localBefore?.backendRevision,
+          knownRevision,
           held?.fingerprint ?? "",
         )
       : reads.getBuildPipelineConditional<BuildPipeline>(
           pipelineId,
-          localBefore?.backendRevision,
+          knownRevision,
           Object.fromEntries(
             [...localSessions].flatMap(([sessionKey, session]) => {
               const cursor = transcriptCursor(session);
@@ -636,6 +657,43 @@ async function hydrateBuildPipelineOnce(
   return snapshot;
 }
 
+/**
+ * What a list row installs. A row sent whole is the record. A row without its
+ * detail gets back the detail a point read last held under the same
+ * fingerprint, which makes it the whole record again; failing that, a stored
+ * whole record at the same or a newer revision is kept (`keep-local`), and
+ * otherwise the row is stored marked as lacking its detail.
+ */
+function withListDetail(
+  state: BuildPipelinePersistenceState,
+  entry: backend.BuildPipelineListRow<BuildPipeline>,
+  local: BuildPipeline | undefined,
+):
+  | { record: PersistedBuildPipeline<BuildPipeline>; detailOmitted: boolean; refresh: boolean }
+  | "keep-local" {
+  const { detailOmitted, detailFingerprint, ...record } = entry;
+  if (detailOmitted !== true) return { record, detailOmitted: false, refresh: false };
+  const held = state.heldDetails.get(entry.id);
+  if (held && detailFingerprint !== undefined && held.fingerprint === detailFingerprint) {
+    const snapshot = mergeBuildPipelineDetail(record.snapshot, held.detail);
+    if (snapshot) return { record: { ...record, snapshot }, detailOmitted: false, refresh: false };
+  }
+  if (!local || isBuildPipelineDetailOmitted(local)) {
+    return { record, detailOmitted: true, refresh: false };
+  }
+  if (local.backendRevision >= entry.revision) return "keep-local";
+  // A whole record superseded by a row without detail: keep showing the
+  // detail held (marked, so it is not taken as current) and read the
+  // pipeline, so the store holds the whole record again.
+  const localDetail = extractBuildPipelineDetail(local);
+  const snapshot = localDetail ? mergeBuildPipelineDetail(record.snapshot, localDetail) : null;
+  return {
+    record: snapshot ? { ...record, snapshot } : record,
+    detailOmitted: true,
+    refresh: true,
+  };
+}
+
 /** Replaces the project projection with backend snapshots. */
 export function hydrateBuildPipelinesForProject(
   projectId: string,
@@ -668,8 +726,12 @@ async function restoreBuildPipelinesForProject(
     : await pipelineReadsApi(node.scope).listBuildPipelinesConditional<BuildPipeline>(
         projectId,
         Object.fromEntries(localBefore.map((pipeline) => [pipeline.id, pipeline.backendRevision])),
+        // Lists show no detail; a view that does reads the pipeline itself.
+        { omitDetail: true },
       );
-  const persisted = list ? await list(projectId) : conditional!.records;
+  const persisted: Array<backend.BuildPipelineListRow<BuildPipeline>> = list
+    ? await list(projectId)
+    : conditional!.records;
   if (projectHydrationGenerations.get(projectId) !== generation) {
     return Array.from(store.getState().pipelines.values()).filter(
       (pipeline) => pipeline.projectId === projectId,
@@ -677,6 +739,7 @@ async function restoreBuildPipelinesForProject(
   }
   if (!Array.isArray(persisted)) return [];
   const restored: BuildPipeline[] = [];
+  const refresh: string[] = [];
   for (const entry of persisted) {
     if (entry.projectId !== projectId) continue;
     // A point read that observed this record missing after the list request
@@ -684,11 +747,21 @@ async function restoreBuildPipelinesForProject(
     // project hydration from resurrecting a pipeline deleted in the meantime.
     if ((pipelineDeletionGenerations.get(entry.id) ?? 0) > generation) continue;
     const local = store.getState().pipelines.get(entry.id);
+    const row = withListDetail(state, entry, local);
+    if (row === "keep-local") {
+      unavailablePipelines.delete(entry.id);
+      restored.push(local!);
+      continue;
+    }
+    if (row.refresh) refresh.push(entry.id);
     // List entries are control state only; keep the transcript bodies this
     // renderer already fetched rather than blanking every open build tab.
-    const merged = withLocalTranscripts(entry, local);
-    const snapshot = merged ? toSnapshot(merged) : null;
-    if (!snapshot) continue;
+    const merged = withLocalTranscripts(row.record, local);
+    const converted = merged ? toSnapshot(merged) : null;
+    if (!converted) continue;
+    const snapshot: BuildPipeline = row.detailOmitted
+      ? ({ ...converted, detailOmitted: true } as BuildPipeline & DetailOmittedMarker)
+      : converted;
     unavailablePipelines.delete(snapshot.id);
     if (!local || local.backendRevision <= snapshot.backendRevision) {
       store.getState().replacePipeline(snapshot);
@@ -704,6 +777,14 @@ async function restoreBuildPipelinesForProject(
         restored.push(local);
       }
     }
+  }
+  for (const pipelineId of refresh) {
+    void hydrateBuildPipeline(
+      pipelineId,
+      undefined,
+      buildPipelineChangeReadOptions(pipelineId, node.scope),
+      node.scope,
+    ).catch(() => undefined);
   }
   return restored;
 }

@@ -1,5 +1,5 @@
 import { resetWindowScopeForTests } from "@/lib/node-scope/app-window-scope";
-import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import * as realBackend from "@/lib/backend";
 import type { KanbanTask } from "@/lib/backend";
 import { buildPipelineFixture } from "@/test/build-pipeline-fixture";
@@ -9,6 +9,7 @@ import { appCommandScope } from "@/lib/node-scope-slots";
 import { mockToastError, mockToastInfo, mockToastWarning } from "../../../../tests/mocks/sonner";
 import { buildPipelineStore } from "./buildPipelineStore";
 import { appCommandStore } from "@/test/app-command-store";
+import { unknownBackendCommandMessage } from "@orkestrator/protocol/unknown-command";
 
 const realBackendSnapshot = { ...realBackend };
 const clearTaskBuildStatusMock = mock(async (taskId: string) => ({
@@ -18,6 +19,9 @@ const clearTaskBuildStatusMock = mock(async (taskId: string) => ({
 const getProjectNotesMock = mock(async (_projectId: string) => ({ content: "" }));
 const saveProjectNotesMock = mock(async (_projectId: string, _content: string) => {});
 const getKanbanTasksMock = mock(async () => [] as KanbanTask[]);
+const getKanbanTaskMock = mock(
+  async (_projectId: string, _taskId: string) => null as KanbanTask | null,
+);
 const addKanbanTaskMock = mock(
   async (_projectId: string, _title: string, _description: string, _requestId?: string) => task(),
 );
@@ -34,6 +38,7 @@ mock.module("@/lib/backend", () => ({
   getProjectNotes: getProjectNotesMock,
   saveProjectNotes: saveProjectNotesMock,
   getKanbanTasks: getKanbanTasksMock,
+  getKanbanTask: getKanbanTaskMock,
   addKanbanTask: addKanbanTaskMock,
   updateKanbanTask: updateKanbanTaskMock,
   deleteKanbanTask: deleteKanbanTaskMock,
@@ -51,6 +56,7 @@ const {
   kanbanStore,
   MAX_CACHED_KANBAN_BOARDS,
   MAX_KANBAN_BUILD_STARTS,
+  TICKET_READ_RETRY_MS,
 } = await import("./kanbanStore");
 
 afterAll(() => {
@@ -955,6 +961,170 @@ describe("kanbanStore board cache and immediate edits", () => {
     await expect(board().getState().addComment("ticket", "Lost")).resolves.toBe(false);
     expect(board().getState().tasks[0]!.comments).toEqual([saved]);
     expect(mockToastError.mock.calls.at(-1)?.[0]).toBe("Could not add comment");
+  });
+});
+
+describe("kanbanStore.refreshTask (PL-3)", () => {
+  let run = 0;
+  const projectId = (name: string) => `refresh-${run}-${name}`;
+  const board = () => appCommandStore(kanbanStore);
+  const synced = (seq: number, overrides: Partial<KanbanTask>) =>
+    task({ sync: { seq, revs: {} } as KanbanTask["sync"], ...overrides });
+
+  beforeEach(() => {
+    run += 1;
+    getKanbanTasksMock.mockReset();
+    getKanbanTaskMock.mockReset();
+    updateKanbanTaskMock.mockReset();
+    board().setState({
+      tasks: [],
+      isLoading: false,
+      currentProjectId: null,
+      taskLoadResult: null,
+      tasksSource: "none",
+    });
+  });
+
+  async function open(id: string, tasks: KanbanTask[]) {
+    getKanbanTasksMock.mockResolvedValueOnce(tasks);
+    await board().getState().loadTasks(id);
+    getKanbanTasksMock.mockClear();
+  }
+
+  test("updates, adds and removes one card from one ticket read, without a board read", async () => {
+    const id = projectId("one");
+    const kept = task({ id: "kept", projectId: id, title: "Kept" });
+    await open(id, [kept, task({ id: "edited", projectId: id, title: "Old" })]);
+
+    getKanbanTaskMock.mockResolvedValueOnce(task({ id: "edited", projectId: id, title: "New" }));
+    await board().getState().refreshTask(id, "edited");
+    expect(getKanbanTaskMock).toHaveBeenLastCalledWith(id, "edited");
+    expect(
+      board()
+        .getState()
+        .tasks.map((card) => [card.id, card.title]),
+    ).toEqual([
+      ["kept", "Kept"],
+      ["edited", "New"],
+    ]);
+    // The untouched card keeps its identity.
+    expect(board().getState().tasks[0]).toBe(kept);
+
+    getKanbanTaskMock.mockResolvedValueOnce(task({ id: "added", projectId: id }));
+    await board().getState().refreshTask(id, "added");
+    expect(
+      board()
+        .getState()
+        .tasks.map((card) => card.id),
+    ).toEqual(["kept", "edited", "added"]);
+
+    getKanbanTaskMock.mockResolvedValueOnce(null);
+    await board().getState().refreshTask(id, "edited");
+    expect(
+      board()
+        .getState()
+        .tasks.map((card) => card.id),
+    ).toEqual(["kept", "added"]);
+
+    expect(getKanbanTaskMock).toHaveBeenCalledTimes(3);
+    expect(getKanbanTasksMock).not.toHaveBeenCalled();
+  });
+
+  test("reads the board when the board is not settled or the ticket read fails", async () => {
+    const id = projectId("fallback");
+    getKanbanTasksMock.mockRejectedValueOnce(new Error("offline"));
+    await board().getState().loadTasks(id);
+    getKanbanTasksMock.mockClear();
+
+    // A failed board read is not a base for one-ticket updates.
+    getKanbanTasksMock.mockResolvedValueOnce([task({ id: "a", projectId: id })]);
+    await board().getState().refreshTask(id, "a");
+    expect(getKanbanTaskMock).not.toHaveBeenCalled();
+    expect(getKanbanTasksMock).toHaveBeenCalledTimes(1);
+
+    getKanbanTaskMock.mockRejectedValueOnce(new Error("timeout"));
+    getKanbanTasksMock.mockResolvedValueOnce([task({ id: "a", projectId: id, title: "Board" })]);
+    await board().getState().refreshTask(id, "a");
+    expect(getKanbanTasksMock).toHaveBeenCalledTimes(2);
+    expect(
+      board()
+        .getState()
+        .tasks.map((card) => card.title),
+    ).toEqual(["Board"]);
+  });
+
+  test("a ticket read older than a mutation answered meanwhile does not replace it", async () => {
+    const id = projectId("stale");
+    await open(id, [synced(1, { id: "a", projectId: id, title: "First" })]);
+
+    const stale = deferred<KanbanTask | null>();
+    getKanbanTaskMock.mockReturnValueOnce(stale.promise);
+    const refreshing = board().getState().refreshTask(id, "a");
+    updateKanbanTaskMock.mockResolvedValueOnce(
+      synced(3, { id: "a", projectId: id, title: "Mine" }),
+    );
+    await board().getState().updateTask("a", { title: "Mine" });
+    // The board moved while the read was out: it is read once more.
+    getKanbanTaskMock.mockResolvedValueOnce(synced(3, { id: "a", projectId: id, title: "Mine" }));
+    stale.resolve(synced(2, { id: "a", projectId: id, title: "Stale" }));
+    await refreshing;
+    expect(getKanbanTaskMock).toHaveBeenCalledTimes(2);
+    expect(
+      board()
+        .getState()
+        .tasks.map((card) => card.title),
+    ).toEqual(["Mine"]);
+
+    // Even without that, a lower sync sequence never replaces the card.
+    getKanbanTaskMock.mockResolvedValueOnce(synced(2, { id: "a", projectId: id, title: "Stale" }));
+    await board().getState().refreshTask(id, "a");
+    expect(
+      board()
+        .getState()
+        .tasks.map((card) => card.title),
+    ).toEqual(["Mine"]);
+  });
+
+  test("a board read started meanwhile wins over the ticket read", async () => {
+    const id = projectId("superseded");
+    await open(id, [task({ id: "a", projectId: id, title: "First" })]);
+    const late = deferred<KanbanTask | null>();
+    getKanbanTaskMock.mockReturnValueOnce(late.promise);
+    const refreshing = board().getState().refreshTask(id, "a");
+    await open(id, [task({ id: "a", projectId: id, title: "Board" })]);
+    late.resolve(task({ id: "a", projectId: id, title: "Late" }));
+    await refreshing;
+    expect(
+      board()
+        .getState()
+        .tasks.map((card) => card.title),
+    ).toEqual(["Board"]);
+  });
+
+  // Last in the file's use of `refreshTask`: the store (one per file) then
+  // reads boards only, until the retry interval passes.
+  test("a node without the ticket read gets board reads until the retry interval", async () => {
+    const id = projectId("old-node");
+    await open(id, [task({ id: "a", projectId: id })]);
+    getKanbanTaskMock.mockRejectedValueOnce(
+      new Error(unknownBackendCommandMessage("get_kanban_task")),
+    );
+    getKanbanTasksMock.mockResolvedValue([task({ id: "a", projectId: id, title: "Board" })]);
+    await board().getState().refreshTask(id, "a");
+    await board().getState().refreshTask(id, "a");
+    expect(getKanbanTaskMock).toHaveBeenCalledTimes(1);
+    expect(getKanbanTasksMock).toHaveBeenCalledTimes(2);
+
+    const now = Date.now();
+    const clock = spyOn(Date, "now").mockReturnValue(now + TICKET_READ_RETRY_MS + 1);
+    try {
+      getKanbanTaskMock.mockResolvedValueOnce(task({ id: "a", projectId: id, title: "One" }));
+      await board().getState().refreshTask(id, "a");
+      expect(getKanbanTaskMock).toHaveBeenCalledTimes(2);
+      expect(getKanbanTasksMock).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
 

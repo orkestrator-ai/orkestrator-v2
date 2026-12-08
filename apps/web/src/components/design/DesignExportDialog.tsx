@@ -19,6 +19,8 @@ import {
 import { Input } from "@/components/ui/input";
 import type { FileNode } from "@/lib/backend";
 import { useFilesPanelStore } from "@/stores";
+import { useEnvironmentStore } from "@/stores/environmentStore";
+import { useFileSearch } from "@/hooks/useFileSearch";
 import type { DesignProjection } from "@/stores/designStore";
 import { failureOf, type DesignV2Api } from "@/lib/design-client";
 import { useDesignApi } from "./design-scope";
@@ -97,13 +99,29 @@ export function DesignExportDialog({
   const name = file ? joinPath(folder, file) : "";
   const [edited, setEdited] = useState(false);
   const fileTree = useFilesPanelStore((state) => state.fileTree);
+  // The panel's tree carries only its expanded folders, so the canvas's
+  // workspace is read whole while the dialog is open.
+  const environment = useEnvironmentStore((state) =>
+    state.environments.find((candidate) => candidate.id === environmentId),
+  );
+  const { flatFiles: wholeTree } = useFileSearch(
+    environment?.containerId ?? undefined,
+    environment?.worktreePath ?? undefined,
+    open,
+  );
   // Folders already in the repository, plus the default, as suggestions.
   const folderSuggestions = useMemo(
     () =>
-      Array.from(new Set([DESIGN_DEFAULT_FOLDER, ...collectFolders(fileTree)]))
+      Array.from(
+        new Set([
+          DESIGN_DEFAULT_FOLDER,
+          ...collectFolders(fileTree),
+          ...wholeTree.filter((entry) => entry.isDirectory).map((entry) => entry.relativePath),
+        ]),
+      )
         .filter((candidate) => DESIGN_EXPORT_NAME.test(`${candidate}/x.orkdes`))
         .sort(),
-    [fileTree],
+    [fileTree, wholeTree],
   );
   const [preview, setPreview] = useState<DesignExportPreview | null>(null);
   const [previewing, setPreviewing] = useState(false);

@@ -26,7 +26,7 @@ import {
   type EnvironmentHydrationBatch,
   type EnvironmentHydrationPart,
 } from "@orkestrator/protocol/environment-hydration";
-import { asString, asNumber, stripWorkflowRendererSecrets } from "./helpers.js";
+import { asString, asNumber, workflowListRow } from "./helpers.js";
 import { isFrozenPromptQueueMessage } from "../storage/index.js";
 import { resetAgentMailBudget } from "./registry-mail.js";
 import { createAgentHandoff, parseCreateAgentHandoffInput } from "../agent-handoffs.js";
@@ -64,7 +64,9 @@ export function registerPromptCommands(
         environmentId,
         promptQueues: await part(() => storage.listPromptQueues(environmentId)),
         multiReviewWorkflows: await part(async () =>
-          (await storage.listMultiReviewWorkflows(environmentId)).map(stripWorkflowRendererSecrets),
+          (await storage.listMultiReviewWorkflows(environmentId)).map((record) =>
+            workflowListRow(record, args.omitWorkflowDetail === true),
+          ),
         ),
       })),
     );

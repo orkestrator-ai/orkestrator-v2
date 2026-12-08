@@ -31,6 +31,15 @@ import type { KanbanTask } from "./kanban";
 import { isRecord } from "./shared";
 import { commandBackendClient, type BackendClient } from "./client";
 
+/**
+ * A `list_build_pipelines` row: a record, which with `omitDetail` may lack its
+ * detail (`detailOmitted`) and name the fingerprint a point read would answer.
+ */
+export type BuildPipelineListRow<T> = PersistedBuildPipeline<T> & {
+  detailOmitted?: true;
+  detailFingerprint?: string;
+};
+
 export type ConditionalBuildPipeline<T> =
   | { unchanged: true; revision: number }
   | {
@@ -389,12 +398,23 @@ export function createBuildPipelinesApi(client: BackendClient) {
     );
   }
 
+  /**
+   * The project's pipeline ids and the records whose revision differs from
+   * `knownRevisions`. With `omitDetail` the records are list rows without
+   * their detail (`detailOmitted`, `detailFingerprint`); an older backend
+   * ignores it and answers whole records.
+   */
   async function listBuildPipelinesConditional<T = unknown>(
     projectId: string,
     knownRevisions: Record<string, number>,
-  ): Promise<{ ids: string[]; records: Array<PersistedBuildPipeline<T>> }> {
+    options: { omitDetail?: boolean } = {},
+  ): Promise<{ ids: string[]; records: Array<BuildPipelineListRow<T>> }> {
     const response: unknown = await hydrationRequests.run(() =>
-      domain().list_build_pipelines({ projectId, knownRevisions }),
+      domain().list_build_pipelines({
+        projectId,
+        knownRevisions,
+        ...(options.omitDetail ? { omitDetail: true } : {}),
+      }),
     );
     if (
       !isRecord(response) ||
@@ -407,7 +427,7 @@ export function createBuildPipelinesApi(client: BackendClient) {
     }
     return response as unknown as {
       ids: string[];
-      records: Array<PersistedBuildPipeline<T>>;
+      records: Array<BuildPipelineListRow<T>>;
     };
   }
 

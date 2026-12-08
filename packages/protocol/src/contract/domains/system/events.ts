@@ -29,6 +29,8 @@ export const resourceChangedEvent = defineEvent({
     logicalSessionKey: Schema.optional(Schema.String),
     deleted: Schema.optional(Schema.Boolean),
     cause: Schema.optional(Schema.String),
+    /** The one record of a collection that changed (a Kanban ticket id); a hint only. */
+    recordId: Schema.optional(Schema.String),
     revision: Schema.Finite,
   }),
 });

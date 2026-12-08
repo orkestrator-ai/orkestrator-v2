@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { configuredPrTargetForPullRequest } from "@orkestrator/protocol/github-repository";
 import {
   gitHubPullRequestKey,
@@ -191,6 +192,25 @@ export function refreshMonitoredPullRequest(
 }
 
 /**
+ * Answers a pull request read in its conditional form (plan item 2005,
+ * PL-6a). Without `knownFingerprint` the bare record, exactly as before. With
+ * it (`""` when the caller holds no copy), `{ unchanged, fingerprint, value? }`
+ * where `fingerprint` is `sha256(JSON.stringify(value))` and `value` is
+ * omitted when it equals the one sent. GitHub is still read (there is no push
+ * topic for pull requests); the saving is the body sent to the caller.
+ */
+export function fingerprintedPullRequestRead<T>(
+  value: T,
+  knownFingerprint: string | undefined,
+): T | { unchanged: boolean; fingerprint: string; value?: T } {
+  if (knownFingerprint === undefined) return value;
+  const fingerprint = createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  return knownFingerprint === fingerprint
+    ? { unchanged: true, fingerprint }
+    : { unchanged: false, fingerprint, value };
+}
+
+/**
  * The GitHub pull request viewer's commands, registered with their
  * `pull-requests` definitions (plan item 7006). The handlers are `async`, so
  * a refused argument is still a rejection.
@@ -209,8 +229,9 @@ export function registerGitHubPullRequestCommands(
       throw new Error(`Search text must be at most ${MAX_SEARCH_QUERY_LENGTH} characters`);
     }
     const target = await requireGitHubProject(context, projectId);
+    let list: Awaited<ReturnType<typeof listGitHubPullRequests>>;
     try {
-      return await listGitHubPullRequests(
+      list = await listGitHubPullRequests(
         target.token,
         { owner: target.repository.owner, repo: target.repository.name },
         filter,
@@ -219,11 +240,13 @@ export function registerGitHubPullRequestCommands(
     } catch (error) {
       throw new Error(sanitizeGitHubError(error, target.token));
     }
+    return fingerprintedPullRequestRead(list, args.knownFingerprint);
   });
 
   register(getGitHubPullRequestCommand, async (args, context) => {
     const ref = refArgs(args);
-    return withGitHubToken(context, (token) => getGitHubPullRequest(token, ref));
+    const detail = await withGitHubToken(context, (token) => getGitHubPullRequest(token, ref));
+    return fingerprintedPullRequestRead(detail, args.knownFingerprint);
   });
 
   register(getGitHubPullRequestTimelineCommand, async (args, context) => {

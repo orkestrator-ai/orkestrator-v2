@@ -9,7 +9,10 @@ import type { BuildPipelineSource } from "@orkestrator/protocol/build-pipeline";
 import { pipelineFollowUps } from "@orkestrator/protocol/build-pipeline-notes";
 import { Button } from "@/components/ui/button";
 import { openInBrowser } from "@/lib/backend";
-import { hydrateBuildPipeline } from "@/lib/build-pipeline-persistence";
+import {
+  hydrateBuildPipeline,
+  isBuildPipelineDetailOmitted,
+} from "@/lib/build-pipeline-persistence";
 import { openTicketOnScopeBoard } from "@/lib/open-ticket-on-board";
 import { cn } from "@/lib/utils";
 import { useBuildPipelineStore } from "@/stores/buildPipelineStore";
@@ -133,9 +136,11 @@ export function PipelineKeyInformationTab({ data }: { data: KeyInformationTabDat
   });
 
   // As in the build tab: the store is a cache of a backend-owned record, so a
-  // tab restored before the project's pipelines loaded fetches its own.
+  // tab restored before the project's pipelines loaded fetches its own, and a
+  // list row stored without its detail (no key information) is read whole.
+  const detailOmitted = isBuildPipelineDetailOmitted(pipeline);
   useEffect(() => {
-    if (pipeline) return;
+    if (pipeline && !detailOmitted) return;
     let cancelled = false;
     void hydrateBuildPipeline(data.pipelineId, undefined, undefined, scope).then(
       () => {
@@ -148,7 +153,7 @@ export function PipelineKeyInformationTab({ data }: { data: KeyInformationTabDat
     return () => {
       cancelled = true;
     };
-  }, [data.pipelineId, pipeline, attempt, scope]);
+  }, [data.pipelineId, detailOmitted, pipeline, attempt, scope]);
 
   if (!pipeline) {
     const status =

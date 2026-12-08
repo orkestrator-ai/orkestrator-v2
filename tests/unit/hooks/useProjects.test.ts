@@ -42,6 +42,13 @@ const mockUpdateProject = mock<
 
 mock.module("@/lib/backend", () => ({
   getProjects: mockGetProjects,
+  // An answer that names no revision, as a node without conditional list
+  // reads gives: every load reads the list in full (UI-performance item 2005).
+  getProjectsConditional: async () => ({
+    status: "changed" as const,
+    rows: await mockGetProjects(),
+    knowledge: null,
+  }),
   addProject: mockAddProject,
   createProjectFromScratch: mockCreateProjectFromScratch,
   removeProject: mockRemoveProject,

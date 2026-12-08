@@ -257,3 +257,53 @@ describe("Kanban label command validation", () => {
     }
   });
 });
+
+test("a single-ticket mutation names its ticket, and get_kanban_task reads it as a board row (PL-3)", async () => {
+  await withTemporaryStorage(async (storage) => {
+    const changes: Array<{ resource: string; id: string; recordId?: string }> = [];
+    storage.addResourceChangeListener((change) => {
+      if (change.resource === "kanban") changes.push(change);
+    });
+    const context = { storage } as never;
+    const created = (await commands.get("add_kanban_task")!(
+      { projectId: "project-1", title: "One", description: "" },
+      context,
+    )) as Awaited<ReturnType<typeof storage.kanban.addKanbanTask>>;
+    const other = await storage.kanban.addKanbanTask("project-1", "Two", "");
+    await commands.get("update_kanban_task")!({ taskId: created.id, status: "review" }, context);
+    await commands.get("add_kanban_comment")!({ taskId: created.id, text: "Noted" }, context);
+    expect(changes.map(({ id, recordId }) => ({ id, recordId }))).toEqual([
+      { id: "project-1", recordId: created.id },
+      { id: "project-1", recordId: other.id },
+      { id: "project-1", recordId: created.id },
+      { id: "project-1", recordId: created.id },
+    ]);
+
+    const read = commands.get("get_kanban_task")!;
+    // The board read's handler is `storage.kanban.getKanbanTasks` behind the conditional wrapper.
+    const board = await storage.kanban.getKanbanTasks("project-1");
+    expect(await read({ projectId: "project-1", taskId: created.id }, context)).toEqual(
+      board.find((task) => task.id === created.id),
+    );
+    // Another project's ticket with this id, or a deleted ticket, reads as null.
+    expect(await read({ projectId: "project-2", taskId: created.id }, context)).toBeNull();
+    changes.length = 0;
+    await commands.get("delete_kanban_task")!({ taskId: created.id }, context);
+    expect(changes).toMatchObject([{ id: "project-1", recordId: created.id }]);
+    expect(await read({ projectId: "project-1", taskId: created.id }, context)).toBeNull();
+    expect(() => read({ projectId: "project-1" }, context)).toThrow(
+      "Expected taskId to be a string",
+    );
+
+    // A pass that closes several tickets of one board names none of them.
+    const prUrl = "https://github.com/acme/repo/pull/2";
+    const third = await storage.kanban.addKanbanTask("project-1", "Three", "");
+    changes.length = 0;
+    await storage.kanban.closeKanbanTasksForMergedPullRequests([
+      { taskId: other.id, prUrl },
+      { taskId: third.id, prUrl },
+    ]);
+    expect(changes).toHaveLength(1);
+    expect(changes[0]!.recordId).toBeUndefined();
+  });
+});

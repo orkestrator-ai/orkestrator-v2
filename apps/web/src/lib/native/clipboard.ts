@@ -175,11 +175,42 @@ export async function readText(): Promise<string> {
   return navigator.clipboard.readText();
 }
 
+/** The desktop app's own clipboard, or `undefined` in a browser. */
+function desktopClipboard() {
+  return window.orkestrator?.clipboard;
+}
+
 export async function writeText(text: string, isCurrent = beginClipboardWrite()): Promise<void> {
   if (!isCurrent()) return;
-  if (window.orkestrator) {
-    await window.orkestrator.clipboard.writeText(text);
+  const desktop = desktopClipboard();
+  if (desktop) {
+    await desktop.writeText(text);
     return;
   }
   await navigator.clipboard.writeText(text);
+}
+
+/**
+ * Writes text that is still being read. A browser gets a clipboard item whose
+ * content is the pending read, so the write keeps the user activation of the
+ * gesture that started it; the desktop app's clipboard needs none and writes
+ * once the text arrives. Rejects when the read does.
+ */
+export async function writePendingText(
+  text: Promise<string>,
+  isCurrent = beginClipboardWrite(),
+): Promise<void> {
+  if (
+    !desktopClipboard() &&
+    typeof ClipboardItem === "function" &&
+    typeof navigator.clipboard?.write === "function"
+  ) {
+    await navigator.clipboard.write([
+      new ClipboardItem({
+        "text/plain": text.then((value) => new Blob([value], { type: "text/plain" })),
+      }),
+    ]);
+    return;
+  }
+  await writeText(await text, isCurrent);
 }

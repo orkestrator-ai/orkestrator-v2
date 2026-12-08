@@ -35,7 +35,10 @@ import { useNodeScope } from "@/lib/node-scope/providers";
 import { useEnvironmentStore } from "@/stores/environmentStore";
 import { useMultiReviewPrPhase } from "./useMultiReviewPrPhase";
 import { paneLayoutStore, usePaneLayoutStore } from "@/stores/paneLayoutStore";
-import { hydrateMultiReviewWorkflow } from "@/lib/multi-review-persistence";
+import {
+  hydrateMultiReviewWorkflow,
+  isMultiReviewWorkflowDetailOmitted,
+} from "@/lib/multi-review-persistence";
 import { requestGraphRunView } from "@/lib/graph-run-navigation";
 import { useOptionalTerminalContext } from "@/contexts/TerminalContext";
 import { MultiReviewReviewerTab } from "./MultiReviewReviewerTab";
@@ -664,6 +667,16 @@ function MultiReviewOverviewTab({
   useEffect(() => {
     void fetchWorkflow();
   }, [fetchWorkflow, isActive]);
+
+  // A list read can replace the shown workflow with a row without its detail
+  // (a newer revision whose change event this tab has not read yet): read it
+  // whole, once per revision.
+  const detailOmittedRevision = isMultiReviewWorkflowDetailOmitted(workflow)
+    ? workflow?.backendRevision
+    : undefined;
+  useEffect(() => {
+    if (detailOmittedRevision !== undefined) void fetchWorkflow();
+  }, [detailOmittedRevision, fetchWorkflow]);
 
   const openAddressFindingsSession = useCallback(
     (target: MultiReviewWorkflow | undefined): FixSessionOpenOutcome => {

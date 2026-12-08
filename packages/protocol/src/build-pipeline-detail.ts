@@ -12,8 +12,10 @@
  * when it still matches, answers the record without these fields
  * (`detailOmitted`). The renderer merges the detail it holds back in, so its
  * store still holds the complete record. Everything else that reads a
- * pipeline (coordinator tools, node forwarding, scoped snapshots, list
- * summaries, action responses) keeps receiving the full record.
+ * pipeline (coordinator tools, node forwarding, scoped snapshots, action
+ * responses) keeps receiving the full record. A list read asks for rows
+ * without detail with `omitDetail` (`omitBuildPipelineListDetail`); without
+ * it a list still answers whole records.
  *
  * The lists decide only what is cheap to skip, never what is correct: any
  * listed field is covered by the fingerprint, so a change to it always
@@ -109,6 +111,42 @@ export function omitBuildPipelineDetail<T>(snapshot: T): T {
       const bare: Record<string, unknown> = { ...session };
       for (const key of BUILD_PIPELINE_SESSION_DETAIL_FIELDS) delete bare[key];
       return bare;
+    });
+  }
+  return copy as T;
+}
+
+/**
+ * Detail fields a list row keeps although they are detail: the pipeline guard
+ * (`isBuildPipeline`) requires `taskSnapshot`, and a build-pipeline session's
+ * `interactionPolicy`, so a row without them could not be stored at all.
+ */
+export const BUILD_PIPELINE_LIST_KEPT_FIELDS = ["taskSnapshot"] as const;
+export const BUILD_PIPELINE_LIST_KEPT_SESSION_FIELDS = ["interactionPolicy"] as const;
+
+/**
+ * `snapshot` as a `list_build_pipelines` row with `omitDetail`: without its
+ * detail, except the fields the pipeline guard requires
+ * (`BUILD_PIPELINE_LIST_KEPT_FIELDS`, `BUILD_PIPELINE_LIST_KEPT_SESSION_FIELDS`).
+ * A shallow copy; `snapshot` is untouched. Merging the full detail back
+ * (`mergeBuildPipelineDetail`) restores the whole record.
+ */
+export function omitBuildPipelineListDetail<T>(snapshot: T): T {
+  if (!isRecord(snapshot)) return snapshot;
+  const copy = omitBuildPipelineDetail(snapshot) as Record<string, unknown>;
+  for (const key of BUILD_PIPELINE_LIST_KEPT_FIELDS) {
+    if (Object.hasOwn(snapshot, key)) copy[key] = snapshot[key];
+  }
+  if (Array.isArray(snapshot.sessions) && Array.isArray(copy.sessions)) {
+    const original = snapshot.sessions as unknown[];
+    copy.sessions = (copy.sessions as unknown[]).map((session, index) => {
+      const source = original[index];
+      if (!isRecord(session) || !isRecord(source) || session === source) return session;
+      const kept: Record<string, unknown> = { ...session };
+      for (const key of BUILD_PIPELINE_LIST_KEPT_SESSION_FIELDS) {
+        if (Object.hasOwn(source, key)) kept[key] = source[key];
+      }
+      return kept;
     });
   }
   return copy as T;

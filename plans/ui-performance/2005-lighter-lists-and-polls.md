@@ -3,13 +3,13 @@ id: 2005
 title: "Lighter lists and polls"
 phase: 2
 plan: "PL-1, PL-2, PL-3, PL-6a, PL-6b, PL-6c, PL-6d, PL-6e, PL-6g"
-status: not-started
+status: done
 depends_on: [1005, 2003]
 blocked_by: ""
-owner: ""
-branch: ""
+owner: "build pipeline"
+branch: "ui-performance-lighter-3a974bfd3f0d-r1"
 pr: ""
-updated: 2026-12-07
+updated: 2026-12-08
 ---
 
 # 2005 · Lighter lists and polls
@@ -43,33 +43,33 @@ machine, where every request and every kilobyte is a visible wait.
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] **Baseline.** With `mise run efficiency:baseline` and the method in [`remote-bandwidth.md`](../../docs/development/remote-bandwidth.md), record request count and bytes for: a reload of a profile with several projects and pipelines; one Kanban ticket edit; five idle minutes.
-- [ ] **PL-1.** Store each boot list's generation and revision in the node snapshot beside the data, and send them on the boot reads so an unchanged list answers without a body. Handle the `unchanged` answer by keeping the snapshot's rows and marking them authoritative.
-- [ ] **PL-1.** Decide (Decision 1) whether the boot reads go out as one `get_scoped_resource_snapshots` request.
-- [ ] **PL-2.** Add an optional `omitDetail` argument to the pipeline list. The renderer sends it at mount; a build tab keeps fetching detail by fingerprint through `get_build_pipeline`. Confirm every list consumer works on a record without detail.
-- [ ] **PL-6g.** Give the Multi Review list the same summary option.
-- [ ] **PL-3.** Put the ticket id on the Kanban change event, add a per-ticket read, and update one card on an event that names a ticket. Keep the whole-board read for an event without one and for reconciliation.
-- [ ] **PL-3.** Decide (Decision 2) whether the board read also gets a summary shape, with the ticket body fetched on open.
-- [ ] **PL-6a.** Add an optional `knownFingerprint` to the pull-request list and detail reads that answers `unchanged`.
-- [ ] **PL-6b.** Slow the usage poll while its popover is closed, or move it to a push topic (Decision 3).
-- [ ] **PL-6c.** Send the root and the expanded directories, and fetch a directory when it is expanded through the existing `get_file_subtree`. Keep a full read available for callers that need the whole tree (file search, mentions).
-- [ ] **PL-6d.** Skip the Changes first-page re-read when the event's revision equals the one held; a row delta is the larger alternative and is not in this item.
-- [ ] **PL-6e.** Send `initialPrompt` in list rows only while a launch is pending; otherwise send `hasInitialPrompt` and read the prompt on "copy". Gate the omission on a capability so an older renderer still gets the field.
-- [ ] Measure again and record the three figures.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] **Baseline.** With `mise run efficiency:baseline` and the method in [`remote-bandwidth.md`](../../docs/development/remote-bandwidth.md), record request count and bytes for: a reload of a profile with several projects and pipelines; one Kanban ticket edit; five idle minutes. Taken as a modelled measurement (`apps/backend/scripts/lighter-lists-bytes.ts`), not a live browser run; see Notes.
+- [x] **PL-1.** Store each boot list's generation and revision in the node snapshot beside the data, and send them on the boot reads so an unchanged list answers without a body. Handle the `unchanged` answer by keeping the snapshot's rows and marking them authoritative. Done for the projects list, the only boot list the snapshot holds whole; see Notes and Decisions.
+- [x] **PL-1.** Decide (Decision 1) whether the boot reads go out as one `get_scoped_resource_snapshots` request. Kept one request per list (maintainer decision).
+- [x] **PL-2.** Add an optional `omitDetail` argument to the pipeline list. The renderer sends it at mount; a build tab keeps fetching detail by fingerprint through `get_build_pipeline`. Confirm every list consumer works on a record without detail.
+- [x] **PL-6g.** Give the Multi Review list the same summary option.
+- [x] **PL-3.** Put the ticket id on the Kanban change event, add a per-ticket read, and update one card on an event that names a ticket. Keep the whole-board read for an event without one and for reconciliation.
+- [x] **PL-3.** Decide (Decision 2) whether the board read also gets a summary shape, with the ticket body fetched on open. Per-ticket read only (maintainer decision).
+- [x] **PL-6a.** Add an optional `knownFingerprint` to the pull-request list and detail reads that answers `unchanged`.
+- [x] **PL-6b.** Slow the usage poll while its popover is closed, or move it to a push topic (Decision 3). A slower poll (maintainer decision).
+- [x] **PL-6c.** Send the root and the expanded directories, and fetch a directory when it is expanded through the existing `get_file_subtree`. Keep a full read available for callers that need the whole tree (file search, mentions).
+- [x] **PL-6d.** Skip the Changes first-page re-read when the event's revision equals the one held; a row delta is the larger alternative and is not in this item. Already done on this tree (drift); a test now pins it.
+- [x] **PL-6e.** Send `initialPrompt` in list rows only while a launch is pending; otherwise send `hasInitialPrompt` and read the prompt on "copy". Gate the omission on a capability so an older renderer still gets the field. Gated on a request argument rather than a capability; see Decisions.
+- [x] Measure again and record the three figures.
 
 ## Tests
 
-- [ ] A boot read with a current generation and revision returns no body, and the renderer keeps and marks the snapshot's rows.
-- [ ] A boot read with a stale revision returns the list.
-- [ ] A snapshot written by an older build (no revisions) still boots with full reads.
-- [ ] The pipeline list with `omitDetail` returns records without detail; without the argument the answer is unchanged.
-- [ ] A build tab opened after a summary-only list shows full detail.
-- [ ] A Kanban event naming a ticket issues one per-ticket read and updates one card; an event without a ticket id re-reads the board.
-- [ ] A pull-request poll with a current fingerprint returns `unchanged` and the store keeps its state identity.
-- [ ] Expanding a directory fetches that directory; file search still sees the whole tree.
-- [ ] An older renderer (no capability) still receives `initialPrompt` in list rows.
-- [ ] `mise run contract:check` passes.
+- [x] A boot read with a current generation and revision returns no body, and the renderer keeps and marks the snapshot's rows.
+- [x] A boot read with a stale revision returns the list.
+- [x] A snapshot written by an older build (no revisions) still boots with full reads.
+- [x] The pipeline list with `omitDetail` returns records without detail; without the argument the answer is unchanged.
+- [x] A build tab opened after a summary-only list shows full detail. Covered at the read model (the point read after a summary names no revision and installs the whole record); no rendered-tab test.
+- [x] A Kanban event naming a ticket issues one per-ticket read and updates one card; an event without a ticket id re-reads the board.
+- [x] A pull-request poll with a current fingerprint returns `unchanged` and the store keeps its state identity.
+- [x] Expanding a directory fetches that directory; file search still sees the whole tree.
+- [x] An older renderer (no capability) still receives `initialPrompt` in list rows.
+- [x] `mise run contract:check` passes.
 
 ## Invariants to keep
 
@@ -93,8 +93,8 @@ machine, where every request and every kilobyte is a visible wait.
 
 ## Done when
 
-- [ ] The three baseline figures are recorded before and after in Notes.
-- [ ] A reload on an unchanged profile downloads no list bodies for the lists this item covers.
+- [x] The three baseline figures are recorded before and after in Notes.
+- [x] A reload on an unchanged profile downloads no list bodies for the lists this item covers. Met for the projects list. Environment, pipeline and Multi Review rows are not in the snapshot (by its privacy allow-list, or not at all), so a reload still reads them, now without settled prompts and as summaries; see Notes, "What a reload still downloads".
 
 ## Validation
 
@@ -112,4 +112,156 @@ machine, where every request and every kilobyte is a visible wait.
 
 ## Notes
 
-None yet.
+### Drift (re-checked 2026-12-08 against `main` at `e8b97dc85`)
+
+- **PL-1.** `conditionalManifestSnapshot` is at `registry.ts:175`, the
+  projects handler at `registry-projects.ts:483-488`, the limiter constant at
+  `hydration-request-limiter.ts:12`, and `captureNodeSnapshot` at
+  `node-snapshots.ts:355`. Still no sender. The snapshot's environment rows
+  are a lossy allow-list (no prompt, agent settings, ports or worktree paths,
+  by item 4003's privacy rule), and pipelines are not in the snapshot at all,
+  so only the projects list can be confirmed from a snapshot.
+- **PL-2.** The mount read is at `WorkspaceContent.tsx:146`; the web wrapper at
+  `build-pipelines.ts:388-406`. The pipeline guard (`isBuildPipeline`)
+  requires `taskSnapshot`, and `interactionPolicy` on build-pipeline
+  sessions, so a summary row keeps those two detail fields
+  (`BUILD_PIPELINE_LIST_KEPT_FIELDS`).
+- **PL-3.** The handler is at `workflow-resource-handlers.ts:214-227`. The
+  Kanban change is announced by the storage layer (`kanban.ts`,
+  `kanban-sync-repository.ts` through `StorageChanges.announceRecord`), not
+  by the command handlers, so the ticket id is put on there. A storage read
+  of one ticket (`getKanbanTask`) already existed; only the command was new.
+  Feature plans keep their whole re-read (not in this item's decision).
+- **PL-6a.** Poll constants at `pullRequestsStore.ts:44-45`, polling at
+  `:706` and `:719`, as cited.
+- **PL-6b.** The interval is at `SystemUsageIndicator.tsx:28`, as cited.
+- **PL-6c.** `files.ts:101` holds only a constant; the tree handlers are in
+  `registry-terminal.ts`. The renderer's tree reads are at
+  `useFilesPanel.ts:575-581`.
+- **PL-6d.** Already done: `useEnvironmentChangeRows.ts:89` keys the first
+  page on the projection's owner generation and revision, so an event at the
+  held revision reads nothing. A test now pins it
+  (`ChangesView.projection.test.tsx`).
+- **PL-6e.** `models.ts:532`, `terminal.ts:28` and `EnvironmentItem.tsx:131`,
+  as cited.
+- **PL-6g.** The list handler is at `registry-reviews.ts:148`. Boot reads
+  Multi Review through `list_environment_hydration` (`boot-hydration.ts:180`),
+  so that command gets the same option (`omitWorkflowDetail`). The workflow
+  guard requires `consolidatedReport` once a review is ready and a `report`
+  on every completed reviewer, so summaries keep both; they leave out the
+  overlap, Address Findings result, validation run, worktree snapshot, step
+  runtimes, package paths and reviewers' repair and continuation prompts.
+
+### What was built
+
+- **PL-1.** `apps/web/src/lib/list-revisions.ts` holds, per node scope, the
+  generation and revision each list was last read at, tied by identity to the
+  store's rows. Project and environment reads (boot, resync, resource events)
+  name it; an `unchanged` answer keeps the rows and marks the store loaded; a
+  local write or an unknown revision reads in full. The node snapshot stores
+  `listRevisions` (`generation`, `project`) only when every project row was
+  captured exactly, and hydration seeds it. The environment revision is held
+  in session and covers only the projects it was read for.
+- **PL-2.** `list_build_pipelines` takes `omitDetail`: rows leave out the
+  detail, carry `detailOmitted` and the fingerprint `get_build_pipeline`
+  would answer. The renderer merges detail it already holds under that
+  fingerprint, keeps a whole record at the same or a newer revision, and
+  otherwise stores the row marked. Views that show detail (build chat, review,
+  Key information, the Kanban ticket's Notes, pane-layout restore) read the
+  pipeline when it is marked; that point read names no revision, so it
+  answers the whole record.
+- **PL-6g.** `list_multi_review_workflows` takes `omitDetail` and
+  `list_environment_hydration` takes `omitWorkflowDetail`. The review tab
+  reads the whole workflow when the stored one is a summary.
+- **PL-3.** `resource-changed` events for Kanban carry `recordId` when one
+  ticket changed. `get_kanban_task {projectId, taskId}` reads one ticket. The
+  store updates, adds or removes that card; it reads the board when the event
+  names no ticket, when coalesced events name different tickets, on manifest
+  replay, when the board is not loaded, when the ticket read fails, or (for
+  ten minutes) after a node answers that it lacks the command.
+- **PL-6a.** `list_github_pull_requests` and `get_github_pull_request` take
+  `knownFingerprint` and answer `{ unchanged, fingerprint }` when it matches.
+  An unchanged poll keeps the store's state object; polls no longer turn the
+  spinner on.
+- **PL-6b.** The usage poll runs every 30 s while the popover is closed, reads
+  once on opening, and every 5 s while open.
+- **PL-6c.** `get_file_tree` and `get_local_file_tree` take `expandedPaths`
+  (at most 1,000 paths of 4,096 characters): the answer is the root level
+  plus those directories' contents. Without it the answer is the whole
+  bounded tree, which file search, @-mentions, the design export dialog and
+  the "Move to" list still read.
+- **PL-6e.** `get_environments`, `get_environment_snapshots` and
+  `get_environment_snapshot` take `omitSettledInitialPrompt`: a prompt no
+  launch can still read (no pending launch, no starting startup session,
+  setup complete) is left out and `hasInitialPrompt` is set. "Copy initial
+  prompt" reads it with `get_environment` inside the clipboard write
+  (`writePendingText`).
+
+### Measurements
+
+Taken with `mise exec -- bun apps/backend/scripts/lighter-lists-bytes.ts`
+(2026-12-08, on this branch). It shapes one synthetic profile with this tree's
+own row functions, called as a renderer without this item calls them (before)
+and as this tree's renderer calls them (after); every argument is additive, so
+the same backend answers both. The profile is 4 projects, each with 6
+environments (4 KB launch prompts) and 5 pipelines (about 150 KB each, about
+80 % detail, the proportion recorded in `build-pipeline-detail.ts`), a finished
+review on half the environments, and a board of 761 tickets of about 7.5 KB
+(the efficiency harness's workload `r`). Bytes are JSON bodies before
+compression and HTTP framing. Request counts follow the renderer's schedule.
+
+| Scenario | Before (requests / body bytes) | After (requests / body bytes) |
+| --- | --- | --- |
+| Reload | 10 / 3,637.9 KiB | 10 / 925.0 KiB |
+| One Kanban ticket edit | 1 / 5,480.6 KiB | 1 / 7.2 KiB |
+| Five idle minutes (usage popover closed) | 60 / 6.6 KiB | 10 / 1.1 KiB |
+
+The idle bytes are bodies only (one usage answer is 112 bytes on this host);
+each request also carries its HTTP headers, so the request count is the larger
+idle saving. With a pull-request list and one pull request open, five minutes
+still send 7 polls, each answered in 99 bytes once the renderer holds a
+current copy, instead of the full list and detail bodies.
+
+These are not live figures. A live before-and-after run would need a second
+build of `main` and two `dev:test` profiles driven through the remote-bandwidth
+meter; it was not run (see "Needs live evidence or user approval").
+
+### What a reload still downloads
+
+Environment rows, pipelines and Multi Review workflows are not confirmed from
+the snapshot: the snapshot's environment rows are deliberately lossy and it
+holds no pipelines or reviews. A reload therefore reads them, lighter than
+before (no settled prompts, summaries without detail). Adding them to the
+snapshot would mean widening its privacy allow-list (item 4003), which is a
+maintainer decision.
+
+### Decisions
+
+- **Boot reads.** One request per list with conditional arguments
+  (maintainer decision 1). One combined `get_scoped_resource_snapshots`
+  request was not built.
+- **Kanban.** A per-ticket read only (maintainer decision 2); the board keeps
+  its full shape.
+- **Usage poll.** A slower poll while closed (maintainer decision 3), 30 s.
+- **How the omissions are gated.** Each omission is asked for with a request
+  argument (`omitDetail`, `omitWorkflowDetail`, `omitSettledInitialPrompt`,
+  `expandedPaths`, `knownFingerprint`), not a node capability.
+  - Request argument (chosen): a renderer that does not send it (an older
+    one) gets exactly today's answer; a new renderer against an older backend
+    has its unknown argument ignored and receives the whole record, which it
+    handles. No hello change.
+  - Capability: the backend would have to know which renderer is asking,
+    which it does not per request; con: more moving parts for the same
+    result.
+- **What the environment revision may confirm.** In session only, and only
+  for projects it was read for.
+  - Chosen: no change to the snapshot's privacy allow-list.
+  - Storing environment rows whole in the snapshot: confirms them on reload;
+    con: puts prompts, agent settings and paths on disk (item 4003 forbids).
+- **Reviewer reports in Multi Review summaries.** Kept, because the
+  workflow guard requires a report on every completed reviewer.
+  - Relaxing the guard for summaries: smaller rows; con: every list
+    consumer would have to treat reports as optional.
+- **A snapshot with `listRevisions` and an older build.** An older build's
+  strict decoder refuses the unknown key, so a downgrade loses one early paint
+  until the next snapshot is written; its reads are unaffected.

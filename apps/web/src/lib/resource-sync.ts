@@ -143,17 +143,28 @@ function coalesceKey(change: ResourceChange): string {
   return `${change.resource}\u0000${change.id}\u0000${change.agent ?? ""}\u0000${change.logicalSessionKey ?? ""}`;
 }
 
+/** The change without its `recordId`: its subscribers re-read the whole collection. */
+function withoutRecord(change: ResourceChange): ResourceChange {
+  if (change.recordId === undefined) return change;
+  const { recordId: _recordId, ...collection } = change;
+  return collection;
+}
+
 /**
  * Coalescing keeps the newer change, but a session change's cause can decide
  * what a view reads: a later projection change in the same window must not hide
- * that discovery moved.
+ * that discovery moved. Likewise a record id (one Kanban ticket) survives only
+ * when both changes name the same record: two tickets, or a ticket and a
+ * board-wide change, merge into a change that re-reads the collection.
  */
 function coalesceChanges(older: ResourceChange, newer: ResourceChange): ResourceChange {
-  return newer.resource === "native-agent-session" &&
+  const merged =
+    newer.resource === "native-agent-session" &&
     nativeSessionInvalidationNamesDiscovery(older.cause) &&
     !nativeSessionInvalidationNamesDiscovery(newer.cause)
-    ? { ...newer, cause: older.cause }
-    : newer;
+      ? { ...newer, cause: older.cause }
+      : newer;
+  return older.recordId === newer.recordId ? merged : withoutRecord(merged);
 }
 
 /**
@@ -375,7 +386,9 @@ export function startResourceSync(
 
   const deliverScopedChanges = async (changes: ResourceChange[]): Promise<boolean> => {
     const latest = new Map<string, ResourceChange>();
-    for (const change of changes) {
+    // Reconciliation re-reads whole collections (with the prefetched
+    // snapshots below), never one record a replayed change names.
+    for (const change of changes.map(withoutRecord)) {
       const key = coalesceKey(change);
       const previous = latest.get(key);
       if (!previous) latest.set(key, change);

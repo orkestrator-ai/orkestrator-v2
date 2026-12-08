@@ -19,7 +19,10 @@ import {
 import type { BuildTabData } from "@/types/paneLayout";
 import { useBuildPipelineStore } from "@/stores/buildPipelineStore";
 import { useNodeScope } from "@/lib/node-scope/providers";
-import { hydrateBuildPipeline } from "@/lib/build-pipeline-persistence";
+import {
+  hydrateBuildPipeline,
+  isBuildPipelineDetailOmitted,
+} from "@/lib/build-pipeline-persistence";
 import { useMediaQuery } from "@/hooks";
 import { Button } from "@/components/ui/button";
 import { FloatingNotice } from "@/components/ui/floating-notice";
@@ -129,10 +132,15 @@ export function BuildChatTab({
   // The store is a cache of a backend-owned record, and the only other loader
   // is App's one-shot per-project hydration. If that failed or has not run for
   // this project, the tab would otherwise sit on "Loading build pipeline…"
-  // forever, so fetch the authoritative snapshot on mount.
+  // forever, so fetch the authoritative snapshot on mount. A list row stored
+  // without its detail is read too, once per revision.
+  const detailOmitted = isBuildPipelineDetailOmitted(pipeline);
+  const hydrationKey = detailOmitted
+    ? `${data.pipelineId}\u0000${pipeline?.backendRevision}`
+    : data.pipelineId;
   useEffect(() => {
-    if (pipeline || hydrationAttemptedFor.current === data.pipelineId) return;
-    hydrationAttemptedFor.current = data.pipelineId;
+    if ((pipeline && !detailOmitted) || hydrationAttemptedFor.current === hydrationKey) return;
+    hydrationAttemptedFor.current = hydrationKey;
     void hydrateBuildPipeline(data.pipelineId, undefined, undefined, scope).catch((error) => {
       log.warn("pipeline.hydrate-failed", {
         source: "chat-tab",
@@ -140,7 +148,7 @@ export function BuildChatTab({
         error: formatLogError(error),
       });
     });
-  }, [data.pipelineId, pipeline, scope]);
+  }, [data.pipelineId, detailOmitted, hydrationKey, pipeline, scope]);
 
   if (!pipeline) {
     return (

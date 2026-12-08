@@ -80,6 +80,59 @@ export interface RecreateEnvironmentOptions {
  * service passes its own node's client; the named exports below are this
  * over the window's command scope.
  */
+/**
+ * Arguments every environment list read sends: rows leave out an opening
+ * prompt no launch can still read (`hasInitialPrompt` stands in for it).
+ */
+const LIST_ROW_ARGS = { omitSettledInitialPrompt: true } as const;
+
+/** What a conditional list read names: the generation and revision its copy was read at. */
+export interface ListRevisionKnowledge {
+  generation: string;
+  revision: string;
+}
+
+/**
+ * A conditional list read's answer: `unchanged` (keep the copy), or the rows
+ * with the generation and revision they were read at (`null` from a backend
+ * that answered the bare list).
+ */
+export type ConditionalListRead<T> =
+  | { status: "unchanged"; generation: string; revision: string }
+  | { status: "changed"; rows: T[]; knowledge: ListRevisionKnowledge | null };
+
+/**
+ * Names no copy: generations are random 128-bit values, so a read that sends
+ * it is answered with the list and the revision it was read at.
+ */
+export const UNKNOWN_LIST_REVISION: ListRevisionKnowledge = Object.freeze({
+  generation: "0".repeat(32),
+  revision: "0".repeat(32),
+});
+
+function conditionalListRead<T>(answer: unknown, command: string): ConditionalListRead<T> {
+  if (Array.isArray(answer)) return { status: "changed", rows: answer as T[], knowledge: null };
+  const value = answer as {
+    status?: unknown;
+    generation?: unknown;
+    revision?: unknown;
+    snapshot?: unknown;
+  } | null;
+  if (value && typeof value.generation === "string" && typeof value.revision === "string") {
+    if (value.status === "unchanged") {
+      return { status: "unchanged", generation: value.generation, revision: value.revision };
+    }
+    if (value.status === "changed" && Array.isArray(value.snapshot)) {
+      return {
+        status: "changed",
+        rows: value.snapshot as T[],
+        knowledge: { generation: value.generation, revision: value.revision },
+      };
+    }
+  }
+  throw new Error(`Invalid ${command} response`);
+}
+
 export function createProjectsEnvironmentsApi(client: BackendClient) {
   // The `projects` domain (plan item 7005): typed, decoded results.
   const projects = projectsDomain(client);
@@ -136,6 +189,22 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
         machine === undefined ? projects() : projectsDomain(machineBackendClient(client, machine))()
       ).get_projects({}),
     );
+  }
+
+  /**
+   * The projects, conditionally on a known manifest generation and revision
+   * (`knownManifestGeneration`, `knownResourceRevision`): `unchanged` when the
+   * caller's copy is current, else the list with the revision it was read at.
+   * An older backend that answers the bare list gives `revision: null`.
+   */
+  async function getProjectsConditional(
+    known: ListRevisionKnowledge,
+  ): Promise<ConditionalListRead<Project>> {
+    const answer: unknown = await projects().get_projects({
+      knownManifestGeneration: known.generation,
+      knownResourceRevision: known.revision,
+    });
+    return conditionalListRead<Project>(answer, "get_projects");
   }
 
   async function addProject(
@@ -215,7 +284,7 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
   /** Bounded with the other hydration reads (`hydration-request-limiter.ts`). */
   async function getEnvironments(projectId: string): Promise<Environment[]> {
     return environmentRequests.run(() =>
-      hydrationRequests.run(() => environments().getEnvironments({ projectId })),
+      hydrationRequests.run(() => environments().getEnvironments({ projectId, ...LIST_ROW_ARGS })),
     );
   }
 
@@ -227,12 +296,38 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
   async function getEnvironmentSnapshots(projectId: string): Promise<Environment[]> {
     return hydrationActivity.track(() =>
       hydrationRequests.run(async () => {
-        const snapshot = await environments().getEnvironmentSnapshots({ projectId });
+        const snapshot = await environments().getEnvironmentSnapshots({
+          projectId,
+          ...LIST_ROW_ARGS,
+        });
         // Without a known revision the backend always answers the list.
         if (Array.isArray(snapshot)) return snapshot;
         if (snapshot.status === "changed") return snapshot.snapshot;
         throw new Error("get_environment_snapshots answered unchanged without a known revision");
       }),
+    );
+  }
+
+  /**
+   * `getEnvironmentSnapshots`, conditionally on a known manifest generation
+   * and revision of the environment collection (`getProjectsConditional`).
+   */
+  async function getEnvironmentSnapshotsConditional(
+    projectId: string,
+    known: ListRevisionKnowledge,
+  ): Promise<ConditionalListRead<Environment>> {
+    return hydrationActivity.track(() =>
+      hydrationRequests.run(async () =>
+        conditionalListRead<Environment>(
+          await environments().getEnvironmentSnapshots({
+            projectId,
+            ...LIST_ROW_ARGS,
+            knownManifestGeneration: known.generation,
+            knownResourceRevision: known.revision,
+          }),
+          "get_environment_snapshots",
+        ),
+      ),
     );
   }
 
@@ -245,7 +340,7 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     machine?: AccountMachine,
   ): Promise<Environment | null> {
     return hydrationRequests.run(() =>
-      environmentsOn(machine).getEnvironmentSnapshot({ environmentId }),
+      environmentsOn(machine).getEnvironmentSnapshot({ environmentId, ...LIST_ROW_ARGS }),
     );
   }
 
@@ -254,6 +349,15 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     environmentIds: string[],
   ): Promise<Environment[]> {
     return environments().reorderEnvironments({ projectId, environmentIds });
+  }
+
+  /**
+   * The environment's stored opening prompt, read from its record: list rows
+   * leave a prompt no launch can still read out (`hasInitialPrompt` says there
+   * is one). `null` when there is none.
+   */
+  async function getEnvironmentInitialPrompt(environmentId: string): Promise<string | null> {
+    return (await getEnvironment(environmentId))?.initialPrompt || null;
   }
 
   async function getEnvironment(environmentId: string): Promise<Environment | null> {
@@ -509,6 +613,7 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     getScopedResourceRevisionManifest,
     getScopedResourceSnapshots,
     getProjects,
+    getProjectsConditional,
     addProject,
     createProjectFromScratch,
     listGitHubCloneAccounts,
@@ -521,9 +626,11 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     arrangeProjectsByIntent,
     getEnvironments,
     getEnvironmentSnapshots,
+    getEnvironmentSnapshotsConditional,
     getEnvironmentSnapshot,
     reorderEnvironments,
     getEnvironment,
+    getEnvironmentInitialPrompt,
     createEnvironment,
     forkEnvironment,
     ensureProjectHomeEnvironment,
@@ -560,6 +667,7 @@ export const {
   getScopedResourceRevisionManifest,
   getScopedResourceSnapshots,
   getProjects,
+  getProjectsConditional,
   addProject,
   createProjectFromScratch,
   listGitHubCloneAccounts,
@@ -572,9 +680,11 @@ export const {
   arrangeProjectsByIntent,
   getEnvironments,
   getEnvironmentSnapshots,
+  getEnvironmentSnapshotsConditional,
   getEnvironmentSnapshot,
   reorderEnvironments,
   getEnvironment,
+  getEnvironmentInitialPrompt,
   createEnvironment,
   forkEnvironment,
   ensureProjectHomeEnvironment,

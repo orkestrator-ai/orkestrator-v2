@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useBuildPipelineStore } from "@/stores/buildPipelineStore";
 import { useNodeScope } from "@/lib/node-scope/providers";
-import { hydrateBuildPipeline } from "@/lib/build-pipeline-persistence";
+import {
+  hydrateBuildPipeline,
+  isBuildPipelineDetailOmitted,
+} from "@/lib/build-pipeline-persistence";
 import { StackedEyes } from "@/components/icons/StackedEyesIcon";
 import { PipelineFlowView } from "./PipelineFlowView";
 import { usePipelineControls } from "./usePipelineControls";
@@ -32,9 +35,14 @@ export function PipelineReviewTab({
   const [pinnedId, setPinnedId] = useState<string | null>(null);
   const controls = usePipelineControls(pipeline, () => setPinnedId(null));
   const hydrationAttemptedFor = useRef<string | null>(null);
+  // A list row stored without its detail is read too, once per revision.
+  const detailOmitted = isBuildPipelineDetailOmitted(pipeline);
+  const hydrationKey = detailOmitted
+    ? `${pipelineId}\u0000${pipeline?.backendRevision}`
+    : pipelineId;
   useEffect(() => {
-    if (pipeline || hydrationAttemptedFor.current === pipelineId) return;
-    hydrationAttemptedFor.current = pipelineId;
+    if ((pipeline && !detailOmitted) || hydrationAttemptedFor.current === hydrationKey) return;
+    hydrationAttemptedFor.current = hydrationKey;
     void hydrateBuildPipeline(pipelineId, undefined, undefined, scope).catch((error) => {
       log.warn("pipeline.hydrate-failed", {
         source: "review-tab",
@@ -42,7 +50,7 @@ export function PipelineReviewTab({
         error: formatLogError(error),
       });
     });
-  }, [pipeline, pipelineId, scope]);
+  }, [detailOmitted, hydrationKey, pipeline, pipelineId, scope]);
 
   if (!pipeline) {
     return (

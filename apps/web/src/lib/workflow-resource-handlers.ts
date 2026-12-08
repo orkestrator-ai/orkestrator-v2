@@ -224,11 +224,15 @@ function registerKanban(context: StoreResourceSyncContext): void {
     return work;
   });
 
-  context.onResourceChanged("kanban", ({ id: projectId }) => {
+  context.onResourceChanged("kanban", ({ id: projectId, recordId }) => {
     // Reloading a project the user has since navigated away from would race the
     // store's own currentProjectId guard and show the wrong board.
     if (kanban.getState().currentProjectId !== projectId) return;
-    return kanban.getState().loadTasks(projectId);
+    // A change naming one ticket re-reads that ticket (PL-3); the store falls
+    // back to the board read when it cannot. Without one, read the board.
+    return recordId
+      ? kanban.getState().refreshTask(projectId, recordId)
+      : kanban.getState().loadTasks(projectId);
   });
 
   context.onResourceChanged("project-notes", ({ id: projectId }) => {

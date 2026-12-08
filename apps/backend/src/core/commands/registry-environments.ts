@@ -119,6 +119,7 @@ import {
   parsePrState,
   toClientEnvironment,
   toClientEnvironmentSetupStartResult,
+  toEnvironmentListRow,
   logSetupTerminal,
   inspectDockerContainerIdentity,
   isMissingDockerObjectError,
@@ -183,7 +184,7 @@ export function registerEnvironmentCommands(
     return cleanupLogStorage(storage.getLogDirectory());
   });
 
-  register(getEnvironmentsCommand, async ({ projectId }, context) => {
+  register(getEnvironmentsCommand, async ({ projectId, omitSettledInitialPrompt }, context) => {
     const { storage } = context;
     const environments = await storage.getEnvironmentsByProject(asString(projectId, "projectId"));
     // One shared `docker ps` snapshot for the whole batch instead of one
@@ -215,13 +216,15 @@ export function registerEnvironmentCommands(
         });
       }
     }
-    return synced.map(toClientEnvironment);
+    return synced.map((environment) =>
+      toEnvironmentListRow(environment, omitSettledInitialPrompt === true),
+    );
   });
   register(getEnvironmentSnapshotsCommand, async (args, context) => {
     const { storage, runtime } = context;
     const load = async () =>
       (await storage.getEnvironmentsByProject(asString(args.projectId, "projectId"))).map(
-        toClientEnvironment,
+        (environment) => toEnvironmentListRow(environment, args.omitSettledInitialPrompt === true),
       );
     if (args.includePrMonitorHealth !== true) {
       return conditionalManifestSnapshot(args, storage, "environment", load);
@@ -258,10 +261,15 @@ export function registerEnvironmentCommands(
   });
   // One environment as `get_environment_snapshots` lists it, for a client that
   // was told exactly one changed. Reads only that row.
-  register(getEnvironmentSnapshotCommand, async ({ environmentId }, { storage }) => {
-    const environment = await storage.getEnvironment(asString(environmentId, "environmentId"));
-    return environment ? toClientEnvironment(environment) : null;
-  });
+  register(
+    getEnvironmentSnapshotCommand,
+    async ({ environmentId, omitSettledInitialPrompt }, { storage }) => {
+      const environment = await storage.getEnvironment(asString(environmentId, "environmentId"));
+      return environment
+        ? toEnvironmentListRow(environment, omitSettledInitialPrompt === true)
+        : null;
+    },
+  );
   /**
    * The PR monitor health of a project's environments (check counts, merge
    * permission, whether the monitor vouches for the reading), from announced

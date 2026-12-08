@@ -85,6 +85,14 @@ describe("isResourceChange", () => {
     }
   });
 
+  test("accepts a Kanban change naming one ticket and rejects a malformed record id", () => {
+    const kanban = { resource: "kanban" as const, id: "project-1" };
+    expect(isResourceChange(change({ ...kanban, recordId: "ticket-1" }))).toBe(true);
+    for (const recordId of ["", 7, null, "x".repeat(4_097)]) {
+      expect(isResourceChange({ ...(change(kanban) as object), recordId })).toBe(false);
+    }
+  });
+
   test("accepts a change carrying extra fields", () => {
     expect(isResourceChange({ ...(change() as object), extra: "ignored" })).toBe(true);
   });

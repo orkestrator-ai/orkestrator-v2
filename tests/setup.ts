@@ -43,7 +43,12 @@ mock.module("@/lib/native/events", () => ({
 // Registering these once here prevents conflicting mock.module() calls
 // across test files from polluting the Bun module cache.
 
-import { mockReadImage, mockReadText, mockWriteText } from "./mocks/clipboard";
+import {
+  mockReadImage,
+  mockReadText,
+  mockWritePendingText,
+  mockWriteText,
+} from "./mocks/clipboard";
 import {
   mockToast,
   mockToastCustom,
@@ -63,6 +68,7 @@ mock.module("@/lib/native/clipboard", () => ({
   readImage: mockReadImage,
   readText: mockReadText,
   writeText: mockWriteText,
+  writePendingText: mockWritePendingText,
 }));
 
 // Sonner is imported throughout the app, so test-local module replacements can

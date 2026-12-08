@@ -26,6 +26,7 @@ import { CreateFolderDialog } from "./CreateFolderDialog";
 import { RenameFileDialog } from "./RenameFileDialog";
 import { FilePlus, Loader2, Folder, FolderPlus, FolderTree } from "lucide-react";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { useFileSearch } from "@/hooks/useFileSearch";
 import {
   Dialog,
   DialogContent,
@@ -75,6 +76,11 @@ interface AllFilesViewProps {
   movePending?: boolean;
   /** Opens a file when no environment panes are mounted (the project root). */
   onOpenFile?: (path: string, options?: CreateFileTabOptions) => void;
+  /**
+   * The workspace the tree shows. The Move to list reads its whole tree when
+   * it opens: the panel's own tree carries only the expanded folders.
+   */
+  workspace?: { containerId?: string | null; worktreePath?: string | null };
 }
 
 /**
@@ -142,6 +148,7 @@ export function AllFilesView({
   onRename,
   movePending = false,
   onOpenFile,
+  workspace,
 }: AllFilesViewProps = {}) {
   const boundedTree = useFilesPanelStore((state) => state.fileTree);
   const fileSubtrees = useFilesPanelStore((state) => state.fileSubtrees);
@@ -171,6 +178,22 @@ export function AllFilesView({
   const [anchorPath, setAnchorPath] = useState<string | null>(null);
   const changedPaths = useMemo(() => new Set(changes.map((change) => change.path)), [changes]);
   const directories = useMemo(() => collectDirectories(fileTree), [fileTree]);
+  // Every folder for the Move to list, read only while it is open; the
+  // panel's folders stand in until the read lands.
+  const { flatFiles: wholeTree } = useFileSearch(
+    workspace?.containerId ?? undefined,
+    workspace?.worktreePath ?? undefined,
+    moveSourcePaths !== null,
+  );
+  const moveDestinations = useMemo(
+    () => [
+      ...new Set([
+        ...wholeTree.filter((entry) => entry.isDirectory).map((entry) => entry.relativePath),
+        ...directories.map((directory) => directory.path),
+      ]),
+    ],
+    [wholeTree, directories],
+  );
   const visibleFilePaths = useMemo(
     () => collectVisibleFilePaths(fileTree, expandedFolders),
     [fileTree, expandedFolders],
@@ -555,18 +578,18 @@ export function AllFilesView({
               <Folder className="h-4 w-4" />
               Workspace root
             </button>
-            {directories.map((directory) => (
+            {moveDestinations.map((directory) => (
               <button
-                key={directory.path}
+                key={directory}
                 type="button"
                 role="option"
                 aria-selected="false"
-                disabled={destinationDisabled(directory.path)}
-                onClick={() => moveTo(directory.path)}
+                disabled={destinationDisabled(directory)}
+                onClick={() => moveTo(directory)}
                 className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-accent disabled:opacity-40"
               >
                 <Folder className="h-4 w-4" />
-                {directory.path}
+                {directory}
               </button>
             ))}
           </div>

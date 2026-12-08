@@ -1,4 +1,4 @@
-import { useEffect, useReducer } from "react";
+import { useCallback, useEffect, useReducer } from "react";
 import { useCoordinatedRead } from "@/hooks/useCoordinatedRead";
 import type { EnvironmentProcessUsageSnapshot, SystemUsageSnapshot } from "@/lib/backend";
 import { backendClientOver, NO_ARGS } from "@/lib/node-scope/domains/invoke-over";
@@ -22,7 +22,8 @@ import { useScopeBackend } from "@/hooks/useScopeBackend";
  * Shared, demand-driven system and process meters.
  *
  * Every consumer of the backend's host sample subscribes to the same read
- * coordinator key, so the always-mounted title bar (five seconds) and an open
+ * coordinator key, so the always-mounted title bar (five seconds with its
+ * popover open, thirty while closed) and an open
  * agent-information popover (three seconds) run one read at the fastest active
  * cadence; closing the faster consumer restores the slower one. The coordinator
  * also pauses both while the document is hidden and reconciles once on return.
@@ -78,6 +79,8 @@ export interface UsageView<T> {
    * retained sample is from an earlier read. A retry in flight does not clear it.
    */
   failed: boolean;
+  /** Starts a read now (joined with one in flight); for a view that just opened. */
+  refresh: () => void;
 }
 
 /** One bounded result per physical request, retained until that request settles. */
@@ -148,15 +151,19 @@ function isProcessUsageSnapshot(value: unknown): value is EnvironmentProcessUsag
  * threshold. Without it a hung or paused read would keep showing an old sample
  * as current, because nothing else changes state.
  */
-function useStalenessDeadline(clock: ReadCoordinatorClock, observedAt: number | null): void {
+function useStalenessDeadline(
+  clock: ReadCoordinatorClock,
+  observedAt: number | null,
+  staleAfterMs: number,
+): void {
   const [, rerender] = useReducer((count: number) => count + 1, 0);
   useEffect(() => {
     if (observedAt === null) return;
-    const remaining = observedAt + SYSTEM_USAGE_STALE_AFTER_MS - clock.now();
+    const remaining = observedAt + staleAfterMs - clock.now();
     if (remaining < 0) return;
     const timer = clock.setTimeout(rerender, remaining + 1);
     return () => clock.clearTimeout(timer);
-  }, [clock, observedAt]);
+  }, [clock, observedAt, staleAfterMs]);
 }
 
 function useUsageRead<T extends { sampledAt: string }>(options: {
@@ -167,10 +174,13 @@ function useUsageRead<T extends { sampledAt: string }>(options: {
   isSample: (value: unknown) => value is T;
   /** The node whose coordinator reads; the app's command scope when omitted. */
   scope?: NodeScope;
+  /** Defaults to {@link SYSTEM_USAGE_STALE_AFTER_MS}; a slower cadence passes a longer window. */
+  staleAfterMs?: number;
 }): UsageView<T> {
   const { key, active, intervalMs, read, isSample, scope } = options;
+  const staleAfterMs = options.staleAfterMs ?? SYSTEM_USAGE_STALE_AFTER_MS;
   const coordinator = scope ? readCoordinatorFor(scope) : getReadCoordinator();
-  const { state } = useCoordinatedRead<T>({
+  const { state, refresh } = useCoordinatedRead<T>({
     key,
     coordinator,
     enabled: active,
@@ -189,14 +199,15 @@ function useUsageRead<T extends { sampledAt: string }>(options: {
   // `observedAt` is when the read that produced `sample` started; the
   // coordinator never advances it for a failed read.
   const observedAt = sample ? (state?.observedAt ?? null) : null;
-  useStalenessDeadline(coordinator.clock, observedAt);
+  useStalenessDeadline(coordinator.clock, observedAt, staleAfterMs);
+  const refreshNow = useCallback(() => void refresh(), [refresh]);
   return {
     sample,
     sampledAt: sample?.sampledAt ?? null,
     observedAt,
-    stale:
-      observedAt !== null && coordinator.clock.now() - observedAt > SYSTEM_USAGE_STALE_AFTER_MS,
+    stale: observedAt !== null && coordinator.clock.now() - observedAt > staleAfterMs,
     failed: state !== null && (state.failures > 0 || state.status === "unsupported"),
+    refresh: refreshNow,
   };
 }
 
@@ -210,10 +221,13 @@ export function useSystemUsage({
   intervalMs,
   active = true,
   scope,
+  staleAfterMs,
 }: {
   intervalMs: number;
   active?: boolean;
   scope?: NodeScope;
+  /** How long a sample counts as current; see `useUsageRead`. */
+  staleAfterMs?: number;
 }): UsageView<SystemUsageSnapshot> {
   const nodeBackend = useScopeBackend();
   const own = !scope || isAppCommandScope(scope);
@@ -229,6 +243,7 @@ export function useSystemUsage({
           ),
     isSample: isSystemUsageSnapshot,
     ...(own ? {} : { scope }),
+    ...(staleAfterMs === undefined ? {} : { staleAfterMs }),
   });
 }
 

@@ -1,5 +1,6 @@
 import {
   hydrateBuildPipeline,
+  isBuildPipelineDetailOmitted,
   isBuildPipelineKnownUnavailable,
 } from "@/lib/build-pipeline-persistence";
 import {
@@ -714,7 +715,8 @@ export async function hydratePaneLayoutDependencies(
     ...[...pipelineIds]
       .filter(
         (pipelineId) =>
-          !pipelines.has(pipelineId) && !isBuildPipelineKnownUnavailable(pipelineId, scope),
+          (!pipelines.has(pipelineId) || isBuildPipelineDetailOmitted(pipelines.get(pipelineId))) &&
+          !isBuildPipelineKnownUnavailable(pipelineId, scope),
       )
       .map((pipelineId) => () => hydrateBuildPipeline(pipelineId, undefined, {}, scope)),
     ...[...multiReviewIds]

@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import type { EnvironmentProcessGroup, SystemUsageSnapshot } from "@/lib/backend";
 import {
   formatSampleTime,
+  SYSTEM_USAGE_STALE_AFTER_MS,
   useEnvironmentProcessUsage,
   useSystemUsage,
 } from "@/hooks/useSystemUsage";
@@ -24,8 +25,22 @@ import { useProjectStore } from "@/stores/projectStore";
 import { cn } from "@/lib/utils";
 import { SystemUsagePanel } from "./SystemUsagePanel";
 
-/** Cadence for the always-mounted title-bar meters. */
+/** Cadence for the title-bar meters while the process usage popover is open. */
 export const SYSTEM_USAGE_POLL_INTERVAL_MS = 5_000;
+
+/**
+ * Cadence for the always-mounted title-bar meters while the popover is closed
+ * (plan item 2005, PL-6b): the idle read was most of the window's idle
+ * traffic. Opening the popover reads at once and returns to five seconds.
+ */
+export const SYSTEM_USAGE_IDLE_POLL_MS = 30_000;
+
+/**
+ * How long a closed meter's sample counts as current: one idle cadence plus
+ * the usual freshness window, so the meters do not blank between idle reads.
+ */
+export const SYSTEM_USAGE_IDLE_STALE_AFTER_MS =
+  SYSTEM_USAGE_IDLE_POLL_MS + SYSTEM_USAGE_STALE_AFTER_MS;
 
 /** Cadence for the process list while the popover is open. */
 export const ENVIRONMENT_PROCESS_POLL_INTERVAL_MS = 3_000;
@@ -259,7 +274,9 @@ export function SystemUsageMeters({
  * selected process count in brackets after the Process column title.
  * Environments are ranked by total CPU when the panel first loads and then
  * stay in that order while it remains open.
- * Host meters keep polling whether the panel is open. Every host-meter view
+ * Host meters keep polling whether the panel is open: every five seconds
+ * while it is open, every thirty while it is closed, with a read as it opens
+ * and a freshness window that follows the cadence. Every host-meter view
  * (this one and the agent-information popover) shares one coordinated read
  * and one staleness rule (`useSystemUsage`); a retained sample is never
  * presented as current once its observation is old, and its backend sample
@@ -269,11 +286,18 @@ export function SystemUsageIndicator({ className }: { className?: string }) {
   // The nearest node's: this document's own, or another node shown in the
   // window's tree, whose title bar this then is (plan item 5002).
   const nodeScope = useOptionalNodeScope() ?? undefined;
+  const [open, setOpen] = useState(false);
   // One shared read with every other host-meter consumer; the coordinator
   // pauses it while the document is hidden and reconciles once on return.
-  const usageView = useSystemUsage({ intervalMs: SYSTEM_USAGE_POLL_INTERVAL_MS, scope: nodeScope });
+  // Closed, it reads slowly; the faster cadence of any open view wins.
+  const usageView = useSystemUsage({
+    intervalMs: open ? SYSTEM_USAGE_POLL_INTERVAL_MS : SYSTEM_USAGE_IDLE_POLL_MS,
+    ...(open ? {} : { staleAfterMs: SYSTEM_USAGE_IDLE_STALE_AFTER_MS }),
+    scope: nodeScope,
+  });
   const usage = usageView.sample;
-  const [open, setOpen] = useState(false);
+  const refreshUsage = usageView.refresh;
+  const observedAtRef = useRef(usageView.observedAt);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLElement>(null);
   const restoreFocusRef = useRef(false);
@@ -282,6 +306,25 @@ export function SystemUsageIndicator({ className }: { className?: string }) {
     restoreFocusRef.current = true;
     setOpen(false);
   }, []);
+
+  useEffect(() => {
+    observedAtRef.current = usageView.observedAt;
+  });
+
+  // The open view starts from a fresh sample rather than one up to a slow
+  // cadence old. A sample younger than the open cadence, or the first read
+  // still on its way, needs no extra read.
+  useEffect(() => {
+    if (!open) return;
+    const observedAt = observedAtRef.current;
+    if (observedAt === null) return;
+    const clock = (
+      nodeScope && !isAppCommandScope(nodeScope)
+        ? readCoordinatorFor(nodeScope)
+        : getReadCoordinator()
+    ).clock;
+    if (clock.now() - observedAt >= SYSTEM_USAGE_POLL_INTERVAL_MS) refreshUsage();
+  }, [nodeScope, open, refreshUsage]);
 
   useEffect(() => {
     if (!open && restoreFocusRef.current) {

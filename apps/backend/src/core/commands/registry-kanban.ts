@@ -29,6 +29,7 @@ import {
   getFeaturePlansCommand,
   getKanbanImageDataCommand,
   getKanbanLabelsCommand,
+  getKanbanTaskCommand,
   getKanbanTasksCommand,
   getProjectNotesCommand,
   recordKanbanCriteriaChecksCommand,
@@ -97,6 +98,13 @@ export function registerKanbanCommands(
   register(getKanbanTasksCommand, (args, { storage }) =>
     conditionalManifestSnapshot(args, storage, "kanban", () =>
       storage.kanban.getKanbanTasks(asString(args.projectId, "projectId")),
+    ),
+  );
+  // One ticket, read when a `kanban` change names it (PL-3); null once gone.
+  register(getKanbanTaskCommand, (args, { storage }) =>
+    storage.kanban.getKanbanTask(
+      asNonBlankString(args.taskId, "taskId"),
+      asNonBlankString(args.projectId, "projectId"),
     ),
   );
   register(addKanbanTaskCommand, (args, { storage }) => {

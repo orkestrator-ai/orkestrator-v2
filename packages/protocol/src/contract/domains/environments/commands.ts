@@ -122,6 +122,13 @@ export const getEnvironmentsCommand = defineCommand({
   read: true,
   args: Schema.Struct({
     projectId: Schema.String,
+    /**
+     * Rows carry `initialPrompt` only while a launch may still read it (the
+     * backend's `toEnvironmentListRow`); otherwise `hasInitialPrompt` says
+     * there is one, and `get_environment` reads it. Without it the rows are
+     * today's, so an older renderer still gets the prompt.
+     */
+    omitSettledInitialPrompt: Schema.optionalKey(Schema.Boolean),
   }),
   result: mutableArray(ClientEnvironmentSchema),
   critical: [],
@@ -139,6 +146,13 @@ export const getEnvironmentSnapshotsCommand = defineCommand({
     includePrMonitorHealth: optionalUnknown,
     knownManifestGeneration: optionalUnknown,
     knownResourceRevision: optionalUnknown,
+    /**
+     * Rows carry `initialPrompt` only while a launch may still read it (the
+     * backend's `toEnvironmentListRow`); otherwise `hasInitialPrompt` says
+     * there is one, and `get_environment` reads it. Without it the rows are
+     * today's, so an older renderer still gets the prompt.
+     */
+    omitSettledInitialPrompt: Schema.optionalKey(Schema.Boolean),
   }),
   result: EnvironmentSnapshotsResultSchema,
   critical: [],
@@ -153,6 +167,13 @@ export const getEnvironmentSnapshotCommand = defineCommand({
   read: true,
   args: Schema.Struct({
     environmentId: Schema.String,
+    /**
+     * Rows carry `initialPrompt` only while a launch may still read it (the
+     * backend's `toEnvironmentListRow`); otherwise `hasInitialPrompt` says
+     * there is one, and `get_environment` reads it. Without it the rows are
+     * today's, so an older renderer still gets the prompt.
+     */
+    omitSettledInitialPrompt: Schema.optionalKey(Schema.Boolean),
   }),
   result: Schema.NullOr(ClientEnvironmentSchema),
   critical: [],

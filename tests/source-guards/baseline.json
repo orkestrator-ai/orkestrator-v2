@@ -331,7 +331,7 @@
     "apps/web/src/lib/desktop-storage-key.ts": 2,
     "apps/web/src/lib/native/artifact-host.ts": 1,
     "apps/web/src/lib/native/browser-preview.ts": 1,
-    "apps/web/src/lib/native/clipboard.ts": 5,
+    "apps/web/src/lib/native/clipboard.ts": 4,
     "apps/web/src/lib/native/process.ts": 3,
     "apps/web/src/lib/native/shell.ts": 1,
     "apps/web/src/lib/native/window.ts": 3,

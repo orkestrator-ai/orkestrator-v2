@@ -10,3 +10,7 @@ import { mock } from "bun:test";
 export const mockReadImage = mock(() => Promise.reject(new Error("no image")) as Promise<unknown>);
 export const mockReadText = mock(() => Promise.resolve(""));
 export const mockWriteText = mock(async () => {});
+/** Awaits the pending text, as the real write does, so a failed read rejects. */
+export const mockWritePendingText = mock(async (text: Promise<string>) => {
+  await text;
+});

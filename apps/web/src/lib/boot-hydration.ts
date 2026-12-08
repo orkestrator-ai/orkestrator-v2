@@ -177,9 +177,12 @@ async function forward<T>(waiters: Array<Waiter<T>>, load: () => Promise<T>): Pr
 const scopeHydration = defineScopedSlot("environment-hydration", (scope) => {
   const node = () => backendForScope(scope);
   return new EnvironmentHydrationBatcher({
-    listBatch: (environmentIds) => node().listEnvironmentHydration(environmentIds),
+    // The workflows are list rows: the review tab reads its workflow whole.
+    listBatch: (environmentIds) =>
+      node().listEnvironmentHydration(environmentIds, { omitWorkflowDetail: true }),
     listPromptQueues: (environmentId) => node().listPromptQueues(environmentId),
-    listMultiReviewWorkflows: (environmentId) => node().listMultiReviewWorkflows(environmentId),
+    listMultiReviewWorkflows: (environmentId) =>
+      node().listMultiReviewWorkflows(environmentId, { omitDetail: true }),
   });
 });
 

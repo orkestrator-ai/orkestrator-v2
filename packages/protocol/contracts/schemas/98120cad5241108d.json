@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:98120cad5241108d02a945cd45811ed81669ce0042ef530c1ec4294111a7caf3",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "knownManifestGeneration": {},
+        "knownResourceRevision": {},
+        "knownRevisions": {},
+        "omitDetail": {
+          "type": "boolean"
+        },
+        "projectId": {
+          "type": "string"
+        }
+      },
+      "required": ["projectId"],
+      "type": "object"
+    }
+  }
+}

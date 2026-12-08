@@ -13,6 +13,9 @@ import { isLocalDeletionRetryable } from "@/lib/federation/selected-environments
 import { openCoordinatorWorkTarget } from "@/lib/coordinator-work-navigation";
 import { mergePrControl } from "@/lib/merge-pr-control";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
+import type { NodeScope } from "@/lib/node-scope/node-scope";
+import { backendForScope } from "@/lib/backend/scope-backend";
+import { writePendingText } from "@/lib/native/clipboard";
 import { resolveEnvironmentAgentActivity } from "@/lib/environment-agent-activity";
 import { hydrationFreshnessNotice } from "@/lib/view-freshness";
 import { useBuildPipelineStore } from "@/stores/buildPipelineStore";
@@ -55,6 +58,32 @@ function copyToClipboard(text: string, success: () => void, failure: string) {
     .catch(() => {
       toast.error(failure);
     });
+}
+
+/**
+ * Copies the environment's opening prompt. A list row leaves a prompt no
+ * launch can still read out (`hasInitialPrompt` stands in for it), so it is
+ * read from the record on copy, inside the clipboard write
+ * (`writePendingText`) so a browser keeps the click's user activation. A row
+ * that holds its prompt copies it as before.
+ */
+function copyInitialPrompt(scope: NodeScope, environment: Environment): void {
+  const success = () => toast.success("Initial prompt copied to clipboard");
+  const held = environment.initialPrompt?.trim();
+  if (held) {
+    copyToClipboard(held, success, "Failed to copy initial prompt");
+    return;
+  }
+  const read = backendForScope(scope)
+    .getEnvironmentInitialPrompt(environment.id)
+    .then((prompt) => {
+      const text = prompt?.trim();
+      if (!text) throw new Error("The environment has no initial prompt");
+      return text;
+    });
+  writePendingText(read).then(success, () => {
+    toast.error("Failed to copy initial prompt");
+  });
 }
 
 /**
@@ -128,7 +157,8 @@ export const EnvironmentItem = memo(function EnvironmentItem({
   // The same rule as the Merge PR dialog's merge option.
   const mergePr = mergePrControl(environment, { dockerAvailable });
   const localAddress = getEnvironmentPortAddress(environment);
-  const initialPrompt = environment.initialPrompt?.trim();
+  const hasInitialPrompt =
+    Boolean(environment.initialPrompt?.trim()) || environment.hasInitialPrompt === true;
   const tooltip = useHoverTooltip();
 
   return (
@@ -188,15 +218,8 @@ export const EnvironmentItem = memo(function EnvironmentItem({
                 ),
             }
           : {}),
-        ...(initialPrompt
-          ? {
-              copyInitialPrompt: () =>
-                copyToClipboard(
-                  initialPrompt,
-                  () => toast.success("Initial prompt copied to clipboard"),
-                  "Failed to copy initial prompt",
-                ),
-            }
+        ...(hasInitialPrompt
+          ? { copyInitialPrompt: () => copyInitialPrompt(scope, environment) }
           : {}),
         fork: (environmentType) => onFork?.(environment.id, environmentType),
         start: () => onStart(environment.id),

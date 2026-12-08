@@ -107,10 +107,10 @@ test("two node scopes with the same project and environment ids keep their own l
     expect(screen.getByTestId("node-b").textContent).toBe("project-b|env-1:env-b:running");
   });
   expect(clientA.calls("get_environments")).toEqual([
-    { command: "get_environments", args: { projectId: "p-1" } },
+    { command: "get_environments", args: { projectId: "p-1", omitSettledInitialPrompt: true } },
   ]);
   expect(clientB.calls("get_environments")).toEqual([
-    { command: "get_environments", args: { projectId: "p-1" } },
+    { command: "get_environments", args: { projectId: "p-1", omitSettledInitialPrompt: true } },
   ]);
 
   // Stopping B's env-1 asks B and changes only B's record.

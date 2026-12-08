@@ -1,3 +1,4 @@
+import { incompatibility } from "@orkestrator/protocol/contract/errors";
 import { sha256Hex } from "@orkestrator/protocol/graphs/sha256";
 import { toast } from "sonner";
 import * as backend from "@/lib/backend";
@@ -73,6 +74,9 @@ export const MAX_KANBAN_BUILD_STARTS = 256;
  */
 export const MAX_CACHED_KANBAN_BOARDS = 4;
 
+/** How long a node that refused the one-ticket read gets board reads only. */
+export const TICKET_READ_RETRY_MS = 10 * 60_000;
+
 const PENDING_TICKET_PREFIX = "pending-ticket:";
 const PENDING_COMMENT_PREFIX = "pending-comment:";
 
@@ -141,6 +145,13 @@ export interface KanbanState {
   // Task actions
   loadTasks: (projectId: string) => Promise<void>;
   /**
+   * Re-reads one ticket of the open, loaded board after a change named it
+   * (PL-3) and updates, adds or removes that card alone. Reads the whole
+   * board instead when the board is not loaded and settled, when the read
+   * fails, or when the node predates the one-ticket read.
+   */
+  refreshTask: (projectId: string, taskId: string) => Promise<void>;
+  /**
    * Shows the ticket at once under a temporary id, then replaces it with the
    * backend's record. Resolves to the backend's id, or undefined (after a
    * toast, with the card removed) when creating failed.
@@ -191,6 +202,7 @@ function kanbanApi(scope: NodeScope) {
   return {
     ...backendApiForScope(scope, createKanbanApi, {
       getKanbanTasks: backend.getKanbanTasks,
+      getKanbanTask: backend.getKanbanTask,
       addKanbanTask: backend.addKanbanTask,
       updateKanbanTask: backend.updateKanbanTask,
       updateKanbanTaskContent: backend.updateKanbanTaskContent,
@@ -257,17 +269,27 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
     }
   };
 
+  // Until when the node is taken not to know `get_kanban_task` (an older
+  // backend refused it): changes read the board, as before, without asking
+  // again. It is asked again after a while, since the node may be upgraded.
+  let ticketReadUnsupportedUntil = 0;
+
+  /**
+   * `create` adds a missing ticket and leaves a present one; `update` replaces
+   * a present one; `upsert` does either (a one-ticket read). A record older
+   * than the card (a lower sync sequence) never replaces it.
+   */
   const applyTicket = (
     projectId: string,
     taskId: string,
     updated: KanbanTask | null,
-    create = false,
+    mode: "update" | "create" | "upsert" = "update",
   ) => {
     const apply = (tasks: KanbanTask[]) => {
       const prior = tasks.find((task) => task.id === taskId);
       if (!updated) return tasks.filter((task) => task.id !== taskId);
-      if (!prior) return create ? [...tasks, updated] : tasks;
-      if (create) return tasks;
+      if (!prior) return mode === "update" ? tasks : [...tasks, updated];
+      if (mode === "create") return tasks;
       if ((prior.sync?.seq ?? 0) > (updated.sync?.seq ?? 0)) return tasks;
       return tasks.map((task) => (task.id === taskId ? updated : task));
     };
@@ -294,6 +316,25 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
       read: null,
       writes: 0,
     });
+  };
+
+  // A status move this window asked for is settled once a record shows a
+  // later status revision, or the ticket is gone; a rejected one says so.
+  const settleStatusRequests = (
+    ids: Iterable<string>,
+    current: (id: string) => KanbanTask | undefined,
+  ) => {
+    let restored = false;
+    for (const id of ids) {
+      const revision = requestedStatusRevisions.get(id);
+      if (revision === undefined) continue;
+      const task = current(id);
+      if (!task || (task.sync?.revs.status ?? 0) > revision) {
+        requestedStatusRevisions.delete(id);
+        restored ||= task?.sync?.rejectedStatusRevision === revision;
+      }
+    }
+    if (restored) showHeldTicketMove();
   };
 
   const rememberBoard = (
@@ -383,15 +424,7 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
         if (active) {
           if (requestedStatusRevisions.size > 0) {
             const byId = new Map(tasks.map((task) => [task.id, task]));
-            let restored = false;
-            for (const [id, revision] of Array.from(requestedStatusRevisions)) {
-              const current = byId.get(id);
-              if (!current || (current.sync?.revs.status ?? 0) > revision) {
-                requestedStatusRevisions.delete(id);
-                restored ||= current?.sync?.rejectedStatusRevision === revision;
-              }
-            }
-            if (restored) showHeldTicketMove();
+            settleStatusRequests(Array.from(requestedStatusRevisions.keys()), (id) => byId.get(id));
           }
           set({
             ...projection(projectId, board.tasks),
@@ -406,6 +439,51 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
           set({ isLoading: false, taskLoadResult: "failed" });
         }
       }
+    },
+
+    refreshTask: async (projectId, taskId) => {
+      const readTicket = async (retried: boolean): Promise<void> => {
+        const board = boards.get(projectId);
+        const state = get();
+        // Only a settled board read takes a one-ticket update; a board still
+        // loading, failed or not open reads the board, which this ticket is in.
+        if (
+          Date.now() < ticketReadUnsupportedUntil ||
+          !board?.complete ||
+          state.currentProjectId !== projectId ||
+          state.taskLoadResult !== "loaded"
+        ) {
+          return get().loadTasks(projectId);
+        }
+        const read = board.read;
+        const writes = board.writes;
+        let ticket: KanbanTask | null;
+        try {
+          ticket = await api().getKanbanTask(projectId, taskId);
+        } catch (error) {
+          if (incompatibility(error, "get_kanban_task")?.code === "unknown-command") {
+            ticketReadUnsupportedUntil = Date.now() + TICKET_READ_RETRY_MS;
+          } else {
+            log.warn("task.refresh-failed", { projectId, taskId, error: formatLogError(error) });
+          }
+          if (boards.get(projectId) !== board || get().currentProjectId !== projectId) return;
+          return get().loadTasks(projectId);
+        }
+        // A board read started since this one: it was sent after the change
+        // and holds this ticket too. A dropped board takes nothing.
+        if (boards.get(projectId) !== board || board.read !== read) return;
+        // A mutation answered meanwhile may hold a newer record than this
+        // read: read the ticket once more, then fall back to the board.
+        if (board.writes !== writes) {
+          return retried ? get().loadTasks(projectId) : readTicket(true);
+        }
+        const current = ticket?.projectId === projectId ? ticket : null;
+        applyTicket(projectId, taskId, current, "upsert");
+        if (get().currentProjectId === projectId) {
+          settleStatusRequests([taskId], () => current ?? undefined);
+        }
+      };
+      return readTicket(false);
     },
 
     addTask: async (projectId, title, description) => {
@@ -435,7 +513,7 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
       try {
         const task = await api().addKanbanTask(projectId, title, description, requestId);
         pendingCreates.delete(temporary);
-        applyTicket(projectId, task.id, task, true);
+        applyTicket(projectId, task.id, task, "create");
         return task.id;
       } catch (error) {
         pendingCreates.delete(temporary);

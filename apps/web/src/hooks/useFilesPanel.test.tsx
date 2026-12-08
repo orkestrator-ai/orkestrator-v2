@@ -1022,6 +1022,114 @@ describe("useFilesPanel truncated folders", () => {
   });
 });
 
+describe("useFilesPanel expanded-only tree reads (PL-6c)", () => {
+  const unloaded = (name: string, path: string): realBackend.FileNode => ({
+    name,
+    path,
+    isDirectory: true,
+    children: [],
+    truncated: true,
+  });
+  const treeOptions = () =>
+    (getLocalFileTreeSnapshotMock.mock.calls.at(-1) as unknown[] | undefined)?.[2] as
+      realBackend.FileTreeReadOptions | undefined;
+
+  async function settle() {
+    for (let tick = 0; tick < 5; tick += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+  }
+
+  beforeEach(() => {
+    getLocalFileSubtreeMock.mockClear();
+    // What the backend answers for `expandedPaths: ["skills"]`: the root and
+    // `skills`' entries, its own directories unloaded.
+    getLocalFileTreeSnapshotMock.mockImplementation(async () => ({
+      unchanged: false,
+      digest: "expanded-skills",
+      value: [
+        {
+          name: "skills",
+          path: "skills",
+          isDirectory: true,
+          children: [unloaded("lib", "skills/lib"), unloaded("release", "skills/release")],
+        },
+        unloaded("docs", "docs"),
+      ] as never[],
+    }));
+    setFilesPanelTestState({
+      isOpen: true,
+      activeTab: "all-files",
+      // `other/x` sits under a collapsed folder, so it cannot be shown.
+      expandedFolders: ["skills", "other/x"],
+      fileSubtreeKey: "",
+      fileSubtrees: {},
+      loadingFolders: [],
+      failedFolders: [],
+    });
+  });
+
+  afterEach(() => {
+    getLocalFileTreeSnapshotMock.mockImplementation(async () => ({
+      unchanged: false,
+      digest: "tree",
+      value: [],
+    }));
+  });
+
+  test("the tree read sends only the expanded folders that can be shown", async () => {
+    installFakeReadCoordinator();
+    renderHookInAppCommandScope(() => useFilesPanel());
+    await settle();
+    expect(treeOptions()?.expandedPaths).toEqual(["skills"]);
+    // Everything shown came with the tree: no folder is read.
+    expect(getLocalFileSubtreeMock).not.toHaveBeenCalled();
+  });
+
+  test("expanding an unloaded folder reads just that folder, once", async () => {
+    const { clock } = installFakeReadCoordinator();
+    renderHookInAppCommandScope(() => useFilesPanel());
+    await settle();
+
+    act(() => appCommandStore(filesPanelStore).getState().setFolderExpanded("skills/lib", true));
+    await settle();
+    expect(getLocalFileSubtreeMock.mock.calls).toEqual([["/worktree", "skills/lib"]]);
+
+    // The next tree read carries the folder, so its loaded subtree is not
+    // read again when the new tree lands.
+    getLocalFileTreeSnapshotMock.mockImplementation(async () => ({
+      unchanged: false,
+      digest: "expanded-skills-lib",
+      value: [
+        {
+          name: "skills",
+          path: "skills",
+          isDirectory: true,
+          children: [
+            {
+              name: "lib",
+              path: "skills/lib",
+              isDirectory: true,
+              children: [{ name: "SKILL.md", path: "skills/lib/SKILL.md", isDirectory: false }],
+            },
+            unloaded("release", "skills/release"),
+          ],
+        },
+        unloaded("docs", "docs"),
+      ] as never[],
+    }));
+    await act(() => clock.advance(5_000));
+    await settle();
+    expect(treeOptions()?.expandedPaths).toEqual(["skills", "skills/lib"]);
+    expect(appCommandStore(filesPanelStore).getState().fileTree[0]?.children?.[0]?.truncated).toBe(
+      undefined,
+    );
+    expect(getLocalFileSubtreeMock).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("useFilesPanel coordinated auto-refresh", () => {
   const snapshotCalls = () => ({
     tree: getLocalFileTreeSnapshotMock.mock.calls.length,

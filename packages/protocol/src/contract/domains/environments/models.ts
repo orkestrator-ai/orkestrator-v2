@@ -531,6 +531,13 @@ export const clientEnvironmentFields = {
   initialFastMode: optionalBoolean,
   initialPrompt: optionalString,
   /**
+   * A list row read with `omitSettledInitialPrompt` that left `initialPrompt`
+   * out because no launch can still read it (the backend's
+   * `toEnvironmentListRow`): there is a prompt, and `get_environment` reads
+   * it. Absent otherwise.
+   */
+  hasInitialPrompt: optionalBoolean,
+  /**
    * How a prompt environment's agent may treat the user
    * (`@orkestrator/protocol/environment-interaction`): `task` runs the opening
    * prompt without asking questions and becomes interactive once it is

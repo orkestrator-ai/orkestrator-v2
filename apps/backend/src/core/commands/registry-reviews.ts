@@ -59,6 +59,7 @@ import {
   asNonBlankString,
   asRequiredBoolean,
   stripWorkflowRendererSecrets,
+  workflowListRow,
   stripWorkflowSnapshotSecrets,
 } from "./helpers.js";
 
@@ -149,7 +150,9 @@ export function registerReviewWorkflowCommands(
     conditionalManifestSnapshot<RendererWorkflowRecord[]>(args, storage, "multi-review", () =>
       storage
         .listMultiReviewWorkflows(asNonBlankString(args.environmentId, "environmentId"))
-        .then((records) => records.map(stripWorkflowRendererSecrets)),
+        .then((records) =>
+          records.map((record) => workflowListRow(record, args.omitDetail === true)),
+        ),
     ),
   );
   register(

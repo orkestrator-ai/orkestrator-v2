@@ -79,6 +79,7 @@ describe("pullRequestsStore reads", () => {
       owner: "acme",
       repo: "widget",
       number: 42,
+      knownFingerprint: "",
     });
   });
 
@@ -110,9 +111,90 @@ describe("pullRequestsStore reads", () => {
     });
     await appCommandStore(pullRequestsStore).getState().loadList("p1", "mine", " bug ");
     expect(callsFor("list_github_pull_requests")).toEqual([
-      { projectId: "p1", filter: "mine", query: "bug" },
+      { projectId: "p1", filter: "mine", query: "bug", knownFingerprint: "" },
     ]);
     expect(appCommandStore(pullRequestsStore).getState().lists.has("p1:mine:bug")).toBe(true);
+  });
+});
+
+describe("pullRequestsStore fingerprinted reads (plan item 2005)", () => {
+  /** A backend that fingerprints: `fp-<n>` for the nth version of the body. */
+  function fingerprintingBackend(command: string, body: () => unknown, version = () => 1) {
+    return installBackend({
+      [command]: (args) => {
+        const fingerprint = `fp-${version()}`;
+        return args.knownFingerprint === fingerprint
+          ? { unchanged: true, fingerprint }
+          : { unchanged: false, fingerprint, value: body() };
+      },
+    });
+  }
+
+  test("a detail poll with a current fingerprint keeps the state object", async () => {
+    fingerprintingBackend("get_github_pull_request", () => makeDetail());
+    const store = appCommandStore(pullRequestsStore);
+    await store.getState().loadDetail(prRef);
+    const before = store.getState();
+    expect(before.details.get(key)?.title).toBe("feat: add usage history tab");
+
+    await store.getState().loadDetail(prRef, { background: true });
+
+    expect(callsFor("get_github_pull_request").at(-1)).toMatchObject({ knownFingerprint: "fp-1" });
+    expect(store.getState()).toBe(before);
+  });
+
+  test("a list poll with a current fingerprint keeps the state object", async () => {
+    const list = () => ({
+      repository: { owner: "acme", repo: "widget", fullName: "acme/widget", htmlUrl: "" },
+      viewer: { login: "ada" },
+      filter: "open",
+      pullRequests: [],
+      hasMore: false,
+    });
+    fingerprintingBackend("list_github_pull_requests", list);
+    const store = appCommandStore(pullRequestsStore);
+    await store.getState().loadList("p1", "open");
+    const before = store.getState();
+
+    await store.getState().loadList("p1", "open", "", { background: true });
+
+    expect(callsFor("list_github_pull_requests").map((args) => args.knownFingerprint)).toEqual([
+      "",
+      "fp-1",
+    ]);
+    expect(store.getState()).toBe(before);
+  });
+
+  test("a changed fingerprint stores the new body; a foreground unchanged read keeps the entry", async () => {
+    let version = 1;
+    fingerprintingBackend(
+      "get_github_pull_request",
+      () => makeDetail({ title: `v${version}` }),
+      () => version,
+    );
+    const store = appCommandStore(pullRequestsStore);
+    await store.getState().loadDetail(prRef);
+    version = 2;
+    await store.getState().loadDetail(prRef, { background: true });
+    const entry = store.getState().details.get(key);
+    expect(entry?.title).toBe("v2");
+
+    await store.getState().loadDetail(prRef);
+    expect(callsFor("get_github_pull_request").at(-1)).toMatchObject({ knownFingerprint: "fp-2" });
+    expect(store.getState().details.get(key)).toBe(entry);
+    expect(store.getState().loading.has(resourceKey("detail", key))).toBe(false);
+  });
+
+  test("a backend without fingerprints answers the bare record, read in full each time", async () => {
+    installBackend({ get_github_pull_request: () => makeDetail() });
+    const store = appCommandStore(pullRequestsStore);
+    await store.getState().loadDetail(prRef);
+    await store.getState().loadDetail(prRef, { background: true });
+    expect(callsFor("get_github_pull_request").map((args) => args.knownFingerprint)).toEqual([
+      "",
+      "",
+    ]);
+    expect(store.getState().details.get(key)?.title).toBe("feat: add usage history tab");
   });
 });
 

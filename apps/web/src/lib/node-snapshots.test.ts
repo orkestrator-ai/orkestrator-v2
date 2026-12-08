@@ -25,6 +25,7 @@ import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import { projectStore } from "@/stores/projectStore";
 import { uiStore } from "@/stores/uiStore";
 import { FakeNodeClient } from "@/test/render-in-node-scope";
+import { listRevisionFor, recordListRevision } from "@/lib/list-revisions";
 import type { AppConfig, Environment, Project } from "@/types";
 import type { TabInfo } from "@/types/paneLayout";
 import {
@@ -261,6 +262,59 @@ describe("hydration", () => {
       stop();
       resetResourceSync(scope);
     }
+  });
+});
+
+describe("list revisions (UI-performance item 2005)", () => {
+  const knowledge = { generation: "a".repeat(32), revision: "b".repeat(32) };
+  const clean: Project = { ...project, gitUrl: "https://github.com/acme/checkout.git" };
+
+  test("a snapshot names the projects' revision only when it keeps every row whole", async () => {
+    const { scope } = openLeaf();
+    loadAuthoritative(scope);
+    // The fixture's remote carries a credential the capture strips: not whole.
+    recordListRevision(scope, "project", knowledge, scope.store(projectStore).getState().projects);
+    expect(captureNodeSnapshot(scope).listRevisions).toBeUndefined();
+
+    scope.store(projectStore).getState().setProjects([clean]);
+    // Rows written since the read: no revision describes them.
+    expect(captureNodeSnapshot(scope).listRevisions).toBeUndefined();
+    recordListRevision(scope, "project", knowledge, scope.store(projectStore).getState().projects);
+    const snapshot = captureNodeSnapshot(scope, 7_000);
+    expect(snapshot.listRevisions).toEqual({
+      generation: knowledge.generation,
+      project: knowledge.revision,
+    });
+    await store.write(snapshot);
+    expect((await readNodeSnapshot(LEAF))?.listRevisions).toEqual(snapshot.listRevisions);
+  });
+
+  test("hydration seeds the revision, so the first read can be answered unchanged", () => {
+    const { scope: source } = openLeaf();
+    loadAuthoritative(source);
+    source.store(projectStore).getState().setProjects([clean]);
+    recordListRevision(
+      source,
+      "project",
+      knowledge,
+      source.store(projectStore).getState().projects,
+    );
+    const snapshot = captureNodeSnapshot(source, 7_000);
+
+    const { scope } = openLeaf();
+    expect(hydrateScopeFromSnapshot(scope, snapshot)).toBe(true);
+    expect(
+      listRevisionFor(scope, "project", scope.store(projectStore).getState().projects),
+    ).toEqual(knowledge);
+  });
+
+  test("a snapshot from an older build names nothing, so the first read is in full", () => {
+    const { listRevisions: _none, ...older } = savedSnapshot();
+    const { scope } = openLeaf();
+    expect(hydrateScopeFromSnapshot(scope, older)).toBe(true);
+    expect(
+      listRevisionFor(scope, "project", scope.store(projectStore).getState().projects),
+    ).toBeNull();
   });
 });
 

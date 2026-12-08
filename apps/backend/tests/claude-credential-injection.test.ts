@@ -65,7 +65,7 @@ function runSync(
   stdin: string,
   env: NodeJS.ProcessEnv = {},
 ): { stdout: string; stderr: string; status: number | null } {
-  const shellEnv = { ...process.env, HOME: LOGIN_HOME, ...env };
+  const shellEnv: NodeJS.ProcessEnv = { ...process.env, HOME: LOGIN_HOME, ...env };
   delete shellEnv.BASH_ENV;
   const result = spawnSync(
     "bash",

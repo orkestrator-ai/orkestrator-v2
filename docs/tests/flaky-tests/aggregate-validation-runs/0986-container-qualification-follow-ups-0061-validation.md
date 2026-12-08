@@ -108,3 +108,24 @@ retry or timeout change was used to present the aggregate as green.
 Final focused backend owners, save-warning tests, format/lint/type checks,
 flake-register validation and Linux setup-lock checks all passed. The
 disposable Docker profile and its exact-owner resources were stopped/reset.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - The `container firewall policy` cases (`tests/unit/firewall-policy.test.ts`, 5 s timeouts on 2026-10-26): fixed by `6302f96c6`; also [0632](../environments-and-containers/0632-firewall-policy-probe-budget.md), [0192](../environments-and-containers/0192-firewall-bootstrap-shell-timeout.md) and [0983](../environments-and-containers/0983-firewall-root-entrypoint-shell-timeout.md) (all resolved).
+  - `disk report > reports an isolated checkout and only fixes named legacy Turbo artifacts` (`tests/unit/disk-report.test.ts`): fixed by `6302f96c6`; also [0259](../environments-and-containers/0259-disk-report-aggregate-timeout.md) (resolved).
+  - `restart reconciliation > a kill at any phase before the commit write leaves the original authoritative` (`apps/backend/tests/container-replacement.test.ts`, 5 s): fixed by `6302f96c6`; also [0244](../environments-and-containers/0244-container-replacement-reconciliation-timeout.md) (resolved).
+  - `environment.exec > the worker survives a backend restart and its result is reconciled, not re-run` (`apps/backend/src/core/public-api/public-api-exec.test.ts`): [0341](../backend-services-and-tooling/0341-public-exec-restart-cleanup-eperm.md) (resolved).
+  - Not flakes, as the case records: the branch defects in eight owners, the missing `- **ID:**` lines (`tests/unit/flaky-tests-index.test.ts`), the racy `settles when the daemon is lost by producer and helper at once` assertion the branch added, the stopped-snapshot implementation failure, and the deterministic annotation filename expectation at `e2e/agent-testing/web-annotations-gateway.spec.ts:904`.
+- **Still uncovered:**
+  - `the enhanced session catalogue still reads as the old command list` (`bridges/acp-bridge/src/acp-http.test.ts`) - last observed 2026-10-26, `stale` instead of `ready`; no owning case.
+- **Tried:** searched every group index for each owning file and test;
+  reran `bridges/acp-bridge/src/acp-http.test.ts` alone on `922113751` with
+  `mise run test:files -- ./bridges/acp-bridge/src/acp-http.test.ts`: 31
+  passed, 0 failed (6.75 s).
+- **Needed:** an owning case in agent-bridges for the ACP catalogue
+  `stale`/`ready` mismatch, which can cite this isolated pass and the
+  2026-10-26 aggregate failure.

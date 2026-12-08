@@ -1,7 +1,7 @@
 # Final validation
 
 - **ID:** 0112
-- **Status:** open
+- **Status:** resolved
 The `bun run test` verification runs recorded for the fixes above:
 
 - 2026-08-12 (after resolving every entry that was still open) used
@@ -17,3 +17,19 @@ The `bun run test` verification runs recorded for the fixes above:
   - iOS: 40 passed, 0 failed
   - None of the normal-suite flakes recurred, and the stress-only Codex readiness observation also did not recur in the normal web aggregate.
 - The same run confirmed `bun run build:all` completed all 7 package builds, and web, desktop, backend, and Codex bridge typechecking all succeeded.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: covered by
+owning-group cases. It records no failure of its own; the failures it refers
+to are tracked in their own cases.
+
+- **Root cause:** this case records no failing test. It lists the passing
+  2026-08-06 and 2026-08-12 `bun run test` verification runs of fixes that
+  were tracked, and resolved, in their own cases.
+- **Fix:** none in this change.
+- **Owning cases:** none: the case names no failing test.
+- **Reproduced:** no - sweep closure from the recorded evidence.
+- **Stress:** none run. A new failure in any of these suites is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

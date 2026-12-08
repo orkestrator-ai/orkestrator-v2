@@ -16,6 +16,7 @@ import {
   type TestGroup,
 } from "../../scripts/test-all";
 import {
+  CONTENTION_SENSITIVE_SUFFIX,
   ROOT_DOM_GROUP,
   ROOT_NODE_GROUP,
   rootNodeTestPaths,
@@ -178,18 +179,22 @@ describe("running the split root group", () => {
   test("with one root worker the node set starts only after the DOM set finished", async () => {
     const { deps, events, environments } = dependencies(16);
     expect(await runAllTests(deps)).toBe(0);
-    expect(events).toEqual([
-      `start ${ROOT_DOM_GROUP}`,
-      `end ${ROOT_DOM_GROUP}`,
-      `start ${ROOT_NODE_GROUP}`,
-      `end ${ROOT_NODE_GROUP}`,
-    ]);
+    // The tolerant and the contention-sensitive root lanes each keep the order.
+    const sensitive = (event: string) => event.endsWith(CONTENTION_SENSITIVE_SUFFIX);
+    const lane = (suffix: string) => [
+      `start ${ROOT_DOM_GROUP}${suffix}`,
+      `end ${ROOT_DOM_GROUP}${suffix}`,
+      `start ${ROOT_NODE_GROUP}${suffix}`,
+      `end ${ROOT_NODE_GROUP}${suffix}`,
+    ];
+    expect(events.filter((event) => !sensitive(event))).toEqual(lane(""));
+    expect(events.filter(sensitive)).toEqual(lane(CONTENTION_SENSITIVE_SUFFIX));
     expect(environments.get(ROOT_NODE_GROUP)![NODE_ONLY_TEST_ENV]).toBe("1");
     expect(environments.get(ROOT_NODE_GROUP)!.TEST_ALL_MARKER).toBe("kept");
     expect(environments.get(ROOT_DOM_GROUP)![NODE_ONLY_TEST_ENV]).toBeUndefined();
   });
 
-  test("an exclusive aggregate cannot take the suite between root invocations", async () => {
+  test("an exclusive aggregate cannot take the suite between sensitive root invocations", async () => {
     const fixture = mkdtempSync(path.join(tmpdir(), "root-lane-admission-"));
     const env = {
       ORKESTRATOR_TEST_GROUPS: "root",
@@ -222,7 +227,8 @@ describe("running the split root group", () => {
           }),
         runGroup: async (group) => {
           events.push(group.name);
-          if (group.name === ROOT_DOM_GROUP) {
+          // Only contention-sensitive groups hold the complete-run lock.
+          if (group.name === ROOT_DOM_GROUP + CONTENTION_SENSITIVE_SUFFIX) {
             otherRun = competitor.run(
               { name: "competitor", command: "bun", args: [] },
               async () => {
@@ -237,7 +243,14 @@ describe("running the split root group", () => {
       });
       expect(status).toBe(0);
       expect((await otherRun)?.status).toBe(0);
-      expect(events).toEqual([ROOT_DOM_GROUP, ROOT_NODE_GROUP, "competitor"]);
+      const sensitive = events.filter(
+        (name) => !name.startsWith("root") || name.endsWith(CONTENTION_SENSITIVE_SUFFIX),
+      );
+      expect(sensitive).toEqual([
+        ROOT_DOM_GROUP + CONTENTION_SENSITIVE_SUFFIX,
+        ROOT_NODE_GROUP + CONTENTION_SENSITIVE_SUFFIX,
+        "competitor",
+      ]);
     } finally {
       competitor.cancel();
       await otherRun;

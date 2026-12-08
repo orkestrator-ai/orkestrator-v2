@@ -155,3 +155,78 @@ Todo 0133's removal did not complete these checks. Both remain open here:
   observed results here before marking this check complete. The focused
   Docker signal and constructor-wiring tests above do not complete this live
   backend check.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `the process-wide registry carries both production signal sources`
+    (`apps/backend/src/core/host-suspend-detector.test.ts`): not a flake (a
+    real regression of the branch, fixed there).
+  - `environments/move.test.ts` deadlines:
+    [1106](../environments-and-containers/1106-environment-move-git-fixtures-under-host-load.md)
+    (resolved).
+  - `real Git through the shared owner` (`snapshots-git.test.ts`):
+    [0180](../environments-and-containers/0180-worktree-tracked-edit-cache-hit.md)
+    (open) and
+    [0957](../environments-and-containers/0957-worktree-index-and-shared-ref-aggregate-timeouts.md)
+    (resolved).
+  - `observes a real file write` (`apps/backend/tests/worktree-watcher.test.ts`):
+    [0091](../environments-and-containers/0091-startworktreewatcher-observes-a-real-file-write.md)
+    (resolved).
+  - Worktree location, `commands-integration` and
+    `commands-registry-environments` deadlines:
+    [1107](../environments-and-containers/1107-worktree-location-aggregate-timeouts.md),
+    [0187](../environments-and-containers/0187-workspace-artifact-git-excludes-timeout.md),
+    [9854](../environments-and-containers/9854-electron-diff-statistics-aggregate-timeout.md)
+    and [0188](../environments-and-containers/0188-environment-worktree-aggregate-timeouts.md)
+    (resolved).
+  - Deadlines under load that passed alone: `diff-stats-tracking`
+    ([0962](../coordinator-and-multi-review/0962-diff-stats-in-flight-baseline-aggregate-timeout.md),
+    [1110](../coordinator-and-multi-review/1110-diff-stats-reset-baseline-deadline.md)),
+    `acceptance-sharing`
+    ([1185](../coordinator-and-multi-review/1185-acceptance-sharing-queued-write-aggregate-timeout.md)),
+    `preview-local-discovery`
+    ([1145](../previews-annotations-and-gateway/1145-preview-local-discovery-terminal-exit.md),
+    open), `public-api-project-init-cascade`
+    ([1109](../environments-and-containers/1109-project-init-hook-aggregate-timeout.md)),
+    `storage-writer-guards`
+    ([1309](../backend-services-and-tooling/1309-storage-writer-guard-raw-scan-timeout.md))
+    and `commands-environment-fork`
+    ([1105](../environments-and-containers/1105-environment-fork-source-commit-timeout.md));
+    the others resolved. These were five-second deadlines on 2026-10-27, so
+    `6302f96c6` (#2306) also covers them.
+  - `tests/unit/test-all.test.ts`:
+    [0160](../backend-services-and-tooling/0160-runtime-env-wiring-and-test-all-aggregate-timeouts.md)
+    (resolved). `tests/unit/pi-bridge-vendor.test.ts`:
+    [0178](../agent-bridges/0178-pi-vendor-runtime-aggregate-timeout.md) and
+    [9860](../agent-bridges/9860-pi-bridge-vendor-timeout-under-load.md)
+    (resolved).
+  - Claude `unavailable-hook-*` and `default-sandbox-writes` cases
+    (`conformance-coordinator-sandbox-live.test.ts`):
+    [1165](../agent-bridges/1165-claude-live-cli-qualification-aggregate-timeouts.md)
+    and [1125](../agent-bridges/1125-claude-offline-cli-qualification-deadlines.md)
+    (resolved).
+  - Codex catalogue (`codex-command-catalogue.test.ts`):
+    [0800](../agent-bridges/0800-codex-command-catalogue-armed-delay-race.md)
+    and [9889](../agent-bridges/9889-codex-command-catalogue-stale-race.md)
+    (resolved).
+  - `staged-input-relay.test.ts`, `docker-image.test.ts` and
+    `migrate-copy.test.ts`: not a flake (deterministic, same on the base; see
+    [1140](1140-direct-history-cursors-0232-validation.md), environmental).
+    `profile-cleanup.test.ts`:
+    [1100](../electron-and-desktop/1100-profile-cleanup-macos-keychain-warning.md)
+    (resolved; not a flake).
+- **Still uncovered:**
+  - `tests/unit/electron-spec-process-ownership.test.ts` - last observed
+    2026-10-27 in the first (wrapper-killed) run only; no test name or
+    symptom recorded; passed alone; no owning case. One of its tests set an
+    explicit 15 s budget at `863b57821`.
+- **Tried:** searched every group index for the file; no rerun.
+- **Needed:** the failing test and symptom, or a recurrence, recorded as an
+  owning case in electron-and-desktop. Separately, the two unchecked
+  verification items carried over from retired todo 0133 above are not flake
+  evidence; they need a home outside the flake registry before this case
+  closes.

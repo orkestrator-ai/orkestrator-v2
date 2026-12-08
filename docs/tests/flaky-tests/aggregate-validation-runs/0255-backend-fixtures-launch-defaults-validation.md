@@ -1,7 +1,7 @@
 # Backend fixture failures during coordinator launch-defaults validation
 
 - **ID:** 0255
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-16
 - **Tested change:** `0d254a3a`, branch `coordinator-launch-defaults`.
 - **Original command:** `mise run test:logged -- --name full-suite -- mise run test`.
@@ -75,3 +75,52 @@ in CI (run 38893136380, 5022.97 ms) and has been resolved as
 sequential durable writes against the 5 s deadline, and the test now fills the
 retention boundary in one mutation. The other cases in this
 file remain open.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** the merged-cleanup failure was a starved deadline of Bun's
+  5 s default budget (5234.80 ms, 2026-10-16) on a loaded host, its owner
+  passing alone; every other flake is tracked by its owning case. The
+  isolated-profile mounts failure followed the 0151 lifecycle timeout in the
+  same file and aggregate, the companion 0151 records. The provider line-limit
+  failure was deterministic, not a flake.
+- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
+  60 s hang watchdog (`tests/default-test-timeout.ts`); the merged-cleanup test
+  set no explicit budget at the time.
+- **Owning cases:**
+  - `project coordinator > retention never removes an open conversation`
+    (`apps/backend/src/core/coordinator/service.test.ts`):
+    [0266](../coordinator-and-multi-review/0266-coordinator-retention-open-conversation-timeout.md)
+    (resolved).
+  - `continues merged environment cleanup when the remote head branch is
+    already deleted` (`apps/backend/tests/commands-registry-environments.test.ts`):
+    fixed by `6302f96c6`.
+  - `agent-test container mounts come from the isolated profile paths, not
+    the host home` (`apps/backend/tests/commands-registry-environments-status.test.ts`;
+    since rewritten as `agent-test containers stage from the isolated profile
+    paths, never bind a host home`):
+    [0151](../environments-and-containers/0151-strict-lifecycle-missing-container-timeout.md)
+    (resolved), which records this companion failure after its timeout.
+  - Reproduced existing cases, each tracked by its own case:
+    [0165](../coordinator-and-multi-review/0165-coordinator-bound-discard-timeout.md)
+    (open),
+    [0218](../design-canvas-and-artifacts/0218-design-service-replay-aggregate-timeout.md)
+    (resolved),
+    [0211](../environments-and-containers/0211-cleanup-retry-aggregate-timeout.md)
+    (resolved),
+    [0220](../environments-and-containers/0220-local-server-deletion-aggregate-timeout.md)
+    (resolved),
+    [0226](../environments-and-containers/0226-deletion-reap-failure-aggregate-timeout.md)
+    (resolved) and
+    [0151](../environments-and-containers/0151-strict-lifecycle-missing-container-timeout.md)
+    (resolved).
+  - `agent-provider-boundaries.test.ts` provider line limit: not a flake
+    (`http-bridge-provider.ts` was 1,505 lines on the base).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

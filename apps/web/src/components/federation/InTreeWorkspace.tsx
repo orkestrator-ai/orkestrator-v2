@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { FilesPanel } from "@/components/files-panel";
+import { LazyFilesPanel } from "@/components/files-panel/LazyFilesPanel";
 import { NodeWorkspaceLayout } from "@/components/layout/NodeWorkspaceLayout";
 import { OpenFileDialog } from "@/components/layout/OpenFileDialog";
 import {
@@ -42,17 +42,19 @@ import { pinnedScroll } from "@/lib/pinned-scroll";
 function InTreeNodeWorkspace({
   shown,
   mobileFilesHost,
+  filesPanelOpen,
+  phone,
 }: {
   shown: boolean;
   mobileFilesHost?: HTMLElement | null;
+  filesPanelOpen: boolean;
+  phone: boolean;
 }) {
   const scope = useNodeScope();
   useNodeWorkspaceServices();
   useNodeBootHydration(scope);
   const projectHomeActivation = useProjectHomeActivation();
   const { available: dockerAvailable, checkFailed } = useNodeDockerStatus(scope);
-  const filesPanelOpen = useFilesPanelChromeStore((state) => state.isOpen);
-  const phone = useMediaQuery(MOBILE_SHELL_MEDIA_QUERY);
   return (
     <TerminalProvider>
       <DockerAvailabilityProvider
@@ -62,7 +64,7 @@ function InTreeNodeWorkspace({
       >
         <NodeWorkspaceHost />
         {shown && phone && filesPanelOpen && mobileFilesHost
-          ? createPortal(<FilesPanel />, mobileFilesHost)
+          ? createPortal(<LazyFilesPanel />, mobileFilesHost)
           : null}
         {/* The window's ⌘⇧P steps aside while this node is shown (`AppShell`). */}
         <OpenFileDialog enabled={shown} />
@@ -121,6 +123,8 @@ export function InTreeWorkspace({
   mobileFilesHost?: HTMLElement | null;
 }) {
   const node = usePortalNode(nodeId);
+  const filesPanelOpen = useFilesPanelChromeStore((state) => state.isOpen);
+  const phone = useMediaQuery(MOBILE_SHELL_MEDIA_QUERY);
   const machine = nodeName(node ? [node] : [], nodeId);
   const [attempt, setAttempt] = useState(0);
   const [opened, setOpened] = useState<{ attempt: number; workspace: OpenedWorkspace } | null>(
@@ -203,6 +207,14 @@ export function InTreeWorkspace({
   const snapshotSync = useScopeSnapshotSync(workspace?.scope ?? null);
 
   const failed = failure?.attempt === attempt ? failure.message : null;
+  const preview = snapshot && (
+    <NodeSnapshotPreview
+      snapshot={snapshot}
+      machine={machine}
+      phase={workspace ? "refreshing" : "connecting"}
+      remoteChrome={{ showFiles: filesPanelOpen && !phone }}
+    />
+  );
   return (
     <div
       className={cn(
@@ -214,7 +226,7 @@ export function InTreeWorkspace({
       data-node={nodeId}
     >
       {!workspace && !failed && snapshot ? (
-        <NodeSnapshotPreview snapshot={snapshot} machine={machine} phase="connecting" />
+        preview
       ) : !workspace || failed ? (
         <NodeWorkspaceStatus
           failure={failed}
@@ -224,11 +236,9 @@ export function InTreeWorkspace({
       ) : snapshotSync.state === "resyncing" ? (
         // The views mount on authoritative data only: a stale environment
         // would start terminals and boot restores against what it was.
-        snapshot ? (
-          <NodeSnapshotPreview snapshot={snapshot} machine={machine} phase="refreshing" />
-        ) : (
+        (preview ?? (
           <NodeWorkspaceStatus failure={null} machine={machine} onRetry={() => undefined} />
-        )
+        ))
       ) : !showViews ? (
         shown ? (
           <NodeWorkspaceStatus failure={null} machine={machine} onRetry={() => undefined} />
@@ -236,7 +246,12 @@ export function InTreeWorkspace({
       ) : (
         <NodeScopeProvider key={workspace.generation} scope={workspace.scope}>
           <NodeErrorBoundary nodeId={nodeId} machine={machine} onRetry={reopenDocument}>
-            <InTreeNodeWorkspace shown={shown} mobileFilesHost={mobileFilesHost} />
+            <InTreeNodeWorkspace
+              shown={shown}
+              mobileFilesHost={mobileFilesHost}
+              filesPanelOpen={filesPanelOpen}
+              phone={phone}
+            />
           </NodeErrorBoundary>
         </NodeScopeProvider>
       )}

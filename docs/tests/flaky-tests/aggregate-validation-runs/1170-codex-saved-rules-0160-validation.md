@@ -61,3 +61,76 @@ conformance files) or fail and pass on identical files on both the branch
 and the base (commands-integration, commands-registry-environments): timing
 under host load, not the change. No assertion, deadline, skip or
 implementation was changed.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `move_environment`, `interrupted move recovery` and `move failure
+    boundaries` (`apps/backend/src/core/environments/move.test.ts`):
+    [1106](../environments-and-containers/1106-environment-move-git-fixtures-under-host-load.md)
+    (resolved) and the file's other move cases.
+  - Hook timeouts (`apps/backend/src/core/worktrees/snapshots-git.test.ts`):
+    [0957](../environments-and-containers/0957-worktree-index-and-shared-ref-aggregate-timeouts.md)
+    (resolved),
+    [0180](../environments-and-containers/0180-worktree-tracked-edit-cache-hit.md)
+    (open).
+  - `startWorktreeWatcher > observes a real file write`
+    (`apps/backend/tests/worktree-watcher.test.ts`):
+    [0091](../environments-and-containers/0091-startworktreewatcher-observes-a-real-file-write.md)
+    (resolved).
+  - `retargeting an accepted alias…`
+    (`apps/backend/src/core/commands/environment-worktree-location.test.ts`):
+    [1107](../environments-and-containers/1107-worktree-location-aggregate-timeouts.md)
+    (resolved).
+  - Two `pinned image identity` cases (`apps/backend/tests/docker-image.test.ts`),
+    four `staged input relay` cases (`apps/backend/tests/staged-input-relay.test.ts`)
+    and `verified copy helper > a missing listing/root completion times out
+    as extract-failed` (`tests/unit/migrate-copy.test.ts`): not a flake
+    (deterministic on that host, failing alone on the base too; the relay
+    mode checks cannot hold on an owners-disabled volume). The migrate-copy
+    test also has
+    [10009](../environments-and-containers/10009-migrate-copy-fixture-shell-timeout.md)
+    (open).
+  - `pruneProfiles` (`apps/desktop/scripts/dev/profile-cleanup.test.ts`):
+    [1100](../electron-and-desktop/1100-profile-cleanup-macos-keychain-warning.md)
+    (resolved).
+  - Git excludes injection, diff-statistics scan caches and config-retarget
+    counts (`apps/backend/tests/commands-integration.test.ts`):
+    [0187](../environments-and-containers/0187-workspace-artifact-git-excludes-timeout.md)
+    and
+    [9854](../environments-and-containers/9854-electron-diff-statistics-aggregate-timeout.md)
+    (resolved).
+  - `creates local worktrees from the fetched remote base branch`
+    (`apps/backend/tests/commands-registry-environments.test.ts`):
+    [0384](../environments-and-containers/0384-environment-lifecycle-aggregate-git-lock-and-timeout.md)
+    (resolved).
+  - Retarget and candidate cases (`apps/backend/src/core/diff-stats-tracking.test.ts`):
+    [0962](../coordinator-and-multi-review/0962-diff-stats-in-flight-baseline-aggregate-timeout.md)
+    (resolved).
+  - `V09: environments aliasing one checkout share one watcher and scan…`
+    (`apps/backend/src/core/change-tracking/acceptance-sharing.test.ts`):
+    [1185](../coordinator-and-multi-review/1185-acceptance-sharing-queued-write-aggregate-timeout.md)
+    (resolved; records the V09 repeat).
+  - `project.init > initializes a local repository with one commit and no
+    remote…` (`apps/backend/src/core/public-api/public-api-project-init-cascade.test.ts`):
+    [1109](../environments-and-containers/1109-project-init-hook-aggregate-timeout.md)
+    (resolved).
+  - Claude coordinator sandbox and execution policy live qualification
+    (`bridges/claude-bridge/src/conformance-*-live.test.ts`):
+    [1165](../agent-bridges/1165-claude-live-cli-qualification-aggregate-timeouts.md)
+    (resolved).
+- **Still uncovered:**
+  - `queues a local stop behind a background start`
+    (`apps/backend/tests/commands-registry-environments.test.ts`) - last
+    observed 2026-10-27, failed in the aggregate and twice alone on the
+    branch, symptom and duration not recorded; no owning case.
+- **Tried:** searched every group index and case file for the test name and
+  `local stop`; no owning case. Reran the owner alone on `922113751` with
+  `mise run test:files -- apps/backend/tests/commands-registry-environments.test.ts`:
+  73 pass, 0 fail (2.8 s).
+- **Needed:** an owning case for `queues a local stop behind a background
+  start` in environments-and-containers with the failure symptom, or a
+  recurrence after the 60 s floor showing it was a starved default deadline.

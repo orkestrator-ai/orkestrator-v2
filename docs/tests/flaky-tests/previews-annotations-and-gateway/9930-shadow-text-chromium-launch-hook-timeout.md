@@ -99,3 +99,14 @@ that the real suite executes without skipping and that setup can exceed
 45 s within the new 120 s / 180 s budgets. The delay is injected, not an
 observed slow OS launch, and this is not a Linux slow-launch reproduction.
 The original runner-specific cause remains unknown and the case stays open.
+
+## Sweep note (2026-12-08)
+
+`bf46e4c55` (#2344) raised the launch watchdog to 120 s and the hook budget
+to 180 s. The injected delay described above verified that the suite can
+finish past the former watchdog. The register records 21 days without a
+recurrence at the time of the sweep.
+
+The case stays open. Identifying the cause still needs a timed Chromium
+launch on a comparable Linux CI runner, and closure needs a recorded stress
+command and result for the owning file.

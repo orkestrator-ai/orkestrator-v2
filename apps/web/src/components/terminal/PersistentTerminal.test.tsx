@@ -58,10 +58,12 @@ type MockUseTerminalOptions = {
     data: Uint8Array,
     metadata: {
       preserveExisting: boolean;
+      append?: boolean;
       degraded?: "snapshot-error" | "truncated";
       error?: string;
     },
   ) => void;
+  resumeSlot?: unknown;
   terminalKey?: string;
   user?: string;
   existingSessionId?: string | null;
@@ -523,6 +525,8 @@ function createTerminalData(options?: {
   containerId?: string | null;
   environmentId?: string;
   serializedBuffer?: string;
+  /** `false` for an xterm created by this page load (a reload), not one being remounted. */
+  isOpened?: boolean;
 }) {
   storedContainerElement = document.createElement("div");
   const xtermNode = document.createElement("div");
@@ -542,7 +546,7 @@ function createTerminalData(options?: {
     portalElement: document.createElement("div"),
     containerElement: storedContainerElement,
     currentPaneId: "pane-1",
-    isOpened: true,
+    isOpened: options?.isOpened ?? true,
   } as unknown as Parameters<typeof PersistentTerminal>[0]["terminalData"];
 }
 
@@ -2488,7 +2492,7 @@ describe("PersistentTerminal", () => {
       sessionId: "existing-session",
       serializedBuffer: "\u001b[32mdurable terminal view\u001b[0m\r\n",
     });
-    const terminalData = createTerminalData();
+    const terminalData = createTerminalData({ isOpened: false });
     const terminal = terminalData.terminal as unknown as MockTerminal;
 
     renderInAppCommandScope(
@@ -2530,6 +2534,83 @@ describe("PersistentTerminal", () => {
       void terminalOnData?.(live);
     });
     expect(terminal.write).toHaveBeenLastCalledWith(live, expect.any(Function));
+  });
+
+  // ui-performance 3001, NV-1 step 2: a terminal remounted after an
+  // environment switch keeps the xterm buffer it already shows.
+  function renderRemountedTerminal(terminalData: ReturnType<typeof createTerminalData>) {
+    return renderInAppCommandScope(
+      <PersistentTerminal
+        terminalData={terminalData}
+        tabId="tab-1"
+        tabType="plain"
+        containerId="container-1"
+        environmentId="env-1"
+        isEnvironmentVisible
+        isActive
+        isFocused
+        isFirstTab={false}
+        paneId="pane-1"
+      />,
+    );
+  }
+
+  it("hands the xterm's kept stream cursor slot to its attachment", async () => {
+    const terminalData = createTerminalData();
+    const resumeSlot = { cursor: null, settled: Promise.resolve() };
+    Object.assign(terminalData, { resumeSlot });
+
+    renderRemountedTerminal(terminalData);
+
+    await waitFor(() => expect(lastUseTerminalOptions?.resumeSlot).toBe(resumeSlot));
+  });
+
+  it("appends output missed while detached without resetting the screen or scrolling to the bottom", async () => {
+    const terminalData = createTerminalData();
+    const terminal = terminalData.terminal as unknown as MockTerminal;
+    renderRemountedTerminal(terminalData);
+    await waitFor(() => expect(lastUseTerminalOptions?.onReplay).toBeDefined());
+    terminal.scrollToBottom.mockClear();
+
+    const missed = new TextEncoder().encode("missed while hidden\r\n");
+    await act(async () => {
+      await lastUseTerminalOptions!.onReplay!(missed, { preserveExisting: true, append: true });
+    });
+
+    expect(terminal.write).toHaveBeenLastCalledWith(missed, expect.any(Function));
+    expect(terminal.clear).not.toHaveBeenCalled();
+    expect(terminal.reset).not.toHaveBeenCalled();
+    expect(terminal.scrollToBottom).not.toHaveBeenCalled();
+  });
+
+  it("keeps a remounted xterm's own buffer instead of replaying its saved copy when synchronization fails", async () => {
+    const sessionKey = createSessionKey("container-1", "tab-1", "env-1");
+    appCommandStore(terminalSessionStore).getState().setSession(sessionKey, {
+      sessionId: "existing-session",
+      serializedBuffer: "saved at unmount\r\n",
+    });
+    const terminalData = createTerminalData({ isOpened: true });
+    const terminal = terminalData.terminal as unknown as MockTerminal;
+    const initial = renderRemountedTerminal(terminalData);
+    await act(async () => {
+      await lastUseTerminalOptions!.onData!(new TextEncoder().encode("retained output"));
+    });
+    initial.unmount();
+    renderRemountedTerminal(terminalData);
+    await waitFor(() => expect(lastUseTerminalOptions?.onReplay).toBeDefined());
+
+    await act(async () => {
+      await lastUseTerminalOptions!.onReplay!(new Uint8Array(), {
+        preserveExisting: false,
+        degraded: "snapshot-error",
+      });
+    });
+
+    expect(terminal.clear).not.toHaveBeenCalled();
+    expect(terminal.reset).not.toHaveBeenCalled();
+    expect(screen.getByRole("status").textContent).toContain(
+      "Terminal history could not be synchronized",
+    );
   });
 
   it("preserves the current xterm parser when snapshot synchronization fails without durable history", async () => {
@@ -2622,7 +2703,7 @@ describe("PersistentTerminal", () => {
       sessionId: "existing-session",
       serializedBuffer: "\u001b[?25hvalid \u{1F642} checkpoint\r\n",
     });
-    const terminalData = createTerminalData();
+    const terminalData = createTerminalData({ isOpened: false });
     const terminal = terminalData.terminal as unknown as MockTerminal;
     const arbitraryTail = new Uint8Array([0x9b, 0x33, 0x31, 0x6d, 0xf0, 0x9f, 0x99]);
 
@@ -4456,6 +4537,77 @@ describe("PersistentTerminal", () => {
     });
   });
 
+  it("adopts the container that holds the opened xterm instead of recreating it", async () => {
+    const terminalData = createTerminalData();
+    // A second open left the store pointing at an empty container while the
+    // xterm element stayed in the first one.
+    storedContainerElement.textContent = "";
+    const emptyStoredContainer = storedContainerElement;
+    const openedContainer = document.createElement("div");
+    const xtermElement = document.createElement("div");
+    xtermElement.className = "xterm";
+    openedContainer.appendChild(xtermElement);
+    (portalTerminal as unknown as { element: HTMLElement }).element = xtermElement;
+
+    const view = renderInAppCommandScope(
+      <PersistentTerminal
+        terminalData={terminalData}
+        tabId="tab-1"
+        tabType="plain"
+        containerId="container-1"
+        environmentId="env-1"
+        isEnvironmentVisible={true}
+        isActive={true}
+        isFocused={true}
+        isFirstTab={false}
+        paneId="pane-1"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(portalStoreActions.setTerminalContainer).toHaveBeenCalledWith(
+        "bk_persistent-terminal-node",
+        "env-1",
+        "tab-1",
+        openedContainer,
+      );
+    });
+    expect(portalStoreActions.recreateTerminal).not.toHaveBeenCalled();
+    expect(portalTerminal!.open).not.toHaveBeenCalled();
+    expect(view.container.contains(xtermElement)).toBe(true);
+    expect(view.container.contains(emptyStoredContainer)).toBe(false);
+  });
+
+  it("does not open an xterm a second time before the store reports it opened", async () => {
+    portalTerminalIsOpened = false;
+    const terminalData = createTerminalData({ isOpened: false });
+    const openedContainer = storedContainerElement;
+    const xtermElement = openedContainer.querySelector<HTMLElement>(".xterm")!;
+    (portalTerminal as unknown as { element: HTMLElement }).element = xtermElement;
+
+    const view = renderInAppCommandScope(
+      <PersistentTerminal
+        terminalData={terminalData}
+        tabId="tab-1"
+        tabType="plain"
+        containerId="container-1"
+        environmentId="env-1"
+        isEnvironmentVisible={true}
+        isActive={true}
+        isFocused={true}
+        isFirstTab={false}
+        paneId="pane-1"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(portalStoreActions.markTerminalOpened).toHaveBeenCalled();
+    });
+    expect(portalTerminal!.open).not.toHaveBeenCalled();
+    expect(portalStoreActions.recreateTerminal).not.toHaveBeenCalled();
+    expect(view.container.contains(xtermElement)).toBe(true);
+  });
+
   it("launches Codex terminal mode with one-shot model, effort, speed, and prompt", async () => {
     appCommandStore(paneLayoutStore).setState((state) => {
       const environments = new Map(state.environments);
@@ -5287,7 +5439,7 @@ describe("PersistentTerminal", () => {
     });
   });
 
-  it("waits for session hydration and paints a saved setup terminal without a live PTY", async () => {
+  it("restores a saved setup terminal after an empty xterm remounts without a live PTY", async () => {
     useTerminalSessionId = null;
     useTerminalIsConnected = false;
     persistentSessionStore.sessionSnapshotGenerations = new Map();
@@ -5295,9 +5447,9 @@ describe("PersistentTerminal", () => {
     persistentSessionStore.loadSessionsForEnvironment.mockImplementationOnce(
       async () => hydration.promise,
     );
-    persistentSessionStore.loadSessionBuffer.mockResolvedValue(
-      "saved setup output\r\n\u001b[32m❯\u001b[0m ",
-    );
+    const savedHistory = "saved setup output\r\n\u001b[32m❯\u001b[0m ";
+    const buffer = deferred<string>();
+    persistentSessionStore.loadSessionBuffer.mockReturnValue(buffer.promise);
     persistentSessionStore.getSessionsByEnvironment = () => [
       {
         id: "saved-setup-session",
@@ -5312,7 +5464,7 @@ describe("PersistentTerminal", () => {
         order: 0,
       },
     ];
-    const terminalData = createTerminalData();
+    const terminalData = createTerminalData({ isOpened: false });
     const terminal = terminalData.terminal as unknown as MockTerminal;
     const props = {
       terminalData,
@@ -5327,7 +5479,7 @@ describe("PersistentTerminal", () => {
       paneId: "pane-1",
       isSetupTab: true,
     };
-    const view = renderInAppCommandScope(<PersistentTerminal {...props} />);
+    const first = renderInAppCommandScope(<PersistentTerminal {...props} />);
 
     await act(async () => {
       await Promise.resolve();
@@ -5341,8 +5493,19 @@ describe("PersistentTerminal", () => {
       await hydration.promise;
     });
 
+    await waitFor(() =>
+      expect(persistentSessionStore.loadSessionBuffer).toHaveBeenCalledWith("saved-setup-session"),
+    );
+    first.unmount();
+    const view = renderInAppCommandScope(
+      <PersistentTerminal {...props} terminalData={{ ...terminalData, isOpened: true }} />,
+    );
+    await act(async () => {
+      buffer.resolve(savedHistory);
+      await buffer.promise;
+    });
+
     await waitFor(() => {
-      expect(persistentSessionStore.loadSessionBuffer).toHaveBeenCalledWith("saved-setup-session");
       const writes = terminal.write.mock.calls.map(([data]) =>
         data instanceof Uint8Array ? new TextDecoder().decode(data) : String(data),
       );

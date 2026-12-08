@@ -151,6 +151,7 @@ interface PaneLeafContainerProps {
   containerId: string | null;
   environmentId: string;
   isActive: boolean;
+  showContents?: boolean;
   /**
    * The mobile pane switcher shows another pane over this one but keeps it
    * laid out. Its active tab stays laid out too, so a transcript keeps its
@@ -169,6 +170,7 @@ export const PaneLeafContainer = memo(function PaneLeafContainer({
   containerId: _containerId,
   environmentId,
   isActive: paneIsActive,
+  showContents = true,
   hiddenByLayout = false,
   activeDragId,
   dragOverPaneId,
@@ -201,6 +203,7 @@ export const PaneLeafContainer = memo(function PaneLeafContainer({
     (activePaneId === pane.id
       ? launches.find((entry) => entry.focused && !entry.arrived)
       : undefined) ?? launches.find((entry) => entry.tabId === activeTabId && !entry.settled);
+  const contentTabs = showContents ? pane.tabs : [];
   const selectedTabId = launchHasPaneFocus ? shimmeringLaunch?.tabId : activeTabId;
   useEffect(() => preloadAgentNativeTab(), []);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -371,12 +374,12 @@ export const PaneLeafContainer = memo(function PaneLeafContainer({
       >
         {/* Portal target for terminal rendering - terminals render here via TerminalPortalHost */}
         <div ref={portalHostRef} className="absolute inset-0 pointer-events-none" />
-        {shimmeringLaunch && paneIsActive && (
+        {showContents && shimmeringLaunch && paneIsActive && (
           <TabLaunchShimmer surface={shimmeringLaunch.surface} />
         )}
 
         {/* File and OpenCode native tabs render directly (no portal needed) */}
-        {pane.tabs.map((tab) => {
+        {contentTabs.map((tab) => {
           const isTabActive = tab.id === activeTabId;
           const isTabLaidOut = isTabActive && (isActive || hiddenByLayout);
 

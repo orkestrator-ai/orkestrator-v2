@@ -1,4 +1,4 @@
-import { parseWebAnnotationError } from "@orkestrator/protocol/web-annotations";
+import { parseWebAnnotationError } from "@orkestrator/protocol/web-annotations-errors";
 import * as backend from "@/lib/backend";
 import { backendApiForScope } from "@/lib/backend/client";
 // The factory from its own module: suites replace the barrel with partial mocks.

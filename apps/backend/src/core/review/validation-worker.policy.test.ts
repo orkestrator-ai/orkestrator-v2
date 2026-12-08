@@ -454,6 +454,41 @@ test("precise repository resource profiles admit lightweight checks with spare h
   }
 });
 
+test("a contention-tolerant profile starts its command on a host full of tolerant work", async () => {
+  const { root, run } = await fixture([command("lint", "printf lint")]);
+  await writeFile(
+    path.join(root, ".orkestrator-test-scheduler.json"),
+    JSON.stringify({
+      version: 1,
+      cooperativeCommands: [],
+      commandProfiles: {
+        "printf lint": { resources: [], workers: 1, memoryMiB: 64, contention: "tolerant" },
+      },
+    }),
+  );
+  const scheduler = createHostTestScheduler({
+    directory: path.join(root, ".orkestrator", "scheduler"),
+    workers: 2,
+    memoryMiB: 4096,
+  });
+  // Every slot is reserved, but only by tolerant work, so a tolerant command
+  // may oversubscribe the host instead of queueing.
+  const blocker = scheduler.enqueue({
+    owner: "b".repeat(64),
+    workers: 2,
+    memoryMiB: 64,
+    tolerant: true,
+  });
+  try {
+    expect(scheduler.poll(blocker).state).toBe("running");
+    const done = await completed(root, run);
+    expect(done.results[0]!.status).toBe("passed");
+  } finally {
+    scheduler.release(blocker);
+    scheduler.close();
+  }
+});
+
 test("coverage aliases cannot introduce dependency cycles or bypass required setup", async () => {
   const { root, run } = await fixture([
     command("b", "printf b"),

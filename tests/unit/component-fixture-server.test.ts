@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import { parseSync } from "oxc-parser";
 import {
   FIXTURE_OUT_DIR_ENV,
   FIXTURE_PREVIEW_IDENTITY_ENV,
@@ -54,6 +55,24 @@ describe("fixtureServerMode", () => {
 });
 
 describe("the component suite's fixture server", () => {
+  test("fixture renderers mount through the helper that starts renderer logging", () => {
+    const fixtures = path.join(root, "e2e/fixture");
+    const mounts = readdirSync(fixtures, { recursive: true, encoding: "utf8" }).filter((file) => {
+      if (!/\.[cm]?[jt]sx?$/.test(file)) return false;
+      const source = readFileSync(path.join(fixtures, file), "utf8");
+      if (!source.includes("react-dom/client")) return false;
+      const { program, errors } = parseSync(file, source);
+      expect(
+        errors.map((error) => error.message),
+        file,
+      ).toEqual([]);
+      return program.body.some(
+        (node) => node.type === "ImportDeclaration" && node.source.value === "react-dom/client",
+      );
+    });
+    expect(mounts).toEqual(["render-fixture-root.ts"]);
+  });
+
   test("a run builds the fixture in development mode and never reuses a server", () => {
     const server = webServerFor({ [FIXTURE_SERVER_ENV]: "", CI: "" });
     expect(server.command).toMatch(

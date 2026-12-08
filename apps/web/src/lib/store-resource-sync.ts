@@ -11,7 +11,7 @@ import {
   onResourceResync,
   type ResourceResyncRequest,
 } from "@/lib/resource-sync";
-import { environmentSetupCompleteEvent } from "@orkestrator/protocol/contract/domains/events";
+import { environmentSetupCompleteEvent } from "@orkestrator/protocol/contract/domains/environments/events";
 import type { AnyEventDef, PayloadOf } from "@orkestrator/protocol/contract/event";
 import { listen, type UnlistenFn } from "@/lib/native/events";
 import { typedHandler } from "@/lib/node-scope/typed-listen";

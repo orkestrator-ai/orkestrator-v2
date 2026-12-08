@@ -870,6 +870,26 @@ diagnostics are in `validation-07.stderr.txt` in review package directory
 reported case 0382 open. The cause of either intermittent assertion remains
 unconfirmed.
 
+## 2026-12-08 environment switch review recurrence
+
+Review preparation at `10bc04616872acd09cf1b3ad109bd0539cab38c7`,
+base `e8b97dc8533103b86b954323d9b6ecabc2e952e6`, ran
+`mise run test:logged -- --name browser -- mise run test:browser`.
+Playwright used eight workers and reported 2,083 passed, two failed, one
+flaky and 166 skipped. Mobile `e2e/ProjectMachineSwitcher.spec.ts:25`, “touch opens the Machine
+list inside Tools and returns focus on dismissal”, failed after 33.3 s
+because the Machine combobox was still unfocused at the 30 s assertion.
+Retry 1 passed in 3.5 s.
+
+The complete owner exited 0 in 26.9 s with one worker and retries disabled
+during Address Findings. The test and its focus handling were left intact.
+`mise run flaky:recurrence -- 0382 --base e8b97dc8533103b86b954323d9b6ecabc2e952e6`
+classified it as an open recurrence.
+
+```sh
+mise run test:logged -- --name findings-machine-owner -- env PLAYWRIGHT_HTML_OPEN=never bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/ProjectMachineSwitcher.spec.ts --workers=1 --retries=0 --reporter=line --output=output/playwright/findings-machine
+```
+
 ## Sweep note (2026-12-08, web-ui flake sweep)
 
 Stays `open`; not worked directly. This umbrella closes only as its owners

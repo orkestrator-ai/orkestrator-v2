@@ -176,3 +176,73 @@ failed with six workspace worker slots. The remount-after-reflow test in
 reran the owning file alone with one worker slot and it passed in 560 ms.
 The capability repair leaves both the test and the scroll hook untouched.
 The log is at `/tmp/orkestrator-test-run.bvmoTF/review-default-tests.log.gz`.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `remote gateway > releases a proxy buffer reservation when the downstream
+    disconnects while buffering` and `remote gateway > cancels the upstream
+    request when the preview client disconnects`
+    (`apps/backend/tests/gateway-proxy.test.ts`), `agent mail store size
+    benchmark > rejects malformed, empty, missing and nonpositive sizes`
+    (5,001.79 ms), `a command window with a leaf selected only offers
+    scheduling on the window machine`
+    (`apps/web/src/components/settings/SettingsPage.machine-routing.test.tsx`)
+    and `agent-tools peer gate > undecided peers get no parser or Expect
+    replies while admission is pending` (5,026 ms): fixed by `6302f96c6`
+    (Bun's 5 s default, 2026-11-13).
+  - `raw StorageDatabase writers outside StorageService > name the store they
+    write` (`apps/backend/src/core/storage/writer-guards-raw.test.ts`):
+    [1309](../backend-services-and-tooling/1309-storage-writer-guard-raw-scan-timeout.md)
+    (resolved).
+  - ``a `latest` view hidden inside an active host > returning to other
+    content in the same list shows its newest message``
+    (`apps/web/src/hooks/useVirtuosoScrollState.return.test.ts`): fixed by
+    `dc90609bf` (#2232), the `waitForFollowingAtEnd` repair this case
+    records.
+  - The component browser run of 2026-11-13 (171 `page.goto`, `page.reload`
+    and test timeouts at the then 30 s default): fixed by `6302f96c6`.
+  - `a paused Claude question stays paused across a reload, then resumes and
+    answers` (`e2e/ClaudeInteractions.spec.ts`):
+    [0252](../native-agents-and-transcripts/0252-claude-paused-question-route-disposal.md)
+    (resolved).
+  - `Build Pipeline with a review report keeps a reader's place across
+    another node` (`e2e/InspectorTranscriptHide.spec.ts`):
+    [9981](../web-ui/9981-inspector-reader-place-webkit-restore.md) (open).
+  - `a detached reader holds their place through a reflow in either
+    direction` (`e2e/StreamingTranscript.spec.ts:307`):
+    [10027](../native-agents-and-transcripts/10027-detached-reader-reflow-anchor-under-load.md)
+    (resolved).
+  - `a live group crossing the fold threshold folds into its line with
+    no-preference motion` (`e2e/ToolGroupFold.spec.ts`):
+    [1012](../web-ui/1012-live-tool-fold-threshold-gap.md) (resolved).
+  - `a row arriving for a follower grows in while the transcript stays at its
+    end` (`e2e/TranscriptArrival.spec.ts:122`): owner listed in
+    [0382](../web-ui/0382-component-browser-parallel-load.md) (open).
+  - The seven apt-installer failures: not a flake (reproduced alone).
+- **Still uncovered:**
+  - `returning a detached reader to their semantic place > a remount after a
+    reflow restores the persisted row at its viewport offset`
+    (`apps/web/src/hooks/useVirtuosoScrollState.return.test.ts:134`) - last
+    observed 2026-11-19, `lastOutcome` null instead of `"converged"`; no
+    owning case.
+  - `short and restored open groups have no mount animation with
+    no-preference motion` (`e2e/ToolGroupFold.spec.ts:271`) - last observed
+    2026-11-18, restored open body not found within 30 s (after the 30 s
+    assertion watchdog landed); no owning case.
+  - `first sends in two tab groups > each keeps its own prompt until its own
+    turn is observed`
+    (`apps/web/src/components/projects/CoordinatorPanel.concurrency.test.tsx`)
+    - last observed 2026-11-13, `waitFor` timeout (not Bun's test deadline);
+    no owning case.
+- **Tried:** searched every group index for the three test names,
+  `useVirtuosoScrollState.return`, `CoordinatorPanel.concurrency` and
+  `ToolGroupFold.spec.ts:271`; no owning cases. No rerun (the sweep's five
+  reruns went to other cases).
+- **Needed:** owning cases in native-agents-and-transcripts (scroll return
+  remount, after 2026-11-16), web-ui (ToolGroupFold restored open group) and
+  coordinator-and-multi-review (CoordinatorPanel concurrency), each with an
+  isolated rerun.

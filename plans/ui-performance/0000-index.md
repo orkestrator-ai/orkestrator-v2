@@ -5,7 +5,9 @@ into work items. The report holds the analysis and the evidence for each
 finding. Each file here holds one item: its goal, the findings it covers, a
 checklist, tests, the decisions it needs and a record of the work.
 
-- **Report status:** in progress (1002–1005 done). Written 2026-12-07.
+- **Report status:** in progress: every item is done except
+  [3004](3004-experiments.md), whose PL-5 design waits for the maintainer.
+  Written 2026-12-07.
 - **Plan written against:** `main` at `12ea98d9a`, on 2026-12-07. Nothing in
   the report was measured: it was read from code. Findings marked
   *re-checked* had their cited code opened a second time; findings marked
@@ -30,7 +32,8 @@ checklist, tests, the decisions it needs and a record of the work.
   with this board's name: branch `ui-performance-1001-lazy-first-open`, pull
   request title `perf(web): ui-performance 1001 lazy first open`.
 - **Status.** An item's status lives in its front matter, and this index
-  mirrors it, as in `plans/efficiency/`:
+  mirrors it, as in `plans/efficiency/`. The PR column mirrors the item's
+  `pr` field: the merged pull request or requests that did its work.
   - `not-started`;
   - `in-progress` (set `owner` and `branch`);
   - `blocked` (set `blocked_by`);
@@ -127,34 +130,34 @@ second.
 
 ## Phase 1: small and local
 
-| ID | File | Status | Depends on | Findings | Summary |
-| --- | --- | --- | --- | --- | --- |
-| 1001 | [1001-lazy-first-open.md](1001-lazy-first-open.md) | in-progress | — | LZ-1, LZ-2, LZ-4, LZ-5 | Preload lazy dialogs and panes when idle and on intent; stop the loading overlay appearing at once and dropping typed keys; give the terminal and board a fallback; give each tab type the right-shaped skeleton. |
-| 1002 | [1002-acknowledge-actions.md](1002-acknowledge-actions.md) | done | — | FB-3, FB-4, FB-8, FB-9, FB-10d, FB-10f | Stop shows "Stopping…" at once; the model and mode pickers are optimistic; the pipeline composer stops wiping typed text; tooltips share one provider; mail banner buttons get a busy state; approval cards stop waiting on a refresh. |
-| 1003 | [1003-launch-polish.md](1003-launch-polish.md) | done | — | LA-3, LA-4, LA-5 | Give the main window a background colour; render before the model catalogue arrives; preload the renderer chunk during the startup round trips. |
-| 1004 | [1004-terminal-drag-find-and-paint.md](1004-terminal-drag-find-and-paint.md) | done (PR from branch `20261207-203103-29e61dfb19cc`) | — | IN-2, IN-4, IN-6c | Send a terminal resize only when the size changed; build the find index when idle; drop the full-window blur under modal overlays and cheapen two always-on animations. |
-| 1005 | [1005-loading-primitives-and-empty-states.md](1005-loading-primitives-and-empty-states.md) | done | — | LZ-6, LZ-7, LZ-8b, NV-7, FB-7 | Add a shared skeleton and a delayed-loading hook; gate first-run empty states on "loaded"; keep Kanban tasks per project and add tickets optimistically; size the image placeholder. |
+| ID | File | Status | PR | Depends on | Findings | Summary |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1001 | [1001-lazy-first-open.md](1001-lazy-first-open.md) | done | #2688 | — | LZ-1, LZ-2, LZ-4, LZ-5 | Preload lazy dialogs and panes when idle and on intent; stop the loading overlay appearing at once and dropping typed keys; give the terminal and board a fallback; give each tab type the right-shaped skeleton. |
+| 1002 | [1002-acknowledge-actions.md](1002-acknowledge-actions.md) | done | #2687 | — | FB-3, FB-4, FB-8, FB-9, FB-10d, FB-10f | Stop shows "Stopping…" at once; the model and mode pickers are optimistic; the pipeline composer stops wiping typed text; tooltips share one provider; mail banner buttons get a busy state; approval cards stop waiting on a refresh. |
+| 1003 | [1003-launch-polish.md](1003-launch-polish.md) | done | #2685 | — | LA-3, LA-4, LA-5 | Give the main window a background colour; render before the model catalogue arrives; preload the renderer chunk during the startup round trips. |
+| 1004 | [1004-terminal-drag-find-and-paint.md](1004-terminal-drag-find-and-paint.md) | done | #2686 | — | IN-2, IN-4, IN-6c | Send a terminal resize only when the size changed; build the find index when idle; drop the full-window blur under modal overlays and cheapen two always-on animations. |
+| 1005 | [1005-loading-primitives-and-empty-states.md](1005-loading-primitives-and-empty-states.md) | done | #2684 | — | LZ-6, LZ-7, LZ-8b, NV-7, FB-7 | Add a shared skeleton and a delayed-loading hook; gate first-run empty states on "loaded"; keep Kanban tasks per project and add tickets optimistically; size the image placeholder. |
 
 ## Phase 2: medium projects
 
-| ID | File | Status | Depends on | Findings | Summary |
-| --- | --- | --- | --- | --- | --- |
-| 2001 | [2001-composer.md](2001-composer.md) | done | 1002 | FB-1, FB-2, IN-1, IN-6b, LZ-8a | Clear and unlock the composer at send; draw a queued message once; move the composer into its own component so typing stops re-rendering the tab; keep the composer at the bottom while a cold transcript loads. |
-| 2002 | [2002-startup-surface.md](2002-startup-surface.md) | done | 1001, 1003 | LA-1, LA-2 | Replace the full-screen Docker, CLI and permission checks with a non-blocking status; put a static frame in `index.html`. |
-| 2003 | [2003-remembered-views.md](2003-remembered-views.md) | done | 1001 | NV-1 (step 1), NV-2, NV-5, LZ-3 | Show the Coordinator's last snapshot, the last file tree and retained file buffers at once and revalidate behind them; open a file through one placeholder. |
-| 2004 | [2004-first-visit-reads.md](2004-first-visit-reads.md) | done | 2001 | NV-3, NV-4, NV-6, FB-5 | Prefetch the pane layout on intent; read the transcript beside the adopt; select on pointer-down; close a tab at once. |
-| 2005 | [2005-lighter-lists-and-polls.md](2005-lighter-lists-and-polls.md) | done | 1005, 2003 | PL-1, PL-2, PL-3, PL-6a, PL-6b, PL-6c, PL-6d, PL-6e, PL-6g | Send known revisions on boot reads; list pipelines and reviews without detail; read one Kanban ticket; conditional pull-request polls; a lazier file tree and Changes page; a lighter usage poll and environment row. |
-| 2006 | [2006-other-action-feedback.md](2006-other-action-feedback.md) | done | 2005 | FB-6, FB-10a, FB-10b, FB-10c, FB-10e, FB-10g | Close the create-environment dialog at once with a "Creating…" row; apply settings switches without the debounce; optimistic pull-request toggles and file reverts; open review dialogs before their read. |
-| 2007 | [2007-interaction-timing-harness.md](2007-interaction-timing-harness.md) | in-progress | — | none (the report's "Measuring before and after") | A Playwright harness that times a fixed list of interactions from input to paint on a `dev:test` profile, with a slow-link mode. |
+| ID | File | Status | PR | Depends on | Findings | Summary |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2001 | [2001-composer.md](2001-composer.md) | done | #2705 | 1002 | FB-1, FB-2, IN-1, IN-6b, LZ-8a | Clear and unlock the composer at send; draw a queued message once; move the composer into its own component so typing stops re-rendering the tab; keep the composer at the bottom while a cold transcript loads. |
+| 2002 | [2002-startup-surface.md](2002-startup-surface.md) | done | #2702 | 1001, 1003 | LA-1, LA-2 | Replace the full-screen Docker, CLI and permission checks with a non-blocking status; put a static frame in `index.html`. |
+| 2003 | [2003-remembered-views.md](2003-remembered-views.md) | done | #2692 | 1001 | NV-1 (step 1), NV-2, NV-5, LZ-3 | Show the Coordinator's last snapshot, the last file tree and retained file buffers at once and revalidate behind them; open a file through one placeholder. |
+| 2004 | [2004-first-visit-reads.md](2004-first-visit-reads.md) | done | #2712 | 2001 | NV-3, NV-4, NV-6, FB-5 | Prefetch the pane layout on intent; read the transcript beside the adopt; select on pointer-down; close a tab at once. |
+| 2005 | [2005-lighter-lists-and-polls.md](2005-lighter-lists-and-polls.md) | done | #2714 | 1005, 2003 | PL-1, PL-2, PL-3, PL-6a, PL-6b, PL-6c, PL-6d, PL-6e, PL-6g | Send known revisions on boot reads; list pipelines and reviews without detail; read one Kanban ticket; conditional pull-request polls; a lazier file tree and Changes page; a lighter usage poll and environment row. |
+| 2006 | [2006-other-action-feedback.md](2006-other-action-feedback.md) | done | #2719 | 2005 | FB-6, FB-10a, FB-10b, FB-10c, FB-10e, FB-10g | Close the create-environment dialog at once with a "Creating…" row; apply settings switches without the debounce; optimistic pull-request toggles and file reverts; open review dialogs before their read. |
+| 2007 | [2007-interaction-timing-harness.md](2007-interaction-timing-harness.md) | done | #2690 | — | none (the report's "Measuring before and after") | A Playwright harness that times a fixed list of interactions from input to paint on a `dev:test` profile, with a slow-link mode. |
 
 ## Phase 3: structural, measure first
 
-| ID | File | Status | Depends on | Findings | Summary |
-| --- | --- | --- | --- | --- | --- |
-| 3001 | [3001-environment-keep-alive.md](3001-environment-keep-alive.md) | done (step 3 not needed: 138.4 ms switch back on a production build, under the 150 ms target) | 1004, 2003, 2007 | NV-1 (steps 2, 3), NV-8 | Make terminal re-attach take the delta path; keep the last few environments mounted; let the selection highlight paint before the panes. |
-| 3002 | [3002-urgent-and-deferred-updates.md](3002-urgent-and-deferred-updates.md) | done | 2001, 2007 | IN-5, IN-6a, IN-6d | Re-measure typing beside a streaming agent, then mark stream commits as transitions, move the settle parse off the hot path and memoise or window the long lists. |
-| 3003 | [3003-startup-shape.md](3003-startup-shape.md) | done | 1001, 2002, 2007 | LA-6, LA-7, LA-8a, LA-8b | Draw the real layout from the snapshot; move the files panel and three dialogs out of the shell; decide chunk grouping for remote loads; defer the terminal fonts. |
-| 3004 | [3004-experiments.md](3004-experiments.md) | in-progress (IN-3 removed, PL-4 closed; PL-5 design waits for the maintainer) | 1004, 2004, 2007 | IN-3, PL-4, PL-5 | Three experiments, each kept only if it shows a gain: the WebGL terminal renderer, skipping schema decoding for large list reads, and one "open environment" read with a smaller first transcript window. |
+| ID | File | Status | PR | Depends on | Findings | Summary |
+| --- | --- | --- | --- | --- | --- | --- |
+| 3001 | [3001-environment-keep-alive.md](3001-environment-keep-alive.md) | done (step 3 not needed: 138.4 ms switch back on a production build, under the 150 ms target) | #2708, #2713 | 1004, 2003, 2007 | NV-1 (steps 2, 3), NV-8 | Make terminal re-attach take the delta path; keep the last few environments mounted; let the selection highlight paint before the panes. |
+| 3002 | [3002-urgent-and-deferred-updates.md](3002-urgent-and-deferred-updates.md) | done | #2710 | 2001, 2007 | IN-5, IN-6a, IN-6d | Re-measure typing beside a streaming agent, then mark stream commits as transitions, move the settle parse off the hot path and memoise or window the long lists. |
+| 3003 | [3003-startup-shape.md](3003-startup-shape.md) | done | #2709, #2715, #2718 | 1001, 2002, 2007 | LA-6, LA-7, LA-8a, LA-8b | Draw the real layout from the snapshot; move the files panel and three dialogs out of the shell; decide chunk grouping for remote loads; defer the terminal fonts. |
+| 3004 | [3004-experiments.md](3004-experiments.md) | in-progress (IN-3 removed, PL-4 closed; PL-5 design waits for the maintainer) | #2717 | 1004, 2004, 2007 | IN-3, PL-4, PL-5 | Three experiments, each kept only if it shows a gain: the WebGL terminal renderer, skipping schema decoding for large list reads, and one "open environment" read with a smaller first transcript window. |
 
 ## Finding to item
 

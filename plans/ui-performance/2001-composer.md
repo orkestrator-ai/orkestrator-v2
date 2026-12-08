@@ -8,7 +8,7 @@ depends_on: [1002]
 blocked_by: ""
 owner: ""
 branch: "ui-performance-4e0784e98f66-r1"
-pr: ""
+pr: "#2705"
 updated: 2026-12-08
 ---
 

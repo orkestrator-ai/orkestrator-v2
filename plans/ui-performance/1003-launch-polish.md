@@ -8,8 +8,8 @@ depends_on: []
 blocked_by: ""
 owner: claude (build pipeline)
 branch: launch-polish-f518d1c398a3-r1
-pr: ""
-updated: 2026-12-07
+pr: "#2685"
+updated: 2026-12-08
 ---
 
 # 1003 · Launch polish: window colour, earlier first render, chunk preload

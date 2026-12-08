@@ -8,7 +8,7 @@ depends_on: [1001]
 blocked_by: ""
 owner: "build pipeline"
 branch: "remembered-views-6b2bb461b4dc-r1"
-pr: ""
+pr: "#2692"
 updated: 2026-12-08
 ---
 

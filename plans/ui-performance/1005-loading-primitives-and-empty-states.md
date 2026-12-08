@@ -8,8 +8,8 @@ depends_on: []
 blocked_by: ""
 owner: "build pipeline"
 branch: "20261207-203111-2f61a2394808"
-pr: ""
-updated: 2026-12-07
+pr: "#2684"
+updated: 2026-12-08
 ---
 
 # 1005 · Loading primitives, empty states and the Kanban board

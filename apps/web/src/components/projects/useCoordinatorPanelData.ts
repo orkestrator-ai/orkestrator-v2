@@ -8,6 +8,8 @@ import { useCoordinatedRead } from "@/hooks/useCoordinatedRead";
 import { onResourceChanged, onViewSafetyCheck } from "@/lib/resource-sync";
 import { readFailuresFreshnessNotice, type FreshnessNotice } from "@/lib/view-freshness";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
+import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
+import { coordinatorSnapshotStore } from "@/stores/coordinatorSnapshotStore";
 
 /**
  * Low-frequency probe for Git changes made outside Orkestrator (a terminal
@@ -59,6 +61,13 @@ interface CoordinatorViewValue {
  * authoritative; every mutation remains a direct command whose answer is
  * applied through {@link CoordinatorPanelData.applySnapshot}.
  *
+ * **Remembered view.** What the panel last showed for a project is kept in
+ * the node's `coordinatorSnapshotStore` (bounded to a few projects). A mount
+ * or project change draws it at once, with `loading` still set, and the
+ * ensure call and conditional read replace it; only a project with nothing
+ * kept shows the spinner. The kept copy is never sent back as a stamp, so the
+ * first read after a mount always returns a body.
+ *
  * **Coordinator view.** Subscribes to scoped `coordinator` resource changes
  * (and `config`, which decides provider availability) before hydrating; an
  * event that arrives while the workspace is still being ensured is replayed as
@@ -81,6 +90,7 @@ interface CoordinatorViewValue {
  */
 export interface CoordinatorPanelData {
   snapshot: CoordinatorSnapshot | null;
+  snapshotConfirmed: boolean;
   git: ProjectGitStatus | null;
   loading: boolean;
   error: string | null;
@@ -101,25 +111,30 @@ export interface CoordinatorPanelData {
 
 export function useCoordinatorPanelData(projectId: string): CoordinatorPanelData {
   const nodeBackend = useScopeBackend();
+  // The same node `useScopeBackend` reads from.
+  const remembered = useScopesWithCommandFallback().scope.store(coordinatorSnapshotStore);
   const instance = useId();
   const projectRef = useRef(projectId);
-  // Updated before any effect or late answer of this commit reads it.
-  useLayoutEffect(() => {
-    projectRef.current = projectId;
-  }, [projectId]);
-  const [snapshot, setSnapshot] = useState<CoordinatorSnapshot | null>(null);
-  const [git, setGit] = useState<ProjectGitStatus | null>(null);
+  // Drawn until this mount's own reads answer; never used as a read stamp.
+  const [snapshot, setSnapshot] = useState<CoordinatorSnapshot | null>(
+    () => remembered.getState().remembered.get(projectId)?.snapshot ?? null,
+  );
+  const [git, setGit] = useState<ProjectGitStatus | null>(
+    () => remembered.getState().remembered.get(projectId)?.git ?? null,
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [readyProject, setReadyProject] = useState<string | null>(null);
   const [viewFailures, setViewFailures] = useState(0);
   const [gitFailures, setGitFailures] = useState(0);
-  // A new project starts from nothing; nothing from the previous one applies.
+  // A new project starts from what was kept for it; nothing from the
+  // previous one applies.
   const [shownProject, setShownProject] = useState(projectId);
   if (shownProject !== projectId) {
+    const kept = remembered.getState().remembered.get(projectId);
     setShownProject(projectId);
-    setSnapshot(null);
-    setGit(null);
+    setSnapshot(kept?.snapshot ?? null);
+    setGit(kept?.git ?? null);
     setReadyProject(null);
     setLoading(true);
     setError(null);
@@ -133,22 +148,40 @@ export function useCoordinatorPanelData(projectId: string): CoordinatorPanelData
   const liveRef = useRef(false);
   const pendingViewReadRef = useRef(false);
   const lastProbeRef = useRef(0);
+  const visitRef = useRef<{ confirmed: boolean } | null>(null);
+  useLayoutEffect(() => {
+    projectRef.current = projectId;
+    visitRef.current = { confirmed: false };
+    liveRef.current = false;
+    pendingViewReadRef.current = false;
+    stampRef.current = null;
+    gitRef.current = null;
+    directSeqRef.current += 1;
+    return () => {
+      visitRef.current = null;
+    };
+  }, [projectId, nodeBackend, remembered]);
 
-  const applyGit = useCallback((next: ProjectGitStatus | null | undefined) => {
-    if (!next || next.projectId !== projectRef.current) return;
-    const current = gitRef.current;
-    // Status revisions only grow per project; an older answer arriving late
-    // (a slow fetch racing a newer status read) must not roll the view back.
-    if (current && current.projectId === next.projectId && next.revision < current.revision) {
-      return;
-    }
-    gitRef.current = next;
-    setGit(next);
-  }, []);
+  const applyGit = useCallback(
+    (next: ProjectGitStatus | null | undefined) => {
+      if (!visitRef.current || !next || next.projectId !== projectRef.current) return;
+      const current = gitRef.current;
+      // Status revisions only grow per project; an older answer arriving late
+      // (a slow fetch racing a newer status read) must not roll the view back.
+      if (current && current.projectId === next.projectId && next.revision < current.revision) {
+        return;
+      }
+      gitRef.current = next;
+      setGit(next);
+      remembered.getState().rememberGit(next);
+    },
+    [remembered],
+  );
 
   const adoptSnapshot = useCallback(
     (next: CoordinatorSnapshot) => {
       setSnapshot(next);
+      remembered.getState().rememberSnapshot(next);
       // The persisted status inside the snapshot is adopted only when strictly
       // newer: the backend keeps the revision when the material is unchanged,
       // so an equal revision carries nothing this panel has not already read.
@@ -156,12 +189,12 @@ export function useCoordinatorPanelData(projectId: string): CoordinatorPanelData
       const current = gitRef.current;
       if (persisted && (!current || persisted.revision > current.revision)) applyGit(persisted);
     },
-    [applyGit],
+    [applyGit, remembered],
   );
 
   const applySnapshot = useCallback(
     (next: CoordinatorSnapshot | null | undefined) => {
-      if (!next || next.workspace.projectId !== projectRef.current) return;
+      if (!visitRef.current || !next || next.workspace.projectId !== projectRef.current) return;
       // A direct answer is not stamped: forget the held stamp so the next view
       // read sends a body, and discard view reads that started before it.
       directSeqRef.current += 1;
@@ -207,6 +240,7 @@ export function useCoordinatorPanelData(projectId: string): CoordinatorPanelData
       return { projectId: pid, snapshot: outcome.snapshot, stamp, directSeq };
     },
     onState: (state) => {
+      if (!visitRef.current) return;
       if (state.status === "error") setViewFailures(state.failures);
       if (state.status !== "current" || !state.value) return;
       setViewFailures(0);
@@ -222,6 +256,7 @@ export function useCoordinatorPanelData(projectId: string): CoordinatorPanelData
       if (value.snapshot === undefined) return;
       if (value.snapshot === null) {
         setSnapshot(null);
+        remembered.getState().forget(value.projectId);
         return;
       }
       if (value.snapshot.workspace.projectId !== projectRef.current) return;
@@ -276,29 +311,43 @@ export function useCoordinatorPanelData(projectId: string): CoordinatorPanelData
 
   const hydrate = useCallback(() => {
     const pid = projectId;
+    const visit = visitRef.current;
+    if (!visit || projectRef.current !== pid) return Promise.resolve();
     return nodeBackend
       .ensureProjectCoordinator(pid)
       .then(async (coordinator) => {
-        if (projectRef.current !== pid) return;
+        if (visitRef.current !== visit) return;
+        visit.confirmed = true;
         applySnapshot(coordinator);
         setReadyProject(pid);
         lastProbeRef.current = Date.now();
-        applyGit(await nodeBackend.getProjectGitStatus(pid));
+        const status = await nodeBackend.getProjectGitStatus(pid);
+        if (visitRef.current !== visit) return;
+        applyGit(status);
         // Fetch-on-open: the backend's fetch cooldown decides whether this
         // reaches the remote; an in-flight fetch from another client is joined.
         void nodeBackend
           .fetchProjectGit(pid)
-          .then(applyGit)
+          .then((status) => {
+            if (visitRef.current === visit) applyGit(status);
+          })
           .catch(() => undefined);
       })
       .catch((cause: unknown) => {
-        if (projectRef.current !== pid) return;
+        if (visitRef.current !== visit) return;
+        // The backend could not open it: a remembered view this visit never
+        // confirmed must not stand in for a workspace that is unavailable now.
+        if (!visit.confirmed) {
+          setSnapshot(null);
+          setGit(null);
+          remembered.getState().forget(pid);
+        }
         setError(cause instanceof Error ? cause.message : "Coordinator could not be opened");
       })
       .finally(() => {
-        if (projectRef.current === pid) setLoading(false);
+        if (visitRef.current === visit) setLoading(false);
       });
-  }, [applyGit, applySnapshot, projectId, nodeBackend]);
+  }, [applyGit, applySnapshot, projectId, nodeBackend, remembered]);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -307,11 +356,6 @@ export function useCoordinatorPanelData(projectId: string): CoordinatorPanelData
   }, [hydrate]);
 
   useEffect(() => {
-    // The state was reset while rendering the new project; these are its refs.
-    liveRef.current = false;
-    pendingViewReadRef.current = false;
-    stampRef.current = null;
-    gitRef.current = null;
     void hydrate();
   }, [hydrate]);
 
@@ -360,6 +404,7 @@ export function useCoordinatorPanelData(projectId: string): CoordinatorPanelData
 
   return {
     snapshot: snapshot && snapshot.workspace.projectId === projectId ? snapshot : null,
+    snapshotConfirmed: ready,
     git: git && git.projectId === projectId ? git : null,
     loading,
     error,

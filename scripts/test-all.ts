@@ -72,6 +72,7 @@ import {
   isRootNodeTestFile,
 } from "./root-test-sets";
 import { buildRootGroups } from "./root-test-groups";
+import { junitReportFlags } from "./test-report-dir";
 import { TEST_TEMP_SWEPT_ENV } from "../tests/temp-sweep";
 import { sweepTestTempDirs } from "../tests/test-temp-sweeps";
 
@@ -1231,6 +1232,7 @@ export function buildConcurrentGroups(
   selection: ReadonlySet<TestGroupKey> = new Set(TEST_GROUP_KEYS),
   /** The guard stage runs first, so the root group leaves out the files it ran. */
   afterGuardStage = false,
+  env: NodeJS.ProcessEnv = {}, // Its ORKESTRATOR_TEST_REPORT_DIR makes root runs write JUnit.
 ): TestGroup[] {
   const workers = planWorkers(cores, tier);
   // Groups may queue on tiny hosts, but no individual child may exceed the
@@ -1311,6 +1313,7 @@ export function buildConcurrentGroups(
             ? ["--timings", path.join(timingsDirectory, `${name}.json`), "--update-timings"]
             : []),
           `--parallel=${parallel}`,
+          ...junitReportFlags(env, `root-${name}`, root),
         ],
       )
     : [];
@@ -1689,6 +1692,7 @@ export async function runAllTests(overrides: Partial<TestAllDependencies> = {}):
       tier,
       selection,
       guardStage,
+      dependencies.env,
     );
     if (groups.length === 0) {
       dependencies.log(

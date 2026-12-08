@@ -21,7 +21,6 @@ import {
 } from "@/lib/build-pipeline-persistence";
 import { scheduleBuildPipelineTabActivation } from "@/lib/feature-build-activation";
 import type { ResourceChange } from "@orkestrator/protocol/resource-events";
-import type { KanbanTask } from "@/lib/backend/kanban";
 import { requestViewSafetyChecks } from "@/lib/resource-sync";
 import type { StoreResourceSyncContext } from "@/lib/store-resource-sync";
 import {
@@ -34,6 +33,7 @@ import type { ScopedStoreDef } from "@/lib/node-scope/scoped-store";
 import type { ScopedStoreHook } from "@/lib/node-scope/scoped-store";
 import { WindowScope } from "@/lib/node-scope/window-scope";
 import { buildPipelineFixture } from "@/test/build-pipeline-fixture";
+import { kanbanTask } from "@/test/kanban-task";
 import { cleanupNodeScopes, FakeNodeClient, renderInNodeScope } from "@/test/render-in-node-scope";
 import type { PersistedBuildPipeline } from "@/types";
 import {
@@ -206,21 +206,20 @@ describe("each workflow store, per node scope", () => {
 describe("reads go to their own node", () => {
   test("Kanban and feature plans load from the scope's node", async () => {
     const projectId = "project-1";
-    const task: KanbanTask = {
+    const task = kanbanTask({
       id: "task-b",
       projectId,
       environmentId: "env-b",
       title: "Leaf ticket",
       description: "",
       acceptanceCriteria: "",
-      kind: "feature",
-      sections: {},
       status: "in-progress",
       comments: [],
       images: [],
-      createdAt: "2026-11-07T00:00:00Z",
       order: 0,
-    };
+      createdAt: "2026-11-07T00:00:00.000Z",
+      updatedAt: "2026-11-07T00:00:00.000Z",
+    });
     const { a, b, clientA, clientB } = twoScopes(
       {},
       { get_kanban_tasks: [task], get_feature_plans: [] },

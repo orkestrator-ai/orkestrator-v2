@@ -859,6 +859,7 @@ export function PipelineFlowView({
                     <ReviewValidationStatus
                       environmentId={environmentId}
                       run={selected.validationRun ?? pipeline.validationRun!}
+                      reviewPackage={pipeline.reviewPackage}
                       now={now}
                       {...validationStop}
                     />
@@ -1100,6 +1101,7 @@ function InspectorBody({
       <ReviewValidationStatus
         environmentId={environmentId}
         run={node.validationRun ?? pipeline.validationRun!}
+        reviewPackage={pipeline.reviewPackage}
         stopCommand={node.superseded ? null : undefined}
         runNowCommand={node.superseded ? null : undefined}
         now={now}

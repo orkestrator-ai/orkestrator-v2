@@ -967,3 +967,4 @@ ${buildReviewAnalysisSections({
 ${outputSection}`;
 }
 export * from "./review-validation.js";
+export * from "./review-validation-tests.js";

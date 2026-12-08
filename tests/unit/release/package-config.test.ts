@@ -296,7 +296,8 @@ describe("Electron packaging configuration", () => {
     );
     expect(desktopMain).toContain("quitReopen.deferReopenWhileQuitting() || !startupComplete");
     expect(desktopMain).toContain("relaunch: () => quitReopen.scheduleRelaunch()");
-    expect(desktopMain).toContain("createSerializedMacOsPermissionProbe");
+    expect(desktopMain).toContain("const macOsPermissions = createMacOsPermissionSource(");
+    expect(desktopMain).toContain("probe: macOsPermissions.probeForLaunch");
     expect(desktopMain).toContain("shouldProbeMacOsPermissionsBeforeBackend");
     expect(desktopMain).toContain("createMacOsPermissionSplashWindow");
     expect(desktopMain).toContain("peekPersistedActiveConnectionId");

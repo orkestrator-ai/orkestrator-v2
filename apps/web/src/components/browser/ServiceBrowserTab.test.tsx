@@ -1,6 +1,8 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import { StrictMode } from "react";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { DockerAvailabilityProvider } from "@/contexts/DockerAvailabilityContext";
+import { mockToastWarning } from "../../../../../tests/mocks/sonner";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import type { BrowserPreviewState } from "@orkestrator/protocol/browser-preview";
 import {
@@ -994,9 +996,23 @@ describe("service browser tabs", () => {
       services: [service],
     });
     seedTab(serviceUri());
-    renderTab();
+    const preview = (ready: boolean) => (
+      <DockerAvailabilityProvider available={ready} ready={ready}>
+        <TabHarness isActive />
+      </DockerAvailabilityProvider>
+    );
+    mockToastWarning.mockClear();
+    const view = renderInAppCommandScope(preview(false));
     const start = await screen.findByRole("button", { name: "Start environment" });
     expect(browserPreview.attach).not.toHaveBeenCalled();
+    fireEvent.click(start);
+    expect(mockToastWarning).toHaveBeenCalledWith(
+      "Docker is still being checked",
+      expect.anything(),
+    );
+    expect(invokeMock).not.toHaveBeenCalledWith("start_environment_background", expect.anything());
+
+    view.rerender(preview(true));
     fireEvent.click(start);
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith("start_environment_background", {

@@ -1,3 +1,4 @@
+import { HierarchicalSidebar } from "@/components/sidebar/HierarchicalSidebar";
 import { MODAL_CONTENT_CLASS_NAME } from "@/components/ui/modal-theme";
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { unknownBackendCommandMessage } from "@orkestrator/protocol/unknown-command";
@@ -17,13 +18,20 @@ import { multiReviewStore } from "@/stores/multiReviewStore";
 import type { AppConfig, Environment, PersistedWorkflowRecord } from "@/types";
 import type { DockerAvailability } from "@orkestrator/protocol/docker-availability";
 import { PANE_LAYOUT_VERSION } from "@/types/paneLayout";
-import { mockToastError } from "../../../tests/mocks/sonner";
+import { mockToastError, mockToastWarning } from "../../../tests/mocks/sonner";
+import { DOCKER_PENDING_TITLE } from "@/lib/docker-readiness";
 import {
   useDockerAvailability,
   useDockerAvailabilityReady,
 } from "@/contexts/DockerAvailabilityContext";
 
 import { useCoordinatedRead } from "@/hooks/useCoordinatedRead";
+import { useStartupStatus } from "@/contexts/StartupStatusContext";
+import {
+  clearStartupHandoff,
+  primeStartupHandoff,
+  startupConnectionList,
+} from "@/lib/startup-handoff";
 import { resetReadCoordinatorForTests } from "@/lib/read-coordinator";
 import { installFakeReadCoordinator } from "@/lib/testing/read-coordinator";
 import {
@@ -117,8 +125,29 @@ const mockConfig: AppConfig = {
   repositories: {},
 };
 
+/**
+ * Docker's first answer has reached the shell. Until then an action that
+ * needs Docker refuses with "not yet" (UI-performance item 2002), so tests
+ * that start a container wait for it as a user would.
+ */
+function startupStatus(): string {
+  return screen.getByTestId("app-shell").getAttribute("data-startup-status") ?? "";
+}
+
+/** A full-window overlay of the kind the startup checks used to raise. */
+function fullWindowOverlay(): Element | null {
+  return document.querySelector(".fixed.inset-0");
+}
+
+async function dockerAnswered() {
+  await waitFor(() =>
+    expect(screen.getByTestId("app-shell").getAttribute("data-docker-ready")).toBe("true"),
+  );
+}
+
 // Counts root re-renders: the shell's children are new on every root render.
 let appShellRenders = 0;
+let showSnapshotSidebar = false;
 mock.module("@/components/layout", () => ({
   AppShell: ({ children }: { children: React.ReactNode }) => {
     appShellRenders += 1;
@@ -127,7 +156,9 @@ mock.module("@/components/layout", () => ({
         data-testid="app-shell"
         data-docker-available={String(useDockerAvailability())}
         data-docker-ready={String(useDockerAvailabilityReady())}
+        data-startup-status={useStartupStatus() ?? ""}
       >
+        {showSnapshotSidebar && <HierarchicalSidebar />}
         {children}
       </div>
     );
@@ -273,6 +304,7 @@ mock.module("@/hooks", () => ({
   useEnvironmentLifecycleService: mockUseEnvironmentLifecycleService,
   useEnvironmentActions: () => ({
     startEnvironment: mockStartEnvironment,
+    loadEnvironments: async () => [],
     createEnvironment: mockCreateEnvironment,
     updateEnvironment: mockUpdateEnvironment,
   }),
@@ -1889,8 +1921,9 @@ describe("App Docker availability", () => {
       resetStores({ environments: [], selectedProjectId: null, selectedEnvironmentId: null });
       render(<App />);
 
-      expect(await screen.findByText(`Connecting to ${displayName}...`)).toBeTruthy();
-      expect(screen.queryByText("Checking Docker availability...") === null).toBe(true);
+      // A status in the title bar, not an overlay: the shell stays usable.
+      await waitFor(() => expect(startupStatus()).toBe(`Connecting to ${displayName}…`));
+      expect(fullWindowOverlay()).toBeNull();
     } finally {
       releaseDocker({ available: true, reason: null });
       cleanup();
@@ -1940,21 +1973,17 @@ describe("App Docker availability", () => {
       resetStores({ environments: [], selectedProjectId: null, selectedEnvironmentId: null });
       render(<App />);
 
-      expect(screen.getByText("Connecting to remote machine...")).toBeTruthy();
-      expect(screen.queryByText("Starting Orkestrator...") === null).toBe(true);
-      expect(screen.queryByText("Checking Docker availability...") === null).toBe(true);
+      expect(startupStatus()).toBe("Connecting to remote machine…");
+      expect(fullWindowOverlay()).toBeNull();
       await waitFor(() => expect(mockCheckDocker).toHaveBeenCalledTimes(1));
 
       await act(async () => releaseConnections(connectionList));
 
-      expect(await screen.findByText("Connecting to gateway-host...")).toBeTruthy();
-      expect(screen.queryByText("Connecting to remote machine...") === null).toBe(true);
+      await waitFor(() => expect(startupStatus()).toBe("Connecting to gateway-host…"));
 
       await act(async () => releaseDocker({ available: true, reason: null }));
 
-      await waitFor(() =>
-        expect(screen.queryByText("Connecting to gateway-host...") === null).toBe(true),
-      );
+      await waitFor(() => expect(startupStatus()).toBe(""));
     } finally {
       releaseConnections(connectionList);
       releaseDocker({ available: true, reason: null });
@@ -1964,7 +1993,7 @@ describe("App Docker availability", () => {
     }
   });
 
-  test("keeps a blocking overlay while desktop connections are unresolved", async () => {
+  test("shows a starting status, not an overlay, while desktop connections are unresolved", async () => {
     const originalOrkestrator = window.orkestrator;
     const getMacOsStatus = mock(async () => ({
       supported: true,
@@ -1993,8 +2022,10 @@ describe("App Docker availability", () => {
       resetStores({ environments: [], selectedProjectId: null, selectedEnvironmentId: null });
       render(<App />);
 
-      expect(await screen.findByText("Starting Orkestrator...")).toBeTruthy();
+      expect(startupStatus()).toBe("Starting…");
+      expect(fullWindowOverlay()).toBeNull();
       expect(screen.getByTestId("app-shell")).toBeTruthy();
+      // Nothing that needs the connection runs: no walk, no Docker probe.
       expect(getMacOsStatus).not.toHaveBeenCalled();
       expect(mockCheckDocker).not.toHaveBeenCalled();
       expect(screen.queryByText("macOS file access") === null).toBe(true);
@@ -2069,7 +2100,7 @@ describe("App Docker availability", () => {
     }
   });
 
-  test("ignores a stale permission probe once a newer check has started", async () => {
+  test("allows navigation while a permission probe is pending and ignores it after unmount", async () => {
     const originalOrkestrator = window.orkestrator;
     let releaseFirst: (() => void) | undefined;
     const firstStatus = new Promise<void>((resolve) => {
@@ -2101,10 +2132,17 @@ describe("App Docker availability", () => {
 
     try {
       resetStores({ environments: [], selectedProjectId: null, selectedEnvironmentId: null });
-      render(<App />);
+      const view = render(<App />);
 
-      expect(await screen.findByText("Checking macOS file access...")).toBeTruthy();
-      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+      expect(screen.getByTestId("app-shell")).toBeTruthy();
+      expect(screen.getByTestId("app-shell").getAttribute("data-startup-status")).toBe(
+        "Checking macOS file access…",
+      );
+      expect(screen.queryByRole("heading", { name: "macOS file access" }) === null).toBe(true);
+      await waitFor(() => expect(getMacOsStatus).toHaveBeenCalledTimes(1));
+      expect(mockCheckDocker).not.toHaveBeenCalled();
+      view.unmount();
+      render(<App />);
       await waitFor(() => expect(mockCheckDocker).toHaveBeenCalledTimes(1));
       releaseFirst?.();
       await act(async () => {
@@ -2275,7 +2313,8 @@ describe("App Docker availability", () => {
       render(<App />);
       await waitFor(() => expect(mockCheckDocker).toHaveBeenCalledTimes(1));
       expect(screen.queryByText("Docker is not installed") === null).toBe(true);
-      expect(screen.getByText("Checking Docker availability...")).toBeTruthy();
+      expect(startupStatus()).toBe("Checking Docker…");
+      expect(fullWindowOverlay()).toBeNull();
 
       await deferredConfirmation.releaseNext();
       expect(await screen.findByText("Docker is not installed")).toBeTruthy();
@@ -2387,10 +2426,17 @@ describe("App Docker availability", () => {
       await deferredConfirmation.releaseNext();
       await waitFor(() => expect(mockCheckDocker).toHaveBeenCalledTimes(2));
       expect(screen.queryByText("Docker is not running") === null).toBe(true);
-      expect(screen.queryByText("Checking Docker availability...") === null).toBe(true);
+      expect(startupStatus()).not.toBe("Checking Docker…");
       expect(screen.getByText(/could not check Docker availability/i)).toBeTruthy();
       expect(screen.getByTestId("app-shell").getAttribute("data-docker-ready")).toBe("true");
       expect(screen.getByTestId("app-shell").getAttribute("data-docker-available")).toBe("false");
+
+      act(() => screen.getByTestId("start-env-unknown").click());
+      expect(mockStartEnvironment).not.toHaveBeenCalled();
+      expect(mockToastWarning).toHaveBeenCalledWith(
+        "Could not check Docker availability",
+        expect.objectContaining({ description: expect.stringContaining("Check Docker again") }),
+      );
 
       act(() => screen.getByRole("button", { name: "Check Docker again" }).click());
       await waitFor(() => {
@@ -2700,7 +2746,7 @@ describe("App Docker availability", () => {
     }
   });
 
-  test("delays the confirming startup probe without extending the loading overlay", async () => {
+  test("delays the confirming startup probe without extending the checking status", async () => {
     const deferredConfirmation = deferDockerStartupConfirmation();
     mockCheckDocker.mockImplementation(async () => DOCKER_DAEMON_UNAVAILABLE);
     resetStores({ environments: [], selectedProjectId: null, selectedEnvironmentId: null });
@@ -2708,7 +2754,7 @@ describe("App Docker availability", () => {
     try {
       render(<App />);
       expect(await screen.findByText("Docker is not running")).toBeTruthy();
-      expect(screen.queryByText("Checking Docker availability...") === null).toBe(true);
+      expect(startupStatus()).not.toBe("Checking Docker…");
       expect(mockCheckDocker).toHaveBeenCalledTimes(1);
       expect(deferredConfirmation.confirmationCallbacks).toHaveLength(1);
 
@@ -2738,7 +2784,7 @@ describe("App Docker availability", () => {
       render(<App />);
 
       expect(await screen.findByText("Docker is not running")).toBeTruthy();
-      expect(screen.queryByText("Checking Docker availability...") === null).toBe(true);
+      expect(startupStatus()).not.toBe("Checking Docker…");
       expect(mockCheckDocker).toHaveBeenCalledTimes(1);
       await deferredConfirmation.releaseNext();
 
@@ -2884,7 +2930,7 @@ describe("App startup checks and global events", () => {
 
     await waitFor(() => expect(mockGetAvailableAiCli).toHaveBeenCalledTimes(2));
     expect(screen.queryByText("AI CLI required") === null).toBe(true);
-    expect(screen.queryByText("Checking CLI tools installation...") === null).toBe(true);
+    expect(startupStatus()).not.toBe("Checking CLI tools…");
   });
 
   test("confirms a GitHub CLI miss before showing its warning", async () => {
@@ -3010,9 +3056,7 @@ describe("App startup checks and global events", () => {
     render(<App />);
 
     await waitFor(() => expect(mockGetAvailableAiCli).toHaveBeenCalledTimes(1));
-    await waitFor(() =>
-      expect(screen.queryByText("Checking CLI tools installation...") === null).toBe(true),
-    );
+    await waitFor(() => expect(startupStatus()).not.toBe("Checking CLI tools…"));
     expect(screen.queryByText("AI CLI required") === null).toBe(true);
     expect(screen.queryByText("Claude Code is not logged in") === null).toBe(true);
     expect(screen.queryByRole("button", { name: "Close application" }) === null).toBe(true);
@@ -3080,7 +3124,7 @@ describe("App startup checks and global events", () => {
       });
       expect(mockCheckClaudeCli).toHaveBeenCalledTimes(2);
       expect(screen.queryByText("AI CLI required") === null).toBe(true);
-      expect(screen.queryByText("Checking CLI tools installation...") === null).toBe(true);
+      expect(startupStatus()).not.toBe("Checking CLI tools…");
     } finally {
       logs.restore();
     }
@@ -3103,7 +3147,7 @@ describe("App startup checks and global events", () => {
       expect(screen.queryByText("AI CLI required") === null).toBe(true);
       expect(screen.queryByText("Claude Code is not logged in") === null).toBe(true);
       expect(screen.queryByText("GitHub CLI not found") === null).toBe(true);
-      expect(screen.queryByText("Checking CLI tools installation...") === null).toBe(true);
+      expect(startupStatus()).not.toBe("Checking CLI tools…");
     } finally {
       logs.restore();
     }
@@ -3582,6 +3626,7 @@ describe("App terminal overlay actions", () => {
     });
 
     render(<App />);
+    await dockerAnswered();
 
     act(() => {
       screen.getByTestId("start-env-visible").click();
@@ -3618,6 +3663,7 @@ describe("App terminal overlay actions", () => {
     });
 
     render(<App />);
+    await dockerAnswered();
     expect(await screen.findByText("Docker is not running")).toBeTruthy();
 
     act(() => {
@@ -3650,6 +3696,7 @@ describe("App terminal overlay actions", () => {
     });
 
     render(<App />);
+    await dockerAnswered();
     expect(await screen.findByText("Docker is not running")).toBeTruthy();
     act(() => screen.getByTestId("start-env-local").click());
 
@@ -3671,6 +3718,7 @@ describe("App terminal overlay actions", () => {
     });
 
     render(<App />);
+    await dockerAnswered();
     act(() => screen.getByTestId("start-prompt-env-visible").click());
 
     await waitFor(() => {
@@ -3717,6 +3765,7 @@ describe("App terminal overlay actions", () => {
     });
 
     render(<App />);
+    await dockerAnswered();
     act(() => screen.getByTestId("start-env-visible").click());
 
     await waitFor(() => {
@@ -3775,6 +3824,7 @@ describe("App terminal overlay actions", () => {
     });
 
     render(<App />);
+    await dockerAnswered();
     act(() => screen.getByTestId("start-env-visible").click());
 
     await waitFor(() => {
@@ -3805,6 +3855,7 @@ describe("App terminal overlay actions", () => {
     const logs = captureLogs();
     try {
       render(<App />);
+      await dockerAnswered();
       act(() => screen.getByTestId("start-env-visible").click());
 
       await waitFor(() => {
@@ -3845,6 +3896,7 @@ describe("App terminal overlay actions", () => {
     });
 
     render(<App />);
+    await dockerAnswered();
     act(() => screen.getByTestId("start-env-visible").click());
 
     await waitFor(() => {
@@ -3874,6 +3926,7 @@ describe("App terminal overlay actions", () => {
     const logs = captureLogs();
     try {
       render(<App />);
+      await dockerAnswered();
       act(() => screen.getByTestId("start-env-visible").click());
 
       await waitFor(() => {
@@ -3910,6 +3963,7 @@ describe("App terminal overlay actions", () => {
     });
 
     render(<App />);
+    await dockerAnswered();
 
     act(() => {
       screen.getByTestId("start-env-visible").click();
@@ -3940,6 +3994,7 @@ describe("App terminal overlay actions", () => {
     });
 
     render(<App />);
+    await dockerAnswered();
 
     act(() => {
       screen.getByTestId("start-env-visible").click();
@@ -3974,6 +4029,7 @@ describe("App terminal overlay actions", () => {
     });
 
     render(<App />);
+    await dockerAnswered();
 
     act(() => {
       screen.getByTestId("start-env-visible").click();
@@ -4000,6 +4056,7 @@ describe("App terminal overlay actions", () => {
     });
 
     render(<App />);
+    await dockerAnswered();
 
     act(() => {
       screen.getByTestId("start-env-visible").click();
@@ -4024,6 +4081,7 @@ describe("App terminal overlay actions", () => {
     });
 
     render(<App />);
+    await dockerAnswered();
 
     const logs = captureLogs();
     try {
@@ -4050,6 +4108,7 @@ describe("App terminal overlay actions", () => {
     });
 
     render(<App />);
+    await dockerAnswered();
     act(() => screen.getByTestId("create-script-env-visible").click());
 
     await waitFor(() => {
@@ -4084,6 +4143,7 @@ describe("App terminal overlay actions", () => {
     });
 
     render(<App />);
+    await dockerAnswered();
     act(() => screen.getByTestId("create-script-env-visible").click());
 
     await waitFor(() => {
@@ -4321,5 +4381,310 @@ describe("App transport activation", () => {
       cleanup();
       bannerClock.restore();
     }
+  });
+});
+
+describe("App startup surface (UI-performance 2002)", () => {
+  const originalOrkestrator = window.orkestrator;
+  const localList = {
+    activeConnectionId: "local",
+    localAvailable: true,
+    connections: [
+      {
+        id: "local",
+        name: "Local",
+        address: "local",
+        kind: "local" as const,
+        active: true,
+        requiresToken: false,
+      },
+    ],
+  };
+
+  function desktopApi(overrides: Record<string, unknown> = {}) {
+    return {
+      listen: () => () => undefined,
+      connections: { list: async () => localList },
+      window: {
+        startDragging: async () => undefined,
+        setZoomFactor: async () => false,
+      },
+      ...overrides,
+    } as unknown as NonNullable<Window["orkestrator"]>;
+  }
+
+  beforeEach(() => {
+    cleanup();
+    resetAppMocks();
+    mockToastWarning.mockClear();
+    clearStartupHandoff();
+  });
+
+  afterEach(() => {
+    cleanup();
+    clearStartupHandoff();
+    window.orkestrator = originalOrkestrator;
+  });
+
+  test("with Docker's answer pending, the first frame is the shell with a title-bar status", async () => {
+    let releaseDocker!: (value: DockerAvailability) => void;
+    mockCheckDocker.mockImplementation(
+      () => new Promise<DockerAvailability>((resolve) => (releaseDocker = resolve)),
+    );
+    resetStores({ environments: [], selectedProjectId: null, selectedEnvironmentId: null });
+
+    render(<App />);
+
+    // The first frame: no full-window overlay, the shell rendered and the check named.
+    expect(fullWindowOverlay()).toBeNull();
+    expect(screen.getByTestId("app-shell")).toBeTruthy();
+    expect(startupStatus()).toBe("Checking Docker…");
+    expect(screen.getByTestId("app-shell").getAttribute("data-docker-ready")).toBe("false");
+
+    await waitFor(() => expect(mockCheckDocker).toHaveBeenCalledTimes(1));
+    await act(async () => releaseDocker(DOCKER_AVAILABLE));
+    await waitFor(() => expect(startupStatus()).toBe(""));
+    expect(fullWindowOverlay()).toBeNull();
+  });
+
+  test("the environment sync still follows Docker's answer, once", async () => {
+    const calls: string[] = [];
+    let releaseDocker!: (value: DockerAvailability) => void;
+    mockCheckDocker.mockImplementation(() => {
+      calls.push("check-docker");
+      return new Promise<DockerAvailability>((resolve) => (releaseDocker = resolve));
+    });
+    mockSyncAllEnvironmentsWithDocker.mockImplementation(async () => {
+      calls.push("sync");
+      return [];
+    });
+    resetStores({ environments: [], selectedProjectId: null, selectedEnvironmentId: null });
+
+    render(<App />);
+    await waitFor(() => expect(calls).toEqual(["check-docker"]));
+    await act(async () => releaseDocker(DOCKER_AVAILABLE));
+    await waitFor(() => expect(calls).toEqual(["check-docker", "sync"]));
+  });
+
+  test("a container start before Docker answers is refused with a not-yet message", async () => {
+    let releaseDocker!: (value: DockerAvailability) => void;
+    mockCheckDocker.mockImplementation(
+      () => new Promise<DockerAvailability>((resolve) => (releaseDocker = resolve)),
+    );
+    resetStores({
+      environments: [makeEnvironment("env-visible", "project-1")],
+      selectedProjectId: "project-1",
+      selectedEnvironmentId: "env-visible",
+    });
+
+    render(<App />);
+    await waitFor(() => expect(mockCheckDocker).toHaveBeenCalledTimes(1));
+    act(() => {
+      screen.getByTestId("start-env-visible").click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mockStartEnvironment).not.toHaveBeenCalled();
+    expect(mockToastWarning).toHaveBeenCalledWith(DOCKER_PENDING_TITLE, expect.anything());
+
+    // Once Docker has answered, the same action starts the container.
+    await act(async () => releaseDocker(DOCKER_AVAILABLE));
+    await dockerAnswered();
+    act(() => {
+      screen.getByTestId("start-env-visible").click();
+    });
+    await waitFor(() => expect(mockStartEnvironment).toHaveBeenCalledTimes(1));
+  });
+
+  test("main's granted macOS result stands in for the renderer's walk", async () => {
+    const calls: string[] = [];
+    const getMacOsStatus = mock(async () => {
+      calls.push("walk");
+      return { supported: true, missing: [] };
+    });
+    mockCheckDocker.mockImplementation(async () => {
+      calls.push("check-docker");
+      return DOCKER_AVAILABLE;
+    });
+    window.orkestrator = desktopApi({
+      permissions: {
+        getMacOsStatus,
+        getMacOsHandoff: async () => ({ supported: true, missing: [] }),
+        openMacOsSettings: async () => undefined,
+      },
+    });
+    await primeStartupHandoff();
+    resetStores({ environments: [], selectedProjectId: null, selectedEnvironmentId: null });
+
+    render(<App />);
+
+    // The first frame already knows the connection and the permissions.
+    expect(fullWindowOverlay()).toBeNull();
+    expect(screen.queryByText("Checking macOS file access...") === null).toBe(true);
+    expect(startupStatus()).toBe("Checking Docker…");
+    await waitFor(() => expect(calls).toEqual(["check-docker"]));
+    expect(getMacOsStatus).not.toHaveBeenCalled();
+    // The launch answer served this mount only.
+    expect(startupConnectionList()).toBeNull();
+  });
+
+  test("without a hand-off the renderer walks before Docker, and Check again walks again", async () => {
+    const getMacOsStatus = mock()
+      .mockImplementationOnce(async () => ({
+        supported: true,
+        missing: [
+          {
+            id: "documents" as const,
+            label: "Documents folder",
+            settingsPane: "files-and-folders" as const,
+            required: true,
+          },
+        ],
+      }))
+      .mockImplementationOnce(async () => ({ supported: true, missing: [] }));
+    window.orkestrator = desktopApi({
+      permissions: {
+        getMacOsStatus,
+        getMacOsHandoff: async () => null,
+        openMacOsSettings: async () => undefined,
+      },
+    });
+    await primeStartupHandoff();
+    resetStores({ environments: [], selectedProjectId: null, selectedEnvironmentId: null });
+
+    render(<App />);
+
+    expect(await screen.findByRole("heading", { name: "macOS file access" })).toBeTruthy();
+    expect(mockCheckDocker).not.toHaveBeenCalled();
+    act(() => {
+      screen.getByRole("button", { name: "Check again" }).click();
+    });
+    await waitFor(() => expect(getMacOsStatus).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mockCheckDocker).toHaveBeenCalledTimes(1));
+  });
+
+  test("reveals a snapshot project in the sidebar before a remote connection answers", async () => {
+    const list = {
+      ...localList,
+      activeConnectionId: "remote",
+      connections: [
+        {
+          id: "remote",
+          name: "gateway-host",
+          address: "https://gateway.example",
+          kind: "remote" as const,
+          active: true,
+          requiresToken: false,
+        },
+      ],
+    };
+    const connection = Promise.withResolvers<typeof list>();
+    const getMacOsStatus = mock(async () => ({ supported: true, missing: [] }));
+    mockCheckDocker.mockImplementation(() => new Promise<DockerAvailability>(() => undefined));
+    window.orkestrator = desktopApi({
+      connections: { list: () => connection.promise },
+      permissions: { getMacOsStatus },
+    });
+    const priming = primeStartupHandoff();
+    resetStores({ environments: [], selectedProjectId: null, selectedEnvironmentId: null });
+    const projects = appCommandStore(projectStore);
+    const { hasLoaded } = projects.getState();
+    projects.setState({
+      projects: [
+        {
+          id: "startup-snapshot",
+          name: "Snapshot project",
+          gitUrl: "https://example.test/snapshot.git",
+          localPath: null,
+          addedAt: "2026-12-08T00:00:00.000Z",
+          order: 0,
+        },
+      ],
+      hasLoaded: true,
+    });
+    showSnapshotSidebar = true;
+    try {
+      render(<App />);
+      expect(startupStatus()).toBe("Starting…");
+      const sidebarProject = screen.getByRole("button", { name: "Snapshot project" });
+      fireEvent.click(sidebarProject);
+      expect(appCommandStore(uiStore).getState().selectedProjectId).toBe("startup-snapshot");
+      expect(mockCheckDocker).not.toHaveBeenCalled();
+      expect(getMacOsStatus).not.toHaveBeenCalled();
+
+      await act(async () => connection.resolve(list));
+      await priming;
+      expect(startupStatus()).toBe("Connecting to gateway-host…");
+      expect(getMacOsStatus).not.toHaveBeenCalled();
+    } finally {
+      connection.resolve(list);
+      cleanup();
+      showSnapshotSidebar = false;
+      projects.setState({ hasLoaded });
+    }
+  });
+
+  test("keeps the primed remote connection when its live refresh fails", async () => {
+    const remote = {
+      ...localList,
+      activeConnectionId: "remote-1",
+      connections: [
+        {
+          id: "remote-1",
+          name: "gateway-host",
+          address: "https://gateway.example",
+          kind: "remote" as const,
+          active: true,
+          requiresToken: false,
+        },
+      ],
+    };
+    const refresh = Promise.withResolvers<typeof remote>();
+    const list = mock()
+      .mockResolvedValueOnce(remote)
+      .mockImplementation(() => refresh.promise);
+    const getMacOsStatus = mock(async () => ({ supported: true, missing: [] }));
+    mockCheckDocker.mockImplementation(() => new Promise<DockerAvailability>(() => undefined));
+    window.orkestrator = desktopApi({
+      connections: { list },
+      permissions: { getMacOsStatus },
+    });
+    await primeStartupHandoff();
+    resetStores({ environments: [], selectedProjectId: null, selectedEnvironmentId: null });
+    render(<App />);
+    await act(async () => refresh.reject(new Error("connection catalogue unavailable")));
+    expect(startupStatus()).toBe("Connecting to gateway-host…");
+    expect(getMacOsStatus).not.toHaveBeenCalled();
+  });
+
+  test("a remote window connects behind a title-bar status, not an overlay", async () => {
+    mockCheckDocker.mockImplementation(() => new Promise<DockerAvailability>(() => undefined));
+    window.orkestrator = desktopApi({
+      connections: {
+        list: async () => ({
+          activeConnectionId: "remote-1",
+          localAvailable: true,
+          connections: [
+            {
+              id: "remote-1",
+              name: "gateway-host",
+              address: "https://gateway.example",
+              kind: "remote",
+              active: true,
+              requiresToken: false,
+            },
+          ],
+        }),
+      },
+    });
+    await primeStartupHandoff();
+    resetStores({ environments: [], selectedProjectId: null, selectedEnvironmentId: null });
+
+    render(<App />);
+
+    expect(fullWindowOverlay()).toBeNull();
+    expect(screen.getByTestId("app-shell")).toBeTruthy();
+    expect(startupStatus()).toBe("Connecting to gateway-host…");
   });
 });

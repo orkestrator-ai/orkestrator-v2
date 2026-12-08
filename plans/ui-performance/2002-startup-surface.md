@@ -84,7 +84,7 @@ blocks the window only when the user has a decision to make.
 
 - [x] On a profile whose Docker answer is delayed, the sidebar is clickable at the first React frame, recorded before and after.
 - [x] The launch images are in the pull request.
-- [ ] `mise run test:agent:electron` passes.
+- [ ] `mise run test:agent:electron` passes. Not met: 75 passed and 4 failed on 2026-12-08; see Notes for each failure.
 
 ## Validation
 
@@ -213,6 +213,29 @@ window for the full 20 s; the after build showed the usable sidebar with
 browser client's desktop API, so it shows the panel, not a real macOS prompt.
 At the phone width the real UI leaves a thin strip of the drawer that the
 frame does not draw; cosmetic only.
+
+**Electron suite.** `mise run test:agent:electron` (one worker, this Mac,
+shared host): 75 passed, 4 failed, 11 skipped, 6 did not run, 10.6 min. The
+two startup specs this item edits (`startup-handoff-electron.spec.ts`,
+`startup-recovery-electron.spec.ts`) passed, 7 of 7, also on their own. The
+four failures, each rerun alone:
+
+- `local-gateway-transport-electron.spec.ts`: the precondition
+  `apps/backend/dist/main.js is missing`. After building the backend and web,
+  3 of 3 passed.
+- `terminal-input-resume-electron.spec.ts`: the stand-in startup dialog's
+  dismiss click waited 60 s; passed alone. Recorded as a recurrence of flake
+  [1320](../../docs/tests/flaky-tests/electron-and-desktop/1320-terminal-resume-environment-entry-startup.md),
+  with the hypothesis that a real startup modal hid the button and that this
+  item can move the spec's steps earlier against that modal.
+- `service-preview-electron.spec.ts` "keeps HMR updates": `HMR v2 not
+  applied in place`, failed alone too. Open case
+  [1303](../../docs/tests/flaky-tests/previews-annotations-and-gateway/1303-vite-hmr-preview-fails-alone.md),
+  which fails on `main` as well; recurrence recorded.
+- `relayed-events-electron.spec.ts:132`: fails alone on this branch and on a
+  clean `origin/main` worktree (`c9a58b95e`). The leaf's second terminal
+  output never arrives (line 543); the cleanup's `ENOTEMPTY` hides that
+  error. A Kanban ticket tracks it.
 
 **Not done here.** The real macOS file-access prompt path with a permission
 missing, and launch on the real install (see below). Remote windows were

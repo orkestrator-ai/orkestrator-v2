@@ -601,3 +601,40 @@ returned `open`.
   attribution. The changed code records stage activity and does not alter
   the Git subprocess or its configuration. The daemon rejection's cause
   remains unconfirmed.
+
+## Flaky sweep — 2026-12-08 (stays open; diagnostic added)
+
+- **Base:** `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; beelink, Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5.
+- **Finding:** every recorded failure of
+  `project-home status auto-starts and preserves the configured daemon` took
+  11.3–11.9 s. `ProjectGitService.status` reads with
+  `runGitWithFsmonitorFallback` under a 10 s deadline. When that read times
+  out, `retryGitWithoutFsmonitorOnTimeout` reads again with fsmonitor off, which
+  starts no daemon. `status()` then answers normally, and the following
+  `git fsmonitor--daemon status` rejects. That matches the recorded
+  signature: the rejection comes after the service status returned, and it
+  is not Bun's deadline. When the first read runs out of time, the
+  `git fsmonitor--daemon start` it spawned can be killed with the read's
+  process group before the daemon detaches.
+- **Not reproduced on Linux:** the daemon starts well inside the deadline
+  here. Fresh processes of the single test under
+  `mise run test:contention -- --burners 8` passed 6 of 6 (22–26 s each,
+  including startup), and under `--burners 24` passed 4 of 4 (68–73 s each).
+  All recurrences were on the macOS hosts (`/var/folders/…` evidence paths).
+  There the daemon registers an FSEvents stream, and the same host's
+  `fseventsd` was saturated in [5061](5061-real-git-owner-saturated-fseventsd.md),
+  [6613](6613-worktree-watcher-real-control-delivery-deadline.md) and
+  [9821](9821-worktree-watcher-real-in-process-watch-saturated-fseventsd.md).
+- **Change:** the test now records any `git` read that ran out of its
+  deadline, and asserts that list is empty before checking the daemon, with
+  the message "a status read timed out, so its fallback ran with fsmonitor
+  off". With a 1 ms deadline forced on the first status read (temporarily),
+  it fails with
+  `status --porcelain=v2 --branch --untracked-files=normal (timeout 10000 ms)`
+  instead of a bare rejection. The temporary change was removed. Nothing was
+  loosened, and the complete owner passed alone (25 pass).
+- **Needed:** on the next macOS recurrence, read that message. If it names a
+  timed-out read, the cause is the daemon's startup against the 10 s status
+  deadline. The fix is then a product decision: start the daemon outside the
+  status read, or give its first start its own budget. If the list is empty,
+  the daemon started and died, and its own log is the next thing to capture.

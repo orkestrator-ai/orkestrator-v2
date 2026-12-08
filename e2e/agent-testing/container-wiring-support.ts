@@ -119,6 +119,32 @@ export async function fixtureEnvironment(name: string): Promise<Environment> {
 }
 
 /**
+ * Waits until the environment's container lifecycle record holds no
+ * operation. A rebuild's recovery copy and its re-enabled button appear before
+ * the operation has finished, and while it runs the backend refuses another
+ * one ("Another container operation is running"): a spec that starts a
+ * container operation, or needs a quiet environment for its own, waits here
+ * (flake cases 0506 and 0953).
+ */
+export async function waitForContainerOperationToSettle(
+  environmentId: string,
+  timeoutMs: number,
+): Promise<void> {
+  await expect
+    .poll(
+      async () =>
+        (
+          await invoke<{ operation: { kind: string; status: string } | null }>(
+            "get_container_lifecycle_snapshot",
+            { environmentId },
+          )
+        ).operation,
+      { timeout: timeoutMs, intervals: [500, 1_000, 2_000] },
+    )
+    .toBeNull();
+}
+
+/**
  * Runs a shell script in the container's workspace, as the container user
  * unless `user` says otherwise. `input` is written to the script's stdin.
  */

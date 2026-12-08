@@ -8,7 +8,7 @@
  * These tests cover the host-side resolution and the in-container write that
  * closes that gap.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import {
@@ -50,6 +50,16 @@ async function withTempDirAsync<T>(fn: (dir: string) => Promise<T>): Promise<T> 
   }
 }
 
+// `bash -lc` is a login shell: it sources `~/.bash_profile` (or `~/.profile`).
+// With the caller's HOME that runs the developer's own profile, unbounded and
+// unobserved, while `spawnSync` blocks the worker; a profile that stalls left
+// the whole file silent until the aggregate watchdog (flake case 0163). The
+// command under test runs in a container, so its profile is not what is tested.
+const LOGIN_HOME = mkdtempSync(join(tmpdir(), "orkestrator-claude-cred-home-"));
+afterAll(() => rmSync(LOGIN_HOME, { recursive: true, force: true }));
+// A stuck child fails its own test here instead of stalling the worker.
+const LOGIN_SHELL_DEADLINE_MS = 30_000;
+
 function runSync(
   credentialFile: string,
   stdin: string,
@@ -58,7 +68,13 @@ function runSync(
   const result = spawnSync(
     "bash",
     ["-lc", buildSyncContainerClaudeCredentialCommand(credentialFile)],
-    { input: stdin, encoding: "utf8", env: { ...process.env, ...env } },
+    {
+      input: stdin,
+      encoding: "utf8",
+      env: { ...process.env, HOME: LOGIN_HOME, ...env },
+      timeout: LOGIN_SHELL_DEADLINE_MS,
+      killSignal: "SIGKILL",
+    },
   );
   return { stdout: result.stdout, stderr: result.stderr, status: result.status };
 }

@@ -300,7 +300,7 @@ test("the footer follows the turn's status and the cards it is waiting on", asyn
   await set({ phase: "running", startedAt: Date.now(), activity: { thinkingTokens: 1200 } });
   await expect(page.getByText("~1.2k", { exact: false })).toBeVisible();
   await set({ phase: "cancelling" });
-  await expect(page.getByText("Stopping…")).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Stopping…" })).toBeVisible();
   await set({ phase: "recovering" });
   await expect(page.getByText("Reconnecting to Codex…")).toBeVisible();
   await set({ phase: "idle" });
@@ -340,7 +340,7 @@ test("a hidden tab keeps its work and shows it on return", async ({ page }) => {
 
   await page.getByRole("button", { name: "Return to transcript" }).click();
   await expect(row(page, "row-99")).toContainText("written while hidden");
-  await expect(page.getByText("Stopping…")).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Stopping…" })).toBeVisible();
   await page.evaluate(() => window.transcriptListFixture!.setTurn({ phase: "idle" }));
   await expectNoNestedUpdates(page);
 });

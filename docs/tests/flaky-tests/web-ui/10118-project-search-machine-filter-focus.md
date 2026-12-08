@@ -15,3 +15,12 @@
 The cause is unconfirmed. The assertion failed after the ArrowDown sequence,
 with the expected item present. A recurrence can use the trace to check
 which element received each key and whether menu focus moved between keys.
+
+## Recurrence (2026-12-07, action acknowledgement review)
+
+- **Branch and base.** `acknowledge-actions-8cf7b9640468-r1` at base `8c206a56f3e1489958ed343f6a007d7662edd3c0`. The recurrence check against `origin/main` returned `open`.
+- **Aggregate command.** `ORKESTRATOR_REVIEW_VALIDATION=1 mise run test:logged -- --name address-findings-browser -- mise run test:browser`. The component suite ran with six workers and reported 2,071 passed, 166 skipped, two failed (both Data Saving Gateway), and this one flaky case.
+- **Failure.** Mobile Chromium took 32.5 s. After the filter opened and the test pressed ArrowDown, the visible `mbp3` menu item stayed inactive at the 30 s focus assertion. The automatic retry passed in 2.5 s.
+- **First isolated run.** `ORKESTRATOR_REVIEW_VALIDATION=1 mise run test:logged -- --name address-findings-project-search --show-output -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=1 --retries=0 --output output/agent-testing/address-findings-ced82d331/project-search e2e/ProjectSearchMachines.spec.ts`. Twenty cases passed. Both Chromium projects failed the same focus assertion in 31.0 s each.
+- **Second isolated run.** The same command with `--output output/agent-testing/address-findings-ced82d331/project-search-second` again passed 20 cases and reproduced the focus assertion failure in both Chromium projects.
+- **Evidence.** The observing worktree retains the isolated traces in `output/agent-testing/address-findings-ced82d331/project-search/`. The focus failure also occurred with one worker, so aggregate concurrency alone does not explain it. The project-search spec and filter implementation were outside this branch's diff.

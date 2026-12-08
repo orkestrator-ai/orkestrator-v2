@@ -36,7 +36,9 @@ import {
   DEFAULT_NATIVE_AGENT_LIVE_WINDOW,
   NATIVE_AGENT_LIVE_UPDATE_VERSION,
   nativeAgentCapabilities,
+  withResolvedNativeComposerModel,
 } from "@orkestrator/protocol/native-agent";
+import { UnconfirmedComposerControlsError } from "@/lib/native-composer-controls";
 import { getNativeAgentLiveUpdate } from "@/lib/backend";
 import { backendForScope } from "@/lib/backend/scope-backend";
 import type { PromptQueueEditFinish } from "@/lib/prompt-queue-edit";
@@ -3155,16 +3157,69 @@ export function useNativeAgentSession<TMessage = unknown>({
   }, [scope, applyMutationProjection, beginProjectionMutation, identity]);
 
   const updateControls = useCallback(
-    async (update: NativeAgentControlUpdate) => {
+    async (update: NativeAgentControlUpdate, expectedModelId?: string) => {
+      if (expectedModelId !== undefined) {
+        const composer = projectionRef.current?.composer;
+        const currentModel = withResolvedNativeComposerModel(
+          composer?.models ?? [],
+          composer?.selectedModelId,
+          platform,
+        ).selectedModel;
+        if (currentModel?.id !== expectedModelId) {
+          throw new Error("The model selection changed. Choose a reasoning level again.");
+        }
+      }
       const operationEpoch = beginProjectionMutation();
       const next = await backendForScope(scope).updateNativeAgentControls<TMessage>({
         ...identity,
         update,
       });
-      if (operationEpoch === projectionOperationEpochRef.current) applyMutationProjection(next);
-      return next;
+      const current = operationEpoch === projectionOperationEpochRef.current;
+      if (current && next?.composer) {
+        // A poll that began during the write can still be holding the old settings.
+        refreshSequenceRef.current += 1;
+        return applyMutationProjection(next);
+      }
+      if (current && !next) {
+        applyMutationProjection(null);
+        throw new UnconfirmedComposerControlsError();
+      }
+
+      // A newer mutation can fence out the full reply even though the settings
+      // write succeeded. Read fresh state before releasing any waiting send.
+      const reconciliationEpoch = beginProjectionMutation();
+      const state = await backendForScope(scope)
+        .getNativeAgentSessionStateUpdate({
+          ...identity,
+          viewVersion: 1,
+          forceSnapshot: true,
+          freshSource: true,
+        })
+        .catch(() => null);
+      if (reconciliationEpoch === projectionOperationEpochRef.current) {
+        if (
+          state?.status === "snapshot" &&
+          state.value.composer &&
+          state.value.identity.providerSessionId === (next?.sessionId ?? "")
+        ) {
+          const confirmed = applyProgressiveState(state.value, state.token);
+          if (confirmed) return confirmed;
+        }
+        markSessionStateAvailability("unavailable");
+        setSessionStateRefreshing(false);
+      }
+      throw new UnconfirmedComposerControlsError();
     },
-    [scope, applyMutationProjection, beginProjectionMutation, identity],
+    [
+      scope,
+      applyMutationProjection,
+      applyProgressiveState,
+      beginProjectionMutation,
+      identity,
+      markSessionStateAvailability,
+      platform,
+      setSessionStateRefreshing,
+    ],
   );
 
   useEffect(() => {
@@ -3190,7 +3245,9 @@ export function useNativeAgentSession<TMessage = unknown>({
         interactionId,
         resolution,
       });
-      await refresh();
+      // The backend has answered, so the card is released now (FB-10f). The
+      // refresh that drops it runs behind; it settles its own failures.
+      void refresh();
       return outcome;
     },
     [scope, identity, refresh],
@@ -3226,7 +3283,7 @@ export function useNativeAgentSession<TMessage = unknown>({
         ...choice,
       });
       if (ruleSaveWarning) toast.warning(ruleSaveWarning);
-      await refresh();
+      void refresh();
       return outcome;
     },
     [scope, identity, refresh],

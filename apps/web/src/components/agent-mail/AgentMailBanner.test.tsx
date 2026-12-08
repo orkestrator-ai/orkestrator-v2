@@ -266,6 +266,34 @@ describe("AgentMailBanner", () => {
     ]);
   });
 
+  test.each([
+    ["Deliver now", "stored", "deliverAgentMailNow"],
+    ["Retry", "inject_failed", "retryAgentMailInject"],
+    ["Discard", "pending-inject", "discardAgentMailInject"],
+  ] as const)(
+    "%s pressed twice quickly sends one request and is busy until it settles",
+    async (name, placement, method) => {
+      install(placement, { policy: placement === "stored" ? "off" : "idle" });
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const request = spyOn(backend, method).mockImplementation((async () => {
+        await held;
+        return { ...message("injected"), body: "hello" };
+      }) as never);
+      renderInAppCommandScope(<AgentMailBanner environmentId="env-1" tabId="tab-1" />);
+      const button = screen.getByRole("button", { name }) as HTMLButtonElement;
+      fireEvent.click(button);
+      fireEvent.click(button);
+      expect(request).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(button.disabled).toBe(true));
+      release();
+      await waitFor(() => expect(button.disabled).toBe(false));
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
+
   test("continues after a refusal and refreshes partial success while showing the refused item", async () => {
     install("stored");
     const snapshot = appCommandStore(agentMailStore).getState().mailboxes.get(mailboxId)!;

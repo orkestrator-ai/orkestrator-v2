@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Fragment, useRef, type ReactNode, type RefObject } from "react";
 import { ExternalLink, FileText, Hammer, Info, StickyNote, Ticket } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -9,16 +9,14 @@ import type { BuildPipelineSource } from "@orkestrator/protocol/build-pipeline";
 import { pipelineFollowUps } from "@orkestrator/protocol/build-pipeline-notes";
 import { Button } from "@/components/ui/button";
 import { openInBrowser } from "@/lib/backend";
-import {
-  hydrateBuildPipeline,
-  isBuildPipelineDetailOmitted,
-} from "@/lib/build-pipeline-persistence";
+import { isBuildPipelineDetailOmitted } from "@/lib/build-pipeline-persistence";
 import { openTicketOnScopeBoard } from "@/lib/open-ticket-on-board";
 import { cn } from "@/lib/utils";
 import { useBuildPipelineStore } from "@/stores/buildPipelineStore";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { getAllLeaves, paneLayoutStore, usePaneLayoutStore } from "@/stores/paneLayoutStore";
 import type { KeyInformationTabData } from "@/types/paneLayout";
+import { PipelineDetailStatus } from "./PipelineDetailStatus";
 import { keyInformationUpdatedLine } from "./key-information-format";
 import {
   useKeepActiveEntryInView,
@@ -115,12 +113,6 @@ export function PipelineKeyInformationTab({ data }: { data: KeyInformationTabDat
   const subject = notes ? "notes" : "key information";
   const Icon = notes ? StickyNote : FileText;
   const scrollRef = useRef<HTMLDivElement>(null);
-  const [attempt, setAttempt] = useState(0);
-  const [hydration, setHydration] = useState<{
-    pipelineId: string;
-    attempt: number;
-    status: "missing" | "error";
-  } | null>(null);
   const buildTab = usePaneLayoutStore((state) => {
     const root = state.environments.get(data.environmentId)?.root;
     if (!root) return undefined;
@@ -135,46 +127,13 @@ export function PipelineKeyInformationTab({ data }: { data: KeyInformationTabDat
     return undefined;
   });
 
-  // As in the build tab: the store is a cache of a backend-owned record, so a
-  // tab restored before the project's pipelines loaded fetches its own, and a
-  // list row stored without its detail (no key information) is read whole.
-  const detailOmitted = isBuildPipelineDetailOmitted(pipeline);
-  useEffect(() => {
-    if (pipeline && !detailOmitted) return;
-    let cancelled = false;
-    void hydrateBuildPipeline(data.pipelineId, undefined, undefined, scope).then(
-      () => {
-        if (!cancelled) setHydration({ pipelineId: data.pipelineId, attempt, status: "missing" });
-      },
-      () => {
-        if (!cancelled) setHydration({ pipelineId: data.pipelineId, attempt, status: "error" });
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [data.pipelineId, detailOmitted, pipeline, attempt, scope]);
-
-  if (!pipeline) {
-    const status =
-      hydration?.pipelineId === data.pipelineId && hydration.attempt === attempt
-        ? hydration.status
-        : "loading";
+  if (!pipeline || isBuildPipelineDetailOmitted(pipeline)) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-sm text-muted-foreground">
-        <p role={status === "error" ? "alert" : "status"}>
-          {status === "error"
-            ? `Could not load ${subject}.`
-            : status === "missing"
-              ? "This pipeline is no longer available."
-              : `Loading ${subject}…`}
-        </p>
-        {status === "error" ? (
-          <Button variant="outline" size="sm" onClick={() => setAttempt((value) => value + 1)}>
-            Retry
-          </Button>
-        ) : null}
-      </div>
+      <PipelineDetailStatus
+        pipelineId={data.pipelineId}
+        revision={pipeline?.backendRevision}
+        subject={subject}
+      />
     );
   }
 

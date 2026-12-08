@@ -7,6 +7,7 @@ import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout";
 import {
   MULTI_REVIEW_ADDRESS_FINDINGS_TAB_TITLE,
+  omitMultiReviewListDetail,
   type MultiReviewModelSelection,
   type MultiReviewStepKind,
   type MultiReviewStepTranscript,
@@ -1002,6 +1003,30 @@ describe("MultiReviewTab backend snapshot viewer", () => {
     expect(screen.getByTestId("multi-review-findings-count").textContent).toBe(
       "0 · from 0 reviewers",
     );
+  });
+
+  test("reads detail when a newer list summary replaces the shown workflow", async () => {
+    const workflow = { ...reviewingWorkflow(), backendRevision: 30 };
+    const newer = { ...workflow, backendRevision: 31 };
+    const store = appCommandStore(multiReviewStore);
+    store.getState().replaceWorkflow(workflow);
+    const hydrateWorkflow = mock(async () => store.getState().workflows.get(workflow.id) ?? null);
+    renderInAppCommandScope(
+      <MultiReviewTab
+        data={{ environmentId: "env-1", workflowId: workflow.id, isLocal: true }}
+        isActive
+        hydrateWorkflow={hydrateWorkflow}
+      />,
+    );
+    await waitFor(() => expect(hydrateWorkflow).toHaveBeenCalledTimes(1));
+    hydrateWorkflow.mockImplementationOnce(async () => {
+      store.getState().replaceWorkflow(newer);
+      return newer;
+    });
+    const summary = { ...omitMultiReviewListDetail(newer), detailOmitted: true };
+    act(() => store.getState().replaceWorkflow(summary));
+    await waitFor(() => expect(hydrateWorkflow).toHaveBeenCalledTimes(2));
+    expect(store.getState().workflows.get(workflow.id)).toEqual(newer);
   });
 
   test("freezes the clock while inactive, reanchors on activation, and clears its timer", async () => {

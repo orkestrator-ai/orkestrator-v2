@@ -15,7 +15,12 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { CommandContext } from "../src/core/commands/context";
-import { pruneFileTreeToExpanded, type FileTreeNode } from "../src/core/commands/files";
+import {
+  CONTAINER_FILE_TREE_LISTER,
+  parseContainerFileSubtree,
+  pruneFileTreeToExpanded,
+  type FileTreeNode,
+} from "../src/core/commands/files";
 import { createCommandRegistry } from "../src/core/commands/registry";
 import { BackendRuntime } from "../src/core/backend-runtime";
 
@@ -195,6 +200,49 @@ describe("get_local_file_tree with expandedPaths", () => {
     expect(shown.value?.find((node) => node.path === "src")?.children).toHaveLength(4);
   });
 });
+
+test.each(["local", "container lister"])(
+  "%s expansion returns only one directory level",
+  async (target) => {
+    const root = await workspace();
+    const context = createContext();
+    const commands = createCommandRegistry();
+    const expand = async (directory: string) => {
+      if (target === "local") {
+        return commands.get("get_local_file_subtree")!(
+          { worktreePath: root, directory, directChildren: true },
+          context,
+        );
+      }
+      const process = Bun.spawn([
+        "node",
+        "-e",
+        CONTAINER_FILE_TREE_LISTER,
+        "--",
+        root,
+        "100",
+        directory,
+        "[]",
+        "direct",
+      ]);
+      const listing = await new Response(process.stdout).text();
+      expect(await process.exited).toBe(0);
+      return parseContainerFileSubtree(listing, directory);
+    };
+    expect(await expand("src")).toEqual({
+      children: [
+        unloaded("app", "src/app"),
+        unloaded("lib", "src/lib"),
+        file("index.ts", "src/index.ts"),
+      ],
+      truncated: false,
+    });
+    expect(await expand("src/lib")).toEqual({
+      children: [unloaded("deep", "src/lib/deep"), file("util.ts", "src/lib/util.ts")],
+      truncated: false,
+    });
+  },
+);
 
 describe("expandedPaths contract", () => {
   test("is an optional, bounded string list on both tree reads", () => {

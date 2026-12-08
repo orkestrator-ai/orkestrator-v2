@@ -46,6 +46,7 @@ import { SegmentedSelector } from "@/components/ui/segmented-selector";
 import { TicketKindBadge, ticketSectionEntries } from "@/components/tickets/TicketSectionsGrid";
 import { TicketActionBar } from "./ticket-view/TicketActionBar";
 import { TicketDocument, type TicketDocumentSection } from "./ticket-view/TicketDocument";
+import { PipelineDetailStatus } from "@/components/build-pipeline/PipelineDetailStatus";
 import { TicketNotesTab } from "./ticket-view/TicketNotesTab";
 import { TicketTimesLine } from "./ticket-view/TicketTimesLine";
 import {
@@ -67,10 +68,7 @@ import type { KanbanTask, KanbanStatus } from "@/stores/kanbanStore";
 import { kanbanStore, useKanbanStore } from "@/stores/kanbanStore";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { useBuildPipelineStore } from "@/stores/buildPipelineStore";
-import {
-  hydrateBuildPipeline,
-  isBuildPipelineDetailOmitted,
-} from "@/lib/build-pipeline-persistence";
+import { isBuildPipelineDetailOmitted } from "@/lib/build-pipeline-persistence";
 import { useLocalEnvironmentAvailable } from "@/hooks/useLocalEnvironmentAvailable";
 import { useBuildPipeline } from "@/hooks/useBuildPipeline";
 import { startKanbanBuildInBackground } from "./kanban-build-start";
@@ -260,13 +258,6 @@ export function KanbanTaskDialog({
   );
   // A pipeline stored from a list row has no Notes yet: read it whole.
   const ticketPipelineDetailOmitted = isBuildPipelineDetailOmitted(ticketPipeline);
-  const ticketPipelineId = ticketPipeline?.id;
-  useEffect(() => {
-    if (!open || !ticketPipelineId || !ticketPipelineDetailOmitted) return;
-    void hydrateBuildPipeline(ticketPipelineId, undefined, undefined, scope).catch((error) => {
-      log.warn("notes.pipeline-read-failed", { error: formatLogError(error) });
-    });
-  }, [open, scope, ticketPipelineDetailOmitted, ticketPipelineId]);
   const notes = ticketNotesAvailability(task ?? {}, ticketPipeline, ticketPipelineDetailOmitted);
   // The tab the user picked for this ticket; until then, the default for the
   // column it was opened from. Cleared on close, so a reopen starts afresh.
@@ -1289,14 +1280,23 @@ export function KanbanTaskDialog({
                   <TabsTrigger
                     value="notes"
                     disabled={!notes.available}
-                    title={notes.available ? undefined : notes.reason}
+                    title={
+                      notes.available || ticketPipelineDetailOmitted ? undefined : notes.reason
+                    }
                     className={TICKET_VIEW_TAB_CLASS}
                   >
                     <StickyNote aria-hidden />
                     Notes
                   </TabsTrigger>
                 </TabsList>
-                {!notes.available ? (
+                {open && ticketPipeline && ticketPipelineDetailOmitted ? (
+                  <PipelineDetailStatus
+                    pipelineId={ticketPipeline.id}
+                    revision={ticketPipeline.backendRevision}
+                    subject="Notes"
+                    inline
+                  />
+                ) : !notes.available ? (
                   <span
                     data-testid="ticket-notes-unavailable"
                     className="pb-2 text-xs text-muted-foreground"

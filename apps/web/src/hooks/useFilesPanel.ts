@@ -646,10 +646,11 @@ export function useFilesPanel() {
             worktreePath,
             directory,
             knownDigest,
+            true,
           );
         }
         return containerId
-          ? backendForScope(scope).getFileSubtreeSnapshot(containerId, directory, knownDigest)
+          ? backendForScope(scope).getFileSubtreeSnapshot(containerId, directory, knownDigest, true)
           : null;
       }),
     [scope, isLocalEnvironment, worktreePath, containerId, environmentSnapshotKey],

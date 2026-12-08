@@ -15,7 +15,8 @@ import { mergePrControl } from "@/lib/merge-pr-control";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { backendForScope } from "@/lib/backend/scope-backend";
-import { writePendingText } from "@/lib/native/clipboard";
+import { beginClipboardWrite } from "@/lib/clipboard-write-request";
+import { writePendingText, writeText } from "@/lib/native/clipboard";
 import { resolveEnvironmentAgentActivity } from "@/lib/environment-agent-activity";
 import { hydrationFreshnessNotice } from "@/lib/view-freshness";
 import { useBuildPipelineStore } from "@/stores/buildPipelineStore";
@@ -68,22 +69,28 @@ function copyToClipboard(text: string, success: () => void, failure: string) {
  * that holds its prompt copies it as before.
  */
 function copyInitialPrompt(scope: NodeScope, environment: Environment): void {
-  const success = () => toast.success("Initial prompt copied to clipboard");
+  const isCurrent = beginClipboardWrite();
   const held = environment.initialPrompt?.trim();
-  if (held) {
-    copyToClipboard(held, success, "Failed to copy initial prompt");
-    return;
-  }
-  const read = backendForScope(scope)
-    .getEnvironmentInitialPrompt(environment.id)
-    .then((prompt) => {
-      const text = prompt?.trim();
-      if (!text) throw new Error("The environment has no initial prompt");
-      return text;
-    });
-  writePendingText(read).then(success, () => {
-    toast.error("Failed to copy initial prompt");
-  });
+  const write = held
+    ? writeText(held, isCurrent)
+    : writePendingText(
+        backendForScope(scope)
+          .getEnvironmentInitialPrompt(environment.id)
+          .then((prompt) => {
+            const text = prompt?.trim();
+            if (!text) throw new Error("The environment has no initial prompt");
+            return text;
+          }),
+        isCurrent,
+      );
+  void write.then(
+    () => {
+      if (isCurrent()) toast.success("Initial prompt copied to clipboard");
+    },
+    () => {
+      if (isCurrent()) toast.error("Failed to copy initial prompt");
+    },
+  );
 }
 
 /**

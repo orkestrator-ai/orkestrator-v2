@@ -1101,6 +1101,32 @@ describe("kanbanStore.refreshTask (PL-3)", () => {
     ).toEqual(["Board"]);
   });
 
+  test("a late ticket read cannot reopen the board after a write and navigation", async () => {
+    const first = projectId("resumed");
+    const second = projectId("other");
+    await open(first, [synced(1, { id: "a", projectId: first })]);
+    const late = deferred<KanbanTask | null>();
+    getKanbanTaskMock.mockReturnValueOnce(late.promise);
+    const refreshing = board().getState().refreshTask(first, "a");
+    updateKanbanTaskMock.mockResolvedValueOnce(
+      synced(3, { id: "a", projectId: first, title: "Saved" }),
+    );
+    await board().getState().updateTask("a", { title: "Saved" });
+    await open(second, [task({ id: "b", projectId: second })]);
+    getKanbanTasksMock.mockClear();
+
+    late.resolve(synced(2, { id: "a", projectId: first }));
+    expect(await refreshing).toBe(false);
+    expect(board().getState().currentProjectId).toBe(second);
+    expect(
+      board()
+        .getState()
+        .tasks.map((card) => card.id),
+    ).toEqual(["b"]);
+    expect(getKanbanTasksMock).not.toHaveBeenCalled();
+    expect(getKanbanTaskMock).toHaveBeenCalledTimes(1);
+  });
+
   // Last in the file's use of `refreshTask`: the store (one per file) then
   // reads boards only, until the retry interval passes.
   test("a node without the ticket read gets board reads until the retry interval", async () => {

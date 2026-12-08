@@ -186,6 +186,7 @@ const root = path.resolve(process.argv[1]);
 const limit = Number(process.argv[2]);
 const start = process.argv[3] || "";
 const recentRootFiles = new Set(JSON.parse(process.argv[4] || "[]"));
+const directChildren = process.argv[5] === "direct";
 const deferredNames = new Set(${JSON.stringify(DEFERRED_FILE_TREE_DIRECTORIES)});
 let startDirectory = root;
 for (const segment of start ? start.split("/") : []) {
@@ -240,7 +241,7 @@ while (level.length && count < limit) {
         added += 1;
         if (entry.isDirectory()) {
           truncated.add(relativePath);
-          if (!deferredNames.has(entry.name)) {
+          if (!directChildren && !deferredNames.has(entry.name)) {
             nextLevel.push([path.join(directory, entry.name), relativePath, 0]);
           }
         }
@@ -365,11 +366,12 @@ export async function buildFileSubtree(
   rootPath: string,
   directory: string,
   budget: { remaining: number } = { remaining: MAX_FILE_TREE_NODES },
+  directChildren = false,
 ): Promise<FileSubtree> {
   const target = validateFileTreeDirectory(directory);
   // A trailing slash makes the directory itself one of the checked ancestors.
   await assertNoLocalSymlinkAncestors(rootPath, `${target}/`);
-  return walkFileTree(rootPath, target, budget);
+  return walkFileTree(rootPath, target, budget, undefined, directChildren);
 }
 
 /** A relative workspace directory the tree may list (never Git metadata). */
@@ -386,6 +388,7 @@ async function walkFileTree(
   startDirectory: string,
   budget: { remaining: number },
   recentRootFiles?: ReadonlySet<string>,
+  directChildren = false,
 ): Promise<FileSubtree> {
   const roots: FileTreeNode[] = [];
   type Directory = {
@@ -461,7 +464,10 @@ async function walkFileTree(
               truncated: true,
             };
             nodes.push(child);
-            if (!(DEFERRED_FILE_TREE_DIRECTORIES as readonly string[]).includes(entry.name)) {
+            if (
+              !directChildren &&
+              !(DEFERRED_FILE_TREE_DIRECTORIES as readonly string[]).includes(entry.name)
+            ) {
               nextLevel.push({
                 relativePath: childRelativePath,
                 nodes: children,

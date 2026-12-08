@@ -23,6 +23,7 @@ import {
 } from "../../../../tests/helpers/controlled-timeout";
 import type { GitHubPullRequestFilePatch } from "@orkestrator/protocol/github-pull-requests";
 import {
+  MAX_CACHED_PULL_REQUESTS,
   MAX_CACHED_FILE_PATCHES,
   MAX_CACHED_FILE_PATCH_ROWS,
   PULL_REQUEST_DETAIL_POLL_MS,
@@ -141,6 +142,27 @@ describe("pullRequestsStore fingerprinted reads (plan item 2005)", () => {
 
     expect(callsFor("get_github_pull_request").at(-1)).toMatchObject({ knownFingerprint: "fp-1" });
     expect(store.getState()).toBe(before);
+  });
+
+  test("an unchanged poll restores a detail evicted in flight", async () => {
+    const pending = deferred<{ unchanged: true; fingerprint: string }>();
+    installBackend({
+      get_github_pull_request: (args) =>
+        args.knownFingerprint
+          ? pending.promise
+          : { unchanged: false, fingerprint: "fp", value: makeDetail() },
+    });
+    const store = appCommandStore(pullRequestsStore);
+    await store.getState().loadDetail(prRef);
+    const detail = store.getState().details.get(key);
+    const poll = store.getState().loadDetail(prRef, { background: true });
+    for (let i = 1; i <= MAX_CACHED_PULL_REQUESTS; i += 1) {
+      await store.getState().loadDetail({ ...prRef, number: prRef.number + i });
+    }
+    expect(store.getState().details.has(key)).toBe(false);
+    pending.resolve({ unchanged: true, fingerprint: "fp" });
+    await poll;
+    expect(store.getState().details.get(key)).toBe(detail);
   });
 
   test("a list poll with a current fingerprint keeps the state object", async () => {

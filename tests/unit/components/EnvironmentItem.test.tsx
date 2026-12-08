@@ -867,7 +867,8 @@ describe("EnvironmentItem copy address", () => {
 
 describe("EnvironmentItem copy environment ID", () => {
   beforeEach(() => {
-    mockWriteText.mockReset();
+    mockWriteText.mockClear();
+    mockWriteText.mockImplementation(async () => {});
     mockWriteText.mockResolvedValue(undefined);
   });
 
@@ -898,15 +899,9 @@ describe("EnvironmentItem copy environment ID", () => {
 });
 
 describe("EnvironmentItem copy initial prompt", () => {
-  let writeTextMock: ReturnType<typeof mock>;
-
   beforeEach(() => {
-    writeTextMock = mock(() => Promise.resolve());
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText: writeTextMock },
-      writable: true,
-      configurable: true,
-    });
+    mockWriteText.mockClear();
+    mockWriteText.mockImplementation(async () => {});
   });
 
   test("context menu shows Copy initial prompt when an initial prompt is stored", () => {
@@ -926,7 +921,7 @@ describe("EnvironmentItem copy initial prompt", () => {
     expect(copyItem).not.toBeUndefined();
 
     fireEvent.click(copyItem!);
-    expect(writeTextMock).toHaveBeenCalledWith("Review the migration plan");
+    expect(mockWriteText).toHaveBeenCalledWith("Review the migration plan", expect.any(Function));
   });
 
   test("context menu Copy initial prompt trims stored prompt text before copying", () => {
@@ -937,16 +932,11 @@ describe("EnvironmentItem copy initial prompt", () => {
     expect(copyItem).not.toBeUndefined();
 
     fireEvent.click(copyItem!);
-    expect(writeTextMock).toHaveBeenCalledWith("Review the migration plan");
+    expect(mockWriteText).toHaveBeenCalledWith("Review the migration plan", expect.any(Function));
   });
 
   test("context menu Copy initial prompt shows an error toast when clipboard write fails", async () => {
-    writeTextMock = mock(() => Promise.reject(new Error("clipboard unavailable")));
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText: writeTextMock },
-      writable: true,
-      configurable: true,
-    });
+    mockWriteText.mockRejectedValueOnce(new Error("clipboard unavailable"));
     const env = makeEnvironment({ initialPrompt: "Review the migration plan" });
     const { container } = renderItem(env);
 
@@ -954,7 +944,7 @@ describe("EnvironmentItem copy initial prompt", () => {
     expect(copyItem).not.toBeUndefined();
 
     fireEvent.click(copyItem!);
-    expect(writeTextMock).toHaveBeenCalledWith("Review the migration plan");
+    expect(mockWriteText).toHaveBeenCalledWith("Review the migration plan", expect.any(Function));
     await waitFor(() => {
       expect(toastErrorMock).toHaveBeenCalledWith("Failed to copy initial prompt");
     });
@@ -1372,19 +1362,14 @@ describe("EnvironmentItem mobile actions menu", () => {
   });
 
   test("Copy initial prompt copies the trimmed prompt", async () => {
-    const writeText = mock(() => Promise.resolve());
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText },
-      writable: true,
-      configurable: true,
-    });
+    mockWriteText.mockClear();
     renderItem(makeEnvironment({ initialPrompt: "  Review the migration plan\n" }));
 
     await openActionsMenu();
     const menu = await findActionsMenu();
 
     await selectActionsMenuItem(menu, "Copy initial prompt");
-    expect(writeText).toHaveBeenCalledWith("Review the migration plan");
+    expect(mockWriteText).toHaveBeenCalledWith("Review the migration plan", expect.any(Function));
   });
 
   test("Settings requests the app-level settings dialog", async () => {

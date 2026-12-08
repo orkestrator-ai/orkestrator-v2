@@ -1,16 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { useBuildPipelineStore } from "@/stores/buildPipelineStore";
-import { useNodeScope } from "@/lib/node-scope/providers";
-import {
-  hydrateBuildPipeline,
-  isBuildPipelineDetailOmitted,
-} from "@/lib/build-pipeline-persistence";
+import { isBuildPipelineDetailOmitted } from "@/lib/build-pipeline-persistence";
 import { StackedEyes } from "@/components/icons/StackedEyesIcon";
 import { PipelineFlowView } from "./PipelineFlowView";
 import { usePipelineControls } from "./usePipelineControls";
-import { createLogger, formatLogError } from "@/lib/logger";
-
-const log = createLogger("web.build-pipeline");
+import { PipelineDetailStatus } from "./PipelineDetailStatus";
 
 /**
  * One review pass of a build pipeline, opened as a Multi Review tab: its
@@ -31,34 +25,12 @@ export function PipelineReviewTab({
   ownsGlobalShortcuts?: boolean;
 }) {
   const pipeline = useBuildPipelineStore((state) => state.pipelines.get(pipelineId));
-  const scope = useNodeScope();
   const [pinnedId, setPinnedId] = useState<string | null>(null);
   const controls = usePipelineControls(pipeline, () => setPinnedId(null));
-  const hydrationAttemptedFor = useRef<string | null>(null);
-  // A list row stored without its detail is read too, once per revision.
-  const detailOmitted = isBuildPipelineDetailOmitted(pipeline);
-  const hydrationKey = detailOmitted
-    ? `${pipelineId}\u0000${pipeline?.backendRevision}`
-    : pipelineId;
-  useEffect(() => {
-    if ((pipeline && !detailOmitted) || hydrationAttemptedFor.current === hydrationKey) return;
-    hydrationAttemptedFor.current = hydrationKey;
-    void hydrateBuildPipeline(pipelineId, undefined, undefined, scope).catch((error) => {
-      log.warn("pipeline.hydrate-failed", {
-        source: "review-tab",
-        pipelineId,
-        error: formatLogError(error),
-      });
-    });
-  }, [detailOmitted, hydrationKey, pipeline, pipelineId, scope]);
-
-  if (!pipeline) {
-    return (
-      <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-        Loading build pipeline…
-      </div>
-    );
+  if (!pipeline || isBuildPipelineDetailOmitted(pipeline)) {
+    return <PipelineDetailStatus pipelineId={pipelineId} revision={pipeline?.backendRevision} />;
   }
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
       <header

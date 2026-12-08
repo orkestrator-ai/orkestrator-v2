@@ -265,19 +265,29 @@ export function requestResourceResync(scope?: NodeScope): void {
   void deliverResourceResyncIn(resourceFeed(scope), { resources: null, reason: "explicit" });
 }
 
-async function deliverIn(feed: ResourceFeed, change: ResourceChange): Promise<boolean> {
+async function deliverIn(
+  feed: ResourceFeed,
+  change: ResourceChange,
+  onPointRead?: () => void,
+): Promise<boolean> {
   const set = feed.handlers.get(change.resource);
   if (!set) return true;
   let succeeded = true;
+  let pointRead = false;
   const deliveries: Promise<unknown>[] = [];
   // Snapshot before iterating: a handler may unsubscribe itself.
   for (const handler of Array.from(set)) {
     try {
       deliveries.push(
-        Promise.resolve(handler(change)).catch((error) => {
-          succeeded = false;
-          log.error("handler.threw", { resource: change.resource, error: formatLogError(error) });
-        }),
+        Promise.resolve(handler(change)).then(
+          (result) => {
+            if (result === true) pointRead = true;
+          },
+          (error) => {
+            succeeded = false;
+            log.error("handler.threw", { resource: change.resource, error: formatLogError(error) });
+          },
+        ),
       );
     } catch (error) {
       succeeded = false;
@@ -285,6 +295,7 @@ async function deliverIn(feed: ResourceFeed, change: ResourceChange): Promise<bo
     }
   }
   await Promise.all(deliveries);
+  if (succeeded && pointRead) onPointRead?.();
   return succeeded;
 }
 
@@ -296,7 +307,11 @@ export function dispatchResourceChange(change: ResourceChange, scope?: NodeScope
   dispatchInFeed(resourceFeed(scope), change);
 }
 
-function dispatchInFeed(feed: ResourceFeed, change: ResourceChange): void {
+function dispatchInFeed(
+  feed: ResourceFeed,
+  change: ResourceChange,
+  onPointRead?: (change: ResourceChange) => void,
+): void {
   const { pending } = feed;
   const key = coalesceKey(change);
   const existing = pending.get(key);
@@ -313,7 +328,7 @@ function dispatchInFeed(feed: ResourceFeed, change: ResourceChange): void {
   const trailing = leading ? null : change;
   const timer = setTimeout(() => {
     pending.delete(key);
-    if (trailing) void deliverIn(feed, trailing);
+    if (trailing) void deliverIn(feed, trailing, () => onPointRead?.(trailing));
   }, RESOURCE_COALESCE_MS);
   pending.set(key, { change: trailing, latest: change, timer });
 }
@@ -356,6 +371,10 @@ export function startResourceSync(
   let knownGeneration: string | undefined;
   let knownRevisions: Partial<ResourceRevisionMap> = {};
   let scopedCursor = 0;
+  // Acknowledgements are valid only within this reconciliation epoch. If
+  // bounded history drops an entry, the journal safely re-reads its board.
+  let reconciliationEpoch = 0;
+  const appliedTickets = new Map<number, ResourceChange>();
   let manifestRunning = false;
   let manifestRequested = false;
 
@@ -487,6 +506,8 @@ export function startResourceSync(
               if (scoped.reset || knownGeneration !== scoped.generation) {
                 knownRevisions = {};
                 scopedCursor = 0;
+                reconciliationEpoch += 1;
+                appliedTickets.clear();
               }
               /*
                * Only the final page reports project/environment through
@@ -512,16 +533,29 @@ export function startResourceSync(
               }
               if (pageSucceeded) {
                 pageSucceeded = await deliverScopedChanges(
-                  scoped.changes.filter(
-                    (change) =>
-                      !isResourceManifestKind(change.resource) ||
-                      !authoritative.has(change.resource),
-                  ),
+                  scoped.changes.filter((change) => {
+                    if (
+                      isResourceManifestKind(change.resource) &&
+                      authoritative.has(change.resource)
+                    ) {
+                      return false;
+                    }
+                    const applied = appliedTickets.get(change.revision);
+                    return !(
+                      applied &&
+                      change.resource === "kanban" &&
+                      applied.id === change.id &&
+                      applied.recordId === change.recordId
+                    );
+                  }),
                 );
               }
               if (!pageSucceeded) break;
               knownGeneration = scoped.generation;
               scopedCursor = scoped.cursor;
+              for (const revision of Array.from(appliedTickets.keys())) {
+                if (revision <= scopedCursor) appliedTickets.delete(revision);
+              }
               for (const [resource, revision] of Object.entries(scoped.revisions)) {
                 knownRevisions[resource as ResourceManifestKind] = revision;
               }
@@ -593,7 +627,23 @@ export function startResourceSync(
       requestViewSafetyChecks("resource-gap");
     }
     lastRevision = revision;
-    dispatchInFeed(feed, event.payload);
+    const epoch = reconciliationEpoch;
+    dispatchInFeed(feed, event.payload, (change) => {
+      if (
+        disposed ||
+        !knownGeneration ||
+        epoch !== reconciliationEpoch ||
+        change.resource !== "kanban" ||
+        !change.recordId ||
+        change.revision <= scopedCursor
+      )
+        return;
+      appliedTickets.set(change.revision, change);
+      if (appliedTickets.size > 1024) {
+        const oldest = appliedTickets.keys().next().value;
+        if (oldest !== undefined) appliedTickets.delete(oldest);
+      }
+    });
   });
 
   attach(NATIVE_EVENT_STREAM_CONNECTED_EVENT, () => {
@@ -601,6 +651,8 @@ export function startResourceSync(
     // replay miss/generation change. Retained reconnect gaps are delivered
     // without this notification, so they do not trigger a broad refetch.
     lastRevision = null;
+    reconciliationEpoch += 1;
+    appliedTickets.clear();
     connectionAnnounced = true;
     // Only the attach-time resync's own window is suppressed. Anything later is
     // a confirmed miss and must refetch even if this closure never saw a boot

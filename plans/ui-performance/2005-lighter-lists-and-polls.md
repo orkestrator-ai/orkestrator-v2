@@ -3,7 +3,7 @@ id: 2005
 title: "Lighter lists and polls"
 phase: 2
 plan: "PL-1, PL-2, PL-3, PL-6a, PL-6b, PL-6c, PL-6d, PL-6e, PL-6g"
-status: done
+status: in-progress
 depends_on: [1005, 2003]
 blocked_by: ""
 owner: "build pipeline"
@@ -45,11 +45,11 @@ machine, where every request and every kilobyte is a visible wait.
 
 - [x] Re-open each cited site on the current tree and record drift in Notes.
 - [x] **Baseline.** With `mise run efficiency:baseline` and the method in [`remote-bandwidth.md`](../../docs/development/remote-bandwidth.md), record request count and bytes for: a reload of a profile with several projects and pipelines; one Kanban ticket edit; five idle minutes. Taken as a modelled measurement (`apps/backend/scripts/lighter-lists-bytes.ts`), not a live browser run; see Notes.
-- [x] **PL-1.** Store each boot list's generation and revision in the node snapshot beside the data, and send them on the boot reads so an unchanged list answers without a body. Handle the `unchanged` answer by keeping the snapshot's rows and marking them authoritative. Done for the projects list, the only boot list the snapshot holds whole; see Notes and Decisions.
+- [ ] **PL-1.** Store each boot list's generation and revision in the node snapshot beside the data, and send them on the boot reads so an unchanged list answers without a body. Handle the `unchanged` answer by keeping the snapshot's rows and marking them authoritative. Done for the projects list, the only boot list the snapshot holds whole; see Notes and Decisions.
 - [x] **PL-1.** Decide (Decision 1) whether the boot reads go out as one `get_scoped_resource_snapshots` request. Kept one request per list (maintainer decision).
 - [x] **PL-2.** Add an optional `omitDetail` argument to the pipeline list. The renderer sends it at mount; a build tab keeps fetching detail by fingerprint through `get_build_pipeline`. Confirm every list consumer works on a record without detail.
 - [x] **PL-6g.** Give the Multi Review list the same summary option.
-- [x] **PL-3.** Put the ticket id on the Kanban change event, add a per-ticket read, and update one card on an event that names a ticket. Keep the whole-board read for an event without one and for reconciliation.
+- [x] **PL-3.** Put the ticket id on the Kanban change event, add a per-ticket read, and update one card on an event that names a ticket. Keep the whole-board read for events without a ticket id and for reconciliation of missed events and resets.
 - [x] **PL-3.** Decide (Decision 2) whether the board read also gets a summary shape, with the ticket body fetched on open. Per-ticket read only (maintainer decision).
 - [x] **PL-6a.** Add an optional `knownFingerprint` to the pull-request list and detail reads that answers `unchanged`.
 - [x] **PL-6b.** Slow the usage poll while its popover is closed, or move it to a push topic (Decision 3). A slower poll (maintainer decision).
@@ -64,7 +64,7 @@ machine, where every request and every kilobyte is a visible wait.
 - [x] A boot read with a stale revision returns the list.
 - [x] A snapshot written by an older build (no revisions) still boots with full reads.
 - [x] The pipeline list with `omitDetail` returns records without detail; without the argument the answer is unchanged.
-- [x] A build tab opened after a summary-only list shows full detail. Covered at the read model (the point read after a summary names no revision and installs the whole record); no rendered-tab test.
+- [x] A build tab opened after a summary-only list shows full detail. The read-model test checks that a summary cannot confirm a point read. Rendered tests cover failed reads and same-revision retries in Chat, Review, Key information and ticket Notes.
 - [x] A Kanban event naming a ticket issues one per-ticket read and updates one card; an event without a ticket id re-reads the board.
 - [x] A pull-request poll with a current fingerprint returns `unchanged` and the store keeps its state identity.
 - [x] Expanding a directory fetches that directory; file search still sees the whole tree.
@@ -94,7 +94,7 @@ machine, where every request and every kilobyte is a visible wait.
 ## Done when
 
 - [x] The three baseline figures are recorded before and after in Notes.
-- [x] A reload on an unchanged profile downloads no list bodies for the lists this item covers. Met for the projects list. Environment, pipeline and Multi Review rows are not in the snapshot (by its privacy allow-list, or not at all), so a reload still reads them, now without settled prompts and as summaries; see Notes, "What a reload still downloads".
+- [ ] A reload on an unchanged profile downloads no list bodies for the lists this item covers. Met for the projects list. Environment, pipeline and Multi Review rows are not in the snapshot (by its privacy allow-list, or not at all), so a reload still reads them, now without settled prompts and as summaries; see Notes, "What a reload still downloads".
 
 ## Validation
 
@@ -177,17 +177,18 @@ machine, where every request and every kilobyte is a visible wait.
   ticket changed. `get_kanban_task {projectId, taskId}` reads one ticket. The
   store updates, adds or removes that card; it reads the board when the event
   names no ticket, when coalesced events name different tickets, on manifest
-  replay, when the board is not loaded, when the ticket read fails, or (for
+  replay of entries the live read did not acknowledge, when the board is not loaded, when the ticket read fails, or (for
   ten minutes) after a node answers that it lacks the command.
 - **PL-6a.** `list_github_pull_requests` and `get_github_pull_request` take
   `knownFingerprint` and answer `{ unchanged, fingerprint }` when it matches.
-  An unchanged poll keeps the store's state object; polls no longer turn the
-  spinner on.
+  An unchanged poll keeps the store's state object while it still holds the entry. If the entry was evicted during the poll, the confirmed body is restored.
 - **PL-6b.** The usage poll runs every 30 s while the popover is closed, reads
   once on opening, and every 5 s while open.
 - **PL-6c.** `get_file_tree` and `get_local_file_tree` take `expandedPaths`
   (at most 1,000 paths of 4,096 characters): the answer is the root level
-  plus those directories' contents. Without it the answer is the whole
+  plus those directories' contents. Opening a collapsed directory uses the
+  optional `directChildren` argument on its subtree read. Without
+  `expandedPaths` the tree answer is the whole
   bounded tree, which file search, @-mentions, the design export dialog and
   the "Move to" list still read.
 - **PL-6e.** `get_environments`, `get_environment_snapshots` and
@@ -222,9 +223,23 @@ idle saving. With a pull-request list and one pull request open, five minutes
 still send 7 polls, each answered in 99 bytes once the renderer holds a
 current copy, instead of the full list and detail bodies.
 
-These are not live figures. A live before-and-after run would need a second
-build of `main` and two `dev:test` profiles driven through the remote-bandwidth
-meter; it was not run (see "Needs live evidence or user approval").
+These are modelled figures. A throttled Chromium run against the isolated
+`ui2005-address-572a09` profile measured the real gateway pipeline list at
+120 ms simulated latency. The legacy request returned 1,322 response-body
+bytes and the summary request returned 712, one request each against the same
+fixture. On reload, the conditional project read answered `unchanged` in 127
+bytes. Environment snapshots and pipeline summaries still transferred bodies.
+This sample uses one backend and compares the two request shapes. The complete
+before-and-after remote workload remains open.
+
+### Review fixes
+
+A successful live Kanban point read acknowledges that journal entry within the
+current manifest generation. Routine replay skips acknowledged ticket edits.
+Missed entries, bulk changes and resets still reconcile the board. In-flight
+ticket reads are fenced by the active board. Folder expansion requests one
+directory level through the optional `directChildren` argument and nested
+folders load separately on expansion.
 
 ### What a reload still downloads
 
@@ -245,7 +260,7 @@ maintainer decision.
 - **Usage poll.** A slower poll while closed (maintainer decision 3), 30 s.
 - **How the omissions are gated.** Each omission is asked for with a request
   argument (`omitDetail`, `omitWorkflowDetail`, `omitSettledInitialPrompt`,
-  `expandedPaths`, `knownFingerprint`), not a node capability.
+  `expandedPaths`, `directChildren`, `knownFingerprint`), not a node capability.
   - Request argument (chosen): a renderer that does not send it (an older
     one) gets exactly today's answer; a new renderer against an older backend
     has its unknown argument ignored and receives the whole record, which it

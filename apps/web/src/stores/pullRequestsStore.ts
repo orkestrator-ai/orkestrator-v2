@@ -320,8 +320,10 @@ async function runConditionalLoad<T extends object>(
     if (requestSequence.get(loadKey) !== requestId) return;
     if (read.unchanged) {
       const state = get();
-      if (quiet && !state.loading.has(loadKey) && !state.errors.has(loadKey)) return;
+      const evicted = entry !== undefined && held(state) === undefined;
+      if (!evicted && quiet && !state.loading.has(loadKey) && !state.errors.has(loadKey)) return;
       set((current) => ({
+        ...(evicted ? apply(current, entry) : {}),
         loading: without(current.loading, loadKey),
         errors: mapWithout(current.errors, loadKey),
         loadedAt: new Map(current.loadedAt).set(loadKey, Date.now()),

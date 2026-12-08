@@ -205,11 +205,13 @@ export async function writePendingText(
     typeof ClipboardItem === "function" &&
     typeof navigator.clipboard?.write === "function"
   ) {
-    await navigator.clipboard.write([
-      new ClipboardItem({
-        "text/plain": text.then((value) => new Blob([value], { type: "text/plain" })),
-      }),
-    ]);
+    const content = text.then((value) => {
+      if (!isCurrent()) throw new Error("Clipboard write superseded");
+      return new Blob([value], { type: "text/plain" });
+    });
+    // A rejected write may never consume the content promise.
+    void content.catch(() => {});
+    await navigator.clipboard.write([new ClipboardItem({ "text/plain": content })]);
     return;
   }
   await writeText(await text, isCurrent);

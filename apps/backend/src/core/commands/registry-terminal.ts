@@ -1107,8 +1107,11 @@ export function registerTerminalCommands(
   // `knownDigest` an unchanged directory answers with no contents.
   register(
     getLocalFileSubtreeCommand,
-    async ({ worktreePath, directory, knownDigest }) =>
-      conditionalSnapshot(await buildFileSubtree(worktreePath, directory), knownDigest),
+    async ({ worktreePath, directory, knownDigest, directChildren }) =>
+      conditionalSnapshot(
+        await buildFileSubtree(worktreePath, directory, undefined, directChildren),
+        knownDigest,
+      ),
     ASYNC_HANDLER,
   );
   register(
@@ -1439,13 +1442,13 @@ export function registerTerminalCommands(
   );
   register(
     getFileSubtreeCommand,
-    async ({ containerId, directory, knownDigest }) => {
+    async ({ containerId, directory, knownDigest, directChildren }) => {
       const target = validateFileTreeDirectory(directory);
       return conditionalSnapshot(
         parseContainerFileSubtree(
           await dockerExec(
             containerId,
-            `node -e ${quoteShell(CONTAINER_FILE_TREE_LISTER)} -- /workspace ${MAX_FILE_TREE_NODES} ${quoteShell(target)}`,
+            `node -e ${quoteShell(CONTAINER_FILE_TREE_LISTER)} -- /workspace ${MAX_FILE_TREE_NODES} ${quoteShell(target)}${directChildren ? " '[]' direct" : ""}`,
           ),
           target,
         ),

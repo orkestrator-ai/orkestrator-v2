@@ -284,11 +284,13 @@ export function createFilesSessionsApi(client: BackendClient) {
     containerId: string,
     directory: string,
     knownDigest?: string,
+    directChildren?: boolean,
   ): Promise<ConditionalSnapshot<FileSubtree>> {
     const response: unknown = await filesDomain().get_file_subtree({
       containerId,
       directory,
       knownDigest: knownDigest ?? "",
+      ...(directChildren ? { directChildren } : {}),
     });
     return normalizeFileSubtreeSnapshot(response, "get_file_subtree");
   }
@@ -587,11 +589,13 @@ export function createFilesSessionsApi(client: BackendClient) {
     worktreePath: string,
     directory: string,
     knownDigest?: string,
+    directChildren?: boolean,
   ): Promise<ConditionalSnapshot<FileSubtree>> {
     const response: unknown = await filesDomain().get_local_file_subtree({
       worktreePath,
       directory,
       knownDigest: knownDigest ?? "",
+      ...(directChildren ? { directChildren } : {}),
     });
     return normalizeFileSubtreeSnapshot(response, "get_local_file_subtree");
   }

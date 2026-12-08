@@ -150,7 +150,7 @@ export interface KanbanState {
    * board instead when the board is not loaded and settled, when the read
    * fails, or when the node predates the one-ticket read.
    */
-  refreshTask: (projectId: string, taskId: string) => Promise<void>;
+  refreshTask: (projectId: string, taskId: string) => Promise<boolean>;
   /**
    * Shows the ticket at once under a temporary id, then replaces it with the
    * backend's record. Resolves to the backend's id, or undefined (after a
@@ -442,18 +442,19 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
     },
 
     refreshTask: async (projectId, taskId) => {
-      const readTicket = async (retried: boolean): Promise<void> => {
+      const readTicket = async (retried: boolean): Promise<boolean> => {
         const board = boards.get(projectId);
         const state = get();
+        if (state.currentProjectId !== projectId) return false;
         // Only a settled board read takes a one-ticket update; a board still
-        // loading, failed or not open reads the board, which this ticket is in.
+        // loading or failed reads the board, which this ticket is in.
         if (
           Date.now() < ticketReadUnsupportedUntil ||
           !board?.complete ||
-          state.currentProjectId !== projectId ||
           state.taskLoadResult !== "loaded"
         ) {
-          return get().loadTasks(projectId);
+          await get().loadTasks(projectId);
+          return false;
         }
         const read = board.read;
         const writes = board.writes;
@@ -466,22 +467,32 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
           } else {
             log.warn("task.refresh-failed", { projectId, taskId, error: formatLogError(error) });
           }
-          if (boards.get(projectId) !== board || get().currentProjectId !== projectId) return;
-          return get().loadTasks(projectId);
+          if (boards.get(projectId) !== board || get().currentProjectId !== projectId) return false;
+          await get().loadTasks(projectId);
+          return false;
         }
         // A board read started since this one: it was sent after the change
         // and holds this ticket too. A dropped board takes nothing.
-        if (boards.get(projectId) !== board || board.read !== read) return;
+        if (
+          boards.get(projectId) !== board ||
+          board.read !== read ||
+          get().currentProjectId !== projectId
+        ) {
+          return false;
+        }
         // A mutation answered meanwhile may hold a newer record than this
         // read: read the ticket once more, then fall back to the board.
         if (board.writes !== writes) {
-          return retried ? get().loadTasks(projectId) : readTicket(true);
+          if (!retried) return readTicket(true);
+          await get().loadTasks(projectId);
+          return false;
         }
         const current = ticket?.projectId === projectId ? ticket : null;
         applyTicket(projectId, taskId, current, "upsert");
         if (get().currentProjectId === projectId) {
           settleStatusRequests([taskId], () => current ?? undefined);
         }
+        return true;
       };
       return readTicket(false);
     },

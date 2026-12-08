@@ -27,3 +27,12 @@
   parallel load that step had not settled before the `act` that advances the
   timer. Waiting for the timer to be pending, rather than for the code text,
   would remove the ordering assumption. Not reproduced.
+
+## Review repair (2026-12-08)
+
+The recorded aggregate validation reproduced the first timer-advance failure
+at commit `09b8b61715cea35cfe1d12fc39e22113722da6b6`. The device code became
+visible before the passive effect that schedules the poll had run. The test
+now waits for the controlled timer to be pending and still requires both
+advances and the in-flight read before switching reviewers. The owning file
+passed 63 of 63 tests after this change.

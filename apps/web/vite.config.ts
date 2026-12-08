@@ -6,6 +6,7 @@ import { rendererPreloadPlugin } from "./vite-plugin-renderer-preload";
 import { rendererSecurityPlugin } from "./vite-plugin-renderer-security";
 import { reactCompilerExperimentPlugins } from "./react-compiler-experiment";
 
+const profileOutDir = process.env.ORKESTRATOR_RENDERER_OUT_DIR;
 const host = process.env.VITE_DEV_HOST;
 const configuredPort = Number.parseInt(process.env.VITE_DEV_PORT ?? "1420", 10);
 const port =
@@ -33,6 +34,8 @@ export default defineConfig(async () => ({
       "@": path.resolve(import.meta.dirname, "./src"),
     },
   },
+
+  ...(profileOutDir ? { build: { outDir: profileOutDir, emptyOutDir: true } } : {}),
 
   clearScreen: false,
   server: {

@@ -70,7 +70,9 @@ export function FileConflictDiff({
     const subscription = modified.onDidChangeModelContent(() => {
       onChangeRef.current(modified.getValue());
     });
-    registerMonacoFileSaveCommand(modified, monaco, () => onSaveRef.current);
+    for (const pane of [editor.getOriginalEditor(), modified]) {
+      registerMonacoFileSaveCommand(pane, monaco, () => onSaveRef.current);
+    }
     disposeRef.current?.();
     disposeRef.current = () => subscription.dispose();
   };

@@ -90,6 +90,103 @@ describe("renderer dev server environment", () => {
   });
 });
 
+describe("production renderer startup", () => {
+  test.each(["success", "nonzero exit", "spawn error"] as const)(
+    "tracks the build and handles %s before preview",
+    async (outcome) => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "ork-renderer-build-"));
+      const roots = {
+        developmentRoot: path.join(root, "dev"),
+        productionDataDir: path.join(root, "production"),
+        homeDir: root,
+      };
+      const profile = resolveRuntimeProfile({
+        repositoryRoot: path.resolve(import.meta.dir, "../../../.."),
+        requestedId: "renderer",
+        flavor: "agent-test",
+        roots,
+      });
+      const builds = spyOn(bridgeBuilds, "prepareProfileBridgeBuilds").mockResolvedValue({
+        version: 1,
+        repositoryRoot: profile.repositoryRoot,
+        recordedAt: new Date(0).toISOString(),
+        bridges: {} as bridgeBuilds.BridgeBuildRecord["bridges"],
+      });
+      const prefetch = spyOn(profileIo, "prefetchAgentToolchains").mockResolvedValue({
+        downloaded: [],
+      });
+      const commands: string[] = [];
+      const browserFailure = "end test after preview starts";
+      const buildPid = fakePid(10);
+      const build = Object.assign(new EventEmitter(), {
+        pid: outcome === "spawn error" ? undefined : buildPid,
+        exitCode: outcome === "nonzero exit" ? 2 : 0,
+        signalCode: null,
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+      });
+      try {
+        const launched = startDevelopment(
+          parseAgentTestArguments([
+            "--profile",
+            profile.id,
+            "--production-renderer",
+            "--no-host-seed",
+            "--no-agent-credentials",
+          ]),
+          "agent-test",
+          {
+            roots,
+            env: { VITE_USER_NODE_ENV: "development" },
+            typecheck: () => ({ status: 0 }),
+            bundle: async () =>
+              ({ success: true, outputs: [], logs: [] }) as unknown as Bun.BuildOutput,
+            spawn: ((command: string, args: readonly string[], options: SpawnOptions) => {
+              commands.push([command, ...args].join(" "));
+              expect(options.env?.ORKESTRATOR_RENDERER_OUT_DIR).toBe(
+                path.join(profile.runtimeDir, "renderer-dist"),
+              );
+              expect(options.detached).toBe(true);
+              if (args[1] === "preview") throw new Error(browserFailure);
+              expect(options.env?.NODE_ENV).toBe("production");
+              if (outcome === "spawn error") {
+                setImmediate(() => build.emit("error", new Error("spawn ENOENT")));
+              }
+              return build as unknown as ChildProcess;
+            }) as typeof spawn,
+            writeStatus: async (file, value) => {
+              await atomicWriteJson(file, value);
+              const status = value as { status: string; pids: { vite?: number } };
+              if (status.status === "starting" && status.pids.vite === buildPid) {
+                expect(commands).toEqual(["bun run build"]);
+                build.stderr.emit("data", Buffer.from("last build diagnostic"));
+                build.emit("close", build.exitCode, null);
+              }
+            },
+          },
+        );
+        const expected =
+          outcome === "success"
+            ? browserFailure
+            : outcome === "spawn error"
+              ? "Renderer build failed (spawn ENOENT)"
+              : "last build diagnostic";
+        await expect(launched).rejects.toThrow(expected);
+        expect(commands).toEqual(
+          outcome === "success" ? ["bun run build", "bun run preview"] : ["bun run build"],
+        );
+        const status = await profileIo.readStatus(statusManifestPath(profile));
+        expect(status?.status).toBe("failed");
+        expect(status?.error).toContain(expected);
+      } finally {
+        prefetch.mockRestore();
+        builds.mockRestore();
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
 describe("Electron readiness", () => {
   test("always requires the backend gateway", () => {
     for (const run of [

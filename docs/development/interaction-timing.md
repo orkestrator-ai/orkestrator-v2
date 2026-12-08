@@ -186,10 +186,11 @@ For every switch it records:
   fill lines it was left on (**scroll kept**).
 
 Heap is `Runtime.getHeapUsage` after `HeapProfiler.collectGarbage`, with the
-DOM node and listener counts from `Performance.getMetrics`. Chromium's
-`Nodes` also counts detached nodes that JavaScript still holds, so each
-reading also counts the nodes reachable from the document; the difference
-is what is held off the page, such as hidden environments' xterm instances. The first run
+DOM node and listener counts from `Performance.getMetrics`. Each reading
+also records a separate main document tree count (`mainDocumentDomNodes`),
+which excludes shadow trees and iframe documents. Chromium's `Nodes` can
+include connected nodes outside that tree as well as retained detached nodes.
+Use heap snapshot retainers to identify detached nodes. The first run
 saves screenshots of `switch-a`'s first terminal before it is left and after
 each switch back, beside the report as `<report>-frames/`. The fixture shell
 prompt is set to `$ ` so they show no user or host name.

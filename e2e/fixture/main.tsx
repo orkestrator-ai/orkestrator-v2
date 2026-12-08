@@ -140,6 +140,7 @@ import {
   type DiffFixtureStatus,
 } from "./diffViewerBackend";
 import { TiptapMarkdownEditor } from "../../apps/web/src/components/markdown/TiptapMarkdownEditor";
+import { MonacoConflictFixture } from "./MonacoConflictFixture";
 import { MonacoFileEditor } from "../../apps/web/src/components/terminal/MonacoFileEditor";
 import { ChangedFileItem } from "../../apps/web/src/components/files-panel/ChangedFileItem";
 import { MobileAppShellLayout } from "../../apps/web/src/components/layout/MobileAppShellLayout";
@@ -2436,6 +2437,7 @@ function fixtureForPath() {
   }
   if (window.location.pathname === "/native-message-spacing")
     return <NativeMessageSpacingFixture />;
+  if (window.location.pathname === "/monaco-conflict") return <MonacoConflictFixture />;
   if (window.location.pathname === "/monaco-runtime") return <MonacoRuntimeFixture />;
   if (window.location.pathname === "/rich-interaction-review")
     return <RichInteractionReviewFixture />;

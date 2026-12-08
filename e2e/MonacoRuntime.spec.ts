@@ -104,3 +104,40 @@ test("dotenv highlights comments and recovers unfinished quotes in real Monaco",
   expect(tokens[4]?.[0]).toEqual({ offset: 0, type: "key.dotenv" });
   await page.screenshot({ path: "output/visual-previews/dotenv-after-desktop.png" });
 });
+
+test("save shortcuts belong to the focused conflict pane or file editor", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-chromium", "requires the side-by-side layout");
+  await page.goto("/monaco-conflict");
+  const comparison = page.getByRole("region", { name: "Conflict comparison" });
+  const original = comparison.locator(".editor.original").getByRole("textbox");
+  const modified = comparison.locator(".editor.modified").getByRole("textbox");
+  const file = page.getByRole("region", { name: "Separate file" }).getByRole("textbox");
+  const comparisonSaves = page.getByLabel("Comparison saves");
+  const fileSaves = page.getByLabel("File saves");
+  await expect(original).toBeAttached();
+  await expect(modified).toBeAttached();
+  await expect(file).toBeAttached();
+
+  await original.press("ControlOrMeta+s");
+  await expect(comparisonSaves).toHaveText("1");
+  await modified.press("ControlOrMeta+s");
+  await expect(comparisonSaves).toHaveText("2");
+  await expect(fileSaves).toHaveText("0");
+  await file.press("ControlOrMeta+s");
+  await expect(fileSaves).toHaveText("1");
+  await expect(comparisonSaves).toHaveText("2");
+
+  const toggle = page.getByRole("button", { name: "Toggle comparison" });
+  await toggle.click();
+  await expect(comparison).toHaveCount(0);
+  await file.press("ControlOrMeta+s");
+  await expect(fileSaves).toHaveText("2");
+  await expect(comparisonSaves).toHaveText("2");
+  await toggle.click();
+  await expect(original).toBeAttached();
+  await original.press("ControlOrMeta+s");
+  await expect(comparisonSaves).toHaveText("3");
+  await expect(fileSaves).toHaveText("2");
+});

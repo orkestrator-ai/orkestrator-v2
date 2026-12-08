@@ -957,7 +957,8 @@ refused, so `full` on a profile with other live work seeds fewer than 2,000.
 
 `dev:test --production-renderer` builds the renderer with `vite build` and
 serves the bundle with `vite preview` on the profile's renderer port, in
-place of the Vite dev server. The backend gateway and Electron reach it
+place of the Vite dev server. The build, precompression and preview use
+`runtime/renderer-dist` inside the profile. The backend gateway and Electron reach it
 exactly as they reach the dev server, so `browserUrl` serves production React
 and bundled chunks. Use it for timing that must match a packaged build, as
 `mise run timing:interactions -- --production-renderer` does

@@ -115,5 +115,5 @@ export async function main(root = distRoot): Promise<PrecompressResult> {
 }
 
 if (import.meta.main) {
-  await main();
+  await main(process.env.ORKESTRATOR_RENDERER_OUT_DIR);
 }

@@ -303,7 +303,7 @@ writes) are counted separately and are not reads. These figures are not
 comparable with step 2's, which counted writes too (see the step 2 Notes).
 
 **Memory, production renderer (medians; used JS heap after a forced GC /
-all DOM nodes / DOM nodes in the document).**
+Chromium DOM nodes / main document DOM nodes).**
 
 | Environments visited | Before the leak fix | After the leak fix |
 | --- | --- | --- |
@@ -311,12 +311,13 @@ all DOM nodes / DOM nodes in the document).**
 | 2 | 38.5 MiB / 2182 / 1757 | 38.5 MiB / 2149 / 1757 |
 | 3 | 40.6 MiB / 2479 / 1757 | 40.5 MiB / 2380 / 1757 |
 
-The heap is about 20 MiB smaller than on the dev renderer. "In the document"
-is a new reading: Chromium's `Nodes` metric also counts detached nodes that
-JavaScript still holds, and the harness now reports both.
+The heap is about 20 MiB smaller than on the dev renderer. The main document
+count excludes shadow trees and iframe documents. Chromium's `Nodes` can
+include connected nodes outside that tree as well as retained detached nodes.
 
-**The DOM-node rise.** The nodes in the document stay flat (1755 to 1757) as
-environments are visited. All the growth is detached nodes. A dev-renderer
+**The DOM-node rise.** The main document count stays flat (1755 to 1757) as
+environments are visited. Heap snapshot retainers gave specific evidence of
+detached nodes. A dev-renderer
 diagnostic run (not committed) took a reading after each of ten switches
 (A, B, A, C, A, B, A, C, A, B, A). It also read the terminal portal store
 and took heap snapshots after the fourth and tenth switches. The findings:

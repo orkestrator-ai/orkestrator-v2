@@ -43,6 +43,7 @@ import {
   followInactivePath,
   LAST_LATE_LINE,
   performSwitchRun,
+  readHeap,
   summarizeSwitches,
   SWITCH_ENVIRONMENT_KEYS,
   SWITCH_PARTS,
@@ -80,12 +81,32 @@ const RUNS = Number(process.env.ORKESTRATOR_INTERACTION_TIMING_RUNS ?? "1");
 const REPORT = process.env.ORKESTRATOR_INTERACTION_TIMING_REPORT;
 const PROFILE_FLAGS = process.env.ORKESTRATOR_INTERACTION_TIMING_PROFILE_FLAGS;
 /** `--production-renderer`: the profile serves a `vite build` bundle through `vite preview`. */
-const RENDERER =
-  process.env.ORKESTRATOR_INTERACTION_TIMING_PRODUCTION_RENDERER === "1"
-    ? "dev:test production renderer (vite build, served by vite preview)"
-    : "dev:test Vite dev server (unbundled modules)";
+const PRODUCTION_RENDERER = process.env.ORKESTRATOR_INTERACTION_TIMING_PRODUCTION_RENDERER === "1";
+const RENDERER = PRODUCTION_RENDERER
+  ? "dev:test production renderer (vite build, served by vite preview)"
+  : "dev:test Vite dev server (unbundled modules)";
 const profile = process.env.ORKESTRATOR_AGENT_TEST_PROFILE ?? "qa-interaction-timing";
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
+
+test("main document heap readings exclude connected shadow and iframe nodes", async ({ page }) => {
+  await page.setContent('<div id="host"></div><iframe srcdoc="<body></body>"></iframe>');
+  await expect(page.frameLocator("iframe").locator("body")).toBeAttached();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Performance.enable");
+  const before = await readHeap(cdp, 1, 1);
+  await page.evaluate(() => {
+    const shadow = document.querySelector("#host")!.attachShadow({ mode: "closed" });
+    const frameBody = document.querySelector("iframe")!.contentDocument!.body;
+    for (let index = 0; index < 32; index += 1) {
+      shadow.appendChild(document.createElement("span"));
+      frameBody.appendChild(frameBody.ownerDocument.createElement("span"));
+    }
+  });
+  const after = await readHeap(cdp, 1, 1);
+  expect(before.mainDocumentDomNodes).toBeGreaterThan(0);
+  expect(after.mainDocumentDomNodes).toBe(before.mainDocumentDomNodes);
+  expect(after.domNodes).toBeGreaterThan(before.domNodes!);
+});
 
 /**
  * The slow-link profile: Chromium's network emulation on the measured page,
@@ -929,6 +950,20 @@ test("environment switch timing", async ({ browser }) => {
     // Visit each once, so no run waits on a first agent session or a cold bridge.
     await controlPage.goto(gatewayUrl, { waitUntil: "domcontentloaded" });
     await dismissStartupDialogs(controlPage, project.name);
+    if (PRODUCTION_RENDERER) {
+      await expect(controlPage.locator("body")).toHaveAttribute(
+        "data-orkestrator-dev-profile",
+        profile,
+      );
+      const productionEntry = await controlPage.evaluate(async () => {
+        const entry = document.querySelector<HTMLScriptElement>('script[type="module"][src]');
+        if (!entry || !new URL(entry.src).pathname.startsWith("/assets/")) return false;
+        const source = await (await fetch(entry.src)).text();
+        // DEV builds of the entry load this harness. Production eliminates the import.
+        return !source.includes("scope-proof-harness") && !("orkestratorScopeProof" in window);
+      });
+      expect(productionEntry, "production entry is bundled without the DEV harness").toBe(true);
+    }
     for (const key of SWITCH_ENVIRONMENT_KEYS) {
       await sidebarEnvironment(controlPage, switchEnvironmentName(key)).click();
       await waitForSwitchEnvironment(controlPage, environments[key].id, key);
@@ -1016,15 +1051,15 @@ test("environment switch timing", async ({ browser }) => {
       const nodes = readings
         .map((entry) => entry.domNodes)
         .filter((value): value is number => value !== null);
-      const attached = readings
-        .map((entry) => entry.attachedDomNodes)
+      const mainDocument = readings
+        .map((entry) => entry.mainDocumentDomNodes)
         .filter((value): value is number => value !== null);
       return {
         visited,
         readings: readings.length,
         medianUsedHeapMiB: median(values),
         medianDomNodes: median(nodes),
-        medianAttachedDomNodes: median(attached),
+        medianMainDocumentDomNodes: median(mainDocument),
       };
     });
     const table = [
@@ -1036,10 +1071,10 @@ test("environment switch timing", async ({ browser }) => {
           `${row.switch} | ${row.samples} | ${row.sidebarHighlightMedianMs?.toFixed(1) ?? "-"} | ${row.lastPaintMedianMs?.toFixed(1) ?? "-"} | ${row.lastPaintWorstMs?.toFixed(1) ?? "-"} | ${row.readsMedian ?? "-"} | ${row.scrollKept ?? "-"}`,
       ),
       "",
-      "Environments visited | median used JS heap MiB | median DOM nodes | median attached DOM nodes",
+      "Environments visited | median used JS heap MiB | median Chromium DOM nodes | median main document DOM nodes",
       ...heapByVisited.map(
         (row) =>
-          `${row.visited} | ${row.medianUsedHeapMiB ?? "-"} | ${row.medianDomNodes ?? "-"} | ${row.medianAttachedDomNodes ?? "-"}`,
+          `${row.visited} | ${row.medianUsedHeapMiB ?? "-"} | ${row.medianDomNodes ?? "-"} | ${row.medianMainDocumentDomNodes ?? "-"}`,
       ),
       "",
       `Inactive path: ${inactivePath ? JSON.stringify(inactivePath) : "not completed"}`,

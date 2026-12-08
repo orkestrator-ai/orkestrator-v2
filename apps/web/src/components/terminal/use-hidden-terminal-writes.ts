@@ -7,6 +7,10 @@ import {
   type TerminalWriteGate,
 } from "@/lib/terminal-background-writes";
 
+// The parser survives a component remount. Replacement resets must wait
+// behind writes submitted by an earlier attachment of the same xterm.
+const pendingWrites = new WeakMap<Terminal, number>();
+
 /**
  * Writes into a terminal tab's xterm, holding a hidden tab's output for idle
  * time (`terminal-background-writes.ts`, to-do 8312 task 2) for transports that
@@ -17,7 +21,6 @@ import {
  */
 export function useHiddenTerminalWrites(terminal: Terminal, visible: boolean) {
   const gateRef = useRef<TerminalWriteGate | null>(null);
-  const pending = useRef(0);
   const visibleRef = useRef(visible);
 
   useEffect(() => {
@@ -47,13 +50,18 @@ export function useHiddenTerminalWrites(terminal: Terminal, visible: boolean) {
       options: { immediate?: boolean; failed?: (error: unknown) => void } = {},
     ) => {
       const gate = gateRef.current;
-      pending.current += 1;
+      pendingWrites.set(terminal, (pendingWrites.get(terminal) ?? 0) + 1);
+      const settle = () => {
+        const count = pendingWrites.get(terminal) ?? 0;
+        if (count > 1) pendingWrites.set(terminal, count - 1);
+        else pendingWrites.delete(terminal);
+      };
       const complete = () => {
-        pending.current -= 1;
+        settle();
         parsed();
       };
       const fail = (error: unknown) => {
-        pending.current -= 1;
+        settle();
         options.failed?.(error);
       };
       if (!gate || options.immediate) {
@@ -73,7 +81,7 @@ export function useHiddenTerminalWrites(terminal: Terminal, visible: boolean) {
   const afterParsed = useCallback(
     (callback: () => void) => {
       gateRef.current?.flush();
-      if (pending.current === 0) callback();
+      if (!pendingWrites.has(terminal)) callback();
       else terminal.write("", callback);
     },
     [terminal],

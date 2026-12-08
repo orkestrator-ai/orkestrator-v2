@@ -1,4 +1,10 @@
-import { collectStreamTyping, displayedDelta, timingSamples } from "./interaction-timing-samples";
+import { summarizeRequests } from "./environment-switch-timing";
+import {
+  collectStreamTyping,
+  displayedDelta,
+  hasCompleteStream,
+  timingSamples,
+} from "./interaction-timing-samples";
 import { describe, expect, test } from "bun:test";
 import {
   formatTable,
@@ -181,4 +187,29 @@ test("keeps typing only when the renderer advances after the keys and stays acti
       }),
     ).toEqual([...expected]);
   }
+});
+
+test("environment switch counts reads separately from other invokes and stream opens", () => {
+  expect(
+    summarizeRequests([
+      { command: "get_terminal_output_snapshot" },
+      { command: "save_session_buffer" },
+      { command: "(event stream)" },
+    ]),
+  ).toEqual({
+    total: 3,
+    reads: 1,
+    otherInvokes: 1,
+    streamOpens: 1,
+    byCommand: { get_terminal_output_snapshot: 1, save_session_buffer: 1, "(event stream)": 1 },
+  });
+});
+
+test("inactive agent completion requires each fixture step exactly once and in order", () => {
+  const stream = (steps: number[]) => steps.map((step) => `step ${step} of 40: data`).join("\n");
+  const complete = Array.from({ length: 40 }, (_, index) => index + 1);
+  expect(hasCompleteStream(stream(complete), 40)).toBe(true);
+  expect(hasCompleteStream(stream([1, 40]), 40)).toBe(false);
+  expect(hasCompleteStream(stream([1, 2, ...complete.slice(1)]), 40)).toBe(false);
+  expect(hasCompleteStream(stream([2, 1, ...complete.slice(2)]), 40)).toBe(false);
 });

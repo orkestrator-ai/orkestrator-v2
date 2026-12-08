@@ -13,7 +13,8 @@ import { Button } from "@/components/ui/button";
 import type { EnvironmentProcessGroup, SystemUsageSnapshot } from "@/lib/backend";
 import {
   formatSampleTime,
-  SYSTEM_USAGE_STALE_AFTER_MS,
+  SYSTEM_USAGE_IDLE_POLL_MS,
+  SYSTEM_USAGE_IDLE_STALE_AFTER_MS,
   useEnvironmentProcessUsage,
   useSystemUsage,
 } from "@/hooks/useSystemUsage";
@@ -29,18 +30,11 @@ import { SystemUsagePanel } from "./SystemUsagePanel";
 export const SYSTEM_USAGE_POLL_INTERVAL_MS = 5_000;
 
 /**
- * Cadence for the always-mounted title-bar meters while the popover is closed
- * (plan item 2005, PL-6b): the idle read was most of the window's idle
- * traffic. Opening the popover reads at once and returns to five seconds.
+ * Cadence for the always-mounted title-bar meters while the popover is closed,
+ * and how long their sample counts as current then (plan item 2005, PL-6b).
+ * Opening the popover reads at once and returns to five seconds.
  */
-export const SYSTEM_USAGE_IDLE_POLL_MS = 30_000;
-
-/**
- * How long a closed meter's sample counts as current: one idle cadence plus
- * the usual freshness window, so the meters do not blank between idle reads.
- */
-export const SYSTEM_USAGE_IDLE_STALE_AFTER_MS =
-  SYSTEM_USAGE_IDLE_POLL_MS + SYSTEM_USAGE_STALE_AFTER_MS;
+export { SYSTEM_USAGE_IDLE_POLL_MS, SYSTEM_USAGE_IDLE_STALE_AFTER_MS };
 
 /** Cadence for the process list while the popover is open. */
 export const ENVIRONMENT_PROCESS_POLL_INTERVAL_MS = 3_000;

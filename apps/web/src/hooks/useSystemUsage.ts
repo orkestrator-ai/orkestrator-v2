@@ -52,6 +52,21 @@ export const ENVIRONMENT_PROCESS_USAGE_READ_KEY: ReadKey = {
 export const SYSTEM_USAGE_STALE_AFTER_MS = 10_000;
 
 /**
+ * The host sample's idle cadence (plan item 2005, PL-6b): the title-bar meters
+ * with their popover closed and the sidebar's machine CPU tiles read this
+ * slowly, because the shared read was most of the window's idle traffic. An
+ * open popover asks for five seconds, and the fastest open view wins.
+ */
+export const SYSTEM_USAGE_IDLE_POLL_MS = 30_000;
+
+/**
+ * How long an idle view's sample counts as current: one idle cadence plus the
+ * usual freshness window, so a meter or tile does not blank between idle reads.
+ */
+export const SYSTEM_USAGE_IDLE_STALE_AFTER_MS =
+  SYSTEM_USAGE_IDLE_POLL_MS + SYSTEM_USAGE_STALE_AFTER_MS;
+
+/**
  * A usage read that has not answered by now counts as failed. It sits above the
  * backend's own bounds: process enumeration admits probes for ten seconds,
  * and its final batch has a two-second timeout. This leaves transport headroom.
@@ -264,6 +279,7 @@ export function useMachineSystemUsage({
   intervalMs,
   active = true,
   scope,
+  staleAfterMs,
 }: {
   nodeId: BackendId;
   bound: boolean;
@@ -271,6 +287,8 @@ export function useMachineSystemUsage({
   active?: boolean;
   /** `nodeId`'s scope in this window, only while it is shown (tier `live`). */
   scope?: NodeScope | null;
+  /** How long a sample counts as current; defaults to `SYSTEM_USAGE_STALE_AFTER_MS`. */
+  staleAfterMs?: number;
 }): UsageView<SystemUsageSnapshot> {
   const nodeBackend = useScopeBackend();
   const onScope = !bound && scope && !isAppCommandScope(scope) ? scope : null;
@@ -294,6 +312,7 @@ export function useMachineSystemUsage({
             ),
     isSample: isSystemUsageSnapshot,
     ...(onScope ? { scope: onScope } : {}),
+    ...(staleAfterMs === undefined ? {} : { staleAfterMs }),
   });
 }
 

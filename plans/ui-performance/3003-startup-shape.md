@@ -158,7 +158,19 @@ the maintainer.
   still `layer(components)`: `index.css` declares the layer order first, so
   the late sheet joins `components` below `utilities`.
 
-**Figures.** Before is `10972e28d`, after is this branch.
+**Review fixes.** The replica shares the mobile pane switcher's sizing and the
+remote workspace's panel frame. It draws only visible tabs and avoids showing
+project-home tabs over a saved board. The GitHub setup module uses the source
+guard's window-level exemption, preserving the measured shared chunk. The
+bug-report sheet's idle mount follows the reduced-data policy, and the GitHub
+reminder's chunk error takes up space in the dialog. A pending folder picker or
+project copy can take keyboard focus while its code loads, so Escape cancels
+the pending request. The font step starts both requests without holding up code
+preloads. Each face that becomes usable refreshes xterm's cell measurements
+before fitting.
+
+**Figures.** Before is `10972e28d`. After was measured on this branch before the
+review fixes.
 
 | Measure | Before | After |
 | --- | --- | --- |

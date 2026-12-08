@@ -14,7 +14,12 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { AGENT_PLATFORM_LABELS } from "@orkestrator/protocol/agent-platforms";
-import { MOBILE_SHELL_MEDIA_QUERY } from "@/components/layout/MobileAppShellLayout";
+import { MOBILE_SHELL_MEDIA_QUERY } from "@/lib/mobile-shell";
+import {
+  MOBILE_PANE_SWITCHER_ROW_CLASS,
+  mobilePaneOptionClass,
+  selectMobilePaneId,
+} from "@/components/pane-layout/MobilePaneSwitcher";
 import {
   TabLaunchShimmer,
   type TabShimmerSurface,
@@ -234,10 +239,11 @@ export function SnapshotLayoutReplica({
     next += leaf.tabs.length;
   }
   // Below the breakpoint the live layout shows one pane at a time.
-  const root =
+  const mobilePaneId =
     isMobile && model.root.kind === "split"
-      ? (leaves.find((leaf) => leaf.id === model.layout.activePaneId) ?? leaves[0]!)
-      : model.root;
+      ? selectMobilePaneId(leaves, model.layout.activePaneId)
+      : undefined;
+  const root = leaves.find((leaf) => leaf.id === mobilePaneId) ?? model.root;
   return (
     <div
       data-testid="snapshot-layout-replica"
@@ -247,6 +253,22 @@ export function SnapshotLayoutReplica({
     >
       <div inert aria-hidden="true" className="absolute inset-0 z-10 bg-background">
         <div className="relative flex h-full min-h-0 flex-col bg-background">
+          {mobilePaneId && (
+            <div className={MOBILE_PANE_SWITCHER_ROW_CLASS} data-replica-pane-switcher="">
+              {leaves.map((leaf, index) => {
+                const tab = leaf.active === null ? undefined : leaf.tabs[leaf.active];
+                const ordinal = (ordinals.get(leaf.id) ?? 1) + (leaf.active ?? 0);
+                return (
+                  <span
+                    key={leaf.id}
+                    className={`inline-flex items-center whitespace-nowrap ${mobilePaneOptionClass(leaf.id === mobilePaneId)}`}
+                  >
+                    {index + 1}. {tab ? replicaTabLabel(tab, ordinal) : "Pane"}
+                  </span>
+                );
+              })}
+            </div>
+          )}
           <div className="relative min-h-0 flex-1 overflow-hidden bg-background">
             <ReplicaNode node={root} ordinals={ordinals} />
           </div>

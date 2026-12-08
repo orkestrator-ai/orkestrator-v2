@@ -15,7 +15,7 @@ import { useClipboardImagePaste } from "@/hooks/useClipboardImagePaste";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { shouldPublishTerminalGeometry } from "@/lib/terminal-geometry-owner";
 import { TerminalResizeCoalescer } from "@/lib/terminal-resize-coalescer";
-import { afterTerminalFontLoads } from "@/lib/terminal-fonts";
+import { afterTerminalFontLoads, remeasureTerminalFont } from "@/lib/terminal-fonts";
 import { createXtermTerminal } from "@/lib/terminal-xterm";
 import { escapePathForTerminalInput, handleTerminalPaste } from "@/lib/terminal-paste";
 import {
@@ -1427,26 +1427,8 @@ export function PersistentTerminal({
       markTerminalOpened(terminalNodeId, environmentId, tabId);
       setTerminalContainer(terminalNodeId, environmentId, tabId, containerElement);
 
-      // Initial fit and font loading
       fitToLaidOutPane(fitAddon, terminalRef.current);
-
       scheduleFit();
-      // If the font face had not arrived when terminal.open() ran, xterm
-      // measured a fallback font and cached those cell dimensions. Wait for the
-      // face itself (not `document.fonts.ready`, which settles before a face
-      // nobody has requested yet), then re-set fontSize, which makes xterm
-      // recalculate its character metrics, and refit.
-      afterTerminalFontLoads(terminal.options.fontFamily, terminal.options.fontSize, () => {
-        const { fontSize } = terminal.options;
-        if (fontSize) terminal.options.fontSize = fontSize;
-        scheduleFit();
-      });
-      setTimeout(() => {
-        // Also force font re-measurement in timeout as a fallback
-        const { fontSize } = terminal.options;
-        if (fontSize) terminal.options.fontSize = fontSize;
-        scheduleFit();
-      }, 50);
 
       // Immediately connect after opening terminal to avoid a race where the
       // portal store update has not yet exposed terminalIsOpened to the
@@ -1775,6 +1757,25 @@ export function PersistentTerminal({
     terminalAppearance?.fontSize,
     terminalBackgroundColor,
     terminalScrollback,
+  ]);
+
+  useEffect(() => {
+    if (!terminalIsOpened) return;
+    let current = true;
+    afterTerminalFontLoads(terminal.options.fontFamily, terminal.options.fontSize, () => {
+      if (!current) return;
+      remeasureTerminalFont(terminal);
+      scheduleFit();
+    });
+    return () => {
+      current = false;
+    };
+  }, [
+    terminal,
+    terminalIsOpened,
+    terminalAppearance?.fontFamily,
+    terminalAppearance?.fontSize,
+    scheduleFit,
   ]);
 
   // Handle resize. `publishTerminalGeometry` changes with the session and with

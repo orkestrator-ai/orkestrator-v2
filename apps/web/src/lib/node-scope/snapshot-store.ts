@@ -197,6 +197,8 @@ export const SnapshotConfigSchema = Schema.Struct({
 export const SnapshotSelectionSchema = Schema.Struct({
   projectId: Schema.NullOr(Text),
   environmentId: Schema.NullOr(Text),
+  /** Older shaped snapshots did not distinguish Home from the project board. */
+  projectHomeVisible: Schema.optionalKey(Schema.Literal(true)),
 });
 
 export const NodeSnapshotSchema = Schema.Struct({

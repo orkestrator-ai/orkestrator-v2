@@ -13,6 +13,11 @@ import { ACTION_BAR_DIALOGS } from "./ActionBar.view";
 import { preloadOpenFileDialog } from "./OpenFileDialog";
 import { preloadGlobalSettings } from "./lazy-settings-page";
 
+export async function startTerminalFontPreload(): Promise<void> {
+  // Start the downloads here without holding up the remaining code preloads.
+  void preloadTerminalFonts().catch(() => undefined);
+}
+
 /**
  * What the window fetches while idle after its first paint (plan item 1001),
  * most wanted first: ⌘K and ⌘, give no warning to preload on, and New
@@ -28,7 +33,7 @@ export const STARTUP_IDLE_PRELOADS: readonly IdlePreload[] = [
   preloadProjectSearch,
   preloadCreateEnvironmentDialog,
   preloadTerminalPortalHost,
-  preloadTerminalFonts,
+  startTerminalFontPreload,
   ACTION_BAR_DIALOGS.review.preload,
   ACTION_BAR_DIALOGS.multiReview.preload,
   ACTION_BAR_DIALOGS.agent.preload,

@@ -1,5 +1,10 @@
 import { FolderGit2, GitBranch, Home } from "lucide-react";
 import { useEffect, useState } from "react";
+import { NodeWorkspaceFrame } from "@/components/layout/NodeWorkspaceLayout";
+import {
+  WORKSPACE_BAR_HEIGHT_CLASS,
+  WORKSPACE_TOOLBAR_CLASS,
+} from "@/components/pane-layout/TabShell";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { useSignal } from "@/lib/node-scope/providers";
 import { constantSignal } from "@/lib/node-scope/signal";
@@ -35,16 +40,43 @@ export function NodeSnapshotPreview({
   machine,
   phase,
   now,
+  remoteChrome,
 }: {
   snapshot: NodeSnapshot;
   machine: string;
   phase: "connecting" | "refreshing";
   now?: Date;
+  remoteChrome?: { showFiles: boolean };
 }) {
   const replica = snapshotLayoutReplica(snapshot);
   if (replica) {
-    return (
+    const layout = (
       <SnapshotLayoutReplica model={replica} savedAt={snapshot.savedAt} phase={phase} now={now} />
+    );
+    if (!remoteChrome) return layout;
+    const showProjectNav =
+      replica.environment.projectHome &&
+      snapshot.projects.some((project) => project.id === snapshot.selection.projectId);
+    return (
+      <NodeWorkspaceFrame
+        preview
+        main={layout}
+        toolbar={
+          <div inert aria-hidden="true">
+            <div className={WORKSPACE_TOOLBAR_CLASS} />
+            {showProjectNav && (
+              <div
+                className={cn(WORKSPACE_BAR_HEIGHT_CLASS, "border-b border-border/80 bg-chrome")}
+              />
+            )}
+          </div>
+        }
+        filesPanel={
+          remoteChrome.showFiles ? (
+            <div inert aria-hidden="true" className="h-full bg-background" />
+          ) : null
+        }
+      />
     );
   }
   const { selection } = snapshot;

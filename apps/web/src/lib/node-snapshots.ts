@@ -44,6 +44,7 @@
 import { isProvisionalBackendId, type BackendId } from "@orkestrator/protocol/federation";
 import type { NodeClient, ReadableSignal } from "@orkestrator/protocol/node-client";
 import { createLogger, logErrorKind } from "@/lib/logger";
+import { visibleTabsOf } from "@/lib/pane-layout-embedded";
 import { registerProtectedRichCache } from "@/lib/chat/rich-content-reset";
 import { commandNodeIdFromPage } from "@/lib/node-scope/app-window-scope";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
@@ -79,7 +80,7 @@ import { configStore } from "@/stores/configStore";
 import { environmentStore } from "@/stores/environmentStore";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import { projectStore } from "@/stores/projectStore";
-import { uiStore } from "@/stores/uiStore";
+import { showsProjectBoard, uiStore } from "@/stores/uiStore";
 import type { AppConfig, Environment, Project, RepositoryConfig } from "@/types";
 import type { PaneNode, TabInfo } from "@/types/paneLayout";
 import type { TabType } from "@/contexts/TerminalContext";
@@ -350,8 +351,7 @@ void TAB_TYPES_AGREE;
 const SNAPSHOT_TAB_TYPE_SET: ReadonlySet<string> = new Set(SNAPSHOT_TAB_TYPES);
 const AGENT_PLATFORM_SET: ReadonlySet<string> = new Set(AGENT_PLATFORMS);
 
-function captureTab(tab: TabInfo): SnapshotPaneTab | null {
-  if (!SNAPSHOT_TAB_TYPE_SET.has(tab.type)) return null;
+function captureTab(tab: TabInfo): SnapshotPaneTab {
   const platform = tab.type === "agent-native" ? tab.nativeAgentData?.platform : undefined;
   return {
     type: tab.type as SnapshotTabTypeName,
@@ -361,8 +361,8 @@ function captureTab(tab: TabInfo): SnapshotPaneTab | null {
 
 /**
  * The pane tree's geometry and its tabs' types, in pre-order (plan item 3003,
- * LA-6): what the layout replica draws. Titles, prompts and tab data are never
- * read. `null` when the tree is larger than the bounds allow; the preview then
+ * LA-6): what the layout replica draws. It never reads titles or prompts.
+ * `null` when the tree is larger than the bounds allow; the preview then
  * shows the project list.
  */
 export function capturePaneShape(root: PaneNode): SnapshotPaneShapeNode[] | null {
@@ -378,14 +378,12 @@ export function capturePaneShape(root: PaneNode): SnapshotPaneShapeNode[] | null
       });
       return visit(node.children[0]) && visit(node.children[1]);
     }
-    const captured = node.tabs.flatMap((tab) => {
-      const shaped = captureTab(tab);
-      return shaped ? [shaped] : [];
-    });
+    const kept = visibleTabsOf(node.tabs).filter((tab) => SNAPSHOT_TAB_TYPE_SET.has(tab.type));
+    const captured = kept.map(captureTab);
     tabs += captured.length;
     if (tabs > SNAPSHOT_LIMITS.tabIdsPerLayout) return false;
-    const kept = node.tabs.filter((tab) => SNAPSHOT_TAB_TYPE_SET.has(tab.type));
-    const active = kept.findIndex((tab) => tab.id === node.activeTabId);
+    const activeTab = node.tabs.find((tab) => tab.id === node.activeTabId);
+    const active = kept.findIndex((tab) => tab.id === (activeTab?.embeddedIn ?? node.activeTabId));
     nodes.push({
       kind: "leaf",
       id: text(node.id),
@@ -430,6 +428,12 @@ export function captureNodeSnapshot(scope: NodeScope, savedAt = Date.now()): Nod
   const environments = scope.store(environmentStore).getState().environments;
   const config = scope.store(configStore).getState();
   const ui = scope.store(uiStore).getState();
+  const selectedEnvironment = environments.find((env) => env.id === ui.selectedEnvironmentId);
+  const showBoard = showsProjectBoard(
+    ui.selectedProjectId,
+    selectedEnvironment,
+    ui.projectBoardTab,
+  );
   return {
     version: NODE_SNAPSHOT_VERSION,
     nodeId: scope.nodeId,
@@ -437,10 +441,11 @@ export function captureNodeSnapshot(scope: NodeScope, savedAt = Date.now()): Nod
     projects: projects.slice(0, SNAPSHOT_LIMITS.projects).map(captureProject),
     environments: environments.slice(0, SNAPSHOT_LIMITS.environments).map(captureEnvironment),
     config: config.hasLoaded ? captureConfig(config.config) : null,
-    paneLayouts: capturePaneLayouts(scope, ui.selectedEnvironmentId),
+    paneLayouts: capturePaneLayouts(scope, showBoard ? null : ui.selectedEnvironmentId),
     selection: {
       projectId: ui.selectedProjectId === null ? null : text(ui.selectedProjectId),
       environmentId: ui.selectedEnvironmentId === null ? null : text(ui.selectedEnvironmentId),
+      ...(selectedEnvironment?.projectHome && !showBoard ? { projectHomeVisible: true } : {}),
     },
   };
 }

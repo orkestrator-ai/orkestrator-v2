@@ -7,9 +7,13 @@ import { afterTerminalFontLoads, preloadTerminalFonts } from "./terminal-fonts";
  */
 function installFakeFonts() {
   const original = Object.getOwnPropertyDescriptor(document, "fonts");
-  const pending: Array<{ font: string; resolve: (faces: unknown[]) => void }> = [];
+  const pending: Array<{
+    font: string;
+    resolve: (faces: unknown[]) => void;
+    reject: (error: Error) => void;
+  }> = [];
   const load = mock((font: string) => {
-    return new Promise<unknown[]>((resolve) => pending.push({ font, resolve }));
+    return new Promise<unknown[]>((resolve, reject) => pending.push({ font, resolve, reject }));
   });
   Object.defineProperty(document, "fonts", {
     configurable: true,
@@ -21,6 +25,8 @@ function installFakeFonts() {
     arrive: (faces: unknown[] = [{}]) => {
       for (const entry of pending.splice(0)) entry.resolve(faces);
     },
+    resolveRegular: () => pending.shift()?.resolve([{}]),
+    rejectBold: () => pending.shift()?.reject(new Error("bold font unavailable")),
     restore: () => {
       if (original) Object.defineProperty(document, "fonts", original);
       else delete (document as { fonts?: unknown }).fonts;
@@ -60,6 +66,18 @@ describe("terminal fonts", () => {
     expect(refit).not.toHaveBeenCalled();
 
     fake.arrive();
+    await flush();
+    expect(refit).toHaveBeenCalledTimes(2);
+  });
+
+  test("regular refits while bold is still pending and survives bold failing", async () => {
+    fake = installFakeFonts();
+    const refit = mock(() => undefined);
+    afterTerminalFontLoads('"FiraCode Nerd Font", monospace', 13, refit);
+    fake.resolveRegular();
+    await flush();
+    expect(refit).toHaveBeenCalledTimes(1);
+    fake.rejectBold();
     await flush();
     expect(refit).toHaveBeenCalledTimes(1);
   });

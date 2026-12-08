@@ -19,7 +19,10 @@ import {
 import { lazyWithPreload } from "@/components/lazy-with-preload";
 import { Button } from "@/components/ui/button";
 import { SegmentedSelector } from "@/components/ui/segmented-selector";
-import { WORKSPACE_BAR_HEIGHT_CLASS } from "@/components/pane-layout/TabShell";
+import {
+  WORKSPACE_BAR_HEIGHT_CLASS,
+  WORKSPACE_TOOLBAR_CLASS,
+} from "@/components/pane-layout/TabShell";
 import { HoverTooltipContent, useHoverTooltip } from "@/components/ui/hover-tooltip";
 import {
   AlertDialog,
@@ -823,12 +826,11 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
         <div
           data-mobile-toolbar
           data-presentation={presentation}
-          className={cn(
-            "bg-chrome",
+          className={
             isGrid
-              ? "max-h-[calc(100dvh-4rem)] overflow-y-auto rounded-xl border border-border/80 shadow-2xl shadow-black/50 [&_button]:h-11 [&_button]:w-full [&_button]:justify-start [&_button]:gap-2 [&_button]:rounded-lg [&_button]:px-3"
-              : "flex h-14 shrink-0 items-center border-b border-border/80 md:h-12",
-          )}
+              ? "max-h-[calc(100dvh-4rem)] overflow-y-auto rounded-xl border border-border/80 bg-chrome shadow-2xl shadow-black/50 [&_button]:h-11 [&_button]:w-full [&_button]:justify-start [&_button]:gap-2 [&_button]:rounded-lg [&_button]:px-3"
+              : WORKSPACE_TOOLBAR_CLASS
+          }
         >
           {/* Scrollable toolbar area */}
           <div

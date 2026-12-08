@@ -10,8 +10,8 @@
  * each of them at startup. Five boundaries took the startup closure from 132
  * to 141 chunks and made a cold load over item 2007's slow link about half a
  * second slower despite carrying fewer bytes; one boundary keeps it at 135
- * and the load time level. The startup idle list preloads all five anyway, so
- * loading them together costs nothing a session would not fetch.
+ * and the load time level. On ordinary connections the startup idle list
+ * preloads the shared chunk. Reduced-data connections wait for user intent.
  */
 export { BugReportSheetHost } from "@/components/bug-report/BugReportSheet";
 export { ProjectCopyDialog } from "@/components/federation/ProjectCopyDialog";

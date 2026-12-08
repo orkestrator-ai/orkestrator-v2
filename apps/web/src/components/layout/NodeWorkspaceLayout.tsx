@@ -138,30 +138,60 @@ export function NodeWorkspaceLayout({
   const centralPanelThemeVars = useCentralPanelThemeVars();
   const filesPanelRef = useFilesPanelPullRequestWidth(filesPanelOpen);
   return (
-    <>
-      <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1" {...pinnedScroll}>
-        <ResizablePanel defaultSize={filesPanelOpen ? 70 : 100} minSize={30}>
-          <div className="flex h-full flex-col" style={centralPanelThemeVars}>
-            <ActionBar />
-            <main className="min-h-0 flex-1 overflow-hidden bg-background" {...pinnedScroll}>
-              {main}
-            </main>
-          </div>
-        </ResizablePanel>
-        {filesPanelOpen && !phone && (
-          <>
-            <ResizableHandle />
-            <ResizablePanel
-              defaultSize={30}
-              minSize="240px"
-              maxSize={FILES_PANEL_MAX_SIZE}
-              panelRef={filesPanelRef}
-            >
-              <LazyFilesPanel />
-            </ResizablePanel>
-          </>
-        )}
-      </ResizablePanelGroup>
-    </>
+    <NodeWorkspaceFrame
+      main={main}
+      toolbar={<ActionBar />}
+      theme={centralPanelThemeVars}
+      filesPanel={filesPanelOpen && !phone ? <LazyFilesPanel /> : null}
+      filesPanelRef={filesPanelRef}
+    />
+  );
+}
+
+/** The same panel constraints apply before and after a remote workspace hydrates. */
+export function NodeWorkspaceFrame({
+  main,
+  toolbar,
+  filesPanel,
+  filesPanelRef,
+  theme,
+  preview = false,
+}: {
+  main: ReactNode;
+  toolbar: ReactNode;
+  filesPanel: ReactNode;
+  filesPanelRef?: ReturnType<typeof usePanelRef>;
+  theme?: CSSProperties;
+  preview?: boolean;
+}) {
+  return (
+    <ResizablePanelGroup
+      orientation="horizontal"
+      className="min-h-0 flex-1"
+      disabled={preview}
+      {...pinnedScroll}
+    >
+      <ResizablePanel defaultSize={filesPanel ? 70 : 100} minSize={30}>
+        <div className="flex h-full flex-col" style={theme}>
+          {toolbar}
+          <main className="min-h-0 flex-1 overflow-hidden bg-background" {...pinnedScroll}>
+            {main}
+          </main>
+        </div>
+      </ResizablePanel>
+      {filesPanel && (
+        <>
+          <ResizableHandle disabled={preview} inert={preview} aria-hidden={preview || undefined} />
+          <ResizablePanel
+            defaultSize={30}
+            minSize="240px"
+            maxSize={FILES_PANEL_MAX_SIZE}
+            panelRef={filesPanelRef}
+          >
+            {filesPanel}
+          </ResizablePanel>
+        </>
+      )}
+    </ResizablePanelGroup>
   );
 }

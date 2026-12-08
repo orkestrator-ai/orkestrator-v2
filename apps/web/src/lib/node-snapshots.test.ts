@@ -7,6 +7,7 @@ import {
 } from "../../../../tests/helpers/controlled-timeout";
 import { clearProtectedRichContent } from "@/lib/chat/rich-content-reset";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
+import { snapshotLayoutReplica } from "@/lib/node-scope/snapshot-layout";
 import {
   createNodeSnapshotStore,
   memorySnapshotBackend,
@@ -238,6 +239,70 @@ describe("capture: list metadata only (invariant 12)", () => {
         id: "p",
         tabs: tabs as unknown as TabInfo[],
         activeTabId: null,
+      }),
+    ).toBeNull();
+  });
+
+  test("captures visible tabs and keeps embedded agents in tab ID metadata", () => {
+    const { scope } = openLeaf();
+    loadAuthoritative(scope);
+    const leaf = {
+      kind: "leaf" as const,
+      id: "pane-1",
+      tabs: [
+        { id: "design", type: "design-canvas" },
+        { id: "embedded", type: "agent-native", embeddedIn: "design" },
+        { id: "shell", type: "plain" },
+      ] as TabInfo[],
+      activeTabId: "shell",
+    };
+    scope.store(paneLayoutStore).setState({
+      environments: new Map([["env-1", { root: leaf, activePaneId: leaf.id, containerId: null }]]),
+    });
+    expect(captureNodeSnapshot(scope).paneLayouts[0]).toEqual({
+      environmentId: "env-1",
+      activePaneId: "pane-1",
+      activeTabId: "shell",
+      tabIds: ["design", "embedded", "shell"],
+      shape: [
+        {
+          kind: "leaf",
+          id: "pane-1",
+          active: 1,
+          tabs: [{ type: "design-canvas" }, { type: "plain" }],
+        },
+      ],
+    });
+    expect(capturePaneShape({ ...leaf, activeTabId: "embedded" })?.[0]).toMatchObject({
+      active: 0,
+    });
+  });
+
+  test("draws a project home's tabs only when Home was the visible project surface", async () => {
+    const { scope } = openLeaf();
+    loadAuthoritative(scope);
+    scope
+      .store(environmentStore)
+      .getState()
+      .setEnvironments([{ ...environment, projectHome: true }]);
+    const ui = scope.store(uiStore);
+    ui.setState({ projectBoardTab: "kanban" });
+    const board = captureNodeSnapshot(scope);
+    expect(board.paneLayouts[0]?.shape).toBeUndefined();
+    expect(board.paneLayouts[0]?.tabIds).toEqual(["tab-1"]);
+    expect(snapshotLayoutReplica(board)).toBeNull();
+
+    ui.setState({ projectBoardTab: "home" });
+    const home = captureNodeSnapshot(scope);
+    expect(home.selection.projectHomeVisible).toBe(true);
+    await store.write(home);
+    const saved = await store.read(LEAF);
+    expect(saved && snapshotLayoutReplica(saved)).not.toBeNull();
+    // A snapshot from before the visibility flag cannot prove the Home tabs were shown.
+    expect(
+      snapshotLayoutReplica({
+        ...home,
+        selection: { projectId: project.id, environmentId: "env-1" },
       }),
     ).toBeNull();
   });

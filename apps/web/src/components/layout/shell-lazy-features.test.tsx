@@ -1,9 +1,9 @@
 /**
  * Plan item 3003 (LA-7): the files panel, the bug-report sheet and the host
  * folder, project copy and GitHub sign-in dialogs left the startup bundle.
- * Each still opens from its trigger, and shows a fallback while its code is
- * cold. Every test here is the first render of its component in this file's
- * module registry, so its chunk is cold when the trigger fires.
+ * These smoke tests exercise the wrappers with their shared module registry.
+ * The browser's lazy-startup-dialogs spec holds the actual network request
+ * to check the visible delay, cancellation, and reminder failure.
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { act, cleanup, screen, waitFor } from "@testing-library/react";

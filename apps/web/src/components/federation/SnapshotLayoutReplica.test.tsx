@@ -5,7 +5,7 @@
  * replica is a picture: no interactive control, no real tab component, and
  * generic labels only.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { cleanup, render, screen } from "@testing-library/react";
 import {
   NODE_SNAPSHOT_VERSION,
@@ -74,7 +74,10 @@ const SPLIT_SHAPE: SnapshotPaneLayout["shape"] = [
 ];
 
 describe("NodeSnapshotPreview's layout replica (3003)", () => {
-  afterEach(() => cleanup());
+  afterEach(() => {
+    cleanup();
+    mock.restore();
+  });
 
   test("draws the selected environment's tab bar and panes with generic labels", () => {
     render(
@@ -127,6 +130,33 @@ describe("NodeSnapshotPreview's layout replica (3003)", () => {
     expect(picture.hasAttribute("inert")).toBe(true);
     expect(picture.getAttribute("aria-hidden")).toBe("true");
     expect(screen.queryAllByRole("tab")).toHaveLength(0);
+  });
+
+  test("on a phone it reserves the switcher row and only draws the selected pane", () => {
+    spyOn(window, "matchMedia").mockImplementation((query) => {
+      const media = new EventTarget();
+      return Object.assign(media, {
+        matches: true,
+        media: query,
+        onchange: null,
+      }) as MediaQueryList;
+    });
+    render(
+      <NodeSnapshotPreview
+        snapshot={snapshot({ shape: SPLIT_SHAPE, activePaneId: "right" })}
+        machine="This machine"
+        phase="refreshing"
+      />,
+    );
+    const replica = screen.getByTestId("snapshot-layout-replica");
+    expect(replica.querySelector("[data-replica-pane-switcher]")?.textContent).toBe(
+      "1. Claude 12. File 3",
+    );
+    expect(replica.querySelectorAll("[data-replica-pane]")).toHaveLength(1);
+    expect(
+      Array.from(replica.querySelectorAll("[data-replica-tab]"), (tab) => tab.textContent),
+    ).toEqual(["File 3"]);
+    expect(replica.querySelectorAll("button, [role=tab], [tabindex]")).toHaveLength(0);
   });
 
   test("a snapshot from the previous build (no shape) falls back to the project list", () => {

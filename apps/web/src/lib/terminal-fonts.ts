@@ -7,7 +7,7 @@
  * the fetch, drew with a fallback font and then had to refit once the face
  * arrived. Two pieces fix that:
  *
- * - `preloadTerminalFonts` is on the startup idle list, so the faces are
+ * - The startup idle list calls `preloadTerminalFonts`, so the faces are
  *   usually in memory before any terminal opens.
  * - `afterTerminalFontLoads` replaces a wait on `document.fonts.ready`, which
  *   settles once the loads already in flight have finished. When the face had
@@ -17,6 +17,7 @@
  */
 
 import { DEFAULT_TERMINAL_FONT_FAMILY } from "@orkestrator/protocol/app-config-defaults";
+import type { Terminal } from "@xterm/xterm";
 
 /** The `FontFaceSet` subset this module uses. */
 interface TerminalFontSet {
@@ -39,20 +40,17 @@ function faceRequests(fontFamily: string, fontSize: number): string[] {
  * it reads nothing from the backend, and a failure is ignored because the
  * terminal asks for the face again when it opens.
  */
-export function preloadTerminalFonts(): Promise<unknown> {
+export async function preloadTerminalFonts(): Promise<void> {
   const fonts = fontSet();
-  if (!fonts) return Promise.resolve();
-  return Promise.all(
-    faceRequests(`"${DEFAULT_TERMINAL_FONT_FAMILY}"`, 16).map((font) => fonts.load(font)),
+  if (!fonts) return;
+  await Promise.all(
+    faceRequests(`"${DEFAULT_TERMINAL_FONT_FAMILY}"`, 16).map(async (font) => fonts.load(font)),
   );
 }
 
 /**
- * Calls `onLoaded` once the faces of `fontFamily` (a CSS family list, as
- * xterm's `fontFamily` option holds it) are usable, so the terminal can
- * measure its cells again. Does nothing when the list names no downloadable
- * face (a system font: the first measurement was already right) or the load
- * fails (the face never arrives, so the fallback measurement stands).
+ * Calls `onLoaded` as each downloadable weight becomes usable. A slow or
+ * failed weight does not hold up the other one.
  */
 export function afterTerminalFontLoads(
   fontFamily: string | undefined,
@@ -62,17 +60,29 @@ export function afterTerminalFontLoads(
   const fonts = fontSet();
   if (!fonts || !fontFamily) return;
   const requests = faceRequests(fontFamily, fontSize && fontSize > 0 ? fontSize : 14);
-  let loads: Promise<readonly (readonly unknown[])[]>;
-  try {
-    loads = Promise.all(requests.map((font) => fonts.load(font)));
-  } catch {
-    // An unparseable font shorthand throws synchronously in some engines.
-    return;
+  for (const font of requests) {
+    let load: Promise<readonly unknown[]>;
+    try {
+      load = fonts.load(font);
+    } catch {
+      // An unparseable font shorthand throws synchronously in some engines.
+      continue;
+    }
+    void load.then(
+      (faces) => {
+        if (faces.length > 0) onLoaded();
+      },
+      () => undefined,
+    );
   }
-  void loads.then(
-    (faces) => {
-      if (faces.some((loaded) => loaded.length > 0)) onLoaded();
-    },
-    () => undefined,
-  );
+}
+
+/** Triggers xterm's character measurement while keeping the CSS font list equivalent. */
+export function remeasureTerminalFont(terminal: Pick<Terminal, "options">): void {
+  const { fontFamily } = terminal.options;
+  if (!fontFamily) return;
+  // xterm ignores a same-value write. Whitespace changes the option string
+  // without changing how CSS resolves the family list.
+  terminal.options.fontFamily = `${fontFamily} `;
+  terminal.options.fontFamily = fontFamily;
 }

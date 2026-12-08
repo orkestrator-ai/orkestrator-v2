@@ -20,6 +20,7 @@ export function LazyProjectCopyDialog() {
   const open = useProjectCopyStore((state) => state.request !== null);
   return (
     <LazyDialogSlot
+      nested
       isLoading={ProjectCopyDialog.isLoading}
       onCancel={() => useProjectCopyStore.getState().close()}
       open={open}

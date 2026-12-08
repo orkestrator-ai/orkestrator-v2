@@ -21,6 +21,7 @@ export function LazyHostPathPickerDialog() {
   const open = useHostPathPickerStore((state) => state.request !== null);
   return (
     <LazyDialogSlot
+      nested
       isLoading={HostPathPickerDialog.isLoading}
       onCancel={() => useHostPathPickerStore.getState().settle(null)}
       open={open}

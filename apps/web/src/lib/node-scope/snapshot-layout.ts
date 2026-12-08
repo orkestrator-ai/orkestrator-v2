@@ -85,6 +85,7 @@ export function snapshotLayoutReplica(snapshot: NodeSnapshot): SnapshotLayoutRep
   if (!environmentId) return null;
   const environment = snapshot.environments.find((candidate) => candidate.id === environmentId);
   if (!environment || environment.status !== "running") return null;
+  if (environment.projectHome && !snapshot.selection.projectHomeVisible) return null;
   const layout = snapshot.paneLayouts.find(
     (candidate) => candidate.environmentId === environmentId,
   );

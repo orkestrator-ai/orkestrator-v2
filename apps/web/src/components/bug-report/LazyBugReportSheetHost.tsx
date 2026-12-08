@@ -6,7 +6,7 @@ import {
   LazyLoadOverlayErrorFallback,
 } from "@/components/LazyLoadBoundary";
 import { lazyWithPreload } from "@/components/lazy-with-preload";
-import { whenIdle } from "@/lib/idle-preload";
+import { prefersReducedDataUse, whenIdle } from "@/lib/idle-preload";
 import { useBugReportStore } from "@/stores/bugReportStore";
 
 const BugReportSheetHost = lazyWithPreload(
@@ -21,7 +21,7 @@ export function preloadBugReportSheet(): Promise<unknown> {
 /**
  * The Report a bug sheet, loaded after the shell rather than with it (plan
  * item 3003, LA-7). It mounts once the window is idle after its first paint,
- * or at once if the sheet is opened before then: mounted, it reads whether a
+ * on ordinary connections, or when the sheet is opened: mounted, it reads whether a
  * report is in progress, which the sidebar's bug button marks with a dot. A
  * sheet opened while its code is still loading shows the shared loading
  * overlay; a load failure is shown only to someone who opened the sheet.
@@ -29,7 +29,12 @@ export function preloadBugReportSheet(): Promise<unknown> {
 export function LazyBugReportSheetHost() {
   const sheetOpen = useBugReportStore((state) => state.sheetOpen);
   const [idle, setIdle] = useState(false);
-  useEffect(() => whenIdle(() => setIdle(true)), []);
+  useEffect(() => {
+    if (prefersReducedDataUse()) return;
+    return whenIdle(() => {
+      if (!prefersReducedDataUse()) setIdle(true);
+    });
+  }, []);
   const mounted = useOpenedOnce(idle || sheetOpen);
   if (!mounted) return null;
   return (

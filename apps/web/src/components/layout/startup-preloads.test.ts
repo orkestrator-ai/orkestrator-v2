@@ -7,11 +7,10 @@ import { preloadGitHubCliSetup } from "@/components/github/LazyGitHubCliSetup";
 import { preloadHostPathPickerDialog } from "@/components/host-path/LazyHostPathPickerDialog";
 import { preloadProjectSearch } from "@/components/sidebar/LazyProjectSearchBar";
 import { preloadTerminalPortalHost } from "@/components/terminal/LazyTerminalPortalHost";
-import { preloadTerminalFonts } from "@/lib/terminal-fonts";
 import { ACTION_BAR_DIALOGS } from "./ActionBar.view";
 import { preloadOpenFileDialog } from "./OpenFileDialog";
 import { preloadGlobalSettings } from "./lazy-settings-page";
-import { STARTUP_IDLE_PRELOADS } from "./startup-preloads";
+import { STARTUP_IDLE_PRELOADS, startTerminalFontPreload } from "./startup-preloads";
 
 describe("STARTUP_IDLE_PRELOADS", () => {
   // Plan item 1001: the order the idle list fetches in, most wanted first.
@@ -21,7 +20,7 @@ describe("STARTUP_IDLE_PRELOADS", () => {
       preloadProjectSearch,
       preloadCreateEnvironmentDialog,
       preloadTerminalPortalHost,
-      preloadTerminalFonts,
+      startTerminalFontPreload,
       ACTION_BAR_DIALOGS.review.preload,
       ACTION_BAR_DIALOGS.multiReview.preload,
       ACTION_BAR_DIALOGS.agent.preload,
@@ -33,5 +32,33 @@ describe("STARTUP_IDLE_PRELOADS", () => {
       preloadGitHubCliSetup,
       preloadProjectCopyDialog,
     ]);
+  });
+
+  test("the font step completes while both font downloads are still pending", async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(document, "fonts");
+    const fonts = Promise.withResolvers<unknown[]>();
+    const requests: string[] = [];
+    Object.defineProperty(document, "fonts", {
+      configurable: true,
+      value: {
+        load(font: string) {
+          requests.push(font);
+          return fonts.promise;
+        },
+      },
+    });
+    try {
+      let nextCodePreload = false;
+      void startTerminalFontPreload().then(() => {
+        nextCodePreload = true;
+      });
+      await Promise.resolve();
+      expect(requests).toHaveLength(2);
+      expect(nextCodePreload).toBe(true);
+    } finally {
+      fonts.resolve([]);
+      if (descriptor) Object.defineProperty(document, "fonts", descriptor);
+      else Reflect.deleteProperty(document, "fonts");
+    }
   });
 });

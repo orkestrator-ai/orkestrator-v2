@@ -29,7 +29,7 @@ export function LazyGitHubCliSetup(props: ComponentProps<typeof GitHubCliSetupTy
             <Skeleton className="h-9 w-40" />
           </div>
         }
-        renderError={(details) => <LazyLoadInlineErrorFallback {...details} />}
+        renderError={(details) => <LazyLoadInlineErrorFallback {...details} inFlow />}
       >
         <GitHubCliSetup {...props} />
       </LazyLoadBoundary>

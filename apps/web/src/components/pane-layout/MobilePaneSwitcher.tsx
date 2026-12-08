@@ -1,4 +1,15 @@
 import type { CSSProperties, ReactNode } from "react";
+import { cn } from "@/lib/utils";
+
+export const MOBILE_PANE_SWITCHER_ROW_CLASS =
+  "flex shrink-0 gap-1 overflow-x-auto border-b border-border bg-muted/30 p-1";
+
+export function mobilePaneOptionClass(selected: boolean): string {
+  return cn(
+    "min-h-9 shrink-0 rounded px-3 text-xs",
+    selected ? "bg-background text-foreground shadow-sm" : "text-muted-foreground",
+  );
+}
 
 export interface MobilePaneOption {
   id: string;
@@ -51,11 +62,7 @@ export function MobilePaneSwitcher({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div
-        role="tablist"
-        aria-label="Split panes"
-        className="flex shrink-0 gap-1 overflow-x-auto border-b border-border bg-muted/30 p-1"
-      >
+      <div role="tablist" aria-label="Split panes" className={MOBILE_PANE_SWITCHER_ROW_CLASS}>
         {panes.map((pane, index) => {
           const selected = pane.id === selectedPaneId;
           return (
@@ -66,9 +73,7 @@ export function MobilePaneSwitcher({
               role="tab"
               aria-selected={selected}
               aria-controls={`mobile-pane-panel-${pane.id}`}
-              className={`min-h-9 shrink-0 rounded px-3 text-xs ${
-                selected ? "bg-background text-foreground shadow-sm" : "text-muted-foreground"
-              }`}
+              className={mobilePaneOptionClass(selected)}
               onClick={() => onSelect(pane.id)}
             >
               {index + 1}. {pane.label}

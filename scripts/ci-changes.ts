@@ -68,6 +68,7 @@ export const CHANGE_FLAGS = {
     "packages/**",
     "scripts/stage-playwright-apt-archives.ts",
     "tests/playwright-*.ts",
+    "tests/source-guards/patched-dependencies.ts",
   ],
   /** `claude-hook-only-windows` (one run). */
   "claude-windows": [

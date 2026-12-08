@@ -140,7 +140,7 @@ second.
 | ID | File | Status | Depends on | Findings | Summary |
 | --- | --- | --- | --- | --- | --- |
 | 2001 | [2001-composer.md](2001-composer.md) | not-started | 1002 | FB-1, FB-2, IN-1, IN-6b, LZ-8a | Clear and unlock the composer at send; draw a queued message once; move the composer into its own component so typing stops re-rendering the tab; keep the composer at the bottom while a cold transcript loads. |
-| 2002 | [2002-startup-surface.md](2002-startup-surface.md) | not-started | 1001, 1003 | LA-1, LA-2 | Replace the full-screen Docker, CLI and permission checks with a non-blocking status; put a static frame in `index.html`. |
+| 2002 | [2002-startup-surface.md](2002-startup-surface.md) | done | 1001, 1003 | LA-1, LA-2 | Replace the full-screen Docker, CLI and permission checks with a non-blocking status; put a static frame in `index.html`. |
 | 2003 | [2003-remembered-views.md](2003-remembered-views.md) | not-started | 1001 | NV-1 (step 1), NV-2, NV-5, LZ-3 | Show the Coordinator's last snapshot, the last file tree and retained file buffers at once and revalidate behind them; open a file through one placeholder. |
 | 2004 | [2004-first-visit-reads.md](2004-first-visit-reads.md) | not-started | 2001 | NV-3, NV-4, NV-6, FB-5 | Prefetch the pane layout on intent; read the transcript beside the adopt; select on pointer-down; close a tab at once. |
 | 2005 | [2005-lighter-lists-and-polls.md](2005-lighter-lists-and-polls.md) | not-started | 1005, 2003 | PL-1, PL-2, PL-3, PL-6a, PL-6b, PL-6c, PL-6d, PL-6e, PL-6g | Send known revisions on boot reads; list pipelines and reviews without detail; read one Kanban ticket; conditional pull-request polls; a lazier file tree and Changes page; a lighter usage poll and environment row. |
@@ -227,7 +227,7 @@ node. Each item repeats its own.
 | --- | --- | --- |
 | [1003](1003-launch-polish.md) | That the window no longer flashes white at launch | A native window a person has to look at; the code change itself is agent work. |
 | [2002](2002-startup-surface.md) | The macOS file-access prompt path with a permission missing, and launch on the real install | macOS privacy prompts and the production install are the user's. |
-| [2002](2002-startup-surface.md) | Decision 1, what may still block the window at launch | It changes what a user can do before the Docker answer arrives. |
+| [2002](2002-startup-surface.md) | Decision 1, what may still block the window at launch | Decided by the maintainer on 2026-12-08: only states that need a decision block. |
 | [2005](2005-lighter-lists-and-polls.md) | The gain on a real remote connection | Needs two machines; a throttled browser against one `dev:test` profile is the agent-side proof. |
 | [3001](3001-environment-keep-alive.md) | Decision 1, whether environments stay mounted and the target switch time | A memory-for-speed trade the maintainer should set once the figures exist. |
 | [3003](3003-startup-shape.md) | Decision 1, if tab titles are wanted in the snapshot | Session titles come from conversation content, so storing them changes the snapshot's allow-list. |

@@ -218,6 +218,7 @@ describe("reads go to their own node", () => {
       images: [],
       createdAt: "2026-11-07T00:00:00.000Z",
       order: 0,
+      updatedAt: "2026-11-07T00:00:00.000Z",
     });
     const { a, b, clientA, clientB } = twoScopes(
       {},

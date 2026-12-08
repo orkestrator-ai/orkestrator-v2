@@ -5,6 +5,7 @@ import App from "./App";
 import { renderReactRoot } from "./lib/app-renderer";
 import { startApp } from "./lib/app-startup";
 import { primeCommandScopeSnapshot } from "./lib/node-snapshots";
+import { primeStartupHandoff } from "./lib/startup-handoff";
 import { startRendererLogVocabulary } from "./lib/logger";
 import { createReactRootErrorOptions } from "./lib/react-root-errors";
 const runtimeProfile = import.meta.env.VITE_ORKESTRATOR_PROFILE?.trim();
@@ -73,5 +74,12 @@ export async function startRenderer({
   // The render waits for it (briefly), not for the model catalogues
   // (UI-performance item 1003).
   const snapshotRead = primeCommandScopeSnapshot();
-  await startApp({ render: () => renderApp(reportStartupError), ready: snapshotRead });
+  // The connection list and main's macOS permission result, so the first
+  // frame shows the shell rather than a full-window check (UI-performance
+  // item 2002). Read alongside the snapshot, inside the same budget.
+  const handoff = primeStartupHandoff();
+  await startApp({
+    render: () => renderApp(reportStartupError),
+    ready: Promise.all([snapshotRead, handoff]),
+  });
 }

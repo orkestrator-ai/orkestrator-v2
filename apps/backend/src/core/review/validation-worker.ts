@@ -14,6 +14,10 @@ import {
   changedScopeTestCountFailure,
   createValidationTestCountScanner,
 } from "./validation-test-counts.js";
+import {
+  REVIEW_VALIDATION_REPORT_SNAPSHOT,
+  REVIEW_VALIDATION_TEST_COLLECTOR,
+} from "./validation-test-collector.js";
 
 /**
  * Environment-side worker, launched with the application's Bun runtime from a
@@ -55,6 +59,11 @@ const parseSchedulingPolicy = (${TEST_SCHEDULING_POLICY_SOURCE});
 // none fails (validation-test-counts.ts).
 const createTestCountScanner = (${createValidationTestCountScanner.toString()});
 const changedScopeTestCountFailure = (${changedScopeTestCountFailure.toString()});
+const collectorSource = ${JSON.stringify(REVIEW_VALIDATION_TEST_COLLECTOR)};
+const snapshotSource = ${JSON.stringify(REVIEW_VALIDATION_REPORT_SNAPSHOT)};
+const collectors = new Set();
+const collectionTasks = new Set();
+let collectionTail = Promise.resolve();
 const tickets = new Set();
 const QUEUE_TIMEOUT_MS = Math.max(1000, Math.min(7200000, Number(process.env.ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS) || 1800000));
 // A cooperative child does real setup before its first publish (shell profile,
@@ -82,6 +91,46 @@ function killTree(child, signal) {
 function stop(reason) {
   stopping = true;
   for (const job of active.values()) job.stop(reason);
+  for (const child of collectors) child.kill("SIGKILL");
+}
+function runEvidenceProcess(source, options, maxBytes, timeoutMs) {
+  return new Promise(resolve => {
+    const child = spawn(process.execPath, ["--no-env-file", "-e", source, JSON.stringify(options)], {
+      cwd: "/", stdio: ["ignore", "pipe", "ignore"],
+    });
+    collectors.add(child);
+    const deadline = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+    let output = "";
+    child.stdout.on("data", chunk => {
+      if (output.length + chunk.length <= maxBytes) output += chunk.toString();
+      else child.kill("SIGKILL");
+    });
+    child.on("error", () => {});
+    child.on("close", code => {
+      clearTimeout(deadline);
+      collectors.delete(child);
+      try { resolve(code === 0 && output ? JSON.parse(output) : null); }
+      catch { resolve(null); }
+    });
+  }).catch(() => null);
+}
+function collectEvidence(options, result) {
+  // Serialize collectors so a burst of completed commands cannot spawn a
+  // competing pool of heavyweight parsers.
+  const task = collectionTail.then(async () => {
+    if (stopping) return;
+    const summary = await runEvidenceProcess(collectorSource, options, 1024, 20000);
+    try {
+      if (summary) {
+        result.testSummary = summary;
+        persist();
+      }
+      fs.rmSync(options.temp, { force: true });
+    } catch {}
+  }).catch(() => {});
+  collectionTail = task;
+  collectionTasks.add(task);
+  void task.then(() => collectionTasks.delete(task));
 }
 function stopRequestedCommands() {
   for (const result of run.results) {
@@ -258,14 +307,17 @@ async function execute(cmd, index, readyAt) {
     const localQueuedMs = result.queuedMs;
     if (stopping) throw new Error("Validation was cancelled before execution");
     if (stoppedCommands.has(cmd.id)) throw new Error(STOPPED_BEFORE_START);
-    if (!headMatches()) {
-      run.error = "Repository HEAD changed while validation was queued; rediscover against the current snapshot";
-      stop(run.error);
-      throw new Error(run.error);
-    }
-    noteWorktreeDrift();
   const cwd = fs.realpathSync(path.resolve(root, cmd.cwd));
   if (cwd !== root && !cwd.startsWith(root + path.sep)) throw new Error("Validation working directory escapes the workspace");
+  const defaultReportSnapshot = await runEvidenceProcess(snapshotSource, { root, cwd }, 10000, 2000);
+  if (stopping) throw new Error("Validation was cancelled before execution");
+  if (stoppedCommands.has(cmd.id)) throw new Error(STOPPED_BEFORE_START);
+  if (!headMatches()) {
+    run.error = "Repository HEAD changed while validation was queued";
+    stop(run.error);
+    throw new Error(run.error);
+  }
+  noteWorktreeDrift();
   const ordinal = String(index + 1).padStart(2, "0");
   // Open both artifacts before recording either path. A one-sided pair is
   // rejected by the preparation contract, so failing the second open must not
@@ -289,6 +341,9 @@ async function execute(cmd, index, readyAt) {
   const started = performance.now();
   let testCounts;
   try { testCounts = createTestCountScanner(cmd.command, cwd); } catch {}
+  // Each command gets its own folder for JUnit reports (ORKESTRATOR_TEST_REPORT_DIR).
+  const reportDir = path.join(directory, "validation-" + ordinal + ".reports");
+  try { fs.mkdirSync(reportDir, { mode: 0o700 }); } catch {}
   persist();
   await new Promise(resolve => {
     // Only the command is lowered: this supervisor's heartbeat must stay prompt.
@@ -304,6 +359,8 @@ async function execute(cmd, index, readyAt) {
     delete env.ORKESTRATOR_VALIDATION_DEADLINE_MS;
     // Lets a suite tell review validation from a person's run of it.
     env.ORKESTRATOR_REVIEW_VALIDATION = "1";
+    // Where a runner writes JUnit XML for the Tests table's per-test list.
+    env.ORKESTRATOR_TEST_REPORT_DIR = reportDir;
     // The wall-clock instant (epoch ms) this command is killed, so a suite can
     // stop itself first and report what was still running (Playwright's
     // globalTimeout). A cooperative command's budget is execution time, not
@@ -408,6 +465,8 @@ async function execute(cmd, index, readyAt) {
       if (chunk.length > remaining) stopJob("Validation output limit exceeded; captured output is incomplete");
     }));
     child.on("close", code => {
+      const finishedAtMs = Date.now();
+      const wallMs = performance.now() - started;
       clearTimeout(timeout);
       if (noProgress) clearInterval(noProgress);
       updateClock();
@@ -429,13 +488,12 @@ async function execute(cmd, index, readyAt) {
       delete result.queueReason;
       // A replaced on-demand suite keeps saying what ran in its place.
       result.limitation = [unavailable, ranNoTests, cmd.onDemandNote].filter(Boolean).join(". ").slice(0, 1024) || null;
-      result.durationMs = cooperative && projection ? projection.executionMs : Math.round(performance.now() - started);
+      result.durationMs = cooperative && projection ? projection.executionMs : Math.round(wallMs);
       const cpuMs = childCpuMs(cpuPath);
       if (cpuMs !== undefined) result.cpuMs = cpuMs;
       // Only an undisturbed ordinary command teaches the scheduler: a stopped
       // or cut-short run understates its CPU use, and a cooperative runner
       // reserves its own groups. Sub-second runs are too noisy to learn from.
-      const wallMs = performance.now() - started;
       if (cpuMs !== undefined && !unavailable && !cooperative && wallMs >= 1000) {
         try { scheduler.recordUsage(usageKey(cmd), cpuMs / wallMs); } catch {}
       }
@@ -447,6 +505,13 @@ async function execute(cmd, index, readyAt) {
           result[stream.name + "Sha256"] = stream.hash.digest("hex");
         }
         persist();
+        const file = path.join(directory, "validation-" + ordinal + ".tests.json");
+        collectEvidence({
+          root, cwd, reportDir, defaultReportSnapshot, finishedAtMs, file,
+          temp: file + "." + process.pid + ".tmp",
+          maxStreamBytes: MAX_STREAM_BYTES,
+          streams: streams.map(stream => stream.file),
+        }, result);
       } catch {
         run.error = "Validation artifacts or completion could not be persisted";
         stop(run.error);
@@ -677,6 +742,7 @@ async function main() {
     }
     if (stopping) stop("Validation was cancelled");
     await Promise.all(tasks);
+    await Promise.all(collectionTasks);
     if (stopping) {
       for (const i of pending) Object.assign(run.results[i], { status: "incomplete", limitation: "Validation was cancelled before this command started" });
       run.status = run.error && run.error !== schedulingLimitation ? "failed" : "cancelled";
@@ -690,6 +756,7 @@ async function main() {
   } catch (error) {
     stop("Validation worker stopped");
     await Promise.all(tasks);
+    await Promise.all(collectionTasks);
     run.status = "failed";
     run.error = error.message;
   } finally {

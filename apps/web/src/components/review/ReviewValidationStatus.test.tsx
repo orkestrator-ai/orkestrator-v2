@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import type {
   ReviewValidationOutput,
   ReviewValidationRun,
+  ReviewValidationTestReport,
 } from "@orkestrator/protocol/review-workflow";
 import { resetReadCoordinatorForTests } from "@/lib/read-coordinator";
 import { installFakeReadCoordinator } from "@/lib/testing/read-coordinator";
@@ -512,7 +513,8 @@ describe("ReviewValidationStatus", () => {
       expect(limitation?.className.split(/\s+/)).toEqual(
         expect.arrayContaining(["mt-1", "break-words"]),
       );
-      expect(limitation?.parentElement).toBe(row.cells[0]);
+      // In the command cell, beside the command (the chevron has its own column).
+      expect(limitation !== null && row.cells[0]!.contains(limitation)).toBe(true);
       expect(limitation?.parentElement?.querySelector("code")?.textContent).toBe(command);
     }
     expect(screen.getAllByText("A prerequisite did not pass.")).toHaveLength(2);
@@ -523,14 +525,130 @@ describe("ReviewValidationStatus", () => {
     expect(screen.getByText("No CI workflows are present.")).toBeTruthy();
   });
 
-  test("opens terminal output from the row body", () => {
+  test("a row click shows the command's tests instead of its output", async () => {
     const run = runningValidation();
-    render(<ReviewValidationStatus environmentId="env-1" run={run} />);
+    run.status = "completed";
+    run.results[0] = {
+      ...run.results[0]!,
+      status: "failed",
+      exitCode: 1,
+      durationMs: 4_000,
+      testSummary: { passed: 1, failed: 1, skipped: 0, source: "output" },
+    };
+    const report: ReviewValidationTestReport = {
+      resultId: "check",
+      status: "failed",
+      summary: { passed: 1, failed: 1, skipped: 0, source: "output" },
+      tests: [
+        {
+          file: "src/a.test.ts",
+          groups: ["Saved"],
+          name: "renames",
+          status: "failed",
+          runner: "bun",
+          message: "Expected: Active",
+        },
+        { file: "src/b.test.ts", groups: [], name: "works", status: "passed", runner: "bun" },
+      ],
+      omitted: 0,
+    };
+    const loadTests = mock(async () => report);
+    render(<ReviewValidationStatus environmentId="env-1" run={run} loadTests={loadTests} />);
+
+    const row = screen.getByText("bun run check").closest("tr")!;
+    expect(row.querySelector("[data-slot='validation-test-counts']")?.textContent).toBe(
+      "1 failed · 1 passed",
+    );
+    const toggle = screen.getByRole("button", { name: "Show tests for bun run check" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
 
     fireEvent.click(screen.getByText("bun run check"));
 
+    expect(screen.queryByRole("dialog", { name: "Terminal output" }) === null).toBe(true);
+    expect(
+      screen
+        .getByRole("button", { name: "Hide tests for bun run check" })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+    await waitFor(() => expect(screen.getByText("renames")).toBeTruthy());
+    expect(loadTests).toHaveBeenCalledWith("env-1", "validation-1", "check");
+    // A failing command opens on its failures, with the failing groups open.
+    expect(screen.getByRole("button", { name: "Failed 1" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(screen.queryByText("src/b.test.ts") === null).toBe(true);
+    expect(screen.getByText("Expected: Active")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "All 2" }));
+    expect(screen.getByText("src/b.test.ts")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "View in output" }));
     expect(screen.getByRole("dialog", { name: "Terminal output" })).toBeTruthy();
   });
+
+  test("a sealed package refreshes an expanded row and a snippetless failure opens output", async () => {
+    const run = runningValidation();
+    run.status = "completed";
+    run.results[0] = { ...run.results[0]!, status: "failed", exitCode: 1 };
+    const report: ReviewValidationTestReport = {
+      resultId: "check",
+      status: "failed",
+      omitted: 0,
+      tests: [
+        { file: "a.test.ts", groups: ["Suite"], name: "breaks", status: "failed", runner: "bun" },
+      ],
+    };
+    const loadTests = mock(async () => report)
+      .mockResolvedValueOnce(report)
+      .mockResolvedValueOnce({
+        ...report,
+        verdicts: [
+          {
+            file: "a.test.ts",
+            name: "Suite > breaks",
+            outcome: "failed",
+            verdict: "related",
+            reasons: [],
+          },
+        ],
+      });
+    const view = render(
+      <ReviewValidationStatus environmentId="env-1" run={run} loadTests={loadTests} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Show tests for bun run check" }));
+    expect(await screen.findByText("breaks")).toBeTruthy();
+    view.rerender(
+      <ReviewValidationStatus
+        environmentId="env-1"
+        run={run}
+        loadTests={loadTests}
+        reviewPackage={{ id: run.id, sha256: "a".repeat(64) }}
+      />,
+    );
+    expect(await screen.findByText("related")).toBeTruthy();
+    const toggle = screen.getByRole("button", { name: "Hide tests for bun run check" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(loadTests).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole("button", { name: "View in output" }));
+    expect(screen.getByRole("dialog", { name: "Terminal output" })).toBeTruthy();
+  });
+
+  test.each(["pending", "queued", "running"] as const)(
+    "an expanded %s row says when its tests appear",
+    (status) => {
+      const run = runningValidation();
+      run.results[0]!.status = status;
+      const loadTests = mock(async () => {
+        throw new Error("not read while running");
+      });
+      render(<ReviewValidationStatus environmentId="env-1" run={run} loadTests={loadTests} />);
+
+      fireEvent.click(screen.getByRole("button", { name: "Show tests for bun run check" }));
+
+      expect(screen.getByText("Tests are listed when this command finishes.")).toBeTruthy();
+      expect(loadTests).not.toHaveBeenCalled();
+    },
+  );
 
   test("uses a dedicated output button outside the stop control", () => {
     const run = runningValidation();

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import path from "node:path";
 import {
   REVIEW_VALIDATION_DEADLINE_MARGIN_MS,
   REVIEW_VALIDATION_REPORTER,
@@ -52,4 +53,28 @@ describe("reviewValidationRunOptions", () => {
       });
     },
   );
+
+  test("review validation also writes JUnit when the worker gives a report folder", () => {
+    const directory = path.resolve("/tmp/validation-02.reports");
+    const options = reviewValidationRunOptions(
+      "line",
+      { ...review(), ORKESTRATOR_TEST_REPORT_DIR: directory },
+      NOW,
+    );
+    expect(options.reporter).toEqual([
+      ...(REVIEW_VALIDATION_REPORTER as Exclude<
+        typeof REVIEW_VALIDATION_REPORTER,
+        string | undefined
+      >),
+      ["junit", { outputFile: path.join(directory, `playwright-${process.pid}.xml`) }],
+    ]);
+    // A relative folder is ignored rather than written beside the config.
+    expect(
+      reviewValidationRunOptions(
+        "line",
+        { ...review(), ORKESTRATOR_TEST_REPORT_DIR: "reports" },
+        NOW,
+      ).reporter,
+    ).toEqual(REVIEW_VALIDATION_REPORTER);
+  });
 });

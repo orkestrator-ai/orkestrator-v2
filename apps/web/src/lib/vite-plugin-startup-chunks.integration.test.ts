@@ -3,14 +3,18 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Manifest } from "vite";
-import { STARTUP_CHUNK_LIMIT, STARTUP_GROUPS } from "../../vite-plugin-startup-chunks";
+import {
+  STARTUP_CHUNK_GROUPS_ENV,
+  STARTUP_CHUNK_LIMIT,
+  STARTUP_GROUPS,
+} from "../../vite-plugin-startup-chunks";
 
 const web = resolve(import.meta.dir, "../..");
 
 async function viteBuild(
   root: string,
   outDir: string,
-  options: { config?: string; env?: Record<string, string> } = {},
+  options: { config?: string; grouping?: "on" | "off" } = {},
 ) {
   const child = Bun.spawn(
     [
@@ -27,7 +31,11 @@ async function viteBuild(
     ],
     {
       cwd: root,
-      env: { ...process.env, NODE_ENV: "production", ...options.env },
+      env: {
+        ...process.env,
+        NODE_ENV: "production",
+        [STARTUP_CHUNK_GROUPS_ENV]: options.grouping ?? "on",
+      },
       stdout: "pipe",
       stderr: "pipe",
       timeout: 60_000,
@@ -46,7 +54,7 @@ async function readManifest(outDir: string): Promise<Manifest> {
 }
 
 /** Manifest keys a launch loads: the HTML entry, the renderer entry and their static imports. */
-function startupKeys(manifest: Manifest): Set<string> {
+async function startupKeys(manifest: Manifest, outDir: string): Promise<Set<string>> {
   const closure = new Set<string>();
   const visit = (key: string) => {
     if (closure.has(key)) return;
@@ -54,7 +62,13 @@ function startupKeys(manifest: Manifest): Set<string> {
     closure.add(key);
     for (const imported of manifest[key].imports ?? []) visit(imported);
   };
-  visit("index.html");
+  const html = await readFile(join(outDir, "index.html"), "utf8");
+  for (const [, src] of html.matchAll(/<script\b[^>]*\btype="module"[^>]*\bsrc="([^"]+)"/g)) {
+    const file = src?.replace(/^\.?\//, "");
+    const entry = Object.keys(manifest).find((key) => manifest[key]?.file === file);
+    if (!entry) throw new Error(`Production manifest has no entry for ${src}`);
+    visit(entry);
+  }
   visit("src/renderer-entry.tsx");
   return closure;
 }
@@ -72,7 +86,7 @@ test("the production build ships the startup closure as a few groups and keeps e
     const built = await viteBuild(web, grouped);
     expect(built.exit, built.output).toBe(0);
     const reference = await viteBuild(web, ungrouped, {
-      env: { ORKESTRATOR_STARTUP_CHUNK_GROUPS: "off" },
+      grouping: "off",
     });
     expect(reference.exit, reference.output).toBe(0);
 
@@ -80,9 +94,11 @@ test("the production build ships the startup closure as a few groups and keeps e
       readManifest(grouped),
       readManifest(ungrouped),
     ]);
-    const startup = startupKeys(manifest);
+    const startup = await startupKeys(manifest, grouped);
     expect(startup.size).toBeLessThanOrEqual(STARTUP_CHUNK_LIMIT);
-    expect(startupKeys(defaultManifest).size).toBeGreaterThan(STARTUP_CHUNK_LIMIT * 4);
+    expect((await startupKeys(defaultManifest, ungrouped)).size).toBeGreaterThan(
+      STARTUP_CHUNK_LIMIT * 4,
+    );
     const groupNames = [...startup].map((key) => manifest[key]?.name);
     for (const group of STARTUP_GROUPS) expect(groupNames).toContain(group);
 
@@ -100,7 +116,7 @@ test("the production build ships the startup closure as a few groups and keeps e
   }
 }, 150_000);
 
-test("a build whose startup group captures on-demand code fails and names the module", async () => {
+test("an unused startup barrel export stays lazy, and a grouping rule that forces it in fails", async () => {
   const root = await mkdtemp(join(tmpdir(), "ork-startup-chunks-fixture-"));
   try {
     await mkdir(join(root, "src"));
@@ -112,10 +128,21 @@ test("a build whose startup group captures on-demand code fails and names the mo
       writeFile(join(root, "src/main.ts"), 'void import("./renderer-entry.tsx");\n'),
       writeFile(
         join(root, "src/renderer-entry.tsx"),
-        'import { app } from "./app";\napp();\nexport const open = () => import("./lazy");\n',
+        'import { app } from "./barrel";\napp();\nexport const open = () => import("./lazy");\n',
       ),
       writeFile(join(root, "src/app.ts"), 'export const app = () => console.log("app");\n'),
-      writeFile(join(root, "src/lazy.ts"), 'export const lazy = () => console.log("lazy");\n'),
+      writeFile(
+        join(root, "src/barrel.ts"),
+        'export { app } from "./app";\nexport { helper } from "./feature-helper";\n',
+      ),
+      writeFile(
+        join(root, "src/feature-helper.ts"),
+        'export const helper = () => "feature-helper-marker";\n',
+      ),
+      writeFile(
+        join(root, "src/lazy.ts"),
+        'import { helper } from "./feature-helper";\nexport const lazy = () => console.log(helper());\n',
+      ),
     ]);
     const plugin = JSON.stringify(join(web, "vite-plugin-startup-chunks.ts"));
     const config = (extraGroups: string) =>
@@ -126,23 +153,36 @@ export default {
 };
 `;
     await writeFile(join(root, "sound.config.mjs"), config(""));
-    // A hand rule that drifted: it admits a module only \`import()\` reaches.
-    await writeFile(
-      join(root, "drifted.config.mjs"),
-      config('{ name: "startup-app", priority: 100, test: /lazy/ }'),
-    );
+    for (const grouping of ["off", "on"] as const) {
+      const out = join(root, grouping);
+      const sound = await viteBuild(root, out, { config: "sound.config.mjs", grouping });
+      expect(sound.exit, sound.output).toBe(0);
+      const manifest = await readManifest(out);
+      expect(manifest["src/lazy.ts"]?.isDynamicEntry).toBe(true);
+      const lazy = await readFile(join(out, manifest["src/lazy.ts"]!.file), "utf8");
+      expect(lazy).toContain("feature-helper-marker");
+      for (const key of await startupKeys(manifest, out)) {
+        const source = await readFile(join(out, manifest[key]!.file), "utf8");
+        expect(source).not.toContain("feature-helper-marker");
+      }
+    }
 
-    const sound = await viteBuild(root, join(root, "sound"), { config: "sound.config.mjs" });
-    expect(sound.exit, sound.output).toBe(0);
-    const manifest = await readManifest(join(root, "sound"));
-    expect(manifest["src/lazy.ts"]?.isDynamicEntry).toBe(true);
-    expect(manifest["src/lazy.ts"]?.name).toBe("lazy");
-
-    const drifted = await viteBuild(root, join(root, "drifted"), { config: "drifted.config.mjs" });
-    expect(drifted.exit).not.toBe(0);
-    expect(drifted.output).toContain(
-      "src/lazy.ts is in the startup-app chunk but is not in the startup closure",
-    );
+    // Both a lazy entry and its tree-shaken helper must be rejected if a
+    // higher-priority rule overrides the mechanically derived membership.
+    for (const module of ["lazy", "feature-helper"]) {
+      const file = `${module}.config.mjs`;
+      await writeFile(
+        join(root, file),
+        config(
+          `{ name: "startup-app", priority: 100, test: (id) => id.endsWith("/src/${module}.ts") }`,
+        ),
+      );
+      const drifted = await viteBuild(root, join(root, `drifted-${module}`), { config: file });
+      expect(drifted.exit).not.toBe(0);
+      expect(drifted.output).toContain(
+        `src/${module}.ts is in the startup-app chunk but is not in the startup closure`,
+      );
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -1,4 +1,4 @@
-import type { Plugin } from "vite";
+import { build, type Plugin, type ResolvedConfig } from "vite";
 import { RENDERER_ENTRY_MODULE } from "./vite-plugin-renderer-preload";
 
 /**
@@ -7,9 +7,10 @@ import { RENDERER_ENTRY_MODULE } from "./vite-plugin-renderer-preload";
  * chunks. This plugin groups the modules already in that closure into a few
  * chunks, and fails the build if anything else lands in one.
  *
- * Membership is derived from the module graph of the build itself, never from
- * a list: once every module is loaded, the plugin walks static imports (never
- * `import()`) from the two places a launch starts.
+ * Membership comes from retained modules in an in-memory default-split
+ * build. Follow static chunk imports (never `import()`) from the two places
+ * a launch starts. A source-level walk also checks for on-demand code in
+ * either build.
  *
  * - The boot closure: from the HTML entry (`main.tsx` and what it imports).
  *   It runs before the desktop connection list answers, so it must not
@@ -25,9 +26,10 @@ import { RENDERER_ENTRY_MODULE } from "./vite-plugin-renderer-preload";
  * - `startup-vendor`: renderer-only modules under `node_modules`;
  * - `startup-app`: the other renderer-only modules.
  *
- * Entry modules keep their own chunks. A module only reached through
- * `import()` is in neither closure, so it keeps Vite's default chunking and
- * still loads on demand.
+ * Entry modules stay out of the groups. Vite may replace an empty HTML
+ * entry chunk with module scripts. A module that tree-shaking leaves solely
+ * in a lazy chunk keeps Vite's default chunking, even when a startup barrel
+ * re-exports it.
  *
  * Set `ORKESTRATOR_STARTUP_CHUNK_GROUPS=off` to build the default split (for
  * measurement); the guard then checks only that nothing on demand loads at
@@ -129,12 +131,14 @@ export interface StartupBundleChunk {
   moduleIds: readonly string[];
   code: string;
 }
-export type StartupBundleEntry = StartupBundleChunk | { type: "asset"; fileName: string };
+export type StartupBundleEntry =
+  StartupBundleChunk | { type: "asset"; fileName: string; source?: string | Uint8Array };
 
 export interface StartupBundleReport {
   /** File names of the chunks a launch loads: both entries and their static imports. */
   files: string[];
   bytes: number;
+  retained: Pick<StartupClosures, "boot" | "renderer">;
   /** Group chunk file names by group. */
   groups: Partial<Record<StartupGroup, string[]>>;
   /** Each problem, naming the module or chunk at fault. Empty when the bundle is sound. */
@@ -156,6 +160,8 @@ export function inspectStartupBundle(
     chunkLimit?: number;
     byteBudget?: number;
     rendererEntryModule?: string;
+    reference?: StartupBundleReport["retained"];
+    base?: string;
   } = {},
 ): StartupBundleReport {
   const {
@@ -164,6 +170,8 @@ export function inspectStartupBundle(
     chunkLimit = STARTUP_CHUNK_LIMIT,
     byteBudget = STARTUP_OUTPUT_BUDGET,
     rendererEntryModule = RENDERER_ENTRY_MODULE,
+    reference,
+    base = "./",
   } = options;
   const display = (id: string) => {
     const path = normalize(id);
@@ -172,20 +180,21 @@ export function inspectStartupBundle(
   };
   const violations: string[] = [];
   const chunks = new Map<string, StartupBundleChunk>();
-  const roots: string[] = [];
+  const bootRoots: string[] = [];
+  const rendererRoots: string[] = [];
   const groups: Partial<Record<StartupGroup, string[]>> = {};
+  const eligible = reference ? { ...reference, entries: closures.entries } : closures;
   const suffix = `/${rendererEntryModule}`;
   for (const item of Object.values(bundle)) {
     if (item.type !== "chunk") continue;
     chunks.set(item.fileName, item);
-    if (item.isEntry || normalize(item.facadeModuleId ?? "").endsWith(suffix)) {
-      roots.push(item.fileName);
-    }
+    if (item.isEntry) bootRoots.push(item.fileName);
+    if (normalize(item.facadeModuleId ?? "").endsWith(suffix)) rendererRoots.push(item.fileName);
     const group = STARTUP_GROUPS.find((name) => name === item.name);
     if (!group) continue;
     (groups[group] ??= []).push(item.fileName);
     for (const id of item.moduleIds) {
-      const belongs = startupGroupOf(id, closures);
+      const belongs = startupGroupOf(id, eligible);
       if (belongs !== group) {
         violations.push(
           `${display(id)} is in the ${group} chunk but ${
@@ -199,13 +208,54 @@ export function inspectStartupBundle(
     if (files.length > 1) violations.push(`${group} shipped as ${files.length} chunks`);
   }
 
-  const files: string[] = [];
-  const visit = (fileName: string) => {
-    if (files.includes(fileName)) return;
-    files.push(fileName);
-    for (const imported of chunks.get(fileName)?.imports ?? []) visit(imported);
+  // Vite replaces import-only HTML facades with module script tags.
+  // Preload links only fetch the code and are deliberately excluded.
+  for (const id of closures.entries) {
+    const file = display(id);
+    if (!file.endsWith(".html")) continue;
+    const html = bundle[file];
+    if (html?.type !== "asset" || typeof html.source !== "string") continue;
+    for (const [, src] of html.source.matchAll(
+      /<script\b[^>]*\btype="module"[^>]*\bsrc="([^"]+)"/g,
+    )) {
+      if (!src) continue;
+      const path =
+        base.startsWith("/") && src.startsWith(base)
+          ? src.slice(base.length)
+          : new URL(src, `https://renderer.invalid/${file}`).pathname.slice(1);
+      if (chunks.has(path)) bootRoots.push(path);
+    }
+  }
+  const chunkClosure = (roots: string[]) => {
+    const files = new Set<string>();
+    const modules = new Set<string>();
+    const visit = (fileName: string) => {
+      const chunk = chunks.get(fileName);
+      if (!chunk || files.has(fileName)) return;
+      files.add(fileName);
+      for (const id of chunk.moduleIds) modules.add(id);
+      for (const imported of chunk.imports) visit(imported);
+    };
+    for (const fileName of roots) visit(fileName);
+    return { files, modules };
   };
-  for (const fileName of roots) visit(fileName);
+  if (bootRoots.length === 0) violations.push("The build has no boot entry chunk");
+  if (rendererRoots.length === 0)
+    violations.push(`The build has no chunk for ${rendererEntryModule}`);
+  const boot = chunkClosure(bootRoots);
+  const renderer = chunkClosure(rendererRoots);
+  const retained = { boot: boot.modules, renderer: renderer.modules };
+  const files = [...boot.files.union(renderer.files)];
+  if (reference) {
+    for (const id of retained.boot.difference(reference.boot)) {
+      violations.push(`${display(id)} loads before connection readiness only in the grouped build`);
+    }
+    for (const id of retained.renderer.difference(reference.boot.union(reference.renderer))) {
+      violations.push(
+        `${display(id)} loads at startup but is absent from the default startup chunks`,
+      );
+    }
+  }
   let bytes = 0;
   for (const fileName of files) {
     const chunk = chunks.get(fileName);
@@ -227,7 +277,7 @@ export function inspectStartupBundle(
   if (grouped && bytes > byteBudget) {
     violations.push(`the startup closure is ${bytes} bytes, over its budget of ${byteBudget}`);
   }
-  return { files, bytes, groups, violations };
+  return { files, bytes, groups, violations, retained };
 }
 
 /** Whether this build groups the startup closure (on unless the variable says `off`). */
@@ -235,57 +285,106 @@ export function startupChunkGroupsEnabled(env: Record<string, string | undefined
   return env[STARTUP_CHUNK_GROUPS_ENV]?.trim().toLowerCase() !== "off";
 }
 
-export function startupChunksPlugin(
-  options: { enabled?: boolean; onReport?: (report: StartupBundleReport) => void } = {},
-): Plugin {
+const DEFAULT_SPLIT_PLUGIN = "orkestrator-startup-default-split";
+
+async function defaultSplit(config: ResolvedConfig): Promise<StartupBundleReport["retained"]> {
+  let retained: StartupBundleReport["retained"] | undefined;
+  const capture: Plugin = {
+    name: DEFAULT_SPLIT_PLUGIN,
+    outputOptions: {
+      order: "post",
+      handler(output) {
+        // Drop all grouping rules from the reference, including custom rules.
+        return { ...output, codeSplitting: undefined };
+      },
+    },
+    generateBundle: {
+      order: "post",
+      handler(_output, bundle) {
+        const closures = startupClosures(this.getModuleIds(), (id) => this.getModuleInfo(id));
+        const report = inspectStartupBundle(bundle, closures, {
+          root: config.root,
+          base: config.base,
+          grouped: false,
+        });
+        if (report.violations.length > 0) this.error(report.violations.join("\n"));
+        retained = report.retained;
+      },
+    },
+  };
+  // Reload the same config and mode so the reference sees the same transforms.
+  // Only the grouped pass writes artifacts.
+  await build({
+    ...config.inlineConfig,
+    configFile: config.configFile ?? false,
+    root: config.root,
+    mode: config.mode,
+    logLevel: "error",
+    plugins: [...(config.inlineConfig.plugins ?? []), capture],
+    build: { ...config.inlineConfig.build, watch: null, write: false },
+  });
+  if (!retained) throw new Error("The default-split build produced no startup report");
+  return retained;
+}
+
+export function startupChunksPlugin(options: { enabled?: boolean } = {}): Plugin {
   const enabled = options.enabled ?? startupChunkGroupsEnabled();
   let closures: StartupClosures | undefined;
-  let root = "";
-  const groupOf = (id: string) => (closures ? startupGroupOf(id, closures) : null);
+  let reference: StartupBundleReport["retained"] | undefined;
+  let eligible: StartupClosures | undefined;
+  let config: ResolvedConfig;
   return {
     name: "orkestrator-startup-chunks",
-    apply: "build",
-    config() {
+    apply(config, { command }) {
+      return (
+        command === "build" &&
+        !config.plugins?.some(
+          (plugin) => plugin && "name" in plugin && plugin.name === DEFAULT_SPLIT_PLUGIN,
+        )
+      );
+    },
+    outputOptions(output) {
       if (!enabled) return;
+      const splitting = typeof output.codeSplitting === "object" ? output.codeSplitting : undefined;
       return {
-        build: {
-          rolldownOptions: {
-            output: {
-              codeSplitting: {
-                // Higher priority claims first; a captured module's static
-                // dependencies are in its closure too, so recursive capture
-                // stays inside the startup closure.
-                groups: STARTUP_GROUPS.map((name, index) => ({
-                  name,
-                  priority: (STARTUP_GROUPS.length - index) * 10,
-                  test: (id: string) => groupOf(id) === name,
-                })),
-              },
-            },
-          },
+        ...output,
+        codeSplitting: {
+          ...splitting,
+          groups: [
+            ...(splitting?.groups ?? []),
+            ...STARTUP_GROUPS.map((name, index) => ({
+              name,
+              priority: (STARTUP_GROUPS.length - index) * 10,
+              includeDependenciesRecursively: false,
+              test: (id: string) => !!eligible && startupGroupOf(id, eligible) === name,
+            })),
+          ],
         },
       };
     },
-    configResolved(config) {
-      root = config.root;
+    configResolved(resolved) {
+      config = resolved;
     },
-    buildStart() {
+    async buildStart() {
       closures = undefined;
+      eligible = undefined;
+      reference = enabled ? await defaultSplit(config) : undefined;
     },
     buildEnd(error) {
       if (error) return;
       closures = startupClosures(this.getModuleIds(), (id) => this.getModuleInfo(id));
+      if (reference) eligible = { ...reference, entries: closures.entries };
     },
     generateBundle: {
       order: "post",
       handler(_output, bundle) {
         if (!closures) this.error("The startup closure was not computed before chunking");
-        const report = inspectStartupBundle(
-          bundle as unknown as Record<string, StartupBundleEntry>,
-          closures,
-          { root, grouped: enabled },
-        );
-        options.onReport?.(report);
+        const report = inspectStartupBundle(bundle, closures, {
+          root: config.root,
+          base: config.base,
+          grouped: enabled,
+          reference,
+        });
         if (report.violations.length > 0) {
           this.error(
             `The startup chunks (plan item 3003) fail their guard:\n- ${report.violations.join("\n- ")}`,

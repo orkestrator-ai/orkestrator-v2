@@ -1,6 +1,6 @@
 import { execFileSync, spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { createServer as createNetServer, type AddressInfo } from "node:net";
 import os from "node:os";
@@ -435,3 +435,129 @@ for (const mode of ["start failure", "exit after ready"] as const) {
     ]);
   });
 }
+
+test("the grouped production renderer evaluates App only after the connection answers", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "startup-production-"));
+  const dist = path.join(root, "dist");
+  const release = path.join(root, "release");
+  let app: Awaited<ReturnType<typeof electron.launch>> | undefined;
+  let listener: EphemeralListener<Server> | undefined;
+  const mime: Record<string, string> = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript",
+    ".css": "text/css",
+    ".svg": "image/svg+xml",
+  };
+  const renderer = createServer((request, response) => {
+    const { pathname } = new URL(request.url ?? "/", "http://127.0.0.1");
+    const file = path.resolve(dist, `.${pathname === "/" ? "/index.html" : pathname}`);
+    if (!file.startsWith(dist + path.sep)) {
+      response.writeHead(404).end();
+      return;
+    }
+    void readFile(file).then(
+      (body) =>
+        response
+          .writeHead(200, {
+            "content-type": mime[path.extname(file)] ?? "application/octet-stream",
+          })
+          .end(body),
+      () => response.writeHead(404).end(),
+    );
+  });
+  await withCleanup(async () => {
+    execFileSync("bun", ["x", "vite", "build", "--outDir", dist, "--logLevel", "error"], {
+      cwd: web,
+      env: electronSpecEnvironment(process.env, { ORKESTRATOR_STARTUP_CHUNK_GROUPS: "on" }),
+      stdio: "pipe",
+      timeout: 60_000,
+    });
+    // Hold the real isolated backend before its ready line. After release,
+    // exec retains the PID Electron originally spawned and supervises.
+    const bun = execFileSync("bun", ["--print", "process.execPath"], { encoding: "utf8" }).trim();
+    await writeFile(
+      path.join(root, "bun"),
+      `#!/bin/sh
+case "$1" in
+  */apps/backend/src/main.ts)
+    while [ ! -f ${shellWord(release)} ]; do sleep 0.05; done ;;
+esac
+exec ${shellWord(bun)} "$@"
+`,
+      { mode: 0o700 },
+    );
+    listener = await listenEphemeral(renderer);
+    const rendererUrl = `http://127.0.0.1:${listener.port}`;
+    const profilePath = await initializeProfile(
+      resolveRuntimeProfile({
+        repositoryRoot: repository,
+        requestedId: "electron-startup-production",
+        flavor: "agent-test",
+        rendererPort: listener.port,
+        gatewayPort: 0,
+        roots: {
+          developmentRoot: path.join(root, "dev"),
+          productionDataDir: path.join(root, "production"),
+          homeDir: root,
+        },
+      }),
+    );
+    const running = await electron.launch({
+      executablePath: path.join(desktop, "node_modules/.bin/electron"),
+      args: [...ELECTRON_TEST_SWITCHES, path.join(desktop, "dist/electron/main.js")],
+      cwd: repository,
+      env: electronSpecEnvironment(process.env, {
+        HOME: root,
+        ELECTRON_DEV: "1",
+        VITE_DEV_SERVER_URL: rendererUrl,
+        ORKESTRATOR_RUNTIME_PROFILE_FILE: profilePath,
+        ORKESTRATOR_CONTROL_MCP_PORT: "0",
+        PATH: root + path.delimiter + process.env.PATH,
+        ...(process.platform === "darwin" ? { [AGENT_TEST_HIDDEN_WINDOWS_ENV]: "1" } : {}),
+      }),
+    });
+    app = running;
+    recordElectronDiagnostics(running);
+    dismissStartupDialogs(running);
+    const page = await running.firstWindow();
+    await expect(page).toHaveURL(/orkestrator-startup=pending/);
+    await page.coverage.startJSCoverage({ resetOnNavigation: false });
+    await page.reload();
+    await expect(page.locator("[data-startup-frame]").getByRole("status")).toHaveText("Starting…");
+    const state = await page.evaluate(async () => {
+      return (
+        await (
+          globalThis as unknown as { orkestrator: { connections: Connections } }
+        ).orkestrator.connections.list()
+      ).startupState;
+    });
+    expect(state).toBe("starting");
+    const usedScripts = (await page.coverage.stopJSCoverage())
+      .filter((entry) => entry.url.startsWith(`${rendererUrl}/assets/`))
+      .filter((entry) => entry.functions.some((fn) => fn.ranges.some((range) => range.count > 0)))
+      .map((entry) => new URL(entry.url).pathname);
+    expect(
+      usedScripts.some((file) => /\/assets\/(?:index|startup-shared)-[^/]+\.js$/.test(file)),
+    ).toBe(true);
+    expect(
+      usedScripts.filter((file) =>
+        /\/assets\/(?:renderer-entry|startup-app)-[^/]+\.js$/.test(file),
+      ),
+    ).toEqual([]);
+    await expect(page.locator("main")).toHaveCount(0);
+
+    await writeFile(release, "");
+    await expect(page.locator("main")).toBeAttached();
+    await expect(page.locator("[data-startup-frame]")).toHaveCount(0);
+  }, [
+    async () => {
+      if (app) await closeElectronWithin(app);
+    },
+    async () => {
+      if (!listener) return;
+      renderer.closeAllConnections();
+      await listener.close();
+    },
+    () => rm(root, { force: true, recursive: true }),
+  ]);
+});

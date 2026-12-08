@@ -79,7 +79,7 @@ does not use, and a cold load over a slow link makes fewer requests.
    **Taken by the maintainer (2026-12-08): group the startup closure**, as a
    follow-up to this item, on condition that a test fails if on-demand code
    ever enters a startup group. The hand-maintained rule is avoided: group
-   membership is derived from each build's own static import graph, and the
+   membership is derived from the modules retained by a default-split build, and the
    build fails, naming the module, if anything outside the startup closure
    lands in a group. Efficiency item 2003's decision 3 is superseded for the
    startup closure. Figures and design in Notes, "2026-12-08, follow-up".
@@ -248,7 +248,8 @@ static dependencies recursively (`includeDependenciesRecursively`, default
 on), and a higher-priority group claims a module first. Rolldown's runtime
 helper is never offered to a group, so it stays a chunk of its own.
 
-**What changed.**
+**Initial implementation (`8e5ad908b`).** The review follow-up below
+supersedes this grouping rule and the dev-server launch figures.
 
 - `apps/web/vite-plugin-startup-chunks.ts`, registered in `vite.config.ts`
   for builds only. Once the module graph is complete (`buildEnd`), it walks
@@ -281,7 +282,7 @@ helper is never offered to a group, so it stays a chunk of its own.
   unchanged and still names the import chain that pulls a module into the
   closure.
 
-**Figures.** Before is `bd1a063ed`'s default split; after is this branch. Both
+**Initial figures.** Before is `bd1a063ed`'s default split. After is `8e5ad908b`. Both
 on this machine (mini), measured back to back.
 
 | Measure | Before | After |
@@ -329,7 +330,58 @@ on this machine (mini), measured back to back.
   dependency re-optimisation, which a changed config triggers; the other four
   were 2,248–2,336 ms. The profile was stopped and reset.
 
-**Not done here.** A cold load from a second real machine (needs two
-machines). A packaged Electron launch, which loads the built renderer from
-disk rather than over a network, was not measured; there the change is fewer
-module files to read.
+### 2026-12-08, review follow-up: emitted modules and production launch
+
+- The grouped build first generates the default split in memory with the
+  same Vite configuration. It collects modules from the boot scripts in the
+  generated HTML, the renderer entry and their static chunk imports. Group
+  selectors use those emitted module IDs with recursive capture disabled.
+  The output guard checks that grouping adds no modules to the startup
+  closure and that it moves none ahead of the connection check. The
+  six-chunk limit and 2,700,000-byte budget still apply.
+- A second build pass costs additional time on a cache miss. It lets the
+  production build enforce the actual tree-shaken boundary every time.
+  Deriving groups from source imports took one pass but admitted helpers
+  that startup barrels re-export and only a lazy feature uses.
+- `ORKESTRATOR_STARTUP_CHUNK_GROUPS=off mise run build:renderer` selects
+  the default split and hashes the flag in Turbo's web build task. Both
+  variants hit separate populated cache entries. The Vite integration
+  tests explicitly select their modes and cover a lazy helper reached
+  through an unused barrel export.
+- The grouped renderer references five startup scripts totalling 2,604,242 B
+  before compression. Vite emits the shared chunk directly as a module script
+  in `index.html`. The separate renderer entry and all 127 dynamic entries
+  are preserved.
+- The Electron startup handoff spec holds the isolated backend before its
+  ready line. It confirms that the hashed boot script executes while the
+  connection is pending, that the renderer entry and App group have no
+  executed functions in Chromium's coverage, and that the workspace mounts
+  after release.
+
+**Warm Electron on mini.** The same Electron main and preload loaded each
+production renderer from a loopback static server, using one disposable
+agent-test profile with no provider credentials. The default split was the
+saved `bd1a063ed` build. The grouped build came from `mise run build:renderer`
+with grouping enabled. After one warm-up launch per build, five launches per
+build were interleaved and timed with the desktop's `desktop.launch` markers.
+The server confirmed requests for each build's `index.html` and hashed
+renderer entry, with the hashed App group requested in the grouped build.
+
+| Desktop milestone | Default split, median (range) | Grouped, median (range) |
+| --- | --- | --- |
+| First window shown | 310 ms (287–346) | 320 ms (288–334) |
+| Workspace mounted | 1,093 ms (1,071–1,286) | 1,059 ms (1,010–1,241) |
+
+Both median shifts fell within the observed run-to-run ranges. The run
+record is in `output/chunking/review/warm-electron.json` in the benchmark
+worktree. The temporary profile was removed.
+
+**Cold browser on mini.** Using the same two precompressed builds and the
+slow-link profile above, the median across five fresh contexts went from
+5,984 ms (5,973–5,992) to 3,975 ms (3,966–3,979). Requests before the first
+frame fell from 200 to 66 and transferred bytes from 795,293 B to 667,016 B.
+The run records are `output/chunking/review/slow-link-before.json` and
+`output/chunking/review/slow-link-grouped.json`.
+
+A packaged launch from disk and a cold load from a second physical machine
+remain unmeasured.

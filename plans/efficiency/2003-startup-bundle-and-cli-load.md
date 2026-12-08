@@ -228,7 +228,7 @@ first paint and lowered the budget; its Notes have the figures.
    2): on item 2007's slow link a cold load reached the shell's first frame in
    3,977 ms instead of 5,985 ms (median of 5), with 23 script requests instead
    of 171. The concern behind this decision is met by deriving each group's
-   members from the build's own static import graph rather than a hand list,
+   members from the modules retained by the default-split build,
    and by a guard (`apps/web/vite-plugin-startup-chunks.ts`) that fails the
    build, naming the module, if anything outside the startup closure lands in
    a group or loads at startup. On-demand code keeps Rolldown's automatic

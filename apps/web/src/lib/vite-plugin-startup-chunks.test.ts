@@ -202,28 +202,34 @@ describe("startup chunk groups (plan item 3003)", () => {
     ]);
   });
 
-  test("the plugin declares one group per name, highest priority first, admitting nothing before the graph is known", () => {
-    const config = startupChunksPlugin({ enabled: true }).config as () => {
-      build: {
-        rolldownOptions: {
-          output: {
-            codeSplitting: {
-              groups: { name: string; priority: number; test: (id: string) => boolean }[];
-            };
-          };
-        };
+  test("the plugin declares one group per name without recursive capture", () => {
+    const outputOptions = startupChunksPlugin({ enabled: true }).outputOptions as (
+      options: object,
+    ) => {
+      codeSplitting: {
+        groups: {
+          name: string;
+          priority: number;
+          includeDependenciesRecursively: boolean;
+          test: (id: string) => boolean;
+        }[];
       };
     };
-    const groups = config().build.rolldownOptions.output.codeSplitting.groups;
+    const groups = outputOptions({}).codeSplitting.groups;
     expect(groups.map(({ name, priority }) => [name, priority])).toEqual([
       ["startup-shared", 30],
       ["startup-vendor", 20],
       ["startup-app", 10],
     ]);
     expect(groups.map(({ name }) => name)).toEqual([...STARTUP_GROUPS]);
-    for (const group of groups) expect(group.test(`${W}/src/App.tsx`)).toBe(false);
-    const disabled = startupChunksPlugin({ enabled: false }).config as () => unknown;
-    expect(disabled()).toBeUndefined();
+    for (const group of groups) {
+      expect(group.includeDependenciesRecursively).toBe(false);
+      expect(group.test(`${W}/src/App.tsx`)).toBe(false);
+    }
+    const disabled = startupChunksPlugin({ enabled: false }).outputOptions as (
+      options: object,
+    ) => unknown;
+    expect(disabled({})).toBeUndefined();
   });
 
   test("groups by default and only `off` turns them off", () => {

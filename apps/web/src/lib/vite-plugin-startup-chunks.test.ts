@@ -97,10 +97,26 @@ describe("startup chunk groups (plan item 3003)", () => {
     expect(closures.renderer.has(`${W}/src/App.tsx`)).toBe(true);
     expect(closures.renderer.has(`${W}/src/features/Graph.tsx`)).toBe(false);
     expect(closures.renderer.has(`${NM}/xyflow/index.js`)).toBe(false);
+    // The HTML entry's module script is entry code, not a shared module.
     expect([...closures.entries].sort()).toEqual([
       `${W}/index.html`,
+      `${W}/src/main.tsx`,
       `${W}/src/renderer-entry.tsx`,
     ]);
+  });
+
+  test("keeps the HTML entry's script out of the groups when the reference retains it", () => {
+    // The default split keeps shared modules in the HTML entry's chunk and the
+    // renderer imports that chunk, so the reference's renderer closure holds
+    // `main.tsx` too. Grouping it would empty the entry chunk and start the
+    // document from `startup-shared` instead.
+    const reference = {
+      ...closures,
+      renderer: new Set([...closures.renderer, `${W}/index.html`, `${W}/src/main.tsx`]),
+    };
+    expect(startupGroupOf(`${W}/src/main.tsx`, reference)).toBeNull();
+    expect(startupGroupOf(`${W}/index.html`, reference)).toBeNull();
+    expect(startupGroupOf(`${W}/src/lib/logger.ts`, reference)).toBe("startup-shared");
   });
 
   test("assigns each startup module one group and leaves the rest to default chunking", () => {

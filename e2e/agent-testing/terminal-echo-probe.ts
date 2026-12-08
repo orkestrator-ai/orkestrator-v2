@@ -36,72 +36,21 @@ type Probe = {
   stop(): void;
 };
 
-/** The part of an xterm.js `Terminal` the render-event detector reads. */
-export type ProbeTerminal = {
-  rows: number;
-  buffer: {
-    active: {
-      viewportY: number;
-      getLine(index: number): { translateToString(trimRight: boolean): string } | undefined;
-    };
-  };
-  onRender(listener: () => void): { dispose(): void };
-};
-
 declare global {
   interface Window {
     __echoProbe?: Probe;
-    /** The typing terminal, for the render-event detector (`detect: "render"`). */
-    __echoProbeTerminal?: ProbeTerminal;
   }
 }
 
-/**
- * How the probe sees an echo. `rows` observes the DOM renderer's rows (the
- * original harness). `render` reads xterm's buffer on its own render event,
- * which fires in the frame that drew the rows with either renderer, so it is
- * the only detector the WebGL renderer experiment (ui-performance 3004) can
- * use; its A/B cells use it for both renderers. The page must have set
- * `window.__echoProbeTerminal` first (`exposeProbeTerminal`).
- */
-export type EchoDetector = "rows" | "render";
-
-/** Puts the typing terminal's xterm instance where the render detector finds it. */
-export async function exposeProbeTerminal(page: Page, environmentId: string, tabId: string) {
-  await page.evaluate(
-    async ({ environmentId, tabId }) => {
-      const storeUrl = "/src/stores/terminalPortalStore.ts";
-      type TerminalView = { environmentId: string; tabId: string; terminal: ProbeTerminal };
-      const { useTerminalPortalStore } = (await import(storeUrl)) as {
-        useTerminalPortalStore: { getState(): { terminals: Map<string, TerminalView> } };
-      };
-      const view = Array.from(useTerminalPortalStore.getState().terminals.values()).find(
-        (entry) => entry.environmentId === environmentId && entry.tabId === tabId,
-      );
-      if (!view) throw new Error("typing terminal not found in the portal store");
-      window.__echoProbeTerminal = view.terminal;
-    },
-    { environmentId, tabId },
-  );
-}
-
 /** The browser observes keydowns and echoes without involving the Playwright worker. */
-export async function installProbe(
-  page: Page,
-  tabId: string,
-  sessionId: string,
-  detect: EchoDetector = "rows",
-) {
+export async function installProbe(page: Page, tabId: string, sessionId: string) {
   await page.evaluate(
-    ({ tabId, sessionId, detect }) => {
+    ({ tabId, sessionId }) => {
       type Write = { url: string; sentAt: number };
       type Armed = Echo & { suffix: string; key: string; writes: Write[] };
       const host = document.querySelector(`[data-terminal-tab-id="${tabId}"]`);
       const rows = host?.querySelector(".xterm-rows");
-      const xterm = detect === "render" ? window.__echoProbeTerminal : undefined;
-      if (!host || (detect === "rows" ? !rows : !xterm)) {
-        throw new Error("typing terminal not found");
-      }
+      if (!host || !rows) throw new Error("typing terminal not found");
       window.__echoProbe?.stop();
       let armed: Armed | null = null;
       const keys: Armed[] = [];
@@ -122,19 +71,10 @@ export async function installProbe(
 
       const check = () => {
         if (!armed || armed.echoAt !== null || armed.keyAt === null) return;
-        let text = "";
-        if (xterm) {
-          const buffer = xterm.buffer.active;
-          for (let row = 0; row < xterm.rows; row += 1) {
-            text += buffer.getLine(buffer.viewportY + row)?.translateToString(true) ?? "";
-          }
-          text = text.trimEnd();
-        } else {
-          text = Array.from(rows!.children)
-            .map((row) => row.textContent ?? "")
-            .join("")
-            .trimEnd();
-        }
+        const text = Array.from(rows.children)
+          .map((row) => row.textContent ?? "")
+          .join("")
+          .trimEnd();
         if (text.endsWith(armed.suffix)) {
           armed.echoAt = performance.now();
           resolve?.();
@@ -151,10 +91,7 @@ export async function installProbe(
       };
       host.addEventListener("keydown", onKey as EventListener, { capture: true });
       const observer = new MutationObserver(check);
-      if (rows && !xterm) {
-        observer.observe(rows, { childList: true, subtree: true, characterData: true });
-      }
-      const rendered = xterm?.onRender(check);
+      observer.observe(rows, { childList: true, subtree: true, characterData: true });
       const recordTasks = (entries: PerformanceEntry[]) => {
         for (const entry of entries) longTasks.push(entry.duration);
       };
@@ -209,7 +146,6 @@ export async function installProbe(
       });
       const stopObservers = () => {
         observer.disconnect();
-        rendered?.dispose();
         longTaskObserver?.disconnect();
         host.removeEventListener("keydown", onKey as EventListener, { capture: true });
         cancelAnimationFrame(frameId);
@@ -304,7 +240,7 @@ export async function installProbe(
         },
       };
     },
-    { tabId, sessionId, detect },
+    { tabId, sessionId },
   );
 }
 

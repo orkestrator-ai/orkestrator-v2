@@ -11,7 +11,6 @@ import { createTerminalTargetIdentity } from "@/hooks/terminal-target-identity";
 import { useTerminal } from "@/hooks/useTerminal";
 import { useTerminalSizeClaim } from "./use-terminal-size-claim";
 import { useHiddenTerminalWrites } from "./use-hidden-terminal-writes";
-import { useTerminalWebglRenderer } from "./use-terminal-webgl-renderer";
 import { useAgentState } from "@/hooks/useAgentState";
 import { useClipboardImagePaste } from "@/hooks/useClipboardImagePaste";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
@@ -408,11 +407,6 @@ export function PersistentTerminal({
   // A hidden tab's output is parsed in idle time, after the shown tab's frames
   // (to-do 8312 task 2). Every byte still reaches xterm, in order.
   const hiddenWrites = useHiddenTerminalWrites(terminal, isActive && isEnvironmentVisible);
-  // The WebGL renderer experiment (ui-performance 3004): off unless asked for.
-  useTerminalWebglRenderer(
-    terminal,
-    isFocused && isActive && isEnvironmentVisible && terminalIsOpened,
-  );
 
   // Track selection state for clipboard actions
   useEffect(() => {

@@ -1,5 +1,6 @@
 import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout";
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { forgetRememberedCoordinators } from "@/test/coordinator-snapshots";
 import { VirtuosoMockContext } from "react-virtuoso";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
@@ -399,6 +400,8 @@ import { ProjectWorkspace } from "./ProjectWorkspace";
 import { uiStore } from "@/stores";
 import { appCommandStore } from "@/test/app-command-store";
 import { useAsyncUtilHangWatchdog } from "@/test/async-util-hang-watchdog";
+
+beforeEach(forgetRememberedCoordinators);
 
 describe("CoordinatorPanel", () => {
   // Every `waitFor` here waits for a state the panel reaches (a select call, a

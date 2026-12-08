@@ -8,7 +8,8 @@
  * when steering is refused or the provider cannot steer, the row stays queued
  * and says why.
  */
-import { afterAll, afterEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { forgetRememberedCoordinators } from "@/test/coordinator-snapshots";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import type {
@@ -275,6 +276,8 @@ afterEach(() => {
   appCommandStore(nativeComposeStore).setState({ drafts: new Map() });
   appCommandStore(nativeAgentProjectionStore).getState().reset();
 });
+
+beforeEach(forgetRememberedCoordinators);
 
 describe("Coordinator chat steering", () => {
   test("Auto-steer on: the message is steered into the running turn and leaves no queued row", async () => {

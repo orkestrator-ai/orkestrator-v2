@@ -4,6 +4,7 @@
  * conversation other than the focused one.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { forgetRememberedCoordinators } from "@/test/coordinator-snapshots";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import {
@@ -315,6 +316,8 @@ afterAll(() => {
   mock.module("@/lib/native-observation-events", () => observationSnapshot);
   mock.module("@/components/native-agent", () => nativeAgentSnapshot);
 });
+
+beforeEach(forgetRememberedCoordinators);
 
 describe("first sends in two tab groups", () => {
   const unassignedSides = () => {

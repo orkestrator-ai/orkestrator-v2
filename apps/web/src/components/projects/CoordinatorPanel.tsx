@@ -73,6 +73,7 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
   const checkout = useProjectCheckout(projectId);
   const {
     snapshot,
+    snapshotConfirmed,
     git,
     loading,
     error: loadError,
@@ -140,6 +141,7 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
   } = useCoordinatorSelection({
     projectId,
     snapshot,
+    snapshotConfirmed,
     conversationIds,
     setSnapshot,
     invalidateView,

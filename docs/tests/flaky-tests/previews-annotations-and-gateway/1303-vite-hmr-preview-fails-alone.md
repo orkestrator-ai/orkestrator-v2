@@ -75,3 +75,11 @@ Not changed. Recorded failure: HMR not applied within 30 s, also failing alone a
 - **Original command:** `ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run test:logged -- --name agent-electron -- mise run test:agent:electron` (one Playwright worker) on this Mac (macOS 27.2, Apple silicon) with the load average between 20 and 30 from other builds. Suite: 76 passed, 3 failed, 11 skipped, 6 did not run, 12.3 min. This test was one of the three failures (the others were a missing-build precondition and `relayed-events-electron.spec.ts:132`, which also fails alone on the base commit).
 - **Rerun alone:** `bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts … service-preview-electron.spec.ts:2243` through `test:logged` passed. Unlike the 2026-11-13 runs, it did not fail alone this time.
 - **Changes:** evidence only.
+
+## UI-performance 2002 Electron run on macOS — 2026-12-08
+
+- **Branch and base:** `ui-performance-startup-c9c40530f180-r1`, base `f30dc91ae`. `mise run flaky:recurrence -- 1303 --base f30dc91ae`: open, record as a recurrence. The branch changes the renderer's startup surface (title-bar status instead of check overlays, a static frame in `index.html`, a permission hand-off from main); it does not touch this spec, the service preview code or HMR.
+- **Original command:** `ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run test:logged -- --name agent-electron -- mise run test:agent:electron` (one Playwright worker) on this Mac (macOS 27.2, Apple silicon) shared with other builds. Suite: 75 passed, 4 failed, 11 skipped, 6 did not run, 10.6 min. The other failures: a missing-build precondition (`local-gateway-transport-electron.spec.ts`, 3 of 3 passed alone once built), `terminal-input-resume-electron.spec.ts` (passed alone), and `relayed-events-electron.spec.ts:132`, which fails alone on clean `origin/main` too (Kanban ticket filed).
+- **Failure:** `HMR v2 not applied in place`.
+- **Rerun alone:** `bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts service-preview-electron.spec.ts -g "keeps HMR updates"` through `test:logged` failed the same way (0 passed, 1 failed, 41.0 s), as on 2026-11-13.
+- **Changes:** evidence only.

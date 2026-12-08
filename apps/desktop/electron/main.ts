@@ -195,7 +195,7 @@ import {
   rendererPartitionForWindow,
 } from "./desktop-window-lifecycle.js";
 import {
-  createSerializedMacOsPermissionProbe,
+  createMacOsPermissionSource,
   peekPersistedActiveConnectionId,
   probeMacOsPermissions,
   shouldProbeMacOsPermissionsBeforeBackend,
@@ -406,12 +406,22 @@ const windowRequestGate = new DesktopWindowRequestGate();
 const startupConnection = new StartupConnectionGate();
 let legacyRendererSessionClaimed = false;
 const backendProcess = new BackendProcess();
-const getMacOsPermissions = createSerializedMacOsPermissionProbe(() =>
-  probeMacOsPermissions({
-    runtimeFlavor,
-    homeDirectory: os.homedir(),
-  }),
-);
+// The launch gate's walk is handed to the first window, so it need not walk
+// again when every permission is granted (UI-performance item 2002).
+const macOsPermissions = createMacOsPermissionSource({
+  probe: () =>
+    probeMacOsPermissions({
+      runtimeFlavor,
+      homeDirectory: os.homedir(),
+    }),
+  applies: process.platform === "darwin" && runtimeFlavor !== "agent-test",
+});
+const getMacOsPermissions = macOsPermissions.probe;
+let launchPermissionRecipient: number | undefined;
+
+function setLaunchPermissionRecipient(window: BrowserWindow) {
+  launchPermissionRecipient = window.webContents.id;
+}
 // Closing a main window may quit; the windowless moments before the first one,
 // between programmatic first-run setup handoffs, must not.
 const windowAllClosedQuit = registerWindowAllClosedQuit({
@@ -1168,6 +1178,9 @@ async function createWindow(
       beforeLoad: (createdWindow) => {
         allocation.window = createdWindow;
         startupWindow?.created(createdWindow);
+        if (startupWindow && activeConnectionId === LOCAL_CONNECTION_ID) {
+          setLaunchPermissionRecipient(createdWindow);
+        }
         attachWindow(createdWindow, attachment);
         registered = true;
       },
@@ -1226,7 +1239,13 @@ function startupWindowDependencies(
       attachWindow(window, windowAttachment(manager(), scope, slot, activeConnectionId));
       setConnectionTitle(window, scope);
     },
-    loadWorkspace: (window) => loadMainWindowRenderer(window, mainWindowRendererSource()),
+    loadWorkspace: (window) => {
+      const context = windowContexts.get(window.webContents.id);
+      if (context && manager().getConnectionId(context.scope) === LOCAL_CONNECTION_ID) {
+        setLaunchPermissionRecipient(window);
+      }
+      return loadMainWindowRenderer(window, mainWindowRendererSource());
+    },
     bound: () => launchTimeline.mark("first-window-bound"),
     openReplacement: (connectionId) => createWindow(connectionId, replacementTracker()),
   };
@@ -1330,6 +1349,21 @@ function registerIpc(): void {
     },
     nativeImageApi: nativeImage,
     getMacOsPermissions,
+    getMacOsPermissionHandoff: (event) => {
+      if (process.platform !== "darwin" || runtimeFlavor === "agent-test") {
+        return macOsPermissions.takeLaunchHandoff();
+      }
+      if (
+        launchPermissionRecipient === undefined ||
+        event.sender?.id !== launchPermissionRecipient ||
+        startupConnection.isStartupDocument(event) ||
+        manager().getConnectionId(controlScopeForEvent(event)) !== LOCAL_CONNECTION_ID
+      ) {
+        return null;
+      }
+      launchPermissionRecipient = undefined;
+      return macOsPermissions.takeLaunchHandoff();
+    },
     listConnections: (event) => {
       // The startup document loaded before its connection: it keeps its
       // connecting state until main loads the window's workspace document.
@@ -1561,7 +1595,7 @@ async function startApplication(): Promise<void> {
     persistedActiveConnectionId,
   })
     ? startMacOsPermissionGate({
-        probe: getMacOsPermissions,
+        probe: macOsPermissions.probeForLaunch,
         createSplash: async () => {
           let settlePaint!: (painted: boolean) => void;
           const firstPaint = new Promise<boolean>((resolve) => {

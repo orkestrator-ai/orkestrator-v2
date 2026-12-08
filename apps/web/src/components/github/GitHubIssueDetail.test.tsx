@@ -8,7 +8,7 @@ import type { EnvironmentType } from "@/types";
 import type { GitHubIssueBuildInput } from "@/hooks/useBuildPipeline";
 import { buildPipelineFixture } from "@/test/build-pipeline-fixture";
 import * as realBackend from "@/lib/backend";
-import { mockToastError } from "../../../../../tests/mocks/sonner";
+import { mockToastError, mockToastWarning } from "../../../../../tests/mocks/sonner";
 import { DockerAvailabilityProvider } from "@/contexts/DockerAvailabilityContext";
 import { projectStore } from "@/stores/projectStore";
 import { appCommandStore } from "@/test/app-command-store";
@@ -497,8 +497,8 @@ describe("GitHubIssueDetail", () => {
   });
 
   test("blocks container builds after Docker stops while keeping local builds available", async () => {
-    const renderWithDocker = (available: boolean) => (
-      <DockerAvailabilityProvider available={available}>
+    const renderWithDocker = (available: boolean, ready = true) => (
+      <DockerAvailabilityProvider available={available} ready={ready}>
         <GitHubIssueDetailContent
           projectId="project-1"
           repository={repository}
@@ -518,6 +518,17 @@ describe("GitHubIssueDetail", () => {
     expect(
       (screen.getByRole("button", { name: "Build container" }) as HTMLButtonElement).disabled,
     ).toBe(false);
+
+    mockToastWarning.mockClear();
+    view.rerender(renderWithDocker(false, false));
+    const pendingBuild = screen.getByRole("button", { name: "Build container" });
+    expect(pendingBuild.getAttribute("title")).toBe("Docker is still being checked");
+    fireEvent.click(pendingBuild);
+    expect(mockToastWarning).toHaveBeenCalledWith(
+      "Docker is still being checked",
+      expect.anything(),
+    );
+    expect(startBuildMock).not.toHaveBeenCalled();
 
     view.rerender(renderWithDocker(false));
 

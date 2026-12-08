@@ -3,6 +3,8 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { FederationEffects } from "@/components/federation/FederationEffects";
 import { useProjectHomeActivation } from "@/hooks/useProjectHomeActivation";
+import { StartupBlockedScopeContext } from "@/contexts/StartupStatusContext";
+import { useNodeScope } from "@/lib/node-scope/providers";
 import { FederationProvider } from "@/components/federation/FederationProvider";
 import { useMachineViewStore } from "@/stores/machineViewStore";
 import {
@@ -169,6 +171,64 @@ test("a repository heading stays highlighted while its home is shown, on the com
   } finally {
     stopSync();
   }
+});
+
+test("reveals a snapshot project while the connection list is pending and fences worktree setup", async () => {
+  const list = connectionList([remoteConnection("leaf", "leaf", "teal")]);
+  const pending = Promise.withResolvers<typeof list>();
+  const worktree = { ...localFeature, status: "stopped" as const, worktreePath: undefined };
+  const fake = installDesktopFake({
+    list,
+    datasets: { leaf: { projects: [], environments: {} } },
+    respondPortal: (command) => {
+      if (command === "get_projects") return [localProject];
+      if (command === "get_environment") return { ...worktree, worktreePath: "/worktrees/local" };
+      if (command === "get_environments" || command === "get_environment_snapshots")
+        return [worktree];
+      return undefined;
+    },
+  });
+  fake.connections.list.mockImplementation(() => pending.promise);
+  appCommandStore(projectStore).getState().setProjects([localProject]);
+  appCommandStore(environmentStore).getState().setEnvironments([worktree]);
+  useMachineViewStore.setState({
+    grouping: "repository",
+    machineFilter: [],
+    collapsedMachines: [],
+    collapsedProjectKeys: [],
+    collapsedFolderKeys: [],
+    revealedProject: null,
+    recentKeys: [],
+  });
+
+  function Sidebar({ blocked }: { blocked: boolean }) {
+    const scope = useNodeScope();
+    return (
+      <StartupBlockedScopeContext.Provider value={blocked ? scope : null}>
+        <FederationProvider>
+          <FederationEffects />
+          <HierarchicalSidebar />
+        </FederationProvider>
+      </StartupBlockedScopeContext.Provider>
+    );
+  }
+  const view = renderInAppCommandScope(<Sidebar blocked />);
+  const project = await screen.findByRole("button", { name: /Open acme\/local-app on/ });
+  fireEvent.click(project);
+  expect(project.getAttribute("aria-current")).toBe("page");
+  const row = () => screen.getByRole("button", { name: /^local-feature, on / });
+  fireEvent.click(row());
+  expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe(worktree.id);
+  expect(fake.invoke).not.toHaveBeenCalledWith("start_environment", expect.anything());
+
+  await act(async () => pending.resolve(list));
+  fireEvent.click(row());
+  expect(fake.invoke).not.toHaveBeenCalledWith("start_environment", expect.anything());
+  view.rerender(<Sidebar blocked={false} />);
+  fireEvent.click(row());
+  await waitFor(() =>
+    expect(fake.invoke).toHaveBeenCalledWith("start_environment", expect.anything()),
+  );
 });
 
 test("bound project icons replace machine homes on repository headings", async () => {

@@ -54,7 +54,12 @@ import type {
   GitHubRepository,
 } from "@/types/github";
 import { GITHUB_WORKFLOW_STAGES, getGitHubStageLabel } from "./GitHubIssueCard";
-import { useDockerAvailability } from "@/contexts/DockerAvailabilityContext";
+import { useDockerNotReadyState } from "@/contexts/DockerAvailabilityContext";
+import {
+  useStartupActionsAllowed,
+  warnStartupActionsBlocked,
+} from "@/contexts/StartupStatusContext";
+import { dockerReadinessHint, warnDockerNotReady } from "@/lib/docker-readiness";
 import { useLocalEnvironmentAvailable } from "@/hooks/useLocalEnvironmentAvailable";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 
@@ -258,7 +263,8 @@ export function GitHubIssueDetailContent({
   buildPipeline,
 }: GitHubIssueDetailContentProps) {
   const nodeBackend = useScopeBackend();
-  const dockerAvailable = useDockerAvailability();
+  const dockerState = useDockerNotReadyState();
+  const startupActionsAllowed = useStartupActionsAllowed();
   const localEnvironmentAvailable = useLocalEnvironmentAvailable(projectId);
   const key = githubIssueDetailKey(projectId, issueNumber);
   const detail = useGitHubIssuesStore((state) => state.details.get(key));
@@ -408,7 +414,16 @@ export function GitHubIssueDetailContent({
 
   const handleStartBuild = async (environmentType: EnvironmentType) => {
     if (!detail || activePipeline || startingType) return;
-    if (environmentType === "containerized" && !dockerAvailable) return;
+    if (environmentType === "containerized" && dockerState) {
+      if (dockerState !== "unavailable") {
+        warnDockerNotReady(dockerState, "Start Docker to run a container build.");
+      }
+      return;
+    }
+    if (environmentType === "local" && !startupActionsAllowed) {
+      warnStartupActionsBlocked();
+      return;
+    }
     if (environmentType === "local" && !localEnvironmentAvailable) return;
     setStartingType(environmentType);
     setBuildError(null);
@@ -754,8 +769,11 @@ export function GitHubIssueDetailContent({
                     type="button"
                     variant="outline"
                     size="sm"
-                    disabled={!dockerAvailable || !!startingType || !!activePipeline}
-                    title={!dockerAvailable ? "Start Docker to run a container build" : undefined}
+                    disabled={dockerState === "unavailable" || !!startingType || !!activePipeline}
+                    title={dockerReadinessHint(
+                      dockerState,
+                      "Start Docker to run a container build",
+                    )}
                     onClick={() => void handleStartBuild("containerized")}
                   >
                     {startingType === "containerized" ? (

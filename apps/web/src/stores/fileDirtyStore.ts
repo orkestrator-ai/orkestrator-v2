@@ -22,6 +22,8 @@ interface FileDirtyEntry {
   diskUnreadable?: "unreadable" | "missing";
   /** Changes when an external action explicitly replaces the editor document. */
   documentRevision?: number;
+  /** Advances when a read, save or replacement changes the disk baseline. */
+  diskRevision?: number;
 }
 
 /** The content a save requires the file to still hold. */
@@ -47,8 +49,13 @@ export function fileSaveConflict(entry: FileDirtyEntry | undefined): FileSaveCon
   return { kind: "changed", disk: entry.originalContent, mine: entry.content };
 }
 
-function revisionOf(entry?: FileDirtyEntry): Pick<FileDirtyEntry, "documentRevision"> {
-  return entry?.documentRevision === undefined ? {} : { documentRevision: entry.documentRevision };
+function nextDiskRevision(
+  entry?: FileDirtyEntry,
+): Pick<FileDirtyEntry, "diskRevision" | "documentRevision"> {
+  return {
+    ...(entry?.documentRevision === undefined ? {} : { documentRevision: entry.documentRevision }),
+    ...(entry ? { diskRevision: (entry.diskRevision ?? 0) + 1 } : {}),
+  };
 }
 
 export interface FileDirtyState {
@@ -130,7 +137,7 @@ export const fileDirtyStore = defineScopedStore<FileDirtyState>("file-dirty", ()
         newMap.set(tabId, {
           content: existing.content,
           originalContent: content,
-          ...revisionOf(existing),
+          ...nextDiskRevision(existing),
         });
       } else {
         // Initialize both to the same content (not dirty)
@@ -148,14 +155,14 @@ export const fileDirtyStore = defineScopedStore<FileDirtyState>("file-dirty", ()
         !existing ||
         (!existing.diskUnreadable && existing.content === existing.originalContent)
       ) {
-        newMap.set(tabId, { content, originalContent: content, ...revisionOf(existing) });
+        newMap.set(tabId, { content, originalContent: content, ...nextDiskRevision(existing) });
         return { dirtyFiles: newMap };
       }
       const base = fileSaveBaseline(existing);
       newMap.set(tabId, {
         content: existing.content,
         originalContent: content,
-        ...revisionOf(existing),
+        ...nextDiskRevision(existing),
         ...(base === content ? {} : { baseContent: base }),
       });
       return { dirtyFiles: newMap };
@@ -167,7 +174,11 @@ export const fileDirtyStore = defineScopedStore<FileDirtyState>("file-dirty", ()
       const existing = state.dirtyFiles.get(tabId);
       if (!existing) return state;
       const newMap = new Map(state.dirtyFiles);
-      newMap.set(tabId, { ...existing, diskUnreadable: missing ? "missing" : "unreadable" });
+      newMap.set(tabId, {
+        ...existing,
+        ...nextDiskRevision(existing),
+        diskUnreadable: missing ? "missing" : "unreadable",
+      });
       return { dirtyFiles: newMap };
     });
   },
@@ -179,6 +190,7 @@ export const fileDirtyStore = defineScopedStore<FileDirtyState>("file-dirty", ()
     dirtyFiles.set(tabId, {
       ...(fromDisk ? { originalContent: content } : expected),
       content,
+      ...nextDiskRevision(expected),
       documentRevision: (expected.documentRevision ?? 0) + 1,
     });
     set({ dirtyFiles });
@@ -206,6 +218,7 @@ export const fileDirtyStore = defineScopedStore<FileDirtyState>("file-dirty", ()
       newMap.set(tabId, {
         content,
         originalContent,
+        ...nextDiskRevision(state.dirtyFiles.get(tabId)),
         ...(baseContent === undefined || baseContent === originalContent ? {} : { baseContent }),
       });
       return { dirtyFiles: newMap };
@@ -216,7 +229,11 @@ export const fileDirtyStore = defineScopedStore<FileDirtyState>("file-dirty", ()
     set((state) => {
       const newMap = new Map(state.dirtyFiles);
       // After save, both original and current are the saved content
-      newMap.set(tabId, { content: savedContent, originalContent: savedContent });
+      newMap.set(tabId, {
+        content: savedContent,
+        originalContent: savedContent,
+        ...nextDiskRevision(state.dirtyFiles.get(tabId)),
+      });
       return { dirtyFiles: newMap };
     });
   },

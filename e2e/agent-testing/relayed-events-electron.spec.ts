@@ -11,6 +11,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { resolveRuntimeProfile } from "../../apps/desktop/electron/runtime-profile";
+import { isStartupDocumentUrl } from "../../apps/desktop/electron/startup-connection-gate";
 import { prepareFixtureRepository } from "../../apps/desktop/scripts/dev/fixture";
 import { initializeProfile, reserveLoopbackPorts } from "../../apps/desktop/scripts/dev/profile-io";
 import type {
@@ -158,6 +159,7 @@ test("main takes a node's relayed events only for the windows listening", async 
     path.join(repositoryRoot, "test-fixtures", "agent-project"),
   );
   const rendererUrl = `http://127.0.0.1:${rendererPort}`;
+  let bodyFailed = false;
   try {
     const leaf = await startLeaf(temporaryRoot);
     leafChild = leaf.child;
@@ -200,8 +202,15 @@ test("main takes a node's relayed events only for the windows listening", async 
     dismissStartupDialogs(electronApp);
     await fetchModulesOutsideChromium(electronApp.context());
     const window = await electronApp.firstWindow();
-    // Wait for main's initial loadURL before replacing the possibly partial document.
-    await window.waitForURL((url) => url.protocol === "http:");
+    // Main's first document is the startup one (tagged): main loads the
+    // window again, untagged, once the Local backend is ready. Wait for that
+    // load before replacing the possibly partial document. A reload of the
+    // tagged document raced main's own load: it aborted main's (leaving the
+    // window on "connecting", its title never set) or was aborted by it
+    // (`net::ERR_ABORTED`).
+    await window.waitForURL((url) => url.protocol === "http:" && !isStartupDocumentUrl(url.href), {
+      timeout: 120_000,
+    });
     await window.reload();
     window.setDefaultTimeout(20_000);
     await startup.waitForTitle(window, profile.electronTitle, { timeoutMs: 60_000 });
@@ -540,23 +549,77 @@ test("main takes a node's relayed events only for the windows listening", async 
       sessionId: secondTerminal,
       data: "echo LEAF-SECOND\r",
     });
-    await expect
-      .poll(async () => (await readTerminal(secondTerminal))?.text)
-      .toContain("LEAF-SECOND");
+    try {
+      await expect
+        .poll(async () => (await readTerminal(secondTerminal))?.text)
+        .toContain("LEAF-SECOND");
+    } catch (error) {
+      // Which side lost it: the leaf's own buffer says whether the shell
+      // produced the marker; the window's frames and the stream count say
+      // whether the relay carried it, or reopened. Counts only, no content.
+      const route = async (sessionId: string) => {
+        const frames = await readTerminal(sessionId);
+        const leafOutput = await leaf
+          .invoke<{ output?: string }>("get_terminal_output_snapshot", { sessionId })
+          .then((snapshot) => snapshot.output ?? "")
+          .catch(() => null);
+        return {
+          reconciles: frames?.reconciles ?? null,
+          windowTextLength: frames?.text.length ?? null,
+          leafOutputLength: leafOutput?.length ?? null,
+          leafHasMarker: leafOutput?.includes("LEAF-SECOND") ?? null,
+        };
+      };
+      const description = JSON.stringify({
+        terminalStreams: leafProxy.terminalStreams(),
+        first: await route(firstTerminal),
+        second: await route(secondTerminal),
+      });
+      await test.info().attach("leaf-terminal-routes", {
+        body: description,
+        contentType: "application/json",
+      });
+      throw new Error(`${error instanceof Error ? error.message : String(error)}\n${description}`, {
+        cause: error,
+      });
+    }
     expect(leafProxy.terminalStreams()).toBe(1);
     expect((await readTerminal(firstTerminal))?.reconciles).toBe(1);
     expect((await readTerminal(secondTerminal))?.reconciles).toBe(1);
+  } catch (error) {
+    bodyFailed = true;
+    throw error;
   } finally {
     await closeElectronWithin(app).catch(() => undefined);
-    await leafProxy?.close();
+    await leafProxy?.close().catch(() => undefined);
     if (vite) await stopProcessGroup(vite).catch(() => undefined);
-    if (leafChild && leafChild.exitCode === null) {
-      const exited = new Promise<void>((resolve) => leafChild!.once("exit", () => resolve()));
-      leafChild.kill("SIGTERM");
-      const timer = setTimeout(() => leafChild?.kill("SIGKILL"), 10_000);
-      await exited;
-      clearTimeout(timer);
+    const leafStopped = leafChild ? stopLeaf(leafChild) : Promise.resolve();
+    // The leaf's own children (a terminal's shell, Git) can still be writing
+    // under its directory for a moment after it exits, so removal retries.
+    // A cleanup failure must never replace the assertion that failed the
+    // body: it is reported beside it instead.
+    const cleanup = leafStopped.then(() =>
+      rm(temporaryRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }),
+    );
+    if (bodyFailed) {
+      await cleanup.catch((cleanupError: unknown) =>
+        test.info().attach("cleanup-failed", {
+          body: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
+          contentType: "text/plain",
+        }),
+      );
+    } else {
+      await cleanup;
     }
-    await rm(temporaryRoot, { recursive: true, force: true });
   }
 });
+
+/** SIGTERM, then SIGKILL after ten seconds; settles once the leaf has exited. */
+async function stopLeaf(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  child.kill("SIGTERM");
+  const timer = setTimeout(() => child.kill("SIGKILL"), 10_000);
+  await exited;
+  clearTimeout(timer);
+}

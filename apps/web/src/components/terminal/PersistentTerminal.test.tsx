@@ -2643,7 +2643,7 @@ describe("PersistentTerminal", () => {
         preserveExisting: false,
       });
     });
-    expect(screen.queryByText(seedWarning)).toBeNull();
+    expect(screen.queryByText(seedWarning) === null).toBe(true);
     expect(terminal.reset).toHaveBeenCalledTimes(2);
     expect(
       terminal.write.mock.calls.map(([data]) => new TextDecoder().decode(data as Uint8Array)),

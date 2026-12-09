@@ -1,0 +1,229 @@
+import { describe, expect, mock, test } from "bun:test";
+import * as Schema from "effect/Schema";
+import { OpenEnvironmentResultSchema } from "@orkestrator/protocol/contract/domains/native-sessions";
+import type { TerminalStateSnapshot } from "@orkestrator/protocol/terminal-history";
+import type { CommandContext } from "./context.js";
+import { focusedTabOf, openEnvironment } from "./open-environment.js";
+import type { RegistryDependencies } from "./registry-types.js";
+import type { PersistedPaneLayout } from "../models.js";
+
+const ENV = "env-1";
+
+function layout(activePaneId: string, root: unknown): PersistedPaneLayout {
+  return {
+    version: 1,
+    environmentId: ENV,
+    containerId: null,
+    activePaneId,
+    root,
+    updatedAt: "2026-12-09T00:00:00.000Z",
+    revision: 3,
+  } as PersistedPaneLayout;
+}
+
+const leaf = (id: string, activeTabId: string | null, tabs: Array<[string, string]>) => ({
+  kind: "leaf",
+  id,
+  activeTabId,
+  tabs: tabs.map(([tabId, type]) => ({ id: tabId, type })),
+});
+
+const split = (...children: unknown[]) => ({
+  kind: "split",
+  id: "root",
+  direction: "horizontal",
+  sizes: children.map(() => 100 / children.length),
+  children,
+});
+
+const SAVED = layout(
+  "terminals",
+  split(
+    leaf("terminals", "t1", [
+      ["t1", "plain"],
+      ["t2", "plain"],
+    ]),
+    leaf("agents", "a1", [["a1", "agent-native"]]),
+  ),
+);
+
+const SNAPSHOT: TerminalStateSnapshot = {
+  formatVersion: 1,
+  mode: "state",
+  output: "$ ls\r\n",
+  pendingOutput: "",
+  generation: 2,
+  revision: 41,
+  historyId: "h1",
+  incarnation: "i1",
+  cols: 80,
+  rows: 24,
+  earliestSequence: 0,
+  latestSequence: 5,
+  historyTruncated: false,
+  historyGap: false,
+  completed: false,
+};
+
+function context(options: {
+  layout?: PersistedPaneLayout | null;
+  environmentType?: "local" | "docker";
+  sessions?: Record<string, string>;
+  snapshot?: TerminalStateSnapshot | null | Error;
+}) {
+  const sessions = options.sessions ?? {};
+  const stateSnapshot = mock(async (_sessionId: string) => {
+    if (options.snapshot instanceof Error) throw options.snapshot;
+    return options.snapshot === undefined ? SNAPSHOT : options.snapshot;
+  });
+  const getPaneLayout = mock(async () => (options.layout === undefined ? SAVED : options.layout));
+  const created = mock(() => undefined);
+  const value = {
+    storage: {
+      getPaneLayout,
+      getEnvironment: async (id: string) =>
+        id === ENV ? { id, environmentType: options.environmentType ?? "local" } : null,
+    },
+    runtime: {
+      terminals: {
+        sessionIdForStableKey: (key: string) => sessions[key],
+        sessionConfig: (id: string) =>
+          Object.values(sessions).includes(id) ? { kind: "local" } : undefined,
+        hasProcess: () => false,
+        // A read never takes these paths.
+        existingStableSession: created,
+        rememberStableSession: created,
+        history: { stateSnapshot },
+      },
+    },
+  } as unknown as CommandContext;
+  return { context: value, stateSnapshot, getPaneLayout, created };
+}
+
+const unconditional: RegistryDependencies["conditionalManifestSnapshot"] = async (
+  _args,
+  _storage,
+  _resource,
+  load,
+) => await load();
+
+const localKey = (tabId: string) => `local\0${ENV}\0${tabId}`;
+
+describe("focusedTabOf", () => {
+  test("the active pane's active tab", () => {
+    expect(focusedTabOf(SAVED)).toEqual({ id: "t1", type: "plain" });
+  });
+
+  test("falls back to the first pane, in layout order, whose active tab exists", () => {
+    const saved = layout(
+      "gone",
+      split(
+        leaf("empty", "missing", [["x", "plain"]]),
+        leaf("agents", "a1", [["a1", "agent-native"]]),
+      ),
+    );
+    expect(focusedTabOf(saved)).toEqual({ id: "a1", type: "agent-native" });
+  });
+
+  test("no layout, or no valid active tab, has no focus", () => {
+    expect(focusedTabOf(null)).toBeNull();
+    expect(focusedTabOf(layout("p", leaf("p", null, [["x", "plain"]])))).toBeNull();
+    expect(focusedTabOf(layout("p", { kind: "leaf" }))).toBeNull();
+  });
+});
+
+describe("openEnvironment", () => {
+  test("returns the layout, the focused tab and its terminal's state snapshot", async () => {
+    const {
+      context: ctx,
+      stateSnapshot,
+      created,
+    } = context({
+      sessions: { [localKey("t1")]: "env-1:s1" },
+    });
+    const result = await openEnvironment({ environmentId: ENV }, ctx, unconditional);
+    expect(result).toEqual({
+      layout: SAVED,
+      focusedTabId: "t1",
+      focused: { kind: "terminal", terminal: { sessionId: "env-1:s1", snapshot: SNAPSHOT } },
+    });
+    expect(stateSnapshot).toHaveBeenCalledWith("env-1:s1");
+    expect(created).not.toHaveBeenCalled();
+    // The answer is what the contract declares.
+    expect(Schema.decodeUnknownSync(OpenEnvironmentResultSchema)(result)).toEqual(result);
+  });
+
+  test("a container environment looks the session up under its container key", async () => {
+    const { context: ctx } = context({
+      environmentType: "docker",
+      sessions: { [`container\0${ENV}\0t1`]: "c1:s1" },
+    });
+    const result = await openEnvironment({ environmentId: ENV }, ctx, unconditional);
+    expect(result.focused).toEqual({
+      kind: "terminal",
+      terminal: { sessionId: "c1:s1", snapshot: SNAPSHOT },
+    });
+  });
+
+  test("a terminal with no session yet, or no snapshot, has no seed", async () => {
+    for (const options of [
+      {},
+      { sessions: { [localKey("t1")]: "env-1:s1" }, snapshot: null },
+      { sessions: { [localKey("t1")]: "env-1:s1" }, snapshot: new Error("oversized") },
+    ]) {
+      const { context: ctx } = context(options);
+      const result = await openEnvironment({ environmentId: ENV }, ctx, unconditional);
+      expect(result.focusedTabId).toBe("t1");
+      expect(result.focused).toEqual({ kind: "none" });
+    }
+  });
+
+  test("an agent or file focus, and no layout, have no seed", async () => {
+    const agentFocused = layout("agents", SAVED.root);
+    const { context: ctx, stateSnapshot } = context({
+      layout: agentFocused,
+      sessions: { [localKey("t1")]: "env-1:s1" },
+    });
+    expect(await openEnvironment({ environmentId: ENV }, ctx, unconditional)).toEqual({
+      layout: agentFocused,
+      focusedTabId: "a1",
+      focused: { kind: "none" },
+    });
+    expect(stateSnapshot).not.toHaveBeenCalled();
+
+    const empty = context({ layout: null });
+    expect(await openEnvironment({ environmentId: ENV }, empty.context, unconditional)).toEqual({
+      layout: null,
+      focusedTabId: null,
+      focused: { kind: "none" },
+    });
+  });
+
+  test("an unchanged layout answer still resolves focus from the store", async () => {
+    const unchanged = { status: "unchanged", generation: "g1", revision: "r1" } as const;
+    const conditional: RegistryDependencies["conditionalManifestSnapshot"] = mock(
+      async () => unchanged,
+    ) as unknown as RegistryDependencies["conditionalManifestSnapshot"];
+    const { context: ctx, getPaneLayout } = context({
+      sessions: { [localKey("t1")]: "env-1:s1" },
+    });
+    const args = { environmentId: ENV, knownManifestGeneration: "g1", knownResourceRevision: "r1" };
+    const result = await openEnvironment(args, ctx, conditional);
+    expect(result.layout).toEqual(unchanged);
+    expect(result.focusedTabId).toBe("t1");
+    expect(result.focused.kind).toBe("terminal");
+    expect(getPaneLayout).toHaveBeenCalledTimes(1);
+    expect(conditional).toHaveBeenCalledWith(
+      args,
+      ctx.storage,
+      "pane-layout",
+      expect.any(Function),
+    );
+  });
+
+  test("a changed layout answer is read once and focus uses that read", async () => {
+    const { context: ctx, getPaneLayout } = context({});
+    await openEnvironment({ environmentId: ENV }, ctx, unconditional);
+    expect(getPaneLayout).toHaveBeenCalledTimes(1);
+  });
+});

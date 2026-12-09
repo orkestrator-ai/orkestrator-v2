@@ -222,6 +222,27 @@ export async function visibleFillRange(page: Page, tabId: string) {
   }, terminalRows(tabId));
 }
 
+/**
+ * Whether the first terminal shows the end of its fill lines exactly once, in
+ * order: what a full state snapshot paints, so a seed followed by its delta
+ * (PL-5) must paint the same. Null when no fill line is visible.
+ */
+export async function fillTailConsistent(page: Page, tabId: string): Promise<boolean | null> {
+  const numbers = await page.evaluate((selector) => {
+    const found: number[] = [];
+    for (const row of Array.from(document.querySelectorAll(selector))) {
+      for (const match of (row.textContent ?? "").matchAll(/SWFILL-(\d{3})/g))
+        found.push(Number(match[1]));
+    }
+    return found;
+  }, terminalRows(tabId));
+  if (numbers.length === 0) return null;
+  return (
+    numbers.at(-1) === FILL_LINES &&
+    numbers.every((value, index) => index === 0 || value === numbers[index - 1]! + 1)
+  );
+}
+
 /** Scrolls the first terminal into the middle of its fill lines. */
 export async function scrollIntoFill(page: Page, tabId: string) {
   const terminal = page.locator(`[data-terminal-tab-id="${tabId}"]:not(.opacity-0) .xterm-screen`);
@@ -389,6 +410,8 @@ export interface SwitchMeasurement {
   sameXterm: boolean | null;
   /** Switches to an unvisited environment only: the request waterfall (PL-5). */
   waterfall: SwitchWaterfall | null;
+  /** Switches to an unvisited environment only: `fillTailConsistent` once settled. */
+  terminalContentConsistent: boolean | null;
 }
 
 /** Per painted pane: the deepest request chain finished by its paint, overall and its own tab's. */
@@ -524,6 +547,9 @@ export async function performSwitchRun(context: SwitchRunContext) {
     const waterfall = visited.has(step.to)
       ? null
       : describeWaterfall(waterfallSince(requests, start), step.to, partsMs);
+    const terminalContentConsistent = visited.has(step.to)
+      ? null
+      : await fillTailConsistent(page, switchIds(step.to).firstTerminal);
     let scrollKept: boolean | null = null;
     let sameXterm: boolean | null = null;
     if (step.to === "a") {
@@ -549,6 +575,7 @@ export async function performSwitchRun(context: SwitchRunContext) {
       scrollKept,
       sameXterm,
       waterfall,
+      terminalContentConsistent,
     });
     const occurrence = (occurrences.get(step.name) ?? 0) + 1;
     occurrences.set(step.name, occurrence);

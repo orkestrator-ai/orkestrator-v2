@@ -38,6 +38,7 @@ import type {
 } from "@/types";
 import { isRecord } from "./shared";
 import { environmentsClient } from "@orkestrator/protocol/contract/domains/environments";
+import type { OpenEnvironmentResultSchema } from "@orkestrator/protocol/contract/domains/native-sessions";
 import { commandBackendClient, type BackendClient } from "./client";
 import { projects as projectsDomain } from "@/lib/node-scope/domains/projects";
 import { domainApi } from "@/lib/node-scope/domains/domain-api";
@@ -232,6 +233,9 @@ export interface HostImageFile {
  * legacy adapter sends it bare, version 1 sends `{}` with the envelope.
  */
 const NO_ARGUMENTS = undefined as unknown as Record<string, never>;
+
+/** The `open_environment` answer (ui-performance 3004, PL-5). */
+export type OpenEnvironmentResult = (typeof OpenEnvironmentResultSchema)["Type"];
 
 export function createFilesSessionsApi(client: BackendClient) {
   // The host folder picker and project icons (`projects` domain, plan item 7005).
@@ -869,6 +873,15 @@ export function createFilesSessionsApi(client: BackendClient) {
     return asWebModel<PersistedPaneLayout | null>(native().get_pane_layout({ environmentId }));
   }
 
+  /**
+   * An environment's layout and the focused tab's seed in one read
+   * (ui-performance 3004, PL-5; `lib/open-environment-seed.ts`). A node
+   * without the command answers `unknown-command`.
+   */
+  async function openEnvironment(environmentId: string): Promise<OpenEnvironmentResult> {
+    return native().open_environment({ environmentId });
+  }
+
   async function savePaneLayout(
     environmentId: string,
     layout: PersistedPaneLayoutInput,
@@ -987,6 +1000,7 @@ export function createFilesSessionsApi(client: BackendClient) {
     syncSessionsWithContainer,
     reorderSessions,
     getPaneLayout,
+    openEnvironment,
     savePaneLayout,
     applyPaneLayoutIntent,
     deletePaneLayout,
@@ -1055,6 +1069,7 @@ export const {
   syncSessionsWithContainer,
   reorderSessions,
   getPaneLayout,
+  openEnvironment,
   savePaneLayout,
   applyPaneLayoutIntent,
   deletePaneLayout,

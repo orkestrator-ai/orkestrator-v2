@@ -11,6 +11,7 @@ import {
   getSessionCommand,
   getSessionsByEnvironmentCommand,
   loadSessionBufferCommand,
+  openEnvironmentCommand,
   openInBrowserCommand,
   openInEditorCommand,
   openLocalInEditorCommand,
@@ -27,6 +28,7 @@ import {
 import { allowlistEntryDomain, parseAllowlistEntry } from "@orkestrator/protocol/network-allowlist";
 import { paneLayoutUnsupportedVersionMessage } from "@orkestrator/protocol/pane-layout";
 import { PANE_LAYOUT_VERSION } from "../models.js";
+import { openEnvironment } from "./open-environment.js";
 import { runCommand } from "../shell.js";
 import type { SessionStatus, SessionType } from "../models.js";
 import {
@@ -147,6 +149,9 @@ export function registerSessionCommands(
     conditionalManifestSnapshot(args, storage, "pane-layout", () =>
       storage.getPaneLayout(asString(args.environmentId, "environmentId")),
     ),
+  );
+  register(openEnvironmentCommand, (args, context) =>
+    openEnvironment(args, context, conditionalManifestSnapshot),
   );
   register(
     savePaneLayoutCommand,

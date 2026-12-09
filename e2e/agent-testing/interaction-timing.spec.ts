@@ -1216,6 +1216,12 @@ test("environment switch timing", async ({ browser }) => {
     terminalCompleteAfterReload: true,
     agentCompleteAfterReload: true,
   });
+  expect(
+    measurements
+      .filter((entry) => entry.terminalContentConsistent !== null)
+      .every((entry) => entry.terminalContentConsistent),
+    "a first visit's terminal shows its fill lines once each, in order, to the last",
+  ).toBe(true);
   for (const kind of new Set(SWITCH_SEQUENCE.map((step) => step.name))) {
     const complete = measurements.filter(
       (entry) => entry.switch === kind && entry.lastPaintMs !== null,

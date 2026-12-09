@@ -11,6 +11,7 @@ import { createTerminalTargetIdentity } from "@/hooks/terminal-target-identity";
 import { useTerminal } from "@/hooks/useTerminal";
 import { useTerminalSizeClaim } from "./use-terminal-size-claim";
 import { useHiddenTerminalWrites } from "./use-hidden-terminal-writes";
+import { useTerminalOpenSeed } from "./use-terminal-open-seed";
 import { useAgentState } from "@/hooks/useAgentState";
 import { useClipboardImagePaste } from "@/hooks/useClipboardImagePaste";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
@@ -852,6 +853,21 @@ export function PersistentTerminal({
 
     return () => disposable.dispose();
   }, [terminal, isSetupTab, tabId, onSetupComplete]);
+
+  // A first visit's focused plain terminal paints from the open_environment
+  // seed while its own attachment is still reading (ui-performance 3004, PL-5).
+  useTerminalOpenSeed({
+    enabled:
+      tabType === "plain" &&
+      !backendManagedTerminal &&
+      !isSetupTab &&
+      shouldReplayBackendOutputBuffer,
+    environmentId,
+    tabId,
+    resume: terminalData.resumeSlot,
+    hasOutput: () => terminalsWithOutput.has(terminal),
+    replay: handleReplay,
+  });
 
   // Determine user based on tab type - root tabs connect as orkroot
   const terminalUser = tabType === "root" ? ROOT_TERMINAL_USER : undefined;

@@ -94,6 +94,7 @@ import { buildPipelineStore } from "@/stores/buildPipelineStore";
 import { multiReviewStore } from "@/stores/multiReviewStore";
 import { ensureMultiReviewWorkflowsForEnvironment } from "@/lib/multi-review-persistence";
 import { takePrefetchedPaneLayout } from "@/lib/pane-layout-prefetch";
+import { startOpenEnvironmentSeed } from "@/lib/open-environment-seed";
 import { PaneTree } from "@/components/pane-layout";
 import {
   EnvironmentTabsShimmer,
@@ -906,6 +907,10 @@ export function TerminalContainer({
       const request = Symbol();
       paneHydrationRequestsRef.current.set(environmentId, request);
       beginHydration(environmentId);
+      // The focused terminal's seed, read beside the layout so that tab can
+      // paint before its own chain of reads finishes (ui-performance 3004,
+      // PL-5). Purely additive: nothing below waits for it.
+      startOpenEnvironmentSeed(environmentId, paneLayoutScope);
       // The layout commands go to this node (plan item 3013); on the app's
       // command scope they are the `@/lib/backend` named exports.
       const layoutBackend = backendApiForScope(paneLayoutScope, createFilesSessionsApi, {

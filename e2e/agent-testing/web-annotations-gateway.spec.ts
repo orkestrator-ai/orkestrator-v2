@@ -42,6 +42,7 @@ import {
   type AgentInteractionResolution,
 } from "@orkestrator/protocol/agent-interactions";
 import { loadAppWithDevRetry } from "./dev-startup-retry";
+import { expandProjectUntilVisible } from "./sidebar-project";
 import { waitForLiveAnnotationRequest } from "./web-annotations-live";
 import { isSignInError } from "../../apps/desktop/scripts/dev/coordinator-live";
 import { reserveLoopbackPorts } from "../../apps/desktop/scripts/dev/profile-io";
@@ -1119,11 +1120,9 @@ async function openEnvironment(page: Page, name: string): Promise<void> {
   const entry = page.getByText(name, { exact: true }).first();
   const expand = page.getByRole("button", { name: /^Expand project / }).first();
   await expect(expand.or(entry)).toBeVisible({ timeout: 90_000 });
-  for (const label of ["Continue without Docker", "Continue without GitHub CLI"]) {
-    const button = page.getByRole("button", { name: label, exact: true });
-    if (await button.isVisible()) await button.click();
-  }
-  if (!(await entry.isVisible())) await expand.click();
+  // Dismisses the first-run tool dialogs and retries the expand, so a dialog
+  // that opens between the check and the click cannot leave it collapsed.
+  await expandProjectUntilVisible(expand, entry, { timeout: 90_000 });
   await page.mouse.move(0, 0);
   await entry.click();
 }

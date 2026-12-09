@@ -1,6 +1,6 @@
 /**
- * Every `graphs` command (plan item 7007; docs/reports/unified-federation.md
- * §11.2, Appendix E): the template library and sharing
+ * Every `graphs` command (plan item 7007;
+ * docs/architecture/version-compatibility.md): the template library and sharing
  * (`commands-templates.ts`), runs (`commands-runs.ts`), and describe jobs,
  * launches and mock runs (`commands-launch.ts`).
  *

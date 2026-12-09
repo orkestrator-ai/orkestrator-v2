@@ -1,7 +1,8 @@
 /**
  * The compatibility register in `docs/architecture/version-compatibility.md`
  * read as data, for the contract CI job (plan item 1008,
- * docs/reports/unified-federation.md §11.3 steps 3 and 5).
+ * docs/architecture/version-compatibility.md,
+ * "The manifest, the ratchet and CI").
  *
  * - **Register rows** are the table rows under `## Register` up to
  *   `### Retired`: `Path | Where | Counter | Serves | Retire when | Owner`.

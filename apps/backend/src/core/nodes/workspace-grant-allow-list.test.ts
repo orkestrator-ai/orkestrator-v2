@@ -10,7 +10,8 @@ import { workspaceAllowList } from "./workspace-grant-scope.js";
  * deny-lists' effective scope (every registered command minus
  * `isWorkspaceExcludedCommand`) except for the commands below (commit
  * 17577083d); each difference is justified, command by command, in
- * `plans/unified/7012-allow-listed-grants.md` (Notes). The deny-lists and
+ * plan item 7012's Notes (`git show 57152c1e1:plans/unified/7012-allow-listed-grants.md`).
+ * The deny-lists and
  * their one-release debug cross-check are gone; this list keeps the
  * justification for each narrowed command's declared access.
  */
@@ -86,7 +87,8 @@ describe("the manifest's workspace set and the grant allow-list", () => {
   });
 
   test("every command a realm sent in 0006's live pass stays on the allow-list", () => {
-    // `plans/unified/0006-grant-scope-live-evidence.md` (Notes), names only,
+    // Plan item 0006's Notes, names only
+    // (`git show 57152c1e1:plans/unified/0006-grant-scope-live-evidence.md`),
     // less the two capability commands that pre-contract realm sent, deleted
     // with the one-time support floor (to-do 8304 (retired)).
     const observed = `apply_pane_layout_intent changes_get_view check_claude_cli check_claude_config

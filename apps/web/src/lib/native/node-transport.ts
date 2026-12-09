@@ -1,5 +1,6 @@
 /**
- * One node's transport (docs/reports/unified-federation.md §6.2 step 1):
+ * One node's transport (docs/architecture/federation.md,
+ * "Node scopes: one scope per node in the window's tree"):
  * commands, the authoritative main event stream, filtered terminal and relayed
  * streams, the terminal WebSocket, the watchdog, reconnect backoff and the
  * terminal input sequencer, all in one closure per backend.

@@ -1,6 +1,6 @@
 /**
- * Every `pull-requests` command (plan item 7006; docs/reports/
- * unified-federation.md §11.2, Appendix E "Git, GitHub, PR, changes"): the
+ * Every `pull-requests` command (plan item 7006;
+ * docs/architecture/version-compatibility.md): the
  * GitHub API surface, issues and the pull request viewer
  * (`commands-github.ts`), reads of any repository and small writes to a
  * project's own (`commands-github-repository.ts`), and an environment's pull

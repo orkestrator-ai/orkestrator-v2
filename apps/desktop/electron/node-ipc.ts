@@ -17,7 +17,8 @@ import {
 
 /**
  * What a window renderer reaches through a node scope
- * (`docs/reports/unified-federation.md` §6.3 B and C, §6.4).
+ * (`docs/architecture/federation.md`, "Node scopes: one scope per
+ * node in the window's tree").
  *
  * The renderer names a node on `orkestrator:invoke` and main routes the call
  * through that window's node scope, opening it on first use. Events from a

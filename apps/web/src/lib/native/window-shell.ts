@@ -1,6 +1,7 @@
 /**
- * The window-only half of the browser gateway API (docs/reports/unified-federation.md
- * §6.2 step 1): clipboard, `webClient`, `process`, `window`, server
+ * The window-only half of the browser gateway API
+ * (docs/architecture/federation.md, "Node scopes: one scope per node in the
+ * window's tree"): clipboard, `webClient`, `process`, `window`, server
  * connections, boot metrics and the cookie-session detection.
  *
  * A page has one shell and one command transport. The shell owns the hooks

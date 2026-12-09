@@ -2145,8 +2145,8 @@ By default one complete run holds a host's contention-sensitive groups at a
 time, and a second worktree's sensitive groups queue behind it (the
 complete-run lock above). On a large host you can let a second complete run
 overlap the first. The maintainer approved this on 2026-12-09, on the
-figures in
-[efficiency item 3004](../../plans/efficiency/3004-test-concurrency.md#v-1-experiment-two-complete-runs-at-once-three-repeats):
+figures of efficiency item 3004's V-1 experiment
+(`git show 57152c1e1:plans/efficiency/3004-test-concurrency.md`):
 on a 16-core host two overlapped runs finished both validations in about
 370 s against 502 s back to back, each run about 42 % slower than alone, with
 no crash and memory never short.

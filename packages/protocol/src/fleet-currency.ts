@@ -1,8 +1,8 @@
 /**
- * Keeping one user's fleet current (docs/reports/unified-federation.md §11.6,
- * plan item 5006): how a node's release relates to its command node's, which
- * contract domains it lacks, and the opt-in policy that keeps leaves on the
- * command node's version.
+ * Keeping one user's fleet current (docs/architecture/host-updates.md, "Keeping
+ * the fleet current"; plan item 5006): how a node's release relates to its
+ * command node's, which contract domains it lacks, and the opt-in policy that
+ * keeps leaves on the command node's version.
  *
  * Browser-safe: no Node or Bun imports.
  */

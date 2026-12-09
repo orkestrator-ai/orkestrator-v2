@@ -23,8 +23,8 @@ one window scope.
 > 6001-6003 (2026-11-07) every node's workspace renders in the window's own
 > tree, on its own node scope, and the realm code, its window-to-realm
 > protocol and the desktop realm partitions are deleted. The design and its
-> reasoning are in
-> [docs/reports/unified-federation.md](../reports/unified-federation.md).
+> reasoning were in the unified federation report, retired with its plan on
+> 2026-12-09 (`git show 57152c1e1:docs/reports/unified-federation.md`).
 > Do not extend the client-side runtime design; build on command-nodes.md.
 
 Other references: SSH operator setup in
@@ -143,7 +143,7 @@ than GET gets `405`. The response (`parseBackendHello`) contains:
   A value that does not match `/^[0-9a-f]{7,40}$/` is dropped and the hello
   still parses.
 - `domains`: contract domain name to the version range `{ min, max }` this
-  backend accepts ([unified federation §11.2](../reports/unified-federation.md#112-design)),
+  backend accepts ([Domain contracts](version-compatibility.md#domain-contracts)),
   from the command registry's defined commands (`CommandRegistry.helloDomains`).
   Always sent, empty while no domain has a defined command. It is a top-level
   field, never a capability, and `schemaVersion` stays 1. The parser keeps
@@ -644,9 +644,47 @@ it (invariant 11).
   warning (`orkestrator:memory-warning`) is a sweep: every hidden scope drops
   its heavy data and suspends, and every scope already suspended goes back to
   `summary`.
-  Every value is a placeholder until per-scope cost is measured
-  ([report §8.2](../reports/unified-federation.md#82-budgets-per-host)) and
+  Every value is a placeholder until per-scope cost is measured on an iPad
+  and on a packaged desktop build ([Measured costs](#measured-costs)), and
   can be overridden per window (`WindowScopeOptions.lifecycle`).
+
+### Measured costs
+
+Measured on `dev:test` profiles with fake models, development renderers, one
+local environment with a terminal per node and no transcript (plan items 4006
+and 0004: `e2e/agent-testing/multi-node-window.spec.ts`, six leaves and the
+command node). Click to terminal showing, ms:
+
+| Measure | Mac, browser | Mac, desktop | Linux, browser | Linux, desktop |
+| --- | --- | --- | --- | --- |
+| First open of the command node's environment | 788 | 594 | 298 | 219 |
+| First open of a leaf (six, one after another) | 240–345 | 205–307 | 316–424 | 208–318 |
+| Warm switch between leaves (12 switches) | 178–289 | 185–297 | 231–437 | 191–245 |
+| Reopen of a leaf from summary | 304 | 234 | 928 | 271 |
+
+- Mac: arktech-mini, 2026-11-07 at `9d061d7aa`, Chromium and Electron.
+  Linux: beelink, 2026-12-09 at `c99e02ba0`, shared host at load about 6,
+  Electron on Xvfb. The single-sample rows (command node, reopen) are one run
+  each.
+- **Memory.** A warm in-tree scope cost 1.2–1.6 MB of collected JS heap on
+  the Mac and 0.4–0.6 MB on Linux, against the 24 MiB per scope the iOS
+  estimate assumes. With six leaves warm the estimate was 168 MiB against a
+  measured heap of 164–179 MiB before GC, well inside the browser and
+  desktop budgets. A budget of the estimate minus 2.5 scopes left
+  `suspended ×3, warm ×2, live`; a budget of one scope left only the shown
+  leaf.
+- **Realms, for comparison** (2026-11-07, before they were deleted): a
+  realm cost 340–410 MB of process memory on a development desktop, 22–33 MB
+  of JS heap per Chromium frame, and 44–171 MB each in WebKit's one
+  WebContent process. A realm's first open took 1.8–1.9 s in Chromium.
+- **Not measured:** Safari itself, an iPad (cold open, WebContent memory and
+  the jetsam point), a real LAN or tailnet, and a packaged desktop build.
+  The first three are Cross-cutting items in the
+  [manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md#0004-safari);
+  record their results in this section.
+
+The method, every run and the realm-era tables are in the retired
+measurements report (`git show 57152c1e1:docs/reports/unified-federation-measurements.md`).
 
 ### Snapshots
 
@@ -784,7 +822,7 @@ storage partition per desktop realm. Each part's replacement:
 | Portal channel (`window.orkestratorPortal`, `portal:invoke`) | The command scope ([The portal channel](#the-portal-channel)) |
 | Realm grant in `sessionStorage` | The browser registry's closures; main on the desktop |
 | `MAX_OPEN_REALMS`, `DEFAULT_MAX_VIEWS` | [Tiers](#tiers) and [Budgets](#budgets) |
-| Desktop realm partitions `persist:orkestrator-realm-<slot>-<hash(nodeId)>` | Abandoned ([Decision 13.7](../reports/unified-federation.md#137-desktop-realm-partition-data) A) and removed at startup (below) |
+| Desktop realm partitions `persist:orkestrator-realm-<slot>-<hash(nodeId)>` | Abandoned (the design report's Decision 13.7, option A) and removed at startup (below) |
 
 On startup, before any window exists, desktop main deletes every directory
 under its own `userData` `Partitions/` whose whole name is
@@ -1373,7 +1411,7 @@ adds any one-time move from a legacy key (`PERSISTENCE_KEY_MIGRATIONS`).
   renderer: the key the browser and iOS workspace realms of earlier releases
   wrote in shared origin storage, so a leaf reads its existing state. On
   desktop that form is new (the desktop realms' partitions are abandoned,
-  [Decision 13.7](../reports/unified-federation.md#137-desktop-realm-partition-data)).
+  the design report's Decision 13.7).
   A leaf key never adopts the un-namespaced legacy value, which is the
   command node's.
 - **The command node** keeps the key it had before nodes were named: in a
@@ -1384,7 +1422,7 @@ adds any one-time move from a legacy key (`PERSISTENCE_KEY_MIGRATIONS`).
 Web annotation local drafts moved to
 `orkestrator.web-annotations.local-drafts.v2`, namespaced per node; the
 un-namespaced v1 value moves once into the command node's key (plan item
-[3015](../../plans/unified/3015-persistence-keys-per-node.md)).
+3015).
 
 On desktop the command node's namespace comes from
 `window.orkestratorDesktopIdentity`, which the preload reads by synchronous
@@ -1473,7 +1511,7 @@ Plan items that are not implemented, or only partly, as of this change.
   ([node-scopes.md](../development/node-scopes.md#rules-the-guards-hold)).
   One out-of-memory takes the whole window. The tier budgets are
   placeholders until per-scope cost is measured, and the iPad has not been
-  measured with several warm nodes ([report §15](../reports/unified-federation.md#15-not-done--needs-live-evidence)).
+  measured with several warm nodes ([Measured costs](#measured-costs)).
 - **Browser and iOS leaves.** A direct session needs the node to answer the
   page's probe (its gateway must accept the page's origin,
   `--allowed-origins`); otherwise the node is relayed through the command

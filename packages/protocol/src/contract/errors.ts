@@ -1,6 +1,6 @@
 /**
- * Typed incompatibility errors (docs/reports/unified-federation.md §11.2,
- * "Typed incompatibility errors"; plan items 1002 and 1005).
+ * Typed incompatibility errors (docs/architecture/version-compatibility.md,
+ * "Typed errors"; plan items 1002 and 1005).
  *
  * Three codes say that a peer cannot serve a call because of version skew,
  * replacing text matching:

@@ -3,7 +3,8 @@
 Status: Living. How an agent gets to use a secret (an API key, token or
 password) without the value ever passing through chat, a transcript, a draft
 or a tool result. The research behind it is the credentials plan
-(`plans/credentials/credentials.md`, 29 October 2026); this page records what
+(29 October 2026, retired 2026-12-09:
+`git show 57152c1e1:plans/credentials/credentials.md`); this page records what
 was built and why, where it departs from that plan.
 
 ## In one paragraph

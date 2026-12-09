@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 /**
  * Regenerates the committed contract manifest from the backend command
- * registry (plan item 1006, docs/reports/unified-federation.md §11.3 step 1).
+ * registry (plan item 1006, docs/architecture/version-compatibility.md,
+ * "The manifest, the ratchet and CI").
  *
  *   bun scripts/generate-contract-manifest.ts           # write
  *   bun scripts/generate-contract-manifest.ts --check   # verify, no writes

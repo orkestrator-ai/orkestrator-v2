@@ -503,7 +503,8 @@ export const CLI_TEST_OWNER = "packages/cli";
  * `bun run build` in the package. Turbo restores the build from its cache when
  * nothing it bundles changed, as it is right after the aggregate run's
  * workspace group built it; a package build rebuilt the CLI and the backend
- * inside it every time (V-8 of docs/reports/2026-12-05-efficiency.md).
+ * inside it every time (V-8 of the 2026-12-05 efficiency report,
+ * `git show 57152c1e1:docs/reports/2026-12-05-efficiency.md`).
  */
 export const CLI_BUILD_ARGS = [
   "x",

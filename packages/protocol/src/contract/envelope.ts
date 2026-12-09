@@ -1,6 +1,6 @@
 /**
- * The invoke envelope (docs/reports/unified-federation.md §11.2,
- * "Must-understand"):
+ * The invoke envelope (docs/architecture/version-compatibility.md,
+ * "Tolerant reader and critical fields"):
  *
  * ```json
  * { "command": "deliver_node_mail", "args": { … }, "domain": "node-mail",

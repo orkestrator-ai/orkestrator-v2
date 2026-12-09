@@ -1,5 +1,5 @@
 /**
- * The `system` contract domain (docs/reports/unified-federation.md §11.2).
+ * The `system` contract domain (docs/architecture/version-compatibility.md).
  * Version 2 since `get_resource_revision_manifest` was removed on 2026-11-10
  * (docs/architecture/version-compatibility.md, Retired); version 1 peers are
  * still accepted (`min: 1`). The next change an older peer cannot handle

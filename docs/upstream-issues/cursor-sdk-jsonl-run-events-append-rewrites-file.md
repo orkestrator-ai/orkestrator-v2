@@ -2,7 +2,7 @@
 
 **Tracker:** Cursor, <https://github.com/cursor/cursor/issues> (the `repository` field of `@cursor/sdk` 1.5.3's `package.json`; the package names no `bugs` URL, so confirm the tracker first, see Before filing)
 **Status:** draft (2026-12-06): the tracker and the duplicate search are not done yet (Before filing).
-**Source:** efficiency plan item [2006](../../plans/efficiency/2006-bridge-write-paths.md), finding B-1 of the [2026-12-05 efficiency report](../reports/2026-12-05-efficiency.md#b-bridges). The bridge works around it with an append-only writer (`bridges/cursor-bridge/src/run-event-log.ts`).
+**Source:** efficiency plan item 2006, finding B-1 of the 2026-12-05 efficiency report (both retired; `git show 57152c1e1:docs/reports/2026-12-05-efficiency.md`, section "B. Bridges"). The bridge works around it with an append-only writer (`bridges/cursor-bridge/src/run-event-log.ts`).
 **Filed:** —
 
 ## Issue text
@@ -43,4 +43,4 @@ Not done yet.
 
 ## After filing
 
-Record the URL and date under **Filed**, set **Status** to `filed`, and record the URL in [2006](../../plans/efficiency/2006-bridge-write-paths.md)'s Notes. When Cursor ships an append-only store, the bridge can drop `run-event-log.ts` on the SDK bump that brings it (`docs/development/upgrade-agents.md`).
+Record the URL and date under **Filed**, set **Status** to `filed`, and update this report's row in the [index](0000-index.md). When Cursor ships an append-only store, the bridge can drop `run-event-log.ts` on the SDK bump that brings it (`docs/development/upgrade-agents.md`).

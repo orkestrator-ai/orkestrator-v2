@@ -1,5 +1,6 @@
 /**
- * Contract domains (docs/reports/unified-federation.md §11.2, Decision 13.9).
+ * Contract domains (docs/architecture/version-compatibility.md,
+ * "Domains and versions").
  *
  * A domain groups the commands and events that change together. Each has one
  * integer version; a backend accepts a range `[min, version]` of it and

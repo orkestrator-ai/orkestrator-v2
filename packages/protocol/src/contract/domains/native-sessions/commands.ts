@@ -1,6 +1,6 @@
 /**
- * Every `native-sessions` command (plan item 7001; docs/reports/
- * unified-federation.md §11.2, Appendix E): native agent sessions
+ * Every `native-sessions` command (plan item 7001;
+ * docs/architecture/version-compatibility.md): native agent sessions
  * (`commands-agent.ts`), terminal sessions, buffers, pane layouts and host
  * actions (`commands-sessions.ts`), and prompt queues, drafts and handoffs
  * (`commands-prompts.ts`).

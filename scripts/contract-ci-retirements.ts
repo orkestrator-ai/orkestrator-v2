@@ -1,6 +1,6 @@
 /**
  * The retirement schedule of the contract CI job (plan item 7013,
- * docs/reports/unified-federation.md §11.2 "Client adapters" and §11.4).
+ * docs/architecture/version-compatibility.md, "Client adapters").
  *
  * The standing rule: a domain client's adapter for version `v` is deleted
  * when the support floor passes the first Stable release that advertises the

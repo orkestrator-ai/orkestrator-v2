@@ -332,8 +332,7 @@ to-do 0870 (retired 2026-12-06; `git show 180f2eb85:docs/todo/containers-and-env
 
 The [targets](#benchmarks) now read accordingly. These are the first runs
 since efficiency item
-[2002](../../plans/efficiency/2002-container-read-and-start-path.md)'s
-batched gateway firewall load, which was not measured on this host before.
+2002's batched gateway firewall load, which was not measured on this host before.
 
 - **Host:** omarchy-hp (Omarchy Linux, kernel 7.2.8, x86_64, 12 CPUs),
   rootful Docker Engine 29.9.1, the same daemon and storage as on

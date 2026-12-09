@@ -91,7 +91,7 @@ describe("seedHostModelCatalogIfMissing", () => {
       await seedHostModelCatalogIfMissing(context, agent, refresh as never, { now: clock });
     }
     expect(refresh).toHaveBeenCalledTimes(2); // claude and codex, once each
-    // Realm boots a minute apart, as reopening an evicted realm does.
+    // Boots a minute apart, as reopening an evicted realm did before realms retired.
     for (let boot = 0; boot < 5; boot += 1) {
       now += 60_000;
       for (const agent of ["claude", "codex"] as const) {

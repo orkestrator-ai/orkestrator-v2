@@ -3,7 +3,7 @@
 ## Task analysis
 
 Task 12 updated 2026-12-06 against main at 064bbf4bb by efficiency plan 3003
-([plan](../../../plans/efficiency/3003-idle-tabs-container-prs-and-scope-scans.md)):
+(`git show 57152c1e1:plans/efficiency/3003-idle-tabs-container-prs-and-scope-scans.md`):
 container PR reads now go through the batch reader, and the recurring
 baseline drives the claude-tmux tab loop; see
 [its outcome](#12-measured-candidates) and

@@ -206,8 +206,8 @@ security plugin with React Compiler off for Orkestrator's application sources.
 The maintainer decided on 2026-12-07 to keep this setup because the rules catch
 refs read or written during render, state set in effects, impure renders and
 mutated props. The measurement behind the decision is in
-[efficiency item 3002](../../plans/efficiency/3002-react-compiler-decision.md)
-(Notes): in annotation mode on the native chat shell and compose bar the
+efficiency item 3002's Notes
+(`git show 57152c1e1:plans/efficiency/3002-react-compiler-decision.md`): in annotation mode on the native chat shell and compose bar the
 compiler reduced component renders on the transcript paths by 3–4% with the
 same commit count. Production builds took 20% longer, hot updates to
 `NativeComposeBar.tsx` took 66% longer, and the first transform of the three

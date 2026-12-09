@@ -28,8 +28,8 @@ export const AGGREGATE_SUITE_OVERFLOW_RESOURCE = "host:aggregate-test-suite-over
  * another complete run start anyway once the host has been calm for a while,
  * on hosts with at least {@link AGGREGATE_PRESSURE_GATE_MIN_CORES} logical
  * cores. At most two complete runs overlap; the mutex stays the default and
- * the fallback. Maintainer decision of 2026-12-09 on the figures in
- * `plans/efficiency/3004-test-concurrency.md`; see the testing guide.
+ * the fallback. Maintainer decision of 2026-12-09 on the figures the testing
+ * guide summarises ("Overlapping complete runs: the CPU-pressure gate").
  */
 export const AGGREGATE_PRESSURE_GATE_ENV = "ORKESTRATOR_TEST_AGGREGATE_PRESSURE_GATE";
 /**

@@ -1146,8 +1146,8 @@ describe("process and platform command behavior", () => {
   test("counts the Docker spawns and HTTP probes of one healthy container bridge start (efficiency 2002)", async () => {
     // Each native read of a container session used to resolve its bridge
     // through this start command (T-1). The figures are the read-path
-    // baseline in plans/efficiency/2002-container-read-and-start-path.md; a
-    // change that adds a spawn to the healthy path moves them.
+    // baseline recorded by efficiency item 2002 (its Notes, below); a change
+    // that adds a spawn to the healthy path moves them.
     let probes = 0;
     const server = http.createServer((_request, response) => {
       probes += 1;
@@ -1192,8 +1192,9 @@ describe("process and platform command behavior", () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
-    // Recorded 2026-12-06 (plans/efficiency/2002, Notes). A change to the
-    // healthy path that moves these updates them there too.
+    // Recorded 2026-12-06 (efficiency item 2002's Notes,
+    // `git show 57152c1e1:plans/efficiency/2002-container-read-and-start-path.md`).
+    // A change to the healthy path that moves these updates them here.
     expect(counts).toEqual({
       // Includes the host-login restriction exec in this credential-free fixture.
       claude: { docker: 10, dockerExec: 8, probes: 2 },

@@ -13,7 +13,8 @@ import {
 } from "./node-transport";
 
 /**
- * Several node transports in one page (docs/reports/unified-federation.md §6.2):
+ * Several node transports in one page (docs/architecture/federation.md,
+ * "Node scopes: one scope per node in the window's tree"):
  * each keeps its own streams, cursors, terminals, backoff and credential, and
  * disposing one leaves the others running. Each fake gateway below is one
  * origin; one `fetch` mock routes between them.

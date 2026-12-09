@@ -66,7 +66,7 @@ In the cap-over case most of the time is the per-session windowing in `boundPers
 
 ### Usage updates no longer take the whole-state path (2026-12-06)
 
-Efficiency item [1003](../../../plans/efficiency/1003-bridges-small-fixes.md)
+Efficiency item 1003
 (finding B-4) moved ACP `usage_update` and `state_update` off the prompt
 write: they now move only the state revision (`markStateChanged`) and share
 the one-a-second streaming write (`scheduleStreamingPersist`) instead of

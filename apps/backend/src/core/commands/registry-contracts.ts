@@ -1,7 +1,7 @@
 /**
  * The registry side of command contracts (plan item 1003,
- * docs/reports/unified-federation.md §11.2 "Definitions" and
- * "Must-understand").
+ * docs/architecture/version-compatibility.md, "Defining commands and
+ * events" and "Tolerant reader and critical fields").
  *
  * A command registered as `register(def, handler)` gets:
  *

@@ -1,6 +1,6 @@
 /**
- * The adapter list (docs/reports/unified-federation.md §11.3 step 3; plan
- * items 1009 and 1008).
+ * The adapter list (docs/architecture/version-compatibility.md, "Client
+ * adapters"; plan items 1009 and 1008).
  *
  * {@link DOMAIN_CLIENTS} is the one place every domain client definition is
  * listed, and `packages/protocol/contracts/adapters.json` is its committed,

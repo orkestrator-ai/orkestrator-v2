@@ -456,7 +456,7 @@ A command node attached to another command node operates in leaf mode:
     rewind previews) are listed by name, and so are the writes the verb rule
     would misread (`graph_describe_start`, `_cancel`, `_dismiss`), so the
     classifier agrees with each defined command's `read`
-    ([7007](../../plans/unified/7007-domain-pipelines-graphs-multi-review.md)).
+    (plan item 7007).
   - *Events* are relayed on request. A client leases a watch on a node for
     some event prefixes (`watch_node_events`, renewed every 30 s, expiring
     after 90 s; `unwatch_node_events`). The command node keeps one stream

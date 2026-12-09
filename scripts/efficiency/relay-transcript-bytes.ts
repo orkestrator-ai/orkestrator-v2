@@ -55,7 +55,7 @@ const PROVIDER = "relay-transcript-loopback";
 const MODEL = "loop-1";
 const TAB = "relay-transcript";
 const MARKER = /\bRTX(\d+)\b/g;
-const SOURCE_DOCUMENT = "docs/reports/2026-12-05-efficiency.md";
+const SOURCE_DOCUMENT = "docs/architecture/federation.md";
 const STREAM_CHUNK_CHARS = 512;
 
 type Session = {

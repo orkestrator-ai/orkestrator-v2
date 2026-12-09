@@ -1,5 +1,5 @@
 /**
- * The `kanban` contract domain (docs/reports/unified-federation.md §11.2):
+ * The `kanban` contract domain (docs/architecture/version-compatibility.md):
  * Kanban tickets, their comments and images, feature plans and planning,
  * project notes, and the Linear connection. Version 2 since commands nothing
  * called were removed on 2026-11-10

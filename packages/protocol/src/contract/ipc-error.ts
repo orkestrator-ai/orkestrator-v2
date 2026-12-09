@@ -1,6 +1,6 @@
 /**
  * Coded errors in an error's message, the form that crosses Electron IPC
- * (plan item 1005, docs/reports/unified-federation.md §11.2;
+ * (plan item 1005;
  * docs/architecture/version-compatibility.md, "Typed errors").
  *
  * Electron passes only an error's message from main to the preload, and the

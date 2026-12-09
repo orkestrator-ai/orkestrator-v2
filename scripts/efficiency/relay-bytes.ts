@@ -430,7 +430,7 @@ async function main(): Promise<void> {
   }
   const sample = "relay-bytes-sample.md";
   copyFileSync(
-    path.join(repositoryRoot, "docs/reports/2026-12-05-efficiency.md"),
+    path.join(repositoryRoot, "docs/architecture/federation.md"),
     path.join(worktreePath, sample),
   );
   const relayBase = `/__orkestrator/nodes/${encodeURIComponent(nodeId)}`;

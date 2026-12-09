@@ -1,6 +1,6 @@
 /**
- * Domain clients (docs/reports/unified-federation.md §11.2, "Client
- * adapters", §11.4; Decisions 13.6 and 13.9).
+ * Domain clients (docs/architecture/version-compatibility.md,
+ * "Client adapters").
  *
  * A domain client is one API with an adapter per domain version it can speak:
  *

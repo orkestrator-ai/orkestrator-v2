@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 /**
  * Argument schemas for the contract CI job (plan item 1008,
- * docs/reports/unified-federation.md §11.3 step 3), so a later tree can
+ * docs/architecture/version-compatibility.md,
+ * "The manifest, the ratchet and CI"), so a later tree can
  * compare against what an older release accepted.
  *
  *   bun scripts/contract-ci-schemas.ts   # write the store (run by `mise run contract:manifest`)

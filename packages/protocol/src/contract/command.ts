@@ -1,5 +1,6 @@
 /**
- * Command definitions (docs/reports/unified-federation.md §11.2).
+ * Command definitions (docs/architecture/version-compatibility.md,
+ * "Defining commands and events").
  *
  * One `defineCommand` per command gives the backend, web, desktop and CLI one
  * definition: its domain, the domain version that introduced it, how a grant

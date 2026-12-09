@@ -1,7 +1,8 @@
 /**
- * The `multi-review` contract domain (docs/reports/unified-federation.md
- * §11.2, plan item 7007): Multi Review workflows and review validation runs.
- * Version 1 until a change an older peer cannot handle silently.
+ * The `multi-review` contract domain
+ * (docs/architecture/version-compatibility.md, plan item 7007): Multi Review
+ * workflows and review validation runs. Version 1 until a change an older peer
+ * cannot handle silently.
  *
  * Browser-safe.
  */

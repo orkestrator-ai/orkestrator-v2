@@ -1,5 +1,5 @@
 /**
- * The `transcripts` contract domain (docs/reports/unified-federation.md §11.2).
+ * The `transcripts` contract domain (docs/architecture/version-compatibility.md).
  * Version 1 until a change an older peer cannot handle silently.
  *
  * Two plan items fill it: 7004 owns the transcript artifact and media

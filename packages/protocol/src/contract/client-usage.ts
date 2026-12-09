@@ -1,6 +1,7 @@
 /**
  * Content-free usage counters for domain client adapters
- * (docs/reports/unified-federation.md §11.2 "Client adapters"; plan item 1009).
+ * (docs/architecture/version-compatibility.md, "Client adapters";
+ * plan item 1009).
  *
  * A domain client counts every call through an adapter below its domain's
  * current version: the legacy adapter 0 for a pre-contract node, or an older

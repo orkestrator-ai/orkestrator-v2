@@ -15,8 +15,8 @@
    `8c206a56f`, load average 20 to 30) and the ui-performance 2002 build
    (solo on clean `origin/main` `c9a58b95e`): the poll for `LEAF-SECOND` in
    the second terminal's frames read `""` (see
-   `plans/ui-performance/1003-launch-polish.md` and
-   `plans/ui-performance/2002-startup-surface.md`). The spec's `finally`
+   `git show 57152c1e1:plans/ui-performance/1003-launch-polish.md` and
+   `git show 57152c1e1:plans/ui-performance/2002-startup-surface.md`). The spec's `finally`
    cleanup then threw `ENOTEMPTY` removing the leaf's directory, and that
    error replaced the assertion in the report. An interrupted fallback
    stream reproduces the missing live marker on demand. The earlier

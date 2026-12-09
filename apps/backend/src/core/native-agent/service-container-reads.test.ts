@@ -1,10 +1,10 @@
 /**
  * Reads of a container session reuse the bridge connection a start just
  * checked instead of running the start command again (efficiency report T-1,
- * plans/efficiency/2002-container-read-and-start-path.md). A start command
- * costs ten Docker processes and two HTTP probes in the Claude fixture
- * (`tests/commands-process-coverage.test.ts`, "efficiency 2002"), so the
- * count of start invocations here is the count of that work.
+ * `git show 57152c1e1:plans/efficiency/2002-container-read-and-start-path.md`).
+ * A start command costs ten Docker processes and two HTTP probes in the Claude
+ * fixture (`tests/commands-process-coverage.test.ts`, "efficiency 2002"), so
+ * the count of start invocations here is the count of that work.
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { promises as fs } from "node:fs";

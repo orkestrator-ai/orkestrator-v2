@@ -1,6 +1,6 @@
 /**
  * The command node's domain clients for its peers (plan item 1010;
- * docs/reports/unified-federation.md §11.2 "Client adapters", §11.4).
+ * docs/architecture/version-compatibility.md, "Client adapters").
  *
  * The pilot domains (`node-mail`, `node-files`, `ticket-sync`) are called
  * backend to backend, so their clients live here, on the sending side: one

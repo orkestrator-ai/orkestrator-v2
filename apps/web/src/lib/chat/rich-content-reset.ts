@@ -18,7 +18,7 @@
  *  - `clearProtectedRichContent(reason, { nodeId })`: only what was derived
  *    from that node (a node transport's credential changed, its connection or
  *    identity moved), so several live nodes do not clear each other's content
- *    (docs/reports/unified-federation.md §7.4);
+ *    (docs/development/node-scopes.md);
  *  - `noteRichContentConnection(id, scope?)`: a desktop connection switch,
  *    recorded on that node scope (default: the command scope, whose change
  *    clears everything; any other scope clears only its node);

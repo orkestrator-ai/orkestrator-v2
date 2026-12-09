@@ -5256,6 +5256,55 @@ describe("PersistentTerminal", () => {
     });
   });
 
+  it("does not upload an unchanged buffer twice for the same persistent session", async () => {
+    const terminalData = createTerminalData();
+    let screen = "seeded-screen";
+    (terminalData.serializeAddon.serialize as ReturnType<typeof mock>).mockImplementation(
+      () => screen,
+    );
+    const mountAndUnmount = async () => {
+      const view = renderInAppCommandScope(
+        <PersistentTerminal
+          terminalData={terminalData}
+          tabId="tab-1"
+          tabType="plain"
+          containerId="container-1"
+          environmentId="env-1"
+          isEnvironmentVisible
+          isActive
+          isFocused
+          isFirstTab={false}
+          paneId="pane-1"
+        />,
+      );
+      await waitFor(() => expect(persistentSessionStore.createSession).toHaveBeenCalled());
+      view.unmount();
+      cleanup();
+    };
+
+    await mountAndUnmount();
+    await waitFor(() =>
+      expect(persistentSessionStore.saveSessionBuffer).toHaveBeenCalledWith(
+        "persistent-1",
+        "seeded-screen",
+      ),
+    );
+    const savesAfterFirst = persistentSessionStore.saveSessionBuffer.mock.calls.length;
+
+    // The same xterm, the same screen: nothing new to upload.
+    await mountAndUnmount();
+    expect(persistentSessionStore.saveSessionBuffer.mock.calls.length).toBe(savesAfterFirst);
+
+    screen = "seeded-screen-and-more";
+    await mountAndUnmount();
+    await waitFor(() =>
+      expect(persistentSessionStore.saveSessionBuffer).toHaveBeenLastCalledWith(
+        "persistent-1",
+        "seeded-screen-and-more",
+      ),
+    );
+  });
+
   it("contains serialization failures during cleanup", async () => {
     const terminalData = createTerminalData();
     const serialize = terminalData.serializeAddon.serialize as unknown as ReturnType<typeof mock>;

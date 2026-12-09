@@ -1377,6 +1377,10 @@ notification checked with a provider turn. Measurement
 ([0004](../../plans/unified/0004-measurement-report.md),
 [report](unified-federation-measurements.md)) still needs the iPad, Safari, a
 packaged build and real-route `nextHopProtocol` (§8.2).
+*(2026-12-09: 0004 is done. Linux cold open was measured; the packaged-build
+box went with the realms it measured; the iPad, Safari and real-route checks
+are items in the
+[manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md#cross-cutting).)*
 
 1. Fix the desktop `realmSearch` drift: make main accept every field
    `realmSearchParams` writes (`boardTab: "home"`, `workType`/`workId`,

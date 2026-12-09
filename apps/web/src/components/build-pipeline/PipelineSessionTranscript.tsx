@@ -40,6 +40,7 @@ import {
   findPreviousNativeMessage,
 } from "@/lib/chat/native-message-adapters";
 import { isLiveBackgroundTask } from "@/lib/chat/background-task-records";
+import { pinNativeAgentParts } from "@/lib/chat/native-agent-pinning";
 import { findNativeAgentAdapter } from "@/components/native-agent/adapter";
 import { StructuredReviewReportView } from "@/components/review/StructuredReviewReportView";
 import { INSPECTOR_SPLIT_MIN_WIDTH_PX } from "@/components/review/MultiReviewInspectorViews";
@@ -373,7 +374,7 @@ export function PipelineSessionTranscript({
   );
   // A card for each task the transcript has no row for, and each agent's own
   // tasks listed under its card.
-  const { messages: stageTranscript, childBackgroundTasks } = useBackgroundTaskRows(
+  const { messages: taskTranscript, childBackgroundTasks } = useBackgroundTaskRows(
     coalescedRows,
     backgroundTasks,
     true,
@@ -394,9 +395,17 @@ export function PipelineSessionTranscript({
         : null,
     [pipeline.environmentId, stageProviderSessionId, sessionKey],
   );
-  const { scope, messages } = useWorkflowTranscriptArtifacts(stageConversation, stageTranscript, {
-    canLoadEarlier: false,
-  });
+  const { scope, messages: transcriptWithArtifacts } = useWorkflowTranscriptArtifacts(
+    stageConversation,
+    taskTranscript,
+    { canLoadEarlier: false },
+  );
+  // Pin after inserting publications so running cards stay beside the wait
+  // status. Only provider transcript rows can anchor a settled card.
+  const messages = useMemo(
+    () => pinNativeAgentParts(transcriptWithArtifacts, coalescedRows),
+    [transcriptWithArtifacts, coalescedRows],
+  );
 
   const displayedAgent = session?.agent ?? pipeline.agentType;
   const agentLabel = findNativeAgentAdapter(displayedAgent)?.label ?? displayedAgent;

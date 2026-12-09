@@ -55,7 +55,8 @@ import { appCommandStore } from "../../apps/web/src/test/app-command-store";
  * an agent and a shell task it launched still run; `&stageActivity=compacting`
  * a running turn that is compacting. `&stageActivity=settled` shows a completed
  * shell task with no transcript. `&stageActivity=stopped` rehydrates an older
- * failed stage snapshot with stale live task entries.
+ * failed stage snapshot with stale live task entries. `&stageActivity=long-turn`
+ * starts a shell task early enough that its launch is above the visible tail.
  *
  * `&longTranscript` gives the current session a transcript that overflows its
  * inspector; `&longTranscript=report` also files a review report in its footer;
@@ -1016,6 +1017,50 @@ function withStageActivity(pipeline: BuildPipeline, kind: string) {
   }
   if (kind === "compacting") {
     session.activity = { backgroundTasks, turn: { compacting: true } };
+    return;
+  }
+  if (kind === "long-turn") {
+    // A foreground command Claude moved to the background early in a long
+    // turn: its launch row sits far above the turn's last message.
+    session.messages = [
+      message("long-turn-1", "I'll rewrap the timing guide and check its links."),
+      {
+        id: "long-turn-2",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-invocation",
+            content: "Bash",
+            toolName: "Bash",
+            toolUseId: "toolu_rewrap",
+            toolState: "success",
+            toolArgs: { command: "python3 scripts/rewrap.py docs/development/timing.md" },
+            toolOutput:
+              "Command did not complete within its 120s timeout and was moved to the background (ID: rewrap).",
+          },
+        ],
+      },
+      message("long-turn-3", "While that runs, I'll update the links in the other guides."),
+      ...Array.from({ length: 40 }, (_, index) => transcriptEntry("long-turn-progress", index + 1)),
+      message(
+        "long-turn-4",
+        "Every link now points at the living docs. The rewrap is still running.",
+      ),
+    ];
+    session.awaitingBackgroundWork = true;
+    session.activity = {
+      backgroundTasks: [
+        {
+          id: "rewrap",
+          status: "running",
+          kind: "shell",
+          description: "python3 scripts/rewrap.py docs/development/timing.md",
+          command: "python3 scripts/rewrap.py docs/development/timing.md",
+          toolUseId: "toolu_rewrap",
+          startedAt: launched,
+        },
+      ],
+    };
     return;
   }
   session.awaitingBackgroundWork = true;

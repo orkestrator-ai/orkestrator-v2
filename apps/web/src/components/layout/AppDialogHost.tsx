@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { memo, useEffect, useEffectEvent, useRef, useState } from "react";
 import { lazyWithPreload } from "@/components/lazy-with-preload";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -64,7 +64,7 @@ const LazyRepositorySettings = lazyWithPreload(
  * node's data, except New Environment: that dialog is the window's own, aimed
  * at a machine, and opens the machine's scope behind it.
  */
-export function AppDialogHost() {
+export const AppDialogHost = memo(function AppDialogHost() {
   const request = useAppDialogStore((state) => state.request);
   const requestSequence = useAppDialogStore((state) => state.requestSequence);
   const close = useAppDialogStore((state) => state.close);
@@ -98,7 +98,7 @@ export function AppDialogHost() {
       </NodeScopeProvider>
     </WindowScopeProvider>
   );
-}
+});
 
 function AppDialogContent() {
   const request = useAppDialogStore((state) => state.request);

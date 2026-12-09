@@ -8,12 +8,11 @@
  *   machine's name).
  * - The dialog host's machine dialog reads the one node it names.
  * - The sidebar reads the scope, the command node's ID and whether the portal
- *   has loaded. Its machine tiles show every node, so a node's summary still
- *   reaches it through the machine views; a portal change outside those
- *   slices does not.
+ *   has loaded. The full sidebar shows each machine's tile, while the
+ *   compact sidebar reads the machines that contribute repository rows.
  */
-import { afterEach, beforeEach, expect, mock, test } from "bun:test";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Profiler, type ReactNode } from "react";
 import { BACKEND_PROFILE_CHANGED_EVENT } from "@orkestrator/protocol/backend-profile";
 import type { ConnectionSummary } from "@orkestrator/protocol/connections";
@@ -21,7 +20,10 @@ import type { BackendId } from "@orkestrator/protocol/federation";
 import { NODE_SUMMARY_CHANGED_EVENT } from "@orkestrator/protocol/node-summaries";
 import { AgentInfoButton, preloadAgentInfoPopover } from "@/components/layout/AgentInfoButton";
 import { AppDialogHost } from "@/components/layout/AppDialogHost";
+import { AppShell } from "@/components/layout/AppShell";
 import { HierarchicalSidebar } from "@/components/sidebar/HierarchicalSidebar";
+import * as dialogUi from "@/components/ui/dialog";
+import { TerminalProvider } from "@/contexts/TerminalContext";
 import { listen } from "@/lib/native/events";
 import { resetWindowScopeForTests } from "@/lib/node-scope/app-window-scope";
 import { portalStore } from "@/lib/portal/portal-store";
@@ -30,16 +32,23 @@ import { environmentStore } from "@/stores/environmentStore";
 import { projectStore } from "@/stores/projectStore";
 import { uiStore } from "@/stores";
 import { useMachineViewStore } from "@/stores/machineViewStore";
+import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
 import { appCommandStore } from "@/test/app-command-store";
 import {
   connectionList,
   installDesktopFake,
   remoteConnection,
+  SELF_NODE_ID,
   sharedIdDataset,
   uninstallDesktopFake,
   type DesktopFake,
 } from "@/test/federation-desktop-fake";
-import { renderInAppCommandScope } from "@/test/render-in-node-scope";
+import {
+  cleanupNodeScopes,
+  FakeNodeClient,
+  renderInAppCommandScope,
+  renderInNodeScope,
+} from "@/test/render-in-node-scope";
 import { FederationProvider } from "./FederationProvider";
 
 const A = "bk_a" as BackendId;
@@ -55,6 +64,7 @@ function emit(event: string, payload: unknown) {
 
 const initialDialogs = useAppDialogStore.getState();
 const initialView = useMachineViewStore.getState();
+const initialRemote = useRemoteWorkspaceStore.getState();
 const initialUI = appCommandStore(uiStore).getState();
 const initialProjects = appCommandStore(projectStore).getState();
 const initialEnvironments = appCommandStore(environmentStore).getState();
@@ -71,26 +81,40 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  cleanupNodeScopes();
+  mock.restore();
   resetWindowScopeForTests();
   uninstallDesktopFake();
   handlers.clear();
   listenMock.mockImplementation(() => Promise.resolve(() => {}));
   useAppDialogStore.setState(initialDialogs, true);
   useMachineViewStore.setState(initialView, true);
+  useRemoteWorkspaceStore.setState(initialRemote, true);
   appCommandStore(uiStore).setState(initialUI, true);
   appCommandStore(projectStore).setState(initialProjects, true);
   appCommandStore(environmentStore).setState(initialEnvironments, true);
 });
 
 /** A command node with two other machines, Alpha and Beta. */
-function install() {
+function install({
+  betaProjectless = false,
+  respondPortal,
+}: {
+  betaProjectless?: boolean;
+  respondPortal?: Parameters<typeof installDesktopFake>[0]["respondPortal"];
+} = {}) {
   const alpha = remoteConnection("a", "Alpha", "teal");
   const beta = remoteConnection("b", "Beta", "amber");
-  const datasets = { a: sharedIdDataset("idle"), b: sharedIdDataset("idle") };
+  const datasets = {
+    a: sharedIdDataset("idle"),
+    b: betaProjectless ? { projects: [], environments: {} } : sharedIdDataset("idle"),
+  };
   const fake = installDesktopFake({
     list: connectionList([alpha, beta]),
     datasets,
-    respondPortal: (command) => {
+    respondPortal: (command, args) => {
+      const response = respondPortal?.(command, args);
+      if (response !== undefined) return response;
       // The sidebar's own node has nothing in it.
       if (
         command === "get_projects" ||
@@ -208,7 +232,7 @@ test("the agent info popover re-renders for the bound machine's name, not for an
   );
 });
 
-test("the dialog host's machine dialog re-renders for the node it names, not for another", async () => {
+test("the standalone machine dialog ignores unrelated portal changes and follows its node", async () => {
   const { fake, datasets, alpha } = install();
   const probe = renderCounted(<AppDialogHost />);
   await portalLoaded(fake);
@@ -228,6 +252,54 @@ test("the dialog host's machine dialog re-renders for the node it names, not for
   act(() => emit(NODE_SUMMARY_CHANGED_EVENT, { nodeId: A }));
   expect(await screen.findByText("Connecting to Alpha Studio…")).toBeTruthy();
   expect(probe.commits()).toBeGreaterThan(0);
+});
+
+test("the shell updates its active workspace without committing the dialog for another node", async () => {
+  const { fake, datasets, alpha } = install();
+  datasets.b.projects[0]!.name = "Beta project";
+  let dialogCommits = 0;
+  const DialogDescription = dialogUi.DialogDescription;
+  // Put the probe inside the real host so an AppShell commit alone cannot count.
+  spyOn(dialogUi, "DialogDescription").mockImplementation((props) =>
+    props.role === "status" ? (
+      <Profiler id="connecting-dialog" onRender={() => (dialogCommits += 1)}>
+        <DialogDescription {...props} />
+      </Profiler>
+    ) : (
+      <DialogDescription {...props} />
+    ),
+  );
+  renderInAppCommandScope(
+    <FederationProvider>
+      <TerminalProvider>
+        <AppShell />
+      </TerminalProvider>
+    </FederationProvider>,
+  );
+  await portalLoaded(fake);
+  act(() =>
+    useRemoteWorkspaceStore.getState().open(B, { projectId: "project-1", environmentId: "env-1" }),
+  );
+  await waitFor(() => expect(document.title).toContain("Beta project"));
+  act(() =>
+    useAppDialogStore
+      .getState()
+      .open({ nodeId: A, kind: "create-environment", projectId: "project-1" }),
+  );
+  expect(await screen.findByText("Connecting to Alpha…")).toBeTruthy();
+  await settled(fake);
+  dialogCommits = 0;
+
+  datasets.b.projects[0]!.name = "Beta project renamed";
+  act(() => emit(NODE_SUMMARY_CHANGED_EVENT, { nodeId: B }));
+  await waitFor(() => expect(document.title).toContain("Beta project renamed"));
+  await settled(fake);
+  expect(dialogCommits).toBe(0);
+
+  (alpha.profile as NonNullable<ConnectionSummary["profile"]>).displayName = "Alpha Studio";
+  act(() => emit(NODE_SUMMARY_CHANGED_EVENT, { nodeId: A }));
+  expect(await screen.findByText("Connecting to Alpha Studio…")).toBeTruthy();
+  expect(dialogCommits).toBeGreaterThan(0);
 });
 
 test("the sidebar does not re-render for a portal change outside the slices it reads", async () => {
@@ -254,4 +326,67 @@ test("the sidebar does not re-render for a portal change outside the slices it r
   );
   await settled(fake);
   expect(probe.commits()).toBe(0);
+});
+
+test("the compact sidebar ignores a projectless machine and shows repository updates", async () => {
+  const { fake, datasets, beta } = install({ betaProjectless: true });
+  useMachineViewStore.setState({ grouping: "compact", machineFilter: [] });
+  const probe = renderCounted(<HierarchicalSidebar />);
+  await portalLoaded(fake);
+  const rail = screen.getByTestId("compact-repository-list");
+  expect(within(rail).getByRole("button", { name: "app" })).toBeTruthy();
+  probe.reset();
+
+  (beta.profile as NonNullable<ConnectionSummary["profile"]>).displayName = "Beta Studio";
+  act(() => emit(NODE_SUMMARY_CHANGED_EVENT, { nodeId: B }));
+  await waitFor(() =>
+    expect(portalStore.getState().nodes.find((node) => node.nodeId === B)?.view.displayName).toBe(
+      "Beta Studio",
+    ),
+  );
+  await settled(fake);
+  expect(probe.commits()).toBe(0);
+
+  datasets.a.projects[0]!.name = "Alpha app";
+  act(() => emit(NODE_SUMMARY_CHANGED_EVENT, { nodeId: A }));
+  expect(await within(rail).findByRole("button", { name: "Alpha app" })).toBeTruthy();
+  expect(probe.commits()).toBeGreaterThan(0);
+
+  datasets.b.projects = [{ id: "beta-project", name: "Beta app", order: 0 }];
+  act(() => emit(NODE_SUMMARY_CHANGED_EVENT, { nodeId: B }));
+  expect(await within(rail).findByRole("button", { name: "Beta app" })).toBeTruthy();
+});
+
+test("the sidebar waits for the portal's first snapshot before hydrating loaded projects", async () => {
+  const snapshot = Promise.withResolvers<{ selfId: BackendId; nodes: [] }>();
+  const { fake } = install({
+    respondPortal: (command) => (command === "get_node_summaries" ? snapshot.promise : undefined),
+  });
+  const client = new FakeNodeClient({
+    invoke: {
+      get_projects: [
+        { id: "local", name: "Local project", gitUrl: "", localPath: "/local", order: 0 },
+      ],
+      get_environments: [],
+    },
+  });
+  const environmentsRequested = () => client.calls("get_environments").length;
+  const { scope } = renderInNodeScope(
+    <FederationProvider>
+      <HierarchicalSidebar />
+    </FederationProvider>,
+    { client },
+  );
+  await waitFor(() => {
+    const { hasLoaded, isLoading, projects } = scope.store(projectStore).getState();
+    expect(hasLoaded && !isLoading && projects[0]?.id === "local").toBe(true);
+  });
+  expect(portalStore.getState().loaded).toBe(false);
+  expect(environmentsRequested()).toBe(0);
+
+  await act(async () => snapshot.resolve({ selfId: SELF_NODE_ID, nodes: [] }));
+  await settled(fake);
+  expect(portalStore.getState().loaded).toBe(true);
+  expect(environmentsRequested()).toBe(1);
+  expect(scope.store(environmentStore).getState().authoritativeProjectIds.has("local")).toBe(true);
 });

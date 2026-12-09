@@ -45,7 +45,8 @@ forbade editing 1004's files while 1004 ran. This item moves them.
 
 ## Tests
 
-- [x] A `node-summary-changed` for a node none of the three reads does not re-render HierarchicalSidebar, AgentInfoButton or AppDialogHost (render-count probe, as in `FederationProvider.test.tsx`). In `apps/web/src/components/federation/shell-federation.render-count.test.tsx`: Beta's summary changing (and an outcome-revision bump) commits nothing in the open agent info popover or in a New Environment dialog aimed at Alpha. The sidebar shows every machine's tile, so a node's summary reaches it on purpose through the machine views; its test instead changes the command node's status, a portal field the sidebar does not read, and expects no commit (see Drift).
+- [x] Render-count tests cover three unrelated updates in `apps/web/src/components/federation/shell-federation.render-count.test.tsx`: a summary or outcome-revision update skips the open agent info popover and the dialog for another node, a projectless machine's rename skips the compact sidebar, and a command-node status update skips the full sidebar. The shell test also changes the active workspace's name while a dialog for a different node stays open.
+- [x] With local projects loaded and the portal's first snapshot held pending, the sidebar defers environment hydration until the snapshot arrives.
 - [x] A change to the bound machine's name still updates AgentInfoButton, and a change to the named node still updates AppDialogHost's dialog title. Same file: a `backend-profile-changed` event turns "On This computer" into "On Build Mac" in the popover's connection panel, and renaming Alpha turns the dialog's "Connecting to Alpha…" into "Connecting to Alpha Studio…".
 - [x] `mise run guards` passes with an empty `whole-portal-state` baseline (2026-12-09, all 8 guards passed).
 
@@ -101,15 +102,15 @@ Re-opened on `main` at `c99e02ba0`, after 1004 and 2011 merged.
   `portalState.loaded` (whether to hydrate the sidebar waits on the portal).
   It now reads `useFederationScope()`, `usePortalSelfId()` and
   `usePortalState` for `loaded`.
-- The sidebar also calls `useMachineViews()`, which reads every node through
-  `usePortalNodes()`: the machine tiles and the cross-machine repository list
-  show each node's data. That subscription is the sidebar's own content, not
-  the whole-state hook, so a node's summary still re-renders the sidebar.
-  Narrowing the machine views is outside this item.
+- The full sidebar's machine views include each node so its machine tiles
+  and cross-machine lists can show their data. The compact sidebar leaves out
+  remote machines that contribute no projects, using authoritative scope
+  rows when available. The reveal action reuses the sidebar's machine views.
 - `AgentInfoPopover.tsx`: the call was at `:282`. It read only `enabled` and
   `boundMachine`.
 - `AppDialogHost.tsx`: the call was at `:323`, in
-  `MachineCreateEnvironmentHost`. It read one node's name.
+  `MachineCreateEnvironmentHost`. It read one node's name. The host is
+  memoized so an update to AppShell's active workspace can skip the dialog.
 - `test/RepositoryEnvironmentListFixture.tsx` no longer called
   `useFederation()`; the only other caller was `useMachineCpu.test.tsx`.
 - React does not report a context-only update to a nested `Profiler`, so the

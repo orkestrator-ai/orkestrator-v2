@@ -75,7 +75,7 @@ import type { CommandPaletteHandlers } from "@/components/command-palette/useCom
 import { SidebarBottomBar } from "./SidebarBottomBar";
 import {
   expandMachineProject,
-  useRevealMachineProject,
+  revealMachineProject,
 } from "@/components/federation/useRevealMachineProject";
 import {
   useFederationScope,
@@ -433,8 +433,6 @@ export function HierarchicalSidebar() {
   const federation = useFederationScope();
   const portalSelfId = usePortalSelfId();
   const portalLoaded = usePortalState(selectPortalLoaded);
-  const machineViews = useMachineViews();
-  const revealMachineProject = useRevealMachineProject();
   const manualOrderAvailability = useManualOrderAvailability();
   const manualOrderNoteId = useId();
   const machineFilter = useMachineViewStore((state) => state.machineFilter);
@@ -445,6 +443,12 @@ export function HierarchicalSidebar() {
   // The phone layout's overlay stays the full list; the choice is kept for
   // desktop widths.
   const compactActive = machineGrouping === "compact" && !isMobile;
+  const machineViews = useMachineViews({ projectsOnly: compactActive });
+  const handleRevealMachineProject = useCallback(
+    (machine: MachineView, projectId: string) =>
+      revealMachineProject(machineViews, machine, projectId),
+    [machineViews],
+  );
   const openMachinePanel = openMachineWorkspace;
   const visibleMachines = useMemo(
     () => (federation.enabled ? filterMachines(machineViews, machineFilter) : []),
@@ -1384,7 +1388,7 @@ export function HierarchicalSidebar() {
             allEnvironments={allEnvironments}
             onSelectProject={handleSearchSelectProject}
             onSelectEnvironment={handleSearchSelectEnvironment}
-            onSelectMachineProject={revealMachineProject}
+            onSelectMachineProject={handleRevealMachineProject}
             commandHandlers={paletteHandlers}
             iconOnly={isMultiSelectMode}
           />

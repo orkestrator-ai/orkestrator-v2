@@ -482,40 +482,57 @@ describe("diff review comments", () => {
     expect(screen.getByTestId("diff-viewer").hasAttribute("inert")).toBe(true);
   });
 
-  test.each(["Inline", "Side by side"] as const)(
-    "%s: drafting and adding a line comment re-renders no diff line or hunk header",
-    async (mode) => {
-      renderInAppCommandScope(<DiffViewerTab target={live} environmentId={ENV} isActive />);
-      await screen.findByText("+console.log(value);");
-      fireEvent.click(screen.getByRole("button", { name: mode }));
-      const lastLine = screen.getByText("+export { value };");
-
+  test.each([
+    ["Inline", "line"],
+    ["Inline", "hunk"],
+    ["Side by side", "line"],
+    ["Side by side", "hunk"],
+  ] as const)(
+    "%s: drafting and adding a %s comment re-renders no diff line or hunk header",
+    async (mode, kind) => {
+      const hunkHeader = "@@ -1,2 +1,4 @@";
+      const buttonName =
+        kind === "hunk"
+          ? `Comment on src/app.ts hunk ${hunkHeader}`
+          : "Comment on src/app.ts line 3";
+      const commentText = "Add a test for this change.";
       // Each rendered line and hunk header names itself through its class list.
       const rendered = spyOn(utils, "cn");
       try {
-        await addComment("Comment on src/app.ts line 3", "Remove the debug log.");
-        const classes = rendered.mock.calls.map(([first]) => first);
-        expect(
-          classes.filter(
-            (value) => typeof value === "string" && value.startsWith("group/diff-line"),
-          ),
-        ).toHaveLength(0);
-        expect(
-          classes.filter(
-            (value) => typeof value === "string" && value.startsWith("flex scroll-mt-1"),
-          ),
-        ).toHaveLength(0);
+        const renderedRows = (prefix: string) =>
+          rendered.mock.calls.filter(
+            ([first]) => typeof first === "string" && first.startsWith(prefix),
+          );
+        renderInAppCommandScope(<DiffViewerTab target={live} environmentId={ENV} isActive />);
+        await screen.findByText("+console.log(value);");
+        const modeButton = screen.getByRole("button", { name: mode });
+        fireEvent.click(modeButton);
+        expect(modeButton.getAttribute("aria-pressed")).toBe("true");
+        const header = screen.getByTestId("change-hunk-header");
+        const lastLine = screen.getByText("+export { value };");
+        expect(renderedRows("group/diff-line").length).toBeGreaterThan(0);
+        expect(renderedRows("flex scroll-mt-1").length).toBeGreaterThan(0);
+        rendered.mockClear();
+
+        await addComment(buttonName, commentText);
+        expect(renderedRows("group/diff-line")).toHaveLength(0);
+        expect(renderedRows("flex scroll-mt-1")).toHaveLength(0);
+
+        const card = screen.getByTestId("diff-comment");
+        expect(card.textContent).toContain(commentText);
+        const commentedRow = card.parentElement?.previousElementSibling;
+        if (kind === "hunk") {
+          expect(commentedRow).toBe(header);
+        } else {
+          expect(commentedRow?.textContent).toContain("console.log(value);");
+        }
+        expect(screen.getByText("+export { value };")).toBe(lastLine);
+        expect(comments().map(({ anchor }) => [anchor.kind, anchor.side, anchor.line])).toEqual([
+          [kind, "new", kind === "hunk" ? null : 3],
+        ]);
       } finally {
         rendered.mockRestore();
       }
-
-      // The comment sits under its line; the other lines kept their rows.
-      const [card] = screen.getAllByTestId("diff-comment");
-      expect(card?.textContent).toContain("Remove the debug log.");
-      const commentedRow = card?.parentElement?.previousElementSibling;
-      expect(commentedRow?.textContent).toContain("console.log(value);");
-      expect(screen.getByText("+export { value };")).toBe(lastLine);
-      expect(comments().map(({ anchor }) => [anchor.side, anchor.line])).toEqual([["new", 3]]);
     },
   );
 

@@ -90,7 +90,7 @@ test("the whole portal state guard rejects runtime imports, including aliases an
         `export * from "${provider}";`,
         `const federationModule = import("${provider}");`,
         `import { useFederationScope, usePortalNode } from "${provider}";`,
-        `import type { FederationContextValue } from "${provider}";`,
+        `import type { FederationScopeValue } from "${provider}";`,
       ].join("\n"),
       file,
     ),

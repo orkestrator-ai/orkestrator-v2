@@ -381,9 +381,5 @@
   "window-orkestrator-portal": {},
   "workspace-command-bound-call": {},
   "raw-webrequest-listener": {},
-  "whole-portal-state": {
-    "apps/web/src/components/layout/AgentInfoPopover.tsx": 1,
-    "apps/web/src/components/layout/AppDialogHost.tsx": 1,
-    "apps/web/src/components/sidebar/HierarchicalSidebar.tsx": 1
-  }
+  "whole-portal-state": {}
 }

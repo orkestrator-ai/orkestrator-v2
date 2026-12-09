@@ -18,7 +18,7 @@ import {
   prepareCreateEnvironmentTarget,
   type CreateEnvironmentTarget,
 } from "@/components/environments/create-environment-target";
-import { useFederation } from "@/components/federation/FederationProvider";
+import { usePortalNode } from "@/components/federation/FederationProvider";
 import { nodeName } from "@/components/federation/NodeWorkspaceStatus";
 import {
   DockerAvailabilityProvider,
@@ -320,8 +320,9 @@ function MachineCreateEnvironmentHost({
 }: CreateEnvironmentHostProps) {
   const { windowScope } = useScopesWithCommandFallback();
   useSignal(windowScope.nodeScopes);
-  const { portalState } = useFederation();
-  const machine = nodeName(portalState.nodes, nodeId);
+  // Only the named node: another machine's summary changing does not re-render this.
+  const node = usePortalNode(nodeId);
+  const machine = nodeName(node ? [node] : [], nodeId);
   const [target, setTarget] = useState<CreateEnvironmentTarget | null>(null);
   const reportFailure = useEffectEvent((error: unknown) => {
     toast.error(`Could not open the new environment form on ${machine}`, {

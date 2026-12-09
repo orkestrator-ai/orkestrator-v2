@@ -3,13 +3,13 @@ id: 2010
 title: "Renderer: move the shell's last whole-state federation consumers to selector hooks"
 phase: 2
 plan: "R-4 (remainder)"
-status: not-started
+status: done
 depends_on: [2009]
 blocked_by: ""
-owner: ""
-branch: ""
-pr: ""
-updated: 2026-12-06
+owner: "build pipeline (efficiency 2010)"
+branch: "selector-hooks-migration-62c31e7731f6-r1"
+pr: "opened by this branch's pipeline"
+updated: 2026-12-09
 ---
 
 # 2010 · Renderer: move the shell's last whole-state federation consumers to selector hooks
@@ -37,17 +37,17 @@ forbade editing 1004's files while 1004 ran. This item moves them.
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree (after 1004 merges) and record drift in Notes.
-- [ ] **HierarchicalSidebar.** Read `useFederationScope()` for `enabled` and `usePortalSelfId()` for the command node's ID.
-- [ ] **AgentInfoButton.** Read `useFederationScope()` for `enabled` and `boundMachine` (in `AgentInfoPopover.tsx` since 2011).
-- [ ] **AppDialogHost.** Read the one node with `usePortalNode(nodeId)` and take its name, instead of searching `portalState.nodes`.
-- [ ] **Guard.** Remove the three entries from the `whole-portal-state` baseline in `tests/source-guards/baseline.json`, so no production file may import `useFederation`. See Decisions for whether the hook itself goes.
+- [x] Re-open each cited site on the current tree (after 1004 merges) and record drift in Notes. See [Drift (2026-12-09)](#drift-2026-12-09).
+- [x] **HierarchicalSidebar.** Read `useFederationScope()` for `enabled` and `usePortalSelfId()` for the command node's ID. It also reads `supported` from the scope and the portal's `loaded` flag through `usePortalState` (see Drift).
+- [x] **AgentInfoButton.** Read `useFederationScope()` for `enabled` and `boundMachine` (in `AgentInfoPopover.tsx` since 2011).
+- [x] **AppDialogHost.** Read the one node with `usePortalNode(nodeId)` and take its name, instead of searching `portalState.nodes`. The name still goes through `nodeName`, so the "the machine" fallback is unchanged.
+- [x] **Guard.** Remove the three entries from the `whole-portal-state` baseline in `tests/source-guards/baseline.json`, so no production file may import `useFederation`. The baseline is `{}`, and Decision 1 removed the hook itself.
 
 ## Tests
 
-- [ ] A `node-summary-changed` for a node none of the three reads does not re-render HierarchicalSidebar, AgentInfoButton or AppDialogHost (render-count probe, as in `FederationProvider.test.tsx`).
-- [ ] A change to the bound machine's name still updates AgentInfoButton, and a change to the named node still updates AppDialogHost's dialog title.
-- [ ] `mise run guards` passes with an empty `whole-portal-state` baseline.
+- [x] A `node-summary-changed` for a node none of the three reads does not re-render HierarchicalSidebar, AgentInfoButton or AppDialogHost (render-count probe, as in `FederationProvider.test.tsx`). In `apps/web/src/components/federation/shell-federation.render-count.test.tsx`: Beta's summary changing (and an outcome-revision bump) commits nothing in the open agent info popover or in a New Environment dialog aimed at Alpha. The sidebar shows every machine's tile, so a node's summary reaches it on purpose through the machine views; its test instead changes the command node's status, a portal field the sidebar does not read, and expects no commit (see Drift).
+- [x] A change to the bound machine's name still updates AgentInfoButton, and a change to the named node still updates AppDialogHost's dialog title. Same file: a `backend-profile-changed` event turns "On This computer" into "On Build Mac" in the popover's connection panel, and renaming Alpha turns the dialog's "Connecting to Alpha…" into "Connecting to Alpha Studio…".
+- [x] `mise run guards` passes with an empty `whole-portal-state` baseline (2026-12-09, all 8 guards passed).
 
 ## Invariants to keep
 
@@ -57,13 +57,18 @@ forbade editing 1004's files while 1004 ran. This item moves them.
 
 ## Decisions
 
-1. **The whole-state hook once its last consumer moves.**
+1. **The whole-state hook once its last consumer moves.** Taken: the first option.
+   `useFederation()`, its `FederationContextValue` type and the whole-state
+   selector are gone from `FederationProvider.tsx`; the guard stays as a plain
+   ban (it still reports the old name, a namespace import and a re-export of
+   the provider). The one test that called it, `useMachineCpu.test.tsx`, reads
+   `useFederationScope()` and `usePortalSelfId()` instead.
    - Remove `useFederation()` from `FederationProvider.tsx` and keep the guard as a plain ban (recommended): nothing can reintroduce a whole-state subscription by accident.
    - Keep the hook for a future consumer that truly needs every node: no API change. Con: the guard's empty baseline is the only thing stopping casual use.
 
 ## Done when
 
-- [ ] No production file imports `useFederation`, and the three components re-render only for the slices they read.
+- [x] No production file imports `useFederation`, and the three components re-render only for the slices they read. The hook no longer exists, and the render-count tests fail when a whole-state subscription is put back into any of the three (checked 2026-12-09 by adding `usePortalState((s) => s)` to each: 2, 2 and 1 unexpected commits).
 
 ## Validation
 
@@ -87,6 +92,35 @@ call sites are in them. The Kanban ticket "Efficiency follow-up: move item
 1004's three federation consumers to the portal selector hooks", opened the
 same day, tracks the same work; this file is its spec.
 
+### Drift (2026-12-09)
+
+Re-opened on `main` at `c99e02ba0`, after 1004 and 2011 merged.
+
+- `HierarchicalSidebar.tsx`: the call was at `:425`, not `:380`. Besides
+  `enabled` and `portalState.selfId` it read `supported` and
+  `portalState.loaded` (whether to hydrate the sidebar waits on the portal).
+  It now reads `useFederationScope()`, `usePortalSelfId()` and
+  `usePortalState` for `loaded`.
+- The sidebar also calls `useMachineViews()`, which reads every node through
+  `usePortalNodes()`: the machine tiles and the cross-machine repository list
+  show each node's data. That subscription is the sidebar's own content, not
+  the whole-state hook, so a node's summary still re-renders the sidebar.
+  Narrowing the machine views is outside this item.
+- `AgentInfoPopover.tsx`: the call was at `:282`. It read only `enabled` and
+  `boundMachine`.
+- `AppDialogHost.tsx`: the call was at `:323`, in
+  `MachineCreateEnvironmentHost`. It read one node's name.
+- `test/RepositoryEnvironmentListFixture.tsx` no longer called
+  `useFederation()`; the only other caller was `useMachineCpu.test.tsx`.
+- React does not report a context-only update to a nested `Profiler`, so the
+  bound machine's rename is checked through the panel's text rather than a
+  commit count. Store subscriptions (what the whole-state hook used) are
+  reported, which is what the zero-commit checks rely on.
+
 ## Work log
 
 - 2026-12-06: created from 2009's R-4 box.
+- 2026-12-09: done. Moved the three consumers to the scope and selector
+  hooks, removed `useFederation()`, emptied the `whole-portal-state`
+  baseline, added `shell-federation.render-count.test.tsx`, and updated the
+  guard's description in `docs/development/linting.md`.

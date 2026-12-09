@@ -77,7 +77,11 @@ import {
   expandMachineProject,
   useRevealMachineProject,
 } from "@/components/federation/useRevealMachineProject";
-import { useFederation } from "@/components/federation/FederationProvider";
+import {
+  useFederationScope,
+  usePortalSelfId,
+  usePortalState,
+} from "@/components/federation/FederationProvider";
 import { useProjectCopyStore } from "@/stores/projectCopyStore";
 import { MachineDot, MachineHomeIcon, ProjectIconImage } from "@/components/federation/MachineDot";
 import { FederatedActivityList } from "@/components/federation/FederatedSidebarSections";
@@ -86,6 +90,7 @@ import {
   type BoundEnvironmentRendering,
 } from "@/components/federation/RepositoryEnvironmentList";
 import { MachineTiles } from "@/components/federation/MachineTiles";
+import type { PortalState } from "@/lib/portal/portal-store";
 import { useBoundCollapseSync } from "@/components/federation/useBoundCollapseSync";
 import { useMachineViews } from "@/components/federation/useMachineViews";
 import { filterMachines, type MachineView } from "@/lib/federation/aggregate";
@@ -147,6 +152,7 @@ const log = createLogger("web.sidebar");
 
 const NO_ENVIRONMENTS: Environment[] = [];
 const NO_MACHINES: MachineView[] = [];
+const selectPortalLoaded = (state: PortalState) => state.loaded;
 const LazyRepositorySettings = lazyWithPreload(
   async () => (await import("@/components/settings/RepositorySettings")).RepositorySettings,
 );
@@ -422,7 +428,11 @@ export function HierarchicalSidebar() {
   // Multi-machine presentation (design EL01). With other machines, every
   // repository lists its environments across machines, ordered by machine or
   // by hand, or one activity list across machines; machine tiles filter both.
-  const federation = useFederation();
+  // The scope and the two portal fields this component reads, never the whole
+  // portal state: a node's summary reaches it only through the machine views.
+  const federation = useFederationScope();
+  const portalSelfId = usePortalSelfId();
+  const portalLoaded = usePortalState(selectPortalLoaded);
   const machineViews = useMachineViews();
   const revealMachineProject = useRevealMachineProject();
   const manualOrderAvailability = useManualOrderAvailability();
@@ -443,7 +453,7 @@ export function HierarchicalSidebar() {
   const boundMachineView = machineViews.find((machine) => machine.bound) ?? null;
   // This sidebar's own projects can be copied to the machines it commands.
   const copySourceNodeId = federation.enabled
-    ? (boundMachineView?.backendId ?? federation.portalState.selfId)
+    ? (boundMachineView?.backendId ?? portalSelfId)
     : null;
   const openProjectCopy = useProjectCopyStore((state) => state.open);
   const remoteMachinesVisible = visibleMachines.filter((machine) => !machine.bound);
@@ -610,7 +620,7 @@ export function HierarchicalSidebar() {
 
   useSidebarHydration(
     projects,
-    projectsLoaded && !projectsLoading && (!federation.supported || federation.portalState.loaded),
+    projectsLoaded && !projectsLoading && (!federation.supported || portalLoaded),
     allEnvironments,
     loadEnvironments,
   );

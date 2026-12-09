@@ -33,7 +33,8 @@ export interface BoundMachine {
  * of portal data selects the slice it shows ({@link usePortalState},
  * {@link usePortalNode}, {@link usePortalSelfId}), so a change to one node
  * re-renders only that node's readers (R-4 of the 2026-12-05 efficiency
- * review).
+ * review). There is deliberately no hook for the whole portal state; the
+ * `whole-portal-state` source guard keeps one from coming back (item 2010).
  */
 export interface FederationScopeValue {
   /** The command node's view of its other nodes. */
@@ -48,17 +49,9 @@ export interface FederationScopeValue {
   boundMachine: { name: string; colorToken: string } | null;
 }
 
-/**
- * The scope with the whole portal state. Reading it re-renders on every
- * change to any node; prefer {@link useFederationScope} and the selector hooks.
- */
-export interface FederationContextValue extends FederationScopeValue {
-  portalState: PortalState;
-}
-
 const FederationContext = createContext<FederationScopeValue | null>(null);
 
-function clientKind(): FederationContextValue["kind"] {
+function clientKind(): FederationScopeValue["kind"] {
   if (typeof window === "undefined") return "none";
   return window.orkestrator?.isolatedViewState ? "desktop" : "browser";
 }
@@ -177,14 +170,3 @@ export function usePortalNode(nodeId: string | null | undefined): NodeSummary | 
 
 const selectSelfId = (state: PortalState) => state.selfId;
 const selectNodes = (state: PortalState) => state.nodes;
-const selectWhole = (state: PortalState) => state;
-
-/**
- * The scope with the whole portal state, for a consumer that genuinely uses
- * all of it: it re-renders on every change to any node.
- */
-export function useFederation(): FederationContextValue {
-  const scope = useFederationScope();
-  const portalState = usePortalState(selectWhole);
-  return useMemo(() => ({ ...scope, portalState }), [scope, portalState]);
-}

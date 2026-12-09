@@ -2,12 +2,18 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
+  acpPromptContentBlock,
+  assertPromptContentsDeclared,
   assertStableRead,
+  base64EncodedLength,
+  MAX_EMBEDDED_BLOB_BASE64_BYTES,
   MAX_IMAGE_ATTACHMENT_BYTES,
   MAX_PROMPT_ATTACHMENTS,
   parsePromptAttachments,
   PromptAttachmentError,
+  readPromptContents,
   readPromptImages,
 } from "./prompt-attachments.js";
 
@@ -247,5 +253,155 @@ describe("the launcher's coordinator attachment root", () => {
     for (const path of [resolve(elsewhere, "secret.png"), resolve(attachments, "link.png")]) {
       await expect(readPromptImages([image(path)], root)).rejects.toThrow(PromptAttachmentError);
     }
+  });
+});
+
+describe("PDF attachments as embedded binary resources", () => {
+  // A minimal PDF header followed by a NUL, as real PDFs carry binary streams.
+  const PDF = Buffer.concat([Buffer.from("%PDF-1.7\n%\xe2\xe3\n", "latin1"), Buffer.from([0])]);
+  const pdfAllowed = { embeddedBinaryFormats: ["pdf"] as const };
+
+  function file(path: string): ReturnType<typeof parsePromptAttachments>[number] {
+    return { type: "file", path, filename: path };
+  }
+
+  async function refusal(promise: Promise<unknown>): Promise<string> {
+    try {
+      await promise;
+      return "accepted";
+    } catch (error) {
+      return error instanceof PromptAttachmentError ? error.code : "unexpected error";
+    }
+  }
+
+  test("reads a workspace PDF as a base64 blob when the provider allows PDF", async () => {
+    const root = await workspace();
+    await fs.mkdir(resolve(root, "docs"));
+    await fs.writeFile(resolve(root, "docs/report.pdf"), PDF);
+
+    const contents = await readPromptContents([file("docs/report.pdf")], root, pdfAllowed);
+    expect(contents).toEqual([
+      {
+        type: "blob",
+        data: PDF.toString("base64"),
+        mimeType: "application/pdf",
+        path: "docs/report.pdf",
+        absolutePath: resolve(root, "docs/report.pdf"),
+        filename: "docs/report.pdf",
+      },
+    ]);
+    // The block the agent receives: an ACP embedded resource, never text.
+    expect(acpPromptContentBlock(contents[0]!)).toEqual({
+      type: "resource",
+      resource: {
+        uri: pathToFileURL(resolve(root, "docs/report.pdf")).href,
+        mimeType: "application/pdf",
+        blob: PDF.toString("base64"),
+      },
+    });
+    const block = acpPromptContentBlock(contents[0]!) as { resource: { blob: string } };
+    expect(Buffer.from(block.resource.blob, "base64")).toEqual(PDF);
+  });
+
+  test("refuses a PDF as an unsupported format unless the provider allows it", async () => {
+    const root = await workspace();
+    await fs.writeFile(resolve(root, "report.pdf"), PDF);
+    // An all-ASCII PDF has no NUL byte, so before this check it would have gone
+    // out as text/plain; the signature decides, not the text heuristic.
+    await fs.writeFile(resolve(root, "ascii.pdf"), "%PDF-1.4\n1 0 obj << >> endobj\n%%EOF\n");
+
+    for (const options of [undefined, {}, { embeddedBinaryFormats: [] }]) {
+      expect(await refusal(readPromptContents([file("report.pdf")], root, options))).toBe(
+        "attachment_unsupported_format",
+      );
+      expect(await refusal(readPromptContents([file("ascii.pdf")], root, options))).toBe(
+        "attachment_unsupported_format",
+      );
+    }
+    // Allowing PDF does not make an image attachment of one acceptable.
+    expect(await refusal(readPromptContents([image("report.pdf")], root, pdfAllowed))).toBe(
+      "attachment_unsupported_format",
+    );
+  });
+
+  test("keeps the workspace boundary: symlinks and paths outside are refused", async () => {
+    const root = await workspace();
+    const outside = await workspace();
+    await fs.writeFile(resolve(outside, "secret.pdf"), PDF);
+    await fs.symlink(resolve(outside, "secret.pdf"), resolve(root, "link.pdf"));
+    await fs.writeFile(resolve(root, "inside.pdf"), PDF);
+    await fs.symlink(resolve(root, "inside.pdf"), resolve(root, "alias.pdf"));
+
+    expect(
+      await refusal(readPromptContents([file(resolve(outside, "secret.pdf"))], root, pdfAllowed)),
+    ).toBe("attachment_outside_workspace");
+    expect(await refusal(readPromptContents([file("../secret.pdf")], root, pdfAllowed))).toBe(
+      "attachment_outside_workspace",
+    );
+    expect(await refusal(readPromptContents([file("link.pdf")], root, pdfAllowed))).toBe(
+      "attachment_symlink_not_allowed",
+    );
+    expect(await refusal(readPromptContents([file("alias.pdf")], root, pdfAllowed))).toBe(
+      "attachment_symlink_not_allowed",
+    );
+  });
+
+  test("bounds a PDF by its base64 size, not its raw size", async () => {
+    const root = await workspace();
+    // The largest raw size whose encoding still fits the 8MB ceiling.
+    const largestRaw = (MAX_EMBEDDED_BLOB_BASE64_BYTES / 4) * 3;
+    expect(base64EncodedLength(largestRaw)).toBe(MAX_EMBEDDED_BLOB_BASE64_BYTES);
+    const fits = Buffer.concat([PDF, Buffer.alloc(largestRaw - PDF.length)]);
+    const tooBig = Buffer.concat([fits, Buffer.alloc(1)]);
+    // Under the raw 8MB image limit, so only the encoded size refuses it.
+    expect(tooBig.length).toBeLessThan(MAX_IMAGE_ATTACHMENT_BYTES);
+    await fs.writeFile(resolve(root, "fits.pdf"), fits);
+    await fs.writeFile(resolve(root, "too-big.pdf"), tooBig);
+    await fs.writeFile(resolve(root, "notes.txt"), "a text attachment");
+
+    await expect(readPromptContents([file("fits.pdf")], root, pdfAllowed)).resolves.toHaveLength(1);
+    expect(await refusal(readPromptContents([file("too-big.pdf")], root, pdfAllowed))).toBe(
+      "attachment_too_large",
+    );
+    // One refused attachment refuses the whole prompt: nothing partial is
+    // returned for the attachments read before it.
+    expect(
+      await refusal(readPromptContents([file("notes.txt"), file("too-big.pdf")], root, pdfAllowed)),
+    ).toBe("attachment_too_large");
+
+    // The prompt total counts the encoded size too: four PDFs of 6MB raw fill
+    // the 32MB total once encoded, so a fifth is refused although the raw
+    // bytes (30MB) would fit.
+    expect(
+      await refusal(
+        readPromptContents(
+          Array.from({ length: 5 }, () => file("fits.pdf")),
+          root,
+          pdfAllowed,
+        ),
+      ),
+    ).toBe("attachment_too_large");
+  });
+
+  test("needs the agent to declare embeddedContext, whatever the allowlist says", () => {
+    const blob = {
+      type: "blob" as const,
+      data: PDF.toString("base64"),
+      mimeType: "application/pdf",
+      path: "report.pdf",
+      absolutePath: "/workspace/report.pdf",
+    };
+    for (const capabilities of [undefined, {}, { image: true, embeddedContext: false }]) {
+      let code = "accepted";
+      try {
+        assertPromptContentsDeclared([blob], capabilities, "acp-fixture");
+      } catch (error) {
+        code = error instanceof PromptAttachmentError ? error.code : "unexpected error";
+      }
+      expect(code).toBe("attachment_invalid");
+    }
+    expect(() =>
+      assertPromptContentsDeclared([blob], { embeddedContext: true }, "acp-fixture"),
+    ).not.toThrow();
   });
 });

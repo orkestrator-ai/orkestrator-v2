@@ -1525,6 +1525,8 @@ describe("ACP bridge", () => {
     const blocksFile = resolve(workspace, "prompt-blocks.log");
     await fs.writeFile(resolve(workspace, "notes.txt"), "line one\nline two\n");
     await fs.writeFile(resolve(workspace, "blob.bin"), Buffer.from([0x41, 0x00, 0x42]));
+    // An all-ASCII PDF: without the PDF check it would pass the text test.
+    await fs.writeFile(resolve(workspace, "report.pdf"), "%PDF-1.4\n%%EOF\n");
     const { base, headers } = await spawnBridge({
       env: {
         CWD: workspace,
@@ -1548,6 +1550,13 @@ describe("ACP bridge", () => {
 
     const binary = await send("file-binary-1", "blob.bin");
     expect(binary.status).toBe(400);
+    // No provider's allowlist names PDF yet (to-do 8368), so even an agent
+    // that declares embeddedContext is never sent one.
+    const pdf = await send("file-pdf-1", "report.pdf");
+    expect(pdf.status).toBe(400);
+    expect(await pdf.json()).toEqual({
+      error: "PDF attachments are not supported for this agent",
+    });
 
     const dispatched = await send("file-text-1", "notes.txt");
     expect(dispatched.status).toBe(202);
@@ -1560,7 +1569,7 @@ describe("ACP bridge", () => {
     );
 
     const lines = (await fs.readFile(blocksFile, "utf8")).trim().split("\n");
-    // The refused binary never reached the agent.
+    // The refused binary and PDF never reached the agent.
     expect(lines).toHaveLength(1);
     const blocks = JSON.parse(lines[0]!) as Array<Record<string, unknown>>;
     expect(blocks).toEqual([

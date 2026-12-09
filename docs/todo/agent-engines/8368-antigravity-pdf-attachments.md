@@ -9,8 +9,8 @@ improvements of the
 
 ### Tasks
 
-1. **Send a PDF attachment as an ACP embedded binary resource** on the ACP bridge, off for every provider until qualified. Status: open.
-2. **Turn PDF attachments on for Antigravity** once a signed-in run shows agy's model reads them. Status: open (depends on 1, and on the manual-test checklist item).
+1. **Send a PDF attachment as an ACP embedded binary resource** on the ACP bridge, off for every provider until qualified. Status: done (2026-12-09; see Current state).
+2. **Turn PDF attachments on for Antigravity** once a signed-in run shows agy's model reads them. Status: open (task 1 is done; waits on the manual-test checklist item in 7568).
 
 ### 1. Send a PDF attachment as an ACP embedded binary resource
 
@@ -27,10 +27,9 @@ does not declare. agy's recorded `initialize` declares
 (`bridges/acp-bridge/src/antigravity-acp.test.ts`), and ACP's embedded
 resource can carry a binary `blob` (base64) with a MIME type as well as text.
 
-**Investigation.** Not started. Whether agy forwards an embedded
-`application/pdf` blob to its model, refuses it, or ignores it is unknown and
-needs a signed-in turn (task 2). The bridge part can be built and tested now
-against the fake agent.
+**Investigation.** Built on 2026-12-09 (see Current state). Whether agy
+forwards an embedded `application/pdf` blob to its model, refuses it, or
+ignores it is still unknown and needs a signed-in turn (task 2).
 
 **Decisions.**
 
@@ -56,16 +55,88 @@ against the fake agent.
 **Context.** The signed-in check (attach a short PDF with a known phrase and
 ask for it) is an item in the
 [manual-test checklist](../manual-test/7568-manual-test-checklist.md).
+The shipped bridge has no switch for it: the check turns PDF on by adding
+the Antigravity entry described under Decisions in a local checkout that
+runs the disposable profile.
 
-**Investigation.** Not started; waits on task 1 and that item.
+**Investigation.** Not started; task 1 is done, so it waits on that item
+only.
 
 **Decisions.** None beyond task 1's: turn it on only if the check passes.
+Turning it on is one entry, `antigravity: ["pdf"]`, in
+`EMBEDDED_BINARY_ATTACHMENT_FORMATS` (`bridges/acp-bridge/src/acp-provider-config.ts`),
+with the provider-config test that pins the table updated to match.
+
+## Current state
+
+Task 1 is built in the ACP bridge (2026-12-09):
+
+- `readPromptContents` (`bridges/acp-bridge/src/prompt-attachments.ts`)
+  recognises a `file` attachment whose bytes start with `%PDF-`, checked
+  before the text path so an all-ASCII PDF is never sent as `text/plain`. A
+  PDF is read as a `blob` content (base64, `application/pdf`) only when the
+  caller passes `pdf` in `embeddedBinaryFormats`; otherwise it is
+  `attachment_unsupported_format`.
+- The prompt route passes the provider's allowlist from
+  `embeddedBinaryAttachmentFormats(provider)`
+  (`bridges/acp-bridge/src/acp-provider-config.ts`). The table,
+  `EMBEDDED_BINARY_ATTACHMENT_FORMATS`, is empty: every shipped provider,
+  Antigravity included, still refuses a PDF.
+- After spawning the agent the route refuses a text or binary resource the
+  agent does not declare `promptCapabilities.embeddedContext` for
+  (`assertPromptContentsDeclared`, `attachment_invalid`), so an allowlist
+  entry alone never sends a PDF.
+- The PDF goes through the same reader as images (workspace containment, no
+  symlink components, re-checked after the read). Its bound is on the
+  encoded size: `MAX_EMBEDDED_BLOB_BASE64_BYTES` (8MB of base64, so about
+  6MB raw), and the prompt's 32MB total counts the encoded size too. Every
+  attachment is read and checked before any is sent, so a refusal sends
+  nothing.
+- The ACP block is built by `acpPromptContentBlock`: `{ type: "resource",
+  resource: { uri: <file URL>, mimeType: "application/pdf", blob } }`.
+- Tests: `prompt-attachments.test.ts` (blob read and block, refusal when not
+  allowed, symlink and outside paths, encoded size and total bounds, the
+  `embeddedContext` gate), `acp-provider-config.test.ts` (no shipped provider
+  allows PDF) and `acp-prompt.test.ts` (the fake agent that declares
+  `embeddedContext` gets a 400 for a PDF, and nothing reaches it).
 
 ## Constraints and rationale
 
 - An attachment path arrives over HTTP: it stays confined to the workspace,
   symlink-free and bounded, exactly as images are.
 - Attachment contents never appear in logs or metrics.
+
+## Assumptions and decisions
+
+### Task 1: where the allowlist lives
+
+Chose a table keyed by provider id in `acp-provider-config.ts`, next to
+`UNDECLARED_PROMPT_CAPABILITIES`, rather than a field on the launcher record:
+the backend's serialized launcher record replaces the built-in one, so a
+field there could be dropped or set by a record nobody qualified. The table
+is empty, so nothing is enabled.
+
+### Task 1: how the size bound counts base64
+
+Chose to hold the encoded length of a PDF to the per-image 8MB ceiling
+(about 6MB raw) and to charge the encoded length to the prompt's 32MB total.
+Images keep their raw-byte bound unchanged. A PDF up to 8MB raw would have
+sent nearly 11MB in one block.
+
+### Task 1: which error a PDF gets
+
+A PDF that its provider does not allow is `attachment_unsupported_format`, as
+before. A PDF the provider allows but the agent does not declare
+`embeddedContext` for gets the existing `attachment_invalid` refusal that a
+text file already got, because the gate is shared by every embedded resource.
+
+### Task 1: how the allow path is tested
+
+The allow path is tested at the reader and block-builder level with the
+allowlist passed in, and the route is tested end to end on the refusal path
+with the fake agent. The built-in table has no test-only entry and no
+environment override, so a shipped bridge cannot be switched on by
+configuration.
 
 ## Related
 

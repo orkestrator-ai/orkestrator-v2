@@ -1,6 +1,7 @@
 import { constants, type Stats } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 
 /**
  * Prompt image attachments for the ACP providers.
@@ -17,6 +18,11 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
  * to the workspace, refused if any component is a symlink, bounded in size, and
  * re-checked after the read so a file swapped mid-read is rejected rather than
  * silently sent. This mirrors the Claude bridge's image attachment reader.
+ *
+ * File attachments go out as ACP embedded resources: UTF-8 text as a text
+ * resource, and a PDF as a base64 `blob` only where the provider's allowlist
+ * names PDF (`embeddedBinaryAttachmentFormats`, empty for every shipped
+ * provider) and the agent declares `promptCapabilities.embeddedContext`.
  */
 export interface AcpPromptAttachment {
   type: "image" | "file";
@@ -43,7 +49,35 @@ export interface AcpPromptResource {
   filename?: string;
 }
 
-export type AcpPromptContent = ({ type: "image" } & AcpPromptImage) | AcpPromptResource;
+/**
+ * A binary attachment sent as an ACP embedded resource: a `blob` (base64) with
+ * its MIME type. Only formats named in `EMBEDDED_BINARY_ATTACHMENT_FORMATS` for
+ * the provider (`acp-provider-config.ts`) are read this way; PDF is the only
+ * format so far.
+ */
+export interface AcpPromptBlobResource {
+  type: "blob";
+  /** Base64 of the file's bytes, ready for an ACP `BlobResourceContents`. */
+  data: string;
+  mimeType: string;
+  path: string;
+  absolutePath: string;
+  filename?: string;
+}
+
+export type AcpPromptContent =
+  ({ type: "image" } & AcpPromptImage) | AcpPromptResource | AcpPromptBlobResource;
+
+/** Binary formats a provider may be qualified to receive as embedded resources. */
+export type EmbeddedBinaryAttachmentFormat = "pdf";
+
+export interface ReadPromptContentsOptions {
+  /**
+   * Binary formats this provider's allowlist names. Empty (the default) keeps
+   * every binary file `attachment_unsupported_format`, as before PDF support.
+   */
+  embeddedBinaryFormats?: readonly EmbeddedBinaryAttachmentFormat[];
+}
 
 export type PromptAttachmentErrorCode =
   | "attachment_changed"
@@ -74,6 +108,13 @@ export const MAX_IMAGE_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 export const MAX_PROMPT_ATTACHMENTS = 20;
 /** Matches `MAX_TOTAL_ATTACHMENT_BYTES` in the backend's attachment staging. */
 export const MAX_TOTAL_IMAGE_ATTACHMENT_BYTES = 32 * 1024 * 1024;
+/**
+ * The ceiling on an embedded blob's encoded size. An image is bounded by its
+ * raw bytes; a blob travels as base64, which is a third larger, so the encoded
+ * length is what is held to the same 8MB. That leaves about 6MB of raw PDF.
+ */
+export const MAX_EMBEDDED_BLOB_BASE64_BYTES = MAX_IMAGE_ATTACHMENT_BYTES;
+const PDF_SIGNATURE = Buffer.from("%PDF-", "latin1");
 const MAX_ATTACHMENT_PATH_BYTES = 4 * 1024;
 const MAX_ATTACHMENT_FILENAME_BYTES = 1 * 1024;
 const READ_CHUNK_BYTES = 64 * 1024;
@@ -164,15 +205,69 @@ export async function readPromptImages(
   return images;
 }
 
-/** Read image and text-resource attachments through the same workspace trust boundary. */
+/** Length of the base64 encoding of `byteLength` bytes, padding included. */
+export function base64EncodedLength(byteLength: number): number {
+  return Math.ceil(byteLength / 3) * 4;
+}
+
+/** Whether the bytes start with a PDF header, the only signature this trusts. */
+export function isPdf(bytes: Buffer): boolean {
+  return (
+    bytes.length >= PDF_SIGNATURE.length &&
+    bytes.subarray(0, PDF_SIGNATURE.length).equals(PDF_SIGNATURE)
+  );
+}
+
+/**
+ * Read image, text-resource and allowed binary-resource attachments through
+ * the same workspace trust boundary.
+ *
+ * Every attachment is read and checked before any is returned, so a refusal
+ * anywhere in the list means nothing from the prompt reaches the agent.
+ */
 export async function readPromptContents(
   attachments: readonly AcpPromptAttachment[],
   workspaceRoot: string,
+  options: ReadPromptContentsOptions = {},
 ): Promise<AcpPromptContent[]> {
+  const pdfAllowed = options.embeddedBinaryFormats?.includes("pdf") === true;
   const contents: AcpPromptContent[] = [];
   let totalBytes = 0;
   for (const attachment of attachments) {
     const { bytes, absolutePath } = await readWorkspaceImage(attachment.path, workspaceRoot);
+    if (attachment.type === "file" && isPdf(bytes)) {
+      // Checked before the text path: a PDF can be entirely ASCII, and sending
+      // one as `text/plain` would show the model its raw object syntax.
+      if (!pdfAllowed) {
+        throw new PromptAttachmentError(
+          "attachment_unsupported_format",
+          "PDF attachments are not supported for this agent",
+        );
+      }
+      const encodedBytes = base64EncodedLength(bytes.length);
+      if (encodedBytes > MAX_EMBEDDED_BLOB_BASE64_BYTES) {
+        throw new PromptAttachmentError(
+          "attachment_too_large",
+          "PDF attachment exceeds the 8MB limit once encoded",
+        );
+      }
+      totalBytes += encodedBytes;
+      if (totalBytes > MAX_TOTAL_IMAGE_ATTACHMENT_BYTES) {
+        throw new PromptAttachmentError(
+          "attachment_too_large",
+          "Attachments exceed the 32MB total limit",
+        );
+      }
+      contents.push({
+        type: "blob",
+        data: bytes.toString("base64"),
+        mimeType: "application/pdf",
+        path: attachment.path,
+        absolutePath,
+        ...(attachment.filename ? { filename: attachment.filename } : {}),
+      });
+      continue;
+    }
     totalBytes += bytes.length;
     if (totalBytes > MAX_TOTAL_IMAGE_ATTACHMENT_BYTES) {
       throw new PromptAttachmentError(
@@ -206,6 +301,58 @@ export async function readPromptContents(
     });
   }
   return contents;
+}
+
+/** What the agent's `initialize` declared it accepts in a prompt. */
+export interface DeclaredPromptCapabilities {
+  embeddedContext?: boolean;
+  image?: boolean;
+}
+
+/**
+ * Refuse content the agent did not declare it accepts. Text and binary
+ * resources both need `embeddedContext`: a provider's allowlist naming PDF is
+ * not enough on its own.
+ */
+export function assertPromptContentsDeclared(
+  contents: readonly AcpPromptContent[],
+  capabilities: DeclaredPromptCapabilities | undefined,
+  provider: string,
+): void {
+  if (
+    contents.some((content) => content.type === "file" || content.type === "blob") &&
+    capabilities?.embeddedContext !== true
+  ) {
+    throw new PromptAttachmentError(
+      "attachment_invalid",
+      `${provider} does not advertise ACP embedded-context support`,
+    );
+  }
+  if (contents.some((content) => content.type === "image") && capabilities?.image !== true) {
+    throw new PromptAttachmentError(
+      "attachment_invalid",
+      `${provider} does not advertise ACP image support`,
+    );
+  }
+}
+
+/** The ACP `ContentBlock` for one attachment. */
+export function acpPromptContentBlock(content: AcpPromptContent):
+  | { type: "image"; mimeType: string; data: string }
+  | {
+      type: "resource";
+      resource:
+        | { uri: string; mimeType: string; text: string }
+        | { uri: string; mimeType: string; blob: string };
+    } {
+  if (content.type === "image") {
+    return { type: "image", mimeType: content.mimeType, data: content.data };
+  }
+  const uri = pathToFileURL(content.absolutePath).href;
+  if (content.type === "blob") {
+    return { type: "resource", resource: { uri, mimeType: content.mimeType, blob: content.data } };
+  }
+  return { type: "resource", resource: { uri, mimeType: "text/plain", text: content.text } };
 }
 
 /**

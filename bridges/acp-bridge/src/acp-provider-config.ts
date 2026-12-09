@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { SystemPrompt } from "@agentclientprotocol/sdk";
 import { antigravitySystemPromptMeta } from "./antigravity-acp.js";
+import type { EmbeddedBinaryAttachmentFormat } from "./prompt-attachments.js";
 import {
   withheldGitHubCredentialEnvironment,
   type AgentConversationMode,
@@ -109,6 +110,32 @@ export function undeclaredPromptCapabilities(providerId: string): { image?: true
   return Object.hasOwn(UNDECLARED_PROMPT_CAPABILITIES, providerId)
     ? UNDECLARED_PROMPT_CAPABILITIES[providerId]!
     : {};
+}
+
+/**
+ * Binary attachment formats a provider is qualified to receive as ACP embedded
+ * resources (a base64 `blob` with its MIME type).
+ *
+ * Empty: no shipped provider, Antigravity included, is qualified, so a PDF stays
+ * `attachment_unsupported_format` everywhere. An entry is added only once a
+ * signed-in turn shows the agent's model reads the document from the blob
+ * alone (to-do 8368 task 2 for Antigravity): an agent that drops the blob
+ * would answer without the document and nobody would notice. The agent must
+ * also declare `promptCapabilities.embeddedContext`, which the prompt route
+ * checks after spawning it. Keyed by provider id for the same reason as
+ * `UNDECLARED_PROMPT_CAPABILITIES`.
+ */
+const EMBEDDED_BINARY_ATTACHMENT_FORMATS: Readonly<
+  Record<string, readonly EmbeddedBinaryAttachmentFormat[]>
+> = {};
+
+export function embeddedBinaryAttachmentFormats(
+  providerId: string,
+  table: Readonly<
+    Record<string, readonly EmbeddedBinaryAttachmentFormat[]>
+  > = EMBEDDED_BINARY_ATTACHMENT_FORMATS,
+): readonly EmbeddedBinaryAttachmentFormat[] {
+  return Object.hasOwn(table, providerId) ? table[providerId]! : [];
 }
 
 /** Stable ACP client capabilities the bridge offers at `initialize`. */

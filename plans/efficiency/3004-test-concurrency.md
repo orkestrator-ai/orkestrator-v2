@@ -8,7 +8,7 @@ depends_on: [1005]
 blocked_by: ""
 owner: claude (build pipeline)
 branch: 20261209-004842-2a22ebaa7048
-pr: ""
+pr: "https://github.com/orkestrator-ai/orkestrator-v2/pull/2728"
 updated: 2026-12-09
 ---
 

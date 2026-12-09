@@ -240,6 +240,98 @@ describe("pipeline stage background tasks", () => {
     expect(screen.getByText("Ended")).toBeTruthy();
   });
 
+  describe("where a launched task's card sits", () => {
+    // A foreground command Claude moved to the background part-way through a
+    // long turn: its launch row is far above the turn's last message.
+    const shellLaunch = {
+      id: "assistant-shell-launch",
+      role: "assistant",
+      content: "",
+      createdAt: "2026-12-09T09:08:08.000Z",
+      parts: [
+        {
+          type: "tool-invocation",
+          content: "Bash",
+          toolName: "Bash",
+          toolUseId: "toolu_rewrap",
+          toolState: "success",
+          toolArgs: { command: "python3 rewrap.py" },
+          toolOutput:
+            "Command did not complete within its 120s timeout and was moved to the background (ID: rewrap).",
+          createdAt: "2026-12-09T09:08:08.000Z",
+          settledAt: "2026-12-09T09:10:08.000Z",
+        },
+      ],
+    };
+    const update = (id: string, text: string, createdAt: string) => ({
+      id,
+      role: "assistant",
+      content: text,
+      createdAt,
+      parts: [{ type: "text", content: text }],
+    });
+    const rewrap = {
+      id: "rewrap",
+      kind: "shell" as const,
+      status: "running" as const,
+      description: "python3 rewrap.py",
+      command: "python3 rewrap.py",
+      toolUseId: "toolu_rewrap",
+      startedAt: "2026-12-09T09:10:08.000Z",
+    };
+    const textOrder = (container: HTMLElement, ...texts: string[]) => {
+      const content = container.textContent ?? "";
+      return texts.map((text) => content.indexOf(text));
+    };
+
+    test("a running task's card is drawn below the newest message, as the tab draws it", () => {
+      const { container } = renderStage(
+        { awaitingBackgroundWork: true, activity: { backgroundTasks: [rewrap] } },
+        [
+          shellLaunch,
+          update("assistant-summary", "The summary of the build", "2026-12-09T09:15:00.000Z"),
+        ],
+      );
+      expect(screen.getAllByText("Running")).toHaveLength(1);
+      const [summary, card, waiting] = textOrder(
+        container,
+        "The summary of the build",
+        "python3 rewrap.py",
+        "Claude is waiting on background work…",
+      );
+      expect(summary).toBeGreaterThanOrEqual(0);
+      expect(card).toBeGreaterThan(summary!);
+      expect(waiting).toBeGreaterThan(card!);
+    });
+
+    test("a settled task's card is released where it stopped, not at the bottom", () => {
+      const { container } = renderStage(
+        {
+          activity: {
+            backgroundTasks: [
+              { ...rewrap, status: "completed", settledAt: "2026-12-09T09:12:00.000Z" },
+            ],
+          },
+        },
+        [
+          shellLaunch,
+          update("assistant-progress", "Still checking the links", "2026-12-09T09:11:00.000Z"),
+          update("assistant-summary", "The summary of the build", "2026-12-09T09:15:00.000Z"),
+        ],
+      );
+      expect(screen.queryByText("Running") === null).toBe(true);
+      const [progress, card, summary] = textOrder(
+        container,
+        "Still checking the links",
+        "python3 rewrap.py",
+        "The summary of the build",
+      );
+      expect(progress).toBeGreaterThanOrEqual(0);
+      expect(card).toBeGreaterThan(progress!);
+      expect(summary).toBeGreaterThan(card!);
+    });
+  });
+
   test("the status line says when the turn is compacting", () => {
     renderStage({ activity: { turn: { compacting: true } } });
     expect(screen.getByText("Compacting conversation…")).toBeTruthy();

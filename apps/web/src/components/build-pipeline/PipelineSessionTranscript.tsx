@@ -40,6 +40,7 @@ import {
   findPreviousNativeMessage,
 } from "@/lib/chat/native-message-adapters";
 import { isLiveBackgroundTask } from "@/lib/chat/background-task-records";
+import { pinNativeAgentParts } from "@/lib/chat/native-agent-pinning";
 import { findNativeAgentAdapter } from "@/components/native-agent/adapter";
 import { StructuredReviewReportView } from "@/components/review/StructuredReviewReportView";
 import { INSPECTOR_SPLIT_MIN_WIDTH_PX } from "@/components/review/MultiReviewInspectorViews";
@@ -373,10 +374,22 @@ export function PipelineSessionTranscript({
   );
   // A card for each task the transcript has no row for, and each agent's own
   // tasks listed under its card.
-  const { messages: stageTranscript, childBackgroundTasks } = useBackgroundTaskRows(
+  const { messages: taskTranscript, childBackgroundTasks } = useBackgroundTaskRows(
     coalescedRows,
     backgroundTasks,
     true,
+  );
+  /*
+   * Running agents and background tasks lifted out of their launch rows to
+   * the bottom of the transcript, and settled ones released where the backend
+   * recorded them, as the interactive tab places them. Without it a task
+   * launched early in a long turn kept its card at the launch row, far above
+   * the "waiting on background work" line the reader is looking at. Only real
+   * transcript rows are settle positions, not the rowless task cards.
+   */
+  const stageTranscript = useMemo(
+    () => pinNativeAgentParts(taskTranscript, coalescedRows),
+    [taskTranscript, coalescedRows],
   );
   /*
    * The stage session's own key owns what its agent publishes, in the

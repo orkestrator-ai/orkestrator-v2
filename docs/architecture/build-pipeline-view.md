@@ -716,7 +716,13 @@ tab does: the same background-task cards and the same status line. Both views
 use the same code. `useClaudeBackgroundTaskDecorator` and `useBackgroundTaskRows`
 (`apps/web/src/hooks/useAgentBackgroundTasks.ts`) join the task snapshot onto the
 rows that launched each task, add a card for each task with no row, and list an
-agent's child tasks under its card. `AgentTurnStatusRow` draws the line under the
+agent's child tasks under its card. `pinNativeAgentParts`
+(`apps/web/src/lib/chat/native-agent-pinning.ts`) then places the cards: a
+running agent or task moves to the bottom of the transcript, above the status
+line, and a settled one goes back to the position the backend recorded for it.
+Without that pass a task launched early in a long turn kept its running card at
+its launch row, far above the newest message, while the tab showed it at the
+bottom. `AgentTurnStatusRow` draws the line under the
 transcript: "Compacting conversation…", the thinking indicator with its token
 estimate, or "is waiting on background work". The elapsed clock is shown while
 a model turn is running.

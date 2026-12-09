@@ -92,6 +92,7 @@ import {
   SettingsSectionHeader,
 } from "@/components/settings/SettingsPageLayout";
 import { createLogger, formatLogError } from "@/lib/logger";
+import { listEnvironmentSkills, readEnvironmentSkill } from "./environment-skill-loaders";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 
 const log = createLogger("web.environment");
@@ -253,17 +254,6 @@ function ExtensionCollection({
   );
 }
 
-/**
- * The pane is pinned to an extension catalogue's agent, so Antigravity never
- * reaches here: environments do not run it and their scanner has no roots for it.
- */
-function environmentSkillProvider(provider: backend.AgentSkillProvider): backend.AgentExtensionId {
-  if (provider === "antigravity") {
-    throw new Error("Antigravity's environment skills are not discovered");
-  }
-  return provider;
-}
-
 function AgentExtensionSection({
   catalog,
   environmentId,
@@ -282,17 +272,13 @@ function AgentExtensionSection({
   const unavailableCollections =
     Number(Boolean(catalog.mcpError)) + Number(Boolean(catalog.pluginError));
   const listSkills = useCallback(
-    async (provider: backend.AgentSkillProvider) =>
-      nodeBackend.listEnvironmentAgentSkills(environmentId, environmentSkillProvider(provider)),
+    (provider: backend.AgentSkillProvider) =>
+      listEnvironmentSkills(nodeBackend, environmentId, provider),
     [environmentId, nodeBackend],
   );
   const readSkill = useCallback(
-    async (provider: backend.AgentSkillProvider, filePath: string) =>
-      nodeBackend.readEnvironmentAgentSkill(
-        environmentId,
-        environmentSkillProvider(provider),
-        filePath,
-      ),
+    (provider: backend.AgentSkillProvider, filePath: string) =>
+      readEnvironmentSkill(nodeBackend, environmentId, provider, filePath),
     [environmentId, nodeBackend],
   );
 

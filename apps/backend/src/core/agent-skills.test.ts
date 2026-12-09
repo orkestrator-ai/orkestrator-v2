@@ -1208,7 +1208,7 @@ describe("readAgentSkillFile", () => {
     await expect(
       readAgentSkillFile(
         "antigravity",
-        join(home, ".gemini", "config", "skills", "..", "..", "SKILL.md"),
+        `${join(home, ".gemini", "config", "skills")}/../../SKILL.md`,
       ),
     ).rejects.toThrow(outside);
 
@@ -1221,6 +1221,27 @@ describe("readAgentSkillFile", () => {
 
     // And Antigravity's own root is not readable through another provider.
     await expect(readAgentSkillFile("claude", globalSkill)).rejects.toThrow(outside);
+  });
+
+  test("reads and deduplicates Antigravity aliases between its skill roots", async () => {
+    const globalRoot = join(home, ".gemini", "config", "skills");
+    const sharedSkill = join(home, ".agents", "skills", "shared-one");
+    const alias = join(globalRoot, "alias");
+    await mkdir(globalRoot, { recursive: true });
+    await mkdir(sharedSkill, { recursive: true });
+    await writeFile(join(sharedSkill, "SKILL.md"), "---\nname: shared-one\n---\n# Shared\n");
+    await symlink(sharedSkill, alias, "dir");
+
+    const scan = await scanAgentSkills("antigravity");
+    expect(scan.errors).toEqual([]);
+    expect(scan.skills.map(({ name, filePath }) => ({ name, filePath }))).toEqual([
+      { name: "shared-one", filePath: join(alias, "SKILL.md") },
+    ]);
+    await expect(readAgentSkillFile("antigravity", join(alias, "SKILL.md"))).resolves.toMatchObject(
+      {
+        content: "---\nname: shared-one\n---\n# Shared\n",
+      },
+    );
   });
 
   test("honours explicit CODEX_HOME outside the synthetic-home test mode", async () => {

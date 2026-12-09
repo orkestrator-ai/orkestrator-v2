@@ -317,13 +317,12 @@ Several providers read the same directory (mirrors `rootSpecsFor` in
 
 Antigravity is not a capability install target: the installed list shows its
 skills ([agent-engines.md](agent-engines.md#antigravity-skills-on-the-skills-page)),
-but its skill support stays unsupported and no location's `readBy` names it,
-so `planCapabilityLocations` neither plans a copy for it nor reports it in
-`alsoVisibleTo`.
+and host previews include it in `alsoVisibleTo` for copies in
+`~/.agents/skills`. That read-only visibility gives it no install target.
 
 `planCapabilityLocations` picks the fewest locations covering the requested
-providers, preferring locations nobody else reads, and names every provider
-that also sees the copy (`alsoVisibleTo`). All six providers need two copies
+providers, preferring locations with no other qualified readers. It also
+names passive readers in the visibility warning (`alsoVisibleTo`). The six installable providers need two copies
 (Claude's and the shared one). A machine-wide Claude-only skill cannot be
 isolated: three other providers read `~/.claude/skills`, and Claude has no
 per-skill switch, so the UI says "Exclusion cannot be enforced" instead of

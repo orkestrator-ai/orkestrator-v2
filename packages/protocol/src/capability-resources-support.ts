@@ -83,8 +83,10 @@ export interface CapabilityLocation {
   kind: ComponentKind;
   /** The provider whose own location this is. */
   owner: AgentPlatform | "shared";
-  /** Every provider that discovers components written here. */
+  /** Providers qualified to receive components at this location. */
   readBy: readonly AgentPlatform[];
+  /** Additional readers whose visibility is reported without planning installs for them. */
+  passiveReaders?: readonly AgentPlatform[];
   /** Layout of one component: a directory (`<name>/SKILL.md`) or a file (`<name>.md`). */
   layout: "directory" | "file";
   /** Display only, home-relative. */
@@ -110,6 +112,7 @@ export const CAPABILITY_LOCATIONS: readonly CapabilityLocation[] = Object.freeze
     kind: "skill",
     owner: "shared",
     readBy: ["codex", "cursor", "grok", "opencode", "pi"],
+    passiveReaders: ["antigravity"],
     layout: "directory",
     label: "~/.agents/skills",
   },
@@ -262,6 +265,8 @@ export function planCapabilityLocations(
     let bestGain = 0;
     for (const location of candidates) {
       if (chosen.some((entry) => entry.id === location.id)) continue;
+      // Passive readers affect the warning, while qualified readers determine
+      // placement so an existing shared copy keeps its physical location.
       const leaking = location.readBy.some((provider) => !wanted.has(provider));
       if (leaking && !allowLeak) continue;
       const gain = location.readBy.filter(
@@ -280,7 +285,9 @@ export function planCapabilityLocations(
     const providers = best.readBy.filter((provider) => wanted.has(provider));
     chosen.push({ id: best.id, providers });
     for (const provider of providers) covered.add(provider);
-    for (const provider of best.readBy) if (!wanted.has(provider)) leaks.add(provider);
+    for (const provider of providersReadingLocation(best.id)) {
+      if (!wanted.has(provider)) leaks.add(provider);
+    }
     return true;
   };
 
@@ -303,7 +310,8 @@ function rankLocation(location: CapabilityLocation): number {
 
 /** Every provider that discovers a component written at `locationId`. */
 export function providersReadingLocation(locationId: string): AgentPlatform[] {
-  return [...(capabilityLocation(locationId)?.readBy ?? [])];
+  const location = capabilityLocation(locationId);
+  return [...(location?.readBy ?? []), ...(location?.passiveReaders ?? [])];
 }
 
 // --- The support table --------------------------------------------------------
@@ -568,8 +576,8 @@ export const BASELINE_CAPABILITY_SUPPORT: Readonly<
   // have not been verified against the pinned `agy` runtime, so Orkestrator
   // writes none of them. Its user-level skills are only listed, read-only, on
   // the installed list (docs/architecture/agent-engines.md, "Antigravity skills
-  // on the Skills page"), which is why no location's `readBy` names it. Its MCP
-  // connection to Orkestrator is delivered per session by the ACP bridge,
+  // on the Skills page"). Shared skills count toward collateral visibility.
+  // Its MCP connection to Orkestrator is delivered per session by the ACP bridge,
   // which does not depend on this table.
   antigravity: {
     skill: kindSupport(

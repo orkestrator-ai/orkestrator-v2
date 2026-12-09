@@ -2004,9 +2004,11 @@ skills from agy plugins (`~/.gemini/config/plugins/<name>/skills`), extra
 directories named in `~/.gemini/config/skills.json`, and the built-in skills
 agy mounts itself.
 
-Nothing is written. `read_agent_skill` refuses a path that is not under one of
-the two roots after `..` is resolved, so a symlink or another provider's root
-does not make a file readable through Antigravity. The page has no Plugins
+Discovery and preview are read-only. Preview checks the normalized request
+path against the two roots. Both discovery and preview resolve symlink
+targets and open the resolved file below the home directory with no-follow
+checks on every component. Links can point within or between the documented
+roots. The page has no Plugins
 view for Antigravity, and `list_agent_plugins` and the environment skill
 commands refuse it (`asAgentExtensionProvider`): its plugins are not
 discovered, and environments do not run it. `~/.agents/skills` is not staged

@@ -235,7 +235,23 @@ describe("add once, use wherever compatible", () => {
       },
       expectedRevision: 1,
     });
-    const { inspection } = await addSkill(command, "shared-readers", "Read the shared copy.");
+    const { inspection, preview } = await addSkill(
+      command,
+      "shared-readers",
+      "Read the shared copy.",
+    );
+    const sharedTargets = preview.operation.targets.filter(
+      (target) => target.action === "install" && target.locationId === "agents-shared-skills",
+    );
+    expect(sharedTargets.length).toBeGreaterThan(0);
+    for (const target of sharedTargets) {
+      expect(target.alsoVisibleTo).toContain("antigravity");
+    }
+    expect(
+      preview.operation.targets.some(
+        (target) => target.action === "install" && target.target.provider === "antigravity",
+      ),
+    ).toBe(false);
     const file = skillFile(leafA, ".agents", "shared-readers");
     const before = await fs.stat(file);
     const state = await command.storage.capabilities.loadCapabilityState();

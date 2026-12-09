@@ -504,12 +504,14 @@ async function openEnvironment(page: Page, projectName: string, environmentName:
     await page.waitForTimeout(250);
   }
   await expandProjectUntilVisible(expand, entry, {
-    timeout: 60_000,
+    timeout: 30_000,
     clickTimeout: 15_000,
     extraStartupDialogButtons: labels,
+    clickTarget: async (remainingTimeout) => {
+      await dismissSidebarTooltip(page, projectName, remainingTimeout(2_000));
+      await entry.click({ timeout: remainingTimeout(15_000) });
+    },
   });
-  await dismissSidebarTooltip(page, projectName);
-  await entry.click({ timeout: 15_000 });
 }
 
 // A run of several minutes records a trace far over the artifact sanitizer's

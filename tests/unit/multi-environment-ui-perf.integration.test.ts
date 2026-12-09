@@ -5,9 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import { chromium, type Browser } from "@playwright/test";
 import { REACHABILITY_DIALOG } from "../../e2e/agent-testing/electron-startup-dialogs";
-import { expandProjectUntilVisible } from "../../e2e/agent-testing/sidebar-project";
 import {
   dismissDialogs,
+  expandProbeProject,
   loadScript,
   measureStatus,
   parseOptions,
@@ -151,40 +151,49 @@ describe.skipIf(!CHROMIUM)("in-page deadlines", () => {
       await page.close();
     }
   }, 60_000);
-  test("records a late expansion dismissal outside the Playwright test runner", async () => {
-    const page = await browser.newPage();
-    try {
-      await page.setContent(`
-        <button id="expand">Expand project demo</button>
-        <button id="entry" hidden>demo-environment</button>
-        <dialog id="notice" aria-labelledby="title">
-          <h2 id="title">${REACHABILITY_DIALOG}</h2>
-          <button onclick="this.closest('dialog').close()">Close</button>
-        </dialog>
-        <script>
-          document.getElementById("expand").onclick = (event) => {
-            event.currentTarget.remove();
-            document.getElementById("entry").hidden = false;
-            document.getElementById("notice").showModal();
-          };
-        </script>`);
-      const dismissed: string[] = [];
-      expect(await dismissDialogs(page, dismissed)).toBe(0);
-      const entry = page.getByText("demo-environment", { exact: true });
-      await expandProjectUntilVisible(
-        page.getByRole("button", { name: "Expand project demo" }),
-        entry,
-        {
-          timeout: 5_000,
-          onStartupDialogDismissed: (title) => dismissed.push(title),
-        },
-      );
-      await entry.click({ timeout: 1_000 });
-      expect(dismissed).toEqual([REACHABILITY_DIALOG]);
-    } finally {
-      await page.close();
-    }
-  }, 60_000);
+  for (const notice of [
+    { title: REACHABILITY_DIALOG, label: "Close", role: "dialog" },
+    {
+      title: "Claude Code is not logged in",
+      label: "Continue without Claude",
+      role: "alertdialog",
+    },
+  ]) {
+    test(`records a late "${notice.title}" dismissal during probe setup`, async () => {
+      const page = await browser.newPage();
+      try {
+        await page.setContent(`
+          <nav id="sidebar">
+            <button id="expand">Expand project demo</button>
+            <button id="entry" hidden>demo-environment</button>
+          </nav>
+          <dialog id="notice" role="${notice.role}" aria-labelledby="title">
+            <h2 id="title">${notice.title}</h2>
+            <button id="dismiss">${notice.label}</button>
+          </dialog>
+          <script>
+            const sidebar = document.getElementById("sidebar");
+            const notice = document.getElementById("notice");
+            document.getElementById("dismiss").onclick = () => {
+              notice.close();
+              sidebar.removeAttribute("aria-hidden");
+            };
+            document.getElementById("expand").onclick = (event) => {
+              event.currentTarget.remove();
+              document.getElementById("entry").hidden = false;
+              sidebar.setAttribute("aria-hidden", "true");
+              notice.showModal();
+            };
+          </script>`);
+        const dismissed: string[] = [];
+        await expandProbeProject(page, "demo-environment", dismissed);
+        await page.getByRole("button", { name: "demo-environment" }).click({ timeout: 1_000 });
+        expect(dismissed).toEqual([notice.title]);
+      } finally {
+        await page.close();
+      }
+    }, 70_000);
+  }
   for (const stalled of ["headers", "body", "failure"] as const) {
     test(`cleans up watch and status observers for stalled ${stalled}`, async () => {
       const page = await browser.newPage();

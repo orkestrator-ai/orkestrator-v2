@@ -1120,11 +1120,13 @@ async function openEnvironment(page: Page, name: string): Promise<void> {
   const entry = page.getByText(name, { exact: true }).first();
   const expand = page.getByRole("button", { name: /^Expand project / }).first();
   await expect(expand.or(entry)).toBeVisible({ timeout: 90_000 });
-  // Dismisses the first-run tool dialogs and retries the expand, so a dialog
-  // that opens between the check and the click cannot leave it collapsed.
-  await expandProjectUntilVisible(expand, entry, { timeout: 90_000 });
-  await page.mouse.move(0, 0);
-  await entry.click();
+  await expandProjectUntilVisible(expand, entry, {
+    timeout: 90_000,
+    clickTarget: async (remainingTimeout) => {
+      await page.mouse.move(0, 0);
+      await entry.click({ timeout: remainingTimeout(2_000) });
+    },
+  });
 }
 
 test("live agent implements the fixture's expected source change", async ({

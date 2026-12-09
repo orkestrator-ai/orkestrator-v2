@@ -174,6 +174,34 @@ test("a startup modal that arrives during expansion cannot block the text-locate
   expect(await sidebar.clicks()).toBe("1");
 });
 
+test("a startup modal that opens at the target click is dismissed before retrying selection", async ({
+  page,
+}) => {
+  const sidebar = await showSidebar(page);
+  await sidebar.entry.evaluate((entry) => {
+    entry.addEventListener("click", () => entry.setAttribute("data-selected", "true"));
+  });
+  let attempts = 0;
+  let blockedClick = false;
+  await expandProjectUntilVisible(sidebar.expand, sidebar.entry, {
+    timeout: 5_000,
+    clickTarget: async (remainingTimeout) => {
+      if (++attempts === 1) await openStartupModal(page, "Continue without GitHub CLI");
+      try {
+        await sidebar.entry.click({ timeout: remainingTimeout(500) });
+      } catch (error) {
+        blockedClick = true;
+        throw error;
+      }
+    },
+  });
+  expect(blockedClick).toBe(true);
+  expect(attempts).toBe(2);
+  await expect(sidebar.entry).toHaveAttribute("data-selected", "true");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(await sidebar.clicks()).toBe("1");
+});
+
 test("a Collapse target recovers from a late reachability dialog and reports its title once", async ({
   page,
 }) => {

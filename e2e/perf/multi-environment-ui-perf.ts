@@ -453,6 +453,20 @@ export async function dismissDialogs(
   return count;
 }
 
+/** Opens the project for the probe, recording any startup notice that arrives during setup. */
+export async function expandProbeProject(page: Page, environmentName: string, dismissed: string[]) {
+  await dismissDialogs(page, dismissed);
+  await expandProjectUntilVisible(
+    page.getByRole("button", { name: /^Expand project / }).first(),
+    page.getByText(environmentName, { exact: true }).first(),
+    {
+      timeout: 60_000,
+      extraStartupDialogButtons: ["Continue without Claude"],
+      onStartupDialogDismissed: (title) => dismissed.push(title),
+    },
+  );
+}
+
 /** Arms the watcher for one switch; the click itself is a real Playwright click. */
 async function armSwitch(page: Page, name: string): Promise<void> {
   await page.evaluate(
@@ -782,16 +796,7 @@ async function main(): Promise<void> {
       busyContainers[0]!,
     ]).stdout.trim();
 
-    const expand = page.getByRole("button", { name: /^Expand project / }).first();
-    await clearDialogs();
-    await expandProjectUntilVisible(
-      expand,
-      page.getByText(environments[0]!.name, { exact: true }).first(),
-      {
-        timeout: 60_000,
-        onStartupDialogDismissed: (title) => dismissedDialogs.push(title),
-      },
-    );
+    await expandProbeProject(page, environments[0]!.name, dismissedDialogs);
     for (const environment of environments) {
       await page.getByText(environment.name, { exact: true }).first().waitFor({ timeout: 60_000 });
     }

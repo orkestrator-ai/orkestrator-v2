@@ -44,6 +44,7 @@ import {
   invoke,
   profileStatus,
   request,
+  RELAY_SAMPLE_PATH,
   token,
   waitForConnectedLeaf,
   type Raw,
@@ -55,7 +56,6 @@ const PROVIDER = "relay-transcript-loopback";
 const MODEL = "loop-1";
 const TAB = "relay-transcript";
 const MARKER = /\bRTX(\d+)\b/g;
-const SOURCE_DOCUMENT = "docs/architecture/federation.md";
 const STREAM_CHUNK_CHARS = 512;
 
 type Session = {
@@ -323,7 +323,7 @@ async function seed(): Promise<void> {
   const call = <T>(command: string, args: Record<string, unknown> = {}) =>
     invoke<T>(leafBase, leafToken, command, args);
 
-  const source = readFileSync(path.join(repositoryRoot, SOURCE_DOCUMENT), "utf8");
+  const source = readFileSync(RELAY_SAMPLE_PATH, "utf8");
   const model = await startScriptedModel(source, chars);
   try {
     pointPiAt(leafStatus.dataDir, model.origin);

@@ -686,6 +686,17 @@ command node). Click to terminal showing, ms:
 The method, every run and the realm-era tables are in the retired
 measurements report (`git show 57152c1e1:docs/reports/unified-federation-measurements.md`).
 
+#### Transport
+
+On 2026-11-07, Chromium reported `http/1.1` for the same-origin relay
+through the command node, in both Resource Timing's `nextHopProtocol`
+and CDP's response protocol. For the direct loopback request to a leaf, CDP
+also reported `http/1.1`. Its cross-origin Resource Timing entry masked the
+protocol because the leaf sent no `Timing-Allow-Origin` header. The
+[5380 checklist item](../todo/manual-test/7568-manual-test-checklist.md#5380-route-protocol)
+covers real routes. See the Transport table in the retired measurements
+report cited above for the loopback baseline.
+
 ### Snapshots
 
 A node opened again after its scope was disposed, or after a restart,

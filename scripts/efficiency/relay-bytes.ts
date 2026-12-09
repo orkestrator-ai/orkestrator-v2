@@ -44,6 +44,9 @@ export type Status = {
 };
 
 const repositoryRoot = path.resolve(import.meta.dir, "../..");
+// Keep these bytes identical to the retired efficiency report used by the baseline
+// (git show 57152c1e1:docs/reports/2026-12-05-efficiency.md).
+export const RELAY_SAMPLE_PATH = path.join(import.meta.dir, "fixtures", "relay-sample.txt");
 
 export function argument(name: string, fallback?: string): string {
   const index = process.argv.indexOf(`--${name}`);
@@ -429,10 +432,7 @@ async function main(): Promise<void> {
     }
   }
   const sample = "relay-bytes-sample.md";
-  copyFileSync(
-    path.join(repositoryRoot, "docs/architecture/federation.md"),
-    path.join(worktreePath, sample),
-  );
+  copyFileSync(RELAY_SAMPLE_PATH, path.join(worktreePath, sample));
   const relayBase = `/__orkestrator/nodes/${encodeURIComponent(nodeId)}`;
   const read = await request(
     commandBase,

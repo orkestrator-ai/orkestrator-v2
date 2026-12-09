@@ -122,7 +122,9 @@ Every aggregate run (`test`, `test:slow`, `test:full`, `test:all`,
   work, and only one worktree's sensitive groups hold the host at a time:
   their groups share a host-wide scheduler resource, so another worktree's
   sensitive groups queue until the first finish; overlapping suites made every
-  run slower and pushed subprocess tests into timeouts. A sensitive job that
+  run slower and pushed subprocess tests into timeouts. On hosts of 16 cores
+  or more a second run may opt in to overlapping the first
+  ([Overlapping complete runs](#overlapping-complete-runs-the-cpu-pressure-gate)). A sensitive job that
   tolerant work keeps overtaking holds its turn after 32 bypasses, so it cannot
   be starved. Within a run, the sensitive workspace group follows the tolerant
   one, and focused CLI builds and tests follow both. Across runs, every group
@@ -2061,7 +2063,7 @@ Configuration (use the same settings in all participating launchers):
 | `ORKESTRATOR_COOPERATIVE_STALE_MS` | Silence after its last channel read before a cooperative runner is treated as stalled |
 | `ORKESTRATOR_TEST_CONTENTION_SPLIT` | `0` runs every aggregate group as contention-sensitive, without the tolerant/sensitive split (default: split; see [Contention classes](#contention-classes)) |
 | `ORKESTRATOR_TEST_ADAPTIVE_RESERVATION` | `1` sizes each aggregate group's reservation from its measured CPU use (default off; see below) |
-| `ORKESTRATOR_TEST_AGGREGATE_PRESSURE_GATE` | `1` lets a queued complete run start beside another when the host is calm (default off, **experimental**; see below) |
+| `ORKESTRATOR_TEST_AGGREGATE_PRESSURE_GATE` | `1` lets a queued complete run start beside another when the host is calm, on hosts with 16 or more logical cores (default off, opt-in per host; see [Overlapping complete runs](#overlapping-complete-runs-the-cpu-pressure-gate)) |
 | `ORKESTRATOR_TEST_AGGREGATE_PRESSURE_MAX_PERCENT` | Gate: CPU pressure (`some avg10`) must stay below this percentage (default 20) |
 | `ORKESTRATOR_TEST_AGGREGATE_PRESSURE_SETTLE_MS` | Gate: how long calm must hold without one hot or unreadable sample (default 15000; 0 disables the wait) |
 | `ORKESTRATOR_TEST_AGGREGATE_PRESSURE_MIN_MEMORY_AVAILABLE_PERCENT` | Gate: `MemAvailable` must be at least this percentage of `MemTotal` (default 25) |
@@ -2137,35 +2139,76 @@ measurements of the slowest test files show about half their wall time is idle, 
 for the backend and bridges groups; the learned figure is what lets a second
 worktree's groups run beside them.
 
-### Experimental: CPU-pressure gate for the complete-run lock
+### Overlapping complete runs: the CPU-pressure gate
 
-`ORKESTRATOR_TEST_AGGREGATE_PRESSURE_GATE=1` (default off) is **experimental and
-has not been validated under real concurrent runs**: nobody has yet compared two
-overlapping complete runs against the serial baseline, and the lock exists
-because overlapping suites once pushed subprocess tests into timeouts. Leave it
-off for any run whose result you rely on.
+By default one complete run holds a host's contention-sensitive groups at a
+time, and a second worktree's sensitive groups queue behind it (the
+complete-run lock above). On a large host you can let a second complete run
+overlap the first. The maintainer approved this on 2026-12-09, on the
+figures in
+[efficiency item 3004](../../plans/efficiency/3004-test-concurrency.md#v-1-experiment-two-complete-runs-at-once-three-repeats):
+on a 16-core host two overlapped runs finished both validations in about
+370 s against 502 s back to back, each run about 42 % slower than alone, with
+no crash and memory never short.
 
-When on, a complete run that is queued behind another worktree's complete run
-(the lock above, which only contention-sensitive groups take) is admitted alongside it if, on Linux, `/proc/pressure/cpu`
-`some avg10` has stayed below `ORKESTRATOR_TEST_AGGREGATE_PRESSURE_MAX_PERCENT`
-(default 20) for `ORKESTRATOR_TEST_AGGREGATE_PRESSURE_SETTLE_MS` (default 15 s),
-memory `some avg10` is below 5%, and `MemAvailable` is at least
-`ORKESTRATOR_TEST_AGGREGATE_PRESSURE_MIN_MEMORY_AVAILABLE_PERCENT` (default 25)
-of `MemTotal`. The settle window exists because `avg10` lags the load a second
-run adds; a single hot or unreadable sample restarts it. A run admitted this way
-holds a second lock (`host:aggregate-test-suite-overflow`) instead of the first,
-so at most two complete runs overlap and overflow runs still exclude each other.
-Host slots and the memory budget still apply to every group. It fails closed: if
+**Opting in.** It is off unless you turn it on, per host: set
+`ORKESTRATOR_TEST_AGGREGATE_PRESSURE_GATE=1` in the environment of every
+launcher that runs validations on that host (the shell profile of the
+account the pipelines and `mise run test` run under). Anything other than
+`1` leaves it off. The waiting run reads it: a run without it never starts
+beside another complete run, and a run with it may start beside the holder
+whether or not the holder set it. To turn it off, unset it; the lock is the
+default and the fallback.
+
+**What the gate checks.** A complete run that is queued behind another
+worktree's complete run is admitted alongside it only when all of these hold:
+
+- The host has at least 16 logical cores. On a smaller host the variable is
+  ignored, the run prints a `NOTE` saying so, and it queues exactly as without
+  it.
+- The run is waiting on the other run's complete-run lock alone. A wait on an
+  inherited host resource, a whole-host (`*`) reservation, or the lock
+  together with anything else stays queued without reading pressure.
+- Fewer than two complete runs hold the host. A run admitted by the gate holds
+  a second lock (`host:aggregate-test-suite-overflow`) instead of the first,
+  so at most two overlap. A third run sees that lock held, prints
+  `two complete runs already hold the host`, and stays queued on the first
+  lock; it can take the second lock once the run holding it finishes.
+- On Linux, `/proc/pressure/cpu` `some avg10` has stayed below
+  `ORKESTRATOR_TEST_AGGREGATE_PRESSURE_MAX_PERCENT` (default 20, the bottom of
+  the 19–24 % two overlapped runs averaged, so a host already carrying two
+  runs does not look calm) for
+  `ORKESTRATOR_TEST_AGGREGATE_PRESSURE_SETTLE_MS` (default 15 s). The settle
+  window exists because `avg10` lags the load a second run adds; one hot or
+  unreadable sample restarts it.
+- Memory `some avg10` is below 5 %, and `MemAvailable` is at least
+  `ORKESTRATOR_TEST_AGGREGATE_PRESSURE_MIN_MEMORY_AVAILABLE_PERCENT` (default
+  25) of `MemTotal`.
+
+An admitted run logs `ADMITTING <group> alongside another complete run`.
+Host slots and the memory budget still apply to every group, and the
+8-worker aggregate ceiling is unchanged. The gate fails closed: if
 `/proc/pressure` or `/proc/meminfo` is missing, unreadable or malformed (not
-Linux, a kernel without PSI, a container that hides it), the lock behaves exactly
-as without the variable. Known limits: the pressure signal is host-wide, so a
-busy unrelated workload also blocks it; a run already waiting on the overflow
-lock does not move back to the first when that frees; and only a wait on another
-complete run's lock is excused. The scheduler reports which of a queued job's
-resources running jobs hold, and the gate opens only when that is the
-complete-run lock alone: a wait on an inherited host resource, a whole-host
-(`*`) reservation, or the lock together with anything else stays queued on the
-first lock without reading pressure.
+Linux, a kernel without PSI, a container that hides it), the run queues
+exactly as without the variable. A run the gate does not admit queues as
+today and, if its wait expires (`ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS`, 30
+minutes by default), ends INCOMPLETE with exit 75, never as a pass. The gate
+only decides admission; it signals nothing, and each run signals only the
+processes it spawned.
+
+Known limits: the pressure signal is host-wide, so a busy unrelated workload
+also keeps the gate shut; a run that has already moved to the second lock
+does not move back to the first when that frees first; and three repeats
+without a crash are limited evidence against the intermittent UI-worker crash
+that set the 8-worker ceiling. Two load-only flakes seen in the overlapped
+runs (case
+[10123](../tests/flaky-tests/previews-annotations-and-gateway/10123-preview-websocket-overlapped-aggregate-runs.md)
+and a gateway SSE failure recorded in case
+[9931](../tests/flaky-tests/previews-annotations-and-gateway/9931-gzip-sse-reconnect-first-upstream-wait.md))
+are contention-sensitive files, which is the class this gate admits; treat a
+failure in them during an overlapped run as a flake candidate and rerun the
+file alone. The admission tests are in
+`tests/unit/test-admission-pressure-gate.test.ts`.
 
 ### Multi Review validation
 

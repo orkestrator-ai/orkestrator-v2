@@ -310,6 +310,10 @@ interval read `getConfig().asyncUtilInterval` (default still 50), and
   `ORKESTRATOR_TEST_AGGREGATE_PRESSURE_GATE=1` lets a second complete run start
   beside another when `/proc/pressure/cpu` and memory are calm, falling back to
   the mutex whenever pressure cannot be read. Documented in the testing guide.
+  (Later: efficiency item 3004 measured two overlapped complete runs, and on
+  2026-12-09 the maintainer made the pressure gate a supported opt-in on hosts
+  with 16 or more logical cores; see
+  [Overlapping complete runs](testing-guide.md#overlapping-complete-runs-the-cpu-pressure-gate).)
 
 ## What was not changed
 

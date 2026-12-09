@@ -10,6 +10,8 @@ Updated 2026-11-28 against `main` at `a8e5ea708`: on 2026-11-26 the user decline
 
 Updated 2026-12-06 against `main` at `5124c9a58`: efficiency item 3004 measured two overlapped complete runs for task 7 (D23); the decision is the maintainer's, so task 7 stays deferred.
 
+Updated 2026-12-09 against `main` at `c99e02ba0`: the user took D23 on 2026-12-09 (a second complete run may overlap, under the opt-in pressure gate on hosts of 16 or more logical cores), and efficiency item 3004 built it. Task 7's overlap question is closed; its other deferred measurement items are unchanged, so task 7 stays deferred.
+
 Previously analysed 2026-10-27 against `main` at `863b5782`. Tasks 2 to 5 worked on
 2026-10-31 against `main` at `931e5541` (see "Round of 2026-10-31" under
 Current state).
@@ -21,7 +23,7 @@ Current state).
 4. **Failures that are not flakes**: give `workspace-realm-electron.spec.ts:409`, the annotation Notes focus check, the `AgentLaunchDialog` branch suggestion and the 0723 exit-before-stderr race their own bug or todo. Status: done (2026-10-31): todos 1170, 1171 and 1172. The `workspace-realm-electron.spec.ts:409` part is obsolete since 6003 deleted the spec with realms (2026-11-07).
 5. **Live hung-`close()` Electron check**: run a real Electron spec whose `close()` hangs and confirm `closeElectronWithin` cleans up. Status: done (2026-10-31): `"killed"` after 20,066 ms, nothing left running.
 6. **Watch the workspace group margin and the runner shutdowns** (Needs verification). Status: blocked (waits on 7568: 0030 task 1, which the user declined for now on 2026-11-26; the shutdown item closes after the ruleset has been active for two weeks, a clock that has not started; the margin is currently comfortable).
-7. **Deferred measurement work**: ACP transcript matrix, longest-first bridge scheduling, splitting backend `test:workspace`, and any resumed speed work. Status: deferred (until measured). The root allowance was measured on 2026-12-06 (efficiency item 1005, D22): root stays at one worker on large hosts. Two overlapped complete runs were measured on 2026-12-06 (efficiency item 3004, D23): no crash class, 42 % longer per run, 26 % less time for two; whether to allow it is the maintainer's decision.
+7. **Deferred measurement work**: ACP transcript matrix, longest-first bridge scheduling, splitting backend `test:workspace`, and any resumed speed work. Status: deferred (until measured). The root allowance was measured on 2026-12-06 (efficiency item 1005, D22): root stays at one worker on large hosts. Two overlapped complete runs were measured on 2026-12-06 (efficiency item 3004, D23): no crash class, 42 % longer per run, 26 % less time for two. Decided by the user on 2026-12-09 (D23): a second run may overlap under the opt-in pressure gate on hosts of 16 or more logical cores; built by item 3004, so the overlap part of this task is done.
 
 Item 1's evidence, items 2 to 6 and 8 to 10, and the flake triage are done; 0145 owns the stock-Ubuntu sandbox qualification.
 
@@ -142,7 +144,7 @@ Item 1's evidence, items 2 to 6 and 8 to 10, and the flake triage are done; 0145
 
 Root allowance, measured 2026-12-06 on a 16-core Linux host (beelink) by efficiency item [1005](../../../plans/efficiency/1005-validation-plan-and-tooling.md) (V-1). The 8-worker aggregate ceiling was kept. Baseline plan (root 1, bridges 2, workspace 2 × 2, backend 4): `mise run test` 280.6 s; workspace group 274 s, root 137 s, bridges 46 s. Turbo's run summary shows the workspace critical path is backend `test:workspace` (199 s) starting 75 s into the group, behind builds and small package tests in the second Turbo slot, not root. The item's recommended experiment (on hosts of 12 cores or more one workspace concurrency slot moves to root, so root gets 3 workers) gave root 44 s but serialised web (216 s) and backend (180 s): workspace group 460 s. The plan was reverted, root keeps one worker on hosts of 8 cores or more, and the comment in `planWorkers` now says so (D22). Run with the plan unchanged after the item's other changes: see the item's Notes.
 
-Two complete runs at once, measured 2026-12-06 on a 16-core Linux host (beelink2) by efficiency item [3004](../../../plans/efficiency/3004-test-concurrency.md) (V-1), with the host aggregate lock lifted for the experiment only and the existing worker allocations kept. Alone, three runs took 267, 245 and 241 s. Two at a time, three repeats: each run 339–377 s (mean 356 s, 42 % longer), both finished in 363–382 s (mean 370 s) (two runs one after the other take about 502 s). Load averaged about 22 on 16 cores, CPU pressure (`some avg10`) peaked at 34 %, memory stayed ample (at least 33 GiB available, no memory pressure). No UI-worker SIGTERM/SIGSEGV, no crash and no core dump in any of the nine runs. Two load-only failures in the six overlapped runs passed alone (case 10123 and a file-level observation in case 9931). Both original validation runs remained red. Whether two runs may overlap is the maintainer's decision (D23); the item's Notes carry the full figures and a recommendation. The same item split the root group into DOM and node invocations: root alone went from 101–102 s to 90 s.
+Two complete runs at once, measured 2026-12-06 on a 16-core Linux host (beelink2) by efficiency item [3004](../../../plans/efficiency/3004-test-concurrency.md) (V-1), with the host aggregate lock lifted for the experiment only and the existing worker allocations kept. Alone, three runs took 267, 245 and 241 s. Two at a time, three repeats: each run 339–377 s (mean 356 s, 42 % longer), both finished in 363–382 s (mean 370 s) (two runs one after the other take about 502 s). Load averaged about 22 on 16 cores, CPU pressure (`some avg10`) peaked at 34 %, memory stayed ample (at least 33 GiB available, no memory pressure). No UI-worker SIGTERM/SIGSEGV, no crash and no core dump in any of the nine runs. Two load-only failures in the six overlapped runs passed alone (case 10123 and a file-level observation in case 9931). Both original validation runs remained red. The item's Notes carry the full figures and the recommendation the user adopted on 2026-12-09 (D23). The same item split the root group into DOM and node invocations: root alone went from 101–102 s to 90 s.
 
 **Decisions.**
 
@@ -790,12 +792,24 @@ Decision made on 2026-11-26 by the user.
   run (not measured; it is what produced the crashes before). The user
   decided on 2026-12-06 that this stays the maintainer's decision; the
   experiment left the pressure gate off and kept the existing worker allocations, including the backend override.
+  **Taken by the user on 2026-12-09: yes, a second complete run may
+  overlap**, in the recommended form, built by item 3004: opt-in per host
+  (`ORKESTRATOR_TEST_AGGREGATE_PRESSURE_GATE=1`), admitted only on hosts with
+  16 or more logical cores, CPU pressure (`some avg10`) below a default
+  ceiling of 20 % (the bottom of the 19–24 % two overlapped runs averaged)
+  held for the settle window, and a second lock so a third run never joins.
+  The one-run mutex stays the default and the fallback, the 8-worker
+  aggregate ceiling is unchanged, and a run the gate does not admit queues as
+  before and ends INCOMPLETE with exit 75 if its wait expires. Case 10123 and
+  the unidentified gateway SSE failure stay as recorded follow-ups before any
+  default rollout. Opting in is documented in the testing guide's
+  "Overlapping complete runs" section.
 
 ### Task 7 overlap evidence
 
 Pair wall time uses the recorded five-second launch offset. The gateway SSE
 failure is a file-level observation because the failing assertion and message
-were unavailable. Decision D23 remains with the maintainer.
+were unavailable. Decision D23 was taken by the user on 2026-12-09 (above).
 
 ## Related
 

@@ -848,7 +848,7 @@ export async function route(
       state.workflowResultTurn = workflowResult.turn;
       if (typeof readOnly === "boolean") await setSessionReadOnly(state, readOnly);
       child = await ensureSessionProcess(state, clientSignal);
-      assertPromptContentsDeclared(promptContents, agentRuntime.promptCapabilities, provider);
+      assertPromptContentsDeclared(promptContents, child.promptCapabilities, provider);
       const promptPatch = parseComposerPatch(body);
       if (promptPatch) await applyComposerPatch(state, promptPatch, clientSignal);
       // Attaching can reload the session, and the agent re-announces its

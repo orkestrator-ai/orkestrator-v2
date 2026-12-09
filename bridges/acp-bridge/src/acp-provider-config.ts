@@ -122,10 +122,10 @@ export function undeclaredPromptCapabilities(providerId: string): { image?: true
  * alone (to-do 8368 task 2 for Antigravity): an agent that drops the blob
  * would answer without the document and nobody would notice. The agent must
  * also declare `promptCapabilities.embeddedContext`, which the prompt route
- * checks after spawning it. Keyed by provider id for the same reason as
- * `UNDECLARED_PROMPT_CAPABILITIES`.
+ * checks on the child receiving the prompt. Keyed by provider id for the same
+ * reason as `UNDECLARED_PROMPT_CAPABILITIES`.
  */
-const EMBEDDED_BINARY_ATTACHMENT_FORMATS: Readonly<
+export const EMBEDDED_BINARY_ATTACHMENT_FORMATS: Readonly<
   Record<string, readonly EmbeddedBinaryAttachmentFormat[]>
 > = {};
 

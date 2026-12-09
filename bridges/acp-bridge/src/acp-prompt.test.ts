@@ -1,4 +1,5 @@
 import { describe, expect, jest, test } from "bun:test";
+import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,6 +10,7 @@ import { pathToFileURL } from "node:url";
 import "./testing/unit-test-env.js";
 import {
   ONE_PIXEL_PNG,
+  here,
   nativeFetch,
   sharedBridge,
   spawnBridge,
@@ -1584,6 +1586,96 @@ describe("ACP bridge", () => {
       },
     ]);
   });
+
+  test.each([true, false])(
+    "uses the receiving child's embeddedContext=%s after a probe advertises the opposite",
+    async (embeddedContext) => {
+      const workspace = await temporaryDirectory();
+      const pdfPath = resolve(workspace, "report.pdf");
+      const pdfBytes = Buffer.from("%PDF-1.4\n%\x00\xff\n%%EOF\n", "latin1");
+      const agentEnvFile = resolve(workspace, "agent-env.json");
+      const blocksFile = resolve(workspace, "prompt-blocks.log");
+      const setChildCapabilities = (supported: boolean) =>
+        fs.writeFile(
+          agentEnvFile,
+          JSON.stringify({ FAKE_ACP_EMBEDDED_CONTEXT: String(supported) }),
+        );
+      await fs.writeFile(pdfPath, pdfBytes);
+      await setChildCapabilities(embeddedContext);
+
+      const { base, headers } = await spawnBridge(
+        {
+          env: {
+            CWD: workspace,
+            FAKE_ACP_ENV_FILE: agentEnvFile,
+            FAKE_ACP_PROMPT_BLOCKS_FILE: blocksFile,
+          },
+        },
+        {
+          spawnChild: (env) =>
+            spawn(
+              process.execPath,
+              [
+                "--preload",
+                resolve(here, "testing/allow-fixture-pdf.ts"),
+                resolve(here, "index.ts"),
+              ],
+              { cwd: resolve(here, "../../.."), env, stdio: ["pipe", "pipe", "pipe"] },
+            ),
+        },
+      );
+      const created = await nativeFetch(`${base}/session/create`, { method: "POST", headers });
+      expect(created.status).toBe(201);
+      const { id } = (await created.json()) as { id: string };
+
+      // Listing initializes a separate child. The session still has its original child.
+      await setChildCapabilities(!embeddedContext);
+      const listed = await nativeFetch(`${base}/session/list`, { headers });
+      expect(listed.status).toBe(200);
+      await listed.json();
+
+      const prompt = "DIRECT:summarise it";
+      const sent = await nativeFetch(`${base}/session/${id}/prompt`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          prompt,
+          requestId: "pdf-capability",
+          attachments: [{ type: "file", path: "report.pdf", filename: "report.pdf" }],
+        }),
+      });
+      if (!embeddedContext) {
+        expect(sent.status).toBe(400);
+        expect(await sent.json()).toEqual({
+          error: "acp-fixture does not advertise ACP embedded-context support",
+        });
+        await expect(fs.access(blocksFile)).rejects.toMatchObject({ code: "ENOENT" });
+        return;
+      }
+
+      expect(sent.status).toBe(202);
+      await waitFor(
+        () =>
+          nativeFetch(`${base}/session/${id}`, { headers }).then((response) =>
+            response.json(),
+          ) as Promise<{ status: string }>,
+        (session) => session.status === "idle",
+      );
+      const lines = (await fs.readFile(blocksFile, "utf8")).trim().split("\n");
+      expect(lines).toHaveLength(1);
+      expect(JSON.parse(lines[0]!)).toEqual([
+        { type: "text", text: prompt },
+        {
+          type: "resource",
+          resource: {
+            uri: pathToFileURL(pdfPath).href,
+            mimeType: "application/pdf",
+            blob: pdfBytes.toString("base64"),
+          },
+        },
+      ]);
+    },
+  );
 
   test("refuses attachments the bridge cannot safely read and leaves the turn dispatchable", async () => {
     const workspace = await temporaryDirectory();

@@ -82,10 +82,9 @@ Task 1 is built in the ACP bridge (2026-12-09):
   (`bridges/acp-bridge/src/acp-provider-config.ts`). The table,
   `EMBEDDED_BINARY_ATTACHMENT_FORMATS`, is empty: every shipped provider,
   Antigravity included, still refuses a PDF.
-- After spawning the agent the route refuses a text or binary resource the
-  agent does not declare `promptCapabilities.embeddedContext` for
-  (`assertPromptContentsDeclared`, `attachment_invalid`), so an allowlist
-  entry alone never sends a PDF.
+- The route checks `promptCapabilities.embeddedContext` on the ACP child
+  receiving the prompt. If the child did not declare support, the route
+  refuses text and binary resources (`attachment_invalid`).
 - The PDF goes through the same reader as images (workspace containment, no
   symlink components, re-checked after the read). Its bound is on the
   encoded size: `MAX_EMBEDDED_BLOB_BASE64_BYTES` (8MB of base64, so about
@@ -97,8 +96,8 @@ Task 1 is built in the ACP bridge (2026-12-09):
 - Tests: `prompt-attachments.test.ts` (blob read and block, refusal when not
   allowed, symlink and outside paths, encoded size and total bounds, the
   `embeddedContext` gate), `acp-provider-config.test.ts` (no shipped provider
-  allows PDF) and `acp-prompt.test.ts` (the fake agent that declares
-  `embeddedContext` gets a 400 for a PDF, and nothing reaches it).
+  allows PDF) and `acp-prompt.test.ts` (default refusal and exact PDF delivery
+  or refusal when the receiving child and a separate probe disagree).
 
 ## Constraints and rationale
 
@@ -132,11 +131,16 @@ text file already got, because the gate is shared by every embedded resource.
 
 ### Task 1: how the allow path is tested
 
-The allow path is tested at the reader and block-builder level with the
-allowlist passed in, and the route is tested end to end on the refusal path
-with the fake agent. The built-in table has no test-only entry and no
-environment override, so a shipped bridge cannot be switched on by
-configuration.
+The route tests preload a fixture entry into the allowlist of a disposable
+bridge process. They exercise the same policy lookup and ACP dispatch as
+production and cover both outcomes. The shipped table is empty.
+
+### Task 1: which child supplies prompt capabilities
+
+Chose to keep the negotiated prompt capabilities on each `AcpProcess`.
+The route checks the same child it uses to send the prompt. A bridge-wide
+snapshot reflected whichever child initialized last, so a session-list
+probe could change what an already attached child was allowed to receive.
 
 ## Related
 

@@ -9,7 +9,8 @@ are tasks 2, 3 and 5 of
 [to-do 8320](../todo/agent-engines/8320-antigravity-live-qualification.md);
 the additional improvements are to-dos
 [8355](../todo/agent-engines/8355-antigravity-per-model-thinking-levels.md),
-[8361](../todo/agent-engines/8361-antigravity-skills-discovery.md),
+8361 (retired; built, see
+[agent-engines.md](../architecture/agent-engines.md#antigravity-skills-on-the-skills-page)),
 [8366](../todo/agent-engines/8366-antigravity-account-quota.md),
 [8368](../todo/agent-engines/8368-antigravity-pdf-attachments.md) and
 [8372](../todo/agent-engines/8372-antigravity-remote-sign-in.md). The
@@ -207,7 +208,7 @@ both the bridge and the UI pass.
 | Improvement | Proposal | To-do |
 | --- | --- | --- |
 | Per-model thinking levels | Antigravity's composer shows thinking levels for the selected model only (`composerFromConfigOptions` in `bridges/acp-bridge/src/session-config.ts`). Probe each model's `thought_level` options lazily in a disposable catalogue session. | [8355](../todo/agent-engines/8355-antigravity-per-model-thinking-levels.md) |
-| Skills discovery | Read-only discovery of agy's skills: `.gemini/skills`, `.agents/skills` and `.agent/skills`, plus agy's global configuration. Antigravity is not in `AGENT_SKILL_PROVIDERS` (`apps/backend/src/core/agent-skills.ts`). | [8361](../todo/agent-engines/8361-antigravity-skills-discovery.md) |
+| Skills discovery | Read-only discovery of agy's skills: `.gemini/skills`, `.agents/skills` and `.agent/skills`, plus agy's global configuration. Antigravity is not in `AGENT_SKILL_PROVIDERS` (`apps/backend/src/core/agent-skills.ts`). | 8361 (retired): built from the pinned binary's own roots, `~/.gemini/config/skills` and `~/.agents/skills` ([agent-engines.md](../architecture/agent-engines.md#antigravity-skills-on-the-skills-page)) |
 | Account quota | Read `agy usage --json` in the backend's sign-in context and show it with the other providers' usage. | [8366](../todo/agent-engines/8366-antigravity-account-quota.md) |
 | Attachments | Attachments beyond images and UTF-8 text, PDF first. agy advertises `promptCapabilities.embeddedContext`; the bridge sends files as text resources only (`bridges/acp-bridge/src/prompt-attachments.ts`). | [8368](../todo/agent-engines/8368-antigravity-pdf-attachments.md) |
 | Remote sign-in | Backend-scoped sign-in for SSH-backed environments: the sign-in terminal opens only in a local environment of the machine whose backend runs it (`apps/backend/src/core/agent-sign-ins.ts`), and agy's login needs a browser. | [8372](../todo/agent-engines/8372-antigravity-remote-sign-in.md) |
@@ -238,7 +239,7 @@ part) can be built before the signed-in run.
 | 5. Completion, provider failure, background work | 8320 task 5 (part B) |
 | 6. Steering distinct from Stop | 8320 task 5 (part C) |
 | Per-model thinking levels | [8355](../todo/agent-engines/8355-antigravity-per-model-thinking-levels.md) |
-| Skills discovery | [8361](../todo/agent-engines/8361-antigravity-skills-discovery.md) |
+| Skills discovery | 8361 (retired): built, see [agent-engines.md](../architecture/agent-engines.md#antigravity-skills-on-the-skills-page) |
 | Account quota | [8366](../todo/agent-engines/8366-antigravity-account-quota.md) |
 | Attachments (PDF first) | [8368](../todo/agent-engines/8368-antigravity-pdf-attachments.md) |
 | Remote sign-in | [8372](../todo/agent-engines/8372-antigravity-remote-sign-in.md) |

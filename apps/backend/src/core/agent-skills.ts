@@ -22,6 +22,7 @@ export const AGENT_SKILL_PROVIDERS = [
   "grok",
   "opencode",
   "pi",
+  "antigravity",
 ] as const;
 export type AgentSkillProvider = (typeof AGENT_SKILL_PROVIDERS)[number];
 
@@ -405,6 +406,9 @@ async function codexPluginRoots(home: string): Promise<RootSpec[]> {
  * recursively, including category folders.
  *
  * Grok Build: `~/.grok/skills` > `~/.agents/skills` > Claude compatibility.
+ *
+ * Antigravity (agy): `~/.gemini/config/skills` (its global configuration) >
+ * `~/.agents/skills`. Both read only the skill folders directly inside them.
  */
 async function rootSpecsFor(provider: AgentSkillProvider): Promise<RootSpec[]> {
   const home = homeDir();
@@ -470,6 +474,23 @@ async function rootSpecsFor(provider: AgentSkillProvider): Promise<RootSpec[]> {
     return [
       { path: path.join(home, ".pi", "agent", "skills"), scope: "user", recursive: true },
       { path: agentsSkills, scope: "shared", recursive: true },
+    ];
+  }
+
+  if (provider === "antigravity") {
+    // From the pinned agy 1.5.23's own customization guide and changelog: the
+    // global configuration `~/.gemini/config/` holds `skills/<name>/SKILL.md`,
+    // and since 1.5.16 agy also reads the shared `~/.agents/skills`, with
+    // `~/.gemini` winning a name collision. agy loads only the items directly
+    // inside a skills folder ("the same as a `.agents/skills/` folder"), so
+    // neither root is walked recursively. Its workspace roots (`.agents/`,
+    // `.agent/`, `_agents/`, `_agent/` up to the repository root) are
+    // project-level and out of scope here, like every provider's; so are
+    // skills from agy plugins and from `skills.json` manifests, whose
+    // enablement and path rules have not been qualified.
+    return [
+      { path: path.join(home, ".gemini", "config", "skills"), scope: "user" },
+      { path: agentsSkills, scope: "shared" },
     ];
   }
 

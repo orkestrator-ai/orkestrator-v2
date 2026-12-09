@@ -307,12 +307,19 @@ Several providers read the same directory (mirrors `rootSpecsFor` in
 | Location | Read by |
 | --- | --- |
 | `~/.claude/skills` | Claude, Cursor, Grok, OpenCode (not Pi: its pinned SDK never reads it) |
-| `~/.agents/skills` | Codex, Cursor, Grok, OpenCode, Pi |
+| `~/.agents/skills` | Codex, Cursor, Grok, OpenCode, Pi, Antigravity (listed only, never written for it) |
 | `$CODEX_HOME/skills` (deprecated) | Codex, Cursor |
 | `~/.cursor/skills`, `~/.grok/skills`, `~/.pi/agent/skills`, `~/.config/opencode/skills` | their own provider |
+| `~/.gemini/config/skills` | Antigravity (listed only, never written) |
 | `~/.claude/commands`, `~/.cursor/commands`, `~/.config/opencode/command` | their own provider |
 | `$CODEX_HOME/prompts`, `~/.pi/agent/prompts` | their own provider |
 | `~/.claude/agents`, `~/.config/opencode/agent` | their own provider |
+
+Antigravity is not a capability install target: the installed list shows its
+skills ([agent-engines.md](agent-engines.md#antigravity-skills-on-the-skills-page)),
+but its skill support stays unsupported and no location's `readBy` names it,
+so `planCapabilityLocations` neither plans a copy for it nor reports it in
+`alsoVisibleTo`.
 
 `planCapabilityLocations` picks the fewest locations covering the requested
 providers, preferring locations nobody else reads, and names every provider

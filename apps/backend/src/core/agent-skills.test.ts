@@ -31,6 +31,9 @@ describe("agent skill helpers", () => {
     expect(isAgentSkillProvider("cursor")).toBe(true);
     expect(isAgentSkillProvider("grok")).toBe(true);
     expect(isAgentSkillProvider("opencode")).toBe(true);
+    expect(isAgentSkillProvider("pi")).toBe(true);
+    expect(isAgentSkillProvider("antigravity")).toBe(true);
+    expect(isAgentSkillProvider("agy")).toBe(false);
     expect(isAgentSkillProvider("Claude")).toBe(false);
     expect(isAgentSkillProvider(1)).toBe(false);
     expect(isAgentSkillProvider(null)).toBe(false);
@@ -267,6 +270,72 @@ describe("scanAgentSkills", () => {
     ]);
     expect(scan.roots.some((root) => root.label === "~/.pi/agent/skills")).toBe(true);
     expect(scan.roots.some((root) => root.label === "~/.pi/skills")).toBe(false);
+  });
+
+  test("Antigravity reads its global configuration plus ~/.agents/skills, top level only", async () => {
+    await writeSkill(join(home, ".gemini", "config", "skills"), "from-global");
+    await writeSkill(join(home, ".agents", "skills"), "from-agents");
+    // agy loads only the folders directly inside a skills root.
+    await writeSkill(join(home, ".agents", "skills", "category"), "nested");
+    await writeSkill(join(home, ".gemini", "config", "skills", "group"), "nested-global");
+    // Neither of these is a user-level agy root: `.gemini/skills` is not read
+    // at all, and `.agent/` is a workspace-only directory.
+    await writeSkill(join(home, ".gemini", "skills"), "wrong-gemini-root");
+    await writeSkill(join(home, ".agent", "skills"), "wrong-agent-root");
+    await writeSkill(join(home, ".claude", "skills"), "from-claude");
+
+    const scan = await scanAgentSkills("antigravity");
+
+    expect(scan.provider).toBe("antigravity");
+    expect(scan.skills.map((skill) => [skill.name, skill.scope, skill.location])).toEqual([
+      ["from-agents", "shared", "~/.agents/skills/from-agents"],
+      ["from-global", "user", "~/.gemini/config/skills/from-global"],
+    ]);
+    expect(scan.roots.map((root) => [root.label, root.scope, root.exists])).toEqual([
+      ["~/.gemini/config/skills", "user", true],
+      ["~/.agents/skills", "shared", true],
+    ]);
+    expect(scan.errors).toEqual([]);
+  });
+
+  test("Antigravity's global configuration wins a name it shares with ~/.agents/skills", async () => {
+    await writeSkill(join(home, ".gemini", "config", "skills"), "dup", "global copy");
+    await writeSkill(join(home, ".agents", "skills"), "dup", "shared copy");
+
+    const scan = await scanAgentSkills("antigravity");
+
+    expect(scan.skills.map((skill) => [skill.location, skill.shadowed])).toEqual([
+      ["~/.gemini/config/skills/dup", false],
+      ["~/.agents/skills/dup", true],
+    ]);
+  });
+
+  test("Antigravity with no skill roots lists nothing and reports no error", async () => {
+    const scan = await scanAgentSkills("antigravity");
+
+    expect(scan).toEqual({
+      provider: "antigravity",
+      roots: [
+        {
+          path: join(home, ".gemini", "config", "skills"),
+          label: "~/.gemini/config/skills",
+          scope: "user",
+          exists: false,
+          skillCount: 0,
+          truncated: false,
+        },
+        {
+          path: join(home, ".agents", "skills"),
+          label: "~/.agents/skills",
+          scope: "shared",
+          exists: false,
+          skillCount: 0,
+          truncated: false,
+        },
+      ],
+      skills: [],
+      errors: [],
+    });
   });
 
   test("collapses one file reachable through two OpenCode roots", async () => {
@@ -1103,6 +1172,55 @@ describe("readAgentSkillFile", () => {
     await expect(readAgentSkillFile("codex", join(dir, "SKILL.md"))).resolves.toMatchObject({
       content: "# Codex only\n",
     });
+  });
+
+  test("reads Antigravity skills only from its enumerated roots", async () => {
+    const write = async (filePath: string, content: string) => {
+      await mkdir(join(filePath, ".."), { recursive: true });
+      await writeFile(filePath, content);
+    };
+    const globalSkill = join(home, ".gemini", "config", "skills", "global-one", "SKILL.md");
+    const sharedSkill = join(home, ".agents", "skills", "shared-one", "SKILL.md");
+    await write(globalSkill, "# Global\n");
+    await write(sharedSkill, "# Shared\n");
+
+    await expect(readAgentSkillFile("antigravity", globalSkill)).resolves.toMatchObject({
+      content: "# Global\n",
+    });
+    await expect(readAgentSkillFile("antigravity", sharedSkill)).resolves.toMatchObject({
+      content: "# Shared\n",
+    });
+
+    const outside = /outside the agent skill directories/;
+    // Another provider's root, and agy directories that are not user-level roots.
+    for (const refused of [
+      join(home, ".claude", "skills", "claude-only", "SKILL.md"),
+      join(home, ".gemini", "skills", "flat", "SKILL.md"),
+      join(home, ".agent", "skills", "singular", "SKILL.md"),
+      join(home, ".gemini", "config", "skills-evil", "x", "SKILL.md"),
+    ]) {
+      await write(refused, "secret");
+      await expect(readAgentSkillFile("antigravity", refused)).rejects.toThrow(outside);
+    }
+
+    // `..` is resolved before the root check.
+    await write(join(home, ".gemini", "SKILL.md"), "secret");
+    await expect(
+      readAgentSkillFile(
+        "antigravity",
+        join(home, ".gemini", "config", "skills", "..", "..", "SKILL.md"),
+      ),
+    ).rejects.toThrow(outside);
+
+    // A symlink outside the roots does not make its target readable through it.
+    const link = join(home, "linked-skill");
+    await symlink(join(home, ".gemini", "config", "skills", "global-one"), link, "dir");
+    await expect(readAgentSkillFile("antigravity", join(link, "SKILL.md"))).rejects.toThrow(
+      outside,
+    );
+
+    // And Antigravity's own root is not readable through another provider.
+    await expect(readAgentSkillFile("claude", globalSkill)).rejects.toThrow(outside);
   });
 
   test("honours explicit CODEX_HOME outside the synthetic-home test mode", async () => {

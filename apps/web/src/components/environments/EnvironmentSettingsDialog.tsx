@@ -253,6 +253,17 @@ function ExtensionCollection({
   );
 }
 
+/**
+ * The pane is pinned to an extension catalogue's agent, so Antigravity never
+ * reaches here: environments do not run it and their scanner has no roots for it.
+ */
+function environmentSkillProvider(provider: backend.AgentSkillProvider): backend.AgentExtensionId {
+  if (provider === "antigravity") {
+    throw new Error("Antigravity's environment skills are not discovered");
+  }
+  return provider;
+}
+
 function AgentExtensionSection({
   catalog,
   environmentId,
@@ -271,13 +282,17 @@ function AgentExtensionSection({
   const unavailableCollections =
     Number(Boolean(catalog.mcpError)) + Number(Boolean(catalog.pluginError));
   const listSkills = useCallback(
-    (provider: backend.AgentSkillProvider) =>
-      nodeBackend.listEnvironmentAgentSkills(environmentId, provider),
+    async (provider: backend.AgentSkillProvider) =>
+      nodeBackend.listEnvironmentAgentSkills(environmentId, environmentSkillProvider(provider)),
     [environmentId, nodeBackend],
   );
   const readSkill = useCallback(
-    (provider: backend.AgentSkillProvider, filePath: string) =>
-      nodeBackend.readEnvironmentAgentSkill(environmentId, provider, filePath),
+    async (provider: backend.AgentSkillProvider, filePath: string) =>
+      nodeBackend.readEnvironmentAgentSkill(
+        environmentId,
+        environmentSkillProvider(provider),
+        filePath,
+      ),
     [environmentId, nodeBackend],
   );
 

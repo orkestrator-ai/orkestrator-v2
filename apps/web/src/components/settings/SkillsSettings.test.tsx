@@ -234,6 +234,7 @@ describe("SkillsSettings", () => {
       "Grok",
       "OpenCode",
       "Pi",
+      "Antigravity",
     ]);
     // Every tab keeps an accessible name, so the wrapped strip is still
     // navigable by keyboard and by name rather than by position.
@@ -293,6 +294,7 @@ describe("SkillsSettings", () => {
     expect(screen.queryByRole("tab", { name: "Cursor" }) === null).toBe(true);
     expect(screen.queryByRole("tab", { name: "Grok" }) === null).toBe(true);
     expect(screen.queryByRole("tab", { name: "OpenCode" }) === null).toBe(true);
+    expect(screen.queryByRole("tab", { name: "Antigravity" }) === null).toBe(true);
     expect(screen.queryByRole("button", { name: "Reveal skill in file manager" }) === null).toBe(
       true,
     );
@@ -433,6 +435,59 @@ describe("SkillsSettings", () => {
         .filter((call) => call.command === "list_agent_skills")
         .map((call) => call.args?.provider),
     ).toEqual(["claude", "cursor", "grok"]);
+  });
+
+  test("lists Antigravity's skills read-only under its own tab", async () => {
+    skillScans.antigravity = {
+      provider: "antigravity",
+      roots: [
+        {
+          path: "/home/me/.gemini/config/skills",
+          label: "~/.gemini/config/skills",
+          scope: "user",
+          exists: true,
+          skillCount: 1,
+        },
+        {
+          path: "/home/me/.agents/skills",
+          label: "~/.agents/skills",
+          scope: "shared",
+          exists: false,
+          skillCount: 0,
+        },
+      ],
+      skills: [
+        skill({
+          name: "agy-only",
+          filePath: "/home/me/.gemini/config/skills/agy-only/SKILL.md",
+          location: "~/.gemini/config/skills/agy-only",
+        }),
+      ],
+      errors: [],
+    };
+    skillFiles["/home/me/.gemini/config/skills/agy-only/SKILL.md"] = {
+      path: "/home/me/.gemini/config/skills/agy-only/SKILL.md",
+      content: "---\nname: agy-only\n---\n# Antigravity skill body\n",
+      truncated: false,
+    };
+
+    render(<SkillsSettings />);
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Antigravity" })).toBeTruthy());
+    clickTab("Antigravity");
+
+    await waitFor(() => expect(list().getByText("agy-only")).toBeTruthy());
+    expect(list().getByText("~/.gemini/config/skills/agy-only")).toBeTruthy();
+    await waitFor(() => expect(screen.getByText("Antigravity skill body")).toBeTruthy());
+    expect(footerText()).toBe("1 skill · 1 of 2 directories present");
+    expect(
+      invokeCalls
+        .filter((call) => call.command === "read_agent_skill")
+        .map((call) => call.args?.provider),
+    ).toContain("antigravity");
+    // Read-only, like every provider here: nothing offers to write a skill.
+    expect(
+      screen.queryByRole("button", { name: /^(New|Create|Edit|Delete|Save)\b/i }) === null,
+    ).toBe(true);
   });
 
   test("the raw toggle shows the file source instead of rendered markdown", async () => {

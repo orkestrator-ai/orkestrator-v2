@@ -566,9 +566,11 @@ export const BASELINE_CAPABILITY_SUPPORT: Readonly<
   },
   // Nothing is qualified yet: Antigravity's skill, rule and MCP directories
   // have not been verified against the pinned `agy` runtime, so Orkestrator
-  // neither discovers nor writes them (docs/architecture/agent-engines.md,
-  // "Antigravity"). Its MCP connection to Orkestrator is delivered per session
-  // by the ACP bridge, which does not depend on this table.
+  // writes none of them. Its user-level skills are only listed, read-only, on
+  // the installed list (docs/architecture/agent-engines.md, "Antigravity skills
+  // on the Skills page"), which is why no location's `readBy` names it. Its MCP
+  // connection to Orkestrator is delivered per session by the ACP bridge,
+  // which does not depend on this table.
   antigravity: {
     skill: kindSupport(
       {},

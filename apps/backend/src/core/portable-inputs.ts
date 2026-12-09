@@ -90,7 +90,8 @@ export { SHARED_SKILLS_INPUT };
 
 /**
  * Platforms that list `~/.agents/skills` (`rootSpecsFor` in `agent-skills.ts`).
- * Claude does not read it.
+ * Claude does not read it. Antigravity reads it on the host, but containers do
+ * not run Antigravity, so nothing is staged for it.
  */
 export const SHARED_SKILL_READERS: readonly AgentPlatform[] = [
   "codex",

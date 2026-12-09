@@ -3,7 +3,9 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
+import { createProcessOwnerLock } from "@orkestrator/protocol/node/process-owner-lock";
 import {
   defaultRuntimeProfileRoots,
   runtimeProfileStatusPath,
@@ -226,13 +228,102 @@ export async function readBridgeBuildRecord(statusPath: string): Promise<BridgeB
   }
 }
 
+/** How long a starting profile waits for another launcher's bridge build in the same checkout. */
+export const BRIDGE_BUILD_LOCK_TIMEOUT_MS = 15 * 60_000;
+const BRIDGE_BUILD_LOCK_POLL_MS = 250;
+const BRIDGE_BUILD_LOCK_NAME = "bridge-build";
+
+export type BridgeBuildLockOptions = {
+  /** Holds the lock; defaults to {@link bridgeBuildLockDirectory}. */
+  directory?: string;
+  timeoutMs?: number;
+  pollMs?: number;
+  now?: () => number;
+  sleep?: (milliseconds: number) => Promise<void>;
+  /** Told once when the lock is busy, before waiting. */
+  onWait?: (message: string) => void;
+};
+
+/**
+ * Where a checkout's bridge build lock lives: inside the checkout, because the
+ * builds that race share its `bridges/<bridge>/dist` directories, and under the
+ * ignored `node_modules/.cache` so it never shows in `git status`.
+ */
+export function bridgeBuildLockDirectory(repositoryRoot: string): string {
+  return path.join(repositoryRoot, "node_modules", ".cache", "orkestrator-dev-test");
+}
+
+/**
+ * Runs `work` while holding this checkout's bridge build lock, waiting for
+ * another holder first. Two profiles started at once from one worktree would
+ * otherwise run the Turbo bridge build concurrently, and the vendor steps of
+ * both runs delete and copy into the same `dist/node_modules`, so one fails
+ * with ENOENT. The lock belongs to a process: a launcher that dies holding it
+ * (Ctrl-C, SIGKILL) leaves it reclaimable by the next one, and a live holder
+ * is never robbed however slow its build.
+ */
+export async function withBridgeBuildLock<T>(
+  repositoryRoot: string,
+  work: () => Promise<T>,
+  options: BridgeBuildLockOptions = {},
+): Promise<T> {
+  const directory = options.directory ?? bridgeBuildLockDirectory(repositoryRoot);
+  const acquire = createProcessOwnerLock(directory, BRIDGE_BUILD_LOCK_NAME);
+  const now = options.now ?? Date.now;
+  const timeoutMs = options.timeoutMs ?? BRIDGE_BUILD_LOCK_TIMEOUT_MS;
+  const deadline = now() + timeoutMs;
+  let release = acquire();
+  if (!release) {
+    (options.onWait ?? console.log)(
+      `Waiting for another dev:test launcher to finish building the bridges in ${repositoryRoot}...`,
+    );
+  }
+  while (!release) {
+    if (now() >= deadline) {
+      throw new Error(
+        [
+          `Timed out after ${Math.round(timeoutMs / 1000)}s waiting for the bridge build lock ${path.join(directory, `.${BRIDGE_BUILD_LOCK_NAME}-lock`)}.`,
+          "Another dev:test launcher in this checkout is still building its bridges. If none is running, remove that directory and start the profile again.",
+        ].join("\n"),
+      );
+    }
+    await (options.sleep ?? delay)(options.pollMs ?? BRIDGE_BUILD_LOCK_POLL_MS);
+    release = acquire();
+  }
+  try {
+    return await work();
+  } finally {
+    release();
+  }
+}
+
 /**
  * Builds the bridges for a starting profile and records the result. Throws
  * with the log path when a build fails: a profile must not start on a bridge
  * that no longer compiles, or on the build before it. Inputs must stay stable
  * from the pre-build plan through the post-build snapshot.
+ *
+ * The plan, build and snapshot run under the checkout's bridge build lock, so
+ * a second profile starting meanwhile waits and then reuses the first build
+ * through Turbo's cache instead of racing it, and never hashes a `dist` the
+ * other build is still writing.
  */
 export async function prepareProfileBridgeBuilds(options: {
+  repositoryRoot: string;
+  statusPath: string;
+  writeLog: (text: string) => Promise<void>;
+  logPath: string;
+  run?: TurboRunner;
+  lock?: BridgeBuildLockOptions;
+}): Promise<BridgeBuildRecord> {
+  return withBridgeBuildLock(
+    options.repositoryRoot,
+    () => buildAndRecordBridges(options),
+    options.lock,
+  );
+}
+
+async function buildAndRecordBridges(options: {
   repositoryRoot: string;
   statusPath: string;
   writeLog: (text: string) => Promise<void>;

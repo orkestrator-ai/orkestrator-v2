@@ -886,6 +886,17 @@ which takes a few seconds; a changed bridge, or a change to a package it
 bundles such as `packages/protocol`, rebuilds in about five more. A failed
 build stops the start. Plain `mise run dev` does not build bridges.
 
+Profiles started at the same time from one checkout (a command and a leaf
+profile, for example) take turns: the build, from its plan to the recorded
+snapshot, holds a per-checkout lock under `node_modules/.cache/orkestrator-dev-test/`.
+A launcher that finds it held prints `Waiting for another dev:test launcher to
+finish building the bridges in <checkout>...` and builds once it is released,
+which Turbo then serves from the first build's cache. Without the lock both
+Turbo runs wrote the same `dist` directories, and one failed in a bridge's
+`vendor` step with `ENOENT` and `Bridge build failed`. A launcher that died
+holding the lock leaves it for the next one to reclaim; a wait longer than 15
+minutes fails with the lock's path.
+
 Preparation compares Turbo input hashes before and after the build and its log
 write. If any input changed, restart `dev:test` to build again; it does not write
 a new record for that attempt. Every bridge must have a nonempty task hash in

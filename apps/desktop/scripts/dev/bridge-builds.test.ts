@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { runtimeProfileStatusPath } from "@orkestrator/protocol/node/runtime-profile-status";
+import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 
 import { resolveRuntimeProfile, statusManifestPath } from "../../electron/runtime-profile.js";
 import { parseAgentTestArguments } from "./arguments.js";
@@ -13,6 +14,7 @@ import {
   ALLOW_STALE_BRIDGES_ENV,
   BRIDGE_BUILDS_FILE,
   LOCAL_BRIDGES,
+  bridgeBuildLockDirectory,
   checkProfileBridgeBuilds,
   compareBridgeBuilds,
   bridgeInputHashes,
@@ -21,6 +23,7 @@ import {
   readBridgeBuildRecord,
   runTurbo,
   snapshotBridgeBuilds,
+  withBridgeBuildLock,
   writeBridgeBuildRecord,
   type BridgeBuildRecord,
   type LocalBridge,
@@ -352,6 +355,140 @@ describe("bridge build freshness", () => {
     expect(await readBridgeBuildRecord(statusPath)).toBeNull();
     await writeFile(path.join(root, "runtime", BRIDGE_BUILDS_FILE), '{"version":2}');
     expect(await readBridgeBuildRecord(statusPath)).toBeNull();
+  });
+});
+
+describe("bridge build lock", () => {
+  const bundles = Object.fromEntries(LOCAL_BRIDGES.map((bridge) => [bridge, `// ${bridge}`]));
+
+  test("a second profile starting during a build waits for it, then reuses its result", async () => {
+    const root = await temporaryDirectory("ork-bridge-lock-concurrent-");
+    const order: string[] = [];
+    const run =
+      (name: string): TurboRunner =>
+      (args, cwd) => {
+        order.push(`${name}:${args.includes("--dry=json") ? "plan" : "build"}`);
+        // Without the lock the leaf would build now; let the first finish so
+        // the order below fails instead of the test hanging.
+        if (name === "leaf") finishFirstLog();
+        return fakeTurbo(root, { inputs: allInputs, bundles })(args, cwd);
+      };
+    let finishFirstLog!: () => void;
+    const firstLogPending = new Promise<void>((resolve) => {
+      finishFirstLog = resolve;
+    });
+    const waits: string[] = [];
+    const first = prepareProfileBridgeBuilds({
+      repositoryRoot: root,
+      statusPath: path.join(root, "command", "runtime", "status.json"),
+      logPath: "command.log",
+      // Holds the first build open (inside the lock) until the second has had to wait.
+      writeLog: () => firstLogPending,
+      run: run("command"),
+    });
+    const second = prepareProfileBridgeBuilds({
+      repositoryRoot: root,
+      statusPath: path.join(root, "leaf", "runtime", "status.json"),
+      logPath: "leaf.log",
+      writeLog: async () => {},
+      run: run("leaf"),
+      lock: {
+        pollMs: 1,
+        onWait: (message) => {
+          waits.push(message);
+          finishFirstLog();
+        },
+      },
+    });
+    const [command, leaf] = await Promise.all([first, second]);
+    expect(waits).toHaveLength(1);
+    expect(waits[0]).toContain(`building the bridges in ${root}`);
+    expect(order).toEqual([
+      "command:plan",
+      "command:build",
+      "command:plan",
+      "leaf:plan",
+      "leaf:build",
+      "leaf:plan",
+    ]);
+    expect(compareBridgeBuilds(command, leaf)).toEqual([]);
+    // Released: a third start acquires at once.
+    await withBridgeBuildLock(root, async () => {}, {
+      onWait: () => {
+        throw new Error("the lock was not released");
+      },
+    });
+  });
+
+  test("a failed build releases the lock", async () => {
+    const root = await temporaryDirectory("ork-bridge-lock-failed-");
+    await expect(
+      prepareProfileBridgeBuilds({
+        repositoryRoot: root,
+        statusPath: path.join(root, "runtime", "status.json"),
+        logPath: "bridge-build.log",
+        writeLog: async () => {},
+        run: fakeTurbo(root, { inputs: allInputs, bundles }, [], 1),
+      }),
+    ).rejects.toThrow("Bridge build failed");
+    const waits: string[] = [];
+    const record = await prepareProfileBridgeBuilds({
+      repositoryRoot: root,
+      statusPath: path.join(root, "runtime", "status.json"),
+      logPath: "bridge-build.log",
+      writeLog: async () => {},
+      run: fakeTurbo(root, { inputs: allInputs, bundles }),
+      lock: { onWait: (message) => void waits.push(message) },
+    });
+    expect(waits).toEqual([]);
+    expect(record.bridges["pi-bridge"].bundle).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  test("a lock left by a launcher that died is reclaimed", async () => {
+    const root = await temporaryDirectory("ork-bridge-lock-dead-");
+    const lock = path.join(bridgeBuildLockDirectory(root), ".bridge-build-lock");
+    await mkdir(path.join(lock, `${fakePid(1)}-00000000-0000-4000-8000-000000000000`), {
+      recursive: true,
+    });
+    let ran = false;
+    await withBridgeBuildLock(
+      root,
+      async () => {
+        ran = true;
+      },
+      { pollMs: 1, timeoutMs: 5_000 },
+    );
+    expect(ran).toBe(true);
+  });
+
+  test("waiting on a live holder times out with the lock's path", async () => {
+    const root = await temporaryDirectory("ork-bridge-lock-timeout-");
+    let releaseHolder!: () => void;
+    const holding = new Promise<void>((resolve) => {
+      releaseHolder = resolve;
+    });
+    const holder = withBridgeBuildLock(root, () => holding);
+    let clock = 0;
+    const waiter = withBridgeBuildLock(root, async () => "ran", {
+      timeoutMs: 1_000,
+      now: () => clock,
+      sleep: async (milliseconds) => {
+        clock += milliseconds;
+      },
+      onWait: () => {},
+    });
+    await expect(waiter).rejects.toThrow(
+      `waiting for the bridge build lock ${path.join(bridgeBuildLockDirectory(root), ".bridge-build-lock")}`,
+    );
+    releaseHolder();
+    await holder;
+    expect(await withBridgeBuildLock(root, async () => "ran")).toBe("ran");
+  });
+
+  test("lives in the checkout's ignored node_modules cache", () => {
+    expect(bridgeBuildLockDirectory("/repo")).toBe(
+      "/repo/node_modules/.cache/orkestrator-dev-test",
+    );
   });
 });
 

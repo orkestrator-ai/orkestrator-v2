@@ -1,5 +1,5 @@
 /**
- * The `projects` contract domain (docs/reports/unified-federation.md §11.2):
+ * The `projects` contract domain (docs/architecture/version-compatibility.md):
  * the project list and its sidebar arrangement, adding, creating and removing
  * projects, the host folder picker, project copies between machines and the
  * AGENTS.md section proposals (plan item 7005). Version 2 since commands

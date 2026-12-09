@@ -138,12 +138,14 @@ for (const sortMode of ["project", "activity"] as const) {
     const unrelatedRowRenders = [...rowRenders]
       .filter(([id]) => id !== "env-7")
       .reduce((sum, [, count]) => sum + count, 0);
-    // Recorded in plans/efficiency/1004-shell-rerenders-and-polls.md (Notes).
+    // Recorded in efficiency item 1004's Notes
+    // (`git show 57152c1e1:plans/efficiency/1004-shell-rerenders-and-polls.md`).
     process.stderr.write(
       `[1004 render-count] sidebar ${sortMode}: commits=${sidebar.commits()} ` +
         `changedRow=${rowRenders.get("env-7") ?? 0} unrelatedRows=${unrelatedRowRenders}\n`,
     );
-    // Efficiency 3002, capture 2 (plans/efficiency/3002-react-compiler-decision.md).
+    // Efficiency 3002, capture 2
+    // (`git show 57152c1e1:plans/efficiency/3002-react-compiler-decision.md`).
     reportRenderCapture(`environment-field-sidebar-${sortMode}`, {
       commits: sidebar.commits(),
       changedRowRenders: rowRenders.get("env-7") ?? 0,
@@ -195,7 +197,8 @@ test("opening the largest project renders each of its rows once", async () => {
 
   const openedRows = large.filter((entry) => rowRenders.has(entry.id)).length;
   const smallRowRenders = small.reduce((sum, entry) => sum + (rowRenders.get(entry.id) ?? 0), 0);
-  // Efficiency 3002, capture 3 (plans/efficiency/3002-react-compiler-decision.md).
+  // Efficiency 3002, capture 3
+  // (`git show 57152c1e1:plans/efficiency/3002-react-compiler-decision.md`).
   reportRenderCapture("open-largest-project", {
     environments: LARGEST_PROJECT_SIZE,
     commits,

@@ -1,6 +1,7 @@
 /**
  * The contract domain of every string-registered backend command (plan item
- * 1006, docs/reports/unified-federation.md §11.2 "Domains" and §11.3).
+ * 1006, docs/architecture/version-compatibility.md, "Domains and versions" and
+ * "The manifest, the ratchet and CI").
  *
  * A command registered with its definition (`register(def, handler)`) carries
  * its domain in the definition. Every other command needs an entry here:
@@ -12,7 +13,8 @@
  *
  * Seeded on 2026-11-07 from Appendix E's grouping by registering file, split
  * into the finer `DOMAIN_NAMES` by command name where one file serves several
- * domains (see the Notes of plans/unified/1006-contract-manifest-generator.md).
+ * domains (see the Notes of plan item 1006,
+ * `git show 57152c1e1:plans/unified/1006-contract-manifest-generator.md`).
  * Each list is sorted.
  *
  * Empty since 2026-11-07 (plan item 7009 defined the last five): every

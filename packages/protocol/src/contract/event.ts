@@ -1,5 +1,6 @@
 /**
- * Event definitions (docs/reports/unified-federation.md §11.2). Every backend
+ * Event definitions (docs/architecture/version-compatibility.md,
+ * "Events"). Every backend
  * event is defined per domain under `contract/domains/<domain>/events.ts` and
  * listed in `contract/domains/events.ts` (plan item 7011). The backend emits
  * them through its typed `BackendEmit`; clients receive them through

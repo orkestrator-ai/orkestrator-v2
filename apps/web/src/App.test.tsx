@@ -810,7 +810,8 @@ describe("App background processing mounts", () => {
     });
     await act(async () => undefined);
 
-    // Recorded in plans/efficiency/1004-shell-rerenders-and-polls.md (Notes).
+    // Recorded in efficiency item 1004's Notes
+    // (`git show 57152c1e1:plans/efficiency/1004-shell-rerenders-and-polls.md`).
     process.stderr.write(`[1004 render-count] app root: shellRenders=${appShellRenders}\n`);
     expect(appShellRenders).toBe(0);
     // The services still see the change: the activity projection and unread

@@ -17,7 +17,7 @@ import {
   startScriptedModel,
   type ScriptedModel,
 } from "../../scripts/efficiency/relay-transcript-bytes.js";
-import { request } from "../../scripts/efficiency/relay-bytes.js";
+import { readRelaySample, request } from "../../scripts/efficiency/relay-bytes.js";
 
 const models: ScriptedModel[] = [];
 
@@ -78,9 +78,11 @@ test("two leaves in one output directory can be read back in reverse seed order"
     turns: 4,
   });
   try {
+    const { sampleSha256 } = readRelaySample();
+    const beta = { ...session("beta"), sampleSha256 };
     saveSession(directory, "alpha", session("alpha"));
-    saveSession(directory, "beta", session("beta"));
-    expect(readSession(directory, "beta")).toEqual(session("beta"));
+    saveSession(directory, "beta", beta);
+    expect(readSession(directory, "beta")).toEqual(beta);
     expect(readSession(directory, "alpha")).toEqual(session("alpha"));
     expect(() => readSession(directory, "missing")).toThrow("Seed this profile first");
   } finally {

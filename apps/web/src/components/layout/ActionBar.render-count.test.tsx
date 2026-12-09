@@ -80,7 +80,8 @@ test("a field change on an unselected environment does not re-render the action 
   });
   await act(async () => undefined);
 
-  // Recorded in plans/efficiency/1004-shell-rerenders-and-polls.md (Notes).
+  // Recorded in efficiency item 1004's Notes
+  // (`git show 57152c1e1:plans/efficiency/1004-shell-rerenders-and-polls.md`).
   process.stderr.write(`[1004 render-count] action bar: commits=${commits}\n`);
   expect(commits).toBe(0);
 });

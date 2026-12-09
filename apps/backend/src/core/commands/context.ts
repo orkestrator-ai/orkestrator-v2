@@ -163,10 +163,10 @@ export type CommandContext = {
 };
 
 /**
- * The contract fields of one call's invoke envelope (`{ command, args,
- * domain?, version?, critical? }`, docs/reports/unified-federation.md §11.2
- * "Must-understand"), as a transport decoded them. Absent for an older client
- * that sends only `command` and `args`, and for in-process calls.
+ * The contract fields of one call's invoke envelope (`{ command, args, domain?,
+ * version?, critical? }`, docs/architecture/version-compatibility.md, "Tolerant
+ * reader and critical fields"), as a transport decoded them. Absent for an
+ * older client that sends only `command` and `args`, and for in-process calls.
  *
  * `signal` is not an envelope field: it is the call's own cancellation, set by
  * the gateway when the client that sent the call goes away and by in-process

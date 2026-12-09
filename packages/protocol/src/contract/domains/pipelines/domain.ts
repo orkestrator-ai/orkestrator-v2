@@ -1,5 +1,5 @@
 /**
- * The `pipelines` contract domain (docs/reports/unified-federation.md §11.2,
+ * The `pipelines` contract domain (docs/architecture/version-compatibility.md,
  * plan item 7007): build pipelines, feature builds and the workflow result
  * transport's operational commands. Version 2 since
  * `import_legacy_build_pipelines` (called by e2e seeding, and by renderers

@@ -286,7 +286,7 @@ export interface BackendHello {
   nodeMode?: "standalone" | "command" | "leaf";
   /**
    * The contract domains this backend accepts, each as the version range
-   * `{ min, max }` (docs/reports/unified-federation.md §11.2 "Negotiation",
+   * `{ min, max }` (docs/architecture/version-compatibility.md, "Hello `domains`",
    * plan item 1004). A top-level field, never part of `capabilities`, and the
    * schema version stays 1: older parsers rebuild the hello field by field, so
    * they drop it unseen. Absent from a pre-contract backend (every release

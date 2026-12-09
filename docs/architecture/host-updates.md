@@ -350,7 +350,8 @@ backend, for the banner.
 
 ### Keeping the fleet current
 
-Plan item 5006 ([unified federation §11.6](../reports/unified-federation.md#116-operational-mitigation-keep-the-fleet-current)):
+Plan item 5006 (unified federation design §11.6,
+`git show 57152c1e1:docs/reports/unified-federation.md`):
 
 - **Version skew in the sidebar.** A machine header shows the machine's
   version when it differs from the command node's, with the contract domains

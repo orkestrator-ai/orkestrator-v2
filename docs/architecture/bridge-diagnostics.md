@@ -173,8 +173,8 @@ ten-second deadline; a hung request is not duplicated. Failure shows a reload
 screen before any Docker checks or project loading, so an unavailable desktop
 connection cannot appear as a Docker outage or an empty project list.
 
-The first window opens while the Local backend starts (efficiency plan item
-[3005](../../plans/efficiency/3005-window-during-backend-start.md)). Its first
+The first window opens while the Local backend starts (efficiency item
+3005). Its first
 document is loaded with an `orkestrator-startup=pending` query
 (`apps/desktop/electron/startup-connection-gate.ts`), so its log shows
 `checking` with no `ready`: main answers that document's connection-list

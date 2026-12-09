@@ -218,7 +218,7 @@ supported peer already has the newer behaviour.
 | Container bridges holding a plain token: a bridge an older backend started, or any bridge on an image without `bridge-credential`, keeps its token in a `node`-readable `/tmp` file and in its environment, and its token may have no `okb_` prefix. The same goes for OpenCode's server password, which has its own file there. `BRIDGE_TOKEN_PATTERN` accepts both forms, `readContainerBridgeToken` falls back to the `/tmp` file, and each bridge still takes `<TOKEN_ENV>` from an older backend | `containers/bridge-credential.ts`, `local-server-runtime.ts`, `loadBridgeCredential` (`bridge-credential.ts`) | `bridge-credential.token-file` (counts reads that found a token in `/tmp`) | Running bridges from before the verifier (2026-11-04), and images that predate it, whose containers keep the agent-readable token until rebuilt | The floor is at or above the first Stable release with `bridge-credential=1`, no supported backend starts a bridge with a plain token, and the counter is quiet. The `bridge-credential` image check stays for older images, as unmigrated state | To-do 3930 (deleted 2026-11-06) |
 | Claude and Codex bridges that send no `errorCode`: a failed turn's usage limit is recognised from its error text, as it always was | `turnOutcomeFailureKind` (`agent-usage-limits.ts`), `usageLimitFailure` (`@orkestrator/protocol/agent-usage-limits`) | `usage-limit.text-classified` (counts Claude and Codex outcomes recorded as a usage limit from text alone) | Bridges before the structured signal (2026-11-05), typically a container that predates the backend upgrade, and Claude refusals that arrive without a rejected `rate_limit_event` | The text classifier itself is permanent: Grok, OpenCode, Pi and Cursor have no signal, and outcomes recorded before the field carry none. Once the floor is at or above the first Stable release with the signal, a counter still rising shows a refusal path the code misses, which needs its own signal rather than retiring anything | [agent-accounts.md](agent-accounts.md#usage-limit-signal) |
 | Backends that record a startup failure on the workspace, and records such a backend stored: the panel keeps its workspace-level banner, whose Retry runs `ensure_project_coordinator`, and holds sending in every pane, for `lifecycleState: "error"` and `lastStartupError`. A new backend writes neither, and still recovers a stored `error` on `ensure` | The `lifecycleState === "error"` banner (`CoordinatorPanel.tsx`), `sendingHeldReason` (`CoordinatorConversationPane.tsx`), `heldCoordinatorConversation` (`coordinator/runtime.ts`), `ensure` | None (renderer side) | Backends before the field (C6, 2026-11-05). A downgrade ignores `startupError`, which is additive, so that backend simply tries the conversation again; a later upgrade shows the old error until the next start or Retry clears it | The floor is at or above the first Stable release with `retry_coordinator_conversation`. The `ensure` recovery of a stored `error` stays while a data directory can hold one | [coordinator.md](coordinator.md#when-a-conversation-fails-to-start) |
-| Backends whose `transcript_media_open_stream` requires an `environmentId`: a detached transcript's host media, sent with none, is refused with `invalid_input`, and the renderer reads the bounded base64 copy instead | `mediaStreamFailure` (`media-presentation.ts`) treating `invalid_input` as fallback, used by `FilePreview.tsx` | None (renderer side) | Backends before readable-roots streams (batch E-0580, 2026-11-05). Mechanical since 2026-11-07 ([7004](../../plans/unified/7004-domain-previews-annotations-artifacts-design.md)): every backend that advertises `transcripts` accepts the stream without an `environmentId`, so only a node on the client's version-0 adapter refused it; that adapter was deleted with the one-time floor (2026-11-26), so no supported node refuses it any more and the fallback can go | The floor is at or above the first Stable release with readable-roots streams | [5800](../todo/cross-cutting/5800-file-read-streaming-leftovers.md) |
+| Backends whose `transcript_media_open_stream` requires an `environmentId`: a detached transcript's host media, sent with none, is refused with `invalid_input`, and the renderer reads the bounded base64 copy instead | `mediaStreamFailure` (`media-presentation.ts`) treating `invalid_input` as fallback, used by `FilePreview.tsx` | None (renderer side) | Backends before readable-roots streams (batch E-0580, 2026-11-05). Mechanical since 2026-11-07 (plan item 7004): every backend that advertises `transcripts` accepts the stream without an `environmentId`, so only a node on the client's version-0 adapter refused it; that adapter was deleted with the one-time floor (2026-11-26), so no supported node refuses it any more and the fallback can go | The floor is at or above the first Stable release with readable-roots streams | [5800](../todo/cross-cutting/5800-file-read-streaming-leftovers.md) |
 | Backends without `set_terminal_stream_events` announce no `gateway.terminal-stream` id on a terminal-only stream, so the renderer (and Electron main, for a leaf's terminals) changes its shared terminal stream's filter by reopening the stream, and every terminal on it re-reads its snapshot. A refused or failed in-place change takes the same path | `refreshSharedTerminalConnection` and `updateSharedTerminalFilterInPlace` (`apps/web/src/lib/native/node-transport.ts`); for a desktop window's leaf terminals, `applyStream` and `updateStreamInPlace` in Electron main's `TerminalOutputRouter` (`apps/desktop/electron/terminal-output-router.ts`, efficiency item 2011) | None (renderer and Electron main) | Backends before the command (efficiency item 2008, 2026-12-06) | The floor is at or above the first Stable release with `set_terminal_stream_events`; the reopen path then stays only for failures | [remote-gateway.md](remote-gateway.md#event-stream-reconnects) |
 | Peers at version 3 of `pull-requests` keep their existing commands. Version 4 adds critical fields for PR identity and destination checks on merge and auto-merge. Older contract peers refuse the guarded calls, and a call made before the node's `domains` are known (no envelope) refuses them before sending. | `packages/protocol/src/contract/domains/pull-requests/client.ts` | `domain-adapter.renderer.pull-requests.v3` | Backends advertising `pull-requests` at version 3 | The floor is at or above the first Stable release advertising `pull-requests` version 4 | The one-time floor's forward policy ([One-time floor, 2026-11-26](#one-time-floor-2026-11-26)) |
 | Peers at version 3 of `native-sessions`: version 4 removed `get_native_agent_projection_update`, the `projectionSyncVersions` capability and the view's `historyPaging` flag (Retired, 2026-11-16). The current client keeps a version-3 adapter for the remaining commands, and backends accept `min: 1`. This does not preserve paging for older renderers: v2.39.x renderers through v2.39.1-beta require `historyPaging: "direct"` to adopt `historyCursor`, so against a version-4 backend they cannot load earlier history or reconcile held history. Upgrade renderers and backends together | The `3:` adapter of the `native-sessions` client (`packages/protocol/src/contract/domains/native-sessions/client.ts`) | `domain-adapter.renderer.native-sessions.v3` (renderer calls through that adapter) | Renderers and backends that advertise `native-sessions` at version 3 (v2.39.0-beta to the first release with version 4) | The floor is at or above the first Stable release that advertises `native-sessions` at version 4 (the contract CI job then reports the adapter due) | The one-time floor's forward policy ([One-time floor, 2026-11-26](#one-time-floor-2026-11-26)) |
@@ -284,7 +284,7 @@ the window includes a release that needs them:
 | Design receipts with no intent digest matched on kind, preconditions, gesture and client ids (`settledMatches`, `core/design/records.ts`) | 2026-10-24 | Digests shipped in v2.21.0. A receipt without one now never matches: the retry is refused with `reusedCorrelation`, runs nothing, and `operation_status` still answers. |
 | `export_build_pipeline_for_downgrade` (one pipeline in the pre-split inline schema) | 2026-10-24 | The split (#875) is in v2.21.0, so every release in the window reads the current format; the export only served unpublished builds. |
 | Prompt-queue claim commands (`claim_prompt_queue_head`, `acknowledge_prompt_queue_claim`, `reject_prompt_queue_claim`, `requeue_prompt_queue_message`) and their renderer wrappers | 2026-10-24 | No client has called them since at least 2026-08-01; the backend drainer dispatches through storage. |
-| Looped Review commands (`start_looped_review`, `pause_looped_review`, `resume_looped_review`, `retry_looped_review`, `cancel_looped_review`, `get_looped_review_workflow`, `list_looped_review_workflows`, `save_looped_review_workflow`, `delete_looped_review_workflow`, `generate_looped_review_package`, `verify_looped_review_package`, `get_looped_review_provider_session`, `claim_looped_review_controller`, `release_looped_review_controller`, `validate_looped_review_controller`) and the coordinator's (`start_coordinator_looped_review`, `get_coordinator_looped_review`, `cancel_coordinator_looped_review`) | 2026-10-29 | The feature was removed (#1417, first in v2.34.4-beta), not replaced, so no path was kept: a renderer from v2.21.0 to v2.34.3-beta that calls one gets `unknown-command`. Recorded on 2026-11-07 for the contract CI job ([1008](../../plans/unified/1008-contract-ci-job.md)). |
+| Looped Review commands (`start_looped_review`, `pause_looped_review`, `resume_looped_review`, `retry_looped_review`, `cancel_looped_review`, `get_looped_review_workflow`, `list_looped_review_workflows`, `save_looped_review_workflow`, `delete_looped_review_workflow`, `generate_looped_review_package`, `verify_looped_review_package`, `get_looped_review_provider_session`, `claim_looped_review_controller`, `release_looped_review_controller`, `validate_looped_review_controller`) and the coordinator's (`start_coordinator_looped_review`, `get_coordinator_looped_review`, `cancel_coordinator_looped_review`) | 2026-10-29 | The feature was removed (#1417, first in v2.34.4-beta), not replaced, so no path was kept: a renderer from v2.21.0 to v2.34.3-beta that calls one gets `unknown-command`. Recorded on 2026-11-07 for the contract CI job (plan item 1008). |
 | Legacy `DELETE` close for bridges before `POST /session/:id/close` (`LEGACY_DELETE_RETAINS_HISTORY`, `bridge-close.legacy-delete`) | 2026-10-31 | All five bridges in every published release from v2.21.0 serve the route and answer an unknown session in band, so only an unpublished source build reaches it. That build now gets the restart notice instead. |
 | Renderer v1 design fallback for backends without `design_capabilities`: `design_changes` and `get_canvas_state` snapshots, `design_action` edits, `design_status` readiness, the `list_canvases` library and the `legacy` canvas mode (`design-controller.ts`, `design-launch.ts`, `DesignLibrary.tsx`) | 2026-11-06 | `design_capabilities` shipped in #844 (2026-09-25) and is in every release from v2.21.0, the floor, so only an unpublished source build reached it. That build now gets a typed "too old for the design canvas" failure. `design_action` stays on the backend for MCP, canvas lifecycle and listing. |
 | Renderer session reads for backends without projection sync v1 and progressive views v1 (`useNativeAgentSession.ts`): the full-projection read (`getNativeAgentProjection` in `refresh`, and "Load earlier messages" widening its `messageLimit`) for a backend that answered `get_native_agent_sync_capabilities` with `unknown-command` or no sync version, and the joined sync-v1 poll (`getNativeAgentProjectionUpdate` snapshots and deltas) for one with sync v1 but no progressive views | 2026-11-10 | Every release from v2.21.0, the floor, advertises `projectionSyncVersions: [1]` and `progressiveViewVersions: [1]`, so only an unpublished source build reached either. That build now gets `NativeAgentSyncUnsupportedError` ("…Update it.", `native-agent-sync-capabilities.ts`) on the pane's connection-error surface, re-asked every 30 s. `get_native_agent_projection` stays for its direct readers (`RequestInteractions.tsx`, `AgentInfoPopover.tsx`), and the joined sync-v1 snapshot stayed for minting a history cursor until joined history paging and then `get_native_agent_projection_update` itself were retired (the two 2026-11-16 rows below). |
@@ -439,21 +439,23 @@ new backend, saving raised detail supplies the expiry and enables the controls.
 Backend commands are moving from string-registered handlers
 (`register("name", handler)`, `(args: JsonRecord, context) => unknown`) to
 typed definitions grouped by **domain**, each domain with its own version
-([unified federation §11](../reports/unified-federation.md#11-versioned-interfaces),
-plan items 1001 to 1011 in `plans/unified/`). The contract code is in
+(the retired unified federation design, §11, and its plan items 1001 to 1011:
+`git show 57152c1e1:docs/reports/unified-federation.md` and
+`git show 57152c1e1:plans/unified/0000-index.md`). The contract code is in
 `packages/protocol/src/contract/` (one subpath per module,
 `@orkestrator/protocol/contract/<module>`, plus `@orkestrator/protocol/contract`
 for all of them); the backend side is
 `apps/backend/src/core/commands/registry-contracts.ts`. The schemas are Effect
-Schema (`effect/Schema`, `effect` 4.1.2,
-[Decision 13.8](../reports/unified-federation.md#138-schema-library)).
+Schema (`effect/Schema`, `effect` 4.1.2, the design report's Decision 13.8,
+chosen by plan item 1001's bundle measurement: Effect Schema with its runtime
+added 28.5 KB gzip to the startup JS, inside a 50 KB budget).
 
 **Every new command uses `defineCommand`.** The number of string-registered
 (untyped) commands per domain may only fall; `mise run contract:check` fails
 when it rises (see [The manifest, the ratchet and CI](#the-manifest-the-ratchet-and-ci)).
 Since 2026-11-07 that number is zero in every domain (`untyped-baseline.json`
 total 0, `contract-domain-map.ts` empty;
-[7009](../../plans/unified/7009-domain-coordinator-servers-system.md) defined
+plan item 7009 defined
 the last five).
 
 ### Domains and versions
@@ -602,7 +604,7 @@ digest:
   handlers return them.
 - A result's model records (an annotation, a preview service, a design
   snapshot) are described in part until the models converge on protocol
-  schemas ([7010](../../plans/unified/7010-converge-models.md)): a plain
+  schemas (plan item 7010): a plain
   `Schema.Struct` would drop every key it does not declare when a client
   decodes the result. `modelRecord<T>()({ ...fields })`
   (`contract/model-schema.ts`) validates the declared fields (ids,
@@ -698,7 +700,7 @@ while unknown and for a pre-contract node; a domain client then calls
 unnegotiated, [Client adapters](#client-adapters)) and `client.capabilities`
 (the hello's capability names, which the remaining legacy adapters may gate
 on)
-([2011](../../plans/unified/2011-scope-domain-negotiation.md),
+(plan item 2011,
 `apps/web/src/lib/node-scope/negotiation.ts`):
 
 - **Where it is read.** The browser and iOS client reads
@@ -903,7 +905,7 @@ export const nodeMailClient = domainClient(nodeMail, {
   `LEGACY_CAPABILITY_COMMANDS` once per generation (`null` when the node
   predates it). Node scopes expose it as `scope.domain(def)`, memoised per
   scope over the scope's client ([Hello `domains`](#hello-domains)).
-- **Pilot domains** ([1010](../../plans/unified/1010-pilot-node-mail-and-ticket-sync.md)):
+- **Pilot domains** (plan item 1010):
   `node-mail`, `node-files` and `ticket-sync`, all at version 1 (min 1),
   are the first defined domains and the first clients, called backend to
   backend by the command node (`nodes/node-domain-clients.ts`: one client per
@@ -923,14 +925,14 @@ export const nodeMailClient = domainClient(nodeMail, {
   (`prepare_node_mail_attachments`, `place_node_mail_attachments` and
   `send_coordinator_command_node_mail` in `node-mail`, `coordinator_node_ticket`
   in `ticket-sync`) were defined on 2026-11-07
-  ([7009](../../plans/unified/7009-domain-coordinator-servers-system.md)):
+  (plan item 7009):
   every key their handlers read is `optionalKey(Unknown)`, so their own
   checks still give the error text; `requestId`, `attachments` and
   `replyToMessageId` on `send_coordinator_command_node_mail` are critical. A
   command node asks a leaf which images it still needs through the client's
   `prepareAttachments`; the other three are called in process by name.
 - **`public-api`**
-  ([7009](../../plans/unified/7009-domain-coordinator-servers-system.md)):
+  (plan item 7009):
   `public_action` is defined at version 1 (min 1), `admin`, with every
   wrapper key `optionalKey(Unknown)`, so a malformed wrapper is still
   answered with the dispatcher's own envelope; `node` and `relayedAuthority`
@@ -940,7 +942,7 @@ export const nodeMailClient = domainClient(nodeMail, {
   (schema version, `actionVersion`, `capabilities`; [public-cli.md](public-cli.md)),
   so the domain has no client: the CLI, Control MCP, scheduled jobs and a
   command node routing to a leaf call it by name.
-- **`native-sessions`** ([7001](../../plans/unified/7001-domain-native-sessions.md)):
+- **`native-sessions`** (plan item 7001):
   all 87 commands (native agent sessions, terminal sessions and buffers, pane
   layouts, prompt queues, drafts, handoffs and the tab's host actions) are
   defined at version 1 (min 1). Model records are open records (`openRecord`,
@@ -961,7 +963,7 @@ export const nodeMailClient = domainClient(nodeMail, {
   Older adapters fall back to row details because an unqualified tool call ID
   can be reused in another row. Regular sends use each peer's negotiated version.
 - **Terminals, files and Claude tmux**
-  ([7002](../../plans/unified/7002-domain-terminals-files-tmux.md)):
+  (plan item 7002):
   `terminals` (26 commands, the composer's `!` user commands included),
   `files` (30) and `claude-tmux` (28), all at version 1 (min 1), called by
   the renderer through `apps/web/src/lib/node-scope/domains/` over the
@@ -975,7 +977,7 @@ export const nodeMailClient = domainClient(nodeMail, {
   expected prompt on `claude_tmux_answer_selection_prompt`. The terminal
   WebSocket protocol is separate and unchanged.
 - **Environments and Docker**
-  ([7003](../../plans/unified/7003-domain-environments-docker.md)):
+  (plan item 7003):
   `environments` (63 commands: environments, their container lifecycle,
   setup and its approval, recovery copies, resources, network policy,
   portable inputs, logs, extensions and tab teardown) and `docker` (29), both
@@ -1018,7 +1020,7 @@ export const nodeMailClient = domainClient(nodeMail, {
   `beforeDecode(run)` wrapper: it sees the raw arguments, and the version
   check still runs first.
 - **Coordinator, agent servers, system and nodes**
-  ([7009](../../plans/unified/7009-domain-coordinator-servers-system.md)):
+  (plan item 7009):
   `coordinator` (102 commands: project coordinators, their conversations and
   worker surfaces, delegation and the controller-facing commands a command
   node's coordinator runs on its nodes, Control MCP settings and credentials,
@@ -1049,7 +1051,7 @@ export const nodeMailClient = domainClient(nodeMail, {
   `nodesApiOver(invoke)` and always calls unnegotiated. The commands retired
   with counters went with the one-time floor (see Retired).
 - **Previews, web annotations, transcript artifacts and design**
-  ([7004](../../plans/unified/7004-domain-previews-annotations-artifacts-design.md)):
+  (plan item 7004):
   `previews` (17 commands), `web-annotations` (37), `design` (35) and the
   artifact and media part of `transcripts` (16) are defined at version 1
   (min 1). The web annotation Zod schema map and the design handlers' Zod
@@ -1075,7 +1077,7 @@ export const nodeMailClient = domainClient(nodeMail, {
   `lib/node-scope/domains/{previews,transcripts}.ts`,
   `lib/web-annotations/client.ts` and `lib/design-client.ts`.
 - **Projects and config**
-  ([7005](../../plans/unified/7005-domain-projects-config.md)): `projects`
+  (plan item 7005): `projects`
   (26 commands: the project list and its arrangement, adding, creating and
   removing projects, the GitHub clone browser, the host folder picker and
   icons, project copies between machines, the AGENTS.md proposals) and
@@ -1106,7 +1108,7 @@ export const nodeMailClient = domainClient(nodeMail, {
   write is refused whether or not it would change anything; the config-echo
   answer that served older realms was retired on 2026-12-03 (Retired).
 - **Git, GitHub, pull requests and changes**
-  ([7006](../../plans/unified/7006-domain-git-pull-requests.md)): `git` (22
+  (plan item 7006): `git` (22
   commands: the changes ledger, diff-stat snapshots, the Files panel's git
   status, the "Compare against" diff base and the build pipeline's worktree
   probes) and `pull-requests` (39: GitHub issues, the pull request viewer,
@@ -1145,7 +1147,7 @@ export const nodeMailClient = domainClient(nodeMail, {
   (`knownGeneration`/`knownRevision`, `knownDigest`) keep answering the
   legacy bare shapes, which the result schemas include.
 - **Kanban, agent mail, accounts and MCP**
-  ([7008](../../plans/unified/7008-domain-kanban-mail-accounts-mcp.md)):
+  (plan item 7008):
   `kanban` (33 commands: tickets with their comments, images, labels and
   criterion checks, the project's label catalogue, the merged-PR closure,
   project notes, feature plans and the planning exchange, the Linear
@@ -1184,7 +1186,7 @@ export const nodeMailClient = domainClient(nodeMail, {
   feature-plan build fallback, the MCP bridge report and the usage-limit
   text rows are renderer or bridge paths and are unaffected.
 - **Build pipelines, graphs and Multi Review**
-  ([7007](../../plans/unified/7007-domain-pipelines-graphs-multi-review.md)):
+  (plan item 7007):
   `pipelines` (40 commands: build launches, controls, reads, the unread
   badge and the workflow result metrics and rollout read), `graphs` (38: the
   template library, sharing, describe jobs, launches, runs and mock runs) and
@@ -1240,7 +1242,7 @@ export const nodeMailClient = domainClient(nodeMail, {
   pairs as `domain-adapter.renderer.<domain>.v<version>`. Read them with
   `get_compatibility_path_usage` like any other path.
 - **Retirement** (plan item
-  [7013](../../plans/unified/7013-retire-legacy-adapters.md)): the adapter for
+  7013): the adapter for
   version *v* is deleted when the support floor passes (is at or above) the
   first Stable release that advertises the domain at *v + 1* or higher, the
   register's usual rule: 60 days after that release, or a later Stable
@@ -1302,7 +1304,7 @@ export const nodeMailClient = domainClient(nodeMail, {
   writes) and the ratchet, and every failure names this section. CI runs
   `contract:check` and `contract:ci` in `ci.yml`'s Lint job.
 - **Release snapshots** (plan item
-  [1007](../../plans/unified/1007-release-snapshots-and-backfill.md),
+  1007,
   `scripts/contract-snapshots.ts`): `release:version` writes
   `packages/protocol/contracts/releases/<version>.json` from the committed
   manifest (after checking it is current). A release file references one
@@ -1320,7 +1322,7 @@ export const nodeMailClient = domainClient(nodeMail, {
   v2.26.1-alpha), domains from the current tree, and names the current tree
   no longer has in an `unmapped` blob. `--check` verifies without writing.
 - **Contract CI job** (plan item
-  [1008](../../plans/unified/1008-contract-ci-job.md), `scripts/contract-ci.ts`,
+  1008, `scripts/contract-ci.ts`,
   `mise run contract:ci`, every PR). It computes the
   [support floor](#the-support-window) from `releases/index.json` and today's
   date (`--now <date>` to try another day): the newest `stable` entry whose
@@ -1406,7 +1408,7 @@ export const nodeMailClient = domainClient(nodeMail, {
   with the manifest.
 
   **Stage 2** (`CONTRACT_CI_STAGE_2` in the script, on since plan item
-  [7001](../../plans/unified/7001-domain-native-sessions.md), the first
+  7001, the first
   non-pilot domain, 2026-11-07; `--stage2` still forces it). For each defined command of an in-window release whose domain
   has not been bumped since, it fails when the current schema requires a
   field the older one did not (through `properties`, `items` and `$ref`;
@@ -1420,7 +1422,7 @@ export const nodeMailClient = domainClient(nodeMail, {
   refused the non-finite string spellings advertised for those two fields.
   Other digests are sampled with their original number and string branches.
 - **Mixed-version qualification** (plan item
-  [1012](../../plans/unified/1012-mixed-version-qualification.md)) ran this
+  1012) ran this
   checkout against a published release in both node topologies, weekly. It
   was retired on 2026-11-14 by the legacy-retirement decision (to-do 8108,
   retired): the workflow, the runners and the per-domain scenario modules are

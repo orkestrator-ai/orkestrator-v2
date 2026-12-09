@@ -1,8 +1,8 @@
 /**
- * Release contract snapshots (plan item 1007, docs/reports/unified-federation.md
- * §11.3 step 2): what each published release's command surface was, so the
- * contract CI job (plan item 1008) has something to compare the current tree
- * against.
+ * Release contract snapshots (plan item 1007,
+ * docs/architecture/version-compatibility.md, "The manifest, the ratchet and
+ * CI"): what each published release's command surface was, so the contract CI
+ * job (plan item 1008) has something to compare the current tree against.
  *
  * Layout under `packages/protocol/contracts/`:
  *

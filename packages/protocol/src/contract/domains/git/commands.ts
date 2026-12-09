@@ -1,6 +1,6 @@
 /**
- * Every `git` command (plan item 7006; docs/reports/unified-federation.md
- * §11.2, Appendix E "Git, GitHub, PR, changes"): the changes ledger
+ * Every `git` command (plan item 7006;
+ * docs/architecture/version-compatibility.md): the changes ledger
  * (`commands-changes.ts`) and an environment's worktree: diff stats, git
  * status, diff bases and the pipeline's probes (`commands-worktree.ts`).
  *

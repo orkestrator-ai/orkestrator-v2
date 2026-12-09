@@ -11,8 +11,8 @@
  * directory, never the host's `~/.pi`), creates a local environment and sends
  * `--turns` prompts. Each answer is `--chars` characters of a fixed slice of a
  * repository document, chosen by the turn's marker, so the same seed always
- * writes the same conversation. The session identity and leaf backend ID go to
- * `output/efficiency/relay-transcript-session-<leaf>.json`.
+ * writes the same conversation. The seed metadata, including the sample
+ * SHA-256, goes to `output/efficiency/relay-transcript-session-<leaf>.json`.
  *
  * `measure` attaches the leaf to the command node (as `relay-bytes.ts` does)
  * and reads that session's transcript the way a tab does on open
@@ -20,7 +20,9 @@
  * directly from the leaf with `identity`, and through the command node's relay
  * with `gzip, br` and with `identity`. It reports each read's wire bytes and
  * coding and SHA-256 digests. The three reads must yield the same stable
- * snapshot. No prompt, row content, token or path is printed.
+ * snapshot. Compare seeded workloads using the recorded sample SHA-256
+ * and the same turn and reply-size settings. Older seeds lack the digest,
+ * and seeds made from the retired report used different bytes.
  *
  *   bun scripts/efficiency/relay-transcript-bytes.ts seed --leaf r2009t-leaf
  *   bun scripts/efficiency/relay-transcript-bytes.ts measure \
@@ -44,6 +46,7 @@ import {
   invoke,
   profileStatus,
   request,
+  readRelaySample,
   token,
   waitForConnectedLeaf,
   type Raw,
@@ -55,7 +58,6 @@ const PROVIDER = "relay-transcript-loopback";
 const MODEL = "loop-1";
 const TAB = "relay-transcript";
 const MARKER = /\bRTX(\d+)\b/g;
-const SOURCE_DOCUMENT = "docs/reports/2026-12-05-efficiency.md";
 const STREAM_CHUNK_CHARS = 512;
 
 type Session = {
@@ -64,6 +66,7 @@ type Session = {
   logicalSessionKey: string;
   agent: "pi";
   turns: number;
+  sampleSha256?: string;
 };
 
 function sessionPath(directory: string, leaf: string): string {
@@ -98,7 +101,9 @@ export function readSession(directory: string, leaf: string): Session {
     session.agent !== "pi" ||
     typeof session.turns !== "number" ||
     !Number.isSafeInteger(session.turns) ||
-    session.turns < 1
+    session.turns < 1 ||
+    (session.sampleSha256 !== undefined &&
+      (typeof session.sampleSha256 !== "string" || !/^[a-f0-9]{64}$/.test(session.sampleSha256)))
   ) {
     throw new Error(`Invalid transcript seed for ${leaf}. Seed this profile again.`);
   }
@@ -323,8 +328,8 @@ async function seed(): Promise<void> {
   const call = <T>(command: string, args: Record<string, unknown> = {}) =>
     invoke<T>(leafBase, leafToken, command, args);
 
-  const source = readFileSync(path.join(repositoryRoot, SOURCE_DOCUMENT), "utf8");
-  const model = await startScriptedModel(source, chars);
+  const { bytes, sampleSha256 } = readRelaySample();
+  const model = await startScriptedModel(bytes.toString("utf8"), chars);
   try {
     pointPiAt(leafStatus.dataDir, model.origin);
     const projects = await call<Array<{ id: string; localPath?: string | null }>>("get_projects");
@@ -364,8 +369,8 @@ async function seed(): Promise<void> {
         await sleep(1_000);
       }
     }
-    saveSession(outputDirectory, leaf, { ...identity, leafBackendId, turns });
-    console.log(JSON.stringify({ seeded: { turns, charsPerReply: chars } }, null, 2));
+    saveSession(outputDirectory, leaf, { ...identity, leafBackendId, turns, sampleSha256 });
+    console.log(JSON.stringify({ seeded: { turns, charsPerReply: chars, sampleSha256 } }, null, 2));
   } finally {
     model.stop();
   }
@@ -487,6 +492,7 @@ async function measure(): Promise<void> {
         label,
         measuredAt: new Date().toISOString(),
         turns: session.turns,
+        sampleSha256: session.sampleSha256 ?? null,
         ...summaries,
         decodedMatch: true,
       },

@@ -9,8 +9,8 @@ import {
 } from "./node-workspaces.js";
 
 /**
- * Per-(window, node) scopes owned by main (`docs/reports/unified-federation.md`
- * §6.3 A, decision 13.5 A).
+ * Per-(window, node) scopes owned by main (`docs/architecture/federation.md`,
+ * "Node scopes: one scope per node in the window's tree").
  *
  * A window can reach any node its command node knows without moving the
  * window itself: main opens a node scope `${windowScope}:node:${nodeId}` on

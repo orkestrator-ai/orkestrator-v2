@@ -79,7 +79,7 @@ test("setup approval: the fan-out stays on the command node, each node's record 
   expect(grantAdmits("approve_setup_commands_on_nodes")).toBe(false);
   expect(isNodeRoutingExcludedCommand("approve_project_setup_commands")).toBe(false);
   expect(grantAdmits("approve_project_setup_commands")).toBe(false);
-  // The user approving in a leaf's realm acts on that leaf through their grant.
+  // The user approving in a leaf's workspace acts on that leaf through their grant.
   expect(grantAdmits("approve_environment_setup")).toBe(true);
 });
 

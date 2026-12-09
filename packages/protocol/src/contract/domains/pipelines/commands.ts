@@ -1,6 +1,6 @@
 /**
- * Every `pipelines` command (plan item 7007; docs/reports/unified-federation.md
- * §11.2, Appendix E): build pipeline launches, controls and reads
+ * Every `pipelines` command (plan item 7007;
+ * docs/architecture/version-compatibility.md): build pipeline launches, controls and reads
  * (`apps/backend/src/core/commands/registry-build.ts`) and the workflow result transport's
  * operational surface (`apps/backend/src/core/commands/registry-workflow-results.ts`).
  *

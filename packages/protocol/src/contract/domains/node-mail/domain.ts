@@ -1,5 +1,5 @@
 /**
- * The `node-mail` contract domain (docs/reports/unified-federation.md §11.2).
+ * The `node-mail` contract domain (docs/architecture/version-compatibility.md).
  * Version 1 until a change an older peer cannot handle silently; its
  * commands (Phase 7) and events (`./events.ts`) share it.
  *

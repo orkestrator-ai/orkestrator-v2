@@ -1,8 +1,9 @@
 /**
  * The canonical JSON Schema form of a contract schema, which the contract
- * manifest digests (plan items 1001 and 1006, docs/reports/unified-federation.md
- * §11.3). The manifest generator, release snapshots and the contract CI job
- * must all digest the same text, so the form lives here.
+ * manifest digests (plan items 1001 and 1006,
+ * docs/architecture/version-compatibility.md, "The manifest, the ratchet and
+ * CI"). The manifest generator, release snapshots and the contract CI job must
+ * all digest the same text, so the form lives here.
  *
  * Browser-safe: no Node or Bun imports (hashing is the caller's).
  */

@@ -177,7 +177,7 @@ preview attachments (flake 0622). So every listener is installed through
   credential.
 
 The first window is created while the Local backend starts (efficiency plan
-item [3005](../../plans/efficiency/3005-window-during-backend-start.md)). Its
+item 3005). Its
 permission policy and file boundary are installed before its first document
 loads, like every window's; its gateway credential hooks, previews and
 artifact host are installed when main binds it to its connection, before it

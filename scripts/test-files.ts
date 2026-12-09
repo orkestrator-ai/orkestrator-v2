@@ -3,7 +3,7 @@
  * any of them runs no tests.
  *
  * Usage:
- *   mise run test:files -- <test file or directory>... [--allow-skipped] [-- <bun test flags>]
+ *   mise run test:files -- [--parallel=N] <test file or directory>... [--allow-skipped] [-- <bun test flags>]
  *
  * A focused `bun test <path>` from the repository root is easy to get wrong in
  * this repository, and Bun's answer when it goes wrong is quiet:
@@ -54,6 +54,7 @@ const PACKAGE_TEST_SCRIPTS = ["test:workspace", "test:bridge"] as const;
 const PACKAGE_PARENTS = ["apps", "packages", "bridges"] as const;
 /** Bun workers per suite; focused runs are small. */
 const MAX_FOCUSED_WORKERS = 4;
+const PARALLEL_FLAG = /^--parallel=[1-9]\d*$/;
 
 export const ALLOW_SKIPPED_FLAG = "--allow-skipped";
 
@@ -397,7 +398,9 @@ export function planFocusedRuns(
         // A `./` prefix makes Bun treat each argument as a path, never a name filter.
         ...owned.map((file) => `./${ownerRelative(file, owner)}`),
         ...flags,
-        `--parallel=${Math.min(MAX_FOCUSED_WORKERS, owned.length)}`,
+        ...(extraFlags.some((flag) => PARALLEL_FLAG.test(flag))
+          ? []
+          : [`--parallel=${Math.min(MAX_FOCUSED_WORKERS, owned.length)}`]),
         ...extraFlags,
       ],
     };
@@ -414,10 +417,12 @@ export function parseArguments(argv: readonly string[]): ParsedArguments {
   const separator = argv.indexOf("--");
   const own = separator === -1 ? argv : argv.slice(0, separator);
   const bunFlags = separator === -1 ? [] : argv.slice(separator + 1);
+  const [first, ...rest] = own;
+  const parallel = first && PARALLEL_FLAG.test(first) ? first : undefined;
   return {
-    inputs: own.filter((argument) => argument !== ALLOW_SKIPPED_FLAG),
+    inputs: (parallel ? rest : own).filter((argument) => argument !== ALLOW_SKIPPED_FLAG),
     allowSkipped: own.includes(ALLOW_SKIPPED_FLAG),
-    bunFlags: [...bunFlags],
+    bunFlags: parallel ? [parallel, ...bunFlags] : [...bunFlags],
   };
 }
 
@@ -503,7 +508,8 @@ export const CLI_TEST_OWNER = "packages/cli";
  * `bun run build` in the package. Turbo restores the build from its cache when
  * nothing it bundles changed, as it is right after the aggregate run's
  * workspace group built it; a package build rebuilt the CLI and the backend
- * inside it every time (V-8 of docs/reports/2026-12-05-efficiency.md).
+ * inside it every time (V-8 of the 2026-12-05 efficiency report,
+ * `git show 57152c1e1:docs/reports/2026-12-05-efficiency.md`).
  */
 export const CLI_BUILD_ARGS = [
   "x",
@@ -566,7 +572,7 @@ export async function runFocusedTests(
   const { log } = dependencies;
   if (inputs.length === 0) {
     log(
-      "Usage: mise run test:files -- <test file or directory>... [--allow-skipped] [-- <bun test flags>]",
+      "Usage: mise run test:files -- [--parallel=N] <test file or directory>... [--allow-skipped] [-- <bun test flags>]",
     );
     return 2;
   }

@@ -41,7 +41,6 @@ Code loads them automatically when it reads a file there, other agents may not.
 | Lint findings and disable directives | [`docs/development/linting.md`](docs/development/linting.md) |
 | The `/goal` loop (`native-agent/goal*`, `report_goal`) | [`docs/architecture/goals.md`](docs/architecture/goals.md) |
 | Suborks (`native-agent/subork*`, `agent-tools-subork*`, `control-mcp/coordinator-suborks.ts`, `coordinator/subork-actions.ts`, `ask_agents`) | [`docs/architecture/suborks.md`](docs/architecture/suborks.md) |
-| Unified federation plan work items (`plans/unified/`): starting one, updating its status | [`plans/unified/0000-index.md`](plans/unified/0000-index.md#how-to-use-this-board) |
 | To-dos (`docs/todo/`): sorting or classifying them, moving work to the manual-test checklist, changing a file's status, rating or existence | [`docs/README.md`](docs/README.md#todo), then [Sorting to-dos](#sorting-to-dos) below |
 
 ## Show every visual change as an image in the transcript

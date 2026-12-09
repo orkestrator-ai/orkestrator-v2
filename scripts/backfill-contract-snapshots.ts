@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 /**
  * Writes the contract snapshot of every published release that has none
- * (plan item 1007, docs/reports/unified-federation.md §11.3 step 2), and
+ * (plan item 1007, docs/architecture/version-compatibility.md,
+ * "The manifest, the ratchet and CI"), and
  * records each published release's publication time in
  * `packages/protocol/contracts/releases/index.json`.
  *

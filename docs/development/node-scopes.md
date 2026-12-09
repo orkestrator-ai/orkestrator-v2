@@ -1,8 +1,8 @@
 # Node scopes: per-node stores, services and workspaces
 
 The renderer holds one `NodeScope` per backend node it talks to, inside one
-`WindowScope` per window (`apps/web/src/lib/node-scope/`; report
-[§7](../reports/unified-federation.md#7-store-and-service-scoping), decision 13.2 B).
+`WindowScope` per window (`apps/web/src/lib/node-scope/`; unified federation
+design §7 and decision 13.2 B, `git show 57152c1e1:docs/reports/unified-federation.md`).
 A per-node store has one instance per node scope instead of one module
 singleton, so state for one node can never be read for another. How the
 window holds, tiers and budgets those scopes is in

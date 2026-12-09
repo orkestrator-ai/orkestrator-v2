@@ -1115,9 +1115,10 @@ export function planWorkers(cores: number, tier: TestTier = "default"): WorkerPl
   // workspace group is the long pole there, and moving a workspace slot to
   // root made the run slower, not faster: on a 16-core host root fell from
   // 137 s to 44 s but web and backend then ran one after the other and the
-  // workspace group grew from 274 s to 460 s (2026-12-06, plans/efficiency/
-  // 1005-validation-plan-and-tooling.md). Higher base budgets repeatedly
-  // starved subprocess fixtures and produced SIGTERM/SIGSEGV UI-worker crashes.
+  // workspace group grew from 274 s to 460 s (2026-12-06, efficiency item 1005:
+  // `git show 57152c1e1:plans/efficiency/1005-validation-plan-and-tooling.md`).
+  // Higher base budgets repeatedly starved subprocess fixtures and produced
+  // SIGTERM/SIGSEGV UI-worker crashes.
   const root = Math.max(1, budget - 1 - bridges - workspace * workspaceConcurrency);
   const backend = Math.max(
     workspace,

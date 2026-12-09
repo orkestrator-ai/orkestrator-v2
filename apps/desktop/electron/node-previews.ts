@@ -1,8 +1,8 @@
 import { onNodeScopeRelease, type NodeScopeRecord } from "./node-scopes.js";
 
 /**
- * Browser previews of other nodes in a window (`docs/reports/unified-federation.md`
- * §6.3 E).
+ * Browser previews of other nodes in a window (`docs/architecture/federation.md`,
+ * "Node scopes: one scope per node in the window's tree").
  *
  * A window renderer can show a preview tab for any node its command node
  * knows. The first `attach` that names a node creates that node's preview

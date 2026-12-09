@@ -843,9 +843,8 @@ and mounted its workspace (`apps/desktop/electron/launch-timeline.ts`).
 `workspace-mounted` is the renderer's `[DesktopStartup] mounted` marker: the
 workspace's first React commit replacing the startup screen. The static frame
 `index.html` paints (UI-performance item 2002) does not count: the marker
-waits until `#root` holds something other than that frame. Since plan item
-[3005](../../plans/efficiency/3005-window-during-backend-start.md) the first
-window is created alongside `backend-spawned` and paints its connecting
+waits until `#root` holds something other than that frame. Since efficiency
+item 3005 the first window is created alongside `backend-spawned` and paints its connecting
 state (`first-window-shown`) while the backend starts; `first-window-bound`
 marks main binding it to its initialised connection, and `first-window-loaded`
 its workspace document loading. Between
@@ -865,9 +864,27 @@ command line.
 profile repeatedly with host seeding and agent credentials disabled, reads the
 `complete` line from its `electron.log` and writes per-stage medians to `output/launch-timings/`. `cold` resets the
 profile (keeping its toolchains) before each launch. On an installed app the
-same lines are in the desktop's log for the day. Efficiency plan item
-[3001](../../plans/efficiency/3001-launch-path.md) holds the recorded
-baseline.
+same lines are in the desktop's log for the day.
+
+Recorded baselines, all on mini (macOS) with throwaway `dev:test` profiles and
+fake models, medians in ms from process start:
+
+- **Efficiency item 3001** (launch path, 2026-12-06; commit `78b15689f`
+  before, `8ddb2cfdb` after): on a quiet host `first-window-shown` fell from
+  1273 to 1113 warm (1428 cold before). An interleaved A/B under load
+  (load average 5–32) put it at 2574 → 2408 warm and 2573 → 2575 cold, inside
+  the noise; the toolchain step (one pass instead of two) and the partition
+  sweep (0 ms on the path) moved consistently. The weekly full toolchain
+  check left the launch path (186 → 11 ms on a due launch).
+- **Efficiency item 3005** (first window while the backend starts,
+  2026-12-06): interleaved before → after, `first-window-shown` 1359 → 594
+  warm and 1722 → 741 cold; `workspace-mounted` 2707 → 2608 warm and
+  3542 → 3555 cold, because the backend's own start is 80–120 ms slower with
+  the window loading beside it.
+
+The full tables and method are in the retired plan items
+(`git show 57152c1e1:plans/efficiency/3001-launch-path.md` and
+`git show 57152c1e1:plans/efficiency/3005-window-during-backend-start.md`, Notes).
 
 ## Health summary and the clean exit marker
 

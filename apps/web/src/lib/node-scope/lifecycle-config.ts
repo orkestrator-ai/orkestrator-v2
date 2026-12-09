@@ -1,8 +1,9 @@
 /**
  * Per-host defaults of the node-scope lifecycle (report §8.2, plan item 4002).
  *
- * Every number here is a placeholder: wave 0 (plan item 0004,
- * `docs/reports/unified-federation-measurements.md`) measured the cost of the
+ * Every number here is a placeholder: wave 0 (plan item 0004; the figures are
+ * summarised in `docs/architecture/federation.md`, "Measured costs") measured
+ * the cost of the
  * separate per-node workspace documents of earlier releases (a desktop view
  * 340–410 MB in a development build, a Chromium frame 22–33 MB of JS heap,
  * WebKit 44–171 MB each), not per-scope cost, and has no

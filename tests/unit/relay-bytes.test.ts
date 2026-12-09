@@ -1,11 +1,15 @@
 import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type RequestListener, type Server, type ServerResponse } from "node:http";
+import os from "node:os";
+import path from "node:path";
 import { constants, createGzip } from "node:zlib";
 
 import {
   attachBenchmarkLeaf,
   measureEventStream,
   profileStatus,
+  readRelaySample,
   token,
 } from "../../scripts/efficiency/relay-bytes.js";
 import type { BackendId } from "@orkestrator/protocol/federation";
@@ -13,6 +17,25 @@ import { encodeMultiplexedNodeFrame } from "@orkestrator/protocol/multiplexed-re
 
 const LEAF = "bk_measurement" as BackendId;
 const servers: Server[] = [];
+
+test("reads and fingerprints the frozen default relay sample", () => {
+  const sample = readRelaySample();
+  expect(sample.bytes.byteLength).toBe(100_980);
+  expect(sample.sampleSha256).toBe(
+    "513cb6720dcf2c8b20d46a85ab8f2eddfb9aa85931ef87fef6b7205a40a2a892",
+  );
+  expect(readRelaySample().sampleSha256).toBe(sample.sampleSha256);
+
+  const directory = mkdtempSync(path.join(os.tmpdir(), "relay-sample-"));
+  try {
+    const changedPath = path.join(directory, "sample.txt");
+    sample.bytes.writeUInt8(sample.bytes.readUInt8(0) ^ 1);
+    writeFileSync(changedPath, sample.bytes);
+    expect(readRelaySample(changedPath).sampleSha256).not.toBe(sample.sampleSha256);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test("a stale ready manifest is rejected before the benchmark reads credentials", () => {
   const profile = {

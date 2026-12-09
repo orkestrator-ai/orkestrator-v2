@@ -1,7 +1,8 @@
 /**
- * `node-mail` commands (plan item 1010; docs/reports/unified-federation.md
- * §11.2): mail between a command node and its leaves, the leaf outbox the
- * command node collects, and the command node's action requests.
+ * `node-mail` commands (plan item 1010;
+ * docs/architecture/version-compatibility.md): mail between a command node and
+ * its leaves, the leaf outbox the command node collects, and the command node's
+ * action requests.
  *
  * Every command here was strict before (`assertOnlyKeys`); the argument
  * schemas declare exactly those keys, and a defined command decodes them

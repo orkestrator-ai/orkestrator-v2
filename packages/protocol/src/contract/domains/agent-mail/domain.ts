@@ -1,5 +1,5 @@
 /**
- * The `agent-mail` contract domain (docs/reports/unified-federation.md §11.2):
+ * The `agent-mail` contract domain (docs/architecture/version-compatibility.md):
  * agent mailboxes, messages and conversations on one node, the agent registry
  * and the messaging settings. Mail between nodes is the separate `node-mail`
  * domain. Version 2 since commands nothing called were removed on 2026-11-10

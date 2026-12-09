@@ -522,7 +522,8 @@ test("a streaming turn keeps every settled derived row's object", async () => {
     );
   }
 
-  // Efficiency 3002, capture 1 (plans/efficiency/3002-react-compiler-decision.md).
+  // Efficiency 3002, capture 1
+  // (`git show 57152c1e1:plans/efficiency/3002-react-compiler-decision.md`).
   reportRenderCapture("streaming-turn", {
     batches,
     commits,

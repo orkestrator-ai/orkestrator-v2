@@ -630,7 +630,7 @@ task 6) on 2026-11-10. When its evidence arrives:
       cost.
 
 **Note (2026-12-06, efficiency plan item
-[1001](../../../plans/efficiency/1001-backend-event-loop-stalls.md)).** A
+efficiency item 1001).** A
 cause this task's part A did not measure is fixed there: a warm host
 change-tracking capture walked every candidate path as one unbroken chain of
 synchronous system calls (efficiency report finding S-1, 0.9 to 1.0 s on a

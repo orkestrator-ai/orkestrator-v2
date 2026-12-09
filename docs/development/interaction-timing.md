@@ -1,8 +1,8 @@
 # Interaction timing harness
 
 Status: Living — how to run `timing:interactions`, what it measures and what
-it cannot. Built as item 2007 of
-[`plans/ui-performance/`](../../plans/ui-performance/2007-interaction-timing-harness.md).
+it cannot. Built as item 2007 of the UI performance plan, retired on
+2026-12-09 (`git show 57152c1e1:plans/ui-performance/2007-interaction-timing-harness.md`).
 
 The harness gives a repeatable figure for how long the app takes to respond
 to an input: the time from a click or key press to the frame that shows its
@@ -165,9 +165,9 @@ lost chunk shows as a failed or timed-out interaction.
 ## Environment-switch mode
 
 `--environment-switch` replaces the interaction list with the measurement
-[ui-performance 3001](../../plans/ui-performance/3001-environment-keep-alive.md)
-needs (`e2e/agent-testing/environment-switch-timing.ts`). It creates three
-local environments, `switch-a`, `switch-b` and `switch-c`, each with two
+ui-performance item 3001 (environment keep-alive) needed
+(`e2e/agent-testing/environment-switch-timing.ts`). It creates three local
+environments, `switch-a`, `switch-b` and `switch-c`, each with two
 terminal tabs, two Claude tabs and a `server.ts` file tab in three panes. The
 first terminal of each prints a marker and 120 numbered fill lines. Each run
 is a fresh page load that:

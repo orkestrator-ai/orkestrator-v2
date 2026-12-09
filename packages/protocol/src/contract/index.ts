@@ -1,5 +1,6 @@
 /**
- * The contract primitives (docs/reports/unified-federation.md §11.2): domains,
+ * The contract primitives (docs/architecture/version-compatibility.md,
+ * "Domain contracts"): domains,
  * command and event definitions over Effect Schema, the invoke envelope, the
  * typed incompatibility errors and domain clients. Each module is also its
  * own subpath (`@orkestrator/protocol/contract/<module>`).

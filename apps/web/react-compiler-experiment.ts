@@ -29,7 +29,7 @@
  * transform time to the named functions (`useMemoDirectivePlugin`). Landing
  * the compiler would put the directive in the source instead.
  *
- * Figures and the decision: plans/efficiency/3002-react-compiler-decision.md.
+ * Figures and the decision: docs/development/linting.md ("Severity policy").
  */
 import { appendFileSync, existsSync } from "node:fs";
 import path from "node:path";

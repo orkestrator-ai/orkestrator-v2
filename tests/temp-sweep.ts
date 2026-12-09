@@ -21,7 +21,8 @@ export const PARENT_TMPDIR_ENV = "ORKESTRATOR_TEST_PARENT_TMPDIR";
  * Set to `1` by the aggregate runner (`scripts/test-all.ts`) once it has swept
  * the test temporary directories itself (`tests/test-temp-sweeps.ts`). The
  * test-process preloads then skip their own sweeps, which otherwise ran again
- * for every test file (V-10 of docs/reports/2026-12-05-efficiency.md). A direct
+ * for every test file (V-10 of the 2026-12-05 efficiency report,
+ * `git show 57152c1e1:docs/reports/2026-12-05-efficiency.md`). A direct
  * `bun test` leaves it unset, so its preloads still sweep.
  */
 export const TEST_TEMP_SWEPT_ENV = "ORKESTRATOR_TEST_TEMP_SWEPT";

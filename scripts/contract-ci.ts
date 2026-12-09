@@ -1,8 +1,9 @@
 #!/usr/bin/env bun
 /**
- * The contract CI job (plan item 1008, docs/reports/unified-federation.md
- * §11.3 steps 3 and 5): the current tree still serves every client in the
- * support window, and still has a client adapter for every backend in it.
+ * The contract CI job (plan item 1008,
+ * docs/architecture/version-compatibility.md, "The manifest, the ratchet and
+ * CI"): the current tree still serves every client in the support window, and
+ * still has a client adapter for every backend in it.
  *
  *   bun scripts/contract-ci.ts                 # stage 1 (mise run contract:ci, every PR)
  *   bun scripts/contract-ci.ts --stage2        # stage 2 (on by default since plan item 7001)

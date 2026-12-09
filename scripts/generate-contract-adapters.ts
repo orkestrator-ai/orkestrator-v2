@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
 /**
  * Regenerates the committed client adapter list from the domain client
- * definitions (plan item 1009, docs/reports/unified-federation.md §11.3
- * step 3).
+ * definitions (plan item 1009, docs/architecture/version-compatibility.md,
+ * "Client adapters").
  *
  *   bun scripts/generate-contract-adapters.ts           # write
  *   bun scripts/generate-contract-adapters.ts --check   # verify, no writes

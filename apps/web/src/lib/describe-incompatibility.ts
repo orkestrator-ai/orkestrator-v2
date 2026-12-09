@@ -6,7 +6,8 @@ export type IncompatibleMachine =
 
 /**
  * The one UI text for "this machine cannot serve that call because of its
- * version" (docs/reports/unified-federation.md §11.2, plan item 1005):
+ * version" (docs/architecture/version-compatibility.md, "Typed errors",
+ * plan item 1005):
  * "Not available on <machine> (version x). Update it." The version is the
  * machine's Orkestrator version, shown when the caller knows it.
  *

@@ -1,6 +1,7 @@
 /**
  * The per-node transport contract a renderer scope talks through
- * (docs/reports/unified-federation.md §6.1).
+ * (docs/architecture/federation.md, "Node scopes: one scope per node in
+ * the window's tree").
  *
  * One `NodeClient` exists per node a window has opened: the command node the
  * window is connected to, and every leaf it shows in-tree. Every listener is

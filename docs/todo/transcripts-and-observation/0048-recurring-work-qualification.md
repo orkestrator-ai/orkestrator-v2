@@ -555,10 +555,12 @@ this task's area without deciding either candidate left:
   (`pr-monitor-container-batch.test.ts`, a stubbed reader: three PRs, one
   `docker exec` when the host cannot read them, none when it can). Container
   groups are bounded apart from host groups (64 against 16). The live proof
-  against a real repository uses the user's GitHub account and is open in
-  the plan's Notes; it belongs with 7568's live GitHub run. The batch
-  group's failure and suspension are per container, but the
-  container-scoped PR cooldown below is a separate candidate and stays open.
+  against a real repository uses the user's GitHub account and is tracked
+  in [7568's 0048 task 5 live GitHub run](../manual-test/7568-manual-test-checklist.md#transcripts-observation-and-bandwidth).
+  Record the host batch and container fallback counts per round and the
+  check rollup in this file's dated Live GitHub evidence. Batch failures and
+  suspensions are per container. The container-scoped PR cooldown below
+  remains open as a separate candidate.
 - The recurring baseline (`apps/backend/scripts/recurring-baseline.ts`) now
   drives the real claude-tmux tab loop for an idle local tab and three idle
   container tabs (`recurring-baseline-tmux.ts`, phase `tmuxTabs`), counting

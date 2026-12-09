@@ -18,11 +18,14 @@
  * gateway tokens are read from each profile's owner-only auth file in memory
  * and never printed. Output is JSON on stdout (byte counts, encodings,
  * timings), safe to keep in `output/efficiency/`.
+ * Compare buffered results only when their sample SHA-256 matches. Older
+ * runs against the retired report used different bytes.
  *
  *   bun scripts/efficiency/relay-bytes.ts --command r2009-cmd --leaf r2009-leaf
  */
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
-import { copyFileSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { createGunzip, gunzipSync, brotliDecompressSync } from "node:zlib";
@@ -50,6 +53,14 @@ const repositoryRoot = path.resolve(import.meta.dir, "../..");
 // file is 100,980 bytes rather than the report's 100,765. Never edit it: before and after
 // runs compare only when both read these exact bytes.
 export const RELAY_SAMPLE_PATH = path.join(import.meta.dir, "fixtures", "relay-sample.txt");
+
+export function readRelaySample(samplePath = RELAY_SAMPLE_PATH): {
+  bytes: Buffer;
+  sampleSha256: string;
+} {
+  const bytes = readFileSync(samplePath);
+  return { bytes, sampleSha256: createHash("sha256").update(bytes).digest("hex") };
+}
 
 export function argument(name: string, fallback?: string): string {
   const index = process.argv.indexOf(`--${name}`);
@@ -435,7 +446,8 @@ async function main(): Promise<void> {
     }
   }
   const sample = "relay-bytes-sample.md";
-  copyFileSync(RELAY_SAMPLE_PATH, path.join(worktreePath, sample));
+  const { bytes, sampleSha256 } = readRelaySample();
+  writeFileSync(path.join(worktreePath, sample), bytes);
   const relayBase = `/__orkestrator/nodes/${encodeURIComponent(nodeId)}`;
   const read = await request(
     commandBase,
@@ -489,6 +501,7 @@ async function main(): Promise<void> {
       {
         measuredAt: new Date().toISOString(),
         relayedRead: {
+          sampleSha256,
           status: read.status,
           encoding: read.headers["content-encoding"] ?? "identity",
           wireBytes: read.wire.byteLength,

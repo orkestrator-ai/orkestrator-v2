@@ -1,4 +1,5 @@
 import type { WorkerTabCloseAdmission } from "../worker-tab-close-admission.js";
+import { coordinatorLastUserPromptAt } from "@orkestrator/protocol/coordinator-activity";
 import type { GraphRun } from "@orkestrator/protocol/graphs/run";
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
@@ -554,6 +555,12 @@ export class CoordinatorsRepository {
       store.revision += 1;
       await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
       this.context.changes.announce("coordinator", projectId, projectId);
+      if (
+        (current ? coordinatorLastUserPromptAt(current) : undefined) !==
+        (next ? coordinatorLastUserPromptAt(next) : undefined)
+      ) {
+        this.context.changes.announce("coordinator-prompt", projectId, projectId);
+      }
       return next;
     });
   }

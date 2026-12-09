@@ -269,6 +269,22 @@ describe("hot store read caching", () => {
         id: environment.id,
         name: "structurally-renamed",
         lastActivityAt: occurredAt,
+        lastUserInteractionAt: occurredAt,
+      });
+    });
+  });
+
+  test("keeps user interaction time independent of background completion and stale writes", async () => {
+    await withTemporaryStorage(async (storage) => {
+      const environment = await storage.addEnvironment(createEnvironment("project-1"));
+      const interaction = new Date(Date.now() + 1_000).toISOString();
+      const completion = new Date(Date.parse(interaction) + 1_000).toISOString();
+      await storage.recordEnvironmentInteraction(environment.id, interaction);
+      await storage.recordEnvironmentSessionCompletion(environment.id, completion);
+      await storage.recordEnvironmentInteraction(environment.id, environment.createdAt);
+      expect(await storage.getEnvironment(environment.id)).toMatchObject({
+        lastActivityAt: completion,
+        lastUserInteractionAt: interaction,
       });
     });
   });

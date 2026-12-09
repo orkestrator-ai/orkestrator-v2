@@ -75,6 +75,8 @@ export interface NodeProjectSummary {
    * (`get_projects` with `includeDefaultBranch`); older nodes do not.
    */
   defaultBranch?: string;
+  /** The project coordinator's newest user prompt, for sidebar ordering. */
+  lastCoordinatorPromptAt?: string;
   /** The project's sidebar icon, a bounded raster data URL (`project-icon`). */
   icon?: string;
 }
@@ -91,6 +93,7 @@ export interface NodeEnvironmentSummary {
   activity: AgentActivity;
   activityUpdatedAt?: string;
   lastActivityAt?: string;
+  lastUserInteractionAt?: string;
   hasUnreadWork: boolean;
   /** Independent of the environment-wide activity indicator. */
   hasWaitingNativeTab?: boolean;
@@ -306,6 +309,7 @@ export function toNodeProjectSummary(
   const defaultBranch =
     typeof raw.defaultBranch === "string" ? boundedText(raw.defaultBranch.trim()) : "";
   const icon = normalizeProjectIcon(raw.icon);
+  const lastCoordinatorPromptAt = summaryTimestamp(raw.lastCoordinatorPromptAt);
   return {
     ref,
     key: projectKey(ref),
@@ -317,8 +321,17 @@ export function toNodeProjectSummary(
     ...(hint ? { repositoryHint: hint } : {}),
     ...(checkout ? { pathName: checkout } : {}),
     ...(defaultBranch ? { defaultBranch } : {}),
+    ...(lastCoordinatorPromptAt ? { lastCoordinatorPromptAt } : {}),
     ...(icon ? { icon } : {}),
   };
+}
+
+function summaryTimestamp(value: unknown): string | undefined {
+  return typeof value === "string" &&
+    value.length <= MAX_TIMESTAMP &&
+    Number.isFinite(Date.parse(value))
+    ? value
+    : undefined;
 }
 
 /** Above this a row shows "99+" anyway; the bound keeps a summary row small. */
@@ -442,6 +455,7 @@ export function toNodeEnvironmentSummary(
   const deleteFailure = environmentDeletionFailure(raw);
   const deletingStep = environmentDeletionStep(raw);
   const worktree = pathName(raw.worktreePath);
+  const lastUserInteractionAt = summaryTimestamp(raw.lastUserInteractionAt);
   return {
     ref,
     key: environmentKey(ref),
@@ -457,6 +471,7 @@ export function toNodeEnvironmentSummary(
     ...(typeof raw.lastActivityAt === "string"
       ? { lastActivityAt: raw.lastActivityAt.slice(0, MAX_TIMESTAMP) }
       : {}),
+    ...(lastUserInteractionAt ? { lastUserInteractionAt } : {}),
     hasUnreadWork: raw.hasUnreadWork === true,
     ...(raw.hasWaitingNativeTab === true ? { hasWaitingNativeTab: true } : {}),
     ...(raw.hasUnreadWork === true && isNodeUnreadReason(raw.unreadReason)

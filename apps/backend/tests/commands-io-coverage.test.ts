@@ -103,12 +103,16 @@ function createContext(
     emit: mock(() => undefined),
     storage: {
       getEnvironment: mock(async () => environment),
+      recordEnvironmentInteraction: mock(async () => undefined),
       // Every command names a container this registry created, which is what
       // the ownership wrapper accepts without a label probe.
       // A local environment is listed too: local file commands accept only
       // a registered environment's worktree as their root.
       loadEnvironments: mock(async () => [
-        ...["container-1", "container-tree-cap"].map((containerId) => ({ containerId })),
+        ...["container-1", "container-tree-cap"].map((containerId) => ({
+          id: `env-${containerId}`,
+          containerId,
+        })),
         ...(environment?.environmentType === "local" ? [environment] : []),
       ]),
       getDataDir: () => historyDataDir,
@@ -425,6 +429,21 @@ describe("backend command I/O coverage", () => {
     );
     expect(writtenPath).toBe(path.join(root, "generated", "data.bin"));
     expect(await fs.readFile(writtenPath as string)).toEqual(Buffer.from([0, 1, 2, 255]));
+    expect(fileContext.storage.recordEnvironmentInteraction).not.toHaveBeenCalled();
+    const localWrite = commands.get("write_local_file")!;
+    const edit = {
+      worktreePath: root,
+      filePath: "new.txt",
+      base64Data: "YQ==",
+      expected: { absent: true },
+    };
+    await expect(localWrite(edit, fileContext)).resolves.toBe(path.join(root, "new.txt"));
+    expect(fileContext.storage.recordEnvironmentInteraction).toHaveBeenCalledWith(
+      "env-local",
+      expect.any(String),
+    );
+    await expect(localWrite(edit, fileContext)).rejects.toThrow();
+    expect(fileContext.storage.recordEnvironmentInteraction).toHaveBeenCalledTimes(1);
 
     await expect(
       commands.get("write_local_file")?.(
@@ -1228,10 +1247,19 @@ esac
       ).resolves.toBe("AAEC");
       await expect(
         commands.get("write_container_file")?.(
-          { containerId: "container-1", filePath: "generated/out.bin", base64Data: "AAEC" },
+          {
+            containerId: "container-1",
+            filePath: "generated/out.bin",
+            base64Data: "AAEC",
+            expected: { absent: true },
+          },
           context,
         ),
       ).resolves.toBe("/workspace/generated/out.bin");
+      expect(context.storage.recordEnvironmentInteraction).toHaveBeenCalledWith(
+        "env-container-1",
+        expect.any(String),
+      );
 
       expect(await fs.readFile(stdinPath, "utf8")).toBe("AAEC");
       const dockerLog = await fs.readFile(logPath, "utf8");

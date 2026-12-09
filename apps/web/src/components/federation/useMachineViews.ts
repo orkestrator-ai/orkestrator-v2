@@ -172,6 +172,9 @@ function boundEnvironments(
         ? { activityUpdatedAt: environment.agentActivityUpdatedAt }
         : {}),
       ...(environment.lastActivityAt ? { lastActivityAt: environment.lastActivityAt } : {}),
+      ...(environment.lastUserInteractionAt
+        ? { lastUserInteractionAt: environment.lastUserInteractionAt }
+        : {}),
       ...(environment.prState ? { prState: environment.prState } : {}),
       hasUnreadWork: environment.hasUnreadWork === true,
       ...(environment.environmentType ? { environmentType: environment.environmentType } : {}),

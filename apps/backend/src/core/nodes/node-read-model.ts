@@ -378,6 +378,7 @@ export class NodeReadModel {
       const resource = (payload as { resource?: unknown } | null)?.resource;
       if (
         resource !== "project" &&
+        resource !== "coordinator-prompt" &&
         resource !== "environment" &&
         resource !== "environment-pr-health" &&
         resource !== "build-pipeline" &&
@@ -583,7 +584,11 @@ export class NodeReadModel {
       }
     }
     // Repository config owns defaultBranch without advancing the project manifest.
-    if (change.resource === "project" || change.resource === "config") {
+    if (
+      change.resource === "project" ||
+      change.resource === "config" ||
+      change.resource === "coordinator-prompt"
+    ) {
       void this.requestHydrate(nodeId);
     } else if (
       change.resource === "environment" ||
@@ -922,6 +927,7 @@ async function readProjects(
   // Bound icons before transport on current nodes; bound again below for older nodes.
   const raw = await invoke<unknown>("get_projects", {
     includeDefaultBranch: true,
+    includeCoordinatorPromptTime: true,
     summaryIcons: true,
   });
   const list = Array.isArray(raw) ? raw : [];

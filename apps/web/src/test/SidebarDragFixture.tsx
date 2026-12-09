@@ -2,7 +2,7 @@ import {
   resolveProjectArrangementIntent,
   type ProjectArrangementIntent,
 } from "@orkestrator/protocol/project-arrangement";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { AgentRegistrySnapshot } from "@orkestrator/protocol/agent-registry";
 import { NativeInteractionAnchor } from "@/components/native-agent/NativeInteractionAnchor";
 import { paneLayoutStore, usePaneLayoutStore } from "@/stores/paneLayoutStore";
@@ -131,6 +131,10 @@ function install() {
   const attentionTarget = params.has("attention-target");
   const unreadResult = params.get("unread-result");
   const activitySort = params.has("activity-sort");
+  // `?project-recency`: three projects whose "Most recent" order (s, q, p)
+  // differs from their manual one (p, q, s): q has the newest environment
+  // activity, and s the newest coordinator prompt, later still.
+  const projectRecency = params.has("project-recency");
   const compactPopover = params.has("compact-popover");
   const scrollRail = compactPopover && params.has("scroll");
   // `?merge-ready`: `p-env-1` and `q-env-1` have a PR ready to merge, while
@@ -176,6 +180,7 @@ function install() {
     saved?.projects ??
     (groups ? ["p", "p2", "q", "q2"] : ["p", "q"])
       .concat(alignment ? ["solo"] : [])
+      .concat(projectRecency ? ["s"] : [])
       .concat(scrollRail ? Array.from({ length: 9 }, (_, index) => `extra-${index + 1}`) : [])
       .map((id, order) => ({
         id,
@@ -236,6 +241,14 @@ function install() {
             : {}),
           ...(unreadResult && project.id === "p" && index === 1
             ? { lastActivityAt: RESULT_AT, ...unreadFields }
+            : {}),
+          ...(projectRecency
+            ? {
+                lastUserInteractionAt:
+                  project.id === "q" && index === 2
+                    ? "2026-10-28T10:00:00.000Z"
+                    : "2026-10-27T10:00:00.000Z",
+              }
             : {}),
         })),
       );
@@ -429,7 +442,10 @@ function install() {
         case "list_node_outcomes":
           return [] as T;
         case COORDINATOR_ACTIVITY_COMMAND:
-          return { projects: coordinatorActivity ? { p: coordinatorActivity } : {} } as T;
+          return {
+            projects: coordinatorActivity ? { p: coordinatorActivity } : {},
+            ...(projectRecency ? { lastUserPromptAt: { s: "2026-10-28T12:00:00.000Z" } } : {}),
+          } as T;
         default:
           return [] as T;
       }
@@ -493,6 +509,7 @@ function install() {
   useUIChromeStore.setState({
     environmentSortMode: activitySort || crossMachine ? "activity" : "project",
     activitySortOrder: (params.get("order") as ActivitySortOrder | null) ?? "priority",
+    projectSortOrder: "manual",
   });
   useMachineViewStore.setState({
     grouping: compactPopover ? "compact" : "repository",
@@ -632,6 +649,14 @@ export function SidebarDragFixture() {
   const params = new URLSearchParams(location.search);
   const attentionTarget = params.has("attention-target");
   const unreadResult = params.has("unread-result");
+  const projectRecency = params.has("project-recency");
+  useEffect(() => {
+    if (!projectRecency) return;
+    // Exercise the drag-end guard when a preference change arrives mid-drag.
+    const enableRecent = () => useUIChromeStore.setState({ projectSortOrder: "recent" });
+    window.addEventListener("fixture-project-order-recent", enableRecent);
+    return () => window.removeEventListener("fixture-project-order-recent", enableRecent);
+  }, [projectRecency]);
   return (
     <DockerAvailabilityProvider available={false}>
       <TerminalProvider>

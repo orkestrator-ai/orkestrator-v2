@@ -105,6 +105,7 @@ export const SnapshotEnvironmentSchema = Schema.Struct({
   environmentType: EnvironmentTypeSchema,
   projectHome: Schema.optionalKey(Schema.Boolean),
   lastActivityAt: Schema.optionalKey(Text),
+  lastUserInteractionAt: Schema.optionalKey(Text),
   hasUnreadWork: Schema.optionalKey(Schema.Boolean),
 });
 

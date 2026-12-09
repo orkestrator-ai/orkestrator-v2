@@ -334,6 +334,9 @@ function captureEnvironment(environment: Environment): SnapshotEnvironment {
     ...(typeof environment.lastActivityAt === "string"
       ? { lastActivityAt: text(environment.lastActivityAt) }
       : {}),
+    ...(typeof environment.lastUserInteractionAt === "string"
+      ? { lastUserInteractionAt: text(environment.lastUserInteractionAt) }
+      : {}),
     ...(typeof environment.hasUnreadWork === "boolean"
       ? { hasUnreadWork: environment.hasUnreadWork }
       : {}),

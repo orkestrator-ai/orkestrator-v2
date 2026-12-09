@@ -866,8 +866,16 @@ or touches a session. The renderer projection
 (`apps/web/src/stores/coordinatorActivityStore.ts`) re-reads it on a
 coordinator session's activity transition, a coordinator session record
 change (a dispatch), a coordinator workspace change, and the transport's
-resync and safety checks, which also recover a missed hint. Other machines'
-coordinators are not shown yet.
+resync and safety checks, which also recover a missed hint. Each spinner
+uses the activity store for its node scope.
+
+The same read answers, per project, when the user last prompted its
+coordinator (`lastUserPromptAt`): the newest `lastUserTurnStartedAt` of its
+conversations, closed ones included. A user turn advances the timestamp.
+A mail turn preserves it, including a legacy user-origin time recorded in
+`lastTurnStartedAt`. Node project summaries also carry that time, so the
+sidebar's **Most recent** project order includes other machines' coordinators
+([federation.md](federation.md)).
 
 ## Project home
 

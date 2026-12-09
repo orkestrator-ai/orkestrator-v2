@@ -69,6 +69,7 @@ import { localServerStopCommandName } from "../local-server-runtime.js";
 import { isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import {
   coordinatorActivityByProject,
+  coordinatorLastUserPromptByProject,
   type CoordinatorActivitySnapshot,
   type CoordinatorCheckoutTurn,
 } from "@orkestrator/protocol/coordinator-activity";
@@ -218,9 +219,11 @@ export function registerCoordinatorCommands(
     const id = asNonBlankString(args.projectId, "projectId");
     return coordinatorViews.read(id, args, () => coordinators.get(id));
   });
-  // Every project's coordinator activity, for the spinner on its icon. Reads
-  // only the activity observer's retained answers: no provider read, bridge
-  // start, attach or liveness touch, so the sidebar can re-read it freely.
+  // Every project's coordinator activity, for the spinner on its icon, and its
+  // newest user prompt, for the sidebar's "Most recent" project order. Reads
+  // only the activity observer's retained answers and the coordinator store:
+  // no provider read, bridge start, attach or liveness touch, so the sidebar
+  // can re-read it freely.
   register(
     listCoordinatorActivityCommand,
     async (_args, context): Promise<CoordinatorActivitySnapshot> => {
@@ -235,6 +238,7 @@ export function registerCoordinatorCommands(
             session.logicalSessionKey,
           ),
         ),
+        lastUserPromptAt: coordinatorLastUserPromptByProject(workspaces),
       };
     },
   );

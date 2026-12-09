@@ -63,13 +63,13 @@ export const ProjectSchema = Schema.Struct(projectFields).annotate({ identifier:
 export type Project = Mutable<typeof ProjectSchema.Type>;
 
 /**
- * A `get_projects` row for a command node's summary of this node
- * (`includeDefaultBranch`): the project with its configured default branch,
- * when it has one.
+ * A `get_projects` row for a command node's summary of this node,
+ * optionally enriched with default branch and coordinator prompt time.
  */
 export const ProjectSummaryRowSchema = Schema.Struct({
   ...projectFields,
   defaultBranch: optionalString,
+  lastCoordinatorPromptAt: optionalString,
 });
 export type ProjectSummaryRow = typeof ProjectSummaryRowSchema.Type;
 

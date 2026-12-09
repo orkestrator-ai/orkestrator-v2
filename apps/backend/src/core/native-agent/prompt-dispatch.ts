@@ -1378,6 +1378,7 @@ export class NativeAgentPromptDispatch {
           : await beginCapabilityTurn(input.agent);
       try {
         let preparation: PromptDispatchPreparation = { dispatch: true };
+        let userInteractionAt: string | undefined;
         const result = await this.host.storage.dispatchNativeAgentPromptOnce(
           session.key,
           input.requestId,
@@ -1599,11 +1600,14 @@ export class NativeAgentPromptDispatch {
             // lost acknowledgement can still mean the non-user turn is running.
             // A replay of a parked request is not a new user instruction, even
             // when retried through the ordinary prompt endpoint.
+            const userTurn = !(mailInject || recovery || durable.pendingDispatch);
+            if (dispatchEnvironment && input.userInteraction && userTurn && !input.signInResendOf) {
+              userInteractionAt = new Date(this.host.now()).toISOString();
+            }
             if (input.owner?.kind === "coordinator") {
               const owner = input.owner;
               const conversationId = coordinatorConversationIdFromRuntimeId(input.environmentId);
               const startedAt = new Date(this.host.now()).toISOString();
-              const userTurn = !(mailInject || recovery || durable.pendingDispatch);
               // The user's own device's zone, for self-timers' absolute times.
               const userTimeZone =
                 userTurn && isValidTimeZone(input.clientTimeZone)
@@ -1630,6 +1634,14 @@ export class NativeAgentPromptDispatch {
                             ...conversation,
                             lastTurnOrigin: userTurn ? ("user" as const) : ("mail" as const),
                             lastTurnStartedAt: startedAt,
+                            // Mail turns keep the user's last prompt time
+                            // (the sidebar's "Most recent" project order).
+                            lastUserTurnStartedAt: userTurn
+                              ? startedAt
+                              : (conversation.lastUserTurnStartedAt ??
+                                (conversation.lastTurnOrigin === "user"
+                                  ? conversation.lastTurnStartedAt
+                                  : undefined)),
                           }
                         : conversation,
                     ),
@@ -1642,6 +1654,12 @@ export class NativeAgentPromptDispatch {
             return this.host.applySessionHeldDispatchModel(input, durable, provider);
           },
         );
+        if (result.dispatched && userInteractionAt) {
+          await this.host.storage.recordEnvironmentInteraction(
+            input.environmentId,
+            userInteractionAt,
+          );
+        }
         if (result.dispatched && userCommands?.ids.length) {
           this.host.options.userCommandContext?.delivered(userCommands.ids, input.requestId);
         }

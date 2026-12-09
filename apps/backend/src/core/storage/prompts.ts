@@ -341,7 +341,8 @@ export class PromptsRepository {
     assertPromptQueueKeyOwner(queueKey, environmentId);
     this.repos.promptQueues.validatePromptQueueMessage(message);
 
-    return this.repos.promptQueues.enqueuePromptQueueMutation(async () => {
+    let queuedAt: string | undefined;
+    const queue = await this.repos.promptQueues.enqueuePromptQueueMutation(async () => {
       await this.repos.nativeAgentSessions.assertEnvironmentAcceptsBackgroundState(
         environmentId,
         "Prompt queue",
@@ -376,9 +377,12 @@ export class PromptsRepository {
           [...(previous?.messages ?? []), message],
           previous,
         );
+        queuedAt = saved.updatedAt;
         return { result: saved, value: saved };
       });
     });
+    if (queuedAt) await this.repos.projects.recordEnvironmentInteraction(environmentId, queuedAt);
+    return queue;
   }
 
   /**

@@ -1450,6 +1450,7 @@ describe("backend native agent and review workflow wrappers", () => {
     expect(invokeMock).toHaveBeenLastCalledWith("dispatch_native_agent_intent", {
       ...input,
       clientTimeZone: hostTimeZone(),
+      userInteraction: true,
     });
   });
 

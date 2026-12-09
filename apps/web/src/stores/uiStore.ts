@@ -10,7 +10,7 @@ import { nodeStorageKey } from "@/lib/persistence-keys";
 import { createUIStateStorage, UI_NODE_PERSISTED_FIELDS } from "@/lib/ui-state-storage";
 import { selectionOnScope } from "./windowSelectionStore";
 
-export type { ActivitySortOrder, EnvironmentSortMode } from "./uiChromeStore";
+export type { ActivitySortOrder, EnvironmentSortMode, ProjectSortOrder } from "./uiChromeStore";
 
 const RECENT_PROJECT_LIMIT = 5;
 /** How many projects' last board tab a node remembers; the least recent is dropped. */

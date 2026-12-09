@@ -3,6 +3,7 @@ import type { AgentActivityState } from "./agent-activity.js";
 import type { CoordinatorConversation, CoordinatorWorkspace } from "./coordinator.js";
 import {
   coordinatorActivityByProject,
+  coordinatorLastUserPromptByProject,
   parseCoordinatorCheckoutTurn,
   parseCoordinatorActivitySnapshot,
 } from "./coordinator-activity.js";
@@ -153,10 +154,72 @@ describe("coordinatorActivityByProject", () => {
   });
 });
 
+describe("coordinatorLastUserPromptByProject", () => {
+  test("takes each project's newest user prompt across its conversations, closed ones too", () => {
+    expect(
+      coordinatorLastUserPromptByProject([
+        workspace("project-1", [
+          conversation("main", { lastUserTurnStartedAt: "2026-12-01T10:00:00.000Z" }),
+          conversation("side", {
+            closedAt: "2026-12-03T00:00:00.000Z",
+            lastUserTurnStartedAt: "2026-12-02T10:00:00.000Z",
+          }),
+        ]),
+        // Paused or not, the prompt still happened.
+        workspace(
+          "project-2",
+          [conversation("a", { lastUserTurnStartedAt: "2026-11-01T09:00:00Z" })],
+          "paused",
+        ),
+      ]),
+    ).toEqual({
+      "project-1": "2026-12-02T10:00:00.000Z",
+      "project-2": "2026-11-01T09:00:00.000Z",
+    });
+  });
+
+  test("a record without the field counts its latest turn only when the user started it", () => {
+    expect(
+      coordinatorLastUserPromptByProject([
+        workspace("user", [
+          conversation("a", { lastTurnOrigin: "user", lastTurnStartedAt: "2026-12-01T10:00:00Z" }),
+        ]),
+        workspace("mail", [
+          conversation("a", { lastTurnOrigin: "mail", lastTurnStartedAt: "2026-12-01T10:00:00Z" }),
+        ]),
+        workspace("never", [conversation("a")]),
+        workspace("garbled", [conversation("a", { lastUserTurnStartedAt: "not a time" })]),
+      ]),
+    ).toEqual({ user: "2026-12-01T10:00:00.000Z" });
+  });
+});
+
 describe("parseCoordinatorActivitySnapshot", () => {
   test("keeps working and waiting projects", () => {
     expect(parseCoordinatorActivitySnapshot({ projects: { a: "working", b: "waiting" } })).toEqual({
       projects: { a: "working", b: "waiting" },
+    });
+  });
+
+  test("keeps valid user prompt times and drops malformed ones", () => {
+    expect(
+      parseCoordinatorActivitySnapshot({
+        projects: {},
+        lastUserPromptAt: {
+          a: "2026-12-01T10:00:00.000Z",
+          b: "yesterday",
+          c: 5,
+          "": "2026-12-01T10:00:00.000Z",
+          d: "2".repeat(80),
+        },
+      }),
+    ).toEqual({ projects: {}, lastUserPromptAt: { a: "2026-12-01T10:00:00.000Z" } });
+    // An older backend sends none.
+    expect(parseCoordinatorActivitySnapshot({ projects: { a: "working" } })).toEqual({
+      projects: { a: "working" },
+    });
+    expect(parseCoordinatorActivitySnapshot({ projects: {}, lastUserPromptAt: [] })).toEqual({
+      projects: {},
     });
   });
 

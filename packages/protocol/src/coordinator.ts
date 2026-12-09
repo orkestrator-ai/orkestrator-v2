@@ -134,6 +134,14 @@ export interface CoordinatorConversation {
    */
   lastTurnOrigin?: CoordinatorTurnOrigin;
   lastTurnStartedAt?: string;
+  /**
+   * When the newest turn the user started themselves (`lastTurnOrigin` `user`)
+   * was dispatched. Mail turns leave it as it was, so it keeps the user's last
+   * prompt after the coordinator has since woken on mail. The sidebar's "Most
+   * recent" project order reads it. Absent on records written before it
+   * existed; an older backend ignores it.
+   */
+  lastUserTurnStartedAt?: string;
   bridgePort?: number;
   bridgePid?: number;
   /**
@@ -1176,6 +1184,8 @@ export function isCoordinatorWorkspace(value: unknown): value is CoordinatorWork
           item.lastTurnOrigin === "user" ||
           item.lastTurnOrigin === "mail") &&
         (item.lastTurnStartedAt === undefined || typeof item.lastTurnStartedAt === "string") &&
+        (item.lastUserTurnStartedAt === undefined ||
+          typeof item.lastUserTurnStartedAt === "string") &&
         (item.startupError === undefined || typeof item.startupError === "string") &&
         (item.sideOrdinal === undefined ||
           (Number.isSafeInteger(item.sideOrdinal) && (item.sideOrdinal as number) > 0))

@@ -48,8 +48,8 @@ const optionalUnknown = Schema.optionalKey(Schema.Unknown);
 const optionalBoolean = Schema.optionalKey(Schema.Boolean);
 
 /**
- * `get_projects`: the list (a node summary's rows with `summaryIcons` or
- * `includeDefaultBranch`), or with a known manifest generation and revision a
+ * `get_projects`: the list (optionally enriched for node summaries),
+ * or with a known manifest generation and revision a
  * `ConditionalResourceSnapshot` (`resource-events.ts`).
  */
 export const ProjectsReadSchema = Schema.Union([
@@ -77,6 +77,7 @@ export const getProjectsCommand = defineCommand({
   args: Schema.Struct({
     summaryIcons: optionalBoolean,
     includeDefaultBranch: optionalBoolean,
+    includeCoordinatorPromptTime: optionalBoolean,
     knownManifestGeneration: optionalUnknown,
     knownResourceRevision: optionalUnknown,
   }),

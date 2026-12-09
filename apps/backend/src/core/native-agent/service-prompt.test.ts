@@ -208,6 +208,32 @@ async function addEnvironment(
 }
 
 describe("NativeAgentService", () => {
+  test("records accepted composer prompts once without attributing automatic prompts", async () => {
+    const at = "2026-12-01T10:00:00.000Z";
+    let now = Date.parse(at);
+    const provider = createProviderStub("codex");
+    await withService(
+      { prefix: "ork-user-interaction-", provider: async () => provider.provider, now: () => now },
+      async ({ service, storage }) => {
+        const input = {
+          environmentId: "env-1",
+          agent: "codex" as const,
+          logicalSessionKey: "env-env-1:tab-1",
+          prompt: "continue",
+          requestId: "composer",
+          userInteraction: true,
+        };
+        await service.dispatchPrompt(input);
+        expect((await storage.getEnvironment("env-1"))?.lastUserInteractionAt).toBe(at);
+        now += 1_000;
+        await service.dispatchPrompt(input);
+        await service.dispatchPrompt({ ...input, requestId: "automatic", userInteraction: false });
+        expect(provider.send).toHaveBeenCalledTimes(2);
+        expect((await storage.getEnvironment("env-1"))?.lastUserInteractionAt).toBe(at);
+      },
+    );
+  });
+
   test("resolves a composer reasoning id the selected model actually offers", async () => {
     // No `selectedReasoningId` on the provider composer and no persisted
     // controls, so the projection has to derive one from the catalogue.

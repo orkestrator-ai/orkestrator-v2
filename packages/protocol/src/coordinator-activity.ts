@@ -15,6 +15,12 @@ export type CoordinatorActivityState = Exclude<AgentActivityState, "idle">;
  */
 export interface CoordinatorActivitySnapshot {
   projects: Record<string, CoordinatorActivityState>;
+  /**
+   * When the user last sent a prompt to each project's coordinator, keyed by
+   * project id; a project whose coordinator has never had one is absent. For
+   * the sidebar's "Most recent" project order. Absent from an older backend.
+   */
+  lastUserPromptAt?: Record<string, string>;
 }
 
 export const COORDINATOR_ACTIVITY_COMMAND = "list_coordinator_activity";
@@ -61,16 +67,73 @@ export function coordinatorActivityByProject(
   return projects;
 }
 
+/** The longest timestamp a prompt time may carry (an ISO string is 24 characters). */
+const MAX_PROMPT_TIME_LENGTH = 64;
+
+/** A conversation's last user prompt: the dedicated field, else a user-started latest turn. */
+function conversationUserPromptAt(
+  conversation: CoordinatorWorkspace["conversations"][number],
+): number {
+  const recorded =
+    conversation.lastUserTurnStartedAt ??
+    (conversation.lastTurnOrigin === "user" ? conversation.lastTurnStartedAt : undefined);
+  const time = recorded ? Date.parse(recorded) : Number.NaN;
+  return Number.isFinite(time) ? time : Number.NEGATIVE_INFINITY;
+}
+
+export function coordinatorLastUserPromptAt(workspace: CoordinatorWorkspace): string | undefined {
+  let newest = Number.NEGATIVE_INFINITY;
+  for (const conversation of workspace.conversations) {
+    newest = Math.max(newest, conversationUserPromptAt(conversation));
+  }
+  return Number.isFinite(newest) ? new Date(newest).toISOString() : undefined;
+}
+
+/**
+ * The newest user prompt to each project's coordinator, across all its
+ * conversations (closed ones too: the prompt still happened), keyed by
+ * project id. Projects with none are absent. Bounded by the workspace count.
+ */
+export function coordinatorLastUserPromptByProject(
+  workspaces: readonly CoordinatorWorkspace[],
+): Record<string, string> {
+  const projects: Record<string, string> = {};
+  for (const workspace of workspaces) {
+    const newest = coordinatorLastUserPromptAt(workspace);
+    if (!newest) continue;
+    const previous = projects[workspace.projectId];
+    if (previous && Date.parse(previous) >= Date.parse(newest)) continue;
+    projects[workspace.projectId] = newest;
+  }
+  return projects;
+}
+
 /** Accepts a snapshot from any backend; anything malformed reads as no activity. */
 export function parseCoordinatorActivitySnapshot(value: unknown): CoordinatorActivitySnapshot {
   const projects: Record<string, CoordinatorActivityState> = {};
   if (!value || typeof value !== "object" || Array.isArray(value)) return { projects };
   const raw = (value as { projects?: unknown }).projects;
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { projects };
-  for (const [projectId, state] of Object.entries(raw)) {
-    if (projectId && (state === "working" || state === "waiting")) projects[projectId] = state;
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    for (const [projectId, state] of Object.entries(raw)) {
+      if (projectId && (state === "working" || state === "waiting")) projects[projectId] = state;
+    }
   }
-  return { projects };
+  const rawPrompts = (value as { lastUserPromptAt?: unknown }).lastUserPromptAt;
+  if (!rawPrompts || typeof rawPrompts !== "object" || Array.isArray(rawPrompts)) {
+    return { projects };
+  }
+  const lastUserPromptAt: Record<string, string> = {};
+  for (const [projectId, at] of Object.entries(rawPrompts)) {
+    if (
+      projectId &&
+      typeof at === "string" &&
+      at.length <= MAX_PROMPT_TIME_LENGTH &&
+      Number.isFinite(Date.parse(at))
+    ) {
+      lastUserPromptAt[projectId] = at;
+    }
+  }
+  return { projects, lastUserPromptAt };
 }
 
 /**

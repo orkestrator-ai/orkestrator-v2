@@ -43,6 +43,7 @@ const settled = async () => {
 };
 
 let answer: Record<string, string>;
+let prompts: Record<string, string> | undefined;
 let reads: number;
 let failWith: Error | null;
 
@@ -61,6 +62,7 @@ beforeEach(() => {
   jest.useFakeTimers();
   appCommandStore(coordinatorActivityStore).getState().reset();
   answer = {};
+  prompts = undefined;
   reads = 0;
   failWith = null;
   invokeMock.mockReset();
@@ -68,7 +70,7 @@ beforeEach(() => {
     if (command !== COORDINATOR_ACTIVITY_COMMAND) return undefined;
     reads += 1;
     if (failWith) throw failWith;
-    return { projects: { ...answer } };
+    return { projects: { ...answer }, ...(prompts ? { lastUserPromptAt: { ...prompts } } : {}) };
   });
 });
 
@@ -89,6 +91,20 @@ describe("coordinator activity store", () => {
       "working",
     );
     second();
+    release();
+  });
+
+  test("keeps each project's last user prompt, and an older backend's none", async () => {
+    const release = appCommandStore(coordinatorActivityStore).getState().retain();
+    await settled();
+    expect(appCommandStore(coordinatorActivityStore).getState().lastUserPromptAt.size).toBe(0);
+
+    prompts = { "project-1": "2026-12-01T10:00:00.000Z" };
+    dispatchResourceChange({ resource: "coordinator", id: "project-1", revision: 1 });
+    await settled();
+    expect(
+      Object.fromEntries(appCommandStore(coordinatorActivityStore).getState().lastUserPromptAt),
+    ).toEqual({ "project-1": "2026-12-01T10:00:00.000Z" });
     release();
   });
 

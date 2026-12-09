@@ -713,6 +713,7 @@ export function createWorkflowsApi(client: BackendClient) {
       native().dispatch_native_agent_intent({
         ...input,
         clientTimeZone: input.clientTimeZone ?? hostTimeZone(),
+        userInteraction: true,
       }),
     );
   }

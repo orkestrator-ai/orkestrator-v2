@@ -985,6 +985,22 @@ button):
   dragged to reorder repositories (`repositoryOrder`).
 - **Sorting** keeps **By project** (the list above) and **By activity**, one
   list across the selected machines, with an **Order** radio group.
+- **Project order** ("Order projects" in the sort menu, shown with By project;
+  `uiChromeStore.projectSortOrder`, per window): **Manual** (the default) is
+  the dragged order above. **Most recent** puts the project or repository
+  interacted with most recently first (`apps/web/src/lib/project-recency.ts`):
+  the newest user interaction in its environments, project homes included,
+  or user prompt to its coordinators, across every machine it is shown on.
+  Accepted composer prompts, newly queued prompts, submissions in tracked
+  agent terminals and successful editor saves record an environment's
+  `lastUserInteractionAt`.
+  Node summaries relay that timestamp and each project's last coordinator
+  prompt. Older nodes and records can omit these fields. Folders stay together
+  and sort by their newest member.
+  Undated projects come last, and ties keep the manual order. Headings and
+  projects cannot be dragged while it is chosen, and the manual order is kept
+  for when Manual is chosen again. A single-machine window offers the same
+  choice; compact keeps the manual order.
 - **Compact** is the other sidebar view, also offered in a window that names
   no machines; the menu's **Sidebar view** section offers **Full list** and
   **Compact**. See [Compact sidebar](#compact-sidebar).

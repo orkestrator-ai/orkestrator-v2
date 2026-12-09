@@ -1912,18 +1912,39 @@ export class ProjectsRepository {
     return this.enqueueEnvironmentMutation(async () => {
       const environment = await this.requireEnvironment(environmentId);
 
-      const previousTime = environment.lastActivityAt
-        ? Date.parse(environment.lastActivityAt)
-        : Number.NEGATIVE_INFINITY;
-      if (Number.isFinite(previousTime) && previousTime >= activityTime) {
-        return environment;
-      }
-
-      environment.lastActivityAt = normalizedActivityAt;
+      const previousActivity = Date.parse(environment.lastActivityAt ?? "");
+      const previousInteraction = Date.parse(environment.lastUserInteractionAt ?? "");
+      const advancesActivity = !(previousActivity >= activityTime);
+      const advancesInteraction = !(previousInteraction >= activityTime);
+      if (!advancesActivity && !advancesInteraction) return environment;
+      if (advancesActivity) environment.lastActivityAt = normalizedActivityAt;
+      if (advancesInteraction) environment.lastUserInteractionAt = normalizedActivityAt;
       this.saveEnvironment(environment);
       this.context.changes.announce("environment", environmentId, environment.projectId);
       return environment;
     });
+  }
+
+  /** Record an accepted user action after the operation itself has committed. */
+  async recordEnvironmentInteraction(environmentId: string, occurredAt: string): Promise<void> {
+    try {
+      await this.enqueueEnvironmentMutation(async () => {
+        const environment = await this.getEnvironment(environmentId);
+        if (!environment) return;
+        const previous = Date.parse(environment.lastUserInteractionAt ?? "");
+        const next = Date.parse(occurredAt);
+        if (!Number.isFinite(next) || previous >= next) return;
+        environment.lastUserInteractionAt = new Date(next).toISOString();
+        this.saveEnvironment(environment);
+        this.context.changes.announce("environment", environmentId, environment.projectId);
+      });
+    } catch (error) {
+      // An auxiliary write must not cause a successful save or dispatch to be retried.
+      log.warn("environment.interaction-record-failed", {
+        environmentId,
+        error: formatLogError(error, { message: false }),
+      });
+    }
   }
 
   /**

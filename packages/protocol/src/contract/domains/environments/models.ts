@@ -390,6 +390,8 @@ export const clientEnvironmentFields = {
   createdAt: Schema.String,
   /** Last prompt dispatch or agent completion/waiting transition. */
   lastActivityAt: optionalString,
+  /** Last recorded user action for project ordering. */
+  lastUserInteractionAt: optionalString,
   /** Last backend-observed native session completion, even if another session is working. */
   agentSessionCompletedAt: optionalString,
   /** Backend-owned aggregate agent activity shared by every frontend. */

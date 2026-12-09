@@ -62,6 +62,11 @@ interface SortableProjectGroupProps {
   machineName?: string;
   /** The node this list is on, for the "Creating…" rows of its creates in flight. */
   nodeId?: BackendId;
+  /**
+   * The list orders projects itself ("Most recent"), so the project cannot be
+   * dragged. It stays a drop target, as its environments' drags expect.
+   */
+  reorderDisabled?: boolean;
 }
 
 export function SortableProjectGroup({
@@ -94,11 +99,13 @@ export function SortableProjectGroup({
   labelClassName,
   machineName,
   nodeId,
+  reorderDisabled = false,
 }: SortableProjectGroupProps) {
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
 
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: sortableId ?? project.id,
+    disabled: reorderDisabled ? { draggable: true, droppable: false } : false,
   });
 
   const style = {
@@ -129,7 +136,7 @@ export function SortableProjectGroup({
             }}
             highlighted={isSelected}
             ariaCurrent={isSelected ? "page" : undefined}
-            sortable
+            sortable={!reorderDisabled}
             dragAttributes={attributes}
             dragListeners={listeners}
             isCollapsed={isCollapsed}

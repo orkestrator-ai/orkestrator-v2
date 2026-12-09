@@ -29,6 +29,7 @@ import path from "node:path";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import { openRecordedSession, runOptionalReconnect } from "./agent-tab-requests-support.js";
 import { watchEventStream } from "./event-stream-outage.js";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 type Status = { status: string; profile?: string; browserUrl?: string; testProject?: string };
 type Project = { id: string; localPath: string | null; name: string };
@@ -201,11 +202,7 @@ async function openEnvironment(
   const expand = page.getByRole("button", { name: `Expand project ${fixture.name}` });
   const entry = page.getByText(environment.name, { exact: true }).first();
   await expect(expand.or(entry)).toBeVisible({ timeout: 60_000 });
-  for (const label of ["Continue without Docker", "Continue without GitHub CLI"]) {
-    const button = page.getByRole("button", { name: label, exact: true });
-    if (await button.isVisible()) await button.click();
-  }
-  if (await expand.isVisible()) await expand.click();
+  await expandProjectUntilVisible(expand, entry, { timeout: 60_000 });
   await page.mouse.move(1100, 20);
   await entry.click({ timeout: 15_000 });
 }

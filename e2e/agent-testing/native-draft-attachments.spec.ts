@@ -27,6 +27,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { loadAppWithDevRetry } from "./dev-startup-retry";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 type Status = { status: string; profile?: string; browserUrl?: string; testProject?: string };
 type Project = { id: string; name: string; localPath: string | null };
@@ -252,7 +253,7 @@ for (const { platform, assigned, text } of CASES) {
         const entry = page.getByText(name, { exact: true }).first();
         // Either the project is collapsed (expand it) or the entry is listed.
         await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
-        if (await expand.isVisible()) await expand.click();
+        await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
         // A sidebar tooltip from the previous hover can sit over the entry.
         await page.mouse.move(0, 0);
         await page.keyboard.press("Escape");
@@ -441,7 +442,7 @@ test("Docker fixture restricted-network container launch describes provider appr
       });
       const entry = page.getByText(environment.name, { exact: true }).first();
       await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
-      if (await expand.isVisible()) await expand.click();
+      await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
       await entry.click();
       const picker = page.getByTestId("launch-approval-mode-picker");
       await expect(picker).toBeVisible();

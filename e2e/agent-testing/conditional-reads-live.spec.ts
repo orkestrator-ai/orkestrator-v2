@@ -65,6 +65,7 @@ import {
   type FakeModelOptions,
 } from "./conditional-reads-fake-model";
 import { snapshotFixtureFiles } from "./codex-fixture-files";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 type Status = {
   status: string;
@@ -338,12 +339,16 @@ async function openViewer(page: Page, status: Status, fixture: Project, environm
       exact: true,
     }),
   });
+  await expandProjectUntilVisible(expand, entry, {
+    timeout: 30_000,
+    clickTimeout: 1_000,
+    extraStartupDialogButtons: ["Continue without Claude", "Continue without Codex"],
+  });
   await expect(async () => {
     if (await dockerNotice.isVisible()) {
       await dockerNotice.getByRole("button", { name: "Close", exact: true }).first().click();
     }
     if (await dismiss.first().isVisible()) await dismiss.first().click();
-    if (await expand.isVisible()) await expand.click({ timeout: 1_000 });
     await page.mouse.move(1100, 20);
     await entry.click({ timeout: 1_000 });
   }).toPass({ timeout: 30_000, intervals: [500] });

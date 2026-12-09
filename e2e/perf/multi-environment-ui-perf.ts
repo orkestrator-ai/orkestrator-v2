@@ -64,6 +64,7 @@ import {
   type CpuCounters,
   type Distribution,
 } from "./multi-environment-ui-stats";
+import { expandProjectUntilVisible } from "../agent-testing/sidebar-project";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const ENVIRONMENT_PREFIX = "ui-load-";
@@ -783,7 +784,11 @@ async function main(): Promise<void> {
 
     const expand = page.getByRole("button", { name: /^Expand project / }).first();
     await clearDialogs();
-    if (await expand.isVisible()) await expand.click();
+    await expandProjectUntilVisible(
+      expand,
+      page.getByText(environments[0]!.name, { exact: true }).first(),
+      { timeout: 60_000 },
+    );
     for (const environment of environments) {
       await page.getByText(environment.name, { exact: true }).first().waitFor({ timeout: 60_000 });
     }

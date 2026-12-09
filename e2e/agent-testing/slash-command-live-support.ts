@@ -9,6 +9,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { dismissSidebarTooltip } from "./sidebar-tooltip";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 export const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 
@@ -173,7 +174,7 @@ export function sidebarNavigator(page: Page, projectName: string) {
         .count()) > 0;
     if (mobile && (await openDrawer.isVisible())) await openDrawer.click();
     await expect(expand.or(entry).first()).toBeVisible({ timeout: 30_000 });
-    if (await expand.isVisible()) await expand.click();
+    await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
     if (!mobile) {
       // A sidebar tooltip from the previous hover can sit over the entry.
       // Escape is Stop unless focus is safely in the sidebar.

@@ -8,7 +8,7 @@ import type { ElectronApplication, Page } from "playwright";
  * to PATH (`apps/backend/src/core/host-tools.ts`): "GitHub CLI not found"
  * opens on every start.
  */
-const STARTUP_DIALOG_BUTTONS = ["Continue without Docker", "Continue without GitHub CLI"];
+export const STARTUP_DIALOG_BUTTONS = ["Continue without Docker", "Continue without GitHub CLI"];
 
 /**
  * The backend's boot-time container reachability check opens this modal a few
@@ -20,7 +20,7 @@ const STARTUP_DIALOG_BUTTONS = ["Continue without Docker", "Continue without Git
  * profile. The Electron specs use local worktree environments, which the
  * notice says are not affected.
  */
-const REACHABILITY_DIALOG = "Docker containers can't reach Orkestrator";
+export const REACHABILITY_DIALOG = "Docker containers can't reach Orkestrator";
 
 /**
  * Close those dialogs whenever one appears in `page`. Each is dismissed for

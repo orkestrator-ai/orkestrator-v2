@@ -57,6 +57,7 @@ import {
   type SteerEngine,
   type SteerPlatform,
 } from "./steer-inactive-live-support";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 type Status = {
   status: string;
@@ -285,16 +286,15 @@ for (const platform of ["codex", "claude", "cursor"] as const) {
         const expand = page.getByRole("button", { name: `Expand project ${fixture.name}` });
         const entry = page.getByText(name, { exact: true }).first();
         await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
-        for (const continueLabel of ["Continue without Docker", "Continue without GitHub CLI"]) {
-          const button = page.getByRole("button", { name: continueLabel, exact: true });
-          if (await button.isVisible()) await button.click();
-        }
+        await expandProjectUntilVisible(expand, entry, {
+          timeout: 30_000,
+          extraStartupDialogButtons: ["Continue without Claude"],
+        });
         const versionNotice = page.getByText("Orkestrator has been updated", { exact: true });
         // A startup dialog (the Claude login check) can open at any point and
         // hides the sidebar from the accessibility tree, so "Expand project"
         // reads as absent while it is up. Retry until the entry is clicked.
         await expect(async () => {
-          if (await expand.isVisible()) await expand.click();
           if (await versionNotice.isVisible()) {
             await versionNotice.click({ timeout: 2_000 }).catch(() => undefined);
             await expect(versionNotice).toBeHidden();

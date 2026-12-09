@@ -29,6 +29,7 @@ import {
   type OutageLink,
 } from "./client-outage-support";
 import { terminalVisibleText } from "./terminal-visible-text";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 /**
  * Client reconnect and freshness under a real outage, against a real backend:
@@ -436,7 +437,7 @@ async function openTab(
   const expand = page.getByRole("button", { name: `Expand project ${options.projectName}` });
   const entry = page.getByText(options.environmentName, { exact: true }).first();
   await expect(expand.or(entry)).toBeVisible({ timeout: 45_000 });
-  if (await expand.isVisible()) await expand.click();
+  await expandProjectUntilVisible(expand, entry, { timeout: 45_000 });
   await page.mouse.move(0, 0);
   await page.keyboard.press("Escape");
   await entry.click();

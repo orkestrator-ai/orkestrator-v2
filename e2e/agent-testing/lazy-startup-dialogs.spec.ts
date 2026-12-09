@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "./browser-test";
 import type { NodeSummariesResult, NodeSummary } from "@orkestrator/protocol/node-summaries";
 import { invoke, login, profileStatus, type Environment } from "./container-wiring-support";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 async function fixtureProject() {
   const { testProject } = profileStatus();
@@ -75,8 +76,9 @@ for (const dialog of [
       await invoke("start_environment", { environmentId: environment.id });
       await login(page, testInfo);
       const { expand } = await projectHeader(page, fixture.name);
-      if (await expand.isVisible()) await expand.click();
-      await page.getByText(environment.name, { exact: true }).click();
+      const entry = page.getByText(environment.name, { exact: true });
+      await expandProjectUntilVisible(expand, entry);
+      await entry.click();
       // Connecting the fixture's terminal can focus it. Let that finish
       // before moving focus to the toolbar to start the interaction.
       await expect(page.locator(".xterm-helper-textarea:focus")).toHaveCount(1);
@@ -151,8 +153,9 @@ test("cold Open file carries text into the search field", async ({ page }, testI
     await invoke("start_environment", { environmentId: environment.id });
     await login(page, testInfo);
     const { expand } = await projectHeader(page, project.name);
-    if (await expand.isVisible()) await expand.click();
-    await page.getByText(environment.name, { exact: true }).click();
+    const entry = page.getByText(environment.name, { exact: true });
+    await expandProjectUntilVisible(expand, entry);
+    await entry.click();
     const terminal = page.locator(".xterm-helper-textarea:focus");
     await expect(terminal).toHaveCount(1);
     await page.keyboard.press("Meta+Shift+p");
@@ -201,8 +204,9 @@ test("the merge options can be cancelled while their dialog loads", async ({ pag
     });
     await login(page, testInfo);
     const { expand } = await projectHeader(page, project.name);
-    if (await expand.isVisible()) await expand.click();
-    await page.getByText(environment.name, { exact: true }).click();
+    const entry = page.getByText(environment.name, { exact: true });
+    await expandProjectUntilVisible(expand, entry);
+    await entry.click();
     // Let the terminal's first-focus handoff finish before choosing a return target.
     await expect(page.locator(".xterm-helper-textarea:focus")).toHaveCount(1);
     const merge = page.getByRole("button", { name: "Merge PR", exact: true });
@@ -373,8 +377,9 @@ test("design and graph launchers preload while their dialogs are closed", async 
     });
     await login(page, testInfo);
     const { expand } = await projectHeader(page, fixture.name);
-    if (await expand.isVisible()) await expand.click();
-    await page.getByText(environment.name, { exact: true }).click();
+    const entry = page.getByText(environment.name, { exact: true });
+    await expandProjectUntilVisible(expand, entry);
+    await entry.click();
     for (const { module, name } of targets) {
       const button = page.getByRole("button", { name, exact: true });
       await expect(button).toBeEnabled();

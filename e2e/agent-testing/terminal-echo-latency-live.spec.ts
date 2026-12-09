@@ -70,6 +70,7 @@ import {
   resolveRuntimeProfile,
   statusManifestPath,
 } from "../../apps/desktop/electron/runtime-profile";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 type Status = {
   status: string;
@@ -405,7 +406,10 @@ async function dismissStartupDialogs(page: Page, fixtureName: string) {
       .catch(() => null);
     throw new Error(`an unexpected dialog stayed open: ${title ?? "(untitled)"}`);
   }
-  if (await expand.isVisible()) await expand.click();
+  const collapse = page.getByRole("button", { name: `Collapse project ${fixtureName}` });
+  await expandProjectUntilVisible(expand, collapse, {
+    extraStartupDialogButtons: STARTUP_BUTTONS,
+  });
 }
 
 async function selectEnvironment(page: Page, environment: Environment) {

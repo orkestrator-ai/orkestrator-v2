@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import { terminalVisibleText } from "./terminal-visible-text";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 /**
  * One shell shown on a wide desktop and a narrow phone at once, against the
@@ -65,7 +66,7 @@ async function openEnvironment(page: Page, projectName: string, name: string) {
   const drawer = page.getByRole("dialog", { name: "Projects and environments" });
   if ((await drawerTrigger.isVisible()) && !(await drawer.isVisible())) await drawerTrigger.click();
   await expect(expand.or(entry).first()).toBeVisible({ timeout: 30_000 });
-  if (await expand.isVisible()) await expand.click();
+  await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
   await page.mouse.move(0, 0);
   await entry.click();
   const closeDrawer = page.getByRole("button", { name: "Close projects and environments" });

@@ -9,6 +9,7 @@ import {
   invoke,
   waitForContainerOperationToSettle,
 } from "./container-wiring-support";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 /**
  * A preserving rebuild driven from the real renderer against a profile started
@@ -53,7 +54,7 @@ async function environmentItem(page: Page, name: string) {
   const expand = page.getByRole("button", { name: /^Expand project / }).first();
   const collapse = page.getByRole("button", { name: /^Collapse project / }).first();
   await expect(expand.or(collapse)).toBeVisible({ timeout: 30_000 });
-  if (await expand.isVisible()) await expand.click();
+  await expandProjectUntilVisible(expand, collapse, { timeout: 30_000 });
   const item = page.getByText(name, { exact: true }).first();
   await expect(item).toBeVisible({ timeout: 15_000 });
   return item;

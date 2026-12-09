@@ -57,6 +57,7 @@ import {
   packagedLaunchEnvironment,
   stopPackagedAppThenRemoveProfile,
 } from "./packaged-electron-app";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const templateRoot = path.join(repositoryRoot, "test-fixtures", "agent-project");
@@ -271,7 +272,7 @@ test("packaged Linux on X11: Ctrl+Shift+/ and Ctrl+K from the composer, a browse
     const expand = window.getByRole("button", { name: `Expand project ${project.name}` });
     const entry = window.getByText(environment.name, { exact: true }).first();
     await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
-    if (await expand.isVisible()) await expand.click();
+    await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
     await window.mouse.move(0, 0);
     // The window and its own document have native focus before the
     // environment (and its background preview tab) opens, as after a click.

@@ -234,3 +234,21 @@ startup dialog', exact: true })` after a real startup modal hid it.
   modal is open, and the environment still opens. The hidden-window spec
   passed 3 of 3 with `--repeat-each=3`. Evidence:
   `output/agent-testing/review-address-terminal-overlap/electron/results.json`.
+
+## Same pattern elsewhere (2026-12-09)
+
+The other call sites that opened a project with a one-shot
+`if (await expand.isVisible()) await expand.click()` (the list under
+"Resolution (2026-12-06)" above) now go through one shared helper,
+`expandProjectUntilVisible` in `e2e/agent-testing/sidebar-project.ts`. It
+retries the expand inside `toPass` until the target (the environment entry,
+or the `Collapse project …` button) is visible, closes a GitHub CLI, Docker
+or reachability startup dialog it finds open at the start of each attempt
+(plus any spec-specific labels it is given), and waits through an assertion
+so the page's locator handlers still run. Each spec keeps its existing
+budget; this spec's `openEnvironment` uses the helper with its 60 s budget.
+`e2e/agent-testing/relayed-events-electron.spec.ts` was left to another
+change. The helper's own spec, `e2e/sidebar-project-expand.spec.ts`, opens a
+real modal `<dialog>` that marks the sidebar `aria-hidden` after the ready
+check and checks the project still expands (12 passed across both component
+projects). None of the converted live specs were rerun for this change.

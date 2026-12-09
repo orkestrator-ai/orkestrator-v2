@@ -74,6 +74,7 @@ import {
 } from "./remote-bandwidth-qualification";
 import { resolveRuntimeProfile } from "../../apps/desktop/electron/runtime-profile";
 import { outlivingProcessEnv } from "../../tests/private-tmpdir";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 type Status = {
   status: string;
@@ -374,7 +375,10 @@ async function openEnvironment(page: Page, fixtureName: string, environmentName:
     await page.waitForTimeout(200);
   }
   await expect(dialog.first()).toBeHidden({ timeout: 5_000 });
-  if (await expand.isVisible()) await expand.click();
+  await expandProjectUntilVisible(expand, entry, {
+    timeout: 15_000,
+    extraStartupDialogButtons: ["Continue without Claude"],
+  });
   await page.mouse.move(1100, 20);
   await entry.click({ timeout: 15_000 });
   await expect(composer(page)).toBeVisible({ timeout: 90_000 });

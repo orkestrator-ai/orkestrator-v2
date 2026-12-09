@@ -82,6 +82,7 @@ import {
   writeScaleFakePiModels,
 } from "./multi-review-scale-support";
 import { devTestRestartArgs } from "./profile-restart-args";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 type Status = {
   status: string;
@@ -379,7 +380,7 @@ class MultiReviewCycle {
     await expect(this.page.getByTestId("title-bar-startup-status")).toBeHidden({
       timeout: 30_000,
     });
-    if (await expand.isVisible()) await expand.click();
+    await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
   }
 
   async openEnvironment(index: 0 | 1): Promise<void> {

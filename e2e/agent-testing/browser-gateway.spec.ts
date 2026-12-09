@@ -1,5 +1,5 @@
 import { waitForGatewayRenderer } from "./gateway-renderer-ready";
-import { ensureProjectExpanded } from "./sidebar-project";
+import { ensureProjectExpanded, expandProjectUntilVisible } from "./sidebar-project";
 import {
   newReviewValidationRun,
   type ReviewValidationRun,
@@ -783,7 +783,7 @@ test("file rename preserves selection, survives reload and cancels on workspace 
     const entry = page.getByText(source!.name, { exact: true }).first();
     const openSourceFiles = async () => {
       await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
-      if (await expand.isVisible()) await expand.click();
+      await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
       await entry.click();
       const showFiles = page.getByRole("button", { name: "Show file panel", exact: true });
       if (await showFiles.isVisible()) await showFiles.click();
@@ -928,7 +928,7 @@ test("capped file tree loads subtrees, retries failures and refreshes across ina
       await expect(projects.or(expand).or(entry).first()).toBeVisible({ timeout: 30_000 });
       if (await projects.isVisible()) await projects.click();
       await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
-      if (await expand.isVisible()) await expand.click();
+      await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
       await entry.click();
       const allFiles = page.getByRole("tab", { name: "All files", exact: true });
       if (!(await allFiles.isVisible())) {
@@ -1074,7 +1074,7 @@ test("signed-out Codex recovery and account reads survive reload and environment
       const expand = page.getByRole("button", { name: `Expand project ${fixture!.name}` });
       const entry = page.getByText(name, { exact: true }).first();
       await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
-      if (await expand.isVisible()) await expand.click();
+      await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
       await page.mouse.move(0, 0);
       await page.keyboard.press("Escape");
       await entry.click();
@@ -1234,7 +1234,7 @@ test("build pipeline live steering persists while inactive and rehydrates after 
       // The startup handlers own the prompts. Wait for the sidebar to become
       // actionable before choosing which control to click.
       await expand.or(entry).first().click({ trial: true, timeout: 30_000 });
-      if (await expand.isVisible()) await expand.click();
+      await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
       await page.keyboard.press("Escape");
       await entry.click();
     };
@@ -1406,7 +1406,7 @@ test("deletion during local setup clears worktree, bridge state, branch and ledg
       const expand = page.getByRole("button", { name: `Expand project ${fixture!.name}` });
       const entry = page.getByText(environment.name, { exact: true }).first();
       await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
-      if (await expand.isVisible()) await expand.click();
+      await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
       await entry.click();
     };
     await openHeld();
@@ -2571,7 +2571,7 @@ test("local environment move survives inactive navigation and reload", async ({ 
       });
       const entry = page.getByText(source!.name, { exact: true }).first();
       await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
-      if (await expand.isVisible()) await expand.click();
+      await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
       await entry.click({ button: "right" });
       await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
       await expect(page.getByRole("textbox", { name: "Destination folder" })).toBeVisible();
@@ -2798,7 +2798,7 @@ test("persisted diff baselines keep Files, the badge and diff tabs aligned after
       });
       const entry = page.getByText(worker.name, { exact: true }).first();
       await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
-      if (await expand.isVisible()) await expand.click();
+      await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
       await entry.click();
       const showFiles = page.getByRole("button", { name: "Show file panel", exact: true });
       if (await showFiles.isVisible()) await showFiles.click();

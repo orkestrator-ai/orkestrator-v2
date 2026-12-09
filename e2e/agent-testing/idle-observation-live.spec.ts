@@ -148,6 +148,7 @@ import {
 } from "./idle-observation-live-support";
 import { sidebarActivity } from "./sidebar-activity";
 import { dismissSidebarTooltip } from "./sidebar-tooltip";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 type Status = {
   status: string;
@@ -502,7 +503,11 @@ async function openEnvironment(page: Page, projectName: string, environmentName:
     else if (Date.now() - quietSince > 2_000) break;
     await page.waitForTimeout(250);
   }
-  if (await expand.isVisible()) await expand.click({ timeout: 15_000 });
+  await expandProjectUntilVisible(expand, entry, {
+    timeout: 60_000,
+    clickTimeout: 15_000,
+    extraStartupDialogButtons: labels,
+  });
   await dismissSidebarTooltip(page, projectName);
   await entry.click({ timeout: 15_000 });
 }

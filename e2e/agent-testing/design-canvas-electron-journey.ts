@@ -21,6 +21,7 @@ import type { RuntimeProfile } from "../../apps/desktop/electron/runtime-profile
 import { prepareFixtureRepository } from "../../apps/desktop/scripts/dev/fixture";
 import { dismissStartupDialogs } from "./electron-startup-dialogs";
 import { watchElectronStartup } from "./electron-startup-recovery";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const templateRoot = path.join(repositoryRoot, "test-fixtures", "agent-project");
@@ -206,10 +207,7 @@ export async function selectEnvironment(
   // A startup dialog (Docker, GitHub CLI) that opens just as Expand is
   // clicked takes the click; its locator handler then closes it and the
   // project stays collapsed. Expand until the environment shows (flake 9969).
-  await expect(async () => {
-    if (await expand.isVisible()) await expand.click();
-    await expect(entry).toBeVisible({ timeout: 2_000 });
-  }).toPass({ timeout: 30_000 });
+  await expandProjectUntilVisible(expand, entry, { timeout: 30_000, attemptTimeout: 2_000 });
   await window.mouse.move(0, 0);
   await entry.click();
 }

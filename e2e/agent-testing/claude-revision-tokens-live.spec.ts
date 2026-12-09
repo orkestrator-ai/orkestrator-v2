@@ -44,6 +44,7 @@ import {
   type Row,
 } from "./claude-revision-token-reader.js";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 type Status = {
   status: string;
@@ -242,11 +243,7 @@ async function selectEnvironment(page: Page, fixture: Project, environmentName: 
   });
   const entry = page.getByText(environmentName, { exact: true }).first();
   await expect(expand.or(entry)).toBeVisible({ timeout: 60_000 });
-  for (const label of ["Continue without Docker", "Continue without GitHub CLI"]) {
-    const button = page.getByRole("button", { name: label, exact: true });
-    if (await button.isVisible()) await button.click();
-  }
-  if (await expand.isVisible()) await expand.click();
+  await expandProjectUntilVisible(expand, entry, { timeout: 60_000 });
   await page.mouse.move(1100, 20);
   await entry.click({ timeout: 15_000 });
 }

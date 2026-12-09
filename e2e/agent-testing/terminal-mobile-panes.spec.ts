@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import { terminalVisibleText } from "./terminal-visible-text";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 /**
  * A shell in a split environment on a phone, against the real backend. The
@@ -167,7 +168,7 @@ test("a shell in a hidden phone pane keeps working and its size while away, and 
       const expand = drawer.getByRole("button", { name: `Expand project ${fixture.name}` });
       const entry = drawer.getByText(name, { exact: true }).first();
       await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
-      if (await expand.isVisible()) await expand.click();
+      await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
       await entry.click();
       // Selecting another environment closes the drawer; the current one does not.
       await expect(async () => {

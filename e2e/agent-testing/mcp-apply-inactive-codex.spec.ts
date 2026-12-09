@@ -54,6 +54,7 @@ import { FIXTURE_SERVER } from "./mcp-apply-inactive-support";
 import { grantCodexProjectTrust, writableSourcePath } from "./mcp-apply-live-safety";
 import { startMcpFakeModel, type McpFakeModelHandle } from "./mcp-fake-model-wiring";
 import { dismissSidebarTooltip } from "./sidebar-tooltip";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 type Status = {
   status: string;
@@ -157,7 +158,10 @@ function sidebarNavigator(page: Page, projectName: string) {
       const continueButton = page.getByRole("button", { name: label, exact: true });
       if (await continueButton.isVisible()) await continueButton.click({ timeout: 5_000 });
     }
-    if (await expand.isVisible()) await expand.click();
+    await expandProjectUntilVisible(expand, entry, {
+      timeout: 30_000,
+      extraStartupDialogButtons: ["Continue Without Codex", "Continue without Claude"],
+    });
     await dismissSidebarTooltip(page, projectName);
     await entry.click();
   };

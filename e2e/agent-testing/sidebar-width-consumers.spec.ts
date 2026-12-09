@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import { loadAppWithDevRetry } from "./dev-startup-retry";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 /**
  * What the sidebar's animated width does to the things in the central column,
@@ -220,7 +221,7 @@ test("the sidebar's animated width lays out a real terminal and editor at most t
     const expand = page.getByRole("button", { name: `Expand project ${fixture.name}` });
     const entry = page.getByText(environment.name, { exact: true }).first();
     await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
-    if (await expand.isVisible()) await expand.click();
+    await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
     await entry.click();
 
     const terminal = page.locator(".xterm:visible");

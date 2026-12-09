@@ -201,13 +201,14 @@ For every switch it records:
   for that tab returned). The saved focus in each fixture identifies the
   terminal for `open_environment`. Chromium's request timestamps and the
   trusted input event are aligned to the browser's epoch timeline. The
-  waterfall reports the encoded transfer size for completed requests. A request is one round trip deeper than the deepest
-  request that had finished before it started, and each pane records the
+  waterfall reports the encoded transfer size for completed requests. A
+  request is one round trip deeper than the deepest request that had
+  finished before it started, and each pane records the
   deepest chain finished by its paint, overall and ending in its own tab's
   request. This is read from timing alone, so it is an upper bound on data
   dependency; the chain's request names are kept so each link can be
-  checked. A request's finish is Chromium's `Network.loadingFinished`, which fires
-  after the last body byte, so a pane can paint from an answer a few
+  checked. A request's finish is Chromium's `Network.loadingFinished`,
+  which fires after the last body byte, so a pane can paint from an answer a few
   milliseconds before that answer counts as finished; its chain then stops
   one link short and names whichever request ended just before. The table
   prints one row per first visit and pane;
@@ -221,10 +222,11 @@ DOM node and listener counts from `Performance.getMetrics`. Each reading
 also records a separate main document tree count (`mainDocumentDomNodes`),
 which excludes shadow trees and iframe documents. Chromium's `Nodes` can
 include connected nodes outside that tree as well as retained detached nodes.
-Use heap snapshot retainers to identify detached nodes. The first run
-saves screenshots of `switch-a`'s first terminal before it is left and after
-each switch back, beside the report as `<report>-frames/`. The fixture shell
-prompt is set to `$ ` so they show no user or host name.
+Use heap snapshot retainers to identify detached nodes. The harness saves
+terminal screenshots through the first complete run. It captures
+`switch-a` before leaving and after each return, plus the focused terminal
+of each first visit, beside the report as `<report>-frames/`. The fixture
+shell prompt is set to `$ ` so the screenshots omit user and host names.
 
 After the runs, one more page load follows the inactive-environment path
 from `AGENTS.md`: it starts 12 numbered terminal lines (after a two-second

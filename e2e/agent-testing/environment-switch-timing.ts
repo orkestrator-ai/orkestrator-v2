@@ -499,7 +499,7 @@ export interface SwitchRunContext {
   environments: Record<SwitchEnvironmentKey, { id: string }>;
   settle: (page: Page) => Promise<void>;
   resultTimeoutMs: number;
-  /** Directory for key frames; captured in the first run only. */
+  /** Directory for key frames until a complete run has been captured. */
   framesDir: string | null;
 }
 

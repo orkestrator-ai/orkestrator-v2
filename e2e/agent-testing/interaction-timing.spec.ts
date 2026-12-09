@@ -1072,7 +1072,7 @@ test("environment switch timing", async ({ browser }) => {
           environments,
           settle,
           resultTimeoutMs: RESULT_TIMEOUT_MS,
-          framesDir: run === 1 ? FRAMES_DIR : null,
+          framesDir: measurements.length === 0 ? FRAMES_DIR : null,
         });
         measurements.push(...result.measurements);
         heap.push(...result.heap);

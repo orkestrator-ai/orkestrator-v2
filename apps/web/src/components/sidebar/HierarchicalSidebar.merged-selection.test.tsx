@@ -278,6 +278,11 @@ test("clicking the only selected tile clears the filter", async () => {
   ]);
 });
 
+/** The menu's environment ordering: its "Manual" is not the project order's. */
+function environmentOrderGroup(menu: HTMLElement): HTMLElement {
+  return within(menu).getByRole("group", { name: "Order environments" });
+}
+
 test("the sort menu orders environments by machine or by hand, with no machine grouping", async () => {
   renderTwoMachines();
   await bothMachinesListed();
@@ -292,7 +297,9 @@ test("the sort menu orders environments by machine or by hand, with no machine g
   expect(within(menu).getByRole("menuitemradio", { name: "Full list" })).toBeTruthy();
   expect(within(menu).getByRole("menuitemradio", { name: "Compact" })).toBeTruthy();
 
-  fireEvent.click(within(menu).getByRole("menuitemradio", { name: "Manual" }));
+  fireEvent.click(
+    within(environmentOrderGroup(menu)).getByRole("menuitemradio", { name: "Manual" }),
+  );
   expect(useMachineViewStore.getState().environmentOrdering).toBe("manual");
   await waitFor(() =>
     expect(screen.getByTestId("federated-repository-list").dataset.ordering).toBe("manual"),
@@ -316,10 +323,20 @@ test("an older backend's sort menu still offers the ordering, with Manual disabl
   await waitFor(() => expect(document.activeElement).toBe(byProject));
   fireEvent.keyDown(byProject, { key: "ArrowDown" });
   await waitFor(() => expect(document.activeElement).toBe(byActivity));
+  // The project order comes between the sort and the environment ordering.
+  const projectOrder = within(menu).getByRole("group", { name: "Order projects" });
+  const mostRecent = within(projectOrder).getByRole("menuitemradio", { name: "Most recent" });
+  const manualProjects = within(projectOrder).getByRole("menuitemradio", { name: "Manual" });
   fireEvent.keyDown(byActivity, { key: "ArrowDown" });
+  await waitFor(() => expect(document.activeElement).toBe(mostRecent));
+  fireEvent.keyDown(mostRecent, { key: "ArrowDown" });
+  await waitFor(() => expect(document.activeElement).toBe(manualProjects));
+  fireEvent.keyDown(manualProjects, { key: "ArrowDown" });
   await waitFor(() => expect(document.activeElement).toBe(byMachine));
   expect(byMachine.getAttribute("aria-checked")).toBe("true");
-  const manual = within(menu).getByRole("menuitemradio", { name: "Manual" });
+  const manual = within(environmentOrderGroup(menu)).getByRole("menuitemradio", {
+    name: "Manual",
+  });
   expect(manual.getAttribute("aria-disabled")).toBe("true");
   fireEvent.keyDown(byMachine, { key: "ArrowDown" });
   await waitFor(() =>
@@ -356,7 +373,9 @@ test("the menu explains pending and failed reads, and Manual resumes after recon
   });
   expect(byMachine.getAttribute("aria-checked")).toBe("true");
   expect(
-    within(menu).getByRole("menuitemradio", { name: "Manual" }).getAttribute("aria-disabled"),
+    within(environmentOrderGroup(menu))
+      .getByRole("menuitemradio", { name: "Manual" })
+      .getAttribute("aria-disabled"),
   ).toBe("true");
 
   fireEvent.click(byMachine);
@@ -368,7 +387,9 @@ test("the menu explains pending and failed reads, and Manual resumes after recon
     name: "By machine",
     description: "Could not check Manual ordering. Reconnect to retry.",
   });
-  const manual = within(reopened).getByRole("menuitemradio", { name: "Manual" });
+  const manual = within(environmentOrderGroup(reopened)).getByRole("menuitemradio", {
+    name: "Manual",
+  });
   expect(manual.getAttribute("aria-disabled")).toBe("true");
 
   response = Promise.resolve({ revision: 1, manualOrderSupported: true });
@@ -386,13 +407,15 @@ test("a backend with Manual ordering shows no update note", async () => {
   await bothMachinesListed();
   fireEvent.pointerDown(screen.getByRole("button", { name: "Sort environments: By project" }));
   const menu = await screen.findByRole("menu");
-  const manual = within(menu).getByRole("menuitemradio", { name: "Manual" });
+  const manual = within(environmentOrderGroup(menu)).getByRole("menuitemradio", {
+    name: "Manual",
+  });
   expect(manual.hasAttribute("aria-disabled")).toBe(false);
   expect(manual.hasAttribute("aria-describedby")).toBe(false);
   expect(within(menu).queryByText(/Update the backend/) === null).toBe(true);
 });
 
-test("a standalone full sidebar shows its bound CPU tile and has no Manual option", async () => {
+test("a standalone full sidebar shows its bound CPU tile and has no environment ordering", async () => {
   renderList([], [], { manualOrderSupported: true }, [], undefined, false);
   const tiles = await screen.findByRole("group", { name: "Machines shown in the list" });
   await waitFor(() => expect(within(tiles).getAllByRole("button")).toHaveLength(1));
@@ -401,7 +424,7 @@ test("a standalone full sidebar shows its bound CPU tile and has no Manual optio
   );
   fireEvent.pointerDown(screen.getByRole("button", { name: "Sort environments: By project" }));
   const menu = await screen.findByRole("menu");
-  expect(within(menu).queryByRole("menuitemradio", { name: "Manual" }) === null).toBe(true);
+  expect(within(menu).queryByRole("group", { name: "Order environments" }) === null).toBe(true);
 });
 
 test("a selected local search result opens a collapsed repository hidden by a filter", async () => {

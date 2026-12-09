@@ -1630,6 +1630,9 @@ export class NativeAgentPromptDispatch {
                             ...conversation,
                             lastTurnOrigin: userTurn ? ("user" as const) : ("mail" as const),
                             lastTurnStartedAt: startedAt,
+                            // Mail turns keep the user's last prompt time
+                            // (the sidebar's "Most recent" project order).
+                            ...(userTurn ? { lastUserTurnStartedAt: startedAt } : {}),
                           }
                         : conversation,
                     ),

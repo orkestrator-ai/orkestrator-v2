@@ -15,6 +15,11 @@ export const COORDINATOR_ACTIVITY_COALESCE_MS = 150;
 export interface CoordinatorActivityStoreState {
   /** Projects whose coordinator is working or waiting; an absent project is idle. */
   projects: Map<string, CoordinatorActivityState>;
+  /**
+   * When the user last prompted each project's coordinator (ISO time), for the
+   * sidebar's "Most recent" project order. Empty from an older backend.
+   */
+  lastUserPromptAt: Map<string, string>;
   /** Keeps the projection current while at least one consumer is mounted. */
   retain: () => () => void;
   /** Reads the backend now. Exported for tests. */
@@ -32,9 +37,15 @@ function sameProjects(
   return true;
 }
 
+function samePromptTimes(a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [projectId, at] of a) if (b.get(projectId) !== at) return false;
+  return true;
+}
+
 /**
  * Each project's coordinator activity, as the spinner on its icon shows it,
- * per node: a node's coordinators run there (plan item 3011).
+ * and when the user last prompted it, per node: a node's coordinators run there (plan item 3011).
  *
  * Presentation only: the activity lives in the backend's activity observer
  * (`list_coordinator_activity`), and this is a projection of it. Hints re-read
@@ -64,7 +75,14 @@ export const coordinatorActivityStore = defineScopedStore<CoordinatorActivitySto
             listCoordinatorActivity: backend.listCoordinatorActivity,
           }).listCoordinatorActivity();
           const projects = new Map(Object.entries(snapshot.projects));
-          if (!sameProjects(get().projects, projects)) set({ projects });
+          const lastUserPromptAt = new Map(Object.entries(snapshot.lastUserPromptAt ?? {}));
+          const current = get();
+          const changed: Partial<CoordinatorActivityStoreState> = {};
+          if (!sameProjects(current.projects, projects)) changed.projects = projects;
+          if (!samePromptTimes(current.lastUserPromptAt, lastUserPromptAt)) {
+            changed.lastUserPromptAt = lastUserPromptAt;
+          }
+          if (changed.projects || changed.lastUserPromptAt) set(changed);
         } catch {
           // A failed read keeps the last answer; the next hint or check reads again.
         }
@@ -118,6 +136,7 @@ export const coordinatorActivityStore = defineScopedStore<CoordinatorActivitySto
 
     return {
       projects: new Map(),
+      lastUserPromptAt: new Map(),
       retain: () => {
         retainers += 1;
         if (retainers === 1) {
@@ -137,7 +156,7 @@ export const coordinatorActivityStore = defineScopedStore<CoordinatorActivitySto
         stop();
         retainers = 0;
         rerun = false;
-        set({ projects: new Map() });
+        set({ projects: new Map(), lastUserPromptAt: new Map() });
       },
     };
   },

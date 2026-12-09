@@ -869,6 +869,14 @@ change (a dispatch), a coordinator workspace change, and the transport's
 resync and safety checks, which also recover a missed hint. Other machines'
 coordinators are not shown yet.
 
+The same read answers, per project, when the user last prompted its
+coordinator (`lastUserPromptAt`): the newest `lastUserTurnStartedAt` of its
+conversations, closed ones included, which a dispatch writes only for a turn
+the user started, so a later mail turn leaves it as it was. A record written
+before the field existed counts its latest turn when `lastTurnOrigin` is
+`user`. The sidebar's **Most recent** project order reads it
+([federation.md](federation.md)).
+
 ## Project home
 
 The files pane works on the project board too. With a project selected and no

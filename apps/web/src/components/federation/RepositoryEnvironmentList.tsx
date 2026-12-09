@@ -39,6 +39,7 @@ import {
 } from "@/lib/federation/environment-list";
 import { openMachineWorkspace, openRepository } from "@/lib/federation/open-workspace";
 import { repositoryIcon, repositoryTileColor } from "@/lib/federation/sidebar-layout";
+import { repositoryRecency, sortByRecency } from "@/lib/project-recency";
 import { getGitHubRepositoryUrl } from "@/lib/gitUrl";
 import { cn } from "@/lib/utils";
 import {
@@ -57,7 +58,7 @@ import { useEnvironmentStore } from "@/stores/environmentStore";
 import { useMachineViewStore } from "@/stores/machineViewStore";
 import { useProjectCopyStore } from "@/stores/projectCopyStore";
 import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
-import { useUIStore } from "@/stores/uiStore";
+import { useUIStore, type ProjectSortOrder } from "@/stores/uiStore";
 import type { RepositoryMenuActions } from "@/components/sidebar/SortableProjectFolder";
 import { usePortalSelfId, usePortalState } from "./FederationProvider";
 import { CommandNodeHomeIcon } from "./MachineDot";
@@ -171,6 +172,7 @@ export function RepositoryEnvironmentList({
   shownIds,
   listedIds = shownIds,
   ordering: preferredOrdering,
+  projectOrder = "manual",
   bound,
   boundLoading = false,
   onAddProject,
@@ -183,6 +185,12 @@ export function RepositoryEnvironmentList({
   /** Machines the filter shows, connected or not: their notices are shown. */
   listedIds?: ReadonlySet<string>;
   ordering: EnvironmentOrdering;
+  /**
+   * How the repository headings are ordered: as the command node keeps them
+   * (`manual`, draggable), or the most recently interacted with first
+   * (`recent`, not draggable; `project-recency.ts`).
+   */
+  projectOrder?: ProjectSortOrder;
   bound: BoundEnvironmentRendering;
   /** This window's own projects are still loading. */
   boundLoading?: boolean;
@@ -203,6 +211,8 @@ export function RepositoryEnvironmentList({
   const retainCoordinators = useCoordinatorActivityStore((state) => state.retain);
   useEffect(() => retainCoordinators(), [retainCoordinators]);
   const coordinators = useCoordinatorActivityStore((state) => state.projects);
+  const coordinatorPrompts = useCoordinatorActivityStore((state) => state.lastUserPromptAt);
+  const recent = projectOrder === "recent";
   const shownProjectKey = useShownProjectKey(machines);
   const headingSensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
@@ -213,6 +223,15 @@ export function RepositoryEnvironmentList({
     () => repositoryEntries(machines, shownIds, layout, selfId),
     [layout, machines, selfId, shownIds],
   );
+  const shownEntries = useMemo(
+    () =>
+      recent
+        ? sortByRecency(repositories.entries, (entry) =>
+            repositoryRecency(entry, coordinatorPrompts),
+          )
+        : repositories.entries,
+    [coordinatorPrompts, recent, repositories.entries],
+  );
   const commandNode = machines.find((machine) => machine.backendId === selfId);
   const boundShown = machines.some(
     (machine) => machine.bound && shownIds.has(machine.connectionId),
@@ -220,7 +239,8 @@ export function RepositoryEnvironmentList({
   const filtered = listedIds.size < machines.length;
 
   const handleHeadingDragEnd = ({ active, over }: DragEndEvent) => {
-    if (!over) return;
+    // "Most recent" decides the order; a drag must not rewrite the stored one.
+    if (!over || recent) return;
     const update = repositoryOrderAfterMove(
       repositories,
       machines,
@@ -319,6 +339,7 @@ export function RepositoryEnvironmentList({
         key={entry.dragId}
         name={entry.key}
         sortableId={entry.dragId}
+        reorderDisabled={recent}
         label={entry.label}
         repository
         collapsedContent={pendingRows}
@@ -372,7 +393,12 @@ export function RepositoryEnvironmentList({
   };
 
   return (
-    <div className="py-1" data-testid="federated-repository-list" data-ordering={ordering}>
+    <div
+      className="py-1"
+      data-testid="federated-repository-list"
+      data-ordering={ordering}
+      data-project-order={projectOrder}
+    >
       <MachineListNotices
         machines={machines.filter((m) => !m.bound && listedIds.has(m.connectionId))}
       />
@@ -406,10 +432,10 @@ export function RepositoryEnvironmentList({
         onDragEnd={handleHeadingDragEnd}
       >
         <SortableContext
-          items={repositories.entries.map((entry) => entry.dragId)}
+          items={shownEntries.map((entry) => entry.dragId)}
           strategy={verticalListSortingStrategy}
         >
-          {repositories.entries.map(renderEntry)}
+          {shownEntries.map(renderEntry)}
         </SortableContext>
       </DndContext>
     </div>

@@ -5621,7 +5621,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:9041b3930664fd6969cc140889088ac1a69058903f4037e028b1792f2d528347",
-      "resultDigest": "sha256:97516bed55d5d7670b73cc4e05accd626e5320df3669bcda13bf07a6b42ab067"
+      "resultDigest": "sha256:33a0aa4f24a2902d7e3ec10a25e241b5dd0ac84ef720d71c4bbbe2974648b23f"
     },
     "list_coordinator_graph_templates": {
       "domain": "coordinator",

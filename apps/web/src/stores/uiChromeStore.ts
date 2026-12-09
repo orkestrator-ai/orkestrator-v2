@@ -12,6 +12,16 @@ const ZOOM_DEFAULT = 100;
 
 export type EnvironmentSortMode = "project" | "activity";
 /**
+ * How "By project" orders the projects: `manual` keeps the order the user
+ * dragged them into; `recent` puts the project most recently interacted with
+ * (a prompt to its coordinator, or work in one of its environments) first.
+ */
+export type ProjectSortOrder = "manual" | "recent";
+
+export function isProjectSortOrder(value: unknown): value is ProjectSortOrder {
+  return value === "manual" || value === "recent";
+}
+/**
  * How "By activity" orders environments. Every order keeps merged environments
  * below unmerged ones and working environments below the others. Within those
  * groups `priority` puts unread work, then waiting, before idle, newest first
@@ -36,6 +46,8 @@ export interface UIChromeState {
   environmentSortMode: EnvironmentSortMode;
   /** Order of the "By activity" list. */
   activitySortOrder: ActivitySortOrder;
+  /** Order of the projects in the "By project" list. */
+  projectSortOrder: ProjectSortOrder;
   /** Zoom level as a percentage (50-200, default 100) */
   zoomLevel: number;
   /** Multi Review graph height set by dragging its divider; null sizes it to the graph. */
@@ -66,6 +78,7 @@ export interface UIChromeState {
   setSidebarWidth: (width: number) => void;
   setEnvironmentSortMode: (mode: EnvironmentSortMode) => void;
   setActivitySortOrder: (order: ActivitySortOrder) => void;
+  setProjectSortOrder: (order: ProjectSortOrder) => void;
   /** Set zoom level (clamped to 50-200) */
   setZoomLevel: (level: number) => void;
   /** Zoom in by 10% */
@@ -87,6 +100,7 @@ type PersistedUIChrome = Pick<
   | "sidebarOpen"
   | "environmentSortMode"
   | "activitySortOrder"
+  | "projectSortOrder"
   | "zoomLevel"
   | "multiReviewGraphHeight"
   | "pipelineGraphHeight"
@@ -100,6 +114,7 @@ const PERSISTED_CHROME_FIELDS: readonly (keyof PersistedUIChrome)[] = [
   "sidebarOpen",
   "environmentSortMode",
   "activitySortOrder",
+  "projectSortOrder",
   "zoomLevel",
   "multiReviewGraphHeight",
   "pipelineGraphHeight",
@@ -123,6 +138,10 @@ export function mergePersistedUIChrome(persisted: unknown, current: UIChromeStat
   for (const field of PERSISTED_CHROME_FIELDS) {
     if (field in stored) (restored as Record<string, unknown>)[field] = stored[field];
   }
+  // A value a later release added is not one this one can show.
+  if ("projectSortOrder" in restored && !isProjectSortOrder(restored.projectSortOrder)) {
+    delete restored.projectSortOrder;
+  }
   return { ...current, ...restored };
 }
 
@@ -134,6 +153,7 @@ export const createUIChromeStore = () =>
         sidebarWidth: 280,
         environmentSortMode: "project",
         activitySortOrder: "priority",
+        projectSortOrder: "manual",
         zoomLevel: ZOOM_DEFAULT,
         multiReviewGraphHeight: null,
         pipelineGraphHeight: null,
@@ -146,6 +166,7 @@ export const createUIChromeStore = () =>
         setSidebarWidth: (width) => set({ sidebarWidth: width }),
         setEnvironmentSortMode: (mode) => set({ environmentSortMode: mode }),
         setActivitySortOrder: (order) => set({ activitySortOrder: order }),
+        setProjectSortOrder: (order) => set({ projectSortOrder: order }),
         setZoomLevel: (level) => set({ zoomLevel: Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, level)) }),
         zoomIn: () =>
           set((state) => ({ zoomLevel: Math.min(ZOOM_MAX, state.zoomLevel + ZOOM_STEP) })),

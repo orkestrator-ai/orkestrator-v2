@@ -63,7 +63,9 @@ import {
 import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
 import { projectStore, useProjectStore } from "@/stores/projectStore";
 import { uiStore, useUIStore } from "@/stores/uiStore";
-import { useUIChromeStore } from "@/stores/uiChromeStore";
+import { isProjectSortOrder, useUIChromeStore } from "@/stores/uiChromeStore";
+import { useCoordinatorActivityStore } from "@/stores/coordinatorActivityStore";
+import { localProjectRecency, sortProjectTreeByRecency } from "@/lib/project-recency";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { drainProjectHomeEnsures } from "@/lib/project-home-ensures";
@@ -386,6 +388,7 @@ export function HierarchicalSidebar() {
   const selectedEnvironmentIds = useUIStore((state) => state.selectedEnvironmentIds);
   const environmentSortMode = useUIChromeStore((state) => state.environmentSortMode);
   const activitySortOrder = useUIChromeStore((state) => state.activitySortOrder);
+  const projectSortOrder = useUIChromeStore((state) => state.projectSortOrder);
   const selectProject = useUIStore((state) => state.selectProject);
   const selectProjectAndEnvironment = useUIStore((state) => state.selectProjectAndEnvironment);
   const setProjectCollapsed = useUIStore((state) => state.setProjectCollapsed);
@@ -425,6 +428,7 @@ export function HierarchicalSidebar() {
   );
   const setEnvironmentSortMode = useUIChromeStore((state) => state.setEnvironmentSortMode);
   const setActivitySortOrder = useUIChromeStore((state) => state.setActivitySortOrder);
+  const setProjectSortOrder = useUIChromeStore((state) => state.setProjectSortOrder);
   // Multi-machine presentation (design EL01). With other machines, every
   // repository lists its environments across machines, ordered by machine or
   // by hand, or one activity list across machines; machine tiles filter both.
@@ -544,9 +548,33 @@ export function HierarchicalSidebar() {
     () => new Map(projects.map((project) => [project.id, project])),
     [projects],
   );
-  const projectTree = useMemo(() => buildProjectTree(projects), [projects]);
+  const manualProjectTree = useMemo(() => buildProjectTree(projects), [projects]);
   const projectFolderNames = useMemo(() => listProjectFolderNames(projects), [projects]);
-  const compactLocalProjects = useMemo(() => flattenProjectTree(projectTree), [projectTree]);
+  // Compact keeps the manual order: its menu offers no sort.
+  const compactLocalProjects = useMemo(
+    () => flattenProjectTree(manualProjectTree),
+    [manualProjectTree],
+  );
+  // "Most recent" orders the projects by the newest activity of their
+  // environments and their coordinator's last user prompt; projects cannot be
+  // dragged then, and their manual order is kept for when "Manual" is chosen.
+  const recentProjectOrder = environmentSortMode === "project" && projectSortOrder === "recent";
+  const retainCoordinatorActivity = useCoordinatorActivityStore((state) => state.retain);
+  useEffect(
+    () => (recentProjectOrder ? retainCoordinatorActivity() : undefined),
+    [recentProjectOrder, retainCoordinatorActivity],
+  );
+  const coordinatorPrompts = useCoordinatorActivityStore((state) => state.lastUserPromptAt);
+  const projectTree = useMemo(
+    () =>
+      recentProjectOrder
+        ? sortProjectTreeByRecency(
+            manualProjectTree,
+            localProjectRecency(allEnvironments, coordinatorPrompts),
+          )
+        : manualProjectTree,
+    [recentProjectOrder, manualProjectTree, allEnvironments, coordinatorPrompts],
+  );
   // Sortable ids and the rendered rows must be built from the same tree and the
   // same collapse state: a registered id with no visible row still resolves
   // drops, and would drop a project into a folder the user cannot see.
@@ -684,6 +712,8 @@ export function HierarchicalSidebar() {
     const droppedOnId = String(over.id);
     try {
       if (activeType === "project" || activeType === "folder") {
+        // "Most recent" decides the project order; a drag must not rewrite the manual one.
+        if (recentProjectOrder) return;
         await arrangeProjectsByIntent({ kind: "move", activeId: draggedId, overId: droppedOnId });
         return;
       }
@@ -1032,6 +1062,7 @@ export function HierarchicalSidebar() {
       }
       isMultiSelectMode={isMultiSelectMode}
       selectedEnvironmentIds={selectedEnvironmentIds}
+      reorderDisabled={recentProjectOrder}
     />
   );
 
@@ -1133,6 +1164,7 @@ export function HierarchicalSidebar() {
               onRename={(nextName) => handleRenameFolder(entry.name, nextName)}
               onSort={() => handleSortFolder(entry.name)}
               onUngroup={() => handleUngroupFolder(entry.name)}
+              reorderDisabled={recentProjectOrder}
             >
               {entry.projects.map((project) => renderProjectGroup(project))}
             </SortableProjectFolder>
@@ -1259,7 +1291,13 @@ export function HierarchicalSidebar() {
           aria-label={
             compactActive
               ? "Sidebar view: Compact"
-              : `Sort environments: ${environmentSortMode === "project" ? "By project" : "By activity"}`
+              : `Sort environments: ${
+                  environmentSortMode === "activity"
+                    ? "By activity"
+                    : recentProjectOrder
+                      ? "By project, most recent first"
+                      : "By project"
+                }`
           }
         >
           <ArrowUpDown className="h-4 w-4" aria-hidden="true" />
@@ -1282,6 +1320,23 @@ export function HierarchicalSidebar() {
               <DropdownMenuRadioItem value="project">By project</DropdownMenuRadioItem>
               <DropdownMenuRadioItem value="activity">By activity</DropdownMenuRadioItem>
             </DropdownMenuRadioGroup>
+            {environmentSortMode === "project" ? (
+              <>
+                <DropdownMenuLabel className="text-xs text-muted-foreground">
+                  Order projects
+                </DropdownMenuLabel>
+                <DropdownMenuRadioGroup
+                  aria-label="Order projects"
+                  value={projectSortOrder}
+                  onValueChange={(value) => {
+                    if (isProjectSortOrder(value)) setProjectSortOrder(value);
+                  }}
+                >
+                  <DropdownMenuRadioItem value="recent">Most recent</DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="manual">Manual</DropdownMenuRadioItem>
+                </DropdownMenuRadioGroup>
+              </>
+            ) : null}
             {environmentSortMode === "activity" ? (
               <>
                 <DropdownMenuLabel className="text-xs text-muted-foreground">
@@ -1307,6 +1362,7 @@ export function HierarchicalSidebar() {
                   Order environments
                 </DropdownMenuLabel>
                 <DropdownMenuRadioGroup
+                  aria-label="Order environments"
                   value={shownOrdering}
                   onValueChange={(value) => {
                     if (
@@ -1545,6 +1601,7 @@ export function HierarchicalSidebar() {
                   shownIds={repositoryShownIds}
                   listedIds={repositoryListedIds}
                   ordering={environmentOrdering}
+                  projectOrder={projectSortOrder}
                   bound={boundRendering}
                   boundLoading={projectsPending}
                   onAddProject={() => setShowAddProjectDialog(true)}
@@ -1559,6 +1616,7 @@ export function HierarchicalSidebar() {
                   shownIds={repositoryShownIds}
                   listedIds={repositoryListedIds}
                   ordering={environmentOrdering}
+                  projectOrder={projectSortOrder}
                   bound={boundRendering}
                   showEmptyState={false}
                 />

@@ -1,0 +1,142 @@
+import { describe, expect, test } from "bun:test";
+import type { ProjectTreeEntry } from "@/lib/project-folders";
+import type { MachineView } from "@/lib/federation/aggregate";
+import type { RepositoryEntry } from "@/lib/federation/environment-list";
+import {
+  localProjectRecency,
+  recencyTime,
+  repositoryRecency,
+  sortByRecency,
+  sortProjectTreeByRecency,
+} from "./project-recency";
+
+const at = (day: number) => `2026-12-${String(day).padStart(2, "0")}T10:00:00.000Z`;
+
+describe("recencyTime", () => {
+  test("reads a time, and anything missing or unreadable as never", () => {
+    expect(recencyTime(at(1))).toBe(Date.parse(at(1)));
+    expect(recencyTime(undefined)).toBe(Number.NEGATIVE_INFINITY);
+    expect(recencyTime(null)).toBe(Number.NEGATIVE_INFINITY);
+    expect(recencyTime("soon")).toBe(Number.NEGATIVE_INFINITY);
+  });
+});
+
+describe("sortByRecency", () => {
+  test("newest first, undated last, ties in the given order", () => {
+    const items = [
+      { id: "undated-1", time: Number.NEGATIVE_INFINITY },
+      { id: "old", time: 1 },
+      { id: "tie-a", time: 5 },
+      { id: "undated-2", time: Number.NEGATIVE_INFINITY },
+      { id: "tie-b", time: 5 },
+      { id: "new", time: 9 },
+    ];
+    expect(sortByRecency(items, (item) => item.time).map((item) => item.id)).toEqual([
+      "new",
+      "tie-a",
+      "tie-b",
+      "old",
+      "undated-1",
+      "undated-2",
+    ]);
+  });
+});
+
+describe("localProjectRecency", () => {
+  test("takes the newest of a project's environments and its coordinator prompt", () => {
+    const recency = localProjectRecency(
+      [
+        { projectId: "a", lastActivityAt: at(1) },
+        { projectId: "a", lastActivityAt: at(3) },
+        { projectId: "b", lastActivityAt: at(2) },
+        { projectId: "c", lastActivityAt: null },
+        { projectId: "d", lastActivityAt: "garbled" },
+      ],
+      new Map([
+        ["b", at(5)],
+        ["e", at(4)],
+      ]),
+    );
+    expect(Object.fromEntries(recency)).toEqual({
+      a: Date.parse(at(3)),
+      b: Date.parse(at(5)),
+      e: Date.parse(at(4)),
+    });
+  });
+});
+
+describe("sortProjectTreeByRecency", () => {
+  const project = (id: string) => ({ id });
+  const tree: ProjectTreeEntry<{ id: string }>[] = [
+    { kind: "project", project: project("quiet") },
+    {
+      kind: "folder",
+      name: "Work",
+      key: "work",
+      projects: [project("work-old"), project("work-new"), project("work-quiet")],
+    },
+    { kind: "project", project: project("recent") },
+    { kind: "project", project: project("never") },
+  ];
+
+  test("orders entries by their newest project and folder members among themselves", () => {
+    const recency = new Map([
+      ["quiet", 1],
+      ["work-old", 2],
+      ["work-new", 8],
+      ["recent", 9],
+    ]);
+    const sorted = sortProjectTreeByRecency(tree, recency);
+    expect(
+      sorted.map((entry) =>
+        entry.kind === "project"
+          ? entry.project.id
+          : `${entry.name}[${entry.projects.map((member) => member.id).join(",")}]`,
+      ),
+    ).toEqual(["recent", "Work[work-new,work-old,work-quiet]", "quiet", "never"]);
+    // The manual tree is left as it was.
+    expect(tree[1]).toMatchObject({
+      projects: [{ id: "work-old" }, { id: "work-new" }, { id: "work-quiet" }],
+    });
+  });
+
+  test("with no activity at all it is the manual order", () => {
+    expect(sortProjectTreeByRecency(tree, new Map())).toEqual(tree);
+  });
+});
+
+describe("repositoryRecency", () => {
+  const machine = (
+    bound: boolean,
+    environments: Record<string, { lastActivityAt?: string }[]>,
+  ): MachineView =>
+    ({
+      bound,
+      environmentsByProject: new Map(Object.entries(environments)),
+    }) as unknown as MachineView;
+  const member = (view: MachineView, projectId: string) =>
+    ({
+      machine: view,
+      project: { ref: { projectId } },
+    }) as unknown as RepositoryEntry["members"][number];
+
+  test("is the newest environment activity across machines", () => {
+    const here = machine(true, { p: [{ lastActivityAt: at(2) }] });
+    const there = machine(false, { q: [{ lastActivityAt: at(6) }, {}] });
+    expect(repositoryRecency({ members: [member(here, "p"), member(there, "q")] }, new Map())).toBe(
+      Date.parse(at(6)),
+    );
+  });
+
+  test("counts coordinator prompts only for this window's own machine", () => {
+    const here = machine(true, { p: [] });
+    const there = machine(false, { p: [{ lastActivityAt: at(1) }] });
+    const prompts = new Map([["p", at(7)]]);
+    expect(repositoryRecency({ members: [member(here, "p")] }, prompts)).toBe(Date.parse(at(7)));
+    // Another machine's project with the same id is not this window's coordinator.
+    expect(repositoryRecency({ members: [member(there, "p")] }, prompts)).toBe(Date.parse(at(1)));
+    expect(repositoryRecency({ members: [member(machine(false, {}), "x")] }, prompts)).toBe(
+      Number.NEGATIVE_INFINITY,
+    );
+  });
+});

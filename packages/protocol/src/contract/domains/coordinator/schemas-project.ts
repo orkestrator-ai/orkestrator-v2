@@ -104,9 +104,14 @@ export const CoordinatorViewOutcomeSchema = Schema.Union([
   Schema.Struct({ status: Schema.Literal("deleted"), ...viewStamp }),
 ]);
 
-/** `CoordinatorActivitySnapshot`: each busy project's activity (`working`, `waiting`). */
+/**
+ * `CoordinatorActivitySnapshot`: each busy project's activity (`working`,
+ * `waiting`), and each project's newest user prompt to its coordinator.
+ */
 export const CoordinatorActivitySnapshotSchema = Schema.Struct({
   projects: Schema.Record(Schema.String, Schema.String),
+  /** Each project's newest user prompt to its coordinator; absent from an older backend. */
+  lastUserPromptAt: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 });
 
 /** `CoordinatorLaunchOverridesSnapshot`; `remoteOverrides` rows name their node. */

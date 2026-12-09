@@ -118,6 +118,11 @@ interface SortableProjectFolderProps {
   revealRevision?: number | null;
   children: ReactNode;
   collapsedContent?: ReactNode;
+  /**
+   * The list orders its headings itself ("Most recent"), so this one cannot
+   * be dragged. It stays a drop target.
+   */
+  reorderDisabled?: boolean;
 }
 
 /**
@@ -151,6 +156,7 @@ export function SortableProjectFolder({
   revealRevision = null,
   children,
   collapsedContent,
+  reorderDisabled = false,
 }: SortableProjectFolderProps) {
   const [isRenaming, setIsRenaming] = useState(false);
   const [draftName, setDraftName] = useState(name);
@@ -176,6 +182,7 @@ export function SortableProjectFolder({
   } = useSortable({
     id: sortableId ?? projectFolderDragId(name),
     data: { sidebarGroup: true },
+    disabled: reorderDisabled ? { draggable: true, droppable: false } : false,
   });
   useEffect(() => {
     if (isDragging) {

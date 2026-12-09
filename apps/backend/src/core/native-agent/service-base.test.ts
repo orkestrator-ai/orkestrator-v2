@@ -2885,7 +2885,11 @@ describe("NativeAgentService", () => {
       // a self-timer permission to switch accounts.
       expect(
         (await storage.coordinators.getCoordinatorWorkspace(project.id))!.conversations[0],
-      ).toMatchObject({ lastTurnOrigin: "user", lastTurnStartedAt: expect.any(String) });
+      ).toMatchObject({
+        lastTurnOrigin: "user",
+        lastTurnStartedAt: expect.any(String),
+        lastUserTurnStartedAt: expect.any(String),
+      });
       // The user's device named its zone; a self-timer's "14:30" is read in it.
       expect((await storage.coordinators.getCoordinatorWorkspace(project.id))!.userTimeZone).toBe(
         "Asia/Tokyo",
@@ -2967,6 +2971,9 @@ describe("NativeAgentService", () => {
       expect(sentUnknownBase).toContain(
         "By default start workers from the latest commit of the base branch main",
       );
+      const userPromptBeforeMail = (await storage.coordinators.getCoordinatorWorkspace(project.id))!
+        .conversations[0]?.lastUserTurnStartedAt;
+      expect(userPromptBeforeMail).toEqual(expect.any(String));
       // Mail, a fired timer or a status wake starts a turn that is not the
       // user's, whatever the previous turn was. (The mail drain's idle checks
       // are covered elsewhere; this is the dispatch it ends in.)
@@ -2996,6 +3003,11 @@ describe("NativeAgentService", () => {
         (await storage.coordinators.getCoordinatorWorkspace(project.id))!.conversations[0]
           ?.lastTurnOrigin,
       ).toBe("mail");
+      // A mail turn keeps the user's last prompt time (the "Most recent" order).
+      expect(
+        (await storage.coordinators.getCoordinatorWorkspace(project.id))!.conversations[0]
+          ?.lastUserTurnStartedAt,
+      ).toBe(userPromptBeforeMail);
       // Only a turn the user started says where the user is.
       expect((await storage.coordinators.getCoordinatorWorkspace(project.id))!.userTimeZone).toBe(
         "Asia/Tokyo",

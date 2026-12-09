@@ -216,7 +216,12 @@ async function startRelayedLeaf() {
 }
 
 async function refusingProxy(upstreamUrl: URL, mainGate?: Promise<void>) {
-  const terminalStreams: Array<{ body: string; closed: boolean; query: URLSearchParams }> = [];
+  const terminalStreams: Array<{
+    body: string;
+    closed: boolean;
+    query: URLSearchParams;
+    drop(): void;
+  }> = [];
   const invokes: string[] = [];
   let upgrades = 0;
   const proxy: Server = createServer((request, response) => {
@@ -226,7 +231,12 @@ async function refusingProxy(upstreamUrl: URL, mainGate?: Promise<void>) {
     void (async () => {
       try {
         const terminalStream = target.searchParams.has("includeEventsExact")
-          ? { body: "", closed: false, query: target.searchParams }
+          ? {
+              body: "",
+              closed: false,
+              query: target.searchParams,
+              drop: () => response.destroy(),
+            }
           : null;
         if (terminalStream) {
           terminalStreams.push(terminalStream);
@@ -426,7 +436,7 @@ describe("shown terminals' output from a leaf workspace", () => {
   });
 
   test.each(["direct", "relayed"] as const)(
-    "a second terminal joins the %s leaf's fallback stream in place",
+    "a second terminal joins the %s leaf's fallback in place and receives output after it reopens",
     async (path) => {
       const direct = path === "direct" ? await startGateway(leafBackend().backend) : undefined;
       const relay = direct ? undefined : await startRelayedLeaf();
@@ -468,6 +478,47 @@ describe("shown terminals' output from a leaf workspace", () => {
       gateway.emit(`terminal-output-${HIDDEN}`, { text: "joined", generation: 1, revision: 1 });
       await waitUntil(() => output(received, HIDDEN).length === 1, "The joined terminal's output");
       expect(output(received, HIDDEN)).toEqual([{ text: "joined", generation: 1, revision: 1 }]);
+
+      const original = proxy.terminalStreams()[0]!;
+      original.drop();
+      await waitUntil(
+        () =>
+          original.closed &&
+          reconcilesOf(SHOWN) === shownReconciles + 1 &&
+          reconcilesOf(HIDDEN) === 2,
+        "Both terminals did not reconcile after the stream reopened",
+      );
+      const streams = proxy.terminalStreams();
+      expect(streams).toHaveLength(2);
+      const replacement = streams[1]!;
+      expect(replacement.closed).toBe(false);
+      expect(replacement.query.get("includeEventsExact")).toBe("1");
+      expect(replacement.query.get("includeEvents")?.split(",").sort()).toEqual([
+        `terminal-output-${SHOWN}`,
+        `terminal-output-${HIDDEN}`,
+      ]);
+      gateway.emit(`terminal-output-${SHOWN}`, {
+        text: "first after reopen",
+        generation: 1,
+        revision: 1,
+      });
+      gateway.emit(`terminal-output-${HIDDEN}`, {
+        text: "second after reopen",
+        generation: 1,
+        revision: 2,
+      });
+      await waitUntil(
+        () => output(received, SHOWN).length === 1 && output(received, HIDDEN).length === 2,
+        "Both terminals did not receive live output after reconnecting",
+      );
+      expect(output(received, SHOWN)).toEqual([
+        { text: "first after reopen", generation: 1, revision: 1 },
+      ]);
+      expect(output(received, HIDDEN).at(-1)).toEqual({
+        text: "second after reopen",
+        generation: 1,
+        revision: 2,
+      });
     },
   );
 

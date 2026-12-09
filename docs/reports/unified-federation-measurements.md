@@ -175,7 +175,8 @@ The run deliberately left out the spec suite's
 | Direct over the LAN | Not measured: one host, and `dev:test` binds loopback only |
 | Tailscale Serve | Not measured: `dev:test` never configures Tailscale Serve, and the production instance was not touched |
 
-Todo 5380 (retired) task 2, now an item on the manual-test checklist (`docs/todo/manual-test/7568-manual-test-checklist.md`), stays open for the LAN and Tailscale Serve rows.
+The [5380 (retired) task 2 checklist item](../todo/manual-test/7568-manual-test-checklist.md#5380-route-protocol)
+stays open for the LAN and Tailscale Serve rows.
 
 ### Long-lived requests per origin (P5)
 
@@ -523,9 +524,14 @@ topology.
 | Reload: live workspace (grant held 3 s on purpose) | 1 | 5.2 s | 5.9 s | 5.9 s | 4.2 s |
 | Reopen of a leaf from summary | 1 | 928 ms | 271 ms | 304 ms | 234 ms |
 
-- **Cold open on Linux is in the Mac's range.** A leaf's first open took
-  208–424 ms over 12 samples (6 per client); the command node's own
-  environment opened faster than on the Mac (219–298 ms against 594–788 ms).
+- **Leaf cold-open ranges overlap for both clients.** Chromium took
+  316–424 ms on Linux and 240–345 ms on the Mac, with a Linux maximum 79 ms
+  higher. Electron took 208–318 ms on Linux and 205–307 ms on the Mac, with
+  a Linux maximum 11 ms higher. The command node's own environment opened
+  faster on Linux in both clients (298 vs 788 ms in Chromium and 219 vs 594 ms
+  in Electron). These are observations from one run per client on a shared
+  Linux host with load around 6, with six leaf samples and one command-node
+  sample per client.
 - **The desktop's reload paints its snapshot later on Linux** (2.8 s
   against 0.7 s on the Mac), though the live workspace arrives at about the
   same time. One sample each, on a shared host with a software-rendered Xvfb

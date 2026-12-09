@@ -22,3 +22,14 @@ Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`:
 - **Checked:** `mise run flaky:stale` reports the owning spec unchanged since the last observation; nothing on `main` at `922113751` targets this symptom.
 - **Tried:** Not run in this sweep, for the same reason as 2880.
 - **Needed:** whether the HMR update frame reached the page in a failing run, shared with 1303.
+
+## Watcher note (2026-12-09)
+
+Stays `open`. The opt-in Vite checks, this case included, now start the
+fixture with a polling watcher (`apps/backend/src/preview-vite-fixture.ts`;
+see the 2026-12-09 section of [1303](1303-vite-hmr-preview-fails-alone.md)),
+which removes macOS FSEvents delivery as a cause. This observation used the
+same branch and fixture copy as [2880](2880-chromium-preview-ipv6-app-script-not-run.md),
+which ran on beelink (Linux), where Vite watches through inotify, so that
+change does not explain it. On this Mac (macOS 27.2) the case passed 3 of 3
+before and 3 of 3 after the change with `--repeat-each 3` on Chromium.

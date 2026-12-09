@@ -19,3 +19,14 @@ installed copy:
 ORKESTRATOR_TEST_PREVIEW_VITE_DIR=/tmp/preview-vite \
   bun test apps/backend/src/preview-vite.test.ts
 ```
+
+The checks (this one and the Vite case in `e2e/preview/private-origin.spec.ts`)
+leave `vite.config.js` alone, because it models a real application. They start
+Vite through `apps/backend/src/preview-vite-fixture.ts`, which passes
+`--config` a generated file in a temporary directory: it loads this fixture's
+config and only sets `server.watch` to `{ usePolling: true, interval: 100 }`.
+On macOS the default watcher uses FSEvents, which on a loaded host can deliver
+the edit to `src/label.js` late or not at all, so no HMR update is sent (flake
+1303 in `docs/tests/flaky-tests/previews-annotations-and-gateway/`). Polling
+makes the checks independent of that; a manual `bun run dev` keeps Vite's
+default watcher.

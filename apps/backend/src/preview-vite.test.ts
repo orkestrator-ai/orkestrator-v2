@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { request as httpsRequest } from "node:https";
 import { createServer, type AddressInfo } from "node:net";
@@ -9,6 +8,7 @@ import { connect as tlsConnect } from "node:tls";
 
 import { createPreviewHarness, type PreviewHarness } from "./core/previews/test-support.js";
 import { PreviewPublicationManager } from "./preview-publication.js";
+import { startPreviewVite, type PreviewViteServer } from "./preview-vite-fixture.js";
 import { certificates, TEST_PREVIEW_DOMAIN } from "./preview-test-pki.js";
 
 /**
@@ -17,6 +17,8 @@ import { certificates, TEST_PREVIEW_DOMAIN } from "./preview-test-pki.js";
  * isolated copy first (see test-fixtures/preview-vite/README.md), then run with
  * `ORKESTRATOR_TEST_PREVIEW_VITE_DIR=/tmp/preview-vite`. This proves the
  * transport carries HMR updates; it does not execute the client in a browser.
+ * Vite runs with a polling watcher (`preview-vite-fixture.ts`) so the edit is
+ * seen without relying on macOS FSEvents delivery (flake 1303).
  */
 const viteDir = process.env.ORKESTRATOR_TEST_PREVIEW_VITE_DIR;
 
@@ -35,7 +37,7 @@ describe.skipIf(!viteDir)("Vite 7 fixture through a private preview origin", () 
   let ca: string;
   let harness: PreviewHarness;
   let manager: PreviewPublicationManager;
-  let vite: ChildProcess;
+  let vite: PreviewViteServer | undefined;
   let port: number;
   let host: string;
   let cookie: string;
@@ -73,26 +75,7 @@ describe.skipIf(!viteDir)("Vite 7 fixture through a private preview origin", () 
   beforeAll(async () => {
     originalLabel = await readFile(labelFile, "utf8");
     const vitePort = await freePort();
-    vite = spawn(
-      process.execPath,
-      [
-        join(viteDir!, "node_modules/vite/bin/vite.js"),
-        "--host",
-        "127.0.0.1",
-        "--port",
-        String(vitePort),
-        "--strictPort",
-      ],
-      { cwd: viteDir, stdio: "ignore" },
-    );
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-      const up = await fetch(`http://127.0.0.1:${vitePort}/`).then(
-        (response) => response.ok,
-        () => false,
-      );
-      if (up) break;
-      await Bun.sleep(100);
-    }
+    vite = await startPreviewVite(viteDir!, vitePort);
 
     pki = await mkdtemp(join(tmpdir(), "ork-preview-vite-"));
     certificates(pki);
@@ -145,7 +128,7 @@ describe.skipIf(!viteDir)("Vite 7 fixture through a private preview origin", () 
 
   afterAll(async () => {
     if (originalLabel) await writeFile(labelFile, originalLabel);
-    vite?.kill("SIGTERM");
+    await vite?.stop();
     await manager?.dispose();
     await harness?.cleanup();
     if (pki) await rm(pki, { recursive: true, force: true });

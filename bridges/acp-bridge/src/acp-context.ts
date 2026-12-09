@@ -12,12 +12,7 @@ import {
   DEFAULT_CAPACITY_RETRY_POLICY,
   type CapacityRetryPolicy,
 } from "@orkestrator/protocol/capacity-retry";
-import {
-  PROTOCOL_VERSION,
-  type InitializeRequest,
-  type InitializeResponse,
-  type McpServer,
-} from "@agentclientprotocol/sdk";
+import { PROTOCOL_VERSION, type InitializeRequest, type McpServer } from "@agentclientprotocol/sdk";
 import {
   nativeAgentPolicyDeniesNetwork,
   nativeAgentWithholdsGitHubCredential,
@@ -44,6 +39,7 @@ import type { AcpSessionCost } from "./acp-usage-cost.js";
 import type { AcpTurnUsage } from "./usage.js";
 import type { PromptTurnClock } from "./acp-prompt-clock.js";
 import { formatAcpRpcError } from "./acp-errors.js";
+import type { DeclaredPromptCapabilities } from "./prompt-attachments.js";
 import { terminateAcpProcessTree } from "./acp-process-tree.js";
 import { JsonlLineFramer } from "./acp-jsonl-framer.js";
 import {
@@ -789,9 +785,6 @@ export const agentRuntime: {
   authMethods?: Array<{ id: string; name: string }>;
   authenticated?: boolean;
   authConfirmedAt?: number;
-  promptCapabilities?: InitializeResponse["agentCapabilities"] extends infer _Capabilities
-    ? { audio?: boolean; embeddedContext?: boolean; image?: boolean }
-    : never;
 } = {};
 
 /**
@@ -1110,6 +1103,8 @@ export class AcpProcess {
    */
   sessionCloseSupported = false;
   httpMcpSupported = false;
+  /** What this child may receive, including known provider image support. */
+  promptCapabilities: DeclaredPromptCapabilities = {};
   /**
    * Whether this child's `initialize` advertised
    * `sessionCapabilities.systemPrompt` (stable since ACP schema 1.30, SDK
@@ -1266,6 +1261,15 @@ export class AcpProcess {
       : {};
     const mcp = isObject(capabilities.mcpCapabilities) ? capabilities.mcpCapabilities : {};
     this.httpMcpSupported = mcp.http === true;
+    const promptCapabilities = isObject(capabilities.promptCapabilities)
+      ? capabilities.promptCapabilities
+      : {};
+    this.promptCapabilities = {
+      embeddedContext: promptCapabilities.embeddedContext === true,
+      image:
+        promptCapabilities.image === true ||
+        undeclaredPromptCapabilities(providerConfig.id).image === true,
+    };
     rememberAgentRuntime(initialized);
     this.sessionCloseSupported = supportsSessionCapability(initialized, "close");
     this.systemPromptSupported = supportsSessionCapability(initialized, "systemPrompt");
@@ -1798,21 +1802,6 @@ function rememberAgentRuntime(initialized: JsonObject): void {
         ? meta.agentVersion
         : undefined;
   if (version) agentRuntime.version = version.slice(0, 64);
-  const capabilities = isObject(initialized.agentCapabilities)
-    ? initialized.agentCapabilities
-    : undefined;
-  const promptCapabilities = isObject(capabilities?.promptCapabilities)
-    ? capabilities.promptCapabilities
-    : undefined;
-  // What the prompt route may send, not a verbatim copy of the declaration:
-  // a provider known to understate a capability is credited with it here.
-  agentRuntime.promptCapabilities = {
-    audio: promptCapabilities?.audio === true,
-    embeddedContext: promptCapabilities?.embeddedContext === true,
-    image:
-      promptCapabilities?.image === true ||
-      undeclaredPromptCapabilities(providerConfig.id).image === true,
-  };
   if (Array.isArray(initialized.authMethods)) {
     agentRuntime.authMethods = initialized.authMethods.slice(0, 32).flatMap((candidate) => {
       if (!isObject(candidate)) return [];

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   BRIDGE_CONTROL_ENV_VARS,
+  embeddedBinaryAttachmentFormats,
   loadAcpProviderConfig,
   prefersSessionResume,
   providerArgv,
@@ -206,6 +207,16 @@ describe("ACP provider configuration", () => {
     expect(undeclaredPromptCapabilities("grok")).toEqual({});
     expect(undeclaredPromptCapabilities("cursor")).toEqual({});
     expect(undeclaredPromptCapabilities("toString")).toEqual({});
+  });
+
+  test("allows PDF attachments for no shipped provider", () => {
+    // Off until a signed-in turn qualifies a provider (to-do 8368 task 2);
+    // Antigravity declares embeddedContext but is not qualified yet.
+    for (const providerId of ["grok", "antigravity", "acp-fixture", "toString"]) {
+      expect(embeddedBinaryAttachmentFormats(providerId)).toEqual([]);
+    }
+    expect(embeddedBinaryAttachmentFormats("qualified", { qualified: ["pdf"] })).toEqual(["pdf"]);
+    expect(embeddedBinaryAttachmentFormats("other", { qualified: ["pdf"] })).toEqual([]);
   });
 
   test("keeps Grok from inheriting the main checkout's saved approvals", () => {

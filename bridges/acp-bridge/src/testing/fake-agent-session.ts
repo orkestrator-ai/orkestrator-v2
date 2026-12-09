@@ -150,7 +150,7 @@ export function handleSessionMessage(message: JsonObject): boolean {
           },
           promptCapabilities: {
             image: process.env.FAKE_ACP_IMAGE_CAPABILITY !== "false",
-            embeddedContext: process.env.FAKE_ACP_EMBEDDED_CONTEXT === "true",
+            ...(process.env.FAKE_ACP_EMBEDDED_CONTEXT === "true" ? { embeddedContext: true } : {}),
           },
         },
         ...(process.env.FAKE_ACP_AUTH_METHOD

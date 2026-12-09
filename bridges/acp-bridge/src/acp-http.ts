@@ -8,7 +8,7 @@ import { BRIDGE_LOG_POLICY_ROUTE } from "@orkestrator/protocol/log-policy";
 import { applyBridgeLogPolicy } from "@orkestrator/protocol/node/bridge-log-policy";
 import { isValidMcpFormContent } from "@orkestrator/protocol/mcp-elicitation-form";
 import { forkAcpSession } from "./acp-fork.js";
-import { sessionForkMethods } from "./acp-provider-config.js";
+import { embeddedBinaryAttachmentFormats, sessionForkMethods } from "./acp-provider-config.js";
 import { appendInterruptionRow, turnInterruption } from "./acp-turn-notices.js";
 import { publicAcpBackgroundTasks, stopAcpBackgroundTask } from "./acp-stable-updates.js";
 import { humanPromptObservation } from "@orkestrator/protocol/human-prompts";
@@ -35,6 +35,8 @@ import {
 } from "./acp-commands.js";
 import { effectiveExecutionPolicy, liveExecutionPolicy } from "./acp-policy.js";
 import {
+  acpPromptContentBlock,
+  assertPromptContentsDeclared,
   parsePromptAttachments,
   PromptAttachmentError,
   readPromptContents,
@@ -839,29 +841,14 @@ export async function route(
     try {
       // Read the attachments first: an unreadable image must fail before a
       // detached thread is reattached, and it is far cheaper than a spawn.
-      promptContents = await readPromptContents(attachments, workingDirectory);
+      promptContents = await readPromptContents(attachments, workingDirectory, {
+        embeddedBinaryFormats: embeddedBinaryAttachmentFormats(provider),
+      });
       storeAgentMcp(state, body.agentMcp);
       state.workflowResultTurn = workflowResult.turn;
       if (typeof readOnly === "boolean") await setSessionReadOnly(state, readOnly);
       child = await ensureSessionProcess(state, clientSignal);
-      if (
-        promptContents.some((attachment) => attachment.type === "file") &&
-        agentRuntime.promptCapabilities?.embeddedContext !== true
-      ) {
-        throw new PromptAttachmentError(
-          "attachment_invalid",
-          `${provider} does not advertise ACP embedded-context support`,
-        );
-      }
-      if (
-        promptContents.some((attachment) => attachment.type === "image") &&
-        agentRuntime.promptCapabilities?.image !== true
-      ) {
-        throw new PromptAttachmentError(
-          "attachment_invalid",
-          `${provider} does not advertise ACP image support`,
-        );
-      }
+      assertPromptContentsDeclared(promptContents, child.promptCapabilities, provider);
       const promptPatch = parseComposerPatch(body);
       if (promptPatch) await applyComposerPatch(state, promptPatch, clientSignal);
       // Attaching can reload the session, and the agent re-announces its
@@ -972,22 +959,7 @@ export async function route(
         sessionId: state.acpSessionId,
         prompt: [
           ...(acpPrompt ? [{ type: "text", text: acpPrompt }] : []),
-          ...promptContents.map((attachment) =>
-            attachment.type === "image"
-              ? {
-                  type: "image" as const,
-                  mimeType: attachment.mimeType,
-                  data: attachment.data,
-                }
-              : {
-                  type: "resource" as const,
-                  resource: {
-                    uri: pathToFileURL(attachment.absolutePath).href,
-                    mimeType: "text/plain",
-                    text: attachment.text,
-                  },
-                },
-          ),
+          ...promptContents.map(acpPromptContentBlock),
         ],
       },
       promptSequence,

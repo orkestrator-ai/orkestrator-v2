@@ -265,6 +265,7 @@ function toNativePart(value: unknown): NativeMessagePart | null {
     toolError: asString(raw.toolError),
     toolDiff: asToolDiff(raw.toolDiff),
     toolDurationMs: asNumber(raw.toolDurationMs),
+    settledAt: asString(raw.settledAt),
     toolUseCount: asNumber(raw.toolUseCount),
     tokenCount: asNumber(raw.tokenCount),
     tokenCountText: asString(raw.tokenCountText),

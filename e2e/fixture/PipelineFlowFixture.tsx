@@ -55,7 +55,8 @@ import { appCommandStore } from "../../apps/web/src/test/app-command-store";
  * an agent and a shell task it launched still run; `&stageActivity=compacting`
  * a running turn that is compacting. `&stageActivity=settled` shows a completed
  * shell task with no transcript. `&stageActivity=stopped` rehydrates an older
- * failed stage snapshot with stale live task entries.
+ * failed stage snapshot with stale live task entries. `&stageActivity=long-turn`
+ * starts a shell task early enough that its launch is above the visible tail.
  *
  * `&longTranscript` gives the current session a transcript that overflows its
  * inspector; `&longTranscript=report` also files a review report in its footer;
@@ -1040,6 +1041,7 @@ function withStageActivity(pipeline: BuildPipeline, kind: string) {
         ],
       },
       message("long-turn-3", "While that runs, I'll update the links in the other guides."),
+      ...Array.from({ length: 40 }, (_, index) => transcriptEntry("long-turn-progress", index + 1)),
       message(
         "long-turn-4",
         "Every link now points at the living docs. The rewrap is still running.",

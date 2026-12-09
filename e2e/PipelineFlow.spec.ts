@@ -800,6 +800,33 @@ test("a running node whose provider has not reported usage shows a dash", async 
   await expect(page.getByText("Tokens pending")).toHaveCount(0);
 });
 
+test("a long-turn stage opens with its running task in view beside the wait status", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/pipeline-flow?scenario=building&stageActivity=long-turn");
+  const transcript = page.getByTestId("pipeline-inspector").locator("[data-transcript-scroller]");
+  // On phones the graph and inspector stack. Reveal the inspector using the
+  // outer scroller so the transcript still opens at its own initial offset.
+  if (!isWide(page)) await transcript.scrollIntoViewIfNeeded();
+  const launch = transcript.getByText("I'll rewrap the timing guide and check its links.");
+  const summary = transcript.getByText("Every link now points at the living docs.", {
+    exact: false,
+  });
+  const task = transcript.getByRole("button", { name: /python3 scripts\/rewrap\.py.*Running/ });
+  const waiting = transcript.getByText("Claude is waiting on background work…");
+
+  await expect(task).toBeInViewport();
+  await expect(waiting).toBeInViewport();
+  await expect(task).toHaveCount(1);
+  await expect(launch).not.toBeInViewport();
+  await expect(summary).toBeInViewport();
+  expect((await summary.boundingBox())!.y).toBeLessThan((await task.boundingBox())!.y);
+  expect((await task.boundingBox())!.y).toBeLessThan((await waiting.boundingBox())!.y);
+  await page.screenshot({
+    path: `output/visual-previews/pipeline-long-turn-${testInfo.project.name}.png`,
+  });
+});
+
 test("finished and running nodes share one face, and edges meet every node's centre", async ({
   page,
 }) => {

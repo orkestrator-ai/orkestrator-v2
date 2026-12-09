@@ -380,18 +380,6 @@ export function PipelineSessionTranscript({
     true,
   );
   /*
-   * Running agents and background tasks lifted out of their launch rows to
-   * the bottom of the transcript, and settled ones released where the backend
-   * recorded them, as the interactive tab places them. Without it a task
-   * launched early in a long turn kept its card at the launch row, far above
-   * the "waiting on background work" line the reader is looking at. Only real
-   * transcript rows are settle positions, not the rowless task cards.
-   */
-  const stageTranscript = useMemo(
-    () => pinNativeAgentParts(taskTranscript, coalescedRows),
-    [taskTranscript, coalescedRows],
-  );
-  /*
    * The stage session's own key owns what its agent publishes, in the
    * pipeline's environment; a replaced provider session is a new generation.
    */
@@ -407,9 +395,17 @@ export function PipelineSessionTranscript({
         : null,
     [pipeline.environmentId, stageProviderSessionId, sessionKey],
   );
-  const { scope, messages } = useWorkflowTranscriptArtifacts(stageConversation, stageTranscript, {
-    canLoadEarlier: false,
-  });
+  const { scope, messages: transcriptWithArtifacts } = useWorkflowTranscriptArtifacts(
+    stageConversation,
+    taskTranscript,
+    { canLoadEarlier: false },
+  );
+  // Pin after inserting publications so running cards stay beside the wait
+  // status. Only provider transcript rows can anchor a settled card.
+  const messages = useMemo(
+    () => pinNativeAgentParts(transcriptWithArtifacts, coalescedRows),
+    [transcriptWithArtifacts, coalescedRows],
+  );
 
   const displayedAgent = session?.agent ?? pipeline.agentType;
   const agentLabel = findNativeAgentAdapter(displayedAgent)?.label ?? displayedAgent;

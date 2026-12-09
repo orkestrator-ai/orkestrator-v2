@@ -7,7 +7,16 @@ import { afterAll, afterEach, describe, expect, mock, setSystemTime, test } from
 import { cleanup, fireEvent, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type { PipelineSessionActivity } from "@orkestrator/protocol/build-pipeline-session-activity";
-import { renderInAppCommandScope } from "@/test/render-in-node-scope";
+import {
+  TRANSCRIPT_ARTIFACT_COMMANDS,
+  type ArtifactPublicationView,
+} from "@orkestrator/protocol/transcript-artifact-commands";
+import {
+  cleanupNodeScopes,
+  FakeNodeClient,
+  renderInAppCommandScope,
+  renderInNodeScope,
+} from "@/test/render-in-node-scope";
 import type { BuildPipeline, PipelineSession } from "@/stores/buildPipelineStore";
 import * as realVirtualizedMessageList from "@/components/chat/VirtualizedMessageList";
 
@@ -36,6 +45,7 @@ mock.module("@/components/chat/VirtualizedMessageList", () => ({
 const { PipelineSessionTranscript } = await import("./PipelineSessionTranscript");
 
 afterEach(() => {
+  cleanupNodeScopes();
   cleanup();
   setSystemTime();
 });
@@ -65,6 +75,7 @@ function renderStage(
   overrides: Partial<PipelineSession> & { activity?: PipelineSessionActivity },
   messages: unknown[] = [],
   phase?: BuildPipeline["phase"],
+  client?: FakeNodeClient,
 ) {
   const session: PipelineSession = {
     phase: "build",
@@ -86,7 +97,7 @@ function renderStage(
     sessions: [session],
     currentSessionIndex: 0,
   } as unknown as BuildPipeline;
-  return renderInAppCommandScope(
+  const view = (
     <PipelineSessionTranscript
       pipeline={pipeline}
       session={session}
@@ -96,8 +107,9 @@ function renderStage(
       environmentId="env-1"
       containerId={undefined}
       composer={false}
-    />,
+    />
   );
+  return client ? renderInNodeScope(view, { client }) : renderInAppCommandScope(view);
 }
 
 describe("pipeline stage background tasks", () => {
@@ -330,6 +342,171 @@ describe("pipeline stage background tasks", () => {
       expect(card).toBeGreaterThan(progress!);
       expect(summary).toBeGreaterThan(card!);
     });
+
+    test("a foreground Claude agent moves from the tail to its recorded settlement position", () => {
+      const launch = {
+        type: "tool-invocation",
+        content: "Agent",
+        toolName: "Agent",
+        toolUseId: "foreground",
+        toolArgs: { description: "Check the docs" },
+      };
+      const rows = [
+        update("assistant-progress", "Still checking the links", "2026-12-09T09:11:00.000Z"),
+        update("assistant-summary", "The summary of the build", "2026-12-09T09:15:00.000Z"),
+      ];
+      const launchRow = { ...shellLaunch, id: "foreground-launch" };
+      const active = renderStage({}, [
+        { ...launchRow, parts: [{ ...launch, toolState: "pending" }] },
+        ...rows,
+      ]);
+      const [activeSummary, activeCard] = textOrder(
+        active.container,
+        "The summary of the build",
+        "Check the docs",
+      );
+      expect(activeSummary).toBeGreaterThanOrEqual(0);
+      expect(activeCard).toBeGreaterThan(activeSummary!);
+      active.unmount();
+
+      const settled = renderStage({}, [
+        {
+          ...launchRow,
+          parts: [{ ...launch, toolState: "success", settledAt: "2026-12-09T09:12:00.000Z" }],
+        },
+        ...rows,
+      ]);
+      const [progress, card, summary] = textOrder(
+        settled.container,
+        "Still checking the links",
+        "Check the docs",
+        "The summary of the build",
+      );
+      expect(progress).toBeGreaterThanOrEqual(0);
+      expect(card).toBeGreaterThan(progress!);
+      expect(summary).toBeGreaterThan(card!);
+    });
+
+    test("a publication from the ledger appears above the running card and wait status", async () => {
+      const backendId = "bk_stage-artifacts";
+      const publishedAt = "2026-12-09T09:16:00.000Z";
+      const publication: ArtifactPublicationView = {
+        ref: {
+          schemaVersion: 1,
+          artifactId: "art_stage0001",
+          publicationId: "pub_stage0001",
+          revision: 1,
+          kind: "chart",
+          title: "Build timing chart",
+          summary: "Duration per build step",
+          provenance: { backendId, origin: "agent" },
+        },
+        publishedAt,
+        conversationSequence: 1,
+        kind: "chart",
+        receipt: {
+          receiptId: "rcpt_stage0001",
+          completedAt: publishedAt,
+          profile: null,
+          captures: [],
+          semantics: "not-assessed",
+        },
+        source: { sha256: "a", byteLength: 1, effectiveSha256: "a" },
+        availability: "available",
+      };
+      const client = new FakeNodeClient({
+        invoke: {
+          [TRANSCRIPT_ARTIFACT_COMMANDS.capabilities]: { backendId },
+          [TRANSCRIPT_ARTIFACT_COMMANDS.listPublications]: {
+            publications: [publication],
+            nextSequence: null,
+          },
+        },
+      });
+      const { container } = renderStage(
+        { awaitingBackgroundWork: true, activity: { backgroundTasks: [rewrap] } },
+        [
+          shellLaunch,
+          update("assistant-summary", "The summary of the build", "2026-12-09T09:15:00.000Z"),
+        ],
+        "building",
+        client,
+      );
+      await screen.findByText("Build timing chart");
+      const [summary, artifact, card, waiting] = textOrder(
+        container,
+        "The summary of the build",
+        "Build timing chart",
+        "python3 rewrap.py",
+        "Claude is waiting on background work…",
+      );
+      expect(summary).toBeGreaterThanOrEqual(0);
+      expect(artifact).toBeGreaterThan(summary!);
+      expect(card).toBeGreaterThan(artifact!);
+      expect(waiting).toBeGreaterThan(card!);
+    });
+
+    test.each(["building", "paused", "failed"] as const)(
+      "retains a rowless settlement at its recorded position on a %s pipeline",
+      (phase) => {
+        const { container } = renderStage(
+          {
+            awaitingBackgroundWork: true,
+            activity: {
+              backgroundTasks: [
+                rewrap,
+                {
+                  id: "rowless",
+                  kind: "shell",
+                  status: "completed",
+                  description: "Compare reports",
+                  settledAt: "2026-12-09T09:12:00.000Z",
+                },
+                {
+                  id: "earlier",
+                  kind: "shell",
+                  status: "completed",
+                  description: "Prepare comparison data",
+                  settledAt: "2026-12-09T09:07:00.000Z",
+                },
+              ],
+            },
+          },
+          [
+            shellLaunch,
+            update("assistant-progress", "Still checking the links", "2026-12-09T09:11:00.000Z"),
+            update("assistant-summary", "The summary of the build", "2026-12-09T09:15:00.000Z"),
+          ],
+          phase,
+        );
+        expect(
+          screen.getAllByRole("button", { name: /Shell Compare reports Completed/ }),
+        ).toHaveLength(1);
+        expect(
+          screen.getAllByRole("button", { name: /Shell Prepare comparison data Completed/ }),
+        ).toHaveLength(1);
+        const [progress, settled, summary, earlier, live, waiting] = textOrder(
+          container,
+          "Still checking the links",
+          "Compare reports",
+          "The summary of the build",
+          "Prepare comparison data",
+          "Running",
+          "Claude is waiting on background work…",
+        );
+        expect(progress).toBeGreaterThanOrEqual(0);
+        expect(settled).toBeGreaterThan(progress!);
+        expect(summary).toBeGreaterThan(settled!);
+        expect(earlier).toBeGreaterThan(summary!);
+        if (phase === "building") {
+          expect(live).toBeGreaterThan(earlier!);
+          expect(waiting).toBeGreaterThan(live!);
+        } else {
+          expect(live).toBe(-1);
+          expect(waiting).toBe(-1);
+        }
+      },
+    );
   });
 
   test("the status line says when the turn is compacting", () => {

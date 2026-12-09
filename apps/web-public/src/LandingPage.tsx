@@ -1,4 +1,11 @@
-import { useRef, useState, type ComponentType, type KeyboardEvent, type SVGProps } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ComponentType,
+  type KeyboardEvent,
+  type SVGProps,
+} from "react";
 import {
   ArrowRight,
   Ban,
@@ -40,11 +47,10 @@ import {
 } from "./AppScreens";
 import {
   ALL_RELEASES_URL,
-  DESKTOP_DOWNLOADS,
-  PRIMARY_DOWNLOADS,
+  LATEST_RELEASE_URL,
   detectDownloadPlatform,
-  downloadUrl,
-  type DownloadPlatform,
+  loadLatestDesktopDownloads,
+  type PublishedDownload,
 } from "./downloads";
 import { CONNECT_PATH, RELEASES_PATH } from "./routes";
 import { SiteFooter, SiteHeader } from "./SiteChrome";
@@ -82,6 +88,15 @@ const HOW_IT_WORKS: Array<{ icon: Icon; title: string; body: string }> = [
 ];
 
 type TourId = "pipeline" | "review" | "coordinator" | "kanban";
+
+const LEGACY_TOUR_ANCHORS = new Map<string, TourId>([
+  ["graphs", "pipeline"],
+  ["multi-review", "review"],
+]);
+
+function legacyTourTab(): TourId | undefined {
+  return LEGACY_TOUR_ANCHORS.get(window.location.hash.slice(1));
+}
 
 const TOUR: Array<{
   id: TourId;
@@ -154,17 +169,17 @@ const SECURITY_FEATURES: Array<{ icon: Icon; title: string; body: string }> = [
   {
     icon: Ban,
     title: "Default-deny egress",
-    body: "An iptables firewall lets traffic out only to approved domains. If the rules can’t be applied, the container doesn’t start.",
+    body: "Restricted containers limit outbound traffic to approved destinations. If the firewall rules can’t be applied, the container doesn’t start.",
   },
   {
     icon: Fingerprint,
     title: "Unprivileged agents",
-    body: "Agents run as a non-root user with no path to root. Sudo covers exactly the firewall and setup scripts.",
+    body: "Container agents run as a non-root user. Root terminals use a separate identity.",
   },
   {
     icon: GitBranch,
     title: "One container per branch",
-    body: "Each environment gets its own workspace, terminal, Git branch and Docker network, so parallel tasks never collide.",
+    body: "Container environments have their own workspace, terminals and Git branch. Current restricted containers also have their own Docker network.",
   },
   {
     icon: ShieldCheck,
@@ -215,7 +230,7 @@ const MORE_FEATURES: Array<{ icon: Icon; title: string; body: string }> = [
   {
     icon: KeyRound,
     title: "Approved credentials",
-    body: "An agent can use an API key or token you approve without ever seeing its value.",
+    body: "Trusted HTTP requests keep approved secret values out of agent-controlled execution. An approved command can read any credential passed to it.",
   },
   {
     icon: CalendarClock,
@@ -239,24 +254,34 @@ const MORE_FEATURES: Array<{ icon: Icon; title: string; body: string }> = [
   },
 ];
 
-function useDownloadPlatform(): DownloadPlatform | null {
-  const [platform] = useState(() =>
-    detectDownloadPlatform(typeof navigator === "undefined" ? undefined : navigator),
-  );
-  return platform;
+type DownloadCatalog = PublishedDownload[] | "unavailable" | null;
+
+function useDownloadCatalog(): DownloadCatalog {
+  const [catalog, setCatalog] = useState<DownloadCatalog>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 8000);
+    let active = true;
+    void loadLatestDesktopDownloads(controller.signal)
+      .then((downloads) => {
+        if (active) setCatalog(downloads);
+      })
+      .catch(() => {
+        if (active) setCatalog("unavailable");
+      })
+      .finally(() => window.clearTimeout(timeout));
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, []);
+  return catalog;
 }
 
-/**
- * The page's main action. A visitor on macOS or Linux downloads that build in
- * one click; anyone else is taken to the list of downloads.
- */
-function DownloadButton({ platform }: { platform: DownloadPlatform | null }) {
-  const download = platform ? PRIMARY_DOWNLOADS[platform] : null;
+function DownloadButton({ download }: { download: PublishedDownload | undefined }) {
   return (
-    <a
-      className="landing-button landing-button--primary"
-      href={download ? downloadUrl(download) : "#download"}
-    >
+    <a className="landing-button landing-button--primary" href={download?.href ?? "#download"}>
       <Download aria-hidden="true" />
       {download ? `Download for ${download.label}` : "Download Orkestrator"}
     </a>
@@ -272,20 +297,16 @@ function LoginButton({ label }: { label: string }) {
   );
 }
 
-function DownloadNote({ platform }: { platform: DownloadPlatform | null }) {
-  const download = platform ? PRIMARY_DOWNLOADS[platform] : null;
+function DownloadNote({ download }: { download: PublishedDownload | undefined }) {
   return (
     <p className="landing-download-note">
       {download ? (
         <>
-          {download.requirement} ·{" "}
-          <a href="#download">
-            {platform === "mac" ? "Linux and other downloads" : "Other downloads"}
-          </a>
+          {download.requirement} · <a href="#download">Other downloads</a>
         </>
       ) : (
         <>
-          For macOS (Apple Silicon) and Linux · <a href="#download">See all downloads</a>
+          For Apple Silicon Macs (macOS 13+) and Linux · <a href="#download">See all downloads</a>
         </>
       )}
     </p>
@@ -329,10 +350,16 @@ function ContainerCard() {
 }
 
 function ProductTour() {
-  const [active, setActive] = useState<TourId>("pipeline");
+  const [active, setActive] = useState<TourId>(() => legacyTourTab() ?? "pipeline");
   const tabs = useRef(new Map<TourId, HTMLButtonElement>());
-  const current = TOUR.find((item) => item.id === active) ?? TOUR[0]!;
-  const Screen = current.Screen;
+  useEffect(() => {
+    const selectFragment = () => {
+      const tab = legacyTourTab();
+      if (tab) setActive(tab);
+    };
+    window.addEventListener("hashchange", selectFragment);
+    return () => window.removeEventListener("hashchange", selectFragment);
+  }, []);
 
   // Arrow keys move between tabs, as the WAI-ARIA tabs pattern expects.
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -368,37 +395,50 @@ function ProductTour() {
           </button>
         ))}
       </div>
-      <div
-        className="tour-panel"
-        role="tabpanel"
-        id={`tour-panel-${current.id}`}
-        aria-labelledby={`tour-tab-${current.id}`}
-      >
-        <div className="tour-copy">
-          <h3>{current.title}</h3>
-          <p>{current.body}</p>
-          <ul>
-            {current.points.map((point) => (
-              <li key={point}>
-                <Check aria-hidden="true" />
-                {point}
-              </li>
-            ))}
-          </ul>
+      {TOUR.map(({ id, title, body, points, Screen }) => (
+        <div
+          key={id}
+          className="tour-panel"
+          role="tabpanel"
+          id={`tour-panel-${id}`}
+          aria-labelledby={`tour-tab-${id}`}
+          hidden={id !== active}
+          tabIndex={0}
+        >
+          {id === active && (
+            <>
+              <div className="tour-copy">
+                <h3>{title}</h3>
+                <p>{body}</p>
+                <ul>
+                  {points.map((point) => (
+                    <li key={point}>
+                      <Check aria-hidden="true" />
+                      {point}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <Screen />
+            </>
+          )}
         </div>
-        <Screen />
-      </div>
+      ))}
     </div>
   );
 }
 
 function CopyCommand({ command, label }: { command: string; label: string }) {
   const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timeout = window.setTimeout(() => setCopied(false), 1800);
+    return () => window.clearTimeout(timeout);
+  }, [copied]);
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(command);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
     } catch {
       // Clipboard access can be refused; the command stays selectable.
     }
@@ -420,8 +460,16 @@ function CopyCommand({ command, label }: { command: string; label: string }) {
   );
 }
 
-function Downloads({ platform }: { platform: DownloadPlatform | null }) {
-  const recommended = platform ? PRIMARY_DOWNLOADS[platform].id : null;
+function Downloads({
+  catalog,
+  recommended,
+  missingMatch,
+}: {
+  catalog: DownloadCatalog;
+  recommended: PublishedDownload | undefined;
+  missingMatch: boolean;
+}) {
+  const downloads = Array.isArray(catalog) ? catalog : [];
   return (
     <section id="download" className="landing-section" aria-labelledby="download-title">
       <div className="landing-section__intro">
@@ -434,33 +482,49 @@ function Downloads({ platform }: { platform: DownloadPlatform | null }) {
           in to the agents you already use. Docker is only needed for container environments.
         </p>
       </div>
-      <ul className="download-grid">
-        {DESKTOP_DOWNLOADS.map((download) => (
-          <li key={download.id} data-recommended={download.id === recommended || undefined}>
-            <span className="download-grid__head">
-              <b>{download.label}</b>
-              <code>{download.format}</code>
-            </span>
-            <small>{download.requirement}</small>
-            <small>{download.updates}</small>
-            {download.id === recommended && (
-              <span className="download-grid__badge">Recommended for this device</span>
-            )}
-            <a
-              className={`landing-button ${
-                download.id === recommended
-                  ? "landing-button--primary"
-                  : "landing-button--secondary"
-              }`}
-              href={downloadUrl(download)}
-              aria-label={`Download for ${download.label} (${download.format})`}
-            >
-              <Download aria-hidden="true" />
-              Download
-            </a>
-          </li>
-        ))}
-      </ul>
+      {downloads.length > 0 && (
+        <ul className="download-grid">
+          {downloads.map((download) => (
+            <li key={download.id} data-recommended={download === recommended || undefined}>
+              <span className="download-grid__head">
+                <b>{download.label}</b>
+                <code>{download.format}</code>
+              </span>
+              <small>{download.requirement}</small>
+              <small>{download.updates}</small>
+              {download === recommended && (
+                <span className="download-grid__badge">Matches your Linux architecture</span>
+              )}
+              <a
+                className={`landing-button ${
+                  download === recommended ? "landing-button--primary" : "landing-button--secondary"
+                }`}
+                href={download.href}
+                aria-label={`Download for ${download.label}, ${download.requirement} (${download.format})`}
+              >
+                <Download aria-hidden="true" />
+                Download
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
+      {catalog === null ? (
+        <p className="download-footnote" role="status">
+          Checking the latest Stable release…
+        </p>
+      ) : (
+        (downloads.length === 0 || missingMatch) && (
+          <p className="download-footnote" role="status">
+            {catalog === "unavailable"
+              ? "Could not check desktop downloads."
+              : downloads.length === 0
+                ? "The latest Stable release has no desktop installers listed."
+                : "The latest Stable release has no AppImage for your Linux architecture."}{" "}
+            <a href={LATEST_RELEASE_URL}>View the latest Stable release on GitHub</a>
+          </p>
+        )
+      )}
       <p className="download-footnote">
         Windows is not supported. Looking for a Beta or an older build?{" "}
         <a href={ALL_RELEASES_URL} rel="noreferrer">
@@ -469,8 +533,8 @@ function Downloads({ platform }: { platform: DownloadPlatform | null }) {
         · <a href={RELEASES_PATH}>What’s new</a>
       </p>
       <div className="download-extras">
-        <div>
-          <h3>
+        <section aria-labelledby="headless-backend-title">
+          <h3 id="headless-backend-title">
             <Server aria-hidden="true" /> Headless backend
           </h3>
           <p>
@@ -478,9 +542,9 @@ function Downloads({ platform }: { platform: DownloadPlatform | null }) {
             service on macOS or Linux, then you log in from this site or the iOS app.
           </p>
           <CopyCommand command={INSTALL_COMMAND} label="Install command" />
-        </div>
-        <div>
-          <h3>
+        </section>
+        <section aria-labelledby="command-line-title">
+          <h3 id="command-line-title">
             <SquareTerminal aria-hidden="true" /> Command line
           </h3>
           <p>
@@ -488,14 +552,25 @@ function Downloads({ platform }: { platform: DownloadPlatform | null }) {
             manages projects, environments and agent sessions with JSON output.
           </p>
           <CopyCommand command={CLI_COMMAND} label="CLI command" />
-        </div>
+        </section>
       </div>
     </section>
   );
 }
 
 export function LandingPage() {
-  const platform = useDownloadPlatform();
+  const [platform] = useState(() => detectDownloadPlatform(navigator));
+  const catalog = useDownloadCatalog();
+  const recommended = Array.isArray(catalog)
+    ? catalog.find((download) => download.id === platform)
+    : undefined;
+
+  // On a direct load, the browser may resolve the fragment before React mounts.
+  useEffect(() => {
+    const id = window.location.hash.slice(1);
+    document.getElementById(id)?.scrollIntoView();
+  }, []);
+
   return (
     <div className="landing">
       <SiteHeader current="landing" />
@@ -505,19 +580,18 @@ export function LandingPage() {
           <div className="landing-hero__copy">
             <p className="landing-eyebrow">Agentic development, contained</p>
             <h1 id="landing-title">
-              Every agent in a sealed container. <em>Every change through a review graph.</em>
+              Coding agents in parallel. <em>Every change through a review graph.</em>
             </h1>
             <p className="landing-lead">
               Orkestrator is a desktop app for running coding agents in parallel. Each task gets an
-              isolated Docker container or Git worktree on your own machine, and finished work moves
-              through pipelines that build, validate, fan out to independent reviewers and open the
-              pull request.
+              Docker container or a separate local Git checkout. Pipelines build and validate the
+              change, send it to independent reviewers and open the pull request.
             </p>
             <div className="landing-actions">
-              <DownloadButton platform={platform} />
+              <DownloadButton download={recommended} />
               <LoginButton label="Log in to your backend" />
             </div>
-            <DownloadNote platform={platform} />
+            <DownloadNote download={recommended} />
           </div>
           <ChatScreen />
           <div className="landing-agents" aria-label="Supported agents">
@@ -559,6 +633,9 @@ export function LandingPage() {
         </section>
 
         <section id="tour" className="landing-section" aria-labelledby="tour-title">
+          {Array.from(LEGACY_TOUR_ANCHORS.keys(), (id) => (
+            <span key={id} id={id} className="tour-anchor" aria-hidden="true" />
+          ))}
           <div className="landing-section__intro">
             <p className="landing-eyebrow">
               <Workflow aria-hidden="true" /> Graph-based development
@@ -578,11 +655,12 @@ export function LandingPage() {
               <p className="landing-eyebrow landing-eyebrow--green">
                 <ShieldCheck aria-hidden="true" /> Security
               </p>
-              <h2 id="security-title">Isolation is the default, not a setting.</h2>
+              <h2 id="security-title">Docker containers provide isolation.</h2>
               <p className="landing-lead">
-                Each environment is its own Docker container. Agents can move fast because they
-                can’t reach what they shouldn’t: not your home directory, not other branches, not
-                arbitrary hosts on the internet.
+                A Docker container gives agents a separate filesystem. They can access host files
+                you mount into it, and restricted networking limits outbound destinations. Local
+                worktrees are separate Git checkouts on the host, without the container firewall.
+                Host sessions run without a vendor sandbox by default.
               </p>
             </div>
             <ContainerCard />
@@ -618,7 +696,11 @@ export function LandingPage() {
           </ul>
         </section>
 
-        <Downloads platform={platform} />
+        <Downloads
+          catalog={catalog}
+          recommended={recommended}
+          missingMatch={Array.isArray(catalog) && platform !== null && !recommended}
+        />
 
         <section className="landing-cta" aria-labelledby="cta-title">
           <img src={orkLogo} alt="" width={88} height={88} />
@@ -629,7 +711,7 @@ export function LandingPage() {
             agent sessions never pass through this site.
           </p>
           <div className="landing-actions landing-actions--center">
-            <DownloadButton platform={platform} />
+            <DownloadButton download={recommended} />
             <LoginButton label="Log in to your backend" />
           </div>
           <a className="landing-cta__more" href="#how-it-works">

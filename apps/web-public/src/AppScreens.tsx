@@ -387,7 +387,7 @@ function NodeCard({ node }: { node: GraphNode }) {
 
 function GraphCanvas({ columns, wide }: { columns: GraphColumn[]; wide?: boolean }) {
   return (
-    <div className={wide ? "app-canvas app-canvas--wide" : "app-canvas"}>
+    <div className={wide ? "app-canvas app-canvas--wide" : "app-canvas"} tabIndex={-1}>
       <div className="app-canvas__track">
         {columns.map((column, index) => {
           const previous = columns[index - 1];
@@ -719,7 +719,7 @@ export function KanbanScreen() {
     >
       <Toolbar />
       <ProjectTabs active="Kanban" />
-      <div className="app-board">
+      <div className="app-board" tabIndex={-1}>
         {KANBAN.map((column) => (
           <div key={column.name} className="app-board__column">
             <div className="app-board__head">

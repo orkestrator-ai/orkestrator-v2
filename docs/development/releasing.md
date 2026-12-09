@@ -419,8 +419,8 @@ the base config's ad-hoc signing (`mise run package:mac`) is local-only.
 
 `<channel>` is `latest`, `beta` or `alpha`.
 
-Filenames carry no version so the website can link a stable URL, for example
-`https://github.com/orkestrator-ai/orkestrator-v2/releases/latest/download/orkestrator-v2-mac-arm64.dmg`.
+Filenames carry no version. The website reads the latest Stable release's
+uploaded assets from GitHub and links each available installer by release tag.
 electron-builder names the x64 AppImage `x86_64` and the pacman package `x64`.
 On arm64 it names the AppImage `arm64` and the pacman package `aarch64`.
 The Linux release config provides pacman's maintainer and project homepage

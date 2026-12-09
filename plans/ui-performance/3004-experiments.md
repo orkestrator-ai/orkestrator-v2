@@ -559,8 +559,9 @@ read was built.
 
 - `open_environment`, an additive read in the `native-sessions` domain,
   `since: 6` (the domain's current version, where the layout read lives).
-  Arguments: `environmentId` and the conditional form the layout read
-  already uses. Answer: `layout` (or the conditional "unchanged" answer),
+  Arguments: `environmentId`, the conditional form the layout read already
+  uses, and optional `omitLayout`. Answer: `layout` (the layout, a
+  conditional "unchanged" answer, or `null` when the caller opts out),
   `focusedTabId` (the active pane's active tab, else the first pane in
   layout order with a valid active tab, else `null`) and `focused`. `focused`
   is `{ kind: "terminal", terminal: { sessionId, snapshot } }` when the
@@ -570,7 +571,8 @@ read was built.
   stay additive. The read creates, adopts and writes nothing.
   (`apps/backend/src/core/commands/open-environment.ts`.)
 - The renderer starts it beside the layout hydration on a first visit
-  (`TerminalContainer.view.tsx`) and keeps the answer in a node-scoped slot
+  (`TerminalContainer.view.tsx`), requests `omitLayout` to avoid a second
+  layout transfer, and keeps the answer in a node-scoped slot
   for 20 s, at most eight environments (`lib/open-environment-seed.ts`).
   The focused terminal's mount takes the seed once
   (`use-terminal-open-seed.ts`). If the terminal has no output yet and no
@@ -595,7 +597,10 @@ agent seed needs a read-only transcript path that this item did not build.
 The harness's focused tab is a terminal, so the agent and file seeds have no
 measurement yet.
 
-**Results.** First visits, medians in ms (worst in brackets). "Before" is
+**Original results.** The paint measurements start at the trusted click.
+The original waterfall captured request starts on a separate clock before
+arming the click probe, so its round-trip counts are historical estimates.
+First visits, medians in ms (worst in brackets). "Before" is
 the tree before PL-5 (`03ce820ec`, which has the waterfall recorder); "after"
 is `9b95a3121` (PL-5 and the buffer-upload fix) unless noted. Four of the
 seven invocations failed run 1 of 3 with `SwitchFixtureNotReady (agent)`,

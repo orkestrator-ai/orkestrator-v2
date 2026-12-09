@@ -37,6 +37,18 @@ function renderFull(source: string, plugins: PluggableList): ReactNode[] {
 const html = (nodes: ReactNode[]) => renderToStaticMarkup(<>{nodes}</>);
 const keys = (nodes: ReactNode[]) => nodes.map((node) => (isValidElement(node) ? node.key : node));
 
+/** Every element's key and type, at every depth: what React reconciles against. */
+function keyTree(node: ReactNode): unknown {
+  if (Array.isArray(node)) return node.map(keyTree);
+  if (!isValidElement(node)) return node;
+  const { children } = node.props as { children?: ReactNode };
+  return {
+    key: node.key,
+    type: typeof node.type === "string" ? node.type : (node.type as { name?: string }).name,
+    children: children === undefined ? null : keyTree(children),
+  };
+}
+
 const FIXTURES: Record<string, string> = {
   prose: [
     "The reducer **mutates** state in `applyPatch`.",
@@ -114,6 +126,38 @@ const FIXTURES: Record<string, string> = {
   listDefinitionsAfter: "Intro.\n\nMore.\n\n- [x]: https://example.com\n\nSee [x].\n\nEnd.\n",
   listDefinitionsBefore: "See [x].\n\nMore.\n\n1. item\n\n   [x]: https://example.com\n\nEnd.\n",
   footnotes: "A claim.[^1]\n\nMore.\n\n[^1]: The source.\n\nAfter.\n",
+  tightList: [
+    "Intro:",
+    "- step 1 of 6",
+    "- step 2 of 6",
+    "- **step** 3 with a [link](https://example.com/3)",
+    "- step 4 with `code`",
+    "- step 5",
+    "- step 6",
+    "",
+    "After.",
+    "",
+  ].join("\n"),
+  orderedTight: "1. one\n2. two\n3. three\n4. four\n\nDone.\n\n1) a\n2) b\n3) c\n",
+  orderedStart: "Para.\n\n3. three\n4. four\n5. five\n",
+  taskList: "- plain\n- [ ] todo\n- [x] done\n- plain again\n- [ ] last\n",
+  mixedMarkers: "- a\n- b\n* c\n* d\n+ e\n+ f\n1. g\n2. h\n1) i\n2) j\n- k\n",
+  listTurnsLoose: "- a\n- b\n- c\n\n- d\n- e\n\nAfter.\n\n- f\n- g\n- h\n",
+  itemContinuesAfterBlank: "- a\n- b\n- c\n\n  more of c\n- d\n- e\n",
+  nestedTight: "- a\n  - a1\n  - a2\n- b\n  1. b1\n  2. b2\n- c\n- d\n",
+  itemCode:
+    "- a\n- b\n  ```\n  code\n\n  - not an item\n  ```\n- c\n- d\n- ```\n  open\n- e\n- f\n",
+  lazyLines: "- a\n- b\nlazy\n- c\n- d\n\nAfter.\n",
+  emptyItems: "- a\n-\n- c\n- d\n-  \n- f\n",
+  thematicBreaks: "- a\n- b\n- - -\n- c\n- d\n* * *\n- e\n",
+  orderedInterrupt: "Intro\n2. a\n3. b\n4. c\n\nIntro\n1. a\n2. b\n3. c\n",
+  quoteThenList: "> q\n- a\n- b\n- c\n\n# Heading\n- x\n- y\n- z\n",
+  pipesInItems: "- a | b\n- - | -\n- c\n- d | e\n- f\n",
+  headingItems: "- # h\n- b\n- c\n- ## d\n",
+  setextAfterList: "- a\n- b\n- c\n===\n- d\n- e\n---\n",
+  // The text scan cannot see that these lists are loose; the parse-tree check refuses the join.
+  lazyThenLoose: "- a\n- b\nlazy\n\n- c\n- d\n",
+  tableThenList: "| a |\n| - |\n- x\n- y\n- z\n",
   html: "Intro.\n\n<details>\n<summary>More</summary>\n\nHidden **text**.\n\n</details>\n\nAfter.\n",
   crlf: "One.\r\n\r\nTwo.\r\n\r\nThree.\r\n",
 };
@@ -131,12 +175,16 @@ for (const [name, fixture] of Object.entries(FIXTURES)) {
           if (html(reused) !== html(full)) throw new Error(`html differs at length ${length}`);
           // The same keys are what let the final render update these in place.
           expect(keys(reused)).toEqual(keys(full));
+          expect(keyTree(reused)).toEqual(keyTree(full));
         }
         // Not vacuous: where nothing disables reuse, the prefix was reused.
         // (A definition disables it only once it has streamed in.)
         const disabled = ["footnotes", "html", "crlf"].includes(name);
         if (disabled) expect(cache.reused).toBe(0);
         else expect(cache.reused).toBeGreaterThan(0);
+        // The text scan predicts every join's checks, except where a fixture says otherwise.
+        if (name === "lazyThenLoose") expect(cache.abandonedJoins).toBe(1);
+        else expect(cache.abandonedJoins).toBe(0);
       });
     }
   });
@@ -160,6 +208,74 @@ describe("incremental render reuse", () => {
     // A full render of every update would read `streamed` characters.
     expect(cache.reused).toBeGreaterThan(0);
     expect(cache.renderedCharacters).toBeLessThan(streamed / 20);
+  });
+
+  test("a long tight list renders each completed item once", () => {
+    const items = Array.from({ length: 400 }, (_, index) => `- step ${index + 1} of 400`);
+    const document = items.join("\n") + "\n";
+    const cache = new IncrementalMarkdownCache();
+    let streamed = 0;
+    for (let length = 1; length <= document.length; length += 40) {
+      renderIncremental(cache, document.slice(0, length), plugins);
+      streamed += length;
+    }
+    expect(cache.reused).toBeGreaterThan(0);
+    expect(cache.abandonedJoins).toBe(0);
+    expect(cache.renderedCharacters).toBeLessThan(streamed / 20);
+    const final = renderIncremental(cache, document, plugins);
+    expect(html(final)).toBe(html(renderFull(document, plugins)));
+    expect(keyTree(final)).toEqual(keyTree(renderFull(document, plugins)));
+  });
+
+  test("a completed list item keeps the same element while the list grows", () => {
+    const cache = new IncrementalMarkdownCache();
+    const first = renderIncremental(cache, "- one\n- two\n- three\n- fo", plugins);
+    const second = renderIncremental(cache, "- one\n- two\n- three\n- four", plugins);
+    const items = (nodes: ReactNode[]) =>
+      ((nodes[0] as ReactElement<{ children: ReactNode[] }>).props.children as ReactNode[]).filter(
+        isValidElement,
+      );
+    // "three" is the last complete line, so it is still the tail's first item.
+    expect(items(second)[0]).toBe(items(first)[0]);
+    expect(items(second)[1]).toBe(items(first)[1]);
+    expect(items(second)[2]).not.toBe(items(first)[2]);
+    expect(items(second)).toHaveLength(4);
+  });
+
+  test("a list that becomes loose stops offering item boundaries", () => {
+    expect(lastSafeBoundary("- a\n- b\n- c\n")).toBe("- a\n- b\n".length);
+    expect(lastSafeBoundary("- a\n- b\n- c\n\n")).toBe("- a\n- b\n".length);
+    expect(lastSafeBoundary("- a\n- b\n- c\n\n-")).toBe(0);
+    expect(lastSafeBoundary("- a\n- b\n- c\n\n  more")).toBe(0);
+    expect(lastSafeBoundary("- a\n- b\n- c\n\nAfter")).toBe("- a\n- b\n".length);
+    expect(lastSafeBoundary("- a\n- b\n- c\n", { items: false })).toBe(0);
+    // A different marker starts a new list; an ordered item other than 1 cannot interrupt.
+    expect(lastSafeBoundary("- a\n* b\n")).toBe(0);
+    expect(lastSafeBoundary("Intro\n2. a\n3. b\n")).toBe(0);
+    expect(lastSafeBoundary("Intro\n1. a\n2. b\n")).toBe("Intro\n1. a\n".length);
+  });
+
+  test("a join that does not hold re-renders without item boundaries", () => {
+    const cache = new IncrementalMarkdownCache();
+    // The ranges render with no parse record, so no join can be checked.
+    const render = (source: string) =>
+      cache.render(source, (range) =>
+        blocksOf(
+          Markdown({
+            children: source.slice(range.start, range.end),
+            remarkPlugins: plugins,
+            urlTransform: markdownUrlTransform,
+          }),
+        ),
+      );
+    const text = "- a\n- b\n- c\n- d";
+    expect(html(render(text))).toBe(html(renderFull(text, plugins)));
+    expect(cache.abandonedJoins).toBe(1);
+    expect(html(render(`${text}\n- e`))).toBe(html(renderFull(`${text}\n- e`, plugins)));
+    expect(cache.abandonedJoins).toBe(1);
+    cache.reset();
+    expect(html(render(text))).toBe(html(renderFull(text, plugins)));
+    expect(cache.abandonedJoins).toBe(2);
   });
 
   test("a finished block keeps the same element while text arrives after it", () => {
@@ -202,6 +318,7 @@ describe("incremental render reuse", () => {
   test("boundaries are never inside a fence, an indented block, a list or a quote", () => {
     expect(lastSafeBoundary("a\n\n```\nx\n\ny\n")).toBe(0 + "a\n\n".length);
     expect(lastSafeBoundary("- a\n\n- b\n")).toBe(0);
+    expect(lastSafeBoundary("- a\n- b\n\n- c\n")).toBe(0);
     expect(lastSafeBoundary("- a\n\n  b\n")).toBe(0);
     expect(lastSafeBoundary("> a\n\n> b\n")).toBe(0);
     expect(lastSafeBoundary("a\n\n    code\n")).toBe(0);

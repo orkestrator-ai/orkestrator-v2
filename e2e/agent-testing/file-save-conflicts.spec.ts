@@ -159,3 +159,58 @@ test("file save conflicts preserve both versions through comparison, recovery an
     }
   }
 });
+
+test("editor saves persist project interaction time through reload", async ({ page }) => {
+  const status = profileStatus(profile);
+  const invoke = await authenticatedInvoke(page, status, profile);
+  const fixture = (await invoke<Project[]>("get_projects")).find(
+    (project) => project.localPath === status.testProject,
+  )!;
+  const source = await invoke<Environment>("create_environment", {
+    projectId: fixture.id,
+    name: `editor-recency-${Date.now()}`,
+    environmentType: "local",
+  });
+  const interactionAt = async () =>
+    (
+      await invoke<{ lastUserInteractionAt?: string }>("get_environment", {
+        environmentId: source.id,
+      })
+    ).lastUserInteractionAt;
+  try {
+    await invoke("start_environment", { environmentId: source.id });
+    const started = await invoke<Environment>("get_environment", { environmentId: source.id });
+    const fileName = "editor-recency.txt";
+    const filePath = path.join(started.worktreePath!, fileName);
+    await fs.writeFile(filePath, "Original\n");
+    const select = sidebarNavigator(page, fixture.name);
+    await select(source.name);
+    await page.getByRole("button", { name: "Show file panel", exact: true }).click();
+    await page.getByRole("tab", { name: "All files", exact: true }).click();
+    await page.getByRole("button", { name: fileName, exact: true }).click();
+    await page.getByRole("button", { name: "Hide file panel", exact: true }).click();
+    const editor = page.locator(".monaco-editor").getByRole("textbox").first();
+    await expect(editor).toBeVisible();
+    const beforeSave = await interactionAt();
+    await editor.press("End");
+    await page.keyboard.insertText(" draft");
+    await fs.writeFile(filePath, "Changed on disk\n");
+    await editor.press("ControlOrMeta+s");
+    const conflict = page.getByRole("alert", { name: "File changed on disk" });
+    await expect(conflict).toBeVisible();
+    expect(await interactionAt()).toBe(beforeSave);
+
+    await conflict.getByRole("button", { name: "Keep mine" }).click();
+    await expect(conflict).toBeHidden();
+    expect(await fs.readFile(filePath, "utf8")).toContain("draft");
+    const saved = await interactionAt();
+    expect(saved).toEqual(expect.any(String));
+    expect(saved).not.toBe(beforeSave);
+    await page.reload();
+    await select(source.name);
+    expect(await interactionAt()).toBe(saved);
+  } finally {
+    await invoke("stop_environment", { environmentId: source.id });
+    await invoke("delete_environment", { environmentId: source.id });
+  }
+});

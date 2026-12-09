@@ -1162,7 +1162,7 @@ export function registerTerminalCommands(
             // The helper checks the digest after the payload is staged beside
             // the target and immediately before the atomic rename.
             // A symlink and its referent share the worktree's write queue.
-            return await serializeFileWrite(`local:${canonical}`, () =>
+            const saved = await serializeFileWrite(`local:${canonical}`, () =>
               writeFileBase64(
                 currentRoot,
                 relativePath,
@@ -1173,6 +1173,13 @@ export function registerTerminalCommands(
                     : { expectedAbsent: true }),
               ),
             );
+            if (precondition) {
+              await context.storage.recordEnvironmentInteraction(
+                current.id,
+                new Date().toISOString(),
+              );
+            }
+            return saved;
           } finally {
             // A write this backend makes is a known mutation, like a delete or
             // move: the file tree and Changes must not wait for a watcher hint,
@@ -1485,7 +1492,7 @@ export function registerTerminalCommands(
   );
   register(
     writeContainerFileCommand,
-    async ({ containerId: id, filePath, base64Data: data, expected }) => {
+    async ({ containerId: id, filePath, base64Data: data, expected }, { storage }) => {
       const target = validateRelativeFilePath(filePath);
       const precondition = parseFileWritePrecondition(expected);
       const fullPath = workspaceFilePath(target);
@@ -1502,6 +1509,11 @@ export function registerTerminalCommands(
         );
         return fullPath;
       }
+      // Conditional writes are editor saves. Resolve the owner before the write
+      // so a replacement runtime cannot receive credit for an old save.
+      const environment = precondition
+        ? findEnvironmentByContainerId(await storage.loadEnvironments(), id)
+        : undefined;
       const write = async () => {
         // A refused precondition exits before reading stdin, which is expected.
         await runContainerWrite(
@@ -1529,6 +1541,9 @@ export function registerTerminalCommands(
             },
           },
         );
+        if (environment) {
+          await storage.recordEnvironmentInteraction(environment.id, new Date().toISOString());
+        }
         return fullPath;
       };
       return serializeFileWrite(`container:${id}`, write);

@@ -232,23 +232,22 @@ export function SortableProjectFolder({
   // native activation that opens it.
   // Beside its chevron, Left and Right on a heading with a + collapse and
   // expand it from the keyboard.
-  const headingListeners =
-    onOpen && listeners
-      ? {
-          ...listeners,
-          onKeyDown: (event: KeyboardEvent) => {
-            if (addAction && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
-              event.preventDefault();
-              if ((event.key === "ArrowLeft") !== isCollapsed) onToggleCollapse();
-              return;
-            }
-            if (event.code === "Space") listeners.onKeyDown?.(event);
-          },
-        }
-      : listeners;
+  const headingListeners = onOpen
+    ? {
+        ...listeners,
+        onKeyDown: (event: KeyboardEvent) => {
+          if (addAction && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+            event.preventDefault();
+            if ((event.key === "ArrowLeft") !== isCollapsed) onToggleCollapse();
+            return;
+          }
+          if (event.code === "Space") listeners?.onKeyDown?.(event);
+        },
+      }
+    : listeners;
   const heading = (
     <button
-      {...attributes}
+      {...(reorderDisabled ? undefined : attributes)}
       {...headingListeners}
       ref={setActivatorNodeRef}
       type="button"
@@ -264,7 +263,8 @@ export function SortableProjectFolder({
             : `Collapse folder ${label}`
       }
       className={cn(
-        "flex min-w-0 flex-1 cursor-grab items-center rounded-lg py-1.5 text-left text-sm text-foreground active:cursor-grabbing",
+        "flex min-w-0 flex-1 items-center rounded-lg py-1.5 text-left text-sm text-foreground",
+        !reorderDisabled && "cursor-grab active:cursor-grabbing",
         // A repository's row spans its environment rows' frame, so the
         // heading takes the grip column (16px) before its icon instead.
         repository ? "gap-2.5 pr-2 pl-4" : "gap-2 px-2",

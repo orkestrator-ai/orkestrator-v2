@@ -127,6 +127,7 @@ const dispatchArgs = Schema.Struct({
   includeLocalSettings: optionalUnknown,
   promptSuggestions: optionalUnknown,
   clientTimeZone: optionalUnknown,
+  userInteraction: Schema.optionalKey(Schema.Boolean),
 });
 
 // requestId: the idempotency key; a receiver ignoring it would run a retry twice.

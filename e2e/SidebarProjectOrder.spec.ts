@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 const project = (page: Page, name: string) =>
   page.getByRole("button", { name: new RegExp(`^${name} 3$`) });
@@ -30,7 +30,7 @@ async function chooseProjectOrder(page: Page, current: string, label: string) {
 // prompt (`?project-recency` in SidebarDragFixture).
 test("Most recent orders projects by their latest interaction, and Manual restores the order", async ({
   page,
-}) => {
+}, testInfo) => {
   await page.goto("/sidebar-drag?project-recency");
   await expect(project(page, "s")).toBeVisible();
   await expect.poll(() => renderedOrder(page, ["p", "q", "s"])).toEqual(["p", "q", "s"]);
@@ -44,6 +44,10 @@ test("Most recent orders projects by their latest interaction, and Manual restor
     page.getByRole("button", { name: "Sort environments: By project, most recent first" }),
   ).toBeVisible();
   await expect.poll(() => renderedOrder(page, ["p", "q", "s"])).toEqual(["s", "q", "p"]);
+  await expect(project(page, "p")).toBeEnabled();
+  await page.screenshot({
+    path: `output/visual-previews/project-order-review-after-${testInfo.project.name}.png`,
+  });
 
   // The order is automatic: dragging a project does not move it.
   const handle = project(page, "p");
@@ -54,6 +58,10 @@ test("Most recent orders projects by their latest interaction, and Manual restor
   await page.mouse.move(start.x + start.width / 2, end.y + end.height / 2, { steps: 12 });
   await page.mouse.up();
   await expect.poll(() => renderedOrder(page, ["p", "q", "s"])).toEqual(["s", "q", "p"]);
+  await expect(page.getByTestId("sidebar-writes")).toHaveText("[]");
+
+  await handle.press("Enter");
+  await expect(handle).toHaveAttribute("aria-current", "page");
 
   // Manual brings the stored order back.
   await chooseProjectOrder(page, "By project, most recent first", "Manual");
@@ -71,7 +79,7 @@ test("the project order is offered only while sorting by project", async ({ page
 
 // With another machine known, the sidebar is the repository list (design EL01):
 // p is acme/source, q and s share acme/target, so Most recent lifts acme/target.
-test("Most recent orders the multi-machine repository headings too", async ({ page }) => {
+test("Most recent orders the multi-machine repository headings too", async ({ page }, testInfo) => {
   await page.goto("/sidebar-drag?merged=1&project-recency");
   const row = (name: string) => page.getByText(name, { exact: true });
   const top = async (name: string) => (await row(name).boundingBox())!.y;
@@ -83,6 +91,63 @@ test("Most recent orders the multi-machine repository headings too", async ({ pa
     "recent",
   );
   await expect.poll(async () => (await top("q-env-1")) < (await top("p-env-1"))).toBe(true);
+  const source = page.getByRole("button", { name: /^Open acme\/source/ });
+  await expect(source).toBeEnabled();
+  await source.press("ArrowLeft");
+  await expect(row("p-env-1")).toHaveCount(0);
+  await page.screenshot({
+    path: `output/visual-previews/project-order-review-repository-collapsed-${testInfo.project.name}.png`,
+  });
+  await source.press("ArrowRight");
+  await expect(row("p-env-1")).toBeVisible();
+  await source.press("Enter");
+  await expect(source).toHaveAttribute("aria-current", "page");
   await chooseProjectOrder(page, "By project, most recent first", "Manual");
   await expect.poll(async () => (await top("p-env-1")) < (await top("q-env-1"))).toBe(true);
 });
+
+test("Most recent keeps local folder headings enabled and keyboard-actionable", async ({
+  page,
+}) => {
+  await page.goto("/sidebar-drag?groups=1&project-recency");
+  await chooseProjectOrder(page, "By project", "Most recent");
+  const folder = page.getByRole("button", { name: /^Source/ });
+  await expect(folder).toBeEnabled();
+  await folder.press("Enter");
+  await expect(folder).toHaveAttribute("aria-expanded", "false");
+  await expect(project(page, "p")).toHaveCount(0);
+  await folder.press("Enter");
+  await expect(project(page, "p")).toBeVisible();
+  await expect(page.getByTestId("sidebar-writes")).toHaveText("[]");
+});
+
+for (const kind of ["project", "folder"] as const) {
+  test(`switching to Most recent during a ${kind} drag preserves manual order`, async ({
+    page,
+  }) => {
+    await page.goto("/sidebar-drag?groups=1&project-recency");
+    const folder = (name: string) =>
+      page.getByRole("button", { name: new RegExp(`^${name} [23]$`) });
+    const source = kind === "folder" ? folder("Source") : project(page, "p");
+    const target = kind === "folder" ? folder("Target") : project(page, "p2");
+    const center = async (heading: Locator) => {
+      await heading.scrollIntoViewIfNeeded();
+      const box = (await heading.boundingBox())!;
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    };
+    const start = await center(source);
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x + 12, start.y, { steps: 3 });
+    await expect(page.getByTestId("sidebar-drag-overlay")).toBeVisible();
+    const end = await center(target);
+    await page.mouse.move(end.x, end.y, { steps: 12 });
+    await page.evaluate(() => window.dispatchEvent(new Event("fixture-project-order-recent")));
+    await expect(
+      page.getByRole("button", { name: "Sort environments: By project, most recent first" }),
+    ).toBeVisible();
+    await page.mouse.up();
+    await expect(page.getByTestId("sidebar-drag-overlay")).toHaveCount(0);
+    await expect(page.getByTestId("sidebar-writes")).toHaveText("[]");
+  });
+}

@@ -12,6 +12,7 @@ import { listen, NATIVE_EVENT_STREAM_CONNECTED_EVENT, type NativeEvent } from "@
 import { portalLayoutStore } from "@/lib/portal/portal-layout";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { projectKey, projectRef } from "@orkestrator/protocol/federation";
+import { NODE_SUMMARY_CHANGED_EVENT } from "@orkestrator/protocol/node-summaries";
 import type { PortalLayout } from "@orkestrator/protocol/portal-layout";
 import { FederationProvider } from "@/components/federation/FederationProvider";
 import { repositoryCollapseKey } from "@/components/federation/useRevealMachineProject";
@@ -132,7 +133,68 @@ beforeEach(() => {
   });
   useUIChromeStore.setState({
     environmentSortMode: "project",
+    projectSortOrder: "manual",
   });
+});
+
+test("a remote-only coordinator summary moves its repository in the open command window", async () => {
+  const notifications = new Set<(event: NativeEvent<unknown>) => unknown>();
+  nativeListen.mockImplementation(
+    async (event: string, listener: (event: NativeEvent<unknown>) => unknown) => {
+      if (event !== NODE_SUMMARY_CHANGED_EVENT) return () => {};
+      notifications.add(listener);
+      return () => notifications.delete(listener);
+    },
+  );
+  const local = project("local", 0, "local");
+  const remote = project("remote", 0, "remote");
+  const remoteProjects: Array<Project & { lastCoordinatorPromptAt?: string }> = [remote];
+  useUIChromeStore.setState({ projectSortOrder: "recent" });
+  renderList(
+    [local],
+    [{ ...environment("a1", local.id, 0), lastUserInteractionAt: "2026-01-02T00:00:00Z" }],
+    {},
+    [],
+    { projects: remoteProjects, environments: { remote: [environment("b1", remote.id, 0)] } },
+  );
+  await row("b1");
+  expect(rowsOnScreen()).toEqual(["a1", "b1"]);
+  await waitFor(() => expect(notifications.size).toBeGreaterThan(0));
+
+  remoteProjects[0] = { ...remote, lastCoordinatorPromptAt: "2026-01-03T00:00:00Z" };
+  act(() => {
+    for (const listener of Array.from(notifications)) {
+      listener({ payload: { nodeId: "bk_a" } });
+    }
+  });
+  await waitFor(() => expect(rowsOnScreen()).toEqual(["b1", "a1"]));
+});
+
+test("local project order responds to inactive-environment interactions and ignores completion", async () => {
+  const projects = [project("p1", 0, "one"), project("p2", 1, "two")];
+  const first = { ...environment("a1", "p1", 0), lastUserInteractionAt: "2026-01-01T00:00:00Z" };
+  const second = { ...environment("b1", "p2", 0), lastUserInteractionAt: "2026-01-02T00:00:00Z" };
+  const environments = appCommandStore(environmentStore).getState();
+  useUIChromeStore.setState({ projectSortOrder: "recent" });
+  renderList(projects, [first, second], {}, [], undefined, false);
+  const order = () =>
+    screen
+      .getAllByRole("button", { name: /^Project p[12] 1$/ })
+      .map((heading) => heading.textContent);
+  await waitFor(() => expect(order()).toEqual(["Project p21", "Project p11"]));
+  act(() => appCommandStore(uiStore).getState().selectProjectAndEnvironment("p2", "b1"));
+  act(() =>
+    environments.setEnvironments([{ ...first, lastActivityAt: "2026-01-03T00:00:00Z" }, second]),
+  );
+  expect(order()).toEqual(["Project p21", "Project p11"]);
+  act(() =>
+    environments.setEnvironments([
+      { ...first, lastUserInteractionAt: "2026-01-04T00:00:00Z" },
+      second,
+    ]),
+  );
+  expect(order()).toEqual(["Project p11", "Project p21"]);
+  expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe("b1");
 });
 
 afterEach(() => {

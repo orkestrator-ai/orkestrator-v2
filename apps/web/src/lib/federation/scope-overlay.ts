@@ -13,7 +13,8 @@
  * and the same order, so a row drawn from either source is the same row
  * (`scope-overlay.test.ts`, `sidebar-parity.test.tsx`). Only the fields a
  * summary read adds to the ordinary records (PR monitor health, pipeline
- * markers, agent mail, Docker availability, a project's default branch) are
+ * markers, agent mail, Docker availability, a project's default branch and
+ * coordinator prompt time) are
  * not in the scope's stores; they are kept from the summary.
  *
  * The scope is used only once its stores hold the node's authoritative
@@ -116,11 +117,15 @@ export function machineViewWithScopeRows(
     .flatMap((record, index) => {
       const project = toNodeProjectSummary(nodeId, recordOf(record), index);
       if (!project) return [];
-      const defaultBranch = summaryProjects.get(project.ref.projectId)?.defaultBranch;
+      const summaryProject = summaryProjects.get(project.ref.projectId);
+      const defaultBranch = project.defaultBranch ?? summaryProject?.defaultBranch;
+      const lastCoordinatorPromptAt = summaryProject?.lastCoordinatorPromptAt;
       return [
-        project.defaultBranch === undefined && defaultBranch !== undefined
-          ? { ...project, defaultBranch }
-          : project,
+        {
+          ...project,
+          ...(defaultBranch ? { defaultBranch } : {}),
+          ...(lastCoordinatorPromptAt ? { lastCoordinatorPromptAt } : {}),
+        },
       ];
     })
     .sort(byOrder);

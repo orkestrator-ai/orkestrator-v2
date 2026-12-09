@@ -609,6 +609,10 @@ export class StorageService {
     return this.repos.projects.recordEnvironmentActivity(environmentId, occurredAt);
   }
 
+  recordEnvironmentInteraction(environmentId: string, occurredAt: string): Promise<void> {
+    return this.repos.projects.recordEnvironmentInteraction(environmentId, occurredAt);
+  }
+
   setEnvironmentAgentActivity(
     environmentId: string,
     state: AgentActivityState,

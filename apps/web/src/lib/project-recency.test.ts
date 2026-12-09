@@ -46,11 +46,11 @@ describe("localProjectRecency", () => {
   test("takes the newest of a project's environments and its coordinator prompt", () => {
     const recency = localProjectRecency(
       [
-        { projectId: "a", lastActivityAt: at(1) },
-        { projectId: "a", lastActivityAt: at(3) },
-        { projectId: "b", lastActivityAt: at(2) },
-        { projectId: "c", lastActivityAt: null },
-        { projectId: "d", lastActivityAt: "garbled" },
+        { projectId: "a", lastUserInteractionAt: at(1) },
+        { projectId: "a", lastUserInteractionAt: at(3) },
+        { projectId: "b", lastUserInteractionAt: at(2) },
+        { projectId: "c", lastUserInteractionAt: null },
+        { projectId: "d", lastUserInteractionAt: "garbled" },
       ],
       new Map([
         ["b", at(5)],
@@ -108,31 +108,34 @@ describe("sortProjectTreeByRecency", () => {
 describe("repositoryRecency", () => {
   const machine = (
     bound: boolean,
-    environments: Record<string, { lastActivityAt?: string }[]>,
+    environments: Record<string, { lastUserInteractionAt?: string }[]>,
   ): MachineView =>
     ({
       bound,
       environmentsByProject: new Map(Object.entries(environments)),
     }) as unknown as MachineView;
-  const member = (view: MachineView, projectId: string) =>
+  const member = (view: MachineView, projectId: string, lastCoordinatorPromptAt?: string) =>
     ({
       machine: view,
-      project: { ref: { projectId } },
+      project: { ref: { projectId }, lastCoordinatorPromptAt },
     }) as unknown as RepositoryEntry["members"][number];
 
   test("is the newest environment activity across machines", () => {
-    const here = machine(true, { p: [{ lastActivityAt: at(2) }] });
-    const there = machine(false, { q: [{ lastActivityAt: at(6) }, {}] });
+    const here = machine(true, { p: [{ lastUserInteractionAt: at(2) }] });
+    const there = machine(false, { q: [{ lastUserInteractionAt: at(6) }, {}] });
     expect(repositoryRecency({ members: [member(here, "p"), member(there, "q")] }, new Map())).toBe(
       Date.parse(at(6)),
     );
   });
 
-  test("counts coordinator prompts only for this window's own machine", () => {
+  test("uses the coordinator time supplied by each project's owning machine", () => {
     const here = machine(true, { p: [] });
-    const there = machine(false, { p: [{ lastActivityAt: at(1) }] });
+    const there = machine(false, { p: [{ lastUserInteractionAt: at(1) }] });
     const prompts = new Map([["p", at(7)]]);
     expect(repositoryRecency({ members: [member(here, "p")] }, prompts)).toBe(Date.parse(at(7)));
+    expect(repositoryRecency({ members: [member(there, "p", at(5))] }, prompts)).toBe(
+      Date.parse(at(5)),
+    );
     // Another machine's project with the same id is not this window's coordinator.
     expect(repositoryRecency({ members: [member(there, "p")] }, prompts)).toBe(Date.parse(at(1)));
     expect(repositoryRecency({ members: [member(machine(false, {}), "x")] }, prompts)).toBe(

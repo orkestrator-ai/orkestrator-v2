@@ -2,7 +2,7 @@ import {
   resolveProjectArrangementIntent,
   type ProjectArrangementIntent,
 } from "@orkestrator/protocol/project-arrangement";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { AgentRegistrySnapshot } from "@orkestrator/protocol/agent-registry";
 import { NativeInteractionAnchor } from "@/components/native-agent/NativeInteractionAnchor";
 import { paneLayoutStore, usePaneLayoutStore } from "@/stores/paneLayoutStore";
@@ -244,7 +244,7 @@ function install() {
             : {}),
           ...(projectRecency
             ? {
-                lastActivityAt:
+                lastUserInteractionAt:
                   project.id === "q" && index === 2
                     ? "2026-10-28T10:00:00.000Z"
                     : "2026-10-27T10:00:00.000Z",
@@ -649,6 +649,14 @@ export function SidebarDragFixture() {
   const params = new URLSearchParams(location.search);
   const attentionTarget = params.has("attention-target");
   const unreadResult = params.has("unread-result");
+  const projectRecency = params.has("project-recency");
+  useEffect(() => {
+    if (!projectRecency) return;
+    // Exercise the drag-end guard when a preference change arrives mid-drag.
+    const enableRecent = () => useUIChromeStore.setState({ projectSortOrder: "recent" });
+    window.addEventListener("fixture-project-order-recent", enableRecent);
+    return () => window.removeEventListener("fixture-project-order-recent", enableRecent);
+  }, [projectRecency]);
   return (
     <DockerAvailabilityProvider available={false}>
       <TerminalProvider>

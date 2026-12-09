@@ -27,6 +27,8 @@ export const RESOURCE_KINDS = [
   "agent-mail",
   "agent-mail-summary",
   "coordinator",
+  /** The project's coordinator prompt time in node summaries changed. */
+  "coordinator-prompt",
   /**
    * A conversation's transcript-artifact ledger or drafts changed. The id is
    * the conversation key (`env-<environment>:<tab>`); clients re-read the

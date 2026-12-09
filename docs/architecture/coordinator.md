@@ -871,10 +871,10 @@ coordinators are not shown yet.
 
 The same read answers, per project, when the user last prompted its
 coordinator (`lastUserPromptAt`): the newest `lastUserTurnStartedAt` of its
-conversations, closed ones included, which a dispatch writes only for a turn
-the user started, so a later mail turn leaves it as it was. A record written
-before the field existed counts its latest turn when `lastTurnOrigin` is
-`user`. The sidebar's **Most recent** project order reads it
+conversations, closed ones included. A user turn advances the timestamp; a
+mail turn preserves it, including a legacy user-origin time recorded in
+`lastTurnStartedAt`. Node project summaries also carry that time, so the
+sidebar's **Most recent** project order includes other machines' coordinators
 ([federation.md](federation.md)).
 
 ## Project home

@@ -3,11 +3,9 @@
  * project interacted with most recently first. A project's recency is the
  * newest of
  *
- * - the last activity of any of its environments, its project home included
- *   (a prompt, or an agent starting, finishing or asking; the same time the
- *   "By activity" list's Newest first order reads), and
- * - the user's last prompt to its coordinator (`list_coordinator_activity`'s
- *   `lastUserPromptAt`), on the machine whose coordinator this window observes.
+ * - the user's last recorded interaction in any of its environments, its
+ *   project home included, and
+ * - the user's last prompt to its coordinator.
  *
  * Projects with neither come last. Ties, those undated projects included, keep
  * the manual order, so the list falls back to it rather than jumping around.
@@ -46,7 +44,7 @@ export function sortByRecency<T>(items: readonly T[], timeOf: (item: T) => numbe
  * project with no dated activity is absent.
  */
 export function localProjectRecency(
-  environments: readonly { projectId: string; lastActivityAt?: string | null }[],
+  environments: readonly { projectId: string; lastUserInteractionAt?: string | null }[],
   coordinatorPrompts: ReadonlyMap<string, string>,
 ): Map<string, number> {
   const recency = new Map<string, number>();
@@ -56,7 +54,7 @@ export function localProjectRecency(
     if (previous === undefined || time > previous) recency.set(projectId, time);
   };
   for (const environment of environments) {
-    note(environment.projectId, recencyTime(environment.lastActivityAt));
+    note(environment.projectId, recencyTime(environment.lastUserInteractionAt));
   }
   for (const [projectId, at] of coordinatorPrompts) note(projectId, recencyTime(at));
   return recency;
@@ -83,9 +81,8 @@ export function sortProjectTreeByRecency<P extends { id: string }>(
 
 /**
  * The newest interaction with one repository heading's projects, across every
- * machine it is shown on. Only this window's machine reports its coordinators'
- * prompts (`coordinatorPrompts`); other machines contribute their
- * environments' activity.
+ * machine it is shown on. A bound member uses its live coordinator activity;
+ * other members receive coordinator prompt times in their node summaries.
  */
 export function repositoryRecency(
   entry: Pick<RepositoryEntry, "members">,
@@ -95,11 +92,12 @@ export function repositoryRecency(
   for (const member of entry.members) {
     const projectId = member.project.ref.projectId;
     for (const environment of member.machine.environmentsByProject.get(projectId) ?? []) {
-      newest = Math.max(newest, recencyTime(environment.lastActivityAt));
+      newest = Math.max(newest, recencyTime(environment.lastUserInteractionAt));
     }
-    if (member.machine.bound) {
-      newest = Math.max(newest, recencyTime(coordinatorPrompts.get(projectId)));
-    }
+    const promptAt = member.machine.bound
+      ? coordinatorPrompts.get(projectId)
+      : member.project.lastCoordinatorPromptAt;
+    newest = Math.max(newest, recencyTime(promptAt));
   }
   return newest;
 }

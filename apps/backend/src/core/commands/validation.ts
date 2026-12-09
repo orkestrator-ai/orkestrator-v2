@@ -381,6 +381,7 @@ export function asDispatchNativeAgentPromptInput(args: JsonRecord): DispatchNati
   }
   return {
     ...(command ? { command } : {}),
+    ...(args.userInteraction === true ? { userInteraction: true } : {}),
     environmentId: asNonBlankString(args.environmentId, "environmentId"),
     agent,
     logicalSessionKey: asNonBlankString(args.logicalSessionKey, "logicalSessionKey"),

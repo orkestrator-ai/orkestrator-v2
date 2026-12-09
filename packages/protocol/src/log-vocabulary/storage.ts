@@ -4,6 +4,8 @@ export const STORAGE_LOG_AREAS = defineLogAreas({
   storage: {
     description: "The SQLite-backed stores, their snapshots and imports from older formats.",
     events: {
+      "environment.interaction-record-failed":
+        "A successful user action could not be recorded for project ordering.",
       "usage.environment-label-failed":
         "Usage labels could not be retained for a removed environment; deletion continues.",
       "migration.failed": {

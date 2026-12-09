@@ -220,6 +220,8 @@ export interface EnsureNativeAgentSessionInput {
 }
 
 export interface DispatchNativeAgentPromptInput extends EnsureNativeAgentSessionInput {
+  /** A prompt submitted by the user in the composer. */
+  userInteraction?: boolean;
   /** Internal only. The initial Claude request refused before sign-in. */
   signInResendOf?: string;
   /** Retry must still be targeting this provider session at admission. */

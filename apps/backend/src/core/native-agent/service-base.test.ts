@@ -1,4 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
+import { createCommandRegistry } from "../commands/registry.js";
+import type { CommandContext } from "../commands/context.js";
 
 import { promises as fs } from "node:fs";
 
@@ -2974,6 +2976,18 @@ describe("NativeAgentService", () => {
       const userPromptBeforeMail = (await storage.coordinators.getCoordinatorWorkspace(project.id))!
         .conversations[0]?.lastUserTurnStartedAt;
       expect(userPromptBeforeMail).toEqual(expect.any(String));
+      // Simulate a workspace written before the user-prompt field existed.
+      await storage.coordinators.mutateCoordinatorWorkspace(
+        project.id,
+        (workspace) =>
+          workspace && {
+            ...workspace,
+            conversations: workspace.conversations.map((conversation) => ({
+              ...conversation,
+              lastUserTurnStartedAt: undefined,
+            })),
+          },
+      );
       // Mail, a fired timer or a status wake starts a turn that is not the
       // user's, whatever the previous turn was. (The mail drain's idle checks
       // are covered elsewhere; this is the dispatch it ends in.)
@@ -3008,6 +3022,19 @@ describe("NativeAgentService", () => {
         (await storage.coordinators.getCoordinatorWorkspace(project.id))!.conversations[0]
           ?.lastUserTurnStartedAt,
       ).toBe(userPromptBeforeMail);
+      const commands = createCommandRegistry();
+      const activity = commands.get("list_coordinator_activity")!;
+      expect(
+        await activity({}, { storage, nativeAgents: service } as CommandContext),
+      ).toMatchObject({
+        lastUserPromptAt: { [project.id]: userPromptBeforeMail },
+      });
+      const projectsReader = commands.get("get_projects")!;
+      expect(
+        await projectsReader({ includeCoordinatorPromptTime: true }, { storage } as CommandContext),
+      ).toContainEqual(
+        expect.objectContaining({ id: project.id, lastCoordinatorPromptAt: userPromptBeforeMail }),
+      );
       // Only a turn the user started says where the user is.
       expect((await storage.coordinators.getCoordinatorWorkspace(project.id))!.userTimeZone).toBe(
         "Asia/Tokyo",

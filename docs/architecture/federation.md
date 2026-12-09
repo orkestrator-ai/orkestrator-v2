@@ -989,10 +989,14 @@ button):
   `uiChromeStore.projectSortOrder`, per window): **Manual** (the default) is
   the dragged order above. **Most recent** puts the project or repository
   interacted with most recently first (`apps/web/src/lib/project-recency.ts`):
-  the newest `lastActivityAt` of its environments, project homes included, on
-  every machine it is shown on, and the newest user prompt to its coordinator
-  (`list_coordinator_activity`'s `lastUserPromptAt`), which only this window's
-  own machine reports. Folders stay together and sort by their newest member.
+  the newest user interaction in its environments, project homes included,
+  or user prompt to its coordinators, across every machine it is shown on.
+  Accepted composer prompts, newly queued prompts, submissions in tracked
+  agent terminals and successful editor saves record an environment's
+  `lastUserInteractionAt`.
+  Node summaries relay that timestamp and each project's last coordinator
+  prompt. Older nodes and records can omit these fields. Folders stay together
+  and sort by their newest member.
   Undated projects come last, and ties keep the manual order. Headings and
   projects cannot be dragged while it is chosen, and the manual order is kept
   for when Manual is chosen again. A single-machine window offers the same

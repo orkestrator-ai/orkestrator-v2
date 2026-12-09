@@ -136,7 +136,7 @@ export function SortableProjectGroup({
             }}
             highlighted={isSelected}
             ariaCurrent={isSelected ? "page" : undefined}
-            sortable
+            sortable={!reorderDisabled}
             dragAttributes={attributes}
             dragListeners={listeners}
             isCollapsed={isCollapsed}

@@ -81,6 +81,14 @@ function conversationUserPromptAt(
   return Number.isFinite(time) ? time : Number.NEGATIVE_INFINITY;
 }
 
+export function coordinatorLastUserPromptAt(workspace: CoordinatorWorkspace): string | undefined {
+  let newest = Number.NEGATIVE_INFINITY;
+  for (const conversation of workspace.conversations) {
+    newest = Math.max(newest, conversationUserPromptAt(conversation));
+  }
+  return Number.isFinite(newest) ? new Date(newest).toISOString() : undefined;
+}
+
 /**
  * The newest user prompt to each project's coordinator, across all its
  * conversations (closed ones too: the prompt still happened), keyed by
@@ -91,14 +99,11 @@ export function coordinatorLastUserPromptByProject(
 ): Record<string, string> {
   const projects: Record<string, string> = {};
   for (const workspace of workspaces) {
-    let newest = Number.NEGATIVE_INFINITY;
-    for (const conversation of workspace.conversations) {
-      newest = Math.max(newest, conversationUserPromptAt(conversation));
-    }
-    if (!Number.isFinite(newest)) continue;
+    const newest = coordinatorLastUserPromptAt(workspace);
+    if (!newest) continue;
     const previous = projects[workspace.projectId];
-    if (previous && Date.parse(previous) >= newest) continue;
-    projects[workspace.projectId] = new Date(newest).toISOString();
+    if (previous && Date.parse(previous) >= Date.parse(newest)) continue;
+    projects[workspace.projectId] = newest;
   }
   return projects;
 }

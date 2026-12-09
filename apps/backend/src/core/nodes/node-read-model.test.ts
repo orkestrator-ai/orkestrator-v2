@@ -199,7 +199,9 @@ test("summaries carry the search fields: path names, default branch and creation
   ]);
   try {
     const self = (await model.summaries(undefined, { includeSelf: true })).self!;
-    expect(projectArgs).toEqual([{ includeDefaultBranch: true, summaryIcons: true }]);
+    expect(projectArgs).toEqual([
+      { includeDefaultBranch: true, includeCoordinatorPromptTime: true, summaryIcons: true },
+    ]);
     expect(self.projects[0]).toMatchObject({
       name: "telegram-scraper",
       repositoryHint: "github.com/acme/telegram-scraper",
@@ -243,8 +245,8 @@ test("config-only changes invalidate the cached self default branch", async () =
       (await model.summaries(undefined, { includeSelf: true })).self!.projects[0]!.defaultBranch,
     ).toBe("develop");
     expect(projectArgs).toEqual([
-      { includeDefaultBranch: true, summaryIcons: true },
-      { includeDefaultBranch: true, summaryIcons: true },
+      { includeDefaultBranch: true, includeCoordinatorPromptTime: true, summaryIcons: true },
+      { includeDefaultBranch: true, includeCoordinatorPromptTime: true, summaryIcons: true },
     ]);
   } finally {
     model.stop();
@@ -522,6 +524,51 @@ test("a leaf's PR monitor health hint re-reads that project's summaries with the
     expect((await model.summaries()).nodes[0]!.environments[0]!.prMonitorConfirmed).toBe(true);
     // The URL stays on the leaf.
     expect(JSON.stringify((await model.summaries()).nodes[0])).not.toContain("github.com");
+  } finally {
+    model.stop();
+  }
+});
+
+test("a leaf's coordinator prompt hint refreshes project recency even without environments", async () => {
+  const { TestNodeNetwork, settle } = await import("./node-network-test-support.js");
+  const network = new TestNodeNetwork();
+  const command = await network.add("command", { forceRegistration: true });
+  const leaf = await network.add("leaf");
+  let lastCoordinatorPromptAt: string | undefined;
+  leaf.commands.set("get_projects", (args) => [
+    {
+      id: "p1",
+      name: "One",
+      ...(args.includeCoordinatorPromptTime && lastCoordinatorPromptAt
+        ? { lastCoordinatorPromptAt }
+        : {}),
+    },
+  ]);
+  leaf.commands.set("get_environment_snapshots", () => []);
+  await command.service.addNode({
+    routes: [{ id: "primary" as never, kind: "https", enabled: true, origin: leaf.origin }],
+    token: leaf.token,
+  });
+  const model = new NodeReadModel({
+    nodes: command.service,
+    emit: () => undefined,
+    fetchImpl: network.fetch,
+    reconcileMs: 60_000,
+  });
+  try {
+    await model.start();
+    await settle(40);
+    const projectSummary = async () => (await model.summaries()).nodes[0]!.projects[0]!;
+    expect((await projectSummary()).lastCoordinatorPromptAt).toBeUndefined();
+    lastCoordinatorPromptAt = "2026-12-02T10:00:00.000Z";
+    leaf.emit("resource-changed", {
+      resource: "coordinator-prompt",
+      id: "p1",
+      projectId: "p1",
+      revision: 1,
+    });
+    await settle(40);
+    expect((await projectSummary()).lastCoordinatorPromptAt).toBe(lastCoordinatorPromptAt);
   } finally {
     model.stop();
   }

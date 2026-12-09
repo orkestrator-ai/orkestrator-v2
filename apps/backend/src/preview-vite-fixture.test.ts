@@ -1,10 +1,15 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, mock, spyOn, test } from "bun:test";
+import * as fs from "node:fs/promises";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { PREVIEW_VITE_WATCH, writePreviewViteConfig } from "./preview-vite-fixture.js";
+import {
+  PREVIEW_VITE_WATCH,
+  startPreviewVite,
+  writePreviewViteConfig,
+} from "./preview-vite-fixture.js";
 
 type Config = { server?: { port?: number; watch?: Record<string, unknown> }; base?: string };
 type ConfigFactory = (env: { command: string; mode: string }) => Promise<Config>;
@@ -25,6 +30,8 @@ async function load(configFile: string): Promise<ConfigFactory> {
 }
 
 afterEach(async () => {
+  jest.useRealTimers();
+  mock.restore();
   for (const dir of temporary.splice(0)) await rm(dir, { recursive: true, force: true });
 });
 
@@ -58,5 +65,89 @@ describe("writePreviewViteConfig", () => {
         watch: { ignored: ["**/tmp/**"], usePolling: true, interval: 100 },
       },
     });
+  });
+});
+
+describe("startPreviewVite", () => {
+  test("waits for readiness and joins concurrent stops through forced exit", async () => {
+    jest.useFakeTimers();
+    const exit = Promise.withResolvers<number>();
+    const child = {
+      exitCode: null,
+      signalCode: null,
+      exited: exit.promise,
+      kill: mock(),
+    };
+    const spawn = spyOn(Bun, "spawn").mockReturnValue(child as unknown as Bun.Subprocess);
+    spyOn(Bun, "sleep").mockResolvedValue(undefined);
+    const fetch = spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response(null));
+
+    const server = await startPreviewVite(fixtureDir, 4321);
+    const [argv, options] = spawn.mock.calls[0]!;
+    const config = (argv as string[])[3]!;
+    try {
+      expect(argv).toEqual([
+        process.execPath,
+        join(fixtureDir, "node_modules/vite/bin/vite.js"),
+        "--config",
+        config,
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "4321",
+        "--strictPort",
+      ]);
+      expect(options?.cwd).toBe(fixtureDir);
+      expect(options?.env).toMatchObject({ CHOKIDAR_USEPOLLING: "true", CHOKIDAR_INTERVAL: "100" });
+      expect(await (await load(config))(env)).toEqual({ server: { watch: PREVIEW_VITE_WATCH } });
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(fetch).toHaveBeenLastCalledWith("http://127.0.0.1:4321/", {
+        signal: expect.any(AbortSignal),
+      });
+
+      const stopped = server.stop();
+      expect(server.stop()).toBe(stopped);
+      expect(child.kill.mock.calls).toEqual([["SIGTERM"]]);
+      jest.advanceTimersByTime(5_000);
+      expect(child.kill.mock.calls).toEqual([["SIGTERM"], ["SIGKILL"]]);
+      // The mock child has received SIGKILL but has yet to report its exit.
+      expect(await fs.stat(config)).toBeDefined();
+    } finally {
+      exit.resolve(137);
+      await server.stop();
+    }
+    await expect(fs.stat(join(config, ".."))).rejects.toHaveProperty("code", "ENOENT");
+  });
+
+  test("removes the generated directory when writing the config fails", async () => {
+    const configWriteError = new Error("config write failed");
+    const writeFile = fs.writeFile;
+    const write = spyOn(fs, "writeFile").mockImplementationOnce(async (path, ...args) => {
+      await writeFile(path, ...args);
+      throw configWriteError;
+    });
+    const spawn = spyOn(Bun, "spawn").mockImplementation(() => {
+      throw new Error("unexpected spawn");
+    });
+
+    await expect(startPreviewVite(fixtureDir, 4321)).rejects.toBe(configWriteError);
+    expect(spawn).not.toHaveBeenCalled();
+    const config = write.mock.calls[0]![0] as string;
+    await expect(fs.stat(join(config, ".."))).rejects.toHaveProperty("code", "ENOENT");
+  });
+
+  test("rejects startup and removes the config when the child exits before readiness", async () => {
+    const spawn = spyOn(Bun, "spawn").mockReturnValue({
+      exitCode: 1,
+      signalCode: null,
+    } as unknown as Bun.Subprocess);
+    const fetch = spyOn(globalThis, "fetch");
+
+    await expect(startPreviewVite(fixtureDir, 4321)).rejects.toThrow("exited before readiness (1)");
+    expect(fetch).not.toHaveBeenCalled();
+    const config = (spawn.mock.calls[0]![0] as string[])[3]!;
+    await expect(fs.stat(join(config, ".."))).rejects.toHaveProperty("code", "ENOENT");
   });
 });

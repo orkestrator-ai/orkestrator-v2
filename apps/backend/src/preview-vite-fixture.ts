@@ -14,13 +14,14 @@
  * 100 ms finds the edit whatever the host's file-event delivery does; the
  * checks still prove the update crosses the preview transport.
  */
-import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 /** The watcher the checks run the fixture with: polling, independent of FSEvents. */
 export const PREVIEW_VITE_WATCH = { usePolling: true, interval: 100 } as const;
+const READY_TIMEOUT_MS = 10_000;
+const STOP_GRACE_MS = 5_000;
 
 /**
  * Writes a Vite config into `outDir` that loads `<viteDir>/vite.config.js`
@@ -54,7 +55,7 @@ export async function writePreviewViteConfig(viteDir: string, outDir: string): P
 
 export type PreviewViteServer = {
   readonly port: number;
-  readonly process: ChildProcess;
+  readonly process: Bun.Subprocess;
   /** Stops Vite and removes the generated config. */
   stop(): Promise<void>;
 };
@@ -65,36 +66,76 @@ export type PreviewViteServer = {
  */
 export async function startPreviewVite(viteDir: string, port: number): Promise<PreviewViteServer> {
   const configDir = await mkdtemp(join(tmpdir(), "ork-preview-vite-config-"));
-  const config = await writePreviewViteConfig(viteDir, configDir);
-  const child = spawn(
-    process.execPath,
-    [
-      join(viteDir, "node_modules/vite/bin/vite.js"),
-      "--config",
-      config,
-      "--host",
-      "127.0.0.1",
-      "--port",
-      String(port),
-      "--strictPort",
-    ],
-    { cwd: viteDir, stdio: "ignore" },
-  );
-  const stop = async () => {
-    if (child.exitCode === null && child.signalCode === null) {
-      const exited = new Promise<void>((done) => child.once("exit", () => done()));
-      child.kill("SIGTERM");
-      await Promise.race([exited, Bun.sleep(5_000)]);
-    }
-    await rm(configDir, { recursive: true, force: true });
+  let child: Bun.Subprocess | undefined;
+  let stopping: Promise<void> | undefined;
+  const stop = () => {
+    stopping ??= (async () => {
+      if (child) await stopProcess(child);
+      await rm(configDir, { recursive: true, force: true });
+    })();
+    return stopping;
   };
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    const up = await fetch(`http://127.0.0.1:${port}/`).then(
-      (response) => response.ok,
-      () => false,
+
+  try {
+    const config = await writePreviewViteConfig(viteDir, configDir);
+    child = Bun.spawn(
+      [
+        process.execPath,
+        join(viteDir, "node_modules/vite/bin/vite.js"),
+        "--config",
+        config,
+        "--host",
+        "127.0.0.1",
+        "--port",
+        String(port),
+        "--strictPort",
+      ],
+      {
+        cwd: viteDir,
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+        // Chokidar applies these after reading server.watch.
+        env: {
+          ...process.env,
+          CHOKIDAR_USEPOLLING: String(PREVIEW_VITE_WATCH.usePolling),
+          CHOKIDAR_INTERVAL: String(PREVIEW_VITE_WATCH.interval),
+        },
+      },
     );
-    if (up) break;
+    await waitForReady(child, port);
+    return { port, process: child, stop };
+  } catch (error) {
+    await stop().catch((cleanupError: unknown) => {
+      throw new AggregateError([error, cleanupError], "Vite fixture startup and cleanup failed");
+    });
+    throw error;
+  }
+}
+
+async function waitForReady(child: Bun.Subprocess, port: number): Promise<void> {
+  const signal = AbortSignal.timeout(READY_TIMEOUT_MS);
+  while (!signal.aborted) {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(
+        `Vite fixture exited before readiness (${child.signalCode ?? child.exitCode})`,
+      );
+    }
+    const response = await fetch(`http://127.0.0.1:${port}/`, { signal }).catch(() => null);
+    await response?.body?.cancel();
+    if (response?.ok) return;
     await Bun.sleep(100);
   }
-  return { port, process: child, stop };
+  throw new Error(`Vite fixture did not answer on port ${port} within ${READY_TIMEOUT_MS} ms`);
+}
+
+async function stopProcess(child: Bun.Subprocess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const escalation = setTimeout(() => child.kill("SIGKILL"), STOP_GRACE_MS);
+  try {
+    child.kill("SIGTERM");
+    await child.exited;
+  } finally {
+    clearTimeout(escalation);
+  }
 }

@@ -5,7 +5,7 @@
 - **Test:** `interaction-timing.spec.ts >> environment switch timing`
 - **File:** `e2e/agent-testing/interaction-timing.spec.ts:990` (the wait is
   `waitForSwitchEnvironment` in `e2e/agent-testing/environment-switch-timing.ts`,
-  called from `performSwitchRun` at line 516)
+  called from `performSwitchRun`)
 
 ## Observation (2026-12-09)
 
@@ -58,3 +58,28 @@
   error, or a composer hidden behind something. Then compare the renderer's
   `ensure_native_agent_session` answers for `a1` in a failing run 1 with a
   passing one.
+
+## Review validation (2026-12-09)
+
+- **Base:** `c99e02ba0c402d1128360f123031099f24ce8fb7`. The recurrence check
+  against the worktree registry found this case open.
+- **Commands:** Each used `ORKESTRATOR_HOST_REACHABILITY_CHECK=off xvfb-run -a`
+  and one Playwright worker. The production-renderer slow-link command was
+  `mise run test:logged -- --name address-slow-link -- mise run timing:interactions -- --environment-switch --slow-link --production-renderer --runs 1`;
+  its exact rerun used a new profile. The normal-link command was
+  `mise run test:logged -- --name address-environment-switch -- mise run test:agent:environment-switch`.
+  The two-run command was
+  `mise run test:logged -- --name address-slow-link-two-visits -- mise run timing:interactions -- --environment-switch --slow-link --production-renderer --runs 2`.
+- **Result:** All four invocations recorded `SwitchFixtureNotReady (agent)`
+  in run 1. The same 180 s composer wait accounted for the only failed
+  Playwright test in each invocation. The single-run reports were
+  `9768a64e` (10 passed, 1 failed, 1 skipped, 261.6 s), `adfffe83`
+  (11 passed, 1 failed, 1 skipped, 259.7 s), and `22c1678d` (11 passed,
+  1 failed, 1 skipped, 217.6 s). In the two-run report `7ea3e65c`, run 2
+  completed both first visits (11 passed, 1 failed, 1 skipped, 293.6 s).
+- **Evidence:** All reports are in `output/interaction-timing/`. Both
+  terminal and agent output rehydrated on return and reload in every
+  invocation. The harness injected an unknown-command answer for the
+  optional first-open seed on reload. Both measured first visits showed
+  the complete terminal tail. The failure remains at the first agent
+  composer readiness wait.

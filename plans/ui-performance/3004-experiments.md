@@ -671,3 +671,26 @@ terminal seed from the answer, and only while that terminal has no output
 and no resume owner, so what is shown matches the old reads (the content
 check above). The rest of
 the design is [3005](3005-open-environment-agent-and-file-seeds.md).
+
+### PL-5 review recheck (2026-12-09)
+
+The corrected browser recorder uses the trusted input epoch for network
+membership and paint attribution. Slow-link production renderer report
+`7ea3e65c` (commit `8c9cbe9b0`) captured two first visits in run 2.
+
+| Environment | Focused terminal paint (ms) | Seed finished (ms) | Seed transfer (encoded bytes) | Separate layout transfers (encoded bytes) |
+| --- | ---: | ---: | ---: | --- |
+| `switch-b` | 436.8 | 419.5 | 920 | 728, 770 |
+| `switch-c` | 252.0 | 227.5 | 921 | 722, 725, 769 |
+
+Each focused terminal's chain contained exactly one round trip,
+`open_environment`. Both terminals ended with a consecutive tail through
+the last fill line. The seed-only request omitted the layout body.
+The return and reload checks passed for terminal and agent output,
+including a reload where the node refused the seed command.
+
+Run 1 stopped at the known agent-composer readiness wait
+([case 10221](../../docs/tests/flaky-tests/native-agents-and-transcripts/10221-environment-switch-first-agent-open-not-ready.md)).
+The harness consequently exited with a failure. These two first visits
+confirm the corrected attribution and terminal output in the completed
+run.

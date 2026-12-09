@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { memo, useEffect, useEffectEvent, useRef, useState } from "react";
 import { lazyWithPreload } from "@/components/lazy-with-preload";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -18,7 +18,7 @@ import {
   prepareCreateEnvironmentTarget,
   type CreateEnvironmentTarget,
 } from "@/components/environments/create-environment-target";
-import { useFederation } from "@/components/federation/FederationProvider";
+import { usePortalNode } from "@/components/federation/FederationProvider";
 import { nodeName } from "@/components/federation/NodeWorkspaceStatus";
 import {
   DockerAvailabilityProvider,
@@ -64,7 +64,7 @@ const LazyRepositorySettings = lazyWithPreload(
  * node's data, except New Environment: that dialog is the window's own, aimed
  * at a machine, and opens the machine's scope behind it.
  */
-export function AppDialogHost() {
+export const AppDialogHost = memo(function AppDialogHost() {
   const request = useAppDialogStore((state) => state.request);
   const requestSequence = useAppDialogStore((state) => state.requestSequence);
   const close = useAppDialogStore((state) => state.close);
@@ -98,7 +98,7 @@ export function AppDialogHost() {
       </NodeScopeProvider>
     </WindowScopeProvider>
   );
-}
+});
 
 function AppDialogContent() {
   const request = useAppDialogStore((state) => state.request);
@@ -320,8 +320,9 @@ function MachineCreateEnvironmentHost({
 }: CreateEnvironmentHostProps) {
   const { windowScope } = useScopesWithCommandFallback();
   useSignal(windowScope.nodeScopes);
-  const { portalState } = useFederation();
-  const machine = nodeName(portalState.nodes, nodeId);
+  // Only the named node: another machine's summary changing does not re-render this.
+  const node = usePortalNode(nodeId);
+  const machine = nodeName(node ? [node] : [], nodeId);
   const [target, setTarget] = useState<CreateEnvironmentTarget | null>(null);
   const reportFailure = useEffectEvent((error: unknown) => {
     toast.error(`Could not open the new environment form on ${machine}`, {

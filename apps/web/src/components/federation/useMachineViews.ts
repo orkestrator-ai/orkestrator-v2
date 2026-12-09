@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { FALLBACK_MACHINE_COLOR } from "@orkestrator/protocol/backend-profile";
 import type { NodeConnectionState } from "@orkestrator/protocol/command-nodes";
 import type { ConnectionTransportState } from "@orkestrator/protocol/connections";
@@ -373,12 +374,26 @@ const orderedViews = sharedProjection(
 /**
  * All machines, in the order the command node keeps for the sidebar: its own
  * first and the rest in its registry order until the user moves them. Which
- * machine the window works on never changes the order.
+ * machine the window works on never changes the order. Without machine tiles
+ * only the bound machine and those contributing projects are needed.
  */
-export function useMachineViews(): MachineView[] {
+export function useMachineViews({ projectsOnly = false } = {}): MachineView[] {
   const bound = useBoundMachineView();
-  const remote = useRemoteMachineViews();
-  const nodes = usePortalNodes();
+  const boundId = bound?.backendId ?? null;
+  const scopeRows = useScopeRows();
+  const nodes = usePortalState(
+    useShallow((state: PortalState) => {
+      if (!projectsOnly || !boundId) return state.nodes;
+      return state.nodes.filter((node) => {
+        if (node.nodeId === boundId) return true;
+        const rows = scopeRows.get(node.nodeId);
+        // Warm and live scopes can add or remove a machine's last project
+        // before its summary catches up.
+        return (rows ? remoteView(node, rows).projects : node.projects).length > 0;
+      });
+    }),
+  );
+  const remote = remoteViews(nodes, boundId, scopeRows);
   const selfId = usePortalSelfId();
   const layout = usePortalLayout();
   return orderedViews(remote, bound, layout, nodes, selfId);

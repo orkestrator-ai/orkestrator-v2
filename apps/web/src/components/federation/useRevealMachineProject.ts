@@ -45,20 +45,26 @@ export function useExpandMachineProject(): (machine: MachineView, projectId: str
  * Sorted by activity, or in compact, the sidebar returns to the repository
  * list, where the heading is.
  */
+export function revealMachineProject(
+  machines: readonly MachineView[],
+  machine: MachineView,
+  projectId: string,
+): void {
+  const project = machine.projects.find((entry) => entry.ref.projectId === projectId);
+  if (!project) return;
+  expandMachineProject(machines, machine, projectId);
+  const views = useMachineViewStore.getState();
+  views.recordRecent([project.key]);
+  views.revealProject(project.key);
+  const chrome = useUIChromeStore.getState();
+  if (chrome.environmentSortMode === "activity") chrome.setEnvironmentSortMode("project");
+  if (views.grouping === "compact") views.setGrouping("repository");
+}
+
 export function useRevealMachineProject(): (machine: MachineView, projectId: string) => void {
-  const expand = useExpandMachineProject();
+  const machines = useMachineViews();
   return useCallback(
-    (machine: MachineView, projectId: string) => {
-      const project = machine.projects.find((entry) => entry.ref.projectId === projectId);
-      if (!project) return;
-      expand(machine, projectId);
-      const views = useMachineViewStore.getState();
-      views.recordRecent([project.key]);
-      views.revealProject(project.key);
-      const chrome = useUIChromeStore.getState();
-      if (chrome.environmentSortMode === "activity") chrome.setEnvironmentSortMode("project");
-      if (views.grouping === "compact") views.setGrouping("repository");
-    },
-    [expand],
+    (machine: MachineView, projectId: string) => revealMachineProject(machines, machine, projectId),
+    [machines],
   );
 }

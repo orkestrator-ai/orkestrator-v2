@@ -212,7 +212,7 @@ import {
   summarizeRewindResult,
   ConnectionPathPanel,
 } from "./AgentInfoButton.panels";
-import { useFederation } from "@/components/federation/FederationProvider";
+import { useFederationScope } from "@/components/federation/FederationProvider";
 import type { WorkspaceConnectionPath } from "@/lib/portal/workspaces";
 
 export {
@@ -279,7 +279,7 @@ export function AgentInfoPopover({
 }) {
   const [open, setOpen] = useState(true);
   useLayoutEffect(() => onOpenChange(open), [onOpenChange, open]);
-  const federation = useFederation();
+  const federation = useFederationScope();
   // The node whose sessions this popover shows: its projections and handoffs.
   const { scope: nodeScope } = useScopesWithCommandFallback();
   const projections = nodeScope.store(nativeAgentProjectionStore);

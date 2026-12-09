@@ -23,7 +23,7 @@ import { inMachineOrder } from "@/lib/federation/sidebar-layout";
 import { usePortalLayout } from "@/lib/portal/portal-layout";
 import { machineTextClass } from "@/lib/federation/machine-colors";
 import type { MachineView } from "@/lib/federation/aggregate";
-import { FederationProvider, useFederation } from "./FederationProvider";
+import { FederationProvider, useFederationScope, usePortalSelfId } from "./FederationProvider";
 import { SYSTEM_USAGE_IDLE_STALE_AFTER_MS } from "@/hooks/useSystemUsage";
 import {
   MACHINE_CPU_POLL_INTERVAL_MS,
@@ -124,12 +124,13 @@ function labels() {
  * tiles use: the command node first, then the order the command node keeps.
  */
 function Readings() {
-  const { enabled, portalState } = useFederation();
+  const { enabled } = useFederationScope();
+  const selfId = usePortalSelfId();
   const views = useMachineViews();
   const { machineOrder: order } = usePortalLayout();
   const machines = useMemo(
-    () => inMachineOrder(views, (machine) => machine.connectionId, order, portalState.selfId),
-    [order, portalState.selfId, views],
+    () => inMachineOrder(views, (machine) => machine.connectionId, order, selfId),
+    [order, selfId, views],
   );
   const scopeOf = useMachineScopeLookup();
   if (!enabled || machines.length < 2) return null;

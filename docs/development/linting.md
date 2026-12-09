@@ -121,8 +121,10 @@ production guards cover renderer subscriptions and Electron listeners:
 
 - **`whole-portal-state`**: runtime imports of `useFederation` and imports
   or re-exports of the entire `FederationProvider` module. Use
-  `useFederationScope` and read the needed portal slice through a selector.
-  The baseline holds the three consumers tracked by item 1004.
+  `useFederationScope` and read the needed portal slice through a selector
+  (`usePortalSelfId`, `usePortalNode`, `usePortalNodes`, `usePortalState`).
+  The baseline is zero: item 2010 moved the last consumers and removed the
+  whole-state `useFederation()` hook.
 
 - **`raw-webrequest-listener`**: a `webRequest.on*(...)` call in
   `apps/desktop/electron` whose listener is not wrapped in `answering` or

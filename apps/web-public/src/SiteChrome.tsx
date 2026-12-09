@@ -1,4 +1,4 @@
-import { LogIn } from "lucide-react";
+import { Download, LogIn } from "lucide-react";
 import orkLogo from "../../../logos/ork-logo2.png";
 import { CONNECT_PATH, RELEASES_PATH } from "./routes";
 
@@ -24,9 +24,9 @@ export function SiteHeader({ current }: { current: "landing" | "releases" }) {
       <div className="landing-nav__inner">
         <Brand />
         <nav aria-label="Sections">
+          <a href={section("how-it-works")}>What it does</a>
+          <a href={section("tour")}>Tour</a>
           <a href={section("security")}>Security</a>
-          <a href={section("graphs")}>Pipelines</a>
-          <a href={section("multi-review")}>Multi Review</a>
           <a href={RELEASES_PATH} aria-current={current === "releases" ? "page" : undefined}>
             Releases
           </a>
@@ -34,10 +34,16 @@ export function SiteHeader({ current }: { current: "landing" | "releases" }) {
             GitHub
           </a>
         </nav>
-        <a className="landing-button landing-button--quiet landing-nav__login" href={CONNECT_PATH}>
-          <LogIn aria-hidden="true" />
-          Log in
-        </a>
+        <span className="landing-nav__actions">
+          <a className="landing-button landing-button--quiet" href={CONNECT_PATH}>
+            <LogIn aria-hidden="true" />
+            Log in
+          </a>
+          <a className="landing-button landing-button--quiet-primary" href={section("download")}>
+            <Download aria-hidden="true" />
+            Download
+          </a>
+        </span>
       </div>
     </header>
   );
@@ -51,6 +57,7 @@ export function SiteFooter() {
         <a href={GITHUB_URL} rel="noreferrer">
           GitHub
         </a>
+        <a href="/#download">Download</a>
         <a href={RELEASES_PATH}>Releases</a>
         <a href={CONNECT_PATH}>Connect</a>
       </nav>

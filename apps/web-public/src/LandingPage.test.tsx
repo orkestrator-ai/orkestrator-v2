@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { readFileSync } from "node:fs";
+import { PRIMARY_DOWNLOADS, detectDownloadPlatform, downloadUrl } from "./downloads";
 import { LandingPage } from "./LandingPage";
 import { CONNECT_PATH, RELEASES_PATH, isConnectPath } from "./routes";
 
@@ -49,13 +50,75 @@ describe("LandingPage", () => {
     expect(writeText).toHaveBeenCalledTimes(2);
   });
 
-  test("sends the login buttons to the connect page", () => {
+  test("makes download the primary action and keeps login as the secondary one", () => {
     render(<LandingPage />);
 
-    const logins = screen.getAllByRole("link", { name: "Log in to your Orkestrator backend" });
-    expect(logins.length).toBeGreaterThan(0);
-    for (const link of logins) expect(link.getAttribute("href")).toBe(CONNECT_PATH);
-    expect(screen.getByRole("link", { name: "Log in" }).getAttribute("href")).toBe(CONNECT_PATH);
+    const platform = detectDownloadPlatform(navigator);
+    const download = platform ? PRIMARY_DOWNLOADS[platform] : null;
+    const name = download ? `Download for ${download.label}` : "Download Orkestrator";
+    const href = download ? downloadUrl(download) : "#download";
+    const primaries = screen.getAllByRole("link", { name });
+    expect(primaries).toHaveLength(2);
+    for (const link of primaries) {
+      expect(link.getAttribute("href")).toBe(href);
+      expect(link.className).toContain("landing-button--primary");
+    }
+
+    const logins = screen.getAllByRole("link", { name: "Log in to your backend" });
+    expect(logins).toHaveLength(2);
+    for (const link of logins) {
+      expect(link.getAttribute("href")).toBe(CONNECT_PATH);
+      expect(link.className).toContain("landing-button--secondary");
+    }
+    const header = screen.getByRole("banner");
+    expect(within(header).getByRole("link", { name: "Log in" }).getAttribute("href")).toBe(
+      CONNECT_PATH,
+    );
+    expect(within(header).getByRole("link", { name: "Download" }).getAttribute("href")).toBe(
+      "#download",
+    );
+  });
+
+  test("lists every desktop build with a stable latest-release link", () => {
+    render(<LandingPage />);
+
+    const section = document.getElementById("download")!;
+    const links = within(section)
+      .getAllByRole("link")
+      .map((link) => link.getAttribute("href"))
+      .filter((href) => href?.includes("/releases/latest/download/"));
+    expect(links).toEqual([
+      "https://github.com/orkestrator-ai/orkestrator-v2/releases/latest/download/orkestrator-v2-mac-arm64.dmg",
+      "https://github.com/orkestrator-ai/orkestrator-v2/releases/latest/download/orkestrator-v2-linux-x86_64.AppImage",
+      "https://github.com/orkestrator-ai/orkestrator-v2/releases/latest/download/orkestrator-v2-linux-x64.pacman",
+    ]);
+  });
+
+  test("switches the product tour between app screens", () => {
+    render(<LandingPage />);
+
+    const pipeline = screen.getByRole("tab", { name: "Build pipelines" });
+    expect(pipeline.getAttribute("aria-selected")).toBe("true");
+    expect(
+      screen.getByRole("figure", { name: /build pipeline in the Orkestrator app/ }),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Multi Review" }));
+    expect(screen.getByRole("tab", { name: "Multi Review" }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    expect(screen.getByRole("figure", { name: /Multi Review run/ })).toBeTruthy();
+    expect(
+      screen.queryByRole("figure", { name: /build pipeline in the Orkestrator app/ }) === null,
+    ).toBe(true);
+
+    fireEvent.keyDown(screen.getByRole("tablist", { name: "Product tour" }), { key: "ArrowRight" });
+    expect(screen.getByRole("tab", { name: "Coordinator" }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    expect(screen.getByRole("tabpanel").getAttribute("aria-labelledby")).toBe(
+      "tour-tab-coordinator",
+    );
   });
 
   test("links the navigation and footer to the Releases page", () => {
@@ -74,14 +137,15 @@ describe("LandingPage", () => {
     );
   });
 
-  test("covers container security, pipelines and multi review", () => {
+  test("explains what the app does and shows it", () => {
     render(<LandingPage />);
 
+    expect(screen.getByRole("heading", { name: /One window for every agent/ })).toBeTruthy();
     expect(screen.getByRole("heading", { name: /Isolation is the default/ })).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Build pipelines" })).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Multi Review" })).toBeTruthy();
-    expect(document.getElementById("security")).toBeTruthy();
-    expect(document.getElementById("multi-review")).toBeTruthy();
+    expect(screen.getByRole("figure", { name: /a Claude Code session/ })).toBeTruthy();
+    for (const id of ["how-it-works", "tour", "security", "download"]) {
+      expect(document.getElementById(id)).toBeTruthy();
+    }
   });
 });
 

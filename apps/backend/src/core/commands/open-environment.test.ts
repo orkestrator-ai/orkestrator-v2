@@ -70,6 +70,7 @@ function context(options: {
   environmentType?: "local" | "docker";
   sessions?: Record<string, string>;
   snapshot?: TerminalStateSnapshot | null | Error;
+  revisionAfterRead?: string;
 }) {
   const sessions = options.sessions ?? {};
   const stateSnapshot = mock(async (_sessionId: string) => {
@@ -81,6 +82,7 @@ function context(options: {
   const value = {
     storage: {
       getPaneLayout,
+      getResourceSnapshotRevision: async () => options.revisionAfterRead ?? "r1",
       getEnvironment: async (id: string) =>
         id === ENV ? { id, environmentType: options.environmentType ?? "local" } : null,
     },
@@ -219,6 +221,37 @@ describe("openEnvironment", () => {
       "pane-layout",
       expect.any(Function),
     );
+  });
+
+  test("an unchanged layout does not publish focus after a concurrent layout write", async () => {
+    const unchanged = { status: "unchanged", generation: "g1", revision: "r1" } as const;
+    const { context: ctx, stateSnapshot } = context({
+      revisionAfterRead: "r2",
+      layout: layout("terminals", leaf("terminals", "t2", [["t2", "plain"]])),
+      sessions: { [localKey("t2")]: "env-1:s2" },
+    });
+    const conditional = (async () =>
+      unchanged) satisfies RegistryDependencies["conditionalManifestSnapshot"];
+    expect(await openEnvironment({ environmentId: ENV }, ctx, conditional)).toEqual({
+      layout: unchanged,
+      focusedTabId: null,
+      focused: { kind: "none" },
+    });
+    expect(stateSnapshot).not.toHaveBeenCalled();
+  });
+
+  test("a seed-only read omits the layout body and keeps the seed", async () => {
+    const { context: ctx, getPaneLayout } = context({
+      sessions: { [localKey("t1")]: "env-1:s1" },
+    });
+    expect(
+      await openEnvironment({ environmentId: ENV, omitLayout: true }, ctx, unconditional),
+    ).toEqual({
+      layout: null,
+      focusedTabId: "t1",
+      focused: { kind: "terminal", terminal: { sessionId: "env-1:s1", snapshot: SNAPSHOT } },
+    });
+    expect(getPaneLayout).toHaveBeenCalledTimes(1);
   });
 
   test("a changed layout answer is read once and focus uses that read", async () => {

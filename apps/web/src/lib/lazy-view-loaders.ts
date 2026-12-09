@@ -11,3 +11,10 @@ export async function loadPullRequestView() {
 export async function loadPullRequestList() {
   return { default: (await import("@/components/pull-requests/PullRequestList")).PullRequestList };
 }
+
+let loaded: Promise<typeof import("@/lib/open-environment-seed")> | undefined;
+
+/** Let hydration register the seed read before a mounting terminal tries to take it. */
+export function loadOpenEnvironmentSeed() {
+  return (loaded ??= import("@/lib/open-environment-seed"));
+}

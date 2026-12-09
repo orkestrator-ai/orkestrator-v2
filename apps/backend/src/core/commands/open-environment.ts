@@ -119,16 +119,24 @@ export async function openEnvironment(
   conditionalManifestSnapshot: RegistryDependencies["conditionalManifestSnapshot"],
 ): Promise<OpenEnvironmentResult> {
   const { environmentId } = args;
-  // Focus comes from the same layout the answer carries when it carries one;
-  // an `unchanged` answer reads the store once more for it.
-  let saved: PersistedPaneLayout | null | undefined;
-  const layout = await conditionalManifestSnapshot(
-    args as Record<string, unknown>,
-    context.storage,
-    "pane-layout",
-    async () => (saved = await context.storage.getPaneLayout(environmentId)),
-  );
-  if (saved === undefined) saved = await context.storage.getPaneLayout(environmentId);
+  const { storage } = context;
+  let saved: PersistedPaneLayout | null = null;
+  const loadLayout = async () => (saved = await storage.getPaneLayout(environmentId));
+  let layout: Awaited<ReturnType<typeof conditionalManifestSnapshot<PersistedPaneLayout | null>>> =
+    null;
+  if (args.omitLayout) {
+    await loadLayout();
+  } else {
+    layout = await conditionalManifestSnapshot(args, storage, "pane-layout", loadLayout);
+    if (layout && "status" in layout && layout.status === "unchanged") {
+      await loadLayout();
+      // The unchanged response refers to the client's cached layout. Suppress
+      // focus if the layout read could have observed a later commit.
+      if ((await storage.getResourceSnapshotRevision("pane-layout")) !== layout.revision) {
+        saved = null;
+      }
+    }
+  }
   const focused = focusedTabOf(saved);
   const seed: FocusedSeed =
     focused && focused.type !== null && TERMINAL_SEED_TAB_TYPES.has(focused.type)

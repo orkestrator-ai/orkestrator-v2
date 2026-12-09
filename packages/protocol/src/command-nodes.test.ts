@@ -17,6 +17,7 @@ test("read verbs may lead a command or follow one namespace", () => {
     "graph_template_get",
     "graph_run_effects",
     "auto_pipeline_sources",
+    "open_environment",
   ])
     expect(isNodeReadCommand(command)).toBe(true);
   for (const command of [

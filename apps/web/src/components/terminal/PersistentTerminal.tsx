@@ -735,7 +735,7 @@ export function PersistentTerminal({
         setReplayWarning(
           "Current output is synchronized. Use Earlier output to view retained history.",
         );
-      } else {
+      } else if (!append || historyGap !== undefined || historyTruncated !== undefined) {
         setReplayWarning(null);
       }
 

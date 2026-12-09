@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useNodeScope } from "@/lib/node-scope/providers";
-import { takeTerminalSeed, type TerminalSeed } from "@/lib/open-environment-seed";
+import type { TerminalSeed } from "@/lib/open-environment-seed";
+import { loadOpenEnvironmentSeed } from "@/lib/lazy-view-loaders";
 import type { TerminalResumeSlot } from "@/lib/terminal-resume-cursor";
 
 /** What a terminal replay is told about the bytes it replaces the buffer with. */
@@ -67,16 +68,19 @@ export function useTerminalOpenSeed(options: {
   useEffect(() => {
     if (!enabled || !resume) return;
     if (resume.owner !== undefined || resume.cursor !== null) return;
-    const pending = takeTerminalSeed(environmentId, tabId, scope);
-    if (!pending) return;
-    let unmounted = false;
-    void pending.then((seed) => {
-      if (!seed || unmounted) return;
-      const { hasOutput, replay } = latest.current;
-      applyTerminalSeed(seed, resume, hasOutput, replay);
-    });
-    return () => {
-      unmounted = true;
-    };
+    const controller = new AbortController();
+    const { signal } = controller;
+    void loadOpenEnvironmentSeed()
+      .then(({ takeTerminalSeed }) => {
+        if (signal.aborted || scope.disposed) return;
+        return takeTerminalSeed(environmentId, tabId, scope, signal);
+      })
+      .then((seed) => {
+        if (!seed || signal.aborted) return;
+        const { hasOutput, replay } = latest.current;
+        applyTerminalSeed(seed, resume, hasOutput, replay);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
   }, [enabled, environmentId, resume, scope, tabId]);
 }

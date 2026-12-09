@@ -139,13 +139,19 @@ export function takeTerminalSeed(
   environmentId: string,
   tabId: string,
   scope: NodeScope,
+  signal?: AbortSignal,
 ): Promise<TerminalSeed | null> | undefined {
   const state = seedState(scope);
   const entry = state.entries.get(environmentId);
   if (!entry || state.now() - entry.startedAt >= OPEN_ENVIRONMENT_SEED_TTL_MS) return undefined;
   return entry.read.then((answer) => {
+    if (signal?.aborted || state.entries.get(environmentId) !== entry) return null;
+    if (state.now() - entry.startedAt >= OPEN_ENVIRONMENT_SEED_TTL_MS) {
+      state.entries.delete(environmentId);
+      return null;
+    }
     const seed = terminalSeedOf(environmentId, tabId, answer);
-    if (seed && state.entries.get(environmentId) === entry) state.entries.delete(environmentId);
+    if (seed) state.entries.delete(environmentId);
     return seed;
   });
 }

@@ -469,7 +469,10 @@ payload plus the ordinary 512 KiB window across the two reads. Older rows
 and omitted details stay reachable through ordinary history and detail
 reads (invariant 14).
 
-**3. Client.** Paint a held prefetch immediately when available. With no
+**3. Client.** The plain-terminal implementation starts its seed alongside
+layout hydration and requests `omitLayout` because hydration already reads
+the layout. The following describes the proposed combined hydration path for
+later seeds. Paint a held prefetch immediately when available. With no
 held layout, start the ordinary layout read in parallel with
 `open_environment` and paint as soon as either supplies a valid layout.
 Visible panes can then start their ordinary reads without waiting for the

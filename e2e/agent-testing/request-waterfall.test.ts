@@ -1,3 +1,11 @@
+import { EventEmitter } from "node:events";
+import type { CDPSession, Page } from "@playwright/test";
+import {
+  describeWaterfall,
+  fillTailConsistent,
+  recordRequests,
+  waterfallSince,
+} from "./environment-switch-timing";
 import { describe, expect, test } from "bun:test";
 import { buildWaterfall, chainTo, requestSubject, sessionIdsIn } from "./request-waterfall";
 
@@ -90,4 +98,52 @@ describe("sessionIdsIn", () => {
     expect(sessionIdsIn(["s3"])).toEqual([]);
     expect(sessionIdsIn(null)).toEqual([]);
   });
+});
+
+test.each([0, 300])("uses the trusted click after a %ims dispatch delay", async (delayMs) => {
+  const cdp = Object.assign(new EventEmitter(), { send: async () => ({}) });
+  const requests = await recordRequests(cdp as unknown as CDPSession, {
+    a: { id: "env-a" },
+    b: { id: "env-b" },
+    c: { id: "env-c" },
+  });
+  const click = 10_000 + delayMs;
+  const send = (command: string, start: number, finish: number) => {
+    cdp.emit("Network.requestWillBeSent", {
+      requestId: command,
+      request: {
+        url: "http://127.0.0.1/__orkestrator/invoke",
+        postData: JSON.stringify({ command, args: { environmentId: "env-b" } }),
+      },
+      wallTime: (click + start) / 1000,
+      timestamp: (click + start) / 1000,
+    });
+    cdp.emit("Network.loadingFinished", {
+      requestId: command,
+      timestamp: (click + finish) / 1000,
+      encodedDataLength: 600,
+    });
+  };
+  send("get_projects", -5, -1);
+  send("open_environment", 5, 20);
+  send("get_pane_layout", 10, 40);
+
+  const waterfall = describeWaterfall(waterfallSince(requests, click), "b", [null, null, 30]);
+  expect(waterfall.requests.map(({ command }) => command)).toEqual([
+    "open_environment",
+    "get_pane_layout",
+  ]);
+  expect(waterfall.requests[0]?.encodedBytes).toBe(600);
+  expect(waterfall.parts.find(({ part }) => part === "terminal")?.tabChain).toMatchObject({
+    roundTrips: 1,
+    requests: [{ command: "open_environment", subject: "switch-b-t1" }],
+  });
+});
+
+test("clearing the terminal after first paint fails the content check", async () => {
+  let rows = [118, 119, 120];
+  const page = { evaluate: async () => rows } as unknown as Page;
+  expect(await fillTailConsistent(page, "switch-b-t1")).toBe(true);
+  rows = [];
+  expect(await fillTailConsistent(page, "switch-b-t1")).toBe(false);
 });

@@ -873,13 +873,9 @@ export function createFilesSessionsApi(client: BackendClient) {
     return asWebModel<PersistedPaneLayout | null>(native().get_pane_layout({ environmentId }));
   }
 
-  /**
-   * An environment's layout and the focused tab's seed in one read
-   * (ui-performance 3004, PL-5; `lib/open-environment-seed.ts`). A node
-   * without the command answers `unknown-command`.
-   */
+  // Hydration reads the layout separately.
   async function openEnvironment(environmentId: string): Promise<OpenEnvironmentResult> {
-    return native().open_environment({ environmentId });
+    return native().open_environment({ environmentId, omitLayout: true });
   }
 
   async function savePaneLayout(

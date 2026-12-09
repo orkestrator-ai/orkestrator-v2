@@ -198,12 +198,15 @@ For every switch it records:
   waterfall** (`e2e/agent-testing/request-waterfall.ts`, ui-performance
   3004 PL-5): each gateway request's start and finish relative to the click,
   with the fixture tab its arguments name (or a session id an earlier answer
-  for that tab returned). A request is one round trip deeper than the deepest
+  for that tab returned). The saved focus in each fixture identifies the
+  terminal for `open_environment`. Chromium's request timestamps and the
+  trusted input event are aligned to the browser's epoch timeline. The
+  waterfall reports the encoded transfer size for completed requests. A request is one round trip deeper than the deepest
   request that had finished before it started, and each pane records the
   deepest chain finished by its paint, overall and ending in its own tab's
   request. This is read from timing alone, so it is an upper bound on data
   dependency; the chain's request names are kept so each link can be
-  checked. A request's finish is Chromium's `requestfinished`, which fires
+  checked. A request's finish is Chromium's `Network.loadingFinished`, which fires
   after the last body byte, so a pane can paint from an answer a few
   milliseconds before that answer counts as finished; its chain then stops
   one link short and names whichever request ended just before. The table
@@ -228,10 +231,11 @@ from `AGENTS.md`: it starts 12 numbered terminal lines (after a two-second
 sleep) and a 40-delta agent answer in `switch-a`, switches to `switch-b`
 until both finish, returns, and then reloads. The report says whether the
 terminal lines and agent steps were present once each and in order, before
-and after the reload. The command fails after saving the report if any of
+and after the reload. On reload the harness returns an unknown-command error
+for the seed read to exercise the older-node fallback. The command fails after saving the report if any of
 these four checks fail, if a first-chat milestone is missing, if either
-switch kind has no complete paint sample,
-if a first visit's terminal content is not consistent,
+the return switches have no complete paint sample,
+if any first visit has a missing paint milestone or incomplete terminal content,
 or if a complete sample shows the sidebar highlight or tab bar arriving
 with or after a pane body.
 

@@ -71,7 +71,7 @@ describe("open-environment seed", () => {
     expect(startOpenEnvironmentSeed("env-1", scope)).toBe(true);
     expect(startOpenEnvironmentSeed("env-1", scope)).toBe(false);
     expect(client.calls("open_environment")).toEqual([
-      expect.objectContaining({ args: { environmentId: "env-1" } }),
+      expect.objectContaining({ args: { environmentId: "env-1", omitLayout: true } }),
     ]);
 
     // Another terminal of the environment gets nothing and leaves the seed.
@@ -99,6 +99,41 @@ describe("open-environment seed", () => {
     startOpenEnvironmentSeed("env-1", scope);
     advance(OPEN_ENVIRONMENT_SEED_TTL_MS);
     expect(takeTerminalSeed("env-1", "t1", scope)).toBeUndefined();
+  });
+
+  test.each([false, true])(
+    "rejects a pending seed past its TTL (replaced: %s)",
+    async (replace) => {
+      const stale = Promise.withResolvers<ReturnType<typeof answer>>();
+      let current = stale.promise;
+      const { scope, advance } = nodeScope(() => current);
+      startOpenEnvironmentSeed("env-1", scope);
+      const pending = takeTerminalSeed("env-1", "t1", scope);
+      advance(OPEN_ENVIRONMENT_SEED_TTL_MS);
+      if (replace) {
+        current = Promise.resolve(answer("new"));
+        expect(startOpenEnvironmentSeed("env-1", scope)).toBe(true);
+      }
+      stale.resolve(answer("old"));
+      expect(await pending).toBeNull();
+      if (replace)
+        expect(await takeTerminalSeed("env-1", "t1", scope)).toMatchObject({ sessionId: "new:s1" });
+    },
+  );
+
+  test("one active taker claims a pending seed even with overlapping subscriptions", async () => {
+    const response = Promise.withResolvers<ReturnType<typeof answer>>();
+    const { scope } = nodeScope(() => response.promise);
+    startOpenEnvironmentSeed("env-1", scope);
+    const abandoned = new AbortController();
+    const old = takeTerminalSeed("env-1", "t1", scope, abandoned.signal);
+    const first = takeTerminalSeed("env-1", "t1", scope);
+    const second = takeTerminalSeed("env-1", "t1", scope);
+    abandoned.abort();
+    response.resolve(answer("env-1"));
+    expect(await old).toBeNull();
+    expect(await first).toMatchObject({ sessionId: "env-1:s1" });
+    expect(await second).toBeNull();
   });
 
   test("a node without the command answers unknown-command and is not asked again", async () => {

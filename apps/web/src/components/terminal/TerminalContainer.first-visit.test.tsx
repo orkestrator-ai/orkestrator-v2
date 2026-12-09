@@ -6,6 +6,7 @@
 import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import type { ReactNode } from "react";
 import { cleanup, waitFor } from "@testing-library/react";
+import { unknownBackendCommandMessage } from "@orkestrator/protocol/unknown-command";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import * as realDndKitCore from "@dnd-kit/core";
@@ -14,6 +15,7 @@ import { TerminalProvider } from "@/contexts";
 import { EnvironmentHydrationBatcher, hydrateBootMultiReviewWorkflows } from "@/lib/boot-hydration";
 import { resetMultiReviewPersistenceForTests } from "@/lib/multi-review-persistence";
 import { appCommandScope } from "@/lib/node-scope-slots";
+import { setOpenEnvironmentSeedClockForTests } from "@/lib/open-environment-seed";
 import { clearPrefetchedPaneLayouts, prefetchPaneLayout } from "@/lib/pane-layout-prefetch";
 import { environmentStore } from "@/stores/environmentStore";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
@@ -24,6 +26,7 @@ import { appCommandStore } from "@/test/app-command-store";
 const realDndKitCoreSnapshot = { ...realDndKitCore };
 const realBackendSnapshot = { ...realBackend };
 
+const openEnvironmentMock = mock(realBackend.openEnvironment);
 const getPaneLayoutMock = mock(async (_environmentId: string): Promise<unknown> => null);
 const listMultiReviewWorkflowsMock = mock(
   async (_environmentId: string): Promise<PersistedWorkflowRecord<unknown>[]> => [],
@@ -36,6 +39,7 @@ mock.module("@/lib/backend", () => ({
   getEnvironmentSetupSession: mock(async () => null),
   getSessionsByEnvironment: mock(async () => []),
   getPaneLayout: getPaneLayoutMock,
+  openEnvironment: openEnvironmentMock,
   savePaneLayout: mock(async () => undefined),
   listMultiReviewWorkflows: listMultiReviewWorkflowsMock,
   getBuildPipelineConditional: mock(async () => null),
@@ -96,6 +100,12 @@ beforeEach(() => {
   cleanup();
   resetMultiReviewPersistenceForTests();
   clearPrefetchedPaneLayouts(appCommandScope());
+  openEnvironmentMock.mockReset();
+  openEnvironmentMock.mockResolvedValue({
+    layout: null,
+    focusedTabId: null,
+    focused: { kind: "none" },
+  });
   getPaneLayoutMock.mockReset();
   getPaneLayoutMock.mockImplementation(async () => savedLayout());
   listMultiReviewWorkflowsMock.mockReset();
@@ -130,6 +140,25 @@ async function expectRestoredTabs(): Promise<void> {
 }
 
 describe("first open of an environment", () => {
+  test("a first visit starts the seed beside hydration and restores the terminal when the node refuses it", async () => {
+    let now = 1_000_000;
+    setOpenEnvironmentSeedClockForTests(appCommandScope(), () => now);
+    const saved = Promise.withResolvers<PersistedPaneLayout>();
+    getPaneLayoutMock.mockReturnValueOnce(saved.promise);
+    openEnvironmentMock.mockRejectedValueOnce(
+      new Error(unknownBackendCommandMessage("open_environment")),
+    );
+    openEnvironment();
+    await waitFor(() => expect(openEnvironmentMock).toHaveBeenCalledWith(ENVIRONMENT_ID));
+    expect(getPaneLayoutMock).toHaveBeenCalledWith(ENVIRONMENT_ID);
+    expect(appCommandStore(paneLayoutStore).getState().hydration.get(ENVIRONMENT_ID)).toBe(
+      "pending",
+    );
+    saved.resolve(savedLayout());
+    await expectRestoredTabs();
+    now += 900_000;
+  });
+
   test("issues no second Multi Review list read for an environment boot hydration covered", async () => {
     const listBatch = mock(async (environmentIds: string[]) => ({
       environments: environmentIds.map((environmentId) => ({

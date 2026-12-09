@@ -1,3 +1,4 @@
+import { loadOpenEnvironmentSeed } from "@/lib/lazy-view-loaders";
 import { closeAgentTabGroup, presentedActiveTab } from "@/components/pane-layout/close-agent-tab";
 import { findEmbeddedTab } from "@/lib/pane-layout-embedded";
 import { linkBrowserTarget, serviceLinkTarget } from "@/lib/preview-service-entry";
@@ -94,7 +95,6 @@ import { buildPipelineStore } from "@/stores/buildPipelineStore";
 import { multiReviewStore } from "@/stores/multiReviewStore";
 import { ensureMultiReviewWorkflowsForEnvironment } from "@/lib/multi-review-persistence";
 import { takePrefetchedPaneLayout } from "@/lib/pane-layout-prefetch";
-import { startOpenEnvironmentSeed } from "@/lib/open-environment-seed";
 import { PaneTree } from "@/components/pane-layout";
 import {
   EnvironmentTabsShimmer,
@@ -907,10 +907,13 @@ export function TerminalContainer({
       const request = Symbol();
       paneHydrationRequestsRef.current.set(environmentId, request);
       beginHydration(environmentId);
-      // The focused terminal's seed, read beside the layout so that tab can
-      // paint before its own chain of reads finishes (ui-performance 3004,
-      // PL-5). Purely additive: nothing below waits for it.
-      startOpenEnvironmentSeed(environmentId, paneLayoutScope);
+      // Start the seed beside layout hydration.
+      void loadOpenEnvironmentSeed().then(
+        ({ startOpenEnvironmentSeed }) => {
+          if (!paneLayoutScope.disposed) startOpenEnvironmentSeed(environmentId, paneLayoutScope);
+        },
+        () => undefined,
+      );
       // The layout commands go to this node (plan item 3013); on the app's
       // command scope they are the `@/lib/backend` named exports.
       const layoutBackend = backendApiForScope(paneLayoutScope, createFilesSessionsApi, {

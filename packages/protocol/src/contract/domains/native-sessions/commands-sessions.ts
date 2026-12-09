@@ -307,12 +307,7 @@ export const deletePaneLayoutCommand = defineCommand({
   critical: ["expectedRevision"],
 });
 
-/**
- * The focused tab's seed in an `open_environment` answer. `kind` is an open
- * string so that a later build can add a seed kind (agent, file) without
- * failing an older reader's decode: a reader uses only the kinds it knows and
- * treats any other as `none`. Only `terminal` carries a seed today.
- */
+/** Open kind: readers ignore unknown kinds, allowing new seed types. */
 export const OpenEnvironmentFocusedSeedSchema = Schema.Struct({
   kind: Schema.String,
   /** `kind: "terminal"`: the tab's stable session and its state snapshot. */
@@ -326,28 +321,25 @@ export const OpenEnvironmentFocusedSeedSchema = Schema.Struct({
 
 /** The `open_environment` answer. */
 export const OpenEnvironmentResultSchema = Schema.Struct({
-  /** Exactly the `get_pane_layout` answer for the same arguments. */
+  /** The `get_pane_layout` answer for the same arguments, or null with omitLayout. */
   layout: Schema.Union([NullablePaneLayout, conditionalSnapshotOf(NullablePaneLayout)]),
   /** The tab focus resolved to in the saved layout, or null. */
   focusedTabId: Schema.NullOr(Schema.String),
   focused: OpenEnvironmentFocusedSeedSchema,
 });
 
-/**
- * An environment's first open in one read (ui-performance 3004, PL-5): the
- * pane layout, with the conditional form of `get_pane_layout`, and a seed for
- * the tab the saved layout focuses, so the window can paint that tab without
- * waiting for its own chain of reads. A read: it creates, starts and adopts
- * nothing and touches no bridge. A node without the command answers
- * `unknown-command` and the window uses the separate reads alone.
- */
+/** First-visit layout and seed read. It leaves terminal sessions untouched. */
 export const openEnvironmentCommand = defineCommand({
   domain: nativeSessionsDomain,
   name: "open_environment",
   since: 6,
   access: "workspace",
   read: true,
-  args: Schema.Struct({ environmentId: Schema.String, ...conditional }),
+  args: Schema.Struct({
+    environmentId: Schema.String,
+    ...conditional,
+    omitLayout: Schema.optionalKey(Schema.Boolean),
+  }),
   result: OpenEnvironmentResultSchema,
   critical: [],
 });

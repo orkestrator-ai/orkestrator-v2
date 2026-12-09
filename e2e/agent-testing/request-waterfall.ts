@@ -16,11 +16,13 @@
 
 export interface WaterfallRequest {
   command: string;
-  /** A fixture tab or pane id named in the request's arguments, or null. */
+  /** A fixture tab or pane associated with the request, or null. */
   subject: string | null;
   startMs: number;
   /** Null for a request that never finished in the window (an event stream). */
   endMs: number | null;
+  /** Browser-reported encoded bytes transferred, when available. */
+  encodedBytes?: number | null;
 }
 
 export interface WaterfallEntry extends WaterfallRequest {

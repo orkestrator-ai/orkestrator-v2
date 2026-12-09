@@ -27,9 +27,10 @@ import {
   type BrowserContext,
   type CDPSession,
   type Page,
-  type Request as PlaywrightRequest,
+  type Route,
 } from "@playwright/test";
 import { timeInteraction, type ResultCondition } from "./interaction-timing-probe";
+import { unknownBackendCommandMessage } from "@orkestrator/protocol/unknown-command";
 import { isNodeReadCommand } from "@orkestrator/protocol/command-nodes";
 import { median, type InteractionSample } from "./interaction-timing-reducer";
 import { hasCompleteStream, submittedUserRow } from "./interaction-timing-samples";
@@ -225,9 +226,9 @@ export async function visibleFillRange(page: Page, tabId: string) {
 /**
  * Whether the first terminal shows the end of its fill lines exactly once, in
  * order: what a full state snapshot paints, so a seed followed by its delta
- * (PL-5) must paint the same. Null when no fill line is visible.
+ * (PL-5) must paint the same. An empty buffer fails the check.
  */
-export async function fillTailConsistent(page: Page, tabId: string): Promise<boolean | null> {
+export async function fillTailConsistent(page: Page, tabId: string): Promise<boolean> {
   const numbers = await page.evaluate((selector) => {
     const found: number[] = [];
     for (const row of Array.from(document.querySelectorAll(selector))) {
@@ -236,7 +237,6 @@ export async function fillTailConsistent(page: Page, tabId: string): Promise<boo
     }
     return found;
   }, terminalRows(tabId));
-  if (numbers.length === 0) return null;
   return (
     numbers.at(-1) === FILL_LINES &&
     numbers.every((value, index) => index === 0 || value === numbers[index - 1]! + 1)
@@ -294,59 +294,75 @@ export async function readHeap(cdp: CDPSession, run: number, visited: number) {
   } satisfies SwitchHeapReading;
 }
 
-/** One gateway request, by name only, with Node-side start and finish times. */
+/** One gateway request, timed in Chromium, with its encoded transfer size. */
 export interface RecordedRequest {
   at: number;
   command: string;
   subject: string | null;
   endAt: number | null;
+  encodedBytes: number | null;
 }
 
-/** Records every command the page invokes, by name only, with the Node-side time. */
-export function recordRequests(page: Page) {
+/** Records gateway commands without including request or response bodies in the report. */
+export async function recordRequests(
+  cdp: CDPSession,
+  environments: SwitchRunContext["environments"],
+) {
   const requests: RecordedRequest[] = [];
-  const pending = new Map<PlaywrightRequest, RecordedRequest>();
-  // Session ids a tab's answers returned, so later reads that name them count for that tab.
+  const pending = new Map<string, { entry: RecordedRequest; timestamp: number }>();
   const aliases = new Map<string, string>();
-  const finish = (request: PlaywrightRequest) => {
-    const entry = pending.get(request);
-    if (!entry) return;
-    entry.endAt = Date.now();
-    pending.delete(request);
-    if (entry.subject === null) return;
+  const focusedTerminals = new Map(
+    SWITCH_ENVIRONMENT_KEYS.map((key) => [environments[key].id, switchIds(key).firstTerminal]),
+  );
+
+  cdp.on("Network.requestWillBeSent", ({ requestId, request, wallTime, timestamp }) => {
+    const pathname = new URL(request.url).pathname;
+    const stream = pathname.startsWith("/__orkestrator/events");
+    if (!stream && !pathname.startsWith("/__orkestrator/invoke")) return;
+    let command = stream ? "(event stream)" : "invoke";
+    let subject: string | null = null;
+    try {
+      if (request.postData) {
+        const body = JSON.parse(request.postData) as {
+          command?: string;
+          args?: { environmentId?: string };
+        } | null;
+        if (typeof body?.command === "string") command = body.command;
+        // This fixture saves the first plain terminal as the focused tab.
+        subject =
+          command === "open_environment"
+            ? (focusedTerminals.get(body?.args?.environmentId ?? "") ?? null)
+            : requestSubject(body?.args, aliases);
+      }
+    } catch {
+      // An unparseable body still counts, under its route.
+    }
+    const entry = { at: wallTime * 1000, command, subject, endAt: null, encodedBytes: null };
+    requests.push(entry);
+    if (!stream) pending.set(requestId, { entry, timestamp });
+  });
+  cdp.on("Network.loadingFailed", ({ requestId }) => {
+    pending.delete(requestId);
+  });
+  cdp.on("Network.loadingFinished", ({ requestId, timestamp, encodedDataLength }) => {
+    const record = pending.get(requestId);
+    if (!record) return;
+    pending.delete(requestId);
+    const { entry } = record;
+    entry.endAt = entry.at + (timestamp - record.timestamp) * 1000;
+    entry.encodedBytes = encodedDataLength;
     const subject = entry.subject;
-    void request
-      .response()
-      .then(async (response) => {
-        const body = await response?.body();
-        if (!body || body.length > 16_384) return;
-        const parsed = JSON.parse(body.toString("utf8")) as { result?: unknown } | null;
+    if (!subject || encodedDataLength > 16_384 || entry.command === "open_environment") return;
+    void cdp
+      .send("Network.getResponseBody", { requestId })
+      .then(({ body, base64Encoded }) => {
+        if (base64Encoded || body.length > 16_384) return;
+        const parsed = JSON.parse(body) as { result?: unknown } | null;
         for (const id of sessionIdsIn(parsed?.result)) aliases.set(id, subject);
       })
       .catch(() => undefined);
-  };
-  page.on("request", (request) => {
-    const url = request.url();
-    if (!url.includes("/__orkestrator/")) return;
-    if (url.includes("/__orkestrator/invoke")) {
-      let command = "invoke";
-      let subject: string | null = null;
-      try {
-        const body = request.postDataJSON() as { command?: unknown; args?: unknown } | null;
-        if (typeof body?.command === "string") command = body.command;
-        subject = requestSubject(body?.args, aliases);
-      } catch {
-        // An unparseable body still counts, under its route.
-      }
-      const entry: RecordedRequest = { at: Date.now(), command, subject, endAt: null };
-      requests.push(entry);
-      pending.set(request, entry);
-    } else if (url.includes("/__orkestrator/events")) {
-      requests.push({ at: Date.now(), command: "(event stream)", subject: null, endAt: null });
-    }
   });
-  page.on("requestfinished", finish);
-  page.on("requestfailed", finish);
+  await cdp.send("Network.enable", { maxPostDataSize: 16_384 });
   return requests;
 }
 
@@ -376,6 +392,7 @@ export function waterfallSince(requests: ReadonlyArray<RecordedRequest>, start: 
         subject: request.subject,
         startMs: request.at - start,
         endMs: request.endAt === null ? null : request.endAt - start,
+        encodedBytes: request.encodedBytes,
       })),
   );
 }
@@ -500,8 +517,8 @@ export const SWITCH_SEQUENCE: Array<{
 
 export async function performSwitchRun(context: SwitchRunContext) {
   const { page, run, environments, settle } = context;
-  const requests = recordRequests(page);
   const cdp = await context.context.newCDPSession(page);
+  const requests = await recordRequests(cdp, environments);
   await cdp.send("Performance.enable");
   const sidebar = (key: SwitchEnvironmentKey) =>
     page.getByText(switchEnvironmentName(key), { exact: true }).first();
@@ -532,13 +549,13 @@ export async function performSwitchRun(context: SwitchRunContext) {
       await tagXterm(page, first, tag);
     }
     await settle(page);
-    const start = Date.now();
     const timed = await timeInteraction(
       page,
       switchConditions(environments[step.to].id, step.to),
       () => sidebar(step.to).click(),
       context.resultTimeoutMs,
     );
+    const start = timed.inputEpochMs;
     const partsMs = timed.durationsMs;
     const lastPaintMs = partsMs.some((value) => value === null)
       ? null
@@ -550,6 +567,13 @@ export async function performSwitchRun(context: SwitchRunContext) {
     const terminalContentConsistent = visited.has(step.to)
       ? null
       : await fillTailConsistent(page, switchIds(step.to).firstTerminal);
+    if (context.framesDir && !visited.has(step.to)) {
+      await page
+        .locator(`[data-terminal-tab-id="${switchIds(step.to).firstTerminal}"]`)
+        .screenshot({
+          path: `${context.framesDir}/run${run}-${step.to}-first-visit.png`,
+        });
+    }
     let scrollKept: boolean | null = null;
     let sameXterm: boolean | null = null;
     if (step.to === "a") {
@@ -718,25 +742,44 @@ export async function followInactivePath(options: {
     agentCompleteAfterReload: false,
   };
 
-  await page.reload({ waitUntil: "domcontentloaded" });
-  await options.afterReload(page);
-  if (
-    !(await sidebar("a")
-      .isVisible()
-      .catch(() => false))
-  ) {
-    await expect(sidebar("a")).toBeVisible({ timeout: 120_000 });
+  // A fresh window must attach and restore terminal output even if its node
+  // supports layout hydration but does not implement the optional seed read.
+  const invokeRoute = "**/__orkestrator/invoke";
+  let refusedSeed = false;
+  const refuseSeed = async (route: Route) => {
+    const body = route.request().postDataJSON() as { command?: string };
+    if (body.command !== "open_environment") return route.fallback();
+    refusedSeed = true;
+    return route.fulfill({
+      status: 400,
+      json: { error: unknownBackendCommandMessage("open_environment") },
+    });
+  };
+  await page.route(invokeRoute, refuseSeed);
+  try {
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await options.afterReload(page);
+    if (
+      !(await sidebar("a")
+        .isVisible()
+        .catch(() => false))
+    ) {
+      await expect(sidebar("a")).toBeVisible({ timeout: 120_000 });
+    }
+    await sidebar("a").click();
+    await expect(terminalDone).toBeVisible({ timeout: 60_000 });
+    await expect(assistant.first()).toBeVisible({ timeout: 60_000 });
+    await settle(page);
+    expect(refusedSeed, "the reload exercises the older-node seed fallback").toBe(true);
+    await expect
+      .poll(agentComplete, { timeout: 30_000 })
+      .toBe(true)
+      .catch(() => undefined);
+    result.terminalCompleteAfterReload = await lateLinesInOrder(page, ids.firstTerminal);
+    result.agentCompleteAfterReload = await agentComplete();
+  } finally {
+    await page.unroute(invokeRoute, refuseSeed);
   }
-  await sidebar("a").click();
-  await expect(terminalDone).toBeVisible({ timeout: 60_000 });
-  await expect(assistant.first()).toBeVisible({ timeout: 60_000 });
-  await settle(page);
-  await expect
-    .poll(agentComplete, { timeout: 30_000 })
-    .toBe(true)
-    .catch(() => undefined);
-  result.terminalCompleteAfterReload = await lateLinesInOrder(page, ids.firstTerminal);
-  result.agentCompleteAfterReload = await agentComplete();
   return result;
 }
 

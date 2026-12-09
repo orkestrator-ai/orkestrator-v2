@@ -527,12 +527,14 @@ logs are in the worktree's git-ignored `output/interaction-timing/` and
 `output/3004/`, not committed.
 
 **Measuring the waterfall first.** The harness now records every backend
-request of a switch (CDP request, `requestfinished` and `requestfailed`
-times) and, for each milestone of a first visit, the chain of dependent
+request of a switch (Chromium's request start and body completion on the
+same timeline as the trusted input) and, for each milestone of a first
+visit, the chain of dependent
 requests that ended before it painted: a request's depth is one more than
 the deepest request that finished before it started
 (`e2e/agent-testing/request-waterfall.ts`). Requests are attributed to a tab
-by the fixture's tab ids and by the session ids the answers return. It also
+by the fixture's tab ids and by the session ids the answers return. The
+fixture's saved focus identifies the terminal for `open_environment`. It also
 checks that the focused terminal shows a consecutive tail of its fill
 output ending at its last line, so a seed that painted stale or partial
 content would fail the run.

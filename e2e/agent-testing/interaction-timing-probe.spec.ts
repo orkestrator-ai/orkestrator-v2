@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import { describeWaterfall, recordRequests, waterfallSince } from "./environment-switch-timing";
 import { installInteractionProbe, timeInteraction } from "./interaction-timing-probe";
 import { submittedUserRow, terminalMarker, terminalShown } from "./interaction-timing-samples";
 
@@ -57,6 +58,63 @@ test("uses trusted input and records only a result that survives its frame", asy
   await expect(
     timeInteraction(page, [{ selector: "#result" }], () => page.keyboard.press("Enter"), 500),
   ).rejects.toThrow("already showed");
+});
+
+test("pre-click network traffic stays outside the waterfall even when dispatch is delayed", async ({
+  context,
+  page,
+}) => {
+  await installInteractionProbe(context);
+  const origin = "http://timing-fixture.test";
+  await page.route(`${origin}/**`, (route) => {
+    if (route.request().method() === "POST") return route.fulfill({ json: { result: null } });
+    return route.fulfill({
+      contentType: "text/html",
+      body: '<button>Open</button><p id="terminal" hidden>Output</p>',
+    });
+  });
+  const cdp = await context.newCDPSession(page);
+  const requests = await recordRequests(cdp, {
+    a: { id: "env-a" },
+    b: { id: "env-b" },
+    c: { id: "env-c" },
+  });
+  for (const delayMs of [0, 300]) {
+    await page.goto(origin);
+    await page.evaluate(() => {
+      document.querySelector("button")!.addEventListener("click", async () => {
+        const response = await fetch("/__orkestrator/invoke", {
+          method: "POST",
+          body: JSON.stringify({ command: "open_environment", args: { environmentId: "env-b" } }),
+        });
+        await response.text();
+        document.querySelector<HTMLElement>("#terminal")!.hidden = false;
+      });
+    });
+    const timed = await timeInteraction(
+      page,
+      [{ selector: "#terminal" }],
+      async () => {
+        await page.evaluate(async (delay) => {
+          const response = await fetch("/__orkestrator/invoke", {
+            method: "POST",
+            body: JSON.stringify({ command: "get_projects" }),
+          });
+          await response.text();
+          await new Promise<void>((resolve) => setTimeout(resolve, delay));
+        }, delayMs);
+        await page.getByRole("button").click();
+      },
+      2_000,
+    );
+    const entries = waterfallSince(requests, timed.inputEpochMs);
+    expect(entries.map(({ command }) => command)).toEqual(["open_environment"]);
+    const waterfall = describeWaterfall(entries, "b", [null, null, ...timed.durationsMs]);
+    expect(waterfall.parts.find(({ part }) => part === "terminal")?.tabChain).toMatchObject({
+      roundTrips: 1,
+      requests: [{ command: "open_environment", subject: "switch-b-t1" }],
+    });
+  }
 });
 
 test("uses the trusted input deadline even if the input action finishes late", async ({

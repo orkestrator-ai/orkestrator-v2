@@ -3,6 +3,8 @@ import type { BackendId } from "@orkestrator/protocol/federation";
 import { listAgentAccounts } from "@/lib/backend/agent-accounts";
 import { getMcpManagementSnapshot } from "@/lib/backend/mcp-management";
 import { getWindowScope, resetWindowScopeForTests } from "@/lib/node-scope/app-window-scope";
+import { invokeInScope } from "@/lib/node-scope/scope-transport";
+import { markScopeResyncing, scopeSnapshotSync } from "@/lib/node-scope/snapshot-sync";
 import { invoke } from "@/lib/native/backend";
 import { FakeNodeClient } from "@/test/render-in-node-scope";
 import { machineInvoke } from "@/components/settings/machines/machine-access";
@@ -182,6 +184,35 @@ describe("machineInvoke per tier (plan item 5004)", () => {
       }
     },
   );
+
+  test("open_environment bypasses the scope mutation gate and preserves primed reads and summaries", async () => {
+    const { client, scope } = openLeaf();
+    const seed = { layout: null, focusedTabId: null, focused: { kind: "none" } };
+    client.respond("open_environment", seed);
+    markScopeResyncing(scope, 1);
+    scope.prefetched.prime([{ command: "get_projects", args: {}, snapshot: ["primed"] }]);
+    const schedule = spyOn(portalStore, "scheduleRefresh").mockImplementation(() => {});
+    try {
+      expect(await invokeInScope(scope, "open_environment", { environmentId: "env" })).toEqual(
+        seed,
+      );
+      expect(client.calls("open_environment")).toHaveLength(1);
+      expect(scopeSnapshotSync(scope).get().state).toBe("resyncing");
+      expect(scope.prefetched.read("get_projects", {})).toEqual({ found: true, value: ["primed"] });
+      expect(schedule).not.toHaveBeenCalled();
+
+      // The summary-tier route also uses the portal's read classification.
+      scope.setTier("summary");
+      routed(seed);
+      expect(await invokeOnMachine(LEAF, "open_environment", { environmentId: "env" })).toEqual(
+        seed,
+      );
+      expect(routedCommands()).toEqual(["open_environment"]);
+      expect(schedule).not.toHaveBeenCalled();
+    } finally {
+      schedule.mockRestore();
+    }
+  });
 
   test("a write on a scope refreshes the portal's summaries, a read does not", async () => {
     openLeaf();

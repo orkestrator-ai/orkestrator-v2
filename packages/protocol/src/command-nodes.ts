@@ -594,6 +594,7 @@ export function deriveNodeMode(input: {
  */
 const NAMED_NODE_READ_COMMANDS: ReadonlySet<string> = new Set([
   "compare_file_across_machines",
+  "open_environment",
   "graph_run_get",
   "graph_runs_list",
   // graphs domain (7007)

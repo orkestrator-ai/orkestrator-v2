@@ -1,4 +1,6 @@
 import { isDesktopStartupMessage } from "@orkestrator/protocol/debug-logging";
+import { applyTerminalSeed } from "@/components/terminal/use-terminal-open-seed";
+import { createTerminalResumeSlot } from "@/lib/terminal-resume-cursor";
 import { resetLogger } from "@/lib/logger";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
@@ -1052,6 +1054,89 @@ describe("useTerminal reconnect behavior", () => {
     expect(writeLocalTerminalMock).toHaveBeenCalledWith("session-new-local", "pwd\r");
     expect(closeLocalTerminalSessionMock).toHaveBeenCalledWith("session-new-local");
   });
+
+  it.each([true, false])(
+    "waits for seed parsing before dealing with the attachment (same session: %s)",
+    async (sameSession) => {
+      const resumeSlot = createTerminalResumeSlot();
+      const parsed = Promise.withResolvers<void>();
+      const listening = Promise.withResolvers<void>();
+      listenMock.mockImplementation(async (event) => {
+        if (event.startsWith("terminal-output")) listening.resolve();
+        return unlistenMock;
+      });
+      applyTerminalSeed(
+        {
+          environmentId: "env-1",
+          tabId: "tab-1",
+          sessionId: sameSession ? "session-old" : "replaced-session",
+          snapshot: {
+            formatVersion: 1,
+            mode: "state",
+            output: "seed",
+            pendingOutput: "",
+            generation: 1,
+            revision: 4,
+            historyId: "history",
+            incarnation: "incarnation",
+            cols: 80,
+            rows: 24,
+            earliestSequence: 0,
+            latestSequence: 4,
+            historyTruncated: false,
+            historyGap: false,
+            completed: false,
+          },
+        },
+        resumeSlot,
+        () => false,
+        () => parsed.promise,
+      );
+
+      getTerminalOutputSnapshotMock.mockResolvedValueOnce({
+        output: sameSession ? "delta" : "replacement",
+        revision: 5,
+        generation: 1,
+        ...(sameSession ? { mode: "delta" as const } : {}),
+      });
+      const replay = mock((_data: Uint8Array, _metadata: unknown) => {});
+      const { result } = renderHookInAppCommandScope(() =>
+        useTerminal({
+          containerId: "container-1",
+          existingSessionId: "session-old",
+          persistSession: true,
+          attachExistingOnly: true,
+          replayOutputBuffer: true,
+          resumeSlot,
+          onReplay: replay,
+        }),
+      );
+      await act(async () => {
+        const connected = result.current.connect();
+        await listening.promise;
+        expect(getTerminalOutputSnapshotMock).not.toHaveBeenCalled();
+        parsed.resolve();
+        await connected;
+      });
+
+      if (sameSession) {
+        expect(getTerminalOutputSnapshotMock).toHaveBeenCalledWith("session-old", {
+          generation: 1,
+          revision: 4,
+        });
+        expect(replay).toHaveBeenCalledWith(
+          new TextEncoder().encode("delta"),
+          expect.objectContaining({ append: true }),
+        );
+      } else {
+        expect(getTerminalOutputSnapshotMock).toHaveBeenCalledWith("session-old");
+        expect(replay).toHaveBeenCalledWith(
+          new TextEncoder().encode("replacement"),
+          expect.objectContaining({ preserveExisting: false }),
+        );
+      }
+    },
+  );
 
   it("attaches the listener before replaying an authoritative snapshot", async () => {
     const callOrder: string[] = [];

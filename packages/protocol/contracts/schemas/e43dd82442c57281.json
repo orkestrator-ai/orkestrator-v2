@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:e43dd82442c57281cde217907f4fd4c5a27029d844be59dd05cac9bd242f1b05",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "environmentId": {
+          "type": "string"
+        },
+        "knownManifestGeneration": {},
+        "knownResourceRevision": {},
+        "omitLayout": {
+          "type": "boolean"
+        }
+      },
+      "required": ["environmentId"],
+      "type": "object"
+    }
+  }
+}

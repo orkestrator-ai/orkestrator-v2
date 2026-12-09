@@ -33,6 +33,7 @@ export interface ResultCondition {
 export interface ProbeReading {
   /** The input event's own timestamp, page clock. */
   inputAt: number | null;
+  timeOrigin: number;
   /** A condition was already visible when the trusted input arrived. */
   resultBeforeInput: boolean;
   /** Per condition: after the frame that showed it was rendered, page clock. */
@@ -64,6 +65,7 @@ function probeScript() {
   };
   type Reading = {
     inputAt: number | null;
+    timeOrigin: number;
     resultBeforeInput: boolean;
     resultAt: Array<number | null>;
     eventDurationMs: number | null;
@@ -268,6 +270,7 @@ function probeScript() {
       }
       return {
         inputAt: current.inputAt,
+        timeOrigin: performance.timeOrigin,
         resultBeforeInput: current.resultBeforeInput,
         resultAt: [...current.resultAt],
         eventDurationMs: entry ? entry.duration : null,
@@ -310,7 +313,7 @@ export async function timeInteraction(
   input: () => Promise<unknown>,
   timeoutMs: number,
   options: { first?: boolean } = {},
-): Promise<TimedResult> {
+): Promise<TimedResult & { inputEpochMs: number }> {
   const already = await page.evaluate(
     ({ conditions, timeoutMs, first }) =>
       window.__interactionProbe!.arm(conditions, timeoutMs, first),
@@ -329,6 +332,7 @@ export async function timeInteraction(
   if (reading.inputAt === null) throw new Error("the interaction's input never reached the page");
   const inputAt = reading.inputAt;
   return {
+    inputEpochMs: reading.timeOrigin + inputAt,
     durationsMs: reading.resultAt.map((at) => (at === null ? null : at - inputAt)),
     eventDurationMs: reading.eventDurationMs,
     inputDelayMs: reading.inputDelayMs,

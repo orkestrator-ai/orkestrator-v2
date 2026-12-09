@@ -14,6 +14,8 @@
  * and every entry expires on its own shortly after the batch that produced it.
  */
 
+import { isNodeReadCommand } from "@orkestrator/protocol/command-nodes";
+
 interface PrefetchedEntry {
   value: unknown;
   expiresAt: number;
@@ -27,13 +29,6 @@ interface PrefetchedEntry {
  * fresh read rather than serve a value the backend may already have replaced.
  */
 export const PREFETCHED_COMMAND_RESPONSE_TTL_MS = 10_000;
-
-/**
- * Commands that only read. Anything else is treated as a mutation and drops
- * every primed snapshot, because a command this module cannot classify may
- * have changed any of them.
- */
-const READ_COMMAND_PATTERN = /^(get|list|read|has|is)_/;
 
 function prefetchKey(command: string, args: Record<string, unknown> | undefined): string {
   return `${command}\0${JSON.stringify(args ?? {})}`;
@@ -76,16 +71,10 @@ export class PrefetchedCommandCache {
     return { found: true, value: structuredClone(entry.value) };
   }
 
-  /**
-   * Called for every invocation a primed snapshot did not answer. A mutation
-   * invalidates the whole cache: this module knows which reads it can serve,
-   * but not which writes invalidate which of them, and answering a read with
-   * a snapshot taken before a write the client itself issued is the one
-   * failure mode a cache in front of a command surface must not have.
-   */
+  /** A mutation invalidates every snapshot that could predate it. */
   noteInvocation(command: string): void {
     if (this.entries.size === 0) return;
-    if (READ_COMMAND_PATTERN.test(command)) return;
+    if (isNodeReadCommand(command)) return;
     this.entries.clear();
   }
 

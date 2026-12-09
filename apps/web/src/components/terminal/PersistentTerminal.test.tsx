@@ -10,6 +10,9 @@ import { defineScopedStore } from "@/lib/node-scope/scoped-store";
 import * as realTerminalPortalStore from "@/stores/terminalPortalStore";
 import * as realClipboardImagePaste from "@/hooks/useClipboardImagePaste";
 import { invoke } from "@/lib/native/backend";
+import { startOpenEnvironmentSeed } from "@/lib/open-environment-seed";
+import { appCommandScope } from "@/lib/node-scope-slots";
+import { createTerminalResumeSlot } from "@/lib/terminal-resume-cursor";
 import { TERMINAL_RESIZE_INTERVAL_MS } from "@/lib/terminal-resize-coalescer";
 import { disposeBackgroundWriteScheduler } from "@/lib/terminal-background-writes";
 import { bindOsc52ClipboardGestures, installOsc52ClipboardHandler } from "@/lib/terminal-osc52";
@@ -2538,7 +2541,10 @@ describe("PersistentTerminal", () => {
 
   // ui-performance 3001, NV-1 step 2: a terminal remounted after an
   // environment switch keeps the xterm buffer it already shows.
-  function renderRemountedTerminal(terminalData: ReturnType<typeof createTerminalData>) {
+  function renderRemountedTerminal(
+    terminalData: ReturnType<typeof createTerminalData>,
+    overrides: Partial<Parameters<typeof PersistentTerminal>[0]> = {},
+  ) {
     return renderInAppCommandScope(
       <PersistentTerminal
         terminalData={terminalData}
@@ -2551,6 +2557,7 @@ describe("PersistentTerminal", () => {
         isFocused
         isFirstTab={false}
         paneId="pane-1"
+        {...overrides}
       />,
     );
   }
@@ -2563,6 +2570,102 @@ describe("PersistentTerminal", () => {
     renderRemountedTerminal(terminalData);
 
     await waitFor(() => expect(lastUseTerminalOptions?.resumeSlot).toBe(resumeSlot));
+  });
+
+  const seedWarning =
+    "Some archived terminal output is unavailable. Current output is synchronized.";
+
+  function startSeed(environmentId: string) {
+    invokeMock.mockImplementationOnce(async (command: string) => {
+      expect(command).toBe("open_environment");
+      return {
+        layout: null,
+        focusedTabId: "tab-1",
+        focused: {
+          kind: "terminal",
+          terminal: {
+            sessionId: "session-1",
+            snapshot: {
+              formatVersion: 1,
+              mode: "state",
+              output: "seed output",
+              pendingOutput: "",
+              generation: 2,
+              revision: 41,
+              historyId: "history",
+              incarnation: "incarnation",
+              cols: 80,
+              rows: 24,
+              earliestSequence: 0,
+              latestSequence: 5,
+              historyTruncated: false,
+              historyGap: true,
+              completed: false,
+            },
+          },
+        },
+      };
+    });
+    expect(startOpenEnvironmentSeed(environmentId, appCommandScope())).toBe(true);
+  }
+
+  it("hands seed output and its cursor to attachment and retains the history warning across a delta", async () => {
+    const terminalData = createTerminalData();
+    const resumeSlot = createTerminalResumeSlot();
+    Object.assign(terminalData, { resumeSlot });
+    startSeed("env-1");
+    const terminal = terminalData.terminal as unknown as MockTerminal;
+    const parser = Promise.withResolvers<() => void>();
+    terminal.write.mockImplementationOnce((_data: Uint8Array, callback: () => void) =>
+      parser.resolve(callback),
+    );
+    renderRemountedTerminal(terminalData);
+    const callback = await parser.promise;
+    expect(resumeSlot.cursor).toBeNull();
+    expect(lastUseTerminalOptions?.resumeSlot).toBe(resumeSlot);
+    await act(async () => {
+      callback();
+      await resumeSlot.settled;
+    });
+    expect(resumeSlot.cursor).toEqual({ sessionId: "session-1", generation: 2, revision: 41 });
+    expect(screen.getByText(seedWarning)).toBeTruthy();
+    await act(async () => {
+      await lastUseTerminalOptions!.onReplay!(new TextEncoder().encode("delta"), {
+        preserveExisting: true,
+        append: true,
+      });
+    });
+    expect(screen.getByText(seedWarning)).toBeTruthy();
+    expect(terminal.reset).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await lastUseTerminalOptions!.onReplay!(new TextEncoder().encode("replacement"), {
+        preserveExisting: false,
+      });
+    });
+    expect(screen.queryByText(seedWarning) === null).toBe(true);
+    expect(terminal.reset).toHaveBeenCalledTimes(2);
+    expect(
+      terminal.write.mock.calls.map(([data]) => new TextDecoder().decode(data as Uint8Array)),
+    ).toEqual(["seed output", "delta", "replacement"]);
+  });
+
+  it.each([
+    ["root", { tabType: "root" }],
+    ["setup", { isSetupTab: true }],
+    ["backend-managed", { backendManagedTerminal: true }],
+  ] as const)("does not seed a %s terminal", async (kind, overrides) => {
+    const environmentId = `seed-disabled-${kind}`;
+    const terminalData = createTerminalData({ environmentId });
+    const resumeSlot = createTerminalResumeSlot();
+    Object.assign(terminalData, { resumeSlot });
+    startSeed(environmentId);
+    const terminal = terminalData.terminal as unknown as MockTerminal;
+    await act(async () => {
+      renderRemountedTerminal(terminalData, { environmentId, ...overrides });
+    });
+    expect(terminal.write).not.toHaveBeenCalled();
+    expect(resumeSlot.cursor).toBeNull();
   });
 
   it("appends output missed while detached without resetting the screen or scrolling to the bottom", async () => {
@@ -5254,6 +5357,55 @@ describe("PersistentTerminal", () => {
         "persisted-buffer-hidden-tail",
       );
     });
+  });
+
+  it("does not upload an unchanged buffer twice for the same persistent session", async () => {
+    const terminalData = createTerminalData();
+    let screen = "seeded-screen";
+    (terminalData.serializeAddon.serialize as ReturnType<typeof mock>).mockImplementation(
+      () => screen,
+    );
+    const mountAndUnmount = async () => {
+      const view = renderInAppCommandScope(
+        <PersistentTerminal
+          terminalData={terminalData}
+          tabId="tab-1"
+          tabType="plain"
+          containerId="container-1"
+          environmentId="env-1"
+          isEnvironmentVisible
+          isActive
+          isFocused
+          isFirstTab={false}
+          paneId="pane-1"
+        />,
+      );
+      await waitFor(() => expect(persistentSessionStore.createSession).toHaveBeenCalled());
+      view.unmount();
+      cleanup();
+    };
+
+    await mountAndUnmount();
+    await waitFor(() =>
+      expect(persistentSessionStore.saveSessionBuffer).toHaveBeenCalledWith(
+        "persistent-1",
+        "seeded-screen",
+      ),
+    );
+    const savesAfterFirst = persistentSessionStore.saveSessionBuffer.mock.calls.length;
+
+    // The same xterm, the same screen: nothing new to upload.
+    await mountAndUnmount();
+    expect(persistentSessionStore.saveSessionBuffer.mock.calls.length).toBe(savesAfterFirst);
+
+    screen = "seeded-screen-and-more";
+    await mountAndUnmount();
+    await waitFor(() =>
+      expect(persistentSessionStore.saveSessionBuffer).toHaveBeenLastCalledWith(
+        "persistent-1",
+        "seeded-screen-and-more",
+      ),
+    );
   });
 
   it("contains serialization failures during cleanup", async () => {

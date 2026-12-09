@@ -61,7 +61,7 @@ export const RELEASES: readonly ReleaseSummary[] = [
       "A Cmd/Ctrl-K command palette, searchable Settings and an Agent Capabilities page for skills, plugins, MCP servers and commands across agents and machines.",
       "Another machine's workspace opens directly in your window, and its work keeps running when you switch between machines.",
       "Linear boards with drag ordering, attachments and a Build button, and per-project scheduling.",
-      "Agents can use an API key, token or password you approve without ever seeing its value.",
+      "Trusted HTTP requests can use an approved credential without revealing its value to the agent. An approved command can read the credential it receives.",
       "Build pipeline stages can hand slow checks to the pipeline, and review tries to fix failures that already happen on the base branch.",
     ],
     improved: [

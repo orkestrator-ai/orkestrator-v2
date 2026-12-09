@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import "@/index.css";
 import "./public.css";
 import "./landing.css";
+import "./app-screens.css";
 import "./releases.css";
 import { LandingPage } from "./LandingPage";
 import { ReleasesPage } from "./ReleasesPage";

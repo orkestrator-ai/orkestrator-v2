@@ -42,6 +42,7 @@ import {
   CHAT_OPEN_MARKER,
   fillCommand,
   followInactivePath,
+  formatWaterfalls,
   LAST_LATE_LINE,
   performSwitchRun,
   readHeap,
@@ -1166,6 +1167,8 @@ test("environment switch timing", async ({ browser }) => {
         (row) =>
           `${row.visited} | ${row.medianUsedHeapMiB ?? "-"} | ${row.medianDomNodes ?? "-"} | ${row.medianMainDocumentDomNodes ?? "-"}`,
       ),
+      "",
+      ...formatWaterfalls(measurements),
       "",
       `Inactive path: ${inactivePath ? JSON.stringify(inactivePath) : "not completed"}`,
     ].join("\n");

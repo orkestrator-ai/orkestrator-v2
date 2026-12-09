@@ -22,11 +22,24 @@
  *
  * Only fixture strings, command names and numbers are read or reported.
  */
-import { expect, type BrowserContext, type CDPSession, type Page } from "@playwright/test";
+import {
+  expect,
+  type BrowserContext,
+  type CDPSession,
+  type Page,
+  type Request as PlaywrightRequest,
+} from "@playwright/test";
 import { timeInteraction, type ResultCondition } from "./interaction-timing-probe";
 import { isNodeReadCommand } from "@orkestrator/protocol/command-nodes";
 import { median, type InteractionSample } from "./interaction-timing-reducer";
 import { hasCompleteStream, submittedUserRow } from "./interaction-timing-samples";
+import {
+  buildWaterfall,
+  chainTo,
+  requestSubject,
+  sessionIdsIn,
+  type WaterfallEntry,
+} from "./request-waterfall";
 
 export const SWITCH_ENVIRONMENT_KEYS = ["a", "b", "c"] as const;
 export type SwitchEnvironmentKey = (typeof SWITCH_ENVIRONMENT_KEYS)[number];
@@ -260,32 +273,66 @@ export async function readHeap(cdp: CDPSession, run: number, visited: number) {
   } satisfies SwitchHeapReading;
 }
 
+/** One gateway request, by name only, with Node-side start and finish times. */
+export interface RecordedRequest {
+  at: number;
+  command: string;
+  subject: string | null;
+  endAt: number | null;
+}
+
 /** Records every command the page invokes, by name only, with the Node-side time. */
 export function recordRequests(page: Page) {
-  const requests: Array<{ at: number; command: string }> = [];
+  const requests: RecordedRequest[] = [];
+  const pending = new Map<PlaywrightRequest, RecordedRequest>();
+  // Session ids a tab's answers returned, so later reads that name them count for that tab.
+  const aliases = new Map<string, string>();
+  const finish = (request: PlaywrightRequest) => {
+    const entry = pending.get(request);
+    if (!entry) return;
+    entry.endAt = Date.now();
+    pending.delete(request);
+    if (entry.subject === null) return;
+    const subject = entry.subject;
+    void request
+      .response()
+      .then(async (response) => {
+        const body = await response?.body();
+        if (!body || body.length > 16_384) return;
+        const parsed = JSON.parse(body.toString("utf8")) as { result?: unknown } | null;
+        for (const id of sessionIdsIn(parsed?.result)) aliases.set(id, subject);
+      })
+      .catch(() => undefined);
+  };
   page.on("request", (request) => {
     const url = request.url();
     if (!url.includes("/__orkestrator/")) return;
     if (url.includes("/__orkestrator/invoke")) {
       let command = "invoke";
+      let subject: string | null = null;
       try {
-        const body = request.postDataJSON() as { command?: unknown } | null;
+        const body = request.postDataJSON() as { command?: unknown; args?: unknown } | null;
         if (typeof body?.command === "string") command = body.command;
+        subject = requestSubject(body?.args, aliases);
       } catch {
         // An unparseable body still counts, under its route.
       }
-      requests.push({ at: Date.now(), command });
+      const entry: RecordedRequest = { at: Date.now(), command, subject, endAt: null };
+      requests.push(entry);
+      pending.set(request, entry);
     } else if (url.includes("/__orkestrator/events")) {
-      requests.push({ at: Date.now(), command: "(event stream)" });
+      requests.push({ at: Date.now(), command: "(event stream)", subject: null, endAt: null });
     }
   });
+  page.on("requestfinished", finish);
+  page.on("requestfailed", finish);
   return requests;
 }
 
 /** Waits for gateway traffic to settle, then counts requests in the switch window. */
 export async function requestsSince(
   page: Page,
-  requests: ReadonlyArray<{ at: number; command: string }>,
+  requests: ReadonlyArray<RecordedRequest>,
   start: number,
 ) {
   const deadline = start + READ_WINDOW_MAX_MS;
@@ -296,6 +343,20 @@ export async function requestsSince(
     await page.waitForTimeout(Math.min(250, READ_QUIET_MS - quietFor));
   }
   return summarizeRequests(requests.filter((request) => request.at >= start));
+}
+
+/** The requests sent since `start` as a waterfall, times relative to `start`. */
+export function waterfallSince(requests: ReadonlyArray<RecordedRequest>, start: number) {
+  return buildWaterfall(
+    requests
+      .filter((request) => request.at >= start)
+      .map((request) => ({
+        command: request.command,
+        subject: request.subject,
+        startMs: request.at - start,
+        endMs: request.endAt === null ? null : request.endAt - start,
+      })),
+  );
 }
 
 export function summarizeRequests(requests: ReadonlyArray<{ command: string }>) {
@@ -326,6 +387,50 @@ export interface SwitchMeasurement {
   scrollKept: boolean | null;
   /** Switches back to A only: whether its first terminal is the same xterm instance it left. */
   sameXterm: boolean | null;
+  /** Switches to an unvisited environment only: the request waterfall (PL-5). */
+  waterfall: SwitchWaterfall | null;
+}
+
+/** Per painted pane: the deepest request chain finished by its paint, overall and its own tab's. */
+export interface SwitchWaterfall {
+  requests: WaterfallEntry[];
+  parts: Array<{
+    part: (typeof SWITCH_PARTS)[number];
+    paintMs: number | null;
+    subject: string | null;
+    chain: ReturnType<typeof chainTo> | null;
+    tabChain: ReturnType<typeof chainTo> | null;
+  }>;
+}
+
+/** The waterfall and, for each painted part, the chains that preceded its paint. */
+export function describeWaterfall(
+  requests: WaterfallEntry[],
+  key: SwitchEnvironmentKey,
+  partsMs: ReadonlyArray<number | null>,
+): SwitchWaterfall {
+  const ids = switchIds(key);
+  const subjects: Record<(typeof SWITCH_PARTS)[number], string | null> = {
+    "sidebar highlight": null,
+    "tab bar": null,
+    terminal: ids.firstTerminal,
+    agent: ids.firstAgent,
+    file: ids.file,
+  };
+  return {
+    requests,
+    parts: SWITCH_PARTS.map((part, index) => {
+      const paintMs = partsMs[index] ?? null;
+      const subject = subjects[part];
+      return {
+        part,
+        paintMs,
+        subject,
+        chain: paintMs === null ? null : chainTo(requests, paintMs),
+        tabChain: paintMs === null || subject === null ? null : chainTo(requests, paintMs, subject),
+      };
+    }),
+  };
 }
 
 /** Tags the first terminal's xterm element, so a return can tell whether it was replaced. */
@@ -416,6 +521,9 @@ export async function performSwitchRun(context: SwitchRunContext) {
       ? null
       : Math.max(...(partsMs as number[]));
     const requestCounts = await requestsSince(page, requests, start);
+    const waterfall = visited.has(step.to)
+      ? null
+      : describeWaterfall(waterfallSince(requests, start), step.to, partsMs);
     let scrollKept: boolean | null = null;
     let sameXterm: boolean | null = null;
     if (step.to === "a") {
@@ -440,6 +548,7 @@ export async function performSwitchRun(context: SwitchRunContext) {
       requests: requestCounts,
       scrollKept,
       sameXterm,
+      waterfall,
     });
     const occurrence = (occurrences.get(step.name) ?? 0) + 1;
     occurrences.set(step.name, occurrence);
@@ -628,4 +737,26 @@ export function summarizeSwitches(measurements: readonly SwitchMeasurement[]) {
         : null,
     };
   });
+}
+
+/** Table lines for the first-visit waterfalls: per run and part, round trips and the tab's chain. */
+export function formatWaterfalls(measurements: readonly SwitchMeasurement[]): string[] {
+  const lines = [
+    "First visit waterfall | run | part | paint ms | round trips before paint | own tab's chain",
+  ];
+  for (const entry of measurements) {
+    if (!entry.waterfall) continue;
+    for (const part of entry.waterfall.parts) {
+      if (part.subject === null) continue;
+      const tab = part.tabChain
+        ? part.tabChain.requests
+            .map((request) => `${request.command}@${Math.round(request.endMs)}`)
+            .join(" > ")
+        : "-";
+      lines.push(
+        `switch-${entry.to} | ${entry.run} | ${part.part} | ${part.paintMs?.toFixed(0) ?? "-"} | ${part.chain?.roundTrips ?? "-"} | ${tab}`,
+      );
+    }
+  }
+  return lines;
 }

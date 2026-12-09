@@ -787,7 +787,10 @@ async function main(): Promise<void> {
     await expandProjectUntilVisible(
       expand,
       page.getByText(environments[0]!.name, { exact: true }).first(),
-      { timeout: 60_000 },
+      {
+        timeout: 60_000,
+        onStartupDialogDismissed: (title) => dismissedDialogs.push(title),
+      },
     );
     for (const environment of environments) {
       await page.getByText(environment.name, { exact: true }).first().waitFor({ timeout: 60_000 });

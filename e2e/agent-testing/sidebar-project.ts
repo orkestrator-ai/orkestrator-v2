@@ -27,69 +27,62 @@ export async function ensureProjectExpanded(
 export const EXPAND_PROJECT_TIMEOUT_MS = 30_000;
 
 export interface ExpandProjectOptions {
-  /** Whole budget for the project to expand and `target` to show. */
+  /** Whole budget for expansion, target visibility and any requested target click. */
   timeout?: number;
   /** Bound on one click of the expand button. */
   clickTimeout?: number;
   /** How long one attempt waits for `target` before trying the expand again. */
   attemptTimeout?: number;
-  /**
-   * Close a startup dialog (GitHub CLI or Docker missing, Docker
-   * reachability) found open at the start of an attempt. On by default; a
-   * spec that asserts on those dialogs turns it off.
-   */
+  /** Close known startup dialogs. Turn off in specs that assert on them. */
   dismissStartupDialogs?: boolean;
-  /**
-   * Further dismiss buttons a spec's profile can show at startup (for
-   * example "Continue without Claude"), closed the same way.
-   */
+  /** Further startup dialog dismiss buttons this profile can show. */
   extraStartupDialogButtons?: readonly string[];
+  /** Reports the title after the helper clicks a startup dialog's dismiss button. */
+  onStartupDialogDismissed?: (title: string) => void;
+  /** Optionally click the target within the expansion retry, including any caller-specific setup. */
+  clickTarget?: (remainingTimeout: (limit: number) => number) => Promise<void>;
 }
 
-/** Bound on each click that closes a startup dialog. */
-const STARTUP_DIALOG_CLICK_TIMEOUT_MS = 2_000;
-
-/**
- * Closes the startup dialogs that are open now, for this run only ("Don't
- * remind me again" stays unticked). Each click is bounded and its failure
- * ignored: a dialog can close or be covered by another one under the click,
- * and the caller's next attempt looks again.
- */
 async function dismissOpenStartupDialogs(
-  page: Page,
-  extraButtons: readonly string[],
-): Promise<void> {
-  for (const name of [...STARTUP_DIALOG_BUTTONS, ...extraButtons]) {
-    const button = page.getByRole("button", { name, exact: true });
-    if (await button.isVisible()) {
-      await button.click({ timeout: STARTUP_DIALOG_CLICK_TIMEOUT_MS }).catch(() => undefined);
+  buttons: readonly Locator[],
+  remainingTimeout: (limit: number) => number,
+  onDismissed?: (title: string) => void,
+): Promise<boolean> {
+  let foundDialog = false;
+  for (const button of buttons) {
+    if (!(await button.isVisible())) continue;
+    foundDialog = true;
+    const title = onDismissed
+      ? await button
+          .evaluate(
+            (element) => {
+              const dialog = element.closest('dialog, [role="dialog"], [role="alertdialog"]');
+              const labelledBy = dialog?.getAttribute("aria-labelledby");
+              const label = labelledBy ? document.getElementById(labelledBy) : null;
+              return (label ?? dialog?.querySelector("h1, h2, h3"))?.textContent;
+            },
+            undefined,
+            { timeout: remainingTimeout(2_000) },
+          )
+          .catch(() => undefined)
+      : undefined;
+    const timeout = remainingTimeout(2_000);
+    try {
+      await button.click({ timeout });
+    } catch {
+      // The dialog can close or be covered by another one under the click.
+      continue;
     }
+    onDismissed?.((title ?? "untitled").slice(0, 80));
   }
-  const reachability = page.getByRole("dialog", { name: REACHABILITY_DIALOG, exact: true });
-  if (await reachability.isVisible()) {
-    await reachability
-      .getByRole("button", { name: "Close", exact: true })
-      .last()
-      .click({ timeout: STARTUP_DIALOG_CLICK_TIMEOUT_MS })
-      .catch(() => undefined);
-  }
+  return foundDialog;
 }
 
 /**
- * Expands a collapsed project until `target` (usually an environment's sidebar
- * entry) is visible. Use it wherever a spec opens a project in the sidebar,
- * instead of a one-shot `if (await expand.isVisible()) await expand.click()`.
- *
- * That one-shot check loses a race with the startup dialogs (GitHub CLI or
- * Docker missing, reachability): a modal that opens between the check and the
- * click marks the sidebar `aria-hidden`, so `isVisible()` returns false
- * without waiting or running any dismissing locator handler, the click is
- * skipped and the project stays collapsed (flake 1320). This retries instead,
- * closing a startup dialog it finds open first. The button is named
- * `Expand project …` only while the project is collapsed, so a retry can never
- * collapse it again. A click a modal intercepts, and the wait for `target`,
- * run the page's locator handlers; whatever they leave is tried again on the
- * next attempt. Covered by `e2e/sidebar-project-expand.spec.ts`.
+ * Expands a collapsed project and waits for its entry or Collapse button.
+ * A startup dialog can hide the Expand button from role queries (flake 1320)
+ * or leave a text-located entry visible while blocking clicks. Check for
+ * those dialogs before expanding and again after the target appears.
  */
 export async function expandProjectUntilVisible(
   expand: Locator,
@@ -97,18 +90,54 @@ export async function expandProjectUntilVisible(
   options: ExpandProjectOptions = {},
 ): Promise<void> {
   const timeout = options.timeout ?? EXPAND_PROJECT_TIMEOUT_MS;
-  const clickTimeout = Math.min(options.clickTimeout ?? 10_000, timeout);
-  const attemptTimeout = Math.min(options.attemptTimeout ?? 5_000, timeout);
-  const dismissStartupDialogs = options.dismissStartupDialogs ?? true;
-  await expect(async () => {
-    if (dismissStartupDialogs) {
-      await dismissOpenStartupDialogs(expand.page(), options.extraStartupDialogButtons ?? []);
+  const deadline = performance.now() + timeout;
+  const remainingTimeout = (limit: number) => {
+    const remaining = deadline - performance.now();
+    if (remaining < 1) throw new Error("Sidebar project expansion deadline expired");
+    return Math.min(limit, Math.floor(remaining));
+  };
+  const page = expand.page();
+  const buttons =
+    options.dismissStartupDialogs === false
+      ? []
+      : [
+          ...[
+            ...new Set([...STARTUP_DIALOG_BUTTONS, ...(options.extraStartupDialogButtons ?? [])]),
+          ].map((name) => page.getByRole("button", { name, exact: true })),
+          page
+            .getByRole("dialog", { name: REACHABILITY_DIALOG, exact: true })
+            .getByRole("button", { name: "Close", exact: true })
+            .last(),
+        ];
+  const dismissDialogs = () =>
+    dismissOpenStartupDialogs(buttons, remainingTimeout, options.onStartupDialogDismissed);
+
+  // Await each attempt before checking the deadline, so a caller never starts
+  // cleanup while a click from this helper is still in flight.
+  let lastError: unknown;
+  while (deadline - performance.now() >= 1 && !page.isClosed()) {
+    try {
+      await dismissDialogs();
+      if (await expand.isVisible()) {
+        await expand.click({ timeout: remainingTimeout(options.clickTimeout ?? 10_000) });
+      }
+      await target.waitFor({
+        state: "visible",
+        timeout: remainingTimeout(options.attemptTimeout ?? 5_000),
+      });
+      if (await dismissDialogs()) continue;
+      remainingTimeout(timeout);
+      await options.clickTarget?.(remainingTimeout);
+      return;
+    } catch (error) {
+      lastError = error;
     }
-    if (await expand.isVisible()) await expand.click({ timeout: clickTimeout });
-    // An auto-waiting assertion runs the page's locator handlers, which is
-    // how the Electron specs close a startup dialog.
-    await expect(target).toBeVisible({ timeout: attemptTimeout });
-  }).toPass({ timeout });
+    const delay = Math.min(100, deadline - performance.now());
+    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+  }
+  throw new Error(`Sidebar project did not reach its target within ${timeout} ms`, {
+    cause: lastError,
+  });
 }
 
 /**

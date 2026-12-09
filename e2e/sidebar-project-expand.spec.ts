@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { REACHABILITY_DIALOG } from "./agent-testing/electron-startup-dialogs";
 import { expandProjectUntilVisible } from "./agent-testing/sidebar-project";
 
 /**
@@ -13,7 +14,7 @@ async function showSidebar(page: Page, options: { entryDelayMs?: number } = {}) 
   await page.setContent(`
     <nav id="sidebar">
       <button id="toggle" aria-label="Expand project demo" data-clicks="0">demo</button>
-      <ul id="environments" hidden><li>demo-environment</li></ul>
+      <ul id="environments" hidden><li><button id="entry">demo-environment</button></li></ul>
     </nav>
   `);
   await page.evaluate((entryDelayMs) => {
@@ -35,23 +36,45 @@ async function showSidebar(page: Page, options: { entryDelayMs?: number } = {}) 
   };
 }
 
-/** Opens a startup modal whose one button closes it. */
-async function openStartupModal(page: Page, label: string) {
-  await page.evaluate((label) => {
-    const sidebar = document.getElementById("sidebar")!;
-    const dialog = document.createElement("dialog");
-    const dismiss = document.createElement("button");
-    dismiss.textContent = label;
-    dismiss.addEventListener("click", () => {
-      sidebar.removeAttribute("aria-hidden");
-      dialog.close();
-      dialog.remove();
-    });
-    dialog.append(dismiss);
-    document.body.append(dialog);
-    dialog.showModal();
-    sidebar.setAttribute("aria-hidden", "true");
-  }, label);
+/** Opens a real startup modal now or on the next expand click. */
+async function openStartupModal(
+  page: Page,
+  label: string,
+  options: { onExpand?: boolean; title?: string } = {},
+) {
+  await page.evaluate(
+    ({ label, onExpand, title }) => {
+      const open = () => {
+        const sidebar = document.getElementById("sidebar")!;
+        const dialog = document.createElement("dialog");
+        if (title) {
+          dialog.setAttribute("aria-labelledby", "startup-title");
+          const heading = document.createElement("h2");
+          heading.id = "startup-title";
+          heading.textContent = title;
+          const otherClose = document.createElement("button");
+          otherClose.textContent = label;
+          otherClose.addEventListener("click", () => (dialog.dataset.wrongClose = "true"));
+          dialog.append(heading, otherClose);
+        }
+        const dismiss = document.createElement("button");
+        dismiss.textContent = label;
+        dismiss.addEventListener("click", () => {
+          sidebar.removeAttribute("aria-hidden");
+          dialog.close();
+          dialog.remove();
+        });
+        dialog.append(dismiss);
+        document.body.append(dialog);
+        dialog.showModal();
+        sidebar.setAttribute("aria-hidden", "true");
+      };
+      if (onExpand)
+        document.getElementById("toggle")!.addEventListener("click", open, { once: true });
+      else open();
+    },
+    { label, ...options },
+  );
 }
 
 test("a modal that a locator handler closes does not leave the project collapsed", async ({
@@ -138,4 +161,81 @@ test("a dialog the spec keeps open fails within the budget", async ({ page }) =>
   expect(Date.now() - started).toBeLessThan(10_000);
   await expect(page.getByRole("dialog")).toHaveCount(1);
   expect(await sidebar.clicks()).toBe("0");
+});
+
+test("a startup modal that arrives during expansion cannot block the text-located entry", async ({
+  page,
+}) => {
+  const sidebar = await showSidebar(page);
+  await openStartupModal(page, "Continue without GitHub CLI", { onExpand: true });
+  await expandProjectUntilVisible(sidebar.expand, sidebar.entry, { timeout: 5_000 });
+  await sidebar.entry.click({ timeout: 1_000 });
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(await sidebar.clicks()).toBe("1");
+});
+
+test("a Collapse target recovers from a late reachability dialog and reports its title once", async ({
+  page,
+}) => {
+  const sidebar = await showSidebar(page);
+  await openStartupModal(page, "Close", { onExpand: true, title: REACHABILITY_DIALOG });
+  const dismissed: string[] = [];
+  await expandProjectUntilVisible(sidebar.expand, sidebar.collapse, {
+    timeout: 5_000,
+    attemptTimeout: 500,
+    onStartupDialogDismissed: (title) => dismissed.push(title),
+  });
+  await expect(sidebar.collapse).toBeVisible();
+  expect(dismissed).toEqual([REACHABILITY_DIALOG]);
+  expect(await sidebar.clicks()).toBe("1");
+});
+
+test("an in-flight expand click cannot toggle the project after the deadline", async ({ page }) => {
+  const sidebar = await showSidebar(page);
+  const toggle = page.locator("#toggle");
+  await toggle.evaluate((element: HTMLButtonElement) => {
+    element.hidden = true;
+    element.disabled = true;
+  });
+  // Reveal the disabled toggle when the first attempt starts waiting for the
+  // entry. The retry begins its click with only part of the budget left.
+  await page.addLocatorHandler(
+    page.locator("body"),
+    async () => {
+      await toggle.evaluate((element: HTMLButtonElement) => (element.hidden = false));
+    },
+    { times: 1, noWaitAfter: true },
+  );
+
+  await expect(
+    expandProjectUntilVisible(sidebar.expand, sidebar.entry, {
+      timeout: 1_800,
+      attemptTimeout: 1_000,
+      clickTimeout: 5_000,
+    }),
+  ).rejects.toThrow("within 1800 ms");
+  await expect(sidebar.expand).toBeDisabled();
+  await toggle.evaluate((element: HTMLButtonElement) => (element.disabled = false));
+  // Keep the page alive after releasing the blocker so a leaked click can land.
+  await expect(sidebar.collapse.waitFor({ state: "visible", timeout: 750 })).rejects.toThrow();
+  expect(await sidebar.clicks()).toBe("0");
+});
+
+test("waiting for a delayed entry consumes the entry click's budget", async ({ page }) => {
+  const sidebar = await showSidebar(page, { entryDelayMs: 500 });
+  await page.locator("#entry").evaluate((element: HTMLButtonElement) => (element.disabled = true));
+  const clickBudgets: number[] = [];
+  await expect(
+    expandProjectUntilVisible(sidebar.expand, sidebar.entry, {
+      timeout: 1_500,
+      clickTarget: async (remainingTimeout) => {
+        const timeout = remainingTimeout(1_500);
+        clickBudgets.push(timeout);
+        await sidebar.entry.click({ timeout });
+      },
+    }),
+  ).rejects.toThrow("within 1500 ms");
+  expect(clickBudgets).toHaveLength(1);
+  expect(clickBudgets[0]!).toBeLessThanOrEqual(1_000);
+  expect(await sidebar.clicks()).toBe("1");
 });

@@ -4,6 +4,8 @@ import { mkdtempSync, existsSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { chromium, type Browser } from "@playwright/test";
+import { REACHABILITY_DIALOG } from "../../e2e/agent-testing/electron-startup-dialogs";
+import { expandProjectUntilVisible } from "../../e2e/agent-testing/sidebar-project";
 import {
   dismissDialogs,
   loadScript,
@@ -145,6 +147,40 @@ describe.skipIf(!CHROMIUM)("in-page deadlines", () => {
       const stuck: string[] = [];
       expect(await dismissDialogs(page, stuck, 50)).toBe(5);
       expect(new Set(stuck)).toEqual(new Set(["Stuck"]));
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+  test("records a late expansion dismissal outside the Playwright test runner", async () => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(`
+        <button id="expand">Expand project demo</button>
+        <button id="entry" hidden>demo-environment</button>
+        <dialog id="notice" aria-labelledby="title">
+          <h2 id="title">${REACHABILITY_DIALOG}</h2>
+          <button onclick="this.closest('dialog').close()">Close</button>
+        </dialog>
+        <script>
+          document.getElementById("expand").onclick = (event) => {
+            event.currentTarget.remove();
+            document.getElementById("entry").hidden = false;
+            document.getElementById("notice").showModal();
+          };
+        </script>`);
+      const dismissed: string[] = [];
+      expect(await dismissDialogs(page, dismissed)).toBe(0);
+      const entry = page.getByText("demo-environment", { exact: true });
+      await expandProjectUntilVisible(
+        page.getByRole("button", { name: "Expand project demo" }),
+        entry,
+        {
+          timeout: 5_000,
+          onStartupDialogDismissed: (title) => dismissed.push(title),
+        },
+      );
+      await entry.click({ timeout: 1_000 });
+      expect(dismissed).toEqual([REACHABILITY_DIALOG]);
     } finally {
       await page.close();
     }

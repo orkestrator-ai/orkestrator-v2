@@ -53,9 +53,67 @@ describe("agent skill commands", () => {
             critical: ["extra"],
           }))(),
       ).rejects.toMatchObject({ code: "unsupported-field" });
+      // Antigravity's skills are listed, but its plugins are not discovered.
+      await expect(
+        commands.get("list_agent_plugins")?.({ provider: "antigravity" }, context),
+      ).rejects.toThrow("Antigravity's plugins are not discovered");
       expect(runner).toHaveBeenCalledTimes(1);
     } finally {
       factory.mockRestore();
+    }
+  });
+
+  test("lists and reads Antigravity skills while refusing out-of-root paths and links", async () => {
+    const home = await createTempDir("ork-electron-agent-skills-antigravity-");
+    const globalRoot = path.join(home, ".gemini", "config", "skills");
+    const sharedRoot = path.join(home, ".agents", "skills");
+    const outside = path.join(home, ".gemini", "skills", "flat", "SKILL.md");
+    await fs.mkdir(path.dirname(outside), { recursive: true });
+    await fs.writeFile(outside, "---\nname: outside\ndescription: Outside metadata\n---\n");
+    const accepted = [];
+    const refused = [outside, `${globalRoot}/../../skills/flat/SKILL.md`];
+    for (const [root, name] of [
+      [globalRoot, "global-one"],
+      [sharedRoot, "shared-one"],
+    ] as const) {
+      const filePath = path.join(root, name, "SKILL.md");
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      await fs.writeFile(filePath, `---\nname: ${name}\n---\n# ${name}\n`);
+      accepted.push({ name, filePath });
+
+      const linkedDirectory = path.join(root, "linked-directory");
+      await fs.symlink(path.dirname(outside), linkedDirectory, "dir");
+      refused.push(path.join(linkedDirectory, "SKILL.md"));
+      const linkedFile = path.join(root, "linked-file", "SKILL.md");
+      await fs.mkdir(path.dirname(linkedFile), { recursive: true });
+      await fs.symlink(outside, linkedFile, "file");
+      refused.push(linkedFile);
+    }
+    setAgentSkillsHomeForTesting(home);
+
+    const commands = createCommandRegistry();
+    const { context } = createContext(createEnvironment());
+    const scan = (await commands.get("list_agent_skills")?.(
+      { provider: "antigravity" },
+      context,
+    )) as {
+      provider: string;
+      skills: Array<{ name: string; filePath: string }>;
+      errors: unknown[];
+    };
+
+    expect(scan.provider).toBe("antigravity");
+    expect(scan.skills.map(({ name, filePath }) => ({ name, filePath }))).toEqual(accepted);
+    expect(scan.errors).toEqual([]);
+    for (const { name, filePath } of accepted) {
+      await expect(
+        commands.get("read_agent_skill")?.({ provider: "antigravity", filePath }, context),
+      ).resolves.toMatchObject({ path: filePath, content: expect.stringContaining(`# ${name}`) });
+    }
+    for (const filePath of refused) {
+      await expect(
+        commands.get("read_agent_skill")?.({ provider: "antigravity", filePath }, context),
+      ).rejects.toThrow("outside the agent skill directories");
     }
   });
 
@@ -97,7 +155,9 @@ describe("agent skill commands", () => {
     ).rejects.toMatchObject({ code: "unsupported-field" });
     await expect(
       commands.get("list_agent_skills")?.({ provider: "other" }, context),
-    ).rejects.toThrow("Expected provider to be claude, codex, cursor, grok or opencode");
+    ).rejects.toThrow(
+      "Expected provider to be claude, codex, cursor, grok, opencode, pi or antigravity",
+    );
     await expect(
       (async () => commands.get("read_agent_skill")?.({ provider: "claude" }, context))(),
     ).rejects.toThrow("Expected filePath to be a string");
@@ -178,7 +238,23 @@ describe("agent skill commands", () => {
         { environmentId: environment.id, provider: "other" },
         context,
       ),
-    ).rejects.toThrow("Expected provider to be claude, codex, cursor, grok or opencode");
+    ).rejects.toThrow(
+      "Expected provider to be claude, codex, cursor, grok, opencode, pi or antigravity",
+    );
+    // Environments do not run Antigravity and the environment scanner has no
+    // roots for it, so the provider is refused at the command boundary.
+    await expect(
+      commands.get("list_environment_agent_skills")?.(
+        { environmentId: environment.id, provider: "antigravity" },
+        context,
+      ),
+    ).rejects.toThrow("Antigravity's environment skills are not discovered");
+    await expect(
+      commands.get("read_environment_agent_skill")?.(
+        { environmentId: environment.id, provider: "antigravity", filePath: "/tmp/SKILL.md" },
+        context,
+      ),
+    ).rejects.toThrow("Antigravity's environment skills are not discovered");
     await expect(
       (async () =>
         commands.get("list_environment_agent_skills")?.(

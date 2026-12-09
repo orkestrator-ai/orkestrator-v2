@@ -41,6 +41,7 @@ import {
   capabilityLocation,
   describeCapabilitySupport,
   planCapabilityLocations,
+  providersReadingLocation,
   type CapabilitySupportMatrix,
 } from "@orkestrator/protocol/capability-resources-support";
 
@@ -340,7 +341,7 @@ export function desiredStateForNode(
     const providers = AGENT_PLATFORMS.filter((provider) => entry.providers.has(provider));
     const placement = planCapabilityLocations(component.kind, providers);
     for (const location of placement.locations) {
-      const readBy = capabilityLocation(location.id)?.readBy ?? [];
+      const readBy = providersReadingLocation(location.id);
       const key = installationKey(nodeId, location.id, componentId);
       const previous = locations.get(key);
       if (previous && previous.digest !== entry.digest) {

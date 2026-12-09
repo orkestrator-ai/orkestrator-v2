@@ -19,7 +19,9 @@ export const MAX_BASE64_PAYLOAD_BYTES = Math.ceil(MAX_WRITE_FILE_BYTES / 3) * 4 
 
 const CONTROL_PATH_CHARS = /[\0\r\n]/;
 
+const ERRNO_EPERM = 1;
 const ERRNO_ENOENT = 2;
+const ERRNO_EACCES = 13;
 const ERRNO_EEXIST = 17;
 const ERRNO_EXDEV = 18;
 const ERRNO_ENOTDIR = 20;
@@ -974,76 +976,172 @@ export async function writeConfinedFile(
 /** A lexical read root whose mutable ancestors must be opened below a trusted directory. */
 export type ReadableHostRoot = string | { path: string; trustedParent: string };
 
-async function openAnchoredHostFile(targetPath: string, root: Exclude<ReadableHostRoot, string>) {
-  const relative = validateRelativeFilePath(
-    path.relative(root.trustedParent, targetPath),
-    "filePath",
-  );
-  if (process.platform !== "darwin" && process.platform !== "linux") {
-    throw new Error("Invalid file path: anchored host reads are unavailable");
-  }
-  const canonicalParent = await fs.realpath(root.trustedParent);
+type AnchoredOpenOptions = {
+  directory?: boolean;
+  openError: (errno: number) => Error;
+  invalidFileMessage: string;
+};
+
+export function supportsAnchoredHostReads(): boolean {
+  return process.platform === "darwin" || process.platform === "linux";
+}
+
+/** Walk literal POSIX segments below an already open directory. */
+async function openBelowDirectory(
+  parent: FileHandle,
+  relative: string,
+  options: AnchoredOpenOptions,
+): Promise<FileHandle> {
   const darwin = process.platform === "darwin";
   // Node does not expose O_CLOEXEC, and these raw descriptors outlive awaits.
   const closeOnExec = darwin ? 0x1000000 : 0x80000;
   const readFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | closeOnExec;
   const directoryFlags = readFlags | constants.O_DIRECTORY;
-  const parent = await fs.open(canonicalParent, directoryFlags);
+  const lib = dlopen(darwin ? "/usr/lib/libSystem.B.dylib" : "libc.so.6", {
+    openat: {
+      args: [FFIType.i32, FFIType.ptr, FFIType.i32, FFIType.i32],
+      returns: FFIType.i32,
+    },
+    close: { args: [FFIType.i32], returns: FFIType.i32 },
+    [darwin ? "__error" : "__errno_location"]: { args: [], returns: FFIType.ptr },
+  });
+  const errno = (lib.symbols as Record<string, () => Pointer>)[
+    darwin ? "__error" : "__errno_location"
+  ]!;
+  let fd = parent.fd;
   try {
-    const lib = dlopen(darwin ? "/usr/lib/libSystem.B.dylib" : "libc.so.6", {
-      openat: {
-        args: [FFIType.i32, FFIType.ptr, FFIType.i32, FFIType.i32],
-        returns: FFIType.i32,
-      },
-      close: { args: [FFIType.i32], returns: FFIType.i32 },
-      [darwin ? "__error" : "__errno_location"]: { args: [], returns: FFIType.ptr },
-    });
-    const errno = (lib.symbols as Record<string, () => Pointer>)[
-      darwin ? "__error" : "__errno_location"
-    ]!;
-    let fd = parent.fd;
-    try {
-      const segments = relative.split("/");
-      for (const [index, segment] of segments.entries()) {
-        const name = nulTerminated(segment);
-        const flags = index === segments.length - 1 ? readFlags : directoryFlags;
-        const next = lib.symbols.openat(fd, ptr(name), flags, 0);
-        if (next < 0) {
-          const code = read.i32(errno(), 0);
-          if (code === ERRNO_ENOTDIR || isLoopOrNoFollowError(code)) {
-            throw new Error(
-              "Invalid file path: symbolic links and non-directory ancestors are not allowed",
-            );
-          }
-          throw new Error("Invalid file path: report image path could not be opened");
-        }
-        if (fd !== parent.fd) lib.symbols.close(fd);
-        fd = next;
-      }
-      const pinned = fsSync.fstatSync(fd);
-      if (!pinned.isFile() || pinned.nlink !== 1) {
-        throw new Error("Invalid file path: report image must be a regular, single-link file");
-      }
-      // Duplicate the pinned file into a FileHandle for bounded and ranged reads.
-      const handle = await fs.open(
-        `${darwin ? "/dev/fd" : "/proc/self/fd"}/${fd}`,
-        constants.O_RDONLY,
-      );
-      try {
-        const stats = await handle.stat();
-        const canonicalRoot = path.join(
-          canonicalParent,
-          path.relative(root.trustedParent, root.path),
-        );
-        await assertOpenedHostFile(targetPath, canonicalRoot, stats);
-        return { handle, stats, targetPath, canonicalRoot };
-      } catch (error) {
-        await handle.close().catch(() => undefined);
-        throw error;
-      }
-    } finally {
+    const segments = relative.split("/").filter(Boolean);
+    for (const [index, segment] of segments.entries()) {
+      const name = nulTerminated(segment);
+      const flags = options.directory || index < segments.length - 1 ? directoryFlags : readFlags;
+      const next = lib.symbols.openat(fd, ptr(name), flags, 0);
+      if (next < 0) throw options.openError(read.i32(errno(), 0));
       if (fd !== parent.fd) lib.symbols.close(fd);
-      lib.close();
+      fd = next;
+    }
+    if (!options.directory) {
+      const pinned = fsSync.fstatSync(fd);
+      if (!pinned.isFile() || pinned.nlink !== 1) throw new Error(options.invalidFileMessage);
+    }
+    // Duplicate the pinned descriptor into a FileHandle before closing the walk.
+    return await fs.open(`${darwin ? "/dev/fd" : "/proc/self/fd"}/${fd}`, constants.O_RDONLY);
+  } finally {
+    if (fd !== parent.fd) lib.symbols.close(fd);
+    lib.close();
+  }
+}
+
+function skillOpenError(errno: number): Error {
+  if (errno === ERRNO_ENOENT) {
+    return Object.assign(new Error("Skill file or directory no longer exists"), { code: "ENOENT" });
+  }
+  if (errno === ERRNO_EACCES || errno === ERRNO_EPERM)
+    return new Error("Permission denied opening the skill path");
+  if (errno === ERRNO_ENOTDIR || isLoopOrNoFollowError(errno)) {
+    return new Error("A skill directory changed while opening the skill path");
+  }
+  return new Error("Could not open the skill path");
+}
+
+const INVALID_SKILL_FILE = "SKILL.md must be a regular file with a single hard link";
+
+function assertSkillRootStillNamed(canonicalRoot: string, handle: FileHandle): void {
+  const message = "The skill root changed while opening SKILL.md";
+  try {
+    if (fsSync.realpathSync(canonicalRoot) === canonicalRoot) {
+      assertPinnedDirectoryStillNamed(canonicalRoot, ".", handle.fd, message);
+      return;
+    }
+  } catch (cause) {
+    throw new Error(message, { cause });
+  }
+  throw new Error(message);
+}
+
+/** Pin a canonical skill directory without following any newly introduced symlink. */
+export async function pinSkillReadRoot(canonicalRoot: string): Promise<FileHandle> {
+  if (!supportsAnchoredHostReads()) throw new Error("Anchored host reads are unavailable");
+  rejectControlCharacters(canonicalRoot, "skill root");
+  const filesystemRoot = path.parse(canonicalRoot).root;
+  const parent = await fs.open(filesystemRoot, constants.O_RDONLY | constants.O_DIRECTORY);
+  try {
+    const handle = await openBelowDirectory(parent, path.relative(filesystemRoot, canonicalRoot), {
+      directory: true,
+      openError: skillOpenError,
+      invalidFileMessage: INVALID_SKILL_FILE,
+    });
+    try {
+      assertSkillRootStillNamed(canonicalRoot, handle);
+      return handle;
+    } catch (error) {
+      await handle.close().catch(() => undefined);
+      throw error;
+    }
+  } finally {
+    await parent.close();
+  }
+}
+
+/** The caller owns the root and the returned file handle. */
+export async function openPinnedSkillFile(
+  canonicalRoot: string,
+  root: FileHandle,
+  canonicalTarget: string,
+): Promise<FileHandle> {
+  rejectControlCharacters(canonicalTarget, "skill path");
+  const relative = path.relative(canonicalRoot, canonicalTarget);
+  if (relative === "" || !isPathInsideRoot(canonicalTarget, canonicalRoot)) {
+    throw new Error("Refusing to read a file outside the agent skill directories");
+  }
+  assertSkillRootStillNamed(canonicalRoot, root);
+  const handle = await openBelowDirectory(root, relative, {
+    openError: skillOpenError,
+    invalidFileMessage: INVALID_SKILL_FILE,
+  });
+  try {
+    await assertOpenedHostFile(canonicalTarget, canonicalRoot, await handle.stat());
+    assertSkillRootStillNamed(canonicalRoot, root);
+    return handle;
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    throw error;
+  }
+}
+
+async function openAnchoredHostFile(targetPath: string, root: Exclude<ReadableHostRoot, string>) {
+  const relative = validateRelativeFilePath(
+    path.relative(root.trustedParent, targetPath),
+    "filePath",
+  );
+  if (!supportsAnchoredHostReads()) {
+    throw new Error("Invalid file path: anchored host reads are unavailable");
+  }
+  const canonicalParent = await fs.realpath(root.trustedParent);
+  const parent = await fs.open(
+    canonicalParent,
+    constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+  try {
+    const handle = await openBelowDirectory(parent, relative, {
+      openError: (errno) =>
+        errno === ERRNO_ENOTDIR || isLoopOrNoFollowError(errno)
+          ? new Error(
+              "Invalid file path: symbolic links and non-directory ancestors are not allowed",
+            )
+          : new Error("Invalid file path: report image path could not be opened"),
+      invalidFileMessage: "Invalid file path: report image must be a regular, single-link file",
+    });
+    try {
+      const stats = await handle.stat();
+      const canonicalRoot = path.join(
+        canonicalParent,
+        path.relative(root.trustedParent, root.path),
+      );
+      await assertOpenedHostFile(targetPath, canonicalRoot, stats);
+      return { handle, stats, targetPath, canonicalRoot };
+    } catch (error) {
+      await handle.close().catch(() => undefined);
+      throw error;
     }
   } finally {
     await parent.close();

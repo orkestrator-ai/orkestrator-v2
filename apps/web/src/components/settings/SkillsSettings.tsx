@@ -18,6 +18,7 @@ import { MessageMarkdown } from "@/components/chat/MessageMarkdown";
 import { AgentPlatformIcon } from "@/components/icons/AgentIcons";
 import type * as backend from "@/lib/backend";
 import type {
+  AgentExtensionId,
   AgentSkill,
   AgentSkillProvider,
   AgentSkillScan,
@@ -45,7 +46,16 @@ const PROVIDERS: Array<{ id: AgentSkillProvider; label: string }> = [
   { id: "grok", label: "Grok" },
   { id: "opencode", label: "OpenCode" },
   { id: "pi", label: "Pi" },
+  { id: "antigravity", label: "Antigravity" },
 ];
+
+/**
+ * Providers whose plugins the page lists. Antigravity's skills are listed, but
+ * its plugins are not discovered, so it has no Plugins view.
+ */
+function pluginProviderFor(provider: AgentSkillProvider): AgentExtensionId | null {
+  return provider === "antigravity" ? null : provider;
+}
 
 const SCOPE_LABELS: Record<AgentSkillScope, string> = {
   project: "Project",
@@ -228,9 +238,12 @@ export function SkillsSettings({
   const [fileRetry, setFileRetry] = useState(0);
   const [copied, setCopied] = useState(false);
   // An environment's dialog lists its plugins beside this pane, so only the page has the view.
-  const showPlugins = !embedded;
-  const [view, setView] = useState<"skills" | "plugins">("skills");
-  const plugins = useAgentPlugins(provider, machine, showPlugins && view === "plugins");
+  const pluginProvider = pluginProviderFor(provider);
+  const showPlugins = !embedded && pluginProvider !== null;
+  const [selectedView, setView] = useState<"skills" | "plugins">("skills");
+  // A provider without a Plugins view shows its skills, whatever was chosen before.
+  const view = showPlugins ? selectedView : "skills";
+  const plugins = useAgentPlugins(pluginProvider, machine, showPlugins && view === "plugins");
   // Codex keeps a per-plugin flag Orkestrator edits on the machine that answers
   // (`set_capability_plugin_enabled`): the command node for `null`, this
   // view's node for `undefined`, the same node the plugin list came from.

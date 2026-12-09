@@ -310,7 +310,8 @@ signed-in run.
   the source of tasks 2, 3 and 5's acceptance cases
 - Additional improvements from the review:
   [8355](8355-antigravity-per-model-thinking-levels.md) (per-model thinking
-  levels), [8361](8361-antigravity-skills-discovery.md) (skills discovery),
+  levels), 8361 (retired; skills discovery, now in
+  [agent-engines.md](../../architecture/agent-engines.md#antigravity-skills-on-the-skills-page)),
   [8366](8366-antigravity-account-quota.md) (account quota),
   [8368](8368-antigravity-pdf-attachments.md) (PDF attachments),
   [8372](8372-antigravity-remote-sign-in.md) (remote sign-in)

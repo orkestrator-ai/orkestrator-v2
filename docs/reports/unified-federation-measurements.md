@@ -1,6 +1,7 @@
 # Unified federation: wave 0 measurements
 
-Status: Measured 2026-11-07. Plan items
+Status: Measured 2026-11-07; Linux cold open measured 2026-12-09
+([Linux cold open](#linux-cold-open-2026-12-09)). Plan items
 [0004](../../plans/unified/0004-measurement-report.md),
 [0001](../../plans/unified/0001-realm-request-drift.md),
 [0002](../../plans/unified/0002-attention-without-realm.md),
@@ -111,7 +112,10 @@ the premise of P3.
 ### iPad
 
 **Not done: no iPad reachable from this host.** WebContent memory with 1, 3
-and 6 realms, and the jetsam point, are still unmeasured.
+and 6 realms, and the jetsam point, are still unmeasured. Realms are gone
+(6002, 6003), so the check now counts warm in-tree nodes; it is the iPad item
+of 0004 in the
+[manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md#cross-cutting).
 
 ## Hidden realms
 
@@ -215,7 +219,11 @@ unaffected, but loopback, LAN and SSH-tunnelled HTTP relays are not.
 | Browser realm, Chromium | click to realm toolbar rendered | 471–842 ms (direct), 547–733 ms (relay). `first-render` `sinceStartMs` 278–304 ms. |
 | Browser realm, WebKit | click to realm toolbar rendered | 485–715 ms |
 
-Other hosts (Linux, iPad, real LAN or tailnet latency) were not measured.
+Linux was measured on 2026-12-09, after the realm code was deleted
+([Linux cold open](#linux-cold-open-2026-12-09)). An iPad and real LAN or
+tailnet latency were not measured; they are 0004's items in the
+[manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md#cross-cutting),
+as is Safari itself.
 
 ## §8.2 budgets
 
@@ -454,3 +462,80 @@ terminal takes input again.
   listens (39 events) were all called from the command scope's client; none
   from another module or a spec; all 14,160 invoke requests that left a page
   had passed through it.
+
+## Linux cold open (2026-12-09)
+
+Measured 2026-12-09 to close plan item
+[0004](../../plans/unified/0004-measurement-report.md)'s "cold-open time on
+other hosts" box for Linux.
+
+### What ran
+
+- **Code:** `main` at `c99e02ba0`, in this item's worktree, with a frozen
+  install; development renderers (Vite).
+- **Host:** beelink, Linux 7.1.8 (Arch-based Omarchy), Intel Core Ultra 9
+  285H (16 CPUs), 62 GiB. Loopback only, direct routes (the browser's leaf
+  traffic went to the leaves' own origins). The host was shared with other
+  agent sessions; its load average was about 6 during the runs.
+- **Method:** the same as the 4006 rows above, so the Mac and Linux figures
+  compare. The realm boot timing the 2026-11-07 cold-open table used was
+  deleted with the realm code (6002, 6003), so a cold open is now the first
+  open of a node's environment in the window: the click on its sidebar row
+  to its terminal showing, from 4006's
+  `e2e/agent-testing/multi-node-window.spec.ts`
+  (`playwright.multi-node.config.ts`), one run per client.
+- **Nodes:** `uf-linux-cmd` (command node) and `uf-linux-leaf`, both
+  `dev:test --fixture --no-agent-credentials --headless --agent-platforms
+  codex` with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`, plus the spec's
+  five standalone leaves from source: six leaves, seven nodes, one started
+  local environment with a terminal tab on each. Random loopback ports; no
+  real data directory, no network or Tailscale change, no provider turn.
+- **Clients:**
+  - browser: Playwright's headless Chromium (Chrome for Testing
+    159.0.8154.6, Playwright 1.65.1) on the command profile's page;
+  - desktop: an Electron 45.4.1 the spec launched and connected to the
+    command profile as a remote command node, on a disposable Xvfb display
+    (`xvfb-run -a -s "-screen 0 1920x1200x24"`, no window manager). The run
+    cleared `DISPLAY`, `WAYLAND_DISPLAY`, `ELECTRON_OZONE_PLATFORM_HINT`,
+    `OZONE_PLATFORM`, `XDG_SESSION_TYPE`, `HYPRLAND_INSTANCE_SIGNATURE`,
+    `GDK_BACKEND`, `QT_QPA_PLATFORM` and `GDK_SCALE` first: with
+    `OZONE_PLATFORM` and `XDG_SESSION_TYPE` still set from the Hyprland
+    session, Electron chose Wayland, found no compositor and exited before
+    its window opened.
+- **Results:** browser 7 passed, 2 skipped (the desktop-only flows);
+  desktop 9 passed. Evidence JSON (ids, timings, tiers and counts only) is in
+  the ignored `output/agent-testing/uf-linux-browser/` and
+  `output/agent-testing/uf-linux-desktop/`. Both profiles were stopped and
+  reset afterwards.
+
+### Results
+
+The Mac column repeats the "Re-run after the realm code was deleted" table
+(2026-11-07, `9d061d7aa`, `arktech-mini`), which used the same spec and
+topology.
+
+| Measure | Samples per client | Browser (Chromium), Linux | Desktop (Electron), Linux | Browser, Mac | Desktop, Mac |
+|---|---|---|---|---|---|
+| Cold open: first open of the command node's environment | 1 | 298 ms | 219 ms | 788 ms | 594 ms |
+| Cold open: first open of a leaf (6 leaves, one after another) | 6 | 316–424 ms | 208–318 ms | 240–345 ms | 205–307 ms |
+| Warm switch between leaves (rounds 2 and 3) | 12 | 231–437 ms | 191–245 ms | 178–289 ms | 185–297 ms |
+| Reload: snapshot painted (since navigation) | 1 | 1.7 s | 2.8 s | 2.4 s | 0.7 s |
+| Reload: live workspace (grant held 3 s on purpose) | 1 | 5.2 s | 5.9 s | 5.9 s | 4.2 s |
+| Reopen of a leaf from summary | 1 | 928 ms | 271 ms | 304 ms | 234 ms |
+
+- **Cold open on Linux is in the Mac's range.** A leaf's first open took
+  208–424 ms over 12 samples (6 per client); the command node's own
+  environment opened faster than on the Mac (219–298 ms against 594–788 ms).
+- **The desktop's reload paints its snapshot later on Linux** (2.8 s
+  against 0.7 s on the Mac), though the live workspace arrives at about the
+  same time. One sample each, on a shared host with a software-rendered Xvfb
+  display, so read it as a single observation rather than a regression; a
+  repeat would tell.
+- The browser's reopen from summary (928 ms, against 271 ms on the desktop
+  and 304 ms in the Mac's browser) is one sample and was not investigated.
+- Budgets behaved as on the Mac on both clients: estimate minus 2.5 scopes
+  left `suspended ×3, warm ×2, live`; one scope left only the shown leaf. A
+  warm scope cost 0.4–0.6 MB of collected JS heap (1.2–1.6 MB on the Mac).
+- Not measured here: Safari itself, an iPad, a real LAN or tailnet, and a
+  packaged desktop build. The first three are 0004's items in the
+  [manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md#cross-cutting).

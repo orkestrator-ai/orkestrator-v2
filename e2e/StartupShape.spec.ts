@@ -56,6 +56,32 @@ for (const filesPanel of ["open", "closed"] as const) {
   });
 }
 
+test("the live remote toolbar hides the left panel toggle and divider at phone width", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 768, height: 844 });
+  await page.goto("/startup-shape");
+  const workspace = page.getByTestId("in-tree-workspace");
+  await expect(workspace.getByTestId("snapshot-layout-replica")).toBeVisible();
+  await page.getByRole("button", { name: "Finish environment read" }).click();
+
+  const toggle = workspace.getByRole("button", { name: /^(Show|Hide) left panel$/ });
+  const divider = workspace.getByTestId("left-panel-toggle-divider");
+  const newAgent = workspace.getByRole("button", { name: "New native agent tab" });
+
+  await expect(toggle).toBeVisible();
+  await expect(divider).toBeVisible();
+
+  await page.setViewportSize({ width: 767, height: 844 });
+  await expect(toggle).toHaveCount(0);
+  await expect(divider).toBeHidden();
+  await expect(newAgent).toBeVisible();
+
+  await page.setViewportSize({ width: 768, height: 844 });
+  await expect(toggle).toBeVisible();
+  await expect(divider).toBeVisible();
+});
+
 test("an open xterm gets the regular font's grid while bold is blocked and then fails", async ({
   page,
 }) => {

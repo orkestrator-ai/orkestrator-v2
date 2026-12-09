@@ -886,7 +886,10 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
               {/* Primary native-agent and terminal tab controls */}
               {(isGrid || selectedEnvironment) && (
                 <>
-                  <div className={cn("mx-2 h-4 w-px bg-border", !showSidebarToggle && "hidden")} />
+                  <div
+                    data-testid="left-panel-toggle-divider"
+                    className={cn("mx-2 h-4 w-px bg-border", !showSidebarToggle && "hidden")}
+                  />
                   <ContextMenu>
                     <ToolbarContextMenuTrigger
                       tooltip={

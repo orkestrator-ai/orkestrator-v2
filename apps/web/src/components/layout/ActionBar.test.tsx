@@ -2483,7 +2483,7 @@ describe("ActionBar toolbar interactions", () => {
     expect(screen.queryByRole("button", { name: "Show left panel" }) === null).toBe(true);
   });
 
-  test("hides the left panel toggle in the bar at a phone width", () => {
+  test("hides the left panel toggle and its divider in the bar at a phone width", () => {
     // Another node's workspace draws the bar on a phone, where the left panel
     // is a drawer the burger button owns and the toggle would do nothing.
     const realMatchMedia = window.matchMedia;
@@ -2502,6 +2502,9 @@ describe("ActionBar toolbar interactions", () => {
       renderInAppCommandScope(<ActionBar />);
       expect(screen.queryByRole("button", { name: "Show left panel" }) === null).toBe(true);
       expect(screen.queryByRole("button", { name: "Hide left panel" }) === null).toBe(true);
+      expect(screen.getByTestId("left-panel-toggle-divider").classList.contains("hidden")).toBe(
+        true,
+      );
       // The rest of the bar is still drawn.
       expect(screen.getByRole("button", { name: "New native agent tab" })).toBeTruthy();
     } finally {

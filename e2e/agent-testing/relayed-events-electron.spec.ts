@@ -6,7 +6,7 @@ import { _electron as electron } from "playwright";
 import type { ElectronApplication, Page } from "playwright";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
-import { createServer, request as httpRequest } from "node:http";
+import { createServer, request as httpRequest, type ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
 
@@ -31,6 +31,11 @@ import { dismissStartupDialogs } from "./electron-startup-dialogs";
 import { electronSpecEnvironment } from "./electron-spec-environment";
 import { seedLocalWindowTransport } from "./local-window-transport-config";
 import { watchElectronStartup } from "./electron-startup-recovery";
+import {
+  finishRelayedEventsCleanup,
+  type TerminalFrames,
+  withTerminalRouteDiagnostics,
+} from "./relayed-events-failure";
 
 /**
  * The desktop's relay of another node's events through the real main process,
@@ -45,13 +50,15 @@ type Project = { id: string; name: string };
 type Frame = { nodeId?: string; kind?: string; event?: string };
 type RendererGlobals = typeof globalThis & {
   __relayed?: Frame[];
-  __leafTerminalFrames?: Record<string, { reconciles: number; text: string }>;
+  __leafTerminalFrames?: Record<string, TerminalFrames>;
   __pushProbe?: { streamId?: string; status?: string; stop(): Promise<void> };
   orkestrator: {
     invoke<R>(command: string, args?: Record<string, unknown>): Promise<R>;
     listen<T = Frame>(event: string, callback: (payload: T) => void): () => void;
     eventStreamReady(event: string): Promise<void>;
-    node(nodeId: string): Pick<RendererGlobals["orkestrator"], "listen" | "eventStreamReady">;
+    node(
+      nodeId: string,
+    ): Pick<RendererGlobals["orkestrator"], "invoke" | "listen" | "eventStreamReady">;
     connections: {
       connect(input: { address: string; token: string }): Promise<unknown>;
       use(connectionId: string): Promise<unknown>;
@@ -85,9 +92,17 @@ async function waitForUrl(url: string): Promise<void> {
 /** Keep HTTP to the real leaf available while making its terminal socket fall back. */
 async function leafWithoutWebSockets(origin: string) {
   let terminalStreams = 0;
-  const proxy = createServer((request, response) => {
+  let terminalStreamGate: Promise<void> | undefined;
+  const terminalResponses = new Set<ServerResponse>();
+  const proxy = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", origin);
-    if (url.searchParams.has("includeEventsExact")) terminalStreams += 1;
+    if (url.searchParams.has("includeEventsExact")) {
+      terminalStreams += 1;
+      terminalResponses.add(response);
+      response.once("close", () => terminalResponses.delete(response));
+      if (terminalStreamGate) await terminalStreamGate;
+      if (response.destroyed) return;
+    }
     const upstream = httpRequest(
       url,
       { method: request.method, headers: request.headers },
@@ -114,6 +129,15 @@ async function leafWithoutWebSockets(origin: string) {
   return {
     origin: `http://127.0.0.1:${address.port}`,
     terminalStreams: () => terminalStreams,
+    pauseTerminalStreams() {
+      const gate = Promise.withResolvers<void>();
+      terminalStreamGate = gate.promise;
+      for (const response of terminalResponses) response.destroy();
+      return () => {
+        terminalStreamGate = undefined;
+        gate.resolve();
+      };
+    },
     close: () =>
       new Promise<void>((resolve) => {
         proxy.close(() => resolve());
@@ -122,16 +146,13 @@ async function leafWithoutWebSockets(origin: string) {
   };
 }
 
-test.beforeAll(() => {
+test("main takes a node's relayed events only for the windows listening", async () => {
+  test.setTimeout(300_000);
   const build = spawnSync("bun", ["scripts/electron-bundle.ts"], {
     cwd: packageRoot,
     encoding: "utf8",
   });
   expect(build.status, `${build.stdout}\n${build.stderr}`).toBe(0);
-});
-
-test("main takes a node's relayed events only for the windows listening", async () => {
-  test.setTimeout(300_000);
   const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "orkestrator-electron-relayed-"));
   let vite: ChildProcess | null = null;
   let app: ElectronApplication | null = null;
@@ -545,47 +566,88 @@ test("main takes a node's relayed events only for the windows listening", async 
     await expect.poll(leafProxy.terminalStreams).toBe(1);
     expect((await readTerminal(firstTerminal))?.reconciles).toBe(1);
     const secondTerminal = await subscribeTerminal("leaf-second");
-    await leaf.invoke("local_terminal_write", {
-      sessionId: secondTerminal,
-      data: "echo LEAF-SECOND\r",
-    });
-    try {
-      await expect
-        .poll(async () => (await readTerminal(secondTerminal))?.text)
-        .toContain("LEAF-SECOND");
-    } catch (error) {
-      // Which side lost it: the leaf's own buffer says whether the shell
-      // produced the marker; the window's frames and the stream count say
-      // whether the relay carried it, or reopened. Counts only, no content.
-      const route = async (sessionId: string) => {
-        const frames = await readTerminal(sessionId);
-        const leafOutput = await leaf
-          .invoke<{ output?: string }>("get_terminal_output_snapshot", { sessionId })
-          .then((snapshot) => snapshot.output ?? "")
-          .catch(() => null);
-        return {
-          reconciles: frames?.reconciles ?? null,
-          windowTextLength: frames?.text.length ?? null,
-          leafOutputLength: leafOutput?.length ?? null,
-          leafHasMarker: leafOutput?.includes("LEAF-SECOND") ?? null,
-        };
-      };
-      const description = JSON.stringify({
-        terminalStreams: leafProxy.terminalStreams(),
-        first: await route(firstTerminal),
-        second: await route(secondTerminal),
+    const terminalStreams = leafProxy.terminalStreams;
+    expect(terminalStreams()).toBe(1);
+    const readLeafOutput = async (sessionId: string, signal: AbortSignal) =>
+      (await leaf.invoke<{ output: string }>("get_terminal_output_snapshot", { sessionId }, signal))
+        .output;
+    const writeSecondMarker = async (suffix: string) => {
+      // Split the marker in the command so terminal input echo cannot satisfy the assertion.
+      const result = await leaf.invoke<{ delivered: boolean }>("local_terminal_write", {
+        sessionId: secondTerminal,
+        data: `printf '%s%s\\n' LEAF- ${suffix}\r`,
       });
-      await test.info().attach("leaf-terminal-routes", {
-        body: description,
-        contentType: "application/json",
-      });
-      throw new Error(`${error instanceof Error ? error.message : String(error)}\n${description}`, {
-        cause: error,
-      });
-    }
-    expect(leafProxy.terminalStreams()).toBe(1);
-    expect((await readTerminal(firstTerminal))?.reconciles).toBe(1);
+      expect(result).toEqual({ delivered: true });
+    };
+    const assertSecondMarker = (marker: string, readMarker: () => Promise<boolean>) =>
+      withTerminalRouteDiagnostics(
+        () => expect.poll(readMarker, { message: `${marker} reaches the window` }).toBe(true),
+        { firstTerminal, secondTerminal, marker, terminalStreams, readTerminal, readLeafOutput },
+        test.info(),
+      );
+    const snapshotHasMarkerInWindow = (marker: string) =>
+      window.evaluate(
+        async ({ nodeId, sessionId, marker }) => {
+          const node = (globalThis as RendererGlobals).orkestrator.node(nodeId);
+          const { output } = await node.invoke<{ output: string }>("get_terminal_output_snapshot", {
+            sessionId,
+          });
+          return output.includes(marker);
+        },
+        { nodeId: leaf.nodeId, sessionId: secondTerminal, marker },
+      );
+    const readSecondMarker = async (marker: string, reconcilesBeforeWrite: number) => {
+      const frames = await readTerminal(secondTerminal);
+      if (frames?.text.includes(marker)) return true;
+      // After a discontinuity the application recovers from the leaf snapshot,
+      // since the filtered stream does not replay terminal output.
+      return (
+        (frames?.reconciles ?? 0) > reconcilesBeforeWrite &&
+        (await snapshotHasMarkerInWindow(marker))
+      );
+    };
+
     expect((await readTerminal(secondTerminal))?.reconciles).toBe(1);
+    await writeSecondMarker("LIVE");
+    await assertSecondMarker("LEAF-LIVE", () => readSecondMarker("LEAF-LIVE", 1));
+
+    // Hold the replacement stream until the leaf has produced the marker. This
+    // reproduces the missing live frame without relying on host load.
+    const streamsBeforePause = terminalStreams();
+    const firstBeforePause = await readTerminal(firstTerminal);
+    const secondBeforePause = await readTerminal(secondTerminal);
+    const resumeTerminalStreams = leafProxy.pauseTerminalStreams();
+    try {
+      await writeSecondMarker("SECOND");
+      await expect
+        .poll(async () =>
+          (await readLeafOutput(secondTerminal, AbortSignal.timeout(3_000))).includes(
+            "LEAF-SECOND",
+          ),
+        )
+        .toBe(true);
+      expect((await readTerminal(secondTerminal))?.text.includes("LEAF-SECOND")).toBe(false);
+    } finally {
+      resumeTerminalStreams();
+    }
+    await assertSecondMarker("LEAF-SECOND", async () => {
+      const frames = await readTerminal(secondTerminal);
+      return (
+        (frames?.reconciles ?? 0) > (secondBeforePause?.reconciles ?? 0) &&
+        (await snapshotHasMarkerInWindow("LEAF-SECOND"))
+      );
+    });
+    expect(terminalStreams()).toBeGreaterThan(streamsBeforePause);
+    await expect
+      .poll(async () => (await readTerminal(firstTerminal))?.reconciles ?? 0)
+      .toBeGreaterThan(firstBeforePause?.reconciles ?? 0);
+    expect((await readTerminal(secondTerminal))?.text.includes("LEAF-SECOND")).toBe(false);
+
+    await writeSecondMarker("RESUMED");
+    await assertSecondMarker(
+      "LEAF-RESUMED",
+      async () => (await readTerminal(secondTerminal))?.text.includes("LEAF-RESUMED") === true,
+    );
   } catch (error) {
     bodyFailed = true;
     throw error;
@@ -601,17 +663,109 @@ test("main takes a node's relayed events only for the windows listening", async 
     const cleanup = leafStopped.then(() =>
       rm(temporaryRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }),
     );
-    if (bodyFailed) {
-      await cleanup.catch((cleanupError: unknown) =>
-        test.info().attach("cleanup-failed", {
-          body: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
-          contentType: "text/plain",
-        }),
-      );
-    } else {
-      await cleanup;
-    }
+    await finishRelayedEventsCleanup(cleanup, bodyFailed, test.info());
   }
+});
+
+test("marker diagnostics keep the assertion when the renderer rejects and the leaf stalls", async () => {
+  test.setTimeout(10_000);
+  const responseClosed = Promise.withResolvers<void>();
+  const server = createServer((_request, response) => {
+    response.once("close", responseClosed.resolve);
+    // Send headers and a partial body so the test exercises abort during the
+    // snapshot body read as well as an unanswered request.
+    response.writeHead(200, { "content-type": "application/json" });
+    response.write('{"output":');
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("No stalled snapshot address");
+    const marker = "LEAF-SECOND";
+    const assertion = async () => expect("", "the original marker assertion").toContain(marker);
+    const originalError = await assertion().catch((error: unknown) => error);
+    const probes = {
+      firstTerminal: "first",
+      secondTerminal: "second",
+      marker,
+      terminalStreams: () => 2,
+      async readTerminal(sessionId: string) {
+        if (sessionId === "second") throw new Error("Renderer context closed");
+        return { reconciles: 2, text: "first terminal output" };
+      },
+      async readLeafOutput(sessionId: string, signal: AbortSignal) {
+        if (sessionId === "first") return "first leaf output";
+        const response = await fetch(`http://127.0.0.1:${address.port}`, { signal });
+        return ((await response.json()) as { output: string }).output;
+      },
+    };
+    await expect(
+      withTerminalRouteDiagnostics(
+        async () => {
+          throw originalError;
+        },
+        probes,
+        test.info(),
+      ),
+    ).rejects.toBe(originalError);
+    await responseClosed.promise;
+    const attached = test.info().attachments.find(({ name }) => name === "leaf-terminal-routes");
+    expect(JSON.parse(attached?.body?.toString() ?? "null")).toEqual({
+      terminalStreams: 2,
+      first: { reconciles: 2, windowTextLength: 21, leafOutputLength: 17 },
+      second: {
+        reconciles: null,
+        windowTextLength: null,
+        leafOutputLength: null,
+        leafHasMarker: null,
+      },
+    });
+
+    // A broken reporter also leaves the original assertion intact.
+    await expect(
+      withTerminalRouteDiagnostics(
+        async () => {
+          throw originalError;
+        },
+        {
+          ...probes,
+          readLeafOutput: async () => marker,
+        },
+        {
+          attach: async () => {
+            throw new Error("Attachment could not be written");
+          },
+        },
+      ),
+    ).rejects.toBe(originalError);
+  } finally {
+    const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+    server.closeAllConnections();
+    await closed;
+  }
+});
+
+test("cleanup failure is reported beside an assertion and fails a passing body", async () => {
+  const removalError = new Error("Injected directory removal failure");
+  const bodyError = new Error("Injected body assertion failure");
+  const failedBody = async () => {
+    try {
+      throw bodyError;
+    } finally {
+      await finishRelayedEventsCleanup(Promise.reject(removalError), true, test.info());
+    }
+  };
+  await expect(failedBody()).rejects.toBe(bodyError);
+  const cleanupReports = test.info().attachments.filter(({ name }) => name === "cleanup-failed");
+  expect(cleanupReports.map(({ body }) => body?.toString())).toEqual([removalError.message]);
+
+  await expect(
+    finishRelayedEventsCleanup(Promise.reject(removalError), false, test.info()),
+  ).rejects.toBe(removalError);
+  expect(test.info().attachments.filter(({ name }) => name === "cleanup-failed")).toHaveLength(1);
 });
 
 /** SIGTERM, then SIGKILL after ten seconds; settles once the leaf has exited. */

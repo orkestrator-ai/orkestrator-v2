@@ -28,6 +28,7 @@ import { defaultProbeFamily } from "./core/previews/index.js";
 import { createPreviewHarness } from "./core/previews/test-support.js";
 import { OrkestratorGateway } from "./gateway.js";
 import { PreviewPublicationManager } from "./preview-publication.js";
+import { startPreviewVite, type PreviewViteServer } from "./preview-vite-fixture.js";
 import { certificates, TEST_PREVIEW_DOMAIN } from "./preview-test-pki.js";
 
 installFatalRejectionGuard({ label: "[preview-browser-harness]" });
@@ -144,30 +145,12 @@ async function countingRelay(targetPort: number) {
 }
 
 let viteRelay: Awaited<ReturnType<typeof countingRelay>> | null = null;
-let vite: ChildProcess | null = null;
+let vite: PreviewViteServer | null = null;
 const viteDir = process.env.ORKESTRATOR_TEST_PREVIEW_VITE_DIR;
 if (viteDir) {
   const vitePort = await freePort();
-  vite = spawn(
-    process.execPath,
-    [
-      join(viteDir, "node_modules/vite/bin/vite.js"),
-      "--host",
-      "127.0.0.1",
-      "--port",
-      String(vitePort),
-      "--strictPort",
-    ],
-    { cwd: viteDir, stdio: "ignore" },
-  );
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    const up = await fetch(`http://127.0.0.1:${vitePort}/`).then(
-      (response) => response.ok,
-      () => false,
-    );
-    if (up) break;
-    await Bun.sleep(100);
-  }
+  // Polling watcher, not FSEvents: see preview-vite-fixture.ts (flake 1303).
+  vite = await startPreviewVite(viteDir, vitePort);
   viteRelay = await countingRelay(vitePort);
   services.vite = await register("vite", viteRelay.port);
 }
@@ -383,7 +366,7 @@ let closing = false;
 async function shutdown(): Promise<void> {
   if (closing) return;
   closing = true;
-  vite?.kill("SIGTERM");
+  await vite?.stop();
   await viteRelay?.close();
   await stopNext();
   redirector.closeAllConnections();

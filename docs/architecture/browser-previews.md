@@ -836,8 +836,10 @@ the private `Host` instead. Inbound forwarding headers are always discarded.
   over a private origin with an empty config. No `allowedHosts` or `hmr`
   settings are needed (`apps/backend/src/preview-vite.test.ts`, opt-in). HMR
   in a real Chromium page is covered by `e2e/preview/private-origin.spec.ts`
-  (opt-in Vite fixture); HMR over the desktop tunnel in a real Electron window
-  is not yet validated.
+  (opt-in Vite fixture). Both checks add only a polling file watcher on top of
+  the fixture's config (`apps/backend/src/preview-vite-fixture.ts`), so a late
+  macOS FSEvents delivery cannot hide an edit. HMR over the desktop tunnel in
+  a real Electron window is not yet validated.
 - **OAuth**: configure the application with the public service origin
   `https://s-….<domain>` and register its callback URL with the OAuth provider.
   Use that configured origin when generating redirect URIs on writes or

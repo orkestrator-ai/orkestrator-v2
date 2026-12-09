@@ -137,4 +137,31 @@ Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`:
 - **Related:** the opt-in Vite transport checks
   (`apps/backend/src/preview-vite.test.ts`, `e2e/preview/private-origin.spec.ts`)
   drive the pinned fixture installation with its own `vite.config.js` and
-  watch through FSEvents too; they were not changed.
+  watched through FSEvents too; they were not changed by this fix. See the
+  follow-up below.
+
+## Opt-in preview Vite checks moved off FSEvents (2026-12-09)
+
+- **Change:** both opt-in checks now start the pinned fixture through
+  `apps/backend/src/preview-vite-fixture.ts`, which runs Vite with
+  `--config` pointing at a generated file in a temporary directory. That file
+  imports the fixture's own `vite.config.js` and overrides only `server.watch`
+  with `{ usePolling: true, interval: 100 }`; Vite 7.3.6's bundled chokidar
+  then sets `useFsEvents = !usePolling`, so FSEvents is never started. The
+  fixture itself (`test-fixtures/preview-vite`) is unchanged, since it models a
+  real application. No assertion or timeout changed.
+- **Checked:** `resolveConfig` of the installed Vite 7.3.6 with the generated
+  file gives root = the fixture directory and
+  `server.watch = { usePolling: true, interval: 100 }`.
+  `apps/backend/src/preview-vite-fixture.test.ts` (default suite) checks the
+  generated config against the repository fixture and a function config.
+- **Before and after on this Mac** (macOS 27.2, Apple silicon, Bun 1.4.4,
+  `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`, fixture installed in a `/tmp`
+  copy, load averages 10 to 40 from other builds):
+  - Before (unchanged code): `preview-vite.test.ts` passed 10 of 10 against
+    the shared install and 8 of 8 against a freshly copied install;
+    `private-origin.spec.ts` Chromium `-g "Vite HMR" --repeat-each 3` passed
+    3 of 3. The FSEvents miss did not reproduce in these checks at this load.
+  - After: `preview-vite.test.ts` passed 1 of 1 against the shared install and
+    8 of 8 against fresh copies; the Chromium Vite case passed 3 of 3 and the
+    whole `private-origin.spec.ts` Chromium project passed.

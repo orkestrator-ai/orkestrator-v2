@@ -18,12 +18,17 @@
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
 import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { parseAgentTestArguments } from "./dev/arguments.js";
 import { stopTrackedRuntimeProcesses } from "./dev/lifecycle.js";
 import { isRemovedProfileSkeleton } from "./dev/profile-io.js";
-import { resolveRuntimeProfile, type RuntimeStatusManifest } from "../electron/runtime-profile.js";
+import {
+  defaultRuntimeProfileRoots,
+  resolveRuntimeProfile,
+  type RuntimeStatusManifest,
+} from "../electron/runtime-profile.js";
 import { installFatalRejectionGuard } from "@orkestrator/protocol/fatal-rejections";
 import {
   parseLaunchTiming,
@@ -31,36 +36,12 @@ import {
   type LaunchTiming,
 } from "./dev/launch-timings.js";
 
-const repoRoot = path.resolve(import.meta.dir, "../../..");
-const scripts = path.join(repoRoot, "apps/desktop/scripts");
-
 function argumentValue(args: string[], name: string): string | undefined {
   const index = args.indexOf(name);
   return index === -1 ? undefined : args[index + 1];
 }
 
-const environment = { ...process.env, ORKESTRATOR_HOST_REACHABILITY_CHECK: "off" };
-
-function runScript(script: string, args: string[]): { status: number | null; stdout: string } {
-  const result = spawnSync(process.execPath, [path.join(scripts, script), ...args], {
-    cwd: repoRoot,
-    env: environment,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  return { status: result.status, stdout: result.stdout };
-}
-
 type ProfileStatus = RuntimeStatusManifest & { live: Record<string, boolean> };
-
-function profileStatus(profile: string): ProfileStatus {
-  const result = runScript("dev-status.ts", ["--profile", profile, "--json"]);
-  const status = JSON.parse(result.stdout) as ProfileStatus;
-  if (typeof status.status !== "string" || !status.live) {
-    throw new Error("The launcher returned an invalid profile status");
-  }
-  return status;
-}
 
 export function benchmarkLauncherArgs(profile: string, forwarded: string[]): string[] {
   const args = ["--profile", profile, "--no-host-seed", "--no-agent-credentials", ...forwarded];
@@ -82,13 +63,21 @@ export function benchmarkLauncherArgs(profile: string, forwarded: string[]): str
  * leaves only empty directories. Neither has storage to clear, and `dev:reset`
  * refuses both because they carry no profile sentinel.
  */
-export async function profileHasStorage(profileRoot: string): Promise<boolean> {
-  const root = await lstat(profileRoot).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return null;
+export async function profileHasStorage(
+  profileRoot: string,
+  isSkeleton = isRemovedProfileSkeleton,
+): Promise<boolean> {
+  try {
+    await lstat(profileRoot);
+    if (await isSkeleton(profileRoot)) return false;
+    // The skeleton check also returns false on traversal errors. Recheck the
+    // root in case pruning removed it while we were walking it.
+    await lstat(profileRoot);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
-  });
-  if (!root) return false;
-  return !(await isRemovedProfileSkeleton(profileRoot));
+  }
 }
 
 /** `dev:reset` arguments for a cold run: clear the profile, keep its toolchains. */
@@ -174,11 +163,14 @@ async function waitFor<T>(
   throw new Error(`Timed out waiting for ${what}`);
 }
 
-async function main(): Promise<void> {
-  installFatalRejectionGuard({ label: "[measure-launch]" });
-  const separator = process.argv.indexOf("--");
-  const own = separator === -1 ? process.argv.slice(2) : process.argv.slice(2, separator);
-  const devTestArgs = separator === -1 ? [] : process.argv.slice(separator + 1);
+export async function runLaunchBenchmark(
+  argv: string[],
+  repoRoot: string,
+  baseEnvironment: NodeJS.ProcessEnv,
+): Promise<void> {
+  const separator = argv.indexOf("--");
+  const own = separator === -1 ? argv : argv.slice(0, separator);
+  const devTestArgs = separator === -1 ? [] : argv.slice(separator + 1);
   const requestedProfile = argumentValue(own, "--profile");
   const runs = Number(argumentValue(own, "--runs") ?? "5");
   const mode = argumentValue(own, "--mode") ?? "warm";
@@ -197,17 +189,46 @@ async function main(): Promise<void> {
 
   const profile = requestedProfile;
   const args = benchmarkLauncherArgs(profile, devTestArgs);
+  const environment: NodeJS.ProcessEnv = {
+    ...baseEnvironment,
+    ORKESTRATOR_HOST_REACHABILITY_CHECK: "off",
+  };
+  if (process.platform !== "darwin") {
+    // Resolve relative (including empty) XDG paths as the child scripts would.
+    environment.XDG_CONFIG_HOME = path.resolve(
+      repoRoot,
+      baseEnvironment.XDG_CONFIG_HOME ?? path.join(os.homedir(), ".config"),
+    );
+  }
+  const childOptions = { cwd: repoRoot, env: environment };
+  const scripts = path.join(repoRoot, "apps/desktop/scripts");
   const { profileRoot } = resolveRuntimeProfile({
     repositoryRoot: repoRoot,
     requestedId: profile,
     flavor: "agent-test",
+    roots: defaultRuntimeProfileRoots(process.platform, environment),
   });
+  function runScript(script: string, scriptArgs: string[]) {
+    return spawnSync(process.execPath, [path.join(scripts, script), ...scriptArgs], {
+      ...childOptions,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  }
+  function profileStatus(): ProfileStatus {
+    const result = runScript("dev-status.ts", ["--profile", profile, "--json"]);
+    const status = JSON.parse(result.stdout) as ProfileStatus;
+    if (typeof status.status !== "string" || !status.live) {
+      throw new Error("The launcher returned an invalid profile status");
+    }
+    return status;
+  }
   async function measureOnce(run: number, outputDir: string): Promise<LaunchTiming> {
     const launcherLog = path.join(outputDir, `${label}-${mode}-${run}-launcher.log`);
     let spawnError: Error | undefined;
     const measure = () =>
       measureProfileLaunch({
-        status: () => profileStatus(profile),
+        status: profileStatus,
         ...(mode === "cold"
           ? {
               reset: () =>
@@ -222,8 +243,7 @@ async function main(): Promise<void> {
           const output = openSync(launcherLog, "w");
           try {
             const child = spawn(process.execPath, [path.join(scripts, "dev-test.ts"), ...args], {
-              cwd: repoRoot,
-              env: environment,
+              ...childOptions,
               stdio: ["ignore", output, output],
             });
             child.once("error", (error) => {
@@ -283,4 +303,11 @@ async function main(): Promise<void> {
   console.log(`Wrote ${file}`);
 }
 
-if (import.meta.main) await main();
+if (import.meta.main) {
+  installFatalRejectionGuard({ label: "[measure-launch]" });
+  await runLaunchBenchmark(
+    process.argv.slice(2),
+    path.resolve(import.meta.dir, "../../.."),
+    process.env,
+  );
+}

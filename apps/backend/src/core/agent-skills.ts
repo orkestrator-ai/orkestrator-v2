@@ -596,13 +596,20 @@ class OutsideAntigravitySkillRoots extends Error {
   }
 }
 
+/**
+ * Each root is confined by its own canonical path. Any ancestor may be a
+ * symlink (a `~/.agents` linked into a dotfiles checkout, or a home under
+ * `/var/home`), so mapping the lexical root onto the resolved home would name
+ * a directory the scan never reaches and silently list nothing. A root that
+ * does not resolve does not exist, and nothing can be read through it.
+ */
 async function antigravityReadRoots(specs: RootSpec[]): Promise<AntigravityRoot[]> {
-  const home = homeDir();
-  const trustedParent = await fs.realpath(home);
-  return specs.map((spec) => ({
-    path: path.join(trustedParent, path.relative(home, spec.path)),
-    trustedParent,
-  }));
+  const resolved = await Promise.all(
+    specs.map((spec) => fs.realpath(spec.path).catch(() => undefined)),
+  );
+  return resolved
+    .filter((root): root is string => root !== undefined)
+    .map((root) => ({ path: root, trustedParent: root }));
 }
 
 async function openAntigravitySkill(filePath: string, roots: AntigravityRoot[]) {

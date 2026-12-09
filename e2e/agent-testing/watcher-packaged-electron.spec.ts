@@ -40,6 +40,7 @@ import {
   packagedLaunchEnvironment,
   packagedLaunchSwitches,
 } from "./packaged-electron-app";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 /**
@@ -243,10 +244,7 @@ test("the packaged app watches a local worktree, follows a burst and replaces a 
     const entry = window.getByText(environment.name, { exact: true }).first();
     await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
     // A startup dialog that opens over the sidebar can take the first click.
-    await expect(async () => {
-      if (await expand.isVisible()) await expand.click();
-      await expect(entry).toBeVisible({ timeout: 5_000 });
-    }).toPass({ timeout: 60_000 });
+    await expandProjectUntilVisible(expand, entry, { timeout: 60_000 });
 
     const save = async (name: string, lineCount: number, budgetMs: number) => {
       const before = (await badgeAdditions(window, environment.name)) ?? 0;

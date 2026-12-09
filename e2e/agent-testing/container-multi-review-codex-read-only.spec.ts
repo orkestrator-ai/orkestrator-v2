@@ -7,6 +7,7 @@ import path from "node:path";
 import type { MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
 import { DEFAULT_CODEX_MODEL_ID } from "@orkestrator/protocol/codex-model-catalog";
 import { loadAppWithDevRetry } from "./dev-startup-retry";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 /**
  * The Codex read-only container canary (to-do 7872 (retired), task 1): a
@@ -325,7 +326,7 @@ test("Docker fixture Multi Review with Codex read-only reviewers runs without Co
     const expand = page.getByRole("button", { name: /^Expand project / }).first();
     const collapse = page.getByRole("button", { name: /^Collapse project / }).first();
     await expect(expand.or(collapse)).toBeVisible({ timeout: 30_000 });
-    if (await expand.isVisible()) await expand.click();
+    await expandProjectUntilVisible(expand, collapse, { timeout: 30_000 });
     await page.mouse.move(1100, 20);
     await page.getByText(CONTAINER_NAME, { exact: true }).first().click();
     await page.getByRole("button", { name: "Multi Review", exact: true }).click();

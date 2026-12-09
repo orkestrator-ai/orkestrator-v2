@@ -64,6 +64,7 @@ import { watchEventStream } from "./event-stream-outage";
 import { FIXTURE_SERVER } from "./mcp-apply-inactive-support";
 import { startMcpFakeModel, type McpFakeModelHandle } from "./mcp-fake-model-wiring";
 import { dismissSidebarTooltip } from "./sidebar-tooltip";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 type Status = {
   status: string;
@@ -178,7 +179,10 @@ function sidebarNavigator(page: Page, projectName: string) {
       const continueButton = page.getByRole("button", { name: label, exact: true });
       if (await continueButton.isVisible()) await continueButton.click();
     }
-    if (await expand.isVisible()) await expand.click();
+    await expandProjectUntilVisible(expand, entry, {
+      timeout: 30_000,
+      extraStartupDialogButtons: ["Continue without Claude"],
+    });
     // A sidebar tooltip from the previous hover can sit over the entry.
     await dismissSidebarTooltip(page, projectName);
     await entry.click();

@@ -68,6 +68,7 @@ import { loadAppWithDevRetry } from "./dev-startup-retry";
 import { writableSourcePath } from "./mcp-apply-live-safety";
 import { startMcpFakeModel, type McpFakeModelHandle } from "./mcp-fake-model-wiring";
 import { dismissSidebarTooltip } from "./sidebar-tooltip";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 type Status = {
   status: string;
@@ -303,7 +304,7 @@ async function openEnvironment(page: Page, projectName: string, name: string) {
   const entry = page.getByRole("button", { name: new RegExp(`^${name}\\b`) }).first();
   await expect(async () => {
     await expect(expand.or(entry).first()).toBeVisible();
-    if (await expand.isVisible()) await expand.click();
+    await expandProjectUntilVisible(expand, entry);
     await dismissSidebarTooltip(page, projectName);
     await entry.click();
     await expect(page.getByTestId("shared-native-compose-bar")).toBeVisible({ timeout: 15_000 });

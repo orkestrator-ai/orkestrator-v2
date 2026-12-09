@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
 import { loadAppWithDevRetry } from "./dev-startup-retry";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 /**
  * A Multi Review with Claude read-only reviewers and a Claude consolidation in
@@ -200,7 +201,7 @@ async function openMultiReview(page: Page, status: Status) {
   const expand = page.getByRole("button", { name: /^Expand project / }).first();
   const collapse = page.getByRole("button", { name: /^Collapse project / }).first();
   await expect(expand.or(collapse)).toBeVisible({ timeout: 30_000 });
-  if (await expand.isVisible()) await expand.click();
+  await expandProjectUntilVisible(expand, collapse, { timeout: 30_000 });
   await page.mouse.move(1100, 20);
   await page.getByText(CONTAINER_NAME, { exact: true }).first().click();
   await page.getByRole("button", { name: "Multi Review", exact: true }).click();

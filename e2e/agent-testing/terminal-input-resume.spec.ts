@@ -5,6 +5,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import { terminalVisibleText } from "./terminal-visible-text";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 /**
  * Terminal input recovery in a real browser against the real backend: a write
@@ -150,7 +151,7 @@ test("a lost terminal write stays fenced until the user resumes, and the shell s
       const expand = page.getByRole("button", { name: `Expand project ${fixture.name}` });
       const entry = page.getByText(name, { exact: true }).first();
       await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
-      if (await expand.isVisible()) await expand.click();
+      await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
       await page.mouse.move(0, 0);
       await page.keyboard.press("Escape");
       await entry.click();
@@ -476,7 +477,7 @@ for (const transport of ["http-sse", "websocket"] as const) {
         const expand = page.getByRole("button", { name: `Expand project ${fixture.name}` });
         const entry = page.getByText(name, { exact: true }).first();
         await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
-        if (await expand.isVisible()) await expand.click();
+        await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
         await page.mouse.move(0, 0);
         await page.keyboard.press("Escape");
         await entry.click();

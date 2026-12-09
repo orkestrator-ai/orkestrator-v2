@@ -25,6 +25,7 @@ import {
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import type { AgentInteractionRequest } from "@orkestrator/protocol/agent-interactions";
 import type { NativeAgentSessionProjection } from "@orkestrator/protocol/native-agent";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 type Platform = "claude" | "codex" | "grok" | "opencode" | "pi";
 type Environment = { id: string; name: string; worktreePath?: string };
@@ -223,11 +224,7 @@ test("a paused question and approval wait past ten minutes on every provider, th
       const expand = page.getByRole("button", { name: `Expand project ${fixture.name}` });
       const entry = page.getByText(name, { exact: true }).first();
       await expect(expand.or(entry)).toBeVisible({ timeout: 90_000 });
-      for (const label of ["Continue without Docker", "Continue without GitHub CLI"]) {
-        const button = page.getByRole("button", { name: label, exact: true });
-        if (await button.isVisible()) await button.click();
-      }
-      if (await expand.isVisible()) await expand.click();
+      await expandProjectUntilVisible(expand, entry, { timeout: 90_000 });
       await page.mouse.move(0, 0);
       await entry.click();
     };

@@ -11,6 +11,7 @@ import {
   containerSessionsRunning,
 } from "./container-terminal-processes";
 import { terminalVisibleText } from "./terminal-visible-text";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 /**
  * The Claude terminal state signal (`claude-state-signal=2`) with a real
@@ -306,7 +307,7 @@ test("Docker fixture live terminal Claude turn rings the state signal within bud
     const expand = page.getByRole("button", { name: /^Expand project / }).first();
     const collapse = page.getByRole("button", { name: /^Collapse project / }).first();
     await expect(expand.or(collapse)).toBeVisible({ timeout: 30_000 });
-    if (await expand.isVisible()) await expand.click();
+    await expandProjectUntilVisible(expand, collapse, { timeout: 30_000 });
     const containerItem = page.getByText(containerName, { exact: true }).first();
     const localItem = page.getByText(localName, { exact: true }).first();
     await expect(containerItem).toBeVisible({ timeout: 15_000 });

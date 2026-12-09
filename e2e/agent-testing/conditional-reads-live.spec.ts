@@ -65,6 +65,7 @@ import {
   type FakeModelOptions,
 } from "./conditional-reads-fake-model";
 import { snapshotFixtureFiles } from "./codex-fixture-files";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 type Status = {
   status: string;
@@ -329,24 +330,15 @@ async function openViewer(page: Page, status: Status, fixture: Project, environm
   await expect(expand.or(entry)).toBeVisible({ timeout: 60_000 });
   // Startup notices arrive late: the profile has no Claude login (the CLI's
   // key is in its own settings) and no Docker for this run.
-  const dismiss = page.getByRole("button", {
-    name: /^Continue without (Docker|GitHub CLI|Claude|Codex)$/,
+  await expandProjectUntilVisible(expand, entry, {
+    timeout: 30_000,
+    clickTimeout: 1_000,
+    extraStartupDialogButtons: ["Continue without Claude", "Continue without Codex"],
+    clickTarget: async (remainingTimeout) => {
+      await page.mouse.move(1100, 20);
+      await entry.click({ timeout: remainingTimeout(1_000) });
+    },
   });
-  const dockerNotice = page.getByRole("dialog").filter({
-    has: page.getByRole("heading", {
-      name: "Docker containers can't reach Orkestrator",
-      exact: true,
-    }),
-  });
-  await expect(async () => {
-    if (await dockerNotice.isVisible()) {
-      await dockerNotice.getByRole("button", { name: "Close", exact: true }).first().click();
-    }
-    if (await dismiss.first().isVisible()) await dismiss.first().click();
-    if (await expand.isVisible()) await expand.click({ timeout: 1_000 });
-    await page.mouse.move(1100, 20);
-    await entry.click({ timeout: 1_000 });
-  }).toPass({ timeout: 30_000, intervals: [500] });
   await expect(page.getByTestId("shared-native-compose-bar")).toBeVisible({ timeout: 90_000 });
 }
 

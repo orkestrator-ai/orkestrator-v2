@@ -68,6 +68,7 @@ import {
 } from "./background-tab-reconnect-support";
 import { fetchModulesOutsideChromium } from "./browser-test";
 import { startOutageLink, type LinkRequestKind, type OutageLink } from "./client-outage-support";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 type Status = {
   status: string;
@@ -428,7 +429,7 @@ test("a background tab reconnects while hidden and retries at once when shown", 
     const expand = page.getByRole("button", { name: `Expand project ${fixture.name}` });
     const entry = page.getByText(environment.name, { exact: true }).first();
     await expect(expand.or(entry)).toBeVisible({ timeout: 60_000 });
-    if (await expand.isVisible()) await expand.click();
+    await expandProjectUntilVisible(expand, entry, { timeout: 60_000 });
     await page.mouse.move(0, 0);
     await page.keyboard.press("Escape");
     await entry.click();

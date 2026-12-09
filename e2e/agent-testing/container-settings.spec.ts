@@ -17,6 +17,7 @@ import {
   unreadToastsShown,
   type UnreadSnapshot,
 } from "./unread-toast-support";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 /**
  * Container lifecycle settings against a real profile started with
@@ -111,7 +112,7 @@ async function openContainerSettings(page: Page, narrow: boolean, unread: Contai
   const expand = page.getByRole("button", { name: /^Expand project / }).first();
   const collapse = page.getByRole("button", { name: /^Collapse project / }).first();
   await expect(expand.or(collapse)).toBeVisible({ timeout: 30_000 });
-  if (await expand.isVisible()) await expand.click();
+  await expandProjectUntilVisible(expand, collapse, { timeout: 30_000 });
   const item = page.getByText(containerName, { exact: true }).first();
   await expect(item).toBeVisible({ timeout: 15_000 });
   if (narrow) {

@@ -72,6 +72,7 @@ import {
   resolveRuntimeProfile,
   statusManifestPath,
 } from "../../apps/desktop/electron/runtime-profile";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 const ENABLED = process.env.ORKESTRATOR_INTERACTION_TIMING === "1";
 const SELF_TEST = process.env.ORKESTRATOR_INTERACTION_TIMING_SELF_TEST === "1";
@@ -244,7 +245,9 @@ async function dismissStartupDialogs(page: Page, fixtureName: string) {
     await settle(page);
   }
   if (await dialog.first().isVisible()) throw new Error("an unexpected startup dialog stayed open");
-  if (await expand.isVisible()) await expand.click();
+  await expandProjectUntilVisible(expand, collapse, {
+    extraStartupDialogButtons: STARTUP_BUTTONS,
+  });
 }
 
 /** Waits for two frames and an idle period, so one interaction's tail does not time the next. */

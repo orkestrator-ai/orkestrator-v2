@@ -6,6 +6,7 @@
 import { expect, type Page } from "@playwright/test";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 export type Status = {
   status: string;
@@ -83,7 +84,7 @@ export function sidebarNavigator(page: Page, projectName: string) {
       const continueButton = page.getByRole("button", { name: label, exact: true });
       if (await continueButton.isVisible()) await continueButton.click();
     }
-    if (await expand.isVisible()) await expand.click();
+    await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
     // A sidebar tooltip from the previous hover can sit over the entry. Never
     // press Escape to clear it: with nothing focused, Escape stops the active
     // tab's running turn (useEscapeToStop).

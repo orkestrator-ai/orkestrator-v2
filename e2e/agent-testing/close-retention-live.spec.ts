@@ -31,6 +31,7 @@ import path from "node:path";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import { hasNewCompletedReply, type RetentionMessage } from "./close-retention-replies";
 import { dismissSidebarTooltip } from "./sidebar-tooltip";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 type Status = {
   status: string;
@@ -119,11 +120,7 @@ function sidebarNavigator(page: Page, projectName: string) {
     const expand = page.getByRole("button", { name: `Expand project ${projectName}` });
     const entry = page.getByText(name, { exact: true }).first();
     await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
-    for (const label of ["Continue without Docker", "Continue without GitHub CLI"]) {
-      const continueButton = page.getByRole("button", { name: label, exact: true });
-      if (await continueButton.isVisible()) await continueButton.click();
-    }
-    if (await expand.isVisible()) await expand.click();
+    await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
     // A sidebar tooltip from the previous hover can sit over the entry.
     await dismissSidebarTooltip(page, projectName);
     await entry.click();

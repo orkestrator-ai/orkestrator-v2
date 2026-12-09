@@ -50,6 +50,7 @@ import {
 } from "./web-annotations-support";
 import { outlivingProcessEnv } from "../../tests/private-tmpdir";
 import { devTestRestartArgs } from "./profile-restart-args";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const profile = process.env.ORKESTRATOR_AGENT_TEST_PROFILE ?? "codex-qa";
@@ -177,13 +178,13 @@ async function openEnvironment(page: Page, name: string): Promise<void> {
   const entry = page.getByText(name, { exact: true }).first();
   const expand = page.getByRole("button", { name: /^Expand project / }).first();
   await expect(expand.or(entry)).toBeVisible({ timeout: 90_000 });
-  for (const label of ["Continue without Docker", "Continue without GitHub CLI"]) {
-    const button = page.getByRole("button", { name: label, exact: true });
-    if (await button.isVisible()) await button.click();
-  }
-  if (!(await entry.isVisible())) await expand.click();
-  await page.mouse.move(0, 0);
-  await entry.click();
+  await expandProjectUntilVisible(expand, entry, {
+    timeout: 90_000,
+    clickTarget: async (remainingTimeout) => {
+      await page.mouse.move(0, 0);
+      await entry.click({ timeout: remainingTimeout(2_000) });
+    },
+  });
 }
 
 interface Workspace {

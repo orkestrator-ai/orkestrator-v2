@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { ContainerLifecycleSnapshot } from "@orkestrator/protocol/container-lifecycle";
 import { loadAppWithDevRetry } from "./dev-startup-retry";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 /**
  * Shared helpers for the container app wiring specs (todo 0048, task 4). They
@@ -228,7 +229,7 @@ export async function selectEnvironment(page: Page, name: string) {
   const expand = page.getByRole("button", { name: /^Expand project / }).first();
   const collapse = page.getByRole("button", { name: /^Collapse project / }).first();
   await expect(expand.or(collapse)).toBeVisible({ timeout: 30_000 });
-  if (await expand.isVisible()) await expand.click();
+  await expandProjectUntilVisible(expand, collapse, { timeout: 30_000 });
   const item = page.getByText(name, { exact: true }).first();
   await expect(item).toBeVisible({ timeout: 15_000 });
   await item.click();

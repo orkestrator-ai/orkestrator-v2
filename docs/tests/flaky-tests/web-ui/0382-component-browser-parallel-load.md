@@ -914,3 +914,28 @@ Owners resolved by this sweep that the umbrella's earlier runs listed:
 and `InspectorTranscriptHide.spec.ts` ([9981](9981-inspector-reader-place-webkit-restore.md)).
 `mise run flaky:recurrence -- 0382 --base 922113751 --registry-ref origin/main`
 answered `open`. Needed: one case per remaining owner with its trace.
+
+
+## Observation 2026-12-09 (sidebar navigation review)
+
+Review preparation at `9152d3444356bb68c27c60d31a2c529f20c40605`, base
+`c99e02ba0c402d1128360f123031099f24ce8fb7`, ran `mise run test:browser`
+with six workers and one retry. Playwright reported 2,115 passed, six failed,
+one flaky and 168 skipped in 47.4 minutes. Mobile
+`e2e/TranscriptArrival.spec.ts:288`, “content updates and another append
+preserve an active entrance and following”, observed four animating samples
+and expected more than four. It failed in 5.4 s and passed on retry in 5.7 s.
+The desktop variant failed both attempts and remains undetermined in the
+review package.
+
+The complete mobile owner passed with one worker and retries disabled
+(38.8 s). The test and animation code remain as before. The cause of the
+intermittent sample count is unconfirmed. The recurrence check against the
+recorded base reported case 0382 open.
+
+```sh
+mise run test:logged -- --name address-transcript-arrival-mobile-owner -- env -u NODE_ENV bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/TranscriptArrival.spec.ts --project mobile-chromium --workers 1
+```
+
+The original diagnostics are in `validation-06.stdout.txt` in review package
+directory `review-validation-cef267bd-fb83-444b-8c32-f94f17f49ec3`.

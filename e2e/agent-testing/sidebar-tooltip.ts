@@ -8,7 +8,11 @@ import type { Page } from "@playwright/test";
  * turn runs interrupts it. The key is only sent when a tooltip is showing, and
  * then from the project's sidebar toggle, which no tab treats as a stop.
  */
-export async function dismissSidebarTooltip(page: Page, projectName: string): Promise<void> {
+export async function dismissSidebarTooltip(
+  page: Page,
+  projectName: string,
+  timeout?: number,
+): Promise<void> {
   await page.mouse.move(0, 0);
   if (!(await page.getByRole("tooltip").first().isVisible())) return;
   const toggle = page
@@ -18,6 +22,6 @@ export async function dismissSidebarTooltip(page: Page, projectName: string): Pr
       ),
     })
     .first();
-  await toggle.focus();
+  await toggle.focus({ timeout });
   await page.keyboard.press("Escape");
 }

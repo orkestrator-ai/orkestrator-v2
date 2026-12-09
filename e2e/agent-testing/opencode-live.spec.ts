@@ -26,6 +26,7 @@ import { dismissSidebarTooltip } from "./sidebar-tooltip";
 import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 
 import { resolveRuntimeProfile } from "../../apps/desktop/electron/runtime-profile";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 type Status = {
   status: string;
@@ -178,7 +179,7 @@ function sidebarNavigator(page: Page, projectName: string) {
     await expect(page.getByTestId("title-bar-startup-status")).toBeHidden({
       timeout: 30_000,
     });
-    if (await expand.isVisible()) await expand.click();
+    await expandProjectUntilVisible(expand, entry);
     // A sidebar tooltip from the previous hover can sit over the entry.
     await dismissSidebarTooltip(page, projectName);
     await entry.click();

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "./browser-test";
 import type { NodeSummariesResult, NodeSummary } from "@orkestrator/protocol/node-summaries";
 import { invoke, login, profileStatus, type Environment } from "./container-wiring-support";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 async function fixtureProject() {
   const { testProject } = profileStatus();
@@ -17,6 +18,76 @@ async function projectHeader(page: Page, name: string) {
   await expect(expand.or(collapse)).toBeVisible();
   return { expand };
 }
+
+test("a real startup alert hides Expand until sidebar navigation dismisses it", async ({
+  page,
+}, testInfo) => {
+  const project = await fixtureProject();
+  const environment = await invoke<Environment>("create_environment", {
+    projectId: project.id,
+    name: `startup-sidebar-${crypto.randomUUID().slice(0, 8)}`,
+    environmentType: "local",
+    networkAccessMode: "restricted",
+  });
+  const releaseGithubStatus = Promise.withResolvers<void>();
+  try {
+    await invoke("start_environment", { environmentId: environment.id });
+    await page.route("**/__orkestrator/invoke", async (route) => {
+      const { command } = route.request().postDataJSON();
+      switch (command) {
+        case "check_docker":
+          return route.fulfill({ json: { result: { available: true, reason: null } } });
+        case "check_claude_cli":
+          return route.fulfill({ json: { result: false } });
+        case "check_github_cli":
+          return route.fulfill({ json: { result: true } });
+        case "get_available_ai_cli":
+          return route.fulfill({ json: { result: "codex" } });
+        case "get_github_cli_status":
+          // Let the sidebar load before the real App mounts its startup alert.
+          await releaseGithubStatus.promise;
+          return route.fulfill({
+            json: {
+              result: {
+                installed: false,
+                authenticated: false,
+                canSignIn: false,
+                reminderDismissed: false,
+              },
+            },
+          });
+        default:
+          return route.fallback();
+      }
+    });
+    await login(page, testInfo);
+    const { expand } = await projectHeader(page, project.name);
+    const collapse = page.getByRole("button", {
+      name: `Collapse project ${project.name}`,
+      exact: true,
+    });
+    if (await collapse.isVisible()) await collapse.click();
+    await expect(expand).toBeVisible();
+
+    releaseGithubStatus.resolve();
+    const alert = page.getByRole("alertdialog", { name: "GitHub CLI not found" });
+    await expect(alert).toBeVisible();
+    await expect(expand).toHaveCount(0);
+    const entry = page
+      .locator("[data-sidebar-scroll]")
+      .getByText(environment.name, { exact: true });
+    await expandProjectUntilVisible(expand, entry, {
+      clickTarget: (remainingTimeout) => entry.click({ timeout: remainingTimeout(2_000) }),
+    });
+
+    await expect(alert).toHaveCount(0);
+    await expect(collapse).toBeVisible();
+    await expect(page.locator(".xterm:visible").first()).toBeVisible();
+  } finally {
+    releaseGithubStatus.resolve();
+    await invoke("delete_environment", { environmentId: environment.id });
+  }
+});
 
 function skipIdlePreloads(page: Page) {
   return page.addInitScript(() => {
@@ -75,8 +146,9 @@ for (const dialog of [
       await invoke("start_environment", { environmentId: environment.id });
       await login(page, testInfo);
       const { expand } = await projectHeader(page, fixture.name);
-      if (await expand.isVisible()) await expand.click();
-      await page.getByText(environment.name, { exact: true }).click();
+      const entry = page.getByText(environment.name, { exact: true });
+      await expandProjectUntilVisible(expand, entry);
+      await entry.click();
       // Connecting the fixture's terminal can focus it. Let that finish
       // before moving focus to the toolbar to start the interaction.
       await expect(page.locator(".xterm-helper-textarea:focus")).toHaveCount(1);
@@ -151,8 +223,9 @@ test("cold Open file carries text into the search field", async ({ page }, testI
     await invoke("start_environment", { environmentId: environment.id });
     await login(page, testInfo);
     const { expand } = await projectHeader(page, project.name);
-    if (await expand.isVisible()) await expand.click();
-    await page.getByText(environment.name, { exact: true }).click();
+    const entry = page.getByText(environment.name, { exact: true });
+    await expandProjectUntilVisible(expand, entry);
+    await entry.click();
     const terminal = page.locator(".xterm-helper-textarea:focus");
     await expect(terminal).toHaveCount(1);
     await page.keyboard.press("Meta+Shift+p");
@@ -201,8 +274,9 @@ test("the merge options can be cancelled while their dialog loads", async ({ pag
     });
     await login(page, testInfo);
     const { expand } = await projectHeader(page, project.name);
-    if (await expand.isVisible()) await expand.click();
-    await page.getByText(environment.name, { exact: true }).click();
+    const entry = page.getByText(environment.name, { exact: true });
+    await expandProjectUntilVisible(expand, entry);
+    await entry.click();
     // Let the terminal's first-focus handoff finish before choosing a return target.
     await expect(page.locator(".xterm-helper-textarea:focus")).toHaveCount(1);
     const merge = page.getByRole("button", { name: "Merge PR", exact: true });
@@ -373,8 +447,9 @@ test("design and graph launchers preload while their dialogs are closed", async 
     });
     await login(page, testInfo);
     const { expand } = await projectHeader(page, fixture.name);
-    if (await expand.isVisible()) await expand.click();
-    await page.getByText(environment.name, { exact: true }).click();
+    const entry = page.getByText(environment.name, { exact: true });
+    await expandProjectUntilVisible(expand, entry);
+    await entry.click();
     for (const { module, name } of targets) {
       const button = page.getByRole("button", { name, exact: true });
       await expect(button).toBeEnabled();

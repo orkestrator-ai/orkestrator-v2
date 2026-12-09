@@ -31,6 +31,7 @@ import {
 import { electronSpecEnvironment } from "./electron-spec-environment";
 import { terminalVisibleText } from "./terminal-visible-text";
 import { watchElectronStartup } from "./electron-startup-recovery";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 /**
  * The `localWindowGatewayTransport` setting in a real Electron window, off and
@@ -441,10 +442,7 @@ async function runScenario(mode: Counts["mode"], temporaryRoot: string): Promise
       const expand = page.getByRole("button", { name: `Expand project ${project.name}` });
       const entry = page.getByText(name, { exact: true }).first();
       // A startup dialog can cover the sidebar for a moment, so ask again until the row shows.
-      await expect(async () => {
-        if (await expand.isVisible()) await expand.click();
-        await expect(entry).toBeVisible({ timeout: 2_000 });
-      }).toPass({ timeout: 30_000 });
+      await expandProjectUntilVisible(expand, entry, { timeout: 30_000, attemptTimeout: 2_000 });
       await page.mouse.move(0, 0);
       await entry.click();
     };

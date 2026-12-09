@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { loadAppWithDevRetry } from "./dev-startup-retry";
 import { terminalVisibleText } from "./terminal-visible-text";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 /**
  * A root terminal in the fixture container, opened from the real renderer
@@ -88,7 +89,7 @@ test("Docker fixture root terminal runs as root and follows the network mode", a
     const expand = page.getByRole("button", { name: /^Expand project / }).first();
     const collapse = page.getByRole("button", { name: /^Collapse project / }).first();
     await expect(expand.or(collapse)).toBeVisible({ timeout: 30_000 });
-    if (await expand.isVisible()) await expand.click();
+    await expandProjectUntilVisible(expand, collapse, { timeout: 30_000 });
     const item = page.getByText(environmentName, { exact: true }).first();
     await expect(item).toBeVisible({ timeout: 15_000 });
     await item.click();

@@ -29,6 +29,7 @@ import { seedLocalWindowTransport } from "./local-window-transport-config";
 import { fitWithinWorkArea, nativeResizeTarget, type WindowSize } from "./native-window-resize";
 import { terminalVisibleText } from "./terminal-visible-text";
 import { watchElectronStartup } from "./electron-startup-recovery";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 /**
  * The desktop half of terminal input recovery
@@ -329,16 +330,10 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
       const entry = sidebarEntry(page, name);
       await expect(expand.or(entry)).toBeVisible({ timeout: 60_000 });
       await afterSidebarReady?.(expand);
-      // A startup dialog (gh or Docker missing) can open between these steps.
-      // A modal hides the sidebar from role queries, and `isVisible()` neither
-      // waits nor runs the dismissing locator handlers, so a single check
-      // could skip the expand and leave the project collapsed (flake 1320).
-      // Retry until the entry shows; the button is named "Expand" only while
-      // the project is collapsed, so a retry cannot collapse it again.
-      await expect(async () => {
-        if (await expand.isVisible()) await expand.click({ timeout: 10_000 });
-        await expect(entry).toBeVisible({ timeout: 5_000 });
-      }).toPass({ timeout: 60_000 });
+      // A startup dialog (gh or Docker missing) can open between these steps
+      // and hide the sidebar from role queries (flake 1320); the helper
+      // retries the expand until the entry shows.
+      await expandProjectUntilVisible(expand, entry, { timeout: 60_000, clickTimeout: 10_000 });
       await page.mouse.move(0, 0);
       await page.keyboard.press("Escape");
       await entry.click();

@@ -86,6 +86,7 @@ import {
 import { resolveRuntimeProfile } from "../../apps/desktop/electron/runtime-profile";
 import { outlivingProcessEnv } from "../../tests/private-tmpdir";
 import { devTestRestartArgs } from "./profile-restart-args";
+import { expandProjectUntilVisible } from "./sidebar-project";
 
 type Status = {
   status: string;
@@ -440,11 +441,7 @@ async function openApp(page: Page, status: Status, fixture: Project, environment
   });
   const entry = page.getByText(environmentName, { exact: true }).first();
   await expect(expand.or(entry)).toBeVisible({ timeout: 60_000 });
-  for (const label of ["Continue without Docker", "Continue without GitHub CLI"]) {
-    const button = page.getByRole("button", { name: label, exact: true });
-    if (await button.isVisible()) await button.click();
-  }
-  if (await expand.isVisible()) await expand.click();
+  await expandProjectUntilVisible(expand, entry, { timeout: 60_000 });
   await page.mouse.move(1100, 20);
   await entry.click({ timeout: 15_000 });
 }

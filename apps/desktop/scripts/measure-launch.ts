@@ -10,17 +10,20 @@
  *
  * `--mode cold` resets the profile (keeping its downloaded toolchains) before
  * every run, so each launch opens fresh storage; `warm` restarts it as it is.
+ * A profile with no storage yet (never started, or fully reset) is already
+ * fresh, so cold mode launches it without a reset, which would refuse it.
  * Arguments after `--` go to `dev:test`. The summary is printed and written to
  * `output/launch-timings/<label>-<mode>.json`. Use a disposable profile. Host seeding and agent credentials are disabled.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 import { parseAgentTestArguments } from "./dev/arguments.js";
 import { stopTrackedRuntimeProcesses } from "./dev/lifecycle.js";
-import type { RuntimeStatusManifest } from "../electron/runtime-profile.js";
+import { isRemovedProfileSkeleton } from "./dev/profile-io.js";
+import { resolveRuntimeProfile, type RuntimeStatusManifest } from "../electron/runtime-profile.js";
 import { installFatalRejectionGuard } from "@orkestrator/protocol/fatal-rejections";
 import {
   parseLaunchTiming,
@@ -72,6 +75,40 @@ export function benchmarkLauncherArgs(profile: string, forwarded: string[]): str
   return args;
 }
 
+/**
+ * Whether a profile folder holds anything a cold reset would have to clear.
+ *
+ * A profile that has never been started has no folder, and a full reset
+ * leaves only empty directories. Neither has storage to clear, and `dev:reset`
+ * refuses both because they carry no profile sentinel.
+ */
+export async function profileHasStorage(profileRoot: string): Promise<boolean> {
+  const root = await lstat(profileRoot).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (!root) return false;
+  return !(await isRemovedProfileSkeleton(profileRoot));
+}
+
+/** `dev:reset` arguments for a cold run: clear the profile, keep its toolchains. */
+export function coldResetArguments(profile: string): string[] {
+  return ["--profile", profile, "--keep-toolchains"];
+}
+
+/**
+ * The cold-mode reset before one run: `dev:reset --keep-toolchains` whenever
+ * the profile has storage, and nothing for a profile that has none yet.
+ */
+export async function resetForColdRun(options: {
+  run: number;
+  hasStorage(): Promise<boolean>;
+  reset(): { status: number | null };
+}): Promise<void> {
+  if (!(await options.hasStorage())) return;
+  if (options.reset().status !== 0) throw new Error(`dev:reset failed for run ${options.run}`);
+}
+
 type MeasurementStatus = {
   status: string;
   logDir?: string;
@@ -81,7 +118,7 @@ type MeasurementStatus = {
 
 export async function measureProfileLaunch<T extends MeasurementStatus>(options: {
   status(): T;
-  reset?(): void;
+  reset?(): void | Promise<void>;
   launch(): { pid: number; hasExited(): boolean; cancel(): void };
   stop(status: T): Promise<void>;
   timing(logDir: string): Promise<LaunchTiming | null>;
@@ -89,7 +126,7 @@ export async function measureProfileLaunch<T extends MeasurementStatus>(options:
   if (Object.values(options.status().live).some(Boolean)) {
     throw new Error("The benchmark profile already has live processes");
   }
-  options.reset?.();
+  await options.reset?.();
   const launcher = options.launch();
   const owns = (status: T) =>
     status.live.launcher && status.pids?.launcher === launcher.pid && !launcher.hasExited();
@@ -160,6 +197,11 @@ async function main(): Promise<void> {
 
   const profile = requestedProfile;
   const args = benchmarkLauncherArgs(profile, devTestArgs);
+  const { profileRoot } = resolveRuntimeProfile({
+    repositoryRoot: repoRoot,
+    requestedId: profile,
+    flavor: "agent-test",
+  });
   async function measureOnce(run: number, outputDir: string): Promise<LaunchTiming> {
     const launcherLog = path.join(outputDir, `${label}-${mode}-${run}-launcher.log`);
     let spawnError: Error | undefined;
@@ -168,14 +210,12 @@ async function main(): Promise<void> {
         status: () => profileStatus(profile),
         ...(mode === "cold"
           ? {
-              reset: () => {
-                const reset = runScript("dev-reset.ts", [
-                  "--profile",
-                  profile,
-                  "--keep-toolchains",
-                ]);
-                if (reset.status !== 0) throw new Error(`dev:reset failed for run ${run}`);
-              },
+              reset: () =>
+                resetForColdRun({
+                  run,
+                  hasStorage: () => profileHasStorage(profileRoot),
+                  reset: () => runScript("dev-reset.ts", coldResetArguments(profile)),
+                }),
             }
           : {}),
         launch() {

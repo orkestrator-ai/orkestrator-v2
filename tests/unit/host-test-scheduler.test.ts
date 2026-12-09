@@ -812,15 +812,25 @@ test("complete aggregate runs from different worktrees never overlap", async () 
   ];
   const secondRun = second.run(group("a"), hold("second:a"));
   const affectedRun = affected.run(group("a"), hold("affected:a"));
-  await Bun.sleep(300);
-  expect(started.sort()).toEqual(["affected:a", "first:a", "first:b"]);
-  finish();
-  await Promise.all([...firstRuns, affectedRun]);
-  expect(await secondRun).toMatchObject({ status: 0 });
-  expect(started).toContain("second:a");
-  first.close();
-  second.close();
-  affected.close();
+  let firstClosed = false;
+  try {
+    await Bun.sleep(300);
+    expect(started.sort()).toEqual(["affected:a", "first:a", "first:b"]);
+    finish();
+    await Promise.all([...firstRuns, affectedRun]);
+    expect(started).not.toContain("second:a");
+    first.close();
+    firstClosed = true;
+    expect(await secondRun).toMatchObject({ status: 0 });
+    expect(started).toContain("second:a");
+  } finally {
+    second.cancel();
+    finish();
+    await Promise.allSettled([...firstRuns, affectedRun, secondRun]);
+    if (!firstClosed) first.close();
+    second.close();
+    affected.close();
+  }
 });
 
 test("unconfigured nested aggregate commands report incomplete instead of deadlocking", async () => {

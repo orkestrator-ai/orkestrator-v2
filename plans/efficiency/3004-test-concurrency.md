@@ -45,7 +45,7 @@ host-wide lock, so this bounds how many changes a host can validate per hour.
 - [x] **V-7, split.** Classify root test files as DOM or node by what they import, not by a text heuristic: a file is node-only when it runs green without the DOM preload. Run the two sets as two root invocations, the node set with a node-only preload. Add a guard so a new file lands in the right set (a file that touches `document` without the DOM preload fails with a message naming the fix).
 - [x] **V-1, experiment.** On a host of 16 cores or more, run two complete aggregate runs from two worktrees at the same time with the host lock lifted for the experiment only. Record wall time for each, peak memory, load, every failure, and whether any failure is the UI-worker SIGTERM/SIGSEGV class that set the 8-worker cap. Repeat three times.
 - [x] **V-1, decision.** Take the figures to the maintainer (Decisions). Implement only what is chosen. Taken by the user on 2026-12-09: a second complete run may overlap, in the form recommended in Notes (see Decisions taken).
-- [x] **V-1, if chosen.** Enable the pressure gate and adaptive reservation so a second run is admitted when measured headroom allows, and otherwise queues as today. Done 2026-12-09 as decided: the pressure gate is a supported opt-in per host (`ORKESTRATOR_TEST_AGGREGATE_PRESSURE_GATE=1`), admitted only on hosts of 16 or more logical cores, with the CPU ceiling at 20 % and a second lock so a third run never joins; the mutex stays the default and the fallback. Adaptive reservation was not part of the decision and stays its own opt-in (`ORKESTRATOR_TEST_ADAPTIVE_RESERVATION=1`), unchanged.
+- [x] **V-1, if chosen.** Enable the pressure gate and adaptive reservation so a second run is admitted when measured headroom allows, and otherwise queues as today. Done 2026-12-09 as decided: the pressure gate is a supported opt-in per host (`ORKESTRATOR_TEST_AGGREGATE_PRESSURE_GATE=1`), admitted only on hosts of 16 or more logical cores, with the CPU ceiling at 20 % and a two-cohort limit so a third run never joins; the mutex stays the default and the fallback. Adaptive reservation was not part of the decision and stays its own opt-in (`ORKESTRATOR_TEST_ADAPTIVE_RESERVATION=1`), unchanged.
 - [x] Record any test that failed only under the experiment in [`docs/tests/flaky-tests/`](../../docs/tests/flaky-tests/0000-index.md), following the flaky-test procedure: rerun the owning file alone first, and treat it as a possible product race before a slow test.
 
 ## Tests
@@ -310,9 +310,10 @@ fails the root typecheck (`window.orkestrator` at line 198). They are left to
   - a CPU pressure ceiling (`some avg10`) of 20 % by default, the bottom of
     the 19–24 % the overlapped runs averaged, held for the 15 s settle
     window, with the existing memory checks;
-  - at most two complete runs: a run the gate would admit first checks that
-    no other run holds the overflow lock, and if one does it stays queued on
-    the primary lock instead of queueing behind the second run;
+  - at most two complete runs: the scheduler grants the second cohort's first
+    group only if there is room at the time of the pressure check. Cohorts
+    keep their places between groups, and waiting runs keep their original
+    queue tickets until granted;
   - the mutex stays the default and the fallback; the 8-worker aggregate
     ceiling is unchanged; a run that cannot start still ends INCOMPLETE with
     exit 75.
@@ -326,3 +327,4 @@ fails the root typecheck (`window.orkestrator` at line 198). They are left to
 - 2026-12-06: built the V-7 split, ran the baseline and the V-1 experiment on beelink2, recorded case 10123 and a file-level observation in case 9931; Decision 1 awaits the maintainer.
 - 2026-12-08: the complete-run lock now covers only contention-sensitive groups (the slow tier and the default-tier files listed in `CONTENTION_SENSITIVE_TESTS`, including `preview-websocket.test.ts` and `gateway-sse-gzip-routes.test.ts` from this experiment). Contention-tolerant groups of two runs overlap without it, up to twice the slot budget; see [Contention classes](../../docs/development/testing-guide.md#contention-classes). The pressure gate is unchanged and still governs only the sensitive groups.
 - 2026-12-09: Decision 1 taken by the user (a second run may overlap). Built the recommended form: the gate's 16-core floor, the at-most-two check before a run moves to the overflow lock, the opt-in documentation, and the admission tests in `tests/unit/test-admission-pressure-gate.test.ts`. Status set to done.
+- 2026-12-09: Review fixes moved the overlap decision into the scheduler transaction, retained each waiting group's queue ticket, and kept admitted cohorts registered between sensitive groups.

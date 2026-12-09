@@ -13,21 +13,14 @@ import type { CommandResult, TestGroup } from "./test-all";
 
 /**
  * Host resource held by every contention-sensitive group of a complete
- * aggregate run. Groups of one run share it (same admission cohort); another
- * worktree's sensitive groups wait until none of them is running. Overlapping
+ * aggregate run. Groups of one run share their cohort's claim, and the
+ * default mutex makes other runs wait until that cohort closes. Overlapping
  * full suites made each slower than running them back to back and pushed
  * subprocess tests into timeouts. Contention-tolerant groups (`test-tiers.ts`)
  * never take it: they are admitted at once, without waiting for free CPU
  * slots, and a busy host only makes them slower.
  */
 export const AGGREGATE_SUITE_RESOURCE = "host:aggregate-test-suite";
-
-/**
- * Second lock for the opt-in pressure gate. A complete run that the gate admits
- * alongside the holder of {@link AGGREGATE_SUITE_RESOURCE} holds this one
- * instead, so at most two complete runs overlap: overflow runs still exclude
- * each other, exactly as primary runs do.
- */
 export const AGGREGATE_SUITE_OVERFLOW_RESOURCE = "host:aggregate-test-suite-overflow";
 
 /**
@@ -152,7 +145,7 @@ export function createTestAdmission(
   log: (line: string) => void,
   options: {
     clock?: () => number;
-    /** Hold {@link AGGREGATE_SUITE_RESOURCE} so complete runs never overlap. */
+    /** Use the complete-run mutex and its opt-in pressure gate. */
     exclusiveSuite?: boolean;
     /** Wall clock for queue waits and group deadlines; `Date.now` by default. */
     now?: () => number;
@@ -205,11 +198,10 @@ export function createTestAdmission(
   });
   const capacity = scheduler.capacity();
   const owner = scheduler.owner(root);
+  // Claim both labels so older worktrees sharing this scheduler obey the
+  // mutex even if they still use separate primary and overflow tickets.
   const suiteResources = options.exclusiveSuite
-    ? scheduler.resources(owner, [AGGREGATE_SUITE_RESOURCE])
-    : [];
-  const overflowResources = options.exclusiveSuite
-    ? scheduler.resources(owner, [AGGREGATE_SUITE_OVERFLOW_RESOURCE])
+    ? scheduler.resources(owner, [AGGREGATE_SUITE_RESOURCE, AGGREGATE_SUITE_OVERFLOW_RESOURCE])
     : [];
   // Opt-in pressure gate: off unless explicitly enabled, and only on a host
   // large enough for two complete runs. Without a complete-run lock there is
@@ -240,17 +232,14 @@ export function createTestAdmission(
     DEFAULT_AGGREGATE_PRESSURE_MIN_MEMORY_PERCENT,
   );
   const readPressure = options.readPressure ?? (() => readHostPressure());
-  // Run-level state shared by every group of this run: once one group's wait
-  // is excused, all of them move to the overflow lock together.
-  let overflow = false,
-    calmSince: number | undefined,
+  // Pressure sampling is shared by every waiting group of this run.
+  let calmSince: number | undefined,
     lastGateCheck = Number.NEGATIVE_INFINITY,
-    lastOverflowProbe = Number.NEGATIVE_INFINITY,
     thirdRunLogged = false;
   const gateOpens = () => {
     const at = now();
     // PSI averages move over seconds; polling it per group per 100 ms is noise.
-    if (at - lastGateCheck < pressureCheckMs) return overflow;
+    if (at - lastGateCheck < pressureCheckMs) return false;
     lastGateCheck = at;
     let pressure: HostPressure | undefined;
     try {
@@ -399,34 +388,28 @@ export function createTestAdmission(
             minWorkers = Math.max(1, Math.ceil(workers / 4));
           }
         }
-        let ticketOverflow = overflow;
         // Memory is not elastic: the group still starts every planned Bun
         // worker however few CPU slots it learned it needs, so its memory
         // estimate stays that of the plan.
         const memoryMiB = group.exclusive
           ? capacity.memoryMiB
           : Math.min(capacity.memoryMiB, planned * 1024);
-        const submit = (onOverflow = ticketOverflow) =>
-          scheduler.enqueue({
-            owner,
-            cohort,
-            workers,
-            ...(minWorkers !== undefined ? { minWorkers } : {}),
-            memoryMiB,
-            resources: group.exclusive
-              ? ["*"]
-              : [
-                  "worktree:" +
-                    owner +
-                    ":" +
-                    group.name.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 70),
-                  ...(group.workspaceBuild ? [`worktree:${owner}:workspace-build`] : []),
-                  ...resources,
-                  ...(tolerant ? [] : onOverflow ? overflowResources : suiteResources),
-                ],
-            ...(tolerant ? { tolerant: true } : {}),
-          });
-        id = submit();
+        id = scheduler.enqueue({
+          owner,
+          cohort,
+          workers,
+          ...(minWorkers !== undefined ? { minWorkers } : {}),
+          memoryMiB,
+          resources: group.exclusive
+            ? ["*"]
+            : [
+                "worktree:" + owner + ":" + group.name.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 70),
+                ...(group.workspaceBuild ? [`worktree:${owner}:workspace-build`] : []),
+                ...resources,
+                ...(tolerant ? [] : suiteResources),
+              ],
+          ...(tolerant ? { tolerant: true } : {}),
+        });
         advanceClock();
         jobs.set(id, { state: "queued" });
         log(
@@ -488,55 +471,22 @@ export function createTestAdmission(
             gateEnabled &&
             !group.exclusive &&
             !tolerant &&
-            suiteResources.length > 0 &&
-            !ticketOverflow &&
-            now() - lastOverflowProbe >= pressureCheckMs &&
-            (overflow ||
-              (status.blockedOn.length > 0 &&
-                status.blockedOn.every((resource) => suiteResources.includes(resource)) &&
-                gateOpens()))
+            status.blockedOn.length > 0 &&
+            status.blockedOn.every((resource) => suiteResources.includes(resource)) &&
+            gateOpens()
           ) {
-            lastOverflowProbe = now();
-            // Ask for the overflow lock while keeping this group's place on the
-            // primary one. If another run already holds the overflow lock, two
-            // complete runs are active: a third never joins, and this group
-            // keeps waiting for the primary lock exactly as without the gate.
-            const candidate = submit(true);
-            let second: ReturnType<typeof scheduler.poll>;
-            try {
-              second = scheduler.poll(candidate);
-            } catch (error) {
-              scheduler.release(candidate);
-              throw error;
-            }
-            if (
-              second.state === "queued" &&
-              second.blockedOn.some((resource) => overflowResources.includes(resource))
-            ) {
-              scheduler.release(candidate);
-              if (!thirdRunLogged) {
-                thirdRunLogged = true;
-                log(
-                  `QUEUED ${group.name}: two complete runs already hold the host; the ${AGGREGATE_PRESSURE_GATE_ENV} gate admits at most two`,
-                );
-              }
-            } else {
-              if (!overflow) {
-                overflow = true;
-                log(
-                  `ADMITTING ${group.name} alongside another complete run: CPU pressure stayed below ${gateMaxCpu}% on ${logicalCores} logical cores (opt-in ${AGGREGATE_PRESSURE_GATE_ENV})`,
-                );
-              }
-              // Same group, same queue time, now holding the overflow lock.
-              const stale = id;
-              ticketOverflow = true;
-              id = candidate;
-              scheduler.release(stale);
-              settle(stale);
-              advanceClock();
-              jobs.set(id, { state: "queued" });
-              lastReason = undefined;
+            const overlap = scheduler.tryAggregateOverlap(id);
+            if (overlap === "running") {
+              log(
+                `ADMITTING ${group.name} alongside another complete run: CPU pressure stayed below ${gateMaxCpu}% on ${logicalCores} logical cores (opt-in ${AGGREGATE_PRESSURE_GATE_ENV})`,
+              );
               continue;
+            }
+            if (overlap === "full" && !thirdRunLogged) {
+              thirdRunLogged = true;
+              log(
+                `QUEUED ${group.name}: two complete runs already hold the host; the ${AGGREGATE_PRESSURE_GATE_ENV} gate admits at most two`,
+              );
             }
           }
           await new Promise((resolve) => setTimeout(resolve, queuePollMs));
@@ -638,6 +588,7 @@ export function createTestAdmission(
       clearInterval(heartbeat);
       try {
         try {
+          if (suiteResources.length) scheduler.releaseAggregateCohort(cohort);
           publish(true);
         } catch {
           incomplete = true;

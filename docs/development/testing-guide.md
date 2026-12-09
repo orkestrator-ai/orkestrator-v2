@@ -2169,11 +2169,11 @@ worktree's complete run is admitted alongside it only when all of these hold:
 - The run is waiting on the other run's complete-run lock alone. A wait on an
   inherited host resource, a whole-host (`*`) reservation, or the lock
   together with anything else stays queued without reading pressure.
-- Fewer than two complete runs hold the host. A run admitted by the gate holds
-  a second lock (`host:aggregate-test-suite-overflow`) instead of the first,
-  so at most two overlap. A third run sees that lock held, prints
-  `two complete runs already hold the host`, and stays queued on the first
-  lock; it can take the second lock once the run holding it finishes.
+- Fewer than two aggregate cohorts hold the host. Each admitted cohort keeps
+  its place until the runner closes, including between sensitive groups. A
+  third run prints `two complete runs already hold the host` when its pressure
+  check passes and both places are taken. It keeps its original queue ticket
+  and can try again when either cohort finishes.
 - On Linux, `/proc/pressure/cpu` `some avg10` has stayed below
   `ORKESTRATOR_TEST_AGGREGATE_PRESSURE_MAX_PERCENT` (default 20, the bottom of
   the 19–24 % two overlapped runs averaged, so a host already carrying two
@@ -2185,9 +2185,12 @@ worktree's complete run is admitted alongside it only when all of these hold:
   `ORKESTRATOR_TEST_AGGREGATE_PRESSURE_MIN_MEMORY_AVAILABLE_PERCENT` (default
   25) of `MemTotal`.
 
-An admitted run logs `ADMITTING <group> alongside another complete run`.
-Host slots and the memory budget still apply to every group, and the
-8-worker aggregate ceiling is unchanged. The gate fails closed: if
+An admitted run logs `ADMITTING <group> alongside another complete run` once
+the scheduler grants the group's reservation. A contender waiting for slots,
+memory or its fair turn keeps its original ticket and needs a fresh pressure
+sample to join an active cohort. Host slots and the memory budget still apply
+to every group, and the 8-worker aggregate ceiling stays in effect. The gate
+fails closed: if
 `/proc/pressure` or `/proc/meminfo` is missing, unreadable or malformed (not
 Linux, a kernel without PSI, a container that hides it), the run queues
 exactly as without the variable. A run the gate does not admit queues as
@@ -2197,10 +2200,12 @@ only decides admission; it signals nothing, and each run signals only the
 processes it spawned.
 
 Known limits: the pressure signal is host-wide, so a busy unrelated workload
-also keeps the gate shut; a run that has already moved to the second lock
-does not move back to the first when that frees first; and three repeats
-without a crash are limited evidence against the intermittent UI-worker crash
-that set the 8-worker ceiling. Two load-only flakes seen in the overlapped
+also keeps the gate shut. Pressure is checked when a new cohort joins. A
+cohort already admitted can run later groups within the scheduler budget.
+Older checkouts sharing the scheduler defer to the aggregate mutex while
+an updated runner holds a cohort place. Three repeats without a crash are
+limited evidence against the intermittent UI-worker crash that set the
+8-worker ceiling. Two load-only flakes seen in the overlapped
 runs (case
 [10123](../tests/flaky-tests/previews-annotations-and-gateway/10123-preview-websocket-overlapped-aggregate-runs.md)
 and a gateway SSE failure recorded in case

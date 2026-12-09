@@ -261,9 +261,61 @@ export function createHostTestScheduler(
       ),
     );
   };
-  const conflicts = (candidate: Job, job: Job) =>
-    (!candidate.cohort || job.cohort !== candidate.cohort || job.owner !== candidate.owner) &&
-    conflictsOn(job.resources, candidate.resources, job.owner, candidate.owner).length > 0;
+  const sameCohort = (left: Job, right: Job) =>
+    left.cohort !== null && left.cohort === right.cohort && left.owner === right.owner;
+  const hostResource = (name: string) =>
+    "resource:" + createHash("sha256").update(name).digest("hex");
+  const aggregateResource = hostResource("aggregate-test-suite");
+  const overflowResource = hostResource("aggregate-test-suite-overflow");
+  const hasResource = (job: Job, resource: string) =>
+    job.resources.includes(JSON.stringify(resource));
+  const aggregateJob = (job: Job) =>
+    hasResource(job, aggregateResource) || hasResource(job, overflowResource);
+  // A zero-slot running row holds the cohort's place across gaps between
+  // groups. It uses the existing owner lifetime and reaping rules.
+  const cohortClaim = (job: Job) => job.workers === 0;
+  const blockersOn = (candidate: Job, job: Job, allowOverlap: boolean): string[] => {
+    if (sameCohort(candidate, job)) return [];
+    const aggregateConflict = aggregateJob(candidate) && aggregateJob(job);
+    const resources = cohortClaim(job)
+      ? []
+      : conflictsOn(candidate.resources, job.resources, candidate.owner, job.owner);
+    if (!aggregateConflict) return resources;
+    const otherResources = resources.filter(
+      (resource) => resource !== aggregateResource && resource !== overflowResource,
+    );
+    return allowOverlap ? otherResources : [aggregateResource, ...otherResources];
+  };
+  const hasClaim = (job: Job, running: Job[]) =>
+    running.some((other) => cohortClaim(other) && sameCohort(job, other));
+  const otherAggregateCohorts = (job: Job, running: Job[]) =>
+    new Set(
+      running
+        .filter((other) => aggregateJob(other) && !sameCohort(job, other))
+        .map((other) => (other.cohort ? `${other.owner}:${other.cohort}` : other.id)),
+    ).size;
+  const claimCohort = (job: Job, running: Job[]) => {
+    // Legacy tickets have only one label and do not own a run-wide claim.
+    if (
+      !job.cohort ||
+      !hasResource(job, aggregateResource) ||
+      !hasResource(job, overflowResource) ||
+      hasClaim(job, running)
+    )
+      return;
+    db.query(
+      "INSERT INTO jobs (id,owner,pid,pidBorn,workers,memory,resources,state,queued,admitted,cohort) VALUES (?,?,?,?,0,0,?,'running',?,?,?)",
+    ).run(
+      randomUUID(),
+      job.owner,
+      job.pid,
+      job.pidBorn,
+      JSON.stringify([aggregateResource, overflowResource]),
+      job.queued,
+      Date.now(),
+      job.cohort,
+    );
+  };
   // Smallest reservation a job may start with. CPU slots are elastic: a job
   // starts with whatever is free above this floor. Memory and exclusive
   // resources are not elastic and must fit whole.
@@ -281,13 +333,14 @@ export function createHostTestScheduler(
   // until the host has room; bypasses bound how long tolerant work can
   // overtake them.
   const TOLERANT_OVERSUBSCRIPTION = 2;
-  const admit = () => {
+  const admit = (overlapId?: string) => {
     reap();
+    let grantedOverlap = false;
     while (true) {
       const all = jobs(),
         running = all.filter((job) => job.state !== "queued");
       const pending = all.filter((job) => job.state === "queued");
-      if (!pending.length) return;
+      if (!pending.length) return grantedOverlap;
       const served = new Map(
         db
           .query<{ id: string; served: number }, []>("SELECT * FROM owners")
@@ -301,7 +354,7 @@ export function createHostTestScheduler(
       const budget = limits();
       const usedWorkers = running.reduce((sum, job) => sum + job.workers, 0);
       const freeMemory = budget.memory - running.reduce((sum, job) => sum + job.memory, 0);
-      const sensitiveRunning = running.some((job) => !job.tolerant);
+      const sensitiveRunning = running.some((job) => !job.tolerant && !cohortClaim(job));
       // Slots a job may still take: the budget for a sensitive job, or for a
       // tolerant one while a sensitive job runs; otherwise the tolerant ceiling.
       const freeWorkersFor = (job: Job) =>
@@ -309,8 +362,13 @@ export function createHostTestScheduler(
           ? budget.workers * TOLERANT_OVERSUBSCRIPTION
           : budget.workers) - usedWorkers;
       const starved = (job: Job) => freeWorkersFor(job) < floor(job) || freeMemory < job.memory;
-      const grant = (candidate: Job) =>
-        starved(candidate) || running.some((job) => conflicts(candidate, job))
+      const allowsOverlap = (job: Job) =>
+        aggregateJob(job) &&
+        (hasClaim(job, running) ||
+          (job.id === overlapId && otherAggregateCohorts(job, running) === 1));
+      const grant = (candidate: Job, allowOverlap: boolean) =>
+        starved(candidate) ||
+        running.some((job) => blockersOn(candidate, job, allowOverlap).length > 0)
           ? 0
           : Math.min(candidate.workers, freeWorkersFor(candidate));
       // Later jobs backfill around blocked ones. Overtaking only counts against
@@ -322,8 +380,16 @@ export function createHostTestScheduler(
         granted = 0,
         charged: Job[] = [];
       for (const candidate of pending) {
-        const size = grant(candidate);
-        const competing = skipped.filter((job) => starved(job) || conflicts(candidate, job));
+        const allowOverlap = allowsOverlap(candidate);
+        const size = grant(candidate, allowOverlap);
+        const continuing = hasClaim(candidate, running);
+        const competing = skipped.filter(
+          (job) =>
+            // A waiter blocked by this cohort cannot reserve capacity that
+            // the cohort needs to finish and release its claim.
+            !(continuing && aggregateJob(job) && !hasClaim(job, running)) &&
+            (starved(job) || blockersOn(candidate, job, allowOverlap).length > 0),
+        );
         if (size && competing.every((job) => job.bypasses < MAX_BYPASSES)) {
           next = candidate;
           granted = size;
@@ -332,7 +398,9 @@ export function createHostTestScheduler(
         }
         skipped.push(candidate);
       }
-      if (!next) return;
+      if (!next) return grantedOverlap;
+      if (next.id === overlapId && allowsOverlap(next)) grantedOverlap = true;
+      claimCohort(next, running);
       for (const job of charged)
         db.query("UPDATE jobs SET bypasses=bypasses+1 WHERE id=?").run(job.id);
       db.query("UPDATE jobs SET state='running', admitted=?, workers=? WHERE id=?").run(
@@ -434,12 +502,20 @@ export function createHostTestScheduler(
         if (!job)
           throw new Error("Validation reservation is unavailable; execution will not be repeated");
         const running = jobs().filter((candidate) => candidate.state !== "queued");
+        // An older scheduler sharing this database may have granted the job
+        // without creating the new cohort's run-wide claim.
+        if (job.state === "running") claimCohort(job, running);
         const budget = limits();
         const usedWorkers = running.reduce((sum, candidate) => sum + candidate.workers, 0);
         const usedMemory = running.reduce((sum, candidate) => sum + candidate.memory, 0);
-        const blockers = running.filter((candidate) => conflicts(job, candidate));
+        const continuing = hasClaim(job, running);
+        const blockers = running.filter(
+          (candidate) => blockersOn(job, candidate, continuing).length > 0,
+        );
         const blocker = blockers[0];
-        const sensitiveRunning = running.some((candidate) => !candidate.tolerant);
+        const sensitiveRunning = running.some(
+          (candidate) => !candidate.tolerant && !cohortClaim(candidate),
+        );
         const ceiling =
           job.tolerant && !sensitiveRunning
             ? budget.workers * TOLERANT_OVERSUBSCRIPTION
@@ -475,13 +551,37 @@ export function createHostTestScheduler(
             job.state === "queued"
               ? [
                   ...new Set(
-                    blockers.flatMap((candidate) =>
-                      conflictsOn(job.resources, candidate.resources, job.owner, candidate.owner),
-                    ),
+                    blockers.flatMap((candidate) => blockersOn(job, candidate, continuing)),
                   ),
                 ]
               : [],
         };
+      });
+    },
+    /**
+     * A fresh pressure sample authorizes only this transaction. If capacity
+     * or fairness prevents a grant, the original ticket stays queued.
+     */
+    tryAggregateOverlap(id: string) {
+      return transaction(() => {
+        reap();
+        const all = jobs();
+        const job = all.find((candidate) => candidate.id === id && candidate.pid === process.pid);
+        if (!job || job.state !== "queued" || !aggregateJob(job)) return "unchanged";
+        const running = all.filter((candidate) => candidate.state !== "queued");
+        const peers = otherAggregateCohorts(job, running);
+        if (peers >= 2) return "full";
+        if (peers !== 1 || hasClaim(job, running)) return "unchanged";
+        return admit(id) ? "running" : "unchanged";
+      });
+    },
+    releaseAggregateCohort(cohort: string) {
+      transaction(() => {
+        db.query("DELETE FROM jobs WHERE pid=? AND cohort=? AND workers=0").run(
+          process.pid,
+          cohort,
+        );
+        admit();
       });
     },
     /**
@@ -528,8 +628,10 @@ export function createHostTestScheduler(
         const job = all.find((job) => job.id === id && job.pid === process.pid);
         if (!job) return false;
         if (job.state !== "queued") return job.state === "running";
-        if (all.some((candidate) => candidate.state !== "queued" && conflicts(job, candidate)))
+        const running = all.filter((candidate) => candidate.state !== "queued");
+        if (running.some((candidate) => blockersOn(job, candidate, hasClaim(job, running)).length))
           return false;
+        claimCohort(job, running);
         db.query("UPDATE jobs SET state='running', admitted=? WHERE id=?").run(Date.now(), id);
         const served = db
           .query<{ served: number | null }, []>("SELECT MAX(served) AS served FROM owners")

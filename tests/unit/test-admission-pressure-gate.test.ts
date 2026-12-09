@@ -22,13 +22,14 @@ import {
 // directory with injected hardware and an injected pressure reader: no test
 // reads this host's /proc, its core count or the real scheduler.
 
-const cleanups: Array<() => void> = [];
-afterEach(() => {
-  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+const cleanups: Array<() => void | Promise<void>> = [];
+afterEach(async () => {
+  while (cleanups.length) await cleanups.pop()!();
 });
 
 const SCOPE = "test-scope";
 /** Host-scoped lock names do not depend on the owner they are resolved for. */
+const SUITE_LOCKS = [AGGREGATE_SUITE_RESOURCE, AGGREGATE_SUITE_OVERFLOW_RESOURCE];
 const SCOPE_OWNER = "c".repeat(64);
 /** A host large enough for the gate: exactly its core floor. */
 const LARGE_HOST = { cores: AGGREGATE_PRESSURE_GATE_MIN_CORES, memoryMiB: 32768 };
@@ -52,12 +53,14 @@ const until = async (condition: () => boolean, timeoutMs = 4000) => {
   while (!condition() && Date.now() < deadline) await Bun.sleep(10);
   return condition();
 };
-const queuedJobs = (directory: string) => {
+const queuedJobs = (directory: string, includeClaims = false) => {
   const db = new Database(path.join(directory, "queue.sqlite"), { readonly: true });
   try {
     return db
-      .query<{ resources: string; state: string }, []>(
-        "SELECT resources, state FROM jobs ORDER BY sequence",
+      .query<{ id: string; resources: string; state: string }, []>(
+        includeClaims
+          ? "SELECT id, resources, state FROM jobs ORDER BY sequence"
+          : "SELECT id, resources, state FROM jobs WHERE workers > 0 ORDER BY sequence",
       )
       .all();
   } finally {
@@ -99,24 +102,32 @@ describe("opt-in aggregate pressure gate", () => {
 
   function setup(workers = 8, hardware: { cores: number; memoryMiB: number } = LARGE_HOST) {
     const directory = schedulerDirectory(workers, 16384);
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const runs: Array<{ close: () => void; cancel: () => void }> = [];
+    const runs: Array<ReturnType<typeof createTestAdmission>> = [];
+    const pending: Array<Promise<unknown>> = [];
+    const holds: Array<() => void> = [];
+    const finish = async () => {
+      for (const run of runs) run.cancel();
+      for (const release of holds.splice(0)) release();
+      await Promise.allSettled(pending.splice(0));
+      for (const run of runs.splice(0)) run.close();
+    };
     const start = (
       env: NodeJS.ProcessEnv,
       readPressure?: () => HostPressure | undefined,
       lines: string[] = [],
       now?: () => number,
-      hold: Promise<void> = gate,
+      options: { workers?: number; hardware?: typeof LARGE_HOST } = {},
     ) => {
+      const root = mkdtempSync(path.join(directory, "worktree-"));
       const admission = createTestAdmission(
-        worktreeRoot(),
-        { ORKESTRATOR_TEST_SCHEDULER_DIR: directory, ...env },
+        root,
+        {
+          ORKESTRATOR_TEST_SCHEDULER_DIR: directory,
+          ORKESTRATOR_TEST_HOST_WORKERS: String(workers),
+          ORKESTRATOR_TEST_HOST_MEMORY_MIB: "16384",
+          ...env,
+        },
         (line) => lines.push(line),
-        // Poll and re-read pressure quickly: these tests wait for the gate to
-        // have been weighed several times, not for real PSI averages to move.
         {
           exclusiveSuite: true,
           readPressure,
@@ -124,32 +135,38 @@ describe("opt-in aggregate pressure gate", () => {
           now,
           queuePollMs: 5,
           pressureCheckMs: 10,
-          hardware,
+          hardware: options.hardware ?? hardware,
         },
       );
       runs.push(admission);
-      let started = false;
-      const finished = admission.run(
-        { name: "suite", command: "unused", args: [], workers: 1 },
-        async () => {
+      const runGroup = (name: string, workers: number) => {
+        const { promise: hold, resolve: release } = Promise.withResolvers<void>();
+        holds.push(release);
+        let started = false;
+        const finished = admission.run({ name, command: "unused", args: [], workers }, async () => {
           started = true;
           await hold;
           return { status: 0 };
-        },
-      );
-      return { admission, finished, started: () => started, lines };
+        });
+        pending.push(finished);
+        return { finished, started: () => started, release };
+      };
+      const first = runGroup("suite", options.workers ?? 1);
+      const close = async () => {
+        first.release();
+        await first.finished;
+        admission.close();
+        runs.splice(runs.indexOf(admission), 1);
+      };
+      return { admission, ...first, lines, runGroup, close };
     };
-    const finish = async (...pending: Array<Promise<unknown>>) => {
-      release();
-      await Promise.all(pending);
-      for (const run of runs) run.close();
-    };
-    return { directory, start, finish, release };
+    cleanups.push(finish);
+    return { directory, start, finish };
   }
   const enabled = { [AGGREGATE_PRESSURE_GATE_ENV]: "1", [AGGREGATE_PRESSURE_SETTLE_ENV]: "0" };
 
   test("default: a second complete run waits however calm the host is", async () => {
-    const { directory, start, finish } = setup();
+    const { directory, start } = setup();
     const probe = watched(() => calm);
     const first = start({});
     expect(await until(first.started)).toBe(true);
@@ -165,11 +182,10 @@ describe("opt-in aggregate pressure gate", () => {
     expect(queuedJobs(directory).filter((job) => job.state === "queued")).toHaveLength(2);
     second.admission.cancel();
     wrongValue.admission.cancel();
-    await finish(first.finished, second.finished, wrongValue.finished);
   });
 
   test("a calm host admits a second complete run beside the first", async () => {
-    const { directory, start, finish } = setup();
+    const { directory, start } = setup();
     const first = start({});
     expect(await until(first.started)).toBe(true);
     const lines: string[] = [];
@@ -178,24 +194,19 @@ describe("opt-in aggregate pressure gate", () => {
     expect(
       lines.some((line) => line.startsWith("ADMITTING suite alongside another complete run")),
     ).toBe(true);
-    // The two runs hold different complete-run locks, and both are running.
+    // Each running group has a cohort claim in addition to its worker reservation.
     const held = queuedJobs(directory);
     expect(held.map((job) => job.state)).toEqual(["running", "running"]);
-    expect(new Set(held.map((job) => job.resources)).size).toBe(2);
-    await finish(first.finished, second.finished);
+    expect(queuedJobs(directory, true)).toHaveLength(4);
   });
 
-  test("with two complete runs active a third never joins, and it waits on the primary lock", async () => {
-    const { directory, start, finish } = setup();
-    let releaseSecond!: () => void;
-    const secondHold = new Promise<void>((resolve) => {
-      releaseSecond = resolve;
-    });
+  test("with two complete runs active a third keeps its original queue ticket", async () => {
+    const { directory, start } = setup();
     const first = start({});
     expect(await until(first.started)).toBe(true);
-    const second = start(enabled, () => calm, [], undefined, secondHold);
+    const second = start(enabled, () => calm);
     expect(await until(second.started)).toBe(true);
-    // The host stays calm throughout: only the overflow lock keeps the third out.
+    // The host stays calm throughout: the cohort limit keeps the third out.
     const probe = watched(() => calm);
     const third = start(enabled, probe.read);
     expect(
@@ -206,8 +217,7 @@ describe("opt-in aggregate pressure gate", () => {
     expect(await judged(probe)).toBe(true);
     expect(third.started()).toBe(false);
     expect(third.lines.some((line) => line.startsWith("ADMITTING"))).toBe(false);
-    // Its one ticket is still queued on the primary complete-run lock: it has
-    // not moved behind the second run, and holds no probe ticket.
+    // Its one ticket remains in the normal aggregate queue.
     const queued = queuedJobs(directory).filter((job) => job.state === "queued");
     expect(queued).toHaveLength(1);
     const owner = createHostTestScheduler({
@@ -218,25 +228,20 @@ describe("opt-in aggregate pressure gate", () => {
     });
     try {
       const resources = JSON.parse(queued[0]!.resources) as string[];
-      const suiteLock = resources.filter((resource) => !resource.startsWith("worktree:"));
-      expect(suiteLock).toEqual(owner.resources(SCOPE_OWNER, [AGGREGATE_SUITE_RESOURCE]));
-      expect(suiteLock).not.toEqual(
-        owner.resources(SCOPE_OWNER, [AGGREGATE_SUITE_OVERFLOW_RESOURCE]),
-      );
+      const suiteLock = resources.filter((resource) => resource.startsWith("resource:"));
+      expect(suiteLock).toEqual(owner.resources(SCOPE_OWNER, SUITE_LOCKS));
     } finally {
       owner.close();
     }
     // Once the second run ends, two runs are active again only if the third
     // takes its place: it does, beside the first.
-    releaseSecond();
-    await second.finished;
+    await second.close();
     expect(await until(third.started)).toBe(true);
     expect(third.lines.some((line) => line.startsWith("ADMITTING suite"))).toBe(true);
-    await finish(first.finished, third.finished);
   });
 
   test("pressure above the threshold keeps the mutex until it clears", async () => {
-    const { start, finish } = setup();
+    const { start } = setup();
     const first = start({});
     expect(await until(first.started)).toBe(true);
     let sample: HostPressure = { ...calm, cpuSomeAvg10: 35 };
@@ -246,11 +251,132 @@ describe("opt-in aggregate pressure gate", () => {
     expect(second.started()).toBe(false);
     sample = { ...calm, cpuSomeAvg10: 19.9 };
     expect(await until(second.started)).toBe(true);
-    await finish(first.finished, second.finished);
+  });
+
+  test("after the first run closes, the remaining cohort still gates newcomers", async () => {
+    const { start } = setup();
+    const first = start({});
+    const second = start(enabled, () => calm);
+    expect(await until(second.started)).toBe(true);
+    await first.close();
+
+    const hot = watched(() => ({ ...calm, cpuSomeAvg10: 35 }));
+    const unread = watched(() => calm);
+    const offClock = countedClock();
+    const smallClock = countedClock();
+    const off = start({}, unread.read, [], offClock.read);
+    const small = start(enabled, unread.read, [], smallClock.read, {
+      hardware: { ...LARGE_HOST, cores: 15 },
+    });
+    const gated = start(enabled, hot.read);
+    expect(await offClock.passes()).toBe(true);
+    expect(await smallClock.passes()).toBe(true);
+    expect(await judged(hot)).toBe(true);
+    expect(unread.reads()).toBe(0);
+    expect([off, small, gated].map((run) => run.started())).toEqual([false, false, false]);
+
+    // A fresh calm sample can admit a new second cohort regardless of which
+    // run finished first. The two earlier ineligible tickets stay queued.
+    const replacement = start(enabled, () => calm);
+    expect(await until(replacement.started)).toBe(true);
+    expect(replacement.lines.some((line) => line.startsWith("ADMITTING"))).toBe(true);
+    expect([off, small, gated].map((run) => run.started())).toEqual([false, false, false]);
+    await replacement.close();
+    await second.close();
+    expect(await until(() => [off, small, gated].some((run) => run.started()))).toBe(true);
+  });
+
+  test.each([
+    ["hot", { ...calm, cpuSomeAvg10: 35 }],
+    ["unreadable", undefined],
+  ] as const)(
+    "capacity freeing after a calm probe still requires a fresh sample (%s)",
+    async (_label, nextPressure) => {
+      const { directory, start } = setup();
+      const first = start({}, undefined, [], undefined, { workers: 6 });
+      const extra = first.runGroup("extra", 1);
+      expect(extra.started()).toBe(true);
+      let sample: HostPressure | undefined = calm;
+      const probe = watched(() => sample);
+      const second = start(enabled, probe.read, [], undefined, { workers: 2 });
+      const third = start(enabled, probe.read, [], undefined, { workers: 2 });
+      expect(await judged(probe)).toBe(true);
+      const tickets = queuedJobs(directory).filter((job) => job.state === "queued");
+      expect(tickets).toHaveLength(2);
+
+      sample = nextPressure;
+      extra.release();
+      expect(await extra.finished).toMatchObject({ status: 0 });
+      expect(await judged(probe)).toBe(true);
+      expect(queuedJobs(directory).filter((job) => job.state === "queued")).toEqual(tickets);
+      for (const contender of [second, third]) {
+        expect(contender.started()).toBe(false);
+        expect(contender.lines.some((line) => line.startsWith("ADMITTING"))).toBe(false);
+      }
+      sample = calm;
+      expect(await until(() => second.started() || third.started())).toBe(true);
+      expect([second, third].filter((run) => run.started())).toHaveLength(1);
+    },
+  );
+
+  test("an admitted cohort keeps its place while later groups queue and between groups", async () => {
+    const { directory, start } = setup();
+    const first = start({});
+    const hot = { ...calm, cpuSomeAvg10: 35 };
+    let sample = hot;
+    const secondProbe = watched(() => sample);
+    const second = start(enabled, secondProbe.read, [], undefined, { workers: 7 });
+    const later = second.runGroup("later", 7);
+    expect(await judged(secondProbe)).toBe(true);
+    expect([second.started(), later.started()]).toEqual([false, false]);
+    sample = calm;
+    expect(await until(() => second.started() || later.started())).toBe(true);
+    const [active, queued] = second.started() ? [second, later] : [later, second];
+
+    const probe = watched(() => calm);
+    const third = start(enabled, probe.read);
+    expect(await judged(probe)).toBe(true);
+    expect(queued.started()).toBe(false);
+    expect(third.started()).toBe(false);
+
+    sample = hot;
+    active.release();
+    await active.finished;
+    expect(await until(queued.started)).toBe(true);
+    expect(second.lines.filter((line) => line.startsWith("ADMITTING"))).toHaveLength(1);
+    queued.release();
+    await queued.finished;
+    expect(await judged(probe)).toBe(true);
+    expect(queuedJobs(directory).map((job) => job.state)).toEqual(["running", "queued"]);
+    expect(third.lines.some((line) => line.startsWith("ADMITTING"))).toBe(false);
+
+    await second.close();
+    expect(await until(third.started)).toBe(true);
+    expect(first.started()).toBe(true);
+  });
+
+  test("fixture teardown settles held and queued groups after an early failure", async () => {
+    const { directory, start, finish } = setup();
+    const first = start({});
+    const second = start({});
+    expect(first.started()).toBe(true);
+    expect(second.started()).toBe(false);
+    const failure = new Error("simulated assertion failure");
+    const scenario = async () => {
+      try {
+        throw failure;
+      } finally {
+        await finish();
+      }
+    };
+    await expect(scenario()).rejects.toBe(failure);
+    expect(await first.finished).toMatchObject({ status: 0 });
+    expect(await second.finished).toMatchObject({ status: 75 });
+    expect(queuedJobs(directory, true)).toEqual([]);
   });
 
   test("the threshold is tunable", async () => {
-    const { start, finish } = setup();
+    const { start } = setup();
     const first = start({});
     expect(await until(first.started)).toBe(true);
     const probe = watched(() => calm);
@@ -258,11 +384,10 @@ describe("opt-in aggregate pressure gate", () => {
     expect(await judged(probe)).toBe(true);
     expect(second.started()).toBe(false);
     second.admission.cancel();
-    await finish(first.finished, second.finished);
   });
 
   test("a missing, failing or non-finite reading fails closed", async () => {
-    const { start, finish } = setup();
+    const { start } = setup();
     const first = start({});
     expect(await until(first.started)).toBe(true);
     const probes = [
@@ -278,11 +403,10 @@ describe("opt-in aggregate pressure gate", () => {
       expect(run.started()).toBe(false);
       run.admission.cancel();
     }
-    await finish(first.finished, ...runs.map((run) => run.finished));
   });
 
   test("too little free memory keeps the mutex", async () => {
-    const { start, finish } = setup();
+    const { start } = setup();
     const first = start({});
     expect(await until(first.started)).toBe(true);
     const lowMemory = watched(() => ({ ...calm, memoryAvailablePercent: 10 }));
@@ -295,11 +419,10 @@ describe("opt-in aggregate pressure gate", () => {
     expect(third.started()).toBe(false);
     second.admission.cancel();
     third.admission.cancel();
-    await finish(first.finished, second.finished, third.finished);
   });
 
   test("calm must hold for the whole settle window, and one hot sample restarts it", async () => {
-    const { start, finish } = setup();
+    const { start } = setup();
     const first = start({});
     expect(await until(first.started)).toBe(true);
     // A fake wall clock makes the window exact; the gate reads it at most every 250 ms.
@@ -327,11 +450,10 @@ describe("opt-in aggregate pressure gate", () => {
     expect(second.started()).toBe(false);
     await tick(6_400);
     expect(await until(second.started)).toBe(true);
-    await finish(first.finished, second.finished);
   });
 
   test("a wait on another exclusive resource is not excused, however calm the host is", async () => {
-    const { directory, start, finish } = setup();
+    const { directory, start } = setup();
     const other = "b".repeat(64);
     const queueOn = createHostTestScheduler({
       directory,
@@ -375,27 +497,24 @@ describe("opt-in aggregate pressure gate", () => {
           holder.label,
         ).toBe(false);
         expect(run.started(), holder.label).toBe(false);
-        // Still queued on the primary complete-run lock, not the overflow lock.
+        // The original aggregate ticket is still queued.
         const queued = queuedJobs(directory).filter((job) => job.state === "queued");
         expect(queued, holder.label).toHaveLength(1);
         const suiteLocks = (JSON.parse(queued[0]!.resources) as string[]).filter(
-          (resource) => resource !== hostResource && !resource.startsWith("worktree:"),
+          (resource) => resource !== hostResource && resource.startsWith("resource:"),
         );
-        expect(suiteLocks, holder.label).toEqual(
-          queueOn.resources(other, [AGGREGATE_SUITE_RESOURCE]),
-        );
+        expect(suiteLocks, holder.label).toEqual(queueOn.resources(other, SUITE_LOCKS));
         run.admission.cancel();
         await run.finished;
         queueOn.release(hold);
       }
     } finally {
       queueOn.close();
-      await finish();
     }
   });
 
   test("a wait on both the suite lock and another resource is not excused", async () => {
-    const { directory, start, finish } = setup();
+    const { directory, start } = setup();
     const other = "b".repeat(64);
     const queueOn = createHostTestScheduler({
       directory,
@@ -420,23 +539,21 @@ describe("opt-in aggregate pressure gate", () => {
         await until(() => lines.some((line) => line.includes("exclusive resource held by"))),
       ).toBe(true);
       expect(await clock.passes()).toBe(true);
-      // The overflow lock would not free the host resource, so there is nothing to excuse.
+      // The pressure gate cannot free the inherited host resource.
       expect(probe.reads()).toBe(0);
       expect(lines.some((line) => line.startsWith("ADMITTING"))).toBe(false);
       expect(second.started()).toBe(false);
       second.admission.cancel();
-      await finish(first.finished, second.finished);
     } finally {
       queueOn.close();
     }
   });
 
   test("without a holder there is nothing to excuse and the gate never reads pressure", async () => {
-    const { start, finish } = setup();
+    const { start } = setup();
     const probe = watched(() => calm);
     const only = start(enabled, probe.read);
     expect(await until(only.started)).toBe(true);
-    await finish(only.finished);
     expect(probe.reads()).toBe(0);
   });
 
@@ -468,7 +585,7 @@ describe("opt-in aggregate pressure gate", () => {
   });
 
   test("below 16 logical cores the gate is ignored and a second run waits as without it", async () => {
-    const { directory, start, finish } = setup(8, {
+    const { directory, start } = setup(8, {
       cores: AGGREGATE_PRESSURE_GATE_MIN_CORES - 1,
       memoryMiB: 32768,
     });
@@ -495,11 +612,10 @@ describe("opt-in aggregate pressure gate", () => {
     expect(queuedJobs(directory).filter((job) => job.state === "queued")).toHaveLength(1);
     second.admission.cancel();
     expect(await second.finished).toMatchObject({ status: 75, infrastructureError: true });
-    await finish(first.finished);
   });
 
   test("a run the gate cannot admit still ends incomplete with exit 75 when its wait expires", async () => {
-    const { start, finish } = setup();
+    const { start } = setup();
     const first = start({});
     expect(await until(first.started)).toBe(true);
     const hot = watched(() => ({ ...calm, cpuSomeAvg10: 35 }));
@@ -509,6 +625,5 @@ describe("opt-in aggregate pressure gate", () => {
     expect(String((result as { output?: string }).output)).toContain("Host capacity wait expired");
     expect(hot.reads()).toBeGreaterThan(0);
     expect(second.started()).toBe(false);
-    await finish(first.finished);
   });
 });

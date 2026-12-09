@@ -27,6 +27,7 @@ import * as realContextMenu from "@/components/ui/context-menu";
 import * as realTooltip from "@/components/ui/tooltip";
 import * as realStores from "@/stores";
 import { defineScopedStore } from "@/lib/node-scope/scoped-store";
+import { MOBILE_SHELL_MEDIA_QUERY } from "@/lib/mobile-shell";
 import type { MultiReviewState } from "@/stores/multiReviewStore";
 import * as realFilesPanelChrome from "@/stores/filesPanelChromeStore";
 import * as realUIChrome from "@/stores/uiChromeStore";
@@ -2480,6 +2481,35 @@ describe("ActionBar toolbar interactions", () => {
     renderInAppCommandScope(<ActionBar presentation="grid" />);
     expect(screen.queryByRole("button", { name: "Hide left panel" }) === null).toBe(true);
     expect(screen.queryByRole("button", { name: "Show left panel" }) === null).toBe(true);
+  });
+
+  test("hides the left panel toggle and its divider in the bar at a phone width", () => {
+    // Another node's workspace draws the bar on a phone, where the left panel
+    // is a drawer the burger button owns and the toggle would do nothing.
+    const realMatchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query === MOBILE_SHELL_MEDIA_QUERY,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+    try {
+      currentSidebarOpen = false;
+      renderInAppCommandScope(<ActionBar />);
+      expect(screen.queryByRole("button", { name: "Show left panel" }) === null).toBe(true);
+      expect(screen.queryByRole("button", { name: "Hide left panel" }) === null).toBe(true);
+      expect(screen.getByTestId("left-panel-toggle-divider").classList.contains("hidden")).toBe(
+        true,
+      );
+      // The rest of the bar is still drawn.
+      expect(screen.getByRole("button", { name: "New native agent tab" })).toBeTruthy();
+    } finally {
+      window.matchMedia = realMatchMedia;
+    }
   });
 
   test("leaves Command+N unhandled for the desktop or browser new-window accelerator", () => {

@@ -1048,7 +1048,14 @@ describe("remote gateway", () => {
       // Base64 compresses slowly enough to hold request A in the codec.
       const body = randomBytes(${streaming ? 256 * 1024 : 12 * 1024 * 1024}).toString("base64");
       let downstreamFinished = false;
+      // A's streaming response must still be unable to finish when A leaves.
+      // Two things hold it, and which one does depends on the host's loopback
+      // socket buffers, not on the gateway: when the coded body fits in them,
+      // the gateway reaches end() and the hook below defers it; when it does
+      // not, the paused client's backpressure stops the gateway's writes before
+      // end(), so the hook never runs. Either one is the precondition.
       let downstreamDelayed = false;
+      let downstreamBlocked = false;
       // Delay downstream finalization to model a slow drain independently of
       // kernel socket-buffer sizes. The actual HTTP upstream and pool stay real.
       const originalEnd = ServerResponse.prototype.end;
@@ -1064,6 +1071,15 @@ describe("remote gateway", () => {
       ServerResponse.prototype.writeHead = function (...args) {
         if (this.socket?.localPort === Number(gatewayUrl.port) && this.req.url?.endsWith("/big")) {
           this.once("finish", () => { downstreamFinished = true; });
+          // Record backpressure on A's response: a write the socket refused
+          // holds the body until the paused client reads, which it never does.
+          const originalWrite = this.write;
+          this.write = function (...writeArgs) {
+            const accepted = originalWrite.apply(this, writeArgs);
+            if (!accepted) downstreamBlocked = true;
+            return accepted;
+          };
+          this.on("drain", () => { downstreamBlocked = false; });
         }
         return originalWriteHead.apply(this, args);
       };
@@ -1111,6 +1127,7 @@ describe("remote gateway", () => {
         let answered = false;
         downstreamFinished = false;
         downstreamDelayed = false;
+        downstreamBlocked = false;
         const finishedBig = new Promise((resolve) => { onBig = resolve; });
         const clientA = connect({ host: gatewayUrl.hostname, port: Number(gatewayUrl.port) }, () => {
           clientA.write([
@@ -1144,7 +1161,8 @@ describe("remote gateway", () => {
           request.end();
         });
         await heldArrived;
-        const preconditions = heldPort === bigPort && !answered && !downstreamFinished && (!${streaming} || downstreamDelayed);
+        // Checked synchronously before A leaves, so neither hold can lapse in between.
+        const preconditions = heldPort === bigPort && !answered && !downstreamFinished && (!${streaming} || downstreamDelayed || downstreamBlocked);
         clientA.destroy();
         await Bun.sleep(50);
         releaseHeld();

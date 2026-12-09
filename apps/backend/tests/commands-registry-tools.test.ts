@@ -20,6 +20,24 @@ const {
   withFakeGh,
 } = await createCommandFixtures();
 
+// Read before any test narrows PATH, to find the host's `which`.
+const hostPath = process.env.PATH ?? "/usr/bin:/bin";
+
+/**
+ * A PATH for host-tool detection that holds only the fixture's own directories.
+ * `commandExists` runs the host's `which`, so a link to it goes in a directory of
+ * its own at the end. Appending the host's `/usr/bin:/bin` for `which` instead
+ * would also expose every agent CLI installed there, and some hosts have
+ * `claude`, `codex` and `pi` in `/usr/bin`.
+ */
+async function fixtureLookupPath(...fixtureDirs: string[]): Promise<string> {
+  const hostWhich = Bun.which("which", { PATH: hostPath });
+  if (!hostWhich) throw new Error("The host has no `which` for commandExists to run");
+  const whichDir = await createTempDir("ork-electron-cli-which-");
+  await fs.symlink(hostWhich, path.join(whichDir, "which"));
+  return [...fixtureDirs, whichDir].join(path.delimiter);
+}
+
 // The skills scanner test runs the real scanner script in a subprocess. The
 // budget equals the shared preload's (tests/default-test-timeout.ts): in a run
 // without `--parallel`/`--isolate` Bun applies a preload's setDefaultTimeout to
@@ -798,7 +816,7 @@ exit 0
         await fs.writeFile(path.join(pathTools, name), "#!/bin/sh\nexit 0\n");
         await fs.chmod(path.join(pathTools, name), 0o755);
       }
-      process.env.PATH = `${pathTools}:/usr/bin:/bin`;
+      process.env.PATH = await fixtureLookupPath(pathTools);
 
       await expect(commands.get("check_any_ai_cli")?.({}, context)).resolves.toBe(false);
       await expect(commands.get("get_available_ai_cli")?.({}, context)).resolves.toBeNull();
@@ -856,7 +874,7 @@ exit 0
       await fs.rm(path.join(managedRoot, "claude"));
       await fs.writeFile(path.join(pathRoot, "claude"), "#!/bin/sh\nexit 0\n");
       await fs.chmod(path.join(pathRoot, "claude"), 0o755);
-      process.env.PATH = `${pathRoot}:/usr/bin:/bin`;
+      process.env.PATH = await fixtureLookupPath(pathRoot);
       await expect(commands.get("check_claude_cli")?.({}, context)).resolves.toBe(true);
       await expect(commands.get("check_claude_cli")?.({}, context)).resolves.toBe(true);
 
@@ -903,7 +921,7 @@ exit 0
         await fs.chmod(path.join(pathRoot, name), 0o755);
       }
       await fs.writeFile(path.join(managedRoot, "codex"), "managed codex");
-      process.env.PATH = `${pathRoot}:/usr/bin:/bin`;
+      process.env.PATH = await fixtureLookupPath(pathRoot);
 
       await expect(commands.get("check_claude_cli")?.({}, context)).resolves.toBe(false);
       await expect(commands.get("get_available_ai_cli")?.({}, context)).resolves.toBe("codex");
@@ -940,7 +958,7 @@ exit 0
       await fs.rm(path.join(managedRoot, "gh"));
       await fs.writeFile(path.join(pathRoot, "gh"), "#!/bin/sh\nexit 0\n");
       await fs.chmod(path.join(pathRoot, "gh"), 0o755);
-      process.env.PATH = `${pathRoot}:/usr/bin:/bin`;
+      process.env.PATH = await fixtureLookupPath(pathRoot);
       await expect(commands.get("check_github_cli")?.({}, context)).resolves.toBe(true);
       context.runtimeFlavor = "agent-test";
       await expect(commands.get("check_github_cli")?.({}, context)).resolves.toBe(false);

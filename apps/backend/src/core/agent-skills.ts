@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { constants as fsConstants, promises as fs } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
+import { openPinnedSkillFile, pinSkillReadRoot, supportsAnchoredHostReads } from "./path-safety.js";
 
 /**
  * Read-only discovery of the agent skills installed on the host.
@@ -11,7 +12,7 @@ import type { FileHandle } from "node:fs/promises";
  * this has no project context, so repo-scoped roots (`<repo>/.claude/skills`,
  * `<repo>/.codex/skills`, `<repo>/.agents/skills`, ...) are deliberately out of
  * scope. Nothing in this module writes, and `readAgentSkillFile` refuses any
- * path that does not resolve inside one of the roots we just enumerated — the
+ * path that is not under one of the roots we just enumerated — the
  * renderer must not be able to turn this into an arbitrary host file reader.
  */
 
@@ -22,6 +23,7 @@ export const AGENT_SKILL_PROVIDERS = [
   "grok",
   "opencode",
   "pi",
+  "antigravity",
 ] as const;
 export type AgentSkillProvider = (typeof AGENT_SKILL_PROVIDERS)[number];
 
@@ -405,6 +407,9 @@ async function codexPluginRoots(home: string): Promise<RootSpec[]> {
  * recursively, including category folders.
  *
  * Grok Build: `~/.grok/skills` > `~/.agents/skills` > Claude compatibility.
+ *
+ * Antigravity (agy): `~/.gemini/config/skills` (its global configuration) >
+ * `~/.agents/skills`. Both read only the skill folders directly inside them.
  */
 async function rootSpecsFor(provider: AgentSkillProvider): Promise<RootSpec[]> {
   const home = homeDir();
@@ -470,6 +475,23 @@ async function rootSpecsFor(provider: AgentSkillProvider): Promise<RootSpec[]> {
     return [
       { path: path.join(home, ".pi", "agent", "skills"), scope: "user", recursive: true },
       { path: agentsSkills, scope: "shared", recursive: true },
+    ];
+  }
+
+  if (provider === "antigravity") {
+    // From the pinned agy 1.5.23's own customization guide and changelog: the
+    // global configuration `~/.gemini/config/` holds `skills/<name>/SKILL.md`,
+    // and since 1.5.16 agy also reads the shared `~/.agents/skills`, with
+    // `~/.gemini` winning a name collision. agy loads only the items directly
+    // inside a skills folder ("the same as a `.agents/skills/` folder"), so
+    // neither root is walked recursively. Its workspace roots (`.agents/`,
+    // `.agent/`, `_agents/`, `_agent/` up to the repository root) are
+    // project-level and out of scope here, like every provider's; so are
+    // skills from agy plugins and from `skills.json` manifests, whose
+    // enablement and path rules have not been qualified.
+    return [
+      { path: path.join(home, ".gemini", "config", "skills"), scope: "user" },
+      { path: agentsSkills, scope: "shared" },
     ];
   }
 
@@ -566,16 +588,56 @@ async function openRegularFile(filePath: string): Promise<FileHandle> {
   }
 }
 
-/** Reads only the head of a file — SKILL.md bodies can be tens of kilobytes. */
-async function readHead(filePath: string, bytes: number): Promise<string> {
-  const handle = await openRegularFile(filePath);
-  try {
-    const buffer = Buffer.alloc(bytes);
-    const { bytesRead } = await handle.read(buffer, 0, bytes, 0);
-    return buffer.subarray(0, bytesRead).toString("utf8");
-  } finally {
-    await handle.close();
+type AntigravityRoot = { path: string; handle: FileHandle };
+
+class OutsideAntigravitySkillRoots extends Error {
+  constructor() {
+    super("Refusing to read a file outside the agent skill directories");
   }
+}
+
+/**
+ * Resolve configured symlinks once, then hold each directory open across
+ * candidate validation and reads. A missing root is a normal empty inventory.
+ */
+async function withAntigravityRoots<T>(
+  specs: RootSpec[],
+  use: (roots: AntigravityRoot[]) => Promise<T>,
+  errors?: AgentSkillScan["errors"],
+): Promise<T> {
+  if (!supportsAnchoredHostReads()) {
+    throw new Error(
+      "Antigravity skill discovery and preview are available on Linux and macOS only",
+    );
+  }
+
+  const roots: AntigravityRoot[] = [];
+  try {
+    for (const spec of specs) {
+      try {
+        const canonicalRoot = await fs.realpath(spec.path);
+        const handle = await pinSkillReadRoot(canonicalRoot);
+        roots.push({ path: canonicalRoot, handle });
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "ENOENT" && code !== "ENOTDIR") {
+          errors?.push({ path: displayPath(spec.path), message: (error as Error).message });
+        }
+      }
+    }
+    return await use(roots);
+  } finally {
+    await Promise.all(roots.map(({ handle }) => handle.close().catch(() => undefined)));
+  }
+}
+
+async function openAntigravitySkill(filePath: string, roots: AntigravityRoot[]) {
+  // Resolve aliases to allow links within or between the two pinned roots.
+  const realPath = await fs.realpath(filePath);
+  const root = roots.find((root) => isInside(root.path, realPath));
+  if (!root) throw new OutsideAntigravitySkillRoots();
+  const handle = await openPinnedSkillFile(root.path, root.handle, realPath);
+  return { handle, realPath };
 }
 
 async function isDirectory(target: string): Promise<boolean> {
@@ -596,12 +658,25 @@ async function readSkillDirectory(
   spec: RootSpec,
   skillDir: string,
   errors: Array<{ path: string; message: string }>,
+  antigravityRoots?: AntigravityRoot[],
 ): Promise<ScannedSkill | undefined> {
   const filePath = path.join(skillDir, "SKILL.md");
   let frontmatter: { name?: string; description?: string };
+  let realPath: string | undefined;
   try {
-    frontmatter = parseSkillFrontmatter(await readHead(filePath, FRONTMATTER_READ_BYTES));
+    const opened = antigravityRoots
+      ? await openAntigravitySkill(filePath, antigravityRoots)
+      : { handle: await openRegularFile(filePath), realPath: undefined };
+    realPath = opened.realPath;
+    try {
+      const buffer = Buffer.alloc(FRONTMATTER_READ_BYTES);
+      const { bytesRead } = await opened.handle.read(buffer, 0, buffer.length, 0);
+      frontmatter = parseSkillFrontmatter(buffer.subarray(0, bytesRead).toString("utf8"));
+    } finally {
+      await opened.handle.close();
+    }
   } catch (error) {
+    if (error instanceof OutsideAntigravitySkillRoots) return undefined;
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT") return undefined; // A directory without SKILL.md is not a skill.
     errors.push({ path: displayPath(filePath), message: (error as Error).message });
@@ -619,7 +694,7 @@ async function readSkillDirectory(
     // Two roots can reach one file: OpenCode reads both `~/.claude/skills`
     // and `~/.agents/skills`, and the former is usually symlinks into the
     // latter. Resolving here lets the caller collapse those to one entry.
-    realPath: await fs.realpath(filePath).catch(() => filePath),
+    realPath: realPath ?? (await fs.realpath(filePath).catch(() => filePath)),
   };
 }
 
@@ -635,6 +710,7 @@ async function readSkillDirectory(
 async function scanRoot(
   spec: RootSpec,
   errors: Array<{ path: string; message: string }>,
+  antigravityRoots?: AntigravityRoot[],
 ): Promise<{ root: AgentSkillRoot; skills: ScannedSkill[] }> {
   const label = displayPath(spec.path);
   const root: AgentSkillRoot = {
@@ -674,6 +750,9 @@ async function scanRoot(
     const current = stack.pop()!;
     const realDirectory = await fs.realpath(current.directory).catch(() => undefined);
     if (!realDirectory || visited.has(realDirectory)) continue;
+    if (antigravityRoots && !antigravityRoots.some((root) => root.path === realDirectory)) {
+      continue;
+    }
     visited.add(realDirectory);
 
     let dir: Awaited<ReturnType<typeof fs.opendir>> | undefined;
@@ -693,7 +772,7 @@ async function scanRoot(
         const skillDir = path.join(current.directory, entry.name);
         if (!(await isDirectory(skillDir))) continue;
 
-        const skill = await readSkillDirectory(spec, skillDir, errors);
+        const skill = await readSkillDirectory(spec, skillDir, errors, antigravityRoots);
         if (skill) skills.push(skill);
         if (spec.recursive && current.depth + 1 < MAX_SCAN_DEPTH) {
           stack.push({ directory: skillDir, depth: current.depth + 1 });
@@ -727,7 +806,12 @@ async function scanRoot(
 export async function scanAgentSkills(provider: AgentSkillProvider): Promise<AgentSkillScan> {
   const specs = await rootSpecsFor(provider);
   const errors: Array<{ path: string; message: string }> = [];
-  const results = await Promise.all(specs.map((spec) => scanRoot(spec, errors)));
+  const scanRoots = (roots?: AntigravityRoot[]) =>
+    Promise.all(specs.map((spec) => scanRoot(spec, errors, roots)));
+  const results =
+    provider === "antigravity"
+      ? await withAntigravityRoots(specs, scanRoots, errors)
+      : await scanRoots();
 
   const seenNames = new Set<string>();
   const seenFiles = new Set<string>();
@@ -780,13 +864,9 @@ export async function scanAgentSkills(provider: AgentSkillProvider): Promise<Age
  * The renderer supplies an absolute path, so this re-derives the provider's
  * roots and refuses anything that does not sit under one of them.
  *
- * The check is lexical, on the normalised path, and deliberately *not* on the
- * realpath: `~/.claude/skills/<name>` is routinely a symlink into
- * `~/.agents/skills/<name>`, which is not itself a Claude root, so resolving
- * the target first would reject the very skills the scan just listed. `..` is
- * removed by `path.normalize` before the prefix test, and a symlink planted
- * inside a skills directory is content the agent would load anyway — that
- * directory is the user's own.
+ * Antigravity additionally confines resolved targets. Other providers use
+ * lexical containment to support layouts such as Claude skill directories
+ * symlinked into `~/.agents/skills`.
  */
 export async function readAgentSkillFile(
   provider: AgentSkillProvider,
@@ -803,7 +883,13 @@ export async function readAgentSkillFile(
   const allowed = specs.some((spec) => isInside(spec.path, normalized));
   if (!allowed) throw new Error("Refusing to read a file outside the agent skill directories");
 
-  const handle = await openRegularFile(normalized);
+  const handle =
+    provider === "antigravity"
+      ? await withAntigravityRoots(specs, async (roots) => {
+          const opened = await openAntigravitySkill(normalized, roots);
+          return opened.handle;
+        })
+      : await openRegularFile(normalized);
   let buffer: Buffer;
   let bytesRead = 0;
   try {

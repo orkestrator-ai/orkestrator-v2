@@ -1977,6 +1977,47 @@ The fixtures are `bridges/acp-bridge/src/testing/antigravity-replay/`, driven
 live, across a restart and through `session/load` replay by
 `acp-antigravity-normalization.test.ts`.
 
+### Antigravity skills on the Skills page
+
+Settings → Capabilities → Installed on this machine lists Antigravity's
+user-level skills read-only, beside the other providers
+(`rootSpecsFor` in `apps/backend/src/core/agent-skills.ts`). Two roots, highest
+precedence first:
+
+- `~/.gemini/config/skills`, agy's global configuration (scope `user`, shown
+  as Personal);
+- `~/.agents/skills`, the cross-tool shared root, read by agy since 1.5.16
+  (scope `shared`). On a name both hold, the `~/.gemini` copy loads and the
+  shared one is marked shadowed.
+
+The roots come from the pinned 1.5.23 binary's own customization guide and
+changelog, not from an observed agy listing: agy cannot list its skills
+without a login (`agy -p /skills` waits for one and there is no `skills`
+subcommand). Each root is read one level deep, as agy reads only the skill
+folders directly inside a skills directory. `~/.gemini/skills` and
+`~/.agent/skills` are not agy user roots and are not listed: `.agents/`,
+`.agent/`, `_agents/` and `_agent/` are workspace directories, which agy
+walks from the working directory up to the repository root, and like every
+provider's project skills they stay off this page, which has no project.
+Also left out, because their enablement and path rules are not qualified:
+skills from agy plugins (`~/.gemini/config/plugins/<name>/skills`), extra
+directories named in `~/.gemini/config/skills.json`, and the built-in skills
+agy mounts itself.
+
+Discovery and preview are read-only and require Linux or macOS. Other hosts
+report one provider-level error. Preview checks the normalized request path
+against the two roots. Both discovery and preview resolve and pin each root
+before validating any skill, so a stable symlinked ancestor (such as
+`~/.agents` linked into a dotfiles checkout) works. A skill's resolved target
+must be inside one of those roots. Each component is opened relative to a
+pinned directory with no-follow checks, and reads require a regular file with
+one hard link. Symbolic links can point within or between the documented roots.
+The page has no Plugins
+view for Antigravity, and `list_agent_plugins` and the environment skill
+commands refuse it (`asAgentExtensionProvider`): its plugins are not
+discovered, and environments do not run it. `~/.agents/skills` is not staged
+into containers for it (`SHARED_SKILL_READERS`) for the same reason.
+
 ### What is not offered yet
 
 These are explicit gates, not omissions; each needs live qualification first:
@@ -1995,9 +2036,10 @@ These are explicit gates, not omissions; each needs live qualification first:
   `session/prompt`, which is not qualified. Fork and standard elicitation are
   offered since 1.5.23 (above) but are proved only against a fake agent; the
   signed-in check is [8320](../todo/agent-engines/8320-antigravity-live-qualification.md).
-- **Native configuration.** Skills, rules, plugins and agy's own MCP file are
-  neither discovered nor edited; Orkestrator's tools reach it over the
-  injected per-tab MCP connection.
+- **Native configuration.** Rules, plugins and agy's own MCP file are
+  neither discovered nor edited, and skills are only listed, read-only
+  ([above](#antigravity-skills-on-the-skills-page)); Orkestrator's tools reach
+  it over the injected per-tab MCP connection.
 
 ## Pi
 

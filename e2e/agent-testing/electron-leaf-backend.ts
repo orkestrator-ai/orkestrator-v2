@@ -95,11 +95,16 @@ export async function startLeaf(root: string, names: LeafNames = {}) {
     });
   });
   const origin = `http://127.0.0.1:${port}`;
-  const invoke = async <T>(command: string, args: Record<string, unknown> = {}): Promise<T> => {
+  const invoke = async <T>(
+    command: string,
+    args: Record<string, unknown> = {},
+    signal?: AbortSignal,
+  ): Promise<T> => {
     const response = await fetch(`${origin}/__orkestrator/invoke`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({ command, args }),
+      signal,
     });
     const payload = (await response.json()) as { result?: T; error?: string };
     if (!response.ok) throw new Error(`leaf ${command}: ${payload.error ?? response.status}`);

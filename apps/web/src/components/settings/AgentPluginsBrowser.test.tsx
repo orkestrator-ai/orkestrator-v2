@@ -122,6 +122,26 @@ describe("the plugins view", () => {
     expect(pluginReads()).toHaveLength(0);
   });
 
+  test("Antigravity has no plugins view, and leaving it restores the chosen view", async () => {
+    render(<SkillsSettings />);
+    clickTab(/^Plugins/);
+    await waitFor(() => expect(pluginListText()).toContain("vercel"));
+
+    clickTab("Antigravity");
+    // Its skills are listed, but its plugins are not discovered: the view
+    // switch disappears, the skills list shows, and no plugin read is made.
+    await waitFor(() =>
+      expect(
+        screen.getByText("No skills found in any of this agent's skill directories."),
+      ).toBeTruthy(),
+    );
+    expect(screen.queryByRole("tab", { name: /^Plugins/ }) === null).toBe(true);
+    expect(pluginReads().map((call) => call.args?.provider)).toEqual(["claude"]);
+
+    clickTab("Claude");
+    await waitFor(() => expect(pluginListText()).toContain("vercel"));
+  });
+
   test("an agent with no list says so instead of claiming it has no plugins", async () => {
     pluginResponse = async (agent) => ({
       agent,

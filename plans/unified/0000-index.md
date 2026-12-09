@@ -364,7 +364,7 @@ All independent; start now. Report: [§12 Phase 0](../../docs/reports/unified-fe
 | 0001 | [0001-realm-request-drift.md](0001-realm-request-drift.md) | 0 | done | — | One shared `packages/protocol` definition of the realm open request. A cold desktop realm stops dropping `home`, work targets, `bugReport` and `environment-rebuild`. |
 | 0002 | [0002-attention-without-realm.md](0002-attention-without-realm.md) | 0 | done | — | The shell subscribes to `environment-attention` through `subscribeNodeEvents` for nodes without a realm. The relay needs no change, contrary to the report. |
 | 0003 | [0003-hidden-realm-visibility.md](0003-hidden-realm-visibility.md) | 0 | done | — | A `visibility` shell→realm message plus `ReadCoordinator.setHostHidden`, so hidden realms get #1964's deferrals. |
-| 0004 | [0004-measurement-report.md](0004-measurement-report.md) | 0 | in-progress | — | Measure memory per realm on each host, the iPad jetsam point, hidden-realm request rate, `nextHopProtocol` and connection counts, and write a report. |
+| 0004 | [0004-measurement-report.md](0004-measurement-report.md) | 0 | done | — | Measure memory per realm on each host, the iPad jetsam point, hidden-realm request rate, `nextHopProtocol` and connection counts, and write a report. |
 | 0005 | [0005-documentation-corrections.md](0005-documentation-corrections.md) | 0 | done | — | Fix `federation.md`'s removed renderer runtime and `version-compatibility.md`'s handshake and floor lines. |
 | 0006 | [0006-grant-scope-live-evidence.md](0006-grant-scope-live-evidence.md) | 0 | done | — | Todo 5740: two real backends prove grants keep workspace features and refuse administration. This seeds `access` for the allow-list. |
 | 0007 | [0007-unknown-command-helper.md](0007-unknown-command-helper.md) | 0 | done | — | `lib/portal/unknown-command.ts` never matches what backends send. Fix it and check its five callers' fallbacks. |
@@ -580,7 +580,7 @@ the user's approval and an entry in the report.
 
 - **Live evidence still missing** (completeness check, 2026-11-07; the two-profile checks of 0001, 0002, 0006, 1010, 1012, 2013, 4006 and 5001 have run):
   - an iPad: [1001](1001-schema-library-spike.md)'s parse time, [0004](0004-measurement-report.md)'s WebContent memory and jetsam point, [4006](4006-multi-node-qualification.md)'s six-warm-node memory (Phase 4's exit criteria), and iOS parity;
-  - [0004](0004-measurement-report.md)'s other hosts: a packaged desktop build and a non-empty transcript, Safari itself, `nextHopProtocol` on LAN and Tailscale Serve, and cold open on Linux and over real LAN or tailnet latency.
+  - [0004](0004-measurement-report.md)'s other hosts: Safari itself, `nextHopProtocol` on LAN and Tailscale Serve, and cold open over real LAN or tailnet latency. *(2026-12-09: 0004 is done. Linux cold open was measured on beelink; the packaged-build and non-empty-transcript desktop box was struck as obsolete, because the realms it measured were deleted; 0004's iPad, Safari, LAN and tailnet checks are now items in the [manual-test checklist](../../docs/todo/manual-test/7568-manual-test-checklist.md#cross-cutting), and `nextHopProtocol` stays the existing 5380 (retired) task 2 item there.)*
   - No billed provider turns unless the user authorises them.
 - **User approval needed:**
   - the concrete default of the optional update policy in [5006](5006-fleet-currency.md) (all channels off): the user approved using the report's recommended default, and this reading of it still needs the user's confirmation;

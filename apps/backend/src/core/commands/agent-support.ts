@@ -14,7 +14,6 @@ import { sanitizeBranchName, sanitizeEnvironmentName } from "../storage/index.js
 import { homePath, runCommand } from "../shell.js";
 import { ENVIRONMENT_AGENT_SKILLS_SCRIPT } from "../environments/index.js";
 import type { Environment } from "../models.js";
-import type { AgentSkillProvider } from "../agent-skills.js";
 import type { AgentExtensionId, ExtensionCommandRunner } from "../extension-discovery.js";
 import { dockerExec } from "./container-exec.js";
 import type { AcpLocalServerKind } from "../local-server-runtime.js";
@@ -512,7 +511,8 @@ export const ENVIRONMENT_SKILL_DISCOVERY_TIMEOUT_MS = 20_000;
 export async function runEnvironmentAgentSkills(
   environment: Environment,
   context: CommandContext,
-  provider: AgentSkillProvider,
+  // The environment scanner has no Antigravity roots: environments do not run it.
+  provider: AgentExtensionId,
   operation: "list" | "read",
   filePath = "",
   run: typeof runCommand = runCommand,

@@ -12,15 +12,16 @@ import {
 } from "./capability-resources-support.js";
 
 describe("shared locations", () => {
-  test("every provider at once needs two physical copies and leaks to nobody", () => {
-    // Antigravity reads no qualified skill location yet, so it stays uncovered.
+  test("all installable providers need two physical copies that Antigravity can also see", () => {
+    // Read-only visibility does not qualify Antigravity as a direct install target.
     expect(planCapabilityLocations("skill", ["antigravity"]).uncovered).toEqual(["antigravity"]);
     const plan = planCapabilityLocations(
       "skill",
       AGENT_PLATFORMS.filter((platform) => platform !== "antigravity"),
     );
     expect(plan.uncovered).toEqual([]);
-    expect(plan.isolated).toBe(true);
+    expect(plan.alsoVisibleTo).toEqual(["antigravity"]);
+    expect(plan.isolated).toBe(false);
     expect(plan.locations.map((entry) => entry.id).sort()).toEqual([
       "agents-shared-skills",
       "claude-user-skills",
@@ -46,7 +47,7 @@ describe("shared locations", () => {
   test("Codex alone uses the shared directory, not its deprecated one, and says who else sees it", () => {
     const plan = planCapabilityLocations("skill", ["codex"]);
     expect(plan.locations.map((entry) => entry.id)).toEqual(["agents-shared-skills"]);
-    expect(plan.alsoVisibleTo).toEqual(["cursor", "grok", "opencode", "pi"]);
+    expect(plan.alsoVisibleTo).toEqual(["cursor", "grok", "opencode", "pi", "antigravity"]);
   });
 
   test("commands fall back to prompt templates where a provider has no command directory", () => {

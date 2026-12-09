@@ -450,7 +450,14 @@ update; growth below a detached reader moves nothing.
 `lib/chat/rich-markdown/incremental-parse.ts` reuses the parsed tree of a
 streaming part's completed, provably safe prefix (a line after a blank line,
 outside fences, that cannot join the block before it; definitions,
-footnotes, raw HTML and carriage returns disable reuse). Positions are in
+footnotes, raw HTML and carriage returns disable reuse). A tight list (no
+blank line between or inside its items) can also be split between two
+unindented items: both halves render on their own and their list elements
+are joined, after a check against both halves' parse trees, so a long list
+with no blank lines re-parses only its last items per update. Item lines with
+pipes enclosed in closed backtick spans can offer item boundaries. A failed
+join falls back to block boundaries, and item reuse can resume after a safe
+block boundary past the failed split. Positions are in
 document coordinates and cached nodes are deep-copied per parse; every
 transform, the URL policy and sanitisation still run over the whole tree,
 and the final non-live render is always a full parse. Equivalence with a full

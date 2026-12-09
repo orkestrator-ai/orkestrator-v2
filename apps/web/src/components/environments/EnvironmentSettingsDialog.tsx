@@ -92,6 +92,7 @@ import {
   SettingsSectionHeader,
 } from "@/components/settings/SettingsPageLayout";
 import { createLogger, formatLogError } from "@/lib/logger";
+import { listEnvironmentSkills, readEnvironmentSkill } from "./environment-skill-loaders";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 
 const log = createLogger("web.environment");
@@ -272,12 +273,12 @@ function AgentExtensionSection({
     Number(Boolean(catalog.mcpError)) + Number(Boolean(catalog.pluginError));
   const listSkills = useCallback(
     (provider: backend.AgentSkillProvider) =>
-      nodeBackend.listEnvironmentAgentSkills(environmentId, provider),
+      listEnvironmentSkills(nodeBackend, environmentId, provider),
     [environmentId, nodeBackend],
   );
   const readSkill = useCallback(
     (provider: backend.AgentSkillProvider, filePath: string) =>
-      nodeBackend.readEnvironmentAgentSkill(environmentId, provider, filePath),
+      readEnvironmentSkill(nodeBackend, environmentId, provider, filePath),
     [environmentId, nodeBackend],
   );
 

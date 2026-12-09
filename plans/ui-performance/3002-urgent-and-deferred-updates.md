@@ -272,3 +272,40 @@ Reports in `output/interaction-timing/` are
   IN-6a.
 - Not run here: `mise run test:browser` from Validation; review preparation
   runs the full validation.
+
+### Follow-up: item boundaries in a tight list (2026-12-09)
+
+The follow-up ticket named in "Decision" ("Streaming Markdown re-parses a
+long list on every commit (no safe boundary)") is implemented in
+`apps/web/src/lib/chat/rich-markdown/incremental-parse.ts` (commit
+`bee9cdb81`). The incremental cache now also splits a tight list between two
+unindented items: both halves are rendered on their own and their list
+elements joined, so each stream commit parses only the items after the last
+complete one. Each join is checked against both halves' parse trees, and the
+equivalence tests cover list fixtures at every streamed prefix, keys at every
+depth included.
+
+Terminal echo, agent-visible (and idle in the first pair), three rounds of
+200 keys at the default load (three build and two tool terminals, four
+streaming agents), on beelink2 (Intel Core Ultra 9 285H, 16 cores, 62 GiB,
+Linux), headless Chromium and the `dev:test` Vite renderer. One
+credential-free profile (`echomd3002`, the same flags as above, loopback
+model) served all four runs; the base build was the branch with
+`incremental-parse.ts` swapped back to `main` at `c99e02ba0` in the working
+tree. The profile was stopped and reset afterwards; no paid call was made.
+Medians of the per-round figures, ms:
+
+| Run | Build | Load, start → end | Variant | p50 | p95 | p99 | Long tasks per run, ms (r1 / r2 / r3) |
+| --- | --- | --- | --- | ---: | ---: | ---: | --- |
+| 1 | base | 15.8 → 11.9 | idle | 27.6 | 34.8 | 35.5 | 0 (0 / 0 / 0) |
+| | | | agent-visible | 31.1 | 89.6 | 109.5 | 3,504 (5,114 / 1,771 / 3,504) |
+| 2 | branch | 10.2 → 2.1 | idle | 27.2 | 34.5 | 35.3 | 0 (0 / 0 / 0) |
+| | | | agent-visible | 30.3 | 45.8 | 50.8 | 0 (0 / 0 / 0) |
+| 3 | base | 1.8 → 2.3 | agent-visible | 30.2 | 69.5 | 87.0 | 431 (576 / 426 / 431) |
+| 4 | branch | 2.1 → 2.2 | agent-visible | 29.2 | 45.0 | 50.5 | 0 (0 / 0 / 0) |
+
+No key timed out and every cell's agents streamed throughout. The longest
+frame gap in an agent-visible cell was 133.4 ms (base) and 49.9 ms
+(branch). Runs 3 and 4 were taken back to back at the same low load because
+the load fell during run 2: the base build still recorded long tasks in every
+round there, the branch none in any.

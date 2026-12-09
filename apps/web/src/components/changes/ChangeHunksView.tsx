@@ -15,7 +15,8 @@ import { cn } from "@/lib/utils";
  *
  * A host can annotate the rows (`annotations`): a control beside each line
  * and hunk header, and content after them, such as review comments. Without
- * it the view is read-only.
+ * it the view is read-only. Rows are memoised on each callback separately, so
+ * a host keeps every callback's identity until what it renders changes.
  * A viewer that navigates between hunks passes `positionOffset` (each hunk
  * header then carries `data-hunk-position`, its place in the viewer's order),
  * the selected `activeHunkIndex`, and optional per-hunk actions.
@@ -92,29 +93,41 @@ export interface HunkNavigationProps {
   renderHunkActions?: (hunk: ChangeDiffHunk, hunkIndex: number) => ReactNode;
 }
 
-type HunkRowProps = Omit<HunkNavigationProps, "activeHunkIndex"> & {
-  hunkIndex: number;
-  /** Whether navigation has selected this hunk; a boolean so only the hunks it moves between re-render. */
-  active: boolean;
-  annotations?: ChangeHunksAnnotations;
-  gutterPadding: string;
-};
+type HunkRowProps = Omit<HunkNavigationProps, "activeHunkIndex"> &
+  ChangeHunksAnnotations & {
+    hunkIndex: number;
+    /** Whether navigation has selected this hunk; a boolean so only the hunks it moves between re-render. */
+    active: boolean;
+    gutterPadding: string;
+  };
 
-function HunkHeader({
+/*
+ * The hunk header, hunk and line components are memoised: hunk navigation
+ * changes only the `active` flag of the hunk it leaves and the one it reaches,
+ * so the other hunks and every hunk body keep their rendered output.
+ *
+ * The annotation callbacks travel as separate props and are called inside the
+ * row that shows their result, never in a parent that hands the row a freshly
+ * built element. A host that keeps `lineAction` and `hunkAction` stable can
+ * therefore change what follows a row (`afterLines`, `afterHeader`, such as a
+ * new review comment) without re-rendering any line or header.
+ */
+const HunkHeader = memo(function HunkHeader({
   hunk,
   hunkIndex,
   positionOffset,
   active,
   onSelectHunk,
   renderHunkActions,
-  commentAction,
+  hunkAction,
 }: Omit<HunkNavigationProps, "activeHunkIndex"> & {
   hunk: ChangeDiffHunk;
   hunkIndex: number;
   active: boolean;
-  commentAction?: ReactNode;
+  hunkAction?: ChangeHunksAnnotations["hunkAction"];
 }) {
   const actions = renderHunkActions?.(hunk, hunkIndex);
+  const commentAction = hunkAction?.(hunkIndex);
   return (
     <div
       data-testid="change-hunk-header"
@@ -140,22 +153,20 @@ function HunkHeader({
       )}
     </div>
   );
-}
+});
 
-/*
- * The hunk and line components are memoised: hunk navigation changes only the
- * `active` flag of the hunk it leaves and the one it reaches, so the other
- * hunks and every hunk body keep their rendered output.
- */
+type LineAnnotationProps = {
+  hunkIndex: number;
+  gutterPadding: string;
+  lineAction?: ChangeHunksAnnotations["lineAction"];
+};
+
 const UnifiedLine = memo(function UnifiedLine({
   line,
+  hunkIndex,
   gutterPadding,
-  action,
-}: {
-  line: ChangeDiffLine;
-  gutterPadding: string;
-  action?: ReactNode;
-}) {
+  lineAction,
+}: LineAnnotationProps & { line: ChangeDiffLine }) {
   return (
     <div
       className={cn(
@@ -164,34 +175,35 @@ const UnifiedLine = memo(function UnifiedLine({
         lineClass(line),
       )}
     >
-      {action}
+      {lineAction?.(hunkIndex, line)}
       {lineText(line)}
     </div>
   );
 });
 
+type HunkBodyAnnotationProps = LineAnnotationProps &
+  Pick<ChangeHunksAnnotations, "afterLines" | "afterHeader">;
+
 const UnifiedHunkBody = memo(function UnifiedHunkBody({
   lines,
   hunkIndex,
-  annotations,
   gutterPadding,
-}: {
-  lines: readonly ChangeDiffLine[];
-  hunkIndex: number;
-  annotations?: ChangeHunksAnnotations;
-  gutterPadding: string;
-}) {
+  lineAction,
+  afterLines,
+  afterHeader,
+}: HunkBodyAnnotationProps & { lines: readonly ChangeDiffLine[] }) {
   return (
     <>
-      {annotations?.afterHeader?.(hunkIndex)}
+      {afterHeader?.(hunkIndex)}
       {lines.map((line, index) => (
         <Fragment key={index}>
           <UnifiedLine
             line={line}
+            hunkIndex={hunkIndex}
             gutterPadding={gutterPadding}
-            action={annotations?.lineAction?.(hunkIndex, line)}
+            lineAction={lineAction}
           />
-          {annotations?.afterLines?.(hunkIndex, [line])}
+          {afterLines?.(hunkIndex, [line])}
         </Fragment>
       ))}
     </>
@@ -201,41 +213,46 @@ const UnifiedHunkBody = memo(function UnifiedHunkBody({
 const UnifiedHunk = memo(function UnifiedHunk({
   hunk,
   hunkIndex,
-  annotations,
   gutterPadding,
+  lineAction,
+  afterLines,
+  hunkAction,
+  afterHeader,
   ...header
 }: HunkRowProps & { hunk: ChangeDiffHunk }) {
   return (
     <>
-      <HunkHeader
-        hunk={hunk}
-        hunkIndex={hunkIndex}
-        {...header}
-        commentAction={annotations?.hunkAction?.(hunkIndex)}
-      />
+      <HunkHeader hunk={hunk} hunkIndex={hunkIndex} {...header} hunkAction={hunkAction} />
       <UnifiedHunkBody
         lines={hunk.lines}
         hunkIndex={hunkIndex}
-        annotations={annotations}
         gutterPadding={gutterPadding}
+        lineAction={lineAction}
+        afterLines={afterLines}
+        afterHeader={afterHeader}
       />
     </>
   );
 });
 
+/** The lines a split row shows: a context row carries one line on both sides. */
+function splitRowSides(row: SplitRow): {
+  left: ChangeDiffLine | null;
+  right: ChangeDiffLine | null;
+} {
+  return {
+    left: row.left?.type === "add" ? null : row.left,
+    right: row.right?.type === "remove" ? null : row.right,
+  };
+}
+
 const SplitLine = memo(function SplitLine({
   row,
+  hunkIndex,
   gutterPadding,
-  leftAction,
-  rightAction,
-}: {
-  row: SplitRow;
-  gutterPadding: string;
-  leftAction?: ReactNode;
-  rightAction?: ReactNode;
-}) {
-  const left = row.left?.type === "add" ? null : row.left;
-  const right = row.right?.type === "remove" ? null : row.right;
+  lineAction,
+}: LineAnnotationProps & { row: SplitRow }) {
+  const { left, right } = splitRowSides(row);
   return (
     <div className="grid grid-cols-2">
       <div
@@ -245,7 +262,7 @@ const SplitLine = memo(function SplitLine({
           lineClass(row.left),
         )}
       >
-        {leftAction}
+        {left && left !== right ? lineAction?.(hunkIndex, left) : undefined}
         {left ? lineText(left) : ""}
       </div>
       <div
@@ -255,7 +272,7 @@ const SplitLine = memo(function SplitLine({
           lineClass(row.right),
         )}
       >
-        {rightAction}
+        {right ? lineAction?.(hunkIndex, right) : undefined}
         {right ? lineText(right) : ""}
       </div>
     </div>
@@ -265,20 +282,16 @@ const SplitLine = memo(function SplitLine({
 const SplitHunkBody = memo(function SplitHunkBody({
   rows,
   hunkIndex,
-  annotations,
   gutterPadding,
-}: {
-  rows: readonly SplitRow[];
-  hunkIndex: number;
-  annotations?: ChangeHunksAnnotations;
-  gutterPadding: string;
-}) {
+  lineAction,
+  afterLines,
+  afterHeader,
+}: HunkBodyAnnotationProps & { rows: readonly SplitRow[] }) {
   return (
     <>
-      {annotations?.afterHeader?.(hunkIndex)}
+      {afterHeader?.(hunkIndex)}
       {rows.map((row, index) => {
-        const left = row.left?.type === "add" ? null : row.left;
-        const right = row.right?.type === "remove" ? null : row.right;
+        const { left, right } = splitRowSides(row);
         // A context row shows one line on both sides; it is one line.
         const rowLines =
           left && right && left === right
@@ -288,13 +301,11 @@ const SplitHunkBody = memo(function SplitHunkBody({
           <Fragment key={index}>
             <SplitLine
               row={row}
+              hunkIndex={hunkIndex}
               gutterPadding={gutterPadding}
-              leftAction={
-                left && left !== right ? annotations?.lineAction?.(hunkIndex, left) : undefined
-              }
-              rightAction={right ? annotations?.lineAction?.(hunkIndex, right) : undefined}
+              lineAction={lineAction}
             />
-            {annotations?.afterLines?.(hunkIndex, rowLines)}
+            {afterLines?.(hunkIndex, rowLines)}
           </Fragment>
         );
       })}
@@ -306,23 +317,23 @@ const SplitHunk = memo(function SplitHunk({
   hunk,
   rows,
   hunkIndex,
-  annotations,
   gutterPadding,
+  lineAction,
+  afterLines,
+  hunkAction,
+  afterHeader,
   ...header
 }: HunkRowProps & { hunk: ChangeDiffHunk; rows: readonly SplitRow[] }) {
   return (
     <>
-      <HunkHeader
-        hunk={hunk}
-        hunkIndex={hunkIndex}
-        {...header}
-        commentAction={annotations?.hunkAction?.(hunkIndex)}
-      />
+      <HunkHeader hunk={hunk} hunkIndex={hunkIndex} {...header} hunkAction={hunkAction} />
       <SplitHunkBody
         rows={rows}
         hunkIndex={hunkIndex}
-        annotations={annotations}
         gutterPadding={gutterPadding}
+        lineAction={lineAction}
+        afterLines={afterLines}
+        afterHeader={afterHeader}
       />
     </>
   );
@@ -343,6 +354,13 @@ export function ChangeHunksView({
 } & HunkNavigationProps) {
   // Annotated rows leave a gutter for the line control.
   const gutterPadding = annotations?.lineAction ? "pl-7 pr-3" : "px-3";
+  // Spread as separate props so each memoised row compares the callbacks it uses.
+  const rowAnnotations: ChangeHunksAnnotations = {
+    lineAction: annotations?.lineAction,
+    afterLines: annotations?.afterLines,
+    hunkAction: annotations?.hunkAction,
+    afterHeader: annotations?.afterHeader,
+  };
   const split = useMemo(
     () => (mode === "split" ? file.hunks.map(splitRows) : null),
     [file.hunks, mode],
@@ -372,7 +390,7 @@ export function ChangeHunksView({
               hunkIndex={hunkIndex}
               active={activeHunkIndex === hunkIndex}
               {...navigation}
-              annotations={annotations}
+              {...rowAnnotations}
               gutterPadding={gutterPadding}
             />
           ))}
@@ -387,7 +405,7 @@ export function ChangeHunksView({
               hunkIndex={hunkIndex}
               active={activeHunkIndex === hunkIndex}
               {...navigation}
-              annotations={annotations}
+              {...rowAnnotations}
               gutterPadding={gutterPadding}
             />
           ))}

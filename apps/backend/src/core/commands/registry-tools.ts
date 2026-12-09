@@ -35,6 +35,7 @@ import {
 } from "@orkestrator/protocol/contract/domains/agent-servers";
 import {
   asString,
+  asAgentExtensionProvider,
   asAgentSkillProvider,
   runEnvironmentAgentSkills,
   hasCursorSdkBridge,
@@ -82,7 +83,7 @@ export function registerToolingCommands(register: CommandRegistrar): void {
     return scanAgentSkills(provider);
   });
   register(listAgentPluginsCommand, async (args, context) => {
-    const provider = asAgentSkillProvider(args.provider);
+    const provider = asAgentExtensionProvider(args.provider, "plugins");
     if (context.runtimeFlavor === "agent-test") {
       return { agent: provider, plugins: [] };
     }
@@ -104,7 +105,7 @@ export function registerToolingCommands(register: CommandRegistrar): void {
     return runEnvironmentAgentSkills(
       environment,
       context,
-      asAgentSkillProvider(args.provider),
+      asAgentExtensionProvider(args.provider, "environment skills"),
       "list",
     ) as Promise<(typeof EnvironmentAgentSkillScanSchema)["Type"]>;
   });
@@ -115,7 +116,7 @@ export function registerToolingCommands(register: CommandRegistrar): void {
     return runEnvironmentAgentSkills(
       environment,
       context,
-      asAgentSkillProvider(args.provider),
+      asAgentExtensionProvider(args.provider, "environment skills"),
       "read",
       asString(args.filePath, "filePath"),
     ) as Promise<(typeof EnvironmentAgentSkillFileSchema)["Type"]>;

@@ -307,16 +307,22 @@ Several providers read the same directory (mirrors `rootSpecsFor` in
 | Location | Read by |
 | --- | --- |
 | `~/.claude/skills` | Claude, Cursor, Grok, OpenCode (not Pi: its pinned SDK never reads it) |
-| `~/.agents/skills` | Codex, Cursor, Grok, OpenCode, Pi |
+| `~/.agents/skills` | Codex, Cursor, Grok, OpenCode, Pi, Antigravity (listed only, never written for it) |
 | `$CODEX_HOME/skills` (deprecated) | Codex, Cursor |
 | `~/.cursor/skills`, `~/.grok/skills`, `~/.pi/agent/skills`, `~/.config/opencode/skills` | their own provider |
+| `~/.gemini/config/skills` | Antigravity (listed only, never written) |
 | `~/.claude/commands`, `~/.cursor/commands`, `~/.config/opencode/command` | their own provider |
 | `$CODEX_HOME/prompts`, `~/.pi/agent/prompts` | their own provider |
 | `~/.claude/agents`, `~/.config/opencode/agent` | their own provider |
 
+Antigravity is not a capability install target: the installed list shows its
+skills ([agent-engines.md](agent-engines.md#antigravity-skills-on-the-skills-page)),
+and host previews include it in `alsoVisibleTo` for copies in
+`~/.agents/skills`. That read-only visibility gives it no install target.
+
 `planCapabilityLocations` picks the fewest locations covering the requested
-providers, preferring locations nobody else reads, and names every provider
-that also sees the copy (`alsoVisibleTo`). All six providers need two copies
+providers, preferring locations with no other qualified readers. It also
+names passive readers in the visibility warning (`alsoVisibleTo`). The six installable providers need two copies
 (Claude's and the shared one). A machine-wide Claude-only skill cannot be
 isolated: three other providers read `~/.claude/skills`, and Claude has no
 per-skill switch, so the UI says "Exclusion cannot be enforced" instead of

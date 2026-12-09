@@ -5,6 +5,10 @@ import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { configStore } from "@/stores/configStore";
 import { DockerAvailabilityProvider } from "@/contexts/DockerAvailabilityContext";
 import type { AgentExtensionCatalog, AgentSkillProvider } from "@/lib/backend";
+import {
+  listEnvironmentSkills,
+  readEnvironmentSkill,
+} from "@/components/environments/environment-skill-loaders";
 import type { Environment } from "@/types";
 import { mockToastError, mockToastSuccess } from "../../mocks/sonner";
 import { appCommandStore } from "../../../apps/web/src/test/app-command-store";
@@ -180,6 +184,20 @@ function makeEnvironment(overrides: Partial<Environment> = {}): Environment {
     ...overrides,
   };
 }
+
+test("environment skill loaders reject Antigravity without calling the backend", async () => {
+  const backend = {
+    listEnvironmentAgentSkills: mockListEnvironmentAgentSkills,
+    readEnvironmentAgentSkill: mockReadEnvironmentAgentSkill,
+  };
+  const message = "Antigravity's environment skills are not discovered";
+  await expect(listEnvironmentSkills(backend, "env-1", "antigravity")).rejects.toThrow(message);
+  await expect(
+    readEnvironmentSkill(backend, "env-1", "antigravity", "/workspace/skill/SKILL.md"),
+  ).rejects.toThrow(message);
+  expect(mockListEnvironmentAgentSkills).not.toHaveBeenCalled();
+  expect(mockReadEnvironmentAgentSkill).not.toHaveBeenCalled();
+});
 
 describe("EnvironmentSettingsDialog", () => {
   beforeEach(() => {

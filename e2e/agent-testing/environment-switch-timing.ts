@@ -22,11 +22,25 @@
  *
  * Only fixture strings, command names and numbers are read or reported.
  */
-import { expect, type BrowserContext, type CDPSession, type Page } from "@playwright/test";
+import {
+  expect,
+  type BrowserContext,
+  type CDPSession,
+  type Page,
+  type Route,
+} from "@playwright/test";
 import { timeInteraction, type ResultCondition } from "./interaction-timing-probe";
+import { unknownBackendCommandMessage } from "@orkestrator/protocol/unknown-command";
 import { isNodeReadCommand } from "@orkestrator/protocol/command-nodes";
 import { median, type InteractionSample } from "./interaction-timing-reducer";
 import { hasCompleteStream, submittedUserRow } from "./interaction-timing-samples";
+import {
+  buildWaterfall,
+  chainTo,
+  requestSubject,
+  sessionIdsIn,
+  type WaterfallEntry,
+} from "./request-waterfall";
 
 export const SWITCH_ENVIRONMENT_KEYS = ["a", "b", "c"] as const;
 export type SwitchEnvironmentKey = (typeof SWITCH_ENVIRONMENT_KEYS)[number];
@@ -209,6 +223,26 @@ export async function visibleFillRange(page: Page, tabId: string) {
   }, terminalRows(tabId));
 }
 
+/**
+ * Whether the first terminal shows the end of its fill lines exactly once, in
+ * order: what a full state snapshot paints, so a seed followed by its delta
+ * (PL-5) must paint the same. An empty buffer fails the check.
+ */
+export async function fillTailConsistent(page: Page, tabId: string): Promise<boolean> {
+  const numbers = await page.evaluate((selector) => {
+    const found: number[] = [];
+    for (const row of Array.from(document.querySelectorAll(selector))) {
+      for (const match of (row.textContent ?? "").matchAll(/SWFILL-(\d{3})/g))
+        found.push(Number(match[1]));
+    }
+    return found;
+  }, terminalRows(tabId));
+  return (
+    numbers.at(-1) === FILL_LINES &&
+    numbers.every((value, index) => index === 0 || value === numbers[index - 1]! + 1)
+  );
+}
+
 /** Scrolls the first terminal into the middle of its fill lines. */
 export async function scrollIntoFill(page: Page, tabId: string) {
   const terminal = page.locator(`[data-terminal-tab-id="${tabId}"]:not(.opacity-0) .xterm-screen`);
@@ -260,32 +294,82 @@ export async function readHeap(cdp: CDPSession, run: number, visited: number) {
   } satisfies SwitchHeapReading;
 }
 
-/** Records every command the page invokes, by name only, with the Node-side time. */
-export function recordRequests(page: Page) {
-  const requests: Array<{ at: number; command: string }> = [];
-  page.on("request", (request) => {
-    const url = request.url();
-    if (!url.includes("/__orkestrator/")) return;
-    if (url.includes("/__orkestrator/invoke")) {
-      let command = "invoke";
-      try {
-        const body = request.postDataJSON() as { command?: unknown } | null;
+/** One gateway request, timed in Chromium, with its encoded transfer size. */
+export interface RecordedRequest {
+  at: number;
+  command: string;
+  subject: string | null;
+  endAt: number | null;
+  encodedBytes: number | null;
+}
+
+/** Records gateway commands without including request or response bodies in the report. */
+export async function recordRequests(
+  cdp: CDPSession,
+  environments: SwitchRunContext["environments"],
+) {
+  const requests: RecordedRequest[] = [];
+  const pending = new Map<string, { entry: RecordedRequest; timestamp: number }>();
+  const aliases = new Map<string, string>();
+  const focusedTerminals = new Map(
+    SWITCH_ENVIRONMENT_KEYS.map((key) => [environments[key].id, switchIds(key).firstTerminal]),
+  );
+
+  cdp.on("Network.requestWillBeSent", ({ requestId, request, wallTime, timestamp }) => {
+    const pathname = new URL(request.url).pathname;
+    const stream = pathname.startsWith("/__orkestrator/events");
+    if (!stream && !pathname.startsWith("/__orkestrator/invoke")) return;
+    let command = stream ? "(event stream)" : "invoke";
+    let subject: string | null = null;
+    try {
+      if (request.postData) {
+        const body = JSON.parse(request.postData) as {
+          command?: string;
+          args?: { environmentId?: string };
+        } | null;
         if (typeof body?.command === "string") command = body.command;
-      } catch {
-        // An unparseable body still counts, under its route.
+        // This fixture saves the first plain terminal as the focused tab.
+        subject =
+          command === "open_environment"
+            ? (focusedTerminals.get(body?.args?.environmentId ?? "") ?? null)
+            : requestSubject(body?.args, aliases);
       }
-      requests.push({ at: Date.now(), command });
-    } else if (url.includes("/__orkestrator/events")) {
-      requests.push({ at: Date.now(), command: "(event stream)" });
+    } catch {
+      // An unparseable body still counts, under its route.
     }
+    const entry = { at: wallTime * 1000, command, subject, endAt: null, encodedBytes: null };
+    requests.push(entry);
+    if (!stream) pending.set(requestId, { entry, timestamp });
   });
+  cdp.on("Network.loadingFailed", ({ requestId }) => {
+    pending.delete(requestId);
+  });
+  cdp.on("Network.loadingFinished", ({ requestId, timestamp, encodedDataLength }) => {
+    const record = pending.get(requestId);
+    if (!record) return;
+    pending.delete(requestId);
+    const { entry } = record;
+    entry.endAt = entry.at + (timestamp - record.timestamp) * 1000;
+    entry.encodedBytes = encodedDataLength;
+    const subject = entry.subject;
+    if (!subject || encodedDataLength > 16_384 || entry.command === "open_environment") return;
+    void cdp
+      .send("Network.getResponseBody", { requestId })
+      .then(({ body, base64Encoded }) => {
+        if (base64Encoded || body.length > 16_384) return;
+        const parsed = JSON.parse(body) as { result?: unknown } | null;
+        for (const id of sessionIdsIn(parsed?.result)) aliases.set(id, subject);
+      })
+      .catch(() => undefined);
+  });
+  await cdp.send("Network.enable", { maxPostDataSize: 16_384 });
   return requests;
 }
 
 /** Waits for gateway traffic to settle, then counts requests in the switch window. */
 export async function requestsSince(
   page: Page,
-  requests: ReadonlyArray<{ at: number; command: string }>,
+  requests: ReadonlyArray<RecordedRequest>,
   start: number,
 ) {
   const deadline = start + READ_WINDOW_MAX_MS;
@@ -296,6 +380,21 @@ export async function requestsSince(
     await page.waitForTimeout(Math.min(250, READ_QUIET_MS - quietFor));
   }
   return summarizeRequests(requests.filter((request) => request.at >= start));
+}
+
+/** The requests sent since `start` as a waterfall, times relative to `start`. */
+export function waterfallSince(requests: ReadonlyArray<RecordedRequest>, start: number) {
+  return buildWaterfall(
+    requests
+      .filter((request) => request.at >= start)
+      .map((request) => ({
+        command: request.command,
+        subject: request.subject,
+        startMs: request.at - start,
+        endMs: request.endAt === null ? null : request.endAt - start,
+        encodedBytes: request.encodedBytes,
+      })),
+  );
 }
 
 export function summarizeRequests(requests: ReadonlyArray<{ command: string }>) {
@@ -326,6 +425,52 @@ export interface SwitchMeasurement {
   scrollKept: boolean | null;
   /** Switches back to A only: whether its first terminal is the same xterm instance it left. */
   sameXterm: boolean | null;
+  /** Switches to an unvisited environment only: the request waterfall (PL-5). */
+  waterfall: SwitchWaterfall | null;
+  /** Switches to an unvisited environment only: `fillTailConsistent` once settled. */
+  terminalContentConsistent: boolean | null;
+}
+
+/** Per painted pane: the deepest request chain finished by its paint, overall and its own tab's. */
+export interface SwitchWaterfall {
+  requests: WaterfallEntry[];
+  parts: Array<{
+    part: (typeof SWITCH_PARTS)[number];
+    paintMs: number | null;
+    subject: string | null;
+    chain: ReturnType<typeof chainTo> | null;
+    tabChain: ReturnType<typeof chainTo> | null;
+  }>;
+}
+
+/** The waterfall and, for each painted part, the chains that preceded its paint. */
+export function describeWaterfall(
+  requests: WaterfallEntry[],
+  key: SwitchEnvironmentKey,
+  partsMs: ReadonlyArray<number | null>,
+): SwitchWaterfall {
+  const ids = switchIds(key);
+  const subjects: Record<(typeof SWITCH_PARTS)[number], string | null> = {
+    "sidebar highlight": null,
+    "tab bar": null,
+    terminal: ids.firstTerminal,
+    agent: ids.firstAgent,
+    file: ids.file,
+  };
+  return {
+    requests,
+    parts: SWITCH_PARTS.map((part, index) => {
+      const paintMs = partsMs[index] ?? null;
+      const subject = subjects[part];
+      return {
+        part,
+        paintMs,
+        subject,
+        chain: paintMs === null ? null : chainTo(requests, paintMs),
+        tabChain: paintMs === null || subject === null ? null : chainTo(requests, paintMs, subject),
+      };
+    }),
+  };
 }
 
 /** Tags the first terminal's xterm element, so a return can tell whether it was replaced. */
@@ -354,7 +499,7 @@ export interface SwitchRunContext {
   environments: Record<SwitchEnvironmentKey, { id: string }>;
   settle: (page: Page) => Promise<void>;
   resultTimeoutMs: number;
-  /** Directory for key frames; captured in the first run only. */
+  /** Directory for key frames until a complete run has been captured. */
   framesDir: string | null;
 }
 
@@ -372,8 +517,8 @@ export const SWITCH_SEQUENCE: Array<{
 
 export async function performSwitchRun(context: SwitchRunContext) {
   const { page, run, environments, settle } = context;
-  const requests = recordRequests(page);
   const cdp = await context.context.newCDPSession(page);
+  const requests = await recordRequests(cdp, environments);
   await cdp.send("Performance.enable");
   const sidebar = (key: SwitchEnvironmentKey) =>
     page.getByText(switchEnvironmentName(key), { exact: true }).first();
@@ -404,18 +549,31 @@ export async function performSwitchRun(context: SwitchRunContext) {
       await tagXterm(page, first, tag);
     }
     await settle(page);
-    const start = Date.now();
     const timed = await timeInteraction(
       page,
       switchConditions(environments[step.to].id, step.to),
       () => sidebar(step.to).click(),
       context.resultTimeoutMs,
     );
+    const start = timed.inputEpochMs;
     const partsMs = timed.durationsMs;
     const lastPaintMs = partsMs.some((value) => value === null)
       ? null
       : Math.max(...(partsMs as number[]));
     const requestCounts = await requestsSince(page, requests, start);
+    const waterfall = visited.has(step.to)
+      ? null
+      : describeWaterfall(waterfallSince(requests, start), step.to, partsMs);
+    const terminalContentConsistent = visited.has(step.to)
+      ? null
+      : await fillTailConsistent(page, switchIds(step.to).firstTerminal);
+    if (context.framesDir && !visited.has(step.to)) {
+      await page
+        .locator(`[data-terminal-tab-id="${switchIds(step.to).firstTerminal}"]`)
+        .screenshot({
+          path: `${context.framesDir}/run${run}-${step.to}-first-visit.png`,
+        });
+    }
     let scrollKept: boolean | null = null;
     let sameXterm: boolean | null = null;
     if (step.to === "a") {
@@ -440,6 +598,8 @@ export async function performSwitchRun(context: SwitchRunContext) {
       requests: requestCounts,
       scrollKept,
       sameXterm,
+      waterfall,
+      terminalContentConsistent,
     });
     const occurrence = (occurrences.get(step.name) ?? 0) + 1;
     occurrences.set(step.name, occurrence);
@@ -582,25 +742,44 @@ export async function followInactivePath(options: {
     agentCompleteAfterReload: false,
   };
 
-  await page.reload({ waitUntil: "domcontentloaded" });
-  await options.afterReload(page);
-  if (
-    !(await sidebar("a")
-      .isVisible()
-      .catch(() => false))
-  ) {
-    await expect(sidebar("a")).toBeVisible({ timeout: 120_000 });
+  // A fresh window must attach and restore terminal output even if its node
+  // supports layout hydration but does not implement the optional seed read.
+  const invokeRoute = "**/__orkestrator/invoke";
+  let refusedSeed = false;
+  const refuseSeed = async (route: Route) => {
+    const body = route.request().postDataJSON() as { command?: string };
+    if (body.command !== "open_environment") return route.fallback();
+    refusedSeed = true;
+    return route.fulfill({
+      status: 400,
+      json: { error: unknownBackendCommandMessage("open_environment") },
+    });
+  };
+  await page.route(invokeRoute, refuseSeed);
+  try {
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await options.afterReload(page);
+    if (
+      !(await sidebar("a")
+        .isVisible()
+        .catch(() => false))
+    ) {
+      await expect(sidebar("a")).toBeVisible({ timeout: 120_000 });
+    }
+    await sidebar("a").click();
+    await expect(terminalDone).toBeVisible({ timeout: 60_000 });
+    await expect(assistant.first()).toBeVisible({ timeout: 60_000 });
+    await settle(page);
+    expect(refusedSeed, "the reload exercises the older-node seed fallback").toBe(true);
+    await expect
+      .poll(agentComplete, { timeout: 30_000 })
+      .toBe(true)
+      .catch(() => undefined);
+    result.terminalCompleteAfterReload = await lateLinesInOrder(page, ids.firstTerminal);
+    result.agentCompleteAfterReload = await agentComplete();
+  } finally {
+    await page.unroute(invokeRoute, refuseSeed);
   }
-  await sidebar("a").click();
-  await expect(terminalDone).toBeVisible({ timeout: 60_000 });
-  await expect(assistant.first()).toBeVisible({ timeout: 60_000 });
-  await settle(page);
-  await expect
-    .poll(agentComplete, { timeout: 30_000 })
-    .toBe(true)
-    .catch(() => undefined);
-  result.terminalCompleteAfterReload = await lateLinesInOrder(page, ids.firstTerminal);
-  result.agentCompleteAfterReload = await agentComplete();
   return result;
 }
 
@@ -628,4 +807,26 @@ export function summarizeSwitches(measurements: readonly SwitchMeasurement[]) {
         : null,
     };
   });
+}
+
+/** Table lines for the first-visit waterfalls: per run and part, round trips and the tab's chain. */
+export function formatWaterfalls(measurements: readonly SwitchMeasurement[]): string[] {
+  const lines = [
+    "First visit waterfall | run | part | paint ms | round trips before paint | own tab's chain",
+  ];
+  for (const entry of measurements) {
+    if (!entry.waterfall) continue;
+    for (const part of entry.waterfall.parts) {
+      if (part.subject === null) continue;
+      const tab = part.tabChain
+        ? part.tabChain.requests
+            .map((request) => `${request.command}@${Math.round(request.endMs)}`)
+            .join(" > ")
+        : "-";
+      lines.push(
+        `switch-${entry.to} | ${entry.run} | ${part.part} | ${part.paintMs?.toFixed(0) ?? "-"} | ${part.chain?.roundTrips ?? "-"} | ${tab}`,
+      );
+    }
+  }
+  return lines;
 }

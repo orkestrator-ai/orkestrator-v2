@@ -6,10 +6,10 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Switch } from "@/components/ui/switch";
 import type {
   AccountMachine,
+  AgentExtensionId,
   AgentExtensionItem,
   AgentPluginCatalog,
   AgentSkill,
-  AgentSkillProvider,
 } from "@/lib/backend";
 import { cn } from "@/lib/utils";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
@@ -29,7 +29,7 @@ export interface AgentPluginsState {
 }
 
 /** IPC responses are untrusted at runtime, and an empty list is a claim about the machine. */
-function normalizePluginCatalog(value: unknown, provider: AgentSkillProvider): AgentPluginCatalog {
+function normalizePluginCatalog(value: unknown, provider: AgentExtensionId): AgentPluginCatalog {
   const candidate = value as Partial<AgentPluginCatalog> | null;
   if (!Array.isArray(candidate?.plugins)) {
     throw new Error("The backend returned an unreadable plugin list");
@@ -51,9 +51,11 @@ function normalizePluginCatalog(value: unknown, provider: AgentSkillProvider): A
  * a reload. Unlike the skill scan this starts the agent's CLI, so a tab visit does
  * not repeat it and nothing runs for someone who never opens the view. Results
  * are keyed by machine so a machine change cannot reuse another catalogue.
+ * `null` is a provider whose plugins are not discovered (Antigravity): nothing
+ * loads and the state is idle.
  */
 export function useAgentPlugins(
-  provider: AgentSkillProvider,
+  provider: AgentExtensionId | null,
   machine: AccountMachine,
   enabled: boolean,
 ) {
@@ -63,7 +65,7 @@ export function useAgentPlugins(
   const requested = useRef<Set<string>>(new Set());
 
   const load = useCallback(
-    async (target: AgentSkillProvider) => {
+    async (target: AgentExtensionId) => {
       const key = JSON.stringify([typeof machine, machine, target]);
       const token = (tokens.current[key] ?? 0) + 1;
       tokens.current[key] = token;
@@ -97,11 +99,18 @@ export function useAgentPlugins(
   );
 
   useEffect(() => {
-    if (enabled && !requested.current.has(JSON.stringify([typeof machine, machine, provider])))
+    if (
+      provider !== null &&
+      enabled &&
+      !requested.current.has(JSON.stringify([typeof machine, machine, provider]))
+    )
       void load(provider);
   }, [enabled, provider, machine, load]);
 
-  const reload = useCallback(() => void load(provider), [load, provider]);
+  const reload = useCallback(() => {
+    if (provider !== null) void load(provider);
+  }, [load, provider]);
+  if (provider === null) return { state: { loading: false }, reload };
   return {
     state: states[JSON.stringify([typeof machine, machine, provider])] ?? { loading: enabled },
     reload,

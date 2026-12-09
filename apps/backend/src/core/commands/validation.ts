@@ -33,6 +33,7 @@ import type {
   PortMapping,
 } from "../models.js";
 import type { AgentSkillProvider } from "../agent-skills.js";
+import type { AgentExtensionId } from "../extension-discovery.js";
 import type { JsonRecord, KanbanStorage } from "../storage/index.js";
 import type {
   NativeAgentControlUpdate,
@@ -95,9 +96,27 @@ export function asOptionalAgentInteractionPolicy(
 
 export function asAgentSkillProvider(value: unknown): AgentSkillProvider {
   if (!isAgentSkillProvider(value)) {
-    throw new Error("Expected provider to be claude, codex, cursor, grok or opencode");
+    throw new Error(
+      "Expected provider to be claude, codex, cursor, grok, opencode, pi or antigravity",
+    );
   }
   return value;
+}
+
+/**
+ * A skills-page provider whose plugins, or whose skills inside an environment,
+ * Orkestrator discovers. Antigravity's skills are listed on the host only: its
+ * plugins are not discovered, and environments do not run it.
+ */
+export function asAgentExtensionProvider(
+  value: unknown,
+  what: "plugins" | "environment skills",
+): AgentExtensionId {
+  const provider = asAgentSkillProvider(value);
+  if (provider === "antigravity") {
+    throw new Error(`Antigravity's ${what} are not discovered`);
+  }
+  return provider;
 }
 
 export function assertOnlyKeys(value: JsonRecord, allowed: readonly string[], name: string): void {

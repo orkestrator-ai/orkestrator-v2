@@ -19,7 +19,7 @@ import type {
 } from "@/types";
 import { systemApi } from "@/lib/node-scope/domains/system";
 import { type AccountMachine } from "./agent-accounts";
-import type { AgentExtensionCatalog } from "./files-sessions";
+import type { AgentExtensionCatalog, AgentExtensionId } from "./files-sessions";
 import { agentServersClient } from "@orkestrator/protocol/contract/domains/agent-servers";
 import { dockerClient } from "@orkestrator/protocol/contract/domains/docker";
 import { environmentsClient } from "@orkestrator/protocol/contract/domains/environments";
@@ -185,6 +185,7 @@ export const AGENT_SKILL_PROVIDERS = [
   "grok",
   "opencode",
   "pi",
+  "antigravity",
 ] as const;
 export type AgentSkillProvider = (typeof AGENT_SKILL_PROVIDERS)[number];
 export type AgentSkillScope = "project" | "admin" | "user" | "shared" | "system" | "plugin";
@@ -471,7 +472,7 @@ export function createDockerSkillsApi(client: BackendClient) {
 
   /** List the plugins the given agent's own CLI reports on this machine */
   async function listAgentPlugins(
-    provider: AgentSkillProvider,
+    provider: AgentExtensionId,
     machine?: AccountMachine,
   ): Promise<AgentPluginCatalog> {
     return asWebModel<AgentPluginCatalog>(agentServersOn(machine).list_agent_plugins({ provider }));
@@ -491,7 +492,7 @@ export function createDockerSkillsApi(client: BackendClient) {
   /** List the skills the selected agent can load inside one environment. */
   async function listEnvironmentAgentSkills(
     environmentId: string,
-    provider: AgentSkillProvider,
+    provider: AgentExtensionId,
   ): Promise<AgentSkillScan> {
     return asWebModel<AgentSkillScan>(
       agentServers().list_environment_agent_skills({ environmentId, provider }),
@@ -501,7 +502,7 @@ export function createDockerSkillsApi(client: BackendClient) {
   /** Read a SKILL.md from the selected environment's validated skill roots. */
   async function readEnvironmentAgentSkill(
     environmentId: string,
-    provider: AgentSkillProvider,
+    provider: AgentExtensionId,
     filePath: string,
   ): Promise<AgentSkillFile> {
     return asWebModel<AgentSkillFile>(

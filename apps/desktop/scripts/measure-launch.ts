@@ -10,17 +10,25 @@
  *
  * `--mode cold` resets the profile (keeping its downloaded toolchains) before
  * every run, so each launch opens fresh storage; `warm` restarts it as it is.
+ * A profile with no storage yet (never started, or fully reset) is already
+ * fresh, so cold mode launches it without a reset, which would refuse it.
  * Arguments after `--` go to `dev:test`. The summary is printed and written to
  * `output/launch-timings/<label>-<mode>.json`. Use a disposable profile. Host seeding and agent credentials are disabled.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { parseAgentTestArguments } from "./dev/arguments.js";
 import { stopTrackedRuntimeProcesses } from "./dev/lifecycle.js";
-import type { RuntimeStatusManifest } from "../electron/runtime-profile.js";
+import { isRemovedProfileSkeleton } from "./dev/profile-io.js";
+import {
+  defaultRuntimeProfileRoots,
+  resolveRuntimeProfile,
+  type RuntimeStatusManifest,
+} from "../electron/runtime-profile.js";
 import { installFatalRejectionGuard } from "@orkestrator/protocol/fatal-rejections";
 import {
   parseLaunchTiming,
@@ -28,36 +36,12 @@ import {
   type LaunchTiming,
 } from "./dev/launch-timings.js";
 
-const repoRoot = path.resolve(import.meta.dir, "../../..");
-const scripts = path.join(repoRoot, "apps/desktop/scripts");
-
 function argumentValue(args: string[], name: string): string | undefined {
   const index = args.indexOf(name);
   return index === -1 ? undefined : args[index + 1];
 }
 
-const environment = { ...process.env, ORKESTRATOR_HOST_REACHABILITY_CHECK: "off" };
-
-function runScript(script: string, args: string[]): { status: number | null; stdout: string } {
-  const result = spawnSync(process.execPath, [path.join(scripts, script), ...args], {
-    cwd: repoRoot,
-    env: environment,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  return { status: result.status, stdout: result.stdout };
-}
-
 type ProfileStatus = RuntimeStatusManifest & { live: Record<string, boolean> };
-
-function profileStatus(profile: string): ProfileStatus {
-  const result = runScript("dev-status.ts", ["--profile", profile, "--json"]);
-  const status = JSON.parse(result.stdout) as ProfileStatus;
-  if (typeof status.status !== "string" || !status.live) {
-    throw new Error("The launcher returned an invalid profile status");
-  }
-  return status;
-}
 
 export function benchmarkLauncherArgs(profile: string, forwarded: string[]): string[] {
   const args = ["--profile", profile, "--no-host-seed", "--no-agent-credentials", ...forwarded];
@@ -72,6 +56,48 @@ export function benchmarkLauncherArgs(profile: string, forwarded: string[]): str
   return args;
 }
 
+/**
+ * Whether a profile folder holds anything a cold reset would have to clear.
+ *
+ * A profile that has never been started has no folder, and a full reset
+ * leaves only empty directories. Neither has storage to clear, and `dev:reset`
+ * refuses both because they carry no profile sentinel.
+ */
+export async function profileHasStorage(
+  profileRoot: string,
+  isSkeleton = isRemovedProfileSkeleton,
+): Promise<boolean> {
+  try {
+    await lstat(profileRoot);
+    if (await isSkeleton(profileRoot)) return false;
+    // The skeleton check also returns false on traversal errors. Recheck the
+    // root in case pruning removed it while we were walking it.
+    await lstat(profileRoot);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+/** `dev:reset` arguments for a cold run: clear the profile, keep its toolchains. */
+export function coldResetArguments(profile: string): string[] {
+  return ["--profile", profile, "--keep-toolchains"];
+}
+
+/**
+ * The cold-mode reset before one run: `dev:reset --keep-toolchains` whenever
+ * the profile has storage, and nothing for a profile that has none yet.
+ */
+export async function resetForColdRun(options: {
+  run: number;
+  hasStorage(): Promise<boolean>;
+  reset(): { status: number | null };
+}): Promise<void> {
+  if (!(await options.hasStorage())) return;
+  if (options.reset().status !== 0) throw new Error(`dev:reset failed for run ${options.run}`);
+}
+
 type MeasurementStatus = {
   status: string;
   logDir?: string;
@@ -81,7 +107,7 @@ type MeasurementStatus = {
 
 export async function measureProfileLaunch<T extends MeasurementStatus>(options: {
   status(): T;
-  reset?(): void;
+  reset?(): void | Promise<void>;
   launch(): { pid: number; hasExited(): boolean; cancel(): void };
   stop(status: T): Promise<void>;
   timing(logDir: string): Promise<LaunchTiming | null>;
@@ -89,7 +115,7 @@ export async function measureProfileLaunch<T extends MeasurementStatus>(options:
   if (Object.values(options.status().live).some(Boolean)) {
     throw new Error("The benchmark profile already has live processes");
   }
-  options.reset?.();
+  await options.reset?.();
   const launcher = options.launch();
   const owns = (status: T) =>
     status.live.launcher && status.pids?.launcher === launcher.pid && !launcher.hasExited();
@@ -137,11 +163,14 @@ async function waitFor<T>(
   throw new Error(`Timed out waiting for ${what}`);
 }
 
-async function main(): Promise<void> {
-  installFatalRejectionGuard({ label: "[measure-launch]" });
-  const separator = process.argv.indexOf("--");
-  const own = separator === -1 ? process.argv.slice(2) : process.argv.slice(2, separator);
-  const devTestArgs = separator === -1 ? [] : process.argv.slice(separator + 1);
+export async function runLaunchBenchmark(
+  argv: string[],
+  repoRoot: string,
+  baseEnvironment: NodeJS.ProcessEnv,
+): Promise<void> {
+  const separator = argv.indexOf("--");
+  const own = separator === -1 ? argv : argv.slice(0, separator);
+  const devTestArgs = separator === -1 ? [] : argv.slice(separator + 1);
   const requestedProfile = argumentValue(own, "--profile");
   const runs = Number(argumentValue(own, "--runs") ?? "5");
   const mode = argumentValue(own, "--mode") ?? "warm";
@@ -160,30 +189,61 @@ async function main(): Promise<void> {
 
   const profile = requestedProfile;
   const args = benchmarkLauncherArgs(profile, devTestArgs);
+  const environment: NodeJS.ProcessEnv = {
+    ...baseEnvironment,
+    ORKESTRATOR_HOST_REACHABILITY_CHECK: "off",
+  };
+  if (process.platform !== "darwin") {
+    // Resolve relative (including empty) XDG paths as the child scripts would.
+    environment.XDG_CONFIG_HOME = path.resolve(
+      repoRoot,
+      baseEnvironment.XDG_CONFIG_HOME ?? path.join(os.homedir(), ".config"),
+    );
+  }
+  const childOptions = { cwd: repoRoot, env: environment };
+  const scripts = path.join(repoRoot, "apps/desktop/scripts");
+  const { profileRoot } = resolveRuntimeProfile({
+    repositoryRoot: repoRoot,
+    requestedId: profile,
+    flavor: "agent-test",
+    roots: defaultRuntimeProfileRoots(process.platform, environment),
+  });
+  function runScript(script: string, scriptArgs: string[]) {
+    return spawnSync(process.execPath, [path.join(scripts, script), ...scriptArgs], {
+      ...childOptions,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  }
+  function profileStatus(): ProfileStatus {
+    const result = runScript("dev-status.ts", ["--profile", profile, "--json"]);
+    const status = JSON.parse(result.stdout) as ProfileStatus;
+    if (typeof status.status !== "string" || !status.live) {
+      throw new Error("The launcher returned an invalid profile status");
+    }
+    return status;
+  }
   async function measureOnce(run: number, outputDir: string): Promise<LaunchTiming> {
     const launcherLog = path.join(outputDir, `${label}-${mode}-${run}-launcher.log`);
     let spawnError: Error | undefined;
     const measure = () =>
       measureProfileLaunch({
-        status: () => profileStatus(profile),
+        status: profileStatus,
         ...(mode === "cold"
           ? {
-              reset: () => {
-                const reset = runScript("dev-reset.ts", [
-                  "--profile",
-                  profile,
-                  "--keep-toolchains",
-                ]);
-                if (reset.status !== 0) throw new Error(`dev:reset failed for run ${run}`);
-              },
+              reset: () =>
+                resetForColdRun({
+                  run,
+                  hasStorage: () => profileHasStorage(profileRoot),
+                  reset: () => runScript("dev-reset.ts", coldResetArguments(profile)),
+                }),
             }
           : {}),
         launch() {
           const output = openSync(launcherLog, "w");
           try {
             const child = spawn(process.execPath, [path.join(scripts, "dev-test.ts"), ...args], {
-              cwd: repoRoot,
-              env: environment,
+              ...childOptions,
               stdio: ["ignore", output, output],
             });
             child.once("error", (error) => {
@@ -243,4 +303,11 @@ async function main(): Promise<void> {
   console.log(`Wrote ${file}`);
 }
 
-if (import.meta.main) await main();
+if (import.meta.main) {
+  installFatalRejectionGuard({ label: "[measure-launch]" });
+  await runLaunchBenchmark(
+    process.argv.slice(2),
+    path.resolve(import.meta.dir, "../../.."),
+    process.env,
+  );
+}

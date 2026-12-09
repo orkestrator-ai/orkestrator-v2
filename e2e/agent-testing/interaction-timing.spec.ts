@@ -42,6 +42,7 @@ import {
   CHAT_OPEN_MARKER,
   fillCommand,
   followInactivePath,
+  formatWaterfalls,
   LAST_LATE_LINE,
   performSwitchRun,
   readHeap,
@@ -1071,7 +1072,7 @@ test("environment switch timing", async ({ browser }) => {
           environments,
           settle,
           resultTimeoutMs: RESULT_TIMEOUT_MS,
-          framesDir: run === 1 ? FRAMES_DIR : null,
+          framesDir: measurements.length === 0 ? FRAMES_DIR : null,
         });
         measurements.push(...result.measurements);
         heap.push(...result.heap);
@@ -1167,6 +1168,8 @@ test("environment switch timing", async ({ browser }) => {
           `${row.visited} | ${row.medianUsedHeapMiB ?? "-"} | ${row.medianDomNodes ?? "-"} | ${row.medianMainDocumentDomNodes ?? "-"}`,
       ),
       "",
+      ...formatWaterfalls(measurements),
+      "",
       `Inactive path: ${inactivePath ? JSON.stringify(inactivePath) : "not completed"}`,
     ].join("\n");
     const report = {
@@ -1213,6 +1216,15 @@ test("environment switch timing", async ({ browser }) => {
     terminalCompleteAfterReload: true,
     agentCompleteAfterReload: true,
   });
+  const firstVisits = measurements.filter(({ to }) => to !== "a");
+  expect(firstVisits, "both first visits were sampled in each run").toHaveLength(RUNS * 2);
+  for (const visit of firstVisits) {
+    expect(visit.lastPaintMs, `run ${visit.run}, ${visit.to}: all parts paint`).not.toBeNull();
+    expect(
+      visit.terminalContentConsistent,
+      `run ${visit.run}, ${visit.to}: terminal fill lines appear once each, in order, to the last`,
+    ).toBe(true);
+  }
   for (const kind of new Set(SWITCH_SEQUENCE.map((step) => step.name))) {
     const complete = measurements.filter(
       (entry) => entry.switch === kind && entry.lastPaintMs !== null,

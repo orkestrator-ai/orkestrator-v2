@@ -42,6 +42,12 @@ const ANSWER = [
   "",
   "- read the reducer",
   "- write the fix",
+  "- [ ] run the tests",
+  "- [x] note the change",
+  "",
+  "1. first",
+  "2. second",
+  "3. third",
   "",
   "```ts",
   "const next = apply(state, patch);",
@@ -194,6 +200,45 @@ test("the final render updates the streamed blocks in place, without remounting"
   expect(mounts()).toBe(mounted);
   expect(Array.from(view.container.querySelectorAll("p"))).toEqual(paragraphs);
   expect(paragraphs.at(-1)!.textContent).toBe("Four.");
+});
+
+/** A list item that counts its renders and mounts, by its text. */
+function countingListItems() {
+  const renders = new Map<string, number>();
+  let mounts = 0;
+  function Li({ children }: HTMLAttributes<HTMLLIElement>) {
+    const label = String(Array.isArray(children) ? children[0] : children);
+    renders.set(label, (renders.get(label) ?? 0) + 1);
+    useEffect(() => {
+      mounts += 1;
+    }, []);
+    return <li>{children}</li>;
+  }
+  return { components: { li: Li } as Components, renders, mounts: () => mounts };
+}
+
+test("finished items of a tight list do not render again while it streams", () => {
+  const { components, renders, mounts } = countingListItems();
+  const prefix = "Steps:\n- one\n- two\n- three\n";
+  const view = renderInAppCommandScope(
+    <MessageMarkdown content={`${prefix}- fo`} live components={components} />,
+  );
+  for (const tail of ["- fou", "- four\n- fi", "- four\n- five"]) {
+    view.rerender(<MessageMarkdown content={`${prefix}${tail}`} live components={components} />);
+  }
+  expect(renders.get("one")).toBe(1);
+  expect(renders.get("two")).toBe(1);
+  expect(view.container.querySelectorAll("ul")).toHaveLength(1);
+  const items = Array.from(view.container.querySelectorAll("li"));
+  expect(items.map((item) => item.textContent)).toEqual(["one", "two", "three", "four", "five"]);
+  const mounted = mounts();
+
+  // The final full parse updates the same items in place.
+  view.rerender(
+    <MessageMarkdown content={`${prefix}- four\n- five`} live={false} components={components} />,
+  );
+  expect(mounts()).toBe(mounted);
+  expect(Array.from(view.container.querySelectorAll("li"))).toEqual(items);
 });
 
 test("a new component map renders every block with it", () => {

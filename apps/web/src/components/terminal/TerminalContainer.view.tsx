@@ -1,3 +1,4 @@
+import { loadOpenEnvironmentSeed } from "@/lib/lazy-view-loaders";
 import { closeAgentTabGroup, presentedActiveTab } from "@/components/pane-layout/close-agent-tab";
 import { findEmbeddedTab } from "@/lib/pane-layout-embedded";
 import { linkBrowserTarget, serviceLinkTarget } from "@/lib/preview-service-entry";
@@ -906,6 +907,13 @@ export function TerminalContainer({
       const request = Symbol();
       paneHydrationRequestsRef.current.set(environmentId, request);
       beginHydration(environmentId);
+      // Start the seed beside layout hydration.
+      void loadOpenEnvironmentSeed().then(
+        ({ startOpenEnvironmentSeed }) => {
+          if (!paneLayoutScope.disposed) startOpenEnvironmentSeed(environmentId, paneLayoutScope);
+        },
+        () => undefined,
+      );
       // The layout commands go to this node (plan item 3013); on the app's
       // command scope they are the `@/lib/backend` named exports.
       const layoutBackend = backendApiForScope(paneLayoutScope, createFilesSessionsApi, {

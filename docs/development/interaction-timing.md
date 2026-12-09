@@ -193,26 +193,51 @@ For every switch it records:
   command covers all gateway requests from the click until 1.5 s of quiet
   (10 s at most);
 - on a switch back to `switch-a`, whether the first terminal still shows the
-  fill lines it was left on (**scroll kept**).
+  fill lines it was left on (**scroll kept**);
+- on a switch to an unvisited environment (a first visit), the **request
+  waterfall** (`e2e/agent-testing/request-waterfall.ts`, ui-performance
+  3004 PL-5): each gateway request's start and finish relative to the click,
+  with the fixture tab its arguments name (or a session id an earlier answer
+  for that tab returned). The saved focus in each fixture identifies the
+  terminal for `open_environment`. Chromium's request timestamps and the
+  trusted input event are aligned to the browser's epoch timeline. The
+  waterfall reports the encoded transfer size for completed requests. A
+  request is one round trip deeper than the deepest request that had
+  finished before it started, and each pane records the
+  deepest chain finished by its paint, overall and ending in its own tab's
+  request. This is read from timing alone, so it is an upper bound on data
+  dependency; the chain's request names are kept so each link can be
+  checked. A request's finish is Chromium's `Network.loadingFinished`,
+  which fires after the last body byte, so a pane can paint from an answer a few
+  milliseconds before that answer counts as finished; its chain then stops
+  one link short and names whichever request ended just before. The table
+  prints one row per first visit and pane;
+- on a first visit, whether the first terminal ends up showing its last fill
+  lines once each, in order (**terminal content consistent**): what a full
+  state snapshot paints, so a seeded paint followed by its delta must paint
+  the same.
 
 Heap is `Runtime.getHeapUsage` after `HeapProfiler.collectGarbage`, with the
 DOM node and listener counts from `Performance.getMetrics`. Each reading
 also records a separate main document tree count (`mainDocumentDomNodes`),
 which excludes shadow trees and iframe documents. Chromium's `Nodes` can
 include connected nodes outside that tree as well as retained detached nodes.
-Use heap snapshot retainers to identify detached nodes. The first run
-saves screenshots of `switch-a`'s first terminal before it is left and after
-each switch back, beside the report as `<report>-frames/`. The fixture shell
-prompt is set to `$ ` so they show no user or host name.
+Use heap snapshot retainers to identify detached nodes. The harness saves
+terminal screenshots through the first complete run. It captures
+`switch-a` before leaving and after each return, plus the focused terminal
+of each first visit, beside the report as `<report>-frames/`. The fixture
+shell prompt is set to `$ ` so the screenshots omit user and host names.
 
 After the runs, one more page load follows the inactive-environment path
 from `AGENTS.md`: it starts 12 numbered terminal lines (after a two-second
 sleep) and a 40-delta agent answer in `switch-a`, switches to `switch-b`
 until both finish, returns, and then reloads. The report says whether the
 terminal lines and agent steps were present once each and in order, before
-and after the reload. The command fails after saving the report if any of
+and after the reload. On reload the harness returns an unknown-command error
+for the seed read to exercise the older-node fallback. The command fails after saving the report if any of
 these four checks fail, if a first-chat milestone is missing, if either
-switch kind has no complete paint sample,
+the return switches have no complete paint sample,
+if any first visit has a missing paint milestone or incomplete terminal content,
 or if a complete sample shows the sidebar highlight or tab bar arriving
 with or after a pane body.
 
@@ -243,8 +268,9 @@ and the timing harness.
   milliseconds for a confirmed streaming typing batch, or `null` when no
   such batch was measured;
 - `environmentSwitch` (environment-switch mode only): the per-switch
-  measurements, their summary, the heap readings by environments visited and
-  the inactive-path result;
+  measurements (with each first visit's `waterfall` and
+  `terminalContentConsistent`), their summary, the heap readings by
+  environments visited and the inactive-path result;
 - `errors`: interaction names and error classes only;
 - `table`: the printed table.
 

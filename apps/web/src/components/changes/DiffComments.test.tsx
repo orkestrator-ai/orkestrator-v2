@@ -1,4 +1,13 @@
-import { afterAll, afterEach, beforeEach, describe, expect, test, type Mock } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  spyOn,
+  test,
+  type Mock,
+} from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { appCommandStore } from "@/test/app-command-store";
@@ -11,6 +20,7 @@ import {
   type DiffIdentity,
 } from "@orkestrator/protocol/change-resources";
 import { invoke } from "@/lib/native/backend";
+import * as utils from "@/lib/utils";
 import { resetChangeSubscriptionsForTests } from "@/lib/changes/subscriptions";
 import { changeProjectionStore } from "@/stores/changeProjectionStore";
 import {
@@ -23,6 +33,7 @@ import type { ChangeDiffTarget, TabInfo } from "@/types/paneLayout";
 import { DiffViewerTab } from "@/components/terminal/DiffViewerTab";
 import {
   mockToastError,
+  mockToastInfo,
   mockToastSuccess,
   resetSonnerMocks,
 } from "../../../../../tests/mocks/sonner";
@@ -469,6 +480,82 @@ describe("diff review comments", () => {
 
     rerender(<DiffViewerTab target={live} environmentId={ENV} isActive={false} />);
     expect(screen.getByTestId("diff-viewer").hasAttribute("inert")).toBe(true);
+  });
+
+  test.each([
+    ["Inline", "line"],
+    ["Inline", "hunk"],
+    ["Side by side", "line"],
+    ["Side by side", "hunk"],
+  ] as const)(
+    "%s: drafting and adding a %s comment re-renders no diff line or hunk header",
+    async (mode, kind) => {
+      const hunkHeader = "@@ -1,2 +1,4 @@";
+      const buttonName =
+        kind === "hunk"
+          ? `Comment on src/app.ts hunk ${hunkHeader}`
+          : "Comment on src/app.ts line 3";
+      const commentText = "Add a test for this change.";
+      // Each rendered line and hunk header names itself through its class list.
+      const rendered = spyOn(utils, "cn");
+      try {
+        const renderedRows = (prefix: string) =>
+          rendered.mock.calls.filter(
+            ([first]) => typeof first === "string" && first.startsWith(prefix),
+          );
+        renderInAppCommandScope(<DiffViewerTab target={live} environmentId={ENV} isActive />);
+        await screen.findByText("+console.log(value);");
+        const modeButton = screen.getByRole("button", { name: mode });
+        fireEvent.click(modeButton);
+        expect(modeButton.getAttribute("aria-pressed")).toBe("true");
+        const header = screen.getByTestId("change-hunk-header");
+        const lastLine = screen.getByText("+export { value };");
+        expect(renderedRows("group/diff-line").length).toBeGreaterThan(0);
+        expect(renderedRows("flex scroll-mt-1").length).toBeGreaterThan(0);
+        rendered.mockClear();
+
+        await addComment(buttonName, commentText);
+        expect(renderedRows("group/diff-line")).toHaveLength(0);
+        expect(renderedRows("flex scroll-mt-1")).toHaveLength(0);
+
+        const card = screen.getByTestId("diff-comment");
+        expect(card.textContent).toContain(commentText);
+        const commentedRow = card.parentElement?.previousElementSibling;
+        if (kind === "hunk") {
+          expect(commentedRow).toBe(header);
+        } else {
+          expect(commentedRow?.textContent).toContain("console.log(value);");
+        }
+        expect(screen.getByText("+export { value };")).toBe(lastLine);
+        expect(comments().map(({ anchor }) => [anchor.kind, anchor.side, anchor.line])).toEqual([
+          [kind, "new", kind === "hunk" ? null : 3],
+        ]);
+      } finally {
+        rendered.mockRestore();
+      }
+    },
+  );
+
+  test("refuses a second draft while one is open, from any gutter control", async () => {
+    mockToastInfo.mockClear();
+    renderInAppCommandScope(<DiffViewerTab target={live} environmentId={ENV} isActive />);
+    await screen.findByText("+console.log(value);");
+    fireEvent.click(screen.getByRole("button", { name: "Comment on src/app.ts line 3" }));
+    expect(await screen.findByTestId("diff-comment-editor")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Comment on src/app.ts line 4" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Comment on src/app.ts hunk @@ -1,2 +1,4 @@" }),
+    );
+    expect(mockToastInfo).toHaveBeenCalledTimes(2);
+    expect(mockToastInfo.mock.calls[0]?.[0]).toBe("Save or cancel the open comment draft first.");
+    expect(screen.getAllByTestId("diff-comment-editor")).toHaveLength(1);
+    expect(screen.getByRole("textbox", { name: "Comment on src/app.ts:3" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Comment on src/app.ts line 4" }));
+    expect(screen.getByRole("textbox", { name: "Comment on src/app.ts:4" })).toBeTruthy();
+    expect(mockToastInfo).toHaveBeenCalledTimes(2);
   });
 
   test("keeps a destination chosen during enqueue and counts a deleted submitted comment", async () => {

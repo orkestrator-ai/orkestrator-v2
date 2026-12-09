@@ -10,10 +10,12 @@ import { diffContentKey } from "@/lib/changes/diff-comment-freshness";
 import { cn } from "@/lib/utils";
 import { diffCommentLocation } from "@/lib/changes/diff-comment-request";
 import { detectShortcutPlatform } from "@/lib/keyboard-shortcuts";
+import { useNodeScope } from "@/lib/node-scope/providers";
 import {
   MAX_DIFF_COMMENT_BODY,
   MAX_DIFF_COMMENT_EXCERPT_LINES,
   captureDiffCommentLine,
+  diffCommentsStore,
   environmentDiffComments,
   diffCommentFreshness,
   useDiffCommentsStore,
@@ -307,7 +309,7 @@ export function CommentableHunks({
   const environment = useDiffCommentsStore((state) =>
     environmentDiffComments(state, environmentId),
   );
-  const setNewDraft = useDiffCommentsStore((state) => state.setNewDraft);
+  const scope = useNodeScope();
   const draftKey = diffCommentDraftKey(file.pathId, context);
   const draft = environment.newDrafts.get(draftKey);
   const draftAnchor = draft?.anchor;
@@ -391,30 +393,20 @@ export function CommentableHunks({
     [draft, draftKey, draftSlot, environmentId],
   );
 
-  const annotations = useMemo<ChangeHunksAnnotations>(() => {
+  // The gutter controls stay the same functions while comments and drafts
+  // change, so the memoised rows they render in keep their output. Opening a
+  // draft therefore reads the open draft from the store when clicked rather
+  // than from this render.
+  const actions = useMemo<Pick<ChangeHunksAnnotations, "lineAction" | "hunkAction">>(() => {
     const openDraft = (anchor: DiffCommentAnchor) => {
-      if (draft) {
+      const store = scope.store(diffCommentsStore).getState();
+      if (environmentDiffComments(store, environmentId).newDrafts.has(draftKey)) {
         toast.info("Save or cancel the open comment draft first.");
         return;
       }
-      if (!setNewDraft(environmentId, draftKey, { anchor, body: "" })) {
+      if (!store.setNewDraft(environmentId, draftKey, { anchor, body: "" })) {
         toast.error("Comment draft limit reached. Save or cancel an open draft.");
       }
-    };
-
-    const slot = (key: string) => {
-      const comments = placed.get(key);
-      const newEditor = renderNewEditor(key);
-      if (!comments?.length && !newEditor) return null;
-      return (
-        <div
-          key={`comments:${key}`}
-          className="flex flex-col gap-1.5 border-y border-border/40 bg-muted/20 px-3 py-2"
-        >
-          {renderComments(comments)}
-          {newEditor}
-        </div>
-      );
     };
 
     return {
@@ -440,14 +432,6 @@ export function CommentableHunks({
           />
         );
       },
-      afterLines: (hunkIndex, lines) => {
-        const slots = lines
-          .map((line) => diffLineAnchor(line))
-          .filter((anchor) => anchor !== null)
-          .map((anchor) => slot(lineKey(hunkIndex, anchor)))
-          .filter((node) => node !== null);
-        return slots.length > 0 ? slots : null;
-      },
       hunkAction: (hunkIndex) => {
         const hunk = file.hunks[hunkIndex];
         if (!hunk) return null;
@@ -469,20 +453,44 @@ export function CommentableHunks({
           />
         );
       },
+    };
+  }, [anchorBase, draftKey, environmentId, file.hunks, path, scope]);
+
+  // What follows a row: its comments and the open draft. These change with the
+  // comments; only the hunk bodies re-render for them, not their lines.
+  const slots = useMemo<Pick<ChangeHunksAnnotations, "afterLines" | "afterHeader">>(() => {
+    const slot = (key: string) => {
+      const comments = placed.get(key);
+      const newEditor = renderNewEditor(key);
+      if (!comments?.length && !newEditor) return null;
+      return (
+        <div
+          key={`comments:${key}`}
+          className="flex flex-col gap-1.5 border-y border-border/40 bg-muted/20 px-3 py-2"
+        >
+          {renderComments(comments)}
+          {newEditor}
+        </div>
+      );
+    };
+
+    return {
+      afterLines: (hunkIndex, lines) => {
+        const rendered = lines
+          .map((line) => diffLineAnchor(line))
+          .filter((anchor) => anchor !== null)
+          .map((anchor) => slot(lineKey(hunkIndex, anchor)))
+          .filter((node) => node !== null);
+        return rendered.length > 0 ? rendered : null;
+      },
       afterHeader: (hunkIndex) => slot(`${hunkIndex}:hunk`),
     };
-  }, [
-    anchorBase,
-    draft,
-    draftKey,
-    environmentId,
-    file.hunks,
-    path,
-    placed,
-    renderComments,
-    renderNewEditor,
-    setNewDraft,
-  ]);
+  }, [placed, renderComments, renderNewEditor]);
+
+  const annotations = useMemo<ChangeHunksAnnotations>(
+    () => ({ ...actions, ...slots }),
+    [actions, slots],
+  );
 
   return (
     <>

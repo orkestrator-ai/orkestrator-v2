@@ -235,7 +235,23 @@ describe("add once, use wherever compatible", () => {
       },
       expectedRevision: 1,
     });
-    const { inspection } = await addSkill(command, "shared-readers", "Read the shared copy.");
+    const { inspection, preview } = await addSkill(
+      command,
+      "shared-readers",
+      "Read the shared copy.",
+    );
+    const sharedTargets = preview.operation.targets.filter(
+      (target) => target.action === "install" && target.locationId === "agents-shared-skills",
+    );
+    expect(sharedTargets.length).toBeGreaterThan(0);
+    for (const target of sharedTargets) {
+      expect(target.alsoVisibleTo).toContain("antigravity");
+    }
+    expect(
+      preview.operation.targets.some(
+        (target) => target.action === "install" && target.target.provider === "antigravity",
+      ),
+    ).toBe(false);
     const file = skillFile(leafA, ".agents", "shared-readers");
     const before = await fs.stat(file);
     const state = await command.storage.capabilities.loadCapabilityState();
@@ -246,6 +262,8 @@ describe("add once, use wherever compatible", () => {
         receipt.locationId === "agents-shared-skills",
     );
     expect(initial?.providers).not.toContain("cursor");
+    expect(initial?.providers).not.toContain("antigravity");
+    expect(initial?.alsoVisibleTo).toContain("antigravity");
     await command.service.setSetup({
       setup: {
         id: MY_SETUP_ID,
@@ -266,6 +284,13 @@ describe("add once, use wherever compatible", () => {
       initial!.id
     ];
     expect(refreshed?.providers).toContain("cursor");
+    expect(refreshed?.alsoVisibleTo).toContain("antigravity");
+    const detail = await command.service.getPackage({ packageId: inspection.packageId });
+    expect(
+      detail.availability.find(
+        ({ target }) => target.nodeId === leafA.id && target.provider === "cursor",
+      )?.alsoVisibleTo,
+    ).toEqual(refreshed?.alsoVisibleTo);
     const after = await fs.stat(file);
     expect(after.ino).toBe(before.ino);
     expect(after.mtimeMs).toBe(before.mtimeMs);

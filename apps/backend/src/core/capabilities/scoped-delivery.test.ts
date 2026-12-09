@@ -449,6 +449,14 @@ describe("project setups in a local worktree", () => {
     expect(claudeCopy?.status).toBe("installed-next-session");
     expect(claudeCopy?.id).toContain("|env:env-local|");
     expect(claudeCopy?.alsoVisibleTo).toEqual(expect.arrayContaining(["opencode", "pi"]));
+    const sharedCopy = Object.values(state.receipts).find(
+      (receipt) =>
+        receipt.environmentId === "env-local" &&
+        receipt.packageId === review &&
+        receipt.locationId === "project-agents-skills",
+    );
+    expect(sharedCopy?.alsoVisibleTo).toBeDefined();
+    expect(sharedCopy?.alsoVisibleTo).not.toContain("antigravity");
     const detail = await fixture.service.getPackage({ packageId: review });
     const cell = detail.availability.find(
       (entry) => entry.target.environmentId === "env-local" && entry.target.provider === "claude",
@@ -458,6 +466,11 @@ describe("project setups in a local worktree", () => {
     const view = await fixture.service.getEnvironmentDelivery({ environmentId: "env-local" });
     expect(view.kind).toBe("worktree");
     expect(view.items.some((item) => item.locationLabel === ".claude/skills")).toBe(true);
+    const sharedItem = view.items.find(
+      (item) => item.name === "review" && item.locationLabel === ".agents/skills",
+    );
+    expect(sharedItem).toBeDefined();
+    expect(sharedItem?.alsoVisibleTo ?? []).not.toContain("antigravity");
 
     // A second pass writes nothing new and Git stays clean.
     const before = await fs.stat(path.join(worktree, ".claude", "skills", "review", "SKILL.md"));
@@ -630,6 +643,11 @@ describe("container staging", () => {
     expect(view.kind).toBe("container");
     expect(view.stale).toBe(true);
     expect(view.installedDigest).toBe(staging.plan.digest);
+    const sharedItem = view.items.find(
+      (item) => item.name === "lint" && item.providers.includes("codex"),
+    );
+    expect(sharedItem).toBeDefined();
+    expect(sharedItem?.alsoVisibleTo ?? []).not.toContain("antigravity");
 
     // A new revision makes the container stale until a rebuild re-stages it.
     await addToSetup(fixture, { kind: "skill", name: "format", content: "Format it." }, toolkit.id);

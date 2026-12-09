@@ -96,6 +96,7 @@ import { useAutoMergeConfirmation } from "./useAutoMergeConfirmation";
 import { useAutoMergeToggle } from "./useAutoMergeToggle";
 import { armAutoMergeCleanup } from "./auto-merge-cleanup";
 import { useAutoMergeHold } from "@/hooks/useEnvironmentNameSignal";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
 import {
   DEFAULT_MULTI_REVIEW_REVIEWER_COUNT,
   isTmuxModeEnabled,
@@ -469,6 +470,11 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
     mergeDestination,
     mergePrIdentity,
   } = useActionBarController({ presentation });
+  // Below the phone breakpoint the left panel is a drawer that ignores the
+  // sidebar toggle, and its burger button opens it; another node's workspace
+  // still draws this bar there, so the toggle would do nothing.
+  const isPhone = useMediaQuery(MOBILE_SHELL_MEDIA_QUERY);
+  const showSidebarToggle = !isGrid && !isPhone;
   const coordinatorActivity = useCoordinatorActivity(selectedProjectId);
   const autoMerge = useAutoMergeToggle(selectedEnvironment ?? null);
   const autoMergeConfirmation = useAutoMergeConfirmation(
@@ -857,8 +863,10 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                 The left projects/environments panel toggle leads the toolbar.
                 It is desktop-only: below the breakpoint that panel is a
                 drawer, and `MobileAppShellLayout` already owns its trigger.
+                Both the phone's grid toolbar and the bar another node's
+                workspace draws on a phone leave it out.
               */}
-              {!isGrid && (
+              {showSidebarToggle && (
                 <ToolbarTooltipTrigger
                   tooltip={sidebarOpen ? "Hide left panel" : "Show left panel"}
                 >
@@ -878,7 +886,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
               {/* Primary native-agent and terminal tab controls */}
               {(isGrid || selectedEnvironment) && (
                 <>
-                  <div className={cn("mx-2 h-4 w-px bg-border", isGrid && "hidden")} />
+                  <div className={cn("mx-2 h-4 w-px bg-border", !showSidebarToggle && "hidden")} />
                   <ContextMenu>
                     <ToolbarContextMenuTrigger
                       tooltip={

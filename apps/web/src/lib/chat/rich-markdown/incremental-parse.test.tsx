@@ -153,6 +153,8 @@ const FIXTURES: Record<string, string> = {
   orderedInterrupt: "Intro\n2. a\n3. b\n4. c\n\nIntro\n1. a\n2. b\n3. c\n",
   quoteThenList: "> q\n- a\n- b\n- c\n\n# Heading\n- x\n- y\n- z\n",
   pipesInItems: "- a | b\n- - | -\n- c\n- d | e\n- f\n",
+  codePipesInItems: "- `a | b`\n- ``c ` | d``\n- `e | f`\n- `g | h`\n",
+  codePipesInTable: "- `a | b`\n  --|--\n  c|d\n- x\n- y\n- z\n",
   headingItems: "- # h\n- b\n- c\n- ## d\n",
   setextAfterList: "- a\n- b\n- c\n===\n- d\n- e\n---\n",
   // The text scan cannot see that these lists are loose; the parse-tree check refuses the join.
@@ -227,6 +229,31 @@ describe("incremental render reuse", () => {
     expect(keyTree(final)).toEqual(keyTree(renderFull(document, plugins)));
   });
 
+  test.each([
+    { name: "a separate list after a failed join", opening: FIXTURES.lazyThenLoose!, suffix: "" },
+    { name: "a list of inline-code pipes", opening: "", suffix: " with `a | b`" },
+  ])("appends parse only the tail of $name", ({ opening, suffix }) => {
+    const cache = new IncrementalMarkdownCache();
+    if (opening) {
+      renderIncremental(cache, opening, plugins);
+      expect(cache.abandonedJoins).toBe(1);
+    }
+    const items = Array.from({ length: 404 }, (_, index) => `- step ${index + 1}${suffix}\n`);
+    let document = (opening ? `${opening}\nNext list.\n\n` : "") + items.slice(0, 400).join("");
+    renderIncremental(cache, document, plugins);
+
+    for (const item of items.slice(400)) {
+      const before = cache.renderedCharacters;
+      document += item;
+      const incremental = renderIncremental(cache, document, plugins);
+      const full = renderFull(document, plugins);
+      expect(cache.renderedCharacters - before).toBeLessThanOrEqual(2 * item.length);
+      expect(html(incremental)).toBe(html(full));
+      expect(keyTree(incremental)).toEqual(keyTree(full));
+    }
+    expect(cache.abandonedJoins).toBe(opening ? 1 : 0);
+  });
+
   test("a completed list item keeps the same element while the list grows", () => {
     const cache = new IncrementalMarkdownCache();
     const first = renderIncremental(cache, "- one\n- two\n- three\n- fo", plugins);
@@ -276,6 +303,32 @@ describe("incremental render reuse", () => {
     cache.reset();
     expect(html(render(text))).toBe(html(renderFull(text, plugins)));
     expect(cache.abandonedJoins).toBe(2);
+  });
+
+  test.each([
+    { name: "list marker mismatch", head: "- a\n  ```\n* b\n  ```\n", lastType: "list" },
+    { name: "non-list head", head: "- a\n  ```\n  code\n```\n- b\n", lastType: "code" },
+  ])("the join falls back for a $name", ({ head, lastType }) => {
+    const document = `${head}- c\n`;
+    expect(lastSafeBoundary(document)).toBe(head.length);
+    const cache = new IncrementalMarkdownCache();
+    const nodes = cache.render(document, (range) => {
+      const rendered = blocksOf(
+        Markdown({ children: document, remarkPlugins: [[remarkParseRange, range], ...plugins] }),
+      );
+      if (range.end === head.length) {
+        expect(range.parsed?.last).toMatchObject(
+          lastType === "list"
+            ? { type: "list", ordered: false, loose: false, start: head.indexOf("* b") }
+            : { type: "code" },
+        );
+      }
+      return rendered;
+    });
+    expect(cache.abandonedJoins).toBe(1);
+    const full = renderFull(document, plugins);
+    expect(html(nodes)).toBe(html(full));
+    expect(keyTree(nodes)).toEqual(keyTree(full));
   });
 
   test("a finished block keeps the same element while text arrives after it", () => {

@@ -25,9 +25,10 @@
  *   attributes and gains the later list's items, renumbered. The join is
  *   checked against both sides' parse trees (both lists tight, the later one
  *   starting exactly at the boundary, the same list kind and marker); when a
- *   check fails, item boundaries are switched off until the next reset and the
- *   text is rendered again without them. A list that becomes loose later stops
- *   offering item boundaries, which resets the cache.
+ *   check fails, the text is rendered again using block boundaries. Item
+ *   boundaries can resume after a safe block boundary past the failed split.
+ *   A list that becomes loose later stops offering item boundaries, which
+ *   resets the cache.
  * - Constructs with document-wide meaning disable reuse for the whole text:
  *   link reference definitions and footnotes, raw HTML blocks (including the
  *   custom disclosures), and carriage returns.
@@ -96,6 +97,30 @@ function listKindAt(text: string, offset: number): string | null {
   return marker ? listKind(marker) : null;
 }
 
+/** Treat pipes as ambiguous unless they are enclosed in closed backtick spans. */
+function hasAmbiguousPipe(line: string): boolean {
+  let offset = line.indexOf("|");
+  if (offset === -1) return false;
+  let spanLength = 0;
+  for (const match of line.matchAll(/`+/g)) {
+    const start = match.index;
+    if (offset < start && spanLength === 0) return true;
+    const length = match[0].length;
+    if (spanLength === 0) {
+      // Outside code, an escape may change how many backticks open a span.
+      if (line[start - 1] === "\\") return true;
+      spanLength = length;
+    } else if (spanLength === length) {
+      spanLength = 0;
+      if (offset < start) {
+        offset = line.indexOf("|", start + length);
+        if (offset === -1) return false;
+      }
+    }
+  }
+  return true;
+}
+
 interface Boundary {
   offset: number;
   /** Splits one tight list between two of its items; the two sides' lists are joined. */
@@ -118,13 +143,19 @@ interface BoundaryScan {
   keeps: boolean;
 }
 
-function scanBoundaries(text: string, items: boolean, keep: number): BoundaryScan {
+function scanBoundaries(
+  text: string,
+  items: boolean,
+  keep: number,
+  failedJoinAt: number | null = null,
+): BoundaryScan {
   let last: Boundary = { offset: 0, item: false };
   let keeps = keep === 0;
   if (DOCUMENT_WIDE.test(text)) return { last, keeps };
   let fence: { char: string; length: number } | null = null;
   let previousBlank = false;
   let run: ListRun | null = null;
+  let scanItems = items && failedJoinAt === null;
   const endRun = () => {
     if (run && !run.loose && run.last) {
       last = run.last;
@@ -135,6 +166,7 @@ function scanBoundaries(text: string, items: boolean, keep: number): BoundarySca
   const blockBoundary = (offset: number) => {
     last = { offset, item: false };
     if (offset === keep) keeps = true;
+    if (items && failedJoinAt !== null && offset > failedJoinAt) scanItems = true;
   };
   let offset = 0;
   while (offset < text.length) {
@@ -169,7 +201,7 @@ function scanBoundaries(text: string, items: boolean, keep: number): BoundarySca
       if (run) run.pendingBlank = true;
       previousBlank = true;
     } else {
-      const listMarker = items ? LIST_MARKER.exec(line) : null;
+      const listMarker = scanItems ? LIST_MARKER.exec(line) : null;
       const kind = listMarker ? listKind(listMarker) : null;
       if (run && (line[0] === " " || line[0] === "\t")) {
         // Continues the open item; after a blank line that makes the list loose.
@@ -181,7 +213,7 @@ function scanBoundaries(text: string, items: boolean, keep: number): BoundarySca
           complete &&
           !run.loose &&
           LIST_ITEM_WITH_CONTENT.test(line) &&
-          !line.includes("|")
+          !hasAmbiguousPipe(line)
         ) {
           run.last = { offset, item: true };
           if (offset === keep) run.keeps = true;
@@ -193,7 +225,7 @@ function scanBoundaries(text: string, items: boolean, keep: number): BoundarySca
           complete &&
           LIST_ITEM_WITH_CONTENT.test(line) &&
           !THEMATIC_BREAK.test(line) &&
-          !line.includes("|") &&
+          !hasAmbiguousPipe(line) &&
           // Only a bullet or a list starting at 1 can interrupt a paragraph.
           (previousBlank || offset === 0 || listMarker[1] !== undefined || listMarker[2] === "1")
         ) {
@@ -413,8 +445,8 @@ export class IncrementalMarkdownCache {
   private prefixSplitsList = false;
   /** The prefix's last top-level block, as parsed. */
   private lastBlock: ParsedBlock | null = null;
-  /** Off once a list join failed its checks, until the next reset. */
-  private itemBoundaries = true;
+  /** Prefix ending at a failed join. Only later independent blocks may use item boundaries. */
+  private failedJoinPrefix: string | null = null;
   /** Characters actually rendered and renders reusing a prefix, for tests. */
   renderedCharacters = 0;
   reused = 0;
@@ -423,7 +455,7 @@ export class IncrementalMarkdownCache {
 
   reset(): void {
     this.clear();
-    this.itemBoundaries = true;
+    this.failedJoinPrefix = null;
   }
 
   private clear(): void {
@@ -441,20 +473,29 @@ export class IncrementalMarkdownCache {
     renderRange: (range: MarkdownRange) => readonly ReactNode[],
   ): ReactNode[] {
     if (!document.startsWith(this.prefix) || DOCUMENT_WIDE.test(document)) this.clear();
+    if (this.failedJoinPrefix !== null && !document.startsWith(this.failedJoinPrefix)) {
+      this.failedJoinPrefix = null;
+    }
     const rendered = this.renderWithBoundaries(document, renderRange);
     if (rendered) return rendered;
     // A list join did not hold: render without item boundaries, which cannot fail.
     this.abandonedJoins += 1;
-    this.itemBoundaries = false;
+    this.failedJoinPrefix = this.prefix;
     this.clear();
-    return this.renderWithBoundaries(document, renderRange) ?? [];
+    return this.renderWithBoundaries(document, renderRange, false) ?? [];
   }
 
   private renderWithBoundaries(
     document: string,
     renderRange: (range: MarkdownRange) => readonly ReactNode[],
+    items = true,
   ): ReactNode[] | null {
-    const scan = scanBoundaries(document, this.itemBoundaries, this.prefix.length);
+    const scan = scanBoundaries(
+      document,
+      items,
+      this.prefix.length,
+      this.failedJoinPrefix?.length ?? null,
+    );
     // The prefix is no longer a safe split of this document.
     if (!scan.keeps) this.clear();
     const boundary = scan.last;

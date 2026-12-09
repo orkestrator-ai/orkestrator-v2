@@ -7,35 +7,42 @@ import {
 } from "../packages/protocol/src/node/host-test-scheduler";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { availableParallelism } from "node:os";
 import { readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import type { CommandResult, TestGroup } from "./test-all";
 
 /**
  * Host resource held by every contention-sensitive group of a complete
- * aggregate run. Groups of one run share it (same admission cohort); another
- * worktree's sensitive groups wait until none of them is running. Overlapping
+ * aggregate run. Groups of one run share their cohort's claim, and the
+ * default mutex makes other runs wait until that cohort closes. Overlapping
  * full suites made each slower than running them back to back and pushed
  * subprocess tests into timeouts. Contention-tolerant groups (`test-tiers.ts`)
  * never take it: they are admitted at once, without waiting for free CPU
  * slots, and a busy host only makes them slower.
  */
 export const AGGREGATE_SUITE_RESOURCE = "host:aggregate-test-suite";
-
-/**
- * Second lock for the opt-in pressure gate. A complete run that the gate admits
- * alongside the holder of {@link AGGREGATE_SUITE_RESOURCE} holds this one
- * instead, so at most two complete runs overlap: overflow runs still exclude
- * each other, exactly as primary runs do.
- */
 export const AGGREGATE_SUITE_OVERFLOW_RESOURCE = "host:aggregate-test-suite-overflow";
 
 /**
- * EXPERIMENTAL, default off, unvalidated under real concurrent runs. `1` lets a
- * complete run that is queued behind another complete run start anyway once the
- * host has been calm for a while. See the testing guide before using it.
+ * Opt-in per host, default off. `1` lets a complete run that is queued behind
+ * another complete run start anyway once the host has been calm for a while,
+ * on hosts with at least {@link AGGREGATE_PRESSURE_GATE_MIN_CORES} logical
+ * cores. At most two complete runs overlap; the mutex stays the default and
+ * the fallback. Maintainer decision of 2026-12-09 on the figures in
+ * `plans/efficiency/3004-test-concurrency.md`; see the testing guide.
  */
 export const AGGREGATE_PRESSURE_GATE_ENV = "ORKESTRATOR_TEST_AGGREGATE_PRESSURE_GATE";
-/** CPU `some avg10` (percent of time some task waited for a CPU) must stay below this. */
+/**
+ * Fewest logical cores on which the gate admits a second complete run. Two
+ * overlapped runs were measured only on a 16-core host (load averaged about
+ * 22); on fewer cores the gate stays off and complete runs keep the mutex.
+ */
+export const AGGREGATE_PRESSURE_GATE_MIN_CORES = 16;
+/**
+ * CPU `some avg10` (percent of time some task waited for a CPU) must stay below
+ * this. The default, 20, is at the bottom of the 19-24 % that two overlapped
+ * runs averaged, so a host already carrying two runs does not look calm.
+ */
 export const AGGREGATE_PRESSURE_MAX_ENV = "ORKESTRATOR_TEST_AGGREGATE_PRESSURE_MAX_PERCENT";
 /** Calm must hold this long without a single hot or unreadable sample. */
 export const AGGREGATE_PRESSURE_SETTLE_ENV = "ORKESTRATOR_TEST_AGGREGATE_PRESSURE_SETTLE_MS";
@@ -138,7 +145,7 @@ export function createTestAdmission(
   log: (line: string) => void,
   options: {
     clock?: () => number;
-    /** Hold {@link AGGREGATE_SUITE_RESOURCE} so complete runs never overlap. */
+    /** Use the complete-run mutex and its opt-in pressure gate. */
     exclusiveSuite?: boolean;
     /** Wall clock for queue waits and group deadlines; `Date.now` by default. */
     now?: () => number;
@@ -150,7 +157,10 @@ export function createTestAdmission(
     queuePollMs?: number;
     /** Tests: the shortest gap between two pressure-gate reads (250 ms by default). */
     pressureCheckMs?: number;
-    /** Tests: the hardware the host budget derives from; this host's by default. */
+    /**
+     * Tests: the hardware the host budget and the pressure gate's core floor
+     * derive from; this host's by default.
+     */
     hardware?: { cores: number; memoryMiB: number };
   } = {},
 ) {
@@ -188,15 +198,21 @@ export function createTestAdmission(
   });
   const capacity = scheduler.capacity();
   const owner = scheduler.owner(root);
+  // Claim both labels so older worktrees sharing this scheduler obey the
+  // mutex even if they still use separate primary and overflow tickets.
   const suiteResources = options.exclusiveSuite
-    ? scheduler.resources(owner, [AGGREGATE_SUITE_RESOURCE])
+    ? scheduler.resources(owner, [AGGREGATE_SUITE_RESOURCE, AGGREGATE_SUITE_OVERFLOW_RESOURCE])
     : [];
-  const overflowResources = options.exclusiveSuite
-    ? scheduler.resources(owner, [AGGREGATE_SUITE_OVERFLOW_RESOURCE])
-    : [];
-  // Experimental pressure gate: off unless explicitly enabled. Without a
-  // complete-run lock there is nothing to relax.
-  const gateEnabled = Boolean(options.exclusiveSuite) && env[AGGREGATE_PRESSURE_GATE_ENV] === "1";
+  // Opt-in pressure gate: off unless explicitly enabled, and only on a host
+  // large enough for two complete runs. Without a complete-run lock there is
+  // nothing to relax.
+  const gateRequested = Boolean(options.exclusiveSuite) && env[AGGREGATE_PRESSURE_GATE_ENV] === "1";
+  const logicalCores = options.hardware?.cores ?? availableParallelism();
+  const gateEnabled = gateRequested && logicalCores >= AGGREGATE_PRESSURE_GATE_MIN_CORES;
+  if (gateRequested && !gateEnabled)
+    log(
+      `NOTE ${AGGREGATE_PRESSURE_GATE_ENV}=1 is ignored: this host has ${logicalCores} logical cores and the gate needs ${AGGREGATE_PRESSURE_GATE_MIN_CORES}; complete runs keep the one-run-per-host lock`,
+    );
   const nonNegative = (name: string, fallback: number) => {
     const value = Number(env[name]);
     return env[name] !== undefined && env[name] !== "" && Number.isFinite(value) && value >= 0
@@ -216,15 +232,14 @@ export function createTestAdmission(
     DEFAULT_AGGREGATE_PRESSURE_MIN_MEMORY_PERCENT,
   );
   const readPressure = options.readPressure ?? (() => readHostPressure());
-  // Run-level state shared by every group of this run: once one group's wait
-  // is excused, all of them move to the overflow lock together.
-  let overflow = false,
-    calmSince: number | undefined,
-    lastGateCheck = Number.NEGATIVE_INFINITY;
+  // Pressure sampling is shared by every waiting group of this run.
+  let calmSince: number | undefined,
+    lastGateCheck = Number.NEGATIVE_INFINITY,
+    thirdRunLogged = false;
   const gateOpens = () => {
     const at = now();
     // PSI averages move over seconds; polling it per group per 100 ms is noise.
-    if (at - lastGateCheck < pressureCheckMs) return overflow;
+    if (at - lastGateCheck < pressureCheckMs) return false;
     lastGateCheck = at;
     let pressure: HostPressure | undefined;
     try {
@@ -373,34 +388,28 @@ export function createTestAdmission(
             minWorkers = Math.max(1, Math.ceil(workers / 4));
           }
         }
-        let ticketOverflow = overflow;
         // Memory is not elastic: the group still starts every planned Bun
         // worker however few CPU slots it learned it needs, so its memory
         // estimate stays that of the plan.
         const memoryMiB = group.exclusive
           ? capacity.memoryMiB
           : Math.min(capacity.memoryMiB, planned * 1024);
-        const submit = () =>
-          scheduler.enqueue({
-            owner,
-            cohort,
-            workers,
-            ...(minWorkers !== undefined ? { minWorkers } : {}),
-            memoryMiB,
-            resources: group.exclusive
-              ? ["*"]
-              : [
-                  "worktree:" +
-                    owner +
-                    ":" +
-                    group.name.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 70),
-                  ...(group.workspaceBuild ? [`worktree:${owner}:workspace-build`] : []),
-                  ...resources,
-                  ...(tolerant ? [] : ticketOverflow ? overflowResources : suiteResources),
-                ],
-            ...(tolerant ? { tolerant: true } : {}),
-          });
-        id = submit();
+        id = scheduler.enqueue({
+          owner,
+          cohort,
+          workers,
+          ...(minWorkers !== undefined ? { minWorkers } : {}),
+          memoryMiB,
+          resources: group.exclusive
+            ? ["*"]
+            : [
+                "worktree:" + owner + ":" + group.name.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 70),
+                ...(group.workspaceBuild ? [`worktree:${owner}:workspace-build`] : []),
+                ...resources,
+                ...(tolerant ? [] : suiteResources),
+              ],
+          ...(tolerant ? { tolerant: true } : {}),
+        });
         advanceClock();
         jobs.set(id, { state: "queued" });
         log(
@@ -454,37 +463,31 @@ export function createTestAdmission(
             );
           if (now() - queuedAt >= queueTimeout)
             throw new Error("Host capacity wait expired; tests did not run");
-          // Experimental gate: only a wait on another complete run's suite
-          // lock can be excused, and only while the host has been calm. A
-          // wait on any other exclusive resource (an inherited host resource,
-          // a whole-host reservation) is not one the overflow lock relieves.
+          // Opt-in gate: only a wait on another complete run's suite lock can
+          // be excused, and only while the host has been calm. A wait on any
+          // other exclusive resource (an inherited host resource, a whole-host
+          // reservation) is not one the overflow lock relieves.
           if (
             gateEnabled &&
             !group.exclusive &&
             !tolerant &&
-            suiteResources.length > 0 &&
-            !ticketOverflow &&
-            (overflow ||
-              (status.blockedOn.length > 0 &&
-                status.blockedOn.every((resource) => suiteResources.includes(resource)) &&
-                gateOpens()))
+            status.blockedOn.length > 0 &&
+            status.blockedOn.every((resource) => suiteResources.includes(resource)) &&
+            gateOpens()
           ) {
-            if (!overflow) {
-              overflow = true;
+            const overlap = scheduler.tryAggregateOverlap(id);
+            if (overlap === "running") {
               log(
-                `ADMITTING ${group.name} alongside another complete run: CPU pressure stayed below ${gateMaxCpu}% (experimental ${AGGREGATE_PRESSURE_GATE_ENV})`,
+                `ADMITTING ${group.name} alongside another complete run: CPU pressure stayed below ${gateMaxCpu}% on ${logicalCores} logical cores (opt-in ${AGGREGATE_PRESSURE_GATE_ENV})`,
+              );
+              continue;
+            }
+            if (overlap === "full" && !thirdRunLogged) {
+              thirdRunLogged = true;
+              log(
+                `QUEUED ${group.name}: two complete runs already hold the host; the ${AGGREGATE_PRESSURE_GATE_ENV} gate admits at most two`,
               );
             }
-            // Same group, same queue time, now holding the overflow lock.
-            const stale = id;
-            ticketOverflow = true;
-            id = submit();
-            scheduler.release(stale);
-            settle(stale);
-            advanceClock();
-            jobs.set(id, { state: "queued" });
-            lastReason = undefined;
-            continue;
           }
           await new Promise((resolve) => setTimeout(resolve, queuePollMs));
         }
@@ -585,6 +588,7 @@ export function createTestAdmission(
       clearInterval(heartbeat);
       try {
         try {
+          if (suiteResources.length) scheduler.releaseAggregateCohort(cohort);
           publish(true);
         } catch {
           incomplete = true;

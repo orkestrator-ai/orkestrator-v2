@@ -238,15 +238,24 @@ test("a tolerant group neither takes the complete-run lock nor waits for one", a
   // The first run holds the complete-run lock through its sensitive group.
   const secondSensitive = second.run(group("sensitive"), hold("second:sensitive"));
   const secondTolerant = second.run(group("tolerant", "tolerant"), hold("second:tolerant"));
-  const deadline = Date.now() + 10_000;
-  while (!started.includes("second:tolerant") && Date.now() < deadline) await Bun.sleep(5);
-  expect(started.sort()).toEqual(["first:sensitive", "first:tolerant", "second:tolerant"]);
-  finish();
-  await Promise.all([...firstRuns, secondTolerant]);
-  expect(await secondSensitive).toMatchObject({ status: 0 });
-  expect(started).toContain("second:sensitive");
-  first.close();
-  second.close();
+  let firstClosed = false;
+  try {
+    const deadline = Date.now() + 10_000;
+    while (!started.includes("second:tolerant") && Date.now() < deadline) await Bun.sleep(5);
+    expect(started.sort()).toEqual(["first:sensitive", "first:tolerant", "second:tolerant"]);
+    finish();
+    await Promise.all([...firstRuns, secondTolerant]);
+    first.close();
+    firstClosed = true;
+    expect(await secondSensitive).toMatchObject({ status: 0 });
+    expect(started).toContain("second:sensitive");
+  } finally {
+    second.cancel();
+    finish();
+    await Promise.allSettled([...firstRuns, secondTolerant, secondSensitive]);
+    if (!firstClosed) first.close();
+    second.close();
+  }
 });
 
 test("workspace and backend shards share build outputs only in the same checkout", async () => {

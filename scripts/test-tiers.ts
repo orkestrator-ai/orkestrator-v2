@@ -256,6 +256,8 @@ export const CONTENTION_SENSITIVE_TESTS: Readonly<Record<string, readonly string
     // Real scheduler subprocesses and timed admission waits (9891).
     "tests/unit/host-test-scheduler.test.ts",
     "tests/unit/host-test-scheduler-contention.test.ts",
+    // The pressure-gate admission tests moved out of host-test-scheduler.test.ts.
+    "tests/unit/test-admission-pressure-gate.test.ts",
     // Real child processes reaped at a deadline (6063).
     "tests/unit/activity-sweep-bridge.test.ts",
   ],

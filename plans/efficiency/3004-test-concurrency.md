@@ -3,13 +3,13 @@ id: 3004
 title: "Test concurrency: the pressure gate and the root group split"
 phase: 3
 plan: "V-1 (pressure gate), V-7"
-status: blocked
+status: done
 depends_on: [1005]
-blocked_by: "Decision 1 (maintainer): whether two complete runs may overlap; the figures are in Notes"
+blocked_by: ""
 owner: claude (build pipeline)
-branch: concurrency-overlap-test-4ee8277950fb-r1
-pr: ""
-updated: 2026-12-06
+branch: 20261209-004842-2a22ebaa7048
+pr: "https://github.com/orkestrator-ai/orkestrator-v2/pull/2728"
+updated: 2026-12-09
 ---
 
 # 3004 · Test concurrency: the pressure gate and the root group split
@@ -44,15 +44,15 @@ host-wide lock, so this bounds how many changes a host can validate per hour.
 - [x] **V-7, measure.** Time the root group's DOM preload per file (a run with and without it on a sample of files that pass both ways). Record the cost per file. Drop the split with a dated reason if the saving is small.
 - [x] **V-7, split.** Classify root test files as DOM or node by what they import, not by a text heuristic: a file is node-only when it runs green without the DOM preload. Run the two sets as two root invocations, the node set with a node-only preload. Add a guard so a new file lands in the right set (a file that touches `document` without the DOM preload fails with a message naming the fix).
 - [x] **V-1, experiment.** On a host of 16 cores or more, run two complete aggregate runs from two worktrees at the same time with the host lock lifted for the experiment only. Record wall time for each, peak memory, load, every failure, and whether any failure is the UI-worker SIGTERM/SIGSEGV class that set the 8-worker cap. Repeat three times.
-- [ ] ~~**V-1, decision.** Take the figures to the maintainer (Decisions). Implement only what is chosen.~~ Struck 2026-12-06: the figures and a recommendation are in Notes and in the pull request's Needs a look; Decision 1 is the maintainer's and has not been taken.
-- [ ] ~~**V-1, if chosen.** Enable the pressure gate and adaptive reservation so a second run is admitted when measured headroom allows, and otherwise queues as today.~~ Struck 2026-12-06: awaiting the maintainer's Decision 1 with these figures; the gate stays off.
+- [x] **V-1, decision.** Take the figures to the maintainer (Decisions). Implement only what is chosen. Taken by the user on 2026-12-09: a second complete run may overlap, in the form recommended in Notes (see Decisions taken).
+- [x] **V-1, if chosen.** Enable the pressure gate and adaptive reservation so a second run is admitted when measured headroom allows, and otherwise queues as today. Done 2026-12-09 as decided: the pressure gate is a supported opt-in per host (`ORKESTRATOR_TEST_AGGREGATE_PRESSURE_GATE=1`), admitted only on hosts of 16 or more logical cores, with the CPU ceiling at 20 % and a two-cohort limit so a third run never joins; the mutex stays the default and the fallback. Adaptive reservation was not part of the decision and stays its own opt-in (`ORKESTRATOR_TEST_ADAPTIVE_RESERVATION=1`), unchanged.
 - [x] Record any test that failed only under the experiment in [`docs/tests/flaky-tests/`](../../docs/tests/flaky-tests/0000-index.md), following the flaky-test procedure: rerun the owning file alone first, and treat it as a possible product race before a slow test.
 
 ## Tests
 
 - [x] `tests/unit/test-all.test.ts` covers the root invocations and their shared worker allocation.
 - [x] The guard for V-7: a node-set file that needs the DOM fails with the naming message.
-- [ ] ~~Admission tests: with the gate on, a second run is admitted under headroom and queued without it; with the gate off, behaviour is today's.~~ Struck 2026-12-06: they belong to "V-1, if chosen", which awaits Decision 1; admission is unchanged.
+- [x] Admission tests: with the gate on, a second run is admitted under headroom and queued without it; with the gate off, behaviour is today's. `tests/unit/test-admission-pressure-gate.test.ts` (moved out of `host-test-scheduler.test.ts`, with the existing gate cases) covers gate off, gate on under the ceiling, over the ceiling, fewer than 16 cores, a third run while two are active, and a queued run's expiry ending with exit 75.
 - ~~`mise run test:full` passes with the split.~~ Struck 2026-12-06. The recorded default command stopped at the startup handoff source guard and the slow command exited nonzero, including WebKit launch failures. There is no passing full-suite result for this experiment.
 
 ## Invariants to keep
@@ -66,7 +66,7 @@ host-wide lock, so this bounds how many changes a host can validate per hour.
 
 ## Decisions
 
-1. **Whether two complete runs may overlap on one host.** The maintainer decides, with the experiment's figures.
+1. **Whether two complete runs may overlap on one host.** The maintainer decides, with the experiment's figures. Taken by the user on 2026-12-09: the first option, in the form recorded under Notes, Decisions taken.
    - Admit a second run under a measured pressure gate (recommended if the experiment shows no crash class and less than proportional slowdown): doubles throughput on large hosts.
      - Cons: the failure mode that set the cap was intermittent, so three repeats without a crash are weak evidence; keep a switch to turn the gate off.
    - Keep one run per host: no new failure mode.
@@ -79,7 +79,7 @@ host-wide lock, so this bounds how many changes a host can validate per hour.
 
 ## Done when
 
-- [ ] ~~The experiment's figures are in Notes, and the decision is recorded with who made it and when.~~ Struck 2026-12-06: the figures are in Notes; the decision is the maintainer's and has not been taken (user, 2026-12-06: Decision 1 stays the maintainer's).
+- [x] The experiment's figures are in Notes, and the decision is recorded with who made it and when: Decision 1, the user, 2026-12-09 (Decisions taken).
 - [x] The root split is in, or dropped with the measurement that says why.
 
 ## Validation
@@ -90,8 +90,9 @@ and the test preloads, `mise run test:full` through `test:logged`.
 
 ## Needs live evidence or user approval
 
-- Decision 1 is the maintainer's.
+- Decision 1 was taken by the user on 2026-12-09.
 - The experiment loads a shared host for tens of minutes; say when it will run, and do not run it while another agent's validation is queued on that host.
+- No live overlapped run with the gate itself admitting the second run was made for this change; the admission tests drive the gate with injected hardware and pressure. The first hosts that opt in are the live evidence; case 10123 and the unidentified gateway SSE failure remain the follow-ups to watch before any default rollout.
 
 ## To-dos to update
 
@@ -299,10 +300,31 @@ fails the root typecheck (`window.orkestrator` at line 198). They are left to
   guard new files.
 - **Where the experiment ran:** beelink2, only while no other validation held
   or queued for the host's test lock (user, 2026-12-06).
-- **Decision 1:** not taken; the maintainer's (user, 2026-12-06). The
-  pressure gate is not enabled.
+- **Decision 1:** on 2026-12-06 the user left it to the maintainer, and the
+  pressure gate stayed off. **Taken by the user on 2026-12-09: yes**, a
+  second complete run may overlap, in the recommended form:
+  - opt-in per host first (`ORKESTRATOR_TEST_AGGREGATE_PRESSURE_GATE=1`),
+    admitted only on hosts with 16 or more logical cores
+    (`AGGREGATE_PRESSURE_GATE_MIN_CORES`); below that the variable is
+    ignored with a `NOTE` line;
+  - a CPU pressure ceiling (`some avg10`) of 20 % by default, the bottom of
+    the 19–24 % the overlapped runs averaged, held for the 15 s settle
+    window, with the existing memory checks;
+  - at most two complete runs: the scheduler grants the second cohort's first
+    group only if there is room at the time of the pressure check. Cohorts
+    keep their places between groups, and waiting runs keep their original
+    queue tickets until granted;
+  - the mutex stays the default and the fallback; the 8-worker aggregate
+    ceiling is unchanged; a run that cannot start still ends INCOMPLETE with
+    exit 75.
+
+  Case 10123 and the unidentified gateway SSE failure stay recorded
+  follow-ups. Opting in is documented in the testing guide's
+  [Overlapping complete runs](../../docs/development/testing-guide.md#overlapping-complete-runs-the-cpu-pressure-gate).
 
 ## Work log
 
 - 2026-12-06: built the V-7 split, ran the baseline and the V-1 experiment on beelink2, recorded case 10123 and a file-level observation in case 9931; Decision 1 awaits the maintainer.
 - 2026-12-08: the complete-run lock now covers only contention-sensitive groups (the slow tier and the default-tier files listed in `CONTENTION_SENSITIVE_TESTS`, including `preview-websocket.test.ts` and `gateway-sse-gzip-routes.test.ts` from this experiment). Contention-tolerant groups of two runs overlap without it, up to twice the slot budget; see [Contention classes](../../docs/development/testing-guide.md#contention-classes). The pressure gate is unchanged and still governs only the sensitive groups.
+- 2026-12-09: Decision 1 taken by the user (a second run may overlap). Built the recommended form: the gate's 16-core floor, the at-most-two check before a run moves to the overflow lock, the opt-in documentation, and the admission tests in `tests/unit/test-admission-pressure-gate.test.ts`. Status set to done.
+- 2026-12-09: Review fixes moved the overlap decision into the scheduler transaction, retained each waiting group's queue ticket, and kept admitted cohorts registered between sensitive groups.

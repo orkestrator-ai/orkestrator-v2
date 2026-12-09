@@ -20,8 +20,9 @@ const {
   withFakeGh,
 } = await createCommandFixtures();
 
-// Read before any test narrows PATH, to find the host's `which`.
-const hostPath = process.env.PATH ?? "/usr/bin:/bin";
+// Search the launcher PATH first, then the system directories for `which`.
+// Capture this before any test narrows PATH.
+const whichSearchPath = [process.env.PATH, "/usr/bin", "/bin"].filter(Boolean).join(path.delimiter);
 
 /**
  * A PATH for host-tool detection that holds only the fixture's own directories.
@@ -31,7 +32,7 @@ const hostPath = process.env.PATH ?? "/usr/bin:/bin";
  * `claude`, `codex` and `pi` in `/usr/bin`.
  */
 async function fixtureLookupPath(...fixtureDirs: string[]): Promise<string> {
-  const hostWhich = Bun.which("which", { PATH: hostPath });
+  const hostWhich = Bun.which("which", { PATH: whichSearchPath });
   if (!hostWhich) throw new Error("The host has no `which` for commandExists to run");
   const whichDir = await createTempDir("ork-electron-cli-which-");
   await fs.symlink(hostWhich, path.join(whichDir, "which"));

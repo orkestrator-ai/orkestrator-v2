@@ -28,10 +28,9 @@
   `/usr/bin/claude` on the PATH.
 - **Fix:** a test helper, `fixtureLookupPath`, builds the PATH from the
   fixture's own directories plus a directory holding only a symlink to the
-  host's `which` (found on the PATH the test process started with). All four
-  tests in the file that appended `/usr/bin:/bin` use it. Every assertion is
-  unchanged; no product code changed, so the backend's own PATH handling and
-  detection are as before.
+  host's `which` (found on the launcher PATH or, failing that, in `/usr/bin`
+  or `/bin`). All four tests in the file that appended `/usr/bin:/bin` use it.
+  The assertions and backend PATH handling stay as originally written.
 - **Reproduced:** yes, 2 of 2 failing on every run before the fix under both
   Bun 1.4.0 and the pinned 1.4.4.
 - **Stress:** `mise exec -- bun test tests/commands-registry-tools.test.ts`

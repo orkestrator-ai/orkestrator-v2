@@ -893,9 +893,10 @@ A launcher that finds it held prints `Waiting for another dev:test launcher to
 finish building the bridges in <checkout>...` and builds once it is released,
 which Turbo then serves from the first build's cache. Without the lock both
 Turbo runs wrote the same `dist` directories, and one failed in a bridge's
-`vendor` step with `ENOENT` and `Bridge build failed`. A launcher that died
-holding the lock leaves it for the next one to reclaim; a wait longer than 15
-minutes fails with the lock's path.
+`vendor` step with `ENOENT` and `Bridge build failed`. A detached build
+supervisor holds the lock if its launcher exits during the build. Waiting
+launchers can start once the supervisor has finished and its writers have
+exited. A wait that reaches 15 minutes fails with the lock's path.
 
 Preparation compares Turbo input hashes before and after the build and its log
 write. If any input changed, restart `dev:test` to build again; it does not write

@@ -485,6 +485,159 @@ describe("bridge build lock", () => {
     expect(await withBridgeBuildLock(root, async () => "ran")).toBe("ran");
   });
 
+  test("a holder releasing after the deadline cannot admit a waiting build", async () => {
+    const root = await temporaryDirectory("ork-bridge-lock-deadline-");
+    const holding = Promise.withResolvers<void>();
+    const holder = withBridgeBuildLock(root, () => holding.promise);
+    let clock = 0;
+    let ran = false;
+    try {
+      await expect(
+        withBridgeBuildLock(root, async () => void (ran = true), {
+          timeoutMs: 100,
+          pollMs: 250,
+          now: () => clock,
+          sleep: async (milliseconds) => {
+            expect(milliseconds).toBe(100);
+            clock += milliseconds + 1;
+            holding.resolve();
+            await holder;
+          },
+          onWait: () => {},
+        }),
+      ).rejects.toThrow("waiting for the bridge build lock");
+      expect(ran).toBe(false);
+      expect(await withBridgeBuildLock(root, async () => "ran")).toBe("ran");
+    } finally {
+      holding.resolve();
+      await holder;
+    }
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "two launcher processes serialize even after the holder dies with a surviving writer",
+    async () => {
+      const root = await temporaryDirectory("ork-bridge-lock-processes-");
+      const launcher = path.join(root, "launcher.ts");
+      const turbo = path.join(root, "turbo.ts");
+      const writer = path.join(root, "writer.ts");
+      const bridgeBuildsModule = new URL("./bridge-builds.ts", import.meta.url).href;
+      await writeFile(
+        launcher,
+        `
+        import { prepareProfileBridgeBuilds } from ${JSON.stringify(bridgeBuildsModule)};
+        const [root, profile] = process.argv.slice(2);
+        await prepareProfileBridgeBuilds({
+          repositoryRoot: root,
+          statusPath: root + "/" + profile + "/status.json",
+          logPath: root + "/" + profile + ".log",
+        });
+      `,
+      );
+      await writeFile(path.join(root, "bunx"), '#!/bin/sh\nexec "$TEST_BUN" "$TEST_TURBO" "$@"\n', {
+        mode: 0o700,
+      });
+      await writeFile(
+        writer,
+        `
+        import { writeFileSync } from "node:fs";
+        writeFileSync("writer-ready", "");
+        const deadline = performance.now() + 12_000;
+        while (!(await Bun.file("release-writer").exists())) {
+          if (performance.now() >= deadline) process.exit(2);
+          await Bun.sleep(10);
+        }
+        writeFileSync("writer-finished", "");
+      `,
+      );
+      await writeFile(
+        turbo,
+        `
+        import { mkdirSync, writeFileSync } from "node:fs";
+        import { spawn } from "node:child_process";
+        if (process.argv.includes("--dry=json")) {
+          console.log(${JSON.stringify(plan(allInputs))});
+        } else if (process.env.TEST_PROFILE === "holder") {
+          spawn(process.execPath, [${JSON.stringify(writer)}], { stdio: "ignore" }).unref();
+          writeFileSync("turbo-pid", String(process.pid));
+          const deadline = performance.now() + 12_000;
+          while (!(await Bun.file("release-turbo").exists())) {
+            if (performance.now() >= deadline) process.exit(2);
+            await Bun.sleep(10);
+          }
+          process.exit(1);
+        } else {
+          writeFileSync("contender-entered", "");
+          if (!(await Bun.file("writer-finished").exists())) process.exit(3);
+          for (const bridge of ${JSON.stringify(LOCAL_BRIDGES)}) {
+            mkdirSync("bridges/" + bridge + "/dist", { recursive: true });
+            writeFileSync("bridges/" + bridge + "/dist/index.js", "fixture");
+          }
+        }
+      `,
+      );
+      const launch = (profile: string) =>
+        Bun.spawn([process.execPath, launcher, root, profile], {
+          env: {
+            ...process.env,
+            PATH: `${root}${path.delimiter}${process.env.PATH ?? ""}`,
+            TEST_BUN: process.execPath,
+            TEST_TURBO: turbo,
+            TEST_PROFILE: profile,
+          },
+          stdout: Bun.file(path.join(root, `${profile}.stdout`)),
+          stderr: "inherit",
+        });
+      const until = async (description: string, ready: () => Promise<boolean>) => {
+        const deadline = performance.now() + 5_000;
+        while (!(await ready())) {
+          if (performance.now() >= deadline)
+            throw new Error(`Timed out waiting for ${description}`);
+          await Bun.sleep(10);
+        }
+      };
+      const exists = (name: string) => Bun.file(path.join(root, name)).exists();
+      const holder = launch("holder");
+      let contender: ReturnType<typeof launch> | undefined;
+      try {
+        await until("the holder's writer", () => exists("writer-ready"));
+        await until("the fake Turbo PID", () => exists("turbo-pid"));
+        const turboPid = Number(await readFile(path.join(root, "turbo-pid"), "utf8"));
+        expect(turboPid).toBeGreaterThan(0);
+        holder.kill("SIGKILL");
+        await holder.exited;
+        await writeFile(path.join(root, "release-turbo"), "");
+        await until("the fake Turbo process to exit", async () => {
+          try {
+            process.kill(turboPid, 0);
+            return false;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+            return true;
+          }
+        });
+
+        contender = launch("contender");
+        await until("the contender to report lock contention", async () =>
+          (await readFile(path.join(root, "contender.stdout"), "utf8").catch(() => "")).includes(
+            "Waiting for another dev:test launcher",
+          ),
+        );
+        expect(await exists("contender-entered")).toBe(false);
+        expect(await exists("writer-finished")).toBe(false);
+        await writeFile(path.join(root, "release-writer"), "");
+        expect(await contender.exited).toBe(0);
+        expect(await exists("contender-entered")).toBe(true);
+        expect(await exists("contender/bridge-builds.json")).toBe(true);
+      } finally {
+        await writeFile(path.join(root, "release-turbo"), "");
+        await writeFile(path.join(root, "release-writer"), "");
+        await Promise.all([holder.exited, contender?.exited]);
+      }
+    },
+    20_000,
+  );
+
   test("lives in the checkout's ignored node_modules cache", () => {
     expect(bridgeBuildLockDirectory("/repo")).toBe(
       "/repo/node_modules/.cache/orkestrator-dev-test",

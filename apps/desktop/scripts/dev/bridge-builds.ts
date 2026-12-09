@@ -1,15 +1,17 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 
 import { createProcessOwnerLock } from "@orkestrator/protocol/node/process-owner-lock";
 import {
   defaultRuntimeProfileRoots,
   runtimeProfileStatusPath,
 } from "@orkestrator/protocol/node/runtime-profile-status";
+import { createBoundedLogWriter } from "./bounded-log.js";
 
 /**
  * Bridge builds an agent-test profile runs. The backend launches every local
@@ -240,6 +242,7 @@ export type BridgeBuildLockOptions = {
   pollMs?: number;
   now?: () => number;
   sleep?: (milliseconds: number) => Promise<void>;
+  signal?: AbortSignal;
   /** Told once when the lock is busy, before waiting. */
   onWait?: (message: string) => void;
 };
@@ -258,9 +261,8 @@ export function bridgeBuildLockDirectory(repositoryRoot: string): string {
  * another holder first. Two profiles started at once from one worktree would
  * otherwise run the Turbo bridge build concurrently, and the vendor steps of
  * both runs delete and copy into the same `dist/node_modules`, so one fails
- * with ENOENT. The lock belongs to a process: a launcher that dies holding it
- * (Ctrl-C, SIGKILL) leaves it reclaimable by the next one, and a live holder
- * is never robbed however slow its build.
+ * with ENOENT. The dev:test launcher runs this in a detached build supervisor
+ * that holds the lock while its build processes can still write.
  */
 export async function withBridgeBuildLock<T>(
   repositoryRoot: string,
@@ -269,9 +271,17 @@ export async function withBridgeBuildLock<T>(
 ): Promise<T> {
   const directory = options.directory ?? bridgeBuildLockDirectory(repositoryRoot);
   const acquire = createProcessOwnerLock(directory, BRIDGE_BUILD_LOCK_NAME);
-  const now = options.now ?? Date.now;
+  const now = options.now ?? (() => performance.now());
   const timeoutMs = options.timeoutMs ?? BRIDGE_BUILD_LOCK_TIMEOUT_MS;
   const deadline = now() + timeoutMs;
+  const timeout = () =>
+    new Error(
+      [
+        `Timed out after ${Math.round(timeoutMs / 1000)}s waiting for the bridge build lock ${path.join(directory, `.${BRIDGE_BUILD_LOCK_NAME}-lock`)}.`,
+        "A bridge build supervisor may still be running. Retry once its build processes have exited.",
+      ].join("\n"),
+    );
+  options.signal?.throwIfAborted();
   let release = acquire();
   if (!release) {
     (options.onWait ?? console.log)(
@@ -279,22 +289,47 @@ export async function withBridgeBuildLock<T>(
     );
   }
   while (!release) {
-    if (now() >= deadline) {
-      throw new Error(
-        [
-          `Timed out after ${Math.round(timeoutMs / 1000)}s waiting for the bridge build lock ${path.join(directory, `.${BRIDGE_BUILD_LOCK_NAME}-lock`)}.`,
-          "Another dev:test launcher in this checkout is still building its bridges. If none is running, remove that directory and start the profile again.",
-        ].join("\n"),
-      );
-    }
-    await (options.sleep ?? delay)(options.pollMs ?? BRIDGE_BUILD_LOCK_POLL_MS);
+    const remaining = deadline - now();
+    if (remaining <= 0) throw timeout();
+    await (options.sleep ?? delay)(
+      Math.min(remaining, options.pollMs ?? BRIDGE_BUILD_LOCK_POLL_MS),
+    );
+    options.signal?.throwIfAborted();
+    if (now() >= deadline) throw timeout();
     release = acquire();
+    if (release && now() >= deadline) {
+      release();
+      throw timeout();
+    }
   }
   try {
     return await work();
   } finally {
     release();
   }
+}
+
+async function superviseBridgeBuild(repositoryRoot: string, statusPath: string, logPath: string) {
+  const script = fileURLToPath(new URL("./bridge-build-worker.ts", import.meta.url));
+  const child = spawn(process.execPath, [script, repositoryRoot, statusPath, logPath], {
+    detached: true,
+    stdio: ["ignore", "inherit", "pipe", "ipc"],
+  });
+  let error = "";
+  child.stderr?.on("data", (chunk: Buffer) => {
+    error = (error + chunk.toString("utf8")).slice(-8192);
+  });
+  await new Promise<void>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (code, signal) => {
+      if (code === 0) resolve();
+      else
+        reject(new Error(error.trim() || `Bridge build supervisor exited with ${signal ?? code}`));
+    });
+  });
+  const record = await readBridgeBuildRecord(statusPath);
+  if (!record) throw new Error("Bridge build supervisor did not record its build");
+  return record;
 }
 
 /**
@@ -311,11 +346,14 @@ export async function withBridgeBuildLock<T>(
 export async function prepareProfileBridgeBuilds(options: {
   repositoryRoot: string;
   statusPath: string;
-  writeLog: (text: string) => Promise<void>;
+  writeLog?: (text: string) => Promise<void>;
   logPath: string;
   run?: TurboRunner;
   lock?: BridgeBuildLockOptions;
 }): Promise<BridgeBuildRecord> {
+  if (!options.run) {
+    return superviseBridgeBuild(options.repositoryRoot, options.statusPath, options.logPath);
+  }
   return withBridgeBuildLock(
     options.repositoryRoot,
     () => buildAndRecordBridges(options),
@@ -326,7 +364,7 @@ export async function prepareProfileBridgeBuilds(options: {
 async function buildAndRecordBridges(options: {
   repositoryRoot: string;
   statusPath: string;
-  writeLog: (text: string) => Promise<void>;
+  writeLog?: (text: string) => Promise<void>;
   logPath: string;
   run?: TurboRunner;
 }): Promise<BridgeBuildRecord> {
@@ -334,7 +372,7 @@ async function buildAndRecordBridges(options: {
   // newer source hashes could be recorded alongside bundles built from older inputs.
   const inputs = bridgeInputHashes(options.repositoryRoot, options.run);
   const built = buildLocalBridges(options.repositoryRoot, options.run);
-  await options.writeLog(built.output);
+  await (options.writeLog ?? createBoundedLogWriter(options.logPath).write)(built.output);
   if (!built.ok) throw new Error(`Bridge build failed; see ${options.logPath}`);
   const record = snapshotBridgeBuilds(options.repositoryRoot, { run: options.run });
   const changed = LOCAL_BRIDGES.filter(

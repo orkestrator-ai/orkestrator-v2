@@ -1,4 +1,13 @@
-import { afterAll, afterEach, beforeEach, describe, expect, test, type Mock } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  spyOn,
+  test,
+  type Mock,
+} from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { appCommandStore } from "@/test/app-command-store";
@@ -11,6 +20,7 @@ import {
   type DiffIdentity,
 } from "@orkestrator/protocol/change-resources";
 import { invoke } from "@/lib/native/backend";
+import * as utils from "@/lib/utils";
 import { resetChangeSubscriptionsForTests } from "@/lib/changes/subscriptions";
 import { changeProjectionStore } from "@/stores/changeProjectionStore";
 import {
@@ -23,6 +33,7 @@ import type { ChangeDiffTarget, TabInfo } from "@/types/paneLayout";
 import { DiffViewerTab } from "@/components/terminal/DiffViewerTab";
 import {
   mockToastError,
+  mockToastInfo,
   mockToastSuccess,
   resetSonnerMocks,
 } from "../../../../../tests/mocks/sonner";
@@ -469,6 +480,65 @@ describe("diff review comments", () => {
 
     rerender(<DiffViewerTab target={live} environmentId={ENV} isActive={false} />);
     expect(screen.getByTestId("diff-viewer").hasAttribute("inert")).toBe(true);
+  });
+
+  test.each(["Inline", "Side by side"] as const)(
+    "%s: drafting and adding a line comment re-renders no diff line or hunk header",
+    async (mode) => {
+      renderInAppCommandScope(<DiffViewerTab target={live} environmentId={ENV} isActive />);
+      await screen.findByText("+console.log(value);");
+      fireEvent.click(screen.getByRole("button", { name: mode }));
+      const lastLine = screen.getByText("+export { value };");
+
+      // Each rendered line and hunk header names itself through its class list.
+      const rendered = spyOn(utils, "cn");
+      try {
+        await addComment("Comment on src/app.ts line 3", "Remove the debug log.");
+        const classes = rendered.mock.calls.map(([first]) => first);
+        expect(
+          classes.filter(
+            (value) => typeof value === "string" && value.startsWith("group/diff-line"),
+          ),
+        ).toHaveLength(0);
+        expect(
+          classes.filter(
+            (value) => typeof value === "string" && value.startsWith("flex scroll-mt-1"),
+          ),
+        ).toHaveLength(0);
+      } finally {
+        rendered.mockRestore();
+      }
+
+      // The comment sits under its line; the other lines kept their rows.
+      const [card] = screen.getAllByTestId("diff-comment");
+      expect(card?.textContent).toContain("Remove the debug log.");
+      const commentedRow = card?.parentElement?.previousElementSibling;
+      expect(commentedRow?.textContent).toContain("console.log(value);");
+      expect(screen.getByText("+export { value };")).toBe(lastLine);
+      expect(comments().map(({ anchor }) => [anchor.side, anchor.line])).toEqual([["new", 3]]);
+    },
+  );
+
+  test("refuses a second draft while one is open, from any gutter control", async () => {
+    mockToastInfo.mockClear();
+    renderInAppCommandScope(<DiffViewerTab target={live} environmentId={ENV} isActive />);
+    await screen.findByText("+console.log(value);");
+    fireEvent.click(screen.getByRole("button", { name: "Comment on src/app.ts line 3" }));
+    expect(await screen.findByTestId("diff-comment-editor")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Comment on src/app.ts line 4" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Comment on src/app.ts hunk @@ -1,2 +1,4 @@" }),
+    );
+    expect(mockToastInfo).toHaveBeenCalledTimes(2);
+    expect(mockToastInfo.mock.calls[0]?.[0]).toBe("Save or cancel the open comment draft first.");
+    expect(screen.getAllByTestId("diff-comment-editor")).toHaveLength(1);
+    expect(screen.getByRole("textbox", { name: "Comment on src/app.ts:3" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Comment on src/app.ts line 4" }));
+    expect(screen.getByRole("textbox", { name: "Comment on src/app.ts:4" })).toBeTruthy();
+    expect(mockToastInfo).toHaveBeenCalledTimes(2);
   });
 
   test("keeps a destination chosen during enqueue and counts a deleted submitted comment", async () => {

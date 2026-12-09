@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { appendFile, readFile, rename, rm, stat, truncate } from "node:fs/promises";
+import { readFile, stat, truncate } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 
@@ -49,6 +49,7 @@ import {
 } from "./profile-cleanup.js";
 import { formatAgentTestLogin, mintAgentTestLoginUrl, type AgentTestLogin } from "./login.js";
 import { prepareProfileBridgeBuilds, type TurboRunner } from "./bridge-builds.js";
+import { createBoundedLogWriter } from "./bounded-log.js";
 import { formatProfileEnvironmentScrub, scrubProfileEnvironment } from "./profile-environment.js";
 import {
   formatSeededWorkflowRecords,
@@ -57,12 +58,13 @@ import {
   type WorkflowSeedRunner,
 } from "./workflow-records.js";
 
+export { createBoundedLogWriter } from "./bounded-log.js";
+
 const packageRoot = path.resolve(import.meta.dir, "../..");
 const repositoryRoot = path.resolve(packageRoot, "../..");
 const webRoot = path.join(repositoryRoot, "apps", "web");
 const fixtureTemplateRoot = path.join(repositoryRoot, "test-fixtures", "agent-project");
 const electronExecutable = path.join(packageRoot, "node_modules", ".bin", "electron");
-const MAX_LOG_BYTES = 4 * 1024 * 1024;
 const RUNTIME_PROCESS_NAMES: readonly RuntimeProcessName[] = [
   "launcher",
   "vite",
@@ -79,50 +81,6 @@ type ElectronReady = {
   browserUrl?: string;
   invokeUrl?: string;
 };
-
-export type BoundedLogWriter = {
-  write: (chunk: Buffer | string) => Promise<void>;
-};
-
-/**
- * Serializes writes and rotates before the active log exceeds its byte bound.
- * The old implementation launched overlapping append/stat/read/truncate jobs
- * for every child-process chunk, which both raced and re-read the whole file.
- */
-export function createBoundedLogWriter(
-  filePath: string,
-  maxBytes = MAX_LOG_BYTES,
-): BoundedLogWriter {
-  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
-    throw new Error("A bounded log writer requires a positive integer byte limit");
-  }
-  let queued = Promise.resolve();
-  let size: number | undefined;
-  const rotatedPath = `${filePath}.1`;
-
-  return {
-    write(chunk) {
-      const source = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      // A single write can itself exceed the cap. Preserve its tail, which is
-      // where compilers and process launchers normally put the useful summary.
-      const bounded =
-        source.byteLength > maxBytes ? source.subarray(source.byteLength - maxBytes) : source;
-      queued = queued.then(async () => {
-        size ??= (await stat(filePath).catch(() => null))?.size ?? 0;
-        if (size > 0 && size + bounded.byteLength > maxBytes) {
-          await rm(rotatedPath, { force: true });
-          await rename(filePath, rotatedPath).catch(async (error: NodeJS.ErrnoException) => {
-            if (error.code !== "ENOENT") throw error;
-          });
-          size = 0;
-        }
-        await appendFile(filePath, bounded, { mode: 0o600 });
-        size += bounded.byteLength;
-      });
-      return queued;
-    },
-  };
-}
 
 function attachLog(child: ChildProcess, filePath: string, onLine?: (line: string) => void): void {
   const writer = createBoundedLogWriter(filePath);
@@ -1080,7 +1038,6 @@ export async function startDevelopment(
         repositoryRoot,
         statusPath,
         logPath,
-        writeLog: (text) => createBoundedLogWriter(logPath).write(text),
         ...(dependencies.turbo ? { run: dependencies.turbo } : {}),
       });
       if (args.seedWorkflowRecords !== undefined) {

@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { runtimeProfileStatusPath } from "@orkestrator/protocol/node/runtime-profile-status";
+import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 
 import { resolveRuntimeProfile, statusManifestPath } from "../../electron/runtime-profile.js";
 import { parseAgentTestArguments } from "./arguments.js";
@@ -13,6 +14,7 @@ import {
   ALLOW_STALE_BRIDGES_ENV,
   BRIDGE_BUILDS_FILE,
   LOCAL_BRIDGES,
+  bridgeBuildLockDirectory,
   checkProfileBridgeBuilds,
   compareBridgeBuilds,
   bridgeInputHashes,
@@ -21,6 +23,7 @@ import {
   readBridgeBuildRecord,
   runTurbo,
   snapshotBridgeBuilds,
+  withBridgeBuildLock,
   writeBridgeBuildRecord,
   type BridgeBuildRecord,
   type LocalBridge,
@@ -352,6 +355,293 @@ describe("bridge build freshness", () => {
     expect(await readBridgeBuildRecord(statusPath)).toBeNull();
     await writeFile(path.join(root, "runtime", BRIDGE_BUILDS_FILE), '{"version":2}');
     expect(await readBridgeBuildRecord(statusPath)).toBeNull();
+  });
+});
+
+describe("bridge build lock", () => {
+  const bundles = Object.fromEntries(LOCAL_BRIDGES.map((bridge) => [bridge, `// ${bridge}`]));
+
+  test("a second profile starting during a build waits for it, then reuses its result", async () => {
+    const root = await temporaryDirectory("ork-bridge-lock-concurrent-");
+    const order: string[] = [];
+    const run =
+      (name: string): TurboRunner =>
+      (args, cwd) => {
+        order.push(`${name}:${args.includes("--dry=json") ? "plan" : "build"}`);
+        // Without the lock the leaf would build now; let the first finish so
+        // the order below fails instead of the test hanging.
+        if (name === "leaf") finishFirstLog();
+        return fakeTurbo(root, { inputs: allInputs, bundles })(args, cwd);
+      };
+    let finishFirstLog!: () => void;
+    const firstLogPending = new Promise<void>((resolve) => {
+      finishFirstLog = resolve;
+    });
+    const waits: string[] = [];
+    const first = prepareProfileBridgeBuilds({
+      repositoryRoot: root,
+      statusPath: path.join(root, "command", "runtime", "status.json"),
+      logPath: "command.log",
+      // Holds the first build open (inside the lock) until the second has had to wait.
+      writeLog: () => firstLogPending,
+      run: run("command"),
+    });
+    const second = prepareProfileBridgeBuilds({
+      repositoryRoot: root,
+      statusPath: path.join(root, "leaf", "runtime", "status.json"),
+      logPath: "leaf.log",
+      writeLog: async () => {},
+      run: run("leaf"),
+      lock: {
+        pollMs: 1,
+        onWait: (message) => {
+          waits.push(message);
+          finishFirstLog();
+        },
+      },
+    });
+    const [command, leaf] = await Promise.all([first, second]);
+    expect(waits).toHaveLength(1);
+    expect(waits[0]).toContain(`building the bridges in ${root}`);
+    expect(order).toEqual([
+      "command:plan",
+      "command:build",
+      "command:plan",
+      "leaf:plan",
+      "leaf:build",
+      "leaf:plan",
+    ]);
+    expect(compareBridgeBuilds(command, leaf)).toEqual([]);
+    // Released: a third start acquires at once.
+    await withBridgeBuildLock(root, async () => {}, {
+      onWait: () => {
+        throw new Error("the lock was not released");
+      },
+    });
+  });
+
+  test("a failed build releases the lock", async () => {
+    const root = await temporaryDirectory("ork-bridge-lock-failed-");
+    await expect(
+      prepareProfileBridgeBuilds({
+        repositoryRoot: root,
+        statusPath: path.join(root, "runtime", "status.json"),
+        logPath: "bridge-build.log",
+        writeLog: async () => {},
+        run: fakeTurbo(root, { inputs: allInputs, bundles }, [], 1),
+      }),
+    ).rejects.toThrow("Bridge build failed");
+    const waits: string[] = [];
+    const record = await prepareProfileBridgeBuilds({
+      repositoryRoot: root,
+      statusPath: path.join(root, "runtime", "status.json"),
+      logPath: "bridge-build.log",
+      writeLog: async () => {},
+      run: fakeTurbo(root, { inputs: allInputs, bundles }),
+      lock: { onWait: (message) => void waits.push(message) },
+    });
+    expect(waits).toEqual([]);
+    expect(record.bridges["pi-bridge"].bundle).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  test("a lock left by a launcher that died is reclaimed", async () => {
+    const root = await temporaryDirectory("ork-bridge-lock-dead-");
+    const lock = path.join(bridgeBuildLockDirectory(root), ".bridge-build-lock");
+    await mkdir(path.join(lock, `${fakePid(1)}-00000000-0000-4000-8000-000000000000`), {
+      recursive: true,
+    });
+    let ran = false;
+    await withBridgeBuildLock(
+      root,
+      async () => {
+        ran = true;
+      },
+      { pollMs: 1, timeoutMs: 5_000 },
+    );
+    expect(ran).toBe(true);
+  });
+
+  test("waiting on a live holder times out with the lock's path", async () => {
+    const root = await temporaryDirectory("ork-bridge-lock-timeout-");
+    let releaseHolder!: () => void;
+    const holding = new Promise<void>((resolve) => {
+      releaseHolder = resolve;
+    });
+    const holder = withBridgeBuildLock(root, () => holding);
+    let clock = 0;
+    const waiter = withBridgeBuildLock(root, async () => "ran", {
+      timeoutMs: 1_000,
+      now: () => clock,
+      sleep: async (milliseconds) => {
+        clock += milliseconds;
+      },
+      onWait: () => {},
+    });
+    await expect(waiter).rejects.toThrow(
+      `waiting for the bridge build lock ${path.join(bridgeBuildLockDirectory(root), ".bridge-build-lock")}`,
+    );
+    releaseHolder();
+    await holder;
+    expect(await withBridgeBuildLock(root, async () => "ran")).toBe("ran");
+  });
+
+  test("a holder releasing after the deadline cannot admit a waiting build", async () => {
+    const root = await temporaryDirectory("ork-bridge-lock-deadline-");
+    const holding = Promise.withResolvers<void>();
+    const holder = withBridgeBuildLock(root, () => holding.promise);
+    let clock = 0;
+    let ran = false;
+    try {
+      await expect(
+        withBridgeBuildLock(root, async () => void (ran = true), {
+          timeoutMs: 100,
+          pollMs: 250,
+          now: () => clock,
+          sleep: async (milliseconds) => {
+            expect(milliseconds).toBe(100);
+            clock += milliseconds + 1;
+            holding.resolve();
+            await holder;
+          },
+          onWait: () => {},
+        }),
+      ).rejects.toThrow("waiting for the bridge build lock");
+      expect(ran).toBe(false);
+      expect(await withBridgeBuildLock(root, async () => "ran")).toBe("ran");
+    } finally {
+      holding.resolve();
+      await holder;
+    }
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "two launcher processes serialize even after the holder dies with a surviving writer",
+    async () => {
+      const root = await temporaryDirectory("ork-bridge-lock-processes-");
+      const launcher = path.join(root, "launcher.ts");
+      const turbo = path.join(root, "turbo.ts");
+      const writer = path.join(root, "writer.ts");
+      const bridgeBuildsModule = new URL("./bridge-builds.ts", import.meta.url).href;
+      await writeFile(
+        launcher,
+        `
+        import { prepareProfileBridgeBuilds } from ${JSON.stringify(bridgeBuildsModule)};
+        const [root, profile] = process.argv.slice(2);
+        await prepareProfileBridgeBuilds({
+          repositoryRoot: root,
+          statusPath: root + "/" + profile + "/status.json",
+          logPath: root + "/" + profile + ".log",
+        });
+      `,
+      );
+      await writeFile(path.join(root, "bunx"), '#!/bin/sh\nexec "$TEST_BUN" "$TEST_TURBO" "$@"\n', {
+        mode: 0o700,
+      });
+      await writeFile(
+        writer,
+        `
+        import { writeFileSync } from "node:fs";
+        writeFileSync("writer-ready", "");
+        const deadline = performance.now() + 12_000;
+        while (!(await Bun.file("release-writer").exists())) {
+          if (performance.now() >= deadline) process.exit(2);
+          await Bun.sleep(10);
+        }
+        writeFileSync("writer-finished", "");
+      `,
+      );
+      await writeFile(
+        turbo,
+        `
+        import { mkdirSync, writeFileSync } from "node:fs";
+        import { spawn } from "node:child_process";
+        if (process.argv.includes("--dry=json")) {
+          console.log(${JSON.stringify(plan(allInputs))});
+        } else if (process.env.TEST_PROFILE === "holder") {
+          spawn(process.execPath, [${JSON.stringify(writer)}], { stdio: "ignore" }).unref();
+          writeFileSync("turbo-pid", String(process.pid));
+          const deadline = performance.now() + 12_000;
+          while (!(await Bun.file("release-turbo").exists())) {
+            if (performance.now() >= deadline) process.exit(2);
+            await Bun.sleep(10);
+          }
+          process.exit(1);
+        } else {
+          writeFileSync("contender-entered", "");
+          if (!(await Bun.file("writer-finished").exists())) process.exit(3);
+          for (const bridge of ${JSON.stringify(LOCAL_BRIDGES)}) {
+            mkdirSync("bridges/" + bridge + "/dist", { recursive: true });
+            writeFileSync("bridges/" + bridge + "/dist/index.js", "fixture");
+          }
+        }
+      `,
+      );
+      const launch = (profile: string) =>
+        Bun.spawn([process.execPath, launcher, root, profile], {
+          env: {
+            ...process.env,
+            PATH: `${root}${path.delimiter}${process.env.PATH ?? ""}`,
+            TEST_BUN: process.execPath,
+            TEST_TURBO: turbo,
+            TEST_PROFILE: profile,
+          },
+          stdout: Bun.file(path.join(root, `${profile}.stdout`)),
+          stderr: "inherit",
+        });
+      const until = async (description: string, ready: () => Promise<boolean>) => {
+        const deadline = performance.now() + 5_000;
+        while (!(await ready())) {
+          if (performance.now() >= deadline)
+            throw new Error(`Timed out waiting for ${description}`);
+          await Bun.sleep(10);
+        }
+      };
+      const exists = (name: string) => Bun.file(path.join(root, name)).exists();
+      const holder = launch("holder");
+      let contender: ReturnType<typeof launch> | undefined;
+      try {
+        await until("the holder's writer", () => exists("writer-ready"));
+        await until("the fake Turbo PID", () => exists("turbo-pid"));
+        const turboPid = Number(await readFile(path.join(root, "turbo-pid"), "utf8"));
+        expect(turboPid).toBeGreaterThan(0);
+        holder.kill("SIGKILL");
+        await holder.exited;
+        await writeFile(path.join(root, "release-turbo"), "");
+        await until("the fake Turbo process to exit", async () => {
+          try {
+            process.kill(turboPid, 0);
+            return false;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+            return true;
+          }
+        });
+
+        contender = launch("contender");
+        await until("the contender to report lock contention", async () =>
+          (await readFile(path.join(root, "contender.stdout"), "utf8").catch(() => "")).includes(
+            "Waiting for another dev:test launcher",
+          ),
+        );
+        expect(await exists("contender-entered")).toBe(false);
+        expect(await exists("writer-finished")).toBe(false);
+        await writeFile(path.join(root, "release-writer"), "");
+        expect(await contender.exited).toBe(0);
+        expect(await exists("contender-entered")).toBe(true);
+        expect(await exists("contender/bridge-builds.json")).toBe(true);
+      } finally {
+        await writeFile(path.join(root, "release-turbo"), "");
+        await writeFile(path.join(root, "release-writer"), "");
+        await Promise.all([holder.exited, contender?.exited]);
+      }
+    },
+    20_000,
+  );
+
+  test("lives in the checkout's ignored node_modules cache", () => {
+    expect(bridgeBuildLockDirectory("/repo")).toBe(
+      "/repo/node_modules/.cache/orkestrator-dev-test",
+    );
   });
 });
 

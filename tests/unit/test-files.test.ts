@@ -145,6 +145,18 @@ describe("planning focused runs", () => {
       bunFlags: ["--timeout=1"],
     });
   });
+
+  test("a leading parallel flag sets the worker count for focused validation", () => {
+    expect(parseArguments(["--parallel=4", "a.test.ts", "--", "--timeout=1"])).toEqual({
+      inputs: ["a.test.ts"],
+      allowSkipped: false,
+      bunFlags: ["--parallel=4", "--timeout=1"],
+    });
+    expect(parseArguments(["--parallel=invalid", "a.test.ts"]).inputs).toEqual([
+      "--parallel=invalid",
+      "a.test.ts",
+    ]);
+  });
 });
 
 describe("counting tests per file", () => {

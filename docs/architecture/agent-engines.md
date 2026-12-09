@@ -2004,13 +2004,15 @@ skills from agy plugins (`~/.gemini/config/plugins/<name>/skills`), extra
 directories named in `~/.gemini/config/skills.json`, and the built-in skills
 agy mounts itself.
 
-Discovery and preview are read-only. Preview checks the normalized request
-path against the two roots. Both discovery and preview resolve each root to
-its canonical directory, so a root reached through a symlinked ancestor (a
-`~/.agents` linked into a dotfiles checkout) is still listed. They then resolve
-the skill file's symlinks, require the target inside a resolved root, and open
-it below that root with no-follow checks on every component. Links can point
-within or between the documented roots. The page has no Plugins
+Discovery and preview are read-only and require Linux or macOS. Other hosts
+report one provider-level error. Preview checks the normalized request path
+against the two roots. Both discovery and preview resolve and pin each root
+before validating any skill, so a stable symlinked ancestor (such as
+`~/.agents` linked into a dotfiles checkout) works. A skill's resolved target
+must be inside one of those roots. Each component is opened relative to a
+pinned directory with no-follow checks, and reads require a regular file with
+one hard link. Symbolic links can point within or between the documented roots.
+The page has no Plugins
 view for Antigravity, and `list_agent_plugins` and the environment skill
 commands refuse it (`asAgentExtensionProvider`): its plugins are not
 discovered, and environments do not run it. `~/.agents/skills` is not staged

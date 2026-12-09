@@ -262,6 +262,8 @@ describe("add once, use wherever compatible", () => {
         receipt.locationId === "agents-shared-skills",
     );
     expect(initial?.providers).not.toContain("cursor");
+    expect(initial?.providers).not.toContain("antigravity");
+    expect(initial?.alsoVisibleTo).toContain("antigravity");
     await command.service.setSetup({
       setup: {
         id: MY_SETUP_ID,
@@ -282,6 +284,13 @@ describe("add once, use wherever compatible", () => {
       initial!.id
     ];
     expect(refreshed?.providers).toContain("cursor");
+    expect(refreshed?.alsoVisibleTo).toContain("antigravity");
+    const detail = await command.service.getPackage({ packageId: inspection.packageId });
+    expect(
+      detail.availability.find(
+        ({ target }) => target.nodeId === leafA.id && target.provider === "cursor",
+      )?.alsoVisibleTo,
+    ).toEqual(refreshed?.alsoVisibleTo);
     const after = await fs.stat(file);
     expect(after.ino).toBe(before.ino);
     expect(after.mtimeMs).toBe(before.mtimeMs);

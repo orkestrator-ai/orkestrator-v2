@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { constants as fsConstants, promises as fs } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
-import { openReadableHostFile } from "./path-safety.js";
+import { openPinnedSkillFile, pinSkillReadRoot, supportsAnchoredHostReads } from "./path-safety.js";
 
 /**
  * Read-only discovery of the agent skills installed on the host.
@@ -588,7 +588,7 @@ async function openRegularFile(filePath: string): Promise<FileHandle> {
   }
 }
 
-type AntigravityRoot = { path: string; trustedParent: string };
+type AntigravityRoot = { path: string; handle: FileHandle };
 
 class OutsideAntigravitySkillRoots extends Error {
   constructor() {
@@ -597,30 +597,46 @@ class OutsideAntigravitySkillRoots extends Error {
 }
 
 /**
- * Each root is confined by its own canonical path. Any ancestor may be a
- * symlink (a `~/.agents` linked into a dotfiles checkout, or a home under
- * `/var/home`), so mapping the lexical root onto the resolved home would name
- * a directory the scan never reaches and silently list nothing. A root that
- * does not resolve does not exist, and nothing can be read through it.
+ * Resolve configured symlinks once, then hold each directory open across
+ * candidate validation and reads. A missing root is a normal empty inventory.
  */
-async function antigravityReadRoots(specs: RootSpec[]): Promise<AntigravityRoot[]> {
-  const resolved = await Promise.all(
-    specs.map((spec) => fs.realpath(spec.path).catch(() => undefined)),
-  );
-  return resolved
-    .filter((root): root is string => root !== undefined)
-    .map((root) => ({ path: root, trustedParent: root }));
+async function withAntigravityRoots<T>(
+  specs: RootSpec[],
+  use: (roots: AntigravityRoot[]) => Promise<T>,
+  errors?: AgentSkillScan["errors"],
+): Promise<T> {
+  if (!supportsAnchoredHostReads()) {
+    throw new Error(
+      "Antigravity skill discovery and preview are available on Linux and macOS only",
+    );
+  }
+
+  const roots: AntigravityRoot[] = [];
+  try {
+    for (const spec of specs) {
+      try {
+        const canonicalRoot = await fs.realpath(spec.path);
+        const handle = await pinSkillReadRoot(canonicalRoot);
+        roots.push({ path: canonicalRoot, handle });
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "ENOENT" && code !== "ENOTDIR") {
+          errors?.push({ path: displayPath(spec.path), message: (error as Error).message });
+        }
+      }
+    }
+    return await use(roots);
+  } finally {
+    await Promise.all(roots.map(({ handle }) => handle.close().catch(() => undefined)));
+  }
 }
 
 async function openAntigravitySkill(filePath: string, roots: AntigravityRoot[]) {
-  // Resolve aliases first to allow links within or between the two roots.
-  // The anchored open then walks the canonical path with no-follow opens,
-  // so a component swapped for a symlink after realpath cannot redirect it.
+  // Resolve aliases to allow links within or between the two pinned roots.
   const realPath = await fs.realpath(filePath);
-  if (!roots.some((root) => isInside(root.path, realPath))) {
-    throw new OutsideAntigravitySkillRoots();
-  }
-  const { handle } = await openReadableHostFile(realPath, roots);
+  const root = roots.find((root) => isInside(root.path, realPath));
+  if (!root) throw new OutsideAntigravitySkillRoots();
+  const handle = await openPinnedSkillFile(root.path, root.handle, realPath);
   return { handle, realPath };
 }
 
@@ -790,9 +806,12 @@ async function scanRoot(
 export async function scanAgentSkills(provider: AgentSkillProvider): Promise<AgentSkillScan> {
   const specs = await rootSpecsFor(provider);
   const errors: Array<{ path: string; message: string }> = [];
-  const antigravityRoots =
-    provider === "antigravity" ? await antigravityReadRoots(specs) : undefined;
-  const results = await Promise.all(specs.map((spec) => scanRoot(spec, errors, antigravityRoots)));
+  const scanRoots = (roots?: AntigravityRoot[]) =>
+    Promise.all(specs.map((spec) => scanRoot(spec, errors, roots)));
+  const results =
+    provider === "antigravity"
+      ? await withAntigravityRoots(specs, scanRoots, errors)
+      : await scanRoots();
 
   const seenNames = new Set<string>();
   const seenFiles = new Set<string>();
@@ -866,7 +885,10 @@ export async function readAgentSkillFile(
 
   const handle =
     provider === "antigravity"
-      ? (await openAntigravitySkill(normalized, await antigravityReadRoots(specs))).handle
+      ? await withAntigravityRoots(specs, async (roots) => {
+          const opened = await openAntigravitySkill(normalized, roots);
+          return opened.handle;
+        })
       : await openRegularFile(normalized);
   let buffer: Buffer;
   let bytesRead = 0;

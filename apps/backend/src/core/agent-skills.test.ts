@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { promises as fs } from "node:fs";
+import { chmod, link, mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -1293,6 +1294,104 @@ describe("readAgentSkillFile", () => {
       ).rejects.toThrow(/outside the agent skill directories/);
     } finally {
       await rm(dotfiles, { recursive: true, force: true });
+    }
+  });
+
+  test.each(["scan", "preview"] as const)(
+    "refuses %s when a pinned Antigravity root changes during target validation",
+    async (operation) => {
+      const root = join(home, ".gemini", "config", "skills");
+      const skill = join(root, "example", "SKILL.md");
+      const replacement = join(home, "replacement");
+      await mkdir(join(root, "example"), { recursive: true });
+      await mkdir(join(replacement, "example"), { recursive: true });
+      await writeFile(skill, "# Original skill");
+      await writeFile(join(replacement, "example", "SKILL.md"), "# Replacement skill");
+
+      const realpath = fs.realpath;
+      const resolve = spyOn(fs, "realpath").mockImplementation(
+        new Proxy(realpath, {
+          async apply(original, receiver, args) {
+            const canonical = await Reflect.apply(original, receiver, args);
+            if (args[0] === skill) {
+              await rename(root, join(home, "original"));
+              await rename(replacement, root);
+            }
+            return canonical;
+          },
+        }),
+      );
+      try {
+        if (operation === "scan") {
+          const scan = await scanAgentSkills("antigravity");
+          expect(scan.skills).toEqual([]);
+          expect(scan.errors.map(({ message }) => message)).toEqual([
+            "The skill root changed while opening SKILL.md",
+          ]);
+        } else {
+          await expect(readAgentSkillFile("antigravity", skill)).rejects.toThrow(
+            "The skill root changed while opening SKILL.md",
+          );
+        }
+        expect(resolve).toHaveBeenCalledWith(skill);
+      } finally {
+        resolve.mockRestore();
+      }
+    },
+  );
+
+  test("reports skill-specific errors for hardlinked and non-regular SKILL.md files", async () => {
+    const root = join(home, ".gemini", "config", "skills");
+    const hardlinked = join(root, "hardlinked", "SKILL.md");
+    const fifo = join(root, "fifo", "SKILL.md");
+    const source = join(root, "source.md");
+    await mkdir(join(root, "hardlinked"), { recursive: true });
+    await mkdir(join(root, "fifo"), { recursive: true });
+    await writeFile(source, "# Hardlinked");
+    await link(source, hardlinked);
+    expect(spawnSync("mkfifo", [fifo]).status).toBe(0);
+
+    const message = "SKILL.md must be a regular file with a single hard link";
+    const scan = await scanAgentSkills("antigravity");
+    expect(scan.skills).toEqual([]);
+    expect(scan.errors).toHaveLength(2);
+    for (const file of [fifo, hardlinked]) {
+      expect(scan.errors).toContainEqual({ path: displayPath(file), message });
+      await expect(readAgentSkillFile("antigravity", file)).rejects.toThrow(message);
+    }
+  });
+
+  test.skipIf(process.getuid?.() === 0)(
+    "reports permission denied when an Antigravity skill cannot be opened",
+    async () => {
+      const directory = join(home, ".gemini", "config", "skills", "unreadable");
+      const file = join(directory, "SKILL.md");
+      await mkdir(directory, { recursive: true });
+      await writeFile(file, "# Unreadable");
+      await chmod(file, 0o000);
+      const message = "Permission denied opening the skill path";
+      const scan = await scanAgentSkills("antigravity");
+      expect(scan.skills).toEqual([]);
+      expect(scan.errors).toEqual([{ path: displayPath(file), message }]);
+      await expect(readAgentSkillFile("antigravity", file)).rejects.toThrow(message);
+    },
+  );
+
+  test("reports one unsupported-host error for Antigravity discovery and preview", async () => {
+    const directory = join(home, ".gemini", "config", "skills", "example");
+    const file = join(directory, "SKILL.md");
+    await mkdir(directory, { recursive: true });
+    await writeFile(file, "# Antigravity");
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    try {
+      const message =
+        "Antigravity skill discovery and preview are available on Linux and macOS only";
+      await expect(scanAgentSkills("antigravity")).rejects.toThrow(message);
+      await expect(readAgentSkillFile("antigravity", file)).rejects.toThrow(message);
+      expect((await scanAgentSkills("claude")).errors).toEqual([]);
+    } finally {
+      Object.defineProperty(process, "platform", platform);
     }
   });
 

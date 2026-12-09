@@ -3,20 +3,20 @@ id: 3004
 title: "Experiments: WebGL terminal, decode skipping, one open-environment read"
 phase: 3
 plan: "IN-3, PL-4, PL-5"
-status: in-progress
+status: done
 depends_on: [1004, 2004, 2007]
 blocked_by: ""
 owner: "build pipeline (ui-performance 3004)"
-branch: "ui-performance-experiments-474810402418-r1"
-pr: "#2717"
-updated: 2026-12-08
+branch: "slow-link-performance-5e5b6479d97f-r1"
+pr: "#2717 (IN-3, PL-4, PL-5 measurement and design); this branch's PR (PL-5 build)"
+updated: 2026-12-09
 ---
 
 # 3004 · Experiments: WebGL terminal, decode skipping, one open-environment read
 
 - **Report:** [IN. Typing, resizing and streaming](../../docs/reports/2026-12-07-ui-responsiveness.md#in-typing-resizing-and-streaming) (IN-3), [PL. Data sent from the backend](../../docs/reports/2026-12-07-ui-responsiveness.md#pl-data-sent-from-the-backend) (PL-4, PL-5)
 - **Depends on:** [1004](1004-terminal-drag-find-and-paint.md), [2004](2004-first-visit-reads.md) (shared files), [2007](2007-interaction-timing-harness.md) (the measurement)
-- **Blocks:** nothing
+- **Blocks:** [3005](3005-open-environment-agent-and-file-seeds.md)
 - **Parallel with:** 3001, 3002, 3003, except that 3001 and this item both edit the terminal files
 - **Size:** S, S and L: three independent experiments
 - **Area:** `apps/web/src/lib/terminal-xterm.ts`; `packages/protocol/src/contract`; `apps/backend/src/core/commands/registry-native.ts` and the environment-open reads
@@ -53,20 +53,21 @@ this phase.
 
 - [x] Time `decodeCommandResult` in a production build for the three largest list reads (file tree at its 5,000-node cap, a pipeline list for a project with several completed pipelines, the environment list) on fixture data.
 - [x] If any is long enough to be a visible pause (state the threshold), mark those commands as hot paths so production skips the decode; development and tests keep it. None was (threshold 16 ms); nothing marked.
-- [ ] Replace the batch size check's re-stringify with the response's own length where the transport exposes it. Not done, 2026-12-08: the transport does not expose the length to the caller, and the re-stringify costs about 3 ms at the cap (Notes, PL-4).
+- [x] ~~Replace the batch size check's re-stringify with the response's own length where the transport exposes it.~~ Not done, 2026-12-08: the transport does not expose the length to the caller, so the box's condition is not met, and the re-stringify costs about 3 ms at the cap (Notes, PL-4).
 - [x] If none is, close the experiment with the timings.
 
 ### PL-5, one open-environment read and a smaller first window
 
 - [x] After item 2004 has merged, measure a first visit to an environment and a first open of a chat tab with item 2007's harness, normal and slow-link. If 2004's prefetch and parallel read have removed the wait, close the experiment with the figures.
-- [ ] Otherwise design a single "open environment" read that returns the layout and the focused tab's state together, as an additive command with a conditional (`since`) form, and a negotiated first transcript window of about one screenful that then fills to the full window. Write the design into this file's Notes and bring it to the maintainer before building it. Design written 2026-12-08 (Notes, PL-5 design); waiting for the maintainer, not built.
+- [x] Otherwise design a single "open environment" read that returns the layout and the focused tab's state together, as an additive command with a conditional (`since`) form, and a negotiated first transcript window of about one screenful that then fills to the full window. Write the design into this file's Notes and bring it to the maintainer before building it. Design written 2026-12-08 (Notes, PL-5 design). The maintainer's rule of 2026-12-08: build it only if the focused tab's dependent chain is at least three round trips.
+- [x] **PL-5, build.** Measure the slow-link first-visit request waterfall; build only if the focused tab's chain is at least three round trips. It was four to five, so `open_environment` was built, 2026-12-09, with the layout (conditional form) and a seed for a focused plain terminal. The agent and file seeds and the negotiated first window went to [3005](3005-open-environment-agent-and-file-seeds.md) (Notes, PL-5 build).
 
 ## Tests
 
 - [x] IN-3: a lost WebGL context falls back to the DOM renderer without losing terminal content; a hidden terminal holds no context.
 - [x] IN-3: copy, selection, links and the serialize add-on's snapshot behave as with the DOM renderer.
-- [ ] PL-4: a hot-path-marked list command is still decoded in development and tests, and a malformed result still fails there. Not applicable, 2026-12-08: no command was marked a hot path.
-- [ ] PL-5 (if built): an old client that asks for the 100-message window still gets it; a new client against an old backend falls back to the current reads. Not built, 2026-12-08: the design waits for the maintainer.
+- [x] ~~PL-4: a hot-path-marked list command is still decoded in development and tests, and a malformed result still fails there.~~ Not applicable, 2026-12-08: no command was marked a hot path.
+- [x] PL-5: an old client that asks for the 100-message window still gets it (this item changes no transcript read or window; the window negotiation is [3005](3005-open-environment-agent-and-file-seeds.md)); a new client against an old backend falls back to the current reads (`open-environment-seed.test.ts`: an `unknown-command` answer and a domain adapter below version 6 both leave the terminal on its own reads).
 
 ## Invariants to keep
 
@@ -88,9 +89,13 @@ this phase.
    - Only if a wait remains after item 2004 (recommended): it is the largest change on this board.
    - Build it regardless: fewest round trips on a slow link. Con: a new command and a window negotiation to keep compatible for good.
 
+   Settled 2026-12-08: build only if the focused tab's dependent chain is at
+   least three round trips. It measured four to five; built 2026-12-09 for a
+   focused terminal (Notes, PL-5 build).
+
 ## Done when
 
-- [ ] Each of the three experiments has a before and after figure in Notes and a recorded outcome: kept, or closed with the reason. IN-3 removed and PL-4 closed, 2026-12-08; PL-5 has its figures and a design waiting for the maintainer.
+- [x] Each of the three experiments has a before and after figure in Notes and a recorded outcome: kept, or closed with the reason. IN-3 removed and PL-4 closed, 2026-12-08; PL-5 kept for a focused terminal, 2026-12-09, with the rest moved to [3005](3005-open-environment-agent-and-file-seeds.md).
 
 ## Validation
 
@@ -105,7 +110,10 @@ follows "Updating Bun and lockfiles" in `AGENTS.md`. Review preparation runs
 
 - IN-3 on a real display with many terminals: headless Chromium does not show
   GPU context limits or real rendering quality, so a person has to look.
-- PL-5's design needs the maintainer's agreement before it is built.
+- PL-5's design needed the maintainer's agreement before it was built.
+  Settled on 2026-12-08 by the three-round-trip rule; built on 2026-12-09.
+- PL-5's gain on a real remote connection needs two machines; the throttled
+  browser against one `dev:test` profile is the agent-side proof.
 
 ## Notes
 
@@ -281,7 +289,7 @@ and encoding a 1.47 MB object took 2.2 ms (median of 30, worst 3.8 ms), about
 3 ms at the cap. Exposing the length would need a transport change for that
 saving, so the check is left as it is.
 
-### PL-5, one open-environment read: a wait remains on a slow link; design below, not built
+### PL-5, one open-environment read: a wait remains on a slow link
 
 **Method.** Item 2007's harness on `mbp3` (Apple M5 Max, 18 cores, 128 GiB,
 macOS 27.2, headless Chromium 159.0.8154.6) with `--production-renderer`, on
@@ -394,10 +402,11 @@ first Coordinator open 2.05 s on the slow link. 2004's prefetch took the
 layout off the slow link's critical path (the tab bar went from 459 ms to
 69 ms) but left the tab-level reads as they were: the first visit's last
 paint is 3.55 s before and 3.51 s after, within noise. By the plan's rule
-PL-5 is therefore not closed: the design is below and waits for the
-maintainer.
+PL-5 was therefore not closed: the design below went to the maintainer,
+who set the build rule on 2026-12-08, and the build is recorded under
+"PL-5 build".
 
-### PL-5 design (for the maintainer; not built)
+### PL-5 design (2026-12-08)
 
 **What it replaces.** On a first visit, after the layout is known, each
 mounted tab issues its own reads: a terminal creates or attaches its session,
@@ -500,3 +509,155 @@ for the layout, needs no contract change but cannot shorten a chain whose
 steps depend on each other, and it costs reads for environments the user
 never opens. Building the combined read for every mounted tab returns more
 on one answer but makes the first paint wait for the largest tab.
+
+### PL-5 build (2026-12-09): `open_environment` with a terminal seed, kept
+
+Worked by the build pipeline on 2026-12-09 on branch
+`slow-link-performance-5e5b6479d97f-r1`, from `main` at `c99e02ba0`. Runs on
+`beelink` (Intel Core Ultra 9 285H, 16 cores, 62 GiB, Linux 7.1.8),
+headless Chromium 159.0.8154.6, item 2007's environment-switch mode with
+`--production-renderer --runs 3`, through `xvfb-run` with
+`ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The slow link is the harness's
+150 ms latency, 1.6 Mbit/s down, 750 kbit/s up. Each run makes two first
+visits (to `switch-b` and `switch-c`), so three runs give six. Reports and
+logs are in the worktree's git-ignored `output/interaction-timing/` and
+`output/3004/`, not committed.
+
+**Measuring the waterfall first.** The harness now records every backend
+request of a switch (CDP request, `requestfinished` and `requestfailed`
+times) and, for each milestone of a first visit, the chain of dependent
+requests that ended before it painted: a request's depth is one more than
+the deepest request that finished before it started
+(`e2e/agent-testing/request-waterfall.ts`). Requests are attributed to a tab
+by the fixture's tab ids and by the session ids the answers return. It also
+checks that the focused terminal shows a consecutive tail of its fill
+output ending at its last line, so a seed that painted stale or partial
+content would fail the run.
+
+**What the waterfall showed.** In each fixture environment the focused tab
+is the plain terminal `t1` (the layout's active pane is the terminals pane).
+About 35 requests leave at the click. Chromium allows six HTTP/1.1
+connections to one origin and the backend's event streams hold some of
+them, so the requests queue and complete roughly 40 ms apart. The focused
+terminal's chain was four round trips (five when the prefetched layout read
+counts), for example on `switch-b`, run 1, of the before run:
+
+| Step | Request | Start – end, ms |
+| ---: | --- | --- |
+| 1 | `create_local_terminal_session` (queued behind the burst) | 163 – 1468 |
+| 2 | `local_terminal_resize`, the terminal event stream, `get_terminal_session` | about 1500 – 2200 |
+| 3 | `get_terminal_state_snapshot` | 2765 – 3380 |
+| — | first terminal rows painted | 3354 |
+
+That is at least three round trips, so by the rule set on 2026-12-08 the
+read was built.
+
+**What was built.**
+
+- `open_environment`, an additive read in the `native-sessions` domain,
+  `since: 6` (the domain's current version, where the layout read lives).
+  Arguments: `environmentId` and the conditional form the layout read
+  already uses. Answer: `layout` (or the conditional "unchanged" answer),
+  `focusedTabId` (the active pane's active tab, else the first pane in
+  layout order with a valid active tab, else `null`) and `focused`. `focused`
+  is `{ kind: "terminal", terminal: { sessionId, snapshot } }` when the
+  focused tab is a plain terminal whose session the backend already holds
+  (the snapshot is the `get_terminal_state_snapshot` answer), and
+  `{ kind: "none" }` otherwise. `kind` is an open string so later seed kinds
+  stay additive. The read creates, adopts and writes nothing.
+  (`apps/backend/src/core/commands/open-environment.ts`.)
+- The renderer starts it beside the layout hydration on a first visit
+  (`TerminalContainer.view.tsx`) and keeps the answer in a node-scoped slot
+  for 20 s, at most eight environments (`lib/open-environment-seed.ts`).
+  The focused terminal's mount takes the seed once
+  (`use-terminal-open-seed.ts`). If the terminal has no output yet and no
+  resume owner, it replays the snapshot and records its cursor, so the
+  terminal's own reconcile asks for a delta (`get_terminal_output_snapshot`)
+  rather than the full state. A missing, failed or late seed leaves the
+  terminal on its own reads.
+- A node whose `native-sessions` domain is below version 6 is never sent
+  the command. A peer that answers `unknown-command` is not asked again for
+  ten minutes. A transient failure is retried on the next first visit.
+- While measuring, the seeded terminal uploaded its buffer twice per first
+  visit: the DOM effect's cleanup ran again when the session id arrived and
+  now found content. `PersistentTerminal` now skips the upload when the
+  same buffer was already saved for the same persistent session.
+
+**Not built, moved to [3005](3005-open-environment-agent-and-file-seeds.md).**
+The agent and file seeds, the negotiated first transcript window, the focus
+hint and focused cursor arguments, and the `others` cursors. No client uses
+the hint, cursor or `others` yet. The agent tab's chain starts with
+`ensure_native_agent_session`, which adopts the session, a write, so an
+agent seed needs a read-only transcript path that this item did not build.
+The harness's focused tab is a terminal, so the agent and file seeds have no
+measurement yet.
+
+**Results.** First visits, medians in ms (worst in brackets). "Before" is
+the tree before PL-5 (`03ce820ec`, which has the waterfall recorder); "after"
+is `9b95a3121` (PL-5 and the buffer-upload fix) unless noted. Four of the
+seven invocations failed run 1 of 3 with `SwitchFixtureNotReady (agent)`,
+two on each tree; those rows have two runs (four first visits). That
+failure is not caused by this change and is recorded as flake case
+[10221](../../docs/tests/flaky-tests/native-agents-and-transcripts/10221-environment-switch-first-agent-open-not-ready.md).
+
+Slow link:
+
+| Build (report) | Visits | Highlight | Tab bar | Focused terminal | Agent | File | Last paint | Terminal chain, round trips | Reads |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: |
+| before (`3eb4514a`) | 6 | 55.9 | 156.0 | 3287.8 (3500.7) | 3045.3 | 1635.0 | 3287.8 (3500.7) | 4–5 | 49 |
+| before, content check (`e1379967`) | 4 | 43.4 | 134.7 | 3386.6 (4535.2) | 3046.9 | 1637.3 | 3386.6 (4535.2) | 4–7 | 49 |
+| after, without the upload fix (`f04f6332`, `3ca0a885f`) | 6 | 40.2 | 151.1 | 367.3 (429.7) | 3090.5 | 1626.4 | 3090.5 (3237.5) | 1 | 48 |
+| after (`1aa4be5c`) | 6 | 50.9 | 147.7 | 267.9 (319.6) | 2967.9 | 1486.8 | 2967.9 (3112.7) | 1 | 48 |
+
+Normal link (loopback), each with two of three runs:
+
+| Build (report) | Visits | Highlight | Tab bar | Focused terminal | Agent | File | Last paint | Terminal chain, round trips |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| before (`df80f4be`) | 4 | 43.1 | 43.1 | 186.5 (210.6) | 211.5 | 133.1 | 211.5 (218.4) | 3–4 |
+| after (`92a24ef0`) | 4 | 62.5 | 62.5 | 203.1 (230.1) | 303.7 | 203.1 | 303.7 (341.3) | 1–2 |
+
+- **The focused terminal.** On the slow link it paints after one round trip
+  instead of four to five: 3.29 s to 0.27 s at the median, 3.50 s to 0.32 s
+  at the worst. `open_environment` left at 62–96 ms and finished at
+  268–337 ms; the terminal painted 10–30 ms before the request's
+  `requestfinished` event, which fires after the last body byte, so its paint
+  waits on that read and nothing else. (The waterfall's chain names an
+  unrelated request that happened to end just before the paint, because the
+  seed's own request had not yet reported finished.) The terminal's
+  ordinary reads still run behind it; its reconcile now reads a delta
+  (`get_terminal_output_snapshot`) instead of the full state. The content
+  check passed on every first visit of every run (the seeded terminal shows
+  a consecutive tail of its fill lines ending at the last one, as the full
+  snapshot does).
+- **The whole visit.** The agent tab is now the last thing to paint, so the
+  last paint fell only from 3.29 s to 2.97–3.09 s: the agent's chain of four
+  to five round trips (`ensure_native_agent_session` twice, then two
+  transcript reads) is unchanged and is [3005](3005-open-environment-agent-and-file-seeds.md)'s
+  starting point. The file tab and the highlight are unchanged within
+  noise. Reads per visit are unchanged (48–49): the new read replaces the
+  focused terminal's full state read with a delta.
+- **Loopback.** No gain and none expected: one round trip there costs
+  little. The after run's figures are higher (304 ms against 212 ms last
+  paint), but those two runs were taken under different host load (the
+  one-minute load average reached 11.9 during the after run and 13.5 at the
+  start of the before run), with four samples each; they do not support a
+  conclusion either way.
+- **Switching back** to a visited environment is unchanged: 133.0 to
+  143.8 ms before and 134.1 to 149.3 ms after, slow link.
+- **First chat activation** (the separate click on the unvisited second
+  chat tab) is unchanged: editable composer 768–770 ms before and
+  772–787 ms after on the slow link.
+- **Buffer uploads.** Before PL-5, each switch uploaded the two terminal
+  buffers of the environment being left. Without the upload fix, a seeded
+  first visit also uploaded its own terminal twice (four per first visit).
+  With it, a slow-link run of the six switches uploads 15 buffers against
+  the baseline's 24: the seeded buffer is uploaded once on arrival and is
+  then skipped on departure if unchanged.
+
+**Outcome.** Kept. PL-5 is done for a focused terminal. A node that does not
+offer the command keeps the old reads. The layout, tabs and transcripts are
+still painted from their existing reads: the renderer uses only the
+terminal seed from the answer, and only while that terminal has no output
+and no resume owner, so what is shown matches the old reads (the content
+check above). The rest of
+the design is [3005](3005-open-environment-agent-and-file-seeds.md).

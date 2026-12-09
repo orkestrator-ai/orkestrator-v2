@@ -1,0 +1,60 @@
+# The environment-switch timing run's first open of an agent tab never shows its composer
+
+- **ID:** 10221
+- **Status:** open
+- **Test:** `interaction-timing.spec.ts >> environment switch timing`
+- **File:** `e2e/agent-testing/interaction-timing.spec.ts:990` (the wait is
+  `waitForSwitchEnvironment` in `e2e/agent-testing/environment-switch-timing.ts`,
+  called from `performSwitchRun` at line 516)
+
+## Observation (2026-12-09)
+
+- **Base:** `c99e02ba0` (`git merge-base HEAD origin/main`), on branch
+  `slow-link-performance-5e5b6479d97f-r1` (ui-performance 3004, PL-5).
+- **Host:** `beelink`, Intel Core Ultra 9 285H, 16 cores, 62 GiB, Linux
+  7.1.8; headless Chromium 159.0.8154.6. Other pipelines shared the host: the
+  one-minute load average was between 1.4 and 19.9 at the start or end of
+  the failing runs, so load alone does not explain it.
+- **Command:**
+  `env -u DISPLAY -u WAYLAND_DISPLAY xvfb-run -a mise run timing:interactions -- --environment-switch [--slow-link] --production-renderer --runs 3`,
+  with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. Playwright runs one worker;
+  each invocation is the owning spec alone on a fresh `dev:test` profile.
+- **Symptom:** run 1 of 3 records
+  `{"interaction":"environment switch","run":1,"kind":"SwitchFixtureNotReady (agent)"}`:
+  after a fresh page clicked `switch-a`, the composer of its agent tab `a1`
+  did not become visible within the 180 s wait. Runs 2 and 3 then pass, the
+  report is written with two runs, and the spec fails on
+  `expect(errors, "every run completed").toEqual([])`. The invocation takes
+  about two minutes longer than a passing one (the 180 s wait).
+- **What is special about run 1:** the setup visits `switch-a` waiting for its
+  second agent tab `a2` and sends a chat there, so run 1 is the first time
+  any page opens `a1`, and its session is created then. The profile's
+  backend log for the before-tree failure shows the bridge did create that
+  session (`[bridge.claude] session.created` for `switch-a` after the three
+  setup sessions) and no error around it; the reason the composer stayed
+  hidden is not in the logs.
+- **Runs that day:**
+
+  | Report suffix | Tree | Link | Result |
+  | --- | --- | --- | --- |
+  | `3eb4514a` | before PL-5 (`03ce820ec`) | slow | passed |
+  | `af1b76fb` | PL-5 (`3ca0a885f`) | slow | failed, run 1 |
+  | `f04f6332` | PL-5 (`3ca0a885f`; the report names `9b95a3121`, committed after its renderer was built) | slow | passed |
+  | `1aa4be5c` | PL-5 (`9b95a3121`) | slow | passed |
+  | `92a24ef0` | PL-5 (`9b95a3121`) | normal | failed, run 1 |
+  | `df80f4be` | before PL-5 (sources of `03ce820ec`) | normal | failed, run 1 |
+  | `e1379967` | before PL-5 (sources of `03ce820ec`) | slow | failed, run 1 |
+
+  Four of seven invocations failed, two on each tree. The failure reproduces
+  on the tree before PL-5's `open_environment`, so that change did not
+  introduce it.
+- **Isolated rerun:** the spec is always run alone; the next invocation on the
+  same tree passed all 11 checks (`f04f6332` after `af1b76fb`).
+- **Evidence:** reports in the worktree's git-ignored
+  `output/interaction-timing/`, launcher logs in `output/3004/`, and the
+  `df80f4be` and `e1379967` profile logs in `output/3004/profile-logs/`. Not committed.
+- **Next diagnosis:** have `waitForSwitchEnvironment` save a screenshot and the
+  agent tab's DOM when it throws, to see whether `a1` shows "Connecting…", an
+  error, or a composer hidden behind something. Then compare the renderer's
+  `ensure_native_agent_session` answers for `a1` in a failing run 1 with a
+  passing one.

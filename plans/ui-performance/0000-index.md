@@ -6,19 +6,24 @@ finding. Each file here holds one item: its goal, the findings it covers, a
 checklist, tests, the decisions it needs and a record of the work.
 
 - **Report status:** in progress: every item is done except
-  [3004](3004-experiments.md), whose PL-5 design waits for the maintainer.
-  Written 2026-12-07.
+  [3005](3005-open-environment-agent-and-file-seeds.md), the rest of PL-5
+  after [3004](3004-experiments.md) built its terminal seed. Written
+  2026-12-07.
 - **Plan written against:** `main` at `12ea98d9a`, on 2026-12-07. Nothing in
   the report was measured: it was read from code. Findings marked
   *re-checked* had their cited code opened a second time; findings marked
   *traced* were read by one reader only, so each item's first box is to
   re-open its sites.
-- **Item count:** 16 items in 3 phases. The report has 63 findings (41 with
+- **Item count:** 17 items in 3 phases. The report has 63 findings (41 with
   their own heading and 22 in its "smaller items" tables). 62 are assigned to
-  exactly one item, with one split: NV-1 is divided between
+  exactly one item, with two splits: NV-1 is divided between
   [2003](2003-remembered-views.md) (its step 1) and
-  [3001](3001-environment-keep-alive.md) (its steps 2 and 3). PL-6f has no
-  item because a to-do already tracks it (see [Not ticketed](#not-ticketed)).
+  [3001](3001-environment-keep-alive.md) (its steps 2 and 3), and PL-5
+  between [3004](3004-experiments.md) (the `open_environment` read with a
+  terminal seed) and [3005](3005-open-environment-agent-and-file-seeds.md)
+  (its agent and file seeds and the smaller first transcript window). PL-6f
+  has no item because a to-do already tracks it (see
+  [Not ticketed](#not-ticketed)).
   [2007](2007-interaction-timing-harness.md) covers no finding: it builds the
   measurement the report's "Measuring before and after" section says is
   missing, which every Phase 3 item needs.
@@ -71,7 +76,7 @@ checklist, tests, the decisions it needs and a record of the work.
 | --- | --- | --- |
 | 1, small and local | Fixes whose mechanism is plain and whose change is confined to a few files each. No baseline needed. | 1001–1005 |
 | 2, medium projects | Changes across several files or with a new small mechanism. | 2001–2007 |
-| 3, structural | Changes to what stays mounted, how updates are scheduled, what is shipped at start. Measure before changing. | 3001–3004 |
+| 3, structural | Changes to what stays mounted, how updates are scheduled, what is shipped at start. Measure before changing. | 3001–3005 |
 
 ## What can run in parallel
 
@@ -157,7 +162,8 @@ second.
 | 3001 | [3001-environment-keep-alive.md](3001-environment-keep-alive.md) | done (step 3 not needed: 138.4 ms switch back on a production build, under the 150 ms target) | #2708, #2713 | 1004, 2003, 2007 | NV-1 (steps 2, 3), NV-8 | Make terminal re-attach take the delta path; keep the last few environments mounted; let the selection highlight paint before the panes. |
 | 3002 | [3002-urgent-and-deferred-updates.md](3002-urgent-and-deferred-updates.md) | done | #2710 | 2001, 2007 | IN-5, IN-6a, IN-6d | Re-measure typing beside a streaming agent, then mark stream commits as transitions, move the settle parse off the hot path and memoise or window the long lists. |
 | 3003 | [3003-startup-shape.md](3003-startup-shape.md) | done | #2709, #2715, #2718 | 1001, 2002, 2007 | LA-6, LA-7, LA-8a, LA-8b | Draw the real layout from the snapshot; move the files panel and three dialogs out of the shell; decide chunk grouping for remote loads; defer the terminal fonts. |
-| 3004 | [3004-experiments.md](3004-experiments.md) | in-progress (IN-3 removed, PL-4 closed; PL-5 design waits for the maintainer) | #2717 | 1004, 2004, 2007 | IN-3, PL-4, PL-5 | Three experiments, each kept only if it shows a gain: the WebGL terminal renderer, skipping schema decoding for large list reads, and one "open environment" read with a smaller first transcript window. |
+| 3004 | [3004-experiments.md](3004-experiments.md) | done (IN-3 removed, PL-4 closed; PL-5 built for a focused terminal, whose slow-link first paint fell from 3.3 s to 0.37 s) | #2717, this branch's PR | 1004, 2004, 2007 | IN-3, PL-4, PL-5 | Three experiments, each kept only if it shows a gain: the WebGL terminal renderer, skipping schema decoding for large list reads, and one "open environment" read with a smaller first transcript window. |
+| 3005 | [3005-open-environment-agent-and-file-seeds.md](3005-open-environment-agent-and-file-seeds.md) | not-started | — | 3004 | PL-5 (remainder) | Seed a focused agent or file tab from `open_environment` and negotiate a smaller first transcript window, each only if a measured chain is at least three round trips. |
 
 ## Finding to item
 
@@ -185,6 +191,7 @@ second.
 | | IN-3 | 3004 |
 | PL, data sent from the backend | PL-1, PL-2, PL-3, PL-6a, PL-6b, PL-6c, PL-6d, PL-6e, PL-6g | 2005 |
 | | PL-4, PL-5 | 3004 |
+| | PL-5 (agent and file seeds, first window) | 3005 |
 | | PL-6f | none: tracked by a to-do |
 
 ## Not ticketed
@@ -236,4 +243,5 @@ node. Each item repeats its own.
 | [3003](3003-startup-shape.md) | Decision 1, if tab titles are wanted in the snapshot | Decided by the maintainer on 2026-12-08: tab types and pane shape only, no titles. |
 | [3003](3003-startup-shape.md) | Decision 2, whether to group chunks | Decided by the maintainer on 2026-12-08: keep Vite's default chunks. The trial reached the first frame 33% sooner on the slow link (3003's Notes); reversing the decision is still the maintainer's call. |
 | [3004](3004-experiments.md) | The WebGL renderer on a real display with many terminals | Headless Chromium does not show GPU context limits or real rendering quality. |
-| [3004](3004-experiments.md) | The design of the "open environment" read (PL-5), if a wait remains after 2004 | A new command and a window negotiation that must stay compatible; the maintainer agrees the design before it is built. |
+| [3004](3004-experiments.md) | The design of the "open environment" read (PL-5), if a wait remains after 2004 | Decided by the maintainer on 2026-12-08: build it only if the focused tab's dependent chain is at least three round trips. It measured four to five, so it was built for a focused terminal; the rest is [3005](3005-open-environment-agent-and-file-seeds.md). |
+| [3005](3005-open-environment-agent-and-file-seeds.md) | The gain on a real remote connection | Needs two machines; a throttled browser against one `dev:test` profile is the agent-side proof. |

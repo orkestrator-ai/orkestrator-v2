@@ -146,6 +146,20 @@ async function leafWithoutWebSockets(origin: string) {
   };
 }
 
+/** Main-process output lines that match, as they arrive (split across chunks or not). */
+function collectMainLines(app: ElectronApplication, matches: (line: string) => boolean): string[] {
+  const found: string[] = [];
+  for (const stream of [app.process().stdout, app.process().stderr]) {
+    let partial = "";
+    stream?.on("data", (chunk: Buffer) => {
+      const lines = (partial + chunk.toString("utf8")).split(/\r?\n/);
+      partial = lines.pop() ?? "";
+      for (const line of lines) if (matches(line)) found.push(line);
+    });
+  }
+  return found;
+}
+
 test("main takes a node's relayed events only for the windows listening", async () => {
   test.setTimeout(300_000);
   const build = spawnSync("bun", ["scripts/electron-bundle.ts"], {
@@ -216,6 +230,12 @@ test("main takes a node's relayed events only for the windows listening", async 
       }),
     });
     recordElectronDiagnostics(app);
+    // Every preload resets its node listens as it starts, the startup
+    // document's included, which loads before main registers its window.
+    // That reset must never be logged as a failed node listen.
+    const listensResetFailures = collectMainLines(app, (line) =>
+      line.includes("node-listen.failed channel=orkestrator:nodes:listens-reset"),
+    );
     const electronApp = app;
     // Modules are fetched outside Chromium below; a load that still lost them
     // to ERR_NETWORK_CHANGED is reloaded, and only that (flake 2340).
@@ -371,6 +391,7 @@ test("main takes a node's relayed events only for the windows listening", async 
       })
       .toBe(true);
     await listenInWindow(second);
+    expect(listensResetFailures).toEqual([]);
     await changeLeaf();
     await expect
       .poll(async () => hasEventFrame(await framesIn(second)), { timeout: 30_000 })

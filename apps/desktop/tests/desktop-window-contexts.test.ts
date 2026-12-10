@@ -698,6 +698,39 @@ describe("node scope events a window's document listens to", () => {
     expect(shownSets(second).at(-1)).toEqual([WORKSPACE, []]);
   });
 
+  test("a reset from a document whose window is not registered yet is not an error", async () => {
+    const h = harness();
+    expect(() => h.windows.resetNodeListens(h.sender(1))).not.toThrow();
+    expect(() => h.windows.resetNodeListens({})).not.toThrow();
+    expect(() => h.windows.resetRelayedListens(h.sender(1))).not.toThrow();
+    const { window } = mapped(h);
+    await expect(
+      h.windows.nodeListenReady(h.sender(1), NODE, "environment-changed"),
+    ).rejects.toThrow("not registered");
+    h.windows.relayBackendEvent(WORKSPACE, "environment-changed", { id: "e" });
+    expect(window.sent).toEqual([]);
+    expect(shownSets(h)).toEqual([]);
+    expect(h.warn).not.toHaveBeenCalled();
+  });
+
+  test("a window registered under a renderer ID starts with none of its listens", async () => {
+    const h = harness();
+    mapped(h);
+    h.windows.addNodeListen(h.sender(1), NODE, "terminal-output-a");
+    h.windows.addNodeListen(h.sender(1), NODE, "environment-changed");
+    await h.windows.addRelayedListen(h.sender(1), "relayed-node-event:bk_leaf");
+    expect(shownSets(h).at(-1)).toEqual([WORKSPACE, ["a"]]);
+
+    // Registering the renderer again (its context replaced) clears what it listened to.
+    const again = h.context(1, "command");
+    h.windows.register(again.value);
+    expect(shownSets(h).at(-1)).toEqual([WORKSPACE, []]);
+    expect(h.connectionManager.setRelayedEvents.mock.calls.at(-1)).toEqual(["command", []]);
+    await expect(
+      h.windows.nodeListenReady(h.sender(1), NODE, "environment-changed"),
+    ).rejects.toThrow("not registered");
+  });
+
   test("a rejected terminal listen keeps existing subscriptions and never claims readiness", async () => {
     const h = harness();
     const { window } = mapped(h);

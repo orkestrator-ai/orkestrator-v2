@@ -150,4 +150,42 @@ describe("startPreviewVite", () => {
     const config = (spawn.mock.calls[0]![0] as string[])[3]!;
     await expect(fs.stat(join(config, ".."))).rejects.toHaveProperty("code", "ENOENT");
   });
+
+  test.each([
+    [
+      "Vite's --strictPort refusal",
+      "error when starting dev server:\nError: Port 4321 is already in use\n",
+    ],
+    ["Bun.serve's refusal", "error: Failed to start server. Is port 4321 in use?\n"],
+    ["a raw EADDRINUSE", "Error: listen EADDRINUSE: address already in use 127.0.0.1:4321\n"],
+  ])("reports %s as EADDRINUSE so the caller can retry on another port", async (_, stderr) => {
+    const spawn = spyOn(Bun, "spawn").mockReturnValue({
+      exitCode: 1,
+      signalCode: null,
+      stderr: new Response(stderr).body,
+    } as unknown as Bun.Subprocess);
+
+    const error = await startPreviewVite(fixtureDir, 4321).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toMatchObject({
+      code: "EADDRINUSE",
+      message: "Vite fixture could not bind port 4321: address already in use",
+    });
+    expect(spawn.mock.calls[0]![1]).toMatchObject({ stderr: "pipe" });
+    const config = (spawn.mock.calls[0]![0] as string[])[3]!;
+    await expect(fs.stat(join(config, ".."))).rejects.toHaveProperty("code", "ENOENT");
+  });
+
+  test("keeps any other early exit a plain startup failure", async () => {
+    spyOn(Bun, "spawn").mockReturnValue({
+      exitCode: 1,
+      signalCode: null,
+      stderr: new Response("SyntaxError: Unexpected token in vite.config.js\n").body,
+    } as unknown as Bun.Subprocess);
+
+    const error = await startPreviewVite(fixtureDir, 4321).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe("Vite fixture exited before readiness (1)");
+    expect(error).not.toHaveProperty("code");
+  });
 });

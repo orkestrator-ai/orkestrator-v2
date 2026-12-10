@@ -3,19 +3,25 @@ import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
+import { retryOnAddressInUse } from "@orkestrator/protocol/testing/ports";
+
 import { startPreviewVite, type PreviewViteServer } from "./preview-vite-fixture.js";
 
 const viteDir = process.env.ORKESTRATOR_TEST_PREVIEW_VITE_DIR;
 
-async function freePort(): Promise<number> {
-  const reservation = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch: () => new Response(null),
+/**
+ * Starts the fixture at `appDir`. Vite must be told its port up front, so the
+ * gap between probing a port and Vite binding it cannot be closed: a port
+ * another process takes in between makes the start reject with EADDRINUSE,
+ * and it is retried on a freshly probed port.
+ */
+function startOnProbedPort(appDir: string): Promise<PreviewViteServer> {
+  return retryOnAddressInUse(async () => {
+    const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(null) });
+    const port = probe.port!;
+    await probe.stop();
+    return startPreviewVite(appDir, port);
   });
-  const port = reservation.port!;
-  await reservation.stop();
-  return port;
 }
 
 test.skipIf(!viteDir)(
@@ -45,7 +51,7 @@ test.skipIf(!viteDir)(
 
       process.env.CHOKIDAR_USEPOLLING = "0";
       process.env.CHOKIDAR_INTERVAL = "5000";
-      vite = await startPreviewVite(appDir, await freePort());
+      vite = await startOnProbedPort(appDir);
       expect(JSON.parse(await readFile(watcherOptions, "utf8"))).toEqual({
         usePolling: true,
         interval: 100,
@@ -80,7 +86,7 @@ test.skipIf(process.platform === "win32")(
         fetch: () => new Response(arg("--config")),
       });`,
       );
-      vite = await startPreviewVite(appDir, await freePort());
+      vite = await startOnProbedPort(appDir);
       const config = await (await fetch(`http://127.0.0.1:${vite.port}/`)).text();
       expect(await stat(config)).toBeDefined();
       await vite.stop();

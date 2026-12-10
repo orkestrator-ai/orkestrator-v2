@@ -22,6 +22,21 @@ import { join, resolve } from "node:path";
 export const PREVIEW_VITE_WATCH = { usePolling: true, interval: 100 } as const;
 const READY_TIMEOUT_MS = 10_000;
 const STOP_GRACE_MS = 5_000;
+/** Characters of the child's stderr kept to recognise a lost port; the rest is read and dropped. */
+const STDERR_TAIL_CHARS = 8 * 1024;
+/** How long an exited child's stderr may take to close before it is judged as it stands. */
+const STDERR_SETTLE_MS = 1_000;
+/**
+ * How a child reports that its port was taken: Vite's `--strictPort` refusal
+ * ("Port 4321 is already in use"), Node's and Bun's EADDRINUSE, and
+ * `Bun.serve`'s "Is port 4321 in use?".
+ */
+const PORT_IN_USE_OUTPUT = [
+  /\bport \d+ is already in use\b/i,
+  /\bEADDRINUSE\b/,
+  /address already in use/i,
+  /\bIs port \d+ in use\?/i,
+];
 
 /**
  * Writes a Vite config into `outDir` that loads `<viteDir>/vite.config.js`
@@ -63,10 +78,15 @@ export type PreviewViteServer = {
 /**
  * Starts the installed fixture at `viteDir` on `127.0.0.1:<port>` with the
  * polling config and waits (up to 10 s) until it answers `/`.
+ *
+ * Vite runs with `--strictPort`, so a port another process took first makes
+ * it exit. That rejection carries `code: "EADDRINUSE"`, which lets a caller
+ * that had to choose the port in advance start again on a fresh one with
+ * `retryOnAddressInUse` (`@orkestrator/protocol/testing/ports`).
  */
 export async function startPreviewVite(viteDir: string, port: number): Promise<PreviewViteServer> {
   const configDir = await mkdtemp(join(tmpdir(), "ork-preview-vite-config-"));
-  let child: Bun.Subprocess | undefined;
+  let child: Bun.Subprocess<"ignore", "ignore", "pipe"> | undefined;
   let stopping: Promise<void> | undefined;
   const stop = () => {
     stopping ??= (async () => {
@@ -94,7 +114,8 @@ export async function startPreviewVite(viteDir: string, port: number): Promise<P
         cwd: viteDir,
         stdin: "ignore",
         stdout: "ignore",
-        stderr: "ignore",
+        // Read so a port lost to another process can be told from any other failure.
+        stderr: "pipe",
         // Chokidar applies these after reading server.watch.
         env: {
           ...process.env,
@@ -103,7 +124,7 @@ export async function startPreviewVite(viteDir: string, port: number): Promise<P
         },
       },
     );
-    await waitForReady(child, port);
+    await waitForReady(child, port, readTail(child.stderr));
     return { port, process: child, stop };
   } catch (error) {
     await stop().catch((cleanupError: unknown) => {
@@ -113,13 +134,63 @@ export async function startPreviewVite(viteDir: string, port: number): Promise<P
   }
 }
 
-async function waitForReady(child: Bun.Subprocess, port: number): Promise<void> {
+type StderrTail = {
+  /** The last {@link STDERR_TAIL_CHARS} characters read so far. */
+  text(): string;
+  /** Settles once the stream has ended or failed; never rejects. */
+  closed: Promise<void>;
+};
+
+/**
+ * Reads `stream` to its end, keeping only a bounded tail. Reading continues
+ * after readiness so the child can never block on a full stderr pipe.
+ */
+function readTail(stream: ReadableStream<Uint8Array> | undefined): StderrTail {
+  let tail = "";
+  const decoder = new TextDecoder();
+  const closed = (async () => {
+    if (!stream) return;
+    try {
+      for await (const chunk of stream) {
+        tail = (tail + decoder.decode(chunk, { stream: true })).slice(-STDERR_TAIL_CHARS);
+      }
+    } catch {
+      // A stderr that fails to read only loses the port-in-use diagnosis.
+    }
+  })();
+  return { text: () => tail, closed };
+}
+
+async function exitedBeforeReadiness(
+  child: Bun.Subprocess,
+  port: number,
+  stderr: StderrTail,
+): Promise<Error> {
+  let settle: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    stderr.closed,
+    new Promise<void>((resolve) => (settle = setTimeout(resolve, STDERR_SETTLE_MS))),
+  ]);
+  clearTimeout(settle);
+  const output = stderr.text();
+  if (PORT_IN_USE_OUTPUT.some((pattern) => pattern.test(output))) {
+    return Object.assign(
+      new Error(`Vite fixture could not bind port ${port}: address already in use`),
+      { code: "EADDRINUSE" },
+    );
+  }
+  return new Error(`Vite fixture exited before readiness (${child.signalCode ?? child.exitCode})`);
+}
+
+async function waitForReady(
+  child: Bun.Subprocess,
+  port: number,
+  stderr: StderrTail,
+): Promise<void> {
   const signal = AbortSignal.timeout(READY_TIMEOUT_MS);
   while (!signal.aborted) {
     if (child.exitCode !== null || child.signalCode !== null) {
-      throw new Error(
-        `Vite fixture exited before readiness (${child.signalCode ?? child.exitCode})`,
-      );
+      throw await exitedBeforeReadiness(child, port, stderr);
     }
     const response = await fetch(`http://127.0.0.1:${port}/`, { signal }).catch(() => null);
     await response?.body?.cancel();

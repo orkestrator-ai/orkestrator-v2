@@ -1,8 +1,10 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { observeUnattendedSession } from "../build-pipeline/pass-observation.js";
 import {
   createNativeAgentProvider,
+  ProviderSessionFailedError,
   trackRunningTurns,
+  workflowBridgeRunning,
   type BridgeConnection,
   type NativeAgentRuntimeProvider,
 } from "./provider.js";
@@ -28,6 +30,7 @@ test("the running-turn tracker forwards observeSession's options to the provider
 
 test("a workflow provider's post-answer read samples the bridge anew instead of joining a stale read", async () => {
   const statePath = "/session/s1/status";
+  const environmentId = "fresh-post-answer-read";
   const bridge = { status: "running", revision: 1 };
   const stateReads: string[] = [];
   let hold: Promise<void> | undefined;
@@ -51,16 +54,18 @@ test("a workflow provider's post-answer read samples the bridge anew instead of 
   };
   // A pipeline provider: `refreshConnection` installs the running-turn tracker.
   const provider = createNativeAgentProvider(connection, {
-    bridgeEnvironmentId: "fresh-post-answer-read",
+    bridgeEnvironmentId: environmentId,
     refreshConnection: async () => connection,
     fetch: fetchImpl,
   });
+  const held = Promise.withResolvers<void>();
   try {
     // Learn that the bridge reports revisions, so polls start their status read early.
     expect(await provider.observeSession!("s1")).toMatchObject({ status: "running" });
     expect(provider.canJoinInteractionObservation?.()).toBe(true);
+    expect(workflowBridgeRunning(environmentId, "codex")).toBe(true);
+    const observe = spyOn(provider, "observeSession");
 
-    const held = Promise.withResolvers<void>();
     hold = held.promise;
     const poll = observeUnattendedSession({
       provider,
@@ -83,7 +88,26 @@ test("a workflow provider's post-answer read samples the bridge anew instead of 
     expect(outcome).toMatchObject({ status: "idle" });
     // The early conditional read, then an unconditional read of its own.
     expect(stateReads).toEqual([statePath, `${statePath}?knownStateRevision=gen%3A1`, statePath]);
+    await expect(observe.mock.results[0]?.value).resolves.toMatchObject({ status: "running" });
+    expect(workflowBridgeRunning(environmentId, "codex")).toBe(false);
   } finally {
+    held.resolve();
     provider.dispose?.();
   }
+});
+
+test("an earlier terminal status error cannot clear a newly dispatched turn", async () => {
+  const held = Promise.withResolvers<"idle">();
+  const provider = {
+    status: () => held.promise,
+    send: async () => {},
+  } as unknown as NativeAgentRuntimeProvider;
+  const running = trackRunningTurns(provider);
+  const read = provider.status("session");
+  const failure = new ProviderSessionFailedError("codex", "previous turn failed");
+
+  await provider.send("session", "next turn", { requestId: "next" });
+  held.reject(failure);
+  await expect(read).rejects.toBe(failure);
+  expect(running()).toBe(true);
 });

@@ -144,40 +144,64 @@ const RUNNING_TURN_SEEN_MS = 2 * 60_000;
  */
 export function trackRunningTurns(provider: NativeAgentRuntimeProvider): () => boolean {
   const seen = new Map<string, number>();
+  const reads = new Map<string, { pending: number; lastApplied: number }>();
+  let nextUpdate = 0;
   const note = (sessionId: string, status: string) => {
     if (status === "running" || status === "blocked") seen.set(sessionId, Date.now());
     else seen.delete(sessionId);
   };
-  // A bridge reports a failed turn by throwing rather than answering "error", and
-  // that poll is the one that says the turn is over.
-  const reading = async <T>(sessionId: string, read: () => Promise<T>): Promise<T> => {
+  const reading = async <T>(
+    sessionId: string,
+    read: () => Promise<T>,
+    statusOf: (result: T) => string,
+  ): Promise<T> => {
+    const state = reads.get(sessionId) ?? { pending: 0, lastApplied: 0 };
+    reads.set(sessionId, state);
+    state.pending += 1;
+    const update = ++nextUpdate;
+    const apply = (status: string) => {
+      // A fresh post-answer read can settle before the pre-answer read it supersedes.
+      if (update <= state.lastApplied) return;
+      state.lastApplied = update;
+      note(sessionId, status);
+    };
     try {
-      return await read();
+      const result = await read();
+      apply(statusOf(result));
+      return result;
     } catch (error) {
-      if (error instanceof ProviderSessionFailedError) seen.delete(sessionId);
+      // Bridges report failed turns by throwing.
+      if (error instanceof ProviderSessionFailedError) apply("error");
       throw error;
+    } finally {
+      state.pending -= 1;
+      if (state.pending === 0) reads.delete(sessionId);
     }
   };
   const send = provider.send?.bind(provider);
   provider.send = async (sessionId, ...args) => {
+    const state = reads.get(sessionId);
+    if (state) state.lastApplied = ++nextUpdate;
     note(sessionId, "running");
     return send?.(sessionId, ...args);
   };
   const status = provider.status.bind(provider);
-  provider.status = async (sessionId) => {
-    const current = await reading(sessionId, () => status(sessionId));
-    note(sessionId, current);
-    return current;
-  };
+  provider.status = (sessionId) =>
+    reading(
+      sessionId,
+      () => status(sessionId),
+      (current) => current,
+    );
   const observeSession = provider.observeSession?.bind(provider);
   if (observeSession) {
     // Forward the options: a post-answer `{ fresh: true }` read must reach the
     // bridge's state reads rather than join an earlier, possibly stale one.
-    provider.observeSession = async (sessionId, ...options) => {
-      const observation = await reading(sessionId, () => observeSession(sessionId, ...options));
-      note(sessionId, observation.status);
-      return observation;
-    };
+    provider.observeSession = (sessionId, ...options) =>
+      reading(
+        sessionId,
+        () => observeSession(sessionId, ...options),
+        (observation) => observation.status,
+      );
   }
   return () => {
     const horizon = Date.now() - RUNNING_TURN_SEEN_MS;

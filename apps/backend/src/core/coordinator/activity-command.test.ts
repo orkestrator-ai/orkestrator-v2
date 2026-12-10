@@ -4,7 +4,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AgentActivityState } from "@orkestrator/protocol/agent-activity";
 import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
-import { COORDINATOR_ACTIVITY_COMMAND } from "@orkestrator/protocol/coordinator-activity";
+import {
+  COORDINATOR_ACTIVITY_COMMAND,
+  type CoordinatorActivitySnapshot,
+} from "@orkestrator/protocol/coordinator-activity";
 import type { CommandContext, CommandHandler } from "../commands/context.js";
 import { createCommandRegistry } from "../commands/registry.js";
 import { CoordinatorService } from "./service.js";
@@ -41,7 +44,7 @@ const list = (context: Partial<CommandContext>) =>
   commands.get(COORDINATOR_ACTIVITY_COMMAND)!({}, {
     storage,
     ...context,
-  } as CommandContext) as Promise<{ projects: Record<string, string> }>;
+  } as CommandContext) as Promise<CoordinatorActivitySnapshot>;
 
 const nativeAgents = () => ({
   sessionActivitySnapshot: (...args: ActivityRead) => {
@@ -77,9 +80,18 @@ describe(COORDINATOR_ACTIVITY_COMMAND, () => {
     observed.set(working.runtimeId, "working");
     observed.set(waiting.runtimeId, "waiting");
     observed.set(idle.runtimeId, "idle");
+    const lastPrompt = "2026-12-01T12:00:00.000Z";
+    await storage.coordinators.mutateCoordinatorWorkspace(idle.projectId, (workspace) => ({
+      ...workspace!,
+      conversations: workspace!.conversations.map((conversation) => ({
+        ...conversation,
+        lastUserTurnStartedAt: lastPrompt,
+      })),
+    }));
 
     expect(await list({ nativeAgents: nativeAgents() as never })).toEqual({
       projects: { [working.projectId]: "working", [waiting.projectId]: "waiting" },
+      lastUserPromptAt: { [idle.projectId]: lastPrompt },
     });
     expect(reads).toHaveLength(3);
     for (const project of [working, waiting, idle]) {
@@ -89,7 +101,10 @@ describe(COORDINATOR_ACTIVITY_COMMAND, () => {
 
   test("a coordinator never observed reads as idle", async () => {
     await addProject("fresh");
-    expect(await list({ nativeAgents: nativeAgents() as never })).toEqual({ projects: {} });
+    expect(await list({ nativeAgents: nativeAgents() as never })).toEqual({
+      projects: {},
+      lastUserPromptAt: {},
+    });
   });
 
   test("answers no activity without a native agent service", async () => {

@@ -431,9 +431,10 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
   private async statusOf(
     sessionId: string,
     round?: OpenCode2SessionRound,
+    fresh = false,
   ): Promise<ProviderStatus> {
     // The session's own run: a background sub-agent's leaves the turn idle.
-    if ((await this.runningSessions([sessionId])).has(sessionId)) {
+    if ((await this.runningSessions([sessionId], fresh)).has(sessionId)) {
       const waiting = await this.waitingOnUser(sessionId).catch(() => false);
       return waiting ? "blocked" : "running";
     }
@@ -497,9 +498,16 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
    * settled but a background sub-agent (2.3.0) or background shell (2.3.1)
    * of its will still report and wake it: a workflow awaiting this turn keeps
    * supervising it, as it does a Claude turn released to background agents.
+   * A `fresh` read (after answering interactions) skips the cached activity
+   * list so it samples OpenCode independently of earlier reads.
    */
-  async observeSession(sessionId: string): Promise<ProviderSessionObservation> {
-    const status = await this.status(sessionId);
+  async observeSession(
+    sessionId: string,
+    options?: { fresh?: boolean },
+  ): Promise<ProviderSessionObservation> {
+    const status = options?.fresh
+      ? await this.statusOf(sessionId, undefined, true)
+      : await this.status(sessionId);
     if (status !== "idle") return { status };
     return (await this.background.live(sessionId))
       ? { status, backgroundWorkLive: true }

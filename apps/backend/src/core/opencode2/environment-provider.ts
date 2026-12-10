@@ -275,8 +275,11 @@ export class OpenCodeEnvironmentProvider implements NativeAgentRuntimeProvider {
   }
 
   /** {@link status} plus `backgroundWorkLive` (`OpenCode2Provider.observeSession`). */
-  async observeSession(sessionId: string): Promise<ProviderSessionObservation> {
-    return (await this.required()).observeSession(sessionId);
+  async observeSession(
+    sessionId: string,
+    options?: { fresh?: boolean },
+  ): Promise<ProviderSessionObservation> {
+    return (await this.required()).observeSession(sessionId, options);
   }
 
   async activityBatch(sessionIds: readonly string[]): Promise<Map<string, ProviderActivityState>> {

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { withService } from "../native-agent/service-projection-test-support.js";
 import { readProviderStatus } from "../agent-provider-contract.js";
 import { AmbiguousPromptDispatchError, PromptRejectedError } from "../agent-provider-contract.js";
+import { waitUntil } from "../agent-provider-test-support.js";
 import { FakeOpenCode2Server, fakeOpenCode2Model } from "./fake-server.test-support.js";
 import type { NativeAgentExecutionPolicy } from "@orkestrator/protocol/native-agent";
 import { openCode2ConfiguredUserMcpServers } from "./mcp.js";
@@ -16,12 +17,13 @@ afterEach(async () => {
   server = undefined;
 });
 
-function setup(options: { monitorEvents?: boolean } = {}) {
+function setup(options: { monitorEvents?: boolean; now?: () => number } = {}) {
   server = new FakeOpenCode2Server();
   provider = new OpenCode2Provider(server.client(), {
     monitorEvents: options.monitorEvents ?? false,
     stopSettleMs: 250,
     monitorRetryMs: 5,
+    now: options.now,
   });
   return { server, provider };
 }
@@ -224,6 +226,28 @@ describe("OpenCode2Provider", () => {
     expect(await provider.activity(id)).toBe("idle");
     await provider.dispose();
     expect(provider.observationStreamLive()).toBe(false);
+  });
+
+  test("a fresh observation bypasses cached activity while the event stream is open", async () => {
+    const { server, provider } = setup({ monitorEvents: true, now: () => 0 });
+    await waitUntil(() => server.eventConnections === 1);
+    const id = await provider.createSession("build", "x");
+    const session = server.sessions.get(id)!;
+    session.running = true;
+
+    expect(await provider.observeSession(id)).toMatchObject({ status: "running" });
+
+    // The server is idle before it has emitted any event about the change.
+    session.running = false;
+    const beforeCached = server.calls.length;
+    expect(await provider.observeSession(id)).toMatchObject({ status: "running" });
+    expect(
+      server.calls.slice(beforeCached).some((call) => call.path === "/api/session/active"),
+    ).toBe(false);
+
+    const beforeFresh = server.calls.length;
+    expect(await provider.observeSession(id, { fresh: true })).toMatchObject({ status: "idle" });
+    expect(server.calls[beforeFresh]).toMatchObject({ method: "GET", path: "/api/session/active" });
   });
 });
 

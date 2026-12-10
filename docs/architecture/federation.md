@@ -352,7 +352,10 @@ A connection's events go to (`relayBackendEvent`, `desktop-window-contexts.ts`):
   document listens to on that node. The preload reports its first and last
   listener of each name (`orkestrator:nodes:listen`, `orkestrator:nodes:unlisten`,
   and `orkestrator:nodes:listens-reset` for a new document), so an event no
-  renderer listens to never crosses IPC. The stream's own state
+  renderer listens to never crosses IPC. A reset can arrive before main has
+  registered the window (the startup document loads first); it is then a
+  no-op, and registering a window clears anything recorded for its renderer,
+  so a window always starts with no listens. The stream's own state
   (`native-event-stream-connected`, `node-scope-released`) always does. A
   document at `MAX_NODE_LISTENS` names on one node keeps its registered events
   and receives a registration error for new names. The terminals among those

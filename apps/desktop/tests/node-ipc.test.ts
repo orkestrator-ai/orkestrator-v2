@@ -235,7 +235,7 @@ function harness() {
   });
 
   /** A window and its renderer, talking to main only over (fake) IPC. */
-  function renderer(id: number) {
+  function renderer(id: number, options: { preloadBeforeRegister?: boolean } = {}) {
     let destroyed = false;
     const scope = `scope-${id}`;
     routes.set(scope, "command");
@@ -261,7 +261,7 @@ function harness() {
       artifactHosts: { dispose: () => undefined },
       nodes: new Map(),
     };
-    const closed = windows.register(context);
+    let closed = options.preloadBeforeRegister ? () => undefined : windows.register(context);
     const sender = { sender: { id }, senderFrame: { url: TRUSTED } };
     const ipcRenderer: IpcRendererLike = {
       invoke: async <T>(channel: string, ...args: unknown[]) => {
@@ -277,6 +277,8 @@ function harness() {
       },
     };
     const api = createOrkestratorElectronApi(ipcRenderer);
+    // The startup document's preload runs before main registers its window.
+    if (options.preloadBeforeRegister) closed = windows.register(context);
     return {
       api,
       context,
@@ -323,6 +325,34 @@ describe("node-addressed invoke and events through main", () => {
     } finally {
       logs.restore();
     }
+  });
+
+  test("a preload that starts before its window is registered logs no listens-reset failure", async () => {
+    const h = harness();
+    const logs = captureLogs();
+    let w: ReturnType<typeof h.renderer>;
+    try {
+      w = h.renderer(1, { preloadBeforeRegister: true });
+      expect(
+        logs.outputs.map(({ line }) => line).filter((line) => line.includes("node-listen")),
+      ).toEqual([]);
+    } finally {
+      logs.restore();
+    }
+    // The registered window starts with no listens and takes events once it listens.
+    const a = w.api.node("bk_a");
+    const got: unknown[] = [];
+    a.listen("environment-changed", (payload) => void got.push(payload));
+    await a.eventStreamReady("environment-changed");
+    h.windows.relayBackendEvent(h.connection(1, "bk_a"), "terminal-output-hidden", { text: "x" });
+    h.windows.relayBackendEvent(h.connection(1, "bk_a"), "environment-changed", { id: 1 });
+    expect(got).toEqual([{ id: 1 }]);
+    expect(
+      w.sent
+        .filter(([channel]) => channel === NODE_EVENT_CHANNEL)
+        .map(([, , event]) => event)
+        .filter((event) => event !== "native-event-stream-connected"),
+    ).toEqual(["environment-changed"]);
   });
 
   test("main rethrows an already coded refusal without replacing its instance", async () => {

@@ -144,6 +144,9 @@ export class DesktopWindowContexts<T extends DesktopWindowContextRecord> {
   register(context: T): () => void {
     const webContentsId = context.contents.id;
     const { scope, slot } = context;
+    // A window starts with nothing listened to. Its document may have loaded
+    // (and sent its resets) before this, as the startup document does.
+    this.dropRelayedListens(webContentsId);
     this.contexts.set(webContentsId, context);
     this.lastFocusedWindowId = webContentsId;
     return () => {
@@ -245,9 +248,16 @@ export class DesktopWindowContexts<T extends DesktopWindowContextRecord> {
     if (name.startsWith(TERMINAL_OUTPUT_EVENT_PREFIX)) this.syncNodeTerminalOutput();
   }
 
-  /** A window's document is new: nothing the previous one listened to on any node stands. */
+  /**
+   * A window's document is new: nothing the previous one listened to on any
+   * node stands. A preload sends this as it starts, which can be before main
+   * has registered its window (the startup document loads first); such a
+   * renderer has nothing recorded, so there is nothing to reset.
+   */
   resetNodeListens(event: IpcSender | undefined): void {
-    if (this.nodeListens.delete(this.forEvent(event).contents.id)) this.syncNodeTerminalOutput();
+    const senderId = event?.sender?.id;
+    if (senderId === undefined) return;
+    if (this.nodeListens.delete(senderId)) this.syncNodeTerminalOutput();
   }
 
   /**
@@ -366,15 +376,21 @@ export class DesktopWindowContexts<T extends DesktopWindowContextRecord> {
     }
   }
 
-  /** A window's document is new: nothing the previous one listened to still stands. */
+  /**
+   * A window's document is new: nothing the previous one listened to still
+   * stands. Like `resetNodeListens`, it may arrive before the window is
+   * registered, with nothing recorded yet.
+   */
   resetRelayedListens(event: IpcSender | undefined): void {
-    const listens = this.relayedListens.get(this.forEvent(event).contents.id);
+    const senderId = event?.sender?.id;
+    if (senderId === undefined) return;
+    const listens = this.relayedListens.get(senderId);
     if (!listens?.size) return;
     listens.clear();
     this.syncRelayedEvents();
   }
 
-  /** A window closed. */
+  /** A window closed, or is new: it listens to nothing. */
   dropRelayedListens(webContentsId: number): void {
     if (this.relayedListens.delete(webContentsId)) this.syncRelayedEvents();
     if (this.nodeListens.delete(webContentsId)) this.syncNodeTerminalOutput();

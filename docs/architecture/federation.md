@@ -548,7 +548,11 @@ completion notes, snapshots).
   (`apps/desktop/electron/node-scopes.ts`, `${windowScope}:node:${nodeId}`),
   opened with `open_node_workspace` through the command node, direct first,
   then relayed (`node-workspaces.ts`: renewed every 10 minutes, a relayed
-  scope retries direct every 5 minutes). The renderer reaches it through
+  scope retries direct every 5 minutes). Each route's hello gets 3 s
+  (`DIRECT_PROBE_TIMEOUT_MS`). A window with no relay to fall back on probes
+  the routes that only timed out once more, together, for up to 12 s
+  (`PATIENT_PROBE_TIMEOUT_MS`), so a loaded leaf that answers slowly still
+  opens; a leaf that answers on none fails with node-unavailable. The renderer reaches it through
   `window.orkestrator.node(nodeId)` and the `orkestrator:nodes:*` IPC
   (`node-ipc.ts`); node events arrive on `orkestrator:node-event` tagged with
   the node, only for names the document listens to ([Events](#events)). Main
@@ -888,7 +892,7 @@ process's, see [logging.md](logging.md)), each with `nodeId`, `nodeName` and
 | Event | Written by | Step |
 | --- | --- | --- |
 | `workspace.opened` | main process (`node-workspaces.ts`) | The `open_node_workspace` call, which issues the node's client grant; `directRoutes` counts the routes to probe. |
-| `workspace.route-probed` | main process | One direct (or loopback) route probe: `route`, `attempt`, and an `outcome` from a fixed list (`hello`, `other-node`, `legacy`, `unreachable`, `timeout`, `authentication-required`, …). Never the origin. |
+| `workspace.route-probed` | main process | One direct (or loopback) route probe: `route`, `attempt`, and an `outcome` from a fixed list (`hello`, `other-node`, `legacy`, `unreachable`, `timeout`, `authentication-required`, …); `patient: true` on the longer second probe of a timed-out route when there is no relay. Never the origin. |
 
 ## Sidebar presentation
 

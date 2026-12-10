@@ -46,7 +46,17 @@ export const WORKSPACE_RENEW_INTERVAL_MS = 10 * 60_000;
  * panel to the relay for as long as the relay keeps answering.
  */
 export const WORKSPACE_DIRECT_RETRY_MS = 5 * 60_000;
-const DIRECT_PROBE_TIMEOUT_MS = 3_000;
+/** First probe of each route: short, so a working relay is chosen quickly. */
+export const DIRECT_PROBE_TIMEOUT_MS = 3_000;
+/**
+ * Second probe of the routes whose first probe timed out, used only when the
+ * window has no relay to fall back on. A loaded leaf can take several seconds
+ * to answer its hello; with nowhere else to go, failing it at 3 s reports a
+ * slow but working node as unreachable. The routes are probed together, so an
+ * open that reaches no node still fails within about this long after the
+ * first pass.
+ */
+export const PATIENT_PROBE_TIMEOUT_MS = 12_000;
 
 export function isDirectBinding(binding: WorkspaceBinding): boolean {
   return binding.params.path === "direct";
@@ -67,6 +77,25 @@ async function closeWorkspace(invoke: Invoke, workspaceId: string): Promise<void
   } catch {
     // A callback may throw before returning a promise (for example a closed scope).
   }
+}
+
+/** The first target whose check passes, or null once every check has failed. */
+function firstAnswering<T>(
+  targets: T[],
+  check: (target: T) => Promise<boolean>,
+): Promise<T | null> {
+  if (targets.length === 0) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let pending = targets.length;
+    for (const target of targets) {
+      void check(target)
+        .catch(() => false)
+        .then((ok) => {
+          if (ok) resolve(target);
+          else if (--pending === 0) resolve(null);
+        });
+    }
+  });
 }
 
 /** Open the node's workspace and choose how the panel reaches it. */
@@ -90,12 +119,13 @@ export async function openNodeWorkspace(options: {
     durationMs: Math.round(now() - openStarted),
     directRoutes: opened.directOrigins.length,
   });
-  const answers = async (origin: string, route: "direct" | "loopback", attempt: number) => {
+  type Route = { origin: string; route: "direct" | "loopback"; attempt: number };
+  const probe = async (target: Route, patient: boolean): Promise<string> => {
     const started = now();
     let outcome: string;
     try {
-      const checked = await checkBackendRoute(origin, opened.grant.token, {
-        timeoutMs: DIRECT_PROBE_TIMEOUT_MS,
+      const checked = await checkBackendRoute(target.origin, opened.grant.token, {
+        timeoutMs: patient ? PATIENT_PROBE_TIMEOUT_MS : DIRECT_PROBE_TIMEOUT_MS,
         ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
       });
       // The route must reach the node the grant was issued by.
@@ -106,41 +136,49 @@ export async function openNodeWorkspace(options: {
     log.info("workspace.route-probed", {
       nodeId: opened.nodeId,
       nodeName: opened.nodeName,
-      route,
-      attempt,
+      route: target.route,
+      attempt: target.attempt,
       outcome,
       durationMs: Math.round(now() - started),
+      ...(patient ? { patient: true } : {}),
     });
+    return outcome;
+  };
+  const directBinding = (origin: string): WorkspaceBinding => ({
+    workspaceId: opened.workspaceId,
+    nodeId: opened.nodeId,
+    baseUrl: origin,
+    token: opened.grant.token,
+    params: { node: opened.nodeName, path: "direct", route: "https" },
+  });
+  const loopbackBinding = (origin: string): WorkspaceBinding => ({
+    workspaceId: opened.workspaceId,
+    nodeId: opened.nodeId,
+    baseUrl: origin,
+    token: opened.grant.token,
+    params: {
+      node: opened.nodeName,
+      path: "relay",
+      route: opened.commandRouteKind ?? "ssh",
+      via: options.commandNodeName,
+    },
+  });
+  const bindingFor = (target: Route) =>
+    target.route === "direct" ? directBinding(target.origin) : loopbackBinding(target.origin);
+  /** Routes whose first probe ran out of time; only they can still answer. */
+  const timedOut: Route[] = [];
+  const quick = async (target: Route): Promise<boolean> => {
+    const outcome = await probe(target, false);
+    if (outcome === "timeout") timedOut.push(target);
     return outcome === "hello";
   };
   for (const [index, origin] of opened.directOrigins.entries()) {
-    if (await answers(origin, "direct", index + 1)) {
-      return {
-        workspaceId: opened.workspaceId,
-        nodeId: opened.nodeId,
-        baseUrl: origin,
-        token: opened.grant.token,
-        params: { node: opened.nodeName, path: "direct", route: "https" },
-      };
-    }
+    const target: Route = { origin, route: "direct", attempt: index + 1 };
+    if (await quick(target)) return bindingFor(target);
   }
-  if (
-    !options.relay &&
-    opened.loopbackOrigin &&
-    (await answers(opened.loopbackOrigin, "loopback", 1))
-  ) {
-    return {
-      workspaceId: opened.workspaceId,
-      nodeId: opened.nodeId,
-      baseUrl: opened.loopbackOrigin,
-      token: opened.grant.token,
-      params: {
-        node: opened.nodeName,
-        path: "relay",
-        route: opened.commandRouteKind ?? "ssh",
-        via: options.commandNodeName,
-      },
-    };
+  if (!options.relay && opened.loopbackOrigin) {
+    const target: Route = { origin: opened.loopbackOrigin, route: "loopback", attempt: 1 };
+    if (await quick(target)) return bindingFor(target);
   }
   const relay = options.relay?.();
   if (relay)
@@ -157,6 +195,13 @@ export async function openNodeWorkspace(options: {
         route: opened.commandRouteKind ?? "https",
       },
     };
+  // No relay to fall back on: give the routes that only ran out of time a
+  // longer, bounded second chance together; the first to answer is used.
+  const patient = await firstAnswering(
+    timedOut,
+    async (target) => (await probe(target, true)) === "hello",
+  );
+  if (patient) return bindingFor(patient);
   await options
     .invoke("close_node_workspace", { workspaceId: opened.workspaceId })
     .catch(() => undefined);

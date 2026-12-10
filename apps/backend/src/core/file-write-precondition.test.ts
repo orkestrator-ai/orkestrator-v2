@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, mock, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
@@ -37,13 +37,18 @@ const environmentFor = (id: string) => {
 };
 /** What each write told the diff service, in order. */
 const diffNotices: string[] = [];
+const recordEnvironmentInteraction = mock(
+  async (_environmentId: string, _occurredAt: string) => {},
+);
 afterEach(() => {
   diffNotices.length = 0;
+  recordEnvironmentInteraction.mockClear();
 });
 const context = {
   storage: {
     loadEnvironments: async () => roots.map((_, index) => environmentFor(`env-${index}`)),
     getEnvironment: async (id: string) => environmentFor(id),
+    recordEnvironmentInteraction,
   },
   runtime: {
     environments: {
@@ -86,6 +91,7 @@ describe("write_local_file with a precondition", () => {
       context,
     );
     expect(await fs.readFile(path.join(root, "a.txt"), "utf8")).toBe("edited");
+    expect(recordEnvironmentInteraction.mock.calls).toEqual([["env-0", expect.any(String)]]);
   });
 
   test("refuses with a conflict when the file changed, and leaves it untouched", async () => {
@@ -102,6 +108,7 @@ describe("write_local_file with a precondition", () => {
         context,
       ),
     );
+    expect(recordEnvironmentInteraction).not.toHaveBeenCalled();
     expect(isFileWriteConflict(error)).toBe(true);
     expect(await fs.readFile(path.join(root, "a.txt"), "utf8")).toBe("changed by an agent");
   });

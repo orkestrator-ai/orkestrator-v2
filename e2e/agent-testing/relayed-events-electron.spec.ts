@@ -5,10 +5,11 @@ import { ownProcessGroup, stopProcessGroup } from "../process-cleanup";
 import { _electron as electron } from "playwright";
 import type { ElectronApplication, Page } from "playwright";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest, type ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { resolveRuntimeProfile } from "../../apps/desktop/electron/runtime-profile";
 import { isStartupDocumentUrl } from "../../apps/desktop/electron/startup-connection-gate";
@@ -67,6 +68,7 @@ type RendererGlobals = typeof globalThis & {
   };
 };
 type MainGlobals = typeof globalThis & {
+  __listensResetFailure?: string | null;
   __relayedStreams?: string[];
   __pushDrops?: Set<AbortController>;
   __activeRelayedStreams?: Array<{ origin: string; filter: string; aborted: boolean }>;
@@ -146,20 +148,6 @@ async function leafWithoutWebSockets(origin: string) {
   };
 }
 
-/** Main-process output lines that match, as they arrive (split across chunks or not). */
-function collectMainLines(app: ElectronApplication, matches: (line: string) => boolean): string[] {
-  const found: string[] = [];
-  for (const stream of [app.process().stdout, app.process().stderr]) {
-    let partial = "";
-    stream?.on("data", (chunk: Buffer) => {
-      const lines = (partial + chunk.toString("utf8")).split(/\r?\n/);
-      partial = lines.pop() ?? "";
-      for (const line of lines) if (matches(line)) found.push(line);
-    });
-  }
-  return found;
-}
-
 test("main takes a node's relayed events only for the windows listening", async () => {
   test.setTimeout(300_000);
   const build = spawnSync("bun", ["scripts/electron-bundle.ts"], {
@@ -214,28 +202,42 @@ test("main takes a node's relayed events only for the windows listening", async 
     recordProcessOutput("vite", vite);
     await waitForUrl(rendererUrl);
     const headless = headlessElectronRequested();
+    // The tagged startup document can reset its listens before electron.launch
+    // returns. Install the warning collector before importing desktop main.
+    const entrypoint = path.join(temporaryRoot, "capture-startup-warnings.mjs");
+    const mainUrl = pathToFileURL(path.join(packageRoot, "dist", "electron", "main.js")).href;
+    await writeFile(
+      entrypoint,
+      `
+globalThis.__listensResetFailure = null;
+const warn = console.warn.bind(console);
+console.warn = (line, ...args) => {
+  if (typeof line === "string" && line.includes("node-listen.failed channel=orkestrator:nodes:listens-reset")) {
+    globalThis.__listensResetFailure ??= line;
+  }
+  warn(line, ...args);
+};
+await import(${JSON.stringify(mainUrl)});
+`,
+    );
     app = await electron.launch({
       executablePath: electronExecutable,
       args: [
         ...ELECTRON_TEST_SWITCHES,
         ...(headless ? HEADLESS_ELECTRON_SWITCHES : []),
-        path.join(repositoryRoot, "apps", "desktop", "dist", "electron", "main.js"),
+        entrypoint,
       ],
       cwd: repositoryRoot,
       env: electronSpecEnvironment(headless ? withoutDisplay(process.env) : process.env, {
         HOME: temporaryRoot,
         ELECTRON_DEV: "1",
         VITE_DEV_SERVER_URL: rendererUrl,
+        ORKESTRATOR_LOG_FORMAT: "text",
+        ORKESTRATOR_LOG_LEVEL: "info",
         ORKESTRATOR_RUNTIME_PROFILE_FILE: profilePath,
       }),
     });
     recordElectronDiagnostics(app);
-    // Every preload resets its node listens as it starts, the startup
-    // document's included, which loads before main registers its window.
-    // That reset must never be logged as a failed node listen.
-    const listensResetFailures = collectMainLines(app, (line) =>
-      line.includes("node-listen.failed channel=orkestrator:nodes:listens-reset"),
-    );
     const electronApp = app;
     // Modules are fetched outside Chromium below; a load that still lost them
     // to ERR_NETWORK_CHANGED is reloaded, and only that (flake 2340).
@@ -391,7 +393,9 @@ test("main takes a node's relayed events only for the windows listening", async 
       })
       .toBe(true);
     await listenInWindow(second);
-    expect(listensResetFailures).toEqual([]);
+    expect(
+      await electronApp.evaluate(() => (globalThis as MainGlobals).__listensResetFailure),
+    ).toBeNull();
     await changeLeaf();
     await expect
       .poll(async () => hasEventFrame(await framesIn(second)), { timeout: 30_000 })

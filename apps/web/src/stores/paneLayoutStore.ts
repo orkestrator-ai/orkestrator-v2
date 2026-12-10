@@ -34,7 +34,7 @@ import { scopedStoreHook } from "@/lib/node-scope/scoped-store";
 import { boundBrowserHistory, sanitizeBrowserHistoryForPersistence } from "@/lib/browser-history";
 import { createUuid } from "@/lib/uuid";
 import { destroyBrowserPreview } from "@/lib/native/browser-preview";
-import { forgetAgentHandoff } from "@/lib/agent-handoff";
+import { forgetAgentHandoff } from "@/lib/agent-handoff-cache";
 import { reportNativeTabTeardownFailure } from "@/lib/tab-teardown-notice";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { createLogger, formatLogError } from "@/lib/logger";

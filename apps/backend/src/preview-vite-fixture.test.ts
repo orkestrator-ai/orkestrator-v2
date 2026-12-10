@@ -6,6 +6,9 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import {
+  PREVIEW_VITE_READY_ENV,
+  PREVIEW_VITE_READY_HEADER,
+  PREVIEW_VITE_READY_PATH,
   PREVIEW_VITE_WATCH,
   startPreviewVite,
   writePreviewViteConfig,
@@ -79,10 +82,14 @@ describe("startPreviewVite", () => {
       kill: mock(),
     };
     const spawn = spyOn(Bun, "spawn").mockReturnValue(child as unknown as Bun.Subprocess);
+    const token = "222f254b-afca-4114-8ce3-16a60efa60a4";
+    spyOn(crypto, "randomUUID").mockReturnValue(token);
     spyOn(Bun, "sleep").mockResolvedValue(undefined);
     const fetch = spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(new Response(null, { status: 503 }))
-      .mockResolvedValueOnce(new Response(null));
+      .mockResolvedValueOnce(new Response(null))
+      .mockResolvedValueOnce(
+        new Response(null, { headers: { [PREVIEW_VITE_READY_HEADER]: token } }),
+      );
 
     const server = await startPreviewVite(fixtureDir, 4321);
     const [argv, options] = spawn.mock.calls[0]!;
@@ -100,11 +107,16 @@ describe("startPreviewVite", () => {
         "--strictPort",
       ]);
       expect(options?.cwd).toBe(fixtureDir);
-      expect(options?.env).toMatchObject({ CHOKIDAR_USEPOLLING: "true", CHOKIDAR_INTERVAL: "100" });
+      expect(options?.env).toMatchObject({
+        CHOKIDAR_USEPOLLING: "true",
+        CHOKIDAR_INTERVAL: "100",
+        [PREVIEW_VITE_READY_ENV]: token,
+      });
       expect(await (await load(config))(env)).toEqual({ server: { watch: PREVIEW_VITE_WATCH } });
       expect(fetch).toHaveBeenCalledTimes(2);
-      expect(fetch).toHaveBeenLastCalledWith("http://127.0.0.1:4321/", {
+      expect(fetch).toHaveBeenLastCalledWith(`http://127.0.0.1:4321${PREVIEW_VITE_READY_PATH}`, {
         signal: expect.any(AbortSignal),
+        redirect: "manual",
       });
 
       const stopped = server.stop();
@@ -149,5 +161,43 @@ describe("startPreviewVite", () => {
     expect(fetch).not.toHaveBeenCalled();
     const config = (spawn.mock.calls[0]![0] as string[])[3]!;
     await expect(fs.stat(join(config, ".."))).rejects.toHaveProperty("code", "ENOENT");
+  });
+
+  test.each([
+    [
+      "Vite's --strictPort refusal",
+      "error when starting dev server:\nError: Port 4321 is already in use\n",
+    ],
+    ["Bun.serve's refusal", "error: Failed to start server. Is port 4321 in use?\n"],
+    ["a raw EADDRINUSE", "Error: listen EADDRINUSE: address already in use 127.0.0.1:4321\n"],
+  ])("reports %s as EADDRINUSE so the caller can retry on another port", async (_, stderr) => {
+    const spawn = spyOn(Bun, "spawn").mockReturnValue({
+      exitCode: 1,
+      signalCode: null,
+      stderr: new Response(stderr).body,
+    } as unknown as Bun.Subprocess);
+
+    const error = await startPreviewVite(fixtureDir, 4321).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toMatchObject({
+      code: "EADDRINUSE",
+      message: "Vite fixture could not bind port 4321: address already in use",
+    });
+    expect(spawn.mock.calls[0]![1]).toMatchObject({ stderr: "pipe" });
+    const config = (spawn.mock.calls[0]![0] as string[])[3]!;
+    await expect(fs.stat(join(config, ".."))).rejects.toHaveProperty("code", "ENOENT");
+  });
+
+  test("keeps any other early exit a plain startup failure", async () => {
+    spyOn(Bun, "spawn").mockReturnValue({
+      exitCode: 1,
+      signalCode: null,
+      stderr: new Response("SyntaxError: Unexpected token in vite.config.js\n").body,
+    } as unknown as Bun.Subprocess);
+
+    const error = await startPreviewVite(fixtureDir, 4321).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe("Vite fixture exited before readiness (1)");
+    expect(error).not.toHaveProperty("code");
   });
 });

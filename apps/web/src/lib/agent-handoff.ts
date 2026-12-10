@@ -1,10 +1,9 @@
 import type { NativeMessage } from "@/lib/chat/native-message-types";
 import { isClientOnlyNativeMessage } from "@/lib/chat/client-only-messages";
-import * as backend from "@/lib/backend";
-import { createAgentHandoffsApi } from "@/lib/backend/agent-handoffs";
-import { backendApiForScope } from "@/lib/backend/client";
+import type { CreateAgentHandoffInput } from "@/lib/backend";
+import { handoffCacheOf, type AgentHandoffSnapshot } from "./agent-handoff-cache";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
-import { appCommandScope, defineScopedSlot } from "@/lib/node-scope-slots";
+import { appCommandScope } from "@/lib/node-scope-slots";
 import {
   AGENT_HANDOFF_PROVIDER_LABELS,
   AGENT_HANDOFF_VERSION,
@@ -13,7 +12,6 @@ import {
   parseAgentHandoffSnapshot as parseProtocolAgentHandoffSnapshot,
   stripAgentHandoffCarriers as stripProtocolAgentHandoffCarriers,
   type AgentHandoffProvider,
-  type AgentHandoffSnapshot as ProtocolAgentHandoffSnapshot,
   type CreateAgentHandoffOptions,
 } from "@orkestrator/protocol/agent-handoff";
 import type { PersistedAgentHandoff } from "@/types";
@@ -38,7 +36,12 @@ export {
 
 export type AgentProvider = AgentHandoffProvider;
 export const AGENT_PROVIDER_LABELS = AGENT_HANDOFF_PROVIDER_LABELS;
-export type AgentHandoffSnapshot = ProtocolAgentHandoffSnapshot<NativeMessage>;
+export {
+  forgetAgentHandoff,
+  rememberAgentHandoff,
+  resetAgentHandoffCache,
+  type AgentHandoffSnapshot,
+} from "./agent-handoff-cache";
 
 /**
  * Builds a snapshot from messages already in hand. Production handoffs are
@@ -127,58 +130,6 @@ export function mergeAgentHandoffDisplayMessages(
   ];
 }
 
-/**
- * The handoff snapshots this window has read from one node, and the reads in
- * flight. Per node scope (plan item 3009): handoff ids are minted by the
- * node that stores them, and a snapshot read from one node must never be
- * served for another. Every function takes an optional trailing `scope`, the
- * app's command scope when omitted.
- */
-interface HandoffCache {
-  readonly snapshots: Map<string, AgentHandoffSnapshot | null>;
-  readonly loads: Map<string, Promise<AgentHandoffSnapshot | null>>;
-  readonly loadEpochs: Map<string, number>;
-  generation: number;
-  readonly api: Pick<
-    ReturnType<typeof createAgentHandoffsApi>,
-    "getAgentHandoff" | "createAgentHandoff"
-  >;
-}
-
-const handoffCacheOf = defineScopedSlot<HandoffCache>("agent-handoffs", (scope) => ({
-  snapshots: new Map(),
-  loads: new Map(),
-  loadEpochs: new Map(),
-  generation: 0,
-  api: backendApiForScope(scope, createAgentHandoffsApi, backend),
-}));
-
-export function rememberAgentHandoff(
-  handoff: AgentHandoffSnapshot,
-  scope: NodeScope = appCommandScope(),
-): void {
-  handoffCacheOf(scope).snapshots.set(handoff.id, handoff);
-}
-
-/**
- * Evicts one handoff without allowing an older in-flight read to repopulate it.
- * A later explicit load starts a fresh backend request.
- */
-export function forgetAgentHandoff(handoffId: string, scope: NodeScope = appCommandScope()): void {
-  const cache = handoffCacheOf(scope);
-  cache.snapshots.delete(handoffId);
-  cache.loads.delete(handoffId);
-  cache.loadEpochs.set(handoffId, (cache.loadEpochs.get(handoffId) ?? 0) + 1);
-}
-
-export function resetAgentHandoffCache(scope: NodeScope = appCommandScope()): void {
-  const cache = handoffCacheOf(scope);
-  cache.generation += 1;
-  cache.snapshots.clear();
-  cache.loads.clear();
-  cache.loadEpochs.clear();
-}
-
 /** The snapshot inside a stored record, or null when the record is not this handoff's. */
 function snapshotFromRecord(
   handoffId: string,
@@ -235,7 +186,7 @@ export async function loadAgentHandoff(
  * than cached, so memory and disk cannot silently disagree.
  */
 export async function createAgentHandoff(
-  input: backend.CreateAgentHandoffInput,
+  input: CreateAgentHandoffInput,
   scope: NodeScope = appCommandScope(),
 ): Promise<AgentHandoffSnapshot> {
   const cache = handoffCacheOf(scope);

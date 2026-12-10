@@ -70,6 +70,7 @@ describe("native command wrappers", () => {
     expect(invokeMock).toHaveBeenLastCalledWith("dispatch_native_agent_intent", {
       ...base,
       clientTimeZone: hostTimeZone(),
+      userInteraction: true,
     });
   });
 

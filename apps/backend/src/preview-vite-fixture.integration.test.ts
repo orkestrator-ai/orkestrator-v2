@@ -3,20 +3,86 @@ import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-import { startPreviewVite, type PreviewViteServer } from "./preview-vite-fixture.js";
+import { retryOnAddressInUse } from "@orkestrator/protocol/testing/ports";
+
+import {
+  PREVIEW_VITE_READY_ENV,
+  PREVIEW_VITE_READY_HEADER,
+  PREVIEW_VITE_READY_PATH,
+  startPreviewVite,
+  type PreviewViteServer,
+} from "./preview-vite-fixture.js";
 
 const viteDir = process.env.ORKESTRATOR_TEST_PREVIEW_VITE_DIR;
 
-async function freePort(): Promise<number> {
-  const reservation = Bun.serve({
+/**
+ * Starts the fixture at `appDir`. Vite must be told its port up front, so the
+ * gap between probing a port and Vite binding it cannot be closed: a port
+ * another process takes in between makes the start reject with EADDRINUSE,
+ * and it is retried on a freshly probed port.
+ */
+function startOnProbedPort(appDir: string, firstPort?: number): Promise<PreviewViteServer> {
+  return retryOnAddressInUse(async (attempt) => {
+    if (attempt === 1 && firstPort !== undefined) return startPreviewVite(appDir, firstPort);
+    const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(null) });
+    const port = probe.port!;
+    await probe.stop();
+    return startPreviewVite(appDir, port);
+  });
+}
+
+async function writeViteStub(appDir: string, beforeListen: string): Promise<void> {
+  const binDir = join(appDir, "node_modules/vite/bin");
+  await mkdir(binDir, { recursive: true });
+  await writeFile(
+    join(binDir, "vite.js"),
+    `const arg = (name) => process.argv[process.argv.indexOf(name) + 1];
+    const port = Number(arg("--port"));
+    ${beforeListen}
+    Bun.serve({
+      hostname: arg("--host"),
+      port,
+      fetch: (request) => new URL(request.url).pathname === ${JSON.stringify(PREVIEW_VITE_READY_PATH)}
+        ? new Response(null, { status: 204, headers: {
+            ${JSON.stringify(PREVIEW_VITE_READY_HEADER)}: process.env[${JSON.stringify(PREVIEW_VITE_READY_ENV)}],
+          } })
+        : new Response(arg("--config")),
+    });`,
+  );
+}
+
+test("retries on a fresh port when a competing listener answers HTTP 200", async () => {
+  const appDir = await mkdtemp(join(tmpdir(), "ork-preview-vite-collision-"));
+  const probed = join(appDir, "probed");
+  const competitor = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch: () => new Response(null),
+    fetch: async (request) => {
+      if (new URL(request.url).pathname === PREVIEW_VITE_READY_PATH) await Bun.write(probed, "");
+      return new Response("competing listener");
+    },
   });
-  const port = reservation.port!;
-  await reservation.stop();
-  return port;
-}
+  let vite: PreviewViteServer | undefined;
+  try {
+    // The first child cannot attempt the bind until the launcher has probed
+    // the competing listener. Keep that listener bound throughout the retry.
+    await writeViteStub(
+      appDir,
+      `if (port === ${competitor.port}) {
+        while (!(await Bun.file(${JSON.stringify(probed)}).exists())) await Bun.sleep(10);
+      }`,
+    );
+    vite = await startOnProbedPort(appDir, competitor.port);
+    expect(vite.port).not.toBe(competitor.port);
+    expect(await stat(probed)).toBeDefined();
+    const config = await (await fetch(`http://127.0.0.1:${vite.port}/`)).text();
+    expect(await stat(config)).toBeDefined();
+  } finally {
+    await vite?.stop();
+    await competitor.stop(true);
+    await rm(appDir, { recursive: true, force: true });
+  }
+}, 20_000);
 
 test.skipIf(!viteDir)(
   "the launched Vite watcher polls every 100 ms despite inherited settings",
@@ -45,7 +111,7 @@ test.skipIf(!viteDir)(
 
       process.env.CHOKIDAR_USEPOLLING = "0";
       process.env.CHOKIDAR_INTERVAL = "5000";
-      vite = await startPreviewVite(appDir, await freePort());
+      vite = await startOnProbedPort(appDir);
       expect(JSON.parse(await readFile(watcherOptions, "utf8"))).toEqual({
         usePolling: true,
         interval: 100,
@@ -66,21 +132,10 @@ test.skipIf(process.platform === "win32")(
   "kills and reaps a fixture child that ignores SIGTERM",
   async () => {
     const appDir = await mkdtemp(join(tmpdir(), "ork-preview-vite-stubborn-"));
-    const binDir = join(appDir, "node_modules/vite/bin");
     let vite: PreviewViteServer | undefined;
     try {
-      await mkdir(binDir, { recursive: true });
-      await writeFile(
-        join(binDir, "vite.js"),
-        `process.on("SIGTERM", () => {});
-      const arg = (name) => process.argv[process.argv.indexOf(name) + 1];
-      Bun.serve({
-        hostname: arg("--host"),
-        port: Number(arg("--port")),
-        fetch: () => new Response(arg("--config")),
-      });`,
-      );
-      vite = await startPreviewVite(appDir, await freePort());
+      await writeViteStub(appDir, 'process.on("SIGTERM", () => {});');
+      vite = await startOnProbedPort(appDir);
       const config = await (await fetch(`http://127.0.0.1:${vite.port}/`)).text();
       expect(await stat(config)).toBeDefined();
       await vite.stop();

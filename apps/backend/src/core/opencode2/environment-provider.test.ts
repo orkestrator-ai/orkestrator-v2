@@ -120,6 +120,18 @@ describe("OpenCodeEnvironmentProvider", () => {
     expect(connections.every((start) => start === false)).toBe(true);
   });
 
+  test("a session observation passes the caller's fresh option to the session's provider", async () => {
+    const { router, created } = setup();
+    const id = await router.createSession("build", "b");
+    const observe = spyOn(created[0]!, "observeSession");
+    await router.observeSession(id, { fresh: true });
+    await router.observeSession(id);
+    expect(observe.mock.calls).toEqual([
+      [id, { fresh: true }],
+      [id, undefined],
+    ]);
+  });
+
   test("an MCP inventory read passes the caller's signal to the session's provider", async () => {
     const { router, created } = setup();
     const id = await router.createSession("build", "b");

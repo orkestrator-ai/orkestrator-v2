@@ -171,8 +171,10 @@ export function trackRunningTurns(provider: NativeAgentRuntimeProvider): () => b
   };
   const observeSession = provider.observeSession?.bind(provider);
   if (observeSession) {
-    provider.observeSession = async (sessionId) => {
-      const observation = await reading(sessionId, () => observeSession(sessionId));
+    // Forward the options: a post-answer `{ fresh: true }` read must reach the
+    // bridge's state reads rather than join an earlier, possibly stale one.
+    provider.observeSession = async (sessionId, ...options) => {
+      const observation = await reading(sessionId, () => observeSession(sessionId, ...options));
       note(sessionId, observation.status);
       return observation;
     };

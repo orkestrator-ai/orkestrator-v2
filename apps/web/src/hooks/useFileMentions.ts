@@ -1,6 +1,7 @@
 import { useState, useCallback, useMemo, useRef } from "react";
 import type { FileMention, FileCandidate } from "@/types";
 import { createUuid } from "@/lib/uuid";
+import { describeEnvironmentMention, isEnvironmentMention } from "@/lib/chat/environment-mentions";
 
 interface UseFileMentionsOptions {
   /** Callback to search files */
@@ -208,9 +209,13 @@ export function useFileMentions({
 }
 
 /**
- * Serialize text for LLM by replacing @filename with markdown link.
- * Format: [@filename](path/to/file.txt)
- * This allows the mention to be rendered as a clickable link in messages.
+ * Serialize text for LLM by replacing each `@name` mention once:
+ * - a file becomes a Markdown link, `[@filename](path/to/file.txt)`, so it is
+ *   rendered as a clickable link in messages;
+ * - an environment becomes a plain-text reference naming it as an Orkestrator
+ *   environment with its id (`describeEnvironmentMention`).
+ * One pass over the text, longest name first, so a replacement is never
+ * rewritten by a shorter mention it contains.
  * Pure, so a sender can call it without the menu's state.
  */
 export function serializeMentionsForLLM(text: string, mentions: FileMention[]): string {
@@ -218,20 +223,22 @@ export function serializeMentionsForLLM(text: string, mentions: FileMention[]): 
     return text;
   }
 
-  let result = text;
-
-  // Sort by filename length descending to avoid partial replacements
-  const sorted = [...mentions].sort((a, b) => b.filename.length - a.filename.length);
-
-  for (const mention of sorted) {
-    // Replace @filename with markdown link: [@filename](relativePath)
-    result = result.replace(
-      new RegExp(`@${escapeRegExp(mention.filename)}`, "g"),
-      `[@${mention.filename}](${mention.relativePath})`,
+  const replacements = new Map<string, string>();
+  for (const mention of mentions) {
+    const token = `@${mention.filename}`;
+    // The first mention of a name wins, as the composer's chip does.
+    if (replacements.has(token)) continue;
+    replacements.set(
+      token,
+      isEnvironmentMention(mention)
+        ? describeEnvironmentMention(mention.environment)
+        : `[@${mention.filename}](${mention.relativePath})`,
     );
   }
 
-  return result;
+  const tokens = Array.from(replacements.keys()).sort((a, b) => b.length - a.length);
+  const matcher = new RegExp(tokens.map(escapeRegExp).join("|"), "g");
+  return text.replace(matcher, (token) => replacements.get(token) ?? token);
 }
 
 /** Create a FileMention from a FileCandidate. */
@@ -240,6 +247,7 @@ export function createFileMention(file: FileCandidate): FileMention {
     id: createUuid(),
     filename: file.filename,
     relativePath: file.relativePath,
+    ...(file.environment ? { environment: file.environment } : {}),
   };
 }
 

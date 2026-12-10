@@ -955,8 +955,10 @@ places the user acts:
   about this project. …") rather than the main's "What would you like to get
   done? …", and no starter prompts.
 - **`@` and `!`.** Every coordinator composer's placeholder ends with "Type
-  @ to mention a file, or start with ! to run a command yourself.", so the
-  guidance shows in the empty box and is out of the way once the user types.
+  @ to mention a file or environment, or start with ! to run a command
+  yourself.", so the guidance shows in the empty box and is out of the way
+  once the user types. The `@` menu lists the project's environments above
+  its files (see [Environment mentions](#environment-mentions)).
   The main composer has no hint line under it and the panel has no footer:
   where changes run is the toolbar badge's job. A first message cannot be a
   command (see [User `!` commands](#user--commands)); the rule is shown
@@ -1706,6 +1708,30 @@ Pi, Cursor, and Grok all have both. Cursor and Grok consume per-tab
 fallback. Deriving delegation from the outbound half alone is what would
 let the coordinator prompt promise workers whose mailbox cannot receive the
 answer.
+
+## Environment mentions
+
+Typing `@` in a coordinator or agent composer lists the current project's
+environments above its files and folders. The tab's own environment and
+environments being deleted are left out; the list is filtered by name, then by
+branch, and holds at most eight rows. The project is the environment's own, or
+the coordinator's for a coordinator conversation; a runtime with neither (a
+bug report) offers files only.
+
+An environment mention shows in the composer as `@name` in its own colour.
+Sending replaces it with a plain-text reference the agent can act on, while a
+file mention becomes a Markdown link to its path:
+
+```text
+@checkout-fix (Orkestrator environment in this project; environment id: <id>; branch: <branch>)
+```
+
+The id is the one the Control MCP's environment tools take, so a coordinator
+can message, inspect or delegate to the environment the user named without
+looking it up. The reference is plain text so a transcript never renders it as
+a file link. The menu reads the node's environment store
+(`useEnvironmentMentionSearch`, `lib/chat/environment-mentions.ts`); the
+serialization is `serializeMentionsForLLM`.
 
 ## Attachments
 

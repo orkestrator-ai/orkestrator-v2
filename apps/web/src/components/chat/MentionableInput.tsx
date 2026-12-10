@@ -293,6 +293,10 @@ function setCursorOffset(element: HTMLElement, offset: number): void {
 }
 
 function renderMentionHtml(pattern: string, mention: FileMention): string {
+  const environmentId = mention.environment?.id;
+  if (environmentId) {
+    return `<span class="text-emerald-500 font-medium" data-mention="true" data-mention-kind="environment" data-id="${escapeAttr(mention.id)}" data-filename="${escapeAttr(mention.filename)}" data-environment-id="${escapeAttr(environmentId)}" title="Environment ${escapeAttr(mention.filename)}" contenteditable="false">${escapeHtml(pattern)}</span>`;
+  }
   return `<span class="text-blue-500 font-medium" data-mention="true" data-id="${escapeAttr(mention.id)}" data-filename="${escapeAttr(mention.filename)}" data-path="${escapeAttr(mention.relativePath)}" contenteditable="false">${escapeHtml(pattern)}</span>`;
 }
 
@@ -364,7 +368,8 @@ function areMentionsEqual(a: FileMention[], b: FileMention[]): boolean {
     return (
       mention.id === other?.id &&
       mention.filename === other.filename &&
-      mention.relativePath === other.relativePath
+      mention.relativePath === other.relativePath &&
+      mention.environment?.id === other.environment?.id
     );
   });
 }

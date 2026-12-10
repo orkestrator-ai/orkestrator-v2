@@ -48,7 +48,7 @@ export const COORDINATOR_STARTER_PROMPTS: readonly string[] = [
  * who runs them.
  */
 export const COORDINATOR_COMPOSER_SYNTAX_HINT =
-  "Type @ to mention a file, or start with ! to run a command yourself.";
+  "Type @ to mention a file or environment, or start with ! to run a command yourself.";
 
 export const COORDINATOR_COMPOSER_PLACEHOLDER = `What would you like to get done? ${COORDINATOR_COMPOSER_SYNTAX_HINT}`;
 

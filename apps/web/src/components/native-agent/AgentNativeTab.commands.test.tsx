@@ -469,6 +469,60 @@ describe("AgentNativeTab commands", () => {
     expect(sent.command).toBeUndefined();
   });
 
+  test("@ offers the project's other environments and sends one as an environment reference", async () => {
+    appCommandStore(environmentStore).setState({
+      environments: [
+        {
+          id: "env-1",
+          projectId: "project-1",
+          name: "Native agent test",
+          order: 0,
+          setupPhase: "ready",
+        } as never,
+        {
+          id: "env-2",
+          projectId: "project-1",
+          name: "checkout-fix",
+          branch: "fix/checkout",
+          order: 1,
+        } as never,
+        { id: "env-3", projectId: "project-2", name: "checkout-elsewhere", order: 2 } as never,
+      ],
+    });
+    const tabId = "tab-environment-mention";
+    const { input } = await renderTab(tabId);
+    // The `@` menu reads the caret, so put it after the typed text.
+    input.focus();
+    input.textContent = "ask @check";
+    const caret = document.createRange();
+    caret.selectNodeContents(input);
+    caret.collapse(false);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(caret);
+    fireEvent.input(input);
+    await waitFor(() => expect(draftFor(tabId)?.text).toBe("ask @check"));
+    // This file's tree mock answers nothing usable: environments stay listed
+    // above the files' retry row.
+    await screen.findByRole("button", { name: "Retry" });
+    const option = screen.getByRole("option", { name: "Environment checkout-fix" });
+    expect(screen.queryByRole("option", { name: /checkout-elsewhere/ })).toBeNull();
+    expect(screen.queryByRole("option", { name: /Native agent test/ })).toBeNull();
+    fireEvent.mouseDown(option, { button: 0 });
+    await waitFor(() => expect(draftFor(tabId)?.text).toBe("ask @checkout-fix "));
+    expect(draftFor(tabId)?.mentions[0]?.environment).toEqual({
+      id: "env-2",
+      name: "checkout-fix",
+      branch: "fix/checkout",
+    });
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(dispatchNativeAgentIntentMock).toHaveBeenCalledTimes(1));
+    expect(dispatchNativeAgentIntentMock.mock.calls[0]![0].prompt).toBe(
+      "ask @checkout-fix (Orkestrator environment in this project; environment id: env-2; " +
+        "branch: fix/checkout)",
+    );
+  });
+
   test("a legacy backend without catalogue state sends exactly as before", async () => {
     projectionOptions = { catalogue: null, commands: [{ name: "/review", source: "project" }] };
     const tabId = "tab-legacy";

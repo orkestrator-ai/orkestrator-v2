@@ -408,7 +408,7 @@ describe("CoordinatorPanel outcome-first wording and banners", () => {
     renderInAppCommandScope(<CoordinatorPanel projectId="project-1" />);
     const main = await screen.findByTestId("native-agent");
     expect(main.getAttribute("data-placeholder")).toBe(
-      "What would you like to get done? Type @ to mention a file, or start with ! to run a command yourself.",
+      "What would you like to get done? Type @ to mention a file or environment, or start with ! to run a command yourself.",
     );
     expect(main.getAttribute("data-starter-prompts")).toBe(COORDINATOR_STARTER_PROMPTS.join("|"));
 
@@ -420,7 +420,7 @@ describe("CoordinatorPanel outcome-first wording and banners", () => {
     );
     const side = screen.getByTestId("native-agent");
     expect(side.getAttribute("data-placeholder")).toBe(
-      "Ask a question about this project. Type @ to mention a file, or start with ! to run a command yourself.",
+      "Ask a question about this project. Type @ to mention a file or environment, or start with ! to run a command yourself.",
     );
     expect(side.getAttribute("data-starter-prompts")).toBe("");
   });

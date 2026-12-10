@@ -741,7 +741,10 @@ export function UnassignedNativeAgentComposer({
     closeMenu: closeFileMentionMenu,
     serializeForLLM,
     createMention,
-  } = useComposerFileMentions(containerId, worktreePath);
+  } = useComposerFileMentions(containerId, worktreePath, {
+    projectId: envProjectId ?? projectId,
+    excludeEnvironmentId: environmentId,
+  });
   const platformModels = models.filter((model) => model.platform === platform);
   const configuredModel = configured.model
     ? models.find((model) => model.platform === platform && model.id === configured.model)

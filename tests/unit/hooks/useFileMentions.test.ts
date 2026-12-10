@@ -1,6 +1,10 @@
 import { describe, expect, mock, test } from "bun:test";
 import { act, renderHook } from "@testing-library/react";
-import { useFileMentions } from "@/hooks/useFileMentions";
+import {
+  createFileMention,
+  serializeMentionsForLLM,
+  useFileMentions,
+} from "@/hooks/useFileMentions";
 import type { FileCandidate } from "@/types";
 import type { KeyboardEvent } from "react";
 
@@ -436,5 +440,53 @@ describe("useFileMentions", () => {
         },
       ]),
     ).toBe("Open [@foo.test.ts](src/foo.test.ts) and [@foo.test.ts](src/foo.test.ts)");
+  });
+
+  test("serializes an environment mention as a plain-text environment reference", () => {
+    expect(
+      serializeMentionsForLLM("Ask @checkout-fix about @alpha.ts", [
+        createFileMention({
+          filename: "checkout-fix",
+          relativePath: "",
+          environment: { id: "env-1", name: "checkout-fix", branch: "fix/checkout" },
+        }),
+        { id: "mention-file", filename: "alpha.ts", relativePath: "src/alpha.ts" },
+      ]),
+    ).toBe(
+      "Ask @checkout-fix (Orkestrator environment in this project; environment id: env-1; " +
+        "branch: fix/checkout) about [@alpha.ts](src/alpha.ts)",
+    );
+  });
+
+  test("never rewrites a replacement with a shorter mention it contains", () => {
+    expect(
+      serializeMentionsForLLM("Compare @a.tsx with @a.ts", [
+        { id: "short", filename: "a.ts", relativePath: "src/a.ts" },
+        { id: "long", filename: "a.tsx", relativePath: "src/a.tsx" },
+      ]),
+    ).toBe("Compare [@a.tsx](src/a.tsx) with [@a.ts](src/a.ts)");
+    expect(
+      serializeMentionsForLLM("See @web-app", [
+        { id: "file", filename: "web", relativePath: "src/web" },
+        {
+          id: "env",
+          filename: "web-app",
+          relativePath: "",
+          environment: { id: "env-2", name: "web-app" },
+        },
+      ]),
+    ).toBe("See @web-app (Orkestrator environment in this project; environment id: env-2)");
+  });
+
+  test("treats a restored mention with a malformed environment as a file", () => {
+    const malformed = {
+      id: "restored",
+      filename: "notes.md",
+      relativePath: "notes.md",
+      environment: {} as never,
+    };
+    expect(serializeMentionsForLLM("Read @notes.md", [malformed])).toBe(
+      "Read [@notes.md](notes.md)",
+    );
   });
 });

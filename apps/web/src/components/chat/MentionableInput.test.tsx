@@ -149,6 +149,30 @@ describe("MentionableInput", () => {
     );
   });
 
+  test("renders an environment mention as its own chip", () => {
+    const { container } = render(
+      <MentionableInput
+        value="Ask @web-app"
+        mentions={[
+          {
+            id: "mention-env",
+            filename: "web-app",
+            relativePath: "",
+            environment: { id: "env-1", name: "web-app" },
+          },
+        ]}
+        onChange={() => {}}
+      />,
+    );
+
+    const chip = container.querySelector("[data-mention='true']") as HTMLElement;
+    expect(chip.textContent).toBe("@web-app");
+    expect(chip.dataset.mentionKind).toBe("environment");
+    expect(chip.dataset.environmentId).toBe("env-1");
+    expect(chip.hasAttribute("data-path")).toBe(false);
+    expect(chip.title).toBe("Environment web-app");
+  });
+
   test("syncs external value and mention metadata changes into the editor", () => {
     const initialMention = {
       id: "mention-1",

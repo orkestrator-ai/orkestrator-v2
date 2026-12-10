@@ -4980,6 +4980,8 @@ export function SharedNativeAgentController({
           refreshCommands={refreshCommands}
           onSendAsText={sendDraftAsText}
           fileSearch={fileSearch}
+          mentionProjectId={envProjectId ?? coordinatorProjectId}
+          mentionExcludeEnvironmentId={data.environmentId}
           fileMenuOpen={fileMenuOpen}
           onFileMenuOpenChange={setFileMenuOpen}
           canSearchFiles={canSearchFiles}

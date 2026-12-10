@@ -85,6 +85,8 @@ const MAX_HELLO_BYTES = 64 * 1024;
 
 export type HelloOptions = {
   timeoutMs: number;
+  /** Cancel the check with the caller's reason, independently of its timeout. */
+  signal?: AbortSignal;
   /** Message used when the route is a network path the user can check. */
   unreachableMessage?: string;
   fetchImpl?: typeof fetch;
@@ -100,16 +102,16 @@ export async function checkBackendRoute(
   options: HelloOptions,
 ): Promise<HelloOutcome> {
   const fetchImpl = options.fetchImpl ?? fetch;
+  options.signal?.throwIfAborted();
   const controller = new AbortController();
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, controller.signal])
+    : controller.signal;
   const timeout = setTimeout(() => controller.abort(), options.timeoutMs);
   const started = performance.now();
   try {
-    const hello = await requestJson(
-      fetchImpl,
-      new URL(BACKEND_HELLO_PATH, baseUrl),
-      token,
-      controller.signal,
-    );
+    const hello = await requestJson(fetchImpl, new URL(BACKEND_HELLO_PATH, baseUrl), token, signal);
+    options.signal?.throwIfAborted();
     if (hello.status === 401)
       throw connectionCheckError("authentication-required", "The gateway token was rejected.");
     if (hello.status !== 200) {
@@ -139,6 +141,7 @@ export async function checkBackendRoute(
     }
     return { kind: "hello", hello: parsed, latencyMs: performance.now() - started };
   } catch (error) {
+    options.signal?.throwIfAborted();
     if (controller.signal.aborted) {
       const seconds = options.timeoutMs / 1_000;
       throw connectionCheckError(

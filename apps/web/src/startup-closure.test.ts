@@ -50,6 +50,8 @@ const ON_DEMAND_MODULES = [
   "components/sidebar/ProjectSearchBar.tsx",
   "components/terminal/PersistentTerminal.tsx",
   "hooks/useVirtuosoScrollState.ts",
+  "lib/agent-handoff.ts",
+  "../../../packages/protocol/src/agent-handoff.ts",
   "lib/chat/native-message-adapters.ts",
   "lib/terminal-xterm.ts",
   // Shell code imports stores and hooks by path: each barrel holds feature

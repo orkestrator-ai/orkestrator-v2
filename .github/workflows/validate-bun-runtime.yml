@@ -27,6 +27,7 @@ on:
       - "apps/desktop/scripts/**"
       - "bridges/*/scripts/**"
       - "scripts/download-bun.sh"
+      - "scripts/ci-required-jobs.ts"
       - "scripts/install-packaged-app-linux.ts"
       - "scripts/verify-packaged-backend.ts"
   pull_request:
@@ -48,6 +49,7 @@ on:
       - "apps/desktop/scripts/**"
       - "bridges/*/scripts/**"
       - "scripts/download-bun.sh"
+      - "scripts/ci-required-jobs.ts"
       - "scripts/install-packaged-app-linux.ts"
       - "scripts/verify-packaged-backend.ts"
   workflow_dispatch:
@@ -64,6 +66,11 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    # A macOS leg GitHub never finds a runner for (hosted macOS capacity) ends
+    # cancelled; this keeps it from failing the run by itself. It hides
+    # nothing: the `result` job below reads every leg's real conclusion and
+    # fails on any macOS failure, excusing only a leg no runner started.
+    continue-on-error: ${{ startsWith(matrix.runner, 'macos-') }}
     permissions:
       contents: read
     strategy:
@@ -200,3 +207,31 @@ jobs:
       # versions, bridge health, code-mode host and Chromium.
       - name: Smoke-test the final image
         run: bash docker/tests/final-image-smoke.sh orkestrator-v2:ci-smoke-${{ matrix.name }}
+
+  # The run's verdict. Every leg above must pass, except a macOS leg GitHub
+  # never assigned a runner: that is reported as a warning naming the leg,
+  # because the nightly run has no other reader. Any failure, and any other
+  # cancelled leg, fails the run (scripts/ci-required-jobs.ts).
+  result:
+    name: Validate Bun runtime result
+    needs:
+      - bundled-bun
+      - container
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up mise toolchain
+        uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
+        with:
+          cache: "false"
+      - name: Require every leg to pass, reporting macOS legs no runner started
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bun scripts/ci-required-jobs.ts --macos-job 'bundled-bun=Bundled Bun'

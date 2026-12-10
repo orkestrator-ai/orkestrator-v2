@@ -533,8 +533,12 @@ sensitive ones):
 paired Claude AppArmor qualification. The `Unit and integration tests` job needs
 every other CI job and passes only when each passed or was skipped by its path
 flag (below), so it stays the run's single status; it has no path condition of
-its own. `tests/unit/ci-workflows.test.ts` checks that the shards cover every
-group once and that the gate reports on every pull request.
+its own. The one exception is a macOS leg GitHub never assigned a runner (no
+hosted macOS capacity): `scripts/ci-required-jobs.ts` reads each leg's real
+conclusion from the run's job list and reports such a leg as a warning naming
+it. Any failure, a macOS one included, and any other cancelled or abandoned
+job still fail the gate. `tests/unit/ci-workflows.test.ts` checks that the
+shards cover every group once and that the gate reports on every pull request.
 
 GitHub Actions runs on the organisation's Free plan: at most 20 jobs at once,
 5 of them on macOS. When every merge kept its own full run and the packaged
@@ -566,7 +570,8 @@ queued for over an hour (2026-11-10: 218 queued, 14 running). So:
 - `validate-bun-runtime.yml` (packaged desktop app and container image, on
   four platforms including two macOS runners) runs on pull requests and merges
   only when Bun, dependencies, Docker or packaging inputs change, and nightly
-  on `main` for everything else.
+  on `main` for everything else. Its result job applies the same rule as CI's
+  gate: a macOS leg no runner started is reported, not failed.
 - `electron-qualification.yml` runs the whole `mise run test:agent:electron`
   suite under `xvfb-run` on one Linux runner weekly and on demand, not on
   every change ([agent-testing.md](agent-testing.md#electron-specs-and-their-display)).

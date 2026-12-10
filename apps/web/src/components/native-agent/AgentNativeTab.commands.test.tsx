@@ -505,8 +505,8 @@ describe("AgentNativeTab commands", () => {
     // above the files' retry row.
     await screen.findByRole("button", { name: "Retry" });
     const option = screen.getByRole("option", { name: "Environment checkout-fix" });
-    expect(screen.queryByRole("option", { name: /checkout-elsewhere/ })).toBeNull();
-    expect(screen.queryByRole("option", { name: /Native agent test/ })).toBeNull();
+    expect(screen.queryByRole("option", { name: /checkout-elsewhere/ }) === null).toBe(true);
+    expect(screen.queryByRole("option", { name: /Native agent test/ }) === null).toBe(true);
     fireEvent.mouseDown(option, { button: 0 });
     await waitFor(() => expect(draftFor(tabId)?.text).toBe("ask @checkout-fix "));
     expect(draftFor(tabId)?.mentions[0]?.environment).toEqual({

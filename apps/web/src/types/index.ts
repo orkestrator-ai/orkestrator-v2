@@ -207,14 +207,38 @@ export * from "./paneLayout.js";
 
 // File mention types for @ references in compose bar
 
+/**
+ * An environment of the current project named through `@`. A mention carrying
+ * one is sent to the agent as an environment reference (its name and id), not
+ * as a file link; see `serializeMentionsForLLM`.
+ */
+export interface EnvironmentMentionTarget {
+  /** Environment id, the identifier Orkestrator tools take. */
+  id: string;
+  /** The environment's name as the sidebar shows it. */
+  name: string;
+  /** Its Git branch, when known. */
+  branch?: string;
+  /** Owning node and its display name for a target on another machine. */
+  nodeId?: string;
+  nodeName?: string;
+}
+
 /** A file mention inserted via @ reference */
 export interface FileMention {
   /** Unique ID for React keys */
   id: string;
-  /** Display name (e.g., "NativeComposeBar.tsx") */
+  /** Display name (e.g., "NativeComposeBar.tsx"); an environment's name for one. */
   filename: string;
-  /** Full relative path (e.g., "src/components/chat/NativeComposeBar.tsx") */
+  /**
+   * Full relative path (e.g., "src/components/chat/NativeComposeBar.tsx").
+   * Empty for an environment mention.
+   */
   relativePath: string;
+  /** UTF-16 offset of the selected token in the draft. Older drafts lack this. */
+  start?: number;
+  /** Set when the mention names an environment rather than a file. */
+  environment?: EnvironmentMentionTarget;
 }
 
 /** A file candidate for the @ mention dropdown */
@@ -227,4 +251,6 @@ export interface FileCandidate {
   extension?: string;
   /** Whether this is a directory */
   isDirectory?: boolean;
+  /** Set when the row is an environment of the current project, not a file. */
+  environment?: EnvironmentMentionTarget;
 }

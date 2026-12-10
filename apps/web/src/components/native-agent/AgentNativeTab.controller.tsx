@@ -2510,7 +2510,11 @@ export function SharedNativeAgentController({
         setIsSubmitting(true);
         try {
           const result = await runGoalCommand(
-            serializeForLLM(commandSubmission.arguments, draft.mentions),
+            serializeForLLM(
+              commandSubmission.arguments,
+              draft.mentions,
+              text.length - commandSubmission.arguments.length,
+            ),
           );
           clearSent();
           toast.success(result.message);
@@ -2529,12 +2533,12 @@ export function SharedNativeAgentController({
       const basePrompt = rawCommand
         ? commandToken
           ? text.slice(0, commandToken.argumentsStart) +
-            serializeForLLM(text.slice(commandToken.argumentsStart), draft.mentions)
+            serializeForLLM(commandToken.arguments, draft.mentions, commandToken.argumentsStart)
           : text
         : preparedPrompt
           ? text.trim()
           : buildInitialPromptWithAttachmentReferences(
-              serializeForLLM(text.trim(), draft.mentions),
+              serializeForLLM(text, draft.mentions).trim(),
               submittedAttachments.map(({ name, path }) => ({ name, path })),
             );
       if (
@@ -2598,7 +2602,11 @@ export function SharedNativeAgentController({
           const outcome = await performAction({
             kind: "steer",
             text: buildInitialPromptWithAttachmentReferences(
-              sessionAction.text,
+              serializeForLLM(
+                sessionAction.text,
+                draft.mentions,
+                text.trimEnd().length - sessionAction.text.length,
+              ),
               submittedAttachments.map(({ name, path }) => ({ name, path })),
             ),
             ...(expectedRunId ? { expectedRunId } : {}),
@@ -4980,6 +4988,9 @@ export function SharedNativeAgentController({
           refreshCommands={refreshCommands}
           onSendAsText={sendDraftAsText}
           fileSearch={fileSearch}
+          mentionProjectId={envProjectId ?? coordinatorProjectId}
+          mentionRemoteEnvironments={Boolean(coordinatorProjectId)}
+          mentionExcludeEnvironmentId={data.environmentId}
           fileMenuOpen={fileMenuOpen}
           onFileMenuOpenChange={setFileMenuOpen}
           canSearchFiles={canSearchFiles}

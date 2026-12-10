@@ -121,6 +121,30 @@ describe("composer follow-up", () => {
     expect(draft()?.requestId).toBeUndefined();
   });
 
+  test("joining shifts only the follow-up's selected mentions", () => {
+    const prior = { id: "prior", filename: "api", relativePath: "src/api", start: 4 };
+    const next = {
+      id: "next",
+      filename: "api",
+      relativePath: "",
+      start: 4,
+      environment: { name: "api", id: "env" },
+    };
+    store()
+      .getState()
+      .updateDraft(KEY, { text: "See @api  ", mentions: [prior] });
+    store().getState().hideSentDraft(KEY);
+    store()
+      .getState()
+      .editComposerDraft(KEY, { text: "Ask @api", mentions: [next] });
+    store().getState().uncoverSentDraft(KEY);
+    store().getState().joinFollowUp(KEY);
+    expect(draft()).toMatchObject({
+      text: "See @api\n\nAsk @api",
+      mentions: [prior, { ...next, start: 14 }],
+    });
+  });
+
   test("the follow-up persists with the draft; whether it is hidden does not", () => {
     sendFirst();
     store().getState().editComposerDraft(KEY, { text: "Next one" });

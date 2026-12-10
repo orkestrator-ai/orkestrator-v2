@@ -32,6 +32,7 @@ import {
   type NativeComposeQueueState,
 } from "@/components/chat/NativeComposeBar";
 import { Button } from "@/components/ui/button";
+import { useEnvironmentMentionSearch } from "@/hooks/useEnvironmentMentionSearch";
 import { createFileMention, useFileMentions } from "@/hooks/useFileMentions";
 import type { useFileSearch } from "@/hooks/useFileSearch";
 import { hasStandaloneAnnotations } from "@/lib/chat/design-opening-context";
@@ -111,6 +112,14 @@ export interface AgentNativeComposerProps {
   onSendAsText: () => void;
   /** The workspace file index, shared with the queue editor's picker. */
   fileSearch: ReturnType<typeof useFileSearch>;
+  /**
+   * The project whose other environments `@` offers next to files: the
+   * environment's project, or a coordinator's. None offers files only.
+   */
+  mentionProjectId?: string | undefined;
+  mentionRemoteEnvironments?: boolean;
+  /** This tab's own environment, left out of the `@` menu. */
+  mentionExcludeEnvironmentId?: string | undefined;
   fileMenuOpen: boolean;
   onFileMenuOpenChange: (open: boolean) => void;
   canSearchFiles: boolean;
@@ -154,6 +163,9 @@ export function AgentNativeComposer({
   refreshCommands,
   onSendAsText,
   fileSearch,
+  mentionProjectId,
+  mentionRemoteEnvironments = false,
+  mentionExcludeEnvironmentId,
   fileMenuOpen,
   onFileMenuOpenChange,
   canSearchFiles,
@@ -187,8 +199,13 @@ export function AgentNativeComposer({
   );
 
   // `setOpen` runs on every caret move; only a change is the controller's.
+  const searchMentions = useEnvironmentMentionSearch(fileSearch.searchFiles, {
+    projectId: mentionProjectId,
+    includeRemote: mentionRemoteEnvironments,
+    excludeEnvironmentId: mentionExcludeEnvironmentId,
+  });
   const mentionMenu = useFileMentions({
-    searchFiles: fileSearch.searchFiles,
+    searchFiles: searchMentions,
     openState: {
       open: fileMenuOpen,
       setOpen: (open) => {

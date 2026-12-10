@@ -955,8 +955,10 @@ places the user acts:
   about this project. …") rather than the main's "What would you like to get
   done? …", and no starter prompts.
 - **`@` and `!`.** Every coordinator composer's placeholder ends with "Type
-  @ to mention a file, or start with ! to run a command yourself.", so the
-  guidance shows in the empty box and is out of the way once the user types.
+  @ to mention a file or environment, or start with ! to run a command
+  yourself.", so the guidance shows in the empty box and is out of the way
+  once the user types. The `@` menu lists the project's environments above
+  its files (see [Environment mentions](#environment-mentions)).
   The main composer has no hint line under it and the panel has no footer:
   where changes run is the toolbar badge's job. A first message cannot be a
   command (see [User `!` commands](#user--commands)); the rule is shown
@@ -1706,6 +1708,33 @@ Pi, Cursor, and Grok all have both. Cursor and Grok consume per-tab
 fallback. Deriving delegation from the outbound half alone is what would
 let the coordinator prompt promise workers whose mailbox cannot receive the
 answer.
+
+## Environment mentions
+
+Typing `@` in a coordinator or agent composer, including Claude Tmux chat,
+lists the current project's environments above its files and folders. The menu
+excludes the tab's own environment and environments being deleted. It ranks an
+exact name ahead of a name prefix, a name substring and a branch match, with a
+limit of eight environments. A coordinator on the command node can also select
+workers on reachable attached nodes whose repository matches the coordinator's
+project. Their menu rows show the owning machine. A composer without a project
+offers files only.
+
+A selected environment shows as `@name` in the draft. Native composers use an
+environment chip. Sending expands each selected occurrence, including those in
+`/steer` arguments, without rewriting typed text that happens to match it.
+Native file mentions become Markdown links. Claude Tmux file mentions resolve
+to workspace paths.
+
+```text
+@checkout-fix (Orkestrator environment in this project; environment id: <id>; branch: <branch>)
+```
+
+A reference to a worker on another machine also includes its node ID, which the
+Control MCP uses to route actions to the owner. The menu reads the node's
+environment store and existing federation summaries
+(`useEnvironmentMentionSearch`, `lib/chat/environment-mentions.ts`). Native
+serialization uses `serializeMentionsForLLM`.
 
 ## Attachments
 

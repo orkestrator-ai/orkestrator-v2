@@ -1,0 +1,62 @@
+import { useMemo } from "react";
+import { useShallow } from "zustand/react/shallow";
+import {
+  mentionableEnvironments,
+  remoteEnvironmentMentions,
+  withEnvironmentMentions,
+  type EnvironmentMentionScope,
+} from "@/lib/chat/environment-mentions";
+import { useEnvironmentStore } from "@/stores/environmentStore";
+import { repositoryHint, type NodeSummary } from "@orkestrator/protocol/node-summaries";
+import { usePortalState } from "@/components/federation/FederationProvider";
+import { useNodeScope } from "@/lib/node-scope/providers";
+import { useProjectStore } from "@/stores/projectStore";
+import type { FileCandidate } from "@/types";
+
+const NO_REMOTE_NODES: readonly NodeSummary[] = [];
+
+/**
+ * The `@` menu's search: the project's environments (other than this tab's
+ * own) ahead of the workspace files. Stable while neither the files' search
+ * nor the mentionable environments change, so the menu does not recompute on
+ * an unrelated environment update.
+ */
+export function useEnvironmentMentionSearch(
+  searchFiles: (query: string, limit?: number) => FileCandidate[],
+  scope: EnvironmentMentionScope,
+): (query: string, limit?: number) => FileCandidate[] {
+  const { projectId, excludeEnvironmentId, includeRemote } = scope;
+  const { nodeId, role } = useNodeScope();
+  const repository = useProjectStore((state) =>
+    includeRemote && role === "command"
+      ? repositoryHint(state.projects.find((project) => project.id === projectId)?.gitUrl)
+      : undefined,
+  );
+  const nodes = usePortalState((state) => (repository ? state.nodes : NO_REMOTE_NODES));
+  const remoteTargets = useMemo(
+    () => remoteEnvironmentMentions(nodes, nodeId, repository),
+    [nodes, nodeId, repository],
+  );
+  const targets = useEnvironmentStore(
+    useShallow((state) =>
+      // Flattened so `useShallow` compares strings, not fresh objects.
+      mentionableEnvironments(
+        state.environments,
+        { projectId, excludeEnvironmentId },
+        state.deletingEnvironments,
+      ).flatMap((target) => [target.id, target.name, target.branch ?? ""]),
+    ),
+  );
+  return useMemo(() => {
+    const unpacked = [];
+    for (let index = 0; index + 2 < targets.length; index += 3) {
+      const branch = targets[index + 2]!;
+      unpacked.push({
+        id: targets[index]!,
+        name: targets[index + 1]!,
+        ...(branch ? { branch } : {}),
+      });
+    }
+    return withEnvironmentMentions(searchFiles, [...unpacked, ...remoteTargets]);
+  }, [searchFiles, targets, remoteTargets]);
+}

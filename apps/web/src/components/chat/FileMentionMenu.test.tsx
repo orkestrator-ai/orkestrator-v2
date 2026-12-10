@@ -180,4 +180,65 @@ describe("FileMentionMenu", () => {
       }
     }
   });
+
+  test("lists environments in their own section ahead of files and selects them", () => {
+    HTMLElement.prototype.scrollIntoView = () => {};
+    const environment: FileCandidate = {
+      filename: "checkout-fix",
+      relativePath: "",
+      environment: { id: "env-1", name: "checkout-fix", branch: "fix/checkout" },
+    };
+    const onSelect = mock(() => {});
+
+    render(
+      <FileMentionMenu
+        files={[environment, ...files]}
+        selectedIndex={1}
+        onSelect={onSelect}
+        onClose={() => {}}
+      />,
+    );
+
+    const menu = screen.getByRole("listbox", { name: "Environment, file and folder suggestions" });
+    expect(menu.textContent).toMatch(/^Environments.*checkout-fix.*Files & Folders/);
+    const options = screen.getAllByRole("option");
+    expect(options.map((option) => option.getAttribute("aria-selected"))).toEqual([
+      "false",
+      "true",
+      "false",
+    ]);
+    const environmentOption = screen.getByRole("option", { name: "Environment checkout-fix" });
+    expect(environmentOption.textContent).toContain("fix/checkout");
+    fireEvent.mouseDown(environmentOption, { button: 0 });
+    expect(onSelect).toHaveBeenCalledWith(environment);
+  });
+
+  test("keeps environments selectable while files load or fail", () => {
+    HTMLElement.prototype.scrollIntoView = () => {};
+    const environment: FileCandidate = {
+      filename: "web-app",
+      relativePath: "",
+      environment: { id: "env-2", name: "web-app" },
+    };
+    const props = { selectedIndex: 0, onSelect: () => {}, onClose: () => {} };
+    const { rerender } = render(<FileMentionMenu {...props} files={[environment]} loading />);
+    expect(screen.getByRole("option", { name: "Environment web-app" })).toBeTruthy();
+
+    rerender(<FileMentionMenu {...props} files={[environment]} />);
+    expect(screen.getByRole("option", { name: "Environment web-app" })).toBeTruthy();
+    expect(screen.getByText("No files or folders found")).toBeTruthy();
+
+    const retry = mock(() => {});
+    rerender(<FileMentionMenu {...props} files={[environment]} onRetry={retry} />);
+    const listbox = screen.getByRole("listbox", {
+      name: "Environment, file and folder suggestions",
+    });
+    expect(listbox.contains(screen.getByRole("option", { name: "Environment web-app" }))).toBe(
+      true,
+    );
+    const retryButton = screen.getByRole("button", { name: "Retry" });
+    expect(listbox.contains(retryButton)).toBe(false);
+    fireEvent.click(retryButton);
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
 });

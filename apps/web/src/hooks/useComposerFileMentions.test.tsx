@@ -7,6 +7,8 @@ import { WindowScope } from "@/lib/node-scope/window-scope";
 import { NodeScopeProvider, WindowScopeProvider } from "@/lib/node-scope/providers";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import type { ReactNode } from "react";
+import { environmentStore } from "@/stores/environmentStore";
+import type { Environment } from "@/types";
 
 const windows: WindowScope[] = [];
 afterEach(() => {
@@ -138,4 +140,91 @@ test("changing workspace and then node while requests are pending fences both ol
   });
   expect(view.result.current.flatFiles.map((file) => file.relativePath)).toEqual(["leaf.ts"]);
   expect(leafClient.calls("get_local_file_tree")).toHaveLength(1);
+});
+
+test("lists the project's other environments ahead of the workspace files", async () => {
+  const { wrapper, client, scope } = workspacePair();
+  client.respond("get_local_file_tree", snapshot("checkout.ts"));
+  const environments = [
+    { id: "env-own", projectId: "project-1", name: "checkout-own", branch: "own", order: 0 },
+    { id: "env-other", projectId: "project-1", name: "checkout-fix", branch: "fix", order: 1 },
+    { id: "env-elsewhere", projectId: "project-2", name: "checkout-x", branch: "x", order: 2 },
+  ] as unknown as Environment[];
+  act(() => scope.store(environmentStore).getState().setEnvironments(environments));
+
+  const view = renderHook(
+    () =>
+      useComposerFileMentions(undefined, "/checkout", {
+        projectId: "project-1",
+        excludeEnvironmentId: "env-own",
+      }),
+    { wrapper },
+  );
+  act(() => view.result.current.handleCursorChange(9, "@checkout"));
+  await waitFor(() =>
+    expect(view.result.current.filteredFiles.map((file) => file.filename)).toEqual([
+      "checkout-fix",
+      "checkout.ts",
+    ]),
+  );
+  const [environmentRow] = view.result.current.filteredFiles;
+  const mention = view.result.current.createMention(environmentRow!);
+  expect(mention.environment).toEqual({ id: "env-other", name: "checkout-fix", branch: "fix" });
+  expect(view.result.current.serializeForLLM("Ask @checkout-fix", [mention])).toBe(
+    "Ask @checkout-fix (Orkestrator environment in this project; environment id: env-other; " +
+      "branch: fix)",
+  );
+});
+
+test("keyboard selection works while files load and skips a sibling once deletion starts", async () => {
+  const { wrapper, client, scope } = workspacePair();
+  const load = Promise.withResolvers<ReturnType<typeof snapshot>>();
+  client.respond("get_local_file_tree", () => load.promise);
+  const environments = scope.store(environmentStore);
+  environments
+    .getState()
+    .setEnvironments([
+      { id: "worker", projectId: "p", name: "Worker", order: 0 } as Environment,
+      { id: "deleting", projectId: "p", name: "Deleting", order: 1 } as Environment,
+    ]);
+  const view = renderHook(
+    () => useComposerFileMentions(undefined, "/checkout", { projectId: "p" }),
+    { wrapper },
+  );
+  const selected: string[] = [];
+  const key = (value: string) =>
+    act(() => {
+      const event = {
+        key: value,
+        preventDefault() {},
+        stopPropagation() {},
+      } as React.KeyboardEvent;
+      expect(view.result.current.handleKeyDown(event, (file) => selected.push(file.filename))).toBe(
+        true,
+      );
+    });
+  const open = () => act(() => view.result.current.handleCursorChange(1, "@"));
+  open();
+  expect(view.result.current.fileSearch.isLoading).toBe(true);
+  expect(view.result.current.filteredFiles.map((row) => row.filename)).toEqual([
+    "Worker",
+    "Deleting",
+  ]);
+  act(() => environments.getState().setDeleting("deleting", true));
+  expect(view.result.current.filteredFiles.map((row) => row.filename)).toEqual(["Worker"]);
+  expect(
+    environments.getState().getEnvironmentById("deleting")?.deletionRequestedAt,
+  ).toBeUndefined();
+  key(" ");
+  expect(selected).toEqual(["Worker"]);
+
+  open();
+  await act(async () => load.resolve(snapshot("file.ts")));
+  expect(view.result.current.filteredFiles.map((row) => row.filename)).toEqual([
+    "Worker",
+    "file.ts",
+  ]);
+  key("ArrowDown");
+  key("Enter");
+  expect(selected).toEqual(["Worker", "file.ts"]);
 });

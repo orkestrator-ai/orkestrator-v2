@@ -12,6 +12,14 @@ import {
 import { isFocusHeldElsewhere } from "@/lib/background-focus";
 import { cn } from "@/lib/utils";
 import type { FileMention } from "@/types";
+import { createUuid } from "@/lib/uuid";
+import { isEnvironmentMention } from "@/lib/chat/environment-mentions";
+import {
+  fileMentionToken,
+  findMentionTokenRange,
+  mentionsAfterEdit,
+  mentionOccurrences,
+} from "@/lib/chat/mention-occurrences";
 
 /**
  * Popup-completion semantics for an input that owns a listbox (the `/` menu).
@@ -68,12 +76,21 @@ function isBlockElement(el: HTMLElement): boolean {
 }
 
 export function extractText(element: HTMLElement): string {
+  return readEditorText(element);
+}
+
+function readEditorText(
+  element: HTMLElement,
+  onMention?: (node: HTMLElement, start: number) => void,
+  offset = 0,
+): string {
   let text = "";
   for (const node of element.childNodes) {
     if (node.nodeType === Node.TEXT_NODE) {
       text += node.textContent || "";
     } else if (node instanceof HTMLElement) {
       if (node.dataset.mention === "true") {
+        onMention?.(node, offset + text.length);
         text += node.textContent || "";
       } else if (node.tagName === "BR") {
         text += "\n";
@@ -83,9 +100,9 @@ export function extractText(element: HTMLElement): string {
         if (text.length > 0 && !text.endsWith("\n")) {
           text += "\n";
         }
-        text += extractText(node);
+        text += readEditorText(node, onMention, offset + text.length);
       } else {
-        text += extractText(node);
+        text += readEditorText(node, onMention, offset + text.length);
       }
     }
   }
@@ -292,37 +309,44 @@ function setCursorOffset(element: HTMLElement, offset: number): void {
   selection.addRange(range);
 }
 
-function renderMentionHtml(pattern: string, mention: FileMention): string {
-  return `<span class="text-blue-500 font-medium" data-mention="true" data-id="${escapeAttr(mention.id)}" data-filename="${escapeAttr(mention.filename)}" data-path="${escapeAttr(mention.relativePath)}" contenteditable="false">${escapeHtml(pattern)}</span>`;
+function readEditorDraft(input: HTMLElement, mentions: readonly FileMention[]) {
+  if (mentions.length === 0) return { text: extractText(input), mentions: [] };
+  const byId = new Map(mentions.map((mention) => [mention.id, mention]));
+  const seen = new Set<string>();
+  const selected: FileMention[] = [];
+  const text = readEditorText(input, (chip, start) => {
+    const mention = byId.get(chip.dataset.id ?? "");
+    if (!mention || chip.textContent !== fileMentionToken(mention)) return;
+    // A restored draft can have repeated chips with the same legacy id.
+    const id = seen.has(mention.id) ? createUuid() : mention.id;
+    if (id !== mention.id) chip.dataset.id = id;
+    selected.push({ ...mention, id, start });
+    seen.add(mention.id);
+  });
+  return { text, mentions: selected };
+}
+
+function renderMentionHtml(mention: FileMention): string {
+  const pattern = escapeHtml(fileMentionToken(mention));
+  if (isEnvironmentMention(mention)) {
+    const { id, nodeName } = mention.environment;
+    const label = nodeName
+      ? `Environment ${mention.filename} on ${nodeName}`
+      : `Environment ${mention.filename}`;
+    return `<span class="text-emerald-500 font-medium" data-mention="true" data-mention-kind="environment" data-id="${escapeAttr(mention.id)}" data-filename="${escapeAttr(mention.filename)}" data-environment-id="${escapeAttr(id)}" title="${escapeAttr(label)}" contenteditable="false">${pattern}</span>`;
+  }
+  return `<span class="text-blue-500 font-medium" data-mention="true" data-id="${escapeAttr(mention.id)}" data-filename="${escapeAttr(mention.filename)}" data-path="${escapeAttr(mention.relativePath)}" contenteditable="false">${pattern}</span>`;
 }
 
 function renderContent(text: string, mentions: FileMention[]): string {
-  if (mentions.length === 0) {
-    return escapeHtml(text).replace(/\n/g, "<br>");
-  }
-
-  const mentionMap = new Map<string, FileMention>();
-  for (const mention of mentions) {
-    mentionMap.set(`@${mention.filename}`, mention);
-  }
-
-  const sortedPatterns = Array.from(mentionMap.keys()).sort((a, b) => b.length - a.length);
-  const matcher = new RegExp(sortedPatterns.map(escapeRegExp).join("|"), "g");
+  const plainText = (value: string) => escapeHtml(value).replace(/\n/g, "<br>");
   let result = "";
-  let previousEnd = 0;
-
-  for (const match of text.matchAll(matcher)) {
-    const matchStart = match.index;
-    const pattern = match[0];
-    const mention = mentionMap.get(pattern)!;
-
-    result += escapeHtml(text.slice(previousEnd, matchStart));
-    result += renderMentionHtml(pattern, mention);
-    previousEnd = matchStart + pattern.length;
+  let end = 0;
+  for (const span of mentionOccurrences(text, mentions, fileMentionToken)) {
+    result += plainText(text.slice(end, span.start)) + renderMentionHtml(span.mention);
+    end = span.end;
   }
-
-  result += escapeHtml(text.slice(previousEnd));
-  return result.replace(/\n/g, "<br>");
+  return result + plainText(text.slice(end));
 }
 
 function escapeHtml(text: string): string {
@@ -333,30 +357,6 @@ function escapeAttr(text: string): string {
   return escapeHtml(text).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function findMentionTokenRange(
-  text: string,
-  cursorPosition: number,
-): { start: number; end: number } | null {
-  const cursor = Math.max(0, Math.min(cursorPosition, text.length));
-  if (cursor === 0) return null;
-
-  const atStart = text.lastIndexOf("@", cursor - 1);
-  if (atStart === -1) return null;
-
-  const tokenBeforeCursor = text.slice(atStart + 1, cursor);
-  if (/\s|@/.test(tokenBeforeCursor)) return null;
-
-  const tokenAfterCursor = text.slice(cursor).match(/^[^\s@]*/)?.[0] ?? "";
-  return {
-    start: atStart,
-    end: cursor + tokenAfterCursor.length,
-  };
-}
-
 function areMentionsEqual(a: FileMention[], b: FileMention[]): boolean {
   if (a.length !== b.length) return false;
   return a.every((mention, index) => {
@@ -364,7 +364,11 @@ function areMentionsEqual(a: FileMention[], b: FileMention[]): boolean {
     return (
       mention.id === other?.id &&
       mention.filename === other.filename &&
-      mention.relativePath === other.relativePath
+      mention.relativePath === other.relativePath &&
+      mention.start === other.start &&
+      mention.environment?.id === other.environment?.id &&
+      mention.environment?.nodeId === other.environment?.nodeId &&
+      mention.environment?.nodeName === other.environment?.nodeName
     );
   });
 }
@@ -445,7 +449,10 @@ export const MentionableInput = forwardRef<MentionableInputRef, MentionableInput
           inputRef.current.contains(activeSelection.getRangeAt(0).startContainer)
             ? getCursorOffset(inputRef.current)
             : lastCursorPositionRef.current;
-        const currentText = extractText(inputRef.current);
+        const { text: currentText, mentions: currentMentions } = readEditorDraft(
+          inputRef.current,
+          mentions,
+        );
         const tokenRange = findMentionTokenRange(currentText, cursorPos);
 
         if (tokenRange) {
@@ -455,7 +462,15 @@ export const MentionableInput = forwardRef<MentionableInputRef, MentionableInput
             currentText.slice(0, tokenRange.start) +
             `@${mention.filename}${separator}` +
             trailingText;
-          const newMentions = [...mentions, mention];
+          const newMentions = [
+            ...mentionsAfterEdit(
+              currentMentions,
+              tokenRange.start,
+              tokenRange.end,
+              1 + mention.filename.length + separator.length,
+            ),
+            { ...mention, start: tokenRange.start },
+          ];
 
           // Place the caret immediately after the inserted "@filename" plus any
           // separator we added. When `separator` is "" we reused the existing
@@ -480,14 +495,20 @@ export const MentionableInput = forwardRef<MentionableInputRef, MentionableInput
           inputRef.current.contains(activeSelection.getRangeAt(0).startContainer)
             ? getCursorOffset(inputRef.current)
             : lastCursorPositionRef.current;
-        const currentText = extractText(inputRef.current);
+        const { text: currentText, mentions: currentMentions } = readEditorDraft(
+          inputRef.current,
+          mentions,
+        );
         const leadingText = currentText.slice(0, cursorPos);
         const trailingText = currentText.slice(cursorPos);
         const leadingSeparator = leadingText.length > 0 && !/\s$/.test(leadingText) ? " " : "";
         const trailingSeparator = trailingText.length > 0 && /^\s/.test(trailingText) ? "" : " ";
         const insertedText = `${leadingSeparator}@${mention.filename}${trailingSeparator}`;
         const newText = leadingText + insertedText + trailingText;
-        const newMentions = [...mentions, mention];
+        const newMentions = [
+          ...mentionsAfterEdit(currentMentions, cursorPos, cursorPos, insertedText.length),
+          { ...mention, start: cursorPos + leadingSeparator.length },
+        ];
 
         pendingCursorRef.current = cursorPos + insertedText.length;
         lastCursorPositionRef.current = pendingCursorRef.current;
@@ -594,9 +615,9 @@ export const MentionableInput = forwardRef<MentionableInputRef, MentionableInput
         ) {
           inputRef.current.replaceChildren();
         }
-        const newText = extractText(inputRef.current);
-        const remainingMentions = mentions.filter((mention) =>
-          newText.includes(`@${mention.filename}`),
+        const { text: newText, mentions: remainingMentions } = readEditorDraft(
+          inputRef.current,
+          mentions,
         );
 
         lastValueRef.current = newText;

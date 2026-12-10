@@ -8,6 +8,7 @@ import {
   textOffsetAt,
   type MentionableInputRef,
 } from "./MentionableInput";
+import { serializeMentionsForLLM } from "@/hooks/useFileMentions";
 import type { FileMention } from "@/types";
 
 describe("MentionableInput", () => {
@@ -147,6 +148,30 @@ describe("MentionableInput", () => {
     expect(input.parentElement?.querySelector("[data-native-compose-placeholder]") === null).toBe(
       true,
     );
+  });
+
+  test("renders an environment mention as its own chip", () => {
+    const { container } = render(
+      <MentionableInput
+        value="Ask @web-app"
+        mentions={[
+          {
+            id: "mention-env",
+            filename: "web-app",
+            relativePath: "",
+            environment: { id: "env-1", name: "web-app" },
+          },
+        ]}
+        onChange={() => {}}
+      />,
+    );
+
+    const chip = container.querySelector("[data-mention='true']") as HTMLElement;
+    expect(chip.textContent).toBe("@web-app");
+    expect(chip.dataset.mentionKind).toBe("environment");
+    expect(chip.dataset.environmentId).toBe("env-1");
+    expect(chip.hasAttribute("data-path")).toBe(false);
+    expect(chip.title).toBe("Environment web-app");
   });
 
   test("syncs external value and mention metadata changes into the editor", () => {
@@ -292,9 +317,9 @@ describe("MentionableInput", () => {
       <MentionableInput
         value="@utils.tsx and @utils.ts then @utils.ts"
         mentions={[
-          { id: "old-short", filename: "utils.ts", relativePath: "old/utils.ts" },
-          { id: "long", filename: "utils.tsx", relativePath: "src/utils.tsx" },
-          { id: "new-short", filename: "utils.ts", relativePath: "src/utils.ts" },
+          { id: "old-short", filename: "utils.ts", relativePath: "old/utils.ts", start: 15 },
+          { id: "long", filename: "utils.tsx", relativePath: "src/utils.tsx", start: 0 },
+          { id: "new-short", filename: "utils.ts", relativePath: "src/utils.ts", start: 30 },
         ]}
         onChange={() => {}}
       />,
@@ -307,7 +332,7 @@ describe("MentionableInput", () => {
     expect(input.textContent).toBe("@utils.tsx and @utils.ts then @utils.ts");
     expect(renderedMentions.map((mention) => mention.dataset.id)).toEqual([
       "long",
-      "new-short",
+      "old-short",
       "new-short",
     ]);
     expect(
@@ -851,7 +876,7 @@ describe("MentionableInput", () => {
     });
 
     expect(onChange).toHaveBeenCalledWith("Review @utils.ts ", [
-      { id: "mention-1", filename: "utils.ts", relativePath: "src/utils.ts" },
+      { id: "mention-1", filename: "utils.ts", relativePath: "src/utils.ts", start: 7 },
     ]);
   });
 
@@ -974,7 +999,7 @@ describe("MentionableInput", () => {
     });
 
     expect(onChange).toHaveBeenCalledWith("Review utils @utils.ts ", [
-      { id: "mention-1", filename: "utils.ts", relativePath: "src/utils.ts" },
+      { id: "mention-1", filename: "utils.ts", relativePath: "src/utils.ts", start: 13 },
     ]);
   });
 
@@ -1178,7 +1203,7 @@ describe("MentionableInput", () => {
     });
 
     expect(onChange).toHaveBeenCalledWith("Review @utils.ts ", [
-      { id: "mention-1", filename: "utils.ts", relativePath: "src/utils.ts" },
+      { id: "mention-1", filename: "utils.ts", relativePath: "src/utils.ts", start: 7 },
     ]);
   });
 
@@ -1209,7 +1234,7 @@ describe("MentionableInput", () => {
     });
 
     expect(onChange).toHaveBeenCalledWith("Review @utils.ts please", [
-      { id: "mention-1", filename: "utils.ts", relativePath: "src/utils.ts" },
+      { id: "mention-1", filename: "utils.ts", relativePath: "src/utils.ts", start: 7 },
     ]);
   });
 
@@ -1240,7 +1265,7 @@ describe("MentionableInput", () => {
     });
 
     expect(onChange).toHaveBeenCalledWith("Review @utils.test.ts please", [
-      { id: "mention-1", filename: "utils.test.ts", relativePath: "src/utils.test.ts" },
+      { id: "mention-1", filename: "utils.test.ts", relativePath: "src/utils.test.ts", start: 7 },
     ]);
   });
 
@@ -1424,6 +1449,71 @@ describe("MentionableInput", () => {
     expect(onChange).toHaveBeenCalledWith("Check utils.ts", []);
   });
 
+  test.each([false, true])(
+    "preserves same-name selections and literal text (file first: %s)",
+    (fileFirst) => {
+      const ref = createRef<MentionableInputRef>();
+      const contents = mock((_text: string, _mentions: FileMention[]) => {});
+      const ordinaryText = "ops@api.example @api-v2 @api";
+      const file = { id: "file", filename: "api", relativePath: "src/api" };
+      const firstEnvironment = {
+        id: "mention-1",
+        filename: "api",
+        relativePath: "",
+        environment: { id: "env-a", name: "api" },
+      };
+      const secondEnvironment = {
+        ...firstEnvironment,
+        id: "mention-2",
+        environment: { id: "env-b", name: "api" },
+      };
+      function Composer() {
+        const [value, setValue] = useState(ordinaryText);
+        const [mentions, setMentions] = useState<FileMention[]>([]);
+        return (
+          <MentionableInput
+            ref={ref}
+            value={value}
+            mentions={mentions}
+            onChange={(text, selected) => {
+              setValue(text);
+              setMentions(selected);
+              contents(text, selected);
+            }}
+          />
+        );
+      }
+      const { getByRole } = render(<Composer />);
+      const input = getByRole("textbox");
+      const choices = fileFirst ? [file, firstEnvironment] : [firstEnvironment, file];
+      for (const mention of [...choices, secondEnvironment]) {
+        act(() => ref.current!.insertMentionAtCursor(mention));
+      }
+      input.insertBefore(document.createTextNode("Ask "), input.firstChild);
+      fireEvent.input(input);
+
+      const chips = Array.from(input.querySelectorAll<HTMLElement>("[data-mention]"));
+      expect(chips.map((chip) => chip.dataset.id)).toEqual([
+        ...choices.map(({ id }) => id),
+        "mention-2",
+      ]);
+      const [text, mentions] = contents.mock.calls.at(-1)!;
+      const envA = "@api (Orkestrator environment in this project; environment id: env-a)";
+      const envB = "@api (Orkestrator environment in this project; environment id: env-b)";
+      const fileLink = "[@api](src/api)";
+      const sent = serializeMentionsForLLM(text, mentions).trim();
+      expect(sent).toBe(
+        `Ask ${ordinaryText} ${fileFirst ? fileLink + " " + envA : envA + " " + fileLink} ${envB}`,
+      );
+
+      chips[2]!.replaceWith(document.createTextNode("@api"));
+      fireEvent.input(input);
+      const [edited, remaining] = contents.mock.calls.at(-1)!;
+      expect(remaining.map(({ id }) => id)).toEqual(choices.map(({ id }) => id));
+      expect(serializeMentionsForLLM(edited, remaining).trim()).toBe(sent.replace(envB, "@api"));
+    },
+  );
+
   test("retains mention metadata when surrounding text changes", () => {
     const onChange = mock(() => {});
     const mention = {
@@ -1439,7 +1529,7 @@ describe("MentionableInput", () => {
     input.insertBefore(document.createTextNode("Please "), input.firstChild);
     fireEvent.input(input);
 
-    expect(onChange).toHaveBeenCalledWith("Please Check @utils.ts", [mention]);
+    expect(onChange).toHaveBeenCalledWith("Please Check @utils.ts", [{ ...mention, start: 13 }]);
   });
 });
 

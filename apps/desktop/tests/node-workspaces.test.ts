@@ -1,4 +1,4 @@
-import { expect, jest, setSystemTime, test } from "bun:test";
+import { expect, jest, mock, setSystemTime, test } from "bun:test";
 import {
   DIRECT_PROBE_TIMEOUT_MS,
   NodeWorkspaceScopes,
@@ -686,6 +686,41 @@ test("with a relay, a slow direct route falls back to the relay after the short 
     expect(opened.baseUrl).toBe("http://127.0.0.1:45001/__orkestrator/nodes/bk_c");
     expect(leaf.requests).toHaveLength(1);
     expect(elapsed).toBeLessThanOrEqual(DIRECT_PROBE_TIMEOUT_MS + 200);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test("when the relay returns null, only timed-out direct routes get the patient probe", async () => {
+  jest.useFakeTimers();
+  try {
+    const calls: string[] = [];
+    const leaf = slowLeaf(5_000);
+    const unreachable = "https://unreachable.example.ts.net";
+    const slow = "https://c.example.ts.net";
+    const requests: string[] = [];
+    const relay = mock(() => null);
+    const opening = openNodeWorkspace({
+      nodeId: "bk_c",
+      commandNodeName: "B",
+      invoke: leafWorkspace(calls, {
+        directOrigins: [unreachable, slow],
+        loopbackOrigin: "http://127.0.0.1:45002",
+      }),
+      relay,
+      fetchImpl: (async (input: URL, init?: RequestInit) => {
+        requests.push(input.origin);
+        if (input.origin === unreachable) throw new TypeError("Failed to fetch");
+        return leaf.fetchImpl(input, init);
+      }) as typeof fetch,
+    });
+    await driveFakeTime(opening);
+    const opened = await opening;
+    expect(opened.baseUrl).toBe(slow);
+    expect(opened.params.path).toBe("direct");
+    expect(relay).toHaveBeenCalledTimes(1);
+    expect(requests).toEqual([unreachable, slow, slow]);
+    expect(calls).toEqual(["open_node_workspace"]);
   } finally {
     jest.useRealTimers();
   }

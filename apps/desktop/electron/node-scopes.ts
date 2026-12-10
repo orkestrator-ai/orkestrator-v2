@@ -82,6 +82,7 @@ export async function openWorkspaceScope(input: {
   scopes: NodeWorkspaceScopes;
   closed(): boolean;
   closedMessage: string;
+  signal?: AbortSignal;
   /** A later rebind (relay to direct, reopen after a failure) was committed. */
   rebound(target: WorkspaceTarget): void;
 }): Promise<WorkspaceTarget> {
@@ -98,6 +99,7 @@ export async function openWorkspaceScope(input: {
       nodeId,
       invoke: call,
       commandNodeName: profile?.displayName ?? "command node",
+      ...(input.signal ? { signal: input.signal } : {}),
       relay: manager.getGatewayBaseUrl(source)
         ? () => {
             const baseUrl = manager.getGatewayBaseUrl(source);
@@ -348,6 +350,7 @@ export class DesktopNodeScopes {
     const lifetime = record.lifetime;
     const commandScope = `${record.scope}:command`;
     const closedMessage = "Node scope was released";
+    const probes = new AbortController();
     const closed = () => lifetime.state._tag === "Closed" || context.window.isDestroyed();
     const stillOpen = Effect.suspend(() =>
       closed() ? Effect.fail(new Error(closedMessage)) : Effect.void,
@@ -386,6 +389,10 @@ export class DesktopNodeScopes {
         lifetime,
         Effect.sync(() => scopes.release(record.scope)),
       );
+      yield* Scope.addFinalizer(
+        lifetime,
+        Effect.sync(() => probes.abort(new Error(closedMessage))),
+      );
       yield* stillOpen;
       record.target = yield* attempt(() =>
         openWorkspaceScope({
@@ -396,6 +403,7 @@ export class DesktopNodeScopes {
           scopes,
           closed,
           closedMessage,
+          signal: probes.signal,
           rebound,
         }),
       );

@@ -106,7 +106,10 @@ export async function openNodeWorkspace(options: {
   fetchImpl?: typeof fetch;
   relay?: () => { baseUrl: string; token: string } | null;
   now?: () => number;
+  signal?: AbortSignal;
 }): Promise<WorkspaceBinding> {
+  const { signal } = options;
+  signal?.throwIfAborted();
   const now = options.now ?? (() => performance.now());
   const openStarted = now();
   const opened = (await options.invoke("open_node_workspace", {
@@ -126,12 +129,17 @@ export async function openNodeWorkspace(options: {
     try {
       const checked = await checkBackendRoute(target.origin, opened.grant.token, {
         timeoutMs: patient ? PATIENT_PROBE_TIMEOUT_MS : DIRECT_PROBE_TIMEOUT_MS,
+        ...(signal ? { signal } : {}),
         ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
       });
       // The route must reach the node the grant was issued by.
       outcome = checked.hello.installationId === opened.nodeId ? "hello" : "other-node";
     } catch (error) {
-      outcome = isConnectionCheckError(error) ? error.code : "error";
+      outcome = signal?.aborted
+        ? "cancelled"
+        : isConnectionCheckError(error)
+          ? error.code
+          : "error";
     }
     log.info("workspace.route-probed", {
       nodeId: opened.nodeId,
@@ -173,14 +181,15 @@ export async function openNodeWorkspace(options: {
     return outcome === "hello";
   };
   for (const [index, origin] of opened.directOrigins.entries()) {
+    if (signal?.aborted) break;
     const target: Route = { origin, route: "direct", attempt: index + 1 };
     if (await quick(target)) return bindingFor(target);
   }
-  if (!options.relay && opened.loopbackOrigin) {
+  if (!signal?.aborted && !options.relay && opened.loopbackOrigin) {
     const target: Route = { origin: opened.loopbackOrigin, route: "loopback", attempt: 1 };
     if (await quick(target)) return bindingFor(target);
   }
-  const relay = options.relay?.();
+  const relay = signal?.aborted ? null : options.relay?.();
   if (relay)
     return {
       workspaceId: opened.workspaceId,
@@ -197,14 +206,15 @@ export async function openNodeWorkspace(options: {
     };
   // No relay to fall back on: give the routes that only ran out of time a
   // longer, bounded second chance together; the first to answer is used.
-  const patient = await firstAnswering(
-    timedOut,
-    async (target) => (await probe(target, true)) === "hello",
-  );
-  if (patient) return bindingFor(patient);
-  await options
-    .invoke("close_node_workspace", { workspaceId: opened.workspaceId })
-    .catch(() => undefined);
+  if (!signal?.aborted) {
+    const patient = await firstAnswering(
+      timedOut,
+      async (target) => (await probe(target, true)) === "hello",
+    );
+    if (patient && !signal?.aborted) return bindingFor(patient);
+  }
+  await closeWorkspace(options.invoke, opened.workspaceId);
+  signal?.throwIfAborted();
   throw new Error(`${opened.nodeName} cannot be reached from this computer right now.`);
 }
 

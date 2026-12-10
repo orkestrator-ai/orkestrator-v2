@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, setSystemTime, test } from "bun:test";
+import { afterEach, describe, expect, jest, mock, setSystemTime, test } from "bun:test";
 import {
   DesktopWindowContexts,
   type DesktopWindowConnections,
@@ -12,7 +12,9 @@ import {
   type NodeScopeWindow,
 } from "../electron/node-scopes";
 import {
+  DIRECT_PROBE_TIMEOUT_MS,
   NodeWorkspaceScopes,
+  PATIENT_PROBE_TIMEOUT_MS,
   WORKSPACE_DIRECT_RETRY_MS,
   WORKSPACE_RENEW_INTERVAL_MS,
 } from "../electron/node-workspaces";
@@ -174,10 +176,11 @@ function deferred() {
   return { promise, resolve };
 }
 
-function mockHello(nodeId: string) {
+function mockHello(nodeId: string, beforeAnswer?: (init?: RequestInit) => Promise<void>) {
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = mock(async () =>
-    Response.json({
+  globalThis.fetch = mock(async (_input: string | URL | Request, init?: RequestInit) => {
+    if (beforeAnswer) await beforeAnswer(init);
+    return Response.json({
       schemaVersion: 1,
       installationId: nodeId,
       generation: "generation-A",
@@ -191,8 +194,8 @@ function mockHello(nodeId: string) {
         colorToken: "blue",
         updatedAt: "2026-10-25T00:00:00Z",
       },
-    }),
-  ) as unknown as typeof fetch;
+    });
+  }) as unknown as typeof fetch;
   cleanups.push(() => {
     globalThis.fetch = originalFetch;
   });
@@ -415,6 +418,53 @@ describe("releasing node scopes", () => {
     expect(h.revoked).toEqual(["grant-1-A"]);
     expect(h.routes.get(record.scope)).toBe("grant-2-A");
     expect(w.context.nodes.get("A")).toBe(record);
+  });
+
+  test("release aborts the patient hello and revokes its grant before reopening", async () => {
+    jest.useFakeTimers();
+    try {
+      const h = harness();
+      const w = h.window("w1");
+      h.manager.getGatewayBaseUrl = () => "";
+      h.direct("A", "https://leaf.test");
+      const firstGrantProbes: AbortSignal[] = [];
+      mockHello("A", async (init) => {
+        if (new Headers(init?.headers).get("authorization") !== "Bearer token-1") return;
+        const signal = init?.signal;
+        if (!signal) throw new Error("Hello request is missing its abort signal");
+        firstGrantProbes.push(signal);
+        return new Promise<void>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      });
+      const released = h.nodeScopes.ensureNodeScope(w.context, "A");
+      const releaseOutcome = released.catch((error: Error) => error.message);
+      await until(() => firstGrantProbes.length === 1);
+      jest.advanceTimersByTime(DIRECT_PROBE_TIMEOUT_MS);
+      await until(() => firstGrantProbes.length === 2);
+      const patient = firstGrantProbes[1]!;
+      expect(patient.aborted).toBe(false);
+
+      h.nodeScopes.releaseNodeScope(w.context, "A");
+      const reopened = h.nodeScopes.ensureNodeScope(w.context, "A");
+      void reopened.catch(() => undefined);
+      // No further clock advance is needed, and the old grant is revoked first.
+      await until(() => h.routes.get("w1:node:A") === "grant-2-A");
+      expect(patient.aborted).toBe(true);
+      expect(await releaseOutcome).toBe("Node scope was released");
+      expect(h.revoked).toEqual(["grant-1-A"]);
+      const workspaceCalls = h.calls.filter((call) => call.command.endsWith("_node_workspace"));
+      expect(workspaceCalls.map((call) => call.command)).toEqual([
+        "open_node_workspace",
+        "close_node_workspace",
+        "open_node_workspace",
+      ]);
+      expect(workspaceCalls[1]?.scope).toBe("w1:node:A:workspace-open");
+      expect(w.context.nodes.get("A")).toBe(await reopened);
+    } finally {
+      jest.advanceTimersByTime(PATIENT_PROBE_TIMEOUT_MS);
+      jest.useRealTimers();
+    }
   });
 
   test("plan item 4002: a held scope goes when its renderer releases it; an unheld one after the desktop's suspend time", async () => {

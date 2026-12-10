@@ -552,7 +552,9 @@ completion notes, snapshots).
   (`DIRECT_PROBE_TIMEOUT_MS`). A window with no relay to fall back on probes
   the routes that only timed out once more, together, for up to 12 s
   (`PATIENT_PROBE_TIMEOUT_MS`), so a loaded leaf that answers slowly still
-  opens; a leaf that answers on none fails with node-unavailable. The renderer reaches it through
+  opens; a leaf that answers on none fails with node-unavailable. Releasing
+  a scope cancels its probes. An immediate reopen waits for the old grant's
+  revocation attempt through the command node to settle. The renderer reaches the scope through
   `window.orkestrator.node(nodeId)` and the `orkestrator:nodes:*` IPC
   (`node-ipc.ts`); node events arrive on `orkestrator:node-event` tagged with
   the node, only for names the document listens to ([Events](#events)). Main

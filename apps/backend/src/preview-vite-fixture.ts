@@ -5,8 +5,8 @@
  *
  * The fixture's own `vite.config.js` models a real application and stays as
  * it is. The checks start Vite with a generated config, in a temporary
- * directory outside the installation, that loads the fixture's config and only
- * switches its file watcher to polling. On macOS Vite's chokidar watches
+ * directory outside the installation, that loads the fixture's config, adds a
+ * readiness endpoint, and switches its file watcher to polling. On macOS Vite's chokidar watches
  * through FSEvents, and on a loaded Mac FSEvents delivers events for a fresh
  * directory late or not at all, so an edit to `src/label.js` produced no HMR
  * update and the check timed out (flake 1303, under
@@ -20,6 +20,9 @@ import { join, resolve } from "node:path";
 
 /** The watcher the checks run the fixture with: polling, independent of FSEvents. */
 export const PREVIEW_VITE_WATCH = { usePolling: true, interval: 100 } as const;
+export const PREVIEW_VITE_READY_ENV = "ORKESTRATOR_TEST_PREVIEW_READY_TOKEN";
+export const PREVIEW_VITE_READY_PATH = "/__orkestrator_preview_ready";
+export const PREVIEW_VITE_READY_HEADER = "x-orkestrator-preview-ready";
 const READY_TIMEOUT_MS = 10_000;
 const STOP_GRACE_MS = 5_000;
 /** Characters of the child's stderr kept to recognise a lost port; the rest is read and dropped. */
@@ -41,8 +44,8 @@ const PORT_IN_USE_OUTPUT = [
 /**
  * Writes a Vite config into `outDir` that loads `<viteDir>/vite.config.js`
  * (an object or a function, as Vite allows) and overrides only
- * `server.watch` with {@link PREVIEW_VITE_WATCH}. Returns its path, for
- * `vite --config`.
+ * `server.watch` with {@link PREVIEW_VITE_WATCH}. Adds a readiness endpoint
+ * when given a per-launch token. Returns the config path for `vite --config`.
  */
 export async function writePreviewViteConfig(viteDir: string, outDir: string): Promise<string> {
   const fixtureConfig = resolve(viteDir, "vite.config.js");
@@ -57,8 +60,19 @@ export async function writePreviewViteConfig(viteDir: string, outDir: string): P
       "export default async (env) => {",
       '  const base = (typeof fixture === "function" ? await fixture(env) : await fixture) ?? {};',
       "  const server = base.server ?? {};",
+      `  const readinessToken = process.env.${PREVIEW_VITE_READY_ENV};`,
       "  return {",
       "    ...base,",
+      "    ...(readinessToken && { plugins: [base.plugins ?? [], {",
+      '      name: "orkestrator-preview-readiness",',
+      "      configureServer(server) {",
+      "        server.middlewares.use((req, res, next) => {",
+      `          if (req.url !== ${JSON.stringify(PREVIEW_VITE_READY_PATH)}) return next();`,
+      `          res.writeHead(204, { ${JSON.stringify(PREVIEW_VITE_READY_HEADER)}: readinessToken });`,
+      "          res.end();",
+      "        });",
+      "      },",
+      "    }] }),",
       `    server: { ...server, watch: { ...server.watch, ...${JSON.stringify(PREVIEW_VITE_WATCH)} } },`,
       "  };",
       "};",
@@ -77,7 +91,7 @@ export type PreviewViteServer = {
 
 /**
  * Starts the installed fixture at `viteDir` on `127.0.0.1:<port>` with the
- * polling config and waits (up to 10 s) until it answers `/`.
+ * polling config and waits (up to 10 s) for its own readiness response.
  *
  * Vite runs with `--strictPort`, so a port another process took first makes
  * it exit. That rejection carries `code: "EADDRINUSE"`, which lets a caller
@@ -97,6 +111,7 @@ export async function startPreviewVite(viteDir: string, port: number): Promise<P
   };
 
   try {
+    const readinessToken = crypto.randomUUID();
     const config = await writePreviewViteConfig(viteDir, configDir);
     child = Bun.spawn(
       [
@@ -119,12 +134,13 @@ export async function startPreviewVite(viteDir: string, port: number): Promise<P
         // Chokidar applies these after reading server.watch.
         env: {
           ...process.env,
+          [PREVIEW_VITE_READY_ENV]: readinessToken,
           CHOKIDAR_USEPOLLING: String(PREVIEW_VITE_WATCH.usePolling),
           CHOKIDAR_INTERVAL: String(PREVIEW_VITE_WATCH.interval),
         },
       },
     );
-    await waitForReady(child, port, readTail(child.stderr));
+    await waitForReady(child, port, readTail(child.stderr), readinessToken);
     return { port, process: child, stop };
   } catch (error) {
     await stop().catch((cleanupError: unknown) => {
@@ -186,16 +202,23 @@ async function waitForReady(
   child: Bun.Subprocess,
   port: number,
   stderr: StderrTail,
+  readinessToken: string,
 ): Promise<void> {
   const signal = AbortSignal.timeout(READY_TIMEOUT_MS);
   while (!signal.aborted) {
     if (child.exitCode !== null || child.signalCode !== null) {
       throw await exitedBeforeReadiness(child, port, stderr);
     }
-    const response = await fetch(`http://127.0.0.1:${port}/`, { signal }).catch(() => null);
+    const response = await fetch(`http://127.0.0.1:${port}${PREVIEW_VITE_READY_PATH}`, {
+      signal,
+      redirect: "manual",
+    }).catch(() => null);
     await response?.body?.cancel();
-    if (response?.ok) return;
+    if (response?.ok && response.headers.get(PREVIEW_VITE_READY_HEADER) === readinessToken) return;
     await Bun.sleep(100);
+  }
+  if (child.exitCode !== null || child.signalCode !== null) {
+    throw await exitedBeforeReadiness(child, port, stderr);
   }
   throw new Error(`Vite fixture did not answer on port ${port} within ${READY_TIMEOUT_MS} ms`);
 }

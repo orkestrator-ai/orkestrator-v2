@@ -6,6 +6,9 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import {
+  PREVIEW_VITE_READY_ENV,
+  PREVIEW_VITE_READY_HEADER,
+  PREVIEW_VITE_READY_PATH,
   PREVIEW_VITE_WATCH,
   startPreviewVite,
   writePreviewViteConfig,
@@ -81,8 +84,11 @@ describe("startPreviewVite", () => {
     const spawn = spyOn(Bun, "spawn").mockReturnValue(child as unknown as Bun.Subprocess);
     spyOn(Bun, "sleep").mockResolvedValue(undefined);
     const fetch = spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(new Response(null, { status: 503 }))
-      .mockResolvedValueOnce(new Response(null));
+      .mockResolvedValueOnce(new Response(null))
+      .mockImplementationOnce(async () => {
+        const token = spawn.mock.calls[0]![1]?.env?.[PREVIEW_VITE_READY_ENV];
+        return new Response(null, { headers: { [PREVIEW_VITE_READY_HEADER]: token! } });
+      });
 
     const server = await startPreviewVite(fixtureDir, 4321);
     const [argv, options] = spawn.mock.calls[0]!;
@@ -103,8 +109,9 @@ describe("startPreviewVite", () => {
       expect(options?.env).toMatchObject({ CHOKIDAR_USEPOLLING: "true", CHOKIDAR_INTERVAL: "100" });
       expect(await (await load(config))(env)).toEqual({ server: { watch: PREVIEW_VITE_WATCH } });
       expect(fetch).toHaveBeenCalledTimes(2);
-      expect(fetch).toHaveBeenLastCalledWith("http://127.0.0.1:4321/", {
+      expect(fetch).toHaveBeenLastCalledWith(`http://127.0.0.1:4321${PREVIEW_VITE_READY_PATH}`, {
         signal: expect.any(AbortSignal),
+        redirect: "manual",
       });
 
       const stopped = server.stop();

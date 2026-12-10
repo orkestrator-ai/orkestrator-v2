@@ -82,13 +82,14 @@ describe("startPreviewVite", () => {
       kill: mock(),
     };
     const spawn = spyOn(Bun, "spawn").mockReturnValue(child as unknown as Bun.Subprocess);
+    const token = "222f254b-afca-4114-8ce3-16a60efa60a4";
+    spyOn(crypto, "randomUUID").mockReturnValue(token);
     spyOn(Bun, "sleep").mockResolvedValue(undefined);
     const fetch = spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(new Response(null))
-      .mockImplementationOnce(async () => {
-        const token = spawn.mock.calls[0]![1]?.env?.[PREVIEW_VITE_READY_ENV];
-        return new Response(null, { headers: { [PREVIEW_VITE_READY_HEADER]: token! } });
-      });
+      .mockResolvedValueOnce(
+        new Response(null, { headers: { [PREVIEW_VITE_READY_HEADER]: token } }),
+      );
 
     const server = await startPreviewVite(fixtureDir, 4321);
     const [argv, options] = spawn.mock.calls[0]!;
@@ -106,7 +107,11 @@ describe("startPreviewVite", () => {
         "--strictPort",
       ]);
       expect(options?.cwd).toBe(fixtureDir);
-      expect(options?.env).toMatchObject({ CHOKIDAR_USEPOLLING: "true", CHOKIDAR_INTERVAL: "100" });
+      expect(options?.env).toMatchObject({
+        CHOKIDAR_USEPOLLING: "true",
+        CHOKIDAR_INTERVAL: "100",
+        [PREVIEW_VITE_READY_ENV]: token,
+      });
       expect(await (await load(config))(env)).toEqual({ server: { watch: PREVIEW_VITE_WATCH } });
       expect(fetch).toHaveBeenCalledTimes(2);
       expect(fetch).toHaveBeenLastCalledWith(`http://127.0.0.1:4321${PREVIEW_VITE_READY_PATH}`, {

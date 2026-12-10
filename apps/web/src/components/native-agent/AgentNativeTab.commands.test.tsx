@@ -94,6 +94,7 @@ interface ProjectionOptions {
   sessionId?: string;
   messages?: NativeMessage[];
   twoModels?: boolean;
+  steer?: boolean;
 }
 let projectionOptions: ProjectionOptions = {};
 
@@ -130,7 +131,7 @@ function projectionFor(agent: AgentPlatform): NativeAgentSessionProjection<Nativ
       slashCommands: true,
       backgroundTasks: false,
       composer: { provider: true, model: true, reasoning: true, speed: true, mode: true },
-      actions: { compact: true },
+      actions: { compact: true, ...(projectionOptions.steer ? { steer: true } : {}) },
     },
     ...(commands.length > 0 ? { slashCommands: commands } : {}),
     ...(catalogue ? { slashCommandCatalogue: catalogue } : {}),
@@ -521,6 +522,42 @@ describe("AgentNativeTab commands", () => {
       "ask @checkout-fix (Orkestrator environment in this project; environment id: env-2; " +
         "branch: fix/checkout)",
     );
+  });
+
+  test("steers the active turn with the selected environment id and branch", async () => {
+    projectionOptions = { phase: "running", steer: true };
+    appCommandStore(environmentStore).setState({
+      environments: [
+        { id: "env-1", projectId: "p", name: "Own", order: 0, setupPhase: "ready" } as never,
+        { id: "worker-id", projectId: "p", name: "api", branch: "fix/api", order: 1 } as never,
+      ],
+    });
+    const tabId = "tab-steer-mention";
+    const { input } = await renderTab(tabId);
+    input.focus();
+    input.textContent = "  /steer    ask @ap";
+    const caret = document.createRange();
+    caret.selectNodeContents(input);
+    caret.collapse(false);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(caret);
+    fireEvent.input(input);
+    await screen.findByRole("button", { name: "Retry" });
+    fireEvent.mouseDown(screen.getByRole("option", { name: "Environment api" }), {
+      button: 0,
+    });
+    await waitFor(() => expect(draftFor(tabId)?.text).toBe("  /steer    ask @api "));
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(performNativeAgentSessionActionMock).toHaveBeenCalledTimes(1));
+    expect(performNativeAgentSessionActionMock.mock.calls[0]![0]).toMatchObject({
+      action: {
+        kind: "steer",
+        text: "ask @api (Orkestrator environment in this project; environment id: worker-id; branch: fix/api)",
+      },
+    });
+    expect(dispatchNativeAgentIntentMock).not.toHaveBeenCalled();
+    expect(enqueuePromptQueueMessageMock).not.toHaveBeenCalled();
   });
 
   test("a legacy backend without catalogue state sends exactly as before", async () => {

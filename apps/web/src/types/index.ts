@@ -219,6 +219,9 @@ export interface EnvironmentMentionTarget {
   name: string;
   /** Its Git branch, when known. */
   branch?: string;
+  /** Owning node and its display name for a target on another machine. */
+  nodeId?: string;
+  nodeName?: string;
 }
 
 /** A file mention inserted via @ reference */
@@ -232,6 +235,8 @@ export interface FileMention {
    * Empty for an environment mention.
    */
   relativePath: string;
+  /** UTF-16 offset of the selected token in the draft. Older drafts lack this. */
+  start?: number;
   /** Set when the mention names an environment rather than a file. */
   environment?: EnvironmentMentionTarget;
 }

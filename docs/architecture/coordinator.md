@@ -1711,27 +1711,30 @@ answer.
 
 ## Environment mentions
 
-Typing `@` in a coordinator or agent composer lists the current project's
-environments above its files and folders. The tab's own environment and
-environments being deleted are left out; the list is filtered by name, then by
-branch, and holds at most eight rows. The project is the environment's own, or
-the coordinator's for a coordinator conversation; a runtime with neither (a
-bug report) offers files only.
+Typing `@` in a coordinator or agent composer, including Claude Tmux chat,
+lists the current project's environments above its files and folders. The menu
+excludes the tab's own environment and environments being deleted. It ranks an
+exact name ahead of a name prefix, a name substring and a branch match, with a
+limit of eight environments. A coordinator on the command node can also select
+workers on reachable attached nodes whose repository matches the coordinator's
+project. Their menu rows show the owning machine. A composer without a project
+offers files only.
 
-An environment mention shows in the composer as `@name` in its own colour.
-Sending replaces it with a plain-text reference the agent can act on, while a
-file mention becomes a Markdown link to its path:
+A selected environment shows as `@name` in the draft. Native composers use an
+environment chip. Sending expands each selected occurrence, including those in
+`/steer` arguments, without rewriting typed text that happens to match it.
+Native file mentions become Markdown links. Claude Tmux file mentions resolve
+to workspace paths.
 
 ```text
 @checkout-fix (Orkestrator environment in this project; environment id: <id>; branch: <branch>)
 ```
 
-The id is the one the Control MCP's environment tools take, so a coordinator
-can message, inspect or delegate to the environment the user named without
-looking it up. The reference is plain text so a transcript never renders it as
-a file link. The menu reads the node's environment store
-(`useEnvironmentMentionSearch`, `lib/chat/environment-mentions.ts`); the
-serialization is `serializeMentionsForLLM`.
+A reference to a worker on another machine also includes its node ID, which the
+Control MCP uses to route actions to the owner. The menu reads the node's
+environment store and existing federation summaries
+(`useEnvironmentMentionSearch`, `lib/chat/environment-mentions.ts`). Native
+serialization uses `serializeMentionsForLLM`.
 
 ## Attachments
 

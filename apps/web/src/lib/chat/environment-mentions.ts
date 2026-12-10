@@ -7,7 +7,10 @@
  * coordinator's tools take the id). A file becomes a Markdown link instead
  * (`serializeMentionsForLLM`).
  */
-import { environmentHasDeletionTombstone } from "@orkestrator/protocol/node-summaries";
+import {
+  environmentHasDeletionTombstone,
+  type NodeSummary,
+} from "@orkestrator/protocol/node-summaries";
 import type { Environment, EnvironmentMentionTarget, FileCandidate, FileMention } from "@/types";
 
 /** Most environments the menu shows above the files. */
@@ -18,6 +21,8 @@ export interface EnvironmentMentionScope {
   projectId: string | undefined;
   /** The tab's own environment, which is not offered. */
   excludeEnvironmentId?: string | undefined;
+  /** Coordinators on the command node can address same-repository workers elsewhere. */
+  includeRemote?: boolean;
 }
 
 type MentionableEnvironment = Pick<
@@ -29,6 +34,7 @@ type MentionableEnvironment = Pick<
 export function mentionableEnvironments(
   environments: readonly MentionableEnvironment[],
   scope: EnvironmentMentionScope,
+  deleting?: ReadonlySet<string>,
 ): EnvironmentMentionTarget[] {
   const { projectId, excludeEnvironmentId } = scope;
   if (!projectId) return [];
@@ -36,7 +42,7 @@ export function mentionableEnvironments(
   for (const environment of environments) {
     if (environment.projectId !== projectId) continue;
     if (environment.id === excludeEnvironmentId) continue;
-    if (environmentHasDeletionTombstone(environment)) continue;
+    if (deleting?.has(environment.id) || environmentHasDeletionTombstone(environment)) continue;
     const name = environment.name.trim();
     if (!name) continue;
     targets.push({
@@ -48,8 +54,41 @@ export function mentionableEnvironments(
   return targets;
 }
 
+/** Use the same repository hint and project match as the coordinator's node tools. */
+export function remoteEnvironmentMentions(
+  nodes: readonly NodeSummary[],
+  ownNodeId: string,
+  repository: string | undefined,
+): EnvironmentMentionTarget[] {
+  if (!repository) return [];
+  const targets: EnvironmentMentionTarget[] = [];
+  for (const node of nodes) {
+    if (!node.available || node.nodeId === ownNodeId) continue;
+    const project = node.projects.find((candidate) => candidate.repositoryHint === repository);
+    if (!project) continue;
+    for (const environment of node.environments) {
+      if (
+        environment.projectId !== project.ref.projectId ||
+        environment.deleting ||
+        environment.isProjectHome
+      )
+        continue;
+      const name = environment.name.trim();
+      if (!name) continue;
+      targets.push({
+        id: environment.ref.environmentId,
+        name,
+        nodeId: node.nodeId,
+        nodeName: node.view.displayName,
+        ...(environment.branch ? { branch: environment.branch } : {}),
+      });
+    }
+  }
+  return targets;
+}
+
 /**
- * The environments matching what follows `@`: name prefix first, then a name
+ * The environments matching what follows `@`: exact name first, then a name prefix, then a name
  * containing the query, then a branch containing it. An empty query keeps
  * sidebar order.
  */
@@ -64,13 +103,16 @@ export function searchEnvironmentMentions(
   const ranked: Array<{ target: EnvironmentMentionTarget; rank: number; index: number }> = [];
   targets.forEach((target, index) => {
     const name = target.name.toLowerCase();
-    const rank = name.startsWith(needle)
-      ? 0
-      : name.includes(needle)
-        ? 1
-        : target.branch?.toLowerCase().includes(needle)
-          ? 2
-          : -1;
+    const rank =
+      name === needle
+        ? 0
+        : name.startsWith(needle)
+          ? 1
+          : name.includes(needle)
+            ? 2
+            : target.branch?.toLowerCase().includes(needle)
+              ? 3
+              : -1;
     if (rank >= 0) ranked.push({ target, rank, index });
   });
   ranked.sort((a, b) => a.rank - b.rank || a.index - b.index);
@@ -104,6 +146,7 @@ export function withEnvironmentMentions(
  */
 export function describeEnvironmentMention(target: EnvironmentMentionTarget): string {
   const details = [`environment id: ${target.id}`];
+  if (target.nodeId) details.push(`node id: ${target.nodeId}`);
   if (target.branch) details.push(`branch: ${target.branch}`);
   return `@${target.name} (Orkestrator environment in this project; ${details.join("; ")})`;
 }
@@ -120,6 +163,8 @@ export function isEnvironmentMention(
     typeof environment.id === "string" &&
     environment.id.length > 0 &&
     typeof environment.name === "string" &&
-    (environment.branch === undefined || typeof environment.branch === "string")
+    (environment.branch === undefined || typeof environment.branch === "string") &&
+    (environment.nodeId === undefined || typeof environment.nodeId === "string") &&
+    (environment.nodeName === undefined || typeof environment.nodeName === "string")
   );
 }

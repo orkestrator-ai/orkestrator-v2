@@ -459,12 +459,16 @@ function mergedContent(
   followUp: NativeComposeFollowUp,
 ): NativeComposerContentUpdate {
   const sentText = draft.text.replace(/\s+$/, "");
+  const separator = sentText && followUp.text.trim() ? "\n\n" : "";
+  const offset = separator ? sentText.length + separator.length : 0;
   return {
-    text:
-      sentText && followUp.text.trim()
-        ? `${sentText}\n\n${followUp.text}`
-        : sentText || followUp.text,
-    mentions: withoutDuplicateIds(draft.mentions, followUp.mentions),
+    text: separator ? sentText + separator + followUp.text : sentText || followUp.text,
+    mentions: withoutDuplicateIds(
+      draft.mentions,
+      followUp.mentions.map((mention) =>
+        mention.start === undefined ? mention : { ...mention, start: mention.start + offset },
+      ),
+    ),
     attachments: withoutDuplicateIds(draft.attachments, followUp.attachments),
     annotations: withoutDuplicateIds(draft.annotations, followUp.annotations),
   };

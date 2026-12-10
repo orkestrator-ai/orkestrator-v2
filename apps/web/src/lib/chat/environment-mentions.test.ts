@@ -66,6 +66,16 @@ describe("searchEnvironmentMentions", () => {
     ]);
   });
 
+  test("puts an exact name ahead of more than eight longer prefixes", () => {
+    const prefixes = Array.from({ length: 10 }, (_, index) => ({
+      id: `env-${index}`,
+      name: `api-${index}`,
+    }));
+    const exact = { id: "exact", name: "API" };
+    const results = searchEnvironmentMentions([...prefixes, exact], "api");
+    expect(results).toEqual([exact, ...prefixes.slice(0, 7)]);
+  });
+
   test("keeps order for an empty query and honours the limit", () => {
     expect(searchEnvironmentMentions(targets, "").map((target) => target.id)).toEqual([
       "1",

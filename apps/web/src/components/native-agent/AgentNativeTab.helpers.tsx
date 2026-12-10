@@ -743,6 +743,7 @@ export function UnassignedNativeAgentComposer({
     createMention,
   } = useComposerFileMentions(containerId, worktreePath, {
     projectId: envProjectId ?? projectId,
+    includeRemote: Boolean(projectId),
     excludeEnvironmentId: environmentId,
   });
   const platformModels = models.filter((model) => model.platform === platform);

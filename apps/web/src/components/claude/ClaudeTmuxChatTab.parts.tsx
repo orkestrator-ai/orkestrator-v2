@@ -39,7 +39,16 @@ import {
 import { SlashCommandMenu } from "@/components/chat/SlashCommandMenu";
 import { parseSlashCommands, type SlashCommand } from "@/lib/chat/slash-commands";
 import { FileMentionMenu } from "@/components/chat/FileMentionMenu";
-import { useFileMentions } from "@/hooks/useFileMentions";
+import { createFileMention, useFileMentions } from "@/hooks/useFileMentions";
+import { useEnvironmentMentionSearch } from "@/hooks/useEnvironmentMentionSearch";
+import { useEnvironmentStore } from "@/stores/environmentStore";
+import { describeEnvironmentMention, isEnvironmentMention } from "@/lib/chat/environment-mentions";
+import {
+  fileMentionToken,
+  findMentionTokenRange,
+  mentionsAfterEdit,
+  replaceMentionOccurrences,
+} from "@/lib/chat/mention-occurrences";
 import { useFileSearch } from "@/hooks/useFileSearch";
 import {
   useNativeComposeBarPaste,
@@ -47,7 +56,6 @@ import {
 } from "@/hooks/useNativeComposeBarPaste";
 import { useNativeComposeDraftPersistence } from "@/hooks/useNativeComposeDraftPersistence";
 import { usePromptQueueDispatchRecovery } from "@/hooks/usePromptQueueDispatchRecovery";
-import { createUuid } from "@/lib/uuid";
 import type { ClaudeTmuxClient, TmuxPendingHook } from "@/lib/claude-tmux-client";
 import { escapePathForTerminalInput } from "@orkestrator/protocol/tmux-prompt";
 import {
@@ -788,27 +796,43 @@ export function serializeTmuxFileMentions(
   containerId?: string,
   worktreePath?: string,
 ): string {
-  if (!text.includes("@") || mentions.length === 0) return text;
-
-  let result = text;
-  const sortedMentions = [...mentions].sort(
-    (a, b) => b.relativePath.length - a.relativePath.length,
+  return replaceMentionOccurrences(
+    text,
+    mentions,
+    tmuxMentionToken,
+    (mention) =>
+      isEnvironmentMention(mention)
+        ? describeEnvironmentMention(mention.environment)
+        : tmuxFileMentionPath(mention.relativePath, containerId, worktreePath),
+    0,
+    "(?=\\s|$)",
   );
-
-  for (const mention of sortedMentions) {
-    const mentionPath = tmuxFileMentionPath(mention.relativePath, containerId, worktreePath);
-    if (!mentionPath) continue;
-    result = result.replace(
-      new RegExp(`@${escapeRegExp(mention.relativePath)}(?=\\s|$)`, "g"),
-      mentionPath,
-    );
-  }
-
-  return result;
 }
 
-export function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function tmuxMentionToken(mention: FileMention): string {
+  return isEnvironmentMention(mention) ? fileMentionToken(mention) : `@${mention.relativePath}`;
+}
+
+/** The unchanged suffix starts at or after the edited textarea's new caret. */
+function updateTmuxMentions(
+  before: string,
+  after: string,
+  caret: number,
+  mentions: FileMention[],
+): FileMention[] {
+  if (before === after) return mentions;
+  let oldEnd = before.length;
+  let newEnd = after.length;
+  while (oldEnd > 0 && newEnd > caret && before[oldEnd - 1] === after[newEnd - 1]) {
+    oldEnd -= 1;
+    newEnd -= 1;
+  }
+  let start = 0;
+  while (start < oldEnd && start < newEnd && before[start] === after[start]) start += 1;
+
+  return mentionsAfterEdit(mentions, start, oldEnd, newEnd - start, tmuxMentionToken).filter(
+    (mention) => mention.start !== undefined || after.includes(tmuxMentionToken(mention)),
+  );
 }
 
 // ─── Compose bar ─────────────────────────────────────────────────────────────
@@ -939,8 +963,16 @@ export function TmuxComposeBar({
   const {
     searchFiles,
     error: fileSearchError,
+    isLoading: fileSearchLoading,
     refresh: refreshFileTree,
   } = useFileSearch(containerId, worktreePath, false);
+  const projectId = useEnvironmentStore(
+    (state) => state.getEnvironmentById(environmentId)?.projectId,
+  );
+  const searchMentions = useEnvironmentMentionSearch(searchFiles, {
+    projectId,
+    excludeEnvironmentId: environmentId,
+  });
   const {
     isMenuOpen: fileMentionMenuOpen,
     selectedIndex: fileMentionSelectedIndex,
@@ -948,7 +980,10 @@ export function TmuxComposeBar({
     handleCursorChange: detectFileMention,
     handleKeyDown: handleFileMentionKeyDown,
     closeMenu: closeFileMentionMenu,
-  } = useFileMentions({ searchFiles });
+  } = useFileMentions({
+    searchFiles: searchMentions,
+    onEmptyEnter: fileSearchError ? refreshFileTree : undefined,
+  });
 
   const filteredSlashCommands = useMemo(() => {
     if (!value.startsWith("/")) return [];
@@ -1028,6 +1063,7 @@ export function TmuxComposeBar({
     const nextValue = command.name + " ";
     pendingCursorPositionRef.current = nextValue.length;
     setValue(sessionKey, nextValue);
+    setFileMentions(sessionKey, []);
     setSlashMenuOpen(false);
     textareaRef.current?.focus();
   };
@@ -1041,30 +1077,22 @@ export function TmuxComposeBar({
     if (composerLocked || queueSubmittingRef.current) return;
     const textarea = textareaRef.current;
     const cursorPosition = textarea?.selectionStart ?? value.length;
-    const textBeforeCursor = value.slice(0, cursorPosition);
-    const atMatch = textBeforeCursor.match(/@([^\s@]*)$/);
-    const atStart = atMatch ? textBeforeCursor.length - atMatch[0].length : cursorPosition;
-    const insertedText = `@${file.relativePath} `;
-    const nextValue = value.slice(0, atStart) + insertedText + value.slice(cursorPosition);
+    const range = findMentionTokenRange(value, cursorPosition);
+    if (!range) return;
+    const mention = { ...createFileMention(file), start: range.start };
+    const trailingText = value.slice(range.end);
+    const separator = /^\s/.test(trailingText) ? "" : " ";
+    const insertedText = tmuxMentionToken(mention) + separator;
+    const nextValue = value.slice(0, range.start) + insertedText + trailingText;
+    const current = tmuxTabs.getState().getDraftMentions(sessionKey);
 
-    pendingCursorPositionRef.current = atStart + insertedText.length;
+    pendingCursorPositionRef.current = range.start + insertedText.length;
     setValue(sessionKey, nextValue);
-    const nextMentions = (() => {
-      const current = tmuxTabs.getState().getDraftMentions(sessionKey);
-      if (current.some((mention) => mention.relativePath === file.relativePath)) {
-        return current;
-      }
-      return [
-        ...current,
-        {
-          id: createUuid(),
-          filename: file.filename,
-          relativePath: file.relativePath,
-        },
-      ];
-    })();
-    setFileMentions(sessionKey, nextMentions);
-    closeFileMentionMenu();
+    setFileMentions(sessionKey, [
+      ...mentionsAfterEdit(current, range.start, range.end, insertedText.length, tmuxMentionToken),
+      mention,
+    ]);
+    closeFileMentionMenu({ suppressReopenFor: tmuxMentionToken(mention).slice(1) });
   };
 
   const addAttachment = useCallback(
@@ -1092,11 +1120,11 @@ export function TmuxComposeBar({
   const handleSubmit = async () => {
     if (composerLocked || queueSubmittingRef.current) return;
     const serializedText = serializeTmuxFileMentions(
-      value.trim(),
+      value,
       fileMentions,
       containerId,
       worktreePath,
-    );
+    ).trim();
     if (!serializedText && attachments.length === 0) return;
 
     if (busy) {
@@ -1244,6 +1272,8 @@ export function TmuxComposeBar({
         {!composerLocked && fileMentionMenuOpen && (
           <FileMentionMenu
             files={filteredFiles}
+            loading={fileSearchLoading}
+            onRetry={fileSearchError ? refreshFileTree : undefined}
             selectedIndex={fileMentionSelectedIndex}
             onSelect={selectFileMention}
             onClose={closeFileMentionMenu}
@@ -1268,7 +1298,7 @@ export function TmuxComposeBar({
             const currentMentions = tmuxTabs.getState().getDraftMentions(sessionKey);
             setFileMentions(
               sessionKey,
-              currentMentions.filter((mention) => nextValue.includes(`@${mention.relativePath}`)),
+              updateTmuxMentions(value, nextValue, e.target.selectionStart, currentMentions),
             );
             updateFileMentionDetection(e.target.selectionStart, nextValue);
           }}

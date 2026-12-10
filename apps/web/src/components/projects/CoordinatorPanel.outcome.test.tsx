@@ -24,6 +24,7 @@ import { useAppDialogStore } from "@/stores/appDialogStore";
 import { agentMailStore } from "@/stores/agentMailStore";
 import { configStore } from "@/stores/configStore";
 import { nativeComposeStore } from "@/stores/nativeComposeStore";
+import { environmentStore } from "@/stores/environmentStore";
 import { projectStore } from "@/stores/projectStore";
 import { useUIChromeStore } from "@/stores/uiChromeStore";
 import { nativeAgentProjectionStore } from "@/stores/nativeAgentProjectionStore";
@@ -364,6 +365,7 @@ describe("CoordinatorPanel outcome-first wording and banners", () => {
     useUIChromeStore.setState({ coordinatorIntroDismissed: false });
     resetNativeAgentSyncCapabilityForTests();
     appCommandStore(configStore).setState({ config: initialConfig });
+    appCommandStore(environmentStore).setState({ environments: [] });
     appCommandStore(nativeComposeStore).getState().clearDraft(sessionKey);
     appCommandStore(nativeAgentProjectionStore).getState().reset();
     appCommandStore(coordinatorPaneLayoutStore).getState().reset();
@@ -546,6 +548,67 @@ describe("CoordinatorPanel outcome-first wording and banners", () => {
     await waitFor(() => expect(screen.queryByText(FIRST_MESSAGE_COMMAND_RULE) === null).toBe(true));
     expect(document.querySelector("[data-composer-hint]") === null).toBe(true);
   });
+
+  test.each([false, true])(
+    "sends a project environment from the coordinator (first prompt: %s)",
+    async (firstPrompt) => {
+      useRealAgentTab = true;
+      appCommandStore(configStore)
+        .getState()
+        .updateGlobalConfig({
+          enabledAgentPlatforms: ["codex"],
+          agentSettings: { defaultAgent: "codex" },
+        });
+      appCommandStore(environmentStore).setState({
+        environments: [
+          {
+            id: "worker-id",
+            projectId: "project-1",
+            name: "api",
+            branch: "fix/api",
+            order: 0,
+          } as never,
+          { id: "other-worker", projectId: "project-2", name: "api elsewhere", order: 1 } as never,
+        ],
+      });
+      if (firstPrompt) {
+        ensuredSnapshot = withWorkspace({ conversations: [unassigned(mainConversation)] });
+        assignAgent.mockImplementationOnce(async () => {
+          ensuredSnapshot = baseSnapshot;
+          return ensuredSnapshot;
+        });
+      }
+      renderInAppCommandScope(<CoordinatorPanel projectId="project-1" />);
+      const input = await screen.findByRole("textbox", { name: COORDINATOR_COMPOSER_PLACEHOLDER });
+      input.focus();
+      input.textContent = "Ask @api";
+      const caret = document.createRange();
+      caret.selectNodeContents(input);
+      caret.collapse(false);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(caret);
+      fireEvent.input(input);
+
+      const menu = await screen.findByRole("listbox", {
+        name: "Environment, file and folder suggestions",
+      });
+      expect(
+        within(menu)
+          .getAllByRole("option")
+          .map((option) => option.getAttribute("aria-label")),
+      ).toEqual(["Environment api"]);
+      fireEvent.mouseDown(within(menu).getByRole("option", { name: "Environment api" }), {
+        button: 0,
+      });
+      await waitFor(() => expect(input.textContent).toBe("Ask @api "));
+      fireEvent.keyDown(input, { key: "Enter" });
+      await waitFor(() => expect(dispatchIntent).toHaveBeenCalledTimes(1));
+      expect(dispatchIntent.mock.calls[0]![0].prompt).toBe(
+        "Ask @api (Orkestrator environment in this project; environment id: worker-id; branch: fix/api)",
+      );
+      expect(assignAgent).toHaveBeenCalledTimes(firstPrompt ? 1 : 0);
+    },
+  );
 
   test("an empty conversation's starter prompt fills the real message box without sending", async () => {
     useRealAgentTab = true;

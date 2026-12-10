@@ -228,8 +228,17 @@ describe("FileMentionMenu", () => {
     expect(screen.getByRole("option", { name: "Environment web-app" })).toBeTruthy();
     expect(screen.getByText("No files or folders found")).toBeTruthy();
 
-    rerender(<FileMentionMenu {...props} files={[environment]} onRetry={() => {}} />);
-    expect(screen.getByRole("option", { name: "Environment web-app" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    const retry = mock(() => {});
+    rerender(<FileMentionMenu {...props} files={[environment]} onRetry={retry} />);
+    const listbox = screen.getByRole("listbox", {
+      name: "Environment, file and folder suggestions",
+    });
+    expect(listbox.contains(screen.getByRole("option", { name: "Environment web-app" }))).toBe(
+      true,
+    );
+    const retryButton = screen.getByRole("button", { name: "Retry" });
+    expect(listbox.contains(retryButton)).toBe(false);
+    fireEvent.click(retryButton);
+    expect(retry).toHaveBeenCalledTimes(1);
   });
 });

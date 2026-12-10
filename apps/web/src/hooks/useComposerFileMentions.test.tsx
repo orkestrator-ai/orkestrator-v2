@@ -175,3 +175,56 @@ test("lists the project's other environments ahead of the workspace files", asyn
       "branch: fix)",
   );
 });
+
+test("keyboard selection works while files load and skips a sibling once deletion starts", async () => {
+  const { wrapper, client, scope } = workspacePair();
+  const load = Promise.withResolvers<ReturnType<typeof snapshot>>();
+  client.respond("get_local_file_tree", () => load.promise);
+  const environments = scope.store(environmentStore);
+  environments
+    .getState()
+    .setEnvironments([
+      { id: "worker", projectId: "p", name: "Worker", order: 0 } as Environment,
+      { id: "deleting", projectId: "p", name: "Deleting", order: 1 } as Environment,
+    ]);
+  const view = renderHook(
+    () => useComposerFileMentions(undefined, "/checkout", { projectId: "p" }),
+    { wrapper },
+  );
+  const selected: string[] = [];
+  const key = (value: string) =>
+    act(() => {
+      const event = {
+        key: value,
+        preventDefault() {},
+        stopPropagation() {},
+      } as React.KeyboardEvent;
+      expect(view.result.current.handleKeyDown(event, (file) => selected.push(file.filename))).toBe(
+        true,
+      );
+    });
+  const open = () => act(() => view.result.current.handleCursorChange(1, "@"));
+  open();
+  expect(view.result.current.fileSearch.isLoading).toBe(true);
+  expect(view.result.current.filteredFiles.map((row) => row.filename)).toEqual([
+    "Worker",
+    "Deleting",
+  ]);
+  act(() => environments.getState().setDeleting("deleting", true));
+  expect(view.result.current.filteredFiles.map((row) => row.filename)).toEqual(["Worker"]);
+  expect(
+    environments.getState().getEnvironmentById("deleting")?.deletionRequestedAt,
+  ).toBeUndefined();
+  key(" ");
+  expect(selected).toEqual(["Worker"]);
+
+  open();
+  await act(async () => load.resolve(snapshot("file.ts")));
+  expect(view.result.current.filteredFiles.map((row) => row.filename)).toEqual([
+    "Worker",
+    "file.ts",
+  ]);
+  key("ArrowDown");
+  key("Enter");
+  expect(selected).toEqual(["Worker", "file.ts"]);
+});

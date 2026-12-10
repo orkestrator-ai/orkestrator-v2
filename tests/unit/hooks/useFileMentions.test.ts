@@ -219,6 +219,18 @@ describe("useFileMentions", () => {
     expect(result.current.isMenuOpen).toBe(true);
   });
 
+  test("opens for another occurrence of the same prefix immediately after selection", () => {
+    const { result } = renderHook(() => useFileMentions({ searchFiles: () => files }));
+    act(() => result.current.handleCursorChange(2, "@a"));
+    act(() => result.current.handleKeyDown(keyEvent(" "), () => {}));
+    expect(result.current.isMenuOpen).toBe(false);
+
+    const text = "@alpha.ts then @a";
+    act(() => result.current.handleCursorChange(text.length, text));
+    expect(result.current.isMenuOpen).toBe(true);
+    expect(result.current.searchQuery).toBe("a");
+  });
+
   test("selects with Space and resets menu state", () => {
     const onSelect = mock(() => {});
     const { result } = renderHook(() =>

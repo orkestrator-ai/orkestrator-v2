@@ -1962,6 +1962,59 @@ describe("ClaudeTmuxChatTab", () => {
     });
   });
 
+  test("sends a selected project environment and a workspace file from tmux chat", async () => {
+    appCommandStore(environmentStore).setState({
+      environments: [
+        { id: "env-1", projectId: "project-1", name: "Own", order: 0 } as never,
+        {
+          id: "worker-1",
+          projectId: "project-1",
+          name: "api",
+          branch: "fix/api",
+          order: 1,
+        } as never,
+      ],
+    });
+    appCommandStore(claudeTmuxStore).getState().setRunning(TMUX_STATE_KEY, true, {
+      environmentId: "env-1",
+      sessionId: "session-1",
+    });
+    getFileTreeMock.mockResolvedValue([{ name: "api", path: "src/api", isDirectory: false }]);
+    renderInAppCommandScope(
+      <ClaudeTmuxChatTab
+        tabId="tab-1"
+        data={{ environmentId: "env-1", containerId: "container-1" }}
+        isActive
+      />,
+    );
+    const input = (await screen.findByPlaceholderText(/@ to mention/)) as HTMLTextAreaElement;
+    const edit = (value: string) =>
+      fireEvent.change(input, {
+        target: { value, selectionStart: value.length, selectionEnd: value.length },
+      });
+    edit("Ask @");
+    await waitFor(() => expect(screen.getAllByText("api")).toHaveLength(2));
+    fireEvent.keyDown(input, { key: " " });
+    expect(input.value).toBe("Ask @api ");
+    edit(input.value + "and read @");
+    await waitFor(() => expect(screen.getAllByText("api")).toHaveLength(2));
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input.value).toBe("Ask @api and read @src/api ");
+    const prefixed = "Plain @api before " + input.value;
+    fireEvent.change(input, {
+      target: { value: prefixed, selectionStart: 18, selectionEnd: 18 },
+    });
+    fireEvent.click(screen.getByTitle("Send (↵)"));
+    await waitFor(() =>
+      expect(submitMock).toHaveBeenCalledWith(
+        "tab-1",
+        "Plain @api before Ask @api (Orkestrator environment in this project; environment id: worker-1; branch: fix/api) and read /workspace/src/api",
+        "env-1",
+      ),
+    );
+  });
+
   test("preserves and escapes absolute tmux @ file references before submit", async () => {
     const stateKey = createClaudeTmuxStateKey("env-1", "tab-1");
     const store = appCommandStore(claudeTmuxStore).getState();
@@ -1993,7 +2046,7 @@ describe("ClaudeTmuxChatTab", () => {
     });
   });
 
-  test("deduplicates selected file mentions and removes metadata when mention text is deleted", async () => {
+  test("tracks a new file selection beside an older draft mention and removes both when deleted", async () => {
     const stateKey = createClaudeTmuxStateKey("env-1", "tab-1");
     const store = appCommandStore(claudeTmuxStore).getState();
     store.setRunning(stateKey, true, {
@@ -2038,6 +2091,12 @@ describe("ClaudeTmuxChatTab", () => {
           id: "existing-file",
           filename: "Button.tsx",
           relativePath: "src/components/Button.tsx",
+        },
+        {
+          id: expect.any(String),
+          filename: "Button.tsx",
+          relativePath: "src/components/Button.tsx",
+          start: "Review @src/components/Button.tsx and ".length,
         },
       ]);
       expect(textarea.value).toBe(

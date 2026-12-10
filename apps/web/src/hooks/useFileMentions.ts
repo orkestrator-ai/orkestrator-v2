@@ -1,6 +1,7 @@
 import { useState, useCallback, useMemo, useRef } from "react";
 import type { FileMention, FileCandidate } from "@/types";
 import { createUuid } from "@/lib/uuid";
+import { fileMentionToken, replaceMentionOccurrences } from "@/lib/chat/mention-occurrences";
 import { describeEnvironmentMention, isEnvironmentMention } from "@/lib/chat/environment-mentions";
 
 interface UseFileMentionsOptions {
@@ -32,7 +33,7 @@ interface UseFileMentionsReturn {
   /** Set selected index */
   setSelectedIndex: (index: number) => void;
   /** Serialize text for LLM (replace @filename with full path) */
-  serializeForLLM: (text: string, mentions: FileMention[]) => string;
+  serializeForLLM: typeof serializeMentionsForLLM;
   /** Create a mention from a file candidate */
   createMention: (file: FileCandidate) => FileMention;
 }
@@ -61,11 +62,16 @@ export function useFileMentions({
   const setIsMenuOpen = openState?.setOpen ?? setInternalOpen;
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const suppressedAcceptedFilenameRef = useRef<string | null>(null);
+  const activeTriggerStart = useRef<number | null>(null);
+  const acceptedTrigger = useRef<{ start: number; token: string } | null>(null);
 
   const closeMenu = useCallback(
     (options?: CloseMenuOptions) => {
-      suppressedAcceptedFilenameRef.current = options?.suppressReopenFor ?? null;
+      const start = activeTriggerStart.current;
+      acceptedTrigger.current =
+        options?.suppressReopenFor && start !== null
+          ? { start, token: `@${options.suppressReopenFor.toLowerCase()}` }
+          : null;
       setIsMenuOpen(false);
       setSearchQuery("");
       setSelectedIndex(0);
@@ -102,13 +108,14 @@ export function useFileMentions({
       if (atMatch) {
         // Found @ trigger
         const query = atMatch[1] ?? "";
-        const suppressedFilename = suppressedAcceptedFilenameRef.current;
-        const textAfterCursor = text.slice(position).toLowerCase();
-        const normalizedSuppressedFilename = suppressedFilename?.toLowerCase() ?? "";
+        const start = atMatch.index ?? textBefore.length - atMatch[0].length;
+        const accepted = acceptedTrigger.current;
         if (
-          suppressedFilename &&
-          ((query.length > 0 && normalizedSuppressedFilename.startsWith(query.toLowerCase())) ||
-            (query.length === 0 && textAfterCursor.startsWith(normalizedSuppressedFilename)))
+          accepted &&
+          position > accepted.start &&
+          position <= accepted.start + accepted.token.length &&
+          text.slice(accepted.start, accepted.start + accepted.token.length).toLowerCase() ===
+            accepted.token
         ) {
           setIsMenuOpen(false);
           setSearchQuery("");
@@ -116,7 +123,8 @@ export function useFileMentions({
           return;
         }
 
-        suppressedAcceptedFilenameRef.current = null;
+        acceptedTrigger.current = null;
+        activeTriggerStart.current = start;
         setSearchQuery(query);
         setIsMenuOpen(true);
         // Reset selection when query changes
@@ -125,7 +133,8 @@ export function useFileMentions({
         }
       } else {
         // No @ trigger - close menu
-        suppressedAcceptedFilenameRef.current = null;
+        acceptedTrigger.current = null;
+        activeTriggerStart.current = null;
         setIsMenuOpen(false);
         setSearchQuery("");
       }
@@ -208,37 +217,22 @@ export function useFileMentions({
   };
 }
 
-/**
- * Serialize text for LLM by replacing each `@name` mention once:
- * - a file becomes a Markdown link, `[@filename](path/to/file.txt)`, so it is
- *   rendered as a clickable link in messages;
- * - an environment becomes a plain-text reference naming it as an Orkestrator
- *   environment with its id (`describeEnvironmentMention`).
- * One pass over the text, longest name first, so a replacement is never
- * rewritten by a shorter mention it contains.
- * Pure, so a sender can call it without the menu's state.
- */
-export function serializeMentionsForLLM(text: string, mentions: FileMention[]): string {
-  if (mentions.length === 0) {
-    return text;
-  }
-
-  const replacements = new Map<string, string>();
-  for (const mention of mentions) {
-    const token = `@${mention.filename}`;
-    // The first mention of a name wins, as the composer's chip does.
-    if (replacements.has(token)) continue;
-    replacements.set(
-      token,
+/** Serialize selected occurrences as Markdown file links or environment references. */
+export function serializeMentionsForLLM(
+  text: string,
+  mentions: FileMention[],
+  textOffset = 0,
+): string {
+  return replaceMentionOccurrences(
+    text,
+    mentions,
+    fileMentionToken,
+    (mention) =>
       isEnvironmentMention(mention)
         ? describeEnvironmentMention(mention.environment)
         : `[@${mention.filename}](${mention.relativePath})`,
-    );
-  }
-
-  const tokens = Array.from(replacements.keys()).sort((a, b) => b.length - a.length);
-  const matcher = new RegExp(tokens.map(escapeRegExp).join("|"), "g");
-  return text.replace(matcher, (token) => replacements.get(token) ?? token);
+    textOffset,
+  );
 }
 
 /** Create a FileMention from a FileCandidate. */
@@ -249,8 +243,4 @@ export function createFileMention(file: FileCandidate): FileMention {
     relativePath: file.relativePath,
     ...(file.environment ? { environment: file.environment } : {}),
   };
-}
-
-function escapeRegExp(string: string): string {
-  return string.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

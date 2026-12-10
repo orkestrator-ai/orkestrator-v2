@@ -117,6 +117,7 @@ export interface AgentNativeComposerProps {
    * environment's project, or a coordinator's. None offers files only.
    */
   mentionProjectId?: string | undefined;
+  mentionRemoteEnvironments?: boolean;
   /** This tab's own environment, left out of the `@` menu. */
   mentionExcludeEnvironmentId?: string | undefined;
   fileMenuOpen: boolean;
@@ -163,6 +164,7 @@ export function AgentNativeComposer({
   onSendAsText,
   fileSearch,
   mentionProjectId,
+  mentionRemoteEnvironments = false,
   mentionExcludeEnvironmentId,
   fileMenuOpen,
   onFileMenuOpenChange,
@@ -199,6 +201,7 @@ export function AgentNativeComposer({
   // `setOpen` runs on every caret move; only a change is the controller's.
   const searchMentions = useEnvironmentMentionSearch(fileSearch.searchFiles, {
     projectId: mentionProjectId,
+    includeRemote: mentionRemoteEnvironments,
     excludeEnvironmentId: mentionExcludeEnvironmentId,
   });
   const mentionMenu = useFileMentions({

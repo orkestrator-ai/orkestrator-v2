@@ -4,7 +4,10 @@
  * of the machine views shares one projection per input change (R-7).
  */
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
-import { act, cleanup, waitFor } from "@testing-library/react";
+import { useState } from "react";
+import { FileMentionMenu } from "@/components/chat/FileMentionMenu";
+import { useComposerFileMentions } from "@/hooks/useComposerFileMentions";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { NODE_SUMMARY_CHANGED_EVENT, type NodeSummary } from "@orkestrator/protocol/node-summaries";
 import { listen, NATIVE_EVENT_STREAM_CONNECTED_EVENT } from "@/lib/native/events";
@@ -351,4 +354,83 @@ test("changing one warm scope rebuilds only its overlay and renders only its rea
   expect(beforeB).toHaveLength(rendersB);
   expect(lists.at(-1)?.find((view) => view.backendId === B)).toBe(heldB);
   expect(views.get(A)?.at(-1)?.environmentsByProject.get("project-1")?.[0]?.name).toBe("new name");
+});
+
+test("a coordinator can select and address the matching worker on an attached node", async () => {
+  const { fake, datasets } = install();
+  datasets.a = {
+    projects: [
+      { id: "remote-copy", name: "App", gitUrl: "git@github.com:org/app.git", order: 0 },
+      { id: "project-1", name: "Different app", gitUrl: "https://github.com/org/other", order: 1 },
+    ],
+    environments: {
+      "remote-copy": [
+        {
+          id: "worker",
+          projectId: "remote-copy",
+          name: "Build",
+          branch: "fix/api",
+          status: "running",
+        },
+        {
+          id: "home",
+          projectId: "remote-copy",
+          name: "Home",
+          projectHome: true,
+          status: "running",
+        },
+      ],
+      "project-1": [{ id: "wrong", projectId: "project-1", name: "Elsewhere", status: "running" }],
+    },
+  };
+  function Composer() {
+    const menu = useComposerFileMentions(undefined, undefined, {
+      projectId: "project-1",
+      includeRemote: true,
+    });
+    const [prompt, setPrompt] = useState("");
+    return (
+      <>
+        <button onClick={() => menu.handleCursorChange(1, "@")}>Open suggestions</button>
+        <FileMentionMenu
+          open={menu.isMenuOpen}
+          files={menu.filteredFiles}
+          selectedIndex={menu.selectedIndex}
+          onClose={menu.closeMenu}
+          onSelect={(file) =>
+            setPrompt(
+              menu.serializeForLLM(`Ask @${file.filename}`, [
+                { ...menu.createMention(file), start: 4 },
+              ]),
+            )
+          }
+        />
+        <output>{prompt}</output>
+      </>
+    );
+  }
+  getWindowScope()
+    .commandScope()
+    .store(projectStore)
+    .getState()
+    .setProjects([
+      { id: "project-1", name: "App", gitUrl: "https://github.com/org/app", order: 0 } as Project,
+    ]);
+  renderInAppCommandScope(
+    <FederationProvider>
+      <Composer />
+    </FederationProvider>,
+  );
+  await loaded(fake);
+
+  fireEvent.click(screen.getByRole("button", { name: "Open suggestions" }));
+  const options = screen.getAllByRole("option");
+  expect(options.map((option) => option.getAttribute("aria-label"))).toEqual([
+    "Environment Build on Alpha",
+  ]);
+  expect(options[0]!.textContent).toContain("fix/api · Alpha");
+  fireEvent.mouseDown(options[0]!, { button: 0 });
+  expect(screen.getByRole("status").textContent).toBe(
+    "Ask @Build (Orkestrator environment in this project; environment id: worker; node id: bk_a; branch: fix/api)",
+  );
 });

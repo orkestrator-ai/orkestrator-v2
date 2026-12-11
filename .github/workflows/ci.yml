@@ -143,10 +143,8 @@ jobs:
     needs: worker-context
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
-    # A macOS leg GitHub never finds a runner for ends cancelled; this keeps
-    # it from failing the run by itself. It hides nothing: the `test` gate
-    # reads every leg's real conclusion (scripts/ci-required-jobs.ts) and
-    # fails on any macOS failure, excusing only a leg no runner started.
+    # Let the test gate judge macOS legs using their individual conclusions.
+    # The gate excuses only a capacity cancellation before runner assignment.
     continue-on-error: ${{ startsWith(matrix.runner, 'macos-') }}
     permissions:
       contents: read
@@ -679,4 +677,5 @@ jobs:
             --path-flag worker-context-parity=worker-context \
             --path-flag mobile-shell-browser=mobile-shell \
             --path-flag claude-hook-only-windows=claude-windows \
-            --macos-job 'worker-context-parity=Preview worker staging parity'
+            --macos-job 'worker-context-parity=Preview worker staging parity (ubuntu-24.04-arm)' \
+            --macos-job 'worker-context-parity=Preview worker staging parity (macos-15)'

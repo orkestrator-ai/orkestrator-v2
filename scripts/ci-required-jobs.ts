@@ -26,12 +26,12 @@
  *
  * Usage (in the gate job, after checking out the repository):
  *   bun scripts/ci-required-jobs.ts \
- *     [--path-flag <job-id>=<flag>]... [--macos-job <job-id>=<job name>]...
+ *     [--path-flag <job-id>=<flag>]... [--macos-job <job-id>=<leg name>]...
  *
  * `--path-flag` lets a job that its path flag (the `changes` job's output,
  * scripts/ci-changes.ts) set to `false` be skipped. `--macos-job` names a job
- * whose macOS legs may go unstarted; `<job name>` is its `name:` before any
- * matrix suffix, so `Bundled Bun` matches `Bundled Bun (macos-arm64)`.
+ * whose macOS legs may go unstarted. List every expected leg of that job,
+ * including Linux legs, using each leg's full display name.
  *
  * Environment: NEEDS (`${{ toJSON(needs) }}`), GITHUB_TOKEN (with
  * `actions: read`), and GitHub's own GITHUB_API_URL, GITHUB_REPOSITORY,
@@ -56,8 +56,8 @@ export interface RunJob {
 export interface GateConfig {
   /** Job id to the `changes` output whose `false` lets it be skipped. */
   pathFlags: Record<string, string>;
-  /** Job id to its display name before any matrix suffix. */
-  macosJobs: Record<string, string>;
+  /** Job id to the exact display names of all its expected legs. */
+  macosJobs: Record<string, string[]>;
 }
 
 export interface GateVerdict {
@@ -70,26 +70,20 @@ export function parseGateArgs(args: readonly string[]): GateConfig {
   for (let index = 0; index < args.length; index += 1) {
     const flag = args[index];
     const value = args[index + 1];
-    const target =
-      flag === "--path-flag"
-        ? config.pathFlags
-        : flag === "--macos-job"
-          ? config.macosJobs
-          : undefined;
-    if (!target) throw new Error(`unknown argument: ${flag}`);
+    if (flag !== "--path-flag" && flag !== "--macos-job") {
+      throw new Error(`unknown argument: ${flag}`);
+    }
     const separator = value?.indexOf("=") ?? -1;
     if (!value || separator <= 0 || separator === value.length - 1) {
       throw new Error(`${flag} needs <job-id>=<value>`);
     }
-    target[value.slice(0, separator)] = value.slice(separator + 1);
+    const id = value.slice(0, separator);
+    const name = value.slice(separator + 1);
+    if (flag === "--path-flag") config.pathFlags[id] = name;
+    else (config.macosJobs[id] ??= []).push(name);
     index += 1;
   }
   return config;
-}
-
-/** The legs of one job: the job itself, or its matrix legs `<name> (<values>)`. */
-export function legsOf(name: string, runJobs: readonly RunJob[]): RunJob[] {
-  return runJobs.filter((job) => job.name === name || job.name.startsWith(`${name} (`));
 }
 
 /** Cancelled on a macOS label before any runner took it: no capacity. */
@@ -129,7 +123,7 @@ export function jobsNeedingLegs(needs: NeedsContext, config: GateConfig): string
 export function evaluateGate(
   needs: NeedsContext,
   config: GateConfig,
-  runJobs: readonly RunJob[] | undefined,
+  runJobs: ReadonlyMap<string, RunJob> | undefined,
 ): GateVerdict {
   const failures: string[] = [];
   const warnings: string[] = [];
@@ -147,13 +141,12 @@ export function evaluateGate(
       failures.push(`${id}: ${result} (the run's job list could not be read to check its legs)`);
       continue;
     }
-    const name = config.macosJobs[id]!;
-    const legs = legsOf(name, runJobs);
-    if (legs.length === 0) {
-      failures.push(`${id}: ${result} (no job named "${name}" in this run attempt)`);
-      continue;
-    }
-    for (const leg of legs) {
+    for (const name of config.macosJobs[id]!) {
+      const leg = runJobs.get(name);
+      if (!leg) {
+        failures.push(`${id}: missing result for "${name}"`);
+        continue;
+      }
       if (leg.status === "completed" && leg.conclusion === "success") continue;
       if (neverAcquiredMacosLeg(leg)) {
         warnings.push(
@@ -168,18 +161,38 @@ export function evaluateGate(
   return { failures, warnings };
 }
 
-async function fetchRunJobs(env: Record<string, string | undefined>): Promise<RunJob[]> {
+async function fetchRunJobs(
+  env: Record<string, string | undefined>,
+  expectedNames: readonly string[],
+): Promise<Map<string, RunJob>> {
   const api = env.GITHUB_API_URL ?? "https://api.github.com";
   const { GITHUB_REPOSITORY: repo, GITHUB_RUN_ID: runId, GITHUB_TOKEN: token } = env;
-  const attempt = env.GITHUB_RUN_ATTEMPT ?? "1";
+  const attempt = Number(env.GITHUB_RUN_ATTEMPT ?? "1");
   if (!repo || !runId || !token) {
     throw new Error("GITHUB_REPOSITORY, GITHUB_RUN_ID and GITHUB_TOKEN are required");
   }
+  if (!Number.isSafeInteger(attempt) || attempt < 1) {
+    throw new Error("GITHUB_RUN_ATTEMPT must be a positive integer");
+  }
+  const missing = new Set(expectedNames);
+  const jobs = new Map<string, RunJob>();
+  const runUrl = `${api}/repos/${repo}/actions/runs/${runId}`;
+  // A partial rerun can reuse jobs from older attempts. Walk backwards so
+  // each leg's newest record wins, even if it failed or has yet to finish.
+  for (let current = attempt; current >= 1 && missing.size > 0; current -= 1) {
+    for (const job of await fetchAttemptJobs(`${runUrl}/attempts/${current}/jobs`, token)) {
+      if (missing.delete(job.name)) jobs.set(job.name, job);
+    }
+  }
+  return jobs;
+}
+
+async function fetchAttemptJobs(url: string, token: string): Promise<RunJob[]> {
   const jobs: RunJob[] = [];
   for (let page = 1; page <= 10; page += 1) {
-    const url = `${api}/repos/${repo}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100&page=${page}`;
-    const body = await fetchJson(url, token);
-    const batch = (body as { jobs?: RunJob[] }).jobs ?? [];
+    const body = await fetchJson(`${url}?per_page=100&page=${page}`, token);
+    const batch = (body as { jobs?: RunJob[] } | null)?.jobs;
+    if (!Array.isArray(batch)) throw new Error("GitHub did not return a jobs array");
     jobs.push(...batch);
     if (batch.length < 100) return jobs;
   }
@@ -212,10 +225,11 @@ async function fetchJson(url: string, token: string): Promise<unknown> {
 async function main(): Promise<number> {
   const config = parseGateArgs(process.argv.slice(2));
   const needs = JSON.parse(process.env.NEEDS ?? "{}") as NeedsContext;
-  let runJobs: RunJob[] | undefined;
-  if (jobsNeedingLegs(needs, config).length > 0) {
+  const expectedNames = jobsNeedingLegs(needs, config).flatMap((id) => config.macosJobs[id]!);
+  let runJobs: Map<string, RunJob> | undefined;
+  if (expectedNames.length > 0) {
     try {
-      runJobs = await fetchRunJobs(process.env);
+      runJobs = await fetchRunJobs(process.env, expectedNames);
     } catch (error) {
       console.error(
         `Could not read this run's jobs: ${error instanceof Error ? error.message : String(error)}`,

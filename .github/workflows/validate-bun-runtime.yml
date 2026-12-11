@@ -66,10 +66,8 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
-    # A macOS leg GitHub never finds a runner for (hosted macOS capacity) ends
-    # cancelled; this keeps it from failing the run by itself. It hides
-    # nothing: the `result` job below reads every leg's real conclusion and
-    # fails on any macOS failure, excusing only a leg no runner started.
+    # The result job checks individual conclusions for all legs and excuses
+    # only a macOS capacity cancellation before runner assignment.
     continue-on-error: ${{ startsWith(matrix.runner, 'macos-') }}
     permissions:
       contents: read
@@ -208,10 +206,8 @@ jobs:
       - name: Smoke-test the final image
         run: bash docker/tests/final-image-smoke.sh orkestrator-v2:ci-smoke-${{ matrix.name }}
 
-  # The run's verdict. Every leg above must pass, except a macOS leg GitHub
-  # never assigned a runner: that is reported as a warning naming the leg,
-  # because the nightly run has no other reader. Any failure, and any other
-  # cancelled leg, fails the run (scripts/ci-required-jobs.ts).
+  # Every leg above must pass this gate. A macOS leg GitHub never assigned a
+  # runner is reported as a warning naming the leg in the nightly run summary.
   result:
     name: Validate Bun runtime result
     needs:
@@ -234,4 +230,9 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           GITHUB_TOKEN: ${{ github.token }}
-        run: bun scripts/ci-required-jobs.ts --macos-job 'bundled-bun=Bundled Bun'
+        run: |
+          bun scripts/ci-required-jobs.ts \
+            --macos-job 'bundled-bun=Bundled Bun (linux-x64)' \
+            --macos-job 'bundled-bun=Bundled Bun (linux-arm64)' \
+            --macos-job 'bundled-bun=Bundled Bun (macos-x64)' \
+            --macos-job 'bundled-bun=Bundled Bun (macos-arm64)'

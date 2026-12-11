@@ -157,10 +157,22 @@ export function windowDurationMinutes(window: TimedWindow): number | null {
   return labelWindowMinutes(window.label);
 }
 
-export function formatResetDateTime(value: string, locales?: Intl.LocalesArgument): string | null {
+/**
+ * A reset instant as weekday, date and time in the reader's locale and time
+ * zone, or null when it does not parse. `locales` and `timeZone` are fixed
+ * only by tests; left out, they are the reader's own.
+ */
+export function formatResetDateTime(
+  value: string,
+  locales?: Intl.LocalesArgument,
+  timeZone?: string,
+): string | null {
   const resetDate = new Date(value);
   if (!Number.isFinite(resetDate.getTime())) return null;
-  return resetDate.toLocaleString(locales, RESET_DATE_TIME_FORMAT_OPTIONS);
+  return resetDate.toLocaleString(
+    locales,
+    timeZone ? { ...RESET_DATE_TIME_FORMAT_OPTIONS, timeZone } : RESET_DATE_TIME_FORMAT_OPTIONS,
+  );
 }
 
 /**

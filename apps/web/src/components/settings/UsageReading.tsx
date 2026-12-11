@@ -12,7 +12,7 @@
  */
 import { useEffect, useState, type ReactNode } from "react";
 import { Clock, RotateCcw } from "lucide-react";
-import { AccountQuotaList } from "@/components/layout/AgentInfoButton.panels";
+import { AccountQuotaList, formatResetDateTime } from "@/components/layout/AgentInfoButton.panels";
 import { formatRelativeTime } from "@/lib/format-relative-time";
 import { cn } from "@/lib/utils";
 import {
@@ -114,16 +114,21 @@ const RESET_SCOPE_LABELS: Record<PlanUsageResetScope, string> = {
   full: "Full reset",
 };
 
-/** "Weekly limit reset ×2 · use by 3 Dec 2026" for one grant of resets. */
-export function describePlanUsageReset(reset: PlanUsageReset): string {
+/**
+ * "Weekly limit reset ×2 · use by Thu, 3 Dec 2026 at 09:00" for one grant of
+ * resets. The expiry is a date and time in the reader's locale and time zone,
+ * formatted the same way as a limit's own reset time; a grant with no expiry,
+ * or one that does not parse, has no "use by" part. `locales` and `timeZone`
+ * are fixed only by tests.
+ */
+export function describePlanUsageReset(
+  reset: PlanUsageReset,
+  locales?: Intl.LocalesArgument,
+  timeZone?: string,
+): string {
   const name = reset.label ?? (reset.scope ? RESET_SCOPE_LABELS[reset.scope] : "Reset");
-  const expires = reset.expiresAt ? new Date(reset.expiresAt) : null;
-  return [
-    reset.count > 1 ? `${name} ×${reset.count}` : name,
-    expires && !Number.isNaN(expires.getTime())
-      ? `use by ${expires.toLocaleDateString(undefined, { dateStyle: "medium" })}`
-      : null,
-  ]
+  const expires = reset.expiresAt ? formatResetDateTime(reset.expiresAt, locales, timeZone) : null;
+  return [reset.count > 1 ? `${name} ×${reset.count}` : name, expires ? `use by ${expires}` : null]
     .filter(Boolean)
     .join(" · ");
 }

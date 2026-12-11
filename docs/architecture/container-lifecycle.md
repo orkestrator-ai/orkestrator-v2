@@ -429,9 +429,10 @@ be resolved without them, and an ambiguous dispatch survives reconstruction
 as unknown rather than unsent.
 
 Traced against the versions in `PROVIDER_STATE_TRACED_VERSIONS` (Claude CLI
-2.1.335, Codex 0.173.0, OpenCode 2.4.4, Pi 1.8.0, `@cursor/sdk` 1.5.3, Grok
-1.0.100; re-traced 2026-12-03, nothing moved: the new files those versions
-write are preferences, caches, logs or notices, which a rebuild may drop), by reading the pinned binaries' strings and bundled docs. A pin bump
+2.1.335, Codex 0.173.0, OpenCode 2.4.4, Pi 1.8.0, `@cursor/sdk` 1.5.7, Grok
+1.0.100; re-traced 2026-12-03, and Cursor again at 1.5.7 on 2026-12-11,
+nothing moved: the new files those versions write are preferences, caches,
+logs, notices or Git locks in the SDK's own plugin clones, which a rebuild may drop), by reading the pinned binaries' strings and bundled docs. A pin bump
 fails `apps/backend/tests/container-state-layout.test.ts` until the layout is
 re-traced ([upgrading agents](../development/upgrade-agents.md#re-trace-preserved-provider-state)).
 OpenCode's CLI is the toolchain's `opencode2` (OpenCode 2.x), whose sessions

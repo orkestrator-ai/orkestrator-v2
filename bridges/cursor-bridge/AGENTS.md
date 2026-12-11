@@ -212,9 +212,10 @@ runtime-only.
 
 Orkestrator's goal loop runs in the backend ([goals.md](../../docs/architecture/goals.md)). Cursor's model is
 offered its own `CreateGoal` and `UpdateGoal`, and `@cursor/sdk` has no option to
-turn them off (re-checked at 1.5.3: `ToolName`, which `disallowedTools` takes, names no
+turn them off (re-checked at 1.5.7: `ToolName`, which `disallowedTools` takes, names no
 goal tool), so this path stays open. The carrier tells the agent to use no other
 goal tool. Since 1.5.3 that matters more: a local run whose own Cursor goal is
 still ACTIVE when its turn ends sends a `goalContinuationAction` and keeps
-going, behind the server's `agent_goal_continuation` gate, with no option to
-turn it off. Re-check on each SDK upgrade.
+going, with no option to turn it off. In 1.5.3 that sat behind the server's
+`agent_goal_continuation` gate; since 1.5.4 (read from the 1.5.7 bundle) the
+gate is gone, so such a run always continues. Re-check on each SDK upgrade.

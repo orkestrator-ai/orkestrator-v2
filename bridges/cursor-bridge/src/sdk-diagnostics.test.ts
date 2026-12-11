@@ -41,11 +41,41 @@ function harness(id = "session-private") {
 }
 
 const READ_REQUEST = { execId: "exec-read", message: { case: "readArgs" } };
+/** A re-issued call a resume answers without `handle` (replay or follow). */
+const REPLAYED_REQUEST = { id: 7, message: { case: "readArgs", value: { toolCallId: "call-1" } } };
 
+/**
+ * The least of the SDK's execution context its controller reads: keys carry
+ * their own default, the logger's backend is silenced, `run`'s span is a
+ * no-op, and since 1.5.4 `run` reads `canceled`/`signal` and `execute`
+ * derives cancellable children.
+ */
 function vendorExecContext() {
+  // An OpenTelemetry span that records nothing; `run` opens a child of it.
+  const span = {
+    end() {},
+    isRecording: () => false,
+    recordException() {},
+    spanContext: () => ({ traceId: "0".repeat(32), spanId: "0".repeat(16), traceFlags: 0 }),
+    setAttribute: () => span,
+    setAttributes: () => span,
+    setStatus: () => span,
+    addEvent: () => span,
+  };
   return {
-    get() {
-      return undefined;
+    canceled: false,
+    signal: new AbortController().signal,
+    get(key?: { symbol?: symbol; defaultValue?: unknown }) {
+      const name = key?.symbol?.description;
+      if (name === "loggerBackend") return { log() {} };
+      if (name === "otel.span") return span;
+      return key?.defaultValue;
+    },
+    withCancel() {
+      return [this, () => {}];
+    },
+    withUnlinkableCancel() {
+      return [this, () => {}, () => {}];
     },
     set() {
       return this;
@@ -81,22 +111,187 @@ describe("Cursor SDK boundary diagnostics", () => {
       ])
         expect(typeof Reflect.get(detector, name)).toBe("function");
       expect(typeof seam.execControllerPrototype.run).toBe("function");
-      // Fail on a changed vendor loop: response-ready relies on awaiting the
-      // write before advancing the executor iterator. No network/auth needed.
-      const awaitedWrite =
-        /for await\s*\(\s*let ([\w$]+) of [\w$]+\)\s*await this\.clientStream\.write\(\1\)/;
+      // Fail on a changed vendor controller: response-ready relies on the SDK
+      // awaiting each write before it advances the executor iterator. Since
+      // 1.4.1 `run` hands each exec to `execute`; since 1.5.4 `execute`
+      // dispatches four ways (replay, follow, recorded, unrecorded), and only
+      // the last two call `controlledExecManager.handle`. It reads that field
+      // when `run` calls it, so the facade the hook installs for the duration
+      // of `run` still covers both. The tests below drive each path.
       const run = seam.execControllerPrototype.run.toString();
-      if (!awaitedWrite.test(run)) {
-        // Since 1.4.1 `run` hands each exec to `execute`, which holds the loop.
-        // It reads `controlledExecManager` when `run` calls it, so the facade
-        // the hook installs for the duration of `run` still covers it.
-        expect(run).toContain("this.execute(");
-        const execute: unknown = Reflect.get(seam.execControllerPrototype, "execute");
-        expect(typeof execute).toBe("function");
-        const source = String(execute);
-        expect(source).toMatch(awaitedWrite);
-        expect(source).toContain("this.controlledExecManager.handle(");
+      expect(run).toContain("this.execute(");
+      const source = String(Reflect.get(seam.execControllerPrototype, "execute"));
+      expect(source).toContain('kind==="replay"');
+      expect(source).toContain('kind==="follow"');
+      expect(source).toContain("this.runRecorded(");
+      expect(source).toContain("this.runUnrecorded(");
+      expect(source.split("this.controlledExecManager.handle(")).toHaveLength(3);
+      for (const name of ["runRecorded", "runUnrecorded"])
+        expect(typeof Reflect.get(seam.execControllerPrototype, name)).toBe("function");
+    });
+  });
+
+  describe("the pinned execution controller awaits each response write", () => {
+    type Controller = {
+      clientStream: { write: (value: unknown) => Promise<void> };
+      ranToolCalls?: unknown;
+      followed: Map<unknown, unknown>;
+      execute: (ctx: unknown, request: unknown, signal: AbortSignal) => Promise<void>;
+      runUnrecorded: (source: AsyncIterable<unknown>, signal: AbortSignal) => Promise<boolean>;
+      runRecorded: (
+        source: AsyncIterable<unknown>,
+        recorder: unknown,
+        cancel: () => void,
+        signal: AbortSignal,
+      ) => Promise<void>;
+    };
+    const RESPONSES = ["first", "second", "third"];
+    const settle = async () => {
+      for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+
+    /** A real controller whose writes block until the test releases them. */
+    function blockedController() {
+      let controller!: Controller;
+      Reflect.get(
+        sdk,
+        "__orkestratorDiagnosticsV1",
+      )((seam: SdkDiagnosticSeam) => {
+        controller = Object.create(seam.execControllerPrototype) as Controller;
+      });
+      const writes: unknown[] = [];
+      const gates: Array<ReturnType<typeof deferred>> = [];
+      controller.followed = new Map();
+      controller.clientStream = {
+        write: (value) => {
+          writes.push(value);
+          const gate = deferred();
+          gates.push(gate);
+          return gate.promise;
+        },
+      };
+      return { controller, writes, gates };
+    }
+
+    /** Responses that count how often the SDK asked for the next one. */
+    function countedResponses() {
+      let pulls = 0;
+      const iterator: AsyncIterableIterator<unknown> = {
+        [Symbol.asyncIterator]() {
+          return iterator;
+        },
+        async next() {
+          pulls++;
+          return pulls <= RESPONSES.length
+            ? { done: false, value: RESPONSES[pulls - 1] }
+            : { done: true, value: undefined };
+        },
+        async return() {
+          return { done: true, value: undefined };
+        },
+      };
+      return { iterator, pulls: () => pulls };
+    }
+
+    /** Releases each write in turn, asserting nothing advanced meanwhile. */
+    async function expectEachWriteAwaited(
+      writes: unknown[],
+      gates: Array<ReturnType<typeof deferred>>,
+      pulls?: () => number,
+    ) {
+      for (let index = 0; index < RESPONSES.length; index++) {
+        await settle();
+        expect(writes).toEqual(RESPONSES.slice(0, index + 1));
+        if (pulls) expect(pulls()).toBe(index + 1);
+        gates[index]!.resolve();
       }
+    }
+
+    test("the unrecorded path", async () => {
+      const { controller, writes, gates } = blockedController();
+      const { iterator, pulls } = countedResponses();
+      const done = controller.runUnrecorded(iterator, new AbortController().signal);
+      await expectEachWriteAwaited(writes, gates, pulls);
+      expect(await done).toBe(true);
+      expect(pulls()).toBe(RESPONSES.length + 1);
+    });
+
+    test("the recorded path (the default for local runs)", async () => {
+      const { controller, writes, gates } = blockedController();
+      const { iterator, pulls } = countedResponses();
+      const recorded: unknown[] = [];
+      let ended = false;
+      const recorder = {
+        message: (value: unknown) => recorded.push(value),
+        cancelWith: () => {},
+        ended: () => {
+          ended = true;
+        },
+      };
+      const done = controller.runRecorded(
+        iterator,
+        recorder,
+        () => {},
+        new AbortController().signal,
+      );
+      await expectEachWriteAwaited(writes, gates, pulls);
+      await done;
+      expect(recorded).toEqual(RESPONSES);
+      expect(ended).toBe(true);
+    });
+
+    test("a resume's replay of a call an earlier attempt ran", async () => {
+      const { controller, writes, gates } = blockedController();
+      controller.ranToolCalls = { answer: () => ({ kind: "replay", messages: RESPONSES }) };
+      const done = controller.execute(
+        vendorExecContext(),
+        REPLAYED_REQUEST,
+        new AbortController().signal,
+      );
+      await expectEachWriteAwaited(writes, gates);
+      await done;
+    });
+
+    test("a resume following an earlier attempt's run of a call", async () => {
+      const { controller, writes, gates } = blockedController();
+      const results: unknown[] = [];
+      controller.ranToolCalls = {
+        answer: () => ({
+          kind: "follow",
+          cancel: () => {},
+          // The SDK's own follower awaits what it is handed (checked below).
+          follow: async (write: (message: unknown) => Promise<void>) => {
+            for (const message of RESPONSES) results.push(await write(message));
+          },
+        }),
+      };
+      const done = controller.execute(
+        vendorExecContext(),
+        REPLAYED_REQUEST,
+        new AbortController().signal,
+      );
+      await expectEachWriteAwaited(writes, gates);
+      await done;
+      expect(results).toHaveLength(RESPONSES.length);
+      expect(controller.followed.size).toBe(0);
+
+      // The follower is module-private, so read it from the pinned bundle: the
+      // writer `execute` hands it must be awaited before the next message.
+      const bundle = await Bun.file(new URL(import.meta.resolve("@cursor/sdk"))).text();
+      const follow =
+        /kind:"follow",follow:\(([\w$]+),([\w$]+)\)=>([\w$]+)\([\w$]+,[\w$.]+,\1,\2\)/.exec(bundle);
+      expect(follow).not.toBeNull();
+      const name = follow![3]!.replace(/\$/g, "\\$");
+      const follower = new RegExp(
+        `async function ${name}\\(([\\w$]+),([\\w$]+),([\\w$]+),([\\w$]+)\\)\\{[^]*?\\}finally\\{`,
+      ).exec(bundle);
+      expect(follower).not.toBeNull();
+      const writer = follower![3]!.replace(/\$/g, "\\$");
+      expect(follower![0]).toMatch(
+        new RegExp(
+          `for\\(let ([\\w$]+)=([\\w$]+)\\.shift\\(\\);[^{]*\\{if\\([\\w$]+\\.aborted\\)return;await ${writer}\\(`,
+        ),
+      );
     });
   });
 
@@ -420,6 +615,7 @@ describe("Cursor SDK boundary diagnostics", () => {
       const state = newSessionState();
       state.status = "running";
       const writes: unknown[] = [];
+      const written = deferred();
       const agent = {
         send: async () => {
           const hook = Reflect.get(sdk, "__orkestratorDiagnosticsV1") as (
@@ -443,12 +639,16 @@ describe("Cursor SDK boundary diagnostics", () => {
                 };
                 run: (ctx: unknown) => Promise<void>;
               };
+              // Since 1.5.4 `run` aborts its pending execs once the server
+              // stream ends, so it stays open until the response is written.
               controller.serverStream = (async function* () {
                 yield READ_REQUEST;
+                await written.promise;
               })();
               controller.clientStream = {
                 write: async (value) => {
                   writes.push(value);
+                  written.resolve();
                 },
               };
               controller.controlledExecManager = {
@@ -460,7 +660,7 @@ describe("Cursor SDK boundary diagnostics", () => {
               };
               return controller.run(vendorExecContext());
             }),
-          ).catch(() => undefined);
+          );
           return {
             id: "private-run-id",
             onDidChangeStatus: () => () => {},

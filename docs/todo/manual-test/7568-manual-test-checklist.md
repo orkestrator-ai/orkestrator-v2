@@ -242,9 +242,13 @@ of 2026-12-08 (75 passed, 4 failed: a missing backend build and flake cases
 UI performance item 3005 became to-do
 [8373](../transcripts-and-observation/8373-open-environment-agent-and-file-seeds.md).
 
+Updated 2026-12-11: the `@cursor/sdk` 1.5.7 bump added one Agent engines
+check, the bump's mandatory slash-command re-qualification and CLI
+`live-session` run for Cursor, which its credential-free build could not do.
+
 ### Tasks
 
-1. **Manual tests and live checks** (385 items): run each check under
+1. **Manual tests and live checks** (386 items): run each check under
 
    [Manual tests and live checks](#manual-tests-and-live-checks) and record
    its result. Status: open.
@@ -422,7 +426,7 @@ agent can apply it.
 
 | Area | Manual tests and live checks | Decisions, approvals and outward actions |
 | --- | --- | --- |
-| Agent engines and provider SDKs | 82 | 2 |
+| Agent engines and provider SDKs | 83 | 2 |
 | CLI and slash commands | 6 | 0 |
 | Containers and environments | 34 | 1 |
 | Coordinator and Multi Review | 87 | 3 |
@@ -431,7 +435,7 @@ agent can apply it.
 | MCP | 8 | 0 |
 | Service previews and web annotations | 19 | 0 |
 | Transcripts, observation and bandwidth | 30 | 0 |
-| **Total** | 385 | 11 |
+| **Total** | 386 | 11 |
 
 
 ## Outstanding work
@@ -452,6 +456,12 @@ agent can apply it.
   7. Pi: a ChatGPT login with no saved default starts on `gpt-6.2-sol`; a branch switch stopped during summarisation leaves the leaf unchanged; an extension's permission or question dialog raises the matching card.
   8. Antigravity: fork from the conversation menu starts a new conversation from that point; a question arrives as a form card and the answer reaches the agent (standard elicitation).
   Record: pass/fail per step with result paths, under each provider's section in [upgrade-agents.md](../../development/upgrade-agents.md).
+- [ ] **Cursor SDK 1.5.7 bump (2026-12-11): slash-command re-qualification and the CLI `live-session` scenario.** ([runbook](../../development/upgrade-agents.md#re-qualify-live-features-after-a-bump)). Not run: the bump's build was credential-free. Billed (real Cursor turns on your login or a Cursor API key); needs you to sign in first. In a throwaway profile (`mise run dev:test --profile qa-cursor-157 --fixture --agent-platforms cursor`):
+  1. Slash commands: the [Provider support](../../architecture/native-agent-commands.md#provider-support) row still says Cursor's catalogue is `unsupported` (1.5.7 adds no command API). Open a Cursor tab and check the picker offers only the Orkestrator commands (`/steer`, `/compact`, `/goal`), that a typed `/name` is refused rather than sent as a prompt, and that `/goal` still runs. `slash-command-inactive.spec.ts` does not support Cursor, so this is by hand.
+  2. With `CURSOR_API_KEY` exported (using the saved Orkestrator Cursor key is your call), build the bridge (`mise run build:cursor-bridge`), flip Cursor's `PROVIDER_COMPLETION` entry locally and run `mise run test:cli:scenarios -- --scenario live-session --provider cursor`, then again with `--environment-type container --docker-image orkestrator-v2:dev-<worktree hash>` after `mise run docker:build:dev` (as in the [0014](../cli-and-slash-commands/0014-cli-qualification.md) task 1 item below). Do not commit the flip.
+  3. While a turn runs a tool, turn on bridge debug (`ORKESTRATOR_BRIDGE_DEBUG=1`) and check the `sdk-snapshot` lines report `coverage: "installed"` and executions completing, so the re-derived diagnostic seam works against a live run.
+
+  Record: pass/fail per step with the 1.5.7 pin, the manifest path, any false idle and the snapshot coverage, under [Cursor (SDK bridge)](../../development/upgrade-agents.md#cursor-sdk-bridge) in upgrade-agents.md, and update the Cursor row in native-agent-commands.md.
 - [ ] **[0007](../agent-engines/0007-provider-sdk-adoption-backlog.md) task 15: live checks of the new cross-provider features.** Billed; same profile as the item above. For each provider that feeds the feature ([agent-engines.md](../../architecture/agent-engines.md)), check the shared presentation once with a real model: the interruption row names who stopped the turn; coded notices (reconnecting, configuration not applied, MCP starting, extension diagnostic) use the same wording on every provider; the background panel shows each task's kind and duration and a stop control only when it can be cancelled; rate-limit detail (limit, remaining, reset, retry-after) shows in the usage panel and on the failure, and an unattended pipeline step waits at least the retry-after; sub-agent spend is included in the turn's cost; the todo panel renders from the normalised snapshot after a reload for Claude, Codex, OpenCode, Cursor, Pi and Grok. Record per feature and provider: pass/fail with result paths, in agent-engines.md beside the feature.
 - [ ] **[8320](../agent-engines/8320-antigravity-live-qualification.md) task 1: a signed-in Antigravity session.** Sign in with `agy acp --login` on the host (Settings → Antigravity → Sign in), then in a disposable profile (`mise run dev:test --profile qa-antigravity --fixture --agent-platforms antigravity`) open an Antigravity tab in a local fixture environment. Send a prompt that edits a file, one that makes agy ask a question, then Stop a long turn, reload, and reopen the tab after restarting the profile; also switch to another environment while a turn runs and come back. Record in 8320 task 1: the date and agy version, whether the session started without a sign-in prompt, whether the edit showed as a native diff, the question card and the option agy received, and whether resume kept the transcript without duplicate rows.
 - [ ] **[8320](../agent-engines/8320-antigravity-live-qualification.md) task 3: first-turn Orkestrator tool delivery on a signed-in agy.** Real model turns on your Google login. After the task 1 item, use a disposable profile with replay recording on (`ACP_BRIDGE_RECORD_*`).

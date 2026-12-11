@@ -26,7 +26,7 @@ The same workload through an append-only writer (one appended line per event, pe
 
 **Actual.** `In.append` in the bundle (`dist/esm/index.js`, the `JsonlLocalAgentStore` run-event class) calls the whole-file reader, `find` for the key, `filter`/`reduce` for the sequence, `push`, then the whole-file atomic writer, for every event.
 
-**Versions.** `@cursor/sdk` 1.5.3 (read from its shipped bundle). Newer versions were not checked.
+**Versions.** `@cursor/sdk` 1.5.3 (read from its shipped bundle). Still the same in 1.5.7 (re-read from its bundled build on 2026-12-11: `append` reads the whole file, scans it for the key and sequence, pushes one record and rewrites the file). Later versions were not checked.
 
 **Impact.** Cost per stream update grows with all run history under the store root; long-lived local agents make every token delta read and rewrite megabytes with an fsync, and back-pressure the stream.
 

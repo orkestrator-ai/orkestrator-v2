@@ -11,8 +11,8 @@ used by Orkestrator. These integrations do not share one upgrade mechanism:
 | Codex | No runtime `@openai/codex-sdk` dependency. The bridge speaks JSON-RPC to `codex app-server` using generated types | The pinned `codex` executable is the app-server and is also used by isolated `codex exec` helpers | CLI and generated protocol `0.177.1` (latest stable, verified 2026-12-11; 0.175.0, 0.176.0 and 0.177.0 skipped, see [Codex 0.177.1](#how-to-upgrade-codex)) |
 | OpenCode | No SDK: the backend's own 2.x client (`apps/backend/src/core/opencode2/`) | The pinned `opencode2` executable (OpenCode 2.x) runs `opencode serve` | CLI `2.4.4` (`opencode2`, npm `@opencode/cli` `latest`; verified 2026-12-03; OpenCode 1.x is retired) |
 | Cursor | `cursor-bridge` drives `@cursor/sdk` in process | No CLI; Cursor is SDK-only | SDK `1.5.3` (npm `latest`, verified 2026-12-03) |
-| Grok | The ACP bridge spawns the CLI and speaks ACP over its stdio; `@agentclientprotocol/sdk` supplies the protocol types | The pinned `grok` executable runs `grok … agent stdio` | CLI `1.0.100` (`cli/stable` channel; verified 2026-12-03), ACP SDK `2.12.1` |
-| Antigravity | The same ACP bridge spawns the CLI and speaks standard ACP; `@agentclientprotocol/sdk` supplies the protocol types | The pinned `antigravity` executable (alias `agy`) | CLI `1.5.23` (latest GitHub release; verified 2026-12-03), ACP SDK `2.12.1` |
+| Grok | The ACP bridge spawns the CLI and speaks ACP over its stdio; `@agentclientprotocol/sdk` supplies the protocol types | The pinned `grok` executable runs `grok … agent stdio` | CLI `1.0.106` (`cli/stable` channel; verified 2026-12-11; 1.0.101–1.0.105 skipped), ACP SDK `2.15.0` |
+| Antigravity | The same ACP bridge spawns the CLI and speaks standard ACP; `@agentclientprotocol/sdk` supplies the protocol types | The pinned `antigravity` executable (alias `agy`) | CLI `1.5.29` (latest GitHub release; verified 2026-12-11; 1.5.24–1.5.28 skipped), ACP SDK `2.15.0` |
 | Pi | `@earendil-works/pi-coding-agent` drives sessions in process; `@earendil-works/pi-ai` and `@earendil-works/pi-agent-core` supply types (upstream removed `@earendil-works/pi-server` in 1.2.0) | The pinned `pi` bundle is the same program published a second way, and is what a Pi terminal tab runs | SDK and CLI `1.8.0` (npm `latest`, verified 2026-12-03) |
 
 All versions are exact pins. Do not change them to ranges or `latest`.
@@ -3174,7 +3174,7 @@ nothing in CI can check. See
 `docs/architecture/agent-engines.md` for the bridge architecture.
 
 The bridge does pin the protocol's own package,
-`@agentclientprotocol/sdk` in `bridges/acp-bridge/package.json` (`2.12.1`). It
+`@agentclientprotocol/sdk` in `bridges/acp-bridge/package.json` (`2.15.0`). It
 supplies the wire types and `PROTOCOL_VERSION`, not a client: every request is
 still hand-written over the bridge's own JSON-RPC loop.
 `tests/unit/version-drift.test.ts` lists it as Grok's SDK pin with
@@ -3269,6 +3269,15 @@ it. The unstable MCP-over-ACP `mcp/message` gained optional `sessionId` and
 `toolCallId`. Typecheck, the suite and the provider-replay corpus pass
 unchanged.
 
+2.12.1 → 2.15.0 (2026-12-11) is additive and touches only the unstable
+schema: `SessionTitleCapabilities` with `session/set_title`
+(`SetSessionTitleRequest`), `auth/status` (`AuthStatusRequest`), and a
+`speed` value in `SessionConfigOptionCategory`. Every one of the 17 names the
+bridge imports is declared identically, and `PROTOCOL_VERSION` is still `1`.
+Typecheck, the suite (703 default-tier and 287 slow-tier tests) and the
+provider-replay corpus (21 tests) pass unchanged. Neither pinned agent names
+`session/set_title` or `auth/status`, so the bridge offers neither.
+
 The bridge handles all of them (`acp-stable-updates.ts`, `acp-elicitation.ts`)
 and offers `plan`, `subagents`, `session.compaction` and `elicitation`
 (`form`, `url`) at `initialize` to every provider but Grok
@@ -3292,13 +3301,13 @@ and offers `plan`, `subagents`, `session.compaction` and `elicitation`
   close answer `cancel`.
 
 Grok is offered none of them, so it keeps the 2.7 surface it was qualified
-on, and `elicitation/create` from it is answered `-32601`. Grok 1.0.100's binary names none of
+on, and `elicitation/create` from it is answered `-32601`. Grok 1.0.106's binary names none of
 `subagent_update`, `session_message`, `session_message_chunk`, `plan_update`,
 `plan_removed`, `compaction_update` or `compaction_summary_chunk`; its
 `session/fork` strings are source paths and its `elicitation/create` strings
 are MCP's, so its checklist still arrives as `plan` (or `todo_write`) and its
 fork is still `_x.ai/session/fork`. For Antigravity see
-[What 1.5.23 was observed to do](#what-1523-was-observed-to-do).
+[What 1.5.29 was observed to do](#what-1529-was-observed-to-do).
 
 The bridge launches Grok with `--always-approve agent stdio`. Grok 1.0.52 still
 asks over ACP for every edit, command, fetch and MCP call (MCP calls arrive as
@@ -3515,6 +3524,27 @@ the SDK gained at 2.9 (see above). New, unused by the bridge: a `--sandbox`
 global option (`GROK_SANDBOX`, off by default). The 1.0.88 binary was not at
 hand, so new strings were diffed against 1.0.77's.
 
+At 1.0.106 the same signed-out checks (2026-12-11, throwaway `HOME` and
+`GROK_HOME`, run beside the 1.0.100 release binary, whose download matched
+its old pin) again found nothing the bridge depends on changed. `initialize`
+is identical to 1.0.100's apart from per-home ids: the same
+`agentCapabilities`, `authMethods` (`grok.com` first) and `_meta` keys, and
+the same seven `availableCommands`. `session/new` sends the same
+`_x.ai/mcp/servers_updated` and six `_x.ai/session/setup` notifications and
+ends in `-32000 Authentication required`. Every `x.ai/*` and `GROK_*` name the
+bridge and backend use occurs in both binaries alike. `--always-approve`,
+`--disable-web-search` and `agent --no-leader` are still listed; the argv
+vectors, with and without `--model … --reasoning-effort …`, stay up (exit
+124), and a bogus flag exits 2. `conformance-execution-policy.test.ts` (14
+tests) and `verify:grok:mcp-live` (31 tests) pass against it. The binary still
+names none of the stable ACP updates the SDK gained at 2.9, and its new
+`elicitation/create` strings are its MCP client's. New, unused by the bridge:
+an opt-in `/tree` history tree (`features.history_tree`, daemon route only),
+`features.resume_cut_off_turn` (daemon route), `[network]
+http_compatibility` / `GROK_HTTP_COMPATIBILITY` (daemon route), and
+`GROK_AGENT=1` set on every agent shell command (nothing in Orkestrator reads
+that variable).
+
 **Session writeback.** 1.0.77 can sync session history to code.grok.com
 ("writeback"). Checked signed out on 2026-11-06 with throwaway `HOME` and
 `GROK_HOME`: `--storage-mode` is a hidden global option ("Session storage
@@ -3541,7 +3571,9 @@ the flag, the variable and remote settings alike. On a bump, re-run the
 value and is still an argv error after `agent`, `writeback` still logs the
 "requires auth" line, and `local`, `writeback` and unset all log "Creating new
 session in JSONL". Re-run on 1.0.100 (2026-12-03) for the flag, `local` and
-`writeback`, with the same results.
+`writeback`, with the same results, and on 1.0.106 (2026-12-11): `agent
+--storage-mode` exits 2, the global flag takes any value, `writeback` logs the
+"requires auth" line and both modes log "Creating new session in JSONL".
 
 ### How to upgrade Grok
 
@@ -3579,6 +3611,12 @@ session in JSONL". Re-run on 1.0.100 (2026-12-03) for the flag, `local` and
    gives its copy without running it. 1.0.88 passes (31 tests); its only new
    MCP key is `headers_helper` (see above), and its sources are unchanged.
    1.0.100 passes too (31 tests); its guide was not diffed line by line.
+   1.0.106 passes (31 tests). Its guide was diffed against 1.0.100's, both
+   unpacked by a signed-out `session/new` in throwaway homes:
+   `07-mcp-servers.md` and `09-plugins.md` are identical, and
+   `05-configuration.md` adds only `[ui] double_escape`, the `[network]`
+   section and wording about `proc_protection`; `17-sessions.md` keeps its
+   storage layout and adds the history tree.
 8. Smoke-test an interactive tab, including the inactive-environment path.
 9. Check that 1.x is still released. Compare `…/cli/stable` with
    `…/cli/unified/latest` (see [Grok Build 2.0 (unified)](#grok-build-20-unified)).
@@ -3821,6 +3859,56 @@ adopted with `session/load`. The fork action stays off in the shared
 capability row (`native-agent.ts` turns `fork` on for Grok only) until it is
 qualified signed in.
 
+### What 1.5.29 was observed to do
+
+Read on 2026-12-11 the same way (release binary, throwaway `HOME`, no login,
+`acp --process-per-session`), beside the 1.5.23 release binary (its download
+matched the old pin), against ACP SDK `2.15.0`. 1.5.29 has no changelog
+entry of its own; the embedded changelog's newest entry is 1.5.28.
+
+- `initialize` differs from 1.5.23 in three places:
+  `promptCapabilities.audio` is now `true`, `_meta.antigravity.autoReview:
+  true` is new, and the `oauth-business` auth method is gone (`oauth-personal`
+  is now labelled "Continue with Google"). Nothing in Orkestrator names
+  `oauth-business` (only the 1.5.12 test fixture does). `session/new` without
+  a login still answers `-32000 Authentication required`, with or without the
+  `eagerMcpServers` meta below. The binary still names
+  `AGY_CLI_DISABLE_AUTO_UPDATE`, `handleSessionFork`,
+  `buildQuestionElicitation` and the `.gemini/config/skills` and
+  `~/.agents/skills` roots `agent-skills.ts` lists, and still names none of
+  the stable ACP updates listed above.
+- **Client MCP tools load lazily since 1.5.26.** Client-configured MCP
+  servers reach the model through a `call_mcp_tool` wrapper instead of their
+  own schemas, unless the client opts in through
+  `_meta.antigravity.eagerMcpServers` (a list of server names; the binary
+  also takes one string and ignores non-string entries),
+  `_meta.antigravity.forceAllToolsEager`, or a per-tool
+  `_meta["antigravity/alwaysLoad"]`. The bridge names every server it sends
+  in `eagerMcpServers` on `session/new`, `session/load`, `session/resume`
+  and `session/fork` (`withAntigravityEagerMcpServers` in
+  `antigravity-acp.ts`), merged beside `systemPrompt.append`, so the
+  Orkestrator tools are in the first prompt's tool list. That the request
+  `_meta` is where agy reads it, and that the first prompt then sees the
+  tools, needs a signed-in check (manual-test checklist).
+- 1.5.26 also serves HTTP MCP in the default single-process mode (the bridge
+  keeps `--process-per-session`) and stopped saving client MCP headers and
+  tokens into conversations and forks.
+- 1.5.27 accepts inline `audio` blocks and embedded `audio/*`, `video/*` and
+  `application/pdf` resources in `session/prompt`, rejecting malformed or
+  oversized media with `-32602`. The bridge sends no audio or video, and PDF
+  stays off until the signed-in check in
+  [8368](../todo/agent-engines/8368-antigravity-pdf-attachments.md).
+- 1.5.25 attaches `autoReview` metadata to `tool_call` notifications and
+  `session/request_permission` in `auto` and `accept-edits` modes, so a client
+  can tell auto-approved calls from escalated ones. The bridge ignores it.
+- 1.5.28 adds per-turn forks: `agent_message_chunk` and
+  `agent_thought_chunk` carry step-keyed `messageId`s, and `session/fork`
+  honours `_meta.jetbrains.air.fork.messageId` to branch after that turn. The
+  bridge still forks the whole conversation, so a fork at a message is still
+  taken only at the latest turn. 1.5.28 also stopped `agy acp` resuming
+  unrelated interrupted conversations on startup, which could race
+  `session/resume`.
+
 ### How to upgrade Antigravity
 
 1. Pick the release on `google-antigravity/antigravity-cli` and read its
@@ -3836,7 +3924,11 @@ qualified signed in.
    `apps/backend/src/core/containers/state-layout.ts`.
 4. Re-run the `initialize` probe above (`agy acp --process-per-session` with
    a throwaway `HOME`), compare it with the list, and check that
-   `AGY_CLI_DISABLE_AUTO_UPDATE` is still honoured.
+   `AGY_CLI_DISABLE_AUTO_UPDATE` is still honoured. Read the changelog the
+   binary embeds (`strings` from `# Antigravity CLI Changelog`) for `agy acp`
+   entries, and check that `_meta.antigravity.eagerMcpServers` is still named
+   (`strings | grep -c eagerMcpServers`): without it the Orkestrator tools
+   load lazily again.
 5. With a signed-in host, smoke-test an interactive tab: a prompt, a native
    edit, a question, Stop, reload and resume, and the inactive-environment
    path.

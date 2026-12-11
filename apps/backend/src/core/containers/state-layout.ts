@@ -42,11 +42,11 @@ export const PROVIDER_STATE_TRACED_VERSIONS: Record<AgentPlatform, string> = {
   opencode: "2.4.4",
   pi: "1.8.0",
   cursor: "1.5.3",
-  grok: "1.0.100",
+  grok: "1.0.106",
   // Nothing of Antigravity's is preserved (it has no container bridge yet,
   // `acp-provider-launch.ts`), so there is no layout to re-trace; the pin is
   // recorded so a bump is still noticed here.
-  antigravity: "1.5.23",
+  antigravity: "1.5.29",
 };
 
 /** Codex runtime databases on persistent storage (`CODEX_SQLITE_HOME`). */

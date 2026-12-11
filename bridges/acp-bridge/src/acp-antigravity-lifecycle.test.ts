@@ -65,6 +65,31 @@ test("the login banner is handled as a sign-in refusal without exposing its URL"
   expect(status).not.toContain("private-login-link");
 });
 
+test("a new session names the Orkestrator MCP server eager", async () => {
+  const directory = await temporaryDirectory();
+  const requests = join(directory, "sessions");
+  const bridge = await spawnBridge({
+    env: { ...provider, FAKE_ACP_SESSION_REQUEST_FILE: requests },
+  });
+  const created = await post(bridge, "/session/create", {
+    agentMcp: { token: "fixture-new", url: "http://127.0.0.1:1/mcp" },
+  });
+  expect(created.status).toBe(201);
+  const { id } = (await created.json()) as { id: string };
+  expect((await post(bridge, `/session/${id}/attach`)).ok).toBe(true);
+  const calls = (await readFile(requests, "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  const started = calls.filter(({ method }) => method === "session/new");
+  expect(started.length).toBeGreaterThan(0);
+  const last = started.at(-1);
+  expect(last.mcpServers.map(({ name }: { name: string }) => name)).toContain("orkestrator");
+  expect(last.meta.antigravity.eagerMcpServers).toEqual(
+    last.mcpServers.map(({ name }: { name: string }) => name),
+  );
+});
+
 test("uses the explicitly configured auth method and confirms a session login", async () => {
   const directory = await temporaryDirectory();
   const requests = join(directory, "auth");
@@ -146,6 +171,13 @@ test.each(["unsupported transport", "resume refusal", "success"])(
     expect(calls.map(({ method }) => method)).toEqual(["session/resume", "session/resume"]);
     expect(calls[0].mcpServers[0].headers[0].value).toBe("Bearer fixture-a");
     expect(calls[1].mcpServers[0].headers[0].value).toBe("Bearer fixture-b");
+    // agy 1.5.26+ loads client MCP tools lazily; the bridge names them eager.
+    for (const call of calls) {
+      expect(call.meta.antigravity.eagerMcpServers).toEqual(
+        call.mcpServers.map(({ name }: { name: string }) => name),
+      );
+      expect(call.meta.antigravity.eagerMcpServers).toContain("orkestrator");
+    }
     expect(calls[0].pid).not.toBe(calls[1].pid);
     expect(
       await read(second, `${route}/messages`).then((response) => response.json()),

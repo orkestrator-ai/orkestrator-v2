@@ -261,7 +261,10 @@ new pins.
 On 2026-12-11 Codex moved to 0.177.1. The credential-free disabled-skills
 probe was re-run on it with the same result as 0.166.0 (the user
 `config.toml` entry disables; the project file's entry is ignored, trusted
-or not). The signed-in re-qualification at that pin is an item on the
+or not). The same day Grok moved to 1.0.106 (ACP SDK 2.15.0) and Antigravity
+to 1.5.29. Signed out, Grok's `initialize` still lists the same seven
+commands, `compact` first; agy lists its commands only in a signed-in
+session. The signed-in re-qualification at all three pins is an item on the
 [manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md).
 
 The picker itself (source groups, keyboard order, a command file added on

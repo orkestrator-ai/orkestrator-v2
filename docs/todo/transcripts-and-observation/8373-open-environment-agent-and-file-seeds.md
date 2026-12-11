@@ -17,7 +17,7 @@ each part only if a measurement shows it pays.
 ### Tasks
 
 1. **Measure the focused agent tab's and file tab's first-visit waterfalls.** Status: done (2026-12-11).
-2. **Build the agent seed if its chain is at least three round trips.** Status: open. Rule not established by task 1: not built. Trace the composer's first-paint dependencies, then build only if that trace shows three or more round trips.
+2. **Build the agent seed if its chain is at least three round trips.** Status: open. The measured composer path has at least four dependent round trips, so the seed qualifies for implementation.
 3. **Build the file seed on the same rule.** Status: done (2026-12-11), closed without a seed. Layout and the parallel file/draft wave are below the three-round-trip rule.
 4. **Add the negotiated first transcript window.** Status: open (depends on 2).
 5. **Add the focus hint, the focused cursor and the `others` cursors where a seed needs them.** Status: open (depends on 2; task 3 closed without a seed).
@@ -109,6 +109,38 @@ and the earlier
 invocations exit 1 only because of run 1's flake; every other check (paint
 order, terminal content, the inactive path and its reload) passed.
 
+**Renderer trace (2026-12-11).** A follow-up five-run production-renderer
+measurement on the same host, headless Chromium 159.0.8154.6 and the same
+slow link completed all five runs (report `d31d861c`, probe in
+`ca264e8be`). Median focused paints were 434 ms for the terminal, 2907 ms
+for the composer and 1487 ms for the file. In all five agent visits the
+renderer consumed the `get_pane_layout` prefetch started by pointer
+intent, established the session and painted after accepting a
+`get_native_agent_session_state_update` snapshot. The accepted state read
+started while `adopt_native_agent_session` was in flight and supplied the
+authoritative connected state for paint.
+
+The projection trace in `d58484bd7` followed the response that provided
+the cached session identity. Report
+`output/interaction-timing/2026-12-11T04-45-46-617Z-environment-switch-slow-link-focused-tabs-production-907bca98.json`
+used the same host, browser and slow link. Run 1 hit fixture-readiness case
+10221 before measurements. Both remaining samples identified the same
+four dependent requests:
+
+| Run | Layout prefetch answered | Awaited ensure answered | Transcript supplied session identity | State accepted | Connected commit | Composer painted |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2 | 181 ms | 1730 ms | 2371 ms | 3003 ms | 3044 ms | 3066 ms |
+| 3 | 174 ms | 1735 ms | 2312 ms | 2897 ms | 2927 ms | 2946 ms |
+
+Times are relative to the switch input. The transcript read started after
+the ensure result and supplied the provider session ID for the cached
+projection. The subsequent refresh read state using that cached projection
+while adoption ran in parallel. The accepted state changed the connection
+to authoritative and connected before the first composer frame. The four
+links are the layout read, the ensure awaited by the transcript refresh,
+that transcript read and the final state read. The evidence establishes
+these four links and leaves the earlier ensure outside the count.
+
 **Decisions.**
 
 - **How to get a focused agent or file tab.** Done with the recommended option.
@@ -169,32 +201,25 @@ The renderer supplies a causal baseline for a successful cold connection.
    Discovery is scheduled separately, and an unfinished transcript can
    paint its own loading UI.
 
-A cold layout, one successful establishment and one authoritative state
-read can therefore span three rounds. The retained trace does not identify
-which refresh supplied the state for the measured paint. In run 4, the
-last pre-paint state read starts at 2438 ms while adoption is still in flight.
-The trace also cannot tell whether the composer appeared because of
-authoritative state or with a connection error, since the switch milestone
-checks for a visible textbox. Treat the five waves as an upper bound and
-the 3122 ms median as an observed paint. Before building, identify the
-layout, establishment and accepted projection transitions for the actual
-paint and apply the three-round-trip rule to those dependencies. Keep the
-seed read-only and check which of those edges a read-only seed can remove.
+The instrumented visits show how that baseline extends on the fixture's
+cached resume path. After layout and establishment, the renderer needs an
+initial transcript read for the cached projection's identity. The state
+read using that projection overlaps adoption and supplies the authoritative
+connection state that releases the composer. The earlier timing-only report
+`7a07c89e` measured five waves. The renderer trace identifies four dependent
+round trips and the response that released the composer.
 
-**Rule outcome (2026-12-11).** Task 1 does not establish that the
-three-round-trip rule is met: the five waves are a timing upper bound, and
-the renderer baseline can span three rounds, but the trace does not show
-which of them gated the measured paint. The rule is therefore treated as not
-met yet, and **the agent seed is not built**. Task 2 stays open; build the
-seed only if the causal trace shows a dependent chain of at least three
-round trips, and close it without a seed otherwise.
+**Rule outcome (2026-12-11).** Task 2 meets the three-round-trip rule in
+both usable slow-link projection traces. Build the agent seed in task 2.
+Keep the seed read-only and measure which edges it can remove, since
+session establishment still belongs to the tab.
 
 **Decisions.**
 
-- **Whether to build it.** Task 1 did not establish the rule (five-wave timing upper bound, causal chain unverified): not built until the causal trace shows at least three round trips.
+- **Whether to build it.** Task 1 verified four dependent round trips. Proceed with the read-only seed in task 2.
   - **Only if the measured chain is at least three round trips (recommended).**
     - Pros: the maintainer's rule of 2026-12-08, already applied to the terminal seed.
-    - Cons: needs task 1 first.
+    - Cons: the seed still needs a before-and-after measurement to quantify its savings.
   - **Build it regardless.**
     - Pros: no measurement step.
     - Cons: a second transcript read path to keep consistent with the first, possibly for no gain.
@@ -304,12 +329,13 @@ form, optional `omitLayout`) and a seed for a focused plain terminal; the
 terminal replays the seed only while it has no output and no resume owner,
 then its own reconcile reads a delta. No seed in this file is built.
 
-Task 1 (2026-12-11): the environment-switch harness measures first visits
-with an agent tab or a file tab focused (`--focused-tabs`). The agent
-composer painted at 3122 ms with a five-wave timing bound. That bound does
-not establish task 2's rule, so the agent seed is not built; task 2 starts by
-verifying its paint dependencies. The file path has two waves and task 3
-is closed without a seed.
+Task 1 (2026-12-11) measured agent-focused and file-focused first visits
+on the slow link. The focused composer median was 3122 ms in the original
+run and 2907 ms in the five-run follow-up. The projection trace verified
+four dependent requests through the accepted state and connected composer
+paint. Task 2 meets the three-round-trip rule and remains open for
+implementation. Task 3 is closed without a file seed because the layout
+and parallel file/draft reads take two rounds.
 
 ## Outstanding work
 
@@ -379,14 +405,16 @@ file chain is not used.
 Asked for five runs to leave at least three after flake 10221, which
 spoiled run 1 in both original invocations. The figures use runs 2 to 5.
 
-### Tasks 2 and 3: the rule applied as written
+### Tasks 1–3: count the responses the renderer uses
 
-The rule counts dependent round trips before the focused tab's first paint,
-using the renderer dependencies. The timing waterfall shows ordering and
-provides an upper bound. Task 2's rule is therefore recorded as not
-established and its seed is not built; a causal trace must show at least
-three dependent round trips before it can be approved. Task 3 is closed because the file and draft reads run in one
-parallel wave after layout. Task 5 depends on task 2 only.
+The waterfall gives a timing upper bound. For task 1, the opt-in renderer
+probe follows the layout read, successful establishment, accepted
+projection and connected commit. It links the cached resume's state read
+to the earlier projection that made that read possible. All complete
+slow-link projection traces count four dependent round trips. Adoption
+overlapped the state read. The agent seed meets task 2's threshold and
+stays read-only. Task 3 is closed because file and draft reads share one
+wave after layout. Task 5 depends on task 2.
 
 ## Related
 

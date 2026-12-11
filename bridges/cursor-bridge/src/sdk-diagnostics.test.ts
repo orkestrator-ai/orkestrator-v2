@@ -14,10 +14,12 @@ import type { SDKAgent } from "@cursor/sdk";
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<T>((done, fail) => {
     resolve = done;
+    reject = fail;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 function harness(id = "session-private") {
   let now = 1000;
@@ -133,9 +135,15 @@ describe("Cursor SDK boundary diagnostics", () => {
 
   describe("the pinned execution controller awaits each response write", () => {
     type Controller = {
+      serverStream: AsyncIterable<unknown>;
       clientStream: { write: (value: unknown) => Promise<void> };
+      controlledExecManager: {
+        handleControlMessage: () => void;
+        handle: (ctx: unknown, request: unknown) => AsyncIterable<unknown>;
+      };
       ranToolCalls?: unknown;
       followed: Map<unknown, unknown>;
+      run: (ctx: unknown) => Promise<void>;
       execute: (ctx: unknown, request: unknown, signal: AbortSignal) => Promise<void>;
       runUnrecorded: (source: AsyncIterable<unknown>, signal: AbortSignal) => Promise<boolean>;
       runRecorded: (
@@ -195,14 +203,21 @@ describe("Cursor SDK boundary diagnostics", () => {
 
     /** Releases each write in turn, asserting nothing advanced meanwhile. */
     async function expectEachWriteAwaited(
+      done: Promise<unknown>,
       writes: unknown[],
       gates: Array<ReturnType<typeof deferred>>,
       pulls?: () => number,
     ) {
+      let settled = false;
+      const markSettled = () => {
+        settled = true;
+      };
+      void done.then(markSettled, markSettled);
       for (let index = 0; index < RESPONSES.length; index++) {
         await settle();
         expect(writes).toEqual(RESPONSES.slice(0, index + 1));
         if (pulls) expect(pulls()).toBe(index + 1);
+        expect(settled).toBe(false);
         gates[index]!.resolve();
       }
     }
@@ -211,7 +226,7 @@ describe("Cursor SDK boundary diagnostics", () => {
       const { controller, writes, gates } = blockedController();
       const { iterator, pulls } = countedResponses();
       const done = controller.runUnrecorded(iterator, new AbortController().signal);
-      await expectEachWriteAwaited(writes, gates, pulls);
+      await expectEachWriteAwaited(done, writes, gates, pulls);
       expect(await done).toBe(true);
       expect(pulls()).toBe(RESPONSES.length + 1);
     });
@@ -234,11 +249,83 @@ describe("Cursor SDK boundary diagnostics", () => {
         () => {},
         new AbortController().signal,
       );
-      await expectEachWriteAwaited(writes, gates, pulls);
+      await expectEachWriteAwaited(done, writes, gates, pulls);
       await done;
       expect(recorded).toEqual(RESPONSES);
       expect(ended).toBe(true);
     });
+
+    test.each(["rejected write", "transport abort"] as const)(
+      "the recorded path drains after a %s",
+      async (failure) => {
+        const h = harness();
+        const { controller, writes, gates } = blockedController();
+        const { iterator, pulls } = countedResponses();
+        const writeStarted = deferred();
+        const serverEnded = deferred();
+        const drained = deferred();
+        const recorded: unknown[] = [];
+        const { write } = controller.clientStream;
+        controller.clientStream.write = (value) => {
+          const pending = write(value);
+          writeStarted.resolve();
+          return pending;
+        };
+        controller.serverStream = (async function* () {
+          yield READ_REQUEST;
+          await serverEnded.promise;
+        })();
+        controller.controlledExecManager = {
+          handleControlMessage() {},
+          handle: () => iterator,
+        };
+        controller.ranToolCalls = {
+          answer: () => undefined,
+          record: () => ({
+            message: (value: unknown) => recorded.push(value),
+            cancelWith() {},
+            ended: drained.resolve,
+          }),
+        };
+        const error = new Error("test transport write failed");
+        const done = h.scope.follow(() => controller.run(vendorExecContext()));
+        try {
+          await Promise.race([writeStarted.promise, done]);
+          expect(writes).toEqual(["first"]);
+          expect(recorded).toEqual(["first"]);
+          expect(h.snapshot()).toMatchObject({
+            coverage: "installed",
+            pendingExecutions: [{ stage: "response-ready", responses: 1 }],
+          });
+
+          if (failure === "rejected write") {
+            gates[0]!.reject(error);
+            await drained.promise;
+            serverEnded.resolve();
+            await expect(done).rejects.toBe(error);
+          } else {
+            serverEnded.resolve();
+            await done;
+            gates[0]!.resolve();
+            await drained.promise;
+          }
+
+          expect(writes).toEqual(["first"]);
+          expect(recorded).toEqual(RESPONSES);
+          expect(pulls()).toBe(RESPONSES.length + 1);
+          expect(h.snapshot()).toMatchObject({
+            executionsCompleted: 1,
+            executionsFailed: 0,
+            pendingExecutionCount: 0,
+            recentExecutions: [{ stage: "completed", responses: RESPONSES.length }],
+          });
+        } finally {
+          serverEnded.resolve();
+          for (const gate of gates) gate.resolve();
+          h.scope.close();
+        }
+      },
+    );
 
     test("a resume's replay of a call an earlier attempt ran", async () => {
       const { controller, writes, gates } = blockedController();
@@ -248,7 +335,7 @@ describe("Cursor SDK boundary diagnostics", () => {
         REPLAYED_REQUEST,
         new AbortController().signal,
       );
-      await expectEachWriteAwaited(writes, gates);
+      await expectEachWriteAwaited(done, writes, gates);
       await done;
     });
 
@@ -270,7 +357,7 @@ describe("Cursor SDK boundary diagnostics", () => {
         REPLAYED_REQUEST,
         new AbortController().signal,
       );
-      await expectEachWriteAwaited(writes, gates);
+      await expectEachWriteAwaited(done, writes, gates);
       await done;
       expect(results).toHaveLength(RESPONSES.length);
       expect(controller.followed.size).toBe(0);

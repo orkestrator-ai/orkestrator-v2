@@ -288,7 +288,7 @@ The snapshot separates these boundaries:
 | Fresh server heartbeats, increasing `lastMeaningfulAgoMs` | The connection is receiving heartbeats without other messages progressing. This clock excludes heartbeats independently of the SDK's own stall clock. |
 | `pendingExecutions[].stage=executing` | Cursor's local execution iterator was entered and is waiting for its next response. The category identifies read, shell, MCP, request-context, etc.; arguments are never logged. |
 | `stage=response-ready` with increasing `stageAgeMs` | The executor yielded a response, but the SDK loop has not advanced past sending it to the client stream. |
-| A recent `completed` execution, no further meaningful incoming messages | The local execution loop completed its writes; further progress is waiting elsewhere. This does not prove the remote service consumed the response. |
+| A recent `completed` execution, no further meaningful incoming messages | The local executor iterator drained normally. On the recorded path, an abort or transport write error can leave responses unwritten while the iterator drains. Check the transport evidence to assess delivery. |
 | `handlers[].state=errored` | The named SDK controller failed. Raw vendor errors are deliberately excluded. |
 | `paused=true` | Cursor paused its stall detector, including while awaiting certain human interaction queries. |
 | Public `terminal=resolved`, `stream=pending` | The terminal result arrived, but public stream drainage is still waiting. |

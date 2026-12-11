@@ -9,8 +9,9 @@ import { readHealthRows } from "./health-summary.js";
 import { BackgroundCheckpointer } from "./storage/checkpointer.js";
 import { openBackendDatabase } from "./storage/stores.js";
 
-function createBackend(dataDir: string) {
+function createBackend(dataDir: string, options: { webAnnotationsCloseTimeoutMs?: number } = {}) {
   return new OrkestratorBackend({
+    ...options,
     dataDir,
     toolchainBinDir: "",
     appRoot: "",
@@ -226,12 +227,18 @@ test("a rejecting Control MCP stop and a throwing earlier stop still close diagn
 
 test("shutdown clears the web annotation close cap once close settles", async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "ork-backend-annotation-cap-"));
+  // A delay no other timer uses, so only the cap is observed. With the
+  // production 5 s, every 5 s timer started by unrelated work counted too: on a
+  // loaded host the capability inventory's six `which` probes (5 s
+  // `runCommand` timeouts, started after init) were still running at the
+  // assertion (flaky-tests case 10247).
+  const capMs = 987_653;
   const capTimers: unknown[] = [];
   const cleared = new Set<unknown>();
   const realSetTimeout = globalThis.setTimeout;
   const realClearTimeout = globalThis.clearTimeout;
   try {
-    const backend = createBackend(dataDir);
+    const backend = createBackend(dataDir, { webAnnotationsCloseTimeoutMs: capMs });
     await backend.init();
     const annotationsClose = spyOn(backend["webAnnotations"], "close");
     spyOn(globalThis, "setTimeout").mockImplementation(((
@@ -240,7 +247,7 @@ test("shutdown clears the web annotation close cap once close settles", async ()
       ...args: unknown[]
     ) => {
       const timer = realSetTimeout(handler, ms, ...args);
-      if (ms === 5_000) capTimers.push(timer);
+      if (ms === capMs) capTimers.push(timer);
       return timer;
     }) as typeof setTimeout);
     spyOn(globalThis, "clearTimeout").mockImplementation(((timer?: unknown) => {
@@ -251,7 +258,7 @@ test("shutdown clears the web annotation close cap once close settles", async ()
     await backend.shutdown();
 
     expect(annotationsClose).toHaveBeenCalledTimes(1);
-    expect(capTimers.length).toBeGreaterThan(0);
+    expect(capTimers).toHaveLength(1);
     // The former `Promise.race` left its 5 s timer pending after every shutdown.
     expect(capTimers.filter((timer) => !cleared.has(timer))).toEqual([]);
   } finally {

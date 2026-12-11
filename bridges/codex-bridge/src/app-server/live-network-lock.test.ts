@@ -139,6 +139,15 @@ function offeredGoalTools(frame: Record<string, unknown>): string[] {
   return GOAL_TOOLS.filter((name) => text.includes(name));
 }
 
+/**
+ * Whether the request offers Codex's goal tools at all. Since 0.177.1
+ * (`defer_goal_tools`, stable and on) they are not declared up front: the
+ * request names a deferred `goals` namespace the model can load them from.
+ */
+function offersGoalTools(frame: Record<string, unknown>): boolean {
+  return offeredGoalTools(frame).length > 0 || JSON.stringify(frame).includes("- goals: ");
+}
+
 /** Whether a model request still carries tools at all, so absence means something. */
 function offersTools(frame: Record<string, unknown>): boolean {
   return JSON.stringify(frame).includes('"name":"exec"');
@@ -300,10 +309,10 @@ describeLive("live hosted network lock", () => {
         controlResponses,
         turn(control.workspace),
       );
-      expect(offeredGoalTools(controlFrame)).toEqual(GOAL_TOOLS);
+      expect(offersGoalTools(controlFrame)).toBe(true);
       const frame = await firstModelRequest(engine, responses, turn(workspace));
       expect(offersTools(frame)).toBe(true);
-      expect(offeredGoalTools(frame)).toEqual([]);
+      expect(offersGoalTools(frame)).toBe(false);
     } finally {
       await controlEngine.stop();
       await engine.stop();

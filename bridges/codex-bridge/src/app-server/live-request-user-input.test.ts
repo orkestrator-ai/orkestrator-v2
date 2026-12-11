@@ -15,6 +15,16 @@
  *   RUN_LIVE_CODEX_APP_SERVER=1 \
  *     bun test bridges/codex-bridge/src/app-server/live-request-user-input.test.ts
  *
+ * Codex 0.177.1 offers the model `request_user_input_async` (stable
+ * `defer_async_user_messaging`) and, for models whose catalogue entry defers
+ * them, registers the question tools in the `message_user` namespace. The
+ * blocking call still reaches the bridge as `item/tool/requestUserInput`
+ * whichever namespace it names; the async one never does and arrives as an
+ * `agentMessage` with `delivery: "async"` and its `questions`, which the
+ * bridge renders as a transcript question (`normalization.ts`). The default
+ * loopback model exposes async under the bare name; the namespaced spelling
+ * is probed separately.
+ *
  * Add `RUN_LIVE_CODEX_QUESTION_DEADLINES=1` for a fixed 10.5-minute
  * qualification: a held question survives the bridge's five-minute deadline
  * and the TUI's two-minute auto-resolution, while an unheld control expires.
@@ -62,6 +72,15 @@ const QUESTION_ARGUMENTS = JSON.stringify({
   ],
 });
 
+/** The tool call the scripted model makes on its first sample. */
+interface ScriptedCall {
+  name: string;
+  namespace?: string;
+  arguments: string;
+}
+
+const BLOCKING_CALL: ScriptedCall = { name: "request_user_input", arguments: QUESTION_ARGUMENTS };
+
 function policy(id: NativeAgentExecutionPolicy["id"]): NativeAgentExecutionPolicy {
   return {
     id,
@@ -83,7 +102,7 @@ interface FrameInput {
  * sample calls `request_user_input`, every later one ends the turn. It keeps
  * the tool output Codex sent back for the call and the tool names offered.
  */
-function startScriptedResponses() {
+function startScriptedResponses(call: ScriptedCall = BLOCKING_CALL) {
   let sampled = 0;
   let toolOutput: unknown;
   const offeredTools = new Set<string>();
@@ -122,8 +141,9 @@ function startScriptedResponses() {
                   type: "function_call",
                   id: "fc_question_probe",
                   call_id: CALL_ID,
-                  name: "request_user_input",
-                  arguments: QUESTION_ARGUMENTS,
+                  name: call.name,
+                  ...(call.namespace ? { namespace: call.namespace } : {}),
+                  arguments: call.arguments,
                   status: "completed",
                 }
               : {
@@ -168,6 +188,7 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Pr
 async function runQuestionTurn(
   id: NativeAgentExecutionPolicy["id"],
   behavior: "answer" | "hold-past-deadline" | "expire" = "answer",
+  call: ScriptedCall = BLOCKING_CALL,
 ) {
   const codexHome = await mkdtemp(join(tmpdir(), "ork-question-home-"));
   const workspace = await realpath(await mkdtemp(join(tmpdir(), "ork-question-ws-")));
@@ -179,7 +200,7 @@ async function runQuestionTurn(
     JSON.stringify({ OPENAI_API_KEY: "sk-orkestrator-loopback-probe" }),
     { mode: 0o600 },
   );
-  const responses = startScriptedResponses();
+  const responses = startScriptedResponses(call);
   const engine = new AppServerEngine({
     codexPath: await resolveCodexBinary(),
     cwd: workspace,
@@ -258,7 +279,15 @@ async function runQuestionTurn(
     completed = resolve;
     failed = reject;
   });
+  const asyncQuestionItems: unknown[] = [];
   engine.subscribe((event: EngineEvent) => {
+    if (
+      event.kind === "item.completed" &&
+      event.item.type === "agent_message" &&
+      event.item.delivery === "async"
+    ) {
+      asyncQuestionItems.push(event.item);
+    }
     if (event.kind === "turn.completed") completed();
   });
   const config: EngineTurnConfig = {
@@ -288,6 +317,7 @@ async function runQuestionTurn(
       elapsedMs: Date.now() - (questions[0]?.requestedAt ?? Date.now()),
       toolOutput: responses.toolOutput(),
       offeredTools: responses.offeredTools(),
+      asyncQuestionItems,
     };
   } finally {
     abort.abort();
@@ -324,6 +354,56 @@ describeLive("live request_user_input", () => {
     expect(result.samplesBeforeAnswer).toBe(1);
     expect(result.toolOutput).toContain("PROBE_BETA");
     expect(result.toolOutput).not.toContain("unavailable in Default mode");
+  }, 120_000);
+
+  test("a namespaced call (0.177.1 `message_user`) parks the same card", async () => {
+    const result = await runQuestionTurn("interactive-host", "answer", {
+      ...BLOCKING_CALL,
+      namespace: "message_user",
+    });
+    expect(result.questions).toHaveLength(1);
+    expect(result.questions[0]).toMatchObject({
+      kind: "question",
+      method: "item/tool/requestUserInput",
+      isBlocking: true,
+    });
+    expect(result.resolutions).toEqual(["answered"]);
+    expect(result.toolOutput).toContain("PROBE_BETA");
+  }, 120_000);
+
+  const asyncCall = {
+    name: "request_user_input_async",
+    arguments: JSON.stringify({
+      questions: [
+        { title: "Which codeword should I use?", options: ["PROBE_ALPHA", "PROBE_BETA"] },
+      ],
+    }),
+  };
+
+  test("the async tool offered on the default model arrives as an item without parking", async () => {
+    const result = await runQuestionTurn("interactive-host", "answer", asyncCall);
+    expect(result.questions).toEqual([]);
+    expect(result.asyncQuestionItems).toHaveLength(1);
+    expect(result.asyncQuestionItems[0]).toMatchObject({
+      type: "agent_message",
+      delivery: "async",
+      questions: [
+        { title: "Which codeword should I use?", options: ["PROBE_ALPHA", "PROBE_BETA"] },
+      ],
+    });
+    // It returns at once; the answer would arrive as a later user message.
+    expect(result.toolOutput).toContain("accepted");
+  }, 120_000);
+
+  test("the default model rejects a namespaced async call without creating an interaction", async () => {
+    const result = await runQuestionTurn("interactive-host", "answer", {
+      ...asyncCall,
+      namespace: "message_user",
+    });
+    expect(result.toolOutput).toContain("unsupported call");
+    expect(result.questions).toEqual([]);
+    expect(result.asyncQuestionItems).toEqual([]);
+    expect(result.pending).toEqual([]);
   }, 120_000);
 
   test("an unattended session keeps Codex's Default-mode refusal (control)", async () => {

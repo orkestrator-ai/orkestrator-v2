@@ -6,6 +6,7 @@ import {
   mergeSpendControl,
   rateLimitReachedType,
   spendControlFromSnapshot,
+  spendControlWindow,
 } from "./spend-control.js";
 
 const SNAPSHOT = {
@@ -119,5 +120,63 @@ describe("spend control", () => {
       rateLimitReachedType: "workspace_member_credits_depleted",
     });
     expect(allowlistSpendControl(null)).toEqual({});
+  });
+
+  // Codex 0.177.1: a provider with no cap sends `limit: "unlimited"` and a
+  // fixed `remainingPercent: 100`, which must not read as "0% used".
+  const UNLIMITED = {
+    ...SNAPSHOT,
+    individualLimit: {
+      unit: "usd",
+      limit: "unlimited",
+      used: "3.20",
+      remainingPercent: 100,
+      resetsAt: 1_790_000_000,
+    },
+  };
+
+  test("an unlimited cap keeps what was used and shows no percentage or remaining amount", () => {
+    expect(spendControlFromSnapshot(UNLIMITED)).toEqual({
+      unlimited: true,
+      used: 3.2,
+      resetsAt: new Date(1_790_000_000_000).toISOString(),
+      reached: false,
+    });
+    const capped = spendControlFromSnapshot(SNAPSHOT);
+    const lifted = mergeSpendControl(capped, spendControlFromSnapshot(UNLIMITED));
+    expect(lifted).not.toHaveProperty("limit");
+    expect(lifted).not.toHaveProperty("remaining");
+    expect(lifted).not.toHaveProperty("usedPercent");
+    expect(lifted).toMatchObject({ unlimited: true, used: 3.2 });
+    // A numeric cap set again replaces the unlimited one.
+    expect(mergeSpendControl(lifted, capped)).toMatchObject({
+      limit: 50,
+      used: 12.5,
+      remaining: 37.5,
+      usedPercent: 25,
+    });
+    expect(mergeSpendControl(lifted, capped)).not.toHaveProperty("unlimited");
+  });
+
+  test("the runtime drops the spend window when the cap is lifted", () => {
+    const ctx: Parameters<typeof retainAccountLimitState>[0] = {
+      accountRateLimits: [{ slot: "primary", label: "Plus", usedPercent: 10 }],
+      accountSpendControl: undefined,
+      accountRateLimitReachedType: undefined,
+    };
+    retainAccountLimitState(ctx, { spendControl: spendControlFromSnapshot(SNAPSHOT) });
+    expect(ctx.accountRateLimits?.map((window) => window.slot)).toEqual(["primary", "spend"]);
+    retainAccountLimitState(ctx, { spendControl: spendControlFromSnapshot(UNLIMITED) });
+    expect(ctx.accountRateLimits).toEqual([{ slot: "primary", label: "Plus", usedPercent: 10 }]);
+    expect(spendControlWindow(ctx.accountSpendControl)).toBeUndefined();
+  });
+
+  test("the read allowlist passes an unlimited cap and the unit through", () => {
+    expect(allowlistSpendControl(UNLIMITED)).toMatchObject({
+      individualLimit: { unit: "usd", limit: "unlimited", used: "3.20" },
+    });
+    expect(
+      allowlistSpendControl({ individualLimit: { unit: "yen", limit: "5", used: "1" } }),
+    ).toEqual({ individualLimit: { limit: "5", used: "1" } });
   });
 });

@@ -217,11 +217,11 @@ ENV VISUAL=nano
 # Claude CLI has its own release train, distinct from
 # @anthropic-ai/claude-agent-sdk.
 ARG CLAUDE_CLI_VERSION=2.1.335
-ARG CODEX_CLI_VERSION=0.173.0
+ARG CODEX_CLI_VERSION=0.177.1
 ARG OPENCODE2_CLI_VERSION=2.4.4
-ARG GROK_BUILD_VERSION=1.0.100
+ARG GROK_BUILD_VERSION=1.0.106
 ARG PI_CLI_VERSION=1.8.0
-ARG ANTIGRAVITY_CLI_VERSION=1.5.23
+ARG ANTIGRAVITY_CLI_VERSION=1.5.29
 
 # Install Claude Code from the pinned npm package. The package pulls in the
 # platform-native binary via optional dependencies. Every global npm install
@@ -281,8 +281,8 @@ ENV PATH="/usr/local/share/npm-global/bin:/home/node/.opencode/bin:$PATH"
 USER root
 RUN ARCH="$(dpkg --print-architecture)" && \
   case "$ARCH" in \
-    amd64) GROK_ARCH=x86_64; GROK_SHA=0d124621fd4e6fa9267fb9983779c037d9df0a4b47b0acc23724c9cae5924cba ;; \
-    arm64) GROK_ARCH=aarch64; GROK_SHA=a23eaf7042b7858cecd01435e08e8bf5ffcfffc2e05325e68e2c9bfa10a111bd ;; \
+    amd64) GROK_ARCH=x86_64; GROK_SHA=73e6e0dcb737e85ead1f463073fae12662262493e4bbc4df5368042ae0bfa1cd ;; \
+    arm64) GROK_ARCH=aarch64; GROK_SHA=235612a56544557bef8cac1b4384a1c17e817df857e640f3f945a2d848fdec13 ;; \
     *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
   esac && \
   curl -fsSL "https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-${GROK_BUILD_VERSION}-linux-${GROK_ARCH}" -o /usr/local/bin/grok && \
@@ -314,8 +314,8 @@ RUN ARCH="$(dpkg --print-architecture)" && \
 # container keeps running the manifest's version.
 RUN ARCH="$(dpkg --print-architecture)" && \
   case "$ARCH" in \
-    amd64) ANTIGRAVITY_ARCH=x64; ANTIGRAVITY_SHA=c393f8dbcfc97c1b240b7475500ae18779e84036169b388fabd13f19e29f955c ;; \
-    arm64) ANTIGRAVITY_ARCH=arm64; ANTIGRAVITY_SHA=ddfafac9ff4370d5d47b62ce941c54489c2baa3d9dfce941807abe98102e9bd9 ;; \
+    amd64) ANTIGRAVITY_ARCH=x64; ANTIGRAVITY_SHA=617ab53be8c77ad6c496ca9d3d108f569612b82785d639c69c45b0075b263555 ;; \
+    arm64) ANTIGRAVITY_ARCH=arm64; ANTIGRAVITY_SHA=b9669b72775e0fe604ae71389b2b4fd34bf4a0dc8ed4edae7806349a677a6a20 ;; \
     *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
   esac && \
   curl -fsSL --retry 5 --retry-max-time 300 --connect-timeout 30 --max-time 300 \

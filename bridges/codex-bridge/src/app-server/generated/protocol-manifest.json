@@ -1,9 +1,9 @@
 {
-  "codexVersion": "0.173.0",
-  "typescriptDigest": "sha256:9e9905552219052e92f5d9433ceab03dd74362bbd294c2f47a924290a6380012",
-  "schemaDigest": "sha256:cd92c84ff6c0e69e5dbf81eac0112ccca22d65b47dbbdac46d31a579678569bf",
-  "typescriptFileCount": 802,
-  "schemaFileCount": 332,
+  "codexVersion": "0.177.1",
+  "typescriptDigest": "sha256:cfd0e5225a10c6d5f56061c5c6a5739c33c5834b387adfcf842287a608605da0",
+  "schemaDigest": "sha256:56c79a7df69eb3f635b564d212790872431a00c40e74d61a3337b989de2bfd6c",
+  "typescriptFileCount": 817,
+  "schemaFileCount": 333,
   "clientRequestMethods": [
     "account/gatewayOAuth/cancel",
     "account/gatewayOAuth/login",
@@ -194,6 +194,7 @@
     "thread/realtime/transcript/delta",
     "thread/realtime/transcript/done",
     "thread/reverted",
+    "thread/sample/textDelta",
     "thread/search/partial",
     "thread/section/changed",
     "thread/settings/updated",

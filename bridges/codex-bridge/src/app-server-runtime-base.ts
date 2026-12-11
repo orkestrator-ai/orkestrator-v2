@@ -499,6 +499,12 @@ export function retainAccountLimitState(
 ): void {
   ctx.accountSpendControl = mergeSpendControl(ctx.accountSpendControl, event.spendControl);
   ctx.accountRateLimitReachedType = event.rateLimitReachedType ?? ctx.accountRateLimitReachedType;
+  if (event.spendControl && ctx.accountSpendControl?.unlimited) {
+    // No cap (Codex 0.177.1): there is no limit to show, and a window kept
+    // from an earlier capped snapshot would be stale.
+    ctx.accountRateLimits = ctx.accountRateLimits?.filter((window) => window.slot !== "spend");
+    return;
+  }
   const spend = event.spendControl ? spendControlWindow(ctx.accountSpendControl) : undefined;
   if (spend) ctx.accountRateLimits = mergeRateLimitWindows(ctx.accountRateLimits, [spend]);
 }

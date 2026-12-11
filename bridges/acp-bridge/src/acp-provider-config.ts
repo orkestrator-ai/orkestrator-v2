@@ -151,7 +151,7 @@ export interface StableClientCapabilityGrant {
 }
 
 /**
- * Grok is offered none of them. Grok 1.0.100 names none of these updates and
+ * Grok is offered none of them. Grok 1.0.106 names none of these updates and
  * has its own MCP elicitation (`_x.ai/mcp/elicit`); what advertising them would
  * change in it is unverified, so it keeps the 2.7 surface it was qualified on.
  * Keyed by provider id for the same reason as above.

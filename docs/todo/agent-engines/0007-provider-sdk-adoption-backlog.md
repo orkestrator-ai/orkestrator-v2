@@ -41,6 +41,7 @@ pins undercut one of them is it raised below (task 1).
 13. **Living-doc drift**: fix `agent-engines.md` (Grok Build, Claude compatibility surface) and `upgrade-agents.md`. Status: done (`docs(agent-engines): fix Claude compatibility surface and Grok ACP drift`).
 14. **Signed-in re-qualification at the 2026-12-03 pins**: the slash-command and `live-session` scenario for each of the seven providers whose pin moved, plus the features their changelogs touched. Status: open (depends on 7568; billed, run outside any pipeline).
 15. **Live qualification of the provider-neutral shapes**: interruption cause, moderation, background task fields, notice codes, rate-limit detail and retry-after, sub-agent spend and normalised todos, once per provider that feeds them. Status: open (depends on 7568; billed).
+16. **Qualify the 2026-12-11 phase 1 pins**: credential-free checks are recorded in the upgrade runbook. Status: open (signed-in checks moved to 7568).
 
 ### 1. Re-check the backlog against current pins
 
@@ -441,7 +442,31 @@ Probed live 2026-10-31 on 1.0.67: `agent stdio` does forward both modes, the ans
     - Pros: no cost.
     - Cons: a silent gap would only be found by a user.
 
+### 16. Qualify the 2026-12-11 phase 1 pins
+
+**Problem.** The phase 1 bump changed Codex question and spend reporting and Antigravity MCP loading. Account-specific behavior still needs live evidence.
+
+**Context.** The [agent bump survey](../../reports/2026-12-11-agent-bump-survey.md#needs-a-login-or-billed-turns-manual-test-checklist) lists the affected agents and managed GitHub CLI checks.
+
+**Investigation.** The [upgrade runbook](../../development/upgrade-agents.md#image-checks-at-the-2026-12-11-pins) records credential-free qualification, including the image smoke. The checklist owns the remaining signed-in checks.
+
+**Decisions.**
+
+- **Run signed-in checks separately in the disposable profile (recommended).**
+  - Pros: records results for these exact pins and keeps routine validation credential-free.
+  - Cons: depends on the user's accounts and approval for billed turns.
+- **Keep qualification at the credential-free coverage.**
+  - Pros: can run in a pipeline.
+  - Cons: leaves first-prompt tool delivery and other account-specific checks open.
+
+
 ## Assumptions and decisions
+
+### Task 16: record phase 1 sign-in evidence separately
+
+The 2026-12-11 phase 1 checks use their own checklist item and profile. Tasks
+14 and 15 still share the 2026-12-03 profile so their observations come from
+the same pins.
 
 ### Recheck at the 2026-10-30 upgrade
 
@@ -1118,7 +1143,7 @@ The billed Grok `costUsdTicks` run moved to the
   [agent-accounts.md](../../architecture/agent-accounts.md) (to-do 0003, retired 2026-11-13),
   [0004-composer-model-parameters.md](0004-composer-model-parameters.md),
   0008 (retired; `git show 17d28238c:docs/todo/agent-engines/0008-opencode-v2.md`).
-- [Manual-test checklist](../manual-test/7568-manual-test-checklist.md): the human-only parts of this to-do (the billed Grok turns of task 11) moved there on 2026-11-10.
+- [Manual-test checklist](../manual-test/7568-manual-test-checklist.md): tracks the billed Grok turns (task 11), the 2026-12-03 checks (tasks 14 and 15) and the 2026-12-11 phase 1 checks (task 16).
 - [0039-mcp-management.md](../mcp/0039-mcp-management.md) owns removing the Claude
   `services/mcp-config.ts` parse.
 - The Claude command-discovery probe and its terminal-marker check are

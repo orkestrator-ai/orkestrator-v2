@@ -21,7 +21,7 @@ failures and one skip. Both groups ran alongside other groups and worktrees.
 | `tests/unit/tmux-mail-benchmark.test.ts:167` | SIGTERM unwinds configured fixtures and awaits cleanup before exit | `ENOENT` opening the fixture's `events` file (3437.35 ms) |
 
 The runner's isolated retries passed. The backend invocation was
-`bun test ./src/core/build-pipeline/service-recovery.test.ts --preload ../../tests/setup-node.ts --parallel=1`
+`bun test ./src/core/build-pipeline/service-recovery.test.ts --preload ../../tests/setup-node.ts --only-failures --parallel=1`
 from `apps/backend` (57 passed in 4.03 s). The root invocation was
 `bun test ./tests/unit/tmux-mail-benchmark.test.ts --parallel=1`
 (20 passed in 3.37 s). The logged rerun artifacts and `summary.json`

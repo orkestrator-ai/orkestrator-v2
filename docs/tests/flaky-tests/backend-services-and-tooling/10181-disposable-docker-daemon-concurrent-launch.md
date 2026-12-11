@@ -8,8 +8,8 @@
   in the index and working tree while resolving the scoped Kanban store test.
   The test and launcher files match both parents.
 - **Test:** `review regressions > concurrent start and restart cannot reap an in-flight launch`
-  (`tests/unit/disposable-docker-daemon.test.ts:496`; line 458 when observed).
-- **Failure:** At line 489 (now 527, as `runningState(third)`),
+  (`tests/unit/disposable-docker-daemon.test.ts:512`; line 458 when observed).
+- **Failure:** At line 489 (now 543, as `runningState(third)`),
   `expect(isRunning(third)).toBe(true)` received
   `false` after `restartInstance("first")` and `startInstance("third")`
   both returned. The failed case took 556.70 ms.
@@ -78,28 +78,33 @@ least three times since boot. That is consistent with the first explanation
 but does not show the limit was hit during the failing run, and the original
 run's host is not recorded.
 
-### Change: a failure now says why
+### Change: a failure now reports process and log evidence
 
 The test's liveness checks go through a helper, `runningState(record)`,
 instead of a bare `expect(isRunning(...)).toBe(true)`. It returns `"running"`
 exactly when `isRunning` holds, so each assertion passes and fails exactly as
 before. A failure now shows:
 
-- the recorded process's `/proc` state (gone, zombie `Z`, or live);
+- the recorded process's `/proc` state, with a missing stat entry reported as
+  gone and other stat read failures reported with their error code;
 - its current start time against the recorded one;
 - whether its environment still carries the marker, or why it could not be
   read;
-- how many processes carry the marker;
-- the last 2,000 bytes of the daemon log.
+- how many processes carry the marker, or the process scan error;
+- the last 2,000 characters of the daemon log, or whether it is missing or
+  unreadable.
 
 A sample against a deliberately killed instance printed
 `not running: pid … state Z, start time 285656757 (recorded 285656757), marker unreadable (ESRCH), 0 marked processes, daemon log ""`.
-The case also now asserts that `second` is still running after the
-concurrent restart and start. No check was removed or loosened, and no
-timeout, retry or skip was added.
+The case also checks that `second` still records the original process
+identity and that the original process is running after the concurrent
+restart and start.
 
-**Next step:** at the next recurrence, read the `runningState` message. `Z`
-or gone with a fork error in the log means the fork was refused, so look at
-the host's process limits. Gone with an empty log means something signalled
-the shell. A live process whose marker reads as absent or unreadable points
-at the `/proc` read.
+**Next step:** at the next recurrence, read the `runningState` message. A
+fork error in the log points to the host's process limits. A gone or zombie
+shell with an empty log leaves the cause undetermined. The shell can exit
+quietly after its sleep child exits, and a signal to the shell can leave the
+same evidence. Capture the shell's exit status or terminating signal and the
+sleep child's outcome to distinguish those cases. If the stat or environment
+probe reports a read error, use its error code and the other available fields
+to investigate.

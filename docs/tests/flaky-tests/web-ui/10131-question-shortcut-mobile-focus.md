@@ -80,3 +80,7 @@ not exist yet.
 - Same 80-run command as the reproduction, with the fix
   (`--name q-shortcut-repeat-fixed`): exit 0, 80 of 80 passed (223.9 s, load
   average about 27 to 41).
+- Both projects, `--workers=8 --repeat-each=100` (`--name
+  q-shortcut-repeat-fixed-both`, otherwise the same command): exit 0 for
+  100 mobile-chromium and 100 desktop-chromium runs (934.5 s, load average
+  about 55 to 70).

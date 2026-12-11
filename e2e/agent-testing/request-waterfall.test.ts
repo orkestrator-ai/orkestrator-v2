@@ -1,10 +1,20 @@
 import { EventEmitter } from "node:events";
 import type { CDPSession, Page } from "@playwright/test";
 import {
+  agentPaintDependencies,
   describeWaterfall,
+  fileTabSubjects,
   fillTailConsistent,
+  formatFocusedFirstVisits,
+  formatWaterfalls,
+  presentSwitchKeys,
   recordRequests,
+  summarizeFocusedFirstVisits,
+  switchFocusedPane,
+  switchFocusedTab,
+  switchSequence,
   waterfallSince,
+  type SwitchMeasurement,
 } from "./environment-switch-timing";
 import { describe, expect, test } from "bun:test";
 import { buildWaterfall, chainTo, requestSubject, sessionIdsIn } from "./request-waterfall";
@@ -19,6 +29,70 @@ const request = (
   subject,
   startMs,
   endMs,
+});
+
+describe("agent paint dependencies", () => {
+  const events = [
+    { kind: "layout", source: "prefetch", startedAt: -100, answeredAt: 100, at: 101 },
+    { kind: "ensure", startedAt: 105, answeredAt: 200, at: 201 },
+    { kind: "adopt", startedAt: 215, answeredAt: 350, at: 351 },
+    {
+      kind: "state",
+      command: "get_native_agent_session_state_update",
+      startedAt: 220,
+      establishedAt: 200,
+      at: 390,
+    },
+    { kind: "connection", connected: true, at: 400 },
+    {
+      kind: "state",
+      command: "get_native_agent_live_update",
+      startedAt: 410,
+      at: 480,
+    },
+  ] as const satisfies Parameters<typeof agentPaintDependencies>[0];
+
+  test("uses the accepted state before the connected commit and its own establishment", () => {
+    const trace = agentPaintDependencies(events, 500);
+    expect(trace.layout).toEqual(events[0]);
+    expect(trace.awaitedEstablishment).toEqual(events[1]);
+    expect(trace.state).toEqual(events[3]);
+    expect(trace.connectedAt).toBe(400);
+    expect(trace.dependentRoundTrips).toBe(3);
+  });
+
+  test("follows the projection that enabled a state read during adoption", () => {
+    const projection = {
+      kind: "projection",
+      command: "get_native_agent_transcript_update",
+      startedAt: 210,
+      establishedAt: 200,
+      acceptedAt: 260,
+      at: 260,
+    } as const;
+    const trace = agentPaintDependencies(
+      [
+        events[0],
+        events[1],
+        projection,
+        { ...events[2], startedAt: 270 },
+        { ...events[3], startedAt: 280, establishedAt: undefined, projectionAt: 260 },
+        events[4],
+      ],
+      500,
+    );
+    expect(trace.priorProjection).toEqual(projection);
+    expect(trace.awaitedEstablishment).toEqual(events[1]);
+    expect(trace.dependentRoundTrips).toBe(4);
+  });
+
+  test("a connecting or failed composer frame has no verified state gate", () => {
+    expect(agentPaintDependencies(events, 397).state).toBeNull();
+    expect(
+      agentPaintDependencies([...events, { kind: "connection", connected: false, at: 490 }], 500)
+        .state,
+    ).toBeNull();
+  });
 });
 
 describe("buildWaterfall", () => {
@@ -78,6 +152,9 @@ describe("requestSubject", () => {
   test("finds fixture ids and known session ids, and nothing else", () => {
     expect(requestSubject({ tabId: "switch-b-a1" })).toBe("switch-b-a1");
     expect(requestSubject({ key: "pane:switch-c-file" })).toBe("switch-c-file");
+    expect(requestSubject({ tabId: "switch-d-a1" })).toBe("switch-d-a1");
+    expect(requestSubject({ key: "pane:switch-e-file" })).toBe("switch-e-file");
+    expect(requestSubject({ tabId: "switch-f-a1" })).toBeNull();
     expect(requestSubject({ sessionId: "term-1" }, new Map([["term-1", "switch-b-t1"]]))).toBe(
       "switch-b-t1",
     );
@@ -146,4 +223,199 @@ test("clearing the terminal after first paint fails the content check", async ()
   expect(await fillTailConsistent(page, "switch-b-t1")).toBe(true);
   rows = [];
   expect(await fillTailConsistent(page, "switch-b-t1")).toBe(false);
+});
+
+describe("focused-tab fixtures (to-do 8373 task 1)", () => {
+  test("A, B and C focus their first terminal; D its first agent tab; E its file tab", () => {
+    expect(["a", "b", "c", "d", "e"].map((key) => switchFocusedTab(key as "a"))).toEqual([
+      "switch-a-t1",
+      "switch-b-t1",
+      "switch-c-t1",
+      "switch-d-a1",
+      "switch-e-file",
+    ]);
+    expect(switchFocusedPane("d")).toBe("switch-d-agents");
+    expect(switchFocusedPane("e")).toBe("switch-e-files");
+  });
+
+  test("the focused-tab visits follow the plain run and end back on A", () => {
+    expect(switchSequence(false).map(({ to }) => to)).toEqual(["b", "a", "c", "a"]);
+    expect(switchSequence(true).map(({ to }) => to)).toEqual([
+      "b",
+      "a",
+      "c",
+      "a",
+      "d",
+      "a",
+      "e",
+      "a",
+    ]);
+    const base = { a: { id: "a" }, b: { id: "b" }, c: { id: "c" } };
+    expect(presentSwitchKeys(base)).toEqual(["a", "b", "c"]);
+    expect(presentSwitchKeys({ ...base, d: { id: "d" }, e: { id: "e" } })).toHaveLength(5);
+    expect(() => presentSwitchKeys({ ...base, d: { id: "d" } })).toThrow("together");
+  });
+
+  test("open_environment is attributed to the focused tab only where it seeds one", async () => {
+    const cdp = Object.assign(new EventEmitter(), { send: async () => ({}) });
+    const requests = await recordRequests(cdp as unknown as CDPSession, {
+      a: { id: "env-a" },
+      b: { id: "env-b" },
+      c: { id: "env-c" },
+      d: { id: "env-d" },
+      e: { id: "env-e" },
+    });
+    for (const [index, environmentId] of ["env-b", "env-d", "env-e"].entries()) {
+      cdp.emit("Network.requestWillBeSent", {
+        requestId: environmentId,
+        request: {
+          url: "http://127.0.0.1/__orkestrator/invoke",
+          postData: JSON.stringify({ command: "open_environment", args: { environmentId } }),
+        },
+        wallTime: (1_000 + index) / 1000,
+        timestamp: (1_000 + index) / 1000,
+      });
+    }
+    // Only a terminal is seeded today, so the agent and file fixtures' call is no tab's.
+    expect(requests.map(({ subject }) => subject)).toEqual(["switch-b-t1", null, null]);
+  });
+
+  test("a file tab's reads are attributed by worktree and file, and by draft key", () => {
+    const subject = fileTabSubjects({
+      a: { id: "env-a", worktreePath: "/w/a" },
+      b: { id: "env-b" },
+      c: { id: "env-c" },
+      d: { id: "env-d" },
+      e: { id: "env-e", worktreePath: "/w/e" },
+    });
+    expect(subject({ worktreePath: "/w/e", filePath: "server.ts" })).toBe("switch-e-file");
+    expect(subject({ worktreePath: "/w/a", filePath: "server.ts" })).toBe("switch-a-file");
+    expect(subject({ worktreePath: "/w/e", filePath: "other.ts" })).toBeNull();
+    expect(subject({ worktreePath: "/w/x", filePath: "server.ts" })).toBeNull();
+    expect(subject({ draftKey: "file:env-d:server.ts" })).toBe("switch-d-file");
+    expect(subject({ draftKey: "file:env-x:server.ts" })).toBeNull();
+    expect(subject(null)).toBeNull();
+  });
+
+  test("the recorder assigns both file invokes to the fixture file tab", async () => {
+    const cdp = Object.assign(new EventEmitter(), { send: async () => ({}) });
+    const requests = await recordRequests(cdp as unknown as CDPSession, {
+      a: { id: "env-a", worktreePath: "/w/a" },
+      b: { id: "env-b" },
+      c: { id: "env-c" },
+      d: { id: "env-d" },
+      e: { id: "env-e", worktreePath: "/w/e" },
+    });
+    const invokes = [
+      { command: "read_local_file", args: { worktreePath: "/w/e", filePath: "server.ts" } },
+      { command: "get_file_draft", args: { draftKey: "file:env-e:server.ts" } },
+      { command: "read_local_file", args: { worktreePath: "/w/a", filePath: "server.ts" } },
+      { command: "get_file_draft", args: { draftKey: "file:other-env:server.ts" } },
+    ];
+    for (const [index, invoke] of invokes.entries()) {
+      cdp.emit("Network.requestWillBeSent", {
+        requestId: String(index),
+        request: {
+          url: "http://127.0.0.1/__orkestrator/invoke",
+          postData: JSON.stringify(invoke),
+        },
+        wallTime: 1 + index / 1_000,
+        timestamp: 1 + index / 1_000,
+      });
+    }
+    expect(requests.map(({ command, subject }) => [command, subject])).toEqual([
+      ["read_local_file", "switch-e-file"],
+      ["get_file_draft", "switch-e-file"],
+      ["read_local_file", "switch-a-file"],
+      ["get_file_draft", null],
+    ]);
+  });
+
+  const agentWaterfall = buildWaterfall([
+    request("get_pane_layout", 0, 300),
+    request("delete_compose_draft", 310, 640, "switch-a-a1"),
+    request("get_native_agent_session_state_update", 650, 710, "switch-d-a1"),
+    request("get_file_draft", 660, 700, "switch-d-file"),
+    request("resize_terminal", 720, 800, "switch-d-t1"),
+  ]);
+
+  const measurement = (
+    to: "d" | "e",
+    partsMs: SwitchMeasurement["partsMs"],
+    entries = agentWaterfall,
+  ): SwitchMeasurement => ({
+    run: 1,
+    switch: "Switch to an unvisited environment",
+    from: "a",
+    to,
+    partsMs,
+    lastPaintMs: null,
+    eventDurationMs: null,
+    requests: { total: 5, reads: 3, streamOpens: 0, otherInvokes: 2, byCommand: {} },
+    scrollKept: null,
+    sameXterm: null,
+    waterfall: describeWaterfall(entries, to, partsMs),
+    terminalContentConsistent: true,
+  });
+
+  test("labels chains by the final request and preserves outgoing-tab predecessors", () => {
+    const visit = measurement("d", [10, 20, 850, 900, 850]);
+    expect(
+      visit.waterfall?.parts
+        .find(({ part }) => part === "agent")
+        ?.tabChain?.requests.map(({ subject }) => subject),
+    ).toEqual([null, "switch-a-a1", "switch-d-a1"]);
+    const [header, terminal, agent, file] = formatWaterfalls([visit]);
+    expect(header).toContain("| focus |");
+    expect(header).toContain("timing chain ending in a request attributed to the tab");
+    expect(terminal).toContain("| agent | 1 | terminal |");
+    expect(agent).toBe(
+      "switch-d | agent | 1 | agent (focused) | 900 | 4 | get_pane_layout@300 > delete_compose_draft@640 > get_native_agent_session_state_update@710",
+    );
+    expect(file).toContain("| agent | 1 | file |");
+  });
+
+  test("groups focus kinds and excludes missing paint and chain samples from medians", () => {
+    const paintWithoutWaterfall = measurement("e", [10, 20, 860, 900, 900], []);
+    const filePart = paintWithoutWaterfall.waterfall!.parts.find(({ part }) => part === "file")!;
+    filePart.chain = null;
+    filePart.tabChain = null;
+    const visits = [
+      measurement("d", [10, 20, 850, 900, 850]),
+      measurement("e", [10, 20, 850, 900, null], []),
+      paintWithoutWaterfall,
+      measurement("d", [10, 20, 850, null, 850]),
+      measurement(
+        "e",
+        [10, 20, 850, 900, 850],
+        buildWaterfall([
+          request("get_pane_layout", 0, 300),
+          request("get_file_draft", 310, 700, "switch-e-file"),
+        ]),
+      ),
+    ];
+    expect(summarizeFocusedFirstVisits(visits)).toEqual([
+      {
+        focus: "agent",
+        samples: 2,
+        painted: 1,
+        focusedPaintMedianMs: 900,
+        roundTripsMedian: 4,
+        tabChainRoundTripsMedian: 3,
+      },
+      {
+        focus: "file",
+        samples: 3,
+        painted: 2,
+        focusedPaintMedianMs: 875,
+        roundTripsMedian: 2,
+        tabChainRoundTripsMedian: 2,
+      },
+    ]);
+    const [header, ...rows] = formatFocusedFirstVisits(visits);
+    expect(header).toContain(
+      "median depth of timing chain ending in a request attributed to the tab",
+    );
+    expect(rows).toEqual(["agent | 1/2 | 900.0 | 4 | 3", "file | 2/3 | 875.0 | 2 | 2"]);
+  });
 });

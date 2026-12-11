@@ -99,7 +99,7 @@ export function chainTo(
   return { roundTrips: chain.length, requests: chain };
 }
 
-const FIXTURE_ID = /^switch-[abc]-(?:t1|t2|a1|a2|file|terminals|agents|files)$/;
+const FIXTURE_ID = /^switch-[a-e]-(?:t1|t2|a1|a2|file|terminals|agents|files)$/;
 
 /**
  * The fixture tab or pane a request is about, read from its arguments: a
@@ -116,7 +116,7 @@ export function requestSubject(
     if (FIXTURE_ID.test(args)) return args;
     const alias = aliases.get(args);
     if (alias) return alias;
-    const match = /(switch-[abc]-(?:t1|t2|a1|a2|file))(?:$|[^\w-])/.exec(args);
+    const match = /(switch-[a-e]-(?:t1|t2|a1|a2|file))(?:$|[^\w-])/.exec(args);
     return match ? match[1]! : null;
   }
   if (depth > 2 || args === null || typeof args !== "object") return null;

@@ -1,3 +1,4 @@
+import { focusedVisitTrace } from "@/lib/focused-visit-trace";
 import { asWebModel, nativeSessions } from "@/lib/node-scope/domains/native-sessions";
 import { files, type FilesApi } from "@/lib/node-scope/domains/files";
 import { git } from "@/lib/node-scope/domains/git";
@@ -870,7 +871,15 @@ export function createFilesSessionsApi(client: BackendClient) {
   }
 
   async function getPaneLayout(environmentId: string): Promise<PersistedPaneLayout | null> {
-    return asWebModel<PersistedPaneLayout | null>(native().get_pane_layout({ environmentId }));
+    const trace = focusedVisitTrace(environmentId);
+    const startedAt = trace ? performance.now() : 0;
+    const read = asWebModel<PersistedPaneLayout | null>(
+      native().get_pane_layout({ environmentId }),
+    );
+    if (!trace) return read;
+    const layout = await read;
+    if (layout) trace.layoutReads.set(layout, { startedAt, answeredAt: performance.now() });
+    return layout;
   }
 
   // Hydration reads the layout separately.

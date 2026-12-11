@@ -11,6 +11,7 @@ test("interaction timing arguments keep every run isolated from the host install
     selfTest: false,
     slowLink: false,
     environmentSwitch: false,
+    focusedTabs: false,
     productionRenderer: false,
     runs: 5,
   });
@@ -20,6 +21,7 @@ test("interaction timing arguments keep every run isolated from the host install
     selfTest: false,
     slowLink: true,
     environmentSwitch: false,
+    focusedTabs: false,
     productionRenderer: false,
     runs: 1,
   });
@@ -30,6 +32,11 @@ test("interaction timing arguments keep every run isolated from the host install
   expect(() => parseTimingArguments(["--environment-switch", "--self-test"])).toThrow(
     "separate modes",
   );
+  expect(parseTimingArguments(["--environment-switch", "--focused-tabs"])).toMatchObject({
+    environmentSwitch: true,
+    focusedTabs: true,
+  });
+  expect(() => parseTimingArguments(["--focused-tabs"])).toThrow("needs --environment-switch");
   for (const value of ["0", "21", "1.5", "abc"]) {
     expect(() => parseTimingArguments(["--runs", value])).toThrow("--runs takes an integer");
   }

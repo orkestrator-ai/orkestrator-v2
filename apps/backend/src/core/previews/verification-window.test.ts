@@ -20,6 +20,9 @@ describe("a new connection inside the verification window", () => {
   let listeners: Record<number, number[]>;
   let lsofFailure: Error | null;
   let psGate: Promise<void> | null;
+  let onPsStarted: (() => void) | null;
+  /** Holds a port lookup's answer after it has listed the port. */
+  let lsofGate: Promise<void> | null;
   let lsofCalls: number;
   let psCalls: number;
 
@@ -45,6 +48,7 @@ describe("a new connection inside the verification window", () => {
       runCommand: async (command, args) => {
         if (command === "ps") {
           psCalls += 1;
+          onPsStarted?.();
           const gate = psGate;
           if (gate) await gate;
           return { stdout: PS };
@@ -52,7 +56,9 @@ describe("a new connection inside the verification window", () => {
         lsofCalls += 1;
         if (lsofFailure) throw lsofFailure;
         const port = Number(/TCP:(\d+)/.exec(args.join(" "))?.[1]);
-        const pids = listeners[port] ?? [];
+        const pids = [...(listeners[port] ?? [])];
+        const gate = lsofGate;
+        if (gate) await gate;
         if (pids.length === 0) throw new CommandFailedError("", { exitCode: 1 });
         return { stdout: pids.map((pid) => `p${pid}\nf12\ntIPv4\nn127.0.0.1:${port}\n`).join("") };
       },
@@ -65,6 +71,8 @@ describe("a new connection inside the verification window", () => {
     listeners = { [PORT]: [300] };
     lsofFailure = null;
     psGate = null;
+    onPsStarted = null;
+    lsofGate = null;
     lsofCalls = 0;
     psCalls = 0;
   });
@@ -246,6 +254,107 @@ describe("a new connection inside the verification window", () => {
     await expect(connection).rejects.toThrow("generation-changed");
     expect(registry.serviceSnapshot(serviceId)!.endpoint.endpointGeneration).toBe(generation + 1);
   });
+
+  test("a connection after a restart never shares a lookup that listed the old server", async () => {
+    const { registry, serviceId, generation } = await verifiedService();
+
+    // A connection made just before the restart: its lookup listed pid 300
+    // and has not answered yet (a loaded host; flaky case 10165).
+    let release!: () => void;
+    lsofGate = new Promise((resolve) => (release = resolve));
+    const earlier = registry.acquireTarget(serviceId, generation);
+    expect(lsofCalls).toBe(1);
+    listeners[PORT] = [301];
+    // The restart reaches the backend as a later event.
+    await Bun.sleep(0);
+    const later = registry.acquireTarget(serviceId, generation);
+    expect(lsofCalls).toBe(1);
+    lsofGate = null;
+    release();
+
+    // Asked before the restart: the documented lookup-to-connect gap.
+    expect((await earlier).port).toBe(PORT);
+    await expect(later).rejects.toThrow("generation-changed");
+    expect(registry.serviceSnapshot(serviceId)!.endpoint).toMatchObject({
+      state: "available",
+      ownership: "managed-process",
+      endpointGeneration: generation + 1,
+    });
+    // The earlier lookup, the later connection's own, and one full check.
+    expect(lsofCalls).toBe(3);
+    expect(psCalls).toBe(1);
+  });
+
+  test("connections arriving during a lookup share one later lookup", async () => {
+    const { registry, serviceId, generation } = await verifiedService();
+
+    let release!: () => void;
+    lsofGate = new Promise((resolve) => (release = resolve));
+    const first = registry.acquireTarget(serviceId, generation);
+    await Bun.sleep(0);
+    const later = Array.from({ length: 6 }, () => registry.acquireTarget(serviceId, generation));
+    await Bun.sleep(0);
+    const latest = registry.acquireTarget(serviceId, generation);
+    lsofGate = null;
+    release();
+
+    await Promise.all([first, ...later, latest]);
+    expect(lsofCalls).toBe(2);
+    expect(psCalls).toBe(0);
+    expect(registry.serviceSnapshot(serviceId)!.endpoint.endpointGeneration).toBe(generation);
+  });
+
+  for (const { name, revoke } of [
+    { name: "never joins a full check that listed the old server", revoke: false },
+    { name: "never starts a fresh check after lifecycle revocation", revoke: true },
+  ]) {
+    test(`past the window, a connection ${name}`, async () => {
+      const { registry, serviceId, generation } = await verifiedService();
+
+      // Pause the refresh after it has listed pid 300.
+      const ancestry = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      psGate = gate.promise;
+      onPsStarted = ancestry.resolve;
+      const running = registry.refresh(serviceId);
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      const started = Promise.race([
+        ancestry.promise,
+        running.then(() => {
+          throw new Error("Refresh finished before starting the ancestry check");
+        }),
+        new Promise<never>((_, reject) => {
+          deadline = setTimeout(() => reject(new Error("Ancestry check did not start")), 1_000);
+        }),
+      ]);
+
+      try {
+        await started;
+        clearTimeout(deadline);
+        now += 6_000;
+        if (!revoke) listeners[PORT] = [301];
+        const connection = registry.acquireTarget(serviceId, generation);
+        // Lifecycle revocation happens before the outgoing listener is removed.
+        if (revoke) registry.beforeEnvironmentTargetChange("a");
+        psGate = null;
+        gate.resolve();
+
+        await expect(connection).rejects.toThrow("generation-changed");
+        expect(registry.serviceSnapshot(serviceId)!.endpoint).toMatchObject({
+          state: revoke ? "revoked" : "available",
+          endpointGeneration: generation + 1,
+        });
+        expect(lsofCalls).toBe(revoke ? 1 : 2);
+        expect(psCalls).toBe(revoke ? 1 : 2);
+      } finally {
+        clearTimeout(deadline);
+        onPsStarted = null;
+        psGate = null;
+        gate.resolve();
+        await running;
+      }
+    });
+  }
 
   for (const persistentFailure of [false, true]) {
     test(`an unknown lookup cannot trust a pre-takeover resolve (persistent failure: ${persistentFailure})`, async () => {

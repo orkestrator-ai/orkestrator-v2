@@ -94,6 +94,7 @@ import { isEnvironmentSetupSettled } from "@orkestrator/protocol/environment-rea
 import { buildPipelineStore } from "@/stores/buildPipelineStore";
 import { multiReviewStore } from "@/stores/multiReviewStore";
 import { ensureMultiReviewWorkflowsForEnvironment } from "@/lib/multi-review-persistence";
+import { focusedVisitTrace } from "@/lib/focused-visit-trace";
 import { takePrefetchedPaneLayout } from "@/lib/pane-layout-prefetch";
 import { PaneTree } from "@/components/pane-layout";
 import {
@@ -923,9 +924,11 @@ export function TerminalContainer({
       // A layout prefetched on pointer intent or at idle answers this read
       // once; the workflow list boot hydration already read is not read again
       // (ui-performance plan item 2004).
+      const prefetchedLayout = takePrefetchedPaneLayout(environmentId, paneLayoutScope);
+      const trace = focusedVisitTrace(environmentId);
+      const hydrationStartedAt = trace && prefetchedLayout ? performance.now() : 0;
       void Promise.allSettled([
-        takePrefetchedPaneLayout(environmentId, paneLayoutScope) ??
-          layoutBackend.getPaneLayout(environmentId),
+        prefetchedLayout ?? layoutBackend.getPaneLayout(environmentId),
         ensureMultiReviewWorkflowsForEnvironment(environmentId, multiReviewScope),
       ]).then(async ([layoutResult, multiReviewResult]) => {
         // These independent snapshots need not describe the same instant.
@@ -1013,6 +1016,17 @@ export function TerminalContainer({
           // pane-store record must exist before hydration is marked done,
           // or deferred pane-layout refreshes no-op.
           paneStore.initialize(latestContainerId, environmentId);
+        }
+        const layoutRead = persisted && trace?.layoutReads.get(persisted);
+        if (trace && restored && layoutRead) {
+          trace.record({
+            kind: "layout",
+            source:
+              prefetchedLayout && layoutRead.startedAt <= hydrationStartedAt
+                ? "prefetch"
+                : "direct",
+            ...layoutRead,
+          });
         }
         paneStore.finishHydration(environmentId, restored ?? undefined);
 

@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 
 import {
   download,
@@ -100,6 +101,59 @@ async function waitForMarkedProcesses(marker: string, count: number): Promise<vo
   const deadline = Date.now() + 10_000;
   while (markedProcesses(marker).length !== count && Date.now() < deadline) await Bun.sleep(10);
   expect(markedProcesses(marker).length).toBe(count);
+}
+
+/**
+ * `"running"` exactly when `isRunning(record)` holds. On failure, sample the
+ * process and its log for flaky case 10181. Each probe can fail independently
+ * as the process exits or the host comes under load.
+ */
+function runningState(
+  record: InstanceRecord,
+  readText = (file: string) => readFileSync(file, "utf8"),
+  findMarkedProcesses = markedProcesses,
+): string {
+  if (isRunning(record)) return "running";
+  const identity = record.process;
+  if (!identity) return "not running: no recorded process";
+  let state: string;
+  let startTime = "unknown";
+  try {
+    const stat = readText(`/proc/${identity.pid}/stat`);
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    state = fields[0] ?? "unknown";
+    startTime = fields[19] ?? "unknown";
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    state = code === "ENOENT" ? "gone" : `unreadable (${code ?? "error"})`;
+  }
+  let marked: string;
+  try {
+    const environment = readText(`/proc/${identity.pid}/environ`).split("\0");
+    marked = environment.includes(`${INSTANCE_MARKER_ENV}=${record.marker}`) ? "present" : "absent";
+  } catch (error) {
+    marked = `unreadable (${(error as NodeJS.ErrnoException).code ?? "error"})`;
+  }
+  let processCount: string;
+  try {
+    processCount = `${findMarkedProcesses(record.marker).length} marked processes`;
+  } catch (error) {
+    processCount = `marked process scan failed (${(error as NodeJS.ErrnoException).code ?? "error"})`;
+  }
+  let log: string;
+  try {
+    log = JSON.stringify(readText(record.paths.log).slice(-2_000));
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    log = code === "ENOENT" ? "missing" : `unreadable (${code ?? "error"})`;
+  }
+  return [
+    `not running: pid ${identity.pid} state ${state}`,
+    `start time ${startTime} (recorded ${identity.startTime})`,
+    `marker ${marked}`,
+    processCount,
+    `daemon log ${log}`,
+  ].join(", ");
 }
 
 function options(overrides: Partial<LauncherOptions> = {}): LauncherOptions {
@@ -479,15 +533,54 @@ describe("review regressions", () => {
     const second = startInstance("second", {}, options());
     release();
     const [a, b] = await Promise.all([first, second]);
-    expect(isRunning(a)).toBe(true);
-    expect(isRunning(b)).toBe(true);
+    expect(runningState(a)).toBe("running");
+    expect(runningState(b)).toBe("running");
     const [restarted, third] = await Promise.all([
       restartInstance("first", options()),
       startInstance("third", {}, options()),
     ]);
-    expect(isRunning(restarted)).toBe(true);
-    expect(isRunning(third)).toBe(true);
+    expect(runningState(restarted)).toBe("running");
+    expect(runningState(third)).toBe("running");
+    // Neither the restart nor the start may touch an instance it does not name.
+    expect(readRecord(root, "second")?.process).toEqual(b.process);
+    expect(runningState(b)).toBe("running");
     expect(readRecord(root, "first")?.process).toEqual(restarted.process);
+  });
+
+  test("liveness diagnostics preserve other evidence when probes fail", () => {
+    const pid = fakePid(0);
+    const stopped = { ...record(), process: { pid, startTime: "123" } };
+    const readText = (file: string) => {
+      if (file === `/proc/${pid}/environ`) return "PATH=/bin\0";
+      const code = file === stopped.paths.log ? "EISDIR" : "EACCES";
+      throw Object.assign(new Error("fixture read failure"), { code });
+    };
+    const state = runningState(stopped, readText, () => {
+      throw Object.assign(new Error("fixture process scan failure"), { code: "EIO" });
+    });
+
+    expect(state).toContain(`not running: pid ${pid} state unreadable (EACCES)`);
+    expect(state).toContain("start time unknown (recorded 123)");
+    expect(state).toContain("marker absent");
+    expect(state).toContain("marked process scan failed (EIO)");
+    expect(state).toContain("daemon log unreadable (EISDIR)");
+  });
+
+  test("liveness diagnostics distinguish missing proc stat and an empty daemon log", () => {
+    const pid = fakePid(0);
+    const stopped = { ...record(), process: { pid, startTime: "123" } };
+    const state = runningState(
+      stopped,
+      (file) => {
+        if (file === stopped.paths.log) return "";
+        throw Object.assign(new Error("fixture process gone"), { code: "ENOENT" });
+      },
+      () => [],
+    );
+
+    expect(state).toContain(`not running: pid ${pid} state gone`);
+    expect(state).toContain("0 marked processes");
+    expect(state).toContain('daemon log ""');
   });
 
   test("a checksum mismatch removes the untrusted download", async () => {

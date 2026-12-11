@@ -230,6 +230,12 @@ struct RemoteWebView: UIViewRepresentable {
                 authenticate(connection)
                 return
             }
+            // Publishing a login failure also triggers updateUIView. Keep it
+            // visible until the user retries, re-saves, or changes connection.
+            if case .failed = state.wrappedValue,
+               connection.hasSameAuthenticationIdentity(as: requestedConnection) {
+                return
+            }
             guard !connection.hasSameAuthenticationIdentity(as: authenticatedConnection),
                   !isSwitchingThroughBridge else { return }
             authenticate(connection)
@@ -272,9 +278,19 @@ struct RemoteWebView: UIViewRepresentable {
                     return
                 } catch {
                     guard connection.hasSameAuthenticationIdentity(as: self.requestedConnection) else { return }
-                    self.state.wrappedValue = .failed(error.localizedDescription)
+                    self.state.wrappedValue = Self.loginFailureState(for: error)
                 }
             }
+        }
+
+        /// A login error's failure screen. One the app itself is likely too old
+        /// to understand gets its own title instead of "Remote machine unavailable".
+        static func loginFailureState(for error: Error) -> WebViewState {
+            let message = error.localizedDescription
+            if let title = (error as? NativeGatewayLoginError)?.failureTitle {
+                return .failed(message, title: title)
+            }
+            return .failed(message)
         }
 
         func beginAuthenticationState(for connection: RemoteConnection) {
@@ -393,10 +409,13 @@ struct RemoteWebView: UIViewRepresentable {
                 result[name] = String(describing: field.value)
             }
             // The cookie holds an opaque gateway session. Over HTTPS the gateway
-            // issues and reads only the `__Host-` name.
+            // issues and reads only the `__Host-` name. A 303 means the token was
+            // accepted, so a session under no name this app knows (or none at
+            // all) is a server newer than the app: builds from before
+            // 2026-11-03 looked for the unprefixed name and failed here.
             let cookies = HTTPCookie.cookies(withResponseHeaderFields: headers, for: loginURL)
             guard let cookie = cookies.first(where: { $0.name == GatewayLogoutClient.sessionCookieName }) else {
-                throw NativeGatewayLoginError.missingCookie
+                throw NativeGatewayLoginError.unrecognizedSession
             }
             return cookie
         }
@@ -479,9 +498,7 @@ struct RemoteWebView: UIViewRepresentable {
                         connection: requestedConnection
                     ) else { return }
                     do {
-                        let result = try await self.evaluateJavaScript(
-                            "document.getElementById('root')?.childElementCount > 0"
-                        )
+                        let result = try await self.evaluateJavaScript(Self.readinessScript)
                         guard self.isCurrentReadinessAttempt(
                             generation,
                             connection: requestedConnection
@@ -520,6 +537,18 @@ struct RemoteWebView: UIViewRepresentable {
             invalidateReadiness()
             state.wrappedValue = .failed("The remote app stopped unexpectedly. Try again.")
         }
+
+        /// True once the web app has rendered into `#root`. `apps/web/index.html`
+        /// ships a static startup frame there (`[data-startup-frame]`, the web's
+        /// `STARTUP_FRAME_SELECTOR`), so a non-empty root alone is not readiness:
+        /// the frame has to have been replaced by the app's own content.
+        static let readinessScript = """
+            (() => {
+              const root = document.getElementById('root');
+              return !!root && root.childElementCount > 0
+                && root.querySelector('[data-startup-frame]') === null;
+            })()
+            """
 
         private func invalidateReadiness() {
             readinessTask?.cancel()
@@ -967,7 +996,7 @@ struct RemoteWebView: UIViewRepresentable {
     }
 }
 
-enum NativeGatewayLoginError: LocalizedError {
+enum NativeGatewayLoginError: LocalizedError, Equatable {
     case timedOut
     case untrustedConnection
     case secureConnectionFailed
@@ -975,8 +1004,17 @@ enum NativeGatewayLoginError: LocalizedError {
     case rejectedToken
     case originRejected
     case invalidResponse
-    case missingCookie
+    /// The login was accepted (303) but set no session cookie this app knows.
+    case unrecognizedSession
     case httpFailure(Int)
+
+    /// The failure screen's title when it should not read "Remote machine unavailable".
+    var failureTitle: String? {
+        switch self {
+        case .unrecognizedSession: return "Update this app"
+        default: return nil
+        }
+    }
 
     var errorDescription: String? {
         switch self {
@@ -987,7 +1025,7 @@ enum NativeGatewayLoginError: LocalizedError {
         case .rejectedToken: return "The saved gateway token was rejected."
         case .originRejected: return "The remote machine rejected the native login request."
         case .invalidResponse: return "The remote machine returned an invalid login response."
-        case .missingCookie: return "The remote machine did not create a secure web session."
+        case .unrecognizedSession: return "This app is likely out of date for this server: the server accepted the sign-in but answered with a web session this version does not recognise. Update the app and try again."
         case .httpFailure(let status): return "The secure login failed with HTTP \(status)."
         }
     }

@@ -460,9 +460,9 @@ depends = ["playwright:install"]
 run = "bun apps/desktop/scripts/timing-interactions.ts"
 
 [tasks."test:agent:environment-switch"]
-description = "Verify environment switch paint order and inactive output on a disposable loopback fixture"
+description = "Verify environment switch paint order, restored focus and inactive output on disposable loopback fixtures"
 depends = ["playwright:install"]
-run = "bun apps/desktop/scripts/timing-interactions.ts --environment-switch --runs 1"
+run = "bun apps/desktop/scripts/timing-interactions.ts --environment-switch --focused-tabs --runs 1"
 
 [tasks."efficiency:baseline"]
 description = "Run the efficiency counters harness (docs/development/efficiency-harness.md)"

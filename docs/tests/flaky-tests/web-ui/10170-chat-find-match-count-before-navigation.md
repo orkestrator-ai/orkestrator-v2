@@ -30,3 +30,11 @@
   VirtualizedMessageList mock exposed its first index on the rendered element.
   This lets each run read the index without relying on a variable captured by
   a cached mock.
+
+## Related
+
+- [native-agents-and-transcripts 10211](../native-agents-and-transcripts/10211-virtualized-message-list-find-navigation.md)
+  recorded the `VirtualizedMessageList.navigation.test.tsx` half of this
+  failure again from the same base. It was resolved as a duplicate on
+  2026-12-11, with a reproduction of the pre-fix assertion and repeat runs of
+  this fix under load.

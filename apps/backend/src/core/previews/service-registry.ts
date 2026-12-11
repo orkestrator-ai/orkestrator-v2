@@ -138,6 +138,12 @@ interface RuntimeEntry {
   /** Incremented to invalidate in-flight resolution/probe work. */
   token: number;
   job: Promise<void> | null;
+  /**
+   * True only in the synchronous turn `job` started in. A new connection may
+   * join the job then; later it waits for a fresh one, since the job may have
+   * looked before a restart the connection is reacting to.
+   */
+  jobJoinable: boolean;
   jobController: AbortController | null;
   probe: Promise<void> | null;
   probeTimer: ReturnType<typeof setTimeout> | null;
@@ -1004,6 +1010,7 @@ export class PreviewServiceRegistry {
       verifiedAt: 0,
       token: 0,
       job: null,
+      jobJoinable: false,
       jobController: null,
       probe: null,
       probeTimer: null,
@@ -1095,7 +1102,30 @@ export class PreviewServiceRegistry {
       }
     });
     entry.job = job;
+    entry.jobJoinable = true;
+    // Microtasks run before the event loop delivers any new I/O.
+    queueMicrotask(() => {
+      entry.jobJoinable = false;
+    });
     return job;
+  }
+
+  /**
+   * A full check a new connection can rely on: one that began in this turn or
+   * later. A check already running from an earlier turn may have listed the
+   * server a restart has just replaced, so wait for it and resolve again
+   * (joining whatever check started after it, which is newer than this call).
+   */
+  private async resolveForConnection(serviceId: string, generation: number): Promise<void> {
+    const entry = this.runtime.get(serviceId);
+    const running = entry?.job;
+    if (running && !entry.jobJoinable) {
+      await running.catch(() => undefined);
+      // Lifecycle revocation can precede removal of the outgoing target.
+      // A superseded connection must not resolve and publish it again.
+      this.currentEntry(serviceId, generation);
+    }
+    await this.resolveNow(serviceId);
   }
 
   private commitResolution(
@@ -1320,7 +1350,7 @@ export class PreviewServiceRegistry {
   ): Promise<ResolvedPreviewTarget> {
     let entry = this.currentEntry(serviceId, generation);
     if (!entry.target || this.now() - entry.verifiedAt > this.verificationTtlMs) {
-      await this.resolveNow(serviceId);
+      await this.resolveForConnection(serviceId, generation);
       entry = this.currentEntry(serviceId, generation);
     } else if (entry.target.listenerPids && !options.reusingConnection) {
       entry = await this.recheckListener(serviceId, generation, entry.target);

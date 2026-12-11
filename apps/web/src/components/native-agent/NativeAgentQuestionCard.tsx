@@ -97,19 +97,38 @@ export function NativeAgentQuestionCard({
   const freeTextRef = useRef<HTMLTextAreaElement | HTMLInputElement | null>(null);
   const wantsFreeTextFocus = useRef(false);
   const questionPanelRef = useRef<HTMLDivElement>(null);
-  const wantsQuestionFocus = useRef(false);
+  /**
+   * A focus move requested by advancement, naming the question it leaves and
+   * the one it waits for. The effect below runs after every commit, and a
+   * commit that does not yet show the target can flush its effects after the
+   * request is made: a background re-render (a snapshot refresh) commits at
+   * default priority, and React flushes its deferred effects before rendering
+   * the keypress's update. A plain boolean was consumed by that stale commit,
+   * which focused the old panel and left the real advancement with nothing to
+   * do, so focus fell to the body when the old panel's control unmounted
+   * (flaky case 10131). The request is therefore kept until the panel shows
+   * its target, and dropped only if the panel moves somewhere else.
+   */
+  const pendingQuestionFocus = useRef<{ from: string; to: string } | null>(null);
   useEffect(() => {
-    if (wantsQuestionFocus.current) {
-      wantsQuestionFocus.current = false;
-      const panel = questionPanelRef.current;
-      const target = panel?.querySelector<HTMLElement>(
-        "textarea:not(:disabled), input:not(:disabled), button:not(:disabled)",
-      );
-      (target ?? panel)?.focus();
+    const pending = pendingQuestionFocus.current;
+    const panel = questionPanelRef.current;
+    if (pending && panel) {
+      const shown = panel.dataset.questionId;
+      if (shown === pending.to) {
+        pendingQuestionFocus.current = null;
+        const target = panel.querySelector<HTMLElement>(
+          "textarea:not(:disabled), input:not(:disabled), button:not(:disabled)",
+        );
+        (target ?? panel).focus();
+      } else if (shown !== pending.from) {
+        pendingQuestionFocus.current = null;
+      }
     }
-    if (!wantsFreeTextFocus.current) return;
+    // Same race for "Something else": wait until the field it opens exists.
+    if (!wantsFreeTextFocus.current || !freeTextRef.current) return;
     wantsFreeTextFocus.current = false;
-    freeTextRef.current?.focus();
+    freeTextRef.current.focus();
   });
 
   const answerFor = (question: AgentInteractionQuestion): Answer =>
@@ -187,6 +206,8 @@ export function NativeAgentQuestionCard({
     const open = customOpen[question.id] === true;
     setCustomOpen((current) => ({ ...current, [question.id]: !open }));
     if (open) {
+      // A request the field never answered must not focus a later one.
+      wantsFreeTextFocus.current = false;
       // Closing discards the draft text, or an invisible answer would be sent.
       updateAnswer(question, (current) => ({ ...current, freeText: "" }));
       return;
@@ -204,7 +225,7 @@ export function NativeAgentQuestionCard({
   const advance = () => {
     if (disabled) return;
     if (!isLast) {
-      wantsQuestionFocus.current = true;
+      pendingQuestionFocus.current = { from: question.id, to: questions[index + 1]!.id };
       setStoredIndex(index + 1);
     } else if (canSubmit) {
       void resolve("answer");
@@ -315,6 +336,7 @@ export function NativeAgentQuestionCard({
         ref={questionPanelRef}
         tabIndex={-1}
         id={`question-panel-${interaction.id}-${question.id}`}
+        data-question-id={question.id}
         role={count > 1 ? "tabpanel" : undefined}
         aria-labelledby={count > 1 ? `question-tab-${interaction.id}-${question.id}` : undefined}
         className="px-3 py-3"

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import type { PreviewListenerAttribution } from "@orkestrator/protocol/preview-services";
 
 import { CommandFailedError, runCommand } from "../shell.js";
+import { FreshCoalescer } from "./fresh-coalescer.js";
 
 /**
  * A process this backend started for an environment: a local terminal's shell
@@ -137,8 +138,8 @@ export class LoopbackListenerOwnership {
   private readonly processCacheMs: number;
   private readonly timeoutMs: number;
   private processList: { at: number; promise: Promise<Map<number, ListedProcess>> } | null = null;
-  private readonly inflight = new Map<string, Promise<ListenerOwnership>>();
-  private readonly inflightLookups = new Map<string, Promise<number[] | null>>();
+  private readonly inflight = new FreshCoalescer<ListenerOwnership>();
+  private readonly inflightLookups = new FreshCoalescer<number[] | null>();
   private checks = 0;
   private unchecked = 0;
   /**
@@ -161,36 +162,29 @@ export class LoopbackListenerOwnership {
     return { listenerChecks: this.checks, listenerUnchecked: this.unchecked };
   }
 
-  /** Coalesced per port and family. */
+  /**
+   * Coalesced per port and family, never with a check that began before this
+   * call's turn (`fresh-coalescer.ts`): a server restarted since must be seen.
+   */
   attribute(
     environmentId: string,
     port: number,
     family: "ipv4" | "ipv6",
   ): Promise<ListenerOwnership> {
-    const key = `${environmentId}\0${family}\0${port}`;
-    const pending = this.inflight.get(key);
-    if (pending) return pending;
-    const promise = this.check(environmentId, port, family).finally(() => {
-      if (this.inflight.get(key) === promise) this.inflight.delete(key);
-    });
-    this.inflight.set(key, promise);
-    return promise;
+    return this.inflight.run(`${environmentId}\0${family}\0${port}`, () =>
+      this.check(environmentId, port, family),
+    );
   }
 
   /**
    * Who listens on this port now, sorted, from the port lookup alone: there is
    * no process listing, so this says nothing about ownership. `null` when the
-   * backend cannot tell. Coalesced per port and family.
+   * backend cannot tell. Coalesced per port and family, but only with a
+   * lookup started in this call's turn: a connection made after a restart
+   * must not be vouched for by a lookup that saw the old server.
    */
   listenerPids(port: number, family: "ipv4" | "ipv6"): Promise<number[] | null> {
-    const key = `${family}\0${port}`;
-    const pending = this.inflightLookups.get(key);
-    if (pending) return pending;
-    const promise = this.lookUpPids(port, family).finally(() => {
-      if (this.inflightLookups.get(key) === promise) this.inflightLookups.delete(key);
-    });
-    this.inflightLookups.set(key, promise);
-    return promise;
+    return this.inflightLookups.run(`${family}\0${port}`, () => this.lookUpPids(port, family));
   }
 
   private async lookUpPids(port: number, family: "ipv4" | "ipv6"): Promise<number[] | null> {

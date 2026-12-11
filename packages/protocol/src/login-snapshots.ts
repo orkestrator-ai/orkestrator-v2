@@ -210,8 +210,9 @@ export type ProviderAuthFormat = "opencode" | "pi";
  * OAuth providers whose stored `refresh` is a long-lived token that refreshing
  * reuses rather than rotates, so a copy that refreshes cannot spend the host's.
  * Checked against OpenCode 1.19.0 and Pi 1.4.0 (2026-10-21), Pi 1.5.0 (2026-11-06),
- * and OpenCode 1.19.5 and 2.2.6 (2026-11-11; docs/development/upgrade-agents.md,
- * "Re-check OAuth refresh-token rotation"):
+ * OpenCode 1.19.5 and 2.2.6 (2026-11-11), and Pi 1.9.1 and OpenCode 2.5.1
+ * (2026-12-11; docs/development/upgrade-agents.md, "Re-check OAuth
+ * refresh-token rotation"):
  *
  * - `github-copilot`: `refresh` is the GitHub OAuth token. OpenCode sends it
  *   directly (`access` is the same token, `expires` 0); Pi exchanges it for a
@@ -230,8 +231,7 @@ export type ProviderAuthFormat = "opencode" | "pi";
  * `google-ai-plan`) reuses its refresh token, but the token is bound to a
  * DPoP private key stored beside it, so it is deliberately left off this list
  * and handed over access-only, with the key stripped
- * (`REFRESH_ONLY_OAUTH_FIELDS`). Rechecked against Pi 1.9.1 and OpenCode
- * 2.5.1 (2026-12-11).
+ * (`REFRESH_ONLY_OAUTH_FIELDS`).
  */
 const NON_ROTATING_OAUTH_PROVIDERS: Record<ProviderAuthFormat, ReadonlySet<string>> = {
   opencode: new Set(["github-copilot"]),

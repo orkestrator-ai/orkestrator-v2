@@ -204,6 +204,12 @@ Updated 2026-12-06: efficiency plan item 3005 (first window while the
 backend starts) added one Cross-cutting check: the first
 window and the mounted workspace timed on your real install.
 
+Updated 2026-12-11: the Pi 1.9.1 and OpenCode 2.5.1 agent bump added three
+Agent engines checks that need real logins and billed turns: the
+slash-command and CLI live-session re-qualification for both providers,
+OpenCode's declined permission ending the turn, and a Google AI Ultra login
+used in a container.
+
 Updated 2026-12-08: the
 [2026-12-07 Antigravity review](../../reports/2026-12-07-antigravity-review.md)
 added five Agent engines checks that need a signed-in agy or a remote
@@ -244,7 +250,7 @@ UI performance item 3005 became to-do
 
 ### Tasks
 
-1. **Manual tests and live checks** (385 items): run each check under
+1. **Manual tests and live checks** (388 items): run each check under
 
    [Manual tests and live checks](#manual-tests-and-live-checks) and record
    its result. Status: open.
@@ -422,7 +428,7 @@ agent can apply it.
 
 | Area | Manual tests and live checks | Decisions, approvals and outward actions |
 | --- | --- | --- |
-| Agent engines and provider SDKs | 82 | 2 |
+| Agent engines and provider SDKs | 85 | 2 |
 | CLI and slash commands | 6 | 0 |
 | Containers and environments | 34 | 1 |
 | Coordinator and Multi Review | 87 | 3 |
@@ -431,7 +437,7 @@ agent can apply it.
 | MCP | 8 | 0 |
 | Service previews and web annotations | 19 | 0 |
 | Transcripts, observation and bandwidth | 30 | 0 |
-| **Total** | 385 | 11 |
+| **Total** | 388 | 11 |
 
 
 ## Outstanding work
@@ -440,6 +446,9 @@ agent can apply it.
 
 #### Agent engines and provider SDKs
 
+- [ ] **Pi 1.9.1 and OpenCode 2.5.1 bump (2026-12-11): slash-command re-qualification and the CLI live session.** ([runbook](../../development/upgrade-agents.md#re-qualify-live-features-after-a-bump)). Billed: real model turns on your Pi and OpenCode logins; not run by the bump pipeline, which was credential-free. In a throwaway profile (`mise run dev:test --profile qa-bump-20261211 --fixture --agent-platforms pi,opencode`), for Pi and for OpenCode: run `slash-command-inactive.spec.ts` if it supports the provider by then (at the 2026-11-28 run it supported only Codex and Claude, so record it as not applicable otherwise), and `mise run test:cli:scenarios -- --scenario live-session --provider <pi|opencode>` ([cli-testing.md](../../development/cli-testing.md)). Record: pass/fail per provider with result paths, under each provider's section in [upgrade-agents.md](../../development/upgrade-agents.md).
+- [ ] **OpenCode 2.5.1 bump (2026-12-11): a declined permission ends the turn.** ([runbook](../../development/upgrade-agents.md#opencode-2x-opencode2)). Billed: real model turns on an OpenCode login. Since 2.5.0 declining a permission ends the run as a user stop; on scripted models a user steer held behind the card is withdrawn and a mail steer is kept for the next run (`opencode2-steer-cards.live.test.ts`). In the profile above, in an OpenCode tab: send a prompt that makes the agent run a shell command, deny the approval card, and check that the turn ends (activity idle, an interruption row rather than an error card, no further tool calls). Repeat with a steer typed while the card is shown, then deny: the steer must not be shown as delivered and must not open the next turn. Switch to another environment before denying once and come back. Record: the date, the model, each outcome and screenshot paths, in the OpenCode section of upgrade-agents.md.
+- [ ] **Pi 1.9.1 and OpenCode 2.5.1 bump (2026-12-11): a Google AI Ultra login used in a container.** Needs a Google AI Ultra plan and real model turns. Sign in to Google AI Ultra on the host in Pi (`/login` in a Pi terminal tab) and in OpenCode (its Google AI plan sign-in). Then in a restricted container environment of a throwaway profile, run one Gemini turn in a Pi tab and one in an OpenCode tab. In a root terminal of that container, check that the Pi login (`~/.pi/agent/auth.json`, entry `google-ai-ultra`) and the OpenCode login the container received (entry `google-ai-plan`) have an empty `refresh` and no `dpopKey` or `dpopNonce`, at the top level or under `metadata`, without printing the access token (for example `jq '."google-ai-ultra" | {refresh, hasKey: has("dpopKey"), hasNonce: has("dpopNonce")}' ~/.pi/agent/auth.json`). Leave the container running past the access token's hour, while the host keeps its login fresh, and run another turn in each tab. Record: the date, Pi and OpenCode versions, the field checks (never the token), both turn outcomes, and whether the second turns worked after the hour, in the Re-check OAuth refresh-token rotation section of upgrade-agents.md.
 - [ ] **8342 (retired) task 1: qualify Grok Build 2.0 over ACP.** Before a move to 2.0, authorise the signed-in run in an isolated fixture with a disposable `GROK_HOME` and the bridge's policy. Open a new `agent stdio` session, complete a turn, close it, and check which path holds its history (`$GROK_HOME/sessions/<encoded-cwd>/<id>/`, `$GROK_HOME/daemon/run/<profile>`, or both). Check `session/load` against a disposable 1.x session. Exercise the ACP updates and run the restricted-container turn with the candidate Cursor hosts refused, as described in [Grok Build 2.0 (unified)](../../development/upgrade-agents.md#grok-build-20-unified). Record: the candidate version, policy and observed write paths (or a version-matched vendor source identifying the ACP write location), history retention and restore results, ACP scenarios and notifications observed, refused hostnames, and turn outcome in that runbook section.
 
 - [ ] **[0007](../agent-engines/0007-provider-sdk-adoption-backlog.md) task 14: signed-in re-qualification at the 2026-12-03 pins.** ([runbook](../../development/upgrade-agents.md#re-qualify-live-features-after-a-bump)). Billed; approved in principle by the user on 2026-12-03, but run separately from any pipeline. Pins: Claude CLI 2.1.335 / Agent SDK 0.3.335, Codex 0.173.0, OpenCode 2.4.4, Cursor SDK 1.5.3, Grok 1.0.100, Pi 1.8.0, Antigravity 1.5.23. Cursor, Grok and Antigravity need you to sign in first. In a throwaway profile (`mise run dev:test --profile qa-bump-20261203 --fixture`), for each of the seven providers whose pin moved:

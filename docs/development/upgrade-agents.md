@@ -512,8 +512,12 @@ that refreshed with the host's refresh token would spend it and sign the host
 out (`packages/protocol/src/login-snapshots.ts`). OpenCode and Pi hold one
 login per model provider, and `NON_ROTATING_OAUTH_PROVIDERS` there lists the
 OAuth providers whose refresh token is reused rather than rotated, so a
-container may keep it whole. `restrict_imported_login` in
-`docker/entrypoint.sh` repeats the same list (a unit test keeps them equal).
+container may keep it whole. `REFRESH_ONLY_OAUTH_FIELDS` there lists the
+fields an access-only copy drops along with the refresh token because they
+serve only to refresh (Google AI Ultra's DPoP key pair and nonce, `dpopKey`
+and `dpopNonce`, at the top level for Pi and under `metadata` for OpenCode).
+`restrict_imported_login` in `docker/entrypoint.sh` repeats both lists (a unit
+test keeps them equal).
 On every OpenCode or Pi bump, re-read each OAuth provider's refresh function:
 
 - Pi: `dist/auth/oauth/*.js` in `@earendil-works/pi-ai`. A provider whose
@@ -531,7 +535,10 @@ On every OpenCode or Pi bump, re-read each OAuth provider's refresh function:
 A new rotating provider needs no change (anything unlisted is access-only). A
 new non-rotating one, such as a token exchange like Copilot's, needs adding to
 both lists, or its container copy signs out when its short access token
-expires. Also check that `expires` is still in milliseconds and the refresh
+expires. A refresh token bound to a key stored beside it (DPoP, as Google AI
+Ultra does) stays access-only even when it is reused: listing it would ship
+the private key into containers. Name the key's field in
+`REFRESH_ONLY_OAUTH_FIELDS` and the entrypoint's `refreshOnly` instead. Also check that `expires` is still in milliseconds and the refresh
 window (Pi and OpenCode 2.x refresh five minutes early, OpenCode 1.x's xAI
 two) still fits inside `PROVIDER_AUTH_MIN_VALIDITY_MS`.
 
@@ -587,6 +594,46 @@ was first made from (Pi 1.2.0, OpenCode 1.19.0):
 
 No provider moved between the two lists, so `NON_ROTATING_OAUTH_PROVIDERS`
 was left as it was.
+
+Rechecked 2026-12-11 for the Pi 1.9.1 and OpenCode 2.5.1 bump (all without a
+login, by reading the published code):
+
+- **Pi 1.9.1** (`pi-ai` 1.9.1, diffed against 1.8.0): `dist/auth/` changed
+  only in `helpers.js` and `types.d.ts` (a `signedInLabel` display string) and
+  `oauth/load.js` (a loader for the new provider). The one new provider is
+  `google-ai-ultra` (`oauth/google-ai-ultra.js`), so there are ten. Its
+  refresh returns the stored refresh token unchanged, which by the rule above
+  is non-rotating, but Google binds that token to a DPoP key pair the login
+  stores beside it (`dpopKey`, private `d` included, plus `dpopNonce`), and a
+  refresh also needs `oauth2.googleapis.com`. As the user decided, it stays
+  access-only and its container copy loses the key and the nonce
+  (`REFRESH_ONLY_OAUTH_FIELDS`). Model calls send the access token alone, so
+  a container keeps working for the access token's hour; when it nears expiry
+  Pi's refresh fails with "sign in again" (no key), and the host's next push
+  replaces it. The other nine providers' files are byte-identical. `expires`
+  is still milliseconds and the refresh window still five minutes
+  (`DEFAULT_OAUTH_MINIMUM_VALIDITY_MS` in `auth/resolve.js`).
+- **OpenCode 2.5.1** (`packages/core/src/plugin/provider/`, `integration.ts`
+  and `credential.ts`, diffed against 2.4.4): `credential.ts` is identical
+  (`Credential.expiring` is still five minutes, milliseconds). GitHub Copilot
+  still stores `refresh: access` with `expires` 0; ChatGPT, OpenAI, GitLab and
+  OpenCode's own login store the response's refresh token; xAI and Snowflake
+  Cortex keep the old one only when the response omits it; Poe's `refresh` is
+  still empty. The new LiteLLM login (`litellm.ts`, behind the `litellm`
+  flag, which Orkestrator keeps off) stores the response's refresh token, so
+  it rotates. Google AI plan (`google-ai-plan.ts`, existing behind a flag at
+  2.4.4 and on in releases since 2.5.0) keeps the old refresh token when the
+  response omits one and stores its DPoP key pair and nonce under
+  `metadata`; it stays access-only like Pi's. That key never reached a
+  container even before this check: the `auth.json` hand-off
+  (`legacyLoginFromOpenCode2`) and the container's 2.x credential
+  (`openCode2CredentialFromLegacy`) keep only an OAuth login's account
+  fields, and the access-only restriction now strips the key as well.
+  `integration.ts` now finds a credential's refresh through a shared sign-in
+  when its own method has none, which moves no provider.
+
+Again no provider moved between the lists; `NON_ROTATING_OAUTH_PROVIDERS`
+is unchanged and `REFRESH_ONLY_OAUTH_FIELDS` was added.
 
 On every Claude Code bump, run `bun scripts/claude-host-refresh-trigger-probe.ts
 --claude <pinned binary>`, ideally inside a network namespace with only

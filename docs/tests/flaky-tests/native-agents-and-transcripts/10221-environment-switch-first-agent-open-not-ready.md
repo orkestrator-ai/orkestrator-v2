@@ -83,3 +83,18 @@
   optional first-open seed on reload. Both measured first visits showed
   the complete terminal tail. The failure remains at the first agent
   composer readiness wait.
+
+## Review validation (2026-12-11)
+
+- **Base:** `69d1013513d1fd6336385285997d3119fe7fec19`. The recurrence
+  check found the case open and its original base an ancestor.
+- **Command and retry:** Both invocations used
+  `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run test:logged -- --name focused-paint-scheduled -- mise run test:agent:environment-switch`
+  with one Playwright worker and a fresh isolated profile.
+- **Failure:** Report `ba35ba98` recorded `SwitchFixtureNotReady (agent)`
+  in run 1 before any measured visit. Playwright reported 11 passed, 1
+  failed and 1 skipped in 265 s. The inactive path passed on return and
+  reload. Logged output is under `/tmp/orkestrator-test-run.ZRyYPz/`.
+- **Retry:** Report `fd78ddb0` recorded all first visits, including the
+  focused agent's accepted state and connected composer commit. Playwright
+  reported 12 passed and 1 skipped in 136 s. Both profiles were reset.

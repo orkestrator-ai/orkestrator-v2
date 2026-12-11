@@ -377,8 +377,7 @@ file chain is not used.
 ### Task 1: five runs, four counted
 
 Asked for five runs to leave at least three after flake 10221, which
-spoiled run 1 in both invocations; its case file is unchanged. The figures
-use runs 2 to 5.
+spoiled run 1 in both original invocations. The figures use runs 2 to 5.
 
 ### Tasks 2 and 3: the rule applied as written
 

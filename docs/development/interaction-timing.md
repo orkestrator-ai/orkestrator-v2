@@ -235,10 +235,13 @@ For every switch it records:
 - for the agent-focused first visit, a renderer trace records the layout
   response used for hydration (prefetch or direct), successful ensure/adopt
   responses, the accepted state read and the authoritative connection commit
-  before the composer frame. Times are relative to the same input event.
-  The probe is installed for one fixture tab and keeps only transition names
-  and timestamps. An error surface with a textbox cannot satisfy the
-  readiness assertion;
+  before the composer frame. If a cached projection lets the state read run
+  beside adoption, the trace links the read to the response that supplied
+  that projection's session identity. The report counts dependent request
+  waves only when the trace links them. A layout reply already available at
+  input contributes zero wait. Times are relative to the same input event.
+  The probe records transition names and timestamps for one fixture tab.
+  An error surface with a textbox cannot satisfy the readiness assertion;
 - on a first visit, whether the first terminal ends up showing its last fill
   lines once each, in order (**terminal content consistent**): what a full
   state snapshot paints, so a seeded paint followed by its delta must paint

@@ -350,9 +350,14 @@ describe("focused-tab fixtures (to-do 8373 task 1)", () => {
   });
 
   test("groups focus kinds and excludes missing paint and chain samples from medians", () => {
+    const paintWithoutWaterfall = measurement("e", [10, 20, 860, 900, 900], []);
+    const filePart = paintWithoutWaterfall.waterfall!.parts.find(({ part }) => part === "file")!;
+    filePart.chain = null;
+    filePart.tabChain = null;
     const visits = [
       measurement("d", [10, 20, 850, 900, 850]),
       measurement("e", [10, 20, 850, 900, null], []),
+      paintWithoutWaterfall,
       measurement("d", [10, 20, 850, null, 850]),
       measurement(
         "e",
@@ -374,9 +379,9 @@ describe("focused-tab fixtures (to-do 8373 task 1)", () => {
       },
       {
         focus: "file",
-        samples: 2,
-        painted: 1,
-        focusedPaintMedianMs: 850,
+        samples: 3,
+        painted: 2,
+        focusedPaintMedianMs: 875,
         roundTripsMedian: 2,
         tabChainRoundTripsMedian: 2,
       },
@@ -385,6 +390,6 @@ describe("focused-tab fixtures (to-do 8373 task 1)", () => {
     expect(header).toContain(
       "median depth of timing chain ending in a request attributed to the tab",
     );
-    expect(rows).toEqual(["agent | 1/2 | 900.0 | 4 | 3", "file | 1/2 | 850.0 | 2 | 2"]);
+    expect(rows).toEqual(["agent | 1/2 | 900.0 | 4 | 3", "file | 2/3 | 875.0 | 2 | 2"]);
   });
 });

@@ -5,7 +5,7 @@
 - **Date observed:** 2026-12-09 (terminal symptom first recorded 2026-12-07 and 2026-12-08)
 - **Branch base:** `c99e02ba0c402d1128360f123031099f24ce8fb7`
 - **Test:** `main takes a node's relayed events only for the windows listening`
-- **File:** `e2e/agent-testing/relayed-events-electron.spec.ts:149`
+- **File:** `e2e/agent-testing/relayed-events-electron.spec.ts:151` (line 149 before #2747 added imports)
 - **Original command:** `ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run test:logged -- --name relayed-events -- bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts e2e/agent-testing/relayed-events-electron.spec.ts`, one Playwright worker, macOS 27.2 on Apple silicon (18 cores).
 
 ## Symptoms
@@ -98,3 +98,56 @@ macOS. All 15 cases passed over five repetitions under macOS contention
 with 14 unpinned burners (`mise run test:contention -- --burners 14`, using
 the same Playwright spec with `--repeat-each=5`). The desktop gateway
 integration file passed all eight tests.
+
+## Reproduction attempt on 2026-12-11: terminal symptom not reproduced
+
+Base `69d1013513d1fd6336385285997d3119fe7fec19`, macOS 27.2 on Apple silicon
+(18 cores), one Playwright worker. The host was already busy with other work:
+load average 8 to 45 before any burners started. Burners were unpinned
+(`scripts/test-under-contention.ts` cannot pin on macOS). Each command below
+ran once and passed unless noted.
+
+| # | Spec | Product sources | Condition | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| 1 | current | `69d101351` | solo, load about 27 | `ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run test:logged -- --name relayed-events-1 -- bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts e2e/agent-testing/relayed-events-electron.spec.ts` | 3 of 3 tests passed |
+| 2 | current | `69d101351` | 14 burners | `ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run test:logged -- --name relayed-events-burn14 -- bun scripts/test-under-contention.ts --burners 14 -- bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts e2e/agent-testing/relayed-events-electron.spec.ts --grep "main takes" --repeat-each=10` | 10 of 10 passed |
+| 3 | current, plus an uncommitted probe after the `LEAF-LIVE` assertion | `69d101351` | 24 burners, load 56 to 71 at the probe | as row 2 with `--burners 24` | 10 of 10 passed |
+| 4 | `c9a58b95e` (the version that failed on 2026-12-08), with only its startup wait and directory removal fixed and a probe added | `69d101351` | solo, load 13 to 27 | as row 2 without the contention wrapper, `--repeat-each=5` | 5 of 5 passed |
+| 5 | as row 4 | `c9a58b95e` (`apps/desktop/electron`, `apps/desktop/scripts`, `apps/backend/src`, `packages/protocol/src` and `apps/web/src` checked out from it) | solo, load about 8 | as row 4 | 5 of 5 passed |
+| 6 | as row 4 | as row 5 | 14 burners, load 15 to 27 at the probe | as row 2 | 10 of 10 passed |
+| 7 | `c9a58b95e` with its original startup wait (only the directory removal fixed, probe added) | as row 5 | 14 burners, load 32 to 70 at the probe | as row 2 | 6 passed; 4 failed at the startup reload with `page.navigate: net::ERR_ABORTED; maybe frame was detached?` (symptom 2) |
+| 8 | current | `69d101351`, restored | solo, load about 36 | as row 1 | 3 of 3 tests passed |
+
+Rows 4 to 7 used temporary copies that were not committed; the worktree was
+restored to the base before row 8.
+
+What the probes recorded, in all 36 runs that got past startup (rows 3 to 7):
+
+- The second terminal's marker arrived live, on the first and only filtered
+  stream (`streams=1`). Each terminal had exactly one reconcile, the one at
+  readiness. No run needed snapshot recovery.
+- The leaf's snapshot always held the marker, and the window's live text
+  matched the snapshot's length (434 or 460 bytes; one run at load 70 had
+  only 18 bytes of shell output, marker included).
+- The `LEAF-LIVE` marker reached the window 112 to 122 ms after the write
+  (row 3).
+
+Conclusions:
+
+- **Symptom 1 did not reproduce in 48 runs past startup**, under load up to
+  about 70. That includes 21 runs of the exact spec and product that failed
+  2 of 3 and 1 of 1 solo runs on 2026-12-07 and 2026-12-08 (rows 5 to 7).
+  The historical failures therefore needed something beyond that code and
+  CPU load. This attempt did not identify it. The forced stream outage above
+  remains the only demonstrated mechanism, and the current spec handles it.
+- **Symptom 2 reproduced on demand** with the original startup wait (4 of
+  10 runs, row 7). The current spec's wait for main's untagged document
+  prevented it in all 22 current-spec runs (rows 1 to 3 and 8), and in the
+  20 old-spec runs that used the fixed wait (rows 4 to 6).
+- No product or spec change was made. If symptom 1 recurs, the
+  `leaf-terminal-routes` attachment shows which cause applies:
+  - `leafHasMarker: false` means the shell did not produce the output.
+  - A `terminalStreams` or `reconciles` count above 1 means the stream was
+    lost and recovery did not complete.
+  - Counts of 1 with the marker on the leaf would be a new delivery bug.
+- The case stays open. The terminal symptom's trigger is still unconfirmed.

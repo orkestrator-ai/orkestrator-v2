@@ -19,6 +19,7 @@ import { isEnvironmentSetupSettled } from "@orkestrator/protocol/environment-rea
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useUIStore, type ProjectBoardTab } from "@/stores/uiStore";
+import { openCommandNodeCoordinator } from "@/lib/federation/command-coordinator";
 import { useEnvironmentStore } from "@/stores/environmentStore";
 import { useProjectStore } from "@/stores/projectStore";
 import { useConfigStore } from "@/stores/configStore";
@@ -2225,10 +2226,19 @@ export function useActionBarController({ presentation }: ActionBarControllerInpu
       if (selectedEnvironmentIdRef.current !== environmentId) return;
       const projectId = selectedEnvironment?.projectId ?? selectedProjectId;
       if (!projectId) return;
+      // Another node's environment leaves for its project's coordinator,
+      // which can be the command node's rather than that node's own.
+      if (openCommandNodeCoordinator(actionBarScope, projectId)) return;
       setProjectCollapsed(projectId, false);
       selectProject(projectId);
     },
-    [selectProject, selectedEnvironment?.projectId, selectedProjectId, setProjectCollapsed],
+    [
+      actionBarScope,
+      selectProject,
+      selectedEnvironment?.projectId,
+      selectedProjectId,
+      setProjectCollapsed,
+    ],
   );
 
   // Handler for cleaning up (deleting) an environment after PR is merged/closed.

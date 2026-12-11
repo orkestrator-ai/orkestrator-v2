@@ -1063,6 +1063,16 @@ button):
   with none remembered. Explicit navigation still sends `boardTab`, which
   always wins: Open Coordinator, Open board, a ticket opened on its board, a
   project home opened on Home.
+- Leaving an environment for cleanup (Delete, Cleanup, Merge & Cleanup, or a
+  backend teardown such as Auto-merge & Cleanup) normally opens the
+  environment's project. An environment on another node shown in the window's
+  tree opens its project's coordinator instead, the one the leaf's coordinator
+  gate leads to: the command node's copy of the same repository (matched by
+  `repositoryHint`) on Coordinator, when the window lists repositories (the
+  repository list or compact) and the command node has a copy
+  (`lib/federation/command-coordinator.ts`). Sorted by activity, or with no
+  copy on the command node, it opens the leaf's project as before. A project
+  home leaving for cleanup is unchanged.
 - The project page's tab row ends, at its far right, with a **machine
   dropdown** (`ProjectMachineSwitcher`) whenever another machine has a copy
   of the project's repository (matched by `repositoryHint`, the same match

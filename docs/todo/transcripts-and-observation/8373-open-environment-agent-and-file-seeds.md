@@ -17,7 +17,7 @@ each part only if a measurement shows it pays.
 ### Tasks
 
 1. **Measure the focused agent tab's and file tab's first-visit waterfalls.** Status: done (2026-12-11).
-2. **Build the agent seed if its chain is at least three round trips.** Status: open. Trace the composer's first-paint dependencies before deciding whether to build it.
+2. **Build the agent seed if its chain is at least three round trips.** Status: open. Rule not established by task 1: not built. Trace the composer's first-paint dependencies, then build only if that trace shows three or more round trips.
 3. **Build the file seed on the same rule.** Status: done (2026-12-11), closed without a seed. Layout and the parallel file/draft wave are below the three-round-trip rule.
 4. **Add the negotiated first transcript window.** Status: open (depends on 2).
 5. **Add the focus hint, the focused cursor and the `others` cursors where a seed needs them.** Status: open (depends on 2; task 3 closed without a seed).
@@ -180,9 +180,17 @@ layout, establishment and accepted projection transitions for the actual
 paint and apply the three-round-trip rule to those dependencies. Keep the
 seed read-only and check which of those edges a read-only seed can remove.
 
+**Rule outcome (2026-12-11).** Task 1 does not establish that the
+three-round-trip rule is met: the five waves are a timing upper bound, and
+the renderer baseline can span three rounds, but the trace does not show
+which of them gated the measured paint. The rule is therefore treated as not
+met yet, and **the agent seed is not built**. Task 2 stays open; build the
+seed only if the causal trace shows a dependent chain of at least three
+round trips, and close it without a seed otherwise.
+
 **Decisions.**
 
-- **Whether to build it.** Apply the rule to the verified paint path before approving the build.
+- **Whether to build it.** Task 1 did not establish the rule (five-wave timing upper bound, causal chain unverified): not built until the causal trace shows at least three round trips.
   - **Only if the measured chain is at least three round trips (recommended).**
     - Pros: the maintainer's rule of 2026-12-08, already applied to the terminal seed.
     - Cons: needs task 1 first.
@@ -297,7 +305,8 @@ then its own reconcile reads a delta. No seed in this file is built.
 
 Task 1 (2026-12-11): the environment-switch harness measures first visits
 with an agent tab or a file tab focused (`--focused-tabs`). The agent
-composer painted at 3122 ms with a five-wave timing bound. Task 2 starts by
+composer painted at 3122 ms with a five-wave timing bound. That bound does
+not establish task 2's rule, so the agent seed is not built; task 2 starts by
 verifying its paint dependencies. The file path has two waves and task 3
 is closed without a seed.
 
@@ -374,8 +383,9 @@ use runs 2 to 5.
 
 The rule counts dependent round trips before the focused tab's first paint,
 using the renderer dependencies. The timing waterfall shows ordering and
-provides an upper bound. Task 2 requires a causal trace before the seed can
-be approved. Task 3 is closed because the file and draft reads run in one
+provides an upper bound. Task 2's rule is therefore recorded as not
+established and its seed is not built; a causal trace must show at least
+three dependent round trips before it can be approved. Task 3 is closed because the file and draft reads run in one
 parallel wave after layout. Task 5 depends on task 2 only.
 
 ## Related

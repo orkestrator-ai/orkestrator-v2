@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { Profiler } from "react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import {
   AGENT_INTERACTION_CONTRACT_VERSION,
@@ -346,6 +347,35 @@ describe("NativeAgentQuestionCard", () => {
     expect(document.activeElement).toBe(screen.getByLabelText("Which runtime? response"));
   });
 
+  test("visiting a third question cancels a pending advancement focus request", () => {
+    renderInAppCommandScope(
+      <NativeAgentQuestionCard
+        interaction={request([
+          question({ id: "q0", prompt: "Which language?", options: TWO_OPTIONS }),
+          question({ id: "q1", prompt: "Which runtime?" }),
+          question({ id: "q2", prompt: "Any notes?" }),
+        ])}
+        onResolve={async () => applied()}
+      />,
+    );
+    const release = holdFirstDraftWrite("questionIndex", (value) => value === 1);
+    const option = screen.getByRole("button", { name: "TypeScript" });
+    option.focus();
+    fireEvent.keyDown(option, { key: "Enter", metaKey: true });
+    expect(screen.getByRole("tab", { selected: true, name: "Question 1" })).toBeTruthy();
+
+    const thirdTab = screen.getByRole("tab", { name: "Question 3" });
+    thirdTab.focus();
+    fireEvent.click(thirdTab);
+    expect(screen.getByLabelText("Any notes? response")).toBeTruthy();
+
+    const destinationTab = screen.getByRole("tab", { name: "Question 2" });
+    destinationTab.focus();
+    release();
+    expect(screen.getByLabelText("Which runtime? response")).toBeTruthy();
+    expect(document.activeElement).toBe(destinationTab);
+  });
+
   test("Something else keeps its focus request until the field it opens exists", () => {
     const interaction = request([question({ id: "q0", options: TWO_OPTIONS })]);
     const { rerender } = renderInAppCommandScope(
@@ -366,6 +396,45 @@ describe("NativeAgentQuestionCard", () => {
 
     release();
     expect(document.activeElement).toBe(screen.getByLabelText("Which approach? response"));
+  });
+
+  test("closing Something else cancels its pending focus request", () => {
+    const responseLabel = "Which approach? response";
+    let closedDuringCommit = false;
+    let responseReceivedFocus = false;
+    renderInAppCommandScope(
+      <Profiler
+        id="question-card"
+        onRender={() => {
+          // Close after the field mounts and before the card's passive focus effect runs.
+          const toggle = screen.queryByRole("button", { name: "Something else", expanded: true });
+          if (!toggle) return;
+          closedDuringCommit = true;
+          fireEvent.click(toggle);
+        }}
+      >
+        <div
+          onFocus={(event) => {
+            if (event.target.getAttribute("aria-label") === responseLabel) {
+              responseReceivedFocus = true;
+            }
+          }}
+        >
+          <NativeAgentQuestionCard
+            interaction={request([question({ id: "q0", options: TWO_OPTIONS })])}
+            onResolve={async () => applied()}
+          />
+        </div>
+      </Profiler>,
+    );
+    const toggle = screen.getByRole("button", { name: "Something else", expanded: false });
+    toggle.focus();
+    fireEvent.click(toggle);
+
+    expect(closedDuringCommit).toBe(true);
+    expect(screen.queryByLabelText(responseLabel) === null).toBe(true);
+    expect(responseReceivedFocus).toBe(false);
+    expect(document.activeElement).toBe(toggle);
   });
 
   test("⌘↵ does not submit while a required question is unanswered", () => {

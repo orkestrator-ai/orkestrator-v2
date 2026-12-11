@@ -179,10 +179,13 @@ export function bindWindowSelectionPersistence(
   options: { restore: boolean; storage?: Storage | null } = { restore: true },
 ): () => void {
   const storage = options.storage === undefined ? sessionStore() : options.storage;
-  if (options.restore && windowScope.selection.get() === null) {
-    const stored = readStoredWindowSelection(storage);
-    if (stored) {
-      windowScope.select({ nodeId: windowScope.commandScope().nodeId, ...stored });
+  if (options.restore) {
+    const selection = windowScope.selection.get();
+    if (selection) {
+      writeStoredWindowSelection(windowScope, selection, storage);
+    } else {
+      const stored = readStoredWindowSelection(storage);
+      if (stored) windowScope.select({ nodeId: windowScope.commandScope().nodeId, ...stored });
     }
   }
   return windowScope.selection.subscribe((selection) =>

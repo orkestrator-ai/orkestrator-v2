@@ -297,6 +297,36 @@ describe("createMainWindow", () => {
     );
   });
 
+  test("passes the Coordinator launch destination to either renderer source", async () => {
+    const hash = "coordinatorProject=project-1";
+    const window = { loadURL: mock(async () => {}), loadFile: mock(async () => {}) };
+    await loadMainWindowRenderer(
+      window,
+      {
+        isDev: true,
+        appPath: "/app",
+        devServerUrl: "http://127.0.0.1:5173",
+      },
+      undefined,
+      hash,
+    );
+    await loadMainWindowRenderer(
+      window,
+      {
+        isDev: false,
+        appPath: "/app",
+        rendererRoot: "/resources/web",
+      },
+      undefined,
+      hash,
+    );
+
+    expect(window.loadURL).toHaveBeenCalledWith("http://127.0.0.1:5173/#" + hash);
+    expect(window.loadFile).toHaveBeenCalledWith(path.join("/resources/web", "index.html"), {
+      hash,
+    });
+  });
+
   test("registers a partitioned window before loading its renderer", async () => {
     const harness = createHarness();
     const beforeLoad = mock((window: (typeof harness.windows)[number]) => {

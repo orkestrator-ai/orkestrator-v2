@@ -206,6 +206,7 @@ import {
   previewCommandHandover,
   type CommandHandoverDeps,
 } from "./command-handover.js";
+import { findCleanupCoordinator } from "./cleanup-coordinator.js";
 import { ArtifactHostManager } from "./artifact-host-manager.js";
 import {
   followAnnouncedSleeps,
@@ -1129,6 +1130,7 @@ function mainWindowRendererSource() {
 async function createWindow(
   connectionId?: string,
   startupWindow?: ReturnType<typeof trackStartupWindow>,
+  coordinatorProjectId?: string,
 ): Promise<void> {
   if (!connectionManager) throw new Error("Connections are not initialized");
   if (quitReopen.isQuitting()) throw new Error(`${productName} is quitting`);
@@ -1175,6 +1177,9 @@ async function createWindow(
       title: `${productName} — ${activeConnection?.name ?? "Local"}`,
       partition: rendererPartitionForWindow(slot, activeConnectionId, useLegacyDefaultSession),
       openDevTools: !hiddenWindows,
+      hash: coordinatorProjectId
+        ? new URLSearchParams({ coordinatorProject: coordinatorProjectId }).toString()
+        : undefined,
       beforeLoad: (createdWindow) => {
         allocation.window = createdWindow;
         startupWindow?.created(createdWindow);
@@ -1441,7 +1446,10 @@ function registerIpc(): void {
       publishConnectionLists();
       return list;
     },
-    openConnectionWindow: async (connectionId) => createWindow(connectionId),
+    findCleanupCoordinator: (hint, event) =>
+      findCleanupCoordinator(commandHandoverDeps(event), hint),
+    openConnectionWindow: (connectionId, _event, projectId) =>
+      createWindow(connectionId, undefined, projectId),
     getBrowserPreviews: (event) => ipcContextForEvent(event).browserPreviewManager,
     browserPreviewRouting: routeBrowserPreviews(nodePreviews, {
       window: contextForEvent,

@@ -19,7 +19,8 @@ import { isEnvironmentSetupSettled } from "@orkestrator/protocol/environment-rea
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useUIStore, type ProjectBoardTab } from "@/stores/uiStore";
-import { openCommandNodeCoordinator } from "@/lib/federation/command-coordinator";
+import { handOffEnvironmentCleanup } from "@/lib/federation/command-coordinator";
+import { windowScopeOf } from "@/lib/node-scope/window-scope";
 import { useEnvironmentStore } from "@/stores/environmentStore";
 import { useProjectStore } from "@/stores/projectStore";
 import { useConfigStore } from "@/stores/configStore";
@@ -2226,16 +2227,28 @@ export function useActionBarController({ presentation }: ActionBarControllerInpu
       if (selectedEnvironmentIdRef.current !== environmentId) return;
       const projectId = selectedEnvironment?.projectId ?? selectedProjectId;
       if (!projectId) return;
-      // Another node's environment leaves for its project's coordinator,
-      // which can be the command node's rather than that node's own.
-      if (openCommandNodeCoordinator(actionBarScope, projectId)) return;
-      setProjectCollapsed(projectId, false);
-      selectProject(projectId);
+      const leaveForProject = () => {
+        setProjectCollapsed(projectId, false);
+        selectProject(projectId);
+      };
+      if (
+        !handOffEnvironmentCleanup(
+          actionBarScope,
+          environmentId,
+          projectId,
+          selectedEnvironment?.projectHome,
+          leaveForProject,
+        ) &&
+        !selectedEnvironment?.projectHome
+      ) {
+        leaveForProject();
+      }
     },
     [
       actionBarScope,
       selectProject,
       selectedEnvironment?.projectId,
+      selectedEnvironment?.projectHome,
       selectedProjectId,
       setProjectCollapsed,
     ],
@@ -2309,6 +2322,8 @@ export function useActionBarController({ presentation }: ActionBarControllerInpu
       // Close dialog immediately and show spinner on main button
       setMergeDialogOpen(false);
       const operationEnvironmentId = selectedEnvironmentId;
+      const selection = windowScopeOf(actionBarScope)?.selection;
+      const selectionAtMerge = selection?.get();
       const operationEnvironmentName = selectedEnvironment?.name ?? selectedEnvironmentId;
       const operationBranch = selectedEnvironment?.branch ?? "current branch";
       setMergingEnvironmentId(operationEnvironmentId);
@@ -2342,7 +2357,12 @@ export function useActionBarController({ presentation }: ActionBarControllerInpu
           id: `branch-merged-${operationEnvironmentId}`,
         });
 
-        if (cleanupAfterMerge && mergeResult.cleanupOutcome !== "failed") {
+        if (
+          cleanupAfterMerge &&
+          mergeResult.cleanupOutcome !== "failed" &&
+          !actionBarScope.disposed &&
+          selection?.get() === selectionAtMerge
+        ) {
           activateProjectForCleanup(operationEnvironmentId);
         }
 

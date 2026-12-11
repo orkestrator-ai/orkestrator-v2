@@ -1065,14 +1065,21 @@ button):
   project home opened on Home.
 - Leaving an environment for cleanup (Delete, Cleanup, Merge & Cleanup, or a
   backend teardown such as Auto-merge & Cleanup) normally opens the
-  environment's project. An environment on another node shown in the window's
-  tree opens its project's coordinator instead, the one the leaf's coordinator
-  gate leads to: the command node's copy of the same repository (matched by
-  `repositoryHint`) on Coordinator, when the window lists repositories (the
-  repository list or compact) and the command node has a copy
-  (`lib/federation/command-coordinator.ts`). Sorted by activity, or with no
-  copy on the command node, it opens the leaf's project as before. A project
-  home leaving for cleanup is unchanged.
+  environment's project. In repository and compact views, cleanup on an
+  in-tree leaf opens the command node's matching repository on Coordinator
+  (matched by `repositoryHint`). If the command projects are still loading,
+  the leaf project opens immediately and the Coordinator opens when the
+  match arrives, provided the user has stayed on that project and tab.
+  With activity sorting or no matching repository, the project's workspace
+  is the destination. The action bar leaves Home selected until the Home
+  cleanup transition itself is observed.
+- If the desktop window is connected directly to a backend in leaf mode, it
+  can open the matching Coordinator in a new window through this device's
+  verified, connected controller connection. The controller it heard from
+  most recently is preferred when it has a match. A browser bound directly to a leaf, or
+  a desktop with no reachable saved controller holding that repository,
+  lands on the leaf project. The coordinator gate still describes where
+  the leaf is controlled.
 - The project page's tab row ends, at its far right, with a **machine
   dropdown** (`ProjectMachineSwitcher`) whenever another machine has a copy
   of the project's repository (matched by `repositoryHint`, the same match

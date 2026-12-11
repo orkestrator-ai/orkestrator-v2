@@ -49,6 +49,8 @@ export type CreateMainWindowOptions = {
    * loads the renderer again without it.
    */
   query?: Record<string, string>;
+  /** An explicit workspace destination for the renderer to consume on startup. */
+  hash?: string;
 };
 
 /** Where a main window's renderer is loaded from. */
@@ -79,21 +81,26 @@ export async function loadMainWindowRenderer(
   window: Pick<BrowserWindow, "loadURL" | "loadFile">,
   options: MainWindowRendererSource,
   query?: Record<string, string>,
+  hash?: string,
 ): Promise<void> {
   const { rendererIndexPath, trustedRendererUrl } = rendererSource(options);
   const entries = Object.entries(query ?? {});
   if (options.isDev) {
-    if (entries.length === 0) {
+    if (entries.length === 0 && !hash) {
       await window.loadURL(trustedRendererUrl);
       return;
     }
     const url = new URL(trustedRendererUrl);
     for (const [name, value] of entries) url.searchParams.set(name, value);
+    if (hash) url.hash = hash;
     await window.loadURL(url.href);
-  } else if (entries.length === 0) {
+  } else if (entries.length === 0 && !hash) {
     await window.loadFile(rendererIndexPath);
   } else {
-    await window.loadFile(rendererIndexPath, { query: Object.fromEntries(entries) });
+    await window.loadFile(rendererIndexPath, {
+      ...(query ? { query } : {}),
+      ...(hash ? { hash } : {}),
+    });
   }
 }
 
@@ -179,7 +186,7 @@ export async function createMainWindow(options: CreateMainWindowOptions): Promis
       loadMainWindowRenderer(window, options, options.query),
     );
   } else {
-    await loadMainWindowRenderer(mainWindow, options);
+    await loadMainWindowRenderer(mainWindow, options, undefined, options.hash);
   }
   if (!mainWindow.isDestroyed() && options.isDev && options.openDevTools !== false) {
     mainWindow.webContents.openDevTools({ mode: "detach" });

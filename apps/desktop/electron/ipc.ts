@@ -304,7 +304,15 @@ export type MainIpcDependencies = {
     event?: IpcEventLike,
   ) => Promise<CommandHandoverResult | null>;
   forgetConnection: (connectionId: string, event?: IpcEventLike) => Promise<ConnectionList>;
-  openConnectionWindow: (connectionId: string, event?: IpcEventLike) => Promise<void>;
+  openConnectionWindow: (
+    connectionId: string,
+    event?: IpcEventLike,
+    coordinatorProjectId?: string,
+  ) => Promise<void>;
+  findCleanupCoordinator?: (
+    hint: string,
+    event: IpcEventLike,
+  ) => Promise<{ connectionId: string; projectId: string } | null>;
   browserPreviews?: BrowserPreviewController;
   getBrowserPreviews?: (event: IpcEventLike) => BrowserPreviewController | null;
   /** Per-tab runtimes; without it every handler uses the sending window's runtime. */
@@ -397,6 +405,7 @@ export function registerMainIpc({
   handOverCommandNode,
   forgetConnection,
   openConnectionWindow,
+  findCleanupCoordinator,
   browserPreviews,
   getBrowserPreviews,
   browserPreviewRouting,
@@ -687,9 +696,22 @@ export function registerMainIpc({
     if (typeof connectionId !== "string") throw new Error("Expected a connection ID");
     return forgetConnection(connectionId, event);
   });
-  handle("orkestrator:connections:open-window", (event, connectionId: unknown) => {
-    if (typeof connectionId !== "string") throw new Error("Expected a connection ID");
-    return openConnectionWindow(connectionId, event);
+  handle(
+    "orkestrator:connections:open-window",
+    (event, connectionId: unknown, projectId?: unknown) => {
+      if (typeof connectionId !== "string") throw new Error("Expected a connection ID");
+      if (projectId === undefined) return openConnectionWindow(connectionId, event);
+      if (typeof projectId !== "string" || !projectId || projectId.length > 256) {
+        throw new Error("Expected a project ID");
+      }
+      return openConnectionWindow(connectionId, event, projectId);
+    },
+  );
+  handle("orkestrator:connections:find-cleanup-coordinator", (event, hint: unknown) => {
+    if (typeof hint !== "string" || !hint || hint.length > 2048) {
+      throw new Error("Expected a repository hint");
+    }
+    return findCleanupCoordinator?.(hint, event) ?? null;
   });
 
   handle("orkestrator:process:exit", (_event, code?: unknown) => {

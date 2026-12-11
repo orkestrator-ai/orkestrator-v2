@@ -4008,6 +4008,23 @@ Classify every result as an authoritative pin, generated artifact, lockfile,
 compatibility comment, or intentionally independent test fixture. This avoids
 both stale production pins and meaningless mechanical fixture churn.
 
+### Image checks at the 2026-12-11 pins
+
+The phase 1 bump (Codex 0.177.1, ACP SDK 2.15.0, Grok 1.0.106, Antigravity
+1.5.29) built and smoked the image in its own session on 2026-12-11, on
+beelink (Linux x86_64, Docker 29.9.2), without credentials:
+
+- **Image build: passed.** `mise run docker:build:dev` built
+  `orkestrator-v2:dev-5afbc2ce5fca` (image id `sha256:8a33859a5784…`, amd64)
+  in 131 s, including the build-time `agy --version` check of Antigravity
+  1.5.29 and the `GROK_SHA`/`ANTIGRAVITY_SHA` digest checks.
+- **Final-image smoke: passed** (26 s). It verified `claude` 2.1.335,
+  `codex` 0.177.1 with its code-mode host, `opencode2` 2.4.4, `grok` 1.0.106
+  and `pi` 1.8.0, all five bridges' `/global/health`, the firewall sets,
+  Chromium as `node` and the root boundary.
+- Not run: the Docker fixture suite (`test:agent:docker:isolated`) and the
+  arm64 build.
+
 ### Image checks at the 2026-12-03 pins
 
 The 2026-12-03 upgrade (#2629) could not build the image or run the

@@ -50,6 +50,7 @@ import {
   summarizeFocusedFirstVisits,
   summarizeSwitches,
   SWITCH_PARTS,
+  switchAgentTab,
   switchEnvironmentKeys,
   switchEnvironmentName,
   switchFocusedPane,
@@ -986,7 +987,7 @@ async function prepareSwitchEnvironments(
     await seedLayout(
       invoke,
       environment.id,
-      switchLayout(environment.id, key, key === "a" ? "second" : "first"),
+      switchLayout(environment.id, key),
       switchFocusedPane(key),
     );
     const first = await seedTerminal(
@@ -1051,13 +1052,12 @@ test("environment switch timing", async ({ browser }) => {
     for (const key of SWITCH_KEYS) {
       const ids = switchIds(key);
       await sidebarEnvironment(controlPage, switchEnvironmentName(key)).click();
-      await waitForSwitchEnvironment(
-        controlPage,
-        environments[key]!.id,
-        key,
-        key === "a" ? ids.secondAgent : ids.firstAgent,
-      );
+      await waitForSwitchEnvironment(controlPage, environments[key]!.id, key);
       if (key === "a") {
+        // Warm A's first agent as well as the second, so measured pages open
+        // an existing session even in run 1. Only the second gets a turn.
+        await controlPage.locator(switchAgentTab(environments.a.id, "a", ids.secondAgent)).click();
+        await waitForSwitchEnvironment(controlPage, environments.a.id, "a", ids.secondAgent);
         await fillComposer(controlPage, CHAT_OPEN_MARKER);
         await composer(controlPage).press("Enter");
         await expect(controlPage.locator(assistantRow(CHAT_OPEN_MARKER)).first()).toBeVisible({
@@ -1244,6 +1244,12 @@ test("environment switch timing", async ({ browser }) => {
   expect(firstVisits, "every first visit was sampled in each run").toHaveLength(
     RUNS * SWITCH_STEPS.filter(({ to }) => to !== "a").length,
   );
+  for (let run = 1; run <= RUNS; run += 1) {
+    expect(
+      heap.filter((entry) => entry.run === run).map(({ visited }) => visited),
+      `run ${run}: one heap reading per visited environment`,
+    ).toEqual(SWITCH_KEYS.map((_, index) => index + 1));
+  }
   for (const visit of firstVisits) {
     expect(visit.lastPaintMs, `run ${visit.run}, ${visit.to}: all parts paint`).not.toBeNull();
     expect(

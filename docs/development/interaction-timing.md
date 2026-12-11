@@ -225,10 +225,11 @@ For every switch it records:
   request. This is read from timing alone, so it is an upper bound on data
   dependency; the chain's request names are kept so each link can be
   checked. A **by saved focus** table gives, per focus, the focused tab's
-  median paint and the median round trips before it, overall and on its own
-  tab's chain. A request's finish is Chromium's `Network.loadingFinished`,
-  which fires after the last body byte, so a pane can paint from an answer a few
-  milliseconds before that answer counts as finished; its chain then stops
+  median paint and the median timing-based request depth before it, overall
+  and on its own tab's chain. A request's finish is Chromium's
+  `Network.loadingFinished`, which fires after the last body byte, so a pane
+  can paint from an answer a few milliseconds before that answer counts as
+  finished. Its chain then stops
   one link short and names whichever request ended just before. The table
   prints one row per first visit and pane;
 - on a first visit, whether the first terminal ends up showing its last fill
@@ -261,7 +262,11 @@ or if a complete sample shows the sidebar highlight or tab bar arriving
 with or after a pane body.
 
 Use `mise run test:agent:environment-switch` for a single-run validation of
-paint order and the inactive path with a credential-free loopback model.
+paint order, restored focus, five heap readings and the inactive path with a
+credential-free loopback model. The task enables `--focused-tabs` and checks
+that the renderer focuses D's first agent tab and E's file tab on their
+first visits. Setup warms both of A's agent tabs before opening the measured
+page and seeds transcript content only for the second.
 The review scheduler lists this command for changes to the switch surfaces
 and the timing harness.
 

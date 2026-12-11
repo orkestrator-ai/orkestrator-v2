@@ -130,11 +130,7 @@ export function switchFocusedTab(key: SwitchEnvironmentKey): string {
 }
 
 /** Two terminals | (two Claude tabs over a file tab). */
-export function switchLayout(
-  environmentId: string,
-  key: SwitchEnvironmentKey,
-  activeAgent: "first" | "second" = "first",
-) {
+export function switchLayout(environmentId: string, key: SwitchEnvironmentKey) {
   const ids = switchIds(key);
   const agent = (id: string, title: string) => ({
     id,
@@ -169,7 +165,7 @@ export function switchLayout(
           {
             kind: "leaf",
             id: ids.agentsPane,
-            activeTabId: activeAgent === "first" ? ids.firstAgent : ids.secondAgent,
+            activeTabId: ids.firstAgent,
             tabs: [
               agent(ids.firstAgent, "Switch agent 1"),
               agent(ids.secondAgent, "Switch agent 2"),
@@ -204,7 +200,7 @@ const paneTab = (environmentId: string, paneId: string, tabId: string) =>
 
 export const CHAT_OPEN_MARKER = "TIMINGCHATOPENX";
 
-const switchAgentTab = (environmentId: string, key: SwitchEnvironmentKey, tab: string) =>
+export const switchAgentTab = (environmentId: string, key: SwitchEnvironmentKey, tab: string) =>
   `[id="${paneTab(environmentId, switchIds(key).agentsPane, tab)}"]`;
 
 function agentPanel(environmentId: string, key: SwitchEnvironmentKey, tab: string) {
@@ -680,6 +676,19 @@ export async function performSwitchRun(context: SwitchRunContext) {
     );
     const start = timed.inputEpochMs;
     const partsMs = timed.durationsMs;
+    if (step.to === "d" || step.to === "e") {
+      const tabId = paneTab(
+        switchEnvironmentId(environments, step.to),
+        switchFocusedPane(step.to),
+        switchFocusedTab(step.to),
+      );
+      // Every pane has a selected tab. The ring identifies the pane the renderer focused.
+      const focusedTab = page.locator(`[data-pane-leaf].ring-1 [role="tab"][id="${tabId}"]`);
+      await expect(focusedTab, `${step.to}: restored active pane and tab`).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+    }
     const lastPaintMs = partsMs.some((value) => value === null)
       ? null
       : Math.max(...(partsMs as number[]));

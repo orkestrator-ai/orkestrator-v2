@@ -231,6 +231,40 @@ describe("focused-tab fixtures (to-do 8373 task 1)", () => {
     expect(subject(null)).toBeNull();
   });
 
+  test("the recorder assigns both file invokes to the fixture file tab", async () => {
+    const cdp = Object.assign(new EventEmitter(), { send: async () => ({}) });
+    const requests = await recordRequests(cdp as unknown as CDPSession, {
+      a: { id: "env-a", worktreePath: "/w/a" },
+      b: { id: "env-b" },
+      c: { id: "env-c" },
+      d: { id: "env-d" },
+      e: { id: "env-e", worktreePath: "/w/e" },
+    });
+    const invokes = [
+      { command: "read_local_file", args: { worktreePath: "/w/e", filePath: "server.ts" } },
+      { command: "get_file_draft", args: { draftKey: "file:env-e:server.ts" } },
+      { command: "read_local_file", args: { worktreePath: "/w/a", filePath: "server.ts" } },
+      { command: "get_file_draft", args: { draftKey: "file:other-env:server.ts" } },
+    ];
+    for (const [index, invoke] of invokes.entries()) {
+      cdp.emit("Network.requestWillBeSent", {
+        requestId: String(index),
+        request: {
+          url: "http://127.0.0.1/__orkestrator/invoke",
+          postData: JSON.stringify(invoke),
+        },
+        wallTime: 1 + index / 1_000,
+        timestamp: 1 + index / 1_000,
+      });
+    }
+    expect(requests.map(({ command, subject }) => [command, subject])).toEqual([
+      ["read_local_file", "switch-e-file"],
+      ["get_file_draft", "switch-e-file"],
+      ["read_local_file", "switch-a-file"],
+      ["get_file_draft", null],
+    ]);
+  });
+
   test("summarizes each focus by its focused tab's paint and chain", () => {
     const entries = buildWaterfall([
       request("open_environment", 0, 300, "switch-d-a1"),

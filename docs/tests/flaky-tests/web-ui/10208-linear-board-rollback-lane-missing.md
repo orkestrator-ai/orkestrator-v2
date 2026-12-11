@@ -51,10 +51,11 @@ the toast wait passed in both cases, and the next `getByRole("region", { name:
   test was skipped, retried or given a longer timeout. The click is still
   sent and must still be swallowed, so the tests still cover the
   click-after-drag guard.
-- **Scope:** the same helper serves `LinearTicketsView.test.tsx`,
-  `LinearTicketsView.refresh.test.tsx`, `LinearTicketsView.context-menu.test.tsx`
-  and `LinearIssueBoard.test.tsx`. Under load the other tests in this file that
-  drag a card failed the same way, the first test most often.
+- **Scope:** four test files use the helper: `LinearIssueBoard.test.tsx`,
+  `LinearTicketsView.board-moves.test.tsx`,
+  `LinearTicketsView.refresh.test.tsx` and `LinearTicketsView.test.tsx`. Under
+  load, other drag tests in the board-moves suite failed the same way, with
+  the first test failing most often.
 
 ### Reproduction (2026-12-11, base `69d101351`, Linux x86_64, 16 cores)
 
@@ -94,5 +95,5 @@ With the fix:
 - **Contention runner.** The same command as above:
   passed (exit 0, 68.2 s; 10 tests × 10 reruns), against 536.8 s and 12
   failures for the unchanged helper.
-- `mise run test:files` over the five Linear test files that use the helper
-  passed 119 of 119.
+- Review preparation ran `mise run test:files` on the four helper consumers
+  listed above. All 106 tests passed.

@@ -2462,9 +2462,11 @@ passed (58 tests in 21 files) after one change the release forced.
   a permission is declined (anomalyco/opencode#68079); 2.4.x failed the call
   and carried on. The run settles `interrupted`, and a steer held behind the
   card stays in OpenCode's inbox, undelivered, until the next prompt. The
-  provider now applies its stop rule (to-do 8100 (retired)) after an applied
-  decline: the user's own steers are withdrawn and read `absent`, mail and
-  queued steers stay and the next run delivers them first
+  provider applies its stop rule (to-do 8100 (retired)) on an acknowledged
+  decline, even if the pending-card read fails. Denial and withdrawal share
+  the input admission lock. If withdrawal fails, the next admission retries
+  cleanup before it sends input. Withdrawn user steers read `absent`. Mail
+  and queued steers stay and the next run delivers them first
   (`opencode2/interactions.ts`, `opencode2-steer-cards.live.test.ts`,
   `concurrency.test.ts`). A duplicate permission reply now answers 409
   (#68073); the adapter already treats any 4xx other than 404 as a definitive

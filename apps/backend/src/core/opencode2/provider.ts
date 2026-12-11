@@ -55,6 +55,7 @@ import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import {
   AmbiguousPromptDispatchError,
   PromptRejectedError,
+  ProviderDispatchPreparationError,
   ProviderUnavailableError,
   ProviderSessionFailedError,
   TURN_STOPPED_BY_USER_MESSAGE,
@@ -211,6 +212,8 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
   /** MCP connections, per-turn grants and workflow results (`workflow-results.ts`). */
   private readonly workflow: OpenCode2WorkflowTurns;
   private readonly grants: OpenCode2TurnGrants;
+  /** A stopped run still has a user steer to withdraw before admitting more input. */
+  private readonly pendingDeclineCleanup = new Set<string>();
   /** A coordinator's server: its rules, tools, agent and commands (`coordinator.ts`). */
   readonly coordinator: OpenCode2CoordinatorSessions | undefined;
   /** Background sub-agents and shells: activity, workflow waits and stop (`background-subagents.ts`). */
@@ -248,14 +251,6 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
         : {}),
     });
     this.interactions = this.reads.interactions;
-    // 2.5.0 ends a run whose permission is declined as a user stop, so the
-    // user's steers held behind that card follow the stop rule (to-do 8100 (retired)).
-    this.interactions.onPermissionDeclined((sessionId) =>
-      this.withdrawUserSteers(
-        sessionId,
-        AbortSignal.timeout(OPENCODE2_DECLINE_WITHDRAW_TIMEOUT_MS),
-      ),
-    );
     const mcp = new OpenCode2McpServers(client, dependencies.mcp);
     const coordinator = dependencies.coordinator
       ? new OpenCode2CoordinatorSessions(client, mcp, dependencies.coordinator)
@@ -265,7 +260,19 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
       client,
       coordinator ? { rules: () => coordinator.rules() } : undefined,
     );
-    this.workflow = new OpenCode2WorkflowTurns(mcp, this.grants);
+    // Denial stops the run. Hold the admission lock until its inbox is cleaned
+    // up or fenced for retry, so a later run cannot consume the old steer.
+    this.interactions.configurePermissionDecline({
+      runExclusive: (sessionId, resolve) => this.grants.runExclusive(sessionId, resolve),
+      cleanup: async (sessionId) => {
+        this.pendingDeclineCleanup.add(sessionId);
+        this.markDirty(sessionId);
+        await this.finishDeclineCleanup(sessionId).catch(() => undefined);
+      },
+    });
+    this.workflow = new OpenCode2WorkflowTurns(mcp, this.grants, (sessionId) =>
+      this.finishDeclineCleanup(sessionId),
+    );
     this.features = new OpenCode2SessionFeatures(client, {
       now: () => this.now(),
       ...(dependencies.allowedModelProviders
@@ -743,7 +750,7 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
           await this.client.interrupt(sessionId, { resume: false, signal });
           // Rejecting an interaction can advance the run. Withdraw held
           // steers first, then drain any runs woken by reports.
-          await this.withdrawUserSteers(sessionId, signal);
+          await this.withdrawUserSteers(sessionId, signal).catch(() => undefined);
           await this.rejectPendingRequests(sessionId, signal);
         });
         if (!quiet) throw new ProviderUnavailableError("OpenCode 2.x stop is still pending");
@@ -764,25 +771,42 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
    * withdrawn rather than delivered ahead of the next prompt (to-do 8100 (retired)).
    * A withdrawn steer then reads `absent`: positive evidence it was removed.
    * Mail, queued and pipeline steers carry no `user` mark and stay, so they
-   * still reach the agent. Best-effort: a failed read or withdraw leaves the
-   * steer where it was, which is what 2.2.6 does on its own.
+   * still reach the agent. Report incomplete withdrawal so a permission
+   * decline can fence dispatch until cleanup succeeds.
    */
-  private async withdrawUserSteers(sessionId: string, signal: AbortSignal): Promise<void> {
-    const inbox = await this.client
-      .listInbox(sessionId, signal)
-      .catch((): OpenCode2InboxItem[] => []);
-    await Promise.all(
+  private async withdrawUserSteers(sessionId: string, signal: AbortSignal): Promise<boolean> {
+    const inbox = await this.client.listInbox(sessionId, signal);
+    const removed = await Promise.all(
       inbox.map(async (item) => {
         const requestId = userSteerRequestId(item.payload?.metadata);
-        if (!requestId) return;
+        if (!requestId) return true;
         try {
           await this.client.withdrawInput(sessionId, item.id, signal);
           this.rememberRefusal(requestId);
+          return true;
         } catch (error) {
           log.warn("steer.withdraw-failed", { error: formatLogError(error, { message: false }) });
+          return false;
         }
       }),
     );
+    return removed.every(Boolean);
+  }
+
+  /** Called under the same lock as decline, dispatch and steer admission. */
+  private async finishDeclineCleanup(sessionId: string): Promise<void> {
+    if (!this.pendingDeclineCleanup.has(sessionId)) return;
+    const signal = AbortSignal.timeout(OPENCODE2_DECLINE_WITHDRAW_TIMEOUT_MS);
+    const complete = await this.withdrawUserSteers(sessionId, signal).catch((error: unknown) => {
+      log.warn("steer.withdraw-failed", { error: formatLogError(error, { message: false }) });
+      return false;
+    });
+    if (!complete) {
+      throw new ProviderDispatchPreparationError(
+        "OpenCode is still withdrawing a declined turn's steers",
+      );
+    }
+    this.pendingDeclineCleanup.delete(sessionId);
   }
 
   /** Stop owned work and forget the session. Never deletes the conversation. */
@@ -824,6 +848,7 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
     }
     return this.grants.runExclusive(sessionId, async () => {
       const text = boundedText(action.text);
+      await this.finishDeclineCleanup(sessionId);
       const current = await this.activeSteerRun(sessionId);
       if (current.state === "idle") return { outcome: "idle" };
       if (current.state !== "running") {

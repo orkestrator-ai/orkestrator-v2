@@ -27,8 +27,8 @@ afterEach(async () => {
   server = undefined;
 });
 
-function provider(fake: FakeOpenCode2Server): OpenCode2Provider {
-  const created = new OpenCode2Provider(fake.client(), { monitorEvents: false, stopSettleMs: 250 });
+function provider(fake: FakeOpenCode2Server, client = fake.client()): OpenCode2Provider {
+  const created = new OpenCode2Provider(client, { monitorEvents: false, stopSettleMs: 250 });
   providers.push(created);
   return created;
 }
@@ -256,6 +256,86 @@ describe("a steer sent while a card is parked (to-do 7905 (retired) task 3)", ()
       "user:mail",
       "user:the next prompt",
       "idle:succeeded",
+    ]);
+  });
+
+  test("a prompt submitted during a decline waits for user-steer withdrawal", async () => {
+    server = new FakeOpenCode2Server();
+    const client = server.client({ inProcess: true });
+    const p = provider(server, client);
+    const id = await p.createSession("build", "overlapping-decline");
+    await p.send(id, "run a command", { requestId: "decline-turn" });
+    parkOnCard(server, id);
+    const [card] = (await p.interactions.listPendingInteractions(id)).requests;
+    await steer(p, id, "held user steer", "decline-steer", "user");
+    await steer(p, id, "held mail", "decline-mail");
+
+    const stopped = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const replyPermission = client.replyPermission.bind(client);
+    client.replyPermission = async (...args) => {
+      await replyPermission(...args);
+      stopped.resolve();
+      await release.promise;
+    };
+    const deny = p.interactions.resolveInteraction(id, card!.id, resolution(id, card!.id, "deny"));
+    await Promise.race([stopped.promise, deny]);
+    const next = p.send(id, "the next prompt", { requestId: "after-decline" });
+    try {
+      // All fake HTTP calls are in-process. Give a dispatch without the lock
+      // time to reach the fake while the denial response is still paused.
+      await Promise.race([next, Bun.sleep(0)]);
+      expect(timeline(server, id)).toEqual(["user:run a command", "idle:interrupted"]);
+    } finally {
+      release.resolve();
+      await Promise.all([deny, next]);
+    }
+    expect((await deny).result).toBe("applied");
+    expect(timeline(server, id)).toEqual([
+      "user:run a command",
+      "idle:interrupted",
+      "user:held mail",
+      "user:the next prompt",
+    ]);
+  });
+
+  test("failed denial read-back and withdrawal leave cleanup to be retried before dispatch", async () => {
+    server = new FakeOpenCode2Server();
+    const client = server.client();
+    const p = provider(server, client);
+    const id = await p.createSession("build", "unreadable-decline");
+    await p.send(id, "run a command", { requestId: "decline-turn" });
+    parkOnCard(server, id);
+    const [card] = (await p.interactions.listPendingInteractions(id)).requests;
+    await steer(p, id, "held user steer", "decline-steer", "user");
+
+    const replyPermission = client.replyPermission.bind(client);
+    const listForms = client.listForms.bind(client);
+    client.replyPermission = async (...args) => {
+      await replyPermission(...args);
+      client.listForms = async () => {
+        client.listForms = listForms;
+        throw new Error("temporary forms outage");
+      };
+    };
+    server.failNextWithdraw = 500;
+    const deny = () =>
+      p.interactions.resolveInteraction(id, card!.id, resolution(id, card!.id, "deny"));
+    expect((await deny()).result).toBe("provider-unavailable");
+    expect((await deny()).result).toBe("stale");
+    expect(server.sessions.get(id)!.inbox).toHaveLength(1);
+
+    server.failNextWithdraw = 500;
+    await expect(p.send(id, "the next prompt", { requestId: "after-decline" })).rejects.toThrow(
+      "OpenCode is still withdrawing a declined turn's steers",
+    );
+    expect(timeline(server, id)).toEqual(["user:run a command", "idle:interrupted"]);
+    await p.send(id, "the next prompt", { requestId: "after-decline" });
+    expect(await p.steerStatus(id, "decline-steer")).toBe("absent");
+    expect(timeline(server, id)).toEqual([
+      "user:run a command",
+      "idle:interrupted",
+      "user:the next prompt",
     ]);
   });
 

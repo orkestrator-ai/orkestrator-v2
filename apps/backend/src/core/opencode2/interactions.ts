@@ -135,7 +135,13 @@ export class OpenCode2InteractionAdapter implements AgentInteractionProviderCapa
   private readonly identities = new Map<string, Identity>();
   private readonly ruleDetails = new Map<string, PermissionRuleRequestDetail>();
   private readonly resolving = new Set<string>();
-  private declined?: (sessionId: string) => Promise<void>;
+  private permissionDecline?: {
+    runExclusive: (
+      sessionId: string,
+      resolve: () => Promise<AgentInteractionApplyOutcome>,
+    ) => Promise<AgentInteractionApplyOutcome>;
+    cleanup: (sessionId: string) => Promise<void>;
+  };
 
   constructor(
     private readonly client: OpenCode2Client,
@@ -148,12 +154,11 @@ export class OpenCode2InteractionAdapter implements AgentInteractionProviderCapa
   }
 
   /**
-   * Run after a permission this adapter declined has left the pending list,
-   * which on 2.5 means its run was stopped. Best effort: a failure is the
-   * handler's to log, and never changes the resolution's outcome.
+   * OpenCode 2.5 stops the run on a decline. Serialize the reply and cleanup
+   * with input admission, and clean up as soon as the server acknowledges it.
    */
-  onPermissionDeclined(handler: (sessionId: string) => Promise<void>): void {
-    this.declined = handler;
+  configurePermissionDecline(handlers: NonNullable<typeof this.permissionDecline>): void {
+    this.permissionDecline = handlers;
   }
 
   permissionRuleDetail(sessionId: string, id: string): PermissionRuleRequestDetail | null {
@@ -199,7 +204,23 @@ export class OpenCode2InteractionAdapter implements AgentInteractionProviderCapa
     return this.publish(sessionId, requests);
   }
 
-  async resolveInteraction(
+  resolveInteraction(
+    sessionId: string,
+    id: string,
+    resolution: AgentInteractionResolution,
+  ): Promise<AgentInteractionApplyOutcome> {
+    const resolve = () => this.applyInteraction(sessionId, id, resolution);
+    if (
+      this.permissionDecline &&
+      resolution.action !== "answer" &&
+      resolution.action !== "approve-for-session"
+    ) {
+      return this.permissionDecline.runExclusive(sessionId, resolve);
+    }
+    return resolve();
+  }
+
+  private async applyInteraction(
     sessionId: string,
     id: string,
     resolution: AgentInteractionResolution,
@@ -219,8 +240,10 @@ export class OpenCode2InteractionAdapter implements AgentInteractionProviderCapa
     if (!reply) return outcome("rejected", sessionId, id, snapshot.revision);
     this.resolving.add(id);
     try {
+      let acknowledged = false;
       try {
         await reply();
+        acknowledged = true;
       } catch (error) {
         // Someone else answered it first, or it settled with its turn.
         if (error instanceof OpenCode2RequestError && error.status === 404) {
@@ -236,12 +259,12 @@ export class OpenCode2InteractionAdapter implements AgentInteractionProviderCapa
           return outcome("rejected", sessionId, id, still?.revision ?? snapshot.revision);
         }
       }
+      const decline = identity.kind === "permission" && resolution.action !== "answer";
+      if (decline && acknowledged) await this.permissionDecline?.cleanup(sessionId);
       const reconciled = await this.listPendingInteractions(sessionId).catch(() => null);
       if (!reconciled) return outcome("provider-unavailable", sessionId, id, snapshot.revision);
       const applied = !reconciled.requests.some((item) => item.id === id);
-      if (applied && identity.kind === "permission" && resolution.action !== "answer") {
-        await this.declined?.(sessionId).catch(() => undefined);
-      }
+      if (applied && decline && !acknowledged) await this.permissionDecline?.cleanup(sessionId);
       return outcome(
         applied ? "applied" : "provider-unavailable",
         sessionId,

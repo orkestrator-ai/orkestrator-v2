@@ -117,6 +117,7 @@ export class OpenCode2WorkflowTurns {
   constructor(
     private readonly mcp: OpenCode2McpServers,
     private readonly grants: OpenCode2TurnGrants,
+    private readonly beforeDispatch: (sessionId: string) => Promise<void>,
   ) {}
 
   /**
@@ -181,6 +182,7 @@ export class OpenCode2WorkflowTurns {
   ) {
     return this.grants.runExclusive(sessionId, async () => {
       try {
+        await this.beforeDispatch(sessionId);
         await this.prepare(sessionId, options);
         await this.begin(sessionId, options);
       } catch (error) {

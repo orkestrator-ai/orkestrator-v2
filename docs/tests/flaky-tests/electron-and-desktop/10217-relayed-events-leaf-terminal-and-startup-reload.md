@@ -123,9 +123,12 @@ restored to the base before row 8.
 
 What the probes recorded, in all 36 runs that got past startup (rows 3 to 7):
 
-- The second terminal's marker arrived live, on the first and only filtered
-  stream (`streams=1`). Each terminal had exactly one reconcile, the one at
-  readiness. No run needed snapshot recovery.
+- The probe ran just after the live assertion (`LEAF-LIVE` in row 3,
+  `LEAF-SECOND` in rows 4 to 7). The marker had arrived on the first filtered
+  stream without snapshot recovery. The probe recorded `streams=1` and one
+  reconcile per terminal from readiness. The current spec in row 3 then
+  forced a disconnect and verified snapshot recovery of
+  `LEAF-SECOND`, a replacement stream, and live delivery of `LEAF-RESUMED`.
 - The leaf's snapshot always held the marker, and the window's live text
   matched the snapshot's length (434 or 460 bytes; one run at load 70 had
   only 18 bytes of shell output, marker included).
@@ -135,19 +138,31 @@ What the probes recorded, in all 36 runs that got past startup (rows 3 to 7):
 Conclusions:
 
 - **Symptom 1 did not reproduce in 48 runs past startup**, under load up to
-  about 70. That includes 21 runs of the exact spec and product that failed
-  2 of 3 and 1 of 1 solo runs on 2026-12-07 and 2026-12-08 (rows 5 to 7).
-  The historical failures therefore needed something beyond that code and
-  CPU load. This attempt did not identify it. The forced stream outage above
-  remains the only demonstrated mechanism, and the current spec handles it.
+  about 70. That includes 21 runs that reached the terminal assertion with
+  selected product sources from `c9a58b95e` and modified specs (rows 5 to 7).
+  The 2026-12-08 solo failure was on clean `c9a58b95e`. The 2-of-3 solo
+  failures on 2026-12-07 used the different base `8c206a56f`. The forced
+  stream outage above remains the only demonstrated mechanism, and the
+  current spec verifies recovery from it.
 - **Symptom 2 reproduced on demand** with the original startup wait (4 of
   10 runs, row 7). The current spec's wait for main's untagged document
   prevented it in all 22 current-spec runs (rows 1 to 3 and 8), and in the
   20 old-spec runs that used the fixed wait (rows 4 to 6).
-- No product or spec change was made. If symptom 1 recurs, the
-  `leaf-terminal-routes` attachment shows which cause applies:
-  - `leafHasMarker: false` means the shell did not produce the output.
-  - A `terminalStreams` or `reconciles` count above 1 means the stream was
-    lost and recovery did not complete.
-  - Counts of 1 with the marker on the leaf would be a new delivery bug.
+- If symptom 1 recurs, interpret the `leaf-terminal-routes` attachment
+  alongside the failed marker assertion and any counts recorded before
+  that marker was written.
+  - `leafHasMarker: false` means the marker was absent from the captured
+    leaf snapshot. The shell may have emitted no marker, or the snapshot
+    may have truncated it. The attachment omits the snapshot's truncation
+    flag, so look for corroborating evidence before concluding what the
+    shell emitted.
+  - `terminalStreams` counts requests seen by the proxy, and `reconciles`
+    counts desync signals seen by each renderer terminal as of capture.
+    For an initial `LEAF-LIVE` failure, counts of 1 with the marker present
+    on the leaf show that no replacement request or additional signal was
+    observed by capture. Counts can rise during the expected reopen for
+    `LEAF-SECOND`. For a `LEAF-RESUMED` failure, those higher counts may
+    reflect the already completed recovery. Use changes from the pre-write
+    counts and the assertion's expected delivery path to narrow the
+    investigation.
 - The case stays open. The terminal symptom's trigger is still unconfirmed.

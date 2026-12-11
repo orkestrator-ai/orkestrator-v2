@@ -130,7 +130,11 @@ export function switchFocusedTab(key: SwitchEnvironmentKey): string {
 }
 
 /** Two terminals | (two Claude tabs over a file tab). */
-export function switchLayout(environmentId: string, key: SwitchEnvironmentKey) {
+export function switchLayout(
+  environmentId: string,
+  key: SwitchEnvironmentKey,
+  activeAgent: "first" | "second" = "first",
+) {
   const ids = switchIds(key);
   const agent = (id: string, title: string) => ({
     id,
@@ -165,7 +169,7 @@ export function switchLayout(environmentId: string, key: SwitchEnvironmentKey) {
           {
             kind: "leaf",
             id: ids.agentsPane,
-            activeTabId: ids.firstAgent,
+            activeTabId: activeAgent === "first" ? ids.firstAgent : ids.secondAgent,
             tabs: [
               agent(ids.firstAgent, "Switch agent 1"),
               agent(ids.secondAgent, "Switch agent 2"),
@@ -200,7 +204,7 @@ const paneTab = (environmentId: string, paneId: string, tabId: string) =>
 
 export const CHAT_OPEN_MARKER = "TIMINGCHATOPENX";
 
-export const switchAgentTab = (environmentId: string, key: SwitchEnvironmentKey, tab: string) =>
+const switchAgentTab = (environmentId: string, key: SwitchEnvironmentKey, tab: string) =>
   `[id="${paneTab(environmentId, switchIds(key).agentsPane, tab)}"]`;
 
 function agentPanel(environmentId: string, key: SwitchEnvironmentKey, tab: string) {

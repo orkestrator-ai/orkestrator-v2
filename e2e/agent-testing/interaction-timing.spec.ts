@@ -50,7 +50,6 @@ import {
   summarizeFocusedFirstVisits,
   summarizeSwitches,
   SWITCH_PARTS,
-  switchAgentTab,
   switchEnvironmentKeys,
   switchEnvironmentName,
   switchFocusedPane,
@@ -987,7 +986,7 @@ async function prepareSwitchEnvironments(
     await seedLayout(
       invoke,
       environment.id,
-      switchLayout(environment.id, key),
+      switchLayout(environment.id, key, key === "a" ? "second" : "first"),
       switchFocusedPane(key),
     );
     const first = await seedTerminal(
@@ -1052,12 +1051,13 @@ test("environment switch timing", async ({ browser }) => {
     for (const key of SWITCH_KEYS) {
       const ids = switchIds(key);
       await sidebarEnvironment(controlPage, switchEnvironmentName(key)).click();
-      await waitForSwitchEnvironment(controlPage, environments[key]!.id, key);
+      await waitForSwitchEnvironment(
+        controlPage,
+        environments[key]!.id,
+        key,
+        key === "a" ? ids.secondAgent : ids.firstAgent,
+      );
       if (key === "a") {
-        // Warm A's first agent as well as the second, so measured pages open
-        // an existing session even in run 1. Only the second gets a turn.
-        await controlPage.locator(switchAgentTab(environments.a.id, "a", ids.secondAgent)).click();
-        await waitForSwitchEnvironment(controlPage, environments.a.id, "a", ids.secondAgent);
         await fillComposer(controlPage, CHAT_OPEN_MARKER);
         await composer(controlPage).press("Enter");
         await expect(controlPage.locator(assistantRow(CHAT_OPEN_MARKER)).first()).toBeVisible({
@@ -1066,6 +1066,15 @@ test("environment switch timing", async ({ browser }) => {
         await expect(stopButton(controlPage)).toHaveCount(0, { timeout: 120_000 });
       }
     }
+    // The control page seeds A's second agent. Establish the first agent's
+    // backend mapping too, so run 1 starts from the same fixture state as later runs.
+    await invoke("ensure_native_agent_session", {
+      environmentId: environments.a.id,
+      agent: "claude",
+      logicalSessionKey: `env-${environments.a.id}:${switchIds("a").firstAgent}`,
+      model: "haiku",
+      modelSource: "explicit",
+    });
     await controlPage.goto("about:blank");
 
     for (let run = 1; run <= RUNS; run += 1) {

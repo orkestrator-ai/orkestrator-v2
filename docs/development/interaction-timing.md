@@ -265,8 +265,8 @@ Use `mise run test:agent:environment-switch` for a single-run validation of
 paint order, restored focus, five heap readings and the inactive path with a
 credential-free loopback model. The task enables `--focused-tabs` and checks
 that the renderer focuses D's first agent tab and E's file tab on their
-first visits. Setup warms both of A's agent tabs before opening the measured
-page and seeds transcript content only for the second.
+first visits. Setup establishes A's first agent session through the backend
+and seeds transcript content for the second before opening the measured page.
 The review scheduler lists this command for changes to the switch surfaces
 and the timing harness.
 

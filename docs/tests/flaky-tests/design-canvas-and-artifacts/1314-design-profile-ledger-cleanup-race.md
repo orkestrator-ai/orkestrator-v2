@@ -1,9 +1,9 @@
 # Design startup profile removal precedes ledger cleanup
 
 - **ID:** 1314
-- **Status:** resolved
+- **Status:** open
 - **Test:** `design service startup > removes the recorded profile of a backend that was killed`
-- **File:** `apps/backend/src/core/design/browser-profiles.test.ts:348`
+- **File:** `apps/backend/src/core/design/browser-profiles.test.ts:483`
 
 During external-preview review validation on 2026-10-29, preparation and the
 required `mise run test` rerun both observed the orphan profile disappearing
@@ -415,3 +415,26 @@ timeout, skip, or unrelated implementation changed.
 - **Verification:** `mise run test:logged -- --name l12-design-profiles -- bun test --cwd apps/backend ./src/core/design/browser-profiles.test.ts --parallel=1 --rerun-each=10 --only-failures`
   passed with exit 0 in 5.5 s.
 - **Status:** resolved.
+
+## Case 10217 review validation, 2026-12-11
+
+- **Base:** `69d1013513d1fd6336385285997d3119fe7fec19`. The recurrence
+  check confirmed this base contains the earlier fix from `b88623136d`.
+  The tested commit was `0116c8ef0`.
+- **Aggregate:** `mise run test:logged -- --name review-default-tests -- mise run test`.
+  The contention-tolerant workspace group had six slots and the backend
+  used four Bun workers. The backend reported 20,464 passed, 211 skipped
+  and two failed across 1,466 files. Eight of nine aggregate groups passed.
+- **Failure:** The wait for both profile deletion and an empty ledger
+  returned false at line 506 (5,670.68 ms for the test). The assertion
+  does not identify which part of the condition was still pending.
+- **Isolated retry:** The aggregate runner ran
+  `bun test ./src/core/design/browser-profiles.test.ts --preload ../../tests/setup-node.ts --only-failures --parallel=1`
+  from `apps/backend`. All 37 tests passed (exit 0, 992 ms logged).
+- **Evidence:** `orkestrator-test-run.yip3oI/workspace-web-backend-desktop-web-public-cli-protocol-toolchain.log.gz`
+  and `orkestrator-test-run.yip3oI/rerun-apps-backend-src-core-design-browser-profiles-test-ts.log.gz`
+  in the host temporary directory.
+
+The test already waits for both cleanup steps. The aggregate failure and
+isolated pass establish a recurrence of the test failure. They leave the
+reason the cleanup condition missed its deadline unconfirmed.

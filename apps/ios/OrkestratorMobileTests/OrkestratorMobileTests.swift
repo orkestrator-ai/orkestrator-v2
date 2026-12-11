@@ -1805,6 +1805,66 @@ final class RemoteWebViewPolicyTests: XCTestCase {
         withExtendedLifetime(webView) {}
     }
 
+    func testViewUpdatesKeepTheUpdateMessageUntilExplicitRetryOrReconnection() async {
+        let (coordinator, state) = makeCoordinator()
+        let webView = WKWebView()
+        coordinator.webView = webView
+        coordinator.loginProtocolClasses = [StubURLProtocol.self]
+        var loginRequests = 0
+        StubURLProtocol.handler = { request in
+            loginRequests += 1
+            return (
+                HTTPURLResponse(url: request.url!, statusCode: 303, httpVersion: "HTTP/1.1", headerFields: nil)!,
+                Data()
+            )
+        }
+        defer {
+            coordinator.teardown()
+            StubURLProtocol.handler = nil
+        }
+
+        coordinator.synchronizeAuthentication(with: saved)
+        await coordinator.authenticationTask?.value
+        let failure = state.value
+        guard case .failed(let message, let title) = failure else {
+            return XCTFail("Expected the login to fail")
+        }
+        XCTAssertEqual(title, "Update this app")
+        XCTAssertTrue(message.contains("Update the app"))
+        XCTAssertEqual(loginRequests, 1)
+
+        coordinator.synchronizeAuthentication(with: saved)
+        var renamed = saved
+        renamed.nickname = "Studio"
+        coordinator.synchronizeAuthentication(with: renamed)
+        await coordinator.authenticationTask?.value
+        XCTAssertEqual(loginRequests, 1)
+        XCTAssertEqual(state.value, failure)
+        XCTAssertEqual(coordinator.requestedConnection, renamed)
+
+        state.value = .retrying(UUID())
+        coordinator.synchronizeAuthentication(with: renamed)
+        coordinator.synchronizeAuthentication(with: renamed)
+        await coordinator.authenticationTask?.value
+        XCTAssertEqual(loginRequests, 2)
+        XCTAssertEqual(state.value, failure)
+
+        var reconnected = renamed
+        reconnected.lastConnectedAt = saved.lastConnectedAt.addingTimeInterval(1)
+        coordinator.synchronizeAuthentication(with: reconnected)
+        await coordinator.authenticationTask?.value
+        XCTAssertEqual(loginRequests, 3)
+        XCTAssertEqual(state.value, failure)
+
+        let other = connection(address: "https://other.example")
+        coordinator.synchronizeAuthentication(with: other)
+        await coordinator.authenticationTask?.value
+        XCTAssertEqual(loginRequests, 4)
+        XCTAssertEqual(coordinator.requestedConnection, other)
+        XCTAssertEqual(state.value, failure)
+        withExtendedLifetime(webView) {}
+    }
+
     func testAuthenticateAbandonsAFailureForASupersededConnection() async {
         let other = connection(address: "https://other.example")
         let (coordinator, state) = makeCoordinator(initialState: .ready)

@@ -230,6 +230,12 @@ struct RemoteWebView: UIViewRepresentable {
                 authenticate(connection)
                 return
             }
+            // Publishing a login failure also triggers updateUIView. Keep it
+            // visible until the user retries, re-saves, or changes connection.
+            if case .failed = state.wrappedValue,
+               connection.hasSameAuthenticationIdentity(as: requestedConnection) {
+                return
+            }
             guard !connection.hasSameAuthenticationIdentity(as: authenticatedConnection),
                   !isSwitchingThroughBridge else { return }
             authenticate(connection)

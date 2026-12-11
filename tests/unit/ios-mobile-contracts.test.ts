@@ -246,9 +246,17 @@ describe("iOS UI and WebKit security contracts", () => {
     expect(source).toContain("coordinator.teardown()");
     expect(source).toContain("authenticationTask?.cancel()");
     expect(source).toContain('probe: (connectionId) => call("probe"');
-    expect(source).toContain("document.getElementById('root')?.childElementCount > 0");
     expect(source).toContain("webViewWebContentProcessDidTerminate");
     expect(source).toContain("Self.sameOrigin(url, requestedConnection.address)");
+  });
+
+  test("WebKit readiness waits for the web app to replace its startup frame", () => {
+    const source = read("apps/ios/OrkestratorMobile/Views/RemoteWebView.swift");
+    expect(source).toContain("const root = document.getElementById('root');");
+    expect(source).toMatch(
+      /return !!root && root\.childElementCount > 0\s+&& root\.querySelector\('\[data-startup-frame\]'\) === null;/,
+    );
+    expect(source).toContain("evaluateJavaScript(Self.readinessScript)");
   });
 
   test("page-initiated changes to saved servers wait for a native answer", () => {

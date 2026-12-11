@@ -1,0 +1,34 @@
+# Focused-switch review default suite needed isolated retries
+
+- **ID:** 10254
+- **Status:** open
+- **Date observed:** 2026-12-11
+
+The Address Findings rerun of
+`mise run test:logged -- --name review-default-tests -- mise run test`
+ran on branch `first-visit-waterfalls-b4bb2f600da6-r1` with local
+focused-switch edits above reviewed commit `1100eb2f2` and base
+`69d1013513d1fd6336385285997d3119fe7fec19`.
+It exited 1 after 1435.1 s. The workspace group reported 47,268 passes,
+one failure and 187 skips, with four Bun workers in the backend task.
+The root Node group used one Bun worker and reported 2732 passes, two
+failures and one skip. Both groups ran alongside other groups and worktrees.
+
+| File | Test | Aggregate result |
+| --- | --- | --- |
+| `apps/backend/src/core/build-pipeline/service-recovery.test.ts:326` | BuildPipelineService prompt dispatch > SIGKILL before provider acceptance retries the durable request id once on a fresh owner | `held-dispatch fixture timed out` (8140.59 ms) |
+| `tests/unit/tmux-mail-benchmark.test.ts:167` | SIGINT unwinds configured fixtures and awaits cleanup before exit | `ENOENT` opening the fixture's `events` file (3422.21 ms) |
+| `tests/unit/tmux-mail-benchmark.test.ts:167` | SIGTERM unwinds configured fixtures and awaits cleanup before exit | `ENOENT` opening the fixture's `events` file (3437.35 ms) |
+
+The runner's isolated retries passed. The backend invocation was
+`bun test ./src/core/build-pipeline/service-recovery.test.ts --preload ../../tests/setup-node.ts --parallel=1`
+from `apps/backend` (57 passed in 4.03 s). The root invocation was
+`bun test ./tests/unit/tmux-mail-benchmark.test.ts --parallel=1`
+(20 passed in 3.37 s). The logged rerun artifacts and `summary.json`
+are in `/tmp/orkestrator-test-run.Zz8YE3`. Preparation's unsealed run
+also recorded both missing `events` files in `validation-08.tests.json`
+under review validation `f7db6d11-c116-4395-aeb2-b5a392d70093`.
+
+The failures occurred before the fixtures showed they were ready.
+The isolated results establish intermittency. A common root cause
+remains unconfirmed.

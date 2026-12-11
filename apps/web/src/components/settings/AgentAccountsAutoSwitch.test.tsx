@@ -341,7 +341,8 @@ describe("where a switched conversation continues", () => {
     };
     render(<AgentAccountsSection platform="claude" />);
     const useAccount = await screen.findByRole("button", { name: "Use" });
-    expect(screen.getByText(/may share its history with the selected account/i)).toBeTruthy();
+    const disclosure = screen.getByText(/may share its history with the selected account/i);
+    expect(useAccount.getAttribute("aria-describedby")).toBe(disclosure.id);
     fireEvent.click(useAccount);
     await waitFor(() => {
       expect(calls).toContainEqual({

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import {
   AGENT_INTERACTION_CONTRACT_VERSION,
@@ -10,7 +10,7 @@ import {
   type AgentInteractionResolution,
 } from "@orkestrator/protocol/agent-interactions";
 import { NativeAgentQuestionCard } from "./NativeAgentQuestionCard";
-import { promptDraftStore } from "@/stores/promptDraftStore";
+import { nativeAgentInteractionDraftKey, promptDraftStore } from "@/stores/promptDraftStore";
 import { appCommandStore } from "@/test/app-command-store";
 
 afterEach(() => {
@@ -292,6 +292,80 @@ describe("NativeAgentQuestionCard", () => {
     expect(document.activeElement).toBe(
       empty ? screen.getByRole("tabpanel") : screen.getByRole("button", { name: "TypeScript" }),
     );
+  });
+
+  /**
+   * Holds back the first write of one draft field that `accept` matches, so
+   * a commit can happen after the card asked to move focus but before the
+   * change it waits for is shown. That is the order flaky case 10131 hit in
+   * the browser: a snapshot refresh's deferred effects ran ahead of the
+   * advancement's render. Returns the held value's release.
+   */
+  function holdFirstDraftWrite(field: string, accept: (value: unknown) => boolean) {
+    const store = appCommandStore(promptDraftStore);
+    const key = nativeAgentInteractionDraftKey("session-1", "interaction-1");
+    const before = store.getState().drafts.get(key)?.[field];
+    let held: { value: unknown } | undefined;
+    const unsubscribe = store.subscribe((state) => {
+      const value = state.drafts.get(key)?.[field];
+      if (held || !accept(value)) return;
+      held = { value };
+      unsubscribe();
+      state.setDraftValue(key, field, before);
+    });
+    return () => {
+      expect(held).toBeDefined();
+      act(() => store.getState().setDraftValue(key, field, held!.value));
+    };
+  }
+
+  test("advancement keeps its focus request through a commit that still shows the old question", () => {
+    const interaction = request([
+      question({ id: "q0", prompt: "Which language?", options: TWO_OPTIONS }),
+      question({ id: "q1", prompt: "Which runtime?" }),
+    ]);
+    const { rerender } = renderInAppCommandScope(
+      <NativeAgentQuestionCard interaction={interaction} onResolve={async () => applied()} />,
+    );
+    const option = screen.getByRole("button", { name: "TypeScript" });
+    option.focus();
+    fireEvent.click(option);
+    const release = holdFirstDraftWrite("questionIndex", (value) => value === 1);
+    fireEvent.keyDown(option, { key: "Enter", metaKey: true });
+    // A refresh re-renders the card while it still shows the first question.
+    rerender(
+      <NativeAgentQuestionCard
+        interaction={{ ...interaction }}
+        onResolve={async () => applied()}
+      />,
+    );
+    expect(screen.queryByText("Which runtime?") === null).toBe(true);
+    expect(document.activeElement).toBe(option);
+
+    release();
+    expect(document.activeElement).toBe(screen.getByLabelText("Which runtime? response"));
+  });
+
+  test("Something else keeps its focus request until the field it opens exists", () => {
+    const interaction = request([question({ id: "q0", options: TWO_OPTIONS })]);
+    const { rerender } = renderInAppCommandScope(
+      <NativeAgentQuestionCard interaction={interaction} onResolve={async () => applied()} />,
+    );
+    const release = holdFirstDraftWrite(
+      "customOpen",
+      (value) => (value as Record<string, boolean> | undefined)?.q0 === true,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Something else" }));
+    rerender(
+      <NativeAgentQuestionCard
+        interaction={{ ...interaction }}
+        onResolve={async () => applied()}
+      />,
+    );
+    expect(screen.queryByLabelText("Which approach? response") === null).toBe(true);
+
+    release();
+    expect(document.activeElement).toBe(screen.getByLabelText("Which approach? response"));
   });
 
   test("⌘↵ does not submit while a required question is unanswered", () => {

@@ -3674,13 +3674,31 @@ state, the environment link and the delivery policy's "too late" comment all
 reach the ticket. A `taskId` that is not a ticket in the project is refused
 with an error telling the coordinator to create it with `create_ticket` first;
 the build is never started unlinked. The check and the link are made by the
-backend that runs the build (`coordinatorBuildTicketSource` in
+backend that runs the build (`coordinatorBuildTicket` in
 `build-pipeline/launch.ts`, called by `start_coordinator_build_pipeline` and,
 for a build on a connected node, by that node's
-`start_controller_build_pipeline` against its own copy of the project). The
-command node also sends the source with a node build, so a node too old to
-check still links it. Builds started before this rule carry no source and keep
-their old behaviour.
+`start_controller_build_pipeline` against its own copy of the project).
+The command node requires the destination to advertise
+`node-coordinator-build-ticket` before admitting a remote build. Older
+destinations need an upgrade because they build from the incoming snapshot.
+Builds started before ticket linking carry no source and keep their old
+behaviour.
+
+**A build quotes its ticket, not the coordinator's copy.** The same helper
+takes the snapshot every stage quotes (title, description, acceptance
+criteria, comments and images) from the stored ticket, as the Build button
+does, so Verify judges the ticket's criteria under the ticket's ids. The
+tool's `taskSnapshot` is not the requirements: coordinators often wrote a
+brief that only pointed at the ticket, which left Verify with no criteria
+("the ticket lists none") and nothing to write back. Criteria IDs and text
+are captured together, and write-back still matches both against the live
+ticket. Synced ticket images are fetched on demand, within the prompt's
+attachment budget. The coordinator's comments and images are added after the ticket's.
+Additional description or criteria text becomes the coordinator brief, with
+up to 16,000 UTF-16 code units from each field. Review reserves room for the
+brief within its bounded context. A build linked to a ticket with criteria
+that still starts from a snapshot listing none logs
+`build-pipeline` `criteria.snapshot-missing`.
 Overrides layer the way the launchers do. For `start_build_pipeline`:
 
 - A named step replaces only that step, and a step that names only an agent runs

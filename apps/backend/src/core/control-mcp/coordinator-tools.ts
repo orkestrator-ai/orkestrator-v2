@@ -361,7 +361,7 @@ export function registerCoordinatorWorkflowTools(
     {
       title: "Start a structured build pipeline",
       description:
-        "Start Orkestrator's durable build/review/verify/PR workflow, the build pipeline, in a new pipeline environment. This is the default for any work whose whole spec is known (a ticket, or settled with the user). Omit agentType, steps, reviewers and reviewPreparation to run the Build button's saved defaults: the same build agent, Multi Review reviewers, preparation/consolidation, Address Findings, verify, PR and conflict-resolution models. Override one only when the user has asked for a specific agent, model, effort or reviewer set, or has given instructions for a step; any field you leave out keeps its saved default. Delivery follows the ticket's delivery policy when Verify passes (none means open-pr): set it on the ticket; push-no-pr pushes and stops, with no automatic review.",
+        "Start the durable build/review/verify/PR workflow (build pipeline) in a new pipeline environment. This is the default for any work whose whole spec is known (a ticket, or settled with the user). Omit agentType, steps, reviewers and reviewPreparation to run the Build button's saved defaults for every step (agents, models, reviewers). Override one only when the user has asked for a specific agent, model, effort or reviewer set, or has given instructions for a step; any field you leave out keeps its saved default. Delivery follows the ticket's delivery policy when Verify passes (none means open-pr): set it on the ticket; push-no-pr pushes and stops, with no automatic review.",
       inputSchema: toolInput(
         Schema.Struct({
           requestId: str({ trim: true, min: 1, max: 256 }),
@@ -404,21 +404,25 @@ export function registerCoordinatorWorkflowTools(
             ),
           ),
           taskTitle: str({ trim: true, min: 1, max: 500 }),
-          taskSnapshot: Schema.Struct({
-            title: str({ max: 500 }),
-            description: str({ max: 100_000 }),
-            acceptanceCriteria: str({ max: 100_000 }),
-            comments: withDefault(
-              list(Schema.Struct({ text: str({ max: 20_000 }) }), { max: 200 }),
-              [],
-            ),
-            images: withDefault(
-              list(Schema.Struct({ filename: str({ max: 500 }), data: str({ max: 5_000_000 }) }), {
-                max: 20,
-              }),
-              [],
-            ),
-          }),
+          taskSnapshot: describe(
+            Schema.Struct({
+              title: str({ max: 500 }),
+              description: str({ max: 100_000 }),
+              acceptanceCriteria: str({ max: 100_000 }),
+              comments: withDefault(
+                list(Schema.Struct({ text: str({ max: 20_000 }) }), { max: 200 }),
+                [],
+              ),
+              images: withDefault(
+                list(
+                  Schema.Struct({ filename: str({ max: 500 }), data: str({ max: 5_000_000 }) }),
+                  { max: 20 },
+                ),
+                [],
+              ),
+            }),
+            "Context only. Put requirements on the ticket. Brief: 16,000 characters per field.",
+          ),
           existingEnvironmentId: Schema.optionalKey(str({ trim: true, min: 1, max: 200 })),
           maxIterations: Schema.optionalKey(
             describe(

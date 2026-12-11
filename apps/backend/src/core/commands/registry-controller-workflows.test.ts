@@ -5,6 +5,15 @@ import { COORDINATOR_DELEGATION_PRESENTATION } from "@orkestrator/protocol/revie
 import type { CommandContext, CommandHandler } from "./context.js";
 import { registerControllerWorkflowCommands } from "./registry-controller-workflows.js";
 
+/** The ticket's own text, which the build quotes whatever the coordinator wrote. */
+const TICKET_TEXT = {
+  title: "Fix the thing",
+  description: "Fix it.",
+  acceptanceCriteria: "- It is fixed",
+  comments: [],
+  images: [],
+};
+
 function harness(options: { environment?: Record<string, unknown> } = {}) {
   const created: Array<Record<string, unknown>> = [];
   const updates: Array<{ id: string; changes: Record<string, unknown> }> = [];
@@ -32,10 +41,10 @@ function harness(options: { environment?: Record<string, unknown> } = {}) {
       },
       getMultiReviewWorkflow: async () => null,
       kanban: {
-        getKanbanTask: async (id: string) =>
-          ({ t1: { id: "t1", projectId: "p-leaf" }, other: { id: "other", projectId: "p-x" } })[
-            id
-          ] ?? null,
+        getKanbanTask: async (id: string) => {
+          const projectId = ({ t1: "p-leaf", other: "p-x" } as Record<string, string>)[id];
+          return projectId ? { ...TICKET_TEXT, id, projectId } : null;
+        },
       },
     },
     buildPipelines: {
@@ -94,6 +103,14 @@ describe("controller workflow commands", () => {
       projectId: "p-leaf",
       taskId: "t1",
       source: { type: "kanban", taskId: "t1" },
+      // The ticket's text, not the coordinator's empty copy: Verify judges its criteria.
+      taskTitle: "Fix the thing",
+      taskSnapshot: {
+        title: "Fix the thing",
+        description: "Fix it.",
+        acceptanceCriteria: "- It is fixed",
+        comments: [],
+      },
     });
 
     await expect(

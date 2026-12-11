@@ -13,6 +13,12 @@ import { readStoredValue, seedStore } from "../storage/test-support.js";
 import { createProject } from "../storage/service.js";
 import type { KanbanImage, KanbanTask } from "../storage/shared.js";
 import { readKanbanImageData } from "../ticket-sync-images.js";
+import { buildTaskPrompt } from "../build-pipeline/prompts.js";
+import { registerControllerWorkflowCommands } from "../commands/registry-controller-workflows.js";
+import { registrarFrom } from "../commands/registry-contracts.js";
+import { stagePromptImages } from "../prompt-attachments.js";
+import type { Environment } from "../models.js";
+import type { StartBuildPipelineInput } from "@orkestrator/protocol/build-pipeline";
 import {
   cleanupFleets,
   COMMAND_ID,
@@ -123,6 +129,77 @@ describe("sharing a leaf's tickets from before sync (task 2)", () => {
 });
 
 describe("images on synced tickets (task 3)", () => {
+  test("a coordinator build on a leaf stages uncached screenshots even when they share a filename", async () => {
+    const f = await fleet();
+    const ticket = await f.command.kanban.addKanbanTask(
+      f.commandProject.id,
+      "With screenshots",
+      "",
+    );
+    const first = await attachImage(f.command, ticket.id);
+    const secondData = Buffer.from("A different screenshot").toString("base64");
+    const { image: second } = await f.command.kanban.addNormalizedKanbanImageForRequest(
+      ticket.id,
+      "screenshot.png",
+      secondData,
+      "image-2",
+    );
+    await f.sync.sync(LEAF_ID);
+    for (const image of [first, second]) {
+      await expect(f.leaf.kanban.getKanbanImageData(image.id)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    }
+
+    registerControllerWorkflowCommands(
+      registrarFrom((name, handler) => f.handlers.set(name, handler)),
+      { commands: new Map() },
+    );
+    Object.assign(f.leafContext, {
+      buildPipelines: {
+        start: async (input: StartBuildPipelineInput) => ({ ...input, id: "pipeline-leaf" }),
+      },
+    });
+    const { taskSnapshot } = await leafCommand<StartBuildPipelineInput>(
+      f,
+      "start_controller_build_pipeline",
+      {
+        input: {
+          taskId: ticket.id,
+          taskTitle: ticket.title,
+          projectId: f.leafProject.id,
+          taskSnapshot: {
+            title: ticket.title,
+            description: "",
+            acceptanceCriteria: "",
+            comments: [],
+            images: [],
+          },
+          agentType: "codex",
+          environmentType: "local",
+          delegationBaseBranch: "main",
+          delegationBaseCommit: "a".repeat(40),
+        },
+      },
+    );
+    expect(taskSnapshot.images).toEqual([
+      { filename: "screenshot.png", data: IMAGE_BYTES },
+      { filename: "screenshot.png", data: secondData },
+    ]);
+    expect(f.received.filter((name) => name === "put_ticket_image")).toHaveLength(2);
+    expect(buildTaskPrompt(taskSnapshot, "", "")).toContain("Attached Images");
+    const staged = await stagePromptImages(
+      async <T>(_command: string, args?: Record<string, unknown>) =>
+        `/worktree/${args?.filePath}` as T,
+      { environmentType: "local", worktreePath: "/worktree" } as Environment,
+      taskSnapshot.images,
+    );
+    expect(staged.map(({ filename, dataUrl }) => ({ filename, dataUrl }))).toEqual([
+      { filename: "screenshot.png", dataUrl: `data:image/png;base64,${IMAGE_BYTES}` },
+      { filename: "screenshot-2.png", dataUrl: `data:image/png;base64,${secondData}` },
+    ]);
+  });
+
   test("an image attached on the command node shows on the leaf, delivered when the leaf asks", async () => {
     const f = await fleet();
     const ticket = await f.command.kanban.addKanbanTask(f.commandProject.id, "With a picture", "");

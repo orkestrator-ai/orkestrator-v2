@@ -32,7 +32,7 @@ import type { ResultOf } from "@orkestrator/protocol/contract/command";
 import type { CommandContext } from "./context.js";
 import { conciseError } from "./error-text.js";
 import { asNonBlankString, stripWorkflowSnapshotSecrets } from "./helpers.js";
-import { coordinatorBuildTicketSource } from "../build-pipeline/launch.js";
+import { coordinatorBuildTicket } from "../build-pipeline/launch.js";
 import { assertContainerDelegationCommitPublished } from "./registry-coordinator.js";
 import type { CommandRegistrar, RegistryDependencies } from "./registry-types.js";
 import {
@@ -265,7 +265,8 @@ export function registerControllerWorkflowCommands(
       throw new Error("Coordinator build pipelines require an explicit base branch and commit");
     }
     // The ticket is this node's: the build links to it here, as on the command node.
-    const source = await coordinatorBuildTicketSource(context.storage, projectId, input.taskId);
+    // The snapshot is the ticket's own text, so Verify judges the ticket's criteria.
+    const ticket = await coordinatorBuildTicket(context, projectId, input);
     if (input.existingEnvironmentId) {
       const environment = await context.storage.getEnvironment(input.existingEnvironmentId);
       if (
@@ -286,7 +287,7 @@ export function registerControllerWorkflowCommands(
     }
     // The pipeline's admission key makes a retried start return the first one.
     return context.buildPipelines.start(
-      { ...(input as StartBuildPipelineInput), source },
+      { ...(input as StartBuildPipelineInput), ...ticket },
       typeof args.coordinatorLaunchId === "string" && args.coordinatorLaunchId.trim()
         ? args.coordinatorLaunchId
         : undefined,

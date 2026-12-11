@@ -23,7 +23,17 @@ function harness() {
       getBuildPipeline: async () => ({
         snapshot: { projectId, environmentId, phase: "complete" },
       }),
-      kanban: { getKanbanTask: async () => ({ id: "task-1", projectId }) },
+      kanban: {
+        getKanbanTask: async () => ({
+          id: "task-1",
+          projectId,
+          title: "Task",
+          description: "",
+          acceptanceCriteria: "",
+          comments: [],
+          images: [],
+        }),
+      },
     },
     buildPipelines: { start: startBuild },
     multiReviews: { start: startReview },

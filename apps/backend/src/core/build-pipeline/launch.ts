@@ -27,13 +27,29 @@
 import {
   isStartBuildPipelineInput,
   type BuildPipeline,
-  type BuildPipelineSource,
   type StartBuildPipelineInput,
+  type TaskSnapshot,
+  type TaskSnapshotImage,
 } from "@orkestrator/protocol/build-pipeline";
-import type { DeliveryPolicy } from "@orkestrator/protocol/ticket-sections";
+import {
+  kanbanTaskBuildTicket,
+  type BuildPipelineTicket,
+} from "@orkestrator/protocol/build-pipeline-tickets";
+import {
+  normalizeTicketContent,
+  TICKET_SECTION_LIMITS,
+  type DeliveryPolicy,
+} from "@orkestrator/protocol/ticket-sections";
 import type { CommandContext } from "../commands/index.js";
 import type { KanbanTask } from "../storage/index.js";
 import { buildPipelineInputWithDefaults, savedLaunchSettings } from "../coordinator/index.js";
+import {
+  MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENT_COUNT,
+  MAX_TOTAL_ATTACHMENT_BYTES,
+  base64ByteLength,
+} from "../prompt-attachments.js";
+import { readKanbanImageData } from "../ticket-sync-images.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -59,21 +75,32 @@ export async function buildPipelineStartWithSavedDefaults(
 }
 
 /**
- * The Kanban link of a build the coordinator starts on `taskId`.
+ * What a build the coordinator starts on `taskId` quotes and links: the
+ * ticket itself, as the Build button snapshots it.
  *
  * A pipeline updates its ticket (Verify's criterion results, status, PR URL and
  * state, the delivery policy's "too late" comment) only through
  * `source: { type: "kanban" }`, so a coordinator build carries one, exactly like
  * a Build button launch. A `taskId` that is not a ticket in the project is
  * refused rather than started unlinked: nothing could ever report back to it.
+ *
+ * The snapshot every stage quotes, Verify's criteria list included, is taken
+ * from the stored ticket, never from the `taskSnapshot` the coordinator wrote.
+ * A coordinator's copy was often a brief that only pointed at the ticket ("see
+ * the ticket for the criteria"), which left Verify with no criteria to judge.
+ * Additional coordinator guidance is kept alongside the ticket for context.
  */
-export async function coordinatorBuildTicketSource(
-  storage: Pick<CommandContext["storage"], "kanban">,
+export async function coordinatorBuildTicket(
+  context: Pick<CommandContext, "storage" | "nodeCoordination" | "nodes">,
   projectId: string,
-  taskId: unknown,
-): Promise<BuildPipelineSource> {
-  const ticketId = typeof taskId === "string" ? taskId.trim() : "";
-  const task = ticketId ? await storage.kanban.getKanbanTask(ticketId) : null;
+  input: { taskId: unknown; taskSnapshot?: TaskSnapshot },
+): Promise<
+  Pick<BuildPipelineTicket, "source" | "taskSnapshot" | "namingPrompt"> & {
+    taskTitle: string;
+  }
+> {
+  const ticketId = typeof input.taskId === "string" ? input.taskId.trim() : "";
+  const task = ticketId ? await context.storage.kanban.getKanbanTask(ticketId) : null;
   if (!task || task.projectId !== projectId) {
     throw Object.assign(
       new Error(
@@ -82,7 +109,93 @@ export async function coordinatorBuildTicketSource(
       { code: "coordinator-build-ticket-required" },
     );
   }
-  return { type: "kanban", taskId: task.id };
+  const build = kanbanTaskBuildTicket(task);
+  const snapshot = build.taskSnapshot;
+  const content = normalizeTicketContent(task, { now: task.createdAt });
+  snapshot.kind = content.kind;
+  snapshot.acceptanceCriteriaItems = (content.sections.acceptanceCriteria ?? [])
+    .slice(0, TICKET_SECTION_LIMITS.maxAcceptanceCriteria)
+    .map(({ id, text }) => ({ id, text }));
+
+  const coordinator = input.taskSnapshot;
+  if (coordinator) {
+    const known = new Set(snapshot.comments.map((comment) => comment.text.trim()));
+    for (const comment of coordinator.comments) {
+      const text = comment.text.trim();
+      if (!text || known.has(text)) continue;
+      known.add(text);
+      snapshot.comments.push({ text: comment.text });
+    }
+    const brief = coordinatorBrief(coordinator, snapshot);
+    if (brief) snapshot.coordinatorBrief = brief;
+  }
+
+  let imageBytes = 0;
+  const hasImageCapacity = () =>
+    snapshot.images.length < MAX_ATTACHMENT_COUNT && imageBytes < MAX_TOTAL_ATTACHMENT_BYTES;
+  const addImage = (image: TaskSnapshotImage) => {
+    const size = base64ByteLength(image.data);
+    if (
+      size === 0 ||
+      size > MAX_ATTACHMENT_BYTES ||
+      imageBytes + size > MAX_TOTAL_ATTACHMENT_BYTES
+    ) {
+      return;
+    }
+    if (
+      snapshot.images.some(
+        ({ filename, data }) => filename === image.filename && data === image.data,
+      )
+    ) {
+      return;
+    }
+    snapshot.images.push(image);
+    imageBytes += size;
+  };
+  // Read one image at a time. A synced image can require a node transfer.
+  for (const { filename, id } of task.images ?? []) {
+    if (!hasImageCapacity()) break;
+    try {
+      addImage({ filename, data: await readKanbanImageData(context, id) });
+    } catch {
+      // As in the Build button, leave unavailable images out of the snapshot.
+    }
+  }
+  for (const image of coordinator?.images ?? []) {
+    if (!hasImageCapacity()) break;
+    addImage(image);
+  }
+  return {
+    source: build.source,
+    taskTitle: build.title,
+    taskSnapshot: snapshot,
+    namingPrompt: build.namingPrompt,
+  };
+}
+
+// Bound each input independently so both can contribute. Even at JSON's worst
+// case of six bytes per UTF-16 code unit, the brief fits the review byte budget.
+const MAX_BRIEF_PART_LENGTH = 16_000;
+
+/**
+ * The coordinator's own description and criteria text, when they add to the
+ * ticket's. Labelled so no stage mistakes it for the requirements: the ticket's
+ * criteria are what Verify judges.
+ */
+function coordinatorBrief(coordinator: TaskSnapshot, ticket: TaskSnapshot): string {
+  const ticketText = `${ticket.description}\n${ticket.acceptanceCriteria}`;
+  const parts = [coordinator.description, coordinator.acceptanceCriteria]
+    .map((part) => part.trim())
+    .filter((part) => part && !ticketText.includes(part));
+  if (parts.length === 0) return "";
+  return [
+    "Coordinator brief, written when this build was started. The ticket's description and acceptance criteria above are the requirements; this adds context only:",
+    ...parts.map((part) => {
+      if (part.length <= MAX_BRIEF_PART_LENGTH) return part;
+      // A Unicode character may straddle the cut.
+      return `${part.slice(0, MAX_BRIEF_PART_LENGTH).replace(/[\uD800-\uDBFF]$/u, "")}\n[Coordinator text truncated]`;
+    }),
+  ].join("\n\n");
 }
 
 /**

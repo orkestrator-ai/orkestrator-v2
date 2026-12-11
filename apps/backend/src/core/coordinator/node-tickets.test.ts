@@ -89,6 +89,7 @@ async function setup(options: { ignoresLabels?: boolean } = {}) {
   const capabilities: Record<string, number> = {
     "node-attachment": 1,
     "node-coordinator-build-origin": 1,
+    "node-coordinator-build-ticket": 1,
     "ticket-sync": 1,
   };
   const link = {

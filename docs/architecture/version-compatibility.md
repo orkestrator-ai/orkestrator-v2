@@ -417,14 +417,19 @@ shape).
 
 Owner: coordinator workflow admission. New pipeline snapshots carry the additive
 `coordinatorLaunchId` installed by the backend at admission. Older snapshots or
-leaves without an echo cannot prove creation. The command node requires
-`node-coordinator-build-origin` before sending a new-environment start, so an
-older leaf is explicitly refused before launch. A missing or mismatched echo
-also refuses creation authority. Existing recorded creation
+leaves without an echo cannot prove creation. A missing or mismatched echo
+refuses creation authority. Existing recorded creation
 receipts still load. `environmentCreationSettledAt` is additive bookkeeping;
 older backends ignore it and conservatively retain and poll those records.
 The refusal must remain for legacy data; peer handling can retire once the
 support floor includes admission identity in every published backend.
+
+Command nodes require `node-coordinator-build-ticket` before
+admitting a remote coordinator build. It signals that the destination
+snapshots its stored ticket and treats the caller's snapshot as context.
+Previous backends may echo the admission ID but still build from the
+caller's snapshot, so a coordinator gets an explicit upgrade error before
+the build starts.
 
 ### Log detail expiry metadata
 

@@ -86,7 +86,7 @@ import {} from "@orkestrator/protocol/multi-review";
 import { runCommand } from "../shell.js";
 import { registerAgentsMdCommands } from "../agents-md-commands.js";
 import { registerWorkerQuestionRelayCommands } from "../worker-question-relay.js";
-import { coordinatorBuildTicketSource } from "../build-pipeline/launch.js";
+import { coordinatorBuildTicket } from "../build-pipeline/launch.js";
 import {
   COORDINATOR_DELEGATION_PRESENTATION,
   COORDINATOR_ENVIRONMENT_DELEGATION_INSTRUCTION,
@@ -713,7 +713,8 @@ export function registerCoordinatorCommands(
           throw new Error("Coordinator build pipelines require an explicit base branch and commit");
         }
         // Linked like a Build button launch, so the run reports back to its ticket.
-        const source = await coordinatorBuildTicketSource(context.storage, projectId, input.taskId);
+        // The snapshot is the ticket's own text, so Verify judges the ticket's criteria.
+        const ticket = await coordinatorBuildTicket(context, projectId, input);
         if (input.existingEnvironmentId) {
           const environment = await context.storage.getEnvironment(input.existingEnvironmentId);
           if (
@@ -759,7 +760,10 @@ export function registerCoordinatorCommands(
         }
         // BuildPipelineService has its own durable admission key, so reclaiming a
         // reservation after a crash returns the already-created workflow.
-        const workflow = await buildPipelines.start({ ...input, source }, receipt.association.id);
+        const workflow = await buildPipelines.start(
+          { ...input, ...ticket },
+          receipt.association.id,
+        );
         if (
           !input.existingEnvironmentId &&
           workflow.coordinatorLaunchId !== receipt.association.id

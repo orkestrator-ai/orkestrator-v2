@@ -75,7 +75,7 @@ describe("authenticated hello handshake", () => {
   });
 
   for (const nodeMode of ["leaf", "command"] as const) {
-    test(`${nodeMode} mode advertises remote mail steering on both listeners`, async () => {
+    test(`${nodeMode} mode advertises node capabilities on both listeners`, async () => {
       const { info } = await startGateway({
         controlBindAddress: "127.0.0.1",
         controlPort: 0,
@@ -91,6 +91,7 @@ describe("authenticated hello handshake", () => {
         expect(hello.capabilities[BACKEND_CAPABILITIES.nodeMailSteer]).toBe(1);
         expect(hello.capabilities[BACKEND_CAPABILITIES.nodeCoordinatorMail]).toBe(1);
         expect(hello.capabilities[BACKEND_CAPABILITIES.nodeCoordinatorBuildOrigin]).toBe(1);
+        expect(hello.capabilities[BACKEND_CAPABILITIES.nodeCoordinatorBuildTicket]).toBe(1);
         expect(hello.capabilities[BACKEND_CAPABILITIES.nodeMailAttachments]).toBe(1);
         expect(hello.capabilities[BACKEND_CAPABILITIES.ticketSync]).toBe(1);
         // Retired with to-do 6080 (retired) task 7: `turnOrigin` is no longer gated.

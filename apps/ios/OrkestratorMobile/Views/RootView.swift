@@ -23,8 +23,9 @@ struct RootView: View {
                     switch webState {
                     case .loading, .retrying:
                         SecureLoadingView(host: connection.name)
-                    case .failed(let message):
+                    case .failed(let message, let title):
                         ConnectionFailureView(
+                            title: title,
                             message: message,
                             retry: { webState = .retrying(UUID()) },
                             edit: { model.showConnectionEditor(prefillActiveConnection: true, error: message) },
@@ -236,10 +237,12 @@ private struct LaunchConnectionPickerView: View {
 }
 
 enum WebViewState: Equatable {
+    static let unavailableTitle = "Remote machine unavailable"
+
     case loading
     case retrying(UUID)
     case ready
-    case failed(String)
+    case failed(String, title: String = WebViewState.unavailableTitle)
 }
 
 private struct SecureLoadingView: View {
@@ -263,6 +266,7 @@ private struct SecureLoadingView: View {
 }
 
 private struct ConnectionFailureView: View {
+    let title: String
     let message: String
     let retry: () -> Void
     let edit: () -> Void
@@ -275,7 +279,7 @@ private struct ConnectionFailureView: View {
                 .font(.system(size: 30, weight: .medium))
                 .foregroundStyle(Color.accentColor)
             VStack(spacing: 7) {
-                Text("Remote machine unavailable")
+                Text(title)
                     .font(.title3.weight(.semibold))
                 Text(message)
                     .font(.subheadline)

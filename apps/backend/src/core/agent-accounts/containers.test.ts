@@ -2624,6 +2624,46 @@ describe("buildMergeContainerProviderAuthCommand", () => {
     expect(result.stdout + result.stderr).not.toContain("SENTINEL");
   });
 
+  test("strips a Google AI Ultra DPoP key the container's older copy still holds", async () => {
+    const file = path.join(root, "container", "dpop", "auth.json");
+    const dpopKey = { kty: "EC", crv: "P-256", x: "x", y: "y", d: "SENTINEL-PRIVATE" };
+    await write(
+      file,
+      JSON.stringify({
+        // Full copies imported before access-only staging covered these logins.
+        "google-ai-ultra": {
+          type: "oauth",
+          access: "pi",
+          refresh: "SENTINEL-PI",
+          expires: 1,
+          dpopKey,
+          dpopNonce: "SENTINEL-NONCE",
+        },
+        "google-ai-plan": {
+          type: "oauth",
+          access: "oc",
+          refresh: "SENTINEL-OC",
+          expires: 1,
+          metadata: { sub: "1", dpopKey, dpopNonce: "SENTINEL-NONCE" },
+        },
+      }),
+    );
+    const result = merge(file, { logins: {}, accessOnly: ["google-ai-ultra", "google-ai-plan"] });
+    expect(result.status).toBe(0);
+    const merged = await fs.readFile(file, "utf8");
+    expect(JSON.parse(merged)).toEqual({
+      "google-ai-ultra": { type: "oauth", access: "pi", refresh: "", expires: 1 },
+      "google-ai-plan": {
+        type: "oauth",
+        access: "oc",
+        refresh: "",
+        expires: 1,
+        metadata: { sub: "1" },
+      },
+    });
+    expect(merged + result.stdout + result.stderr).not.toContain("SENTINEL");
+  });
+
   test("creates a missing file, replaces an unreadable one and never takes a held lock", async () => {
     const file = path.join(root, "container", "opencode", "auth.json");
     expect(merge(file, { logins: { a: { type: "api", key: "k" } }, accessOnly: [] }).status).toBe(

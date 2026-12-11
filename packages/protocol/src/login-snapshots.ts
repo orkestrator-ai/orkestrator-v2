@@ -225,11 +225,45 @@ export type ProviderAuthFormat = "opencode" | "pi";
  * OpenRouter login stores an empty `refresh` that never expires, and
  * OpenCode's Poe login stores its API key as `refresh` (an empty one on 2.x)
  * and never refreshes, so blanking either changes nothing.
+ *
+ * Google AI Ultra (Pi 1.9's `google-ai-ultra`, OpenCode 2.5's
+ * `google-ai-plan`) reuses its refresh token, but the token is bound to a
+ * DPoP private key stored beside it, so it is deliberately left off this list
+ * and handed over access-only, with the key stripped
+ * (`REFRESH_ONLY_OAUTH_FIELDS`). Rechecked against Pi 1.9.1 and OpenCode
+ * 2.5.1 (2026-12-11).
  */
 const NON_ROTATING_OAUTH_PROVIDERS: Record<ProviderAuthFormat, ReadonlySet<string>> = {
   opencode: new Set(["github-copilot"]),
   pi: new Set(["github-copilot", "meta"]),
 };
+
+/**
+ * Fields of an OAuth login that serve only to refresh it, which an access-only
+ * copy drops along with `refresh`, at the top level and under `metadata`.
+ * Google AI Ultra binds its refresh token to a DPoP key pair created on the
+ * host: Pi 1.9 stores the key (with its private `d`) as `dpopKey` and the
+ * token endpoint's last nonce as `dpopNonce`; OpenCode 2.5 stores both under
+ * `metadata`. Model calls send the access token alone, so a copy needs
+ * neither, and a private key must never leave the host. Applied to every
+ * access-only login, whatever its provider, so another provider that adopts
+ * DPoP is covered too. `restrict_imported_login` in `docker/entrypoint.sh`
+ * drops the same fields (a unit test keeps the lists equal).
+ */
+const REFRESH_ONLY_OAUTH_FIELDS = ["dpopKey", "dpopNonce"] as const;
+
+/** An OAuth entry reduced to what lets it be used but never refreshed. */
+function accessOnlyOAuthEntry(entry: Record<string, unknown>): Record<string, unknown> {
+  const copy: Record<string, unknown> = { ...entry, refresh: "" };
+  for (const field of REFRESH_ONLY_OAUTH_FIELDS) delete copy[field];
+  const metadata = copy.metadata;
+  if (metadata && typeof metadata === "object" && !Array.isArray(metadata)) {
+    const kept: Record<string, unknown> = { ...(metadata as Record<string, unknown>) };
+    for (const field of REFRESH_ONLY_OAUTH_FIELDS) delete kept[field];
+    copy.metadata = kept;
+  }
+  return copy;
+}
 
 /** Entry types that hold a static key and are copied as they are. */
 const STATIC_KEY_TYPES: Record<ProviderAuthFormat, ReadonlySet<string>> = {
@@ -270,7 +304,9 @@ const PROVIDER_AUTH_LABEL: Record<ProviderAuthFormat, { name: string; command: s
  * - Static keys (OpenCode `api` and `wellknown`, Pi `api_key`) are kept.
  * - Non-rotating OAuth logins (`NON_ROTATING_OAUTH_PROVIDERS`) are kept whole.
  * - Other OAuth logins keep their access token with `refresh` blanked (still a
- *   string, which both schemas require). One whose access token expires within
+ *   string, which both schemas require) and lose the fields that serve only to
+ *   refresh (`REFRESH_ONLY_OAUTH_FIELDS`, such as Google AI Ultra's DPoP private
+ *   key). One whose access token expires within
  *   `PROVIDER_AUTH_MIN_VALIDITY_MS`, by the earlier of `expires` and a JWT
  *   `exp` (either alone when only one can be read), is dropped.
  * - Entries of any other type are dropped: OpenCode ignores them anyway, and
@@ -324,7 +360,7 @@ export function restrictProviderAuthEntries(
       dropped += 1;
       continue;
     }
-    entries[provider] = { ...entry, refresh: "" };
+    entries[provider] = accessOnlyOAuthEntry(entry);
   }
   if (Object.keys(entries).length === 0 && dropped > 0) {
     return {
@@ -356,6 +392,11 @@ export function restrictOpenCodeAuthSnapshot(text: string, nowMs = Date.now()): 
 /** `restrictProviderAuthEntries` for Pi's `agent/auth.json`, as file text. */
 export function restrictPiAuthSnapshot(text: string, nowMs = Date.now()): LoginSnapshot {
   return restrictProviderAuthSnapshot("pi", text, nowMs);
+}
+
+/** The refresh-only fields the entrypoint drops from a container copy the same way. */
+export function refreshOnlyOAuthFields(): readonly string[] {
+  return [...REFRESH_ONLY_OAUTH_FIELDS];
 }
 
 /** Names the entrypoint needs to blank a container copy the same way. */

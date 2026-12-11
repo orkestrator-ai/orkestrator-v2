@@ -1,10 +1,12 @@
 import { EventEmitter } from "node:events";
 import type { CDPSession, Page } from "@playwright/test";
 import {
+  agentPaintDependencies,
   describeWaterfall,
   fileTabSubjects,
   fillTailConsistent,
   formatFocusedFirstVisits,
+  formatWaterfalls,
   presentSwitchKeys,
   recordRequests,
   summarizeFocusedFirstVisits,
@@ -27,6 +29,44 @@ const request = (
   subject,
   startMs,
   endMs,
+});
+
+describe("agent paint dependencies", () => {
+  const events = [
+    { kind: "layout", source: "prefetch", startedAt: -100, answeredAt: 100, at: 101 },
+    { kind: "ensure", startedAt: 105, answeredAt: 200, at: 201 },
+    { kind: "adopt", startedAt: 215, answeredAt: 350, at: 351 },
+    {
+      kind: "state",
+      command: "get_native_agent_session_state_update",
+      startedAt: 220,
+      establishedAt: 200,
+      at: 390,
+    },
+    { kind: "connection", connected: true, at: 400 },
+    {
+      kind: "state",
+      command: "get_native_agent_live_update",
+      startedAt: 410,
+      at: 480,
+    },
+  ] as const satisfies Parameters<typeof agentPaintDependencies>[0];
+
+  test("uses the accepted state before the connected commit and its own establishment", () => {
+    const trace = agentPaintDependencies(events, 500);
+    expect(trace.layout).toEqual(events[0]);
+    expect(trace.awaitedEstablishment).toEqual(events[1]);
+    expect(trace.state).toEqual(events[3]);
+    expect(trace.connectedAt).toBe(400);
+  });
+
+  test("a connecting or failed composer frame has no verified state gate", () => {
+    expect(agentPaintDependencies(events, 397).state).toBeNull();
+    expect(
+      agentPaintDependencies([...events, { kind: "connection", connected: false, at: 490 }], 500)
+        .state,
+    ).toBeNull();
+  });
 });
 
 describe("buildWaterfall", () => {
@@ -265,38 +305,86 @@ describe("focused-tab fixtures (to-do 8373 task 1)", () => {
     ]);
   });
 
-  test("summarizes each focus by its focused tab's paint and chain", () => {
-    const entries = buildWaterfall([
-      request("open_environment", 0, 300, "switch-d-a1"),
-      request("ensure_native_agent_session", 310, 620, "switch-d-a1"),
-      request("get_native_agent_transcript_update", 630, 950, "switch-d-a1"),
-      request("get_file", 310, 640, "switch-d-file"),
-    ]);
-    const measurement = (run: number, paint: number): SwitchMeasurement => ({
-      run,
-      switch: "Switch to an unvisited environment, agent tab focused",
-      from: "a",
-      to: "d",
-      partsMs: [10, 20, 400, paint, 700],
-      lastPaintMs: paint,
-      eventDurationMs: null,
-      requests: { total: 4, reads: 4, streamOpens: 0, otherInvokes: 0, byCommand: {} },
-      scrollKept: null,
-      sameXterm: null,
-      waterfall: describeWaterfall(entries, "d", [10, 20, 400, paint, 700]),
-      terminalContentConsistent: true,
-    });
-    const rows = summarizeFocusedFirstVisits([measurement(1, 960), measurement(2, 1_000)]);
-    expect(rows).toEqual([
+  const agentWaterfall = buildWaterfall([
+    request("get_pane_layout", 0, 300),
+    request("delete_compose_draft", 310, 640, "switch-a-a1"),
+    request("get_native_agent_session_state_update", 650, 710, "switch-d-a1"),
+    request("get_file_draft", 660, 700, "switch-d-file"),
+    request("resize_terminal", 720, 800, "switch-d-t1"),
+  ]);
+
+  const measurement = (
+    to: "d" | "e",
+    partsMs: SwitchMeasurement["partsMs"],
+    entries = agentWaterfall,
+  ): SwitchMeasurement => ({
+    run: 1,
+    switch: "Switch to an unvisited environment",
+    from: "a",
+    to,
+    partsMs,
+    lastPaintMs: null,
+    eventDurationMs: null,
+    requests: { total: 5, reads: 3, streamOpens: 0, otherInvokes: 2, byCommand: {} },
+    scrollKept: null,
+    sameXterm: null,
+    waterfall: describeWaterfall(entries, to, partsMs),
+    terminalContentConsistent: true,
+  });
+
+  test("labels chains by the final request and preserves outgoing-tab predecessors", () => {
+    const visit = measurement("d", [10, 20, 850, 900, 850]);
+    expect(
+      visit.waterfall?.parts
+        .find(({ part }) => part === "agent")
+        ?.tabChain?.requests.map(({ subject }) => subject),
+    ).toEqual([null, "switch-a-a1", "switch-d-a1"]);
+    const [header, terminal, agent, file] = formatWaterfalls([visit]);
+    expect(header).toContain("| focus |");
+    expect(header).toContain("timing chain ending in a request attributed to the tab");
+    expect(terminal).toContain("| agent | 1 | terminal |");
+    expect(agent).toBe(
+      "switch-d | agent | 1 | agent (focused) | 900 | 4 | get_pane_layout@300 > delete_compose_draft@640 > get_native_agent_session_state_update@710",
+    );
+    expect(file).toContain("| agent | 1 | file |");
+  });
+
+  test("groups focus kinds and excludes missing paint and chain samples from medians", () => {
+    const visits = [
+      measurement("d", [10, 20, 850, 900, 850]),
+      measurement("e", [10, 20, 850, 900, null], []),
+      measurement("d", [10, 20, 850, null, 850]),
+      measurement(
+        "e",
+        [10, 20, 850, 900, 850],
+        buildWaterfall([
+          request("get_pane_layout", 0, 300),
+          request("get_file_draft", 310, 700, "switch-e-file"),
+        ]),
+      ),
+    ];
+    expect(summarizeFocusedFirstVisits(visits)).toEqual([
       {
         focus: "agent",
         samples: 2,
-        painted: 2,
-        focusedPaintMedianMs: 980,
-        roundTripsMedian: 3,
+        painted: 1,
+        focusedPaintMedianMs: 900,
+        roundTripsMedian: 4,
         tabChainRoundTripsMedian: 3,
       },
+      {
+        focus: "file",
+        samples: 2,
+        painted: 1,
+        focusedPaintMedianMs: 850,
+        roundTripsMedian: 2,
+        tabChainRoundTripsMedian: 2,
+      },
     ]);
-    expect(formatFocusedFirstVisits([measurement(1, 960)])[1]).toBe("agent | 1/1 | 960.0 | 3 | 3");
+    const [header, ...rows] = formatFocusedFirstVisits(visits);
+    expect(header).toContain(
+      "median depth of timing chain ending in a request attributed to the tab",
+    );
+    expect(rows).toEqual(["agent | 1/2 | 900.0 | 4 | 3", "file | 1/2 | 850.0 | 2 | 2"]);
   });
 });

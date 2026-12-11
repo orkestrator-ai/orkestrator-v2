@@ -47,6 +47,96 @@ import {
   sessionIdsIn,
   type WaterfallEntry,
 } from "./request-waterfall";
+import type { FocusedVisitEvent } from "../../apps/web/src/lib/focused-visit-trace";
+
+type TimedFocusedVisitEvent = FocusedVisitEvent & { at: number };
+
+declare global {
+  interface Window {
+    __focusedVisitEvents?: TimedFocusedVisitEvent[];
+  }
+}
+
+interface AgentPaintTrace {
+  events: readonly TimedFocusedVisitEvent[];
+  layout: Extract<TimedFocusedVisitEvent, { kind: "layout" }> | null;
+  state: Extract<TimedFocusedVisitEvent, { kind: "state" }> | null;
+  connectedAt: number | null;
+  /** A successful establishment explicitly awaited by the state read's refresh. */
+  awaitedEstablishment: Extract<TimedFocusedVisitEvent, { kind: "ensure" | "adopt" }> | null;
+}
+
+/** The layout can be prefetched before the first click, even during page startup. */
+export async function installAgentPaintTrace(context: BrowserContext, environmentId: string) {
+  await context.addInitScript(
+    ({ environmentId, tabId }) => {
+      const events: TimedFocusedVisitEvent[] = [];
+      window.__focusedVisitTrace = {
+        environmentId,
+        tabId,
+        layoutReads: new WeakMap(),
+        record(event) {
+          if (events.length < 128) events.push({ ...event, at: performance.now() });
+        },
+      };
+      window.__focusedVisitEvents = events;
+    },
+    { environmentId, tabId: switchFocusedTab("d") },
+  );
+}
+
+async function readAgentPaintTrace(page: Page, inputEpochMs: number, paintMs: number | null) {
+  const events = await page.evaluate((input) => {
+    const inputAt = input - performance.timeOrigin;
+    const relative = (at: number) => at - inputAt;
+    const events = window.__focusedVisitEvents ?? [];
+    delete window.__focusedVisitEvents;
+    delete window.__focusedVisitTrace;
+    return events.map((event): TimedFocusedVisitEvent => ({
+      ...event,
+      at: relative(event.at),
+      ...("startedAt" in event && { startedAt: relative(event.startedAt) }),
+      ...("answeredAt" in event && { answeredAt: relative(event.answeredAt) }),
+      ...("establishedAt" in event && event.establishedAt !== undefined
+        ? { establishedAt: relative(event.establishedAt) }
+        : {}),
+    }));
+  }, inputEpochMs);
+  return agentPaintDependencies(events, paintMs);
+}
+
+export function agentPaintDependencies(
+  events: readonly TimedFocusedVisitEvent[],
+  paintMs: number | null,
+) {
+  const beforePaint = events.filter(({ at }) => paintMs !== null && at <= paintMs);
+  const connection = beforePaint.findLast((event) => event.kind === "connection");
+  const connectedAt =
+    connection?.kind === "connection" && connection.connected ? connection.at : null;
+  const state = beforePaint.findLast(
+    (event) => event.kind === "state" && connectedAt !== null && event.at <= connectedAt,
+  );
+  const layout = beforePaint.find((event) => event.kind === "layout");
+  const awaitedEstablishment =
+    state?.kind === "state"
+      ? beforePaint.find(
+          (event) =>
+            (event.kind === "ensure" || event.kind === "adopt") &&
+            event.answeredAt === state.establishedAt &&
+            event.answeredAt <= state.startedAt,
+        )
+      : undefined;
+  return {
+    events,
+    connectedAt,
+    state: state?.kind === "state" ? state : null,
+    awaitedEstablishment:
+      awaitedEstablishment?.kind === "ensure" || awaitedEstablishment?.kind === "adopt"
+        ? awaitedEstablishment
+        : null,
+    layout: layout?.kind === "layout" ? layout : null,
+  } satisfies AgentPaintTrace;
+}
 
 export const SWITCH_ENVIRONMENT_KEYS = ["a", "b", "c"] as const;
 /** The fixtures `--focused-tabs` adds: an agent-focused D and a file-focused E. */
@@ -70,8 +160,8 @@ export function switchFocus(key: SwitchEnvironmentKey): SwitchFocus {
 
 /**
  * The focus kinds `open_environment` answers with a seed. Its request is
- * attributed to the focused tab only for these; for any other focus it is a
- * layout read and no link of that tab's chain. Add a kind here in the change
+ * attributed to the focused tab only for these. For other focus kinds it has
+ * no tab attribution. Add a kind here in the change
  * that builds its seed (to-do 8373 tasks 2 and 3).
  */
 export const SEEDED_FOCUS_KINDS: ReadonlySet<SwitchFocus> = new Set(["terminal"]);
@@ -509,9 +599,11 @@ export interface SwitchMeasurement {
   waterfall: SwitchWaterfall | null;
   /** Switches to an unvisited environment only: `fillTailConsistent` once settled. */
   terminalContentConsistent: boolean | null;
+  /** Renderer transitions for the first visit with an agent tab focused. */
+  agentPaintTrace?: AgentPaintTrace;
 }
 
-/** Per painted pane: the deepest request chain finished by its paint, overall and its own tab's. */
+/** Per pane: timing chains finished by its paint, overall and ending at the tab. */
 export interface SwitchWaterfall {
   /** The incoming environment's saved focus and its focused tab. */
   focus: SwitchFocus;
@@ -680,6 +772,10 @@ export async function performSwitchRun(context: SwitchRunContext) {
     );
     const start = timed.inputEpochMs;
     const partsMs = timed.durationsMs;
+    const agentPaintTrace =
+      step.to === "d"
+        ? await readAgentPaintTrace(page, start, partsMs[SWITCH_PARTS.indexOf("agent")] ?? null)
+        : undefined;
     if (step.to === "d" || step.to === "e") {
       const tabId = paneTab(
         switchEnvironmentId(environments, step.to),
@@ -736,6 +832,7 @@ export async function performSwitchRun(context: SwitchRunContext) {
       sameXterm,
       waterfall,
       terminalContentConsistent,
+      ...(agentPaintTrace && { agentPaintTrace }),
     });
     const occurrence = (occurrences.get(step.name) ?? 0) + 1;
     occurrences.set(step.name, occurrence);
@@ -945,10 +1042,10 @@ export function summarizeSwitches(measurements: readonly SwitchMeasurement[]) {
   });
 }
 
-/** Table lines for the first-visit waterfalls: per run and part, round trips and the tab's chain. */
+/** Table lines for the first-visit waterfalls: per run and part, timing waves and the chain ending at the tab. */
 export function formatWaterfalls(measurements: readonly SwitchMeasurement[]): string[] {
   const lines = [
-    "First visit waterfall | focus | run | part | paint ms | round trips before paint | own tab's chain",
+    "First visit waterfall | focus | run | part | paint ms | timing waves before paint | timing chain ending in a request attributed to the tab",
   ];
   for (const entry of measurements) {
     if (!entry.waterfall) continue;
@@ -970,8 +1067,8 @@ export function formatWaterfalls(measurements: readonly SwitchMeasurement[]): st
 
 /**
  * Per saved focus, over every first visit: the focused tab's median paint and
- * the median round trips before it, overall and on its own tab's chain
- * (to-do 8373 task 1: a seed is built only for a chain of three or more).
+ * the median timing depth before it, overall and for chains ending in a
+ * request attributed to the tab. Earlier requests may have any subject.
  */
 export function summarizeFocusedFirstVisits(measurements: readonly SwitchMeasurement[]) {
   const visits = measurements.filter((entry) => entry.waterfall !== null);
@@ -997,7 +1094,7 @@ export function summarizeFocusedFirstVisits(measurements: readonly SwitchMeasure
 
 export function formatFocusedFirstVisits(measurements: readonly SwitchMeasurement[]): string[] {
   return [
-    "First visit by saved focus | samples | focused tab paint median ms | round trips before paint median | own tab's chain median",
+    "First visit by saved focus | samples | focused tab paint median ms | median timing waves before paint | median depth of timing chain ending in a request attributed to the tab",
     ...summarizeFocusedFirstVisits(measurements).map(
       (row) =>
         `${row.focus} | ${row.painted}/${row.samples} | ${row.focusedPaintMedianMs?.toFixed(1) ?? "-"} | ${row.roundTripsMedian ?? "-"} | ${row.tabChainRoundTripsMedian ?? "-"}`,

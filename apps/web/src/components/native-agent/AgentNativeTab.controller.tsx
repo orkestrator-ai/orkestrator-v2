@@ -1,3 +1,4 @@
+import { focusedVisitTrace } from "@/lib/focused-visit-trace";
 import { useRenderedUnreadResult } from "@/lib/unread-result-view";
 import { useCoordinatorActionHistory } from "@/components/projects/useCoordinatorActionHistory";
 import { useCoordinatorActionMarking } from "@/components/projects/useCoordinatorActionMarking";
@@ -3699,6 +3700,12 @@ export function SharedNativeAgentController({
             : runtimeError || hasCompletedRead
               ? ("error" as const)
               : ("connecting" as const)));
+  useLayoutEffect(() => {
+    focusedVisitTrace(data.environmentId, tabId)?.record({
+      kind: "connection",
+      connected: connectionState === "connected" && sessionStateAuthoritative,
+    });
+  }, [connectionState, data.environmentId, sessionStateAuthoritative, tabId]);
   useEffect(() => {
     const opening = coordinatorOpeningPrompt;
     if (!opening || !onCoordinatorOpeningPromptSettled || !claimCoordinatorOpeningPrompt) return;

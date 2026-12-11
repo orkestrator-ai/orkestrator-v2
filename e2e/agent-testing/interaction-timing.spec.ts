@@ -44,6 +44,7 @@ import {
   followInactivePath,
   formatFocusedFirstVisits,
   formatWaterfalls,
+  installAgentPaintTrace,
   LAST_LATE_LINE,
   performSwitchRun,
   readHeap,
@@ -833,9 +834,15 @@ async function applySlowLink(context: BrowserContext, page: Page) {
   });
 }
 
-async function newRunPage(browser: Browser, gatewayUrl: string, project: Project) {
+async function newRunPage(
+  browser: Browser,
+  gatewayUrl: string,
+  project: Project,
+  focusedAgentEnvironmentId?: string,
+) {
   const context = await browser.newContext({ viewport: VIEWPORT });
   await installInteractionProbe(context);
+  if (focusedAgentEnvironmentId) await installAgentPaintTrace(context, focusedAgentEnvironmentId);
   const page = await signIn(context, gatewayUrl);
   await dismissStartupDialogs(page, project.name);
   return { context, page };
@@ -1074,7 +1081,7 @@ test("environment switch timing", async ({ browser }) => {
         const { id } = environments[key]!;
         await seedLayout(invoke, id, switchLayout(id, key), switchFocusedPane(key));
       }
-      const { context, page } = await newRunPage(browser, gatewayUrl, project);
+      const { context, page } = await newRunPage(browser, gatewayUrl, project, environments.d?.id);
       contexts.push(context);
       try {
         if (SLOW_LINK) await applySlowLink(context, page);
@@ -1252,6 +1259,23 @@ test("environment switch timing", async ({ browser }) => {
   }
   for (const visit of firstVisits) {
     expect(visit.lastPaintMs, `run ${visit.run}, ${visit.to}: all parts paint`).not.toBeNull();
+    if (visit.to === "d") {
+      expect(
+        visit.agentPaintTrace,
+        `run ${visit.run}: focused agent paint dependencies`,
+      ).toMatchObject({
+        layout: { kind: "layout" },
+        state: { kind: "state" },
+        connectedAt: expect.any(Number),
+      });
+      expect(
+        visit.agentPaintTrace!.events.some(
+          ({ kind, at }) =>
+            (kind === "ensure" || kind === "adopt") && at <= visit.agentPaintTrace!.connectedAt!,
+        ),
+        `run ${visit.run}: successful agent establishment before the connected commit`,
+      ).toBe(true);
+    }
     expect(
       visit.terminalContentConsistent,
       `run ${visit.run}, ${visit.to}: terminal fill lines appear once each, in order, to the last`,

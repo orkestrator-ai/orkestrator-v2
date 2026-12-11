@@ -70,7 +70,7 @@ figures.
 
 | Saved focus | First visits | Focused tab's median first paint | Timing-based request depth before paint (median upper bound) |
 | --- | --- | --- | --- |
-| Terminal (`switch-b`, `switch-c`) | 8 | 804 ms | 2 (its own chain: 1, `open_environment`) |
+| Terminal (`switch-b`, `switch-c`) | 8 | 804 ms | 2 (chain ending at the tab: 1, `open_environment`) |
 | Agent tab (`switch-d`) | 4 | 3122 ms | 5 |
 | File tab (`switch-e`) | 4 | 1603 ms | 2 |
 
@@ -92,8 +92,9 @@ figures.
   The measured request durations are not a prediction of the time saved.
 - **Same rule for every fixture: `open_environment` seeds only a terminal.**
   For the agent- and file-focused fixtures it answers `focused: none`, so the
-  harness counts it as a layout read, not a link of the focused tab's chain
-  (`SEEDED_FOCUS_KINDS`). A visit sent about 50 reads and 75 KB either way.
+  harness leaves the request without tab attribution (`SEEDED_FOCUS_KINDS`).
+  The renderer requests layout separately. A visit sent about 50 reads and
+  75 KB either way.
   Without the terminal seed, the unfocused terminal paints last, at a median
   of 3363 ms (804 ms when focused and seeded), so a first visit's last
   paint is about 3.4 s whichever of the agent or file tab is focused.

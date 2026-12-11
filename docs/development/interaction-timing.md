@@ -221,17 +221,24 @@ For every switch it records:
   waterfall reports the encoded transfer size for completed requests. A
   request is one round trip deeper than the deepest request that had
   finished before it started, and each pane records the
-  deepest chain finished by its paint, overall and ending in its own tab's
-  request. This is read from timing alone, so it is an upper bound on data
-  dependency; the chain's request names are kept so each link can be
-  checked. A **by saved focus** table gives, per focus, the focused tab's
-  median paint and the median timing-based request depth before it, overall
-  and on its own tab's chain. A request's finish is Chromium's
+  deepest chain finished by its paint, overall and ending in a request
+  attributed to the tab. Earlier requests in that chain may belong to another
+  tab or have no tab attribution. The timing depth is an upper bound on data
+  dependency. The diagnostic trace keeps the commands and subjects of every
+  link. The **by saved focus** table reports the focused tab's median paint and
+  both median timing depths. A request's finish is Chromium's
   `Network.loadingFinished`, which fires after the last body byte, so a pane
   can paint from an answer a few milliseconds before that answer counts as
   finished. Its chain then stops
   one link short and names whichever request ended just before. The table
   prints one row per first visit and pane;
+- for the agent-focused first visit, a renderer trace records the layout
+  response used for hydration (prefetch or direct), successful ensure/adopt
+  responses, the accepted state read and the authoritative connection commit
+  before the composer frame. Times are relative to the same input event.
+  The probe is installed for one fixture tab and keeps only transition names
+  and timestamps. An error surface with a textbox cannot satisfy the
+  readiness assertion;
 - on a first visit, whether the first terminal ends up showing its last fill
   lines once each, in order (**terminal content consistent**): what a full
   state snapshot paints, so a seeded paint followed by its delta must paint
@@ -265,7 +272,8 @@ Use `mise run test:agent:environment-switch` for a single-run validation of
 paint order, restored focus, five heap readings and the inactive path with a
 credential-free loopback model. The task enables `--focused-tabs` and checks
 that the renderer focuses D's first agent tab and E's file tab on their
-first visits.
+first visits and verifies the state response that supplied the connected
+composer before its measured paint.
 The review scheduler lists this command for changes to the switch surfaces
 and the timing harness.
 

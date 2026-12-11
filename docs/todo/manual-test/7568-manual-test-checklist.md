@@ -238,13 +238,19 @@ click on the original desktop baseline cannot be compared after the fact
 browser baseline are recorded), and its `mise run test:agent:electron` run
 of 2026-12-08 (75 passed, 4 failed: a missing backend build and flake cases
 1320, 1303 and 10217) is history, not open work
-(`git show 57152c1e1:plans/ui-performance/2002-startup-surface.md`). The open
+(`git show 57152c1e1:plans/ui-performance/2002-startup-surface.md`).
+
+Updated 2026-12-11: the phase 1 agent bump (Codex 0.177.1, ACP SDK 2.15.0
+with Grok 1.0.106 and Antigravity 1.5.29, `gh` 2.107.0; see the
+[2026-12-11 agent bump survey](../../reports/2026-12-11-agent-bump-survey.md))
+added one Agent engines item holding its signed-in and billed checks, none of
+which were run. The open
 UI performance item 3005 became to-do
 [8373](../transcripts-and-observation/8373-open-environment-agent-and-file-seeds.md).
 
 ### Tasks
 
-1. **Manual tests and live checks** (385 items): run each check under
+1. **Manual tests and live checks** (386 items): run each check under
 
    [Manual tests and live checks](#manual-tests-and-live-checks) and record
    its result. Status: open.
@@ -422,7 +428,7 @@ agent can apply it.
 
 | Area | Manual tests and live checks | Decisions, approvals and outward actions |
 | --- | --- | --- |
-| Agent engines and provider SDKs | 82 | 2 |
+| Agent engines and provider SDKs | 83 | 2 |
 | CLI and slash commands | 6 | 0 |
 | Containers and environments | 34 | 1 |
 | Coordinator and Multi Review | 87 | 3 |
@@ -431,7 +437,7 @@ agent can apply it.
 | MCP | 8 | 0 |
 | Service previews and web annotations | 19 | 0 |
 | Transcripts, observation and bandwidth | 30 | 0 |
-| **Total** | 385 | 11 |
+| **Total** | 386 | 11 |
 
 
 ## Outstanding work
@@ -451,6 +457,14 @@ agent can apply it.
   6. Grok: `session/new`, an edit, a Stop, a resume; note whether 1.0.100 sends any stable ACP update (sub-agent, session message, plan removal, compaction).
   7. Pi: a ChatGPT login with no saved default starts on `gpt-6.2-sol`; a branch switch stopped during summarisation leaves the leaf unchanged; an extension's permission or question dialog raises the matching card.
   8. Antigravity: fork from the conversation menu starts a new conversation from that point; a question arrives as a form card and the answer reaches the agent (standard elicitation).
+  Record: pass/fail per step with result paths, under each provider's section in [upgrade-agents.md](../../development/upgrade-agents.md).
+- [ ] **[Agent bump survey](../../reports/2026-12-11-agent-bump-survey.md#needs-a-login-or-billed-turns-manual-test-checklist): signed-in checks for the 2026-12-11 phase 1 bump.** ([runbook](../../development/upgrade-agents.md#re-qualify-live-features-after-a-bump)). Billed or needs a real login; not run by the bump pipeline, which ran only the credential-free probes recorded in each provider's section of [upgrade-agents.md](../../development/upgrade-agents.md). Pins: Codex 0.177.1. In a throwaway profile (`mise run dev:test --profile qa-bump-20261211 --fixture`):
+  1. Codex slash commands: `slash-command-inactive.spec.ts` for Codex, and `mise run test:cli:scenarios -- --scenario live-session --provider codex` ([cli-testing.md](../../development/cli-testing.md)).
+  2. Codex goals: `mise run test:agent:goals --credential-source codex` ([goals.md](../../architecture/goals.md)).
+  3. Codex questions: with 0.177.1 a model asks through `request_user_input_async`. In an interactive session, make the model ask a question and check it shows as a transcript question whose answer reaches the model as the next message; check that a Task session does not show it.
+  4. Codex credit canaries: the web-search canary (`RUN_LIVE_CODEX_WEB_SEARCH_CANARY=1`), the MCP approval canary and the steer canary from [How to upgrade Codex](../../development/upgrade-agents.md#how-to-upgrade-codex), and a live `/compact`.
+  5. Codex rollout scan: the user-segment scan of real `~/.codex/sessions` rollouts written by 0.177.1 (needs your OK to read `~/.codex`).
+  6. Codex on a spend-capped and an unlimited account, if you have them: the usage panel shows the spend window for a cap and none for an unlimited one.
   Record: pass/fail per step with result paths, under each provider's section in [upgrade-agents.md](../../development/upgrade-agents.md).
 - [ ] **[0007](../agent-engines/0007-provider-sdk-adoption-backlog.md) task 15: live checks of the new cross-provider features.** Billed; same profile as the item above. For each provider that feeds the feature ([agent-engines.md](../../architecture/agent-engines.md)), check the shared presentation once with a real model: the interruption row names who stopped the turn; coded notices (reconnecting, configuration not applied, MCP starting, extension diagnostic) use the same wording on every provider; the background panel shows each task's kind and duration and a stop control only when it can be cancelled; rate-limit detail (limit, remaining, reset, retry-after) shows in the usage panel and on the failure, and an unattended pipeline step waits at least the retry-after; sub-agent spend is included in the turn's cost; the todo panel renders from the normalised snapshot after a reload for Claude, Codex, OpenCode, Cursor, Pi and Grok. Record per feature and provider: pass/fail with result paths, in agent-engines.md beside the feature.
 - [ ] **[8320](../agent-engines/8320-antigravity-live-qualification.md) task 1: a signed-in Antigravity session.** Sign in with `agy acp --login` on the host (Settings → Antigravity → Sign in), then in a disposable profile (`mise run dev:test --profile qa-antigravity --fixture --agent-platforms antigravity`) open an Antigravity tab in a local fixture environment. Send a prompt that edits a file, one that makes agy ask a question, then Stop a long turn, reload, and reopen the tab after restarting the profile; also switch to another environment while a turn runs and come back. Record in 8320 task 1: the date and agy version, whether the session started without a sign-in prompt, whether the edit showed as a native diff, the question card and the option agy received, and whether resume kept the transcript without duplicate rows.

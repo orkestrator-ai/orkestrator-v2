@@ -10,7 +10,7 @@
  */
 export const PINNED_TOOLCHAIN_VERSIONS = {
   claude: "2.1.335",
-  codex: "0.173.0",
+  codex: "0.177.1",
   grok: "1.0.100",
   opencode2: "2.4.4",
   pi: "1.8.0",
@@ -324,27 +324,27 @@ export const PINNED_TOOLCHAIN_ARTIFACTS: readonly ToolchainArtifact[] = [
       format: "tar.gz",
       url: `${CODEX_RELEASE_BASE}/codex-aarch64-apple-darwin.tar.gz`,
       entryPath: "codex-aarch64-apple-darwin",
-      size: 115_316_842,
-      sha256: "b86f5558ea21fbbbbd17bab6144484ef22988cc9cefb3e58e2d438b463ad949e",
+      size: 114_972_377,
+      sha256: "fa0640e9c260af6d9165c773e521c1644d62b9a922eed4c3d4604ba97b9dbc7c",
       allowedHosts: GITHUB_RELEASE_HOSTS,
     },
     companions: [
       codexCodeModeHost(
         "aarch64-apple-darwin",
         {
-          size: 22_359_579,
-          sha256: "ee9283ce93e73728f4c9563f4d606daa085620a6d684f8eb9ceb435136fa2fe0",
+          size: 21_049_063,
+          sha256: "c9e3fd6ac5d3c0be745680dfeb396dc8ee031296659b49a7bc626da46eefdae8",
         },
         {
-          size: 62_445_328,
-          sha256: "755edf56bbeae75078388b6d23bd4bf9520ae200b26a1f73116d02a98f1b3d40",
+          size: 59_679_408,
+          sha256: "7b8a39001b59bf3f841420526b0ea403571ee00be43b600a06b7af9e914f4f5c",
         },
       ),
     ],
     executable: {
       fileName: "codex",
-      size: 290_131_264,
-      sha256: "c1b28ffe0db1902e6b4e0c8c7df8c028cd0f4509e248ed13e0008bd3923df6f2",
+      size: 286_834_592,
+      sha256: "fc5f968354111f6318ab7efacac8562c464e9bbf0ea5610a10a88b71a56b2989",
     },
   },
   {
@@ -356,27 +356,27 @@ export const PINNED_TOOLCHAIN_ARTIFACTS: readonly ToolchainArtifact[] = [
       format: "tar.gz",
       url: `${CODEX_RELEASE_BASE}/codex-x86_64-apple-darwin.tar.gz`,
       entryPath: "codex-x86_64-apple-darwin",
-      size: 125_124_562,
-      sha256: "3e12f3da9e9fadfabaf1985b27dc7fd6f320a015f5f807670d71cdc4d033f3db",
+      size: 124_764_440,
+      sha256: "322e7f28d9578c0157a680584d4b0b0d6d53985159e85126a901121d2878f3ff",
       allowedHosts: GITHUB_RELEASE_HOSTS,
     },
     companions: [
       codexCodeModeHost(
         "x86_64-apple-darwin",
         {
-          size: 24_098_023,
-          sha256: "422429c30c59bf2ffeec044da57c361a7fd2eca9e5f937bbf8cdd3a05c9cc7d0",
+          size: 22_645_344,
+          sha256: "a495d9e4b91f4e95578d2f912a1b7726de7934b9d66626e50a990e2f634647a0",
         },
         {
-          size: 66_104_288,
-          sha256: "9bf43ac76f0215f2335af1f8882df7109b02c1f421a90864653d9eb1ab7d43be",
+          size: 62_405_328,
+          sha256: "c3ac2fbe416ea503362cd96ea3d8020ac07c881c80b6b5b1e66ac32b5322a0ae",
         },
       ),
     ],
     executable: {
       fileName: "codex",
-      size: 310_337_552,
-      sha256: "e520b31380cd74fbe0b1cc5d353955fd5b42de274963833dbd9fccea7cdd2c1e",
+      size: 307_067_424,
+      sha256: "e0729dcbe244195fe7d6152db5276f3397a918e3879f775ca8fc1a40fb9d7883",
     },
   },
   {
@@ -388,27 +388,27 @@ export const PINNED_TOOLCHAIN_ARTIFACTS: readonly ToolchainArtifact[] = [
       format: "tar.gz",
       url: `${CODEX_RELEASE_BASE}/codex-aarch64-unknown-linux-musl.tar.gz`,
       entryPath: "codex-aarch64-unknown-linux-musl",
-      size: 121_883_287,
-      sha256: "a85c2cbc13783d191e1828c2474e86099a6d9350dddff42aa5fd88b6d07c39cc",
+      size: 121_828_735,
+      sha256: "e62e2d1610d6d98aed7885e88f7042f9d77f94dcd4dbf44f6fde35b9ebd58186",
       allowedHosts: GITHUB_RELEASE_HOSTS,
     },
     companions: [
       codexCodeModeHost(
         "aarch64-unknown-linux-musl",
         {
-          size: 24_664_637,
-          sha256: "7cfb7a5aa5d80639a0986cb1b4efc12c73468aaf5cf8dbf381c4c1badb60305b",
+          size: 23_442_316,
+          sha256: "01f0e5dd1dbe0468f259d9069e2cef024edfbc7c0ff1f6bc88469b93b6673b05",
         },
         {
-          size: 64_416_096,
-          sha256: "27b20a221a2a90f86771caa3d7a0856134ab7ccd8a6415a597bb78683200ac86",
+          size: 61_925_720,
+          sha256: "416e39c521e448107f21d1c8c6264f95dd746faee868260dff133989f9fc430b",
         },
       ),
     ],
     executable: {
       fileName: "codex",
-      size: 298_788_632,
-      sha256: "873b852e63cd9f3b0fb7da3f7429c74ab5fd8a5b0fb84f8d227f517da031415a",
+      size: 296_823_840,
+      sha256: "c8d97fa26b48408d81bf4ec6b942010de8e0eedd6f6827426ad42d28d334cafb",
     },
   },
   {
@@ -420,27 +420,27 @@ export const PINNED_TOOLCHAIN_ARTIFACTS: readonly ToolchainArtifact[] = [
       format: "tar.gz",
       url: `${CODEX_RELEASE_BASE}/codex-x86_64-unknown-linux-musl.tar.gz`,
       entryPath: "codex-x86_64-unknown-linux-musl",
-      size: 119_950_327,
-      sha256: "9f2e6e3cc1979d74c262aab702db9c1140d3c7480594e7bc02955544ccd24619",
+      size: 120_021_521,
+      sha256: "0304e5c3ff83b47a2aa6ba64799b9c5fcbb94ade19c6129afa10b64900e154d5",
       allowedHosts: GITHUB_RELEASE_HOSTS,
     },
     companions: [
       codexCodeModeHost(
         "x86_64-unknown-linux-musl",
         {
-          size: 24_479_155,
-          sha256: "637c7ff464ad1fc2bc5f21cafb4ceef4a638f9d247f762b754d295bb10faa61d",
+          size: 23_140_780,
+          sha256: "bb7b732c395abb83a985245cd522b42d4c21bbbf6a8efdf236137d211eb6b135",
         },
         {
-          size: 62_278_168,
-          sha256: "ce6427e9edfadc3bf1fbc0c60b4724eff534e4dabd1193185897c87ce5838da8",
+          size: 58_927_640,
+          sha256: "c44160dedf11941afb996a4d320058faf6eb5635d62ac74421f2ca1fb6286871",
         },
       ),
     ],
     executable: {
       fileName: "codex",
-      size: 302_638_264,
-      sha256: "fd23df981d9e8453e0ce40dd40017ea0d171bc46d78e47dde3ce793ee31d9d63",
+      size: 300_382_776,
+      sha256: "601d7a778446c76f8d1df3521d5a72b4a302fd758785f07d533e6ae185230b40",
     },
   },
   openCode2Artifact(

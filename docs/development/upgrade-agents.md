@@ -8,7 +8,7 @@ used by Orkestrator. These integrations do not share one upgrade mechanism:
 | Agent | SDK integration | CLI integration | Current pins |
 | --- | --- | --- | --- |
 | Claude | `@anthropic-ai/claude-agent-sdk` drives native sessions; `@anthropic-ai/sdk` supplies message content types | The Agent SDK is pointed at Orkestrator's separately managed `claude` executable | Agent SDK `0.3.335`, Anthropic SDK `1.16.0`, CLI `2.1.335` (npm `latest`, not `stable`; verified 2026-12-03) |
-| Codex | No runtime `@openai/codex-sdk` dependency. The bridge speaks JSON-RPC to `codex app-server` using generated types | The pinned `codex` executable is the app-server and is also used by isolated `codex exec` helpers | CLI and generated protocol `0.173.0` (latest stable, verified 2026-12-03) |
+| Codex | No runtime `@openai/codex-sdk` dependency. The bridge speaks JSON-RPC to `codex app-server` using generated types | The pinned `codex` executable is the app-server and is also used by isolated `codex exec` helpers | CLI and generated protocol `0.177.1` (latest stable, verified 2026-12-11; 0.175.0, 0.176.0 and 0.177.0 skipped, see [Codex 0.177.1](#how-to-upgrade-codex)) |
 | OpenCode | No SDK: the backend's own 2.x client (`apps/backend/src/core/opencode2/`) | The pinned `opencode2` executable (OpenCode 2.x) runs `opencode serve` | CLI `2.4.4` (`opencode2`, npm `@opencode/cli` `latest`; verified 2026-12-03; OpenCode 1.x is retired) |
 | Cursor | `cursor-bridge` drives `@cursor/sdk` in process | No CLI; Cursor is SDK-only | SDK `1.5.3` (npm `latest`, verified 2026-12-03) |
 | Grok | The ACP bridge spawns the CLI and speaks ACP over its stdio; `@agentclientprotocol/sdk` supplies the protocol types | The pinned `grok` executable runs `grok … agent stdio` | CLI `1.0.100` (`cli/stable` channel; verified 2026-12-03), ACP SDK `2.12.1` |
@@ -603,11 +603,13 @@ All nine cases matched on 2.1.314, 2.1.319 and 2.1.326 (the last on
 On every Codex bump, run `bun scripts/codex-access-only-auth-probe.ts --codex
 <pinned binary>`. It hands the pinned Codex the access-only `auth.json` a
 coordinator home or container receives, built from a synthetic login against
-a local server, and reports every refresh attempt. On 0.164.0, 0.166.0, 0.167.0 and 0.169.0
-alike: no refresh for an access token more than five minutes from its `exp`,
+a local server, and reports every refresh attempt. On 0.164.0, 0.166.0, 0.167.0, 0.169.0
+and 0.177.1 (2026-12-11) alike: no refresh for an access token more than five minutes from its `exp`,
 whatever `last_refresh` says; inside those five minutes a few attempts (four
 in the probe's run) and after a 401 one, each with the blank refresh token,
-each failing and leaving the file untouched. A
+each failing and leaving the file untouched. (0.177.1's `codex exec` then
+stops at "workspace routing discovery failed" against the probe's server; the
+refresh counts and the untouched file are what the probe checks.) A
 change there (a refresh before the window, or a rewritten file) needs
 `restrictCodexAuthSnapshot` and `TOKEN_REPLACEMENT_LEAD_MS` re-read.
 
@@ -619,7 +621,9 @@ them breaks a build when it changes, so check them on a bump:
 
 - **Codex:** `CodexErrorInfo` for a new capacity code, and the two messages in
   `sessions/capacity-retry.ts` (0.169.0: messages unchanged; its one new
-  code, `inferenceHookDenied`, is a terminal refusal, not capacity).
+  code, `inferenceHookDenied`, is a terminal refusal, not capacity. 0.177.1:
+  `CodexErrorInfo` byte-identical to 0.173.0, both messages in the binary
+  word for word).
 - **Claude:** `CLAUDE_CODE_OVERLOADED_RETRY_BASE_DELAY_MS` and `..._MAX_DELAY_MS`
   still apply to overloads only and accept the values in `runtime-env.ts`
   (still so at 2.1.326, which adds an optional total-wait cap for the main
@@ -1697,7 +1701,7 @@ the pinned binary's parser over the production argument shape.
      bun test bridges/codex-bridge/src/app-server/live-refused-calls.test.ts
    ```
 
-   It expects 0.164.0's behaviour, unchanged through 0.173.0: no item for a refused `apply_patch` or
+   It expects 0.164.0's behaviour, unchanged through 0.177.1: no item for a refused `apply_patch` or
    refused command, the cell and its refusal kept in the rollout, and the
    bridge showing each refused cell as a failed `exec` row in the order it
    ran. It also pins the exception: a cell an interrupt stops (below) records
@@ -1721,12 +1725,19 @@ the pinned binary's parser over the production argument shape.
    Every Orkestrator turn runs in Codex's Default collaboration mode, which
    refuses `request_user_input` unless the thread turns on the
    under-development `default_mode_request_user_input` feature
-   (`codexRequestUserInputConfig`). The test expects 0.164.0's behaviour, unchanged through 0.173.0: an
+   (`codexRequestUserInputConfig`). The test expects 0.164.0's behaviour, unchanged through 0.177.1: an
    interactive session's call parks as a pausable question, the turn waits for
    the answer, and a `pipeline` session still gets "unavailable in Default
    mode". If the feature is renamed or removed, the first case fails: find the
    new switch, or take `question` back out of the Codex row in
-   `nativeAgentCapabilities()`.
+   `nativeAgentCapabilities()`. Since 0.177.1 it also scripts the two newer
+   call shapes: the blocking tool named in the `message_user` namespace (how
+   0.177.1 registers it for models whose catalogue entry defers it) parks the
+   same card, and `request_user_input_async`, the question tool 0.177.1
+   actually offers by default (`defer_async_user_messaging`), returns
+   `{"accepted":true}` at once and arrives as an `agentMessage` with
+   `delivery: "async"` and its `questions`, which the bridge shows as a
+   transcript question (`normalization.ts`), never as a server request.
 
    The bridge publishes every parked question as blocking because 0.164.0's
    core awaits the answer whatever `isBlocking` says
@@ -1769,7 +1780,7 @@ the pinned binary's parser over the production argument shape.
 
    Orkestrator never offers or sends Codex's exec-policy and network-policy
    amendments (see `bridges/codex-bridge/AGENTS.md`): accepting one writes a
-   rule into the Codex home that Orkestrator can show but not revoke. The test expects 0.164.0's (and, unchanged, 0.173.0's)
+   rule into the Codex home that Orkestrator can show but not revoke. The test expects 0.164.0's (and, unchanged, 0.177.1's)
    behaviour: an `untrusted` command approval carries
    `proposedExecpolicyAmendment`, **Approve** leaves `CODEX_HOME/rules/`
    empty, and the identical command asks again in the next turn. Its control
@@ -2017,6 +2028,81 @@ the pinned binary's parser over the production argument shape.
      `CODEX_CONTEXT_FRAGMENTS` is unchanged, but the rollout scan of real
      sessions was not run.
 
+   Codex 0.177.1 (read with the 0.174.0–0.177.1 notes; 0.175.0 briefly
+   made `auto_review` the default approvals reviewer and 0.176.0/0.177.0's
+   Linux musl x86-64 builds could need AVX/BMI2, so none of the three was
+   pinned) kept `turn/start.clientUserMessageId`, `userMessage.clientId`,
+   every client and server request, `ThreadItem` variant, `CodexErrorInfo`
+   code, status enum and thread source kind. The protocol grew from 802 to
+   817 TypeScript files. What changed, and what the bridge does:
+
+   - One new notification, `thread/sample/textDelta`, answers `thread/sample`,
+     which the bridge never calls, so it is ignored (`event-reducer.ts`).
+   - The model's question tools moved. `defer_async_user_messaging` is stable
+     and on, so the model is offered `request_user_input_async` and
+     `send_message_to_user_async` (in `functions`, or deferred in a
+     `message_user` namespace for models whose catalogue entry says so)
+     rather than `request_user_input`. An async question returns at once and
+     reaches the bridge as an `agentMessage` with `delivery: "async"` and
+     `questions`, which it already renders as a transcript question; the
+     blocking `request_user_input`, bare or namespaced, still arrives as
+     `item/tool/requestUserInput` and parks the card
+     (`live-request-user-input.test.ts`). Its handler still sets
+     `is_blocking: mode == ModeKind::Plan`.
+   - `defer_goal_tools` is stable and on: the goal tools are no longer
+     declared up front but listed as a deferred `goals` namespace. The
+     bridge's `features.goals=false` still removes them;
+     `live-network-lock.test.ts` now recognises either form in its control.
+   - `omit_skill_descriptions` is stable and on: the model sees each skill as
+     `- <name>: (file: …)` without its description. The project-trust and
+     coordinator-skills canaries now ride in skill names.
+   - `thread/read(includeTurns)` on a thread no user message has indexed
+     yet answers `turns: []` instead of "list_turns is not supported yet";
+     the engine returns it as is, and the refusal fallback stays for older
+     binaries (`live-contract.test.ts` pins the new answer).
+   - `SpendControlLimitSnapshot` gained `unit` (`credit` or `usd`), and
+     `limit` may be `"unlimited"` with `remainingPercent` fixed at 100. The
+     bridge drops the spend window for an unlimited cap instead of showing
+     "0% used" (`spend-control.ts`), and the read allowlist passes `unit`
+     and `"unlimited"` through. The shared window has no unit yet.
+   - `Turn.clientTurnId`, `ThreadTurnsListResponse` summary turns,
+     `ApprovalsReviewer` (eligible sessions now default to `auto_review`; the
+     bridge always sends `user` or `auto_review` itself), new `PlanType`
+     values, `AgentMessageModeration.promptWellbeingResults`,
+     `McpServerStatus.httpUrl`, `ConfigRequirements.allowedModelProviders`,
+     `imageMetadata` on image generations and dynamic-tool `outputSchema`
+     are additive and unused; the bridge typechecks unchanged.
+   - Features (`codex features list` in a temporary `CODEX_HOME`): no new
+     `incremental_tools*` switch (all three still on by default, all three
+     turned off by the bridge), `default_mode_request_user_input` still under
+     development and off, `mcp_2026_07_28` still off,
+     `local_thread_store_compression` still off, `goals` stable and on
+     (turned off by the bridge), `skill_search` and `tool_search` removed.
+   - `-c` / `--config` on the CLI rejects unknown keys (0.175.0);
+     `app-server` skips that check. `codex cloud` and `codex apply` were
+     removed; Orkestrator uses neither.
+   - The Linux bubblewrap code was reworked, but
+     `LINUX_PLATFORM_DEFAULT_READ_ROOTS` is unchanged, and the Linux runs of
+     `live-contract`, `live-refused-calls` and `live-coordinator-skills`
+     pass. Only `<environment_context>` reached a loopback request as a
+     synthetic user block, and `live-resume-context.test.ts` still reloads
+     only the prompts, so `CODEX_CONTEXT_FRAGMENTS` is unchanged (the scan
+     of real rollouts was not run).
+
+   On 0.177.1 (2026-12-11, Linux x86-64), every loopback contract above
+   passes without credits: `live-contract` (16 pass, 3 credit-gated skips),
+   `live-network-lock` (8, 3 skips), `live-project-trust` (4),
+   `live-refused-calls` (3), `live-request-user-input` (4, the deadline
+   case skipped), `live-resume-context` (3), `live-read-only-exec-rules`
+   (4), `live-policy-amendment` (5, 4 skips), `live-coordinator-skills` (2),
+   `live-github-credential` (1), `live-mailed-image-read` (2) and
+   `live-read-only-reviewer-turn` (1). So do `verify:codex:protocol`,
+   `verify:codex:mcp-live`, the notification replay and the
+   disabled-skills slash probe (same result as 0.166.0). The Docker checks
+   (`verify:codex:network-approval`, `verify:codex:network-card`), the
+   10.5-minute question-deadline run and the credit-spending canaries were
+   not run.
+
    On 0.173.0, every loopback contract above passes without credits
    (`live-contract`, `live-network-lock`, `live-project-trust`,
    `live-refused-calls`, `live-request-user-input`, `live-resume-context`,
@@ -2059,6 +2145,8 @@ the pinned binary's parser over the production argument shape.
    thread. The bridge accepts that as an empty thread only after a metadata read
    confirms the untouched, idle start snapshot; keep that live assertion when
    reviewing later versions because it protects at-most-once dispatch recovery.
+   0.177.1 answers that read with `turns: []` itself; the live contract now
+   pins that answer beside the untouched snapshot, and the fallback stays.
 7. Replay committed notification recordings:
 
    ```bash

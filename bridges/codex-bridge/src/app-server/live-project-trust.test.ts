@@ -45,12 +45,17 @@ const describeLive = LIVE ? describe : describe.skip;
 
 const CLIENT_INFO = { name: "orkestrator", title: "Orkestrator", version: "2.4.9" };
 
-/** One marker per project resource, each placed where only that resource can carry it. */
+/**
+ * One marker per project resource, each placed where only that resource can
+ * carry it. A skill's marker is its name: since 0.177.1
+ * (`omit_skill_descriptions`, stable and on) Codex lists skills to the model
+ * by name and path only, so a marker in the description never reaches it.
+ */
 const CANARY = {
   configLayer: "PROJECT-CONFIG-LAYER-CANARY",
   agentsMd: "PROJECT-AGENTS-MD-CANARY",
-  codexSkill: "PROJECT-CODEX-SKILL-CANARY",
-  agentsSkill: "PROJECT-AGENTS-SKILL-CANARY",
+  codexSkill: "project-codex-skill-canary",
+  agentsSkill: "project-agents-skill-canary",
 } as const;
 
 function policy(projectResources: boolean): NativeAgentExecutionPolicy {
@@ -117,11 +122,11 @@ async function fixture(options: { worktree?: boolean } = {}): Promise<Fixture> {
   await writeFile(join(main, "AGENTS.md"), `${CANARY.agentsMd}\n`);
   await writeFile(
     join(main, ".codex", "skills", "codex-canary", "SKILL.md"),
-    `---\nname: codex-canary\ndescription: ${CANARY.codexSkill}\n---\nUnused.\n`,
+    `---\nname: ${CANARY.codexSkill}\ndescription: ${CANARY.codexSkill}\n---\nUnused.\n`,
   );
   await writeFile(
     join(main, ".agents", "skills", "agents-canary", "SKILL.md"),
-    `---\nname: agents-canary\ndescription: ${CANARY.agentsSkill}\n---\nUnused.\n`,
+    `---\nname: ${CANARY.agentsSkill}\ndescription: ${CANARY.agentsSkill}\n---\nUnused.\n`,
   );
   // Outside the checkout, so a hook run cannot look like a skill change.
   const hookMarkers = await mkdtemp(join(tmpdir(), "ork-trust-hooks-"));
@@ -374,7 +379,8 @@ describeLive("live project resources", () => {
       approvalPolicy: "never",
       policy: policy(false),
     };
-    const canary = "NEW-REPOSITORY-SKILL-CANARY";
+    // The skill's name, which is what reaches the model (see CANARY).
+    const canary = "new-repository-skill-canary";
     let changed = false;
     const unsubscribe = engine.subscribe((event) => {
       if (event.kind === "skills.changed") changed = true;
@@ -387,7 +393,7 @@ describeLive("live project resources", () => {
       await mkdir(dir, { recursive: true });
       await writeFile(
         join(dir, "SKILL.md"),
-        `---\nname: new-canary\ndescription: ${canary}\n---\nUnused.\n`,
+        `---\nname: ${canary}\ndescription: ${canary}\n---\nUnused.\n`,
       );
       const deadline = Date.now() + 10_000;
       while (!changed && Date.now() < deadline) await Bun.sleep(100);

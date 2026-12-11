@@ -258,6 +258,12 @@ the live record at their own pins and are unproven at the new ones until a
 signed-in run repeats them; the transport and fake-model suites pass at the
 new pins.
 
+On 2026-12-11 Codex moved to 0.177.1. The credential-free disabled-skills
+probe was re-run on it with the same result as 0.166.0 (the user
+`config.toml` entry disables; the project file's entry is ignored, trusted
+or not). The signed-in re-qualification at that pin is an item on the
+[manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md).
+
 The picker itself (source groups, keyboard order, a command file added on
 disk reaching the menu after a refresh, the row surviving a reload) passed
 live on Claude CLI 2.1.309, Pi 1.4.0 and Grok 1.0.67 on 2026-10-24, with no

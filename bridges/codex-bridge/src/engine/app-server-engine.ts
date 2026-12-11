@@ -2647,7 +2647,8 @@ export class AppServerEngine implements CodexEngine {
        * instead of returning an empty list. The not-yet-indexed response is the
        * recovery signal; because Codex 0.153.3 shares its wording with unsupported
        * paginated history, confirm the metadata is still the untouched start
-       * snapshot before reporting "no turns".
+       * snapshot before reporting "no turns". (0.177.1 answers that read with
+       * no turns instead of refusing it.)
        */
       let metadata: Record<string, unknown> | undefined;
       if (isPaginatedHistoryUnsupportedError(error)) {

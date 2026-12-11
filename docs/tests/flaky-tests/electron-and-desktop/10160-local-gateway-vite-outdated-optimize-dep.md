@@ -18,11 +18,14 @@ modules. Other startup-title failures are tracked in
 ## Resolution (2026-12-11)
 
 Investigated on beelink (Linux, Electron under `xvfb-run`) against main at
-`69d1013513d1fd6336385285997d3119fe7fec19`. The original run's artifacts
-were no longer on disk, so the cause was established by reproducing the
-signature.
+`69d1013513d1fd6336385285997d3119fe7fec19`. The original run recorded a
+profile-title timeout and 504 responses. Its artifacts were no longer on
+disk during the investigation, and whether another server was running
+alongside it is unknown. Vite can also return the same 504 for stale
+optimizer hashes during its own optimization, so the original trigger
+remains unconfirmed.
 
-- **Root cause:** every Vite dev server started in `apps/web` shared one
+- **Reproduced mechanism:** Vite dev servers started in `apps/web` shared one
   optimized-dependency cache, `apps/web/node_modules/.vite/deps`. Vite keys
   that cache on a config hash that includes `NODE_ENV`. The spec's Vite
   (`local-gateway-transport-stack.ts`) inherits the runner's environment,
@@ -36,9 +39,7 @@ signature.
   can no longer satisfy with 504 `Outdated Optimize Dep`. It never sends the
   page a reload (it only does that for its own re-optimizations), so the
   window stays on the static `Orkestrator AI` title, and every later page
-  load from that server fails the same way. Which other server ran beside
-  the original suite is not recorded; the review run's validation plan or a
-  `dev:test` profile in the same checkout fits the mechanism.
+  load from that server fails the same way.
 - **Fix:** `apps/web/vite.config.ts` takes `cacheDir` from
   `ORKESTRATOR_VITE_CACHE_DIR` when it is set, and `startTransportStack`
   sets it to a `vite-cache` directory inside the spec's temporary root, so
@@ -46,7 +47,8 @@ signature.
   server can replace them. The directory is removed with the root. The
   cache starts cold; Vite's startup scan found all 67 dependencies before
   the first page load (no runtime discovery, so no in-process reload), and
-  bundling took about 2 s. No test, timeout, retry or assertion changed.
+  bundling took about 2 s. The transport regression spec checks that Vite
+  writes its optimizer metadata under the scenario's private root.
 - **Not changed:** the other Electron specs that start their own Vite in
   `apps/web` (`artifact-host`, `connection-outage`, `design-canvas`,
   `electron-main`, `pull-request-pane`, `relayed-events`,

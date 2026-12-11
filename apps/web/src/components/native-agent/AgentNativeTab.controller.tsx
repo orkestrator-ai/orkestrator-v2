@@ -420,6 +420,7 @@ export function SharedNativeAgentController({
     envProjectId,
     envSetupPhase,
     envWorktreePath,
+    hasEnvironment,
     hasStartupAgentSession,
     pendingAgentLaunch,
     startupAgentFailed,
@@ -432,6 +433,7 @@ export function SharedNativeAgentController({
         envProjectId: env?.projectId,
         envSetupPhase: env?.setupPhase,
         envWorktreePath: env?.worktreePath,
+        hasEnvironment: env !== undefined,
         hasStartupAgentSession: env?.startupAgentSession !== undefined,
         pendingAgentLaunch: env?.pendingAgentLaunch === true,
         startupAgentFailed: env?.startupAgentSession?.status === "error",
@@ -5410,7 +5412,15 @@ export function SharedNativeAgentController({
                     environmentId={data.environmentId}
                     logicalSessionKey={sessionKey}
                     turnActive={isTurnActive}
-                    containment={<EnvironmentContainmentTag environmentId={data.environmentId} />}
+                    // Only for an environment the store knows: a Coordinator
+                    // conversation's runtime is not one, and an element that
+                    // renders nothing still made the header draw an empty,
+                    // bordered row under the Coordinator tab strip.
+                    containment={
+                      hasEnvironment ? (
+                        <EnvironmentContainmentTag environmentId={data.environmentId} />
+                      ) : undefined
+                    }
                   />
                   <div className="min-h-0 flex-1">
                     <PlanCardScopeContext.Provider value={planCards.scope}>

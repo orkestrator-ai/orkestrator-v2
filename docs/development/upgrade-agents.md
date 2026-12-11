@@ -18,7 +18,8 @@ used by Orkestrator. These integrations do not share one upgrade mechanism:
 All versions are exact pins. Do not change them to ranges or `latest`.
 Verified against upstream stable releases on 2026-12-03. The MCP client
 (`@modelcontextprotocol/client`, used by the backend and the Cursor and Pi
-bridges) is pinned at `2.4.0` (still the latest on 2026-12-03) and the support tool `gh` at `2.106.0`.
+bridges) is pinned at `2.4.0` (still the latest on 2026-12-03) and the support tool `gh` at `2.107.0`
+(verified 2026-12-11).
 
 ## What is enforced, and what is not
 
@@ -198,6 +199,15 @@ To bump `gh`:
    notarized by GitHub, so it is pinned unmodified.
 4. Run
    `RUN_LIVE_TOOLCHAIN_ARTIFACTS=1 bun scripts/verify-toolchain-artifacts.ts --tool=gh`.
+
+2.107.0 (2026-12-11): all four archives match `gh_2.107.0_checksums.txt` and
+the live verifier passes. Signed out, with a throwaway `GH_CONFIG_DIR`, it
+prints `gh version 2.107.0`, `auth status` exits 1, and every subcommand the
+backend runs (`auth token`, `auth setup-git`, `pr view`, `pr create`, `pr
+edit`, `pr diff`, `api`, `run view`) still answers `--help`. The release adds
+`pr review --attach` and checks credential storage before a token refresh;
+the in-app sign-in and PR detection with it need a login (manual-test
+checklist).
 
 ### Backend-only hosts
 

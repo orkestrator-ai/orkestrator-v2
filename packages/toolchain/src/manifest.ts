@@ -27,7 +27,7 @@ export const PINNED_TOOLCHAIN_VERSIONS = {
  *   the managed copy is unavailable.
  */
 export const PINNED_SUPPORT_TOOL_VERSIONS = {
-  gh: "2.106.0",
+  gh: "2.107.0",
 } as const;
 
 export type AgentToolchainName = keyof typeof PINNED_TOOLCHAIN_VERSIONS;
@@ -813,48 +813,48 @@ export const PINNED_TOOLCHAIN_ARTIFACTS: readonly ToolchainArtifact[] = [
     "darwin",
     "arm64",
     {
-      size: 14_183_624,
-      sha256: "22b2b723dfbc69b6022b1b08604ff51c0db5aa8b6774b4ced1a47b8413a995d6",
+      size: 14_294_049,
+      sha256: "91e143fc21df77ec3130b7e68711f71075dd6aae330296f25fc8819a2f574fbe",
     },
     {
-      size: 39_185_520,
-      sha256: "0a46446a5eb024301670cde2fc78025e5489849809bc3597234a9a01b08e18ff",
+      size: 39_471_216,
+      sha256: "9a2e84a10b145de385dd4aa8a5a70ee05cf0c960a9cdc6b392eed4017b047d4f",
     },
   ),
   ghArtifact(
     "darwin",
     "x64",
     {
-      size: 15_785_124,
-      sha256: "f43a04a5ffe0717e2e39d7591cbc50db24c6c38d09d0ea4998be27cd197758e3",
+      size: 15_907_589,
+      sha256: "fdaeb8bc75e2af94ef5beb57723c9d7521e546070479dffa370f98de95f006be",
     },
     {
-      size: 42_437_200,
-      sha256: "77b48ef833beeebc9f0e1692d6fda27a7587e1b35b68e82b592be9bb973d633b",
+      size: 42_753_472,
+      sha256: "bd80dc6703b82b40cf17cde660afbb9d2179c285ea95adf2a5333a5c04ce645a",
     },
   ),
   ghArtifact(
     "linux",
     "arm64",
     {
-      size: 13_734_973,
-      sha256: "5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67",
+      size: 13_842_874,
+      sha256: "2aa49071b5cc4665ae6f3af7d513f874fa9a648daf0aa4107f0630444ffbca1f",
     },
     {
-      size: 38_469_792,
-      sha256: "a97fbba520e240e7fd12eed8abdd5325750757b4a65a2448c0f8d0e71d29a217",
+      size: 38_731_936,
+      sha256: "5570224fa0dd3c12f2a4cd32118d5321674f4418c618c2438881a1154bf7bcb4",
     },
   ),
   ghArtifact(
     "linux",
     "x64",
     {
-      size: 15_101_741,
-      sha256: "a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033",
+      size: 15_217_140,
+      sha256: "3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270",
     },
     {
-      size: 41_373_856,
-      sha256: "8b9e0e460b7373a42296b83d2683b12af7f2c6e0c7007d01252fc066acbf83cb",
+      size: 41_676_960,
+      sha256: "65e098a13a11574c11336202c5fb2bf7dea32988af63786a9f70ce9e12ac7514",
     },
   ),
 ] as const;

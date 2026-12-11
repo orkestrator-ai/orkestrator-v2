@@ -143,6 +143,9 @@ jobs:
     needs: worker-context
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
+    # Let the test gate judge macOS legs using their individual conclusions.
+    # The gate excuses only a capacity cancellation before runner assignment.
+    continue-on-error: ${{ startsWith(matrix.runner, 'macos-') }}
     permissions:
       contents: read
     strategy:
@@ -633,7 +636,10 @@ jobs:
   # check names (docs/todo/cross-cutting/0030-test-suite-and-ci-health.md). It
   # needs every job and has no path condition of its own, so it reports on
   # every ready pull request: a job its path flag skipped passes, and any other
-  # result than success fails it (efficiency plan item 2007, decision 2).
+  # result than success fails it (efficiency plan item 2007, decision 2). The
+  # one exception is a macOS parity leg GitHub never assigned a runner (no
+  # hosted macOS capacity): it is reported as a warning, not a failure. Every
+  # real failure, and any other cancelled or abandoned job, still fails it.
   test:
     name: Unit and integration tests
     needs:
@@ -648,31 +654,28 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: {}
+    # `actions: read` lists this run's jobs, the only place a matrix leg's
+    # own conclusion and runner assignment are visible.
+    permissions:
+      actions: read
+      contents: read
     steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up mise toolchain
+        uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
+        # In this short job, even the cache lookup can crowd out required work.
+        with:
+          cache: "false"
       - name: Require every job to pass or be skipped by its path flag
         env:
           NEEDS: ${{ toJSON(needs) }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          node - <<'JS'
-          const needs = JSON.parse(process.env.NEEDS);
-          const flags = needs.changes?.outputs ?? {};
-          const flagOf = new Map(Object.entries({
-            "worker-context": "worker-context",
-            "worker-context-parity": "worker-context",
-            "mobile-shell-browser": "mobile-shell",
-            "claude-hook-only-windows": "claude-windows",
-          }));
-          const jobs = Object.entries(needs);
-          const failures = jobs.flatMap(([id, { result }]) => {
-            const flag = flagOf.get(id);
-            const allowedSkip = result === "skipped" && flag && flags[flag] === "false";
-            return result === "success" || allowedSkip ? [] : [`${id}: ${result}`];
-          });
-          if (jobs.length === 0 || failures.length > 0) {
-            console.error(failures.join("\n") || "no jobs to check");
-            process.exitCode = 1;
-          } else {
-            console.log("Every job passed or was skipped by its path flag.");
-          }
-          JS
+          bun scripts/ci-required-jobs.ts \
+            --path-flag worker-context=worker-context \
+            --path-flag worker-context-parity=worker-context \
+            --path-flag mobile-shell-browser=mobile-shell \
+            --path-flag claude-hook-only-windows=claude-windows \
+            --macos-job 'worker-context-parity=Preview worker staging parity (ubuntu-24.04-arm)' \
+            --macos-job 'worker-context-parity=Preview worker staging parity (macos-15)'

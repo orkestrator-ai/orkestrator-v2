@@ -92,6 +92,19 @@ async function liveFoldState(page: Page) {
   );
 }
 
+async function expectLiveFoldOpen(page: Page, message: string) {
+  await expect
+    .poll(
+      async () => {
+        const state = await liveFoldState(page);
+        // Return the entire snapshot on mismatch so the timeout includes the scroll geometry.
+        return state.row && state.expanded === "true" && state.body === "open" ? "open" : state;
+      },
+      { message },
+    )
+    .toBe("open");
+}
+
 async function renderedFrame(page: Page) {
   await page.evaluate(
     () =>
@@ -415,18 +428,11 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
     await expect(show).toHaveAttribute("aria-expanded", "false");
     await settleFold(page);
     await show.click();
-    // The reader's opening took before the list is saved.
-    await expect
-      .poll(() => liveFoldState(page))
-      .toMatchObject({ row: true, expanded: "true", body: "open" });
+    await expectLiveFoldOpen(page, "reader-opened live-fold group before save");
     await settleFold(page);
     await page.getByRole("button", { name: "Save and remount" }).click();
     await expect(page.getByTestId("list-generation")).toHaveText("2");
-    // Restored: the row is rendered, its head line says open, and so does its
-    // body. On a timeout the last value names the part that was not.
-    await expect
-      .poll(() => liveFoldState(page), { message: "restored live-fold group" })
-      .toMatchObject({ row: true, expanded: "true", body: "open" });
+    await expectLiveFoldOpen(page, "restored live-fold group");
     await expect(body).toHaveAttribute("data-state", "open");
     expect(await body.evaluate((element) => getComputedStyle(element).animationName)).toBe("none");
   });

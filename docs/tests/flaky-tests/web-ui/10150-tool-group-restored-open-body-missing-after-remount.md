@@ -4,9 +4,9 @@
 - **Status:** open
 - **Date observed:** 2026-12-08
 - **Test:** `short and restored open groups have no mount animation with no-preference motion`
-  (`e2e/ToolGroupFold.spec.ts:386` on this sweep's branch, line 402 from
-  2026-12-11; the check after the
-  second "Save and remount"). Never seen in the `reduce` variant.
+  (`e2e/ToolGroupFold.spec.ts:386` on the sweep branch, line 415 on this
+  branch). The failure occurs after the second "Save and remount" and has
+  only been observed with `no-preference` motion.
 - **Observed during:** the 2026-12-08 web-ui flake sweep (branch
   `flaky-web-ui-9dd57a63722b-r1`, base `922113751`), Linux x86_64 (beelink2,
   shared with other worktrees' suites, load average about 8 to 20), Bun 1.4.4.
@@ -97,10 +97,13 @@ What was learned:
   first frame after the click, and on a stalled page it can start and finish
   between two frames (16 ms apart), because its clock runs from the click.
   Remounting during it, as above, still restores the body.
-- After the group folds, Radix keeps the closed body mounted and `hidden`
-  (`data-state="closed"`). Removing an element therefore needs the group to
-  render closed or the row to be outside the rendered range; the old
-  assertion could not tell these apart.
+- After the group folds, Radix keeps the closed body mounted and `hidden`.
+  The original locator still matches it and reads `data-state="closed"`.
+  Its historical `element(s) not found` error could mean the row was absent
+  or the row was rendered without a body. The new snapshot distinguishes
+  those outcomes at sampling time with `row: false` and
+  `row: true, body: null`, respectively. A mounted closed body reports
+  `row: true, body: "closed"`.
 
 Change: the test now polls one value describing the `live-fold` group (row
 rendered, head line `aria-expanded`, body `data-state`, rendered row range and

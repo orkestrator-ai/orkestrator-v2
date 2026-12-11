@@ -88,21 +88,20 @@ agent tab never mounted and never dispatched.
   route logged `TimeoutError: … Timeout 1000ms exceeded` and the page saw
   `/slow.js net::ERR_FAILED` (module not run). After it, the module ran and no
   request failed.
-- **Fix:** the module route passes an explicit `timeout: 0`
-  (`MODULE_FETCH_TIMEOUT_MS`) to `route.fetch`. A module now waits as it does
-  when Chromium loads it itself, and as it already did in every spec without
-  an `actionTimeout`. The case's own assertions and the 120 s test timeout
-  still bound the wait. The spec, `ensureProjectExpanded` and every assertion
-  and timeout in them are unchanged. Nothing is skipped or retried.
-  `browser-test.test.ts` pins the explicit timeout.
+- **Fix:** the default browser fixture installs the module route with an
+  explicit `timeout: 0` for `route.fetch`. This lets a slow module outlast the
+  fixture's action timeout. Direct installations inherit their context's
+  timeout, including in the Electron relayed-events spec.
+  `browser-test.test.ts` covers both installation paths. The case's assertions
+  and 120 s test timeout still bound the wait.
 - **Other specs:** the module route serves every spec that imports `test`
   from `./browser-test`. The change alters behaviour only where a spec sets
   `actionTimeout`: `design-canvas`, `graph-designer`,
   `graph-designer-editing`, `graph-designer-mock`, `graph-run-view` and
   `web-annotations-gateway` (all `15_000`).
-- **Verification:** with the fix, on a freshly restarted profile with
-  `mise run lint` then `mise run typecheck` running beside it, the brief test
-  passed 6 of 6
+- **Verification:** with the original module-route fix, all six sequential
+  repeats of the brief test passed in one batch on a freshly restarted profile
+  with `mise run lint` then `mise run typecheck` running beside it
   (`mise run test:logged -- --name brief-fixed -- bunx playwright test … --repeat-each 6 --workers 1`,
   exit 0, 591.6 s).
 - **Affected specs:** on the same profile after the stress batch, one run of

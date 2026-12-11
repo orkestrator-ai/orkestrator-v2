@@ -29,13 +29,20 @@ export const test = base.extend<{ modulesThroughChromium: boolean }>({
    * lost to a network change itself (see {@link directLoadOutcome}).
    */
   modulesThroughChromium: [false, { option: true }],
-  context: async ({ context, modulesThroughChromium }, use) => {
-    if (!modulesThroughChromium) await fetchModulesOutsideChromium(context);
-    // Opt-in (plan item 2010): which path each invoke and listen took.
-    await observeCommandInvokes(context);
-    await use(context);
-  },
+  context: browserContextFixture,
 });
+
+export async function browserContextFixture(
+  { context, modulesThroughChromium }: { context: BrowserContext; modulesThroughChromium: boolean },
+  use: (context: BrowserContext) => Promise<void>,
+): Promise<void> {
+  // The fixture derives the context timeout from actionTimeout. Let slow
+  // Vite modules finish independently of that action deadline (flake 10142).
+  if (!modulesThroughChromium) await fetchModulesOutsideChromium(context, { timeout: 0 });
+  // Opt-in (plan item 2010): which path each invoke and listen took.
+  await observeCommandInvokes(context);
+  await use(context);
+}
 
 /** The error Chromium gives a request it aborted because a host interface changed. */
 export const NETWORK_CHANGED = "net::ERR_NETWORK_CHANGED";
@@ -216,24 +223,16 @@ export async function runDirectLoads(
 }
 
 /**
- * The module route's fetch timeout: none, as for a module Chromium loads itself.
- * Without an explicit value `route.fetch` takes the context's default timeout,
- * which the fixture sets from `actionTimeout`, so a spec with
- * `actionTimeout: 15_000` aborted any module a cold or loaded Vite took longer
- * to serve. The page saw `net::ERR_FAILED`, a dynamic import failed for good
- * (the renderer entry after a reload, or a lazy view), and the case failed a
- * later step instead of waiting (flake 10142). The case's own assertions and
- * test timeout still bound the wait.
- */
-export const MODULE_FETCH_TIMEOUT_MS = 0;
-
-/**
  * Routes a context's loopback scripts and styles through Playwright's own
  * fetch, which no host network change aborts, and retries its pages'
  * navigations that one aborted. The default context already has this; call it
- * for every context a case creates for a second client.
+ * for every context a case creates for a second client. Fetches inherit the
+ * context's timeout unless the caller supplies an override.
  */
-export async function fetchModulesOutsideChromium(context: BrowserContext): Promise<void> {
+export async function fetchModulesOutsideChromium(
+  context: BrowserContext,
+  options: { timeout?: number } = {},
+): Promise<void> {
   await observeCommandInvokes(context);
   context.on("page", (page) => retryNavigationsOnNetworkChange(page));
   const cache = new ModuleCache();
@@ -243,7 +242,7 @@ export async function fetchModulesOutsideChromium(context: BrowserContext): Prom
     try {
       let module = cache.get(request.url());
       if (!module) {
-        const response = await route.fetch({ maxRetries: 2, timeout: MODULE_FETCH_TIMEOUT_MS });
+        const response = await route.fetch({ maxRetries: 2, ...options });
         module = {
           status: response.status(),
           headers: decodedBodyHeaders(response.headers()),

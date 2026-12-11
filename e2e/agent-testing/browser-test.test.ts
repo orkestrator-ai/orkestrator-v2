@@ -20,6 +20,7 @@ import {
   MODULE_ROUTE_URL,
   ModuleCache,
   NETWORK_CHANGED,
+  browserContextFixture,
   decodedBodyHeaders,
   directLoadOutcome,
   fetchModulesOutsideChromium,
@@ -302,7 +303,7 @@ describe("the browser suite's shared test", () => {
 });
 
 /** Capture the real installed callback without replacing any shared module. */
-async function moduleHandler() {
+async function moduleHandler(install = fetchModulesOutsideChromium) {
   let handler: ((route: Route) => Promise<void>) | undefined;
   const context = {
     on: mock((_event: string, _listener: unknown) => context),
@@ -311,7 +312,7 @@ async function moduleHandler() {
       handler = callback;
     }),
   };
-  await fetchModulesOutsideChromium(context as unknown as BrowserContext);
+  await install(context as unknown as BrowserContext);
   expect(context.route).toHaveBeenCalledTimes(1);
   if (!handler) throw new Error("Module route was not installed");
   return handler;
@@ -325,7 +326,7 @@ function moduleRoute(options: { method?: string; resourceType?: string; status?:
       resourceType: () => options.resourceType ?? "script",
       url: () => "http://127.0.0.1:5173/src/main.ts",
     }),
-    fetch: mock(async () => ({
+    fetch: mock(async (_options: Parameters<Route["fetch"]>[0]) => ({
       status: () => options.status ?? 200,
       headers: () => ({
         "content-type": "text/javascript",
@@ -346,13 +347,26 @@ function moduleRoute(options: { method?: string; resourceType?: string; status?:
 }
 
 describe("installed module route handler", () => {
+  test("the browser fixture disables the module fetch timeout", async () => {
+    const handler = await moduleHandler((context) =>
+      browserContextFixture({ context, modulesThroughChromium: false }, async () => {}),
+    );
+    const { route, dispatch } = moduleRoute();
+    await dispatch(handler);
+    expect(route.fetch).toHaveBeenCalledWith({ maxRetries: 2, timeout: 0 });
+  });
+
+  test("a direct installation lets the fetch inherit the context timeout", async () => {
+    const { route, dispatch } = moduleRoute();
+    await dispatch(await moduleHandler());
+    expect(route.fetch.mock.calls).toStrictEqual([[{ maxRetries: 2 }]]);
+  });
+
   test("fetches a module once and fulfils a same-URL load from the context cache", async () => {
     const handler = await moduleHandler();
     const first = moduleRoute();
     await first.dispatch(handler);
-    // An explicit timeout, so the context's `actionTimeout` default never
-    // aborts a slow module (flake 10142).
-    expect(first.route.fetch).toHaveBeenCalledWith({ maxRetries: 2, timeout: 0 });
+    expect(first.route.fetch).toHaveBeenCalledTimes(1);
     expect(first.route.fulfill).toHaveBeenCalledWith({
       status: 200,
       headers: { "content-type": "text/javascript" },

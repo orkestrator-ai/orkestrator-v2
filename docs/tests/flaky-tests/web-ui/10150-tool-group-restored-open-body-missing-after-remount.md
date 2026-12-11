@@ -4,7 +4,8 @@
 - **Status:** open
 - **Date observed:** 2026-12-08
 - **Test:** `short and restored open groups have no mount animation with no-preference motion`
-  (`e2e/ToolGroupFold.spec.ts:386` on this sweep's branch, the check after the
+  (`e2e/ToolGroupFold.spec.ts:386` on this sweep's branch, line 402 from
+  2026-12-11; the check after the
   second "Save and remount"). Never seen in the `reduce` variant.
 - **Observed during:** the 2026-12-08 web-ui flake sweep (branch
   `flaky-web-ui-9dd57a63722b-r1`, base `922113751`), Linux x86_64 (beelink2,
@@ -56,3 +57,62 @@
   failure artifacts) to see whether the row is absent from the restored range
   or present and closed, then a fix in the fixture's save timing or in
   restoring sizes captured mid-animation.
+
+## Reproduction attempt (2026-12-11, base `69d101351`)
+
+Not reproduced in 510 runs. Host omarchy-hp (Linux x86_64, 12 cores, headless
+Chromium, Playwright 1.65.1, Bun 1.4.4), shared with other worktrees' suites.
+No product or fixture change was in the working tree for any run below.
+
+- `mise run test:logged -- --name tgf-repro1 -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=9 --retries=0 --repeat-each=40 --output output/playwright/tgf-repro1 --reporter=line e2e/ToolGroupFold.spec.ts -g "short and restored"`:
+  160 passed (464 s, load average about 5).
+- The same command as `tgf-repro2`, run beside a second run of
+  `e2e/StreamingTranscript.spec.ts` and `e2e/TranscriptArrival.spec.ts`
+  (`--workers=5 --repeat-each=4`) to load the host: 160 passed (711 s, load
+  average 70 to 80).
+- A scratch copy of the no-preference case with Chrome DevTools CPU
+  throttling (`Emulation.setCPUThrottlingRate`, rate 6), `--workers=8
+  --repeat-each=15`: 30 passed.
+- The scratch copy with the second `settleFold` removed, so the list is saved
+  and remounted while the reader's opening animation is still running (the
+  hypothesis above): 16 passed (rate 1, four workers), 40 passed (rate 1, six
+  workers), 80 passed (rate 4, ten workers). The body was present and open
+  after every remount, so a snapshot taken mid-animation does not lose it.
+  In one of those 136 runs the `live-fold` row was absent on the first
+  sample after the remount and present a moment later; that is Virtuoso's
+  first render at its 320 px estimate before the restored sizes apply, not
+  the 30 s absence.
+- `mise run test:logged -- --name tgf-mixed -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=9 --retries=0 --repeat-each=6 --output output/playwright/tgf-mixed --reporter=line e2e/ToolGroupFold.spec.ts e2e/StreamingTranscript.spec.ts e2e/TranscriptArrival.spec.ts`
+  (the three transcript specs interleaved, as in the full browser suite; load
+  average 40 to 55): all 24 runs of this case passed. The run reported 511
+  passed, 6 skipped and 35 failed, every failure in other tests
+  (`TranscriptArrival.spec.ts` 151, 260, 288 and 359,
+  `StreamingTranscript.spec.ts:307`, `ToolGroupFold.spec.ts` 281 and 658),
+  which this case does not cover.
+
+What was learned:
+
+- The hypothesis that `settleFold` misses the reader's opening animation does
+  not hold. A probe sampling every frame showed the opening exists from the
+  first frame after the click, and on a stalled page it can start and finish
+  between two frames (16 ms apart), because its clock runs from the click.
+  Remounting during it, as above, still restores the body.
+- After the group folds, Radix keeps the closed body mounted and `hidden`
+  (`data-state="closed"`). Removing an element therefore needs the group to
+  render closed or the row to be outside the rendered range; the old
+  assertion could not tell these apart.
+
+Change: the test now polls one value describing the `live-fold` group (row
+rendered, head line `aria-expanded`, body `data-state`, rendered row range and
+bottom gap) and requires the row present, expanded and open, both right after
+the reader's click (before the save) and after the second remount, ahead of
+the unchanged body assertion. Nothing was removed or loosened, and no timeout
+or retry was added. A recurrence now reports which part was wrong, which is
+the trace this case asked for. With the change,
+`mise run test:logged -- --name tgf-strengthened -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=9 --retries=0 --repeat-each=20 --output output/playwright/tgf-strengthened --reporter=line e2e/ToolGroupFold.spec.ts -g "short and restored"`
+passed 80 of 80 (254 s, load average 15 to 47).
+
+- **Status:** still open. The next recurrence's `restored live-fold group`
+  message gives `row`, `expanded`, `body`, `renderedRows` and `bottomGap`:
+  `row: false` points at the restored Virtuoso range (snapshot `scrollTop` or
+  sizes), `row: true, expanded: "false"` at the expansion store.

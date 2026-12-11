@@ -58,6 +58,40 @@ async function settleFold(page: Page) {
   await renderedFrame(page);
 }
 
+/**
+ * The `live-fold` group as the transcript renders it now: whether its row is
+ * in the rendered range, the head line's expansion, the body's state, and the
+ * scroll geometry around it. Polled as one value so a failure prints which of
+ * these is wrong (flake 10150 could only report the body as missing).
+ */
+async function liveFoldState(page: Page) {
+  return page.evaluate(
+    ({ scrollerSelector, contentSelector }) => {
+      const row = document.querySelector('[data-chat-message-key="live-fold"]');
+      const head = row
+        ? Array.from(row.querySelectorAll("button")).find((button) =>
+            /^(Show|Fold) 3 tool calls:/.test(button.textContent!.trim()),
+          )
+        : undefined;
+      const scroller = document.querySelector<HTMLElement>(scrollerSelector);
+      const indices = Array.from(
+        document.querySelectorAll<HTMLElement>("[data-chat-message-index]"),
+        (element) => Number(element.dataset.chatMessageIndex),
+      );
+      return {
+        row: row !== null,
+        expanded: head?.getAttribute("aria-expanded") ?? null,
+        body: row?.querySelector(contentSelector)?.getAttribute("data-state") ?? null,
+        renderedRows: indices.length ? `${Math.min(...indices)}-${Math.max(...indices)}` : "none",
+        bottomGap: scroller
+          ? Math.round(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop)
+          : null,
+      };
+    },
+    { scrollerSelector, contentSelector },
+  );
+}
+
 async function renderedFrame(page: Page) {
   await page.evaluate(
     () =>
@@ -381,9 +415,18 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
     await expect(show).toHaveAttribute("aria-expanded", "false");
     await settleFold(page);
     await show.click();
+    // The reader's opening took before the list is saved.
+    await expect
+      .poll(() => liveFoldState(page))
+      .toMatchObject({ row: true, expanded: "true", body: "open" });
     await settleFold(page);
     await page.getByRole("button", { name: "Save and remount" }).click();
     await expect(page.getByTestId("list-generation")).toHaveText("2");
+    // Restored: the row is rendered, its head line says open, and so does its
+    // body. On a timeout the last value names the part that was not.
+    await expect
+      .poll(() => liveFoldState(page), { message: "restored live-fold group" })
+      .toMatchObject({ row: true, expanded: "true", body: "open" });
     await expect(body).toHaveAttribute("data-state", "open");
     expect(await body.evaluate((element) => getComputedStyle(element).animationName)).toBe("none");
   });

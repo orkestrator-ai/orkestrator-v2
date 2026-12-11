@@ -437,6 +437,7 @@ export class OrkestratorBackend {
   private readonly applicationLogging: InstalledApplicationLogging | null;
   private stopLogPolicyListener: (() => void) | null = null;
   private readonly environmentLifecycleDrainTimeoutMs: number;
+  private readonly webAnnotationsCloseTimeoutMs: number;
   private readonly workflowResults: WorkflowResultService;
   private readonly agentToolsPort: number | undefined;
   /** Reports startup phases (`backend-startup-progress.ts`); a no-op unless the caller passes one. */
@@ -621,6 +622,11 @@ export class OrkestratorBackend {
      */
     dockerFollowers?: Pick<BackendRuntimeOptions, "containerOom" | "containerLogs">;
     environmentLifecycleDrainTimeoutMs?: number;
+    /**
+     * Test seam: how long shutdown waits for web annotations to close. A test
+     * passes a delay no other timer uses, so it observes only this cap.
+     */
+    webAnnotationsCloseTimeoutMs?: number;
     /** Test seam: the activity jobs' monotonic clock and timers. */
     activityJobClock?: {
       now: () => number;
@@ -874,6 +880,8 @@ export class OrkestratorBackend {
       });
     this.environmentLifecycleDrainTimeoutMs =
       options.environmentLifecycleDrainTimeoutMs ?? ENVIRONMENT_LIFECYCLE_DRAIN_TIMEOUT_MS;
+    this.webAnnotationsCloseTimeoutMs =
+      options.webAnnotationsCloseTimeoutMs ?? WEB_ANNOTATIONS_CLOSE_TIMEOUT_MS;
     // Backend-owned file-change tracking (docs/architecture/change-tracking.md):
     // one service per backend, fed by the environment scan owner, native
     // dispatch and bridge evidence. Started in init(), closed in shutdown().
@@ -3871,7 +3879,7 @@ export class OrkestratorBackend {
       stopStepNow("credentials", () => this.credentials?.stop());
       yield* shutdownStep("host-reachability", () => reachabilitySettled);
       yield* shutdownStep("web-annotations", () => this.webAnnotations.close(), {
-        timeoutMs: WEB_ANNOTATIONS_CLOSE_TIMEOUT_MS,
+        timeoutMs: this.webAnnotationsCloseTimeoutMs,
         omitMessage: true,
       });
       yield* shutdownStep("transcript-artifact-runtime", () =>

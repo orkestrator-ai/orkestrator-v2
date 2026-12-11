@@ -253,8 +253,11 @@ async function withService(
   try {
     await run({ storage, service });
   } finally {
-    await service.shutdown();
-    await fs.rm(dataDir, { recursive: true, force: true });
+    try {
+      await service.shutdown();
+    } finally {
+      await removeStorage(storage, dataDir);
+    }
   }
 }
 
@@ -262,6 +265,17 @@ async function createStorage(dataDir: string): Promise<StorageService> {
   const storage = new StorageService(dataDir);
   await storage.init();
   return storage;
+}
+
+/**
+ * Close `storage`, then delete its directory. Deleting an open storage leaves
+ * its background WAL checkpoint worker running against the removed files; on a
+ * loaded host that worker then fails and warns `checkpoint.background-failed`
+ * during a later test, inside its `captureWarnings` (flaky-tests case 10241).
+ */
+async function removeStorage(storage: StorageService, dataDir: string): Promise<void> {
+  storage.close();
+  await fs.rm(dataDir, { recursive: true, force: true });
 }
 
 async function addEnvironment(
@@ -1105,7 +1119,7 @@ describe("NativeAgentService", () => {
     } finally {
       release();
       await service.shutdown();
-      await fs.rm(dataDir, { recursive: true, force: true });
+      await removeStorage(storage, dataDir);
     }
   });
 
@@ -1369,6 +1383,7 @@ describe("NativeAgentService", () => {
 
         expect(activityBatch).toHaveBeenCalledTimes(1);
         expect(warnings).toHaveLength(1);
+        expect(warnings[0]).toContain("activity.reconcile-failed");
         // A gap in the snapshot is a broken provider, never evidence that the
         // user's session is gone: deleting the mapping here would orphan a live
         // transcript.
@@ -2062,7 +2077,7 @@ describe("NativeAgentService", () => {
       expect(provider.createSession).toHaveBeenCalledTimes(2);
     } finally {
       await service.shutdown();
-      await fs.rm(dataDir, { recursive: true, force: true });
+      await removeStorage(storage, dataDir);
     }
   });
 
@@ -2166,7 +2181,7 @@ describe("NativeAgentService", () => {
     } finally {
       releaseStatus?.();
       await service.shutdown();
-      await fs.rm(dataDir, { recursive: true, force: true });
+      await removeStorage(storage, dataDir);
     }
   });
 
@@ -2438,7 +2453,7 @@ describe("NativeAgentService", () => {
         return await storage.getPromptQueue(queueKey);
       } finally {
         await service.shutdown();
-        await fs.rm(dataDir, { recursive: true, force: true });
+        await removeStorage(storage, dataDir);
       }
     };
 
@@ -2510,7 +2525,7 @@ describe("NativeAgentService", () => {
       ).rejects.toBeInstanceOf(NativeAgentProviderSessionMissingError);
     } finally {
       await service.shutdown();
-      await fs.rm(dataDir, { recursive: true, force: true });
+      await removeStorage(storage, dataDir);
     }
   });
 
@@ -2559,7 +2574,7 @@ describe("NativeAgentService", () => {
       );
     } finally {
       await service.shutdown();
-      await fs.rm(dataDir, { recursive: true, force: true });
+      await removeStorage(storage, dataDir);
     }
   });
 
@@ -2603,7 +2618,7 @@ describe("NativeAgentService", () => {
       expect(provider.createSession).not.toHaveBeenCalled();
     } finally {
       await service.shutdown();
-      await fs.rm(dataDir, { recursive: true, force: true });
+      await removeStorage(storage, dataDir);
     }
   });
 
@@ -2735,7 +2750,7 @@ describe("NativeAgentService", () => {
       expect(await send("side-1", "side-waiting")).not.toContain("Waiting on");
     } finally {
       await service.shutdown();
-      await fs.rm(dataDir, { recursive: true, force: true });
+      await removeStorage(storage, dataDir);
     }
   });
 
@@ -3191,7 +3206,7 @@ describe("NativeAgentService", () => {
       ).rejects.toThrow("no agent yet");
     } finally {
       await service.shutdown();
-      await fs.rm(dataDir, { recursive: true, force: true });
+      await removeStorage(storage, dataDir);
     }
   });
 
@@ -3241,7 +3256,7 @@ describe("NativeAgentService", () => {
       expect(createSession).not.toHaveBeenCalled();
     } finally {
       storage.listAllPromptQueues = originalList;
-      await fs.rm(dataDir, { recursive: true, force: true });
+      await removeStorage(storage, dataDir);
     }
   });
 });

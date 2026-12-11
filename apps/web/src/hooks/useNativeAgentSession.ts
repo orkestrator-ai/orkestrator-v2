@@ -40,6 +40,7 @@ import {
 } from "@orkestrator/protocol/native-agent";
 import { UnconfirmedComposerControlsError } from "@/lib/native-composer-controls";
 import { getNativeAgentLiveUpdate } from "@/lib/backend";
+import { focusedVisitTrace, type FocusedVisitRead } from "@/lib/focused-visit-trace";
 import { backendForScope } from "@/lib/backend/scope-backend";
 import type { PromptQueueEditFinish } from "@/lib/prompt-queue-edit";
 import { incompatibility } from "@orkestrator/protocol/contract/errors";
@@ -2049,6 +2050,8 @@ export function useNativeAgentSession<TMessage = unknown>({
       /** A shared background round: identical requests of sibling views join. */
       round?: NativeSessionReadRound;
       earlyTranscript?: Promise<NativeAgentTranscriptUpdate<TMessage> | null>;
+      tracedEstablishmentAt?: number;
+      tracedProjectionAt?: number;
     }) => {
       if (
         !enabled ||
@@ -2139,7 +2142,16 @@ export function useNativeAgentSession<TMessage = unknown>({
         let transcriptMissing = false;
         let stateMissing = false;
         let messagesAtRequest = projectionRef.current?.messages;
+        const trace = focusedVisitTrace(environmentId, tabId);
+        const traceProjection = (sessionId: string | undefined, read: FocusedVisitRead) => {
+          if (!trace || !sessionId || trace.projection?.sessionId === sessionId) return;
+          const acceptedAt = performance.now();
+          trace.projection = { sessionId, acceptedAt };
+          trace.record({ kind: "projection", acceptedAt, ...read });
+        };
+        let transcriptStartedAt: number | undefined;
         const requestTranscript = (forceSnapshot: boolean) => {
+          if (trace) transcriptStartedAt = performance.now();
           messagesAtRequest = projectionRef.current?.messages;
           const input = {
             ...identity,
@@ -2170,6 +2182,7 @@ export function useNativeAgentSession<TMessage = unknown>({
          */
         const liveTranscriptToken = progressiveTranscriptTokenRef.current;
         const liveStateToken = progressiveStateTokenRef.current;
+        let stateStartedAt = trace ? performance.now() : 0;
         const liveUpdate =
           background &&
           !readUnread &&
@@ -2194,11 +2207,18 @@ export function useNativeAgentSession<TMessage = unknown>({
           requestedWithToken: boolean,
         ): "applied" | "retry-snapshot" | "missing" | "failed" => {
           if (update.status === "snapshot") {
-            applyProgressiveTranscript(
+            const applied = applyProgressiveTranscript(
               update.value as NativeAgentTranscriptView<TMessage>,
               update.token,
               messagesAtRequest,
             );
+            if (transcriptStartedAt !== undefined) {
+              traceProjection(applied?.sessionId, {
+                command: "get_native_agent_transcript_update",
+                startedAt: transcriptStartedAt,
+                establishedAt: options?.tracedEstablishmentAt,
+              });
+            }
             if (
               readUnread &&
               update.value.freshness !== "cached" &&
@@ -2356,10 +2376,15 @@ export function useNativeAgentSession<TMessage = unknown>({
           ...(readUnread ? { freshSource: true } : {}),
           ...(readUnread || options?.manual === true ? { forceSnapshot: true } : {}),
         };
-        const requestState = () =>
-          send("session-state", stateInput, () =>
+        let stateCommand = "get_native_agent_live_update" as
+          "get_native_agent_live_update" | "get_native_agent_session_state_update";
+        const requestState = () => {
+          if (trace) stateStartedAt = performance.now();
+          stateCommand = "get_native_agent_session_state_update";
+          return send("session-state", stateInput, () =>
             backendForScope(scope).getNativeAgentSessionStateUpdate(stateInput),
           );
+        };
         const firstState = liveUpdate
           ? liveUpdate.then(({ state }) => (state.status === "pending" ? requestState() : state))
           : requestState();
@@ -2368,6 +2393,21 @@ export function useNativeAgentSession<TMessage = unknown>({
             if (!stillCurrent()) return;
             if (update.status === "snapshot") {
               const applied = applyProgressiveState(update.value, update.token);
+              if (trace && applied) {
+                const read = {
+                  command: stateCommand,
+                  startedAt: stateStartedAt,
+                  establishedAt: options?.tracedEstablishmentAt,
+                };
+                traceProjection(applied.sessionId, read);
+                if (applied.connection === "connected") {
+                  trace.record({
+                    kind: "state",
+                    ...read,
+                    projectionAt: options?.tracedProjectionAt,
+                  });
+                }
+              }
               if (readUnread && applied) unreadStateIdentity = update.value.identity;
             } else if (update.status === "unchanged") {
               progressiveStateTokenRef.current = update.token;
@@ -2560,6 +2600,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       markSessionStateAvailability,
       markTranscriptAvailability,
       resetSyncState,
+      tabId,
       setIsRefreshing,
       setRuntimeError,
       setSessionStateError,
@@ -2626,11 +2667,22 @@ export function useNativeAgentSession<TMessage = unknown>({
             )
             .catch(() => null)
         : undefined;
-    const cachedSessionRefresh = cachedSessionMatches ? refresh() : null;
+    const trace = focusedVisitTrace(environmentId, tabId);
+    const tracedProjection = trace?.projection;
+    const cachedSessionRefresh = cachedSessionMatches
+      ? refresh({
+          tracedProjectionAt:
+            tracedProjection?.sessionId === cached?.sessionId
+              ? tracedProjection?.acceptedAt
+              : undefined,
+        })
+      : null;
     let adoptedOriginalSession = false;
     // The backend's session for this tab: the one it maps, or a new one.
-    const ensureTabSession = () =>
-      backendForScope(scope).ensureNativeAgentSession({
+    let tracedEstablishmentAt: number | undefined;
+    const ensureTabSession = () => {
+      const startedAt = trace ? performance.now() : 0;
+      const ensured = backendForScope(scope).ensureNativeAgentSession({
         ...identity,
         title:
           platform === "cursor"
@@ -2648,9 +2700,17 @@ export function useNativeAgentSession<TMessage = unknown>({
         executionProfileId: initialExecutionProfileId,
         parameterValues: defaultParameterValues,
       });
+      if (!trace) return ensured;
+      return ensured.then((result) => {
+        tracedEstablishmentAt = performance.now();
+        trace.record({ kind: "ensure", startedAt, answeredAt: tracedEstablishmentAt });
+        return result;
+      });
+    };
     try {
       if (initialProviderSessionId) {
         try {
+          const startedAt = trace ? performance.now() : 0;
           const adopted = await backendForScope(scope).adoptNativeAgentSession({
             ...identity,
             providerSessionId: initialProviderSessionId,
@@ -2661,6 +2721,10 @@ export function useNativeAgentSession<TMessage = unknown>({
             ...(initialExecutionProfileId ? { executionProfileId: initialExecutionProfileId } : {}),
           });
           adoptedOriginalSession = adopted?.providerSessionId === initialProviderSessionId;
+          if (trace && adopted) {
+            tracedEstablishmentAt = performance.now();
+            trace.record({ kind: "adopt", startedAt, answeredAt: tracedEstablishmentAt });
+          }
         } catch (error) {
           if (requireExistingResumeSession) throw error;
           if (isProviderSessionCollisionError(error)) {
@@ -2719,6 +2783,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       }
       return await refresh({
         earlyTranscript: adoptedOriginalSession ? earlyTranscript : undefined,
+        tracedEstablishmentAt,
       });
     } catch (error) {
       // A failed adopt/ensure is a real, reportable failure: close the window
@@ -2748,6 +2813,7 @@ export function useNativeAgentSession<TMessage = unknown>({
     defaultFastMode,
     defaultParameterValues,
     defaultReasoningEffort,
+    environmentId,
     identity,
     initialAgentModel,
     initialConversationMode,
@@ -2767,6 +2833,7 @@ export function useNativeAgentSession<TMessage = unknown>({
     setIsRefreshing,
     setSessionStateRefreshing,
     setRuntimeError,
+    tabId,
   ]);
 
   // A new identity, or a session this hook is no longer allowed to read, has

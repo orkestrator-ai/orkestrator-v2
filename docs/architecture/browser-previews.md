@@ -123,12 +123,17 @@ the port, and route details say so.
 
 A full check is reused for the registry's 5-second verification window, but a
 `managed-process` target also keeps the listener pids it was verified against.
-Every new upstream connection inside the window repeats step 1 alone (coalesced
-per port and family, no `ps` walk) and compares them. Different pids, no
-listener, or a lookup that cannot answer send it through the full check, so a
-fast restart gets a new generation, and another environment's server on the
-freed port is refused, before the connection opens. Passing the lookup does not
-extend the window. Taking an idle socket from the upstream pool opens nothing
+Every new upstream connection inside the window repeats step 1 alone (no `ps`
+walk) and compares them. Different pids, no listener, or a lookup that cannot
+answer send it through the full check, so a fast restart gets a new generation,
+and another environment's server on the freed port is refused, before the
+connection opens. Passing the lookup does not extend the window. Lookups and
+full checks are coalesced per port and family only among callers in the
+synchronous turn that started them (`previews/fresh-coalescer.ts`): a
+connection that arrives while one is already running waits for it and shares
+the next, so it is never vouched for by a lookup that listed the server a
+restart has just replaced (flaky case 10165). A connection past the window
+likewise never joins a full check that began before it asked. Taking an idle socket from the upstream pool opens nothing
 and looks nothing up: it stays on the process it was opened to.
 `user-registered` and container targets are reused for the window with no
 lookup, as before.
@@ -934,9 +939,10 @@ the private `Host` instead. Inbound forwarding headers are always discarded.
   under detached exec workers, which are not managed roots, so they are
   `unattributed` (see **Local environments**). Inside the verification window only the listener's pid is
   rechecked, so a pid reused within those 5 seconds would pass, and a server
-  replaced between the lookup and the connect (milliseconds, or the length of a
-  lookup already in flight that the connection joined) is not caught until the
-  next connection. Each cold connection burst to a `managed-process` target
+  replaced between the lookup and the connect (milliseconds: the lookup always
+  begins after the connection asked) is not caught until the next connection.
+  A connection that arrives during a lookup waits for it and then for its own,
+  up to two lookups. Each cold connection burst to a `managed-process` target
   costs one `lsof` or `ss`, typically tens of milliseconds.
 - Only HTTP/1.1 and WebSockets are carried. HTTP/2-only features, HTTP/3,
   WebTransport, and UDP are not.

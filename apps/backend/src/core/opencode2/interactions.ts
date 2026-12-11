@@ -21,6 +21,13 @@
  * - **Confirmed from the source.** A reply is reported `applied` only once the
  *   request has left the server's pending list; a reply whose answer was
  *   lost is reconciled the same way rather than assumed.
+ * - **A declined permission is a stop.** Since 2.5.0 (anomalyco/opencode#68079)
+ *   OpenCode ends the run as a user stop when a permission is declined, instead
+ *   of failing the call and carrying on. A steer held behind the card is then
+ *   never delivered in that run, so an applied decline runs the provider's
+ *   stop rule for steers ({@link OpenCode2InteractionAdapter.onPermissionDeclined}):
+ *   the user's own steers are withdrawn, mail and queued steers stay for the
+ *   next run.
  */
 import {
   AGENT_INTERACTION_CONTRACT_VERSION,
@@ -128,6 +135,7 @@ export class OpenCode2InteractionAdapter implements AgentInteractionProviderCapa
   private readonly identities = new Map<string, Identity>();
   private readonly ruleDetails = new Map<string, PermissionRuleRequestDetail>();
   private readonly resolving = new Set<string>();
+  private declined?: (sessionId: string) => Promise<void>;
 
   constructor(
     private readonly client: OpenCode2Client,
@@ -137,6 +145,15 @@ export class OpenCode2InteractionAdapter implements AgentInteractionProviderCapa
 
   register(sessionId: string, registration?: ProviderSessionRegistration): void {
     this.tracker.register(sessionId, registration);
+  }
+
+  /**
+   * Run after a permission this adapter declined has left the pending list,
+   * which on 2.5 means its run was stopped. Best effort: a failure is the
+   * handler's to log, and never changes the resolution's outcome.
+   */
+  onPermissionDeclined(handler: (sessionId: string) => Promise<void>): void {
+    this.declined = handler;
   }
 
   permissionRuleDetail(sessionId: string, id: string): PermissionRuleRequestDetail | null {
@@ -221,8 +238,12 @@ export class OpenCode2InteractionAdapter implements AgentInteractionProviderCapa
       }
       const reconciled = await this.listPendingInteractions(sessionId).catch(() => null);
       if (!reconciled) return outcome("provider-unavailable", sessionId, id, snapshot.revision);
+      const applied = !reconciled.requests.some((item) => item.id === id);
+      if (applied && identity.kind === "permission" && resolution.action !== "answer") {
+        await this.declined?.(sessionId).catch(() => undefined);
+      }
       return outcome(
-        reconciled.requests.some((item) => item.id === id) ? "provider-unavailable" : "applied",
+        applied ? "applied" : "provider-unavailable",
         sessionId,
         id,
         reconciled.revision,

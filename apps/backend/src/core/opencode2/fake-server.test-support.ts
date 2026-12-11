@@ -1192,6 +1192,14 @@ export class FakeOpenCode2Server {
         id: permissionReply[1]!,
         decision: String(body!.decision),
       });
+      // 2.5.0 (anomalyco/opencode#68079): declining ends the run as a user
+      // stop, and a steer held behind the card stays in the inbox, as a stop
+      // leaves it.
+      if (body!.decision === "reject" && session.running) {
+        const held = this.takeHeldSteers(session);
+        this.finishRun(session.id, "interrupted");
+        session.inbox.push(...held);
+      }
       return new Response(null, { status: 204 });
     }
     const form = /^form\/([^/]+)$/.exec(rest);

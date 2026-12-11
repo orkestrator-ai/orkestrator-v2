@@ -144,7 +144,7 @@ function resolution(
 }
 
 describe("a steer sent while a card is parked (to-do 7905 (retired) task 3)", () => {
-  for (const decision of ["allowed", "denied"] as const) {
+  for (const decision of ["allowed"] as const) {
     test(`waits behind a permission card and joins the same run once it is ${decision}`, async () => {
       server = new FakeOpenCode2Server();
       const p = provider(server);
@@ -197,6 +197,67 @@ describe("a steer sent while a card is parked (to-do 7905 (retired) task 3)", ()
       expect(await p.settleTurn(id, "card-steer")).toBe(true);
     });
   }
+
+  // 2.5.0 (anomalyco/opencode#68079): declining a permission ends the run as a
+  // user stop, so the held steer follows the stop rule (to-do 8100 (retired)).
+  test("a declined permission stops the run and withdraws the user's held steer", async () => {
+    server = new FakeOpenCode2Server();
+    const p = provider(server);
+    const id = await p.createSession("build", "card-decline");
+    await p.send(id, "run a command", { requestId: "decline-turn" });
+    parkOnCard(server, id);
+    const [card] = (await p.interactions.listPendingInteractions(id)).requests;
+    expect(await steer(p, id, "held", "decline-steer", "user")).toMatchObject({
+      outcome: "applied",
+    });
+    expect(
+      (await p.interactions.resolveInteraction(id, card!.id, resolution(id, card!.id, "deny")))
+        .result,
+    ).toBe("applied");
+    expect(server.sessions.get(id)!.replies).toEqual([
+      { kind: "permission", id: "per_1", decision: "reject" },
+    ]);
+    expect(await p.activity(id)).toBe("idle");
+    expect(server.sessions.get(id)!.inbox).toEqual([]);
+    expect(server.withdrawals).toHaveLength(1);
+    expect(await p.steerStatus(id, "decline-steer")).toBe("absent");
+
+    await p.send(id, "the next prompt", { requestId: "after-decline" });
+    server.finishRun(id);
+    expect(timeline(server, id)).toEqual([
+      "user:run a command",
+      "idle:interrupted",
+      "user:the next prompt",
+      "idle:succeeded",
+    ]);
+  });
+
+  test("a declined permission keeps a mail steer, which the next run delivers first", async () => {
+    server = new FakeOpenCode2Server();
+    const p = provider(server);
+    const id = await p.createSession("build", "card-decline-mail");
+    await p.send(id, "run a command", { requestId: "decline-turn" });
+    parkOnCard(server, id);
+    const [card] = (await p.interactions.listPendingInteractions(id)).requests;
+    expect(await steer(p, id, "mail", "decline-mail")).toMatchObject({ outcome: "applied" });
+    expect(
+      (await p.interactions.resolveInteraction(id, card!.id, resolution(id, card!.id, "deny")))
+        .result,
+    ).toBe("applied");
+    expect(server.sessions.get(id)!.inbox).toHaveLength(1);
+    expect(server.withdrawals).toEqual([]);
+    expect(await p.steerStatus(id, "decline-mail")).toBe("dispatched");
+
+    await p.send(id, "the next prompt", { requestId: "after-decline" });
+    server.finishRun(id);
+    expect(timeline(server, id)).toEqual([
+      "user:run a command",
+      "idle:interrupted",
+      "user:mail",
+      "user:the next prompt",
+      "idle:succeeded",
+    ]);
+  });
 
   function parkOnCard(fake: FakeOpenCode2Server, id: string) {
     fake.sessions.get(id)!.permissions.push({

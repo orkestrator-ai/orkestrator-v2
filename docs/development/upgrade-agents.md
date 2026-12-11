@@ -9,7 +9,7 @@ used by Orkestrator. These integrations do not share one upgrade mechanism:
 | --- | --- | --- | --- |
 | Claude | `@anthropic-ai/claude-agent-sdk` drives native sessions; `@anthropic-ai/sdk` supplies message content types | The Agent SDK is pointed at Orkestrator's separately managed `claude` executable | Agent SDK `0.3.335`, Anthropic SDK `1.16.0`, CLI `2.1.335` (npm `latest`, not `stable`; verified 2026-12-03) |
 | Codex | No runtime `@openai/codex-sdk` dependency. The bridge speaks JSON-RPC to `codex app-server` using generated types | The pinned `codex` executable is the app-server and is also used by isolated `codex exec` helpers | CLI and generated protocol `0.173.0` (latest stable, verified 2026-12-03) |
-| OpenCode | No SDK: the backend's own 2.x client (`apps/backend/src/core/opencode2/`) | The pinned `opencode2` executable (OpenCode 2.x) runs `opencode serve` | CLI `2.4.4` (`opencode2`, npm `@opencode/cli` `latest`; verified 2026-12-03; OpenCode 1.x is retired) |
+| OpenCode | No SDK: the backend's own 2.x client (`apps/backend/src/core/opencode2/`) | The pinned `opencode2` executable (OpenCode 2.x) runs `opencode serve` | CLI `2.5.1` (`opencode2`, npm `@opencode/cli` `latest`; verified 2026-12-11; OpenCode 1.x is retired) |
 | Cursor | `cursor-bridge` drives `@cursor/sdk` in process | No CLI; Cursor is SDK-only | SDK `1.5.3` (npm `latest`, verified 2026-12-03) |
 | Grok | The ACP bridge spawns the CLI and speaks ACP over its stdio; `@agentclientprotocol/sdk` supplies the protocol types | The pinned `grok` executable runs `grok … agent stdio` | CLI `1.0.100` (`cli/stable` channel; verified 2026-12-03), ACP SDK `2.12.1` |
 | Antigravity | The same ACP bridge spawns the CLI and speaks standard ACP; `@agentclientprotocol/sdk` supplies the protocol types | The pinned `antigravity` executable (alias `agy`) | CLI `1.5.23` (latest GitHub release; verified 2026-12-03), ACP SDK `2.12.1` |
@@ -2212,7 +2212,7 @@ To bump it:
    call `installPinnedToolchains({ dataDir: <temp>, tools: ["opencode2"] })`
    from `packages/toolchain/src/install.ts` with `HOME` and `XDG_*` pointed
    into the same temporary directory. It downloads, verifies, probes
-   `--version` (2.4.4 prints `opencode v2.4.4`) and activates. 2.x's
+   `--version` (2.5.1 prints `opencode v2.5.1`) and activates. 2.x's
    `--version` creates its XDG directories and a log file but no database.
 7. Run `bun test ./tests/unit/version-drift.test.ts ./tests/unit/download-agent.test.ts --parallel=2`.
 8. Run the 2.x live set against the new binary. Every test starts its own
@@ -2244,8 +2244,8 @@ To bump it:
    replaced are listed in
    [agent-engines.md](../architecture/agent-engines.md#maintaining-the-opencode-integration). If
    `opencode2-silence.live.test.ts` fails, the server's `: heartbeat` interval
-   (15 s at 2.2.6, measured again at 2.3.0: still 15 s; the 2.3.1 and 2.4.4
-   live sets passed it unchanged) has changed: measure
+   (15 s at 2.2.6, measured again at 2.3.0: still 15 s; the 2.3.1, 2.4.4 and
+   2.5.1 live sets passed it unchanged) has changed: measure
    it again and set `OPENCODE2_EVENT_STREAM_SILENCE_MS`
    (`opencode2/stream-silence.ts`) to about three missed heartbeats plus 5 s.
 9. Re-read what the new release changed against what the provider assumes:
@@ -2397,6 +2397,57 @@ Other 2.4.x changes:
   2.4.4.
 
 The `real-stack` and `container` halves were not re-run for 2.4.4.
+
+At 2.5.1 (checked 2026-12-11, Linux x64, all without a login): the live set
+passed (58 tests in 21 files) after one change the release forced.
+
+- **Flags.** 2.4.5 to 2.5.1 removed `mcp_resilience` (dropped MCP servers now
+  always reconnect on the next call) and `google_ai_plan` (Google AI Ultra
+  sign-in is now on in releases), so both left `OPENCODE2_FLAGS`. 2.5.1
+  ignores a flag name it does not know: a server started with
+  `-mcp_resilience,-google_ai_plan,-not_a_flag` came up and answered
+  `/api/info`, so leaving them would not have broken a launch, only looked
+  like a setting. The new flags `model_promotions`, `codemode_repl`,
+  `litellm`, `identities`, `rich_media`, `mcp_apps` and the opt-in-only
+  `env_secrets` are all named off; only `todo` is on. `model_speeds` is still
+  in the registry (now opt-in only) and stays named off.
+- **A declined permission is a stop.** 2.5.0 ends the run as a user stop when
+  a permission is declined (anomalyco/opencode#68079); 2.4.x failed the call
+  and carried on. The run settles `interrupted`, and a steer held behind the
+  card stays in OpenCode's inbox, undelivered, until the next prompt. The
+  provider now applies its stop rule (to-do 8100 (retired)) after an applied
+  decline: the user's own steers are withdrawn and read `absent`, mail and
+  queued steers stay and the next run delivers them first
+  (`opencode2/interactions.ts`, `opencode2-steer-cards.live.test.ts`,
+  `concurrency.test.ts`). A duplicate permission reply now answers 409
+  (#68073); the adapter already treats any 4xx other than 404 as a definitive
+  refusal and reconciles from the pending list.
+- **Google AI Ultra.** The `google-ai-plan` integration (`google-ai-plan.ts`
+  at the tag) stores its DPoP key pair and nonce under the credential's
+  `metadata`. The container hand-off never carries them:
+  `legacyLoginFromOpenCode2` keeps only an OAuth login's account fields, and
+  `restrictProviderAuthEntries` strips `dpopKey`/`dpopNonce` and the refresh
+  token anyway (see
+  [Re-check OAuth refresh-token rotation](#re-check-oauth-refresh-token-rotation)).
+  A container's copy is filed under method id `oauth`, which has no refresh
+  implementation for that integration, so the container uses the access token
+  until it expires and never tries a refresh.
+- **Read-only boundary.** The new tools are `cancel` (behind
+  `full_codemode`, off), `env_secret` (behind `env_secrets`, off) and
+  `classify`, a codemode-only model call that changes nothing; no rule
+  changed.
+- **OpenAPI.** No route was removed. Added: the experimental `secret`
+  routes, `machine/file/*`, `session/{sessionID}/context/{raw,usage}`,
+  `automation/{automationID}/run` and `mcp/{server}/app/{call,resource}`.
+- **Package layout.** Unchanged (`OPENCODE2_PACKAGE_LAYOUT_VERSION` is now
+  2.5.1): `sdk-factory.ts` is identical and keeps the `@ai-v6` mapping;
+  `npm.ts` only adds `installs()`.
+- **Preserved state.** `database/path.ts` is identical at the two tags and the
+  binary still resolves `OPENCODE_DB` as a full path; 2.5.x's new migrations
+  are in the same database and `snapshot/` is unchanged.
+  `PROVIDER_STATE_TRACED_VERSIONS.opencode` is 2.5.1.
+
+The `real-stack` and `container` halves were not re-run for 2.5.1.
 
 ### Signed-in checks at the 2026-11-28 pins (OpenCode)
 

@@ -12,7 +12,7 @@ export const PINNED_TOOLCHAIN_VERSIONS = {
   claude: "2.1.335",
   codex: "0.173.0",
   grok: "1.0.100",
-  opencode2: "2.4.4",
+  opencode2: "2.5.1",
   pi: "1.9.1",
   antigravity: "1.5.23",
 } as const;
@@ -447,48 +447,48 @@ export const PINNED_TOOLCHAIN_ARTIFACTS: readonly ToolchainArtifact[] = [
     "darwin",
     "arm64",
     {
-      size: 115_524_048,
-      sha256: "a54e3fd88862c08712e880e474c83f0c0a3ff0c36209c51e8c438cf8a6062f79",
+      size: 118_247_088,
+      sha256: "fec6baef922b37ce0e6f9b8bc01fa15a745091ac4ca780d2edde19173070ea47",
     },
     {
-      size: 231_611_392,
-      sha256: "851e507346b7c90b3ec50b3b7034bef03f70980f3f52dc38db3a9561856013c5",
+      size: 237_783_808,
+      sha256: "4f257ba99f62159f66a449b3142b094789a65b24cdfc6954aecb4d707dd3bd05",
     },
   ),
   openCode2Artifact(
     "darwin",
     "x64",
     {
-      size: 115_637_613,
-      sha256: "7ae410ecb61743ef15e56ef2f5788d5a681eca784ad60975eabb1fd3461759e8",
+      size: 118_510_321,
+      sha256: "923c53f35fdad4338743ebe688d6d32e6e1483d41d6f92c7d2d35916446fc86d",
     },
     {
-      size: 234_326_240,
-      sha256: "783a1c1cb6460db518dd6c3bd2202616478b6516de13a3fa16d3dad2e11fdab2",
+      size: 240_914_528,
+      sha256: "2597d42cb7b5397ffa2616a1ddc169574b187d5bdc4aa8319d8f257ff3afb4d8",
     },
   ),
   openCode2Artifact(
     "linux",
     "arm64",
     {
-      size: 128_630_228,
-      sha256: "442f7da51e81ce8e56a3006452e5a1dd6d9cfdf0057e094023bbc0c978c04d45",
+      size: 131_421_417,
+      sha256: "c9d41425539eb25d55270ef97ab8ea24275f533d34d2eb08ce7101fb41207b14",
     },
     {
-      size: 261_082_104,
-      sha256: "e723c791a60d354708fffa446f2201548f0841fb62687dc30662bfdda44e761a",
+      size: 267_832_312,
+      sha256: "4b96d3cd2390ee0479eb9214510a3885b144f7d61f25cbfe913afa12bb58efd3",
     },
   ),
   openCode2Artifact(
     "linux",
     "x64",
     {
-      size: 130_485_529,
-      sha256: "199f7fedf5d86784d2143a1d2315a38dd1f1f98431acac2caf96e01391fed251",
+      size: 133_651_831,
+      sha256: "1619d2272a1431b2fe3404a630d916b358979af24de908b1edf01048f849e308",
     },
     {
-      size: 266_795_184,
-      sha256: "fcd03c183ab007679b84b4d0ade27cc8d71c009db5a1f5f306c87b2380c0bb40",
+      size: 274_344_112,
+      sha256: "68a16c6e3c1ee6d1872bfdc8d5f42aeedfed863cfff3fc4a69e895678d9e025b",
     },
   ),
   {

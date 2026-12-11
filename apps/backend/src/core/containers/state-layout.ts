@@ -39,7 +39,7 @@ export interface ProviderStateEntry {
 export const PROVIDER_STATE_TRACED_VERSIONS: Record<AgentPlatform, string> = {
   claude: "2.1.335",
   codex: "0.173.0",
-  opencode: "2.4.4",
+  opencode: "2.5.1",
   pi: "1.9.1",
   cursor: "1.5.3",
   grok: "1.0.100",

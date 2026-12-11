@@ -25,7 +25,8 @@
  *   then delivers it as a new turn. A steer that loses the race after the
  *   check is still delivered once: 2.x starts a new run with it. A stop
  *   withdraws the user's steers still in the inbox (to-do 8100 (retired)), so they
- *   never open the next turn.
+ *   never open the next turn. Since 2.5.0 declining a permission stops the
+ *   run too, so a decline withdraws them the same way (`interactions.ts`).
  * - **Close never deletes.** It interrupts, withdraws the user's pending
  *   steers, rejects parked permissions and forms, and forgets the session;
  *   the conversation stays in OpenCode.
@@ -133,6 +134,8 @@ const MAX_REFUSED_REQUESTS = 512;
 const JOB_GAP_RECONCILE_MS = 2_000;
 /** How long an activity read may be served from cache when no event arrived. */
 const ACTIVITY_CACHE_MS = 2_000;
+/** Reading the inbox and withdrawing its user steers after a declined permission. */
+const OPENCODE2_DECLINE_WITHDRAW_TIMEOUT_MS = 10_000;
 /**
  * Bounds on the kept state views (efficiency 2005, T-2): sessions, encoded
  * bytes per view, and the age past which a view is read again even with no
@@ -245,6 +248,14 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
         : {}),
     });
     this.interactions = this.reads.interactions;
+    // 2.5.0 ends a run whose permission is declined as a user stop, so the
+    // user's steers held behind that card follow the stop rule (to-do 8100 (retired)).
+    this.interactions.onPermissionDeclined((sessionId) =>
+      this.withdrawUserSteers(
+        sessionId,
+        AbortSignal.timeout(OPENCODE2_DECLINE_WITHDRAW_TIMEOUT_MS),
+      ),
+    );
     const mcp = new OpenCode2McpServers(client, dependencies.mcp);
     const coordinator = dependencies.coordinator
       ? new OpenCode2CoordinatorSessions(client, mcp, dependencies.coordinator)

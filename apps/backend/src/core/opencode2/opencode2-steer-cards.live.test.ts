@@ -161,7 +161,7 @@ async function steerWhileParked(
   return { id, card };
 }
 
-for (const decision of ["allowed", "denied"] as const) {
+for (const decision of ["allowed"] as const) {
   liveTest(
     `a steer sent while a shell permission is parked is delivered in the same run once the card is ${decision}`,
     async () => {
@@ -237,6 +237,71 @@ liveTest(
       "idle:succeeded",
     ]);
     expect(steerCalls(steer)).toBe(1);
+  },
+  90_000,
+);
+
+// 2.5.0 (anomalyco/opencode#68079): declining a permission ends the run as a
+// user stop instead of failing the call and carrying on, so a steer held
+// behind the card follows the stop rule (to-do 8100 (retired)).
+liveTest(
+  "declining a permission stops the run and withdraws the user's held steer",
+  async () => {
+    const p = provider!;
+    const steer = "STEER_BEHIND_PERMISSION_DENIED";
+    const { id, card } = await steerWhileParked(
+      "RUN_BASH:echo parked-denied",
+      "permission",
+      steer,
+      "steer-permission-denied",
+      "user",
+    );
+    expect(
+      (await p.interactions.resolveInteraction(id, card.id, resolution(card, "deny"))).result,
+    ).toBe("applied");
+    await idle(id);
+    expect(await timeline(id)).toEqual([
+      "user:RUN_BASH:echo parked-denied",
+      "tool:shell:error",
+      "idle:interrupted",
+    ]);
+    expect(await client().listInbox(id)).toEqual([]);
+    expect(await p.steerStatus(id, "steer-permission-denied")).toBe("absent");
+    expect(steerCalls(steer)).toBe(0);
+  },
+  90_000,
+);
+
+liveTest(
+  "declining a permission keeps a mail steer, and the next run delivers it first",
+  async () => {
+    const p = provider!;
+    const steer = "MAIL_BEHIND_DENIED_PERMISSION";
+    const { id, card } = await steerWhileParked(
+      "RUN_BASH:echo parked-denied-mail",
+      "permission",
+      steer,
+      "steer-permission-denied-mail",
+    );
+    expect(
+      (await p.interactions.resolveInteraction(id, card.id, resolution(card, "deny"))).result,
+    ).toBe("applied");
+    await idle(id);
+    expect((await client().listInbox(id)).map((item) => item.payload?.text)).toEqual([steer]);
+    expect(steerCalls(steer)).toBe(0);
+
+    await p.send(id, "the next prompt", { requestId: "after-deny-mail" });
+    await idle(id);
+    expect(await timeline(id)).toEqual([
+      "user:RUN_BASH:echo parked-denied-mail",
+      "tool:shell:error",
+      "idle:interrupted",
+      `user:${steer}`,
+      `text:ack:${steer}`,
+      "user:the next prompt",
+      "text:ack:the next prompt",
+      "idle:succeeded",
+    ]);
   },
   90_000,
 );

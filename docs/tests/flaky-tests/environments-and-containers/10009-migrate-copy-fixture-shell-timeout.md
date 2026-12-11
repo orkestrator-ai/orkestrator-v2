@@ -43,3 +43,78 @@ Nothing was changed. Raising the 5 s fixture limit without a reproduction
 would only hide the stall. Needed: on a recurrence, time a few spawns of
 `/usr/bin/true` as [5561](5561-portable-input-stamps-spawn-latency-deadline.md)
 describes, and check for a `bash` child left `Z <defunct>`.
+
+## Reproduction — 2026-12-11 (stays open)
+
+Base `69d101351` (`main`), branch `20261211-020421-f02f2348e475`; beelink2,
+Linux x86_64, 16 cores, Bun 1.4.4, GNU bash 5.3.20, git 2.56.0. Host load
+average was about 12 before the runs.
+
+**Reproduced by CPU starvation alone.** `scripts/test-under-contention.ts`
+pins the command and its burners to one core:
+
+- `bun scripts/test-under-contention.ts --burners 150 -- bun test tests/unit/migrate-copy.test.ts -t 'completion times out' --rerun-each=3`:
+  6 pass (246 s elapsed).
+- The same filter, with `--burners 250 --rerun-each=3`, run on two temporary,
+  untracked copies of the owner that timed the `spawnSync` call:
+  12 runs, 8 pass, 4 fail. The unchanged copy failed once with
+  `spawnSync bash ETIMEDOUT` (`a missing root completion …`, 5940.02 ms),
+  the original symptom. Its six `spawnSync` calls took 4.7–5.9 s. The
+  other three failures reached Bun's own five-second test deadline first: Bun
+  killed the still-running child (`killed 1 dangling process`) and the test
+  read `status` `null` (5066–5636 ms).
+
+**Where the time goes.** A standalone harness ran the fixture's exact
+`bash -c` wrapper through `spawnSync` (timeout raised to 60 s, measurement
+only) and stamped `$EPOCHREALTIME` at shell start, at the helper's
+`seq 1 600` and at the end:
+
+| Burners | Runs | Total | Spawn to shell start | Shell start to poll loop | Poll loop (600 polls) | Exit to return |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | 6 | 13–16 ms | 1–2 ms | 5–6 ms | 7 ms | 0 ms |
+| 60 | 6 | 1.33–1.84 s | 125–264 ms | 639–767 ms | 527–765 ms | 16–37 ms |
+| 250 | 5 | 3.72–8.00 s | 482–1811 ms | 1.24–3.24 s | 1.94–2.74 s | 58–202 ms |
+
+Three of the five runs at 250 burners passed 5 s. Every phase stretched by about
+the same factor: there was no single stall and no wait on a child, and the
+helper exited with status 3 every time. The stub's 600 polls run in the
+shell and are about half the fixture's CPU time. That is why the
+2026-12-08 sweep's slow-spawn `PATH` wrappers did not reproduce it: they
+delayed only the process starts. On the 2026-11-20 macOS failure the test
+also spent about 0.8 s before its `spawnSync` began (fixture workspace and one
+`tar`), which fits the same slowdown.
+
+**Cheaper stub tried and discarded.** Recording each poll in a shell array
+and writing the log once, instead of appending a line per poll, kept every
+assertion. It cut the idle fixture from a 14.0 ms median to 12.0 ms (30 runs
+each, interleaved; a no-op `sleep` stub gives 10.7 ms). Under 60 burners the
+two versions timed alike (10 runs each: mean 1568 ms unchanged, 1554 ms
+changed). Under 250 burners the changed copy failed 3 of 6 runs. It was
+reverted.
+
+**Cause.** The test gives a fixed five-second wall-clock deadline (its own
+`spawnSync` `timeout` and Bun's default test timeout) to a fixture whose
+work is entirely CPU and process starts: about 14 ms idle on Linux, longer on
+macOS. Under aggregate load that work stretches 100 to 500 times. No product
+race was found: the helper returned `extract-failed` with 600 polls in every
+run that finished.
+
+Nothing in the test or the helper was changed. The ticket that ran this
+attempt ruled out a longer timeout, a retry and a skip. What would resolve
+it, for a later decision:
+
+- Put the file on the shared shell-fixture budget
+  (`setDefaultTimeout(SHELL_FIXTURE_TEST_TIMEOUT_MS)` from
+  `tests/unit/firewall-test-support.ts`) and remove the `spawnSync` `timeout`,
+  as [0192](0192-firewall-bootstrap-shell-timeout.md) and
+  [0983](0983-firewall-root-entrypoint-shell-timeout.md) did for the same
+  kind of fixture. This is the recommended option. Pro: it matches the measured cause, and the work has
+  nothing to await. Con: it is a longer timeout, so it needs an explicit
+  decision.
+- Cut the helper's own cost, for example a `for ((…))` loop instead of
+  `$(seq 1 600)`, or building the tar arguments without a subshell. Pro: no
+  budget change. Con: it saves one or two process starts of about sixteen and
+  changes a script shipped in the image, so it only shrinks the margin.
+- Keep the deadline and wait for a recurrence. Pro: no change. Con: the
+  failure reproduces by starvation, so another recurrence would add no
+  information.

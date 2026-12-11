@@ -42,20 +42,23 @@ import {
   CHAT_OPEN_MARKER,
   fillCommand,
   followInactivePath,
+  formatFocusedFirstVisits,
   formatWaterfalls,
   LAST_LATE_LINE,
   performSwitchRun,
   readHeap,
+  summarizeFocusedFirstVisits,
   summarizeSwitches,
-  SWITCH_ENVIRONMENT_KEYS,
   SWITCH_PARTS,
-  SWITCH_SEQUENCE,
+  switchEnvironmentKeys,
   switchEnvironmentName,
+  switchFocusedPane,
   switchIds,
   switchLayout,
+  switchSequence,
   waitForSwitchEnvironment,
   type InactivePathResult,
-  type SwitchEnvironmentKey,
+  type SwitchEnvironments as SwitchEnvironmentsOf,
   type SwitchHeapReading,
   type SwitchMeasurement,
 } from "./environment-switch-timing";
@@ -79,6 +82,10 @@ const SELF_TEST = process.env.ORKESTRATOR_INTERACTION_TIMING_SELF_TEST === "1";
 const SLOW_LINK = process.env.ORKESTRATOR_INTERACTION_TIMING_SLOW_LINK === "1";
 /** The environment-switch measurement (ui-performance 3001) instead of the list. */
 const ENVIRONMENT_SWITCH = process.env.ORKESTRATOR_INTERACTION_TIMING_ENVIRONMENT_SWITCH === "1";
+/** `--focused-tabs`: add the agent-focused and file-focused first visits (to-do 8373 task 1). */
+const FOCUSED_TABS = process.env.ORKESTRATOR_INTERACTION_TIMING_FOCUSED_TABS === "1";
+const SWITCH_KEYS = switchEnvironmentKeys(FOCUSED_TABS);
+const SWITCH_STEPS = switchSequence(FOCUSED_TABS);
 const FRAMES_DIR = process.env.ORKESTRATOR_INTERACTION_TIMING_FRAMES ?? null;
 const RUNS = Number(process.env.ORKESTRATOR_INTERACTION_TIMING_RUNS ?? "1");
 const REPORT = process.env.ORKESTRATOR_INTERACTION_TIMING_REPORT;
@@ -960,7 +967,7 @@ test("interaction timing", async ({ browser }) => {
 // ---------------------------------------------------------------------------
 // The environment-switch mode (ui-performance 3001; environment-switch-timing.ts)
 
-type SwitchEnvironments = Record<SwitchEnvironmentKey, Environment>;
+type SwitchEnvironments = SwitchEnvironmentsOf<Environment>;
 
 async function prepareSwitchEnvironments(
   invoke: Invoke,
@@ -968,7 +975,7 @@ async function prepareSwitchEnvironments(
 ): Promise<{ environments: SwitchEnvironments; firstTerminalOfA: string }> {
   const environments = {} as SwitchEnvironments;
   let firstTerminalOfA = "";
-  for (const key of SWITCH_ENVIRONMENT_KEYS) {
+  for (const key of SWITCH_KEYS) {
     const environment = await ensureEnvironment(invoke, project, switchEnvironmentName(key));
     environments[key] = environment;
     const ids = switchIds(key);
@@ -976,7 +983,7 @@ async function prepareSwitchEnvironments(
       invoke,
       environment.id,
       switchLayout(environment.id, key, key === "a" ? "second" : "first"),
-      ids.terminalsPane,
+      switchFocusedPane(key),
     );
     const first = await seedTerminal(
       invoke,
@@ -1016,7 +1023,7 @@ test("environment switch timing", async ({ browser }) => {
     );
     if (!project) throw new Error("the profile has no seeded fixture project");
 
-    progress("preparing the loopback model and three environments");
+    progress(`preparing the loopback model and ${SWITCH_KEYS.length} environments`);
     model = await startFakeAnthropicModel(0);
     await configureFakeModel(status, invoke, model);
     const { environments, firstTerminalOfA } = await prepareSwitchEnvironments(invoke, project);
@@ -1037,12 +1044,12 @@ test("environment switch timing", async ({ browser }) => {
       });
       expect(productionEntry, "production entry is bundled without the DEV harness").toBe(true);
     }
-    for (const key of SWITCH_ENVIRONMENT_KEYS) {
+    for (const key of SWITCH_KEYS) {
       const ids = switchIds(key);
       await sidebarEnvironment(controlPage, switchEnvironmentName(key)).click();
       await waitForSwitchEnvironment(
         controlPage,
-        environments[key].id,
+        environments[key]!.id,
         key,
         key === "a" ? ids.secondAgent : ids.firstAgent,
       );
@@ -1059,9 +1066,9 @@ test("environment switch timing", async ({ browser }) => {
 
     for (let run = 1; run <= RUNS; run += 1) {
       progress(`environment switch: run ${run} of ${RUNS}`);
-      for (const key of SWITCH_ENVIRONMENT_KEYS) {
-        const { id } = environments[key];
-        await seedLayout(invoke, id, switchLayout(id, key), switchIds(key).terminalsPane);
+      for (const key of SWITCH_KEYS) {
+        const { id } = environments[key]!;
+        await seedLayout(invoke, id, switchLayout(id, key), switchFocusedPane(key));
       }
       const { context, page } = await newRunPage(browser, gatewayUrl, project);
       contexts.push(context);
@@ -1139,7 +1146,7 @@ test("environment switch timing", async ({ browser }) => {
     await model?.stop().catch(() => undefined);
     const rows = reduceTimings(samples);
     const summary = summarizeSwitches(measurements);
-    const heapByVisited = [1, 2, 3].map((visited) => {
+    const heapByVisited = SWITCH_KEYS.map((_, index) => index + 1).map((visited) => {
       const readings = heap.filter((entry) => entry.visited === visited);
       const values = readings.map((entry) => entry.usedHeapMiB);
       const nodes = readings
@@ -1171,6 +1178,8 @@ test("environment switch timing", async ({ browser }) => {
           `${row.visited} | ${row.medianUsedHeapMiB ?? "-"} | ${row.medianDomNodes ?? "-"} | ${row.medianMainDocumentDomNodes ?? "-"}`,
       ),
       "",
+      ...formatFocusedFirstVisits(measurements),
+      "",
       ...formatWaterfalls(measurements),
       "",
       `Inactive path: ${inactivePath ? JSON.stringify(inactivePath) : "not completed"}`,
@@ -1191,12 +1200,20 @@ test("environment switch timing", async ({ browser }) => {
         flags: PROFILE_FLAGS ? (JSON.parse(PROFILE_FLAGS) as string[]) : null,
       },
       runs: RUNS,
+      focusedTabs: FOCUSED_TABS,
       slowLink: SLOW_LINK ? { ...SLOW_LINK_PROFILE, appliedAfter: "first page load" } : null,
       method:
         "Per switch: input event timeStamp to the frame that rendered the sidebar highlight, tab bar, terminal, agent, or file; last paint is the latest. Requests are tracked from the click until 1.5 s of quiet. Heap is Runtime.getHeapUsage after HeapProfiler.collectGarbage. A separate first activation of the second chat tab in the loaded first environment times the editable composer and first seeded transcript row.",
       rows,
       samples,
-      environmentSwitch: { summary, measurements, heap, heapByVisited, inactivePath },
+      environmentSwitch: {
+        summary,
+        focusedFirstVisits: summarizeFocusedFirstVisits(measurements),
+        measurements,
+        heap,
+        heapByVisited,
+        inactivePath,
+      },
       errors,
       table,
     };
@@ -1220,7 +1237,9 @@ test("environment switch timing", async ({ browser }) => {
     agentCompleteAfterReload: true,
   });
   const firstVisits = measurements.filter(({ to }) => to !== "a");
-  expect(firstVisits, "both first visits were sampled in each run").toHaveLength(RUNS * 2);
+  expect(firstVisits, "every first visit was sampled in each run").toHaveLength(
+    RUNS * SWITCH_STEPS.filter(({ to }) => to !== "a").length,
+  );
   for (const visit of firstVisits) {
     expect(visit.lastPaintMs, `run ${visit.run}, ${visit.to}: all parts paint`).not.toBeNull();
     expect(
@@ -1228,7 +1247,7 @@ test("environment switch timing", async ({ browser }) => {
       `run ${visit.run}, ${visit.to}: terminal fill lines appear once each, in order, to the last`,
     ).toBe(true);
   }
-  for (const kind of new Set(SWITCH_SEQUENCE.map((step) => step.name))) {
+  for (const kind of new Set(SWITCH_STEPS.map((step) => step.name))) {
     const complete = measurements.filter(
       (entry) => entry.switch === kind && entry.lastPaintMs !== null,
     );

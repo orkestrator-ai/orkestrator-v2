@@ -3,8 +3,15 @@ import type { CDPSession, Page } from "@playwright/test";
 import {
   describeWaterfall,
   fillTailConsistent,
+  formatFocusedFirstVisits,
+  presentSwitchKeys,
   recordRequests,
+  summarizeFocusedFirstVisits,
+  switchFocusedPane,
+  switchFocusedTab,
+  switchSequence,
   waterfallSince,
+  type SwitchMeasurement,
 } from "./environment-switch-timing";
 import { describe, expect, test } from "bun:test";
 import { buildWaterfall, chainTo, requestSubject, sessionIdsIn } from "./request-waterfall";
@@ -78,6 +85,9 @@ describe("requestSubject", () => {
   test("finds fixture ids and known session ids, and nothing else", () => {
     expect(requestSubject({ tabId: "switch-b-a1" })).toBe("switch-b-a1");
     expect(requestSubject({ key: "pane:switch-c-file" })).toBe("switch-c-file");
+    expect(requestSubject({ tabId: "switch-d-a1" })).toBe("switch-d-a1");
+    expect(requestSubject({ key: "pane:switch-e-file" })).toBe("switch-e-file");
+    expect(requestSubject({ tabId: "switch-f-a1" })).toBeNull();
     expect(requestSubject({ sessionId: "term-1" }, new Map([["term-1", "switch-b-t1"]]))).toBe(
       "switch-b-t1",
     );
@@ -146,4 +156,98 @@ test("clearing the terminal after first paint fails the content check", async ()
   expect(await fillTailConsistent(page, "switch-b-t1")).toBe(true);
   rows = [];
   expect(await fillTailConsistent(page, "switch-b-t1")).toBe(false);
+});
+
+describe("focused-tab fixtures (to-do 8373 task 1)", () => {
+  test("A, B and C focus their first terminal; D its first agent tab; E its file tab", () => {
+    expect(["a", "b", "c", "d", "e"].map((key) => switchFocusedTab(key as "a"))).toEqual([
+      "switch-a-t1",
+      "switch-b-t1",
+      "switch-c-t1",
+      "switch-d-a1",
+      "switch-e-file",
+    ]);
+    expect(switchFocusedPane("d")).toBe("switch-d-agents");
+    expect(switchFocusedPane("e")).toBe("switch-e-files");
+  });
+
+  test("the focused-tab visits follow the plain run and end back on A", () => {
+    expect(switchSequence(false).map(({ to }) => to)).toEqual(["b", "a", "c", "a"]);
+    expect(switchSequence(true).map(({ to }) => to)).toEqual([
+      "b",
+      "a",
+      "c",
+      "a",
+      "d",
+      "a",
+      "e",
+      "a",
+    ]);
+    const base = { a: { id: "a" }, b: { id: "b" }, c: { id: "c" } };
+    expect(presentSwitchKeys(base)).toEqual(["a", "b", "c"]);
+    expect(presentSwitchKeys({ ...base, d: { id: "d" }, e: { id: "e" } })).toHaveLength(5);
+    expect(() => presentSwitchKeys({ ...base, d: { id: "d" } })).toThrow("together");
+  });
+
+  test("open_environment is attributed to the tab each fixture saved as focused", async () => {
+    const cdp = Object.assign(new EventEmitter(), { send: async () => ({}) });
+    const requests = await recordRequests(cdp as unknown as CDPSession, {
+      a: { id: "env-a" },
+      b: { id: "env-b" },
+      c: { id: "env-c" },
+      d: { id: "env-d" },
+      e: { id: "env-e" },
+    });
+    for (const [index, environmentId] of ["env-b", "env-d", "env-e"].entries()) {
+      cdp.emit("Network.requestWillBeSent", {
+        requestId: environmentId,
+        request: {
+          url: "http://127.0.0.1/__orkestrator/invoke",
+          postData: JSON.stringify({ command: "open_environment", args: { environmentId } }),
+        },
+        wallTime: (1_000 + index) / 1000,
+        timestamp: (1_000 + index) / 1000,
+      });
+    }
+    expect(requests.map(({ subject }) => subject)).toEqual([
+      "switch-b-t1",
+      "switch-d-a1",
+      "switch-e-file",
+    ]);
+  });
+
+  test("summarizes each focus by its focused tab's paint and chain", () => {
+    const entries = buildWaterfall([
+      request("open_environment", 0, 300, "switch-d-a1"),
+      request("ensure_native_agent_session", 310, 620, "switch-d-a1"),
+      request("get_native_agent_transcript_update", 630, 950, "switch-d-a1"),
+      request("get_file", 310, 640, "switch-d-file"),
+    ]);
+    const measurement = (run: number, paint: number): SwitchMeasurement => ({
+      run,
+      switch: "Switch to an unvisited environment, agent tab focused",
+      from: "a",
+      to: "d",
+      partsMs: [10, 20, 400, paint, 700],
+      lastPaintMs: paint,
+      eventDurationMs: null,
+      requests: { total: 4, reads: 4, streamOpens: 0, otherInvokes: 0, byCommand: {} },
+      scrollKept: null,
+      sameXterm: null,
+      waterfall: describeWaterfall(entries, "d", [10, 20, 400, paint, 700]),
+      terminalContentConsistent: true,
+    });
+    const rows = summarizeFocusedFirstVisits([measurement(1, 960), measurement(2, 1_000)]);
+    expect(rows).toEqual([
+      {
+        focus: "agent",
+        samples: 2,
+        painted: 2,
+        focusedPaintMedianMs: 980,
+        roundTripsMedian: 3,
+        tabChainRoundTripsMedian: 3,
+      },
+    ]);
+    expect(formatFocusedFirstVisits([measurement(1, 960)])[1]).toBe("agent | 1/1 | 960.0 | 3 | 3");
+  });
 });

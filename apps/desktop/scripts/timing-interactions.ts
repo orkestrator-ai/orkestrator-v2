@@ -27,18 +27,22 @@ import { SUPERVISED_FLAG, ownerAbortSignal, runUnderSupervisor } from "./dev/own
  *                         interaction list (ui-performance 3001): switch timings,
  *                         reads per switch, renderer heap with one, two and three
  *                         environments visited, key frames and the inactive path
+ *   --focused-tabs        with --environment-switch: also first-visit an
+ *                         environment whose saved focus is an agent tab and one
+ *                         whose saved focus is a file tab (to-do 8373 task 1)
  *   --production-renderer the profile serves a `vite build` bundle (dev:test
  *                         --production-renderer) instead of the Vite dev server
  */
 
 const repositoryRoot = path.resolve(import.meta.dir, "../../..");
 const USAGE =
-  "Usage: mise run timing:interactions [-- [--self-test | --environment-switch] [--slow-link] [--production-renderer] [--runs <n>]]";
+  "Usage: mise run timing:interactions [-- [--self-test | --environment-switch [--focused-tabs]] [--slow-link] [--production-renderer] [--runs <n>]]";
 
 interface TimingArguments {
   selfTest: boolean;
   slowLink: boolean;
   environmentSwitch: boolean;
+  focusedTabs: boolean;
   productionRenderer: boolean;
   runs: number;
 }
@@ -48,6 +52,7 @@ export function parseTimingArguments(input: readonly string[]): TimingArguments 
     selfTest: false,
     slowLink: false,
     environmentSwitch: false,
+    focusedTabs: false,
     productionRenderer: false,
     runs: 5,
   };
@@ -58,6 +63,7 @@ export function parseTimingArguments(input: readonly string[]): TimingArguments 
     if (argument === "--self-test") result.selfTest = true;
     else if (argument === "--slow-link") result.slowLink = true;
     else if (argument === "--environment-switch") result.environmentSwitch = true;
+    else if (argument === "--focused-tabs") result.focusedTabs = true;
     else if (argument === "--production-renderer") result.productionRenderer = true;
     else if (argument === "--runs") {
       const value = Number(input[++index]);
@@ -69,6 +75,8 @@ export function parseTimingArguments(input: readonly string[]): TimingArguments 
   }
   if (result.selfTest && result.environmentSwitch)
     throw new Error(`--self-test and --environment-switch are separate modes\n${USAGE}`);
+  if (result.focusedTabs && !result.environmentSwitch)
+    throw new Error(`--focused-tabs needs --environment-switch\n${USAGE}`);
   if (result.selfTest && !runsGiven) result.runs = 1;
   return result;
 }
@@ -114,10 +122,10 @@ async function main() {
         repositoryRoot,
         "output",
         "interaction-timing",
-        `${stamp}-${mode}${options.productionRenderer ? "-production" : ""}-${id}.json`,
+        `${stamp}-${mode}${options.focusedTabs ? "-focused-tabs" : ""}${options.productionRenderer ? "-production" : ""}-${id}.json`,
       );
       console.log(
-        `[interaction-timing] profile ${profile}, ${mode}${options.productionRenderer ? " (production renderer)" : ""}, ${options.runs} run(s)`,
+        `[interaction-timing] profile ${profile}, ${mode}${options.focusedTabs ? " with focused agent and file tabs" : ""}${options.productionRenderer ? " (production renderer)" : ""}, ${options.runs} run(s)`,
       );
       const code = await runIsolatedBrowser({
         profile,
@@ -133,6 +141,7 @@ async function main() {
             ORKESTRATOR_INTERACTION_TIMING_ENVIRONMENT_SWITCH: options.environmentSwitch
               ? "1"
               : "0",
+            ORKESTRATOR_INTERACTION_TIMING_FOCUSED_TABS: options.focusedTabs ? "1" : "0",
             // Key frames of the scrolled-terminal switch (environment-switch mode only).
             ORKESTRATOR_INTERACTION_TIMING_FRAMES: report.replace(/\.json$/, "-frames"),
             ORKESTRATOR_INTERACTION_TIMING_PRODUCTION_RENDERER: options.productionRenderer

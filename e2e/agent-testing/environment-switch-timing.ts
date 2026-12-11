@@ -62,6 +62,9 @@ interface AgentPaintTrace {
   layout: Extract<TimedFocusedVisitEvent, { kind: "layout" }> | null;
   state: Extract<TimedFocusedVisitEvent, { kind: "state" }> | null;
   connectedAt: number | null;
+  /** First projection supplying the matching identity for a refresh that ran beside adoption. */
+  priorProjection: Extract<TimedFocusedVisitEvent, { kind: "projection" }> | null;
+  dependentRoundTrips: number | null;
   /** A successful establishment explicitly awaited by the state read's refresh. */
   awaitedEstablishment: Extract<TimedFocusedVisitEvent, { kind: "ensure" | "adopt" }> | null;
 }
@@ -100,6 +103,10 @@ async function readAgentPaintTrace(page: Page, inputEpochMs: number, paintMs: nu
       ...("establishedAt" in event && event.establishedAt !== undefined
         ? { establishedAt: relative(event.establishedAt) }
         : {}),
+      ...(event.kind === "projection" && { acceptedAt: relative(event.acceptedAt) }),
+      ...(event.kind === "state" && event.projectionAt !== undefined
+        ? { projectionAt: relative(event.projectionAt) }
+        : {}),
     }));
   }, inputEpochMs);
   return agentPaintDependencies(events, paintMs);
@@ -117,24 +124,49 @@ export function agentPaintDependencies(
     (event) => event.kind === "state" && connectedAt !== null && event.at <= connectedAt,
   );
   const layout = beforePaint.find((event) => event.kind === "layout");
-  const awaitedEstablishment =
+  const priorProjection =
     state?.kind === "state"
       ? beforePaint.find(
           (event) =>
-            (event.kind === "ensure" || event.kind === "adopt") &&
-            event.answeredAt === state.establishedAt &&
-            event.answeredAt <= state.startedAt,
+            event.kind === "projection" &&
+            event.acceptedAt === state.projectionAt &&
+            event.acceptedAt <= state.startedAt,
         )
       : undefined;
+  const firstRead =
+    priorProjection?.kind === "projection"
+      ? priorProjection
+      : state?.kind === "state"
+        ? state
+        : null;
+  const awaitedEstablishment = firstRead
+    ? beforePaint.find(
+        (event) =>
+          (event.kind === "ensure" || event.kind === "adopt") &&
+          event.answeredAt === firstRead.establishedAt &&
+          event.answeredAt <= firstRead.startedAt,
+      )
+    : undefined;
+  // The fixture mounts from its saved layout. A layout answer already available
+  // at input contributes no round-trip wait to the measured switch.
+  const dependentRoundTrips =
+    layout &&
+    awaitedEstablishment &&
+    "startedAt" in awaitedEstablishment &&
+    layout.answeredAt <= awaitedEstablishment.startedAt
+      ? Number(layout.answeredAt > 0) + 2 + Number(priorProjection !== undefined)
+      : null;
   return {
     events,
     connectedAt,
+    dependentRoundTrips,
     state: state?.kind === "state" ? state : null,
+    priorProjection: priorProjection?.kind === "projection" ? priorProjection : null,
     awaitedEstablishment:
       awaitedEstablishment?.kind === "ensure" || awaitedEstablishment?.kind === "adopt"
         ? awaitedEstablishment
         : null,
-    layout: layout?.kind === "layout" ? layout : null,
+    layout: layout ?? null,
   } satisfies AgentPaintTrace;
 }
 

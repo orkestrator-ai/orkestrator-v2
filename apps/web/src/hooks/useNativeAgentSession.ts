@@ -40,7 +40,7 @@ import {
 } from "@orkestrator/protocol/native-agent";
 import { UnconfirmedComposerControlsError } from "@/lib/native-composer-controls";
 import { getNativeAgentLiveUpdate } from "@/lib/backend";
-import { focusedVisitTrace } from "@/lib/focused-visit-trace";
+import { focusedVisitTrace, type FocusedVisitRead } from "@/lib/focused-visit-trace";
 import { backendForScope } from "@/lib/backend/scope-backend";
 import type { PromptQueueEditFinish } from "@/lib/prompt-queue-edit";
 import { incompatibility } from "@orkestrator/protocol/contract/errors";
@@ -2051,6 +2051,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       round?: NativeSessionReadRound;
       earlyTranscript?: Promise<NativeAgentTranscriptUpdate<TMessage> | null>;
       tracedEstablishmentAt?: number;
+      tracedProjectionAt?: number;
     }) => {
       if (
         !enabled ||
@@ -2141,7 +2142,16 @@ export function useNativeAgentSession<TMessage = unknown>({
         let transcriptMissing = false;
         let stateMissing = false;
         let messagesAtRequest = projectionRef.current?.messages;
+        const trace = focusedVisitTrace(environmentId, tabId);
+        const traceProjection = (sessionId: string | undefined, read: FocusedVisitRead) => {
+          if (!trace || !sessionId || trace.projection?.sessionId === sessionId) return;
+          const acceptedAt = performance.now();
+          trace.projection = { sessionId, acceptedAt };
+          trace.record({ kind: "projection", acceptedAt, ...read });
+        };
+        let transcriptStartedAt: number | undefined;
         const requestTranscript = (forceSnapshot: boolean) => {
+          if (trace) transcriptStartedAt = performance.now();
           messagesAtRequest = projectionRef.current?.messages;
           const input = {
             ...identity,
@@ -2172,7 +2182,6 @@ export function useNativeAgentSession<TMessage = unknown>({
          */
         const liveTranscriptToken = progressiveTranscriptTokenRef.current;
         const liveStateToken = progressiveStateTokenRef.current;
-        const trace = focusedVisitTrace(environmentId, tabId);
         let stateStartedAt = trace ? performance.now() : 0;
         const liveUpdate =
           background &&
@@ -2198,11 +2207,18 @@ export function useNativeAgentSession<TMessage = unknown>({
           requestedWithToken: boolean,
         ): "applied" | "retry-snapshot" | "missing" | "failed" => {
           if (update.status === "snapshot") {
-            applyProgressiveTranscript(
+            const applied = applyProgressiveTranscript(
               update.value as NativeAgentTranscriptView<TMessage>,
               update.token,
               messagesAtRequest,
             );
+            if (transcriptStartedAt !== undefined) {
+              traceProjection(applied?.sessionId, {
+                command: "get_native_agent_transcript_update",
+                startedAt: transcriptStartedAt,
+                establishedAt: options?.tracedEstablishmentAt,
+              });
+            }
             if (
               readUnread &&
               update.value.freshness !== "cached" &&
@@ -2377,13 +2393,20 @@ export function useNativeAgentSession<TMessage = unknown>({
             if (!stillCurrent()) return;
             if (update.status === "snapshot") {
               const applied = applyProgressiveState(update.value, update.token);
-              if (applied?.connection === "connected") {
-                trace?.record({
-                  kind: "state",
+              if (trace && applied) {
+                const read = {
                   command: stateCommand,
                   startedAt: stateStartedAt,
                   establishedAt: options?.tracedEstablishmentAt,
-                });
+                };
+                traceProjection(applied.sessionId, read);
+                if (applied.connection === "connected") {
+                  trace.record({
+                    kind: "state",
+                    ...read,
+                    projectionAt: options?.tracedProjectionAt,
+                  });
+                }
               }
               if (readUnread && applied) unreadStateIdentity = update.value.identity;
             } else if (update.status === "unchanged") {
@@ -2644,10 +2667,18 @@ export function useNativeAgentSession<TMessage = unknown>({
             )
             .catch(() => null)
         : undefined;
-    const cachedSessionRefresh = cachedSessionMatches ? refresh() : null;
+    const trace = focusedVisitTrace(environmentId, tabId);
+    const tracedProjection = trace?.projection;
+    const cachedSessionRefresh = cachedSessionMatches
+      ? refresh({
+          tracedProjectionAt:
+            tracedProjection?.sessionId === cached?.sessionId
+              ? tracedProjection?.acceptedAt
+              : undefined,
+        })
+      : null;
     let adoptedOriginalSession = false;
     // The backend's session for this tab: the one it maps, or a new one.
-    const trace = focusedVisitTrace(environmentId, tabId);
     let tracedEstablishmentAt: number | undefined;
     const ensureTabSession = () => {
       const startedAt = trace ? performance.now() : 0;

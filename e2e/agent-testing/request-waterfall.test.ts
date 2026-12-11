@@ -58,6 +58,32 @@ describe("agent paint dependencies", () => {
     expect(trace.awaitedEstablishment).toEqual(events[1]);
     expect(trace.state).toEqual(events[3]);
     expect(trace.connectedAt).toBe(400);
+    expect(trace.dependentRoundTrips).toBe(3);
+  });
+
+  test("follows the projection that enabled a state read during adoption", () => {
+    const projection = {
+      kind: "projection",
+      command: "get_native_agent_transcript_update",
+      startedAt: 210,
+      establishedAt: 200,
+      acceptedAt: 260,
+      at: 260,
+    } as const;
+    const trace = agentPaintDependencies(
+      [
+        events[0],
+        events[1],
+        projection,
+        { ...events[2], startedAt: 270 },
+        { ...events[3], startedAt: 280, establishedAt: undefined, projectionAt: 260 },
+        events[4],
+      ],
+      500,
+    );
+    expect(trace.priorProjection).toEqual(projection);
+    expect(trace.awaitedEstablishment).toEqual(events[1]);
+    expect(trace.dependentRoundTrips).toBe(4);
   });
 
   test("a connecting or failed composer frame has no verified state gate", () => {

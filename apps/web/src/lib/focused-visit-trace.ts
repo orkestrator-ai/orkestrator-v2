@@ -1,13 +1,18 @@
+export interface FocusedVisitRead {
+  command:
+    | "get_native_agent_transcript_update"
+    | "get_native_agent_session_state_update"
+    | "get_native_agent_live_update";
+  startedAt: number;
+  establishedAt?: number;
+}
+
 /** Opt-in browser timing probe. The harness installs it for one fixture tab only. */
 export type FocusedVisitEvent =
   | { kind: "layout"; source: "prefetch" | "direct"; startedAt: number; answeredAt: number }
   | { kind: "ensure" | "adopt"; startedAt: number; answeredAt: number }
-  | {
-      kind: "state";
-      command: "get_native_agent_session_state_update" | "get_native_agent_live_update";
-      startedAt: number;
-      establishedAt?: number;
-    }
+  | (FocusedVisitRead & { kind: "state"; projectionAt?: number })
+  | (FocusedVisitRead & { kind: "projection"; acceptedAt: number })
   | { kind: "connection"; connected: boolean };
 
 declare global {
@@ -16,6 +21,8 @@ declare global {
       environmentId: string;
       tabId: string;
       record: (event: FocusedVisitEvent) => void;
+      // Used only for joining the renderer's cached projection. The id is never recorded.
+      projection?: { sessionId: string; acceptedAt: number };
       layoutReads: WeakMap<object, { startedAt: number; answeredAt: number }>;
     };
   }

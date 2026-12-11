@@ -220,7 +220,7 @@ ARG CLAUDE_CLI_VERSION=2.1.335
 ARG CODEX_CLI_VERSION=0.173.0
 ARG OPENCODE2_CLI_VERSION=2.4.4
 ARG GROK_BUILD_VERSION=1.0.100
-ARG PI_CLI_VERSION=1.8.0
+ARG PI_CLI_VERSION=1.9.1
 ARG ANTIGRAVITY_CLI_VERSION=1.5.23
 
 # Install Claude Code from the pinned npm package. The package pulls in the
@@ -296,8 +296,8 @@ RUN ARCH="$(dpkg --print-architecture)" && \
 # packages/toolchain/src/manifest.ts for the same version.
 RUN ARCH="$(dpkg --print-architecture)" && \
   case "$ARCH" in \
-    amd64) PI_ARCH=x64; PI_SHA=acb943e33e71fe6f4db786f869724d3f43fa20dccac5d6b6b7e0d7461831a2f0 ;; \
-    arm64) PI_ARCH=arm64; PI_SHA=028f26cc2d025091b994193660d5dc08ad50a71b4ec14928661ae3c9ab6e2f9e ;; \
+    amd64) PI_ARCH=x64; PI_SHA=14ec898a01f6d0b7ab5a7ce4f91727a34f643ad4061bf1da33bdf3b9a0b242a0 ;; \
+    arm64) PI_ARCH=arm64; PI_SHA=b746a2f2b2f0bb1d6c6219ae370c23b91170b33652423d6f138fce703f00f225 ;; \
     *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
   esac && \
   curl -fsSL "https://github.com/earendil-works/pi/releases/download/v${PI_CLI_VERSION}/pi-linux-${PI_ARCH}.tar.gz" -o /tmp/pi.tar.gz && \

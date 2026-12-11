@@ -13,7 +13,7 @@ used by Orkestrator. These integrations do not share one upgrade mechanism:
 | Cursor | `cursor-bridge` drives `@cursor/sdk` in process | No CLI; Cursor is SDK-only | SDK `1.5.3` (npm `latest`, verified 2026-12-03) |
 | Grok | The ACP bridge spawns the CLI and speaks ACP over its stdio; `@agentclientprotocol/sdk` supplies the protocol types | The pinned `grok` executable runs `grok … agent stdio` | CLI `1.0.100` (`cli/stable` channel; verified 2026-12-03), ACP SDK `2.12.1` |
 | Antigravity | The same ACP bridge spawns the CLI and speaks standard ACP; `@agentclientprotocol/sdk` supplies the protocol types | The pinned `antigravity` executable (alias `agy`) | CLI `1.5.23` (latest GitHub release; verified 2026-12-03), ACP SDK `2.12.1` |
-| Pi | `@earendil-works/pi-coding-agent` drives sessions in process; `@earendil-works/pi-ai` and `@earendil-works/pi-agent-core` supply types (upstream removed `@earendil-works/pi-server` in 1.2.0) | The pinned `pi` bundle is the same program published a second way, and is what a Pi terminal tab runs | SDK and CLI `1.8.0` (npm `latest`, verified 2026-12-03) |
+| Pi | `@earendil-works/pi-coding-agent` drives sessions in process; `@earendil-works/pi-ai` and `@earendil-works/pi-agent-core` supply types (upstream removed `@earendil-works/pi-server` in 1.2.0) | The pinned `pi` bundle is the same program published a second way, and is what a Pi terminal tab runs | SDK and CLI `1.9.1` (verified 2026-12-11; npm `latest` is `1.10.0`, held back by the user's choice of `1.9.1`) |
 
 All versions are exact pins. Do not change them to ranges or `latest`.
 Verified against upstream stable releases on 2026-12-03. The MCP client
@@ -2443,7 +2443,8 @@ published two ways:
   mode was an undeclared import. Rechecked at `1.8.0`: the same set, all
   declared (`pi-mcp` also supplies the shared `mcpServers` validator, and
   `pi-ai` still imports `pi-telemetry` although 1.7.0 removed install
-  telemetry from `pi`).
+  telemetry from `pi`). Rechecked at `1.9.1`: the same set, all declared and
+  all published at `1.9.1`.
 - `packages/toolchain/src/manifest.ts` — `PINNED_TOOLCHAIN_VERSIONS.pi`
   and four `bundleIntegrity` records.
 - `docker/Dockerfile` — `PI_CLI_VERSION` and the two Linux archive digests.
@@ -2451,10 +2452,12 @@ published two ways:
 `tests/unit/version-drift.test.ts` enforces that all three agree, and that the
 Dockerfile pins the same archive digests the manifest does.
 
-The root `patchedDependencies` entry for Pi 1.8.0
-(`patches/@earendil-works%2Fpi-coding-agent@1.8.0.patch`) checks cancellation
+The root `patchedDependencies` entry for Pi 1.9.1
+(`patches/@earendil-works%2Fpi-coding-agent@1.9.1.patch`) checks cancellation
 before the SDK mutates the tree and preserves the original leaf when writing a
-branch summary fails. It has two hunks, both still needed at 1.8.0:
+branch summary fails. It has two hunks, both still needed at 1.9.1 (ported
+from the 1.8.0 patch: `navigateTree` moved 12 lines, `session-manager.js` is
+byte-identical, and neither function's logic changed):
 
 - `dist/core/agent-session.js`, `navigateTree`: return
   `{ cancelled: true, aborted: true }` when the summary's abort signal fired,
@@ -2534,8 +2537,8 @@ On upgrade, check the new SDK's `navigateTree` and
    request retried) render as the shared retry row, settled by
    `compaction_end`. `src/sdk-session.test.ts` drives a real SDK session over a
    scripted model stream for the behaviours a fake session cannot show.
-   1.5.1 through 1.8.0 added no `AgentSessionEvent` and changed none of these
-   fields. Since
+   1.5.1 through 1.9.1 added no `AgentSessionEvent` and changed none of these
+   fields (1.9.x added only a private `_promptModel` to the session). Since
    1.5.1 a cancel that lands while Pi lazily loads a provider or resolves its
    auth ends the response `aborted`, not `error`, so the turn ends cancelled
    rather than failed, which is the shared meaning. Since 1.6.0 every call of a
@@ -2574,6 +2577,16 @@ On upgrade, check the new SDK's `navigateTree` and
    GPT-6.2 Astra and Sol reject `none`/`minimal`, so Pi's
    `getSupportedThinkingLevels` leaves out `off` for them. Up to 1.8.0
    `ThinkingLevel` is unchanged and `Model` changed only in `compat` (Google).
+   At 1.9.1 `ThinkingLevel` and `getSupportedThinkingLevels` are unchanged,
+   both ChatGPT defaults are still `gpt-6.2-sol`, and `Model` only gained the
+   optional `rank` and `label` (the picker does not read them yet). 1.9.0 added
+   a Google AI Ultra login (`google-ai-ultra`, Gemini 4 models on the
+   `google-interactions` API), which SDK sessions offer too
+   (`model-runtime.js` registers it); containers get it access-only with its
+   DPoP key stripped (see
+   [Re-check OAuth refresh-token rotation](#re-check-oauth-refresh-token-rotation)).
+   1.9.1 adds a `model` section to the system prompt that follows model
+   switches, and Radius dropped its `balanced` virtual model.
    Since 1.7.0 `createAgentSessionServices` calls `ModelRuntime.getError()`
    and reports an invalid `models.json` as a `warning` in `diagnostics`, so a
    fake `ModelRuntime` that reaches it needs `getError`.
@@ -2701,8 +2714,10 @@ On upgrade, check the new SDK's `navigateTree` and
    which is why the MCP editor's Pi terminal guidance describes Pi's own
    loader. Confirm
    that with `rg -l builtInExtensions bridges/pi-bridge/node_modules/@earendil-works/pi-coding-agent/dist --glob '!*.map'`
-   on each bump: at 1.8.0 it matches `main.js`, `extensions/index.*` and the
-   CLI's own `bundle/` chunk, never `core/sdk.js`.
+   on each bump: at 1.8.0 and 1.9.1 it matches `main.js`, `extensions/index.*` and the
+   CLI's own `bundle/` chunk, never `core/sdk.js`. 1.9.1 changed
+   `dist/extensions/mcp/config.js` not at all; its `mcp.md` changes describe
+   codemode's new `api()` lookup only.
 
    The resume list reads Pi's session files itself (`src/session-headers.ts`,
    to-do 5980) instead of calling `SessionManager.list`, which reads every
@@ -2712,6 +2727,7 @@ On upgrade, check the new SDK's `navigateTree` and
    the pinned SDK wrote, or when `CURRENT_SESSION_VERSION` moves past
    `KNOWN_SESSION_VERSIONS`. A new version needs the reader checked against
    it first: until then every list falls back to Pi's full read.
+   At 1.9.1 `session-manager.js` is byte-identical to 1.8.0.
    At 1.8.0 `CURRENT_SESSION_VERSION` is still 3 and the entry format is
    unchanged; `buildSessionInfo` now checks the abort signal per line instead
    of passing it to the read stream, and the line reader no longer rescans
@@ -2733,8 +2749,9 @@ On upgrade, check the new SDK's `navigateTree` and
    ```
 
    The isolation preload keeps the suite out of the developer's `~/.pi/agent`.
-   At 1.8.0 `ORKESTRATOR_TEST_TIER=all bun run --cwd bridges/pi-bridge
-   test:bridge` runs 1004 tests in 62 files (1000 pass, 4 skipped live tests).
+   At 1.9.1 `ORKESTRATOR_TEST_TIER=all bun run --cwd bridges/pi-bridge
+   test:bridge` runs 1041 tests in 66 files (1037 pass, 4 skipped live tests),
+   the provider-replay corpus included (21 pass, 2 skipped).
    With `--parallel=4`, `state-revision.test.ts`'s observe-stream test can
    fail with "signal is not of type AbortSignal" (happy-dom's
    `AbortController` from the shared preload reaching `Bun.fetch`); it passes

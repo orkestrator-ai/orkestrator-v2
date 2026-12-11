@@ -1,7 +1,7 @@
 diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
 --- a/dist/core/agent-session.js
 +++ b/dist/core/agent-session.js
-@@ -3507,6 +3507,10 @@ export class AgentSession {
+@@ -3519,6 +3519,10 @@ export class AgentSession {
                  summaryDetails = extensionSummary.details;
                  summaryUsage = extensionSummary.usage;
              }

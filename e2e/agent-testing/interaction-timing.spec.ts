@@ -1066,15 +1066,6 @@ test("environment switch timing", async ({ browser }) => {
         await expect(stopButton(controlPage)).toHaveCount(0, { timeout: 120_000 });
       }
     }
-    // The control page seeds A's second agent. Establish the first agent's
-    // backend mapping too, so run 1 starts from the same fixture state as later runs.
-    await invoke("ensure_native_agent_session", {
-      environmentId: environments.a.id,
-      agent: "claude",
-      logicalSessionKey: `env-${environments.a.id}:${switchIds("a").firstAgent}`,
-      model: "haiku",
-      modelSource: "explicit",
-    });
     await controlPage.goto("about:blank");
 
     for (let run = 1; run <= RUNS; run += 1) {

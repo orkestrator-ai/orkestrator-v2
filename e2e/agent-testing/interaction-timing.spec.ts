@@ -1232,6 +1232,19 @@ test("environment switch timing", async ({ browser }) => {
     await fs.writeFile(REPORT, `${JSON.stringify(report, null, 2)}\n`);
     console.log(`\n${table}\n`);
   }
+  // Check the trace in each completed sample even if a separate fixture run failed.
+  for (const { run, agentPaintTrace } of measurements.filter(({ to }) => to === "d")) {
+    expect(agentPaintTrace, `run ${run}: focused agent paint dependencies`).toMatchObject({
+      layout: { kind: "layout" },
+      state: { kind: "state" },
+      connectedAt: expect.any(Number),
+    });
+    const { events, connectedAt } = agentPaintTrace!;
+    expect(
+      events.some(({ kind, at }) => (kind === "ensure" || kind === "adopt") && at <= connectedAt!),
+      `run ${run}: successful agent establishment before the connected commit`,
+    ).toBe(true);
+  }
   expect(errors, "every run completed").toEqual([]);
   const firstChat = samples.filter(({ interaction }) =>
     interaction.startsWith("Open unvisited chat tab:"),
@@ -1259,23 +1272,6 @@ test("environment switch timing", async ({ browser }) => {
   }
   for (const visit of firstVisits) {
     expect(visit.lastPaintMs, `run ${visit.run}, ${visit.to}: all parts paint`).not.toBeNull();
-    if (visit.to === "d") {
-      expect(
-        visit.agentPaintTrace,
-        `run ${visit.run}: focused agent paint dependencies`,
-      ).toMatchObject({
-        layout: { kind: "layout" },
-        state: { kind: "state" },
-        connectedAt: expect.any(Number),
-      });
-      expect(
-        visit.agentPaintTrace!.events.some(
-          ({ kind, at }) =>
-            (kind === "ensure" || kind === "adopt") && at <= visit.agentPaintTrace!.connectedAt!,
-        ),
-        `run ${visit.run}: successful agent establishment before the connected commit`,
-      ).toBe(true);
-    }
     expect(
       visit.terminalContentConsistent,
       `run ${visit.run}, ${visit.to}: terminal fill lines appear once each, in order, to the last`,

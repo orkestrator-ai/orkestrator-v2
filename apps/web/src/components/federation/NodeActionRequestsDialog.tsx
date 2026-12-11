@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -23,9 +23,14 @@ import { useFederationScope, usePortalSelfId } from "./FederationProvider";
 import { RootChangesApprovalDialog } from "./RootChangesApprovalDialog";
 import { AgentsMdApprovalDialog } from "./AgentsMdApprovalDialog";
 import { WorkerQuestionApprovalDialog } from "./WorkerQuestionApprovalDialog";
-import { ProjectHomeMessageApprovalDialog } from "./ProjectHomeMessageApprovalDialog";
 
 export const NODE_ACTION_REQUESTS_CHANGED_EVENT = "node-action-requests-changed";
+
+const ProjectHomeMessageApprovalDialog = lazy(() =>
+  import("./ProjectHomeMessageApprovalDialog").then((module) => ({
+    default: module.ProjectHomeMessageApprovalDialog,
+  })),
+);
 
 function targetLabel(request: NodeActionRequestView): string {
   return request.targets
@@ -76,6 +81,7 @@ function updatePending(queue: RequestQueue, pending: NodeActionRequestView[]): R
     pending = [current, ...pending.filter((entry) => entry !== current)];
   }
   const next = pending[0];
+  // A follow-on deletion needs its own confirmation before Delete is enabled.
   return {
     ...queue,
     pending,
@@ -175,11 +181,13 @@ export function NodeActionRequestsDialog() {
   // The user reads the message and the coordinator's reason before sending it.
   if (request.kind === "message-project-home")
     return (
-      <ProjectHomeMessageApprovalDialog
-        key={request.requestId}
-        request={request}
-        onSettled={refresh}
-      />
+      <Suspense fallback={null}>
+        <ProjectHomeMessageApprovalDialog
+          key={request.requestId}
+          request={request}
+          onSettled={refresh}
+        />
+      </Suspense>
     );
   const label = targetLabel(request);
   const reviewCopy =
@@ -259,12 +267,15 @@ export function NodeActionRequestsDialog() {
             <Checkbox
               id="confirm-queued-deletion"
               checked={queue.deletionConfirmation === "confirmed"}
-              onCheckedChange={(checked) =>
-                setQueue((current) => ({
-                  ...current,
-                  deletionConfirmation: checked === true ? "confirmed" : "required",
-                }))
-              }
+              onCheckedChange={(checked) => {
+                setQueue((current) => {
+                  if (current.pending[0]?.requestId !== request.requestId) return current;
+                  return {
+                    ...current,
+                    deletionConfirmation: checked === true ? "confirmed" : "required",
+                  };
+                });
+              }}
             />
             <Label htmlFor="confirm-queued-deletion">I confirm this deletion</Label>
           </div>

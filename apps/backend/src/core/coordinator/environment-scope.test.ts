@@ -98,7 +98,10 @@ beforeEach(async () => {
       status: async () => ({ nodeId: "bk_command", mode: "command" }),
       link: () => ({
         hello: {
-          capabilities: { "node-coordinator-build-origin": 1 },
+          capabilities: {
+            "node-coordinator-build-origin": 1,
+            "node-coordinator-build-ticket": 1,
+          },
           domains: { "node-mail": { min: 1, max: 1 } },
         },
       }),

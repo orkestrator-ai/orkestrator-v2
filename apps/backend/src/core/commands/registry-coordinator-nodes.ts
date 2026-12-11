@@ -60,6 +60,7 @@ import {
 } from "@orkestrator/protocol/multi-review";
 import { repositoryHint } from "@orkestrator/protocol/node-summaries";
 import { isBackendId } from "@orkestrator/protocol/federation";
+import { BACKEND_CAPABILITIES } from "@orkestrator/protocol/backend-profile";
 import { incompatibility } from "@orkestrator/protocol/contract/errors";
 import type { ResultOf } from "@orkestrator/protocol/contract/command";
 import {
@@ -1025,6 +1026,14 @@ export function registerCoordinatorNodeCommands(register: CommandRegistrar): voi
       ) {
         throw new Error("Invalid scoped build pipeline request");
       }
+      const capabilities = isBackendId(target.nodeId)
+        ? context.nodes?.link(target.nodeId)?.hello?.capabilities
+        : undefined;
+      if ((capabilities?.[BACKEND_CAPABILITIES.nodeCoordinatorBuildTicket] ?? 0) < 1) {
+        throw new Error(
+          `${target.nodeName} must be upgraded before it can start builds from stored ticket requirements. Upgrade Orkestrator on that node, then retry.`,
+        );
+      }
       if (typeof input.existingEnvironmentId === "string") {
         await target.environment(input.existingEnvironmentId);
       }
@@ -1066,8 +1075,7 @@ export function registerCoordinatorNodeCommands(register: CommandRegistrar): voi
           throw new Error("Build pipeline creation is already in progress; retry this requestId");
         }
         // The node's admission key makes a resent start return the first pipeline.
-        // The node checks the ticket is one of its own and links the build to
-        // it; the source sent here also links the build on a node too old to.
+        // The node checks the ticket is one of its own and snapshots it.
         const workflow = await target
           .call<JsonRecord>(
             "start_controller_build_pipeline",

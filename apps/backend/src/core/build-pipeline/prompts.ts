@@ -130,7 +130,12 @@ function numberedComment(text: string, index: number): string {
  * the links, met a 401 and asked the user for a Linear key.
  */
 function linearFilesNote(task: TaskSnapshot, canDownload: boolean): string {
-  const text = [task.description, task.acceptanceCriteria, ...task.comments.map((c) => c.text)];
+  const text = [
+    task.description,
+    task.acceptanceCriteria,
+    task.coordinatorBrief,
+    ...task.comments.map((c) => c.text),
+  ];
   if (linearFileReferences(text.join("\n\n")).length === 0) return "";
   const download = canDownload
     ? ` If you need a missing file and the Orkestrator \`${LINEAR_FILE_TOOL_NAME}\` tool is available, call it with \`issueId\` when the build was started from another issue.`
@@ -159,6 +164,7 @@ function ticketContext(task: TaskSnapshot, canDownload = false): string {
     `**Title**: ${task.title}`,
     task.description ? `**Description**: ${task.description}` : "",
     task.acceptanceCriteria ? `**Acceptance Criteria**:\n${task.acceptanceCriteria}` : "",
+    task.coordinatorBrief ?? "",
     task.comments.length
       ? `**Comments**:\n${task.comments.map((comment, index) => numberedComment(comment.text, index)).join("\n")}`
       : "",
@@ -216,6 +222,12 @@ export function buildPipelineReviewPackageContext(
     const bounded = values.length ? wholeList(values, label) : [];
     return bounded.length ? ({ [key]: bounded } as Record<K, string[]>) : {};
   };
+  // The launch bounds the brief independently of the ticket comments. Carry it
+  // in the existing comments field so older review-package readers can load it.
+  const brief =
+    task.coordinatorBrief && fits(task.coordinatorBrief, "Coordinator brief")
+      ? task.coordinatorBrief
+      : undefined;
   const context: ReviewPackageContext = {
     // The title is always carried when it fits, even when empty, as before.
     ...(fits(task.title, "Ticket title") ? { ticketTitle: task.title } : {}),
@@ -223,7 +235,7 @@ export function buildPipelineReviewPackageContext(
     ...text("acceptanceCriteria", task.acceptanceCriteria, "Acceptance criteria"),
     ...list(
       "comments",
-      task.comments.map((comment) => comment.text),
+      [...(brief ? [brief] : []), ...task.comments.map((comment) => comment.text)],
       "Ticket comments",
     ),
     ...list(
@@ -254,6 +266,7 @@ export function buildPipelineReviewPackageContext(
       while (serializedBytes() > REVIEW_MAX_CONTEXT_BYTES && context[key] !== undefined) {
         const value = context[key];
         if (Array.isArray(value)) {
+          if (key === "comments" && brief && value.length === 1) break;
           if (value.length <= 1) {
             delete context[key];
           } else {
@@ -264,6 +277,11 @@ export function buildPipelineReviewPackageContext(
           dropped.push(key);
         }
       }
+    }
+    // Legacy or direct inputs can bypass the launch's tighter brief budget.
+    if (serializedBytes() > REVIEW_MAX_CONTEXT_BYTES) {
+      delete context.comments;
+      dropped.push("coordinator brief");
     }
     limitations.push(
       `Ticket context was reduced from ${originalBytes} bytes to ${serializedBytes()} bytes to fit the ${REVIEW_MAX_CONTEXT_BYTES}-byte persisted-context limit${dropped.length ? `; left out whole: ${dropped.join(", ")}` : ""}. Read anything left out from the ticket.`,

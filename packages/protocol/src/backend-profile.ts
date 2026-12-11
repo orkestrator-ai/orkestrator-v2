@@ -213,6 +213,8 @@ export const BACKEND_CAPABILITIES = {
   nodeCoordinatorMail: "node-coordinator-mail",
   /** Backend admission persists and echoes the coordinator launch receipt. */
   nodeCoordinatorBuildOrigin: "node-coordinator-build-origin",
+  /** Controller build launches load their requirements from the destination ticket. */
+  nodeCoordinatorBuildTicket: "node-coordinator-build-ticket",
   /**
    * The hierarchy of coordinator notices (`@orkestrator/protocol/coordinator-notices`).
    * `collect_node_outbox` and `ack_node_outbox` take `coordinatorNotices`, and the

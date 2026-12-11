@@ -411,6 +411,12 @@ export async function withService(
       return { closed: Boolean(task) } as T;
     }
     if (command === "record_kanban_criteria_checks") {
+      if (options.realKanban) {
+        return (await storage.kanban.recordKanbanCriteriaChecks(
+          String(args.taskId),
+          args.checks as Parameters<typeof storage.kanban.recordKanbanCriteriaChecks>[1],
+        )) as T;
+      }
       const task = kanbanTasks.get(String(args.taskId));
       if (task) Object.assign(task, { criteriaChecks: args.checks });
       return (task ?? null) as T;

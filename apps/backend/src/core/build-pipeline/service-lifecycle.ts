@@ -404,9 +404,9 @@ export class BuildPipelineLifecycle {
 
   /**
    * The snapshot with the criteria Verify will check, under the Kanban
-   * ticket's own ids so the results can be written back to it. The ticket's
-   * items are used only while its criteria text still matches the snapshot;
-   * otherwise, and for other sources, they are derived from the snapshot text.
+   * ticket's own ids so the results can be written back to it. When the
+   * launcher has not frozen the items, reuse IDs from a matching live list
+   * or derive them from the snapshot text.
    */
   private async snapshotWithCriteria(input: StartBuildPipelineInput): Promise<TaskSnapshot> {
     const task = input.taskSnapshot;

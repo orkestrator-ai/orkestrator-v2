@@ -29,16 +29,27 @@ import {
   type BuildPipeline,
   type StartBuildPipelineInput,
   type TaskSnapshot,
+  type TaskSnapshotImage,
 } from "@orkestrator/protocol/build-pipeline";
 import {
   kanbanTaskBuildTicket,
   type BuildPipelineTicket,
 } from "@orkestrator/protocol/build-pipeline-tickets";
-import type { DeliveryPolicy } from "@orkestrator/protocol/ticket-sections";
+import {
+  normalizeTicketContent,
+  TICKET_SECTION_LIMITS,
+  type DeliveryPolicy,
+} from "@orkestrator/protocol/ticket-sections";
 import type { CommandContext } from "../commands/index.js";
 import type { KanbanTask } from "../storage/index.js";
 import { buildPipelineInputWithDefaults, savedLaunchSettings } from "../coordinator/index.js";
-import { addTaskSnapshotImages } from "./prompts.js";
+import {
+  MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENT_COUNT,
+  MAX_TOTAL_ATTACHMENT_BYTES,
+  base64ByteLength,
+} from "../prompt-attachments.js";
+import { readKanbanImageData } from "../ticket-sync-images.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -77,11 +88,10 @@ export async function buildPipelineStartWithSavedDefaults(
  * from the stored ticket, never from the `taskSnapshot` the coordinator wrote.
  * A coordinator's copy was often a brief that only pointed at the ticket ("see
  * the ticket for the criteria"), which left Verify with no criteria to judge.
- * Whatever the coordinator wrote that the ticket does not already say is kept
- * as a trailing comment, so its steering still reaches every stage.
+ * Additional coordinator guidance is kept alongside the ticket for context.
  */
 export async function coordinatorBuildTicket(
-  storage: Pick<CommandContext["storage"], "kanban">,
+  context: Pick<CommandContext, "storage" | "nodeCoordination" | "nodes">,
   projectId: string,
   input: { taskId: unknown; taskSnapshot?: TaskSnapshot },
 ): Promise<
@@ -90,7 +100,7 @@ export async function coordinatorBuildTicket(
   }
 > {
   const ticketId = typeof input.taskId === "string" ? input.taskId.trim() : "";
-  const task = ticketId ? await storage.kanban.getKanbanTask(ticketId) : null;
+  const task = ticketId ? await context.storage.kanban.getKanbanTask(ticketId) : null;
   if (!task || task.projectId !== projectId) {
     throw Object.assign(
       new Error(
@@ -99,21 +109,14 @@ export async function coordinatorBuildTicket(
       { code: "coordinator-build-ticket-required" },
     );
   }
-  const ticketImages = await Promise.all(
-    (task.images ?? []).map(async (image) => {
-      try {
-        return {
-          filename: image.filename,
-          data: await storage.kanban.getKanbanImageData(image.id),
-        };
-      } catch {
-        // As in the Build button: an unreadable image is left out of the snapshot.
-        return null;
-      }
-    }),
-  );
-  const build = kanbanTaskBuildTicket(task, []);
+  const build = kanbanTaskBuildTicket(task);
   const snapshot = build.taskSnapshot;
+  const content = normalizeTicketContent(task, { now: task.createdAt });
+  snapshot.kind = content.kind;
+  snapshot.acceptanceCriteriaItems = (content.sections.acceptanceCriteria ?? [])
+    .slice(0, TICKET_SECTION_LIMITS.maxAcceptanceCriteria)
+    .map(({ id, text }) => ({ id, text }));
+
   const coordinator = input.taskSnapshot;
   if (coordinator) {
     const known = new Set(snapshot.comments.map((comment) => comment.text.trim()));
@@ -124,13 +127,44 @@ export async function coordinatorBuildTicket(
       snapshot.comments.push({ text: comment.text });
     }
     const brief = coordinatorBrief(coordinator, snapshot);
-    if (brief) snapshot.comments.push({ text: brief });
+    if (brief) snapshot.coordinatorBrief = brief;
   }
-  // Bounded like any snapshot: the ticket's images first, then the coordinator's.
-  addTaskSnapshotImages(snapshot, [
-    ...ticketImages.filter((image) => image !== null),
-    ...(coordinator?.images ?? []),
-  ]);
+
+  let imageBytes = 0;
+  const hasImageCapacity = () =>
+    snapshot.images.length < MAX_ATTACHMENT_COUNT && imageBytes < MAX_TOTAL_ATTACHMENT_BYTES;
+  const addImage = (image: TaskSnapshotImage) => {
+    const size = base64ByteLength(image.data);
+    if (
+      size === 0 ||
+      size > MAX_ATTACHMENT_BYTES ||
+      imageBytes + size > MAX_TOTAL_ATTACHMENT_BYTES
+    ) {
+      return;
+    }
+    if (
+      snapshot.images.some(
+        ({ filename, data }) => filename === image.filename && data === image.data,
+      )
+    ) {
+      return;
+    }
+    snapshot.images.push(image);
+    imageBytes += size;
+  };
+  // Read one image at a time. A synced image can require a node transfer.
+  for (const { filename, id } of task.images ?? []) {
+    if (!hasImageCapacity()) break;
+    try {
+      addImage({ filename, data: await readKanbanImageData(context, id) });
+    } catch {
+      // As in the Build button, leave unavailable images out of the snapshot.
+    }
+  }
+  for (const image of coordinator?.images ?? []) {
+    if (!hasImageCapacity()) break;
+    addImage(image);
+  }
   return {
     source: build.source,
     taskTitle: build.title,
@@ -138,6 +172,10 @@ export async function coordinatorBuildTicket(
     namingPrompt: build.namingPrompt,
   };
 }
+
+// Bound each input independently so both can contribute. Even at JSON's worst
+// case of six bytes per UTF-16 code unit, the brief fits the review byte budget.
+const MAX_BRIEF_PART_LENGTH = 16_000;
 
 /**
  * The coordinator's own description and criteria text, when they add to the
@@ -152,7 +190,11 @@ function coordinatorBrief(coordinator: TaskSnapshot, ticket: TaskSnapshot): stri
   if (parts.length === 0) return "";
   return [
     "Coordinator brief, written when this build was started. The ticket's description and acceptance criteria above are the requirements; this adds context only:",
-    ...parts,
+    ...parts.map((part) => {
+      if (part.length <= MAX_BRIEF_PART_LENGTH) return part;
+      // A Unicode character may straddle the cut.
+      return `${part.slice(0, MAX_BRIEF_PART_LENGTH).replace(/[\uD800-\uDBFF]$/u, "")}\n[Coordinator text truncated]`;
+    }),
   ].join("\n\n");
 }
 

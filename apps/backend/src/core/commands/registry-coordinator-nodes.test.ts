@@ -99,6 +99,7 @@ async function setup(
                 capabilities: options.capabilities ?? {
                   "node-attachment": 1,
                   "node-coordinator-build-origin": 1,
+                  "node-coordinator-build-ticket": 1,
                 },
                 domains: options.domains ?? { "node-mail": { min: 1, max: 1 } },
               },
@@ -690,6 +691,41 @@ describe("node-mail domain client (plan item 1010)", () => {
 });
 
 describe("workflows on a node", () => {
+  test("refuses context-only builds on a previous-version node before admission", async () => {
+    const { world, run, scope, associations, routed } = await setup({
+      capabilities: { "node-attachment": 1, "node-coordinator-build-origin": 1, "ticket-sync": 1 },
+    });
+    const ticket = await world.storage.kanban.addKanbanTask(
+      scope.projectId,
+      "Fix",
+      "Use the parser",
+      {
+        sections: { acceptanceCriteria: [{ id: "ac-4", text: "Preserve empty input" }] },
+      },
+    );
+    await expect(
+      run("start_coordinator_node_build_pipeline", {
+        scope,
+        requestId: "legacy-build",
+        nodeId: "bk_leaf",
+        input: {
+          ...launchInput(scope.projectId),
+          taskId: ticket.id,
+          taskTitle: ticket.title,
+          taskSnapshot: {
+            title: ticket.title,
+            description: "See ticket",
+            acceptanceCriteria: "",
+            comments: [],
+            images: [],
+          },
+        },
+      }),
+    ).rejects.toThrow("Build box must be upgraded");
+    expect(routed).toEqual([]);
+    expect(await associations()).toEqual([]);
+  });
+
   for (const taskId of ["missing", "other-project"]) {
     test(`a ${taskId} ticket refusal releases the reservation for a corrected retry`, async () => {
       const leafCommands = new Map<string, CommandHandler>();

@@ -714,7 +714,7 @@ export function registerCoordinatorCommands(
         }
         // Linked like a Build button launch, so the run reports back to its ticket.
         // The snapshot is the ticket's own text, so Verify judges the ticket's criteria.
-        const ticket = await coordinatorBuildTicket(context.storage, projectId, input);
+        const ticket = await coordinatorBuildTicket(context, projectId, input);
         if (input.existingEnvironmentId) {
           const environment = await context.storage.getEnvironment(input.existingEnvironmentId);
           if (

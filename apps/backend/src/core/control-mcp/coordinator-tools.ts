@@ -421,7 +421,7 @@ export function registerCoordinatorWorkflowTools(
                 [],
               ),
             }),
-            "Context only: stages quote the ticket itself. Put requirements on the ticket.",
+            "Context only. Put requirements on the ticket. Brief: 16,000 characters per field.",
           ),
           existingEnvironmentId: Schema.optionalKey(str({ trim: true, min: 1, max: 200 })),
           maxIterations: Schema.optionalKey(

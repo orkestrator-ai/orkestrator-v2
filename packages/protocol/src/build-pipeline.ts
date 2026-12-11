@@ -182,6 +182,8 @@ export type TaskSnapshot = {
   acceptanceCriteria: string;
   comments: Array<{ text: string }>;
   images: TaskSnapshotImage[];
+  /** Supplementary guidance captured at a coordinator launch. */
+  coordinatorBrief?: string;
   /** The ticket's kind. Absent on snapshots taken before kinds existed. */
   kind?: TicketKind;
   /**
@@ -2280,6 +2282,7 @@ function isTaskSnapshot(value: unknown): value is TaskSnapshot {
     typeof value.title === "string" &&
     typeof value.description === "string" &&
     typeof value.acceptanceCriteria === "string" &&
+    isOptionalString(value.coordinatorBrief) &&
     Array.isArray(value.comments) &&
     value.comments.every((comment) => isRecord(comment) && typeof comment.text === "string") &&
     Array.isArray(value.images) &&

@@ -2191,7 +2191,13 @@ final class RemoteWebViewPolicyTests: XCTestCase {
             .components(separatedBy: "call(\"")
             .dropFirst()
             .map { String($0.prefix(while: { $0 != "\"" })) }
-        XCTAssertEqual(actions, ["list", "probe", "connect", "rename", "use", "forget"])
+        // `open-editor` and `connect-in-editor` (#2324) open the app's own
+        // editor, so no token passes through the page; `set-inspectable`
+        // (#2138) toggles Web Inspector for the page's debug logging.
+        XCTAssertEqual(actions, [
+            "list", "probe", "connect", "open-editor", "connect-in-editor",
+            "rename", "use", "forget", "set-inspectable",
+        ])
     }
 }
 

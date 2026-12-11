@@ -98,3 +98,10 @@
 - The retry, report `fd78ddb0`, recorded all first visits, including the
   focused agent's accepted state and connected composer commit. Playwright
   reported 12 passed and 1 skipped in 136 s. Both profiles were reset.
+
+- The slow-link production-renderer projection runs used
+  `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_HOST_REACHABILITY_CHECK=off ORKESTRATOR_TEST_NO_PROGRESS_TIMEOUT_MS=900000 mise run test:logged -- --name focused-paint-causal -- mise run timing:interactions -- --environment-switch --focused-tabs --slow-link --production-renderer --runs 3`.
+  Reports `907bca98` and `7fcc11fe` each recorded the readiness error in
+  run 1 and verified four dependent round trips in runs 2 and 3. Both kept
+  the inactive return and reload checks green. Playwright reported 11
+  passed, 1 failed and 1 skipped in each invocation.

@@ -139,7 +139,10 @@ while adoption ran in parallel. The accepted state changed the connection
 to authoritative and connected before the first composer frame. The four
 links are the layout read, the ensure awaited by the transcript refresh,
 that transcript read and the final state read. The evidence establishes
-these four links and leaves the earlier ensure outside the count.
+these four links and leaves the earlier ensure outside the count. A repeat
+(report `7fcc11fe`, clean tree at `31cd1041b`) also verified four links in
+both measured visits. It recorded composer paints of 2961 ms and 2891 ms
+after run 1 hit the same fixture-readiness case.
 
 **Decisions.**
 
@@ -210,7 +213,7 @@ connection state that releases the composer. The earlier timing-only report
 round trips and the response that released the composer.
 
 **Rule outcome (2026-12-11).** Task 2 meets the three-round-trip rule in
-both usable slow-link projection traces. Build the agent seed in task 2.
+every usable slow-link projection trace. Build the agent seed in task 2.
 Keep the seed read-only and measure which edges it can remove, since
 session establishment still belongs to the tab.
 

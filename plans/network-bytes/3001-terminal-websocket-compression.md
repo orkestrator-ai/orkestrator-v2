@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [W. Gateway transport](../../docs/reports/2026-12-11-network-bytes-review.md#w-gateway-transport) (W-1)
 - **Depends on:** none
-- **Batch:** compression between nodes, with [3002](3002-tailnet-leaf-hop-compression.md). See the [index](0000-index.md#batches).
+- **Batch:** gateway transport and compression, with [2017](2017-compressed-or-binary-request-bodies.md), [2019](2019-compress-responses-without-a-length.md), [2037](2037-batch-invoke-for-bursts.md), [3002](3002-tailnet-leaf-hop-compression.md), [3003](3003-streaming-compressor-pool.md). See the [index](0000-index.md#batches).
 - **Size:** L
 - **Area:** `apps/backend/src/terminal-websocket-server.ts`, `packages/protocol/src/node/preview-websocket.ts` (Electron main's client), `apps/web/src/lib/node-scope/node-clients.ts`. Read first: [remote-bandwidth.md](../../docs/development/remote-bandwidth.md) ("If the WebSocket becomes the terminal transport"), [remote-gateway.md](../../docs/architecture/remote-gateway.md), [terminal-latency.md](../../docs/development/terminal-latency.md).
 

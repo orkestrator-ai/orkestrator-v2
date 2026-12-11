@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [W. Gateway transport](../../docs/reports/2026-12-11-network-bytes-review.md#w-gateway-transport), [T. Transcripts and the composer](../../docs/reports/2026-12-11-network-bytes-review.md#t-transcripts-and-the-composer) (W-4, T-9)
 - **Depends on:** none
-- **Batch:** gateway transport, with [2019](2019-compress-responses-without-a-length.md), [2037](2037-batch-invoke-for-bursts.md), [3003](3003-streaming-compressor-pool.md). See the [index](0000-index.md#batches).
+- **Batch:** gateway transport and compression, with [2019](2019-compress-responses-without-a-length.md), [2037](2037-batch-invoke-for-bursts.md), [3001](3001-terminal-websocket-compression.md), [3002](3002-tailnet-leaf-hop-compression.md), [3003](3003-streaming-compressor-pool.md). See the [index](0000-index.md#batches).
 - **Size:** M
 - **Area:** `apps/backend/src/gateway-support-core.ts` (request body reader), `apps/web` transport, backend `core/nodes/node-file-transfer.ts`. Read first: [remote-gateway.md](../../docs/architecture/remote-gateway.md), [version-compatibility.md](../../docs/architecture/version-compatibility.md).
 

@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [T. Transcripts and the composer](../../docs/reports/2026-12-11-network-bytes-review.md#t-transcripts-and-the-composer), [W. Gateway transport](../../docs/reports/2026-12-11-network-bytes-review.md#w-gateway-transport) (T-4, W-5)
 - **Depends on:** none
-- **Batch:** transcript delta version, with [2008](2008-derive-message-content-from-text-parts.md), [2009](2009-live-message-ids-as-a-splice.md), [2010](2010-session-state-delta.md). See the [index](0000-index.md#batches).
+- **Batch:** transcript and session reads, with [2004](2004-unread-acknowledged-without-forced-snapshot.md), [2005](2005-history-reconciliation-names-rows.md), [2007](2007-opening-history-page-once.md), [2008](2008-derive-message-content-from-text-parts.md), [2009](2009-live-message-ids-as-a-splice.md), [2010](2010-session-state-delta.md), [2011](2011-discovery-per-section-tokens.md), [3004](3004-push-read-floor-under-data-saving.md). See the [index](0000-index.md#batches).
 - **Size:** M
 - **Area:** `packages/protocol/src/native-agent.ts`, backend `native-agent/progressive-transcript.ts`, `apps/web` session hook. Read first: [native-transcripts.md](../../docs/architecture/native-transcripts.md), [push-events.md](../../docs/architecture/push-events.md).
 

@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [M. Bytes added to model requests](../../docs/reports/2026-12-11-network-bytes-review.md#m-bytes-added-to-model-requests) (M-1)
 - **Depends on:** none
-- **Batch:** coordinator rules (on its own). See the [index](0000-index.md#batches).
+- **Batch:** model requests, with [2030](2030-artifact-guidance-in-one-place.md), [2031](2031-shared-sub-schemas-published-once.md), [2032](2032-goal-carrier-sends-changes.md), [3008](3008-deferred-tool-groups-for-up-front-providers.md), [3009](3009-cursor-instructions-once-per-agent.md). See the [index](0000-index.md#batches).
 - **Size:** L
 - **Area:** `apps/backend/src/core/native-agent/service.ts`, `apps/backend/src/core/coordinator/`, each bridge's system-instruction path. Read first: [coordinator.md](../../docs/architecture/coordinator.md), [coordinator-live-conformance.md](../../docs/development/coordinator-live-conformance.md), [coordinator-read-only-decisions.md](../../docs/architecture/coordinator-read-only-decisions.md).
 

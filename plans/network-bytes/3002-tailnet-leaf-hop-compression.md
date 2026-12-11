@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [F. Between nodes](../../docs/reports/2026-12-11-network-bytes-review.md#f-between-nodes) (F-1)
 - **Depends on:** none
-- **Batch:** compression between nodes, with [3001](3001-terminal-websocket-compression.md). See the [index](0000-index.md#batches).
+- **Batch:** gateway transport and compression, with [2017](2017-compressed-or-binary-request-bodies.md), [2019](2019-compress-responses-without-a-length.md), [2037](2037-batch-invoke-for-bursts.md), [3001](3001-terminal-websocket-compression.md), [3003](3003-streaming-compressor-pool.md). See the [index](0000-index.md#batches).
 - **Size:** L
 - **Area:** `apps/backend/src/core/nodes/node-relay.ts`, `node-event-stream.ts`, `node-event-multiplexer.ts`, `gateway-relay-encoding.ts`. Read first: [remote-gateway.md](../../docs/architecture/remote-gateway.md) (compression and terminal transport), [federation.md](../../docs/architecture/federation.md), [federation-benchmarks.md](../../docs/development/federation-benchmarks.md).
 

@@ -36,51 +36,47 @@ This board turns [`docs/reports/2026-12-11-network-bytes-review.md`](../../docs/
 
 ## Batches
 
-A batch is one pipeline and one pull request. The 63 tickets make 16 batches. Order inside a batch follows the IDs unless the note says otherwise, and each ticket is its own commit with its ID in the subject, so one can be reverted or dropped alone.
+A batch is one pipeline and one pull request. The 63 tickets make 13 batches. Order inside a batch follows the IDs unless the note says otherwise, and each ticket is its own commit with its ID in the subject, so one can be reverted or dropped alone.
 
 | # | Batch | Tickets | Sizes | Why together |
 | --- | --- | --- | --- | --- |
 | 1 | small backend fixes | [1002](1002-node-summary-rows-without-opening-prompts.md), [1005](1005-pr-batch-contexts-only-when-due.md), [1006](1006-background-fetch-without-tags.md), [1007](1007-lean-tool-schemas.md), [1008](1008-lean-environment-naming-run.md), [1009](1009-conditional-small-outbound-reads.md), [1013](1013-identity-for-host-bridges.md), [1014](1014-watched-pr-sweep-only-when-notifying.md) | 8 S | Eight small, separate backend changes with no new wire form: outbound GitHub, git and npm traffic, one summary option, published tool schemas, the naming run and bridge fetch headers. |
 | 2 | small client and package fixes | [1001](1001-draft-saves-without-image-previews.md), [1003](1003-desktop-package-without-maps-and-declarations.md), [1004](1004-compress-ttf-static-files.md), [1010](1010-seed-annotation-asset-cache.md), [1011](1011-electron-languages.md), [1012](1012-narrower-small-reads.md), [2025](2025-hosted-landing-page-assets.md) | 7 S | Seven small changes to what a client sends or downloads and to what the desktop package holds. None changes a protocol. |
 | 3 | backend polls and caches | [2029](2029-terminal-pr-discovery-batched.md), [2033](2033-change-evidence-pulled-when-it-moves.md), [2034](2034-idle-backoff-for-every-observed-bridge.md), [2035](2035-discovery-reads-follow-command-revision.md), [2036](2036-tools-list-cached-per-scope.md) | 4 S, 1 M | Requests the backend repeats on a timer to its bridges and to GitHub, each given a revision, a cache or a back-off. Mostly loopback request counts. |
-| 4 | session reads | [2004](2004-unread-acknowledged-without-forced-snapshot.md), [2005](2005-history-reconciliation-names-rows.md), [2007](2007-opening-history-page-once.md), [2011](2011-discovery-per-section-tokens.md), [3004](3004-push-read-floor-under-data-saving.md) | 2 S, 3 M | All change when `useNativeAgentSession.ts` issues a read. 3004 joins only once the user has decided it; otherwise it is dropped from the pull request. |
-| 5 | transcript delta version | [2006](2006-lean-live-update-envelope.md), [2008](2008-derive-message-content-from-text-parts.md), [2009](2009-live-message-ids-as-a-splice.md), [2010](2010-session-state-delta.md) | 1 S, 3 M | One negotiated delta version. 2006 defines it and the other three add to it. |
-| 6 | renderer recurring reads | [2001](2001-workflow-record-reads-follow-what-changed.md), [2002](2002-kanban-board-conditional-and-lighter.md), [2012](2012-manifest-check-without-wasted-snapshots.md), [2013](2013-pane-layout-selection-intent.md), [2014](2014-files-panel-one-request-per-tick.md) | 1 S, 4 M | The same pattern in the renderer's resource handlers: a conditional or narrower answer for something the client already holds. |
-| 7 | federation summaries and polls | [2003](2003-conditional-node-summaries.md), [2015](2015-fewer-idle-requests-per-leaf.md), [2016](2016-batched-node-timers-per-window.md) | 1 S, 2 M | The command node's read model and its timers per leaf. 1002 lands first, in small backend fixes. |
-| 8 | gateway transport | [2017](2017-compressed-or-binary-request-bodies.md), [2019](2019-compress-responses-without-a-length.md), [2037](2037-batch-invoke-for-bursts.md), [3003](3003-streaming-compressor-pool.md) | 4 M | All change the gateway's request and response handling in `gateway-support-core.ts`. 3003's heap figure comes first, and 2037 last, after the reads it is meant to batch have been narrowed. |
-| 9 | compression between nodes | [3001](3001-terminal-websocket-compression.md), [3002](3002-tailnet-leaf-hop-compression.md) | 2 L | The two large compression choices that reopen a decision on record. Both need figures before code. |
-| 10 | previews | [2018](2018-compress-private-origin-preview-responses.md), [3010](3010-preview-tunnel-frame-compression.md), [3011](3011-macos-preview-port-reuse.md) | 1 S, 1 M, 1 L | Service previews: the private-origin proxy, the tunnel and the external forward. |
-| 11 | renderer build | [2020](2020-split-terminal-font-text-and-icons.md), [2021](2021-settings-page-split-by-section.md), [2022](2022-merge-micro-chunks.md), [2023](2023-highlight-worker-es-format.md), [3006](3006-stable-chunk-names-across-releases.md), [3012](3012-monaco-typescript-worker-on-demand.md) | 2 S, 4 M | All change `vite.config.ts` or the build output, so one build baseline serves them. 3012 joins only with the user's decision. |
-| 12 | host downloads | [2026](2026-container-image-layer-order.md), [2027](2027-compressed-grok-download.md), [2028](2028-generate-precompressed-siblings-on-host.md) | 1 S, 2 M | What a host downloads to run: the desktop package, the container image and a toolchain. |
-| 13 | CLI follow | [2024](2024-cli-transcript-follow-after-cursor.md) | 1 M | On its own: the published CLI and the public contract. |
-| 14 | iOS asset cache | [3005](3005-ios-persistent-asset-cache.md) | 1 M | On its own: the iOS shell. Needs the user's approval. |
-| 15 | model requests | [2030](2030-artifact-guidance-in-one-place.md), [2031](2031-shared-sub-schemas-published-once.md), [2032](2032-goal-carrier-sends-changes.md), [3008](3008-deferred-tool-groups-for-up-front-providers.md), [3009](3009-cursor-instructions-once-per-agent.md) | 3 S, 2 M | Text and schemas repeated in model requests. Each moves the same size pins. 1007 lands first, in small backend fixes. |
-| 16 | coordinator rules | [3007](3007-coordinator-rules-sent-once.md) | 1 L | On its own: the largest change to model requests, and the only one that needs the live coordinator suite. |
+| 4 | transcript and session reads | [2004](2004-unread-acknowledged-without-forced-snapshot.md), [2005](2005-history-reconciliation-names-rows.md), [2006](2006-lean-live-update-envelope.md), [2007](2007-opening-history-page-once.md), [2008](2008-derive-message-content-from-text-parts.md), [2009](2009-live-message-ids-as-a-splice.md), [2010](2010-session-state-delta.md), [2011](2011-discovery-per-section-tokens.md), [3004](3004-push-read-floor-under-data-saving.md) | 3 S, 6 M | All edit `useNativeAgentSession.ts` and the backend's progressive answers, so they cannot run side by side anyway. The read-trigger tickets (2004, 2005, 2007, 2011) come first, then the negotiated delta version: 2006 defines it and 2008 to 2010 add to it. 3004 joins only once the user has decided it; otherwise it is dropped from the pull request. |
+| 5 | renderer recurring reads | [2001](2001-workflow-record-reads-follow-what-changed.md), [2002](2002-kanban-board-conditional-and-lighter.md), [2012](2012-manifest-check-without-wasted-snapshots.md), [2013](2013-pane-layout-selection-intent.md), [2014](2014-files-panel-one-request-per-tick.md) | 1 S, 4 M | The same pattern in the renderer's resource handlers: a conditional or narrower answer for something the client already holds. |
+| 6 | federation summaries and polls | [2003](2003-conditional-node-summaries.md), [2015](2015-fewer-idle-requests-per-leaf.md), [2016](2016-batched-node-timers-per-window.md) | 1 S, 2 M | The command node's read model and its timers per leaf. 1002 lands first, in small backend fixes. |
+| 7 | gateway transport and compression | [2017](2017-compressed-or-binary-request-bodies.md), [2019](2019-compress-responses-without-a-length.md), [2037](2037-batch-invoke-for-bursts.md), [3001](3001-terminal-websocket-compression.md), [3002](3002-tailnet-leaf-hop-compression.md), [3003](3003-streaming-compressor-pool.md) | 4 M, 2 L | All change the gateway's request, response and stream compression. 3003's heap figure comes first, because 2019 and 3002 spend the same memory. 3001 and 3002 reopen a decision on record and need their figures before code; if either is declined it is dropped from the pull request. 2037 goes last, after the reads it is meant to batch have been narrowed. |
+| 8 | previews | [2018](2018-compress-private-origin-preview-responses.md), [3010](3010-preview-tunnel-frame-compression.md), [3011](3011-macos-preview-port-reuse.md) | 1 S, 1 M, 1 L | Service previews: the private-origin proxy, the tunnel and the external forward. |
+| 9 | renderer build | [2020](2020-split-terminal-font-text-and-icons.md), [2021](2021-settings-page-split-by-section.md), [2022](2022-merge-micro-chunks.md), [2023](2023-highlight-worker-es-format.md), [3006](3006-stable-chunk-names-across-releases.md), [3012](3012-monaco-typescript-worker-on-demand.md) | 2 S, 4 M | All change `vite.config.ts` or the build output, so one build baseline serves them. 3012 joins only with the user's decision. |
+| 10 | host downloads | [2026](2026-container-image-layer-order.md), [2027](2027-compressed-grok-download.md), [2028](2028-generate-precompressed-siblings-on-host.md) | 1 S, 2 M | What a host downloads to run: the desktop package, the container image and a toolchain. |
+| 11 | CLI follow | [2024](2024-cli-transcript-follow-after-cursor.md) | 1 M | On its own: the published CLI and the public contract. |
+| 12 | iOS asset cache | [3005](3005-ios-persistent-asset-cache.md) | 1 M | On its own: the iOS shell. Needs the user's approval. |
+| 13 | model requests | [2030](2030-artifact-guidance-in-one-place.md), [2031](2031-shared-sub-schemas-published-once.md), [2032](2032-goal-carrier-sends-changes.md), [3007](3007-coordinator-rules-sent-once.md), [3008](3008-deferred-tool-groups-for-up-front-providers.md), [3009](3009-cursor-instructions-once-per-agent.md) | 3 S, 2 M, 1 L | Text and schemas repeated in model requests. 1007 lands first, in small backend fixes. 3007 is the largest and goes last: it is the only one that needs the live coordinator suite, which the user approves. |
 
 ### Do not run these in parallel
 
-- **session reads** and **transcript delta version**: both edit `useNativeAgentSession.ts` and the backend's progressive answers.
-- **gateway transport**, **compression between nodes** and **previews**: all edit the gateway's compression and proxy code.
+- **gateway transport and compression** and **previews**: both edit the gateway's compression and proxy code.
 - **model requests**, [1007](1007-lean-tool-schemas.md) and [2036](2036-tools-list-cached-per-scope.md): all edit `agent-tools.ts`.
 - **renderer recurring reads** and **small client and package fixes**: both edit the renderer's resource sync files.
 
-### Why not fewer
+### What the larger batches cost
 
-Small tickets are grouped freely, because a pull request of small unrelated commits is still easy to review. The medium and large ones are grouped only where they share files, for three reasons:
+The maintainer chose on 2026-12-11 to merge three pairs of batches, taking 16 pull requests to 13 and accepting larger changes. Each now mixes a change that may be declined or delayed with ones that will not be:
 
-- a new wire form (the delta version, a batch invoke, coded request bodies) is easier to review and to revert on its own;
-- a ticket that waits on the user, a paid check or two real machines would hold back every ticket in its pull request;
-- the two changes that reopen a compression decision need figures first and may be declined.
+- **transcript and session reads** holds a new negotiated wire form ([2006](2006-lean-live-update-envelope.md)) beside plain read-trigger fixes.
+- **gateway transport and compression** holds the two decisions that reopen a compression choice ([3001](3001-terminal-websocket-compression.md), [3002](3002-tailnet-leaf-hop-compression.md)), which need figures first and two real machines to confirm.
+- **model requests** holds [3007](3007-coordinator-rules-sent-once.md), which needs a paid run of the live coordinator suite.
 
-If fewer still are wanted, the next merges that cost least are **transcript delta version** into **session reads**, **coordinator rules** into **model requests**, and **compression between nodes** into **gateway transport**: 13 pull requests.
+To keep one ticket from holding back the rest, land each ticket as its own commit in the order the batch note gives, and when one is waiting on a figure, a decision or an approval, take it out of the pull request and give it its own later one. Record that in the ticket's Notes and its row here.
 
 ## Suggested order
 
 1. **small backend fixes** and **small client and package fixes.** They hold all of phase 1, including the report's "small and plain" list, and need no decision beyond each ticket's own.
-2. **The two compression decisions.** **compression between nodes** ([3001](3001-terminal-websocket-compression.md) and [3002](3002-tailnet-leaf-hop-compression.md)), after [3003](3003-streaming-compressor-pool.md)'s heap figure from **gateway transport**. Both reopen a choice made before a real link between two machines was weighed.
-3. **Conditional and narrower reads.** **renderer recurring reads**, **federation summaries and polls** and **session reads**, then **transcript delta version**.
+2. **gateway transport and compression.** [3003](3003-streaming-compressor-pool.md)'s heap figure first, then the two compression decisions ([3001](3001-terminal-websocket-compression.md) and [3002](3002-tailnet-leaf-hop-compression.md)), which reopen a choice made before a real link between two machines was weighed.
+3. **Conditional and narrower reads.** **renderer recurring reads**, **federation summaries and polls** and **transcript and session reads**.
 4. **Downloads.** **renderer build**, **host downloads**, then **iOS asset cache** once approved.
-5. **Model requests.** **model requests**, then **coordinator rules**, each with a live check the user approves.
+5. **model requests**, with the live checks the user approves.
 6. **Any time.** **backend polls and caches**, **previews** and **CLI follow** depend on nothing above.
 
 The gateway already records per-command request and response bytes in `/__orkestrator/metrics`. Reading that on a working profile for a few days would rank the recurring-read tickets by real use; no ticket here has a real-usage frequency.
@@ -111,22 +107,22 @@ The gateway already records per-command request and response bytes in `/__orkest
 | 2001 | [Workflows: a transcript checkpoint does not make every client re-read the control record](2001-workflow-record-reads-follow-what-changed.md) | not-started | — | P-1 | M | renderer recurring reads |
 | 2002 | [Kanban: a conditional board read with body-free rows](2002-kanban-board-conditional-and-lighter.md) | not-started | — | P-2 | M | renderer recurring reads |
 | 2003 | [Federation: node summaries answer unchanged, send icons by hash and re-read one project](2003-conditional-node-summaries.md) | not-started | [1002](1002-node-summary-rows-without-opening-prompts.md) | F-2 (conditional reads, icons, per-project) | M | federation summaries and polls |
-| 2004 | [Transcripts: acknowledge unread results without a forced snapshot](2004-unread-acknowledged-without-forced-snapshot.md) | not-started | — | T-2 | M | session reads |
-| 2005 | [Transcripts: a history reconciliation re-reads the rows that changed](2005-history-reconciliation-names-rows.md) | not-started | — | T-3 | M | session reads |
-| 2006 | [Transcripts: live-update answers omit what the base already says](2006-lean-live-update-envelope.md) | not-started | — | T-4, W-5 | M | transcript delta version |
-| 2007 | [Transcripts: the automatic opening history page loads once per session](2007-opening-history-page-once.md) | not-started | — | T-5 | S | session reads |
-| 2008 | [Transcripts: assistant prose is sent once](2008-derive-message-content-from-text-parts.md) | not-started | [2006](2006-lean-live-update-envelope.md) | T-6 | M | transcript delta version |
-| 2009 | [Transcripts: the live id list changes by a splice](2009-live-message-ids-as-a-splice.md) | not-started | [2006](2006-lean-live-update-envelope.md) | T-7 | S | transcript delta version |
-| 2010 | [Transcripts: session state changes by field](2010-session-state-delta.md) | not-started | [2006](2006-lean-live-update-envelope.md) | T-8 | M | transcript delta version |
-| 2011 | [Discovery: a token per section, and one read at a time](2011-discovery-per-section-tokens.md) | not-started | — | P-4 | M | session reads |
+| 2004 | [Transcripts: acknowledge unread results without a forced snapshot](2004-unread-acknowledged-without-forced-snapshot.md) | not-started | — | T-2 | M | transcript and session reads |
+| 2005 | [Transcripts: a history reconciliation re-reads the rows that changed](2005-history-reconciliation-names-rows.md) | not-started | — | T-3 | M | transcript and session reads |
+| 2006 | [Transcripts: live-update answers omit what the base already says](2006-lean-live-update-envelope.md) | not-started | — | T-4, W-5 | M | transcript and session reads |
+| 2007 | [Transcripts: the automatic opening history page loads once per session](2007-opening-history-page-once.md) | not-started | — | T-5 | S | transcript and session reads |
+| 2008 | [Transcripts: assistant prose is sent once](2008-derive-message-content-from-text-parts.md) | not-started | [2006](2006-lean-live-update-envelope.md) | T-6 | M | transcript and session reads |
+| 2009 | [Transcripts: the live id list changes by a splice](2009-live-message-ids-as-a-splice.md) | not-started | [2006](2006-lean-live-update-envelope.md) | T-7 | S | transcript and session reads |
+| 2010 | [Transcripts: session state changes by field](2010-session-state-delta.md) | not-started | [2006](2006-lean-live-update-envelope.md) | T-8 | M | transcript and session reads |
+| 2011 | [Discovery: a token per section, and one read at a time](2011-discovery-per-section-tokens.md) | not-started | — | P-4 | M | transcript and session reads |
 | 2012 | [Resource sync: the five-minute check stops replaying applied changes](2012-manifest-check-without-wasted-snapshots.md) | not-started | — | P-5 | M | renderer recurring reads |
 | 2013 | [Pane layout: a tab click sends a selection, not four layouts](2013-pane-layout-selection-intent.md) | not-started | — | P-6 | S | renderer recurring reads |
 | 2014 | [Files panel: one conditional request per poll](2014-files-panel-one-request-per-tick.md) | not-started | — | P-7 | M | renderer recurring reads |
 | 2015 | [Federation: fewer idle requests from a command node to each leaf](2015-fewer-idle-requests-per-leaf.md) | not-started | — | F-3 | M | federation summaries and polls |
 | 2016 | [Federation: one lease renewal and one usage read per window](2016-batched-node-timers-per-window.md) | not-started | — | F-4 | S | federation summaries and polls |
-| 2017 | [Gateway: large uploads stop travelling as uncompressed base64](2017-compressed-or-binary-request-bodies.md) | not-started | — | W-4, T-9 | M | gateway transport |
+| 2017 | [Gateway: large uploads stop travelling as uncompressed base64](2017-compressed-or-binary-request-bodies.md) | not-started | — | W-4, T-9 | M | gateway transport and compression |
 | 2018 | [Previews: the private-origin proxy compresses identity text responses](2018-compress-private-origin-preview-responses.md) | not-started | — | V-2 | M | previews |
-| 2019 | [Proxy and relay: compress compressible responses that declare no length](2019-compress-responses-without-a-length.md) | not-started | — | V-3 | M | gateway transport |
+| 2019 | [Proxy and relay: compress compressible responses that declare no length](2019-compress-responses-without-a-length.md) | not-started | — | V-3 | M | gateway transport and compression |
 | 2020 | [Renderer: split the terminal font into text and icon files](2020-split-terminal-font-text-and-icons.md) | not-started | — | A-2 | M | renderer build |
 | 2021 | [Renderer: split the Settings chunk by section](2021-settings-page-split-by-section.md) | not-started | — | A-3 | M | renderer build |
 | 2022 | [Renderer: merge chunks too small to be worth a request](2022-merge-micro-chunks.md) | not-started | — | A-6 | M | renderer build |
@@ -144,19 +140,19 @@ The gateway already records per-command request and response bytes in `/__orkest
 | 2034 | [Bridges: Cursor, Pi, Grok and Antigravity back off when idle](2034-idle-backoff-for-every-observed-bridge.md) | not-started | — | B-2 | S | backend polls and caches |
 | 2035 | [Discovery: skip the bridge's command read while its revision holds](2035-discovery-reads-follow-command-revision.md) | not-started | — | B-3 | S | backend polls and caches |
 | 2036 | [Agent MCP: `tools/list` is built once per scope](2036-tools-list-cached-per-scope.md) | not-started | — | B-5 | S | backend polls and caches |
-| 2037 | [Gateway: one request for commands the client issues together](2037-batch-invoke-for-bursts.md) | not-started | [1012](1012-narrower-small-reads.md), [2013](2013-pane-layout-selection-intent.md), [2014](2014-files-panel-one-request-per-tick.md) | W-3 | M | gateway transport |
+| 2037 | [Gateway: one request for commands the client issues together](2037-batch-invoke-for-bursts.md) | not-started | [1012](1012-narrower-small-reads.md), [2013](2013-pane-layout-selection-intent.md), [2014](2014-files-panel-one-request-per-tick.md) | W-3 | M | gateway transport and compression |
 
 ## Phase 3: structural
 
 | ID | Ticket | Status | Depends on | Findings | Size | Batch |
 | --- | --- | --- | --- | --- | --- | --- |
-| 3001 | [Terminal WebSocket: compress messages for leaf terminals](3001-terminal-websocket-compression.md) | not-started | — | W-1 | L | compression between nodes |
-| 3002 | [Federation: stop treating a tailnet leaf as a LAN for compression](3002-tailnet-leaf-hop-compression.md) | not-started | — | F-1 | L | compression between nodes |
-| 3003 | [Gateway: the busiest streams get the compressors](3003-streaming-compressor-pool.md) | not-started | — | W-2 | M | gateway transport |
-| 3004 | [Data saving: floor transcript-only reads at one a second](3004-push-read-floor-under-data-saving.md) | not-started | — | P-3 | S | session reads |
+| 3001 | [Terminal WebSocket: compress messages for leaf terminals](3001-terminal-websocket-compression.md) | not-started | — | W-1 | L | gateway transport and compression |
+| 3002 | [Federation: stop treating a tailnet leaf as a LAN for compression](3002-tailnet-leaf-hop-compression.md) | not-started | — | F-1 | L | gateway transport and compression |
+| 3003 | [Gateway: the busiest streams get the compressors](3003-streaming-compressor-pool.md) | not-started | — | W-2 | M | gateway transport and compression |
+| 3004 | [Data saving: floor transcript-only reads at one a second](3004-push-read-floor-under-data-saving.md) | not-started | — | P-3 | S | transcript and session reads |
 | 3005 | [iOS: keep static assets between launches](3005-ios-persistent-asset-cache.md) | not-started | — | A-1 | M | iOS asset cache |
 | 3006 | [Renderer: a release does not rename chunks whose bytes did not change](3006-stable-chunk-names-across-releases.md) | not-started | — | R-2 | M | renderer build |
-| 3007 | [Coordinator: fixed rules go out once, not in every turn's message](3007-coordinator-rules-sent-once.md) | not-started | — | M-1 | L | coordinator rules |
+| 3007 | [Coordinator: fixed rules go out once, not in every turn's message](3007-coordinator-rules-sent-once.md) | not-started | — | M-1 | L | model requests |
 | 3008 | [Tool lists: rarely used groups behind find, describe and run](3008-deferred-tool-groups-for-up-front-providers.md) | not-started | [1007](1007-lean-tool-schemas.md) | M-2 (provider half) | M | model requests |
 | 3009 | [Cursor: general instructions once per agent, not on every prompt](3009-cursor-instructions-once-per-agent.md) | not-started | — | M-3 | M | model requests |
 | 3010 | [Previews: compress tunnel frames for a remote desktop](3010-preview-tunnel-frame-compression.md) | not-started | — | V-1 | L | previews |

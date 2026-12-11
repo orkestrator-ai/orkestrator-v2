@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [T. Transcripts and the composer](../../docs/reports/2026-12-11-network-bytes-review.md#t-transcripts-and-the-composer) (T-7)
 - **Depends on:** [2006](2006-lean-live-update-envelope.md)
-- **Batch:** transcript delta version, with [2006](2006-lean-live-update-envelope.md), [2008](2008-derive-message-content-from-text-parts.md), [2010](2010-session-state-delta.md). See the [index](0000-index.md#batches).
+- **Batch:** transcript and session reads, with [2004](2004-unread-acknowledged-without-forced-snapshot.md), [2005](2005-history-reconciliation-names-rows.md), [2006](2006-lean-live-update-envelope.md), [2007](2007-opening-history-page-once.md), [2008](2008-derive-message-content-from-text-parts.md), [2010](2010-session-state-delta.md), [2011](2011-discovery-per-section-tokens.md), [3004](3004-push-read-floor-under-data-saving.md). See the [index](0000-index.md#batches).
 - **Size:** S
 - **Area:** Backend `native-agent/progressive-transcript.ts`, `packages/protocol/src/native-agent.ts`, renderer delta apply. Read first: [native-transcripts.md](../../docs/architecture/native-transcripts.md).
 

@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [V. Service previews](../../docs/reports/2026-12-11-network-bytes-review.md#v-service-previews) (V-3)
 - **Depends on:** none
-- **Batch:** gateway transport, with [2017](2017-compressed-or-binary-request-bodies.md), [2037](2037-batch-invoke-for-bursts.md), [3003](3003-streaming-compressor-pool.md). See the [index](0000-index.md#batches).
+- **Batch:** gateway transport and compression, with [2017](2017-compressed-or-binary-request-bodies.md), [2037](2037-batch-invoke-for-bursts.md), [3001](3001-terminal-websocket-compression.md), [3002](3002-tailnet-leaf-hop-compression.md), [3003](3003-streaming-compressor-pool.md). See the [index](0000-index.md#batches).
 - **Size:** M
 - **Area:** `apps/backend/src/gateway-proxy.ts`, `apps/backend/src/core/nodes/node-relay.ts`, `gateway-relay-encoding.ts`. Read first: [remote-gateway.md](../../docs/architecture/remote-gateway.md) (compression and terminal transport).
 

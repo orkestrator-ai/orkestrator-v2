@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [W. Gateway transport](../../docs/reports/2026-12-11-network-bytes-review.md#w-gateway-transport) (W-2)
 - **Depends on:** none
-- **Batch:** gateway transport, with [2017](2017-compressed-or-binary-request-bodies.md), [2019](2019-compress-responses-without-a-length.md), [2037](2037-batch-invoke-for-bursts.md). See the [index](0000-index.md#batches).
+- **Batch:** gateway transport and compression, with [2017](2017-compressed-or-binary-request-bodies.md), [2019](2019-compress-responses-without-a-length.md), [2037](2037-batch-invoke-for-bursts.md), [3001](3001-terminal-websocket-compression.md), [3002](3002-tailnet-leaf-hop-compression.md). See the [index](0000-index.md#batches).
 - **Size:** M
 - **Area:** `apps/backend/src/gateway-support-core.ts`, `apps/backend/src/gateway-relay-encoding.ts`. Read first: [remote-gateway.md](../../docs/architecture/remote-gateway.md), [remote-bandwidth.md](../../docs/development/remote-bandwidth.md).
 

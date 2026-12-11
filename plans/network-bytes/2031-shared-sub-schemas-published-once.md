@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [M. Bytes added to model requests](../../docs/reports/2026-12-11-network-bytes-review.md#m-bytes-added-to-model-requests) (M-5)
 - **Depends on:** none
-- **Batch:** model requests, with [2030](2030-artifact-guidance-in-one-place.md), [2032](2032-goal-carrier-sends-changes.md), [3008](3008-deferred-tool-groups-for-up-front-providers.md), [3009](3009-cursor-instructions-once-per-agent.md). See the [index](0000-index.md#batches).
+- **Batch:** model requests, with [2030](2030-artifact-guidance-in-one-place.md), [2032](2032-goal-carrier-sends-changes.md), [3007](3007-coordinator-rules-sent-once.md), [3008](3008-deferred-tool-groups-for-up-front-providers.md), [3009](3009-cursor-instructions-once-per-agent.md). See the [index](0000-index.md#batches).
 - **Size:** S
 - **Area:** `apps/backend/src/core/agent-tools.ts` (artifact and ticket tools). Read first: [tickets.md](../../docs/architecture/tickets.md), [transcript-artifacts-agent-guide.md](../../docs/architecture/transcript-artifacts-agent-guide.md).
 

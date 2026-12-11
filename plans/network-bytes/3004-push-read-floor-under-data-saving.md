@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [P. Recurring reads and records](../../docs/reports/2026-12-11-network-bytes-review.md#p-recurring-reads-and-records) (P-3)
 - **Depends on:** none
-- **Batch:** session reads, with [2004](2004-unread-acknowledged-without-forced-snapshot.md), [2005](2005-history-reconciliation-names-rows.md), [2007](2007-opening-history-page-once.md), [2011](2011-discovery-per-section-tokens.md). See the [index](0000-index.md#batches).
+- **Batch:** transcript and session reads, with [2004](2004-unread-acknowledged-without-forced-snapshot.md), [2005](2005-history-reconciliation-names-rows.md), [2006](2006-lean-live-update-envelope.md), [2007](2007-opening-history-page-once.md), [2008](2008-derive-message-content-from-text-parts.md), [2009](2009-live-message-ids-as-a-splice.md), [2010](2010-session-state-delta.md), [2011](2011-discovery-per-section-tokens.md). See the [index](0000-index.md#batches).
 - **Size:** S
 - **Area:** `apps/web/src/hooks/useNativeAgentSession.ts`, `packages/protocol/src/push-events.ts`. Read first: [push-events.md](../../docs/architecture/push-events.md) (D4, D6), [remote-bandwidth.md](../../docs/development/remote-bandwidth.md).
 

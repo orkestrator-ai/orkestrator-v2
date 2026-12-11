@@ -32,6 +32,10 @@ import { SuborkGroupFixture } from "./SuborkGroupFixture";
 import { HoverWashesFixture, installHoverWashesFixture } from "./HoverWashesFixture";
 import { ProjectHomeMessageApprovalFixture } from "./ProjectHomeMessageApprovalFixture";
 import { WorkerQuestionApprovalFixture } from "./WorkerQuestionApprovalFixture";
+import {
+  installNodeActionRequestsFixture,
+  NodeActionRequestsFixture,
+} from "./NodeActionRequestsFixture";
 import { DiffBaseFixture, installDiffBaseFixture } from "./DiffBaseFixture";
 import { FilesEmptySpaceFixture, installFilesEmptySpaceFixture } from "./FilesEmptySpaceFixture";
 import { FileSyncFixture, installFileSyncFixture } from "./FileSyncFixture";
@@ -2279,6 +2283,7 @@ function fixtureForPath() {
   }
   if (window.location.pathname === "/project-home-message-approval")
     return <ProjectHomeMessageApprovalFixture />;
+  if (window.location.pathname === "/node-action-requests") return <NodeActionRequestsFixture />;
   if (window.location.pathname === "/coordinator-actions-transcript")
     return <CoordinatorActionsTranscriptFixture />;
   if (window.location.pathname === "/coordinator-actions") return <CoordinatorActionsFixture />;
@@ -2589,6 +2594,7 @@ if (window.location.pathname === "/change-tracking") installChangeTrackingFixtur
 if (window.location.pathname === "/status-readability") installStatusReadabilityFixture();
 if (window.location.pathname === "/tab-styles") installTabStylesFixture();
 if (window.location.pathname === "/linear-comment") installLinearCommentFixture();
+if (window.location.pathname === "/node-action-requests") installNodeActionRequestsFixture();
 const launchBaseState = new URLSearchParams(window.location.search).get("launchBase");
 if (window.location.pathname === "/" && launchBaseState) installLaunchBaseFixture(launchBaseState);
 // The app's window scope and command scope, as `App.tsx` mounts them: a

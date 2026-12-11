@@ -10,6 +10,8 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
 import {
   listNodeActionRequests,
   resolveNodeActionRequest,
@@ -59,6 +61,32 @@ const TITLES: Record<NodeActionRequestView["kind"], string> = {
   "message-project-home": "Send",
 };
 
+interface RequestQueue {
+  pending: NodeActionRequestView[];
+  // A failed answer may be retried after a read started at this revision or later.
+  answered: ReadonlyMap<string, number | null>;
+  deletionConfirmation: "required" | "confirmed" | null;
+}
+
+function updatePending(queue: RequestQueue, pending: NodeActionRequestView[]): RequestQueue {
+  const previous = queue.pending[0];
+  const current = pending.find((entry) => entry.requestId === previous?.requestId);
+  // An earlier request returning for retry must not replace an open editor.
+  if (current && current !== pending[0]) {
+    pending = [current, ...pending.filter((entry) => entry !== current)];
+  }
+  const next = pending[0];
+  return {
+    ...queue,
+    pending,
+    deletionConfirmation: current
+      ? queue.deletionConfirmation
+      : next?.kind === "delete-environment" && (previous || queue.answered.size > 0)
+        ? "required"
+        : null,
+  };
+}
+
 /**
  * A coordinator asked for something only the user may do (delete an
  * environment, create a project on a node, push project files, show a
@@ -74,30 +102,40 @@ export function NodeActionRequestsDialog() {
   const selfId = usePortalSelfId();
   const copyRequest = useProjectCopyStore((state) => state.request);
   const openCopy = useProjectCopyStore((state) => state.open);
-  const [pending, setPending] = useState<NodeActionRequestView[]>([]);
-  // Requests the user has already answered here. The dialog closes on the
-  // click: an approved deletion can take minutes, and the user should not be
-  // locked out of the app while it runs. A toast follows the work instead.
-  const [decided, setDecided] = useState<ReadonlySet<string>>(() => new Set());
+  const [queue, setQueue] = useState<RequestQueue>(() => ({
+    pending: [],
+    answered: new Map(),
+    deletionConfirmation: null,
+  }));
 
   const revision = useRef(0);
-  const refresh = useCallback(() => {
+  const readPending = useCallback((failedId?: string) => {
     const request = ++revision.current;
+    if (failedId) {
+      setQueue((current) => ({
+        ...current,
+        answered: new Map(current.answered).set(failedId, request),
+      }));
+    }
     void listNodeActionRequests()
       .then((value) => {
         if (revision.current !== request) return;
-        setPending(value);
-        // Forget answers the backend no longer lists as pending, so the set
-        // stays as small as the pending list.
-        setDecided((current) => {
-          if (current.size === 0) return current;
-          const listed = new Set(value.map((entry) => entry.requestId));
-          const kept = new Set([...current].filter((id) => listed.has(id)));
-          return kept.size === current.size ? current : kept;
+        setQueue((current) => {
+          const answered = new Map<string, number | null>();
+          const pending = value.filter(({ requestId }) => {
+            const retryFrom = current.answered.get(requestId);
+            if (retryFrom === undefined || (retryFrom !== null && request >= retryFrom)) {
+              return true;
+            }
+            answered.set(requestId, retryFrom);
+            return false;
+          });
+          return { ...updatePending(current, pending), answered };
         });
       })
       .catch(() => undefined);
   }, []);
+  const refresh = useCallback(() => readPending(), [readPending]);
 
   useEffect(() => {
     if (kind === "none") return;
@@ -116,7 +154,7 @@ export function NodeActionRequestsDialog() {
     };
   }, [kind, refresh]);
 
-  const request = pending.find((entry) => !decided.has(entry.requestId));
+  const request = queue.pending[0];
   if (!request) return null;
   // A copy request is reviewed in the copy dialog, where the user settles
   // the location and files before approving.
@@ -159,7 +197,13 @@ export function NodeActionRequestsDialog() {
 
   const decide = async (decision: "approve" | "reject") => {
     const settled = request;
-    setDecided((current) => new Set(current).add(settled.requestId));
+    if (decision === "approve" && queue.deletionConfirmation === "required") return;
+    setQueue((current) =>
+      updatePending(
+        { ...current, answered: new Map(current.answered).set(settled.requestId, null) },
+        current.pending.filter((entry) => entry.requestId !== settled.requestId),
+      ),
+    );
     const progress =
       decision === "approve"
         ? toast.loading(
@@ -180,19 +224,15 @@ export function NodeActionRequestsDialog() {
             description: resolved.result?.message,
           });
       }
+      refresh();
     } catch (error) {
-      // The request may still be pending: show it again so the user can retry.
-      setDecided((current) => {
-        const next = new Set(current);
-        next.delete(settled.requestId);
-        return next;
-      });
       toast.error("Could not resolve the request", {
         ...options,
         description: error instanceof Error ? error.message : String(error),
       });
-    } finally {
-      refresh();
+      // A lost reply can mean the backend accepted the decision. Wait for a
+      // fresh pending list before offering the request again.
+      readPending(settled.requestId);
     }
   };
 
@@ -214,6 +254,21 @@ export function NodeActionRequestsDialog() {
                 : ""}
           </AlertDialogDescription>
         </AlertDialogHeader>
+        {queue.deletionConfirmation !== null && (
+          <div className="flex items-center gap-2">
+            <Checkbox
+              id="confirm-queued-deletion"
+              checked={queue.deletionConfirmation === "confirmed"}
+              onCheckedChange={(checked) =>
+                setQueue((current) => ({
+                  ...current,
+                  deletionConfirmation: checked === true ? "confirmed" : "required",
+                }))
+              }
+            />
+            <Label htmlFor="confirm-queued-deletion">I confirm this deletion</Label>
+          </div>
+        )}
         <AlertDialogFooter>
           <AlertDialogCancel onClick={() => void decide("reject")}>Reject</AlertDialogCancel>
           {reviewCopy ? (
@@ -224,6 +279,7 @@ export function NodeActionRequestsDialog() {
             <Button
               type="button"
               variant={request.kind === "delete-environment" ? "destructive" : "default"}
+              disabled={queue.deletionConfirmation === "required"}
               onClick={() => void decide("approve")}
             >
               {request.kind === "delete-environment"

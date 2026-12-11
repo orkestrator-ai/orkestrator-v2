@@ -8,18 +8,19 @@ parent 3004 and the report behind them are in Git history
 (`git show 57152c1e1:plans/ui-performance/3005-open-environment-agent-and-file-seeds.md`,
 `git show 57152c1e1:plans/ui-performance/3004-experiments.md`, Notes "PL-5",
 and `git show 57152c1e1:docs/reports/2026-12-07-ui-responsiveness.md`,
-finding PL-5). Item 3004 built the PL-5 read for the case the harness
+finding PL-5). Task 1 measured 2026-12-11 against `main` at `69d101351`
+(harness commit `99318f84b`). Item 3004 built the PL-5 read for the case the harness
 measured, a focused plain terminal, and took that tab's first paint on a slow
 link from 3.3 s to 0.37 s. This file covers the rest of 3004's design. Build
 each part only if a measurement shows it pays.
 
 ### Tasks
 
-1. **Measure the focused agent tab's and file tab's first-visit waterfalls.** Status: open.
-2. **Build the agent seed if its chain is at least three round trips.** Status: open (depends on 1).
-3. **Build the file seed on the same rule.** Status: open (depends on 1).
+1. **Measure the focused agent tab's and file tab's first-visit waterfalls.** Status: done (2026-12-11).
+2. **Build the agent seed if its chain is at least three round trips.** Status: open. Task 1 measured five round trips, so the rule is met: build it.
+3. **Build the file seed on the same rule.** Status: done (2026-12-11), not built: task 1 measured two round trips, below the rule's three.
 4. **Add the negotiated first transcript window.** Status: open (depends on 2).
-5. **Add the focus hint, the focused cursor and the `others` cursors where a seed needs them.** Status: open (depends on 2 or 3).
+5. **Add the focus hint, the focused cursor and the `others` cursors where a seed needs them.** Status: open (depends on 2; task 3 closed without a seed).
 
 ### 1. Measure the focused agent tab's and file tab's first-visit waterfalls
 
@@ -48,9 +49,72 @@ after 3004 on the slow link: focused terminal 268 ms, agent 2968 ms, file
 fails with `SwitchFixtureNotReady (agent)`, flake case
 [10221](../../tests/flaky-tests/native-agents-and-transcripts/10221-environment-switch-first-agent-open-not-ready.md).
 
+**Results (2026-12-11).** The harness gained `--focused-tabs`: two more
+fixture environments of the same shape, `switch-d` (saved focus: its first
+Claude tab `switch-d-a1`) and `switch-e` (saved focus: its file tab
+`switch-e-file`), visited after the plain run on the same page, with the
+same slow link and waterfall attribution
+([interaction-timing.md](../../development/interaction-timing.md#environment-switch-mode)).
+Measured with
+`env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run timing:interactions -- --environment-switch --focused-tabs --slow-link --production-renderer --runs 5`
+on `omarchy-hp` (AMD Ryzen 5 PRO 5650U, 12 threads, 30.7 GiB, Linux
+7.3.6-15-omarchy), headless Chromium 159.0.8154.6, an isolated `dev:test`
+profile with the loopback fake model, commit `99318f84b` (clean tree).
+Run 1 of 5 failed with `SwitchFixtureNotReady (agent)` (flake 10221), so the
+figures are from runs 2 to 5: four first visits with each of the agent and
+file tabs focused and eight with the terminal focused. The host was shared
+with other pipelines: the one-minute load average was 63.6 at the start and
+58.0 at the end, so absolute times are not comparable with 3004's beelink
+figures; the round-trip counts are.
+
+| Saved focus | First visits | Focused tab's median first paint | Round trips before its paint (median) |
+| --- | --- | --- | --- |
+| Terminal (`switch-b`, `switch-c`) | 8 | 804 ms | 2 (its own chain: 1, `open_environment`) |
+| Agent tab (`switch-d`) | 4 | 3122 ms | 5 |
+| File tab (`switch-e`) | 4 | 1603 ms | 2 |
+
+- **The agent tab's chain does not change with focus.** Focused or not, its
+  composer paints after the same five waves (run 4 of `switch-d`, end times
+  after the click): the layout reads (about 0.18–0.44 s); the first
+  `ensure_native_agent_session` with the tab's other first reads
+  (0.79 s); a second `ensure_native_agent_session` with
+  `get_native_agent_transcript_update`, `…_session_state_update` and
+  `…_discovery_update` (1.77–1.94 s); the same three reads again
+  (2.39–2.52 s); then `adopt_native_agent_session` and the same three reads a
+  third time (2.70–3.08 s), and the composer paints at 3.07 s. Its median
+  paint is 3122 ms focused, 3150 ms with the terminal focused and 3087 ms
+  with the file tab focused. Every answer on that chain is under 8 KiB, so the
+  time is round trips, not transfer: the fixture's transcript is small.
+- **The file tab's chain is two round trips.** After the layout reads, the
+  tab reads the file (`read_local_file`) and its draft (`get_file_draft`) in
+  parallel, not one after the other, and paints within about 40 ms of the
+  later one finishing. Its median paint is 1603 ms focused and 1687 ms with
+  the terminal focused. The two reads are small (926 and 296 bytes) but take
+  about 0.95 s and 1.05 s each, several times the 150 ms latency, because
+  they wait beside the rest of the visit's 50 or so reads; a seed would save
+  that wait, not a round trip.
+- **Same rule for every fixture: `open_environment` seeds only a terminal.**
+  For the agent- and file-focused fixtures it answers `focused: none`, so the
+  harness counts it as a layout read, not a link of the focused tab's chain
+  (`SEEDED_FOCUS_KINDS`). A visit sent about 50 reads and 75 KB either way.
+  Without the terminal seed, the unfocused terminal paints last, at a median
+  of 3363 ms (804 ms when focused and seeded), so a first visit's last
+  paint is about 3.4 s whichever of the agent or file tab is focused.
+- **Corroborating run.** An earlier invocation on commit `146b1a836` (the
+  same fixtures, before the file-read attribution was added; run 1 also lost
+  to flake 10221) gave the same medians within 30 ms: agent 3105 ms after five
+  round trips, file 1630 ms after two.
+
+Reports (git-ignored, not committed):
+`output/interaction-timing/2026-12-11T02-29-32-272Z-environment-switch-slow-link-focused-tabs-production-7a07c89e.json`
+and the earlier
+`…2026-12-11T02-12-17-284Z-…-focused-tabs-production-8ebc45e8.json`. Both
+invocations exit 1 only because of run 1's flake; every other check (paint
+order, terminal content, the inactive path and its reload) passed.
+
 **Decisions.**
 
-- **How to get a focused agent or file tab.**
+- **How to get a focused agent or file tab.** Done with the recommended option.
   - **Add two fixtures to the harness whose saved focus is an agent tab and a file tab (recommended).**
     - Pros: the same switch, network shaping and waterfall attribution as 3004, so the figures compare.
     - Cons: the agent fixture inherits flake 10221's readiness wait.
@@ -91,9 +155,21 @@ the environment, layout revision, focused tab and session generation still
 on screen; a missing, failed or late seed falls back to the tab's own read
 with a bounded wait and no duplicate adoption.
 
+Task 1 (2026-12-11) measured the chain with the agent tab focused: five
+dependent round trips before its composer paints (median 3122 ms on the slow
+link), the same as unfocused. **The three-round-trip rule is met, so build
+the seed.** The chain reads transcript, state and discovery three times, after
+each of two `ensure_native_agent_session` calls and an
+`adopt_native_agent_session`. A seed carrying transcript and state can only
+remove the read links; the two ensures and the adopt are writes and stay with
+the tab. Check first whether the tab needs to re-read after each of them:
+the seed pays only if the first paint can come from it without waiting for
+the later waves, and if the re-reads are the larger part of the chain, cutting
+them may pay on its own.
+
 **Decisions.**
 
-- **Whether to build it.**
+- **Whether to build it.** Task 1 met the rule (five round trips): build it.
   - **Only if the measured chain is at least three round trips (recommended).**
     - Pros: the maintainer's rule of 2026-12-08, already applied to the terminal seed.
     - Cons: needs task 1 first.
@@ -121,9 +197,18 @@ rules as the agent seed.
 1.5 s against the agent's 3.0 s), so its seed only matters once the agent
 tab is no longer last, or when a file tab is focused.
 
+Task 1 (2026-12-11) measured it focused: two round trips before its first
+paint (median 1603 ms on the slow link). The file and draft reads run in
+parallel after the layout reads, not one after the other as the Problem
+assumed, so a seed would remove one round trip. **The three-round-trip rule
+is not met: the seed is not built, and this task is closed.** Most of the
+file tab's time is its two small reads waiting beside the visit's other
+reads, then the editor's paint; if that wait is worth attacking, it belongs
+to a measurement of the visit's read count, not to this seed.
+
 **Decisions.**
 
-- **Whether to build it.**
+- **Whether to build it.** Task 1 did not meet the rule (two round trips): not built.
   - **On the same rule as task 2: only for a measured chain of at least three round trips (recommended).**
     - Pros: consistent with the terminal and agent seeds.
     - Cons: may close with no change if the chain is two round trips.
@@ -199,7 +284,12 @@ projection identity match the resolved seed. For each other mounted tab,
 Built by 3004 (2026-12-09): `open_environment` with the layout (conditional
 form, optional `omitLayout`) and a seed for a focused plain terminal; the
 terminal replays the seed only while it has no output and no resume owner,
-then its own reconcile reads a delta. Nothing in this file is built.
+then its own reconcile reads a delta. No seed in this file is built.
+
+Task 1 (2026-12-11): the environment-switch harness measures first visits
+with an agent tab or a file tab focused (`--focused-tabs`). The agent tab's
+chain is five round trips (build its seed, task 2); the file tab's is two
+(task 3 closed, no seed).
 
 ## Outstanding work
 
@@ -241,6 +331,41 @@ change touches `packages/protocol`, so review preparation runs
 
 - The gain on a real remote connection needs two machines; a throttled
   browser against one `dev:test` profile is the agent-side proof.
+
+## Assumptions and decisions
+
+### Task 1: focused fixtures as two extra environments behind a flag
+
+Chose two more fixture environments, `switch-d` and `switch-e`, visited only
+with `--focused-tabs`, over changing the saved focus of `switch-b` and
+`switch-c`. One invocation then measures all three focus kinds on the same
+page and link, and the default run (and `mise run test:agent:environment-switch`)
+is unchanged. The cost is a longer `--focused-tabs` run and heap readings
+with up to five environments visited.
+
+### Task 1: what counts as a focused tab's link
+
+`open_environment` is attributed to the focused tab only for a focus kind it
+seeds (a terminal today); for the agent and file fixtures it answers
+`focused: none`, and counting it as their first link would credit the tab with
+a seed it never got. Task 2 or 3 adds a kind to `SEEDED_FOCUS_KINDS` in the
+change that builds its seed. A file tab's reads name no tab, so they are
+attributed by the fixture file and worktree (`read_local_file`) and by draft
+key (`get_file_draft`). The first invocation lacked this, which is why its
+file chain is not used.
+
+### Task 1: five runs, four counted
+
+Asked for five runs to leave at least three after flake 10221, which
+spoiled run 1 in both invocations; its case file is unchanged. The figures
+use runs 2 to 5.
+
+### Tasks 2 and 3: the rule applied as written
+
+The rule counts dependent round trips before the focused tab's first paint,
+read from the harness's waterfall. The agent tab's five meet it; the file
+tab's two do not, so task 3 is closed without a seed rather than left open.
+Task 5 now depends on task 2 only.
 
 ## Related
 

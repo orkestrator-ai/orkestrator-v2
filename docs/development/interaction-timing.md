@@ -40,6 +40,9 @@ mise run timing:interactions -- --self-test
 # The environment-switch measurement (below) instead of the list
 mise run timing:interactions -- --environment-switch --runs 3
 
+# The same, adding first visits with an agent tab and a file tab focused
+mise run timing:interactions -- --environment-switch --focused-tabs --slow-link --runs 3
+
 # Either mode against a production renderer build instead of the dev server
 mise run timing:interactions -- --environment-switch --production-renderer --runs 5
 
@@ -181,6 +184,17 @@ is a fresh page load that:
    seeded transcript row separately from the sidebar switch. Setup seeds
    the transcript with a fake-model turn in a separate browser context.
 
+With `--focused-tabs` (to-do 8373 task 1) two more environments of the same
+shape take part: `switch-d`, whose saved focus (the layout's `activePaneId`)
+is its first Claude tab, and `switch-e`, whose saved focus is its file tab.
+`switch-a`, `switch-b` and `switch-c` focus their first terminal. Each run then
+continues with `switch-d`, back to `switch-a`, `switch-e` and back to
+`switch-a`, before the second-Claude-tab click, so a first visit with each kind
+of focused tab is measured on the same page, link and attribution. Their
+first-visit rows are named "agent tab focused" and "file tab focused"; their
+returns count with the other returns, and the heap is read with up to five
+environments visited. Without the flag the run is unchanged.
+
 For every switch it records:
 
 - the time from the click to the frame that showed each part of the incoming
@@ -198,8 +212,11 @@ For every switch it records:
   waterfall** (`e2e/agent-testing/request-waterfall.ts`, ui-performance
   3004 PL-5): each gateway request's start and finish relative to the click,
   with the fixture tab its arguments name (or a session id an earlier answer
-  for that tab returned). The saved focus in each fixture identifies the
-  terminal for `open_environment`. Chromium's request timestamps and the
+  for that tab returned). `open_environment` is attributed to the tab the
+  fixture saves as focused only when `open_environment` seeds that kind of
+  tab (`SEEDED_FOCUS_KINDS`: a terminal today); otherwise it is no tab's. A
+  file tab's reads name no tab, so the file read is attributed by the fixture
+  file and the environment's worktree, and the draft read by its draft key. Chromium's request timestamps and the
   trusted input event are aligned to the browser's epoch timeline. The
   waterfall reports the encoded transfer size for completed requests. A
   request is one round trip deeper than the deepest request that had
@@ -207,7 +224,9 @@ For every switch it records:
   deepest chain finished by its paint, overall and ending in its own tab's
   request. This is read from timing alone, so it is an upper bound on data
   dependency; the chain's request names are kept so each link can be
-  checked. A request's finish is Chromium's `Network.loadingFinished`,
+  checked. A **by saved focus** table gives, per focus, the focused tab's
+  median paint and the median round trips before it, overall and on its own
+  tab's chain. A request's finish is Chromium's `Network.loadingFinished`,
   which fires after the last body byte, so a pane can paint from an answer a few
   milliseconds before that answer counts as finished; its chain then stops
   one link short and names whichever request ended just before. The table
@@ -259,7 +278,8 @@ and the timing harness.
   with `--production-renderer`);
 - `profile`: the profile's name and its `dev:test` flags;
 - `runs`, `mode` (`normal`, `slow-link`, `self-test`, `environment-switch` or
-  `environment-switch-slow-link`) and `slowLink`;
+  `environment-switch-slow-link`), `focusedTabs` (environment-switch mode
+  only) and `slowLink`;
 - `rows`: the table's figures; `samples`: every timed interaction (name, run,
   occurrence, milliseconds); `eventTiming`: Event Timing per sample;
 - `streamCoveredTyping`: per run, whether the agent was still streaming for
@@ -268,8 +288,9 @@ and the timing harness.
   milliseconds for a confirmed streaming typing batch, or `null` when no
   such batch was measured;
 - `environmentSwitch` (environment-switch mode only): the per-switch
-  measurements (with each first visit's `waterfall` and
-  `terminalContentConsistent`), their summary, the heap readings by
+  measurements (with each first visit's `waterfall`, which names its
+  `focus` and `focusedTabId`, and `terminalContentConsistent`), their
+  summary, `focusedFirstVisits` (the by-saved-focus table), the heap readings by
   environments visited and the inactive-path result;
 - `errors`: interaction names and error classes only;
 - `table`: the printed table.

@@ -68,6 +68,17 @@ export function switchFocus(key: SwitchEnvironmentKey): SwitchFocus {
   return key === "d" ? "agent" : key === "e" ? "file" : "terminal";
 }
 
+/**
+ * The focus kinds `open_environment` answers with a seed. Its request is
+ * attributed to the focused tab only for these; for any other focus it is a
+ * layout read and no link of that tab's chain. Add a kind here in the change
+ * that builds its seed (to-do 8373 tasks 2 and 3).
+ */
+export const SEEDED_FOCUS_KINDS: ReadonlySet<SwitchFocus> = new Set(["terminal"]);
+
+/** The file every fixture's file tab shows, relative to its worktree. */
+export const SWITCH_FILE_PATH = "server.ts";
+
 export const switchEnvironmentName = (key: SwitchEnvironmentKey) => `switch-${key}`;
 
 /** Lines printed into each first terminal, so it has scrollback to scroll. */
@@ -168,7 +179,7 @@ export function switchLayout(
             kind: "leaf",
             id: ids.filesPane,
             activeTabId: ids.file,
-            tabs: [{ id: ids.file, type: "file", fileData: { filePath: "server.ts" } }],
+            tabs: [{ id: ids.file, type: "file", fileData: { filePath: SWITCH_FILE_PATH } }],
           },
         ],
       },
@@ -347,9 +358,13 @@ export async function recordRequests(
   const requests: RecordedRequest[] = [];
   const pending = new Map<string, { entry: RecordedRequest; timestamp: number }>();
   const aliases = new Map<string, string>();
-  const focusedTabs = new Map(
-    presentSwitchKeys(environments).map((key) => [environments[key]!.id, switchFocusedTab(key)]),
+  const keys = presentSwitchKeys(environments);
+  const seededTabs = new Map(
+    keys
+      .filter((key) => SEEDED_FOCUS_KINDS.has(switchFocus(key)))
+      .map((key) => [environments[key]!.id, switchFocusedTab(key)]),
   );
+  const fileTabs = fileTabSubjects(environments, keys);
 
   cdp.on("Network.requestWillBeSent", ({ requestId, request, wallTime, timestamp }) => {
     const pathname = new URL(request.url).pathname;
@@ -364,11 +379,11 @@ export async function recordRequests(
           args?: { environmentId?: string };
         } | null;
         if (typeof body?.command === "string") command = body.command;
-        // `open_environment` is about the tab the fixture saved as focused.
+        // `open_environment` is about the focused tab only when it seeds it.
         subject =
           command === "open_environment"
-            ? (focusedTabs.get(body?.args?.environmentId ?? "") ?? null)
-            : requestSubject(body?.args, aliases);
+            ? (seededTabs.get(body?.args?.environmentId ?? "") ?? null)
+            : (requestSubject(body?.args, aliases) ?? fileTabs(body?.args));
       }
     } catch {
       // An unparseable body still counts, under its route.
@@ -400,6 +415,35 @@ export async function recordRequests(
   });
   await cdp.send("Network.enable", { maxPostDataSize: 16_384 });
   return requests;
+}
+
+/**
+ * The file tab a file read is about. Its reads name no tab: the file read
+ * names the fixture file and the environment's worktree, and the draft read a
+ * key built from the environment id and the file path.
+ */
+export function fileTabSubjects(
+  environments: SwitchEnvironments,
+  keys: readonly SwitchEnvironmentKey[] = presentSwitchKeys(environments),
+) {
+  const byId = new Map(keys.map((key) => [environments[key]!.id, switchIds(key).file]));
+  const byWorktree = new Map(
+    keys.flatMap((key) => {
+      const worktreePath = environments[key]!.worktreePath;
+      return worktreePath ? [[worktreePath, switchIds(key).file] as const] : [];
+    }),
+  );
+  const draftKey = new Map(
+    Array.from(byId, ([id, tab]) => [`file:${id}:${encodeURIComponent(SWITCH_FILE_PATH)}`, tab]),
+  );
+  return (args: unknown): string | null => {
+    if (args === null || typeof args !== "object") return null;
+    const { draftKey: key, filePath, worktreePath } = args as Record<string, unknown>;
+    if (typeof key === "string") return draftKey.get(key) ?? null;
+    if (filePath === SWITCH_FILE_PATH && typeof worktreePath === "string")
+      return byWorktree.get(worktreePath) ?? null;
+    return null;
+  };
 }
 
 /** Waits for gateway traffic to settle, then counts requests in the switch window. */
@@ -533,11 +577,13 @@ async function hasXtermTag(page: Page, tabId: string, tag: string) {
   );
 }
 
-/** A, B and C always; D and E only with `--focused-tabs`, and then both. */
-export type SwitchEnvironments<T extends { id: string } = { id: string }> = Record<
-  (typeof SWITCH_ENVIRONMENT_KEYS)[number],
-  T
-> &
+/**
+ * A, B and C always; D and E only with `--focused-tabs`, and then both. The
+ * worktree path lets a file read be attributed to its file tab.
+ */
+export type SwitchEnvironments<
+  T extends { id: string; worktreePath?: string } = { id: string; worktreePath?: string },
+> = Record<(typeof SWITCH_ENVIRONMENT_KEYS)[number], T> &
   Partial<Record<(typeof FOCUSED_TAB_ENVIRONMENT_KEYS)[number], T>>;
 
 export function presentSwitchKeys(environments: SwitchEnvironments): SwitchEnvironmentKey[] {

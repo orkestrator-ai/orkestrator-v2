@@ -161,7 +161,7 @@ type Status = {
   live: Record<string, boolean>;
 };
 type Project = { id: string; name: string; localPath: string | null };
-type Environment = { id: string; name: string; status?: string };
+type Environment = { id: string; name: string; status?: string; worktreePath?: string };
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
 test.describe.configure({ mode: "serial" });
@@ -976,7 +976,11 @@ async function prepareSwitchEnvironments(
   const environments = {} as SwitchEnvironments;
   let firstTerminalOfA = "";
   for (const key of SWITCH_KEYS) {
-    const environment = await ensureEnvironment(invoke, project, switchEnvironmentName(key));
+    const started = await ensureEnvironment(invoke, project, switchEnvironmentName(key));
+    // Read it once started, so its worktree path (file-read attribution) is set.
+    const environment = await invoke<Environment>("get_environment", {
+      environmentId: started.id,
+    });
     environments[key] = environment;
     const ids = switchIds(key);
     await seedLayout(

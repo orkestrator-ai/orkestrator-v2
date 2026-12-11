@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import type { CDPSession, Page } from "@playwright/test";
 import {
   describeWaterfall,
+  fileTabSubjects,
   fillTailConsistent,
   formatFocusedFirstVisits,
   presentSwitchKeys,
@@ -189,7 +190,7 @@ describe("focused-tab fixtures (to-do 8373 task 1)", () => {
     expect(() => presentSwitchKeys({ ...base, d: { id: "d" } })).toThrow("together");
   });
 
-  test("open_environment is attributed to the tab each fixture saved as focused", async () => {
+  test("open_environment is attributed to the focused tab only where it seeds one", async () => {
     const cdp = Object.assign(new EventEmitter(), { send: async () => ({}) });
     const requests = await recordRequests(cdp as unknown as CDPSession, {
       a: { id: "env-a" },
@@ -209,11 +210,25 @@ describe("focused-tab fixtures (to-do 8373 task 1)", () => {
         timestamp: (1_000 + index) / 1000,
       });
     }
-    expect(requests.map(({ subject }) => subject)).toEqual([
-      "switch-b-t1",
-      "switch-d-a1",
-      "switch-e-file",
-    ]);
+    // Only a terminal is seeded today, so the agent and file fixtures' call is no tab's.
+    expect(requests.map(({ subject }) => subject)).toEqual(["switch-b-t1", null, null]);
+  });
+
+  test("a file tab's reads are attributed by worktree and file, and by draft key", () => {
+    const subject = fileTabSubjects({
+      a: { id: "env-a", worktreePath: "/w/a" },
+      b: { id: "env-b" },
+      c: { id: "env-c" },
+      d: { id: "env-d" },
+      e: { id: "env-e", worktreePath: "/w/e" },
+    });
+    expect(subject({ worktreePath: "/w/e", filePath: "server.ts" })).toBe("switch-e-file");
+    expect(subject({ worktreePath: "/w/a", filePath: "server.ts" })).toBe("switch-a-file");
+    expect(subject({ worktreePath: "/w/e", filePath: "other.ts" })).toBeNull();
+    expect(subject({ worktreePath: "/w/x", filePath: "server.ts" })).toBeNull();
+    expect(subject({ draftKey: "file:env-d:server.ts" })).toBe("switch-d-file");
+    expect(subject({ draftKey: "file:env-x:server.ts" })).toBeNull();
+    expect(subject(null)).toBeNull();
   });
 
   test("summarizes each focus by its focused tab's paint and chain", () => {

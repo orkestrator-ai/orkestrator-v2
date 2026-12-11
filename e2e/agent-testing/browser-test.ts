@@ -216,6 +216,18 @@ export async function runDirectLoads(
 }
 
 /**
+ * The module route's fetch timeout: none, as for a module Chromium loads itself.
+ * Without an explicit value `route.fetch` takes the context's default timeout,
+ * which the fixture sets from `actionTimeout`, so a spec with
+ * `actionTimeout: 15_000` aborted any module a cold or loaded Vite took longer
+ * to serve. The page saw `net::ERR_FAILED`, a dynamic import failed for good
+ * (the renderer entry after a reload, or a lazy view), and the case failed a
+ * later step instead of waiting (flake 10142). The case's own assertions and
+ * test timeout still bound the wait.
+ */
+export const MODULE_FETCH_TIMEOUT_MS = 0;
+
+/**
  * Routes a context's loopback scripts and styles through Playwright's own
  * fetch, which no host network change aborts, and retries its pages'
  * navigations that one aborted. The default context already has this; call it
@@ -231,7 +243,7 @@ export async function fetchModulesOutsideChromium(context: BrowserContext): Prom
     try {
       let module = cache.get(request.url());
       if (!module) {
-        const response = await route.fetch({ maxRetries: 2 });
+        const response = await route.fetch({ maxRetries: 2, timeout: MODULE_FETCH_TIMEOUT_MS });
         module = {
           status: response.status(),
           headers: decodedBodyHeaders(response.headers()),

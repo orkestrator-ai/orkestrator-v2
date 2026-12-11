@@ -350,7 +350,9 @@ describe("installed module route handler", () => {
     const handler = await moduleHandler();
     const first = moduleRoute();
     await first.dispatch(handler);
-    expect(first.route.fetch).toHaveBeenCalledWith({ maxRetries: 2 });
+    // An explicit timeout, so the context's `actionTimeout` default never
+    // aborts a slow module (flake 10142).
+    expect(first.route.fetch).toHaveBeenCalledWith({ maxRetries: 2, timeout: 0 });
     expect(first.route.fulfill).toHaveBeenCalledWith({
       status: 200,
       headers: { "content-type": "text/javascript" },

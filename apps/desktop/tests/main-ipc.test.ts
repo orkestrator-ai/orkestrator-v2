@@ -1032,6 +1032,15 @@ describe("main IPC registration", () => {
     expect(harness.useConnection).toHaveBeenCalledWith("remote-1", expect.anything());
     await harness.invoke("orkestrator:connections:open-window", "remote-1");
     expect(harness.openConnectionWindow).toHaveBeenCalledWith("remote-1", expect.anything());
+    await harness.invoke("orkestrator:connections:open-window", "remote-1", "coordinator-project");
+    expect(harness.openConnectionWindow).toHaveBeenLastCalledWith(
+      "remote-1",
+      expect.anything(),
+      "coordinator-project",
+    );
+    await expect(
+      harness.invoke("orkestrator:connections:open-window", "remote-1", {}),
+    ).rejects.toThrow("Expected a project ID");
     await harness.invoke("orkestrator:connections:forget", "remote-1");
     expect(harness.forgetConnection).toHaveBeenCalledWith("remote-1", expect.anything());
     await harness.invoke("orkestrator:connections:preview-command-handover", "remote-1");

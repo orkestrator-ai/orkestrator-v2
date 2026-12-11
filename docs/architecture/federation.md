@@ -1063,6 +1063,23 @@ button):
   with none remembered. Explicit navigation still sends `boardTab`, which
   always wins: Open Coordinator, Open board, a ticket opened on its board, a
   project home opened on Home.
+- Leaving an environment for cleanup (Delete, Cleanup, Merge & Cleanup, or a
+  backend teardown such as Auto-merge & Cleanup) normally opens the
+  environment's project. In repository and compact views, cleanup on an
+  in-tree leaf opens the command node's matching repository on Coordinator
+  (matched by `repositoryHint`). If the command projects are still loading,
+  the leaf project opens immediately and the Coordinator opens when the
+  match arrives, provided the user has stayed on that project and tab.
+  With activity sorting or no matching repository, the project's workspace
+  is the destination. The action bar leaves Home selected until the Home
+  cleanup transition itself is observed.
+- If the desktop window is connected directly to a backend in leaf mode, it
+  can open the matching Coordinator in a new window through this device's
+  verified, connected controller connection. The controller it heard from
+  most recently is preferred when it has a match. A browser bound directly to a leaf, or
+  a desktop with no reachable saved controller holding that repository,
+  lands on the leaf project. The coordinator gate still describes where
+  the leaf is controlled.
 - The project page's tab row ends, at its far right, with a **machine
   dropdown** (`ProjectMachineSwitcher`) whenever another machine has a copy
   of the project's repository (matched by `repositoryHint`, the same match

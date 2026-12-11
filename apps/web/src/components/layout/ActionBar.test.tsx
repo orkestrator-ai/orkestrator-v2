@@ -20,7 +20,12 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { renderInAppCommandScope } from "@/test/render-in-node-scope";
+import { FakeNodeClient, renderInAppCommandScope } from "@/test/render-in-node-scope";
+import { NodeScopeProvider } from "@/lib/node-scope/providers";
+import { portalStore } from "@/lib/portal/portal-store";
+import { useMachineViewStore } from "@/stores/machineViewStore";
+import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
+import type { BackendId } from "@orkestrator/protocol/federation";
 import { createContext, useContext, useState } from "react";
 import * as realAlertDialog from "@/components/ui/alert-dialog";
 import * as realContextMenu from "@/components/ui/context-menu";
@@ -864,9 +869,11 @@ mock.module("@/stores/filesPanelChromeStore", () => ({
 
 mock.module("@/stores/uiChromeStore", () => ({
   ...realUIChromeSnapshot,
-  useUIChromeStore: <T,>(
-    selector?: (state: { sidebarOpen: boolean; toggleSidebar: () => void }) => T,
-  ) => selectState({ sidebarOpen: currentSidebarOpen, toggleSidebar: toggleSidebarMock }, selector),
+  useUIChromeStore: Object.assign(
+    <T,>(selector?: (state: { sidebarOpen: boolean; toggleSidebar: () => void }) => T) =>
+      selectState({ sidebarOpen: currentSidebarOpen, toggleSidebar: toggleSidebarMock }, selector),
+    { getState: realUIChromeSnapshot.useUIChromeStore.getState },
+  ),
 }));
 
 mock.module("@/stores/kanbanStore", () => ({
@@ -7192,6 +7199,144 @@ describe("ActionBar editor actions", () => {
     } finally {
       delete window.orkestratorGateway;
     }
+  });
+});
+
+describe("ActionBar cleanup on a federated leaf", () => {
+  let restoreLeaf: (() => void) | undefined;
+  afterEach(() => {
+    restoreLeaf?.();
+    restoreLeaf = undefined;
+  });
+
+  function renderLeafActionBar(
+    overrides: Partial<Environment> = {},
+    merge = async (): Promise<MergeOutcome> => ({ outcome: "merged", cleanupOutcome: "completed" }),
+  ) {
+    const appWindow = getWindowScope();
+    const command = appWindow.commandScope();
+    const projectStore = command.store(realStoresSnapshot.projectStore);
+    const commandUi = command.store(realStoresSnapshot.uiStore);
+    const initialProjects = projectStore.getState();
+    const initialUi = commandUi.getState();
+    const initialSelection = appWindow.selection.get();
+    const initialPortal = portalStore.getState();
+    const initialViews = useMachineViewStore.getState();
+    const initialRemote = useRemoteWorkspaceStore.getState();
+    const project = {
+      ...selectedProject,
+      id: "leaf-project",
+      gitUrl: "git@github.com:acme/app.git",
+    };
+    const client = new FakeNodeClient({
+      nodeId: "bk_cleanup-leaf" as BackendId,
+      domains: { "pull-requests": { min: 3, max: 4 }, previews: { min: 1, max: 1 } },
+      invoke: { merge_environment_pr: merge },
+    });
+    const leaf = appWindow.open({ role: "leaf", client });
+    const ui = leaf.store(realStoresSnapshot.uiStore);
+    const environment = { ...selectedEnvironment, projectId: project.id, ...overrides };
+    currentEnvironment = environment;
+
+    projectStore.getState().setProjects([{ ...project, id: "command-project" }]);
+    leaf.store(realStoresSnapshot.projectStore).getState().setProjects([project]);
+    leaf.store(realStoresSnapshot.environmentStore).setState({ environments: [environment] });
+    portalStore.store.setState({ selfId: command.nodeId });
+    useMachineViewStore.setState({ grouping: "repository" });
+    useRemoteWorkspaceStore.getState().hold(leaf.nodeId);
+    ui.getState().selectProjectAndEnvironment(project.id, environment.id);
+    ui.getState().setProjectBoardTab("home");
+    useRealSelection = true;
+    restoreLeaf = () => {
+      cleanup();
+      useRealSelection = false;
+      leaf.dispose();
+      appWindow.select(initialSelection);
+      projectStore.setState(initialProjects, true);
+      commandUi.setState(initialUi, true);
+      portalStore.store.setState(initialPortal, true);
+      useMachineViewStore.setState(initialViews, true);
+      useRemoteWorkspaceStore.setState(initialRemote, true);
+    };
+    renderInAppCommandScope(
+      <NodeScopeProvider scope={leaf}>
+        <ActionBar />
+      </NodeScopeProvider>,
+    );
+
+    return { appWindow, command, client, leaf, environment, ui };
+  }
+
+  test.each(["Clean up", "Merge & Cleanup"] as const)(
+    "opens the command Coordinator after %s",
+    async (action) => {
+      const merging = action === "Merge & Cleanup";
+      const { appWindow, command, client } = renderLeafActionBar(
+        merging ? { prState: "open" } : {},
+      );
+      if (merging) {
+        confirmMergeAndCleanup();
+      } else {
+        fireEvent.click(screen.getByRole("button", { name: "Clean up" }));
+        fireEvent.click(screen.getByRole("button", { name: "Delete environment" }));
+      }
+      await waitFor(() =>
+        expect(appWindow.selection.get()).toEqual({
+          nodeId: command.nodeId,
+          projectId: "command-project",
+          environmentId: null,
+        }),
+      );
+      expect(command.store(realStoresSnapshot.uiStore).getState().projectBoardTab).toBe(
+        "coordinator",
+      );
+      if (merging) {
+        expect(client.calls("merge_environment_pr")).toHaveLength(1);
+        expect(deleteEnvironmentMock).not.toHaveBeenCalled();
+      } else {
+        expect(deleteEnvironmentMock).toHaveBeenCalledWith("env-1");
+      }
+    },
+  );
+
+  test("keeps the project Home selected when its Clean up request fails", async () => {
+    const { appWindow, leaf, environment, ui } = renderLeafActionBar({
+      projectHome: true,
+    });
+    const deletion = Promise.withResolvers<void>();
+    deleteEnvironmentMock.mockImplementationOnce(() => deletion.promise);
+    fireEvent.click(screen.getByRole("button", { name: "Clean up" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete environment" }));
+    expect(deleteEnvironmentMock).toHaveBeenCalledWith(environment.id);
+    await act(async () => deletion.reject(new Error("Home cannot be deleted")));
+    expect(appWindow.selection.get()).toEqual({
+      nodeId: leaf.nodeId,
+      projectId: environment.projectId,
+      environmentId: environment.id,
+    });
+    expect(ui.getState().projectBoardTab).toBe("home");
+  });
+
+  test("keeps a different selection made while the leaf merge is running", async () => {
+    const merge = Promise.withResolvers<MergeOutcome>();
+    const { appWindow, command, client } = renderLeafActionBar(
+      { prState: "open" },
+      () => merge.promise,
+    );
+    confirmMergeAndCleanup();
+    await waitFor(() => expect(client.calls("merge_environment_pr")).toHaveLength(1));
+    act(() => {
+      command
+        .store(realStoresSnapshot.uiStore)
+        .getState()
+        .selectProjectAndEnvironment("command-project", "env-1");
+    });
+    await act(async () => merge.resolve({ outcome: "merged", cleanupOutcome: "completed" }));
+    expect(appWindow.selection.get()).toEqual({
+      nodeId: command.nodeId,
+      projectId: "command-project",
+      environmentId: "env-1",
+    });
   });
 });
 

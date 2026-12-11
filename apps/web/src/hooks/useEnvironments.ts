@@ -38,6 +38,7 @@ import { listCacheOpening } from "@/lib/list-cache-opening";
 import { listCacheClearEpoch, listPartRevisionFor, recordListPart } from "@/lib/list-revisions";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { useNodeScope } from "@/lib/node-scope/providers";
+import { windowScopeOf } from "@/lib/node-scope/window-scope";
 import { appCommandScope, defineScopedSlot, listenInScope } from "@/lib/node-scope-slots";
 import { clearStoredPaneSelection } from "@/lib/pane-selection-storage";
 import type { ErrorContext } from "@/stores/errorDialogStore";
@@ -59,6 +60,7 @@ import {
   activateProjectForEnvironmentCleanup,
   startEnvironmentCleanupSelectionSync,
 } from "@/lib/environment-cleanup-selection";
+import { cancelCleanupCoordinatorHandoff } from "@/lib/federation/command-coordinator";
 import { createLogger, formatLogError } from "@/lib/logger";
 import {
   claimEnvironmentFailureToast,
@@ -1222,8 +1224,13 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
       const projectId =
         node.environments.getState().getEnvironmentById(environmentId)?.projectId ??
         ui.getState().selectedProjectId;
+      const selection = windowScopeOf(scope)?.selection;
+      const wasSelected = ui.getState().selectedEnvironmentId === environmentId;
       setDeleting(environmentId, true);
-      const didActivate = activateProjectForEnvironmentCleanup(environmentId, scope);
+      // Store subscribers may already have moved the selection in setDeleting.
+      activateProjectForEnvironmentCleanup(environmentId, scope);
+      const didActivate = wasSelected && ui.getState().selectedEnvironmentId !== environmentId;
+      const selectionAfterActivation = selection?.get();
       setError(null);
       try {
         if (
@@ -1253,6 +1260,7 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
         // environment takes it with it — nothing to prune here any more.
         toast.success("Environment deleted");
       } catch (err) {
+        cancelCleanupCoordinatorHandoff(scope, environmentId);
         const message = getErrorMessage(err, "Failed to delete environment");
         setError(message);
         const context = describeEnvironment(node, environmentId);
@@ -1268,6 +1276,8 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
         setDeleting(environmentId, false);
         if (
           didActivate &&
+          !scope.disposed &&
+          selection?.get() === selectionAfterActivation &&
           projectId &&
           node.environments.getState().getEnvironmentById(environmentId)
         ) {

@@ -138,6 +138,62 @@ test("two node scopes with the same project and environment ids keep their own l
   stopOnB = null;
 });
 
+test.each([false, true])(
+  "a failed Home delete restores the Home only if the user stayed on the cleanup destination (navigated: %s)",
+  async (navigated) => {
+    const deletion = Promise.withResolvers<null>();
+    const home = { ...environment("home"), projectHome: true };
+    const client = new FakeNodeClient({
+      nodeId: NODE_B,
+      invoke: {
+        delete_sessions_by_environment: null,
+        delete_environment: () => deletion.promise,
+      },
+    });
+    let remove: ReturnType<typeof useEnvironmentActions>["deleteEnvironment"] | undefined;
+    function HomeActions() {
+      const { deleteEnvironment } = useEnvironmentActions();
+      useEffect(() => {
+        remove = deleteEnvironment;
+      }, [deleteEnvironment]);
+      return null;
+    }
+    const { scope, windowScope } = renderInNodeScope(<HomeActions />, { client, role: "leaf" });
+    const ui = scope.store(uiStore);
+    scope.store(environmentStore).setState({ environments: [home] });
+    act(() => {
+      ui.getState().selectProjectAndEnvironment(home.projectId, home.id);
+      ui.getState().setProjectBoardTab("home");
+    });
+    const stop = startEnvironmentCleanupSelectionSync(scope);
+    try {
+      let removed!: Promise<void>;
+      act(() => {
+        removed = remove!(home.id);
+      });
+      await waitFor(() => expect(client.calls("delete_environment")).toHaveLength(1));
+      expect(windowScope.selection.get()).toEqual({
+        nodeId: NODE_B,
+        projectId: null,
+        environmentId: null,
+      });
+      if (navigated) act(() => ui.getState().selectProject("another-project"));
+      await act(async () => {
+        deletion.reject(new Error("Home cleanup refused"));
+        await expect(removed).rejects.toThrow("Home cleanup refused");
+      });
+      expect(windowScope.selection.get()).toEqual({
+        nodeId: NODE_B,
+        projectId: navigated ? "another-project" : home.projectId,
+        environmentId: navigated ? null : home.id,
+      });
+      if (!navigated) expect(ui.getState().projectBoardTab).toBe("home");
+    } finally {
+      stop();
+    }
+  },
+);
+
 test("a list read that began before the project home was ensured keeps the home and its selection", async () => {
   const home: Environment = {
     ...environment("home"),

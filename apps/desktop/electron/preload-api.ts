@@ -687,8 +687,15 @@ export function createOrkestratorElectronApi(rawIpcRenderer: IpcRendererLike) {
       forget(connectionId: string): Promise<ConnectionList> {
         return ipcRenderer.invoke("orkestrator:connections:forget", connectionId);
       },
-      openWindow(connectionId: string): Promise<void> {
-        return ipcRenderer.invoke("orkestrator:connections:open-window", connectionId);
+      findCleanupCoordinator(
+        hint: string,
+      ): Promise<{ connectionId: string; projectId: string } | null> {
+        return ipcRenderer.invoke("orkestrator:connections:find-cleanup-coordinator", hint);
+      },
+      openWindow(connectionId: string, projectId?: string): Promise<void> {
+        return projectId === undefined
+          ? ipcRenderer.invoke("orkestrator:connections:open-window", connectionId)
+          : ipcRenderer.invoke("orkestrator:connections:open-window", connectionId, projectId);
       },
       connectSsh(input: ConnectSshRouteInput): Promise<ConnectionList> {
         return ipcRenderer.invoke("orkestrator:connections:connect-ssh", input);

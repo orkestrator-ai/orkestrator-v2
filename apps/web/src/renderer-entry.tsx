@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import "./lib/native/web-gateway";
 import App from "./App";
 import { renderReactRoot } from "./lib/app-renderer";
+import { openInitialCleanupCoordinator } from "./lib/federation/command-coordinator";
 import { startApp } from "./lib/app-startup";
 import { primeCommandScopeSnapshot } from "./lib/node-snapshots";
 import { primeStartupHandoff } from "./lib/startup-handoff";
@@ -79,7 +80,10 @@ export async function startRenderer({
   // item 2002). Read alongside the snapshot, inside the same budget.
   const handoff = primeStartupHandoff();
   await startApp({
-    render: () => renderApp(reportStartupError),
+    render: () => {
+      openInitialCleanupCoordinator();
+      renderApp(reportStartupError);
+    },
     ready: Promise.all([snapshotRead, handoff]),
   });
 }

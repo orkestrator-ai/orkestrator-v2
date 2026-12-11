@@ -224,7 +224,11 @@ interface Window {
         connectionId: string,
       ): Promise<import("@orkestrator/protocol/connections").ConnectionList>;
       /** Electron only: opens a saved connection without switching this renderer. */
-      openWindow?(connectionId: string): Promise<void>;
+      openWindow?(connectionId: string, coordinatorProjectId?: string): Promise<void>;
+      /** Electron only: uses a saved, authenticated connection to an attached controller. */
+      findCleanupCoordinator?(
+        hint: string,
+      ): Promise<{ connectionId: string; projectId: string } | null>;
       /** Electron only (qualified platforms): adds a managed SSH route. */
       connectSsh?(
         input: import("@orkestrator/protocol/connections").ConnectSshRouteInput,

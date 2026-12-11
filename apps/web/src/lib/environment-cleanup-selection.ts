@@ -2,6 +2,7 @@ import {
   environmentDeletionFailure,
   environmentHasDeletionTombstone,
 } from "@orkestrator/protocol/node-summaries";
+import { handOffEnvironmentCleanup } from "@/lib/federation/command-coordinator";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import type { Environment } from "@/types";
 import { environmentStore } from "@/stores/environmentStore";
@@ -10,6 +11,11 @@ import { uiStore } from "@/stores/uiStore";
 /**
  * Leave a tearing-down environment so the project workspace is shown instead
  * of the unavailable-environment error that appears while cleanup runs.
+ *
+ * An environment on another node shown in the window's tree (a leaf) leaves
+ * for its project's coordinator, which is the command node's copy of the
+ * repository where the window links repositories across machines
+ * (`handOffEnvironmentCleanup`). Without one, it leaves for the leaf's project.
  */
 export function activateProjectForEnvironmentCleanup(
   environmentId: string,
@@ -36,8 +42,21 @@ export function activateProjectForEnvironmentCleanup(
   const projectId = environment?.projectId ?? ui.selectedProjectId;
   if (!projectId) return false;
 
-  ui.setProjectCollapsed(projectId, false);
-  ui.selectProject(environment?.projectHome ? null : projectId);
+  const leaveForProject = () => {
+    ui.setProjectCollapsed(projectId, false);
+    ui.selectProject(environment?.projectHome ? null : projectId);
+  };
+  if (
+    !handOffEnvironmentCleanup(
+      scope,
+      environmentId,
+      projectId,
+      environment?.projectHome,
+      leaveForProject,
+    )
+  ) {
+    leaveForProject();
+  }
   return true;
 }
 

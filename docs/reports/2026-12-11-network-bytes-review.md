@@ -3,6 +3,10 @@
 Date: 2026-12-11. Reviewed `main` at `69d101351`. A read-only review: no
 product code was changed and nothing here is built yet.
 
+Each finding has a ticket in
+[`plans/network-bytes/`](../../plans/network-bytes/0000-index.md). The board's
+"Finding to ticket" table maps every ID below to its file.
+
 The question was where Orkestrator could put fewer bytes on a network without
 losing function. "Network" is read widely: a remote browser or the iOS app
 talking to a gateway, one node talking to another, the downloads a client or
@@ -384,9 +388,9 @@ verified:** xterm's cell measurement when an icon face arrives late.
 | A-7 | The highlight worker bundles all 18 grammars because no worker format is set | `apps/web/src/lib/chat/highlighter/highlight.worker.ts:22-39`; `apps/web/vite.config.ts` | 265,017 B brotli against 195,069 B without them (computed) | `worker: { format: "es" }`; check the content security policy | [reported] |
 | A-8 | `orkestrator session transcript --follow` resends the whole 100-message window on every changed poll | `packages/cli/src/client/commands/session.ts:1235-1245` | 658 KB in 18 reads for about 75 KiB of new content ([public-cli.md](../architecture/public-cli.md)) | An after-cursor read, as `attention --follow` has | [reported]; polling within budget is a recorded decision |
 
-The hosted landing page (`apps/web-public`) shows a 512 px logo at 88 px and
-imports the renderer's whole stylesheet; it was not built, so no size is
-given.
+**A-9.** The hosted landing page (`apps/web-public`) shows a 512 px logo at
+88 px and imports the renderer's whole stylesheet; it was not built, so no
+size is given. **[reported]**
 
 ## R. Releases, toolchains and the container image
 
@@ -569,4 +573,6 @@ transport gets a baseline first
   layer sizes were not measured.
 - Not reviewed: initialization logs, the design controller, the connection
   switcher's probe, scheduled-job payloads and voice.
-- None of these findings has a to-do yet. This report is their only record.
+- None of these findings is built. Each has a ticket in
+  [`plans/network-bytes/`](../../plans/network-bytes/0000-index.md), written
+  2026-12-11; none has a to-do under `docs/todo/`.

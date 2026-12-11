@@ -4755,12 +4755,24 @@ describe("activity polling", () => {
       });
       await h.drain();
 
-      const transcript = h.runtime.getRegistry().getThread("thread-1")!.messages;
-      expect(JSON.stringify(transcript)).toContain("Which target?");
+      // Codex has already resolved the message_user namespace by the time
+      // this item crosses the app-server boundary.
+      const transcript = (await h.runtime.getMessages(sessionId))!;
+      expect(transcript.some((row) => row.content.includes("Which target?"))).toBe(true);
       const cards = transcript
         .flatMap((row) => row.parts)
         .filter((part) => part.type === "async-question");
-      expect(cards).toHaveLength(mode === "task" ? 0 : 1);
+      expect(cards.map((card) => card.asyncQuestion)).toEqual(
+        mode === "task"
+          ? []
+          : [
+              {
+                itemId: "ask-target",
+                questions: [{ id: "ask-target:0", title: "Which target?", options: ["Staging"] }],
+              },
+            ],
+      );
+      expect(h.runtime.listInteractions(sessionId)).toEqual([]);
       expect(h.runtime.getActivitySnapshot(sessionId).asyncQuestionItemIds).toEqual(
         mode === "task" ? undefined : ["ask-target"],
       );
@@ -4845,8 +4857,9 @@ describe("activity polling", () => {
     expect(h.runtime.getActivity(sessionId)).toBe("working");
   });
 
-  test("a Default-mode non-blocking RPC question waits until answered", async () => {
+  test("the blocking question wire form used by bare and namespaced tools waits for an answer", async () => {
     const { h, sessionId } = await workingSession();
+    // Even a namespaced call arrives as this same unqualified RPC method.
     h.child().stdout.pushMessage({
       jsonrpc: "2.0",
       id: 7101,

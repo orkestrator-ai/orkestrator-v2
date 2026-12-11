@@ -673,6 +673,60 @@ describe("usage and account rate limits", () => {
     });
   });
 
+  test("lifting a spend cap clears both spend rows from idle session usage", async () => {
+    const { h, sessionId } = await usageSession();
+    h.child().notify("thread/tokenUsage/updated", {
+      threadId: "thread-1",
+      turnId: "turn-1",
+      tokenUsage: { last: { totalTokens: 10 }, modelContextWindow: 100 },
+    });
+    h.child().notify("turn/completed", {
+      threadId: "thread-1",
+      turn: { id: "turn-1", status: "completed" },
+    });
+    h.child().notify("account/rateLimits/updated", {
+      rateLimits: {
+        primary: { usedPercent: 60 },
+        individualLimit: {
+          limit: "50",
+          used: "12.50",
+          remainingPercent: 75,
+          resetsAt: 1_790_000_000,
+        },
+      },
+    });
+    await h.drain();
+
+    const capped = h.runtime.getStatus(sessionId)?.contextUsage;
+    expect(capped?.rateLimits).toContainEqual(
+      expect.objectContaining({ slot: "spend", usedPercent: 25 }),
+    );
+    expect(capped?.account).toContainEqual(
+      expect.objectContaining({ window: "spend", usedPercent: 25 }),
+    );
+
+    h.events.length = 0;
+    h.child().notify("account/rateLimits/updated", {
+      rateLimits: {
+        individualLimit: { unit: "usd", limit: "unlimited", used: "12.50", remainingPercent: 100 },
+      },
+    });
+    await h.drain();
+
+    const unlimited = h.runtime.getStatus(sessionId)?.contextUsage;
+    expect(unlimited).toMatchObject({
+      rateLimits: [expect.objectContaining({ slot: "primary", usedPercent: 60 })],
+      account: [expect.objectContaining({ window: "primary", usedPercent: 60 })],
+    });
+    expect(h.events).toContainEqual(
+      expect.objectContaining({
+        type: "session.updated",
+        sessionId,
+        data: { contextUsage: unlimited },
+      }),
+    );
+  });
+
   test("the account credit balance is not surfaced", async () => {
     const { h, sessionId } = await usageSession();
     h.child().notify("thread/tokenUsage/updated", {

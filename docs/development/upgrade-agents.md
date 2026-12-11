@@ -1749,6 +1749,12 @@ the pinned binary's parser over the production argument shape.
    `delivery: "async"` and its `questions`, which the bridge shows as a
    transcript question (`normalization.ts`), never as a server request.
 
+   The default loopback model exposes the bare async tool on 0.177.1.
+   Sending its name in `message_user` to that model's app-server session
+   returns an unsupported-call result without creating a question. The
+   runtime fixture checks the provider's accepted async item on the transcript
+   read path in both interactive and Task turns.
+
    The bridge publishes every parked question as blocking because 0.164.0's
    core awaits the answer whatever `isBlocking` says
    (`core/src/tools/handlers/request_user_input.rs` sets
@@ -4024,6 +4030,12 @@ beelink (Linux x86_64, Docker 29.9.2), without credentials:
   Chromium as `node` and the root boundary.
 - Not run: the Docker fixture suite (`test:agent:docker:isolated`) and the
   arm64 build.
+
+Separate qualification on Linux x86-64 used a disposable rootless Docker
+daemon and loopback models. With Codex 0.177.1,
+`verify:codex:network-approval` and `verify:codex:network-card` passed.
+The card probe ran both the managed network case and the requirements
+configuration that leaves out `danger-full-access`.
 
 ### Image checks at the 2026-12-03 pins
 

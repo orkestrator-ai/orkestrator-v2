@@ -21,8 +21,9 @@
  * blocking call still reaches the bridge as `item/tool/requestUserInput`
  * whichever namespace it names; the async one never does and arrives as an
  * `agentMessage` with `delivery: "async"` and its `questions`, which the
- * bridge renders as a transcript question (`normalization.ts`). Both forms
- * are scripted below.
+ * bridge renders as a transcript question (`normalization.ts`). The default
+ * loopback model exposes async under the bare name; the namespaced spelling
+ * is probed separately.
  *
  * Add `RUN_LIVE_CODEX_QUESTION_DEADLINES=1` for a fixed 10.5-minute
  * qualification: a held question survives the bridge's five-minute deadline
@@ -370,15 +371,17 @@ describeLive("live request_user_input", () => {
     expect(result.toolOutput).toContain("PROBE_BETA");
   }, 120_000);
 
-  test("the async tool 0.177.1 offers arrives as a transcript question, not a request", async () => {
-    const result = await runQuestionTurn("interactive-host", "answer", {
-      name: "request_user_input_async",
-      arguments: JSON.stringify({
-        questions: [
-          { title: "Which codeword should I use?", options: ["PROBE_ALPHA", "PROBE_BETA"] },
-        ],
-      }),
-    });
+  const asyncCall = {
+    name: "request_user_input_async",
+    arguments: JSON.stringify({
+      questions: [
+        { title: "Which codeword should I use?", options: ["PROBE_ALPHA", "PROBE_BETA"] },
+      ],
+    }),
+  };
+
+  test("the async tool offered on the default model arrives as an item without parking", async () => {
+    const result = await runQuestionTurn("interactive-host", "answer", asyncCall);
     expect(result.questions).toEqual([]);
     expect(result.asyncQuestionItems).toHaveLength(1);
     expect(result.asyncQuestionItems[0]).toMatchObject({
@@ -390,6 +393,17 @@ describeLive("live request_user_input", () => {
     });
     // It returns at once; the answer would arrive as a later user message.
     expect(result.toolOutput).toContain("accepted");
+  }, 120_000);
+
+  test("the default model rejects a namespaced async call without creating an interaction", async () => {
+    const result = await runQuestionTurn("interactive-host", "answer", {
+      ...asyncCall,
+      namespace: "message_user",
+    });
+    expect(result.toolOutput).toContain("unsupported call");
+    expect(result.questions).toEqual([]);
+    expect(result.asyncQuestionItems).toEqual([]);
+    expect(result.pending).toEqual([]);
   }, 120_000);
 
   test("an unattended session keeps Codex's Default-mode refusal (control)", async () => {

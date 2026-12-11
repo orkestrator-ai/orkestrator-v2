@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import {
   PLAN_USAGE_DISPLAY_STALE_MS,
@@ -100,32 +100,43 @@ describe("usage reading age", () => {
 });
 
 describe("limit resets", () => {
-  test("a reading with resets lists the count and each grant", () => {
-    render(
-      <UsageReadingBars
-        snapshot={reading(60_000, {
-          resets: {
-            available: 3,
-            items: [
-              { count: 2, scope: "weekly", expiresAt: "2026-12-03T00:00:00.000Z" },
-              { count: 1, label: "Fable reset" },
-            ],
-          },
-        })}
-        now={NOW}
-      />,
-    );
+  test("a reading lists each grant and renders its expiry in the reader's time zone", () => {
+    const toLocaleString = Date.prototype.toLocaleString;
+    // Pin the reader's defaults while still honoring any explicit formatter options.
+    const localeDefaults = spyOn(Date.prototype, "toLocaleString").mockImplementation(function (
+      this: Date,
+      locales?: Intl.LocalesArgument,
+      options?: Intl.DateTimeFormatOptions,
+    ) {
+      return toLocaleString.call(this, locales ?? "en-GB", {
+        ...options,
+        timeZone: options?.timeZone ?? "America/New_York",
+      });
+    });
+    try {
+      render(
+        <UsageReadingBars
+          snapshot={reading(60_000, {
+            resets: {
+              available: 3,
+              items: [
+                { count: 2, scope: "weekly", expiresAt: "2026-12-03T00:00:00.000Z" },
+                { count: 1, label: "Fable reset" },
+              ],
+            },
+          })}
+          now={NOW}
+        />,
+      );
+    } finally {
+      localeDefaults.mockRestore();
+    }
     expect(screen.getByTestId("usage-resets").textContent).toContain("3 limit resets available");
     const rows = screen.getAllByTestId("usage-reset-item").map((row) => row.textContent);
-    expect(rows[0]).toBe(
-      describePlanUsageReset({
-        count: 2,
-        scope: "weekly",
-        expiresAt: "2026-12-03T00:00:00.000Z",
-      }),
-    );
-    expect(rows[0]).toStartWith("Weekly limit reset ×2 · use by ");
-    expect(rows[1]).toBe("Fable reset");
+    expect(rows).toEqual([
+      "Weekly limit reset ×2 · use by Wed, 2 Dec 2026 at 19:00",
+      "Fable reset",
+    ]);
   });
 
   test("an expiry reads as a date and time in the reader's time zone", () => {

@@ -873,7 +873,8 @@ final class RemoteWebViewPolicyTests: XCTestCase {
             "Set-Cookie": "orkestrator_gateway_auth=session-value; Path=/; Secure; HttpOnly; SameSite=Strict",
         ])
         XCTAssertThrowsError(try RemoteWebView.Coordinator.loginCookie(from: plain, loginURL: loginURL)) {
-            XCTAssertTrue($0.localizedDescription.contains("did not create a secure web session"))
+            XCTAssertEqual($0 as? NativeGatewayLoginError, .unrecognizedSession)
+            XCTAssertTrue($0.localizedDescription.contains("likely out of date for this server"))
         }
 
         let invalid = URLResponse(
@@ -901,7 +902,49 @@ final class RemoteWebViewPolicyTests: XCTestCase {
         XCTAssertThrowsError(
             try RemoteWebView.Coordinator.loginCookie(from: response(303), loginURL: loginURL)
         ) {
-            XCTAssertTrue($0.localizedDescription.contains("did not create a secure web session"))
+            XCTAssertEqual($0 as? NativeGatewayLoginError, .unrecognizedSession)
+            XCTAssertTrue($0.localizedDescription.contains("likely out of date for this server"))
+        }
+    }
+
+    /// A server newer than the app accepts the token (303) but sets its session
+    /// under a name the app does not know, or none at all. The user is told to
+    /// update the app, not that the machine is unavailable.
+    func testLoginWithoutARecognisedSessionCookieSaysTheAppIsOutOfDate() throws {
+        let loginURL = URL(string: "https://desk.example/__orkestrator/login")!
+        let unknownName = HTTPURLResponse(url: loginURL, statusCode: 303, httpVersion: "HTTP/1.1", headerFields: [
+            "Set-Cookie": "__Host-orkestrator_gateway_session_v9=session-value; Path=/; Secure; HttpOnly; SameSite=Strict",
+        ])!
+        let noCookie = HTTPURLResponse(url: loginURL, statusCode: 303, httpVersion: "HTTP/1.1", headerFields: [
+            "Location": "/",
+        ])!
+
+        for response in [unknownName, noCookie] {
+            XCTAssertThrowsError(try RemoteWebView.Coordinator.loginCookie(from: response, loginURL: loginURL)) {
+                let state = RemoteWebView.Coordinator.loginFailureState(for: $0)
+                guard case .failed(let message, let title) = state else {
+                    return XCTFail("Expected a failure state, got \(state)")
+                }
+                XCTAssertEqual(title, "Update this app")
+                XCTAssertNotEqual(title, WebViewState.unavailableTitle)
+                XCTAssertTrue(message.contains("likely out of date for this server"), message)
+                XCTAssertTrue(message.contains("Update the app"), message)
+            }
+        }
+
+        // Other login failures keep their messages and the generic title.
+        for (status, message) in [
+            (401, "The saved gateway token was rejected."),
+            (403, "The remote machine rejected the native login request."),
+            (502, "The secure login failed with HTTP 502."),
+        ] {
+            let response = HTTPURLResponse(url: loginURL, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
+            XCTAssertThrowsError(try RemoteWebView.Coordinator.loginCookie(from: response, loginURL: loginURL)) {
+                XCTAssertEqual(
+                    RemoteWebView.Coordinator.loginFailureState(for: $0),
+                    .failed(message, title: WebViewState.unavailableTitle)
+                )
+            }
         }
     }
 
@@ -1064,6 +1107,63 @@ final class RemoteWebViewPolicyTests: XCTestCase {
 
         XCTAssertEqual(results.count, 0)
         XCTAssertEqual(state.value, .ready)
+    }
+
+    /// `apps/web/index.html` puts a static startup frame inside `#root`, so the
+    /// root has children long before the app has started. Runs the real script
+    /// in a real WKWebView, then lets the coordinator poll the same page.
+    func testReadinessWaitsUntilTheStartupFrameHasBeenReplaced() async throws {
+        let webView = WKWebView()
+        webView.loadHTMLString(
+            "<!doctype html><div id='root'><div class='ork-startup-frame' data-startup-frame aria-busy='true'><div>Starting</div></div></div>",
+            baseURL: URL(string: "https://desk.example/")!
+        )
+        var loaded = false
+        for _ in 0..<100 {
+            if let found = try? await webView.evaluateJavaScript(
+                "document.querySelector('#root [data-startup-frame]') !== null"
+            ), found as? Bool == true {
+                loaded = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertTrue(loaded)
+
+        func isReady() async throws -> Bool {
+            RemoteWebView.Coordinator.javaScriptBoolean(
+                try await webView.evaluateJavaScript(RemoteWebView.Coordinator.readinessScript)
+            )
+        }
+        let whileStarting = try await isReady()
+        XCTAssertFalse(whileStarting)
+
+        let (coordinator, state) = makeCoordinator()
+        coordinator.beginAuthenticationState(for: saved)
+        coordinator.webView = webView
+        coordinator.readinessCheckLimit = 200
+        coordinator.readinessCheckDelay = .milliseconds(10)
+        defer { coordinator.teardown() }
+
+        coordinator.navigationDidFinish(at: saved.address)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(state.value, .loading, "The startup frame alone must not count as ready")
+
+        _ = try await webView.evaluateJavaScript(
+            "document.getElementById('root').replaceChildren(Object.assign(document.createElement('main'), { textContent: 'Projects' })); true"
+        )
+        let afterReplacement = try await isReady()
+        XCTAssertTrue(afterReplacement)
+        await coordinator.readinessTask?.value
+        XCTAssertEqual(state.value, .ready)
+
+        // An empty or missing root is not ready either.
+        _ = try await webView.evaluateJavaScript("document.getElementById('root').replaceChildren(); true")
+        let emptyRoot = try await isReady()
+        XCTAssertFalse(emptyRoot)
+        _ = try await webView.evaluateJavaScript("document.getElementById('root').remove(); true")
+        let missingRoot = try await isReady()
+        XCTAssertFalse(missingRoot)
     }
 
     func testReadinessRetriesEvaluationErrorsAndTimesOut() async {

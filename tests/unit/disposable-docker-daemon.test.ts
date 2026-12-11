@@ -102,6 +102,44 @@ async function waitForMarkedProcesses(marker: string, count: number): Promise<vo
   expect(markedProcesses(marker).length).toBe(count);
 }
 
+/**
+ * `"running"` exactly when `isRunning(record)` holds. Otherwise it says what
+ * the launcher's identity check saw: whether the recorded process is gone, a
+ * zombie, a different process or lost its marker, how many processes still
+ * carry the marker, and the daemon's own log (the stub writes there only when
+ * the shell fails, for example when a fork is refused). Flaky case 10181
+ * failed on a bare `isRunning` that said none of this.
+ */
+function runningState(record: InstanceRecord): string {
+  if (isRunning(record)) return "running";
+  const identity = record.process;
+  if (!identity) return "not running: no recorded process";
+  let state = "gone";
+  try {
+    const stat = readFileSync(`/proc/${identity.pid}/stat`, "utf8");
+    state = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0] ?? "unknown";
+  } catch {
+    // Left as "gone".
+  }
+  let marked: string;
+  try {
+    const environment = readFileSync(`/proc/${identity.pid}/environ`, "utf8").split("\0");
+    marked = environment.includes(`${INSTANCE_MARKER_ENV}=${record.marker}`) ? "present" : "absent";
+  } catch (error) {
+    marked = `unreadable (${(error as NodeJS.ErrnoException).code ?? "error"})`;
+  }
+  const log = existsSync(record.paths.log)
+    ? readFileSync(record.paths.log, "utf8").slice(-2_000)
+    : "";
+  return [
+    `not running: pid ${identity.pid} state ${state}`,
+    `start time ${readStartTime(identity.pid)} (recorded ${identity.startTime})`,
+    `marker ${marked}`,
+    `${markedProcesses(record.marker).length} marked processes`,
+    `daemon log ${JSON.stringify(log)}`,
+  ].join(", ");
+}
+
 function options(overrides: Partial<LauncherOptions> = {}): LauncherOptions {
   return {
     root,
@@ -479,14 +517,16 @@ describe("review regressions", () => {
     const second = startInstance("second", {}, options());
     release();
     const [a, b] = await Promise.all([first, second]);
-    expect(isRunning(a)).toBe(true);
-    expect(isRunning(b)).toBe(true);
+    expect(runningState(a)).toBe("running");
+    expect(runningState(b)).toBe("running");
     const [restarted, third] = await Promise.all([
       restartInstance("first", options()),
       startInstance("third", {}, options()),
     ]);
-    expect(isRunning(restarted)).toBe(true);
-    expect(isRunning(third)).toBe(true);
+    expect(runningState(restarted)).toBe("running");
+    expect(runningState(third)).toBe("running");
+    // Neither the restart nor the start may touch an instance it does not name.
+    expect(runningState(readRecord(root, "second")!)).toBe("running");
     expect(readRecord(root, "first")?.process).toEqual(restarted.process);
   });
 

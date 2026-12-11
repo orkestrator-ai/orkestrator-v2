@@ -32,7 +32,6 @@ import {
   claudeReadOnlyCommandSandbox,
   claudeSandboxRefusal,
 } from "./claude-execution-sandbox.js";
-import { claudeResumeExtraArgs } from "./claude-account-switch.js";
 import { debugLog } from "./logger.js";
 import { claudeMcpToolPrefix } from "./mcp-tool-prefix.js";
 import {
@@ -428,6 +427,7 @@ export function claudeQueryOptions(
   turnFor: (toolUseId?: string) => ClaudeRuntimeTurn,
   mcp: ClaudeRuntimeMcp,
   requests: ClaudeControlRequests,
+  resumeExtraArgs: Record<string, null>,
 ): Options {
   const { session, sessionId, options, abortController } = turn;
   const {
@@ -511,7 +511,7 @@ export function claudeQueryOptions(
       // Every turn of an existing conversation is a resume, and after an
       // automatic account switch it runs on an account the conversation did
       // not begin on (`claude-account-switch.ts`).
-      ...claudeResumeExtraArgs(Boolean(session.sdkSessionId)),
+      ...resumeExtraArgs,
     },
     includePartialMessages: true,
     // Preserve the full nested transcript. Every forwarded subagent block

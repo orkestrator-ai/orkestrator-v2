@@ -211,6 +211,7 @@ export interface TurnState {
    * settle neither publishes it again nor logs it as a bridge failure.
    */
   accountSwitchRefusal: ClaudeAccountSwitchRefusal | undefined;
+  resuming: boolean;
   lastThinkingTokensEmitAt: number;
   compactedTokensBefore: number | undefined;
   /**
@@ -319,6 +320,7 @@ export function createTurnState(
     apiErrorCode: undefined,
     providerStateFailure: undefined,
     accountSwitchRefusal: undefined,
+    resuming: false,
     lastThinkingTokensEmitAt: 0,
     compactedTokensBefore: undefined,
     pendingPlanRejectionFeedback: null,

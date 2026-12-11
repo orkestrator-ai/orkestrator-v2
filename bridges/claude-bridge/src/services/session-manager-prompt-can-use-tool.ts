@@ -453,15 +453,14 @@ export async function turnCanUseTool(
   // The runtime rule reason overrides auto-approval, including the injected
   // tool exemption. Documented markers still classify cards once parked.
   const hasRuleReason = claudeAskHasRuleReason(permissionContext);
-  // A call auto mode could not check wants a person for the same reason;
-  // Orkestrator's own result and artifact tools stay exempt, as in every mode.
+  // An unchecked Auto mode call also requires a person, including workflow tools.
   const needsPerson = hasRuleReason || claudeAskAutoModeUnchecked(permissionContext);
   const toolDenied = session.executionPolicy?.toolPolicy?.deny?.includes(toolName);
   if (needsPerson && toolDenied) {
     return { behavior: "deny", message: `${toolName} is denied by this session's tool policy.` };
   }
   if (
-    !hasRuleReason &&
+    !needsPerson &&
     !toolDenied &&
     (claudeWorkflowResultTools(turn.mcpServerNames).includes(toolName) ||
       isOwnClaudeWorkflowResultCall(turn.mcpServerNames, workflowResultTurn, toolName, input) ||

@@ -12,7 +12,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { READ_ONLY_TOOLS, WAITING_TOOLS } from "./services/read-only-policy.js";
 import { CLAUDE_RESUME_ORPHAN_SUMMARY } from "./services/session-manager-background-tasks.js";
 import { NATIVE_GOAL_TOOL_NAMES } from "./services/session-manager-prompt-query.js";
@@ -371,11 +371,11 @@ describe("Claude Agent SDK runtime compatibility", () => {
   // (`claude-account-switch.ts`); auto mode's unchecked actions reach
   // `canUseTool` only when initialize declares `askWhenAutoModeCannotCheck`.
   test.concurrent(
-    "launches a resume with --allow-account-switch and declares the auto-mode ask",
+    "launches a cold PATH resume and parks a real SDK unchecked request",
     async () => {
       const packageRoot = join(import.meta.dir, "..");
       const fixtureDir = await mkdtemp(join(tmpdir(), "claude-sdk-launch-contract-"));
-      const executable = join(fixtureDir, "fake-claude");
+      const executable = join(fixtureDir, "claude");
       const recordFile = join(fixtureDir, "launch.json");
       await copyFile(join(import.meta.dir, "testing", "fake-launch-recorder-cli.ts"), executable);
       await chmod(executable, 0o755);
@@ -386,33 +386,44 @@ describe("Claude Agent SDK runtime compatibility", () => {
             process.execPath,
             "-e",
             `
-            import { query } from "@anthropic-ai/claude-agent-sdk";
-            const request = query({
-              prompt: "Run the launch contract",
-              options: {
-                pathToClaudeCodeExecutable: process.env.CLAUDE_SDK_CONTRACT_EXECUTABLE,
-                resume: "00000000-0000-4000-8000-00000000c0de",
-                extraArgs: { "no-chrome": null, "allow-account-switch": null },
-                permissionMode: "auto",
-                askWhenAutoModeCannotCheck: true,
-                canUseTool: async () => ({ behavior: "deny", message: "unused" }),
-                maxTurns: 1,
-              },
+            import { createSession, sendPrompt, respondToInteraction } from "./src/services/session-manager.js";
+            import { eventEmitter } from "./src/services/event-emitter.js";
+            const session = createSession("SDK contract");
+            session.sdkSessionId = "00000000-0000-4000-8000-00000000c0de";
+            session.executionPolicy = {
+              id: "interactive-host",
+              approvals: "auto-approve",
+              sandbox: "none",
+              projectResources: false,
+              networkAccess: "full",
+            };
+            let pending;
+            const stop = eventEmitter.subscribe((event) => {
+              if (event.type !== "interaction.requested" || event.sessionId !== session.id) return;
+              pending = event.data;
+              respondToInteraction(event.data.id, { action: "accept" }, session.id);
             });
-            let resultSeen = false;
-            for await (const message of request) {
-              if (message.type === "result") resultSeen = true;
+            try {
+              await sendPrompt(session.id, "Run the launch contract", { permissionMode: "auto" });
+            } finally {
+              stop();
             }
-            console.log(JSON.stringify({ resultSeen }));
+            console.log(JSON.stringify({ pending, status: session.status }));
           `,
           ],
           {
             cwd: packageRoot,
             env: {
-              ...process.env,
-              CLAUDE_SDK_CONTRACT_EXECUTABLE: executable,
+              PATH: [fixtureDir, dirname(process.execPath), process.env.PATH].join(delimiter),
+              HOME: fixtureDir,
+              XDG_CONFIG_HOME: fixtureDir,
+              CLAUDE_CONFIG_DIR: fixtureDir,
+              CLAUDE_CLI_PATH: "claude",
+              CWD: fixtureDir,
+              GITHUB_PERSONAL_ACCESS_TOKEN: "fixture",
               CLAUDE_SDK_CONTRACT_RESPONSE_FILE: recordFile,
             },
+            timeout: 10_000,
             stdout: "pipe",
             stderr: "pipe",
           },
@@ -423,11 +434,15 @@ describe("Claude Agent SDK runtime compatibility", () => {
           probe.exited,
         ]);
         expect(exitCode, stderr).toBe(0);
-        expect(JSON.parse(stdout)).toEqual({ resultSeen: true });
+        expect(JSON.parse(stdout.trim().split("\n").at(-1)!)).toMatchObject({
+          pending: { kind: "command-approval", humanRequired: true },
+          status: "idle",
+        });
 
         const launch = JSON.parse(await readFile(recordFile, "utf8")) as {
           argv: string[];
           initialize: Record<string, unknown> | null;
+          response: unknown;
         };
         // A null value is a bare flag, never `--allow-account-switch=null`.
         expect(launch.argv).toContain("--allow-account-switch");
@@ -438,6 +453,10 @@ describe("Claude Agent SDK runtime compatibility", () => {
               "00000000-0000-4000-8000-00000000c0de",
         ).toBe(true);
         expect(launch.initialize).toMatchObject({ askWhenAutoModeCannotCheck: true });
+        expect(launch.response).toMatchObject({
+          subtype: "success",
+          response: { behavior: "allow", updatedInput: { command: "pwd" } },
+        });
       } finally {
         await rm(fixtureDir, { recursive: true, force: true });
       }

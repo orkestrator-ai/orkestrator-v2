@@ -400,14 +400,15 @@ export async function handleResultMessage(turn: TurnState, message: SDKMessage):
     // The CLI refusing to continue this conversation on the current account
     // (after an automatic account switch): its own text suggests CLI flags, so
     // the user is told what happened instead.
-    const accountSwitchRefusal = startupFailure
-      ? undefined
-      : classifyClaudeAccountSwitchRefusal(
-          [
-            ...(resultMsg.errors ?? []),
-            ...(resultIsError && typeof resultMsg.result === "string" ? [resultMsg.result] : []),
-          ].join("\n"),
-        );
+    const accountSwitchRefusal =
+      startupFailure || !turn.resuming
+        ? undefined
+        : classifyClaudeAccountSwitchRefusal(
+            [
+              ...(resultMsg.errors ?? []),
+              ...(resultIsError && typeof resultMsg.result === "string" ? [resultMsg.result] : []),
+            ].join("\n"),
+          );
     const accountSwitchNotice = accountSwitchRefusal
       ? claudeAccountSwitchRefusalMessage(accountSwitchRefusal)
       : undefined;

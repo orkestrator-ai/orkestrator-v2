@@ -1436,8 +1436,8 @@ What changed between 0.3.335 and 0.3.341, and where it went:
   startup-failure switch.
 - **Account switching.** From 2.1.339 a print or SDK run stops before it
   continues another account's or API key's conversation (server-gated). Every
-  bridge resume now passes `--allow-account-switch` through `extraArgs`, a CLI
-  known to be older or an unknown `claude` on PATH excepted; the refusal
+  bridge resume uses `--allow-account-switch` through `extraArgs` on supported
+  CLIs. A bounded version probe checks the PATH fallback before launch. A refusal
   (account ownership, or a limited-retention organization, which the flag
   does not pass) becomes a specific notice. Design in
   [agent-accounts.md](../architecture/agent-accounts.md#a-conversation-that-began-on-another-account);

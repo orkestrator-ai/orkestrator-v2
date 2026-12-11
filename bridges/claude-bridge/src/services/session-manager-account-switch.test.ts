@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { NativeAgentExecutionPolicy } from "@orkestrator/protocol/native-agent";
 
 import {
@@ -8,6 +11,7 @@ import {
 import {
   createSession,
   getPendingInteractions,
+  mockGetMcpServerNames,
   nextQueryCall,
   respondToInteraction,
   sendPrompt,
@@ -69,32 +73,36 @@ describe("a resume carries the account-switch permission", () => {
     await next;
   });
 
-  test("an unknown CLI found on PATH does not get an option it may reject", async () => {
-    process.env.CLAUDE_CLI_PATH = "claude";
-    const session = createSession("account-switch-path-cli");
-    track(session.id);
-    session.sdkSessionId = "00000000-0000-4000-8000-0000000000ab";
-    const prompt = sendPrompt(session.id, "carry on");
-    const call = await nextQueryCall();
-    expect(call.options.extraArgs).toEqual({ "no-chrome": null });
-    // Its init says which version it is; the next resume can carry the flag.
-    call.push({
-      type: "system",
-      subtype: "init",
-      session_id: "00000000-0000-4000-8000-0000000000ab",
-      claude_code_version: "2.1.341",
-    });
-    call.push({ type: "result", subtype: "success" });
-    call.finish();
-    await prompt;
-    await waitFor(() => session.claudeRuntime === undefined);
-
-    const again = sendPrompt(session.id, "and again");
-    const next = await nextQueryCall();
-    expect(next.options.extraArgs).toEqual({ "no-chrome": null, "allow-account-switch": null });
-    next.push({ type: "result", subtype: "success" });
-    next.finish();
-    await again;
+  test.each([
+    ["2.1.341", { "allow-account-switch": null }],
+    ["2.1.340", {}],
+    ["unrecognised output", {}],
+  ])("gates the first cold PATH resume with the version probe (%s)", async (version, flags) => {
+    const bin = await mkdtemp(join(tmpdir(), "claude-resume-bin-"));
+    const savedPath = process.env.PATH;
+    try {
+      await writeFile(
+        join(bin, "claude"),
+        `#!/bin/sh\n[ "$1" = --version ] || exit 2\nprintf '%s\\n' '${version}'\n`,
+        { mode: 0o755 },
+      );
+      process.env.CLAUDE_CLI_PATH = "claude";
+      process.env.PATH = bin;
+      const session = createSession("account-switch-path-cli");
+      track(session.id);
+      session.sdkSessionId = "00000000-0000-4000-8000-0000000000ab";
+      const prompt = sendPrompt(session.id, "carry on");
+      const call = await nextQueryCall();
+      expect(call.options.pathToClaudeCodeExecutable).toBe("claude");
+      expect(call.options.extraArgs).toEqual({ "no-chrome": null, ...flags });
+      call.push({ type: "result", subtype: "success" });
+      call.finish();
+      await prompt;
+    } finally {
+      if (savedPath === undefined) delete process.env.PATH;
+      else process.env.PATH = savedPath;
+      await rm(bin, { recursive: true, force: true });
+    }
   });
 });
 
@@ -118,6 +126,26 @@ describe("a refused resume says why", () => {
     await expect(prompt).rejects.toThrow(notice);
     expect(session.error).toBe(notice);
     expect(session.messages.filter((message) => message.content === notice)).toHaveLength(1);
+  });
+
+  test.each([true, false])("preserves an unrelated result failure (resume: %s)", async (resume) => {
+    const session = createSession("unrelated-result-failure");
+    track(session.id);
+    if (resume) session.sdkSessionId = "00000000-0000-4000-8000-0000000000ae";
+    const prompt = sendPrompt(session.id, "go");
+    const call = await nextQueryCall();
+    const failure = resume
+      ? "Local command failed while reading --allow-account-switch"
+      : "This session belongs to another account";
+    call.push({
+      type: "result",
+      subtype: "error_during_execution",
+      is_error: true,
+      errors: [failure],
+    });
+    call.finish();
+    await expect(prompt).rejects.toThrow(failure);
+    expect(session.error).toContain(failure);
   });
 
   test("a refusal that ended the CLI shows the limited-retention notice", async () => {
@@ -191,6 +219,48 @@ describe("auto mode that cannot check an action", () => {
     call.finish();
     await prompt;
   });
+
+  test.each([
+    ["auto-approve", [], "human"],
+    ["deny", [], "deny"],
+    ["auto-approve", ["mcp__orkestrator__get_workflow_result_status"], "deny"],
+  ] as const)(
+    "checks workflow tools under %s with deny list %j",
+    async (approvals, deny, expected) => {
+      const session = createSession("auto-mode-unchecked-workflow");
+      track(session.id);
+      session.executionPolicy = { ...AUTO_POLICY, approvals, toolPolicy: { deny: [...deny] } };
+      const tool = "mcp__orkestrator__get_workflow_result_status";
+      mockGetMcpServerNames.mockResolvedValue(new Set(["orkestrator"]));
+      const prompt = sendPrompt(session.id, "go", {
+        permissionMode: "auto",
+      });
+      const call = await nextQueryCall();
+      if (deny.length === 0) {
+        expect((await call.options.canUseTool!(tool, {}, context("ordinary"))).behavior).toBe(
+          "allow",
+        );
+      }
+
+      const decision = call.options.canUseTool!(
+        tool,
+        {},
+        context("unchecked-workflow", { autoModeUnchecked: true }),
+      );
+      if (expected === "human") {
+        await waitFor(() => getPendingInteractions(session.id).length === 1);
+        expect(getPendingInteractions(session.id)[0]).toMatchObject({ humanRequired: true });
+        respondToInteraction("unchecked-workflow", { action: "accept" });
+        expect((await decision).behavior).toBe("allow");
+      } else {
+        expect((await decision).behavior).toBe("deny");
+        expect(getPendingInteractions(session.id)).toEqual([]);
+      }
+      call.push({ type: "result", subtype: "success" });
+      call.finish();
+      await prompt;
+    },
+  );
 
   test("a denying policy still refuses an unchecked call", async () => {
     const session = createSession("auto-mode-unchecked-deny");

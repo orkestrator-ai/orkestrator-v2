@@ -723,7 +723,10 @@ export function AgentAccountsSection({
         <SettingsSectionHeader title={machineName ? `Accounts on ${machineName}` : "Accounts"}>
           {platformLabel} agents, containers and new terminals
           {machineName ? ` on ${machineName}` : ""} use the active account. Switching applies to
-          each agent the next time it starts work while idle; conversations carry over.
+          each agent the next time it starts work while idle.{" "}
+          {platform === "claude"
+            ? "Continuing a conversation after switching accounts may share its history with the selected account, including files Claude Code read."
+            : "Conversations carry over."}
         </SettingsSectionHeader>
         <div className="flex shrink-0 items-center gap-1">
           <Button

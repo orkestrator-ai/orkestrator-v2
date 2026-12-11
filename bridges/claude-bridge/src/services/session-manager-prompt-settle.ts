@@ -272,7 +272,7 @@ export function settleFailedTurn(turn: TurnState, error: unknown): void {
   // result (its words are in the SDK's stderr tail) gets the same notice the
   // result handler gives one that arrived as a result.
   const lateAccountSwitchRefusal =
-    killedBy || usageLimited || turn.accountSwitchRefusal
+    !turn.resuming || killedBy || usageLimited || providerState || turn.accountSwitchRefusal
       ? undefined
       : classifyClaudeAccountSwitchRefusal(error instanceof Error ? error.message : String(error));
   const accountSwitchRefusal = turn.accountSwitchRefusal ?? lateAccountSwitchRefusal;

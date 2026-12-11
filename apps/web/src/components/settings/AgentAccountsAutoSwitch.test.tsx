@@ -26,6 +26,13 @@ function answer(command: string, args: Record<string, unknown> = {}): Promise<un
     case "get_agent_account_login":
       return Promise.resolve({ state: "idle" });
     case "set_active_agent_account":
+      if (args.platform === "claude") {
+        snapshot = {
+          ...snapshot,
+          active: { ...snapshot.active, claude: String(args.accountId) },
+        };
+        return Promise.resolve(snapshot);
+      }
       setAutoSwitch({
         mode: "pinned",
         pinnedAccountId: String(args.accountId),
@@ -318,10 +325,39 @@ describe("where a switched conversation continues", () => {
     );
   });
 
+  test("discloses sharing before manually using an account excluded from failover", async () => {
+    snapshot = {
+      active: { claude: "c1", codex: "a" },
+      accounts: ["c1", "c2"].map((id) => ({
+        id,
+        platform: "claude",
+        label: `${id}@example.com`,
+        isDefault: false,
+        isActive: id === "c1",
+        signedIn: true,
+        identity: { email: `${id}@example.com` },
+      })),
+      autoSwitch: { claude: { mode: "automatic", includedAccountIds: ["c1"] } },
+    };
+    render(<AgentAccountsSection platform="claude" />);
+    const useAccount = await screen.findByRole("button", { name: "Use" });
+    expect(screen.getByText(/may share its history with the selected account/i)).toBeTruthy();
+    fireEvent.click(useAccount);
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        command: "set_active_agent_account",
+        args: expect.objectContaining({ platform: "claude", accountId: "c2" }),
+      });
+    });
+  });
+
   test("Codex does not claim it", async () => {
     setAutoSwitch({ mode: "automatic", includedAccountIds: ["a"] });
     render(<AgentAccountsSection platform="codex" />);
     await mainTick();
-    expect(screen.queryByText(historyNote)).toBeNull();
+    expect(screen.queryByText(historyNote) === null).toBe(true);
+    expect(screen.queryByText(/may share its history with the selected account/i) === null).toBe(
+      true,
+    );
   });
 });

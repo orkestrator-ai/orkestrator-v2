@@ -16,8 +16,8 @@
  *
  * An older CLI rejects the unknown option and every resume would fail, so the
  * flag is left off a CLI known to be older than 2.1.341, and off a bare
- * `claude` found on PATH (`resolveClaudeBinary`'s fallback) until a run of it
- * has reported its version. A CLI named by a path is the managed pin or the
+ * `claude` found on PATH (`resolveClaudeBinary`'s fallback) unless a bounded
+ * version probe at launch confirms support. A CLI named by a path is the managed pin or the
  * image's, which move with this bridge, and an unset path is the SDK's own CLI.
  *
  * The CLI still refuses a conversation that has been in an organization that
@@ -26,6 +26,8 @@
  * recognised by their wording and shown as a specific notice instead of a
  * generic error, so a failover that stops working is visible.
  */
+
+import { execFile } from "node:child_process";
 
 /** The CLI option, as an SDK `extraArgs` key (`--allow-account-switch`). */
 export const CLAUDE_ALLOW_ACCOUNT_SWITCH_ARG = "allow-account-switch";
@@ -104,13 +106,45 @@ export function claudeCliAcceptsAccountSwitch(
  * The `extraArgs` a query adds when it resumes a conversation: the switch
  * permission when the CLI accepts it, else nothing.
  */
-export function claudeResumeExtraArgs(
+export async function claudeResumeExtraArgs(
   resuming: boolean,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
   executable: string | undefined = configuredExecutable(),
-): Record<string, null> {
-  return resuming && claudeCliAcceptsAccountSwitch(executable)
-    ? { [CLAUDE_ALLOW_ACCOUNT_SWITCH_ARG]: null }
-    : {};
+): Promise<Record<string, null>> {
+  if (!resuming) return {};
+  // A bare name can resolve differently across worktrees or after a PATH
+  // update. Probe it with the same lookup as the SDK launch.
+  const supported =
+    executable && !/[\\/]/.test(executable)
+      ? await probeClaudeAccountSwitchSupport(executable, cwd, env.PATH)
+      : claudeCliAcceptsAccountSwitch(executable);
+  return supported ? { [CLAUDE_ALLOW_ACCOUNT_SWITCH_ARG]: null } : {};
+}
+
+async function probeClaudeAccountSwitchSupport(
+  executable: string,
+  cwd: string,
+  path: string | undefined,
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    execFile(
+      executable,
+      ["--version"],
+      {
+        cwd,
+        env: { PATH: path, SystemRoot: process.env.SystemRoot, DISABLE_AUTOUPDATER: "1" },
+        timeout: 2_000,
+        killSignal: "SIGKILL",
+        maxBuffer: 4096,
+        windowsHide: true,
+      },
+      (error, stdout) => {
+        // A failed probe leaves the option off so older CLIs can still resume.
+        resolve(!error && claudeVersionAcceptsAccountSwitch(stdout) === true);
+      },
+    );
+  });
 }
 
 export type ClaudeAccountSwitchRefusal = "account-owner" | "limited-retention";
@@ -130,9 +164,8 @@ const LIMITED_RETENTION_PATTERNS: readonly RegExp[] = [
 ];
 const ACCOUNT_OWNER_PATTERNS: readonly RegExp[] = [
   /\bthis session belongs to another account\b/i,
-  /\bthis session belongs to\b[^.\n]{0,200}\b(account|api key|sign-in)\b/i,
+  /\bthis session belongs to\b[^\n]{0,200}\b(account|api key|sign-in)\b/i,
   /\bcan(?:'|’|no)?t continue on (?:your current|the current|this) sign-in\b/i,
-  /--allow-account-switch\b/,
 ];
 
 /**

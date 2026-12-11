@@ -13,23 +13,18 @@ import {
 afterEach(resetObservedClaudeCliVersions);
 
 describe("--allow-account-switch on a resume", () => {
-  test("is the documented CLI option, added only when resuming", () => {
+  test("is the documented CLI option, added only when resuming", async () => {
     expect(CLAUDE_ALLOW_ACCOUNT_SWITCH_ARG).toBe("allow-account-switch");
-    expect(claudeResumeExtraArgs(true, undefined)).toEqual({ "allow-account-switch": null });
-    expect(claudeResumeExtraArgs(false, undefined)).toEqual({});
+    expect(await claudeResumeExtraArgs(true, process.cwd(), {}, "/pinned/claude")).toEqual({
+      "allow-account-switch": null,
+    });
+    expect(await claudeResumeExtraArgs(false, process.cwd(), {})).toEqual({});
   });
 
   test("goes to the SDK's own CLI and to a pinned install named by a path", () => {
     expect(claudeCliAcceptsAccountSwitch(undefined)).toBe(true);
     expect(claudeCliAcceptsAccountSwitch("/data/toolchains/claude/2.1.341/claude")).toBe(true);
     expect(claudeCliAcceptsAccountSwitch("C:\\toolchains\\claude\\claude.exe")).toBe(true);
-  });
-
-  test("waits for a bare PATH lookup to report its version", () => {
-    expect(claudeCliAcceptsAccountSwitch("claude")).toBe(false);
-    expect(claudeResumeExtraArgs(true, "claude")).toEqual({});
-    noteClaudeCliVersion("2.1.341", "claude");
-    expect(claudeResumeExtraArgs(true, "claude")).toEqual({ "allow-account-switch": null });
   });
 
   test("is left off a CLI that reported an older version, even at a path", () => {
@@ -73,6 +68,9 @@ describe("the CLI's refusal to continue on this account", () => {
 
   test("leaves ordinary errors and an older CLI's unknown option alone", () => {
     expect(classifyClaudeAccountSwitchRefusal(undefined)).toBeUndefined();
+    expect(
+      classifyClaudeAccountSwitchRefusal("Failed to read config for --allow-account-switch"),
+    ).toBeUndefined();
     expect(classifyClaudeAccountSwitchRefusal("Claude Code process exited with code 1")).toBe(
       undefined,
     );

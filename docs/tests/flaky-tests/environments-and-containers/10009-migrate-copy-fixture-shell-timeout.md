@@ -46,23 +46,86 @@ describes, and check for a `bash` child left `Z <defunct>`.
 
 ## Reproduction — 2026-12-11 (stays open)
 
-Base `69d101351` (`main`), branch `20261211-020421-f02f2348e475`; beelink2,
+Base `69d101351` (`main`), branch `fix-listing-timeout-f02f2348e475-r1`; beelink2,
 Linux x86_64, 16 cores, Bun 1.4.4, GNU bash 5.3.20, git 2.56.0. Host load
 average was about 12 before the runs.
 
-**Reproduced by CPU starvation alone.** `scripts/test-under-contention.ts`
-pins the command and its burners to one core:
+**CPU starvation reproduced the Bash timeout in the sibling root case.**
+The contention runner pins the command and its burners to one core.
 
 - `bun scripts/test-under-contention.ts --burners 150 -- bun test tests/unit/migrate-copy.test.ts -t 'completion times out' --rerun-each=3`:
   6 pass (246 s elapsed).
-- The same filter, with `--burners 250 --rerun-each=3`, run on two temporary,
-  untracked copies of the owner that timed the `spawnSync` call:
-  12 runs, 8 pass, 4 fail. The unchanged copy failed once with
-  `spawnSync bash ETIMEDOUT` (`a missing root completion …`, 5940.02 ms),
-  the original symptom. Its six `spawnSync` calls took 4.7–5.9 s. The
-  other three failures reached Bun's own five-second test deadline first: Bun
-  killed the still-running child (`killed 1 dangling process`) and the test
-  read `status` `null` (5066–5636 ms).
+- At 250 burners, the timing-only copy with the original poll logger passed
+  5 of 6 test executions. The `root` case failed once with
+  `spawnSync bash ETIMEDOUT` (5940.02 ms). The six measured calls took
+  4.7–5.9 s. The Linux trial did not confirm the Bash timeout in the
+  `listing` case tracked here.
+- At 250 burners, the array-based poll logger copy passed 3 of 6 test
+  executions. Three reached Bun's five-second test deadline
+  (`killed 1 dangling process`, with `status` `null`, 5066–5636 ms).
+  The variant breakdown for those three failures was not preserved.
+
+### Repeat the 250-burner experiment
+
+The review evidence contains the experiment notes. This recipe reconstructs
+the temporary copies from those notes and the committed fixture. Run it on
+Linux with `taskset` and GNU tar, from the repository root. Create the two
+copies next to the owner so their relative imports resolve.
+
+```bash
+baseline=$(mktemp tests/unit/migrate-copy-timed-XXXXXX.test.ts)
+array_logger=$(mktemp tests/unit/migrate-copy-array-XXXXXX.test.ts)
+git show ebdac9bf5:tests/unit/migrate-copy.test.ts > "$baseline"
+```
+
+In `$baseline`, edit only the parameterized timeout test. Prepare its
+archive before the timer, then record the elapsed time to stderr before the
+first assertion. Keep both deadlines and all assertions.
+
+```diff
+       symlinkSync("/dev/null", join(work, `${missing}.status`));
++      const input = archiveOf(root);
++      const startedAt = performance.now();
+       const run = spawnSync(
+@@
+-          input: archiveOf(root),
++          input,
+@@
+       );
++      console.error(missing, performance.now() - startedAt, "ms");
+       expect(run.error).toBeUndefined();
+```
+
+Copy the timed baseline with `cp "$baseline" "$array_logger"`. In
+`$array_logger`, change the Bash wrapper's poll logger to buffer the
+same values and flush them after saving the helper's status.
+
+```diff
+-            'sleep() { wait; printf "%s\\n" "$1" >> "$COPY_TEST_WAIT_LOG"; }',
++            "polls=()",
++            'sleep() { wait; polls+=("$1"); }',
+             'source "$1" "${@:2}"',
+             "status=$?",
++            'printf "%s\\n" "${polls[@]}" > "$COPY_TEST_WAIT_LOG"',
+```
+
+Run each command separately. The filter selects `listing` and `root`, and
+three executions of each case give six results per copy. A test failure
+produces a nonzero command exit. Remove the temporary copies after both runs.
+
+```bash
+mise run test:logged -- --name flake-10009-baseline -- \
+  bun scripts/test-under-contention.ts --burners 250 -- \
+  bun test "./$baseline" -t 'completion times out' --rerun-each=3
+
+mise run test:logged -- --name flake-10009-array -- \
+  bun scripts/test-under-contention.ts --burners 250 -- \
+  bun test "./$array_logger" -t 'completion times out' --rerun-each=3
+
+rm -- "$baseline" "$array_logger"
+```
+
+### Timing and interpretation
 
 **Where the time goes.** A standalone harness ran the fixture's exact
 `bash -c` wrapper through `spawnSync` (timeout raised to 60 s, measurement
@@ -75,8 +138,8 @@ only) and stamped `$EPOCHREALTIME` at shell start, at the helper's
 | 60 | 6 | 1.33–1.84 s | 125–264 ms | 639–767 ms | 527–765 ms | 16–37 ms |
 | 250 | 5 | 3.72–8.00 s | 482–1811 ms | 1.24–3.24 s | 1.94–2.74 s | 58–202 ms |
 
-Three of the five runs at 250 burners passed 5 s. Every phase stretched by about
-the same factor: there was no single stall and no wait on a child, and the
+Three of the five runs at 250 burners took longer than 5 s. Every phase
+stretched by about the same factor: there was no single stall or wait on a child, and the
 helper exited with status 3 every time. The stub's 600 polls run in the
 shell and are about half the fixture's CPU time. That is why the
 2026-12-08 sweep's slow-spawn `PATH` wrappers did not reproduce it: they
@@ -89,8 +152,7 @@ and writing the log once, instead of appending a line per poll, kept every
 assertion. It cut the idle fixture from a 14.0 ms median to 12.0 ms (30 runs
 each, interleaved; a no-op `sleep` stub gives 10.7 ms). Under 60 burners the
 two versions timed alike (10 runs each: mean 1568 ms unchanged, 1554 ms
-changed). Under 250 burners the changed copy failed 3 of 6 runs. It was
-reverted.
+changed). The trial was discarded after the 250-burner results above.
 
 **Cause.** The test gives a fixed five-second wall-clock deadline (its own
 `spawnSync` `timeout` and Bun's default test timeout) to a fixture whose
@@ -115,6 +177,6 @@ it, for a later decision:
   `$(seq 1 600)`, or building the tar arguments without a subshell. Pro: no
   budget change. Con: it saves one or two process starts of about sixteen and
   changes a script shipped in the image, so it only shrinks the margin.
-- Keep the deadline and wait for a recurrence. Pro: no change. Con: the
-  failure reproduces by starvation, so another recurrence would add no
-  information.
+- Keep the deadline and wait for a recurrence. Pro: no test change. Con: the
+  fixture remains subject to CPU contention in the meantime. A Linux
+  `listing` timeout would confirm the affected parameterization under load.

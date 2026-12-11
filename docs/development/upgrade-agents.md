@@ -18,7 +18,13 @@ used by Orkestrator. These integrations do not share one upgrade mechanism:
 All versions are exact pins. Do not change them to ranges or `latest`.
 Verified against upstream stable releases on 2026-12-03. The MCP client
 (`@modelcontextprotocol/client`, used by the backend and the Cursor and Pi
-bridges) is pinned at `2.4.0` (still the latest on 2026-12-03) and the support tool `gh` at `2.106.0`.
+bridges) and the MCP server (`@modelcontextprotocol/server`, used by the
+backend) are pinned at `2.5.0` (the latest on 2026-12-11) and the support tool `gh` at `2.106.0`.
+MCP 2.5.0 changed no API the backend or the bridges call. It adds a runtime
+dependency, `@opentelemetry/api ~1.9.0`, which resolves separately from the
+`1.10.0` copy other packages use, and a tool result that has
+`structuredContent` but no `content` now gets a JSON text block (every tool
+result here sets `content`).
 
 ## What is enforced, and what is not
 

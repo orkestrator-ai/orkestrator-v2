@@ -75,14 +75,26 @@ export function NodeActionRequestsDialog() {
   const copyRequest = useProjectCopyStore((state) => state.request);
   const openCopy = useProjectCopyStore((state) => state.open);
   const [pending, setPending] = useState<NodeActionRequestView[]>([]);
-  const [busy, setBusy] = useState(false);
+  // Requests the user has already answered here. The dialog closes on the
+  // click: an approved deletion can take minutes, and the user should not be
+  // locked out of the app while it runs. A toast follows the work instead.
+  const [decided, setDecided] = useState<ReadonlySet<string>>(() => new Set());
 
   const revision = useRef(0);
   const refresh = useCallback(() => {
     const request = ++revision.current;
     void listNodeActionRequests()
       .then((value) => {
-        if (revision.current === request) setPending(value);
+        if (revision.current !== request) return;
+        setPending(value);
+        // Forget answers the backend no longer lists as pending, so the set
+        // stays as small as the pending list.
+        setDecided((current) => {
+          if (current.size === 0) return current;
+          const listed = new Set(value.map((entry) => entry.requestId));
+          const kept = new Set([...current].filter((id) => listed.has(id)));
+          return kept.size === current.size ? current : kept;
+        });
       })
       .catch(() => undefined);
   }, []);
@@ -104,7 +116,7 @@ export function NodeActionRequestsDialog() {
     };
   }, [kind, refresh]);
 
-  const request = pending[0];
+  const request = pending.find((entry) => !decided.has(entry.requestId));
   if (!request) return null;
   // A copy request is reviewed in the copy dialog, where the user settles
   // the location and files before approving.
@@ -146,28 +158,46 @@ export function NodeActionRequestsDialog() {
       : null;
 
   const decide = async (decision: "approve" | "reject") => {
-    setBusy(true);
+    const settled = request;
+    setDecided((current) => new Set(current).add(settled.requestId));
+    const progress =
+      decision === "approve"
+        ? toast.loading(
+            settled.kind === "delete-environment"
+              ? `Deleting ${label}…`
+              : `${TITLES[settled.kind]} ${label}…`,
+          )
+        : undefined;
+    const options = progress === undefined ? undefined : { id: progress };
     try {
-      const resolved = await resolveNodeActionRequest(request.requestId, decision);
+      const resolved = await resolveNodeActionRequest(settled.requestId, decision);
       if (decision === "approve") {
-        if (resolved.state === "executed") toast.success(resolved.result?.message ?? "Done.");
+        if (resolved.state === "executed")
+          toast.success(resolved.result?.message ?? "Done.", options);
         else
-          toast.warning(`${TITLES[request.kind]}: ${resolved.state}`, {
+          toast.warning(`${TITLES[settled.kind]}: ${resolved.state}`, {
+            ...options,
             description: resolved.result?.message,
           });
       }
     } catch (error) {
+      // The request may still be pending: show it again so the user can retry.
+      setDecided((current) => {
+        const next = new Set(current);
+        next.delete(settled.requestId);
+        return next;
+      });
       toast.error("Could not resolve the request", {
+        ...options,
         description: error instanceof Error ? error.message : String(error),
       });
     } finally {
-      setBusy(false);
       refresh();
     }
   };
 
   return (
-    <AlertDialog open>
+    <AlertDialog key={request.requestId} open>
       <AlertDialogContent data-testid="node-action-request">
         <AlertDialogHeader>
           <AlertDialogTitle>
@@ -185,18 +215,15 @@ export function NodeActionRequestsDialog() {
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={busy} onClick={() => void decide("reject")}>
-            Reject
-          </AlertDialogCancel>
+          <AlertDialogCancel onClick={() => void decide("reject")}>Reject</AlertDialogCancel>
           {reviewCopy ? (
-            <Button type="button" disabled={busy} onClick={reviewCopy}>
+            <Button type="button" onClick={reviewCopy}>
               Review and copy…
             </Button>
           ) : (
             <Button
               type="button"
               variant={request.kind === "delete-environment" ? "destructive" : "default"}
-              disabled={busy}
               onClick={() => void decide("approve")}
             >
               {request.kind === "delete-environment"

@@ -5,6 +5,11 @@ import { invoke } from "@/lib/native/backend";
 import { FederationProvider } from "./FederationProvider";
 import { RootChangesApprovalDialog } from "./RootChangesApprovalDialog";
 import type { NodeActionRequestView } from "@/lib/portal/portal-store";
+import {
+  mockToastError,
+  mockToastLoading,
+  mockToastSuccess,
+} from "../../../../../tests/mocks/sonner";
 import { NodeActionRequestsDialog } from "./NodeActionRequestsDialog";
 
 const invokeMock = invoke as unknown as ReturnType<typeof mock>;
@@ -86,6 +91,90 @@ describe("CO-04 the user confirms a coordinator's deletion request", () => {
     await screen.findByTestId("node-action-request");
     fireEvent.click(screen.getByRole("button", { name: "Reject" }));
     await waitFor(() => expect(resolved).toEqual([{ requestId: "req-2", decision: "reject" }]));
+  });
+});
+
+describe("an answered request does not hold the app while it runs", () => {
+  const deletion = (requestId: string, environmentName: string) => ({
+    requestId,
+    kind: "delete-environment",
+    targets: [
+      { nodeId: "bk_self", nodeName: "this node", environmentId: requestId, environmentName },
+    ],
+    state: "pending",
+  });
+
+  test("the dialog closes on Delete; a toast follows the deletion to its end", async () => {
+    let pending = [deletion("req-slow", "db-rationalization")];
+    let finish: (value: unknown) => void = () => {};
+    invokeMock.mockImplementation(async (command: string, args: Record<string, unknown>) => {
+      if (command === "list_node_action_requests") return pending;
+      if (command === "resolve_node_action_request") {
+        // The backend stops listing an approved request before it runs it.
+        pending = [];
+        return new Promise((resolve) => {
+          finish = () => resolve({ ...args, state: "executed", result: { message: "Deleted." } });
+        });
+      }
+      return undefined;
+    });
+    render(
+      <FederationProvider>
+        <NodeActionRequestsDialog />
+      </FederationProvider>,
+    );
+    await screen.findByTestId("node-action-request");
+    fireEvent.click(screen.getByRole("button", { name: "Delete on this node" }));
+    // Closed while the deletion is still running.
+    expect(screen.queryByTestId("node-action-request")).toBeNull();
+    expect(mockToastLoading.mock.calls[0]?.[0]).toBe("Deleting “db-rationalization” on this node…");
+    expect(mockToastSuccess).not.toHaveBeenCalled();
+    await act(async () => finish(undefined));
+    await waitFor(() => expect(mockToastSuccess).toHaveBeenCalledTimes(1));
+    expect(mockToastSuccess.mock.calls[0]).toEqual(["Deleted.", { id: "toast-id" }]);
+    expect(screen.queryByTestId("node-action-request")).toBeNull();
+  });
+
+  test("the next request shows while an approved one still runs", async () => {
+    let pending = [deletion("req-a", "first"), deletion("req-b", "second")];
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === "list_node_action_requests") return pending;
+      if (command === "resolve_node_action_request") {
+        pending = pending.filter((entry) => entry.requestId !== "req-a");
+        return new Promise(() => {});
+      }
+      return undefined;
+    });
+    render(
+      <FederationProvider>
+        <NodeActionRequestsDialog />
+      </FederationProvider>,
+    );
+    expect((await screen.findByTestId("node-action-request")).textContent).toContain("“first”");
+    fireEvent.click(screen.getByRole("button", { name: "Delete on this node" }));
+    expect(screen.getByTestId("node-action-request").textContent).toContain("“second”");
+  });
+
+  test("a request that could not be resolved comes back so the user can retry", async () => {
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === "list_node_action_requests") return [deletion("req-fail", "keep-me")];
+      if (command === "resolve_node_action_request") throw new Error("backend unreachable");
+      return undefined;
+    });
+    render(
+      <FederationProvider>
+        <NodeActionRequestsDialog />
+      </FederationProvider>,
+    );
+    await screen.findByTestId("node-action-request");
+    fireEvent.click(screen.getByRole("button", { name: "Delete on this node" }));
+    expect(screen.queryByTestId("node-action-request")).toBeNull();
+    await waitFor(() => expect(mockToastError).toHaveBeenCalledTimes(1));
+    expect(mockToastError.mock.calls[0]?.[1]).toMatchObject({
+      id: "toast-id",
+      description: "backend unreachable",
+    });
+    expect((await screen.findByTestId("node-action-request")).textContent).toContain("“keep-me”");
   });
 });
 

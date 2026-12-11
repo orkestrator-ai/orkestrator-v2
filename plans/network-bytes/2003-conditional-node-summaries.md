@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [F. Between nodes](../../docs/reports/2026-12-11-network-bytes-review.md#f-between-nodes) (F-2 (conditional reads, icons, per-project))
 - **Depends on:** [1002](1002-node-summary-rows-without-opening-prompts.md)
-- **Batch:** federation summaries and polls, with [1002](1002-node-summary-rows-without-opening-prompts.md), [2015](2015-fewer-idle-requests-per-leaf.md), [2016](2016-batched-node-timers-per-window.md). See the [index](0000-index.md#batches).
+- **Batch:** federation summaries and polls, with [2015](2015-fewer-idle-requests-per-leaf.md), [2016](2016-batched-node-timers-per-window.md). See the [index](0000-index.md#batches).
 - **Size:** M
 - **Area:** Backend `core/nodes`, environment and project commands, `apps/web/src/lib/portal`. Read first: [federation.md](../../docs/architecture/federation.md), [recurring-work.md](../../docs/architecture/recurring-work.md) (B26).
 

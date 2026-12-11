@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [T. Transcripts and the composer](../../docs/reports/2026-12-11-network-bytes-review.md#t-transcripts-and-the-composer) (T-2)
 - **Depends on:** none
-- **Batch:** transcript read triggers, with [2005](2005-history-reconciliation-names-rows.md), [2007](2007-opening-history-page-once.md), [3004](3004-push-read-floor-under-data-saving.md). See the [index](0000-index.md#batches).
+- **Batch:** session reads, with [2005](2005-history-reconciliation-names-rows.md), [2007](2007-opening-history-page-once.md), [2011](2011-discovery-per-section-tokens.md), [3004](3004-push-read-floor-under-data-saving.md). See the [index](0000-index.md#batches).
 - **Size:** M
 - **Area:** `apps/web/src/hooks/useNativeAgentSession.ts`, backend `native-agent/progressive-transcript.ts`. Read first: [native-transcripts.md](../../docs/architecture/native-transcripts.md), [native-agent-service.md](../../docs/architecture/native-agent-service.md).
 

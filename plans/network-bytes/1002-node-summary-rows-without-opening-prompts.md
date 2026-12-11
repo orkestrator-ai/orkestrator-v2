@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [F. Between nodes](../../docs/reports/2026-12-11-network-bytes-review.md#f-between-nodes) (F-2 (opening prompts))
 - **Depends on:** none
-- **Batch:** federation summaries and polls, with [2003](2003-conditional-node-summaries.md), [2015](2015-fewer-idle-requests-per-leaf.md), [2016](2016-batched-node-timers-per-window.md). See the [index](0000-index.md#batches).
+- **Batch:** small backend fixes, with [1005](1005-pr-batch-contexts-only-when-due.md), [1006](1006-background-fetch-without-tags.md), [1007](1007-lean-tool-schemas.md), [1008](1008-lean-environment-naming-run.md), [1009](1009-conditional-small-outbound-reads.md), [1013](1013-identity-for-host-bridges.md), [1014](1014-watched-pr-sweep-only-when-notifying.md). See the [index](0000-index.md#batches).
 - **Size:** S
 - **Area:** `packages/protocol/src/node-summaries.ts`, backend `core/nodes`. Read first: [federation.md](../../docs/architecture/federation.md).
 

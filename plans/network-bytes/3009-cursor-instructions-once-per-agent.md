@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [M. Bytes added to model requests](../../docs/reports/2026-12-11-network-bytes-review.md#m-bytes-added-to-model-requests) (M-3)
 - **Depends on:** none
-- **Batch:** per-turn model text, with [2032](2032-goal-carrier-sends-changes.md), [3007](3007-coordinator-rules-sent-once.md). See the [index](0000-index.md#batches).
+- **Batch:** model requests, with [2030](2030-artifact-guidance-in-one-place.md), [2031](2031-shared-sub-schemas-published-once.md), [2032](2032-goal-carrier-sends-changes.md), [3008](3008-deferred-tool-groups-for-up-front-providers.md). See the [index](0000-index.md#batches).
 - **Size:** M
 - **Area:** `bridges/cursor-bridge/src/prompt.ts`, `bridges/cursor-bridge/src/agent-session.ts`. Read first: [bridges/cursor-bridge/AGENTS.md](../../bridges/cursor-bridge/AGENTS.md), [agent-engines.md](../../docs/architecture/agent-engines.md).
 

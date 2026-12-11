@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [X. GitHub, git and npm](../../docs/reports/2026-12-11-network-bytes-review.md#x-github-git-and-npm) (X-5)
 - **Depends on:** none
-- **Batch:** environment naming (on its own). See the [index](0000-index.md#batches).
+- **Batch:** small backend fixes, with [1002](1002-node-summary-rows-without-opening-prompts.md), [1005](1005-pr-batch-contexts-only-when-due.md), [1006](1006-background-fetch-without-tags.md), [1007](1007-lean-tool-schemas.md), [1009](1009-conditional-small-outbound-reads.md), [1013](1013-identity-for-host-bridges.md), [1014](1014-watched-pr-sweep-only-when-notifying.md). See the [index](0000-index.md#batches).
 - **Size:** S
 - **Area:** `apps/backend/src/core/commands/agent-support.ts`, `session-title-runners.ts`. Read first: [agent-engines.md](../../docs/architecture/agent-engines.md) (session titles).
 

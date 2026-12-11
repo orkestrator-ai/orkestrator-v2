@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [B. Backend to bridge](../../docs/reports/2026-12-11-network-bytes-review.md#b-backend-to-bridge) (B-1)
 - **Depends on:** none
-- **Batch:** bridge sweep, with [1013](1013-identity-for-host-bridges.md), [2034](2034-idle-backoff-for-every-observed-bridge.md). See the [index](0000-index.md#batches).
+- **Batch:** backend polls and caches, with [2029](2029-terminal-pr-discovery-batched.md), [2034](2034-idle-backoff-for-every-observed-bridge.md), [2035](2035-discovery-reads-follow-command-revision.md), [2036](2036-tools-list-cached-per-scope.md). See the [index](0000-index.md#batches).
 - **Size:** S
 - **Area:** `apps/backend/src/core/native-agent/launch-activity-reconciler.ts`, `apps/backend/src/core/http-bridge/change-evidence.ts`, each bridge's activity route. Read first: [bridges/AGENTS.md](../../bridges/AGENTS.md), [change-tracking.md](../../docs/architecture/change-tracking.md).
 

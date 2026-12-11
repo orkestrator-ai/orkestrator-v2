@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [R. Releases, toolchains and the container image](../../docs/reports/2026-12-11-network-bytes-review.md#r-releases-toolchains-and-the-container-image) (R-6)
 - **Depends on:** none
-- **Batch:** desktop package, with [1003](1003-desktop-package-without-maps-and-declarations.md), [2028](2028-generate-precompressed-siblings-on-host.md). See the [index](0000-index.md#batches).
+- **Batch:** small client and package fixes, with [1001](1001-draft-saves-without-image-previews.md), [1003](1003-desktop-package-without-maps-and-declarations.md), [1004](1004-compress-ttf-static-files.md), [1010](1010-seed-annotation-asset-cache.md), [1012](1012-narrower-small-reads.md), [2025](2025-hosted-landing-page-assets.md). See the [index](0000-index.md#batches).
 - **Size:** S
 - **Area:** `electron-builder.release.config.ts`, `electron-builder.release.linux.config.ts`. Read first: [releasing.md](../../docs/development/releasing.md).
 

@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [P. Recurring reads and records](../../docs/reports/2026-12-11-network-bytes-review.md#p-recurring-reads-and-records) (P-1)
 - **Depends on:** none
-- **Batch:** workflow records, with [2002](2002-kanban-board-conditional-and-lighter.md), [2012](2012-manifest-check-without-wasted-snapshots.md). See the [index](0000-index.md#batches).
+- **Batch:** renderer recurring reads, with [2002](2002-kanban-board-conditional-and-lighter.md), [2012](2012-manifest-check-without-wasted-snapshots.md), [2013](2013-pane-layout-selection-intent.md), [2014](2014-files-panel-one-request-per-tick.md). See the [index](0000-index.md#batches).
 - **Size:** M
 - **Area:** Backend build pipeline and Multi Review storage and commands, `apps/web` workflow resource handlers. Read first: [build-pipeline-view.md](../../docs/architecture/build-pipeline-view.md), [push-events.md](../../docs/architecture/push-events.md).
 

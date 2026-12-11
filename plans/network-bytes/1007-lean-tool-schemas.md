@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [M. Bytes added to model requests](../../docs/reports/2026-12-11-network-bytes-review.md#m-bytes-added-to-model-requests) (M-2 (schema bounds))
 - **Depends on:** none
-- **Batch:** tool lists, with [2030](2030-artifact-guidance-in-one-place.md), [2031](2031-shared-sub-schemas-published-once.md), [2036](2036-tools-list-cached-per-scope.md), [3008](3008-deferred-tool-groups-for-up-front-providers.md). See the [index](0000-index.md#batches).
+- **Batch:** small backend fixes, with [1002](1002-node-summary-rows-without-opening-prompts.md), [1005](1005-pr-batch-contexts-only-when-due.md), [1006](1006-background-fetch-without-tags.md), [1008](1008-lean-environment-naming-run.md), [1009](1009-conditional-small-outbound-reads.md), [1013](1013-identity-for-host-bridges.md), [1014](1014-watched-pr-sweep-only-when-notifying.md). See the [index](0000-index.md#batches).
 - **Size:** S
 - **Area:** `apps/backend/src/core/agent-tools.ts`, `apps/backend/src/core/control-mcp/tools.ts`, `control-mcp/lean-schema.ts`. Read first: [control-mcp.md](../../docs/architecture/control-mcp.md), [coordinator.md](../../docs/architecture/coordinator.md).
 

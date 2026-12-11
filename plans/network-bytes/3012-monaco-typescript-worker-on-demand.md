@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [A. What a client downloads](../../docs/reports/2026-12-11-network-bytes-review.md#a-what-a-client-downloads) (A-4)
 - **Depends on:** none
-- **Batch:** renderer build, with [1004](1004-compress-ttf-static-files.md), [2020](2020-split-terminal-font-text-and-icons.md), [2021](2021-settings-page-split-by-section.md), [2022](2022-merge-micro-chunks.md), [2023](2023-highlight-worker-es-format.md), [3006](3006-stable-chunk-names-across-releases.md). See the [index](0000-index.md#batches).
+- **Batch:** renderer build, with [2020](2020-split-terminal-font-text-and-icons.md), [2021](2021-settings-page-split-by-section.md), [2022](2022-merge-micro-chunks.md), [2023](2023-highlight-worker-es-format.md), [3006](3006-stable-chunk-names-across-releases.md). See the [index](0000-index.md#batches).
 - **Size:** S
 - **Area:** `apps/web/src/components/terminal/MonacoFileEditor.tsx`. Read first: [renderer-security.md](../../docs/architecture/renderer-security.md).
 

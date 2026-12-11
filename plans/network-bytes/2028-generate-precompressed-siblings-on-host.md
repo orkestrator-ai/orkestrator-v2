@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [R. Releases, toolchains and the container image](../../docs/reports/2026-12-11-network-bytes-review.md#r-releases-toolchains-and-the-container-image) (R-5)
 - **Depends on:** none
-- **Batch:** desktop package, with [1003](1003-desktop-package-without-maps-and-declarations.md), [1011](1011-electron-languages.md). See the [index](0000-index.md#batches).
+- **Batch:** host downloads, with [2026](2026-container-image-layer-order.md), [2027](2027-compressed-grok-download.md). See the [index](0000-index.md#batches).
 - **Size:** M
 - **Area:** Root `package.json` (`build.extraResources`), `apps/web/scripts/precompress.ts`, the gateway's static file serving. Read first: [releasing.md](../../docs/development/releasing.md), [remote-gateway.md](../../docs/architecture/remote-gateway.md).
 

@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [R. Releases, toolchains and the container image](../../docs/reports/2026-12-11-network-bytes-review.md#r-releases-toolchains-and-the-container-image) (R-2)
 - **Depends on:** none
-- **Batch:** renderer build, with [1004](1004-compress-ttf-static-files.md), [2020](2020-split-terminal-font-text-and-icons.md), [2021](2021-settings-page-split-by-section.md), [2022](2022-merge-micro-chunks.md), [2023](2023-highlight-worker-es-format.md), [3012](3012-monaco-typescript-worker-on-demand.md). See the [index](0000-index.md#batches).
+- **Batch:** renderer build, with [2020](2020-split-terminal-font-text-and-icons.md), [2021](2021-settings-page-split-by-section.md), [2022](2022-merge-micro-chunks.md), [2023](2023-highlight-worker-es-format.md), [3012](3012-monaco-typescript-worker-on-demand.md). See the [index](0000-index.md#batches).
 - **Size:** M
 - **Area:** `apps/web/vite.config.ts`, `apps/web/vite-plugin-startup-chunks.ts`. Read first: [host-updates.md](../../docs/architecture/host-updates.md), [releasing.md](../../docs/development/releasing.md).
 

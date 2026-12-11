@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [T. Transcripts and the composer](../../docs/reports/2026-12-11-network-bytes-review.md#t-transcripts-and-the-composer) (T-5)
 - **Depends on:** none
-- **Batch:** transcript read triggers, with [2004](2004-unread-acknowledged-without-forced-snapshot.md), [2005](2005-history-reconciliation-names-rows.md), [3004](3004-push-read-floor-under-data-saving.md). See the [index](0000-index.md#batches).
+- **Batch:** session reads, with [2004](2004-unread-acknowledged-without-forced-snapshot.md), [2005](2005-history-reconciliation-names-rows.md), [2011](2011-discovery-per-section-tokens.md), [3004](3004-push-read-floor-under-data-saving.md). See the [index](0000-index.md#batches).
 - **Size:** S
 - **Area:** `apps/web/src/components/native-agent/useAutoLoadEarlier.ts`, the session store's retained history. Read first: [native-transcripts.md](../../docs/architecture/native-transcripts.md), [transcript-scroll.md](../../docs/architecture/transcript-scroll.md).
 

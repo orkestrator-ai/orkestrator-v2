@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [P. Recurring reads and records](../../docs/reports/2026-12-11-network-bytes-review.md#p-recurring-reads-and-records) (P-6)
 - **Depends on:** none
-- **Batch:** small reads, with [1012](1012-narrower-small-reads.md), [2014](2014-files-panel-one-request-per-tick.md), [2037](2037-batch-invoke-for-bursts.md). See the [index](0000-index.md#batches).
+- **Batch:** renderer recurring reads, with [2001](2001-workflow-record-reads-follow-what-changed.md), [2002](2002-kanban-board-conditional-and-lighter.md), [2012](2012-manifest-check-without-wasted-snapshots.md), [2014](2014-files-panel-one-request-per-tick.md). See the [index](0000-index.md#batches).
 - **Size:** S
 - **Area:** `apps/web/src/lib/pane-layout-persistence.ts`, backend `storage/sessions.ts`. Read first: [storage.md](../../docs/architecture/storage.md).
 

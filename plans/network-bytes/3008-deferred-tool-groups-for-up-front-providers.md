@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [M. Bytes added to model requests](../../docs/reports/2026-12-11-network-bytes-review.md#m-bytes-added-to-model-requests) (M-2 (provider half))
 - **Depends on:** [1007](1007-lean-tool-schemas.md)
-- **Batch:** tool lists, with [1007](1007-lean-tool-schemas.md), [2030](2030-artifact-guidance-in-one-place.md), [2031](2031-shared-sub-schemas-published-once.md), [2036](2036-tools-list-cached-per-scope.md). See the [index](0000-index.md#batches).
+- **Batch:** model requests, with [2030](2030-artifact-guidance-in-one-place.md), [2031](2031-shared-sub-schemas-published-once.md), [2032](2032-goal-carrier-sends-changes.md), [3009](3009-cursor-instructions-once-per-agent.md). See the [index](0000-index.md#batches).
 - **Size:** M
 - **Area:** `apps/backend/src/core/agent-tools.ts`, `apps/backend/src/core/control-mcp/gateway.ts`, each bridge's MCP client. Read first: [control-mcp.md](../../docs/architecture/control-mcp.md), [agent-engines.md](../../docs/architecture/agent-engines.md), [platform-inconsistencies.md](../../docs/architecture/platform-inconsistencies.md).
 

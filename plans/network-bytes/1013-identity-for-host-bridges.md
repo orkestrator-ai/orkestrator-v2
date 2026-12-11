@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [B. Backend to bridge](../../docs/reports/2026-12-11-network-bytes-review.md#b-backend-to-bridge) (B-4)
 - **Depends on:** none
-- **Batch:** bridge sweep, with [2033](2033-change-evidence-pulled-when-it-moves.md), [2034](2034-idle-backoff-for-every-observed-bridge.md). See the [index](0000-index.md#batches).
+- **Batch:** small backend fixes, with [1002](1002-node-summary-rows-without-opening-prompts.md), [1005](1005-pr-batch-contexts-only-when-due.md), [1006](1006-background-fetch-without-tags.md), [1007](1007-lean-tool-schemas.md), [1008](1008-lean-environment-naming-run.md), [1009](1009-conditional-small-outbound-reads.md), [1014](1014-watched-pr-sweep-only-when-notifying.md). See the [index](0000-index.md#batches).
 - **Size:** S
 - **Area:** `apps/backend/src/core/http-bridge/transport.ts`. Read first: [bridges/AGENTS.md](../../bridges/AGENTS.md).
 

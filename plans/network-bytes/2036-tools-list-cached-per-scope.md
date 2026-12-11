@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [B. Backend to bridge](../../docs/reports/2026-12-11-network-bytes-review.md#b-backend-to-bridge) (B-5)
 - **Depends on:** none
-- **Batch:** tool lists, with [1007](1007-lean-tool-schemas.md), [2030](2030-artifact-guidance-in-one-place.md), [2031](2031-shared-sub-schemas-published-once.md), [3008](3008-deferred-tool-groups-for-up-front-providers.md). See the [index](0000-index.md#batches).
+- **Batch:** backend polls and caches, with [2029](2029-terminal-pr-discovery-batched.md), [2033](2033-change-evidence-pulled-when-it-moves.md), [2034](2034-idle-backoff-for-every-observed-bridge.md), [2035](2035-discovery-reads-follow-command-revision.md). See the [index](0000-index.md#batches).
 - **Size:** S
 - **Area:** `apps/backend/src/core/agent-tools.ts`. Read first: [control-mcp.md](../../docs/architecture/control-mcp.md), [to-do 0741](../../docs/todo/cross-cutting/0741-backend-responsiveness-under-load.md).
 

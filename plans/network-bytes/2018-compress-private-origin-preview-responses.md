@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [V. Service previews](../../docs/reports/2026-12-11-network-bytes-review.md#v-service-previews) (V-2)
 - **Depends on:** none
-- **Batch:** previews, with [1010](1010-seed-annotation-asset-cache.md), [3010](3010-preview-tunnel-frame-compression.md), [3011](3011-macos-preview-port-reuse.md). See the [index](0000-index.md#batches).
+- **Batch:** previews, with [3010](3010-preview-tunnel-frame-compression.md), [3011](3011-macos-preview-port-reuse.md). See the [index](0000-index.md#batches).
 - **Size:** M
 - **Area:** `apps/backend/src/preview-http-proxy.ts`, reuse of `gateway-proxy.ts` and `gateway-proxy-etag.ts`. Read first: [browser-previews.md](../../docs/architecture/browser-previews.md), [remote-gateway.md](../../docs/architecture/remote-gateway.md).
 

@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [V. Service previews](../../docs/reports/2026-12-11-network-bytes-review.md#v-service-previews) (V-1)
 - **Depends on:** none
-- **Batch:** previews, with [1010](1010-seed-annotation-asset-cache.md), [2018](2018-compress-private-origin-preview-responses.md), [3011](3011-macos-preview-port-reuse.md). See the [index](0000-index.md#batches).
+- **Batch:** previews, with [2018](2018-compress-private-origin-preview-responses.md), [3011](3011-macos-preview-port-reuse.md). See the [index](0000-index.md#batches).
 - **Size:** L
 - **Area:** `apps/backend/src/preview-tunnel-mux-server.ts`, the desktop tunnel client under `apps/desktop/electron/`. Read first: [browser-previews.md](../../docs/architecture/browser-previews.md), [preview-two-machine-runbook.md](../../docs/development/preview-two-machine-runbook.md).
 

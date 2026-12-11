@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [B. Backend to bridge](../../docs/reports/2026-12-11-network-bytes-review.md#b-backend-to-bridge) (B-2)
 - **Depends on:** none
-- **Batch:** bridge sweep, with [1013](1013-identity-for-host-bridges.md), [2033](2033-change-evidence-pulled-when-it-moves.md). See the [index](0000-index.md#batches).
+- **Batch:** backend polls and caches, with [2029](2029-terminal-pr-discovery-batched.md), [2033](2033-change-evidence-pulled-when-it-moves.md), [2035](2035-discovery-reads-follow-command-revision.md), [2036](2036-tools-list-cached-per-scope.md). See the [index](0000-index.md#batches).
 - **Size:** S
 - **Area:** `apps/backend/src/core/native-agent/observation.ts`. Read first: [bridges/AGENTS.md](../../bridges/AGENTS.md), [recurring-work.md](../../docs/architecture/recurring-work.md).
 

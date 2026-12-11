@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [X. GitHub, git and npm](../../docs/reports/2026-12-11-network-bytes-review.md#x-github-git-and-npm) (X-4)
 - **Depends on:** none
-- **Batch:** GitHub and git, with [1005](1005-pr-batch-contexts-only-when-due.md), [1006](1006-background-fetch-without-tags.md), [1009](1009-conditional-small-outbound-reads.md), [1014](1014-watched-pr-sweep-only-when-notifying.md). See the [index](0000-index.md#batches).
+- **Batch:** backend polls and caches, with [2033](2033-change-evidence-pulled-when-it-moves.md), [2034](2034-idle-backoff-for-every-observed-bridge.md), [2035](2035-discovery-reads-follow-command-revision.md), [2036](2036-tools-list-cached-per-scope.md). See the [index](0000-index.md#batches).
 - **Size:** M
 - **Area:** `apps/backend/src/core/git/pr-monitor-policy.ts`, `apps/backend/src/core/commands/pr-monitor-batch.ts`. Read first: [github-pull-requests.md](../../docs/architecture/github-pull-requests.md), [recurring-work.md](../../docs/architecture/recurring-work.md), [github-cli.md](../../docs/architecture/github-cli.md).
 

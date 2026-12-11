@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [B. Backend to bridge](../../docs/reports/2026-12-11-network-bytes-review.md#b-backend-to-bridge) (B-3)
 - **Depends on:** none
-- **Batch:** discovery, with [2011](2011-discovery-per-section-tokens.md). See the [index](0000-index.md#batches).
+- **Batch:** backend polls and caches, with [2029](2029-terminal-pr-discovery-batched.md), [2033](2033-change-evidence-pulled-when-it-moves.md), [2034](2034-idle-backoff-for-every-observed-bridge.md), [2036](2036-tools-list-cached-per-scope.md). See the [index](0000-index.md#batches).
 - **Size:** S
 - **Area:** `apps/backend/src/core/native-agent/progressive-discovery.ts`, `apps/backend/src/core/http-bridge/catalog.ts`. Read first: [native-agent-commands.md](../../docs/architecture/native-agent-commands.md).
 

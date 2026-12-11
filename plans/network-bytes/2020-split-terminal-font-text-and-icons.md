@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [A. What a client downloads](../../docs/reports/2026-12-11-network-bytes-review.md#a-what-a-client-downloads) (A-2)
 - **Depends on:** none
-- **Batch:** renderer build, with [1004](1004-compress-ttf-static-files.md), [2021](2021-settings-page-split-by-section.md), [2022](2022-merge-micro-chunks.md), [2023](2023-highlight-worker-es-format.md), [3006](3006-stable-chunk-names-across-releases.md), [3012](3012-monaco-typescript-worker-on-demand.md). See the [index](0000-index.md#batches).
+- **Batch:** renderer build, with [2021](2021-settings-page-split-by-section.md), [2022](2022-merge-micro-chunks.md), [2023](2023-highlight-worker-es-format.md), [3006](3006-stable-chunk-names-across-releases.md), [3012](3012-monaco-typescript-worker-on-demand.md). See the [index](0000-index.md#batches).
 - **Size:** M
 - **Area:** `apps/web/src/index.css`, `apps/web/src/components/layout/startup-preloads.ts`, the font files under `apps/web`, terminal components. Read first: [terminal-latency.md](../../docs/development/terminal-latency.md), [renderer-security.md](../../docs/architecture/renderer-security.md).
 

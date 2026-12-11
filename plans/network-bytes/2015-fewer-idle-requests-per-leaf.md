@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [F. Between nodes](../../docs/reports/2026-12-11-network-bytes-review.md#f-between-nodes) (F-3)
 - **Depends on:** none
-- **Batch:** federation summaries and polls, with [1002](1002-node-summary-rows-without-opening-prompts.md), [2003](2003-conditional-node-summaries.md), [2016](2016-batched-node-timers-per-window.md). See the [index](0000-index.md#batches).
+- **Batch:** federation summaries and polls, with [2003](2003-conditional-node-summaries.md), [2016](2016-batched-node-timers-per-window.md). See the [index](0000-index.md#batches).
 - **Size:** M
 - **Area:** Backend `core/nodes` (`node-link.ts`, `node-coordination.ts`, `node-mail-collector.ts`, `node-read-model.ts`, `node-event-relay.ts`). Read first: [federation.md](../../docs/architecture/federation.md), [command-nodes.md](../../docs/architecture/command-nodes.md), [recurring-work.md](../../docs/architecture/recurring-work.md).
 

@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [W. Gateway transport](../../docs/reports/2026-12-11-network-bytes-review.md#w-gateway-transport) (W-3)
 - **Depends on:** [1012](1012-narrower-small-reads.md), [2013](2013-pane-layout-selection-intent.md), [2014](2014-files-panel-one-request-per-tick.md)
-- **Batch:** small reads, with [1012](1012-narrower-small-reads.md), [2013](2013-pane-layout-selection-intent.md), [2014](2014-files-panel-one-request-per-tick.md). See the [index](0000-index.md#batches).
+- **Batch:** gateway transport, with [2017](2017-compressed-or-binary-request-bodies.md), [2019](2019-compress-responses-without-a-length.md), [3003](3003-streaming-compressor-pool.md). See the [index](0000-index.md#batches).
 - **Size:** M
 - **Area:** `apps/web/src/lib/native/node-transport.ts`, the gateway invoke route, `packages/protocol` contract. Read first: [remote-gateway.md](../../docs/architecture/remote-gateway.md), [version-compatibility.md](../../docs/architecture/version-compatibility.md), [efficiency-harness.md](../../docs/development/efficiency-harness.md).
 

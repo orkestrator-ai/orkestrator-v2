@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [A. What a client downloads](../../docs/reports/2026-12-11-network-bytes-review.md#a-what-a-client-downloads) (A-9)
 - **Depends on:** none
-- **Batch:** hosted site (on its own). See the [index](0000-index.md#batches).
+- **Batch:** small client and package fixes, with [1001](1001-draft-saves-without-image-previews.md), [1003](1003-desktop-package-without-maps-and-declarations.md), [1004](1004-compress-ttf-static-files.md), [1010](1010-seed-annotation-asset-cache.md), [1011](1011-electron-languages.md), [1012](1012-narrower-small-reads.md). See the [index](0000-index.md#batches).
 - **Size:** S
 - **Area:** `apps/web-public`.
 

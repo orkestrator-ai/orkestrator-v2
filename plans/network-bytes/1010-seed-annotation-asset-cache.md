@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [V. Service previews](../../docs/reports/2026-12-11-network-bytes-review.md#v-service-previews) (V-5)
 - **Depends on:** none
-- **Batch:** previews, with [2018](2018-compress-private-origin-preview-responses.md), [3010](3010-preview-tunnel-frame-compression.md), [3011](3011-macos-preview-port-reuse.md). See the [index](0000-index.md#batches).
+- **Batch:** small client and package fixes, with [1001](1001-draft-saves-without-image-previews.md), [1003](1003-desktop-package-without-maps-and-declarations.md), [1004](1004-compress-ttf-static-files.md), [1011](1011-electron-languages.md), [1012](1012-narrower-small-reads.md), [2025](2025-hosted-landing-page-assets.md). See the [index](0000-index.md#batches).
 - **Size:** S
 - **Area:** `apps/web/src/lib/web-annotations/`. Read first: [web-page-annotations.md](../../docs/architecture/web-page-annotations.md).
 

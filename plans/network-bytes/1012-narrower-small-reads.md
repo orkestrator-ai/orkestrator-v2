@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [P. Recurring reads and records](../../docs/reports/2026-12-11-network-bytes-review.md#p-recurring-reads-and-records) (P-8)
 - **Depends on:** none
-- **Batch:** small reads, with [2013](2013-pane-layout-selection-intent.md), [2014](2014-files-panel-one-request-per-tick.md), [2037](2037-batch-invoke-for-bursts.md). See the [index](0000-index.md#batches).
+- **Batch:** small client and package fixes, with [1001](1001-draft-saves-without-image-previews.md), [1003](1003-desktop-package-without-maps-and-declarations.md), [1004](1004-compress-ttf-static-files.md), [1010](1010-seed-annotation-asset-cache.md), [1011](1011-electron-languages.md), [2025](2025-hosted-landing-page-assets.md). See the [index](0000-index.md#batches).
 - **Size:** S
 - **Area:** `apps/web/src/components/layout/AgentInfoPopover.tsx`, `apps/web/src/lib/store-resource-sync.ts`. Read first: [recurring-work.md](../../docs/architecture/recurring-work.md).
 

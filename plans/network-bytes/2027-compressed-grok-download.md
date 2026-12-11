@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [R. Releases, toolchains and the container image](../../docs/reports/2026-12-11-network-bytes-review.md#r-releases-toolchains-and-the-container-image) (R-4)
 - **Depends on:** none
-- **Batch:** image and toolchain downloads, with [2026](2026-container-image-layer-order.md). See the [index](0000-index.md#batches).
+- **Batch:** host downloads, with [2026](2026-container-image-layer-order.md), [2028](2028-generate-precompressed-siblings-on-host.md). See the [index](0000-index.md#batches).
 - **Size:** S
 - **Area:** `packages/toolchain/src/manifest.ts`, the toolchain installer, `docker/Dockerfile`. Read first: [upgrade-agents.md](../../docs/development/upgrade-agents.md).
 

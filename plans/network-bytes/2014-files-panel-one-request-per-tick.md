@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [P. Recurring reads and records](../../docs/reports/2026-12-11-network-bytes-review.md#p-recurring-reads-and-records) (P-7)
 - **Depends on:** none
-- **Batch:** small reads, with [1012](1012-narrower-small-reads.md), [2013](2013-pane-layout-selection-intent.md), [2037](2037-batch-invoke-for-bursts.md). See the [index](0000-index.md#batches).
+- **Batch:** renderer recurring reads, with [2001](2001-workflow-record-reads-follow-what-changed.md), [2002](2002-kanban-board-conditional-and-lighter.md), [2012](2012-manifest-check-without-wasted-snapshots.md), [2013](2013-pane-layout-selection-intent.md). See the [index](0000-index.md#batches).
 - **Size:** M
 - **Area:** `apps/web/src/hooks/useFilesPanel.ts`, `apps/web/src/lib/file-subtrees.ts`, backend files commands. Read first: [recurring-work.md](../../docs/architecture/recurring-work.md) (C02), [change-tracking.md](../../docs/architecture/change-tracking.md).
 

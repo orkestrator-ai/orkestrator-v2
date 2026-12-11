@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [R. Releases, toolchains and the container image](../../docs/reports/2026-12-11-network-bytes-review.md#r-releases-toolchains-and-the-container-image) (R-3)
 - **Depends on:** none
-- **Batch:** image and toolchain downloads, with [2027](2027-compressed-grok-download.md). See the [index](0000-index.md#batches).
+- **Batch:** host downloads, with [2027](2027-compressed-grok-download.md), [2028](2028-generate-precompressed-siblings-on-host.md). See the [index](0000-index.md#batches).
 - **Size:** M
 - **Area:** `docker/Dockerfile`, `scripts/docker-image-layers.ts`. Read first: [docker/AGENTS.md](../../docker/AGENTS.md), [upgrade-agents.md](../../docs/development/upgrade-agents.md), [container-lifecycle.md](../../docs/architecture/container-lifecycle.md).
 

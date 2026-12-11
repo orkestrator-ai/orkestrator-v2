@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 - **Report:** [T. Transcripts and the composer](../../docs/reports/2026-12-11-network-bytes-review.md#t-transcripts-and-the-composer) (T-1)
 - **Depends on:** none
-- **Batch:** composer drafts (on its own). See the [index](0000-index.md#batches).
+- **Batch:** small client and package fixes, with [1003](1003-desktop-package-without-maps-and-declarations.md), [1004](1004-compress-ttf-static-files.md), [1010](1010-seed-annotation-asset-cache.md), [1011](1011-electron-languages.md), [1012](1012-narrower-small-reads.md), [2025](2025-hosted-landing-page-assets.md). See the [index](0000-index.md#batches).
 - **Size:** S
 - **Area:** `apps/web` composer draft persistence, backend draft storage. Read first: [native-agent-service.md](../../docs/architecture/native-agent-service.md).
 

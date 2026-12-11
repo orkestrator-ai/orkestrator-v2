@@ -211,6 +211,7 @@ function AccountUsage({
  */
 function AutoSwitchControls({
   platformLabel,
+  sharesHistory,
   state,
   logins,
   busy,
@@ -218,6 +219,12 @@ function AutoSwitchControls({
   onChange,
 }: {
   platformLabel: string;
+  /**
+   * Whether an open conversation continues on the account switched to. Claude
+   * resumes it there, on any included account in any organization, so the
+   * section says that this shares the conversation's history with that account.
+   */
+  sharesHistory: boolean;
   state: AgentAccountAutoSwitchState;
   logins: AgentAccountLogin[];
   busy: boolean;
@@ -275,6 +282,12 @@ function AutoSwitchControls({
             </InfoHint>
             <AutoSwitchBadge state={state} pinnedLabel={pinned?.label} />
           </div>
+          {sharesHistory ? (
+            <p className="text-xs text-muted-foreground">
+              A conversation may continue on any included account, which shares its history with
+              that account, including the files {platformLabel} read.
+            </p>
+          ) : null}
           {state.mode === "automatic" && moved && !kept ? (
             <p className="text-xs text-muted-foreground">Last moved to {moved.label}.</p>
           ) : null}
@@ -765,6 +778,7 @@ export function AgentAccountsSection({
       {autoSwitch ? (
         <AutoSwitchControls
           platformLabel={platformLabel}
+          sharesHistory={platform === "claude"}
           state={autoSwitch}
           logins={logins}
           busy={busy}

@@ -41,6 +41,7 @@ pins undercut one of them is it raised below (task 1).
 13. **Living-doc drift**: fix `agent-engines.md` (Grok Build, Claude compatibility surface) and `upgrade-agents.md`. Status: done (`docs(agent-engines): fix Claude compatibility surface and Grok ACP drift`).
 14. **Signed-in re-qualification at the 2026-12-03 pins**: the slash-command and `live-session` scenario for each of the seven providers whose pin moved, plus the features their changelogs touched. Status: open (depends on 7568; billed, run outside any pipeline).
 15. **Live qualification of the provider-neutral shapes**: interruption cause, moderation, background task fields, notice codes, rate-limit detail and retry-after, sub-agent spend and normalised todos, once per provider that feeds them. Status: open (depends on 7568; billed).
+16. **Signed-in checks of the 2026-12-11 Claude bump**: account failover on two real accounts, slash-command and `live-session` re-qualification at Agent SDK `0.3.341` / CLI `2.1.341`, and a real auto-mode "cannot check" approval. Status: open (depends on 7568; billed, two real logins).
 
 ### 1. Re-check the backlog against current pins
 
@@ -441,6 +442,24 @@ Probed live 2026-10-31 on 1.0.67: `agent stdio` does forward both modes, the ans
     - Pros: no cost.
     - Cons: a silent gap would only be found by a user.
 
+### 16. Signed-in checks of the 2026-12-11 Claude bump
+
+**Problem.** The 2026-12-11 bump (Agent SDK `0.3.341`, Anthropic SDK `1.20.0`, CLI `2.1.341`) makes the bridge pass `--allow-account-switch` on every resume, shows a notice when the CLI refuses on account ownership or a limited-retention organization, and sends auto-mode calls the safety check could not judge to a person. The ownership refusal is server-gated and both refusals need real logins, so none of it can be proved without two signed-in accounts and billed turns.
+
+**Context.** The behaviour and its limits are in the [failover report](../../reports/2026-12-11-claude-account-switch-failover.md) and [agent-accounts.md](../../architecture/agent-accounts.md#a-conversation-that-began-on-another-account); the auto-mode ask is under "Approval modes" in [agent-engines.md](../../architecture/agent-engines.md). The runbook's rule ([Re-qualify live features after a bump](../../development/upgrade-agents.md#re-qualify-live-features-after-a-bump)) makes the slash-command and `live-session` re-qualification mandatory because the Claude pin moved.
+
+**Investigation.** The credential-free halves passed in the bump: `sdk-compatibility.test.ts` against the pinned CLI (the resume launches with a bare `--allow-account-switch` and the initialize request declares `askWhenAutoModeCannotCheck`), the replay corpus, the bridge suite, and `claude --help` listing the flag. The refusal wording the classifier matches comes from the CLI's own strings, not from an observed refusal.
+
+**Decisions.**
+
+- **Where to run it.**
+  - **Three items in the manual-test checklist (recommended).**
+    - Pros: one place the user works through billed runs; the two-account checks need the user's own logins.
+    - Cons: waits on the user.
+  - **Fold them into task 14.**
+    - Pros: one fewer task.
+    - Cons: task 14 is pinned to the 2026-12-03 pins and its providers; mixing a later bump in blurs which pins were qualified.
+
 ## Assumptions and decisions
 
 ### Recheck at the 2026-10-30 upgrade
@@ -827,10 +846,19 @@ every provider. Pi's extension-dialog candidate (`ctx.ui.custom({ blocked })`)
 is therefore adopted as `blockedKind` routing. New candidates and decisions are
 listed under "Candidates" and "Decided out" with the date.
 
+### Task 16: added with the 2026-12-11 Claude bump
+
+The bump's credential-free checks ran in its own change; the checks that need
+real logins (two accounts for failover, billed turns for the slash-command and
+`live-session` scenario, a real auto-mode safety-check gap) cannot run in a
+pipeline, so they became task 16 and three items in the manual-test checklist
+(7568), each citing this task. Task 14 was not reused because it records the
+2026-12-03 pins.
+
 ## Current state
 
-- Pins (upgraded 2026-12-03):
-  Claude Agent SDK `0.3.335` / CLI `2.1.335`, Codex `0.173.0`, `@cursor/sdk`
+- Pins (upgraded 2026-12-03; Claude again 2026-12-11):
+  Claude Agent SDK `0.3.341` / CLI `2.1.341`, Codex `0.173.0`, `@cursor/sdk`
   `1.5.3`, Pi `1.8.0`, Grok `1.0.100`, Antigravity `1.5.23`,
   `@agentclientprotocol/sdk` `2.12.1`. OpenCode is the 2.x binary `opencode2`
   `2.4.4` with no SDK (`packages/toolchain/src/manifest.ts`): the 1.x SDK and

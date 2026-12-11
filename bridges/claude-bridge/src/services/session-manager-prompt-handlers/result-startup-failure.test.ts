@@ -53,3 +53,15 @@ describe("Claude startup failure reasons added in 0.3.335", () => {
     expect(messages).not.toContain(claudeStartupFailureMessage("managed_settings_not_delivered"));
   });
 });
+
+// Agent SDK 0.3.341 / Claude Code 2.1.341.
+describe("Claude startup failure reasons added in 0.3.341", () => {
+  test("org_signin_ended asks for a new sign-in, not a retry or a logout", () => {
+    const message = claudeStartupFailureMessage("org_signin_ended");
+    expect(message).toContain("sign-in has ended");
+    expect(message).toContain("Sign in to Claude again");
+    expect(message).toContain("your own account");
+    expect(message).not.toContain("log out");
+    expect(message).not.toBe(claudeStartupFailureMessage("org_config_refused"));
+  });
+});

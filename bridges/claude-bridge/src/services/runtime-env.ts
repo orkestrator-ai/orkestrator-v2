@@ -169,16 +169,18 @@ export async function runtimeEnvironmentForSessionQuery(
  *
  * Claude Code writes the zeroed `error_during_execution` result carrying
  * `startup_failure_reason` unconditionally only for
- * `org_config_required_unavailable`, `org_config_refused` and
- * `config_file_invalid`; every other known reason (the five new in 2.1.335
+ * `org_config_required_unavailable`, `org_config_refused`,
+ * `config_file_invalid` and (from 2.1.341) `org_signin_ended`; every other known reason (the five new in 2.1.335
  * among them: `initialize_fields_not_delivered`, `sideload_flags_disabled`,
  * `resume_target_not_found`, `consumer_terms_review_in_terminal`,
  * `consumer_terms_accept_on_web`) ends with stderr alone unless this is set,
  * so the user saw a bare exit instead of `claudeStartupFailureMessage`'s
- * guidance. Read in 2.1.335 only where a startup failure is written (the
- * result writer, a `session_held_by_background` resume, and a bridge session
- * that fails to open); it changes nothing about a session that starts. A
- * value the user set keeps precedence.
+ * guidance. In 2.1.335, the last build whose code can be read (2.1.339 and
+ * later are compiled ahead of time), it is read only where a startup failure
+ * is written (the result writer, a `session_held_by_background` resume, and a
+ * bridge session that fails to open); it changes nothing about a session that
+ * starts. The 2.1.341 SDK typings describe the same use. A value the user set
+ * keeps precedence.
  */
 export const STARTUP_FAILURE_RESULTS_ENV = {
   CLAUDE_CODE_STARTUP_FAILURE_RESULTS: "1",

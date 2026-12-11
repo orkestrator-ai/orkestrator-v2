@@ -97,6 +97,8 @@ export const BRIDGE_LOG_AREAS = defineLogAreas({
       "plugin.unsafe-path": "An installed plugin was skipped because its install path is unsafe.",
       "plugins.read-failed": "Listing plugins failed; the route answered 500.",
       "prompt.accepted": "The route accepted a prompt and answered 202.",
+      "prompt.account-switch-refused":
+        "A prompt turn ended because Claude Code refused to continue the conversation on the current account (it began on another account, or in a limited-retention organization); `kind` names which, and the session shows a notice saying so.",
       "prompt.failed": "A prompt turn failed; the session reports the error.",
       "prompt.processing-provider-refused":
         "A prompt accepted by the route ended on a provider refusal; the turn already logged prompt.provider-refused.",
@@ -122,6 +124,8 @@ export const BRIDGE_LOG_AREAS = defineLogAreas({
         "A prompt request failed on a rejection the turn already logged (usage limit, provider refusal or prompt.failed); the route answered with an error.",
       "prompt.usage-limited":
         "A prompt turn ended because the account's plan allowance is used up; the session reports the limit.",
+      "query.account-switch-refused":
+        "Claude ended a query with its refusal to continue the conversation on the current account; `kind` is `account-owner` or `limited-retention`, and the turn reports a notice instead of the CLI's text.",
       "query.close-failed":
         "Stopping the Claude query failed while closing a tab; the close stays pending.",
       "query.failed": {

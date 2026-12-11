@@ -12,7 +12,14 @@ import {
   recordPromptDispatch,
 } from "./session-manager-lifecycle.js";
 import { ClaudeAttachmentError } from "./session-manager-persistence.js";
-import { settlePendingApiRetry } from "./session-manager-prompt-handlers/transcript-notice.js";
+import {
+  appendTranscriptNotice,
+  settlePendingApiRetry,
+} from "./session-manager-prompt-handlers/transcript-notice.js";
+import {
+  claudeAccountSwitchRefusalMessage,
+  classifyClaudeAccountSwitchRefusal,
+} from "./claude-account-switch.js";
 import {
   diagnosticErrorClass,
   isUsageLimitError,
@@ -261,7 +268,20 @@ export function settleFailedTurn(turn: TurnState, error: unknown): void {
   // The same holds for the other provider states the result handler named
   // (a refused login, a failing API); see `claude-api-errors.ts`.
   const providerState = killedBy ? undefined : turn.providerStateFailure;
-  if (usageLimited) {
+  // A refusal to continue on this account that ended the CLI before any
+  // result (its words are in the SDK's stderr tail) gets the same notice the
+  // result handler gives one that arrived as a result.
+  const lateAccountSwitchRefusal =
+    killedBy || usageLimited || turn.accountSwitchRefusal
+      ? undefined
+      : classifyClaudeAccountSwitchRefusal(error instanceof Error ? error.message : String(error));
+  const accountSwitchRefusal = turn.accountSwitchRefusal ?? lateAccountSwitchRefusal;
+  if (accountSwitchRefusal) {
+    log.warn("prompt.account-switch-refused", {
+      errorClass: diagnosticErrorClass(error),
+      kind: accountSwitchRefusal,
+    });
+  } else if (usageLimited) {
     log.warn("prompt.usage-limited", { errorClass: diagnosticErrorClass(error) });
     // The route logs the rejection again once it settles; tell it this one
     // was a refusal, which its text alone may not show.
@@ -282,9 +302,20 @@ export function settleFailedTurn(turn: TurnState, error: unknown): void {
   if (session.abortController === abortController) {
     const failure = killedBy
       ? claudeProcessKilledMessage(killedBy)
-      : error instanceof Error
-        ? error.message
-        : String(error);
+      : lateAccountSwitchRefusal
+        ? claudeAccountSwitchRefusalMessage(lateAccountSwitchRefusal)
+        : error instanceof Error
+          ? error.message
+          : String(error);
+    if (lateAccountSwitchRefusal) {
+      turn.accountSwitchRefusal = lateAccountSwitchRefusal;
+      appendTranscriptNotice(session, sessionId, (event) => eventEmitter.emit(event), {
+        type: "status",
+        content: failure,
+        severity: "error",
+        createdAt: new Date().toISOString(),
+      });
+    }
     if (options?.outputSchema && structuredRequestId && !session.structuredOutput) {
       recordStructuredOutput(
         session,

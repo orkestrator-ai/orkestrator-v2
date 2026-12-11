@@ -291,3 +291,37 @@ describe("a limit stop with nowhere to go", () => {
     expect(screen.queryByTestId("auto-switch-kept") === null).toBe(true);
   });
 });
+
+describe("where a switched conversation continues", () => {
+  const historyNote = /may continue on any included account, which shares its history/i;
+
+  test("Claude says a conversation may continue on any included account", async () => {
+    snapshot = {
+      active: { claude: "c1", codex: "a" },
+      accounts: [
+        {
+          id: "c1",
+          platform: "claude",
+          label: "c1@example.com",
+          isDefault: false,
+          isActive: true,
+          signedIn: true,
+          identity: { email: "c1@example.com" },
+        },
+      ],
+      autoSwitch: { claude: { mode: "automatic", includedAccountIds: ["c1"] } },
+    };
+    render(<AgentAccountsSection platform="claude" />);
+    await mainTick();
+    expect(screen.getByText(historyNote).textContent).toContain(
+      "including the files Claude Code read",
+    );
+  });
+
+  test("Codex does not claim it", async () => {
+    setAutoSwitch({ mode: "automatic", includedAccountIds: ["a"] });
+    render(<AgentAccountsSection platform="codex" />);
+    await mainTick();
+    expect(screen.queryByText(historyNote)).toBeNull();
+  });
+});

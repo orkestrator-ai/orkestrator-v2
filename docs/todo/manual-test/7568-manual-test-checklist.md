@@ -242,9 +242,17 @@ of 2026-12-08 (75 passed, 4 failed: a missing backend build and flake cases
 UI performance item 3005 became to-do
 [8373](../transcripts-and-observation/8373-open-environment-agent-and-file-seeds.md).
 
+Updated 2026-12-11: the Claude bump to Agent SDK 0.3.341, Anthropic SDK
+1.20.0 and CLI 2.1.341 added three Agent engines checks, none of which an
+agent could run credential-free: the two-account account-switch checks from
+the [failover report](../../reports/2026-12-11-claude-account-switch-failover.md)
+("Needs a real two-account check"), the bump's Claude slash-command
+re-qualification with the CLI `live-session` scenario, and a real auto-mode
+"cannot check" approval.
+
 ### Tasks
 
-1. **Manual tests and live checks** (385 items): run each check under
+1. **Manual tests and live checks** (388 items): run each check under
 
    [Manual tests and live checks](#manual-tests-and-live-checks) and record
    its result. Status: open.
@@ -422,7 +430,7 @@ agent can apply it.
 
 | Area | Manual tests and live checks | Decisions, approvals and outward actions |
 | --- | --- | --- |
-| Agent engines and provider SDKs | 82 | 2 |
+| Agent engines and provider SDKs | 85 | 2 |
 | CLI and slash commands | 6 | 0 |
 | Containers and environments | 34 | 1 |
 | Coordinator and Multi Review | 87 | 3 |
@@ -431,7 +439,7 @@ agent can apply it.
 | MCP | 8 | 0 |
 | Service previews and web annotations | 19 | 0 |
 | Transcripts, observation and bandwidth | 30 | 0 |
-| **Total** | 385 | 11 |
+| **Total** | 388 | 11 |
 
 
 ## Outstanding work
@@ -453,6 +461,17 @@ agent can apply it.
   8. Antigravity: fork from the conversation menu starts a new conversation from that point; a question arrives as a form card and the answer reaches the agent (standard elicitation).
   Record: pass/fail per step with result paths, under each provider's section in [upgrade-agents.md](../../development/upgrade-agents.md).
 - [ ] **[0007](../agent-engines/0007-provider-sdk-adoption-backlog.md) task 15: live checks of the new cross-provider features.** Billed; same profile as the item above. For each provider that feeds the feature ([agent-engines.md](../../architecture/agent-engines.md)), check the shared presentation once with a real model: the interruption row names who stopped the turn; coded notices (reconnecting, configuration not applied, MCP starting, extension diagnostic) use the same wording on every provider; the background panel shows each task's kind and duration and a stop control only when it can be cancelled; rate-limit detail (limit, remaining, reset, retry-after) shows in the usage panel and on the failure, and an unattended pipeline step waits at least the retry-after; sub-agent spend is included in the turn's cost; the todo panel renders from the normalised snapshot after a reload for Claude, Codex, OpenCode, Cursor, Pi and Grok. Record per feature and provider: pass/fail with result paths, in agent-engines.md beside the feature.
+- [ ] **[0007](../agent-engines/0007-provider-sdk-adoption-backlog.md) task 16: account failover on two real accounts.** ([failover report](../../reports/2026-12-11-claude-account-switch-failover.md), "Needs a real two-account check"; [agent-accounts.md](../../architecture/agent-accounts.md#a-conversation-that-began-on-another-account)). Not run. Needs two real claude.ai logins (A and B) and paid turns; the account-ownership stop is server-gated, so no offline run can turn it on. With a conversation A began:
+  1. Plain resume under B: on CLI 2.1.341 with the rollout reaching the account, run a bridge-style stream-json resume under B without the flag. Record the exact refusal: result subtype, `is_error`, text and exit code. This confirms SDK runs are covered and gives the wording `classifyClaudeAccountSwitchRefusal` must match.
+  2. With `--allow-account-switch`: the same resume succeeds. Then a later plain resume (no flag) under B: is it refused again (the probe says the owner stays A)?
+  3. With `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` instead of the flag: the same as 2.
+  4. `--fork-session` under B: does it pass the check, and is a plain resume of the copy under B then refused (owner A or B)?
+  5. A real automatic switch end to end with this bump: the next turn of an open tab continues on B and the resend completes, with no refusal notice.
+  6. Whether 2.1.335 is reached by the rollout: step 1 on the previous pin.
+  7. A limited-retention organization, only if such an account is available: confirm the separate refusal, whether the flag passes it, and that the tab shows the limited-retention notice rather than a generic error.
+  Record: results per step under "A conversation that began on another account" in agent-accounts.md, and correct the refusal patterns in `claude-account-switch.ts` if step 1 or 7 shows other wording.
+- [ ] **[0007](../agent-engines/0007-provider-sdk-adoption-backlog.md) task 16: slash-command re-qualification at Agent SDK 0.3.341 / CLI 2.1.341.** ([runbook](../../development/upgrade-agents.md#re-qualify-live-features-after-a-bump)). Not run; billed. In a throwaway profile, run `slash-command-inactive.spec.ts` for Claude and `mise run test:cli:scenarios -- --scenario live-session --provider claude` ([cli-testing.md](../../development/cli-testing.md)). Record: pass/fail with result paths under Claude in [upgrade-agents.md](../../development/upgrade-agents.md).
+- [ ] **[0007](../agent-engines/0007-provider-sdk-adoption-backlog.md) task 16: a real auto-mode "cannot check" approval.** Not run; needs a signed-in Claude session in the Auto approval mode where auto mode's safety check cannot run (for example through a gateway that drops it). Expected: the action arrives as an approval card that says auto mode could not check it and offers no "remember" choice, approving runs that call only, denying refuses it, and the turn does not end with an error; under a `deny` policy the call is refused. Record: the card screenshot and outcome under "Approval modes" in [agent-engines.md](../../architecture/agent-engines.md#approval-modes).
 - [ ] **[8320](../agent-engines/8320-antigravity-live-qualification.md) task 1: a signed-in Antigravity session.** Sign in with `agy acp --login` on the host (Settings → Antigravity → Sign in), then in a disposable profile (`mise run dev:test --profile qa-antigravity --fixture --agent-platforms antigravity`) open an Antigravity tab in a local fixture environment. Send a prompt that edits a file, one that makes agy ask a question, then Stop a long turn, reload, and reopen the tab after restarting the profile; also switch to another environment while a turn runs and come back. Record in 8320 task 1: the date and agy version, whether the session started without a sign-in prompt, whether the edit showed as a native diff, the question card and the option agy received, and whether resume kept the transcript without duplicate rows.
 - [ ] **[8320](../agent-engines/8320-antigravity-live-qualification.md) task 3: first-turn Orkestrator tool delivery on a signed-in agy.** Real model turns on your Google login. After the task 1 item, use a disposable profile with replay recording on (`ACP_BRIDGE_RECORD_*`).
   - Open two tabs with different grants. On the first prompt, have each call an allowed Orkestrator tool. Then attempt a tool granted only to the other tab and verify that the backend refuses the call.

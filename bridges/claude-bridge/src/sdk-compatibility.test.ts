@@ -366,6 +366,85 @@ describe("Claude Agent SDK runtime compatibility", () => {
     15_000,
   );
 
+  // Automatic account switching resumes a conversation on another account,
+  // and Claude Code 2.1.341 continues it only with `--allow-account-switch`
+  // (`claude-account-switch.ts`); auto mode's unchecked actions reach
+  // `canUseTool` only when initialize declares `askWhenAutoModeCannotCheck`.
+  test.concurrent(
+    "launches a resume with --allow-account-switch and declares the auto-mode ask",
+    async () => {
+      const packageRoot = join(import.meta.dir, "..");
+      const fixtureDir = await mkdtemp(join(tmpdir(), "claude-sdk-launch-contract-"));
+      const executable = join(fixtureDir, "fake-claude");
+      const recordFile = join(fixtureDir, "launch.json");
+      await copyFile(join(import.meta.dir, "testing", "fake-launch-recorder-cli.ts"), executable);
+      await chmod(executable, 0o755);
+
+      try {
+        const probe = Bun.spawn(
+          [
+            process.execPath,
+            "-e",
+            `
+            import { query } from "@anthropic-ai/claude-agent-sdk";
+            const request = query({
+              prompt: "Run the launch contract",
+              options: {
+                pathToClaudeCodeExecutable: process.env.CLAUDE_SDK_CONTRACT_EXECUTABLE,
+                resume: "00000000-0000-4000-8000-00000000c0de",
+                extraArgs: { "no-chrome": null, "allow-account-switch": null },
+                permissionMode: "auto",
+                askWhenAutoModeCannotCheck: true,
+                canUseTool: async () => ({ behavior: "deny", message: "unused" }),
+                maxTurns: 1,
+              },
+            });
+            let resultSeen = false;
+            for await (const message of request) {
+              if (message.type === "result") resultSeen = true;
+            }
+            console.log(JSON.stringify({ resultSeen }));
+          `,
+          ],
+          {
+            cwd: packageRoot,
+            env: {
+              ...process.env,
+              CLAUDE_SDK_CONTRACT_EXECUTABLE: executable,
+              CLAUDE_SDK_CONTRACT_RESPONSE_FILE: recordFile,
+            },
+            stdout: "pipe",
+            stderr: "pipe",
+          },
+        );
+        const [stdout, stderr, exitCode] = await Promise.all([
+          new Response(probe.stdout).text(),
+          new Response(probe.stderr).text(),
+          probe.exited,
+        ]);
+        expect(exitCode, stderr).toBe(0);
+        expect(JSON.parse(stdout)).toEqual({ resultSeen: true });
+
+        const launch = JSON.parse(await readFile(recordFile, "utf8")) as {
+          argv: string[];
+          initialize: Record<string, unknown> | null;
+        };
+        // A null value is a bare flag, never `--allow-account-switch=null`.
+        expect(launch.argv).toContain("--allow-account-switch");
+        expect(launch.argv.some((arg) => arg.startsWith("--allow-account-switch="))).toBe(false);
+        expect(
+          launch.argv.includes("--resume=00000000-0000-4000-8000-00000000c0de") ||
+            launch.argv[launch.argv.indexOf("--resume") + 1] ===
+              "00000000-0000-4000-8000-00000000c0de",
+        ).toBe(true);
+        expect(launch.initialize).toMatchObject({ askWhenAutoModeCannotCheck: true });
+      } finally {
+        await rm(fixtureDir, { recursive: true, force: true });
+      }
+    },
+    15_000,
+  );
+
   // The bridge continues a turn whose CLI was killed under it
   // (`killedClaudeProcessSignal`), and reads that from two fields the SDK
   // attaches to its exit error but does not document.

@@ -246,16 +246,31 @@ export function claudeAskHasRuleReason(permissionContext: Parameters<CanUseTool>
 }
 
 /**
+ * Auto mode's safety check did not run for this call (Agent SDK 0.3.337+, sent
+ * because the query sets `askWhenAutoModeCannotCheck`). The SDK asks that a
+ * person see it, and an allow covers this call only.
+ */
+export function claudeAskAutoModeUnchecked(permissionContext: Parameters<CanUseTool>[2]): boolean {
+  return permissionContext?.autoModeUnchecked === true;
+}
+
+/** What the card says when the CLI gave no reason of its own. */
+const AUTO_MODE_UNCHECKED_REASON =
+  "Auto mode could not check this action for safety, so it needs your approval. Approving allows this call only.";
+
+/**
  * Whether a person must answer this ask, with no stored rule answering it and
- * none offered: an ask with a rule decision reason or `matchedAskRule`, or one marked
+ * none offered: an ask with a rule decision reason or `matchedAskRule`, one marked
  * `suppressAlwaysAllowRule` (its rule would grant more than this call, or a
- * plugin started the call, where the CLI saves no rule at all).
+ * plugin started the call, where the CLI saves no rule at all), or one auto
+ * mode could not check.
  */
 function claudeAskNeedsPerson(permissionContext: Parameters<CanUseTool>[2]): boolean {
   return (
     permissionContext?.suppressAlwaysAllowRule === true ||
     permissionContext?.matchedAskRule !== undefined ||
-    claudeAskHasRuleReason(permissionContext)
+    claudeAskHasRuleReason(permissionContext) ||
+    claudeAskAutoModeUnchecked(permissionContext)
   );
 }
 
@@ -299,7 +314,9 @@ export async function requestClaudeToolApproval(
   }
   const title = bounded(permissionContext?.title, 512);
   const description = bounded(permissionContext?.description, 1_024);
-  const reason = bounded(permissionContext?.decisionReason, 1_024);
+  const reason =
+    bounded(permissionContext?.decisionReason, 1_024) ??
+    (claudeAskAutoModeUnchecked(permissionContext) ? AUTO_MODE_UNCHECKED_REASON : undefined);
   const blockedPath = bounded(permissionContext?.blockedPath, 1_024);
   // Keep overlong names above the source limit even after bounding: the backend
   // must retain the body fallback rather than publish a shortened identity.

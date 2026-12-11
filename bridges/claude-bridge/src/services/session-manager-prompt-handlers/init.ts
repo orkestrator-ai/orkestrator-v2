@@ -2,6 +2,7 @@ import type { SDKMessage, SDKSystemMessage } from "@anthropic-ai/claude-agent-sd
 import type { McpServerRuntimeStatus } from "../../types/index.js";
 import { sessionHealth } from "../../types/index.js";
 import { eventEmitter } from "../event-emitter.js";
+import { noteClaudeCliVersion } from "../claude-account-switch.js";
 import { recordTerminalSlashCommands } from "../claude-terminal-commands.js";
 import { noteCapabilityInit } from "../capability-evidence.js";
 import { pluginStatusesFromInit } from "../init-plugins.js";
@@ -24,6 +25,8 @@ export async function handleInitMessage(turn: TurnState, message: SDKMessage): P
   // Store the SDK session ID for resume functionality
   const initMsg = message as SDKSystemMessage & Record<string, unknown>;
   beginClaudeUsageQuery(session, initMsg.claude_code_version);
+  // Whether a later resume may carry `--allow-account-switch`.
+  noteClaudeCliVersion(initMsg.claude_code_version);
   if (!claudeCliContinuesResumedUsage(initMsg.claude_code_version)) {
     turn.bootstrapClaudeUsage = false;
   }

@@ -11,6 +11,7 @@ import { openClaudeRuntime, retireDrainingClaudeRuntime } from "./session-manage
 // Handles session state and interacts with Claude Agent SDK
 
 import { controlOnlyQuery } from "./control-only-query.js";
+import { claudeResumeExtraArgs } from "./claude-account-switch.js";
 import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type {
   ImageBlockParam,
@@ -761,6 +762,8 @@ export async function rewindViaTransientQuery(
         env: { ...process.env },
         ...claudeExecutableOptions(),
         resume: sdkSessionId,
+        // The conversation may have moved here from another account.
+        extraArgs: claudeResumeExtraArgs(true),
         enableFileCheckpointing: true,
         abortController,
       });

@@ -49,7 +49,7 @@ describe("AgentNativeTab containment row", () => {
       />,
     );
     await settle();
-    expect(screen.queryByTestId("environment-containment-row")).toBeNull();
-    expect(screen.queryByTestId("environment-containment")).toBeNull();
+    expect(screen.queryByTestId("environment-containment-row") === null).toBe(true);
+    expect(screen.queryByTestId("environment-containment") === null).toBe(true);
   });
 });

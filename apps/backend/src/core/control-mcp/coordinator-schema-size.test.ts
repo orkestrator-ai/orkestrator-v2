@@ -29,6 +29,9 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 // 2026-11-29: 96 tools and 129,257 bytes with github_read and github_write
 // (docs/architecture/coordinator.md, "GitHub"): two tools with a `kind`
 // rather than eleven, to keep the per-turn cost to about 3.6 KB.
+// 2026-12-11: 129,265 bytes once start_build_pipeline's taskSnapshot was
+// described as context only (a build quotes its ticket); the description's
+// list of saved defaults was trimmed to pay for it.
 const MAX_TOOLS = 96;
 const MAX_SCHEMA_BYTES = 129_300;
 

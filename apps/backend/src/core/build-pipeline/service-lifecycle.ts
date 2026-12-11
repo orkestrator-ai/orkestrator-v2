@@ -454,6 +454,14 @@ export class BuildPipelineLifecycle {
       liveCriteria.every((criterion, index) => criterion.text === snapshotCriteria[index]!.text)
         ? liveCriteria
         : undefined;
+    if (snapshotCriteria.length === 0 && liveCriteria.length > 0) {
+      // Verify would be told the ticket lists none. Every launcher snapshots
+      // the ticket itself, so this means one of them stopped doing so.
+      log.warn("criteria.snapshot-missing", {
+        projectId: input.projectId,
+        ticketCriteria: liveCriteria.length,
+      });
+    }
     // Verify judges at most this many; the snapshot text keeps the rest.
     const items = (fromTicket ?? snapshotCriteria).slice(
       0,

@@ -708,7 +708,15 @@ describe("workflows on a node", () => {
             getKanbanTask: async (id: string) =>
               id === "missing"
                 ? null
-                : { id, projectId: id === "other-project" ? "p-other" : "p-leaf" },
+                : {
+                    id,
+                    projectId: id === "other-project" ? "p-other" : "p-leaf",
+                    title: "Address Findings",
+                    description: "",
+                    acceptanceCriteria: "",
+                    comments: [],
+                    images: [],
+                  },
           },
         },
         buildPipelines: {

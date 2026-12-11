@@ -28,6 +28,8 @@ export const BUILD_PIPELINE_LOG_AREAS = defineLogAreas({
         "Migrating or sweeping stage transcripts failed; the next start retries.",
       "restore.skipped": "A pipeline could not be restored at startup and was skipped.",
       "criteria.record-failed": "Acceptance criteria results could not be recorded on the ticket.",
+      "criteria.snapshot-missing":
+        "A build linked to a ticket with acceptance criteria started from a snapshot that lists none, so Verify has no criteria to judge. Counts only.",
       "long-check.start-failed":
         "Starting a long check on the environment's validation worker failed; the supervisor retries the start.",
       "long-check.poll-failed":

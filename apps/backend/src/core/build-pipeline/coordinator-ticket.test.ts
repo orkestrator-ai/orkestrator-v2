@@ -6,9 +6,10 @@
  */
 import { registrarFrom } from "../commands/registry-contracts.js";
 import { describe, expect, test } from "bun:test";
-import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
+import type { BuildPipeline, TaskSnapshot } from "@orkestrator/protocol/build-pipeline";
 import type { StructuredOutputResult } from "@orkestrator/protocol/structured-output";
 import { ticketContentFromSections } from "@orkestrator/protocol/ticket-sections";
+import { verificationCriteriaSection } from "./prompts.js";
 import type { BuildPipelineService } from "./service.js";
 import {
   cleanReview,
@@ -25,6 +26,7 @@ import type { StorageService } from "../storage/service.js";
 const HEAD = "a".repeat(40);
 const TICKET = {
   id: "task-default",
+  title: "Move the runner",
   status: "backlog",
   comments: [],
   createdAt: "2026-10-01T00:00:00.000Z",
@@ -75,6 +77,13 @@ async function startAsCoordinator(
   service: BuildPipelineService,
   storage: StorageService,
   controls: Controls,
+  taskSnapshot: TaskSnapshot = {
+    title: "Backend pipeline",
+    description: TICKET.description,
+    acceptanceCriteria: TICKET.acceptanceCriteria,
+    comments: [],
+    images: [],
+  },
 ): Promise<BuildPipeline> {
   await storage.updateEnvironment("env-1", { createdFromCommit: HEAD });
   const registered = new Map<string, CommandHandler>();
@@ -100,13 +109,7 @@ async function startAsCoordinator(
   } as unknown as CommandContext;
   // What the coordinator's tool sends: a taskId and a snapshot, never a source.
   const { source: _source, ...input } = startInput({
-    taskSnapshot: {
-      title: "Backend pipeline",
-      description: TICKET.description,
-      acceptanceCriteria: TICKET.acceptanceCriteria,
-      comments: [],
-      images: [],
-    },
+    taskSnapshot,
     delegationBaseBranch: "main",
     delegationBaseCommit: HEAD,
   });
@@ -179,6 +182,47 @@ describe("a coordinator-started build and its ticket", () => {
       expect(task.status).toBe("review");
       expect(task.prUrl).toBe("https://github.com/acme/repo/pull/1");
       expect(task.prState).toBe("open");
+    });
+  });
+
+  test("Verify judges the ticket's criteria even when the coordinator's snapshot only points at the ticket", async () => {
+    await withService(async (service, storage, _provider, _invocations, controls) => {
+      controls.kanbanTasks.set(TICKET.id, structuredClone(TICKET) as never);
+      const started = await startAsCoordinator(service, storage, controls, {
+        title: "Do the ticket",
+        description: "Implement the ticket; its acceptance criteria are on the ticket.",
+        acceptanceCriteria: "",
+        comments: [{ text: "Keep the change small." }],
+        images: [],
+      });
+
+      expect(started.taskSnapshot.title).toBe(TICKET.title);
+      expect(started.taskSnapshot.description).toBe(TICKET.description);
+      expect(started.taskSnapshot.acceptanceCriteria).toBe(TICKET.acceptanceCriteria);
+      expect(started.taskSnapshot.acceptanceCriteriaItems).toEqual([
+        { id: "ac-4", text: "No renderer orchestration" },
+        { id: "ac-5", text: "Ticks show on the ticket" },
+      ]);
+      const section = verificationCriteriaSection(started.taskSnapshot);
+      expect(section).toContain("No renderer orchestration");
+      expect(section).not.toContain("the ticket lists none");
+      // The coordinator's own words still reach every stage, labelled as context.
+      const comments = started.taskSnapshot.comments.map(({ text }) => text);
+      expect(comments).toContain("Keep the change small.");
+      const brief = comments.find((text) => text.startsWith("Coordinator brief"));
+      expect(brief).toContain("its acceptance criteria are on the ticket");
+    });
+  });
+
+  test("a coordinator snapshot that copies the ticket adds no brief", async () => {
+    await withService(async (service, storage, _provider, _invocations, controls) => {
+      controls.kanbanTasks.set(TICKET.id, structuredClone(TICKET) as never);
+      const started = await startAsCoordinator(service, storage, controls);
+      expect(started.taskSnapshot.comments).toEqual([]);
+      expect(started.taskSnapshot.acceptanceCriteriaItems?.map(({ id }) => id)).toEqual([
+        "ac-4",
+        "ac-5",
+      ]);
     });
   });
 

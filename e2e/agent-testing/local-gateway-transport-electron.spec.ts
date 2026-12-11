@@ -996,6 +996,12 @@ for (const mode of ["relay", "gateway"] as const) {
     const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "orkestrator-electron-transport-"));
     try {
       const counts = await runScenario(mode, temporaryRoot);
+      // A healthy renderer can also boot from the shared cache. Check where
+      // the real Vite child committed its optimized dependencies.
+      expect(
+        existsSync(path.join(temporaryRoot, mode, "vite-cache", "deps", "_metadata.json")),
+        "Vite committed optimized dependencies to this scenario's private cache",
+      ).toBe(true);
       await mkdir(countsDir, { recursive: true });
       await writeFile(path.join(countsDir, `${mode}.json`), `${JSON.stringify(counts, null, 2)}\n`);
     } finally {

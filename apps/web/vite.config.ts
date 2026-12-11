@@ -8,6 +8,12 @@ import { startupChunksPlugin } from "./vite-plugin-startup-chunks";
 import { reactCompilerExperimentPlugins } from "./react-compiler-experiment";
 
 const profileOutDir = process.env.ORKESTRATOR_RENDERER_OUT_DIR;
+// Every dev server started in this directory otherwise shares
+// `node_modules/.vite`. When another server commits a different set of
+// optimized dependencies there, this one answers 504 "Outdated Optimize Dep"
+// for files it still names and never tells its page to reload (flake 10160).
+// A test that owns its server gives it a private directory here.
+const viteCacheDir = process.env.ORKESTRATOR_VITE_CACHE_DIR;
 const host = process.env.VITE_DEV_HOST;
 const configuredPort = Number.parseInt(process.env.VITE_DEV_PORT ?? "1420", 10);
 const port =
@@ -40,6 +46,7 @@ export default defineConfig(async () => ({
   },
 
   ...(profileOutDir ? { build: { outDir: profileOutDir, emptyOutDir: true } } : {}),
+  ...(viteCacheDir ? { cacheDir: viteCacheDir } : {}),
 
   clearScreen: false,
   server: {

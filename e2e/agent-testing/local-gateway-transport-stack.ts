@@ -89,6 +89,12 @@ export async function startTransportStack(
       VITE_DEV_HOST: "127.0.0.1",
       VITE_DEV_PORT: String(rendererPort),
       VITE_ORKESTRATOR_PROFILE: profile.id,
+      // Its own optimized-dependency cache, removed with `root`. Sharing
+      // `apps/web/node_modules/.vite` let another Vite started in this
+      // checkout (another spec's, a `dev:test` profile's) replace the
+      // optimized files this server still named, which it then answered with
+      // 504 "Outdated Optimize Dep" and the window never started (flake 10160).
+      ORKESTRATOR_VITE_CACHE_DIR: path.join(root, "vite-cache"),
     },
   });
   ownProcessGroup(vite);

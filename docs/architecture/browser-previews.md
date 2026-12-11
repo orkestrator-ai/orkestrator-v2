@@ -133,8 +133,10 @@ synchronous turn that started them (`previews/fresh-coalescer.ts`): a
 connection that arrives while one is already running waits for it and shares
 the next, so it is never vouched for by a lookup that listed the server a
 restart has just replaced (flaky case 10165). A connection past the window
-likewise never joins a full check that began before it asked. Taking an idle socket from the upstream pool opens nothing
-and looks nothing up: it stays on the process it was opened to.
+likewise waits for an older full check to finish. Before it starts or joins
+another check, the registry confirms that the requested generation is still
+current. Taking an idle socket from the upstream pool opens nothing and looks
+nothing up: it stays on the process it was opened to.
 `user-registered` and container targets are reused for the window with no
 lookup, as before.
 

@@ -408,6 +408,38 @@ describe("LoopbackListenerOwnership", () => {
     await Promise.all([checker.attribute("a", 3000, "ipv4"), checker.attribute("a", 3000, "ipv4")]);
     expect(host.calls.filter((call) => call.command === "lsof")).toHaveLength(1);
   });
+
+  test("an attribution requested during an older check observes the new listener", async () => {
+    const listeners = { 3000: [300] };
+    const host = fakeHost({ listeners });
+    const gate = Promise.withResolvers<void>();
+    const checker = ownership(
+      {
+        calls: host.calls,
+        runCommand: async (command, args) => {
+          const result = await host.runCommand(command, args);
+          if (command === "lsof") await gate.promise;
+          return result;
+        },
+      },
+      [
+        { environmentId: "a", pid: 100 },
+        { environmentId: "b", pid: 400 },
+      ],
+    );
+
+    const earlier = checker.attribute("a", 3000, "ipv4");
+    // The first lsof call has captured pid 300. Let its joining window close.
+    await Promise.resolve();
+    listeners[3000] = [500];
+    const later = checker.attribute("a", 3000, "ipv4");
+    gate.resolve();
+
+    const [before, after] = await Promise.all([earlier, later]);
+    expect(before.attribution).toBe("this-environment");
+    expect(after.attribution).toBe("other-environment");
+    expect(host.calls.filter((call) => call.command === "lsof")).toHaveLength(2);
+  });
 });
 
 // Real lsof and ps on this host: a child process listening on a free port is

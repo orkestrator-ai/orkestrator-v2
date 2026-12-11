@@ -1116,10 +1116,15 @@ export class PreviewServiceRegistry {
    * server a restart has just replaced, so wait for it and resolve again
    * (joining whatever check started after it, which is newer than this call).
    */
-  private async resolveForConnection(serviceId: string): Promise<void> {
+  private async resolveForConnection(serviceId: string, generation: number): Promise<void> {
     const entry = this.runtime.get(serviceId);
     const running = entry?.job;
-    if (running && !entry.jobJoinable) await running.catch(() => undefined);
+    if (running && !entry.jobJoinable) {
+      await running.catch(() => undefined);
+      // Lifecycle revocation can precede removal of the outgoing target.
+      // A superseded connection must not resolve and publish it again.
+      this.currentEntry(serviceId, generation);
+    }
     await this.resolveNow(serviceId);
   }
 
@@ -1345,7 +1350,7 @@ export class PreviewServiceRegistry {
   ): Promise<ResolvedPreviewTarget> {
     let entry = this.currentEntry(serviceId, generation);
     if (!entry.target || this.now() - entry.verifiedAt > this.verificationTtlMs) {
-      await this.resolveForConnection(serviceId);
+      await this.resolveForConnection(serviceId, generation);
       entry = this.currentEntry(serviceId, generation);
     } else if (entry.target.listenerPids && !options.reusingConnection) {
       entry = await this.recheckListener(serviceId, generation, entry.target);

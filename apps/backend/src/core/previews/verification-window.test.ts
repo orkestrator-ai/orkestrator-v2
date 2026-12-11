@@ -20,6 +20,7 @@ describe("a new connection inside the verification window", () => {
   let listeners: Record<number, number[]>;
   let lsofFailure: Error | null;
   let psGate: Promise<void> | null;
+  let onPsStarted: (() => void) | null;
   /** Holds a port lookup's answer after it has listed the port. */
   let lsofGate: Promise<void> | null;
   let lsofCalls: number;
@@ -47,6 +48,7 @@ describe("a new connection inside the verification window", () => {
       runCommand: async (command, args) => {
         if (command === "ps") {
           psCalls += 1;
+          onPsStarted?.();
           const gate = psGate;
           if (gate) await gate;
           return { stdout: PS };
@@ -69,6 +71,7 @@ describe("a new connection inside the verification window", () => {
     listeners = { [PORT]: [300] };
     lsofFailure = null;
     psGate = null;
+    onPsStarted = null;
     lsofGate = null;
     lsofCalls = 0;
     psCalls = 0;
@@ -301,29 +304,57 @@ describe("a new connection inside the verification window", () => {
     expect(registry.serviceSnapshot(serviceId)!.endpoint.endpointGeneration).toBe(generation);
   });
 
-  test("past the window, a connection never joins a full check that listed the old server", async () => {
-    const { registry, serviceId, generation } = await verifiedService();
+  for (const { name, revoke } of [
+    { name: "never joins a full check that listed the old server", revoke: false },
+    { name: "never starts a fresh check after lifecycle revocation", revoke: true },
+  ]) {
+    test(`past the window, a connection ${name}`, async () => {
+      const { registry, serviceId, generation } = await verifiedService();
 
-    // A full check that listed pid 300 and is still walking its ancestry.
-    let release!: () => void;
-    psGate = new Promise((resolve) => (release = resolve));
-    const running = registry.refresh(serviceId);
-    while (psCalls === 0) await Bun.sleep(1);
-    listeners[PORT] = [301];
-    now += 6_000;
+      // Pause the refresh after it has listed pid 300.
+      const ancestry = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      psGate = gate.promise;
+      onPsStarted = ancestry.resolve;
+      const running = registry.refresh(serviceId);
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      const started = Promise.race([
+        ancestry.promise,
+        running.then(() => {
+          throw new Error("Refresh finished before starting the ancestry check");
+        }),
+        new Promise<never>((_, reject) => {
+          deadline = setTimeout(() => reject(new Error("Ancestry check did not start")), 1_000);
+        }),
+      ]);
 
-    const connection = registry.acquireTarget(serviceId, generation);
-    psGate = null;
-    release();
-    await running;
+      try {
+        await started;
+        clearTimeout(deadline);
+        now += 6_000;
+        if (!revoke) listeners[PORT] = [301];
+        const connection = registry.acquireTarget(serviceId, generation);
+        // Lifecycle revocation happens before the outgoing listener is removed.
+        if (revoke) registry.beforeEnvironmentTargetChange("a");
+        psGate = null;
+        gate.resolve();
 
-    await expect(connection).rejects.toThrow("generation-changed");
-    expect(registry.serviceSnapshot(serviceId)!.endpoint).toMatchObject({
-      state: "available",
-      endpointGeneration: generation + 1,
+        await expect(connection).rejects.toThrow("generation-changed");
+        expect(registry.serviceSnapshot(serviceId)!.endpoint).toMatchObject({
+          state: revoke ? "revoked" : "available",
+          endpointGeneration: generation + 1,
+        });
+        expect(lsofCalls).toBe(revoke ? 1 : 2);
+        expect(psCalls).toBe(revoke ? 1 : 2);
+      } finally {
+        clearTimeout(deadline);
+        onPsStarted = null;
+        psGate = null;
+        gate.resolve();
+        await running;
+      }
     });
-    expect(psCalls).toBe(2);
-  });
+  }
 
   for (const persistentFailure of [false, true]) {
     test(`an unknown lookup cannot trust a pre-takeover resolve (persistent failure: ${persistentFailure})`, async () => {

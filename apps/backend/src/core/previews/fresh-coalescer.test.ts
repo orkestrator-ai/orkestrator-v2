@@ -56,24 +56,28 @@ describe("FreshCoalescer", () => {
 
   test("keys are independent and a failed run still lets the queued one start", async () => {
     const coalescer = new FreshCoalescer<string>();
+    const gate = Promise.withResolvers<void>();
     let fail = true;
     let calls = 0;
     const work = async () => {
       calls += 1;
       const failing = fail;
-      await Bun.sleep(1);
+      await gate.promise;
       if (failing) throw new Error("lookup failed");
       return "ok";
     };
     const first = coalescer.run("k", work);
     const other = coalescer.run("other", work);
-    await Bun.sleep(0);
+    const originals = Promise.allSettled([first, other]);
+    // Let the coalescer close the joining window while both runs are held.
+    await Promise.resolve();
     const queued = coalescer.run("k", work);
     fail = false;
-    const [firstResult, otherResult] = await Promise.allSettled([first, other]);
+    gate.resolve();
+    const [[firstResult, otherResult], queuedResult] = await Promise.all([originals, queued]);
     expect(firstResult.status).toBe("rejected");
     expect(otherResult.status).toBe("rejected");
-    expect(await queued).toBe("ok");
+    expect(queuedResult).toBe("ok");
     expect(calls).toBe(3);
     // Nothing is left running: the next call starts afresh.
     expect(await coalescer.run("k", work)).toBe("ok");

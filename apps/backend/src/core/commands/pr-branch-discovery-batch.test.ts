@@ -185,7 +185,7 @@ describe("terminal discovery through the batch", () => {
     hasMergeConflicts: false,
   };
 
-  function stubShell(repo = "repo", number = 7) {
+  function stubShell(repo = "repo", number = 7, resolution = "base") {
     const gh: string[][] = [];
     spyOn(shell, "runCommand").mockImplementation(async (name, args = []) => {
       if (name === "git") {
@@ -193,7 +193,9 @@ describe("terminal discovery through the batch", () => {
           stdout:
             args[0] === "remote"
               ? `origin\thttps://github.com/acme/${repo}.git (fetch)\n`
-              : "feature/login\n",
+              : args[0] === "config"
+                ? `${resolution}\n`
+                : "feature/login\n",
           stderr: "",
         };
       }
@@ -251,6 +253,18 @@ describe("terminal discovery through the batch", () => {
     const fresh = await detectEnvironmentPullRequest(merged, { ...options, fresh: true });
     expect(background?.url).toBe("https://github.com/acme/replacement/pull/13");
     expect(fresh?.url).toBe(background?.url);
+  });
+
+  test("an explicit gh default outside the remote list falls back to gh pr list", async () => {
+    const gh = stubShell("repo", 7, "acme/elsewhere");
+    const branchBatch = new PrBranchDiscoveryBatchReader({
+      run: async () => {
+        throw new Error("the batch must not guess the repository");
+      },
+    });
+    const detection = await detectEnvironmentPullRequest(merged, { branchBatch });
+    expect(detection?.url).toBe(merged.prUrl!);
+    expect(gh.map((args) => args.slice(0, 2))).toEqual([["pr", "list"]]);
   });
 
   test("a fresh read, an open PR or a failed batch still runs `gh` directly", async () => {

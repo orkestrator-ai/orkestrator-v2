@@ -486,16 +486,25 @@ async function terminalBranchListing(
     cwd: target.worktreePath,
     timeoutMs: PR_DETECTION_TIMEOUT_MS,
   }).catch(() => null);
-  const fetchUrls = remotes?.stdout
+  const fetchRemotes = remotes?.stdout
     .trim()
     .split("\n")
     .flatMap((line) => {
-      const match = /^\S+\t(.+) \(fetch\)$/.exec(line);
-      return match?.[1] ? [match[1]] : [];
+      const match = /^(\S+)\t(.+) \(fetch\)$/.exec(line);
+      return match?.[1] && match[2] ? [{ name: match[1], url: match[2] }] : [];
     });
-  if (fetchUrls?.length !== 1) return null;
-  const remote = parseGitHubRepositoryRemote(fetchUrls[0]!);
+  const checkoutRemote = fetchRemotes?.length === 1 ? fetchRemotes[0] : undefined;
+  if (!checkoutRemote) return null;
+  const remote = parseGitHubRepositoryRemote(checkoutRemote.url);
   if (!remote.ok) return null;
+  // A default set through gh can point at a repository outside the remote
+  // list. Let gh resolve explicit overrides that name a different repository.
+  const resolution = await runCommand(
+    "git",
+    ["config", "--get", "--default", "base", `remote.${checkoutRemote.name}.gh-resolved`],
+    { cwd: target.worktreePath, timeoutMs: PR_DETECTION_TIMEOUT_MS },
+  ).catch(() => null);
+  if (resolution?.stdout.trim() !== "base") return null;
   const { owner, name } = remote.repository;
   const group = await localGitHubBatchGroup("github.com", options.storage);
   return options.branchBatch.read(group, {

@@ -14,7 +14,7 @@ environment starts working on it.
 | Button | `SidebarBottomBar`, shown only while the toggle is on, disabled with no environment selected |
 | Capture, then open | `startDebugCapture` (`apps/web/src/lib/debug-build/`), `debugBuildStore` (window store) |
 | Window capture | `windowCapture()` in `apps/web/src/lib/native/window.ts`, over the desktop's `orkestrator:bug-report:capture-window` IPC (shared with [Report a bug](bug-report.md)) |
-| Dialog | `DebugBuildDialog` / `DebugBuildDialogHost` (`apps/web/src/components/debug-build/`), hosted by `AppShell` |
+| Dialog | `DebugBuildDialog` / `DebugBuildDialogHost` (`apps/web/src/components/debug-build/`), loaded on first open by `LazyDebugBuildDialogHost` in `AppShell` |
 | Ticket text | `packages/protocol/src/debug-build.ts` (`debugBuildTicket`, `debugTranscriptComments`, `allocateDebugTranscriptBudgets`) |
 | Command | `create_debug_build` (pipelines domain), handled by `apps/backend/src/core/features/debug-build.ts` |
 | Transcript read | `apps/backend/src/core/features/debug-build-transcript.ts`, through the public CLI's `session.transcript` reader |

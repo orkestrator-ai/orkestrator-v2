@@ -35,7 +35,7 @@ import { AppDialogHost } from "./AppDialogHost";
 import { GlobalSettingsHost } from "./GlobalSettingsHost";
 import { useStartupIdlePreloads } from "./startup-preloads";
 import { LazyBugReportSheetHost } from "@/components/bug-report/LazyBugReportSheetHost";
-import { DebugBuildDialogHost } from "@/components/debug-build/DebugBuildDialog";
+import { LazyDebugBuildDialogHost } from "@/components/debug-build/LazyDebugBuildDialogHost";
 import { RemoteWorkspaceRegion } from "@/components/federation/RemoteWorkspaceRegion";
 import { NodeTitleBarAgentInfo, NodeTitleBarUsage, useShownInTreeNode } from "./ShownNodeTitleBar";
 import {
@@ -204,7 +204,7 @@ export function AppShell({ children }: AppShellProps) {
       {/* This node's sheet, and an in-tree node's on its scope (plan item 5003). */}
       <LazyBugReportSheetHost />
       {/* The debug button's dialog, on the scope of the environment's node. */}
-      <DebugBuildDialogHost />
+      <LazyDebugBuildDialogHost />
       <HostPark parkRef={contentParkRef} />
       {isMobile ? (
         <MobileAppShellLayout

@@ -288,6 +288,9 @@ export interface StorageDatabaseOptions {
    * Record stores whose rows without an owner get a partial index of their
    * own, so {@link StorageDatabase.listUnownedRows} costs those rows rather
    * than a walk of the store. For a store whose rows normally all have one.
+   * Each also gets a partial index of its rows SQLite cannot parse as JSON,
+   * so {@link StorageDatabase.readRecordCandidatesByOwner} can report the
+   * whole store unreadable, as a full read would, without parsing it.
    */
   unownedRowIndexes?: readonly string[];
   /**
@@ -347,6 +350,8 @@ export class StorageDatabase {
   private readonly layoutFor: (store: string) => StoreLayout;
   /** Each `unownedRowIndexes` store's partial index: its name and its WHERE clause. */
   private readonly unownedRowIndexes = new Map<string, { name: string; where: string }>();
+  /** Each `unownedRowIndexes` store's index of rows that are not valid JSON. */
+  private readonly malformedRowIndexes = new Map<string, { name: string; where: string }>();
   private readonly observe: ((event: StorageReadEvent) => void) | undefined;
   private readonly observeFetch: ((length: number) => void) | undefined;
   private readonly busyTimeoutMs: number;
@@ -374,6 +379,10 @@ export class StorageDatabase {
       this.unownedRowIndexes.set(store, {
         name: `store_rows_unowned_${store.replaceAll("-", "_")}`,
         where: `store = '${store}' AND collection = '' AND owner IS NULL`,
+      });
+      this.malformedRowIndexes.set(store, {
+        name: `store_rows_malformed_${store.replaceAll("-", "_")}`,
+        where: `store = '${store}' AND json_valid(value) = 0`,
       });
     }
     this.observe = options.observe;
@@ -547,7 +556,10 @@ export class StorageDatabase {
     }
     // Partial indexes for `unownedRowIndexes`, the same way: SQLite keeps an
     // older build's writes to them current.
-    for (const index of this.unownedRowIndexes.values()) {
+    for (const index of [
+      ...this.unownedRowIndexes.values(),
+      ...this.malformedRowIndexes.values(),
+    ]) {
       if (present.has(index.name)) continue;
       this.db.exec(
         `CREATE INDEX IF NOT EXISTS ${index.name} ON store_rows (key) WHERE ${index.where}`,
@@ -581,6 +593,22 @@ export class StorageDatabase {
     this.observe?.("read");
     this.fetched(rows.reduce((length, row) => length + row.value.length, 0));
     return rows;
+  }
+
+  /**
+   * Whether any row of `store` is not valid JSON: through the store's partial
+   * index when it has one, else a walk of the store's values.
+   */
+  private hasMalformedRow(store: string): boolean {
+    const index = this.malformedRowIndexes.get(store);
+    const row = index
+      ? this.db
+          .query(`SELECT 1 FROM store_rows INDEXED BY ${index.name} WHERE ${index.where} LIMIT 1`)
+          .get()
+      : this.db
+          .query("SELECT 1 FROM store_rows WHERE store = ? AND json_valid(value) = 0 LIMIT 1")
+          .get(store);
+    return row !== null;
   }
 
   schemaVersion(): number {
@@ -747,6 +775,43 @@ export class StorageDatabase {
       )
       .run(store, revision, this.layoutFor(store).kind, document, Date.now());
     this.setCache(store, null);
+  }
+
+  /**
+   * Keep stored keys and positions for record validation and stable sorting.
+   * An older writer can still leave unowned rows. Read both sets in one
+   * snapshot so a concurrent backfill cannot move a row past the reader.
+   * The caller checks ownership on the resulting candidates. A row of any
+   * owner that is not valid JSON makes the store unreadable, as it does for
+   * a full read, so scoped and whole-store readers agree on what exists.
+   */
+  readRecordCandidatesByOwner(store: string, owner: string): unknown {
+    this.timing.store = store;
+    const snapshot = this.readSnapshot(() => {
+      const header = this.readStoreHeader(store);
+      if (!header) return { header, rows: [] };
+      this.observe?.("read");
+      if (header.mode === "document") {
+        this.fetched(header.document?.length ?? 0);
+        return { header, rows: [] };
+      }
+      if (this.hasMalformedRow(store)) return { header: null, rows: [], malformed: true };
+      const rows = this.db
+        .query(
+          "SELECT collection, key, position, value FROM store_rows INDEXED BY store_rows_owner WHERE store = ? AND owner = ?",
+        )
+        .all(store, owner) as StoredRow[];
+      this.fetched(rows.reduce((length, row) => length + row.value.length, 0));
+      for (const row of this.listUnownedRows(store)) rows.push({ ...row, collection: "" });
+      return { header, rows };
+    });
+    if ("malformed" in snapshot) throw new StoreCorruptError(store);
+    try {
+      return snapshot.header ? assembleStoredValue(snapshot.header, snapshot.rows) : {};
+    } catch (error) {
+      if (error instanceof SyntaxError) throw new StoreCorruptError(store);
+      throw error;
+    }
   }
 
   /**

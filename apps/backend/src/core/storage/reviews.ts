@@ -200,9 +200,9 @@ export class ReviewsRepository {
   async listMultiReviewWorkflows(environmentId: string): Promise<PersistedMultiReviewWorkflow[]> {
     if (!isNonBlankString(environmentId))
       throw new Error("Multi review environment ID must not be blank");
-    const workflows = await this.context.loadJson<Record<string, PersistedMultiReviewWorkflow>>(
+    const workflows = this.context.loadRecordCandidatesByOwner<PersistedMultiReviewWorkflow>(
       this.files.multiReviewsFile(),
-      () => ({}),
+      environmentId,
     );
     return Object.entries(workflows)
       .filter(
@@ -227,9 +227,9 @@ export class ReviewsRepository {
       workers: PipelineWorker[];
     }>
   > {
-    const workflows = await this.context.loadJson<Record<string, PersistedMultiReviewWorkflow>>(
+    const workflows = this.context.loadRecordCandidatesByOwner<PersistedMultiReviewWorkflow>(
       this.files.multiReviewsFile(),
-      () => ({}),
+      environmentId,
     );
     const result = [];
     for (const [id, record] of Object.entries(workflows)) {

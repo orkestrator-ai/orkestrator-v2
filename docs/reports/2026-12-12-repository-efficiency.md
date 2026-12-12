@@ -23,11 +23,11 @@ The order weighs frequency, evidence, scope and recovery risk. The figures count
 
 ### 1. Size transcripts from the newest row
 
-[The shared window helper](../../packages/protocol/src/node/transcript-window.ts#L140) measures every selected message, sums the sizes, then subtracts the oldest until the array fits. The result is a contiguous suffix. Starting at the newest message, the first older row that would exceed the budget proves where that suffix starts. Keep the existing single-message parts and content fallback. Charge the envelope, brackets and commas exactly as today.
+At the review baseline, [the shared window helper](../../packages/protocol/src/node/transcript-window.ts#L140) measured every selected message, summed the sizes, then subtracted the oldest until the array fit. It now starts at the newest message and stops when the next older row would exceed the budget. This preserves the contiguous suffix, the single-message parts and content fallback, and the exact cost of the envelope, brackets and commas.
 
 I tried that loop in a scratch copy of the helper. With 100 messages, decimal string IDs, empty parts, a 512 KiB array budget and no envelope reserve, both versions returned deeply equal results.
 
-| ASCII content per row | Rows returned | Current measurements | Newest first |
+| ASCII content per row | Rows returned | Baseline measurements | Newest first |
 | --- | ---: | ---: | ---: |
 | 1 KiB | 100 | 100 | 100 |
 | 8 KiB | 63 | 100 | 64 |
@@ -85,7 +85,7 @@ First, depend on each stream independently. Then profile a modal-local bounded b
 
 ### 7. Reuse encodings within one ACP save
 
-[ACP persistence](../../bridges/acp-bridge/src/acp-persist-writer.ts#L38) serializes metadata and every session's message array to allocate space. [The writer](../../bridges/acp-bridge/src/acp-persist-writer.ts#L283) serializes the resulting snapshot again. A fixture with eight sessions and 64 messages of 8 KiB each retained all 512 messages. Each was visited once for sizing and once for output, producing 4,213,557 bytes including the newline. Streaming can trigger this path [once per second](../../bridges/acp-bridge/src/acp-persist-writer.ts#L226), alongside mandatory saves.
+[ACP persistence](../../bridges/acp-bridge/src/acp-persist-writer.ts#L71) originally serialized metadata and every session's message array to allocate space. [The writer](../../bridges/acp-bridge/src/acp-persist-writer.ts#L386) serialized the resulting snapshot again. It now encodes each session's metadata and each transcript row once per save, reuses those encodings when the file fits and falls back to fair windowing on overflow. Retained encodings never exceed the file limit, and at most one more metadata record or row is live beside them. A fixture with eight sessions and 64 messages of 8 KiB each retained all 512 messages. Each was visited once for sizing and once for output, producing 4,213,557 bytes including the newline. Streaming can trigger this path [once per second](../../bridges/acp-bridge/src/acp-persist-writer.ts#L330), alongside mandatory saves.
 
 Reuse encoded message arrays **within the same save** while their combined bytes fit a fixed scratch limit. Fall back to the existing windowing path when over budget. [Pi's serializer](../../bridges/pi-bridge/src/persistence.ts#L187) illustrates assembling an envelope from encoded pieces. Keep ACP's own fair allocation, truncation reserve and journal rules. Avoid a cross-save cache of mutable rows.
 
@@ -105,12 +105,39 @@ These are narrower paths or changes with a cost trade-off. Profile them before c
 
 | Area | Evidence and proposed experiment | Guardrail |
 | --- | --- | --- |
-| Desktop capture | [Comparable bitmaps](../../apps/desktop/electron/browser-preview-capture-image.ts#L203) wrap each returned [Buffer](../../apps/desktop/electron/browser-preview-capture-page.ts#L42) in another copy. At 2,000 × 2,000 × 4 bytes, two copies total 32,000,000 bytes. Try passing the originals directly to the synchronous [read-only comparison](../../packages/protocol/src/web-annotations-diff.ts#L209). Measure peak native memory and main-thread time. | Verify stable, independent buffers across both captures and resized images. Leave the separate mutation for redaction masks alone. Compare identical, moving, multiscale and timed-out samples. |
-| Usage history | A [report cache miss](../../apps/backend/src/core/usage-history-store.ts#L428) materializes serialized rows and an array of parsed records before aggregation. Fold parsed records directly into the totals. At the 20,000-row retention threshold measure peak heap, pauses and cold query time. | Keep whole-recording start date, platform options and newest labels across filters. The serialized list still allocates. Preserve the existing report cache and consistent read. |
-| Toolchain startup | [Pi bundles](../../packages/toolchain/src/manifest.ts#L657) have 208 auxiliary files per listed platform. [Bundle walking](../../packages/toolchain/src/manager.ts#L536) reads file metadata, then [stamp lookup](../../packages/toolchain/src/file-stamps.ts#L268) reads metadata again. Try deriving mode, size and digest from the same validated initial stat. | Count metadata calls on warm and cold starts. Keep post-hash checks, periodic full verification, signature handling, symlink rejection and invalidation on replacement. |
+| Desktop capture | [Comparable bitmaps](../../apps/desktop/electron/browser-preview-capture-image.ts#L203) wrap each returned [Buffer](../../apps/desktop/electron/browser-preview-capture-page.ts#L42) in another copy. At 2,000 × 2,000 × 4 bytes, two copies total 32,000,000 bytes. Try passing the originals directly to the synchronous [read-only comparison](../../packages/protocol/src/web-annotations-diff.ts#L209). See the [peak memory, main-thread timing and parity results](../development/capture-bitmap-benchmark.md). | Verify stable, independent buffers across both captures and resized images. Leave the separate mutation for redaction masks alone. Compare identical, moving, multiscale and timed-out samples. |
+| Usage history | At baseline a [report cache miss](../../apps/backend/src/core/usage-history-store.ts#L428) built an array of parsed records alongside serialized rows. The [20,000-row comparison](2026-12-12-usage-history.md) found incremental aggregation reduced peak live heap by 45–49% with longer median query times. | Keep whole-recording start date, platform options and newest labels across filters. The serialized list still allocates. Preserve the existing report cache and consistent read. |
+| Toolchain startup | [Pi bundles](../../packages/toolchain/src/manifest.ts#L657) have 208 auxiliary files per listed platform. At baseline, the bundle walk and stamp lookup read metadata separately. [The follow-up benchmark](2026-12-12-pi-verification.md) measured 416 fewer reads per startup by sharing each initial observation. | Count metadata calls on warm and cold starts. Keep post-hash checks, periodic full verification, signature handling, symlink rejection and invalidation on replacement. |
 | CLI receipts | [run receipts](../../packages/cli/src/client/commands/run.ts#L266) defaults to 50 results. [The reader](../../packages/cli/src/client/receipts.ts#L125) checks and reads every candidate serially across installations. Compare a small bounded pool against serial reads at 50 and 1,000 files. | Keep stable ordering on equal timestamps, sort by validated `updatedAt`, preserve invalid-file handling and the size cap. File modification time cannot prove which receipts are newest. Leave mutation admission untouched. |
 | Docker build | [The bridge stage](../../docker/Dockerfile#L37) copies the whole protocol tree before all five builds. [The ignore file](../../.dockerignore) admits contract history and unit tests. Tracked files include 1,223 contract files (4,952,140 bytes), 375 protocol test files (3,627,053 bytes) and 506 bridge test files (8,594,711 bytes). Test excluding proven build-independent inputs, then compare cache hits after a test-only edit. | These are source sizes, not delivered image or network savings. Prove the build and vendor dependency closure, compare runtime contents on both architectures and run image smoke checks. Keep frozen manifests, patches and required fixtures. |
-| Terminal launch | [Every tmux start](../../apps/backend/src/core/tmux/session-manager.ts#L345) runs separate executable, version and help probes. Count launches and measure simultaneous tab starts. Share only concurrent identical read probes for the same immutable runtime, executable and effective configuration. | Keep capability checks, errors and resume decisions per tab. Never share across environments or persist failures. Leave hook handling, background liveness and permission decisions intact. |
+| Terminal launch | [Every tmux start](../../apps/backend/src/core/tmux/session-manager.ts#L345) runs separate executable, version and help probes. [Measured below](#simultaneous-tmux-launches). Four simultaneous tabs still issued 16 reads with sharing enabled. | Keep capability checks, errors and resume decisions per tab. Never share across environments or persist failures. Leave hook handling, background liveness and permission decisions intact. |
+
+### Simultaneous tmux launches
+
+**Drop in-flight sharing under the current lock.** The [start command](../../apps/backend/src/core/tmux/commands.ts#L312) holds the environment's install lock from before hook installation through the final liveness check. The next tab enters after every eligible read has settled. Different environments can overlap but must stay independent. Keeping completed results for queued starts would violate freshness. Shortening the lock would require a separate design for start, stop and teardown races.
+
+The [benchmark](../../apps/backend/src/core/tmux/launch-probes.test.ts) ran on Linux with Bun 1.4.4 at `1df104514` (tmux sources identical to `81d6da004`). Each row gives the median elapsed time across 11 batches per mode, alternating which mode ran first. Timing starts before dispatch and ends when all commands return running status or reject. Retries are outside the timing window.
+
+| Simultaneous starts | Outcome | Baseline reads | Shared reads | Baseline ms | Shared ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 fresh | Running | 4 | 4 | 20.65 | 20.67 |
+| 4 fresh and resumed (2 each) | Running | 16 | 16 | 82.10 | 82.40 |
+| 1 fresh | Version failed | 3 | 3 | 15.48 | 15.49 |
+| 4 fresh and resumed (2 each) | Version failed | 12 | 12 | 61.31 | 61.41 |
+
+Each successful tab ran `which tmux`, a pinned executable check, version and help once each. A nonzero version exit skipped help and returned the same missing-CLI error in both modes. A one-off failure let the next queued start and a retry succeed. The fixture checked hook settings, launch flags, permission mode, polling handoff and independent liveness answers.
+
+As a positive control, two sessions entering directly after hook installation bypassed the lock and reduced eight reads to four. With identical help missing `--resume`, only the resumed tab failed. Retrying with updated help succeeded. A shared spawn error reached both callers and a retry repeated the reads.
+
+These controls check the benchmark harness, not production isolation. No production code shares probes: the pending-read map exists only in the fixture, keyed by environment, runtime generation, executable, a configuration label and invocation arguments, and removed on success or rejection. The configuration label never reaches production code. The controls show the saving a sharing layer could make outside the lock and that the production capability checks and error paths stay per tab behind it. They cannot show that a production key is correct or that failed probes are dropped. If sharing is adopted, test its keying and failure handling against the production implementation.
+
+The fixture pre-registers sessions and models runtime and configuration with fixed identities. It uses in-memory hook files, fake command responses and a 5 ms delay per eligible read. The separate thinking-display check, writes and liveness calls stay per tab and outside the read counts. Polling is stubbed after launch. These timings include timer noise and exclude real process, Docker, provider and prompt readiness costs. The decisive result is zero avoided reads under the real lock. Revisit if the lock scope changes.
+
+Run from the repository root. Each output pair lists baseline then sharing. Without the environment variable the tests yield once per read and check behavior without timing thresholds.
+
+```bash
+ORK_BENCH_TMUX_PROBES=1 mise run test:logged -- --name tmux-probes --show-output -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/tmux/launch-probes.test.ts --parallel=1
+```
 
 ## Optimizations worth keeping
 

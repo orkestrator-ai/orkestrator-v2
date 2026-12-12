@@ -647,6 +647,20 @@ export class StorageContext {
     return this.readStoreOr(store, fallback);
   }
 
+  /** Includes unowned rows and whole documents. Callers must check the owner field. */
+  loadRecordCandidatesByOwner<T>(filePath: string, owner?: string): Record<string, T> {
+    const store = this.storeForFile(filePath);
+    if (store === null) throw new Error("Expected a database store");
+    if (owner === undefined || this.openAtomicScope()?.writes.has(store))
+      return this.loadStore<Record<string, T>>(store, () => ({}));
+    try {
+      return this.database.readRecordCandidatesByOwner(store, owner) as Record<string, T>;
+    } catch (error) {
+      if (error instanceof StoreCorruptError) return {};
+      throw error;
+    }
+  }
+
   /** Transactional fallback for legacy arrays whose IDs are not unique. */
   updateDocumentArrayRows<T>(filePath: string, mutate: (items: T[]) => void): void {
     const store = this.storeForFile(filePath);

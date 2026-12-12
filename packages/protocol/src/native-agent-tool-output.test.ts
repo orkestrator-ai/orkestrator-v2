@@ -61,6 +61,44 @@ describe("sliceToolOutput", () => {
     expect(none).toMatchObject({ text: "", start: 21, end: 21 });
   });
 
+  test("a forward read hashes the verified prefix and extension once each", () => {
+    const prefix = "a".repeat(1024 * 1024);
+    const output = prefix + "b".repeat(32 * 1024);
+    const first = sliceToolOutput(prefix, { mode: "tail", limit: 1 });
+    const expected = sliceToolOutput(output, { mode: "tail", limit: 32 * 1024 });
+    const multiply = Math.imul;
+    let iterations = 0;
+    let next;
+    try {
+      Math.imul = (a, b) => {
+        if (b === 0x01000193) iterations++;
+        return multiply(a, b);
+      };
+      next = sliceToolOutput(output, {
+        mode: "range",
+        cursor: first.end,
+        anchor: first.endAnchor,
+        limit: 32 * 1024,
+      });
+    } finally {
+      Math.imul = multiply;
+    }
+    expect(iterations).toBe(1081344);
+    expect(next).toEqual(expected);
+  });
+
+  test("history verifies the later prefix but returns the earlier anchor", () => {
+    const tail = sliceToolOutput("abcd", { mode: "tail", limit: 2 });
+    const request = { mode: "before" as const, cursor: 2, anchor: tail.endAnchor, limit: 2 };
+    expect(sliceToolOutput("abcd", request).endAnchor).toBe(
+      sliceToolOutput("ab", { mode: "tail", limit: 2 }).endAnchor,
+    );
+    expect(sliceToolOutput("abce", request).reset).toBe(true);
+    for (const anchor of ["invalid", "p2.00000000", tail.endAnchor]) {
+      expect(sliceToolOutput("abcd", { ...request, mode: "range", anchor }).reset).toBe(true);
+    }
+  });
+
   test("retains literal U+FEFF at a range boundary", () => {
     const output = "first\ufeffsecond";
     const first = sliceToolOutput(output, { mode: "range", cursor: 0, limit: 5 });

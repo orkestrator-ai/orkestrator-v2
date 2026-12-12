@@ -3,13 +3,13 @@ id: 1010
 title: "Annotations: the window that uploads a capture does not download it again"
 phase: 1
 plan: "V-5"
-status: not-started
+status: done
 depends_on: []
 blocked_by: ""
-owner: ""
-branch: ""
-pr: ""
-updated: 2026-12-11
+owner: "build pipeline"
+branch: "network-bytes-fixes-0ab6bb9ae73e-r1"
+pr: "pending: the pull request this branch opens"
+updated: 2026-12-12
 ---
 
 # 1010 · Annotations: the window that uploads a capture does not download it again
@@ -34,13 +34,13 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] Seed the asset cache with the uploaded bytes when the commit succeeds, under the cache's existing 48-entry bound.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] Seed the asset cache with the uploaded bytes when the commit succeeds, under the cache's existing 48-entry bound.
 
 ## Tests
 
-- [ ] After a capture commit the asset renders with no `web_annotation_asset_get` call.
-- [ ] Another window still fetches the asset.
+- [x] After a capture commit the asset renders with no `web_annotation_asset_get` call.
+- [x] Another window still fetches the asset.
 
 ## Invariants to keep
 
@@ -53,7 +53,7 @@ No material decisions: the change has one sensible form.
 
 ## Done when
 
-- [ ] A capture's own window issues no asset read for it.
+- [x] A capture's own window issues no asset read for it.
 
 ## Validation
 
@@ -65,4 +65,6 @@ No material decisions: the change has one sensible form.
 
 ## Notes
 
-None yet.
+- **2026-12-12, drift.** Re-read on `main` at `ba5c2c8e3`: `loadWebAnnotationAsset` (`assets.ts:43-100`) was still the only writer of a `ready` asset, and `commitPendingCapture` (`capture-commit.ts:252-271`) staged the screenshot and, for a region, the crop without keeping their bytes. The finding holds.
+- **2026-12-12, what was done.** `seedWebAnnotationAsset` (`assets.ts`) installs a `ready` entry from base64 the window already holds, keyed by the id `web_annotation_asset_stage` returned, through the store's `setAsset`, so the existing per-environment bound (`WEB_ANNOTATION_CACHE_LIMITS.assets`, 48 entries, object URLs revoked on eviction) applies; each entry is one staged PNG, which the backend already bounds at 8 MiB. `commitPendingCapture` keeps each staged asset's id and bytes and seeds them only once the create, replace or result command has succeeded; a commit replayed from an existing receipt uploads nothing and seeds nothing. No new cache, list or queue.
+

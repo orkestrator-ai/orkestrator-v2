@@ -339,6 +339,10 @@ missed event is still found.
 | V-4 | On macOS the external forward takes a new port each time, so the browser cache (keyed by origin) starts cold on every re-open | `apps/desktop/electron/preview-external-forward.ts:155-173` | One cold page load per re-open | Try the last port first | [reported]; partly against a recorded decision |
 | V-5 | A capture just uploaded is downloaded again by the window that staged it | `apps/web/src/lib/web-annotations/assets.ts:54-88` | One to two times the image | Seed the cache at commit | [reported] |
 
+**Status of the rows above:**
+
+- V-5: done 2026-12-12 in [1010](../../plans/network-bytes/1010-seed-annotation-asset-cache.md); the committing window seeds its asset cache with the bytes it staged.
+
 ## A. What a client downloads
 
 Measured from one build of this commit: the startup closure is 6 requests

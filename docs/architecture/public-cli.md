@@ -816,8 +816,9 @@ with `textTruncated`). Tool inputs and outputs are never inlined
 (`detailOmitted`). `olderCursor` pages back through the live window and then
 the provider history; a cursor that no longer lines up is `cursor-expired`.
 Missing, unavailable and empty are distinct. `--follow --jsonl` polls pages and
-emits each new message once, with a `gap` record when more arrived than one
-page holds; it stops at `--timeout` or Ctrl+C and never affects the session.
+emits each new message once, and again with `revised: true` whenever it
+changes, with a `gap` record when more arrived than one page holds; it stops
+at `--timeout` or Ctrl+C and never affects the session.
 Transcript reads are explicit content access; status reads and waits never
 read transcripts.
 
@@ -835,6 +836,22 @@ page. The window is still read fresh, and `knownToken` with `before` is
 advertises `features.transcriptKnownToken`; `--follow` always sends
 `knownToken` once it holds a token, and still skips a repeated page by
 comparing tokens itself.
+
+Every newest page also carries an `afterCursor` (backends advertising
+`features.transcriptAfterCursor`). Passed back as `after` on the next
+newest-page read, the answer holds only the messages that are new since
+that page or were revised among its newest 32 (`delta: "after"`, no
+`olderCursor`, `truncated` when more changed than one page holds). When the
+cursor no longer lines up (another session or history epoch, or its newest
+message has left the live window) the answer is the whole newest page with
+`delta: "reset"`, in band, so the follower needs no second read. The cursor
+is at most 276 characters of digests, never content, and the backend keeps
+nothing per follower (`packages/protocol/src/node/public-transcript-after.ts`).
+`after` with `before`, or a value that is not a cursor, is `invalid-input`.
+`--follow` sends `after` only once a page has carried an `afterCursor`, so a
+backend that issues none is read by the window as before, and it drops
+`after` for the rest of the follow if a backend refuses it (an older leaf
+behind `--node`) and reads the window again at once.
 
 ### Changes
 
@@ -1147,6 +1164,19 @@ so the counts and latencies are exact):
 | Time from a message being written to its first read | 1,750 ms at most, 937 ms mean | at most 2 s |
 | Downloaded while busy | 658 KB in 18 reads: each changed read carries the whole window (here up to 75 messages) | under one window per read |
 | Downloaded while idle | 1.9 KB in 15 reads, every one `unchanged` (126 B each) | no page |
+
+Re-measured on 2026-12-12 against a backend that also answers `after` with the
+real cursor helpers (`a busy-session follow with after transfers about its
+new content` in `packages/cli/tests/client-transcript-follow.test.ts`; network
+bytes ticket 2024). The schedule is unchanged (34 reads, 18 busy, 15 idle, the
+same latencies); only the bytes move:
+
+| Measure | Window follow | With `after` |
+| --- | --- | --- |
+| Downloaded while busy | 658 KB | 90 KB (each of the 75 messages once, about 1.1 KiB each) |
+| Sent while busy | not measured | 6.2 KB (at most 451 B a request, cursor included) |
+| Idle, both directions | 1.9 KB downloaded | 8.7 KB (the 276-character cursor rides on each idle request) |
+| The whole minute, both directions | over 743 KB | 107 KB, for 84 KB of new messages (the test pins under twice) |
 
 On the backend each read is still one `get_native_agent_transcript_update`
 with `forceSnapshot` (the conditional read saves the wire, not the window

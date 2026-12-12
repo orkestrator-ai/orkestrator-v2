@@ -3,13 +3,13 @@ id: 3008
 title: "Tool lists: rarely used groups behind find, describe and run"
 phase: 3
 plan: "M-2 (provider half)"
-status: not-started
+status: blocked
 depends_on: [1007]
-blocked_by: ""
+blocked_by: "2026-12-12: per-platform request evidence for Codex, OpenCode, Cursor and Grok (the loopback fakes record tool names or counts, not request bodies), and a find/describe/run surface on the agent tools: the existing trio serves only the operator Control MCP over public actions. See Notes."
 owner: ""
-branch: ""
+branch: "network-bytes-model-1f03d6954ea0-r1"
 pr: ""
-updated: 2026-12-11
+updated: 2026-12-12
 ---
 
 # 3008 · Tool lists: rarely used groups behind find, describe and run
@@ -34,7 +34,7 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
 - [ ] Establish for each platform, from its documentation or a recorded request against a loopback fake model, whether tool schemas are sent on every request. This is the unverified point the ticket rests on.
 - [ ] For platforms that send everything, publish the rarely used groups through the existing find, describe and run tools.
 - [ ] Leave platforms that defer on their own as they are.
@@ -72,4 +72,24 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Notes
 
-None yet.
+- **2026-12-12, blocked.** Only part of this ticket can be done on the evidence available, so nothing is built and only the drift box is ticked. Two things are missing, and neither is the user's to supply:
+  1. **Which platforms send every schema.** The ticket's first step. Shown for two platforms of six (table below). Codex, OpenCode, Cursor and Grok need a recorded request against a loopback fake, and none of the fakes keeps request bodies today (`e2e/agent-testing/fake-anthropic-model.ts` keeps tool names; `mcp-fake-model.ts` logs names and counts under `MCPQ_FAKE_SHAPES=1`; the Cursor backend fake and the in-container fakes count requests). Extending one per platform to record the `tools` field (or Codex's `exec` description) is the next step, and is agent work with fake models.
+  2. **The "existing find, describe and run tools".** They are the Control MCP gateway (`apps/backend/src/core/control-mcp/gateway.ts`, `find_actions`, `describe_action`, `run_action`, `run_status`). It is registered only for operator profiles (`control-mcp/tools.ts`, `registerGatewayTools(mcp, operator)`) and runs only `PUBLIC_ACTIONS`. Workers' credential, annotation and schedule tools are on the per-tab agent-tools MCP (`agent-tools.ts`), which has no such trio, and those tools are not public actions. Grouping them needs a new discovery trio on the agent tools, scoped per tab and per platform, with the authorization tests the ticket lists. That is a design change beyond "publish through the existing tools", so it waits on item 1 showing that a platform needs it.
+- **2026-12-12, rework round 2: why there is no Pi-only build.** Review asked whether the recommended decision ("only for platforms shown to send every schema") allowed grouping on Pi alone now. It does not make the ticket completable, for two reasons that rest on the code, not on preference:
+  1. The ticket's first Work item and its Done-when need the answer for every platform, and four are unshown. A Pi-only build would tick "publish the rarely used groups for platforms that send everything" while the set of such platforms is unknown. The board rule forbids ticking partial work, so the ticket would stay `blocked` either way.
+  2. The Work item says to publish "through the existing find, describe and run tools". On the agent-tools MCP that Pi's bridge connects to (`apps/backend/src/core/agent-tools.ts`), no such tools exist. The trio lives in `control-mcp/gateway.ts`, is registered only on the operator Control MCP (`control-mcp/tools.ts`, `registerGatewayTools(mcp, operator)`), and `run_action` admits only `PUBLIC_ACTIONS` names, which do not include the credential, annotation or schedule tools. A Pi-only build would first have to design a new discovery surface on the agent tools: how `find` filters by the tab's scope so a tool the scope may not call stays undiscoverable, how `run` re-enters the same authorization as a direct call, and how an older bridge that lists every tool keeps working. That is the missing prerequisite this ticket's blocked reason names, and its Tests ("the same authorization as a direct call") presuppose it.
+  The next step is agent work with fake models: record one request per platform against a loopback fake (item 1 above), then write the agent-tools discovery trio as its own ticket or as this ticket's first commit.
+- **Drift.** `gateway.ts` is 320 lines and unchanged in role. `control-mcp/coordinator-schema-size.test.ts` still pins the coordinator list. Since [1007](1007-lean-tool-schemas.md), [2030](2030-artifact-guidance-in-one-place.md) and [2031](2031-shared-sub-schemas-published-once.md), the worker list (`agent-tools-schema-size.test.ts` fixture) is 41 tools and 34,781 B, against the report's 48,093 B. Measured today with the same fixture: credentials 4,202 B (7 tools: `request_credential`, `get_credential_request`, `list_credential_grants`, `run_with_credential`, `http_request_with_credential`, `get_credential_operation`, `cancel_credential_operation`), annotations 2,631 B (3 tools), schedules 3,111 B (`create_schedule`, `list_schedules`, `cancel_schedule`). Together 9,944 B, 29% of the list, against the report's 12,845 B.
+- **What each platform sends, as far as shown** (from code and docs; nothing run live):
+
+  | Platform | Every schema on every request? | Evidence |
+  | --- | --- | --- |
+  | Claude | No: defers MCP tools behind ToolSearch (`defer_loading`) | `packages/protocol/src/workflow-results.ts` (deferral and the always-load exception); `claude-mcp-always-load.live-probe.ts` reads `defer_loading` from a recorded request; coordinator transcripts show ToolSearch calls. Leave as is |
+  | Pi | Yes | `bridges/pi-bridge/src/mcp.ts` registers each MCP tool as a Pi tool with its full `parameters`; Pi's chat-completions requests carry `tools` on every call, which the coordinator fakes read (`e2e/agent-testing/coordinator-routing-fake-model.ts`) |
+  | Codex | Not shown for MCP schemas. The bridge forces `incremental_tools` (and its two route variants) off, and with it off each request declares the current turn's tools (`codex-config.ts`, checked by `live-network-lock.test.ts`). But in code mode the model's one tool is `exec`, with MCP tools reached from a cell, and `gpt-5.5` gets direct tools plus `tool_search`; whether MCP schemas are among the declared tools is unrecorded | `bridges/codex-bridge/src/codex-config.ts`; `e2e/agent-testing/container-fake-codex-review-api.ts`. `app-server/live-network-lock.test.ts` captures whole frames and is the nearest base for a recording |
+  | OpenCode | Not shown. Configured MCP servers are reached through Code Mode (`execute`) | `docs/architecture/mcp-management.md` |
+  | Cursor | Not shown. No fake for Cursor's model wire; the MCP qualification left it open | `docs/todo/mcp/0039-mcp-management.md` |
+  | Grok | Not shown | — |
+
+- **Paid check.** The ticket's paid check (do agents find grouped tools as reliably as listed ones) applies only once tools are grouped, so no manual-test checklist item was added for it now; add it with the change that groups them.
+- **Commit** on `network-bytes-model-1f03d6954ea0-r1`: the one whose subject names `network-bytes 3008` (Notes only; nothing built).

@@ -135,6 +135,30 @@ const draftSchema = looseObject({
   ),
 });
 
+/**
+ * `update_artifact`'s draft: a patch, not a second copy of `draftSchema`
+ * (network-bytes 2031). It names the fields an update may change and points
+ * at `create_artifact` for the payload shapes; the backend merges it onto
+ * revision `expectedRevision` and validates the merged draft as a whole
+ * (`ArtifactAuthoring.mergedDraft`), so a full draft is still accepted.
+ */
+const draftPatchSchema = describe(
+  looseObject({
+    title: Schema.optionalKey(Schema.String),
+    summary: Schema.optionalKey(Schema.String),
+    payload: Schema.optionalKey(
+      describe(
+        looseObject({ kind: Schema.Literals(ARTIFACT_KINDS) }),
+        "A whole payload in create_artifact's shapes; kind is fixed.",
+      ),
+    ),
+    assets: Schema.optionalKey(
+      list(looseObject({ name: Schema.String, assetRef: Schema.String }), { max: 32 }),
+    ),
+  }),
+  "Partial drafts inherit omitted fields. Title, summary and payload together replace the draft; omit assets to clear them. Workflow snapshots need payload.",
+);
+
 const profileSchema = Schema.optionalKey(
   describe(
     Schema.Struct({
@@ -292,13 +316,13 @@ export function registerTranscriptArtifactTools(
     "update_artifact",
     {
       title: "Update a transcript artifact",
-      description: `Replace the whole draft as revision expectedRevision + 1 (compare-and-swap; kind is fixed). Older revisions never change. Use this to repair a failed preview, at most ${ARTIFACT_TOOL_POLICY.maxRepairRevisions} times, previewing again after each.`,
+      description: `Write revision expectedRevision + 1 (compare-and-swap; kind is fixed): that revision with the draft fields you give replaced. Older revisions never change. Use this to repair a failed preview, at most ${ARTIFACT_TOOL_POLICY.maxRepairRevisions} times, previewing again after each.`,
       inputSchema: toolInput(
         strictObject({
           requestKey,
           artifactId,
           expectedRevision: positiveInteger,
-          draft: draftSchema,
+          draft: draftPatchSchema,
           scopeCapability,
         }),
       ),

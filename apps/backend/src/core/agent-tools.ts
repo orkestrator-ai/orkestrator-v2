@@ -33,8 +33,10 @@ import {
 import { parseTicketSectionsPatch } from "@orkestrator/protocol/ticket-sections";
 import {
   ticketKindField,
+  ticketKindUpdatePublished,
   ticketLabelsField,
   ticketSectionsField,
+  ticketSectionsUpdatePublished,
   ticketStructuredOutput,
 } from "./ticket-tool-fields.js";
 import { registerAgentTicketLabelTools } from "./agent-tools-ticket-labels.js";
@@ -391,6 +393,24 @@ async function scopedTicket(
 }
 
 /**
+ * `update_ticket`'s fields, with the `kind` and `sections` schemas given: the
+ * full ones validate a call, the short ones are what the list publishes
+ * (network-bytes 2031, `ticket-tool-fields.ts`).
+ */
+function updateTicketFields<K extends Schema.Top, S extends Schema.Top>(kind: K, sections: S) {
+  return {
+    ticketId: str({ trim: true, min: 1, max: 200 }),
+    title: Schema.optionalKey(str({ trim: true, min: 1, max: MAX_TITLE_LENGTH })),
+    kind,
+    sections,
+    description: Schema.optionalKey(str({ max: MAX_DESCRIPTION_LENGTH })),
+    acceptanceCriteria: Schema.optionalKey(str({ max: MAX_DESCRIPTION_LENGTH })),
+    status: Schema.optionalKey(Schema.Literals(["backlog", "in-progress", "review", "done"])),
+    labels: ticketLabelsField,
+  };
+}
+
+/**
  * The Kanban ticket tools, scoped to the credential's project: reading
  * (`list_tickets`, `get_ticket`) and writing (`create_ticket`,
  * `update_ticket`, `add_ticket_comment`). The general server registers both;
@@ -527,18 +547,12 @@ function registerKanbanTicketTools(
         description:
           "Update editable fields on a Kanban ticket in the current project. Omitted fields are unchanged; sections replaces only the sections it names.",
         inputSchema: toolInput(
-          Schema.Struct({
-            ticketId: str({ trim: true, min: 1, max: 200 }),
-            title: Schema.optionalKey(str({ trim: true, min: 1, max: MAX_TITLE_LENGTH })),
-            kind: ticketKindField,
-            sections: ticketSectionsField,
-            description: Schema.optionalKey(str({ max: MAX_DESCRIPTION_LENGTH })),
-            acceptanceCriteria: Schema.optionalKey(str({ max: MAX_DESCRIPTION_LENGTH })),
-            status: Schema.optionalKey(
-              Schema.Literals(["backlog", "in-progress", "review", "done"]),
+          Schema.Struct(updateTicketFields(ticketKindField, ticketSectionsField)),
+          {
+            published: Schema.Struct(
+              updateTicketFields(ticketKindUpdatePublished, ticketSectionsUpdatePublished),
             ),
-            labels: ticketLabelsField,
-          }),
+          },
         ),
         annotations: {
           readOnlyHint: false,

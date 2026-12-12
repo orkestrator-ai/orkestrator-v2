@@ -35,8 +35,11 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 // 2026-12-12: 110,286 bytes (from 129,269) once the list stopped publishing
 // `$schema` and length and count bounds; the backend still validates them
 // (network-bytes 1007, `tool-schema.ts`, `leanToolJsonSchema`).
+// 2026-12-12: 105,521 bytes once update_ticket and update_schedule published
+// their sections, kind and action as pointers to create_ticket's and
+// create_schedule's instead of second copies (network-bytes 2031).
 const MAX_TOOLS = 96;
-const MAX_SCHEMA_BYTES = 110_300;
+const MAX_SCHEMA_BYTES = 105_600;
 
 const harness = useControlMcpServerHarness();
 

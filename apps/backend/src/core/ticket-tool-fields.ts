@@ -76,6 +76,24 @@ export const ticketSectionsField = Schema.optionalKey(
 
 export type TicketSectionsFieldValue = Infer<typeof ticketSectionsField>;
 
+/**
+ * What `update_ticket` publishes for `kind` and `sections` (network-bytes
+ * 2031). Its `create_ticket` twin publishes the full shapes and guidance in
+ * the same list; the update tool names the fields and points there. Calls
+ * are still checked against `ticketKindField` and `ticketSectionsField`
+ * (`toolInput`'s `published` option), and the merged sections are checked
+ * again by `parseTicketSectionsPatch` and storage.
+ */
+export const ticketKindUpdatePublished = Schema.optionalKey(
+  describe(Schema.Literals(TICKET_KINDS), "As in create_ticket."),
+);
+export const ticketSectionsUpdatePublished = Schema.optionalKey(
+  describe(
+    Schema.Record(Schema.String, Schema.Unknown),
+    "Only the sections to replace, each in create_ticket's sections shape; the others are unchanged.",
+  ),
+);
+
 /** One label name; storage normalizes it again (`@orkestrator/protocol/ticket-labels`). */
 export const ticketLabelNameField = describe(
   str({ trim: true, min: 1, max: TICKET_LABEL_LIMITS.maxNameLength }),

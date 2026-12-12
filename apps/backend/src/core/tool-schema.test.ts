@@ -311,6 +311,25 @@ group("toolInput", () => {
     expect(standard.validate({ id: "x" })).toEqual({ value: { id: "x", limit: 20 } });
   });
 
+  test("a narrower published schema is listed, and calls are still checked against the whole one", () => {
+    const whole = Schema.Struct({ id: str({ min: 1 }), nested: Schema.Struct({ a: Schema.Int }) });
+    const narrow = Schema.Struct({
+      id: str({ min: 1 }),
+      nested: Schema.Record(Schema.String, Schema.Unknown),
+    });
+    const standard = toolInput(whole, { published: narrow })["~standard"];
+    expect(standard.jsonSchema.input({ target: "draft-2020-12" })).toEqual(
+      leanToolJsonSchema(narrow),
+    );
+    expect(standard.jsonSchema.output({ target: "draft-2020-12" })).toEqual(
+      leanToolJsonSchema(narrow),
+    );
+    expect(standard.validate({ id: "x", nested: { a: "not a number" } })).toHaveProperty("issues");
+    expect(standard.validate({ id: "x", nested: { a: 1 } })).toEqual({
+      value: { id: "x", nested: { a: 1 } },
+    });
+  });
+
   test("validates the prepared value and sends both kinds of refusal with the appended note", () => {
     const preparedIssue = { path: ["id"], message: "Could not prepare the ID" };
     const refusalNote = "Send an ID of at most ten characters.";

@@ -247,7 +247,9 @@ export class ArtifactAuthoring {
           }),
         );
       }
-      const draft = this.validate(args.draft);
+      const draft = this.validate(
+        this.mergedDraft(caller, artifactId, expectedRevision, args.draft),
+      );
       // Step 1: reserve the key and check head, kind, revision and quota
       // before any expensive work; the commit re-checks all of them.
       const admitted = this.ctx.store.transact<{
@@ -315,6 +317,61 @@ export class ArtifactAuthoring {
     } finally {
       for (const release of prepared?.releases ?? []) release();
     }
+  }
+
+  /**
+   * The whole draft an update stands for. `update_artifact` takes a patch
+   * (network-bytes 2031): each of title, summary, payload and assets it
+   * leaves out keeps the value of revision `expectedRevision`, the revision
+   * the compare-and-swap commits on top of, and the result is validated as a
+   * whole like any draft. Drafts with title, summary and payload are full
+   * replacements, where omitted assets are cleared. Assets carried over are referenced
+   * as `asset_<sha256>`, which `reusableAsset` resolves from that revision.
+   * A workflow snapshot's stored payload is the collected snapshot, not a
+   * draft payload, so its payload is never carried over: validation then
+   * asks for one.
+   */
+  private mergedDraft(
+    caller: ResolvedArtifactCaller,
+    artifactId: string,
+    expectedRevision: number,
+    patch: unknown,
+  ): unknown {
+    if (typeof patch !== "object" || patch === null || Array.isArray(patch)) return patch;
+    const given = patch as Record<string, unknown>;
+    const fields = ["title", "summary", "payload"] as const;
+    if (fields.every((field) => given[field] !== undefined)) return patch;
+    const records = this.ctx.store.records(caller.owner.environmentId);
+    const head = records.get("head", artifactId);
+    if (!head || !ownsRecord(caller.owner, head)) throw notFound();
+    const base = records.get("revision", `${artifactId}/${expectedRevision}`);
+    if (!base) {
+      throw new ArtifactFailure(
+        artifactError("revision_conflict", `The artifact is at revision ${head.currentRevision}`, {
+          currentRevision: head.currentRevision,
+          suggestion: "Read the current revision, then update with that expectedRevision.",
+        }),
+      );
+    }
+    const carriedPayload = base.payload.kind === "workflow-snapshot" ? undefined : base.payload;
+    const carriedAssets =
+      base.assets.length > 0
+        ? base.assets.map((asset) => ({ name: asset.name, assetRef: `asset_${asset.sha256}` }))
+        : undefined;
+    const merged: Record<string, unknown> = {
+      ...given,
+      title: given.title ?? base.title,
+      summary: given.summary ?? base.summary,
+    };
+    if (given.payload === undefined) {
+      if (carriedPayload) merged.payload = carriedPayload;
+      else delete merged.payload;
+    }
+    if (given.assets === undefined) {
+      if (carriedAssets) merged.assets = carriedAssets;
+      else delete merged.assets;
+    }
+    return merged;
   }
 
   /** Kind, compare-and-swap and revision-limit checks shared by admission and commit. */

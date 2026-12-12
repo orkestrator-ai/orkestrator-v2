@@ -188,9 +188,14 @@ Facts that matter:
 ## The lifecycle
 
 `create_artifact` → `preview_artifact` → `get_artifact_operation` (inspect)
-→ `publish_artifact`. After a failed preview: `update_artifact` (a complete
-replacement, creating the next immutable revision) → preview → inspect →
-publish. Nothing is published automatically. Publishing requires the current
+→ `publish_artifact`. After a failed preview: `update_artifact` (creating the
+next immutable revision) → preview → inspect → publish. Its `draft` is a
+patch: give only the fields to change (`title`, `summary`, a whole `payload`,
+`assets`) and the rest keep the values of revision `expectedRevision`, its
+assets as `asset_<sha256>` references. A draft with title, summary and payload
+is a full replacement. Include asset references to keep those assets, or omit
+assets to clear them. A `workflow-snapshot` update always gives `payload`. The merged
+draft is validated as a whole, exactly as a create is (network-bytes 2031). Nothing is published automatically. Publishing requires the current
 head revision and a successful receipt for exactly that revision.
 
 Every mutating call takes a `requestKey` you generate once and **reuse on

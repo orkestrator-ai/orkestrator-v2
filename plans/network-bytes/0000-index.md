@@ -134,7 +134,7 @@ The gateway already records per-command request and response bytes in `/__orkest
 | 2028 | [Desktop package: generate the web client's compressed siblings on the host](2028-generate-precompressed-siblings-on-host.md) | not-started | — | R-5 | M | host downloads |
 | 2029 | [Pull requests: finished environments stop costing one `gh` call each](2029-terminal-pr-discovery-batched.md) | done | — | X-4 | M | backend polls and caches |
 | 2030 | [Model requests: artifact guidance is sent once](2030-artifact-guidance-in-one-place.md) | done | — | M-4 | S | model requests |
-| 2031 | [Model requests: update tools take a patch, not a second copy of the schema](2031-shared-sub-schemas-published-once.md) | not-started | — | M-5 | S | model requests |
+| 2031 | [Model requests: update tools take a patch, not a second copy of the schema](2031-shared-sub-schemas-published-once.md) | done | — | M-5 | S | model requests |
 | 2032 | [Goals: later iterations send what changed](2032-goal-carrier-sends-changes.md) | not-started | — | M-6 | S | model requests |
 | 2033 | [Bridges: pull change evidence only when its cursor moved](2033-change-evidence-pulled-when-it-moves.md) | done | — | B-1 | S | backend polls and caches |
 | 2034 | [Bridges: Cursor, Pi, Grok and Antigravity back off when idle](2034-idle-backoff-for-every-observed-bridge.md) | done | — | B-2 | S | backend polls and caches |

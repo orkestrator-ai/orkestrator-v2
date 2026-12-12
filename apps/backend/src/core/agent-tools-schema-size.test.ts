@@ -21,8 +21,11 @@ import { StorageService } from "./storage/service.js";
 // moved out of the system and server instructions into create_artifact's
 // payload description, which update_artifact still shared (network-bytes
 // 2030: 1,840 bytes left those instructions, 1,087 joined this list).
+// 34,781 bytes once update_artifact and update_ticket took a patch that
+// points at create_artifact's and create_ticket's shapes instead of
+// publishing them again (network-bytes 2031).
 const MAX_TOOLS = 41;
-const MAX_SCHEMA_BYTES = 38_300;
+const MAX_SCHEMA_BYTES = 34_800;
 /** Keywords the published lists leave to the backend's own validation. */
 const STRIPPED = ["$schema", "minLength", "maxLength", "minItems", "maxItems"];
 
@@ -116,6 +119,24 @@ test("a worker's general tool list stays within its bound", async () => {
   expect(tools.length).toBeGreaterThan(0);
   expect(tools.length).toBeLessThanOrEqual(MAX_TOOLS);
   expect(total).toBeLessThanOrEqual(MAX_SCHEMA_BYTES);
+});
+
+test("each artifact kind's rules are published by one tool only", async () => {
+  const tools = await listTools();
+  // Rules and shapes, not the kind names an enum lists.
+  for (const term of [
+    "--ork-foreground",
+    "dependencyIds",
+    "expectedWorkflowRevision",
+    "valueLabel",
+  ]) {
+    const carriers = tools.filter((tool) =>
+      JSON.stringify({ description: tool.description, inputSchema: tool.inputSchema }).includes(
+        term,
+      ),
+    );
+    expect(carriers.map((tool) => tool.name)).toEqual(["create_artifact"]);
+  }
 });
 
 /** Every keyword name used anywhere in a schema, property names excluded. */

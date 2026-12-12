@@ -435,6 +435,29 @@ describe("validation and bounded reads", () => {
     expect(result.error.fieldErrors[0].code).toBe("authoritative_source_required");
   });
 
+  test("workflow snapshot patches must request a fresh authoritative payload", async () => {
+    await seedMultiReview();
+    const draft = draftFor("workflow-snapshot");
+    const created = await h.call("create_artifact", { requestKey: key(), draft });
+    expect(created).toMatchObject({ isError: false, revision: 1 });
+    const update = (patch: Record<string, unknown>) =>
+      h.call("update_artifact", {
+        requestKey: key(),
+        artifactId: created.artifactId,
+        expectedRevision: 1,
+        draft: patch,
+      });
+    const missing = await update({ title: "Renamed" });
+    expect(missing.error.code).toBe("invalid_input");
+    expect(missing.error.fieldErrors).toContainEqual(
+      expect.objectContaining({ path: "draft.payload" }),
+    );
+    const updated = await update({ title: "Renamed", payload: draft.payload });
+    expect(updated).toMatchObject({ isError: false, revision: 2 });
+    const read = await h.call("get_artifact", { artifactId: created.artifactId });
+    expect(read.revision.title).toBe("Renamed");
+  });
+
   test("source slices respect code point boundaries and report remaining bytes", async () => {
     const html = "<p>" + "é".repeat(5000) + "</p>"; // 2-byte code points
     const created = await h.call("create_artifact", {

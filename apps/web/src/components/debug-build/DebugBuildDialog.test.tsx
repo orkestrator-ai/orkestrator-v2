@@ -41,11 +41,11 @@ test("renders nothing until the button opens it", () => {
 
 test("the lazy host opens the dialog for the first debug request", async () => {
   renderInAppCommandScope(<LazyDebugBuildDialogHost />);
-  expect(screen.queryByTestId("debug-build-dialog")).toBeNull();
+  expect(screen.queryByTestId("debug-build-dialog") === null).toBe(true);
   act(() => openDialog({ screenshot: null, captureError: null }));
   expect(await screen.findByTestId("debug-build-dialog")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  await waitFor(() => expect(screen.queryByTestId("debug-build-dialog")).toBeNull());
+  await waitFor(() => expect(screen.queryByTestId("debug-build-dialog") === null).toBe(true));
 });
 
 test("shows the capture, requires the problem, and sends the text, screenshot and environment", async () => {

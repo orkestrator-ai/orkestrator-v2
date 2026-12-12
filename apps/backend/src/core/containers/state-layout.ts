@@ -39,8 +39,8 @@ export interface ProviderStateEntry {
 export const PROVIDER_STATE_TRACED_VERSIONS: Record<AgentPlatform, string> = {
   claude: "2.1.335",
   codex: "0.177.1",
-  opencode: "2.4.4",
-  pi: "1.8.0",
+  opencode: "2.5.1",
+  pi: "1.9.1",
   cursor: "1.5.7",
   grok: "1.0.106",
   // Nothing of Antigravity's is preserved (it has no container bridge yet,

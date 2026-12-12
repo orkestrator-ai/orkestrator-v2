@@ -9,17 +9,22 @@ used by Orkestrator. These integrations do not share one upgrade mechanism:
 | --- | --- | --- | --- |
 | Claude | `@anthropic-ai/claude-agent-sdk` drives native sessions; `@anthropic-ai/sdk` supplies message content types | The Agent SDK is pointed at Orkestrator's separately managed `claude` executable | Agent SDK `0.3.335`, Anthropic SDK `1.16.0`, CLI `2.1.335` (npm `latest`, not `stable`; verified 2026-12-03) |
 | Codex | No runtime `@openai/codex-sdk` dependency. The bridge speaks JSON-RPC to `codex app-server` using generated types | The pinned `codex` executable is the app-server and is also used by isolated `codex exec` helpers | CLI and generated protocol `0.177.1` (latest stable, verified 2026-12-11; 0.175.0, 0.176.0 and 0.177.0 skipped, see [Codex 0.177.1](#how-to-upgrade-codex)) |
-| OpenCode | No SDK: the backend's own 2.x client (`apps/backend/src/core/opencode2/`) | The pinned `opencode2` executable (OpenCode 2.x) runs `opencode serve` | CLI `2.4.4` (`opencode2`, npm `@opencode/cli` `latest`; verified 2026-12-03; OpenCode 1.x is retired) |
+| OpenCode | No SDK: the backend's own 2.x client (`apps/backend/src/core/opencode2/`) | The pinned `opencode2` executable (OpenCode 2.x) runs `opencode serve` | CLI `2.5.1` (`opencode2`, npm `@opencode/cli` `latest`; verified 2026-12-11; OpenCode 1.x is retired) |
 | Cursor | `cursor-bridge` drives `@cursor/sdk` in process | No CLI; Cursor is SDK-only | SDK `1.5.7` (npm `latest`, verified 2026-12-11) |
 | Grok | The ACP bridge spawns the CLI and speaks ACP over its stdio; `@agentclientprotocol/sdk` supplies the protocol types | The pinned `grok` executable runs `grok … agent stdio` | CLI `1.0.106` (`cli/stable` channel; verified 2026-12-11; 1.0.101–1.0.105 skipped), ACP SDK `2.15.0` |
 | Antigravity | The same ACP bridge spawns the CLI and speaks standard ACP; `@agentclientprotocol/sdk` supplies the protocol types | The pinned `antigravity` executable (alias `agy`) | CLI `1.5.29` (latest GitHub release; verified 2026-12-11; 1.5.24–1.5.28 skipped), ACP SDK `2.15.0` |
-| Pi | `@earendil-works/pi-coding-agent` drives sessions in process; `@earendil-works/pi-ai` and `@earendil-works/pi-agent-core` supply types (upstream removed `@earendil-works/pi-server` in 1.2.0) | The pinned `pi` bundle is the same program published a second way, and is what a Pi terminal tab runs | SDK and CLI `1.8.0` (npm `latest`, verified 2026-12-03) |
+| Pi | `@earendil-works/pi-coding-agent` drives sessions in process; `@earendil-works/pi-ai` and `@earendil-works/pi-agent-core` supply types (upstream removed `@earendil-works/pi-server` in 1.2.0) | The pinned `pi` bundle is the same program published a second way, and is what a Pi terminal tab runs | SDK and CLI `1.9.1` (verified 2026-12-11; npm `latest` is `1.10.0`, held back by the user's choice of `1.9.1`) |
 
 All versions are exact pins. Do not change them to ranges or `latest`.
 Verified against upstream stable releases on 2026-12-03. The MCP client
 (`@modelcontextprotocol/client`, used by the backend and the Cursor and Pi
-bridges) is pinned at `2.4.0` (still the latest on 2026-12-03) and the support tool `gh` at `2.107.0`
-(verified 2026-12-11).
+bridges) and the MCP server (`@modelcontextprotocol/server`, used by the
+backend) are pinned at `2.5.0` (the latest on 2026-12-11) and the support tool `gh` at `2.107.0` (verified 2026-12-11).
+MCP 2.5.0 changed no API the backend or the bridges call. It adds a runtime
+dependency, `@opentelemetry/api ~1.9.0`, which resolves separately from the
+`1.10.0` copy other packages use, and a tool result that has
+`structuredContent` but no `content` now gets a JSON text block (every tool
+result here sets `content`).
 
 ## What is enforced, and what is not
 
@@ -545,8 +550,12 @@ that refreshed with the host's refresh token would spend it and sign the host
 out (`packages/protocol/src/login-snapshots.ts`). OpenCode and Pi hold one
 login per model provider, and `NON_ROTATING_OAUTH_PROVIDERS` there lists the
 OAuth providers whose refresh token is reused rather than rotated, so a
-container may keep it whole. `restrict_imported_login` in
-`docker/entrypoint.sh` repeats the same list (a unit test keeps them equal).
+container may keep it whole. `REFRESH_ONLY_OAUTH_FIELDS` there lists the
+fields an access-only copy drops along with the refresh token because they
+serve only to refresh (Google AI Ultra's DPoP key pair and nonce, `dpopKey`
+and `dpopNonce`, at the top level for Pi and under `metadata` for OpenCode).
+`restrict_imported_login` in `docker/entrypoint.sh` repeats both lists (a unit
+test keeps them equal).
 On every OpenCode or Pi bump, re-read each OAuth provider's refresh function:
 
 - Pi: `dist/auth/oauth/*.js` in `@earendil-works/pi-ai`. A provider whose
@@ -564,7 +573,10 @@ On every OpenCode or Pi bump, re-read each OAuth provider's refresh function:
 A new rotating provider needs no change (anything unlisted is access-only). A
 new non-rotating one, such as a token exchange like Copilot's, needs adding to
 both lists, or its container copy signs out when its short access token
-expires. Also check that `expires` is still in milliseconds and the refresh
+expires. A refresh token bound to a key stored beside it (DPoP, as Google AI
+Ultra does) stays access-only even when it is reused: listing it would ship
+the private key into containers. Name the key's field in
+`REFRESH_ONLY_OAUTH_FIELDS` and the entrypoint's `refreshOnly` instead. Also check that `expires` is still in milliseconds and the refresh
 window (Pi and OpenCode 2.x refresh five minutes early, OpenCode 1.x's xAI
 two) still fits inside `PROVIDER_AUTH_MIN_VALIDITY_MS`.
 
@@ -620,6 +632,46 @@ was first made from (Pi 1.2.0, OpenCode 1.19.0):
 
 No provider moved between the two lists, so `NON_ROTATING_OAUTH_PROVIDERS`
 was left as it was.
+
+Rechecked 2026-12-11 for the Pi 1.9.1 and OpenCode 2.5.1 bump (all without a
+login, by reading the published code):
+
+- **Pi 1.9.1** (`pi-ai` 1.9.1, diffed against 1.8.0): `dist/auth/` changed
+  only in `helpers.js` and `types.d.ts` (a `signedInLabel` display string) and
+  `oauth/load.js` (a loader for the new provider). The one new provider is
+  `google-ai-ultra` (`oauth/google-ai-ultra.js`), so there are ten. Its
+  refresh returns the stored refresh token unchanged, which by the rule above
+  is non-rotating, but Google binds that token to a DPoP key pair the login
+  stores beside it (`dpopKey`, private `d` included, plus `dpopNonce`), and a
+  refresh also needs `oauth2.googleapis.com`. As the user decided, it stays
+  access-only and its container copy loses the key and the nonce
+  (`REFRESH_ONLY_OAUTH_FIELDS`). Model calls send the access token alone, so
+  a container keeps working for the access token's hour; when it nears expiry
+  Pi's refresh fails with "sign in again" (no key), and the host's next push
+  replaces it. The other nine providers' files are byte-identical. `expires`
+  is still milliseconds and the refresh window still five minutes
+  (`DEFAULT_OAUTH_MINIMUM_VALIDITY_MS` in `auth/resolve.js`).
+- **OpenCode 2.5.1** (`packages/core/src/plugin/provider/`, `integration.ts`
+  and `credential.ts`, diffed against 2.4.4): `credential.ts` is identical
+  (`Credential.expiring` is still five minutes, milliseconds). GitHub Copilot
+  still stores `refresh: access` with `expires` 0; ChatGPT, OpenAI, GitLab and
+  OpenCode's own login store the response's refresh token; xAI and Snowflake
+  Cortex keep the old one only when the response omits it; Poe's `refresh` is
+  still empty. The new LiteLLM login (`litellm.ts`, behind the `litellm`
+  flag, which Orkestrator keeps off) stores the response's refresh token, so
+  it rotates. Google AI plan (`google-ai-plan.ts`, existing behind a flag at
+  2.4.4 and on in releases since 2.5.0) keeps the old refresh token when the
+  response omits one and stores its DPoP key pair and nonce under
+  `metadata`; it stays access-only like Pi's. That key never reached a
+  container even before this check: the `auth.json` hand-off
+  (`legacyLoginFromOpenCode2`) and the container's 2.x credential
+  (`openCode2CredentialFromLegacy`) keep only an OAuth login's account
+  fields, and the access-only restriction now strips the key as well.
+  `integration.ts` now finds a credential's refresh through a shared sign-in
+  when its own method has none, which moves no provider.
+
+Again no provider moved between the lists; `NON_ROTATING_OAUTH_PROVIDERS`
+is unchanged and `REFRESH_ONLY_OAUTH_FIELDS` was added.
 
 On every Claude Code bump, run `bun scripts/claude-host-refresh-trigger-probe.ts
 --claude <pinned binary>`, ideally inside a network namespace with only
@@ -2339,7 +2391,7 @@ To bump it:
    call `installPinnedToolchains({ dataDir: <temp>, tools: ["opencode2"] })`
    from `packages/toolchain/src/install.ts` with `HOME` and `XDG_*` pointed
    into the same temporary directory. It downloads, verifies, probes
-   `--version` (2.4.4 prints `opencode v2.4.4`) and activates. 2.x's
+   `--version` (2.5.1 prints `opencode v2.5.1`) and activates. 2.x's
    `--version` creates its XDG directories and a log file but no database.
 7. Run `bun test ./tests/unit/version-drift.test.ts ./tests/unit/download-agent.test.ts --parallel=2`.
 8. Run the 2.x live set against the new binary. Every test starts its own
@@ -2371,8 +2423,8 @@ To bump it:
    replaced are listed in
    [agent-engines.md](../architecture/agent-engines.md#maintaining-the-opencode-integration). If
    `opencode2-silence.live.test.ts` fails, the server's `: heartbeat` interval
-   (15 s at 2.2.6, measured again at 2.3.0: still 15 s; the 2.3.1 and 2.4.4
-   live sets passed it unchanged) has changed: measure
+   (15 s at 2.2.6, measured again at 2.3.0: still 15 s; the 2.3.1, 2.4.4 and
+   2.5.1 live sets passed it unchanged) has changed: measure
    it again and set `OPENCODE2_EVENT_STREAM_SILENCE_MS`
    (`opencode2/stream-silence.ts`) to about three missed heartbeats plus 5 s.
 9. Re-read what the new release changed against what the provider assumes:
@@ -2525,6 +2577,59 @@ Other 2.4.x changes:
 
 The `real-stack` and `container` halves were not re-run for 2.4.4.
 
+At 2.5.1 (checked 2026-12-11, Linux x64, all without a login): the live set
+passed (58 tests in 21 files) after one change the release forced.
+
+- **Flags.** 2.4.5 to 2.5.1 removed `mcp_resilience` (dropped MCP servers now
+  always reconnect on the next call) and `google_ai_plan` (Google AI Ultra
+  sign-in is now on in releases), so both left `OPENCODE2_FLAGS`. 2.5.1
+  ignores a flag name it does not know: a server started with
+  `-mcp_resilience,-google_ai_plan,-not_a_flag` came up and answered
+  `/api/info`, so leaving them would not have broken a launch, only looked
+  like a setting. The new flags `model_promotions`, `codemode_repl`,
+  `litellm`, `identities`, `rich_media`, `mcp_apps` and the opt-in-only
+  `env_secrets` are all named off; only `todo` is on. `model_speeds` is still
+  in the registry (now opt-in only) and stays named off.
+- **A declined permission is a stop.** 2.5.0 ends the run as a user stop when
+  a permission is declined (anomalyco/opencode#68079); 2.4.x failed the call
+  and carried on. The run settles `interrupted`, and a steer held behind the
+  card stays in OpenCode's inbox, undelivered, until the next prompt. The
+  provider applies its stop rule (to-do 8100 (retired)) on an acknowledged
+  decline, even if the pending-card read fails. Denial and withdrawal share
+  the input admission lock. If withdrawal fails, the next admission retries
+  cleanup before it sends input. Withdrawn user steers read `absent`. Mail
+  and queued steers stay and the next run delivers them first
+  (`opencode2/interactions.ts`, `opencode2-steer-cards.live.test.ts`,
+  `concurrency.test.ts`). A duplicate permission reply now answers 409
+  (#68073); the adapter already treats any 4xx other than 404 as a definitive
+  refusal and reconciles from the pending list.
+- **Google AI Ultra.** The `google-ai-plan` integration (`google-ai-plan.ts`
+  at the tag) stores its DPoP key pair and nonce under the credential's
+  `metadata`. The container hand-off never carries them:
+  `legacyLoginFromOpenCode2` keeps only an OAuth login's account fields, and
+  `restrictProviderAuthEntries` strips `dpopKey`/`dpopNonce` and the refresh
+  token anyway (see
+  [Re-check OAuth refresh-token rotation](#re-check-oauth-refresh-token-rotation)).
+  A container's copy is filed under method id `oauth`, which has no refresh
+  implementation for that integration, so the container uses the access token
+  until it expires and never tries a refresh.
+- **Read-only boundary.** The new tools are `cancel` (behind
+  `full_codemode`, off), `env_secret` (behind `env_secrets`, off) and
+  `classify`, a codemode-only model call that changes nothing; no rule
+  changed.
+- **OpenAPI.** No route was removed. Added: the experimental `secret`
+  routes, `machine/file/*`, `session/{sessionID}/context/{raw,usage}`,
+  `automation/{automationID}/run` and `mcp/{server}/app/{call,resource}`.
+- **Package layout.** Unchanged (`OPENCODE2_PACKAGE_LAYOUT_VERSION` is now
+  2.5.1): `sdk-factory.ts` is identical and keeps the `@ai-v6` mapping;
+  `npm.ts` only adds `installs()`.
+- **Preserved state.** `database/path.ts` is identical at the two tags and the
+  binary still resolves `OPENCODE_DB` as a full path; 2.5.x's new migrations
+  are in the same database and `snapshot/` is unchanged.
+  `PROVIDER_STATE_TRACED_VERSIONS.opencode` is 2.5.1.
+
+The `real-stack` and `container` halves were not re-run for 2.5.1.
+
 ### Signed-in checks at the 2026-11-28 pins (OpenCode)
 
 From the 2026-11-28 signed-in run on mbp3 (see the Claude section's [signed-in checks](#signed-in-checks-at-the-2026-11-28-pins) for the profile, pins and evidence). OpenCode 2.3.1 on the host's `opencode` and `opencode-go` API keys.
@@ -2570,7 +2675,8 @@ published two ways:
   mode was an undeclared import. Rechecked at `1.8.0`: the same set, all
   declared (`pi-mcp` also supplies the shared `mcpServers` validator, and
   `pi-ai` still imports `pi-telemetry` although 1.7.0 removed install
-  telemetry from `pi`).
+  telemetry from `pi`). Rechecked at `1.9.1`: the same set, all declared and
+  all published at `1.9.1`.
 - `packages/toolchain/src/manifest.ts` — `PINNED_TOOLCHAIN_VERSIONS.pi`
   and four `bundleIntegrity` records.
 - `docker/Dockerfile` — `PI_CLI_VERSION` and the two Linux archive digests.
@@ -2578,10 +2684,12 @@ published two ways:
 `tests/unit/version-drift.test.ts` enforces that all three agree, and that the
 Dockerfile pins the same archive digests the manifest does.
 
-The root `patchedDependencies` entry for Pi 1.8.0
-(`patches/@earendil-works%2Fpi-coding-agent@1.8.0.patch`) checks cancellation
+The root `patchedDependencies` entry for Pi 1.9.1
+(`patches/@earendil-works%2Fpi-coding-agent@1.9.1.patch`) checks cancellation
 before the SDK mutates the tree and preserves the original leaf when writing a
-branch summary fails. It has two hunks, both still needed at 1.8.0:
+branch summary fails. It has two hunks, both still needed at 1.9.1 (ported
+from the 1.8.0 patch: `navigateTree` moved 12 lines, `session-manager.js` is
+byte-identical, and neither function's logic changed):
 
 - `dist/core/agent-session.js`, `navigateTree`: return
   `{ cancelled: true, aborted: true }` when the summary's abort signal fired,
@@ -2661,8 +2769,8 @@ On upgrade, check the new SDK's `navigateTree` and
    request retried) render as the shared retry row, settled by
    `compaction_end`. `src/sdk-session.test.ts` drives a real SDK session over a
    scripted model stream for the behaviours a fake session cannot show.
-   1.5.1 through 1.8.0 added no `AgentSessionEvent` and changed none of these
-   fields. Since
+   1.5.1 through 1.9.1 added no `AgentSessionEvent` and changed none of these
+   fields (1.9.x added only a private `_promptModel` to the session). Since
    1.5.1 a cancel that lands while Pi lazily loads a provider or resolves its
    auth ends the response `aborted`, not `error`, so the turn ends cancelled
    rather than failed, which is the shared meaning. Since 1.6.0 every call of a
@@ -2701,6 +2809,16 @@ On upgrade, check the new SDK's `navigateTree` and
    GPT-6.2 Astra and Sol reject `none`/`minimal`, so Pi's
    `getSupportedThinkingLevels` leaves out `off` for them. Up to 1.8.0
    `ThinkingLevel` is unchanged and `Model` changed only in `compat` (Google).
+   At 1.9.1 `ThinkingLevel` and `getSupportedThinkingLevels` are unchanged,
+   both ChatGPT defaults are still `gpt-6.2-sol`, and `Model` only gained the
+   optional `rank` and `label` (the picker does not read them yet). 1.9.0 added
+   a Google AI Ultra login (`google-ai-ultra`, Gemini 4 models on the
+   `google-interactions` API), which SDK sessions offer too
+   (`model-runtime.js` registers it); containers get it access-only with its
+   DPoP key stripped (see
+   [Re-check OAuth refresh-token rotation](#re-check-oauth-refresh-token-rotation)).
+   1.9.1 adds a `model` section to the system prompt that follows model
+   switches, and Radius dropped its `balanced` virtual model.
    Since 1.7.0 `createAgentSessionServices` calls `ModelRuntime.getError()`
    and reports an invalid `models.json` as a `warning` in `diagnostics`, so a
    fake `ModelRuntime` that reaches it needs `getError`.
@@ -2828,8 +2946,10 @@ On upgrade, check the new SDK's `navigateTree` and
    which is why the MCP editor's Pi terminal guidance describes Pi's own
    loader. Confirm
    that with `rg -l builtInExtensions bridges/pi-bridge/node_modules/@earendil-works/pi-coding-agent/dist --glob '!*.map'`
-   on each bump: at 1.8.0 it matches `main.js`, `extensions/index.*` and the
-   CLI's own `bundle/` chunk, never `core/sdk.js`.
+   on each bump: at 1.8.0 and 1.9.1 it matches `main.js`, `extensions/index.*` and the
+   CLI's own `bundle/` chunk, never `core/sdk.js`. 1.9.1 changed
+   `dist/extensions/mcp/config.js` not at all; its `mcp.md` changes describe
+   codemode's new `api()` lookup only.
 
    The resume list reads Pi's session files itself (`src/session-headers.ts`,
    to-do 5980) instead of calling `SessionManager.list`, which reads every
@@ -2839,6 +2959,7 @@ On upgrade, check the new SDK's `navigateTree` and
    the pinned SDK wrote, or when `CURRENT_SESSION_VERSION` moves past
    `KNOWN_SESSION_VERSIONS`. A new version needs the reader checked against
    it first: until then every list falls back to Pi's full read.
+   At 1.9.1 `session-manager.js` is byte-identical to 1.8.0.
    At 1.8.0 `CURRENT_SESSION_VERSION` is still 3 and the entry format is
    unchanged; `buildSessionInfo` now checks the abort signal per line instead
    of passing it to the read stream, and the line reader no longer rescans
@@ -2860,8 +2981,9 @@ On upgrade, check the new SDK's `navigateTree` and
    ```
 
    The isolation preload keeps the suite out of the developer's `~/.pi/agent`.
-   At 1.8.0 `ORKESTRATOR_TEST_TIER=all bun run --cwd bridges/pi-bridge
-   test:bridge` runs 1004 tests in 62 files (1000 pass, 4 skipped live tests).
+   At 1.9.1 `ORKESTRATOR_TEST_TIER=all bun run --cwd bridges/pi-bridge
+   test:bridge` runs 1041 tests in 66 files (1037 pass, 4 skipped live tests),
+   the provider-replay corpus included (21 pass, 2 skipped).
    With `--parallel=4`, `state-revision.test.ts`'s observe-stream test can
    fail with "signal is not of type AbortSignal" (happy-dom's
    `AbortController` from the shared preload reaching `Bun.fetch`); it passes

@@ -169,7 +169,7 @@ describe("Scoped registry snapshots", () => {
       const full = await registry.snapshot();
       expect(full.entries).toHaveLength(count * 8 + 1);
       const list = spyOn(storage.coordinators, "listCoordinatorWorkspaces");
-      const projects = spyOn(storage, "loadProjects");
+      const listing = spyOn(storage, "readAgentRegistryMembers");
       const parse = spyOn(JSON, "parse");
       try {
         const scoped = await registry.snapshot({ environmentId });
@@ -177,7 +177,7 @@ describe("Scoped registry snapshots", () => {
         expect(rows.filter((value) => value.includes('"name":"registry-env-'))).toHaveLength(1);
         expect(rows.filter((value) => value.includes('"environmentId":"sample-'))).toHaveLength(1);
         expect(list).not.toHaveBeenCalled();
-        expect(projects).not.toHaveBeenCalled();
+        expect(listing).not.toHaveBeenCalled();
         expect(scoped.entries).toEqual(
           full.entries.filter((entry) => entry.environmentId === environmentId),
         );
@@ -186,7 +186,7 @@ describe("Scoped registry snapshots", () => {
         );
       } finally {
         parse.mockRestore();
-        projects.mockRestore();
+        listing.mockRestore();
         list.mockRestore();
       }
     } finally {
@@ -255,7 +255,7 @@ describe("Scoped registry snapshots", () => {
     }
   });
 
-  test("an unreadable row of another record leaves the scoped read intact", async () => {
+  test("full and scoped snapshots omit only members affected by an unreadable row", async () => {
     const { storage, dataDir } = await fixture();
     try {
       await storage.addProject({
@@ -273,8 +273,7 @@ describe("Scoped registry snapshots", () => {
         (await registry.snapshot()).entries.filter((entry) => entry.ownerKind === "environment");
       expect(await environmentEntries()).toHaveLength(6);
 
-      // A full listing reads each store whole, so one unreadable row empties it;
-      // the scoped read parses only the rows it names and keeps its answer.
+      // A damaged unrelated project has no members. The other two rows own only stopped-env.
       for (const [store, key] of [
         ["environments", "stopped-env"],
         ["projects", "p2"],
@@ -282,7 +281,15 @@ describe("Scoped registry snapshots", () => {
       ] as const) {
         const restore = corruptRow(storage, store, key);
         try {
-          expect(await environmentEntries()).toEqual([]);
+          expect(await environmentEntries()).toHaveLength(store === "projects" ? 6 : 3);
+          await expectScopedSnapshot(registry, "running-env");
+          await expectScopedSnapshot(registry, "stopped-env");
+          if (store === "pane-layouts") {
+            expect(await storage.loadPaneLayoutsForReconciliation()).toEqual({
+              available: false,
+              layouts: {},
+            });
+          }
           expect((await registry.snapshot({ environmentId: "running-env" })).entries).toEqual(
             healthy,
           );
@@ -299,6 +306,8 @@ describe("Scoped registry snapshots", () => {
       ] as const) {
         const restore = corruptRow(storage, store, key);
         try {
+          expect(await environmentEntries()).toHaveLength(store === "projects" ? 0 : 3);
+          await expectScopedSnapshot(registry, "stopped-env");
           await expectScopedSnapshot(registry, "running-env");
           expect((await registry.snapshot({ environmentId: "running-env" })).entries).toEqual([]);
         } finally {

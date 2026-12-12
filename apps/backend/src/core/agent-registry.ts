@@ -104,12 +104,7 @@ export class AgentRegistry {
   constructor(
     private readonly storage: Pick<
       StorageService,
-      | "getEnvironment"
-      | "getProject"
-      | "getPaneLayout"
-      | "loadProjects"
-      | "loadEnvironments"
-      | "loadPaneLayoutsForReconciliation"
+      "getEnvironment" | "getProject" | "getPaneLayout" | "readAgentRegistryMembers"
     > & { coordinators: Pick<CoordinatorsStorage, "listCoordinatorWorkspaces"> },
     private readonly sources: AgentRegistrySources = {},
     private readonly timers: TimeoutTimers = runtimeTimeoutTimers,
@@ -125,12 +120,6 @@ export class AgentRegistry {
       const coordinators = coordinatorIdFromRuntimeId(environmentId)
         ? await this.storage.coordinators.listCoordinatorWorkspaces()
         : [];
-      // Point reads parse only the requested rows. An unreadable row of some
-      // other environment, project or layout therefore leaves this answer
-      // intact, while a full listing, which reads each store whole, falls back
-      // to empty. That difference is deliberate: a scoped read never reports
-      // less than the records it names, and the target's own unreadable row
-      // still reads as absent, exactly as it does in a full listing.
       const environment = await this.storage.getEnvironment(environmentId);
       if (
         !environment ||
@@ -144,19 +133,8 @@ export class AgentRegistry {
       return { members: layout ? [{ environment, layout }] : [], coordinators };
     }
 
-    const [projects, environments, layouts, coordinators] = await Promise.all([
-      this.storage.loadProjects(),
-      this.storage.loadEnvironments(),
-      this.storage.loadPaneLayoutsForReconciliation(),
-      this.storage.coordinators.listCoordinatorWorkspaces(),
-    ]);
-    const projectIds = new Set(projects.map((project) => project.id));
-    const members = environments.flatMap((environment) => {
-      if (environment.deletionRequestedAt || !projectIds.has(environment.projectId)) return [];
-      if (projectId && environment.projectId !== projectId) return [];
-      const layout = layouts.layouts[environment.id];
-      return layout ? [{ environment, layout }] : [];
-    });
+    const members = this.storage.readAgentRegistryMembers(projectId);
+    const coordinators = await this.storage.coordinators.listCoordinatorWorkspaces();
     return { members, coordinators };
   }
 

@@ -104,6 +104,67 @@ describe("web client siblings generated on the host", () => {
     ]);
   });
 
+  test("serves updated renderer bytes when a generated sibling becomes stale", async () => {
+    const { dataDir, rendererRoot, assetPath } = await rendererWithAsset();
+    const { gateway, info } = await startGateway({
+      dataDir,
+      rendererRoot,
+      compression: "body",
+      precompressedSiblings: true,
+    });
+    const get = () =>
+      requestUrl(`${info.url}${ASSET}`, {
+        headers: { authorization: `Bearer ${info.token}`, "accept-encoding": "br" },
+      });
+
+    await get();
+    const cache = siblingCache(gateway);
+    await cache.settled();
+    const sibling = cache.siblingPath(assetPath, await Bun.file(assetPath).stat(), "br");
+    if (!sibling) throw new Error("Expected a generated sibling");
+    expect((await get()).rawBody).toEqual(await readFile(sibling));
+
+    const updated = SOURCE + "// new content\n";
+    await writeFile(assetPath, updated);
+
+    const response = await get();
+    expect(response.status).toBe(200);
+    expect(response.headers["content-encoding"]).toBe("br");
+    expect(decodeResponseBody(response)).toBe(updated);
+    expect(
+      Buffer.compare(await readFile(sibling), await precompressVariant(Buffer.from(SOURCE), "br")),
+    ).toBe(0);
+  });
+
+  test("a new cache instance reuses a complete set without writing files", async () => {
+    const { dataDir, rendererRoot, assetPath } = await rendererWithAsset();
+    const first = new PrecompressedSiblingCache({ dataDir, rendererRoot });
+    first.ensureStarted();
+    await first.settled();
+    const source = await Bun.file(assetPath).stat();
+    const sibling = first.siblingPath(assetPath, source, "br");
+    if (!sibling) throw new Error("Expected a generated sibling");
+    await first.stop();
+
+    const written: string[] = [];
+    const restarted = new PrecompressedSiblingCache({
+      dataDir,
+      rendererRoot,
+      onFileWritten: (file) => {
+        written.push(file);
+      },
+    });
+    restarted.ensureStarted();
+    await restarted.settled();
+
+    expect(restarted.state).toBe("ready");
+    expect(restarted.siblingPath(assetPath, source, "br")).toBe(sibling);
+    expect(
+      Buffer.compare(await readFile(sibling), await precompressVariant(Buffer.from(SOURCE), "br")),
+    ).toBe(0);
+    expect(written).toEqual([]);
+  });
+
   test("an interrupted generation leaves no partial sibling that can be served", async () => {
     const { dataDir, rendererRoot } = await rendererWithAsset();
     await writeRendererAsset(rendererRoot, "assets/second-12345678.js", SOURCE);

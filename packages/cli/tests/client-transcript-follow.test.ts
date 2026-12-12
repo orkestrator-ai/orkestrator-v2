@@ -63,7 +63,7 @@ type Input = { knownToken?: string; after?: string };
 
 async function follow(
   respond: (input: Input, call: number) => PublicActionResponse,
-  timeout = "3s",
+  args = FOLLOW,
 ): Promise<{ box: ClientSandbox; gateway: FakeGateway; out: string; inputs: Input[] }> {
   const box = await createSandbox({ virtualClock: true });
   let call = 0;
@@ -81,7 +81,7 @@ async function follow(
   );
   const dataDir = await box.publishDescriptor(gateway);
   await box.run(["connection", "add", "local", "--data-dir", dataDir, "--default", "--no-check"]);
-  const result = await box.run([...FOLLOW, timeout]);
+  const result = await box.run([...args, "3s"]);
   expect(result.code).toBe(0);
   return { box, gateway, out: result.out, inputs };
 }
@@ -127,6 +127,20 @@ describe("transcript following with after", () => {
       ["t3", "c3"],
     ]);
     expect(inputs.slice(4).every((input) => input.after === "c3")).toBe(true);
+  });
+
+  test("labels only revised messages in human output", async () => {
+    const { out } = await follow(
+      (_input, call) =>
+        publicSuccessEnvelope(
+          "session.transcript",
+          call === 1
+            ? page([message("a", "draft")], "t1", { afterCursor: "c1" })
+            : page([message("a", "final"), message("b")], "t2", { delta: "after" }),
+        ),
+      FOLLOW.slice(1),
+    );
+    expect(out).toBe("[assistant] draft\n[assistant] (revised) final\n[assistant] text b\n");
   });
 
   test("reads an in-band reset as the whole window and flags the gap", async () => {

@@ -3588,8 +3588,13 @@ with the project.
 pull requests per pass, each at most every 2 minutes, never-read first, through
 the GitHub REST client and its conditional cache
 (`getGitHubPullRequestStatus`: the pull request, its head commit's checks and
-its reviews; an unchanged pull request costs only 304s). It needs the Settings
-GitHub credential; without one nothing is read. A rate limit ends the pass.
+its reviews; an unchanged pull request costs only 304s). The sweep keeps its
+own conditional cache, sized to four entries per watch (at least 32, at most
+2,000, 16 MiB in all), so a large watch keeps its 304s; the shared cache's 200
+entries used to evict at about fifty watches. It needs the Settings GitHub
+credential; without one nothing is read. A rate limit ends the pass. Nothing
+is read while nobody would be told: with messaging disabled or status updates
+*Finished work only* (`off`), a sweep makes no GitHub request (plan 1014).
 
 **What is news.** A reading is its state (open, draft, merged, closed), check
 rollup (passing, failing, running, neutral/skipped, none), merge conflicts and review decision
@@ -3602,9 +3607,14 @@ later reopened is therefore not reported: ending the watch keeps the sweep's
 reads bounded, and a coordinator that needs to know starts a new watch
 (`get_environment` shows the pull request open again). This was decided on
 2026-11-01 (to-do 1021 (retired) task 6); revisit it only if a coordinator
-workflow is seen to lose a reopened pull request. *Finished work only* (`off`)
-records changes without notices, and with no main conversation open the change
-is recorded without a notice, as for other status notices. Disabled messaging also records changes quietly.
+workflow is seen to lose a reopened pull request. With no main conversation
+open the change is recorded without a notice, as for other status notices.
+While *Finished work only* (`off`) is set or messaging is disabled nothing is
+read; when notices come back on, each watch last read before they went off is
+read once at once as a fresh baseline, so a change made in the quiet spell is
+recorded without a notice, as it was when the sweep still read through it. That
+memory is in the backend process: a restart during the quiet spell compares
+against the old reading, and its first sweep starts no conversation.
 **Deleted pull requests.** A 404 alone cannot tell a deleted pull request
 from a credential that lost access, so a 404 or 410 from the status read is
 confirmed (`confirmGitHubPullRequestDeleted`): with the same credential the

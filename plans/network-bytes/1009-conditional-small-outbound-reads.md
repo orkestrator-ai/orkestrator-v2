@@ -3,13 +3,13 @@ id: 1009
 title: "Outbound: conditional update, range and dependency reads"
 phase: 1
 plan: "X-6"
-status: not-started
+status: done
 depends_on: []
 blocked_by: ""
 owner: ""
-branch: ""
-pr: ""
-updated: 2026-12-11
+branch: "network-bytes-fixes-fef058474588-r1"
+pr: "pull request from branch network-bytes-fixes-fef058474588-r1 (opened by the build pipeline)"
+updated: 2026-12-12
 ---
 
 # 1009 · Outbound: conditional update, range and dependency reads
@@ -34,15 +34,15 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] Read dist-tags from the registry's dist-tags endpoint, or send `If-None-Match` with the packument's `ETag`.
-- [ ] Send `If-None-Match` on the GitHub ranges refresh and keep the cached copy on a `304`.
-- [ ] Find why a standalone update fetches its closure twice and reuse the first download.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] Read dist-tags from the registry's dist-tags endpoint, or send `If-None-Match` with the packument's `ETag`.
+- [x] Send `If-None-Match` on the GitHub ranges refresh and keep the cached copy on a `304`.
+- [x] Find why a standalone update fetches its closure twice and reuse the first download.
 
 ## Tests
 
-- [ ] An unchanged packument or ranges document answers `304` and the cached value is kept, against a local stub server.
-- [ ] A standalone update against a stub registry downloads each package once.
+- [x] An unchanged packument or ranges document answers `304` and the cached value is kept, against a local stub server.
+- [x] A standalone update against a stub registry downloads each package once.
 
 ## Invariants to keep
 
@@ -57,7 +57,7 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Done when
 
-- [ ] Each of the three reads is conditional or single, shown against stub servers.
+- [x] Each of the three reads is conditional or single, shown against stub servers.
 
 ## Validation
 
@@ -69,4 +69,10 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Notes
 
-None yet.
+- **2026-12-12, drift.** Sites as cited: `latestVersion` in `apps/backend/src/host-standalone-updater.ts` fetched `${registry}/orkestrator` (abbreviated packument) for its `dist-tags`; `refreshGithubRangesSeed` in `apps/backend/src/core/git/github-ranges-cache.ts` fetched `api.github.com/meta` with no validator; `installRelease` in `packages/protocol/src/node/standalone-service.ts` ran two `bun install`s, each with its own fresh cache. All three findings hold.
+- **Dist-tags.** The check now reads `${registry}/-/package/orkestrator/dist-tags`, which answers with the tag map alone (the route `npm dist-tag ls` uses), so no packument is fetched and no `ETag` state is needed. The checklist's "unchanged packument answers 304" therefore has no packument to apply to; the new test shows only that route is requested.
+- **Ranges.** The refresh sends `If-None-Match` with the last answer's `ETag` when a seed exists, and on a `304` rewrites the same ranges with the current time (the seed's age is what the firewall checks). The validator lives in memory (at most 16 entries, `ETag` at most 512 characters); a restarted backend's first refresh is unconditional. The hourly cadence is unchanged, as recommended. The failure, fallback and week-old fail-closed rules are untouched.
+- **Why the closure came twice.** The fetch install resolves the release's dependencies afresh to get the package (and the lockfile inside it), and the frozen install then downloads the closure again from a fresh cache, because Bun does not re-check a cached tarball against a lockfile (`rejects a wrong hash even when fetch caches the locked version` guards exactly that). Now the frozen install reuses the fetch's cache only when every resolution both lockfiles share has the same integrity hash (`lockfileCacheReusable`); every cached tarball was checked against that hash on download, so it is the tarball the published lockfile names. Any unreadable lockfile or non-registry entry falls back to a fresh cache. The fetch install drops `--production` (its root has no devDependencies, so nothing installed changes) because `--production` stops Bun writing the lockfile the comparison needs.
+- **Tests.** `packages/protocol/src/node/standalone-service-install.test.ts`: against the loopback registry each tarball is requested once (`mid` was requested twice before), and the existing wrong-hash, out-of-step and missing-lockfile refusals still hold. `apps/backend/src/core/git/github-ranges-cache.test.ts` (new): a loopback stub answers `304` to the stored `ETag`, the seed keeps its ranges and is re-dated; a changed document replaces it; no validator means no `If-None-Match`. `apps/backend/src/host-standalone-updater.test.ts`: a loopback registry sees only `/-/package/orkestrator/dist-tags`; the other tests answer the tag map the route returns.
+- **Not changed.** `install.sh` (`apps/web-public/public/install.sh`) mirrors `installRelease` for a first install and still downloads the closure twice; it is a one-off per host and outside this ticket's area.
+- **Doc.** `docs/architecture/host-updates.md` (check and install) and `docs/architecture/container-lifecycle.md` (the ranges seed).

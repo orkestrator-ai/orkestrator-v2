@@ -36,7 +36,8 @@ export interface PublicApiHarness {
   createRepository(name: string): Promise<{ projectPath: string; originPath: string }>;
   /**
    * Each first-prompt naming call the stub `codex` received, as its argument
-   * list, oldest first.
+   * list, oldest first. A prompt read from stdin (a final `-` argument) is
+   * logged as one more entry after the `-`.
    */
   namingCalls(): Promise<string[][]>;
   /** A second storage/registry over the same data directory ("restart"). */
@@ -66,6 +67,9 @@ for arg in "$@"; do
   fi
   prev="$arg"
 done
+if [ "$prev" = "-" ]; then
+  line="$line$(tr '\\t\\n' '  ')$tab"
+fi
 printf '%s\\n' "$line" >> ${quotedLog}
 [ -n "$out" ] || exit 2
 printf '%s\\n' '{"slug":"stub-named"}' > "$out"

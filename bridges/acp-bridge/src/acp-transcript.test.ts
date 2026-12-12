@@ -11,6 +11,7 @@ import {
   stopChild,
   temporaryDirectory,
   waitFor,
+  activityBody,
 } from "./acp-test-harness.js";
 import { MAX_HISTORY_MESSAGE_IDS, MAX_MESSAGES } from "./acp-context.js";
 
@@ -380,7 +381,7 @@ describe("ACP bridge", () => {
     expect(
       await nativeFetch(`${first.base}/session/${created.id}/activity`, {
         headers: first.headers,
-      }).then((response) => response.json()),
+      }).then((response) => activityBody(response)),
     ).toEqual({ activity: "working" });
 
     await stopChild(first.child);
@@ -399,7 +400,7 @@ describe("ACP bridge", () => {
     expect(
       await nativeFetch(`${restarted.base}/session/${created.id}/activity`, {
         headers: restarted.headers,
-      }).then((response) => response.json()),
+      }).then((response) => activityBody(response)),
     ).toEqual({ activity: "idle" });
   });
 
@@ -1655,7 +1656,7 @@ describe("ACP bridge", () => {
     expect((live!.toolArgs as { durationMs?: unknown }).durationMs).toBeUndefined();
     expect(
       await nativeFetch(`${base}/session/${created.id}/activity`, { headers }).then((response) =>
-        response.json(),
+        activityBody(response),
       ),
     ).toEqual({ activity: "working" });
 
@@ -1681,7 +1682,7 @@ describe("ACP bridge", () => {
     });
     expect(
       await nativeFetch(`${base}/session/${created.id}/activity`, { headers }).then((response) =>
-        response.json(),
+        activityBody(response),
       ),
     ).toEqual({ activity: "idle" });
   });
@@ -1733,7 +1734,7 @@ describe("ACP bridge", () => {
     });
     expect(
       await nativeFetch(`${base}/session/${created.id}/activity`, { headers }).then((response) =>
-        response.json(),
+        activityBody(response),
       ),
     ).toEqual({ activity: "idle" });
   });
@@ -1834,7 +1835,7 @@ describe("ACP bridge", () => {
     expect(
       await nativeFetch(`${bridge.base}/session/${resumedMeta.sessionId}/activity`, {
         headers: bridge.headers,
-      }).then((response) => response.json()),
+      }).then((response) => activityBody(response)),
     ).toEqual({ activity: "idle" });
   });
 
@@ -1868,7 +1869,7 @@ describe("ACP bridge", () => {
     ).toMatchObject({ toolState: "failure", agentState: "failed" });
     expect(
       await nativeFetch(`${base}/session/${created.id}/activity`, { headers }).then((response) =>
-        response.json(),
+        activityBody(response),
       ),
     ).toEqual({ activity: "idle" });
   });
@@ -1906,7 +1907,7 @@ describe("ACP bridge", () => {
     ).toBe(false);
     expect(
       await nativeFetch(`${base}/session/${created.id}/activity`, { headers }).then((response) =>
-        response.json(),
+        activityBody(response),
       ),
     ).toEqual({ activity: "idle", turnFailed: true });
 
@@ -1919,7 +1920,7 @@ describe("ACP bridge", () => {
     expect(await rejected.json()).toEqual({ error: "Session exceeded the active sub-agent limit" });
     expect(
       await nativeFetch(`${base}/session/${created.id}/activity`, { headers }).then((response) =>
-        response.json(),
+        activityBody(response),
       ),
     ).toEqual({ activity: "idle", turnFailed: true });
 
@@ -1989,7 +1990,7 @@ describe("ACP bridge", () => {
     });
     expect(
       await nativeFetch(`${base}/session/${created.id}/activity`, { headers }).then((response) =>
-        response.json(),
+        activityBody(response),
       ),
     ).toEqual({ activity: "working", contentRevision: GROK_CONTENT_REVISION });
 
@@ -2008,7 +2009,7 @@ describe("ACP bridge", () => {
     );
     expect(
       await nativeFetch(`${base}/session/${created.id}/activity`, { headers }).then((response) =>
-        response.json(),
+        activityBody(response),
       ),
     ).toEqual({ activity: "idle", contentRevision: GROK_CONTENT_REVISION });
   });
@@ -2046,7 +2047,7 @@ describe("ACP bridge", () => {
     ).toBe(false);
     expect(
       await nativeFetch(`${base}/session/${created.id}/activity`, { headers }).then((response) =>
-        response.json(),
+        activityBody(response),
       ),
     ).toEqual({ activity: "working", contentRevision: GROK_CONTENT_REVISION });
 
@@ -2058,7 +2059,7 @@ describe("ACP bridge", () => {
     await waitFor(read, (value) => value.status === "idle");
     expect(
       await nativeFetch(`${base}/session/${created.id}/activity`, { headers }).then((response) =>
-        response.json(),
+        activityBody(response),
       ),
     ).toEqual({ activity: "idle", contentRevision: GROK_CONTENT_REVISION });
     const after = await read();
@@ -2687,6 +2688,15 @@ describe("ACP bridge", () => {
     expect(((await refused.json()) as { messages: unknown[] }).messages.length).toBe(
       restored.messages.length,
     );
+
+    // The backend asks a host bridge for `identity` (plan 1013).
+    const identity = await nativeFetch(`${second.base}/session/${created.id}/messages`, {
+      headers: { ...second.headers, "accept-encoding": "identity" },
+    });
+    expect(identity.headers.get("content-encoding")).toBeNull();
+    expect(((await identity.json()) as { messages: unknown[] }).messages.length).toBe(
+      restored.messages.length,
+    );
   });
 
   /**
@@ -2714,7 +2724,7 @@ describe("ACP bridge", () => {
       }>;
     const activity = async () =>
       nativeFetch(`${base}/session/${created.id}/activity`, { headers }).then((response) =>
-        response.json(),
+        activityBody(response),
       ) as Promise<{ activity: string }>;
 
     await nativeFetch(`${base}/session/${created.id}/prompt`, {
@@ -3106,7 +3116,7 @@ describe("ACP bridge with a lowered transcript budget", () => {
     await waitFor(read, (value) => value.status === "idle");
     expect(
       await nativeFetch(`${base}/session/${created.id}/activity`, { headers }).then((response) =>
-        response.json(),
+        activityBody(response),
       ),
     ).toEqual({ activity: "working" });
 
@@ -3124,7 +3134,7 @@ describe("ACP bridge with a lowered transcript budget", () => {
     ).toBe(false);
     expect(
       await nativeFetch(`${base}/session/${created.id}/activity`, { headers }).then((response) =>
-        response.json(),
+        activityBody(response),
       ),
     ).toEqual({ activity: "idle" });
   });
@@ -3153,7 +3163,7 @@ describe("ACP bridge with a lowered transcript budget", () => {
     await waitFor(read, (value) => value.status === "idle");
     expect(
       await nativeFetch(`${base}/session/${created.id}/activity`, { headers }).then((response) =>
-        response.json(),
+        activityBody(response),
       ),
     ).toEqual({ activity: "working" });
 
@@ -3171,7 +3181,7 @@ describe("ACP bridge with a lowered transcript budget", () => {
     ).toBe(false);
     expect(
       await nativeFetch(`${base}/session/${created.id}/activity`, { headers }).then((response) =>
-        response.json(),
+        activityBody(response),
       ),
     ).toEqual({ activity: "idle" });
   });
@@ -3203,7 +3213,7 @@ describe("ACP bridge with a lowered transcript budget", () => {
     await waitFor(
       async () =>
         nativeFetch(`${base}/session/${created.id}/activity`, { headers }).then((response) =>
-          response.json(),
+          activityBody(response),
         ) as Promise<{ activity: string }>,
       (value) => value.activity === "idle",
     );

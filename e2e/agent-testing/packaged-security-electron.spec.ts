@@ -25,6 +25,7 @@ import { ELECTRON_TEST_SWITCHES } from "./electron-launch-switches";
 import { dismissStartupDialogsOnPage } from "./electron-startup-dialogs";
 import { seedLocalWindowTransport } from "./local-window-transport-config";
 import { packagedLaunchEnvironment, packagedLaunchSwitches } from "./packaged-electron-app";
+import { packagedWorkerAssets, probePackagedWorkers } from "./packaged-renderer-workers";
 import { shippingPackage, verifyShippingPackage } from "../../scripts/packaged-security";
 
 const root = path.resolve(import.meta.dirname, "../..");
@@ -199,6 +200,17 @@ test("shipping binary has the L3 fuses and ignores hostile dev variables, NODE_O
       .contexts()
       .flatMap((c) => c.pages())
       .find((p) => p.url() === renderer)!;
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const host = window as Window & {
+            orkestratorDesktopHost?: { api: { invoke?: unknown } };
+            orkestrator?: { invoke?: unknown };
+          };
+          return typeof (host.orkestratorDesktopHost?.api ?? host.orkestrator)?.invoke;
+        }),
+      )
+      .toBe("function");
     expect(
       await page.evaluate(async () => {
         const inline = document.createElement("script");
@@ -213,8 +225,6 @@ test("shipping binary has the L3 fuses and ignores hostile dev variables, NODE_O
           evalRan = false;
         }
         return {
-          bridge: typeof (window as unknown as { orkestrator?: { invoke?: unknown } }).orkestrator
-            ?.invoke,
           nodeIntegration: typeof (window as unknown as { require?: unknown }).require,
           policy: document
             .querySelector('meta[http-equiv="Content-Security-Policy"]')
@@ -224,11 +234,17 @@ test("shipping binary has the L3 fuses and ignores hostile dev variables, NODE_O
         };
       }),
     ).toEqual({
-      bridge: "function",
       nodeIntegration: "undefined",
       policy: RENDERER_CONTENT_SECURITY_POLICY,
       inlineScriptRan: false,
       evalRan: false,
+    });
+    await test.step("highlight and Monaco module workers execute under the packaged CSP", async () => {
+      const assets = await packagedWorkerAssets(path.join(pkg.resources, "web"));
+      const workers = await page.evaluate(probePackagedWorkers, assets);
+      expect(workers.protocol).toBe("file:");
+      expect(Math.min(...workers.colorCounts)).toBeGreaterThan(2);
+      expect(workers.monacoReady).toEqual([true, true, true, true, true]);
     });
     // CSP file: 'self' must never make a sibling local script executable.
     const outside = path.join(scratch, "outside-renderer.js");

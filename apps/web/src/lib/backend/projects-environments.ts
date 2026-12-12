@@ -352,7 +352,8 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
         });
         // Without a known revision the backend always answers the list.
         if (Array.isArray(snapshot)) return snapshot;
-        if (snapshot.status === "changed") return snapshot.snapshot;
+        // The `{ unchanged, digest }` form answers only a node summary read's `knownDigest`.
+        if ("status" in snapshot && snapshot.status === "changed") return snapshot.snapshot;
         throw new Error("get_environment_snapshots answered unchanged without a known revision");
       }),
     );

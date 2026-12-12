@@ -8,7 +8,7 @@ import {
   changeEvidenceBodyRouteBody,
   changeEvidenceReadBody,
 } from "./evidence-routes";
-import { collectBodyIds, ChangeEvidenceSpool } from "./evidence-spool";
+import { changeEvidencePositionField, collectBodyIds, ChangeEvidenceSpool } from "./evidence-spool";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -196,6 +196,37 @@ describe("change evidence spool", () => {
       // before the directory is removed, or it re-creates it (#1339).
       await restarted.flush();
     }
+  });
+
+  test("position names the epoch, the last assigned sequence and a pending gap (2033)", () => {
+    const spool = new ChangeEvidenceSpool({ limits: { maxEntries: 3 } });
+    expect(spool.position()).toEqual({ epoch: spool.runtimeEpoch, cursor: 0 });
+    const rec = recorder(spool);
+    rec.turn({ conversationId: "s", turnId: "t0" }, "running");
+    const page = spool.read(0);
+    // The position is what a full read reaches.
+    expect(spool.position()).toEqual({ epoch: spool.runtimeEpoch, cursor: page.nextCursor });
+    spool.acknowledge({
+      runtimeEpoch: spool.runtimeEpoch,
+      upTo: page.nextCursor,
+      retainedBodyIds: [],
+      unavailableBodyIds: [],
+    });
+    // Releasing entries does not move it: nothing new was assigned.
+    expect(spool.position().cursor).toBe(page.nextCursor);
+    for (let index = 1; index < 6; index++) {
+      rec.turn({ conversationId: "s", turnId: `t${index}` }, "running");
+    }
+    expect(spool.position()).toMatchObject({ gap: true });
+    expect(changeEvidencePositionField(() => spool)).toEqual({ changeEvidence: spool.position() });
+  });
+
+  test("a spool that cannot be opened leaves the activity field absent", () => {
+    expect(
+      changeEvidencePositionField(() => {
+        throw new Error("spool directory unusable");
+      }),
+    ).toEqual({});
   });
 
   test("an acknowledgment from another epoch releases nothing", () => {

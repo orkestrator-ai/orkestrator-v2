@@ -73,7 +73,7 @@ import {
 } from "@orkestrator/protocol/initial-prompt-attachments";
 import { buildTerminalAgentLaunchCommand } from "@orkestrator/protocol/terminal-agent-launch";
 import { withEnvironmentInteraction } from "@orkestrator/protocol/environment-interaction";
-import { readActivityGroup } from "./activity-reads.js";
+import { EvidencePositionAgreement, readActivityGroup } from "./activity-reads.js";
 import type { ViewRevisionStamp } from "@orkestrator/protocol/view-sync";
 import { queueString } from "./queue-message.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
@@ -1009,10 +1009,12 @@ export class NativeAgentLaunchActivityReconciler {
           // otherwise; see `readActivityGroup` for the fallback and failure
           // rules. Answers are applied one at a time, in completion order.
           const groupProvider = provider;
+          const evidencePosition = new EvidencePositionAgreement();
           await readActivityGroup({
             provider,
             sessions: group,
             apply: async (session, { state: activity, observation }) => {
+              evidencePosition.note(observation?.changeEvidence);
               if (!runtimeStillCurrent() || !this.observations.accepts(ticket, session.key)) return;
               if (activity === "missing") {
                 // Provider adapters may return `missing` only from an
@@ -1118,8 +1120,12 @@ export class NativeAgentLaunchActivityReconciler {
           this.activityRetryAt.delete(groupKey);
           // Change evidence rides the same per-bridge observation; the pull is
           // single-flight and its failures never affect the activity group.
+          // A bridge that reports its spool position is read only when that
+          // position moved (2033).
           try {
-            this.options.changeTracking?.()?.noteProviderObserved(provider, first.environmentId);
+            this.options
+              .changeTracking?.()
+              ?.noteProviderObserved(provider, first.environmentId, evidencePosition.agreed());
           } catch {
             // Change tracking is best effort here; its own pull logs failures.
           }

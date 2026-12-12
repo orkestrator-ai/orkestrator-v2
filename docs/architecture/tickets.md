@@ -983,7 +983,10 @@ failure toast. Coordinators have no delete tool.
 
 **Sync.** `NodeLinearSync` (`nodes/node-linear-sync.ts`) runs on the command
 node beside Kanban sync, at the same moments: a (re)connect, a leaf's project
-list being read, shortly after a change here, and the minute reconcile. For
+list being read, shortly after a change here, and the minute reconcile (every
+5 min for a leaf whose event stream has stayed continuous when neither side
+uses Linear: no links, revocations or connection there, and no key, links or
+revocations here; see [command-nodes.md](command-nodes.md#tickets-across-nodes)). For
 each connected leaf it reads the leaf's links, disconnects and connection
 (`get_linear_sync_state`), merges them here (for each link the side that
 changed it last wins; a clear is a tombstone), and sends the merged set back

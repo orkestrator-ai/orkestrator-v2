@@ -4,6 +4,7 @@ import {
   NATIVE_QUIET_BACKOFF_QUALIFIED_PLATFORMS,
 } from "@orkestrator/protocol/native-agent-observation";
 import { BUILD_PIPELINE_AGENTS } from "@orkestrator/protocol/build-pipeline";
+import { BRIDGE_OBSERVATION_STREAM_AGENTS } from "../http-bridge/observation-stream.js";
 import {
   MAX_OBSERVATION_RECORDS,
   NATIVE_AGENT_OBSERVATION_CAPABILITIES,
@@ -224,23 +225,26 @@ describe("observation capability matrix", () => {
     );
     for (const [agent, capabilities] of Object.entries(NATIVE_AGENT_OBSERVATION_CAPABILITIES)) {
       expect(capabilities.noTouchActivity).toBe(true);
-      // Idle backoff requires a backend-held push path for external starts.
+      // Idle backoff requires a backend-held push path for external starts:
+      // pushed turn events, or a bridge's observe stream.
       if (capabilities.idleBackoffWakeup !== null) {
-        expect(capabilities.backendTurnEvents).toBe(true);
+        expect(capabilities.backendTurnEvents || BRIDGE_OBSERVATION_STREAM_AGENTS.has(agent)).toBe(
+          true,
+        );
       }
       expect(capabilities.quietClientBackoff).toBe(
         (NATIVE_QUIET_BACKOFF_QUALIFIED_PLATFORMS as readonly string[]).includes(agent),
       );
     }
     // A backend-held event stream qualifies idle backoff: OpenCode's SDK
-    // stream, and the Claude and Codex bridges' observation streams. Cursor,
-    // Pi and Grok bridges publish none.
+    // stream, and every managed bridge's observation stream (Cursor, Pi, Grok
+    // and Antigravity since 2034).
     expect(
       Object.entries(NATIVE_AGENT_OBSERVATION_CAPABILITIES)
         .filter(([, capabilities]) => capabilities.idleBackoffWakeup !== null)
         .map(([agent]) => agent)
         .sort(),
-    ).toEqual(["claude", "codex", "opencode"]);
+    ).toEqual(["antigravity", "claude", "codex", "cursor", "grok", "opencode", "pi"]);
     // Providers whose idle views change without a transition qualify only
     // through content announcements, gated per session.
     expect(NATIVE_AGENT_OBSERVATION_CAPABILITIES.claude.quietClientBackoff).toBe(true);

@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import {
   appVersionSkew,
   BUNDLED_APP_VERSION,
+  BUNDLED_VERSION_META,
+  bundledVersion,
   compareAppVersions,
   normalizeBackendVersion,
 } from "./app-version";
@@ -11,6 +13,26 @@ describe("app version", () => {
   test("reads the web package version", () => {
     expect(BUNDLED_APP_VERSION).toBe(webPackage.version);
     expect(BUNDLED_APP_VERSION).toMatch(/^[A-Za-z0-9._+-]{1,64}$/);
+  });
+
+  test("a production build reads its version from index.html, never from a chunk", () => {
+    const html = (content?: string) => {
+      const doc = document.implementation.createHTMLDocument("");
+      if (content !== undefined) {
+        const meta = doc.createElement("meta");
+        meta.name = BUNDLED_VERSION_META;
+        meta.content = content;
+        doc.head.append(meta);
+      }
+      return doc;
+    };
+    expect(bundledVersion(html(" 9.8.7-beta "), "")).toBe("9.8.7-beta");
+    // A production build's fallback is empty: no tag is no version.
+    expect(bundledVersion(html(), "")).toBe("");
+    // Dev servers and tests fall back to package.json.
+    expect(bundledVersion(html())).toBe(webPackage.version);
+    expect(bundledVersion(undefined)).toBe(webPackage.version);
+    expect(bundledVersion(html("9.8.7"))).toBe("9.8.7");
   });
 
   test("keeps a real backend version", () => {

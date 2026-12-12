@@ -156,6 +156,7 @@ export function registerAgentAccountCommands(
                       agent: "antigravity",
                       baseUrl: `http://127.0.0.1:${bridge.port}`,
                       authToken: bridge.authToken,
+                      placement: "host",
                       requestTimeoutMs: 2_000,
                     },
                     fetch,

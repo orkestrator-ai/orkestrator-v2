@@ -18,6 +18,7 @@ import {
   temporaryDirectory,
   waitFor,
   waitForExit,
+  activityBody,
 } from "./acp-test-harness.js";
 import { formatAcpRpcError } from "./acp-errors.js";
 import {
@@ -1215,7 +1216,7 @@ describe("ACP bridge", () => {
     expect(parked.approvals[0]?.title).toBe("orkestrator__create_ticket");
     const activity = () =>
       nativeFetch(`${base}/session/${created.id}/activity`, { headers }).then((response) =>
-        response.json(),
+        activityBody(response),
       ) as Promise<{ activity: string }>;
     expect(await activity()).toEqual({ activity: "waiting" });
 
@@ -1444,7 +1445,7 @@ describe("ACP bridge", () => {
     expect(status.status).toBe("error");
     // The backend's turn-end bell reads the failure from the no-touch route.
     const activity = await nativeFetch(`${base}/session/${created.id}/activity`, { headers }).then(
-      (response) => response.json(),
+      (response) => activityBody(response),
     );
     expect(activity).toEqual({ activity: "idle", turnFailed: true });
   });

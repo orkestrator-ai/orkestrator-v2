@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:051fba0f0f01e9e87274e678c76c73fa59dbba59fa39a47df21dd6d444cbd511",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "includePrMonitorHealth": {},
+        "knownDigest": {},
+        "knownManifestGeneration": {},
+        "knownResourceRevision": {},
+        "omitSettledInitialPrompt": {
+          "type": "boolean"
+        },
+        "projectId": {
+          "type": "string"
+        }
+      },
+      "required": ["projectId"],
+      "type": "object"
+    }
+  }
+}

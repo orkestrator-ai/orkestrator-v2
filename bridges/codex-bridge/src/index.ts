@@ -42,7 +42,10 @@ import {
 import { streamSSE } from "hono/streaming";
 import { registerMcpReloadRoute } from "./mcp-reload-route.js";
 import { registerSessionCloseRoute } from "./session-close-route.js";
-import { registerSessionActivityBatchRoute } from "./session-activity-batch-route.js";
+import {
+  registerSessionActivityBatchRoute,
+  sessionActivityAnswer,
+} from "./session-activity-batch-route.js";
 import {
   registerCodexChangeEvidenceRoutes,
   registerCodexTranscriptRoutes,
@@ -658,6 +661,7 @@ async function startSelectedEngine(
  * (SSE fan-out, raw logging, model cache, shutdown, rollout reads).
  */
 export const __testing = {
+  changeEvidenceSpoolForTesting: () => codexChangeEvidence.spool,
   applyRuntimeEnvironmentOutput,
   BRIDGE_MODEL_CACHE_VERSION,
   createOpenSseWriterForTesting: createOpenSseWriter,
@@ -1086,6 +1090,7 @@ app.get("/session/:id/messages", async (c) => {
 // `GET /session/:id/transcript` and its detail and page reads.
 registerCodexTranscriptRoutes(app, appServerRuntime);
 registerCodexChangeEvidenceRoutes(app, codexChangeEvidence.spool);
+const codexEvidenceSpool = () => codexChangeEvidence.spool;
 
 app.get("/session/:id/status", (c) => {
   const sessionId = c.req.param("id");
@@ -1132,10 +1137,10 @@ app.get("/session/:id/human-prompts", (c) => {
 });
 
 app.get("/session/:id/activity", (c) => {
-  return c.json(appServerRuntime.getActivitySnapshot(c.req.param("id")));
+  return c.json(sessionActivityAnswer(appServerRuntime, c.req.param("id"), codexEvidenceSpool));
 });
 // The batched form of the route above, answered from the same no-touch read.
-registerSessionActivityBatchRoute(app, appServerRuntime);
+registerSessionActivityBatchRoute(app, appServerRuntime, codexEvidenceSpool);
 
 /**
  * Did this bridge ever take this request id?

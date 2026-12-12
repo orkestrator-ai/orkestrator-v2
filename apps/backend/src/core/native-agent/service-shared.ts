@@ -1,3 +1,4 @@
+import type { ChangeEvidencePosition } from "@orkestrator/protocol/session-activity-batch";
 import type { CapabilitySessionPlugin } from "@orkestrator/protocol/capability-resources";
 import type { CheckedContainerBridge } from "../container-bridge-connection-memo.js";
 import type { NativeAgentSuborkBatchView } from "@orkestrator/protocol/suborks";
@@ -737,8 +738,17 @@ export interface NativeAgentChangeTrackingHooks {
     requestId: string,
     outcome: "accepted" | "rejected" | "uncertain",
   ): void;
-  /** One bridge connection was just observed; pull its change evidence. */
-  noteProviderObserved(provider: NativeAgentRuntimeProvider, environmentId: string): void;
+  /**
+   * One bridge connection was just observed; pull its change evidence. With
+   * the spool position the activity answers agreed on, the pull is skipped
+   * while the backend already holds that position; without one it always
+   * pulls (older bridges).
+   */
+  noteProviderObserved(
+    provider: NativeAgentRuntimeProvider,
+    environmentId: string,
+    position?: ChangeEvidencePosition,
+  ): void;
   /** A conversation was forked; its child inherits history by reference. */
   noteFork(input: {
     environmentId: string;

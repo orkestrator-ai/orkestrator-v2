@@ -266,6 +266,7 @@ describe("cancel during cold attach", () => {
       // Still owned work: the backend's stop ladder must not read this as a
       // completed stop while the claim can still reach Pi.
       expect(await (await call(`/session/${state.id}/activity`)).json()).toEqual({
+        changeEvidence: expect.any(Object),
         activity: "working",
       });
       expect(await (await call(`/session/${state.id}/status`)).json()).toMatchObject({
@@ -277,6 +278,7 @@ describe("cancel during cold attach", () => {
       expect(response.status).toBe(202);
       expect(await response.json()).toEqual({ accepted: true, cancelled: true });
       expect(await (await call(`/session/${state.id}/activity`)).json()).toEqual({
+        changeEvidence: expect.any(Object),
         activity: "idle",
       });
 
@@ -859,6 +861,7 @@ describe("a provider abort that hangs", () => {
         status: "running",
       });
       expect(await (await call(`/session/${state.id}/activity`)).json()).toEqual({
+        changeEvidence: expect.any(Object),
         activity: "working",
       });
 
@@ -1182,6 +1185,7 @@ describe("every status projection while a claim is held", () => {
         });
       }
       expect(await (await call(`/session/${state.id}/activity`)).json()).toEqual({
+        changeEvidence: expect.any(Object),
         activity: "working",
       });
 

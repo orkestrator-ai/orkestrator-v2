@@ -208,6 +208,36 @@ test("summary reads bound icons before serialization without changing ordinary r
   ).rejects.toThrow("summaryIcons");
 });
 
+test("a summary read naming held icon hashes sends those icons by name alone (network-bytes 2003)", async () => {
+  const { summaryIconHash } = await import("../nodes/project-summary-icons.js");
+  const first = `data:image/png;base64,${"A".repeat(1024)}`;
+  const second = `data:image/png;base64,${"B".repeat(1024)}`;
+  const stored = [
+    { ...projects[0]!, id: "p0", order: 0, icon: first },
+    { ...projects[0]!, id: "p1", order: 1, icon: second },
+    { ...projects[0]!, id: "p2", order: 2 },
+  ];
+  const handler = createCommandRegistry().get("get_projects")!;
+  const context = {
+    storage: { loadProjects: async () => stored, loadConfig: async () => ({ repositories: {} }) },
+  } as unknown as CommandContext;
+  const named = (await handler(
+    { summaryIcons: true, knownIconHashes: [summaryIconHash(first), "not-a-hash"] },
+    context,
+  )) as Array<Project & { iconHash?: string }>;
+  expect(named[0]).not.toHaveProperty("icon");
+  expect(named[0]!.iconHash).toBe(summaryIconHash(first));
+  expect(named[1]!.icon).toBe(second);
+  expect(named[1]!.iconHash).toBe(summaryIconHash(second));
+  expect(named[2]).not.toHaveProperty("iconHash");
+  // A command node that predates hashes asks without them and gets every icon, unnamed.
+  const legacy = (await handler({ summaryIcons: true }, context)) as Array<
+    Project & { iconHash?: string }
+  >;
+  expect(legacy.map((project) => project.icon)).toEqual([first, second, undefined]);
+  expect(legacy.some((project) => "iconHash" in project)).toBe(false);
+});
+
 describe("host catalogue reads refresh a stale Codex list", () => {
   function registryWith(codexUpdatedAt: string) {
     const cache: Record<string, unknown> = {

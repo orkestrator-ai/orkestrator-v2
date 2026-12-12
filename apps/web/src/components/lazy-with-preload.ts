@@ -8,6 +8,8 @@ export type PreloadableLazy<T extends AnyComponent> = LazyExoticComponent<T> & {
   /** Fetches the component's code; resolves once a first render would not suspend. */
   preload: () => Promise<T>;
   isLoading: () => boolean;
+  /** Whether the component's code has arrived. */
+  isLoaded: () => boolean;
 };
 
 /**
@@ -54,5 +56,9 @@ export function lazyWithPreload<T extends AnyComponent>(
     }
     return preload().then((ready) => ({ default: ready }));
   });
-  return Object.assign(component, { preload, isLoading: () => pending !== undefined });
+  return Object.assign(component, {
+    preload,
+    isLoading: () => pending !== undefined,
+    isLoaded: () => loaded !== undefined,
+  });
 }

@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useReducer } from "react";
 import { useCoordinatedRead } from "@/hooks/useCoordinatedRead";
 import type { EnvironmentProcessUsageSnapshot, SystemUsageSnapshot } from "@/lib/backend";
-import { backendClientOver, NO_ARGS } from "@/lib/node-scope/domains/invoke-over";
+import { NO_ARGS } from "@/lib/node-scope/domains/invoke-over";
 import { asSystemModel, systemApi } from "@/lib/node-scope/domains/system";
 import { scopeBackendClient } from "@/lib/backend/client";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { isAppCommandScope } from "@/lib/node-scope-slots";
-import { portalStore } from "@/lib/portal/portal-store";
 import {
   getReadCoordinator,
   readCoordinatorFor,
@@ -270,8 +269,9 @@ export function useSystemUsage({
  * title-bar meters and popovers join (`useSystemUsage({ scope })`). Pass a
  * scope only while it is live: a hidden scope's reads pause, so its figure
  * would go stale. Every other machine has a read of its own through the
- * command node, so a slow or unreachable machine holds up nothing but its own
- * figure.
+ * command node. Reads that start together share one `get_nodes_system_usage`
+ * request (network-bytes 2016), which bounds each machine on its own, so a
+ * slow or unreachable machine holds up nothing but its own figure for long.
  */
 export function useMachineSystemUsage({
   nodeId,
@@ -306,27 +306,17 @@ export function useMachineSystemUsage({
             asSystemModel<SystemUsageSnapshot>(
               systemApi(scopeBackendClient(onScope)).get_system_usage(NO_ARGS),
             )
-        : () =>
-            asSystemModel<SystemUsageSnapshot>(
-              systemApi(routedClient(nodeId)).get_system_usage(NO_ARGS),
-            ),
+        : // Batched with the other machines read at the same moment (network-bytes 2016).
+          async () => {
+            const { readNodeSystemUsage } = await import("@/lib/federation/node-system-usage");
+            return asSystemModel<SystemUsageSnapshot>(
+              readNodeSystemUsage(nodeId, getReadCoordinator().clock),
+            );
+          },
     isSample: isSystemUsageSnapshot,
     ...(onScope ? { scope: onScope } : {}),
     ...(staleAfterMs === undefined ? {} : { staleAfterMs }),
   });
-}
-
-/**
- * `nodeId` through the command node (`invoke_on_node`), as the `system`
- * domain's client: today's call, `invokeOnNode(nodeId, command)` for a read
- * without arguments.
- */
-function routedClient(nodeId: BackendId) {
-  return backendClientOver(<T>(command: string, args?: Record<string, unknown>) =>
-    args === undefined
-      ? portalStore.invokeOnNode<T>(nodeId, command)
-      : portalStore.invokeOnNode<T>(nodeId, command, args),
-  );
 }
 
 /**

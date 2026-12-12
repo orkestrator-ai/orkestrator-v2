@@ -4,6 +4,7 @@ import {
   ENVIRONMENT_DELETION_STEPS,
   environmentDeletionStepLabel,
   MAX_SUMMARY_MAIL_COUNT,
+  NODE_SUMMARY_ENVIRONMENT_READ_ARGS,
   NODE_UNREAD_REASONS,
   repositoryHint,
   toNodeProjectSummary,
@@ -390,4 +391,25 @@ test("an unread reason travels only as a known word, and only while something is
   ]) {
     expect(Object.keys(summary(raw))).not.toContain("unreadReason");
   }
+});
+
+test("summary reads ask the node to leave settled opening prompts out (network-bytes 1002)", () => {
+  expect(NODE_SUMMARY_ENVIRONMENT_READ_ARGS).toMatchObject({
+    includePrMonitorHealth: true,
+    omitSettledInitialPrompt: true,
+  });
+});
+
+test("an environment summary is the same with or without the opening prompt", () => {
+  const nodeId = "bk_test" as BackendId;
+  const row = { id: "e1", projectId: "p1", name: "feature", status: "running" };
+  const withPrompt = toNodeEnvironmentSummary(nodeId, {
+    ...row,
+    initialPrompt: "Build the whole thing. ".repeat(200),
+  });
+  const withMarker = toNodeEnvironmentSummary(nodeId, { ...row, hasInitialPrompt: true });
+  const bare = toNodeEnvironmentSummary(nodeId, row);
+  expect(withPrompt).toEqual(bare);
+  expect(withMarker).toEqual(bare);
+  expect(JSON.stringify(withPrompt)).not.toContain("Build the whole thing");
 });

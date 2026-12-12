@@ -5,7 +5,11 @@ import type {
   ProviderActivityObservation,
 } from "../agent-provider-contract.js";
 import { ProviderUnavailableError } from "../agent-provider-contract.js";
-import { type ActivityGroupRead, readActivityGroup } from "./activity-reads.js";
+import {
+  type ActivityGroupRead,
+  EvidencePositionAgreement,
+  readActivityGroup,
+} from "./activity-reads.js";
 import { deferred } from "../recurring/test-support.js";
 
 interface Session {
@@ -343,5 +347,32 @@ describe("readActivityGroup with a group-wide snapshot", () => {
     );
     expect(calls).toEqual([["s-0", "s-1", "s-2"]]);
     expect(order).toEqual(["s-0"]);
+  });
+});
+
+describe("EvidencePositionAgreement (2033)", () => {
+  const position = { epoch: "e-1", cursor: 4 };
+
+  test("a group whose answers agree reports that position", () => {
+    const agreement = new EvidencePositionAgreement();
+    agreement.note(position);
+    agreement.note({ ...position });
+    expect(agreement.agreed()).toEqual(position);
+  });
+
+  test("no answers, a missing position or a disagreement reports none, so the service pulls", () => {
+    expect(new EvidencePositionAgreement().agreed()).toBeUndefined();
+    for (const other of [
+      undefined,
+      { epoch: "e-2", cursor: 4 },
+      { epoch: "e-1", cursor: 5 },
+      { ...position, gap: true as const },
+    ]) {
+      const agreement = new EvidencePositionAgreement();
+      agreement.note(position);
+      agreement.note(other);
+      agreement.note(position);
+      expect(agreement.agreed()).toBeUndefined();
+    }
   });
 });

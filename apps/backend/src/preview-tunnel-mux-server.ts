@@ -14,7 +14,10 @@ import {
   PREVIEW_TUNNEL_MUX_DEFLATED,
   type PreviewTunnelMuxServerFrame,
 } from "@orkestrator/protocol/preview-tunnel-mux";
-import { PreviewTunnelDeflateGate } from "@orkestrator/protocol/node/preview-tunnel-deflate";
+import {
+  PREVIEW_TUNNEL_DEFLATE_MIN_BYTES,
+  PreviewTunnelDeflateGate,
+} from "@orkestrator/protocol/node/preview-tunnel-deflate";
 import {
   previewError,
   previewErrorFromUnknown,
@@ -167,8 +170,18 @@ export function acceptPreviewTunnelMux(
   ws.on("ping", markAlive);
   ws.on("close", cleanup);
 
+  /*
+   * A deflating stream waits for enough credit to send a frame deflate will
+   * code. Spending a last sliver of credit (32 bytes when a read straddles the
+   * window) cut a frame below the deflate threshold, so it went raw. Waiting
+   * cannot stall: below the threshold more than `window - 512` bytes are
+   * uncredited, well past the client's credit batch (a quarter window).
+   */
+  const hasCredit = (stream: MuxStream) =>
+    stream.sendCredit >= (stream.deflate ? PREVIEW_TUNNEL_DEFLATE_MIN_BYTES : 1);
+
   const canSend = (stream: MuxStream) =>
-    stream.sendCredit > 0 &&
+    hasCredit(stream) &&
     ws.bufferedBytes < limits.tunnelQueueMaxBytesPerDirection &&
     context.aggregateQueuedBytes() < limits.tunnelQueueMaxBytesAggregate;
 
@@ -180,7 +193,7 @@ export function acceptPreviewTunnelMux(
       if (canSend(stream)) {
         stream.blocked = false;
         stream.upstream?.resume();
-      } else if (stream.sendCredit > 0) waiting = true;
+      } else if (hasCredit(stream)) waiting = true;
     }
     // A stream out of credit waits for its CREDIT frame. One that has credit
     // and is held only by the shared ceiling while this socket is flushed
@@ -212,11 +225,14 @@ export function acceptPreviewTunnelMux(
         unblock();
         return;
       }
-      const size = Math.min(
-        PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES,
-        stream.sendCredit,
-        chunk.length - offset,
-      );
+      const rest = chunk.length - offset;
+      let size = Math.min(PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES, stream.sendCredit, rest);
+      // Cut a deflating stream's frame so the rest of this read is still long
+      // enough to deflate, rather than leaving a sliver that goes raw.
+      if (stream.deflate && rest - size > 0 && rest - size < PREVIEW_TUNNEL_DEFLATE_MIN_BYTES) {
+        size = Math.max(PREVIEW_TUNNEL_DEFLATE_MIN_BYTES, rest - PREVIEW_TUNNEL_DEFLATE_MIN_BYTES);
+        size = Math.min(size, stream.sendCredit);
+      }
       const payload = chunk.subarray(offset, offset + size);
       const coded = stream.deflate?.code(payload) ?? null;
       if (coded) {

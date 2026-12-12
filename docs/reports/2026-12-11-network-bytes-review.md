@@ -377,6 +377,10 @@ outlines are the same in both weights.
 an icon glyph is first drawn; put `local("FiraCode Nerd Font")` first. **Not
 verified:** xterm's cell measurement when an icon face arrives late.
 
+**Status 2026-12-12: done** in [2020](../../plans/network-bytes/2020-split-terminal-font-text-and-icons.md):
+text faces of 91,216 and 95,956 B load at idle, the 980,988 B icon file on
+first use; xterm's grid is unchanged when it arrives.
+
 ### A-3 to A-8
 
 | ID | Finding | Where | Size | Change | Evidence |
@@ -387,6 +391,21 @@ verified:** xterm's cell measurement when an icon face arrives late.
 | A-6 | Lazy closures are over a hundred requests each; 231 of 323 chunks are under 10 KB, many of them single icons | Build output | 100 to 250 KB of header overhead on HTTP/1.1 after startup (estimate) | Merge micro-chunks into their importers | [reported] |
 | A-7 | The highlight worker bundles all 18 grammars because no worker format is set | `apps/web/src/lib/chat/highlighter/highlight.worker.ts:22-39`; `apps/web/vite.config.ts` | 265,017 B brotli against 195,069 B without them (computed) | `worker: { format: "es" }`; check the content security policy | [reported] |
 | A-8 | `orkestrator session transcript --follow` resends the whole 100-message window on every changed poll | `packages/cli/src/client/commands/session.ts:1235-1245` | 658 KB in 18 reads for about 75 KiB of new content ([public-cli.md](../architecture/public-cli.md)) | An after-cursor read, as `attention --follow` has. Done in [2024](../../plans/network-bytes/2024-cli-transcript-follow-after-cursor.md): the same minute now moves 107 KB both ways for 84 KB of new messages (measured) | [reported]; polling within budget is a recorded decision |
+
+**Status 2026-12-12.** A-3 is done in
+[2021](../../plans/network-bytes/2021-settings-page-split-by-section.md): the
+idle Settings preload was 177,662 B brotli after 2021, from 498,633 B. It
+measured 216,639 B across 10 requests after 2022 and 217,213 B across 11
+requests after 3006.
+A-6 is done in [2022](../../plans/network-bytes/2022-merge-micro-chunks.md):
+48 of 141 chunks are under 10 KB, from 232 of 318, and the project screen
+loads in 44 requests, from 124.
+A-7 is done in [2023](../../plans/network-bytes/2023-highlight-worker-es-format.md):
+the worker entry is 32,477 B brotli and fetches the engine and each grammar
+on demand (190,389 B for entry and engine, from 265,017 B).
+A-4 waits on the user in [3012](../../plans/network-bytes/3012-monaco-typescript-worker-on-demand.md):
+the worker is 1,042,085 B brotli and gives completions, hover, the outline,
+rename and formatting; the recommendation is to keep it.
 
 **A-9.** The hosted landing page (`apps/web-public`) shows a 512 px logo at
 88 px and imports the renderer's whole stylesheet; it was not built, so no
@@ -431,6 +450,11 @@ in a chunk with no first-party code, and give the lazy libraries (xterm,
 Tiptap, xyflow) groups that import only vendor chunks. It adds one startup
 request, which trades against the round-trip goal in
 `apps/web/vite-plugin-startup-chunks.ts`.
+
+**Status 2026-12-12: done** in [3006](../../plans/network-bytes/3006-stable-chunk-names-across-releases.md):
+the version moved into `index.html`, so a version-only release renames no
+chunk (133 chunks, 2,810,210 B brotli before). A first-party startup change
+renames no third-party chunk. Startup is seven script chunks.
 
 ### R-3 to R-6
 

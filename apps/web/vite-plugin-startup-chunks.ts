@@ -20,11 +20,21 @@ import { RENDERER_ENTRY_MODULE } from "./vite-plugin-renderer-preload";
  *
  * The groups, highest priority first:
  *
- * - `startup-shared`: modules in both closures (the boot entry imports this
- *   chunk, so it holds nothing only the renderer needs: App's modules and
- *   stores still evaluate after the connection is ready);
+ * - `startup-shared-vendor`: modules in both closures that are third-party
+ *   (under `node_modules`) or tool-generated (a `\0` id, such as Vite's
+ *   preload helper);
+ * - `startup-shared`: the other modules in both closures (the boot entry
+ *   imports these two chunks, so they hold nothing only the renderer needs:
+ *   App's modules and stores still evaluate after the connection is ready);
  * - `startup-vendor`: renderer-only modules under `node_modules`;
  * - `startup-app`: the other renderer-only modules.
+ *
+ * The shared modules are split by origin so that no third-party chunk
+ * imports a first-party one (network-bytes ticket 3006). Rolldown writes the
+ * hashed names a chunk imports into its own hash, so a vendor chunk that
+ * imported `startup-shared` (whose preload map names `startup-app`) was
+ * renamed by every first-party change, and with it Monaco and every other
+ * library chunk that imports it.
  *
  * Entry modules stay out of the groups, including the module scripts an
  * HTML entry loads (`main.tsx`), so the document keeps starting from its own
@@ -38,16 +48,23 @@ import { RENDERER_ENTRY_MODULE } from "./vite-plugin-renderer-preload";
  * startup, since the default split is over the chunk and byte limits.
  */
 
-export const STARTUP_GROUPS = ["startup-shared", "startup-vendor", "startup-app"] as const;
+export const STARTUP_GROUPS = [
+  "startup-shared-vendor",
+  "startup-shared",
+  "startup-vendor",
+  "startup-app",
+] as const;
 export type StartupGroup = (typeof STARTUP_GROUPS)[number];
 
 /**
  * The most chunks the startup closure may ship as: the HTML entry, the
- * renderer entry, the three groups and Rolldown's runtime helper (which
+ * renderer entry, the four groups and Rolldown's runtime helper (which
  * Rolldown 1.2 always emits as a chunk of its own; no group can capture it).
- * A new chunk here is a new round trip on every cold load.
+ * A new chunk here is a new round trip on every cold load. It was six until
+ * `startup-shared-vendor` (network-bytes ticket 3006) traded one round trip
+ * for vendor chunk names that survive a release.
  */
-export const STARTUP_CHUNK_LIMIT = 6;
+export const STARTUP_CHUNK_LIMIT = 7;
 
 /**
  * The most JavaScript the startup closure may ship, in bytes before
@@ -131,8 +148,11 @@ export function startupClosures(
 /** The startup group a module belongs to, or null when it keeps default chunking. */
 export function startupGroupOf(id: string, closures: StartupClosures): StartupGroup | null {
   if (closures.entries.has(id) || !closures.renderer.has(id)) return null;
-  if (closures.boot.has(id)) return "startup-shared";
-  return normalize(id).includes("/node_modules/") ? "startup-vendor" : "startup-app";
+  const thirdParty = normalize(id).includes("/node_modules/");
+  if (closures.boot.has(id)) {
+    return thirdParty || id.startsWith("\0") ? "startup-shared-vendor" : "startup-shared";
+  }
+  return thirdParty ? "startup-vendor" : "startup-app";
 }
 
 /** The parts of a Rolldown output chunk the guard reads. */
@@ -302,8 +322,35 @@ export function startupChunkGroupsEnabled(env: Record<string, string | undefined
 
 const DEFAULT_SPLIT_PLUGIN = "orkestrator-startup-default-split";
 
-async function defaultSplit(config: ResolvedConfig): Promise<StartupBundleReport["retained"]> {
+/** A chunk of the default-split reference build, as other build plugins read it. */
+export interface ReferenceChunk {
+  fileName: string;
+  isEntry: boolean;
+  isDynamicEntry: boolean;
+  facadeModuleId: string | null;
+  imports: readonly string[];
+  moduleIds: readonly string[];
+  /** Bytes of the rendered (minified) code. */
+  size: number;
+  /** Rendered bytes of each module, before minification. */
+  moduleSizes: Readonly<Record<string, number>>;
+}
+
+/** The default-split reference: what a launch retains, and every chunk it made. */
+export interface StartupReference {
+  retained: StartupBundleReport["retained"];
+  chunks: readonly ReferenceChunk[];
+}
+
+/** What `startupChunksPlugin` shares with other build plugins through its `api`. */
+export interface StartupChunksApi {
+  /** The default-split reference of the current build, once `buildStart` has made it. */
+  reference(): StartupReference | undefined;
+}
+
+async function defaultSplit(config: ResolvedConfig): Promise<StartupReference> {
   let retained: StartupBundleReport["retained"] | undefined;
+  let chunks: ReferenceChunk[] = [];
   const capture: Plugin = {
     name: DEFAULT_SPLIT_PLUGIN,
     outputOptions: {
@@ -324,6 +371,24 @@ async function defaultSplit(config: ResolvedConfig): Promise<StartupBundleReport
         });
         if (report.violations.length > 0) this.error(report.violations.join("\n"));
         retained = report.retained;
+        chunks = Object.values(bundle).flatMap((item) =>
+          item.type === "chunk"
+            ? [
+                {
+                  fileName: item.fileName,
+                  isEntry: item.isEntry,
+                  isDynamicEntry: item.isDynamicEntry,
+                  facadeModuleId: item.facadeModuleId,
+                  imports: item.imports,
+                  moduleIds: item.moduleIds,
+                  size: Buffer.byteLength(item.code),
+                  moduleSizes: Object.fromEntries(
+                    Object.entries(item.modules).map(([id, info]) => [id, info.renderedLength]),
+                  ),
+                },
+              ]
+            : [],
+        );
       },
     },
   };
@@ -339,17 +404,19 @@ async function defaultSplit(config: ResolvedConfig): Promise<StartupBundleReport
     build: { ...config.inlineConfig.build, watch: null, write: false },
   });
   if (!retained) throw new Error("The default-split build produced no startup report");
-  return retained;
+  return { retained, chunks };
 }
 
-export function startupChunksPlugin(options: { enabled?: boolean } = {}): Plugin {
+export function startupChunksPlugin(options: { enabled?: boolean } = {}): Plugin<StartupChunksApi> {
   const enabled = options.enabled ?? startupChunkGroupsEnabled();
   let closures: StartupClosures | undefined;
+  let referenceSplit: StartupReference | undefined;
   let reference: StartupBundleReport["retained"] | undefined;
   let eligible: StartupClosures | undefined;
   let config: ResolvedConfig;
   return {
     name: "orkestrator-startup-chunks",
+    api: { reference: () => referenceSplit },
     apply(config, { command }) {
       return (
         command === "build" &&
@@ -383,7 +450,8 @@ export function startupChunksPlugin(options: { enabled?: boolean } = {}): Plugin
     async buildStart() {
       closures = undefined;
       eligible = undefined;
-      reference = enabled ? await defaultSplit(config) : undefined;
+      referenceSplit = enabled ? await defaultSplit(config) : undefined;
+      reference = referenceSplit?.retained;
     },
     buildEnd(error) {
       if (error) return;

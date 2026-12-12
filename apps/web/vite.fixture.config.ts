@@ -67,6 +67,9 @@ export default defineConfig(async () => ({
   },
   clearScreen: false,
   logLevel: "warn" as const,
+  // As in the renderer build (network-bytes ticket 2023): an ES worker keeps
+  // its `import()` calls, so grammars load on demand here too.
+  worker: { format: "es" as const },
   build: {
     outDir: process.env[FIXTURE_OUT_DIR_ENV],
     minify: false,

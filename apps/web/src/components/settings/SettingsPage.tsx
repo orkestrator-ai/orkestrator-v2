@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useFederationScope } from "@/components/federation/FederationProvider";
 import { MachineDot } from "@/components/federation/MachineDot";
 import { useCommandNode } from "@/components/federation/useCommandNode";
-import { useConfigStore } from "@/stores";
+import { useConfigStore } from "@/stores/configStore";
 import * as backend from "@/lib/backend";
 import { cn } from "@/lib/utils";
 import {
@@ -35,21 +35,9 @@ import {
   TrendingUp,
 } from "lucide-react";
 import { AgentPlatformIcon, DockerIcon } from "@/components/icons/AgentIcons";
-import { DockerSettings } from "@/components/docker";
 import { GlobalSettings } from "./GlobalSettings";
-import { CapabilitiesSettings } from "./capabilities/CapabilitiesSettings";
-import { DiskUsageSettings } from "./DiskUsageSettings";
-import { UsageSettings } from "./usage/UsageSettings";
-import { McpSettings } from "./McpSettings";
-import { ProviderMcpSettings } from "./mcp-servers/ProviderMcpSettings";
+import { LazySettingsSectionView } from "./lazy-settings-sections";
 import { FullscreenSettingsLayout, type SettingsMenuItem } from "./FullscreenSettingsLayout";
-import { MessagingSettings } from "./MessagingSettings";
-import { MachinesSettings } from "./machines/MachinesSettings";
-import { SoundsSettings } from "./SoundsSettings";
-import { SchedulesSettings } from "./SchedulesSettings";
-import { SelfImprovementSettings } from "./SelfImprovementSettings";
-import { PermissionsSettings } from "./PermissionsSettings";
-import { CredentialsSettings } from "./CredentialsSettings";
 import { SETTINGS_PAGE_DEFAULT_WIDTH_CLASS } from "./SettingsPageLayout";
 import {
   AccountMachineProvider,
@@ -614,40 +602,42 @@ export function SettingsPage({
                       />
                       <SettingsScopeBanner section={activeSection} machine={option} />
                       {
-                        // Capabilities uses its own commands and bypasses the auto-saving settings form.
-                        activeSection === "machines" ? (
-                          <MachinesSettings />
-                        ) : activeSection === "disk-usage" ? (
-                          <DiskUsageSettings />
-                        ) : activeSection === "usage" ? (
-                          <UsageSettings />
-                        ) : activeSection === "capabilities" ? (
-                          <CapabilitiesSettings
+                        // These sections have their own code, loaded on demand
+                        // (network-bytes ticket 2021); Capabilities uses its own
+                        // commands and bypasses the auto-saving settings form.
+                        activeSection === "capabilities" ? (
+                          <LazySettingsSectionView
                             key={`${sectionRequest ?? 0}-${defaultSection === "skills" ? "installed" : "library"}`}
-                            initialTab={defaultSection === "skills" ? "installed" : "library"}
+                            section="capabilities"
+                            label={globalSettingsLabel("capabilities")}
+                            props={{
+                              initialTab: defaultSection === "skills" ? "installed" : "library",
+                            }}
                           />
-                        ) : activeSection === "mcp" ? (
-                          <McpSettings />
-                        ) : activeSection === "mcp-servers" ? (
-                          <ProviderMcpSettings />
-                        ) : activeSection === "messaging" ? (
-                          <MessagingSettings />
-                        ) : activeSection === "schedules" && schedulingEnabled ? (
-                          <SchedulesSettings />
-                        ) : activeSection === "self-improvement" && selfImprovementEnabled ? (
-                          <SelfImprovementSettings />
-                        ) : activeSection === "permissions" ? (
-                          <PermissionsSettings />
-                        ) : activeSection === "credentials" ? (
-                          <CredentialsSettings />
-                        ) : activeSection === "docker" ? (
-                          <DockerSettings />
+                        ) : activeSection === "machines" ||
+                          activeSection === "disk-usage" ||
+                          activeSection === "usage" ||
+                          activeSection === "mcp" ||
+                          activeSection === "mcp-servers" ||
+                          activeSection === "messaging" ||
+                          (activeSection === "schedules" && schedulingEnabled) ||
+                          (activeSection === "self-improvement" && selfImprovementEnabled) ||
+                          activeSection === "permissions" ||
+                          activeSection === "credentials" ||
+                          activeSection === "docker" ? (
+                          <LazySettingsSectionView
+                            section={activeSection}
+                            label={globalSettingsLabel(activeSection)}
+                          />
                         ) : isLoading && !initialLoadDone ? (
                           <div className="flex items-center justify-center py-12">
                             <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
                           </div>
                         ) : activeSection === "sounds" ? (
-                          <SoundsSettings />
+                          <LazySettingsSectionView
+                            section="sounds"
+                            label={globalSettingsLabel("sounds")}
+                          />
                         ) : (
                           <GlobalSettings activeSection={activeSection} />
                         )

@@ -160,3 +160,70 @@ test("a persisted sound switch appears with its source in Modified after reload"
   await expect(row).toContainText("Off · Set on");
   await expect(modified.getByRole("button", { name: /^Agent stopped sound/ })).toHaveCount(0);
 });
+
+test("a result in a section whose code is still loading waits behind its skeleton, then opens", async ({
+  page,
+}, testInfo) => {
+  // Network-bytes ticket 2021: the Sounds section is a chunk of its own, so
+  // hold it to see the skeleton the search waits behind.
+  const chunk = /\/SoundsSettings(?:-[\w-]+\.js|\.tsx)(?:\?|$)/;
+  const release = Promise.withResolvers<void>();
+  await page.route(chunk, async (route) => {
+    await release.promise;
+    await route.fallback();
+  });
+  try {
+    await page.goto("/settings-search");
+    const search = visibleSearch(page);
+    await expect(search).toHaveCount(1);
+    await search.fill("agent stopped sound");
+    const results = page.getByRole("region", { name: "Settings search results" });
+    await results.getByRole("button", { name: /^Agent stopped sound/ }).click();
+    const skeleton = page.getByRole("status", { name: "Loading Sounds" });
+    await expect(skeleton).toBeVisible();
+    // Longer than the field navigator's two-second budget for a rendered section.
+    await page.waitForTimeout(2_500);
+    await expect(skeleton).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("settings-section-loading.png") });
+    release.resolve();
+    await expect(skeleton).toHaveCount(0);
+    await expect(page.getByRole("switch", { name: "Agent stopped sound" })).toBeFocused();
+    await page.screenshot({ path: testInfo.outputPath("settings-section-loaded.png") });
+  } finally {
+    release.resolve();
+  }
+});
+
+test("a section chunk failure leaves Settings search usable and offers reload", async ({
+  page,
+}, testInfo) => {
+  const chunk = /\/SoundsSettings(?:-[\w-]+\.js|\.tsx)(?:\?|$)/;
+  await page.route(chunk, (route) => route.abort("connectionfailed"));
+  await page.goto("/settings-search");
+
+  const search = visibleSearch(page);
+  const results = page.getByRole("region", { name: "Settings search results" });
+  await search.fill("agent stopped sound");
+  await results.getByRole("button", { name: /^Agent stopped sound/ }).click();
+  const error = page.getByRole("alert").filter({ hasText: "This part of the app failed to load" });
+  await expect(error).toBeVisible();
+  await expect(error.getByRole("button", { name: "Reload application" })).toBeVisible();
+  await shot(page, "settings-section-load-error", testInfo.project.name);
+
+  await search.fill("scrollback");
+  await results.getByRole("button", { name: /^Scrollback buffer/ }).click();
+  await expect(
+    page.locator('[data-setting-anchor="terminal.scrollback"]').getByRole("slider"),
+  ).toBeFocused();
+  await expect(error).toHaveCount(0);
+
+  await page.unroute(chunk);
+  await search.fill("agent stopped sound");
+  await results.getByRole("button", { name: /^Agent stopped sound/ }).click();
+  const reloaded = page.waitForEvent("framenavigated", (frame) => frame === page.mainFrame());
+  await error.getByRole("button", { name: "Reload application" }).click();
+  await reloaded;
+  await search.fill("agent stopped sound");
+  await results.getByRole("button", { name: /^Agent stopped sound/ }).click();
+  await expect(page.getByRole("switch", { name: "Agent stopped sound" })).toBeFocused();
+});

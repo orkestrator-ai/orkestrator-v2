@@ -969,8 +969,8 @@ describe("ReviewValidationStatus", () => {
     expect(loadOutput.mock.calls[1]?.[3]).toBeDefined();
     expect(loadOutput.mock.calls[2]).toEqual(["env-1", "validation-1", "check"]);
     expect(screen.getByRole("alert").textContent).toBe(VALIDATION_OUTPUT_RESYNC_FAILED);
-    expect(screen.queryByText(/first output/)).toBeNull();
-    expect(screen.queryByText(/short/)).toBeNull();
+    expect(screen.queryByText(/first output/) === null).toBe(true);
+    expect(screen.queryByText(/short/) === null).toBe(true);
     const copy = screen.getByRole("button", { name: "Copy terminal output" }) as HTMLButtonElement;
     expect(copy.disabled).toBe(true);
     expect(refresh.hasAttribute("disabled")).toBe(false);
@@ -978,7 +978,7 @@ describe("ReviewValidationStatus", () => {
     await click(refresh);
     expect(loadOutput).toHaveBeenCalledTimes(4);
     expect(loadOutput.mock.calls[3]).toEqual(["env-1", "validation-1", "check"]);
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("alert") === null).toBe(true);
     expect(screen.getByText(/fixed/)).toBeTruthy();
     expect(copy.disabled).toBe(false);
   });

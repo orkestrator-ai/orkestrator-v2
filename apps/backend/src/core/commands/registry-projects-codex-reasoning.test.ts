@@ -55,6 +55,31 @@ describe("Codex native reasoning choices", () => {
     ]);
   });
 
+  test("an explicit empty efforts list offers no reasoning, even with labelled options", () => {
+    // Filtering every unfamiliar effort leaves `[]`: that is the model's
+    // answer, not a missing field, so neither the options nor the legacy
+    // Medium/High pair may fill it back in.
+    expect(codexReasoningChoices({ reasoningEfforts: [] })).toEqual([]);
+    expect(
+      codexReasoningChoices({
+        reasoningEfforts: [],
+        reasoningOptions: [{ effort: "high", label: "Deep" }],
+      }),
+    ).toEqual([]);
+
+    const [model] = normalizedCodexModels([{ id: "nova", name: "Nova", reasoningEfforts: [] }]);
+    expect(model?.reasoning).toEqual([]);
+    expect(model?.defaultReasoningId).toBeUndefined();
+  });
+
+  test("an explicit empty options list without efforts offers no reasoning", () => {
+    expect(codexReasoningChoices({ reasoningOptions: [] })).toEqual([]);
+
+    const [model] = normalizedCodexModels([{ id: "nova", name: "Nova", reasoningOptions: [] }]);
+    expect(model?.reasoning).toEqual([]);
+    expect(model?.defaultReasoningId).toBeUndefined();
+  });
+
   test("a model without Persistent never offers it", () => {
     const [model] = normalizedCodexModels([
       { id: "sol", name: "Sol", reasoningEfforts: ["low", "high"], defaultReasoningEffort: "high" },

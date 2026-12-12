@@ -177,7 +177,7 @@
   },
   "patchedDependencies": {
     "@earendil-works/pi-coding-agent@1.8.0": "patches/@earendil-works%2Fpi-coding-agent@1.8.0.patch",
-    "@cursor/sdk@1.5.3": "patches/@cursor%2Fsdk@1.5.3.patch",
+    "@cursor/sdk@1.5.7": "patches/@cursor%2Fsdk@1.5.7.patch",
     "react-virtuoso@4.18.19": "patches/react-virtuoso@4.18.19.patch",
     "@testing-library/dom@10.4.2": "patches/@testing-library%2Fdom@10.4.2.patch"
   }

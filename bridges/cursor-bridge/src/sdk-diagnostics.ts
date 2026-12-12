@@ -209,6 +209,11 @@ export function instrumentSdk(seam: SdkDiagnosticSeam): () => void {
     const manager = this.controlledExecManager;
     // Since 1.4.1 `run` hands each exec to `execute`, which reads this field
     // when it is called; `run` awaits every one, so the facade covers them.
+    // Since 1.5.4 `execute` first asks the run's ran-tool-call records whether
+    // a resume re-issued a call an earlier attempt ran. Those calls are
+    // answered from the recording (replay) or by following the earlier run
+    // (follow) and never reach `handle`, so they are not observed here; every
+    // other exec calls `handle` exactly once, recorded or not.
     // A controller owns this facade. Never mutate the shared executor manager:
     // multiple simultaneous turns can use it with different diagnostic scopes.
     this.controlledExecManager = {
@@ -253,8 +258,12 @@ async function* observeExecution(
     for await (const response of source) {
       safely(() => update?.("response-ready"));
       yield response;
-      // The SDK loop awaits clientStream.write(response) before requesting the
-      // next item. A stuck response-ready entry pinpoints that write boundary.
+      // The SDK awaits clientStream.write(response) before requesting the
+      // next item, on both its recorded and unrecorded paths (1.5.7), so a
+      // stuck response-ready entry pinpoints that write boundary. After an
+      // abort or a failed write the recorded path keeps pulling (and
+      // recording) responses without writing them, so "executing" no longer
+      // means the previous response was written.
       safely(() => update?.("executing"));
     }
     safely(() => update?.("completed"));

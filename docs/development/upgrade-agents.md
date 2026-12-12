@@ -8,17 +8,18 @@ used by Orkestrator. These integrations do not share one upgrade mechanism:
 | Agent | SDK integration | CLI integration | Current pins |
 | --- | --- | --- | --- |
 | Claude | `@anthropic-ai/claude-agent-sdk` drives native sessions; `@anthropic-ai/sdk` supplies message content types | The Agent SDK is pointed at Orkestrator's separately managed `claude` executable | Agent SDK `0.3.341`, Anthropic SDK `1.20.0`, CLI `2.1.341` (npm `latest`, not `stable`; verified 2026-12-11) |
-| Codex | No runtime `@openai/codex-sdk` dependency. The bridge speaks JSON-RPC to `codex app-server` using generated types | The pinned `codex` executable is the app-server and is also used by isolated `codex exec` helpers | CLI and generated protocol `0.173.0` (latest stable, verified 2026-12-03) |
+| Codex | No runtime `@openai/codex-sdk` dependency. The bridge speaks JSON-RPC to `codex app-server` using generated types | The pinned `codex` executable is the app-server and is also used by isolated `codex exec` helpers | CLI and generated protocol `0.177.1` (latest stable, verified 2026-12-11; 0.175.0, 0.176.0 and 0.177.0 skipped, see [Codex 0.177.1](#how-to-upgrade-codex)) |
 | OpenCode | No SDK: the backend's own 2.x client (`apps/backend/src/core/opencode2/`) | The pinned `opencode2` executable (OpenCode 2.x) runs `opencode serve` | CLI `2.4.4` (`opencode2`, npm `@opencode/cli` `latest`; verified 2026-12-03; OpenCode 1.x is retired) |
-| Cursor | `cursor-bridge` drives `@cursor/sdk` in process | No CLI; Cursor is SDK-only | SDK `1.5.3` (npm `latest`, verified 2026-12-03) |
-| Grok | The ACP bridge spawns the CLI and speaks ACP over its stdio; `@agentclientprotocol/sdk` supplies the protocol types | The pinned `grok` executable runs `grok … agent stdio` | CLI `1.0.100` (`cli/stable` channel; verified 2026-12-03), ACP SDK `2.12.1` |
-| Antigravity | The same ACP bridge spawns the CLI and speaks standard ACP; `@agentclientprotocol/sdk` supplies the protocol types | The pinned `antigravity` executable (alias `agy`) | CLI `1.5.23` (latest GitHub release; verified 2026-12-03), ACP SDK `2.12.1` |
+| Cursor | `cursor-bridge` drives `@cursor/sdk` in process | No CLI; Cursor is SDK-only | SDK `1.5.7` (npm `latest`, verified 2026-12-11) |
+| Grok | The ACP bridge spawns the CLI and speaks ACP over its stdio; `@agentclientprotocol/sdk` supplies the protocol types | The pinned `grok` executable runs `grok … agent stdio` | CLI `1.0.106` (`cli/stable` channel; verified 2026-12-11; 1.0.101–1.0.105 skipped), ACP SDK `2.15.0` |
+| Antigravity | The same ACP bridge spawns the CLI and speaks standard ACP; `@agentclientprotocol/sdk` supplies the protocol types | The pinned `antigravity` executable (alias `agy`) | CLI `1.5.29` (latest GitHub release; verified 2026-12-11; 1.5.24–1.5.28 skipped), ACP SDK `2.15.0` |
 | Pi | `@earendil-works/pi-coding-agent` drives sessions in process; `@earendil-works/pi-ai` and `@earendil-works/pi-agent-core` supply types (upstream removed `@earendil-works/pi-server` in 1.2.0) | The pinned `pi` bundle is the same program published a second way, and is what a Pi terminal tab runs | SDK and CLI `1.8.0` (npm `latest`, verified 2026-12-03) |
 
 All versions are exact pins. Do not change them to ranges or `latest`.
 Verified against upstream stable releases on 2026-12-03. The MCP client
 (`@modelcontextprotocol/client`, used by the backend and the Cursor and Pi
-bridges) is pinned at `2.4.0` (still the latest on 2026-12-03) and the support tool `gh` at `2.106.0`.
+bridges) is pinned at `2.4.0` (still the latest on 2026-12-03) and the support tool `gh` at `2.107.0`
+(verified 2026-12-11).
 
 ## What is enforced, and what is not
 
@@ -68,7 +69,7 @@ Still not enforced anywhere, by nature:
 Cursor's only agent pin is `@cursor/sdk`; see
 [Cursor (SDK bridge)](#cursor-sdk-bridge).
 
-Cursor 1.5.3 also has a Bun-export diagnostic seam patch registered in root
+Cursor 1.5.7 also has a Bun-export diagnostic seam patch registered in root
 `patchedDependencies`. Keep the pin, patch filename, registration, and lockfile
 aligned. The appended export references the SDK's minified stall-detector and
 execution-controller bindings: simply renaming the patch on upgrade is not
@@ -78,18 +79,47 @@ are found by their field lists: the stall detector opens with
 `timer;advisoryTimer;heartbeatOnlyTimer` and is assigned inside the lazy
 initializer that names `@anysphere/agent-client:stall-detector` (which the
 export must call first); the controller is the class opening with
-`serverStream;clientStream;controlledExecManager`. In 1.5.3 those are `D_t`,
-`Pje` and `N_t` (1.4.1: `XQ1`, `YQ1`, `$Q1`; 1.3.1: `rg0`, `HZ1`, `cg0`; 1.3.0: `Pg0`, `m91`, `Dg0`;
+`serverStream;clientStream;controlledExecManager` (1.5.7 adds
+`checkpointStoreWaits;ranToolCalls` and a five-argument constructor). In 1.5.7
+those are `H6t`, `EQe` and `F6t` (1.5.3: `D_t`, `Pje`, `N_t`; 1.4.1: `XQ1`,
+`YQ1`, `$Q1`; 1.3.1: `rg0`, `HZ1`, `cg0`; 1.3.0: `Pg0`, `m91`, `Dg0`;
 1.2.0: `Vm0`, `N71`, `Qm0`; 1.0.40: `W_0`, `x01`, `Z_0`; 1.0.37: `eR0`,
 `Er0`, `aR0`; 1.0.36: `aE0`, `Xn0`, `dE0`). All three live in
-`dist/bundled/index.js`. The controller loop is still
+`dist/bundled/index.js`.
+
+The loop's shape moved twice. Up to 1.5.3 it was one
 `for await (let q of Q) await this.clientStream.write(q)` (1.5.3:
-`for await(let a of o)await this.clientStream.write(a)`), but since 1.4.1 it
-sits in the controller's `execute` method, which `run` starts once per exec and
-awaits together before it returns, rather than inline in `run`. The hook wraps `run` only; it still
-covers every exec because `execute` reads `controlledExecManager` when `run`
-calls it. The seam test in `sdk-diagnostics.test.ts` accepts the loop in
-either place and fails if neither holds it. Run the Cursor
+`for await(let a of o)await this.clientStream.write(a)`), inline in `run`
+before 1.4.1 and in the controller's `execute` method since. Since 1.5.4
+(read from the 1.5.7 bundle) `run` still starts `execute` once per exec and
+awaits them all before it returns, but `execute` dispatches four ways, after
+asking the run's ran-tool-call records (`this.ranToolCalls`, set when a local
+run has `replayRanToolCallsOnRetry`, which local runs set by default) about
+the call:
+
+- **Replay:** a resume re-issued a call an earlier attempt finished; its
+  recorded messages are written one at a time, each awaited.
+- **Follow:** a resume re-issued a call an earlier attempt is still running;
+  the earlier run's messages are forwarded through a writer that returns the
+  write's promise, and the SDK's follower awaits each one before the next.
+- **Recorded** (`runRecorded`, the normal local path): a detached
+  `for(;;)` loop awaits each response, records it, and awaits its write
+  before pulling the next; after an abort or a failed write it keeps pulling
+  and recording without writing.
+- **Unrecorded** (`runUnrecorded`): a `while (!aborted)` loop races each
+  response against the abort and awaits its write before pulling the next.
+
+Only the recorded and unrecorded paths call `controlledExecManager.handle`,
+so replayed and followed calls are not observed by the diagnostics, and
+"executing" after an abort no longer means the previous response was written.
+`run` also aborts its pending execs once the server stream ends. The hook
+wraps `run` only; it still covers every exec because `execute` reads
+`controlledExecManager` when `run` calls it (including execs queued behind a
+checkpoint's store, which `run` also awaits). The seam test in
+`sdk-diagnostics.test.ts` checks this dispatch in the source and drives each
+of the four paths against the real prototype with a blocked write, failing if
+any of them advances before its write settles; the follower is module-private,
+so its awaited write is checked in the bundle text. Run the Cursor
 SDK diagnostics tests and version-drift test, then build/vendor the bridge and
 verify the packaged Bun import exposes `__orkestratorDiagnosticsV1`. Do not
 enable raw SDK logs as a substitute for the bounded observer.
@@ -198,6 +228,15 @@ To bump `gh`:
    notarized by GitHub, so it is pinned unmodified.
 4. Run
    `RUN_LIVE_TOOLCHAIN_ARTIFACTS=1 bun scripts/verify-toolchain-artifacts.ts --tool=gh`.
+
+2.107.0 (2026-12-11): all four archives match `gh_2.107.0_checksums.txt` and
+the live verifier passes. Signed out, with a throwaway `GH_CONFIG_DIR`, it
+prints `gh version 2.107.0`, `auth status` exits 1, and every subcommand the
+backend runs (`auth token`, `auth setup-git`, `pr view`, `pr create`, `pr
+edit`, `pr diff`, `api`, `run view`) still answers `--help`. The release adds
+`pr review --attach` and checks credential storage before a token refresh;
+the in-app sign-in and PR detection with it need a login (manual-test
+checklist).
 
 ### Backend-only hosts
 
@@ -603,11 +642,13 @@ All nine cases matched on 2.1.314, 2.1.319 and 2.1.326 (the last on
 On every Codex bump, run `bun scripts/codex-access-only-auth-probe.ts --codex
 <pinned binary>`. It hands the pinned Codex the access-only `auth.json` a
 coordinator home or container receives, built from a synthetic login against
-a local server, and reports every refresh attempt. On 0.164.0, 0.166.0, 0.167.0 and 0.169.0
-alike: no refresh for an access token more than five minutes from its `exp`,
+a local server, and reports every refresh attempt. On 0.164.0, 0.166.0, 0.167.0, 0.169.0
+and 0.177.1 (2026-12-11) alike: no refresh for an access token more than five minutes from its `exp`,
 whatever `last_refresh` says; inside those five minutes a few attempts (four
 in the probe's run) and after a 401 one, each with the blank refresh token,
-each failing and leaving the file untouched. A
+each failing and leaving the file untouched. (0.177.1's `codex exec` then
+stops at "workspace routing discovery failed" against the probe's server; the
+refresh counts and the untouched file are what the probe checks.) A
 change there (a refresh before the window, or a rewritten file) needs
 `restrictCodexAuthSnapshot` and `TOKEN_REPLACEMENT_LEAD_MS` re-read.
 
@@ -619,7 +660,9 @@ them breaks a build when it changes, so check them on a bump:
 
 - **Codex:** `CodexErrorInfo` for a new capacity code, and the two messages in
   `sessions/capacity-retry.ts` (0.169.0: messages unchanged; its one new
-  code, `inferenceHookDenied`, is a terminal refusal, not capacity).
+  code, `inferenceHookDenied`, is a terminal refusal, not capacity. 0.177.1:
+  `CodexErrorInfo` byte-identical to 0.173.0, both messages in the binary
+  word for word).
 - **Claude:** `CLAUDE_CODE_OVERLOADED_RETRY_BASE_DELAY_MS` and `..._MAX_DELAY_MS`
   still apply to overloads only and accept the values in `runtime-env.ts`
   (still so at 2.1.326, which adds an optional total-wait cap for the main
@@ -1854,7 +1897,7 @@ the pinned binary's parser over the production argument shape.
      bun test bridges/codex-bridge/src/app-server/live-refused-calls.test.ts
    ```
 
-   It expects 0.164.0's behaviour, unchanged through 0.173.0: no item for a refused `apply_patch` or
+   It expects 0.164.0's behaviour, unchanged through 0.177.1: no item for a refused `apply_patch` or
    refused command, the cell and its refusal kept in the rollout, and the
    bridge showing each refused cell as a failed `exec` row in the order it
    ran. It also pins the exception: a cell an interrupt stops (below) records
@@ -1878,12 +1921,25 @@ the pinned binary's parser over the production argument shape.
    Every Orkestrator turn runs in Codex's Default collaboration mode, which
    refuses `request_user_input` unless the thread turns on the
    under-development `default_mode_request_user_input` feature
-   (`codexRequestUserInputConfig`). The test expects 0.164.0's behaviour, unchanged through 0.173.0: an
+   (`codexRequestUserInputConfig`). The test expects 0.164.0's behaviour, unchanged through 0.177.1: an
    interactive session's call parks as a pausable question, the turn waits for
    the answer, and a `pipeline` session still gets "unavailable in Default
    mode". If the feature is renamed or removed, the first case fails: find the
    new switch, or take `question` back out of the Codex row in
-   `nativeAgentCapabilities()`.
+   `nativeAgentCapabilities()`. Since 0.177.1 it also scripts the two newer
+   call shapes: the blocking tool named in the `message_user` namespace (how
+   0.177.1 registers it for models whose catalogue entry defers it) parks the
+   same card, and `request_user_input_async`, the question tool 0.177.1
+   actually offers by default (`defer_async_user_messaging`), returns
+   `{"accepted":true}` at once and arrives as an `agentMessage` with
+   `delivery: "async"` and its `questions`, which the bridge shows as a
+   transcript question (`normalization.ts`), never as a server request.
+
+   The default loopback model exposes the bare async tool on 0.177.1.
+   Sending its name in `message_user` to that model's app-server session
+   returns an unsupported-call result without creating a question. The
+   runtime fixture checks the provider's accepted async item on the transcript
+   read path in both interactive and Task turns.
 
    The bridge publishes every parked question as blocking because 0.164.0's
    core awaits the answer whatever `isBlocking` says
@@ -1926,7 +1982,7 @@ the pinned binary's parser over the production argument shape.
 
    Orkestrator never offers or sends Codex's exec-policy and network-policy
    amendments (see `bridges/codex-bridge/AGENTS.md`): accepting one writes a
-   rule into the Codex home that Orkestrator can show but not revoke. The test expects 0.164.0's (and, unchanged, 0.173.0's)
+   rule into the Codex home that Orkestrator can show but not revoke. The test expects 0.164.0's (and, unchanged, 0.177.1's)
    behaviour: an `untrusted` command approval carries
    `proposedExecpolicyAmendment`, **Approve** leaves `CODEX_HOME/rules/`
    empty, and the identical command asks again in the next turn. Its control
@@ -2174,6 +2230,81 @@ the pinned binary's parser over the production argument shape.
      `CODEX_CONTEXT_FRAGMENTS` is unchanged, but the rollout scan of real
      sessions was not run.
 
+   Codex 0.177.1 (read with the 0.174.0–0.177.1 notes; 0.175.0 briefly
+   made `auto_review` the default approvals reviewer and 0.176.0/0.177.0's
+   Linux musl x86-64 builds could need AVX/BMI2, so none of the three was
+   pinned) kept `turn/start.clientUserMessageId`, `userMessage.clientId`,
+   every client and server request, `ThreadItem` variant, `CodexErrorInfo`
+   code, status enum and thread source kind. The protocol grew from 802 to
+   817 TypeScript files. What changed, and what the bridge does:
+
+   - One new notification, `thread/sample/textDelta`, answers `thread/sample`,
+     which the bridge never calls, so it is ignored (`event-reducer.ts`).
+   - The model's question tools moved. `defer_async_user_messaging` is stable
+     and on, so the model is offered `request_user_input_async` and
+     `send_message_to_user_async` (in `functions`, or deferred in a
+     `message_user` namespace for models whose catalogue entry says so)
+     rather than `request_user_input`. An async question returns at once and
+     reaches the bridge as an `agentMessage` with `delivery: "async"` and
+     `questions`, which it already renders as a transcript question; the
+     blocking `request_user_input`, bare or namespaced, still arrives as
+     `item/tool/requestUserInput` and parks the card
+     (`live-request-user-input.test.ts`). Its handler still sets
+     `is_blocking: mode == ModeKind::Plan`.
+   - `defer_goal_tools` is stable and on: the goal tools are no longer
+     declared up front but listed as a deferred `goals` namespace. The
+     bridge's `features.goals=false` still removes them;
+     `live-network-lock.test.ts` now recognises either form in its control.
+   - `omit_skill_descriptions` is stable and on: the model sees each skill as
+     `- <name>: (file: …)` without its description. The project-trust and
+     coordinator-skills canaries now ride in skill names.
+   - `thread/read(includeTurns)` on a thread no user message has indexed
+     yet answers `turns: []` instead of "list_turns is not supported yet";
+     the engine returns it as is, and the refusal fallback stays for older
+     binaries (`live-contract.test.ts` pins the new answer).
+   - `SpendControlLimitSnapshot` gained `unit` (`credit` or `usd`), and
+     `limit` may be `"unlimited"` with `remainingPercent` fixed at 100. The
+     bridge drops the spend window for an unlimited cap instead of showing
+     "0% used" (`spend-control.ts`), and the read allowlist passes `unit`
+     and `"unlimited"` through. The shared window has no unit yet.
+   - `Turn.clientTurnId`, `ThreadTurnsListResponse` summary turns,
+     `ApprovalsReviewer` (eligible sessions now default to `auto_review`; the
+     bridge always sends `user` or `auto_review` itself), new `PlanType`
+     values, `AgentMessageModeration.promptWellbeingResults`,
+     `McpServerStatus.httpUrl`, `ConfigRequirements.allowedModelProviders`,
+     `imageMetadata` on image generations and dynamic-tool `outputSchema`
+     are additive and unused; the bridge typechecks unchanged.
+   - Features (`codex features list` in a temporary `CODEX_HOME`): no new
+     `incremental_tools*` switch (all three still on by default, all three
+     turned off by the bridge), `default_mode_request_user_input` still under
+     development and off, `mcp_2026_07_28` still off,
+     `local_thread_store_compression` still off, `goals` stable and on
+     (turned off by the bridge), `skill_search` and `tool_search` removed.
+   - `-c` / `--config` on the CLI rejects unknown keys (0.175.0);
+     `app-server` skips that check. `codex cloud` and `codex apply` were
+     removed; Orkestrator uses neither.
+   - The Linux bubblewrap code was reworked, but
+     `LINUX_PLATFORM_DEFAULT_READ_ROOTS` is unchanged, and the Linux runs of
+     `live-contract`, `live-refused-calls` and `live-coordinator-skills`
+     pass. Only `<environment_context>` reached a loopback request as a
+     synthetic user block, and `live-resume-context.test.ts` still reloads
+     only the prompts, so `CODEX_CONTEXT_FRAGMENTS` is unchanged (the scan
+     of real rollouts was not run).
+
+   On 0.177.1 (2026-12-11, Linux x86-64), every loopback contract above
+   passes without credits: `live-contract` (16 pass, 3 credit-gated skips),
+   `live-network-lock` (8, 3 skips), `live-project-trust` (4),
+   `live-refused-calls` (3), `live-request-user-input` (4, the deadline
+   case skipped), `live-resume-context` (3), `live-read-only-exec-rules`
+   (4), `live-policy-amendment` (5, 4 skips), `live-coordinator-skills` (2),
+   `live-github-credential` (1), `live-mailed-image-read` (2) and
+   `live-read-only-reviewer-turn` (1). So do `verify:codex:protocol`,
+   `verify:codex:mcp-live`, the notification replay and the
+   disabled-skills slash probe (same result as 0.166.0). The Docker checks
+   (`verify:codex:network-approval`, `verify:codex:network-card`), the
+   10.5-minute question-deadline run and the credit-spending canaries were
+   not run.
+
    On 0.173.0, every loopback contract above passes without credits
    (`live-contract`, `live-network-lock`, `live-project-trust`,
    `live-refused-calls`, `live-request-user-input`, `live-resume-context`,
@@ -2216,6 +2347,8 @@ the pinned binary's parser over the production argument shape.
    thread. The bridge accepts that as an empty thread only after a metadata read
    confirms the untouched, idle start snapshot; keep that live assertion when
    reviewing later versions because it protects at-most-once dispatch recovery.
+   0.177.1 answers that read with `turns: []` itself; the live contract now
+   pins that answer beside the untouched snapshot, and the fallback stays.
 7. Replay committed notification recordings:
 
    ```bash
@@ -3141,6 +3274,51 @@ trusting a green result.
    - No change to `ModelListItem`/`ModelSelection`, the credential store or
      login typings (`FileCredentialStore` now saves atomically), or the
      Max-mode rule. Still no approval or tool-call callback (D6 unchanged).
+
+   1.5.7 (checked 2026-12-11 by diffing the 1.5.3 and 1.5.7 typings and
+   bundles; the vendor changelog's newest entry is 1.5.4, and 1.5.5 to 1.5.7
+   have no published notes, so the rest comes from the bundle diff):
+   - The diagnostic seam bindings are now `H6t`, `EQe` and `F6t`, and the
+     controller's `execute` dispatches four ways (replay, follow, recorded,
+     unrecorded); see [What is enforced, and what is not](#what-is-enforced-and-what-is-not).
+     Each path still awaits every response write before advancing. The patch
+     is `patches/@cursor%2Fsdk@1.5.7.patch`.
+   - `run` now aborts the execs it started once the server stream ends, and
+     its context must carry `canceled` and `signal`; the seam test's vendor
+     context was extended accordingly.
+   - Unchanged: `messages.d.ts`, `tool-call-types.d.ts`, the
+     `InteractionUpdate` union, `SteerAckOutcome`, `ModelListItem`,
+     `ModelSelection` and the 75 `case"...ToolCall"` labels.
+     `RunResult`/`Run` gain an optional `structuredOutput` (only for a send
+     with `outputSchema`, which the bridge does not pass yet).
+   - `apiKey` widens to `string | CursorCredentialProvider`; the bridge still
+     passes its own resolved string, so `GROK_BUILD_API_KEY` and the other
+     ambient variables are still never used behind its back.
+   - Goal continuation is no longer server-gated: `agent_goal_continuation`
+     is gone from the bundle and the local goal continuation dropped its
+     `isEnabled` check, so a local run whose own Cursor goal is still ACTIVE
+     at the end of its turn always continues. `ToolName` is unchanged and
+     still names no goal tool; see the Goals note in
+     `bridges/cursor-bridge/AGENTS.md`.
+   - `runEvents.append` still rewrites the whole `run_events.ndjson`, so
+     `src/run-event-log.ts` stays (`run-event-log.test.ts` passes against
+     1.5.7).
+   - The Max-mode rule is unchanged: the function deciding it is the same
+     code as in 1.5.3 apart from its minified names.
+   - **Coordinator (D6):** `LocalAgentOptions` gains `loadParentRules` and
+     `onMcpElicitation` (URL-mode MCP elicitation, also per send). Neither is
+     an approval or tool-call callback, so the Cursor coordinator tier is
+     unchanged.
+   - **Capacity:** still no error or code names model capacity or overload.
+     The one new exported error is `RunLimitReachedError` (a `send({ limits })`
+     cap). Capacity task 4 of to-do 1010 still waits.
+   - Not adopted here (a later capability change): `agent.resumeTurn`,
+     native `send({ outputSchema })`, `onMcpElicitation`, `send({ limits })`,
+     `mcpServers[].skills` and `CursorCredentialProvider`.
+   - The flat build's static-import scan in `build-output.test.ts` now only
+     accepts package-shaped specifiers: the 1.5.7 bundle has a string literal
+     ending in `from` followed by another literal, which the old pattern read
+     as an import.
 3. Rebuild and prove the distributable shape, which a typecheck alone does not:
 
    ```bash
@@ -3192,7 +3370,10 @@ trusting a green result.
    `cursorSdkStateDirectoryPath()` hands it. (1.0.40 added an OS-temp
    `cursor-transcripts-*` fallback for agent transcripts when the home
    directory is not writable; those are not resume state.) Re-traced at
-   1.4.1 and again at 1.5.3: `getDefaultSdkStateRoot` is unchanged, and
+   1.4.1, at 1.5.3 and again at 1.5.7: `getDefaultSdkStateRoot` is unchanged
+   (1.5.7 refactors it to take injectable `homedir`, `createHash` and
+   `renameSync`, but still resolves `<home>/.cursor/projects/<slug>/sdk-agent-store/<sha256>`,
+   renaming a legacy md5-named directory into place), and
    `JsonlLocalAgentStore` still writes only `agents.ndjson`, `runs.ndjson`,
    `run_events.ndjson` and `checkpoints.ndjson`, each joined onto the root it
    is given (1.5.3 writes each through a `<file>.<random>` temporary beside
@@ -3202,6 +3383,11 @@ trusting a green result.
    block-list cache that expires after seven days): both drop. Its new path list
    (`byok.json`, `self-hosted-worker.json`, `agent-serve/credentials.json` and
    the like) names credential files it protects, not files it writes.
+   1.5.7 writes no new store or resume file. The file names it adds extend
+   that protected-credential list (Grok Build and plugin MCP credential
+   files, `github-connect-flow.json`, `local-plugin-variables.json`), and
+   its new `index.lock`/`sparse-checkout.lock` names are Git locks inside its
+   own plugin clones, not session state.
 8. Check how the SDK decides Max mode. Since 1.0.40 a send runs in Max mode
    (premium billing) when every catalogue variant consistent with its
    parameters is `isMaxMode`. `selectionIsMaxMode` in `src/models.ts` mirrors
@@ -3243,7 +3429,7 @@ nothing in CI can check. See
 `docs/architecture/agent-engines.md` for the bridge architecture.
 
 The bridge does pin the protocol's own package,
-`@agentclientprotocol/sdk` in `bridges/acp-bridge/package.json` (`2.12.1`). It
+`@agentclientprotocol/sdk` in `bridges/acp-bridge/package.json` (`2.15.0`). It
 supplies the wire types and `PROTOCOL_VERSION`, not a client: every request is
 still hand-written over the bridge's own JSON-RPC loop.
 `tests/unit/version-drift.test.ts` lists it as Grok's SDK pin with
@@ -3338,6 +3524,15 @@ it. The unstable MCP-over-ACP `mcp/message` gained optional `sessionId` and
 `toolCallId`. Typecheck, the suite and the provider-replay corpus pass
 unchanged.
 
+2.12.1 → 2.15.0 (2026-12-11) is additive and touches only the unstable
+schema: `SessionTitleCapabilities` with `session/set_title`
+(`SetSessionTitleRequest`), `auth/status` (`AuthStatusRequest`), and a
+`speed` value in `SessionConfigOptionCategory`. Every one of the 17 names the
+bridge imports is declared identically, and `PROTOCOL_VERSION` is still `1`.
+Typecheck, the suite (703 default-tier and 287 slow-tier tests) and the
+provider-replay corpus (21 tests) pass unchanged. Neither pinned agent names
+`session/set_title` or `auth/status`, so the bridge offers neither.
+
 The bridge handles all of them (`acp-stable-updates.ts`, `acp-elicitation.ts`)
 and offers `plan`, `subagents`, `session.compaction` and `elicitation`
 (`form`, `url`) at `initialize` to every provider but Grok
@@ -3361,13 +3556,13 @@ and offers `plan`, `subagents`, `session.compaction` and `elicitation`
   close answer `cancel`.
 
 Grok is offered none of them, so it keeps the 2.7 surface it was qualified
-on, and `elicitation/create` from it is answered `-32601`. Grok 1.0.100's binary names none of
+on, and `elicitation/create` from it is answered `-32601`. Grok 1.0.106's binary names none of
 `subagent_update`, `session_message`, `session_message_chunk`, `plan_update`,
 `plan_removed`, `compaction_update` or `compaction_summary_chunk`; its
 `session/fork` strings are source paths and its `elicitation/create` strings
 are MCP's, so its checklist still arrives as `plan` (or `todo_write`) and its
 fork is still `_x.ai/session/fork`. For Antigravity see
-[What 1.5.23 was observed to do](#what-1523-was-observed-to-do).
+[What 1.5.29 was observed to do](#what-1529-was-observed-to-do).
 
 The bridge launches Grok with `--always-approve agent stdio`. Grok 1.0.52 still
 asks over ACP for every edit, command, fetch and MCP call (MCP calls arrive as
@@ -3584,6 +3779,27 @@ the SDK gained at 2.9 (see above). New, unused by the bridge: a `--sandbox`
 global option (`GROK_SANDBOX`, off by default). The 1.0.88 binary was not at
 hand, so new strings were diffed against 1.0.77's.
 
+At 1.0.106 the same signed-out checks (2026-12-11, throwaway `HOME` and
+`GROK_HOME`, run beside the 1.0.100 release binary, whose download matched
+its old pin) again found nothing the bridge depends on changed. `initialize`
+is identical to 1.0.100's apart from per-home ids: the same
+`agentCapabilities`, `authMethods` (`grok.com` first) and `_meta` keys, and
+the same seven `availableCommands`. `session/new` sends the same
+`_x.ai/mcp/servers_updated` and six `_x.ai/session/setup` notifications and
+ends in `-32000 Authentication required`. Every `x.ai/*` and `GROK_*` name the
+bridge and backend use occurs in both binaries alike. `--always-approve`,
+`--disable-web-search` and `agent --no-leader` are still listed; the argv
+vectors, with and without `--model … --reasoning-effort …`, stay up (exit
+124), and a bogus flag exits 2. `conformance-execution-policy.test.ts` (14
+tests) and `verify:grok:mcp-live` (31 tests) pass against it. The binary still
+names none of the stable ACP updates the SDK gained at 2.9, and its new
+`elicitation/create` strings are its MCP client's. New, unused by the bridge:
+an opt-in `/tree` history tree (`features.history_tree`, daemon route only),
+`features.resume_cut_off_turn` (daemon route), `[network]
+http_compatibility` / `GROK_HTTP_COMPATIBILITY` (daemon route), and
+`GROK_AGENT=1` set on every agent shell command (nothing in Orkestrator reads
+that variable).
+
 **Session writeback.** 1.0.77 can sync session history to code.grok.com
 ("writeback"). Checked signed out on 2026-11-06 with throwaway `HOME` and
 `GROK_HOME`: `--storage-mode` is a hidden global option ("Session storage
@@ -3610,7 +3826,9 @@ the flag, the variable and remote settings alike. On a bump, re-run the
 value and is still an argv error after `agent`, `writeback` still logs the
 "requires auth" line, and `local`, `writeback` and unset all log "Creating new
 session in JSONL". Re-run on 1.0.100 (2026-12-03) for the flag, `local` and
-`writeback`, with the same results.
+`writeback`, with the same results, and on 1.0.106 (2026-12-11): `agent
+--storage-mode` exits 2, the global flag takes any value, `writeback` logs the
+"requires auth" line and both modes log "Creating new session in JSONL".
 
 ### How to upgrade Grok
 
@@ -3648,6 +3866,12 @@ session in JSONL". Re-run on 1.0.100 (2026-12-03) for the flag, `local` and
    gives its copy without running it. 1.0.88 passes (31 tests); its only new
    MCP key is `headers_helper` (see above), and its sources are unchanged.
    1.0.100 passes too (31 tests); its guide was not diffed line by line.
+   1.0.106 passes (31 tests). Its guide was diffed against 1.0.100's, both
+   unpacked by a signed-out `session/new` in throwaway homes:
+   `07-mcp-servers.md` and `09-plugins.md` are identical, and
+   `05-configuration.md` adds only `[ui] double_escape`, the `[network]`
+   section and wording about `proc_protection`; `17-sessions.md` keeps its
+   storage layout and adds the history tree.
 8. Smoke-test an interactive tab, including the inactive-environment path.
 9. Check that 1.x is still released. Compare `…/cli/stable` with
    `…/cli/unified/latest` (see [Grok Build 2.0 (unified)](#grok-build-20-unified)).
@@ -3890,6 +4114,56 @@ adopted with `session/load`. The fork action stays off in the shared
 capability row (`native-agent.ts` turns `fork` on for Grok only) until it is
 qualified signed in.
 
+### What 1.5.29 was observed to do
+
+Read on 2026-12-11 the same way (release binary, throwaway `HOME`, no login,
+`acp --process-per-session`), beside the 1.5.23 release binary (its download
+matched the old pin), against ACP SDK `2.15.0`. 1.5.29 has no changelog
+entry of its own; the embedded changelog's newest entry is 1.5.28.
+
+- `initialize` differs from 1.5.23 in three places:
+  `promptCapabilities.audio` is now `true`, `_meta.antigravity.autoReview:
+  true` is new, and the `oauth-business` auth method is gone (`oauth-personal`
+  is now labelled "Continue with Google"). Nothing in Orkestrator names
+  `oauth-business` (only the 1.5.12 test fixture does). `session/new` without
+  a login still answers `-32000 Authentication required`, with or without the
+  `eagerMcpServers` meta below. The binary still names
+  `AGY_CLI_DISABLE_AUTO_UPDATE`, `handleSessionFork`,
+  `buildQuestionElicitation` and the `.gemini/config/skills` and
+  `~/.agents/skills` roots `agent-skills.ts` lists, and still names none of
+  the stable ACP updates listed above.
+- **Client MCP tools load lazily since 1.5.26.** Client-configured MCP
+  servers reach the model through a `call_mcp_tool` wrapper instead of their
+  own schemas, unless the client opts in through
+  `_meta.antigravity.eagerMcpServers` (a list of server names; the binary
+  also takes one string and ignores non-string entries),
+  `_meta.antigravity.forceAllToolsEager`, or a per-tool
+  `_meta["antigravity/alwaysLoad"]`. The bridge names every server it sends
+  in `eagerMcpServers` on `session/new`, `session/load`, `session/resume`
+  and `session/fork` (`withAntigravityEagerMcpServers` in
+  `antigravity-acp.ts`), merged beside `systemPrompt.append`, so the
+  Orkestrator tools are in the first prompt's tool list. That the request
+  `_meta` is where agy reads it, and that the first prompt then sees the
+  tools, needs a signed-in check (manual-test checklist).
+- 1.5.26 also serves HTTP MCP in the default single-process mode (the bridge
+  keeps `--process-per-session`) and stopped saving client MCP headers and
+  tokens into conversations and forks.
+- 1.5.27 accepts inline `audio` blocks and embedded `audio/*`, `video/*` and
+  `application/pdf` resources in `session/prompt`, rejecting malformed or
+  oversized media with `-32602`. The bridge sends no audio or video, and PDF
+  stays off until the signed-in check in
+  [8368](../todo/agent-engines/8368-antigravity-pdf-attachments.md).
+- 1.5.25 attaches `autoReview` metadata to `tool_call` notifications and
+  `session/request_permission` in `auto` and `accept-edits` modes, so a client
+  can tell auto-approved calls from escalated ones. The bridge ignores it.
+- 1.5.28 adds per-turn forks: `agent_message_chunk` and
+  `agent_thought_chunk` carry step-keyed `messageId`s, and `session/fork`
+  honours `_meta.jetbrains.air.fork.messageId` to branch after that turn. The
+  bridge still forks the whole conversation, so a fork at a message is still
+  taken only at the latest turn. 1.5.28 also stopped `agy acp` resuming
+  unrelated interrupted conversations on startup, which could race
+  `session/resume`.
+
 ### How to upgrade Antigravity
 
 1. Pick the release on `google-antigravity/antigravity-cli` and read its
@@ -3905,7 +4179,11 @@ qualified signed in.
    `apps/backend/src/core/containers/state-layout.ts`.
 4. Re-run the `initialize` probe above (`agy acp --process-per-session` with
    a throwaway `HOME`), compare it with the list, and check that
-   `AGY_CLI_DISABLE_AUTO_UPDATE` is still honoured.
+   `AGY_CLI_DISABLE_AUTO_UPDATE` is still honoured. Read the changelog the
+   binary embeds (`strings` from `# Antigravity CLI Changelog`) for `agy acp`
+   entries, and check that `_meta.antigravity.eagerMcpServers` is still named
+   (`strings | grep -c eagerMcpServers`): without it the Orkestrator tools
+   load lazily again.
 5. With a signed-in host, smoke-test an interactive tab: a prompt, a native
    edit, a question, Stop, reload and resume, and the inactive-environment
    path.
@@ -3974,6 +4252,29 @@ rg -n '<old-version>' --hidden --glob '!node_modules' --glob '!.git' .
 Classify every result as an authoritative pin, generated artifact, lockfile,
 compatibility comment, or intentionally independent test fixture. This avoids
 both stale production pins and meaningless mechanical fixture churn.
+
+### Image checks at the 2026-12-11 pins
+
+The phase 1 bump (Codex 0.177.1, ACP SDK 2.15.0, Grok 1.0.106, Antigravity
+1.5.29) built and smoked the image in its own session on 2026-12-11, on
+beelink (Linux x86_64, Docker 29.9.2), without credentials:
+
+- **Image build: passed.** `mise run docker:build:dev` built
+  `orkestrator-v2:dev-5afbc2ce5fca` (image id `sha256:8a33859a5784…`, amd64)
+  in 131 s, including the build-time `agy --version` check of Antigravity
+  1.5.29 and the `GROK_SHA`/`ANTIGRAVITY_SHA` digest checks.
+- **Final-image smoke: passed** (26 s). It verified `claude` 2.1.335,
+  `codex` 0.177.1 with its code-mode host, `opencode2` 2.4.4, `grok` 1.0.106
+  and `pi` 1.8.0, all five bridges' `/global/health`, the firewall sets,
+  Chromium as `node` and the root boundary.
+- Not run: the Docker fixture suite (`test:agent:docker:isolated`) and the
+  arm64 build.
+
+Separate qualification on Linux x86-64 used a disposable rootless Docker
+daemon and loopback models. With Codex 0.177.1,
+`verify:codex:network-approval` and `verify:codex:network-card` passed.
+The card probe ran both the managed network case and the requirements
+configuration that leaves out `danger-full-access`.
 
 ### Image checks at the 2026-12-03 pins
 

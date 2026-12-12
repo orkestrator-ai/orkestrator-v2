@@ -870,6 +870,15 @@ describe("unknown and ignored notifications", () => {
     }
   });
 
+  test("thread/sample/textDelta produces no events or protocol drift", () => {
+    const result = reduceNotification(
+      notify("thread/sample/textDelta", { requestId: 17, delta: "Provisional sample" }),
+      1,
+    );
+    expect(result.events).toEqual([]);
+    expect(result.unknownMethod).toBeUndefined();
+  });
+
   test("thread/prediction/updated (codex 0.162) is ignored rather than counted as drift", () => {
     const result = reduceNotification(
       notify("thread/prediction/updated", {

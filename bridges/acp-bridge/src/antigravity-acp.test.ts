@@ -21,6 +21,7 @@ import {
   isAntigravityLoginBanner,
   isAntigravityQuestionRequest,
   isAntigravitySignInFailure,
+  withAntigravityEagerMcpServers,
 } from "./antigravity-acp.js";
 
 /** The `initialize` answer agy 1.5.12 gave a throwaway `HOME`, trimmed to what is read. */
@@ -102,6 +103,41 @@ describe("Antigravity session instructions", () => {
         agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: "yes" } } } },
       }),
     ).toBe(false);
+  });
+});
+
+describe("Antigravity eager MCP servers", () => {
+  const servers = [
+    { name: "orkestrator", type: "http", url: "http://127.0.0.1:1/mcp", headers: [] },
+    { name: "orkestrator-artifacts", type: "http", url: "http://127.0.0.1:2/mcp", headers: [] },
+  ];
+
+  test("names every client server and keeps the instruction carrier", () => {
+    const params = withAntigravityEagerMcpServers("antigravity", {
+      cwd: "/workspace",
+      mcpServers: servers,
+      _meta: { antigravity: { systemPrompt: { append: "rules" } }, other: true },
+    });
+    expect(params._meta).toEqual({
+      antigravity: {
+        systemPrompt: { append: "rules" },
+        eagerMcpServers: ["orkestrator", "orkestrator-artifacts"],
+      },
+      other: true,
+    });
+    expect(params.mcpServers).toBe(servers);
+  });
+
+  test("adds no meta without servers and leaves other providers alone", () => {
+    const empty = { cwd: "/workspace", mcpServers: [] };
+    expect(withAntigravityEagerMcpServers("antigravity", empty)).toBe(empty);
+    const grok = { cwd: "/workspace", mcpServers: servers };
+    expect(withAntigravityEagerMcpServers("grok", grok)).toBe(grok);
+    expect(
+      withAntigravityEagerMcpServers("antigravity", {
+        mcpServers: [{ name: "" }, "orkestrator", { name: "named" }],
+      })._meta,
+    ).toEqual({ antigravity: { eagerMcpServers: ["named"] } });
   });
 });
 

@@ -36,7 +36,7 @@ import { createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { JsonlRpcClient } from "./jsonl-rpc-client.js";
-import { AppServerRpcError, isUnmaterializedThreadError } from "./errors.js";
+import { AppServerRpcError } from "./errors.js";
 import { pinnedVersion, resolveCodexBinary } from "./live-binary.js";
 import type { InboundNotification } from "./envelope-validation.js";
 import { reduceNotification } from "./event-reducer.js";
@@ -572,7 +572,12 @@ describeLive("live thread history", () => {
    * exactly once. Treating it as a generic failure would strand the prompt;
    * trusting the shared error wording alone could duplicate a real turn.
    */
-  test("thread/read(includeTurns) rejects an unmaterialized thread instead of returning empty", async () => {
+  // Codex 0.153.3 through 0.173.0 refused this read with "list_turns is not
+  // supported yet" until the first user message indexed the thread, and the
+  // engine read that refusal as "no turns" only beside the untouched start
+  // snapshot (`isUnmaterializedThreadError`). 0.177.1 answers it with no turns
+  // itself, which the engine already returns as is.
+  test("thread/read(includeTurns) answers an unmaterialized thread with no turns", async () => {
     const session = await boot();
     try {
       await handshake(session);
@@ -582,22 +587,21 @@ describeLive("live thread history", () => {
         approvalPolicy: "never",
       });
 
-      const error = await session.client
-        .request("thread/read", { threadId: started.thread.id, includeTurns: true })
-        .catch((caught: unknown) => caught);
+      const read = await session.client.request<{ thread: Record<string, unknown> }>(
+        "thread/read",
+        { threadId: started.thread.id, includeTurns: true },
+      );
 
       const metadata = await session.client.request<{ thread: Record<string, unknown> }>(
         "thread/read",
         { threadId: started.thread.id },
       );
-      expect(error).toBeInstanceOf(AppServerRpcError);
-      expect((error as AppServerRpcError).message).toContain("list_turns is not supported yet");
+      expect(read.thread.turns).toEqual([]);
       expect(metadata.thread.historyMode).toBe("paginated");
       expect(typeof metadata.thread.path).toBe("string");
       expect(metadata.thread.preview).toBe("");
       expect(metadata.thread.updatedAt).toBe(metadata.thread.createdAt);
       expect(metadata.thread.status).toEqual({ type: "idle" });
-      expect(isUnmaterializedThreadError(error, metadata.thread)).toBe(true);
     } finally {
       await session.stop();
     }

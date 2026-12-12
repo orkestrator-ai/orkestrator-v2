@@ -479,7 +479,8 @@ async function rootSpecsFor(provider: AgentSkillProvider): Promise<RootSpec[]> {
   }
 
   if (provider === "antigravity") {
-    // From the pinned agy 1.5.23's own customization guide and changelog: the
+    // From agy's own customization guide and changelog (1.5.23; unchanged in
+    // the pinned 1.5.29's strings, 2026-12-11): the
     // global configuration `~/.gemini/config/` holds `skills/<name>/SKILL.md`,
     // and since 1.5.16 agy also reads the shared `~/.agents/skills`, with
     // `~/.gemini` winning a name collision. agy loads only the items directly

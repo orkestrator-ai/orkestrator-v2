@@ -410,7 +410,7 @@ history-page paths. The providers column is what feeds each shape since the
 | Shape | Where it rides | Shared wording | Providers that feed it |
 | --- | --- | --- | --- |
 | `NativeAgentInterruption { source: user \| session \| system \| provider, reason?, via? }` | `interruption` on the interruption `status` part | `interruptionNoticeText`: "Interrupted by user", "Stopped by the session", "Stopped by the system", "Stopped by the provider", plus "(permission denied)" or "(rewind)" | Claude, full detail from its `Interrupt` hook (`stop`, `permission_denied`, `rewind`, via `terminal`/`client`; live only, a reload shows `user`); Codex (`user`, `session`, `system`, `provider`, and on reload the rollout's `turn_aborted` reason); Cursor, Pi and the ACP bridge (source; Grok's refused-permission cancel adds `permission_denied`); OpenCode (`user`). OpenCode's server-restart cut has no row of its own |
-| `NativeAgentModeration { mode: hide \| block, reason?, replacement? }` | `moderation` on a `text` part | `moderationNoticeText`; a `wellbeingPromptHelpline` replacement adds Orkestrator's own helpline text | Codex `AgentMessageDisplay` hide/block (not `show`), live, on rollout reload and in sub-agent cards. Grok 1.0.100 names `x.ai/withheld` only as a bare identifier, so it is not mapped |
+| `NativeAgentModeration { mode: hide \| block, reason?, replacement? }` | `moderation` on a `text` part | `moderationNoticeText`; a `wellbeingPromptHelpline` replacement adds Orkestrator's own helpline text | Codex `AgentMessageDisplay` hide/block (not `show`), live, on rollout reload and in sub-agent cards. Grok 1.0.100 names `x.ai/withheld` only as a bare identifier (1.0.106 has the same single occurrence), so it is not mapped |
 | `NativeAgentNoticeCode` (`reconnecting`, `config-not-applied`, `mcp-starting`, `extension-diagnostic`) | `code` on `NativeAgentRuntimeNotice` and the `advisory` `NativeAgentNotice` | `noticeCodeTitle`, shown above the provider's message | Cursor (`reconnecting`; `config-not-applied` for blocked inline MCP servers); Claude (`config-not-applied` for `settings_not_in_effect`, `managed_hooks_not_loaded` and an Ultracode setting not applied); Pi (`extension-diagnostic`, and `config-not-applied` for `models.json`). The ACP bridge reports no configuration or MCP-startup notice, and no provider raises `mcp-starting` yet |
 | `ProviderFailureDescriptor.retryAfterMs` | `failure` on the session error's row (`failedTurn.retryAfterMs` from the bridge) | "<Agent> asked to wait 45 s before retrying." | Cursor (`retryAfterMs` on any SDK error) and Pi (`retry-after-ms`/`retry-after` on a 4xx/5xx). Codex exposes none; Claude applies the header inside its own retries and reports a usage limit's reset as `resetsAt` instead |
 | `NativeAgentRateLimitWindow.limit`, `remaining`, `retryAfterMs` | `rateLimits` in usage | Usage panel rows: Quota, Remaining, Retry after; counts without a percentage fill the bar | Cursor (`RateLimitError.rateLimit`), Pi (`x-ratelimit-*` and `anthropic-ratelimit-*` response headers), Codex (its spend control, as a "Spend limit" window) |
@@ -1837,7 +1837,7 @@ store untouched, so `/session/list` + `session/load` reopen the conversation.
 
 **Bridge:** `bridges/acp-bridge/` (shared with Grok, a separate process) ·
 **Transport:** ACP JSON-RPC over stdio · **Runtime:** Google's `agy` CLI,
-pinned at 1.5.23
+pinned at 1.5.29
 
 Antigravity is Google's agent CLI. It ships an official ACP server
 (`agy acp`), so Orkestrator runs it on the ACP bridge Grok already uses
@@ -1864,7 +1864,13 @@ The record runs `agy acp --process-per-session` with no model or effort flags
 from its own worker and is what makes agy advertise `mcpCapabilities.http`;
 without it 1.5.12's `initialize` has no MCP capability at all, and
 Orkestrator's per-tab HTTP MCP connection could not be handed to
-`session/new`. Every child gets `AGY_CLI_DISABLE_AUTO_UPDATE=1`
+`session/new` (1.5.26 added HTTP MCP to the default mode too; the bridge
+keeps the flag). Since 1.5.26 agy also loads a client's MCP tools lazily,
+behind a `call_mcp_tool` wrapper, so every session request the bridge sends
+(`session/new`, `load`, `resume` and `fork`) names its MCP servers in
+`_meta.antigravity.eagerMcpServers` (`withAntigravityEagerMcpServers`,
+`antigravity-acp.ts`), merged beside `systemPrompt.append`, so the Orkestrator
+tools are offered from the first prompt. Every child gets `AGY_CLI_DISABLE_AUTO_UPDATE=1`
 (`POLICY_ENV`), so the managed, hash-verified binary is never replaced in
 place. The binary is the `antigravity` toolchain entry, Google's official
 GitHub release with the documented `agy` command name as an activation alias;
@@ -1950,8 +1956,10 @@ capability; when it is `false` the backend narrows the tab with
 `capabilityLimits.withoutFork`, so an agent that does not advertise it is not
 offered Fork. Stable ACP `subagent_update`s become sub-agent cards and
 background tasks (kind `agent`), stoppable while they run when agy granted
-cancel; 1.5.23's binary names none of the stable sub-agent, plan-removal or
-compaction updates, so these wait on a release that sends them.
+cancel; the 1.5.23 and 1.5.29 binaries name none of the stable sub-agent,
+plan-removal or compaction updates, so these wait on a release that sends
+them. 1.5.28 added per-turn forks (`_meta.jetbrains.air.fork.messageId` on
+`session/fork`), which the bridge does not use yet.
 
 ### Tool calls
 
@@ -1998,7 +2006,8 @@ precedence first:
   (scope `shared`). On a name both hold, the `~/.gemini` copy loads and the
   shared one is marked shadowed.
 
-The roots come from the pinned 1.5.23 binary's own customization guide and
+The roots come from the 1.5.23 binary's own customization guide (its
+strings in the pinned 1.5.29 are unchanged) and
 changelog, not from an observed agy listing: agy cannot list its skills
 without a login (`agy -p /skills` waits for one and there is no `skills`
 subcommand). Each root is read one level deep, as agy reads only the skill

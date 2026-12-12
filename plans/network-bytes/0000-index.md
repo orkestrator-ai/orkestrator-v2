@@ -146,7 +146,7 @@ The gateway already records per-command request and response bytes in `/__orkest
 
 | ID | Ticket | Status | Depends on | Findings | Size | Batch |
 | --- | --- | --- | --- | --- | --- | --- |
-| 3001 | [Terminal WebSocket: compress messages for leaf terminals](3001-terminal-websocket-compression.md) | not-started | — | W-1 | L | gateway transport and compression |
+| 3001 | [Terminal WebSocket: compress messages for leaf terminals](3001-terminal-websocket-compression.md) | blocked | — | W-1 | L | gateway transport and compression |
 | 3002 | [Federation: stop treating a tailnet leaf as a LAN for compression](3002-tailnet-leaf-hop-compression.md) | not-started | — | F-1 | L | gateway transport and compression |
 | 3003 | [Gateway: the busiest streams get the compressors](3003-streaming-compressor-pool.md) | done | — | W-2 | M | gateway transport and compression |
 | 3004 | [Data saving: floor transcript-only reads at one a second](3004-push-read-floor-under-data-saving.md) | not-started | — | P-3 | S | transcript and session reads |

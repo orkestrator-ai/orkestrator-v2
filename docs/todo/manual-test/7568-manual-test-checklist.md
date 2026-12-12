@@ -270,15 +270,16 @@ Updated 2026-12-12: the network-bytes batches "gateway transport and
 compression" and "previews" ([plans/network-bytes](../../../plans/network-bytes/0000-index.md))
 added their checks over a real link between two machines under Transcripts,
 observation and bandwidth ("Network bytes between two machines"), which an
-agent on one host cannot run.
+agent on one host cannot run, and the decision that ticket 3001
+reopens, under the same area in Decisions, approvals and outward actions.
 
 ### Tasks
 
-1. **Manual tests and live checks** (391 items): run each check under
+1. **Manual tests and live checks** (392 items): run each check under
 
    [Manual tests and live checks](#manual-tests-and-live-checks) and record
    its result. Status: open.
-2. **Decisions, approvals and outward actions** (11 items): make each call
+2. **Decisions, approvals and outward actions** (12 items): make each call
    or take each action under
    [Decisions, approvals and outward actions](#decisions-approvals-and-outward-actions)
    and record it. Status: open.
@@ -460,8 +461,8 @@ agent can apply it.
 | Design canvas | 5 | 0 |
 | MCP | 8 | 0 |
 | Service previews and web annotations | 19 | 0 |
-| Transcripts, observation and bandwidth | 31 | 0 |
-| **Total** | 391 | 11 |
+| Transcripts, observation and bandwidth | 32 | 1 |
+| **Total** | 392 | 12 |
 
 
 ## Outstanding work
@@ -1242,6 +1243,9 @@ profile with `mise run dev:stop --profile perm-rules-<agent>`, then
 
 - [ ] **[2017](../../../plans/network-bytes/2017-compressed-or-binary-request-bodies.md) network-bytes ticket: does Tailscale Serve pass a gzip invoke body untouched?** Run a `dev:test` profile on host A and serve it to host B through Tailscale Serve (as in the 0052 item above). From B, sign in and paste a large text file into a prompt or sync a source file to a node, then read `/__orkestrator/metrics` on A: `compression.codedRequestBodies` must rise and the command must have run with the right content. Record: the date, both hosts, the Serve version, the counter before and after, and whether any request failed with 400 or 415, in the 2017 ticket's Notes.
 
+- [ ] **[3001](../../../plans/network-bytes/3001-terminal-websocket-compression.md) network-bytes ticket: a leaf terminal's build burst over a real link.** Run only after the decision item for 3001 below has been made and built. Put a leaf on host B and open its workspace from host A over a slow real link (a tailnet across the internet, or a link throttled to about 512 kbit/s). Run a long build in a leaf terminal and compare the WebSocket's bytes on the wire and the time to the last line with and without the change. Type in the terminal during the burst and check that keystroke echo does not lag. Record the date, both hosts, the link, the bytes and seconds before and after, and the echo result in the 3001 ticket's Notes.
+
+
 ### Decisions, approvals and outward actions
 
 #### Agent engines and provider SDKs
@@ -1339,6 +1343,9 @@ None open (both answered on 2026-11-14).
   Done 2026-12-06: shared-component grouping is built as described in [Shared-component groups](../../architecture/web-page-annotations.md#shared-component-groups), and 8339 was retired. Its one remaining check, a live request on a real provider, is the item "8339 (retired) task 5" under Manual tests and live checks.
 
 #### Transcripts, observation and bandwidth
+
+- [ ] **[3001](../../../plans/network-bytes/3001-terminal-websocket-compression.md) network-bytes ticket: compress the terminal WebSocket for leaf terminals?** This reopens the settled "No `permessage-deflate` for the terminal WebSocket while it is opt-in" in [remote-bandwidth.md](../../development/remote-bandwidth.md). Leaves now use the socket by default. The baseline from 2026-12-12 is in the ticket's Notes. A 4,000-line build burst is 317,508 B today, 56,073 B with deflate and no context takeover (the event stream sends 40,138 B), and 39,538 B with context takeover. Under Bun, the default window with no context takeover kept no measurable memory per socket; a 10-bit window kept about 135 KiB, and context takeover about 278 KiB. Recommended: deflate with no context takeover, the default window and a 1 KiB threshold, a process-wide ceiling with an uncompressed fallback, and inflate in Electron main's client in the same change. Record your choice in the ticket's Notes, or reply to the coordinator.
+
 
 - [x] **8102 (retired) task 7: measure push against the polling baseline with real Claude.** (The design review this item used to ask for was answered on 2026-11-19 by the ticket that built the layer; see [push-events.md](../../architecture/push-events.md#design-record).) Billed: a few Haiku turns. Rerun baseline A (`running-quiet` and `running-quiet-two-viewers` of `agent-tab-requests-live.spec.ts`) on a disposable profile with a Claude login, as under [The polling baseline](../../architecture/push-events.md#the-polling-baseline-2026-11-15), and record per viewer the requests a second, session invoke wire bytes and the gateway's `push` metrics block. Expected (the deterministic fixture's result, [push-events.md](../../architecture/push-events.md#measured-result)): a quiet running tab sends about one read per 30 s per viewer instead of 2.1–2.2 a second, and a second viewer adds no bridge reads.
 

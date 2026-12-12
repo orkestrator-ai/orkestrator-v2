@@ -3,13 +3,13 @@ id: 3001
 title: "Terminal WebSocket: compress messages for leaf terminals"
 phase: 3
 plan: "W-1"
-status: not-started
+status: blocked
 depends_on: []
-blocked_by: ""
+blocked_by: "user decision: compress the terminal WebSocket, reopening remote-bandwidth.md \"No permessage-deflate for the terminal WebSocket while it is opt-in\" (baseline figures in Notes, 2026-12-12)"
 owner: ""
 branch: ""
 pr: ""
-updated: 2026-12-11
+updated: 2026-12-12
 ---
 
 # 3001 · Terminal WebSocket: compress messages for leaf terminals
@@ -34,8 +34,8 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] Measure Bun's per-socket zlib memory with and without context takeover at 1, 8 and 32 sockets. `remote-bandwidth.md` flags this as unknown, and it decides the bound.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] Measure Bun's per-socket zlib memory with and without context takeover at 1, 8 and 32 sockets. `remote-bandwidth.md` flags this as unknown, and it decides the bound.
 - [ ] Follow the six steps that doc lists: `perMessageDeflate` for messages above about 1 KiB, no context takeover, a bound on compressor memory with an uncompressed fallback past it.
 - [ ] Negotiate and inflate the extension in main's hand-written client, or keep that client uncompressed and say so.
 - [ ] Rerun the bandwidth and latency harness cells for the terminal and update both docs, including the sentence that the socket is uncompressed "while it is opt-in".
@@ -75,4 +75,82 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Notes
 
-None yet.
+**2026-12-12, blocked on the user's decision.** This ticket reopens the
+settled decision in
+[remote-bandwidth.md](../../docs/development/remote-bandwidth.md) ("No
+`permessage-deflate` for the terminal WebSocket while it is opt-in"). The
+batch brief asked for the baseline figures only, with no change in behaviour,
+so no code was changed. The two boxes ticked above are the ones this pass
+finished. The terminal socket still sends uncompressed frames.
+
+**Sites re-opened, no drift.**
+- `apps/web/src/lib/node-scope/node-clients.ts:490` still defaults a leaf's
+  node client to `terminalTransport: "websocket"`.
+- `apps/backend/src/terminal-websocket-server.ts:229-234` still builds the
+  `WebSocketServer` with no `perMessageDeflate`.
+- `packages/protocol/src/node/preview-websocket.ts:12` still says the
+  hand-written client never negotiates an extension.
+
+**Baseline, measured 2026-12-12 on one host (Bun 1.4.4, loopback).**
+
+*Method.*
+- A server process ran Bun's built-in `ws` through `node:http`
+  `handleUpgrade`, as `TerminalWebSocketGateway` does.
+- A second process ran Bun `WebSocket` clients, which offer the extension,
+  through a TCP proxy that counted the bytes from server to client.
+- Each socket received the 4,000-line build burst from the 3003 probe: 182
+  messages of about 1.7 KiB, 316,645 B in all.
+- The clients opened 1 socket, then 8, then 32, held open as they went. After
+  each step the server collected garbage twice and reported resident memory
+  and heap.
+- Each setting was run three times, each in fresh processes.
+- "Retained extra per socket" is the growth from 1 to 32 sockets, divided by
+  31, minus the same figure with no extension.
+
+| Setting | Bytes on the wire per burst | Against no extension | Resident memory per socket, 1 to 32 | Retained extra per socket |
+| --- | ---: | ---: | ---: | ---: |
+| No extension (today) | 317,508 | 1× | 54–61 KiB | — |
+| Deflate, no context takeover, default window (15) | 56,073 | 5.66× smaller | 44–57 KiB | about 0 |
+| Deflate, no context takeover, `serverMaxWindowBits: 10` (the doc's 2026-11-05 probe) | 55,363 | 5.73× smaller | 188–199 KiB | about 135 KiB |
+| Deflate with context takeover (window 15) | 39,538 | 8.03× smaller | 333–336 KiB | about 278 KiB |
+
+Heap grew by 11–12.5 KiB per socket in every setting. The zlib state is native
+memory, outside the heap.
+
+- **Comparison with the event stream.** The same burst as gzip SSE frames (a
+  JSON data line per write, through the 3003 compressor: window 13, memLevel 7,
+  sync flush per write) is 40,138 B from 338,193 B. So deflate without context
+  takeover would be 1.40× the event stream's bytes, inside the ticket's
+  "within twice" target. With context takeover it would be 0.99×.
+- **The window-size result is not what the doc assumed.** The doc proposed a
+  small window. Under Bun, a non-default window keeps about 135 KiB per socket
+  alive after the burst. The default window with no context takeover kept
+  nothing measurable beyond an uncompressed socket, which suggests a shared
+  compressor. At the gateway's socket limit, context takeover would cost about
+  278 KiB per socket for as long as the socket is open.
+- **What was not measured.**
+  - Peak memory while many sockets compress at the same moment.
+  - CPU. The doc's earlier probe gave roughly 30 ms of send CPU per MB.
+  - Keystroke latency.
+  - A real link between two machines.
+- **Electron main's client.** The hand-written client in
+  `preview-websocket.ts` cannot inflate. A desktop window's leaf terminals
+  would stay uncompressed until it negotiates `permessage-deflate` and inflates
+  each message: raw inflate after appending `00 00 ff ff`, bounded by
+  `maxPayload`.
+
+**Recommendation.** Make the decision: compress leaf terminal sockets with
+`permessage-deflate` with no context takeover in either direction, the
+**default** window and a threshold of about 1 KiB. Small keystroke echoes are
+then sent as they are, and a burst is about 5.7 times smaller, within 1.4 times
+of the event stream. Keep the doc's process-wide ceiling with an uncompressed
+fallback as a guard, although this measurement shows almost no retained memory
+at this setting. Add inflate to main's client in the same change, so desktop
+windows gain too. Reject context takeover: it saves a further 30 % of a burst
+for about 278 KiB held per socket for the socket's life. Reject the small
+window under Bun.
+
+Until the user decides, the remaining work boxes, tests and the done-when box
+stay open. The two-machine check is in
+[7568-manual-test-checklist.md](../../docs/todo/manual-test/7568-manual-test-checklist.md),
+along with a decision item.

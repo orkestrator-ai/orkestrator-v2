@@ -19,6 +19,7 @@ import {
 } from "@orkestrator/protocol/graphs/run";
 import { GraphStorageError } from "../graph/run-errors.js";
 import { isNonBlankString, isNonNegativeInteger, isRecord, nowIso } from "./shared.js";
+import { StoreCorruptError } from "./database.js";
 import type { StorageContext } from "./context.js";
 import type { StorageRepositories } from "./repositories.js";
 
@@ -50,6 +51,8 @@ interface StoredGraphArtifactUsage {
 }
 
 const EMPTY_USAGE: GraphArtifactUsage = { artifacts: 0, inlineBytes: 0, diskBytes: 0 };
+/** Full discovery reads tried before giving up under continuous concurrent writes. */
+const GRAPH_DISCOVERY_READ_ATTEMPTS = 2;
 
 function issuesOf(result: { ok: boolean; errors?: Array<{ path: string; code: string }> }) {
   return result.ok ? [] : (result.errors ?? []).map((error) => `${error.path}:${error.code}`);
@@ -232,12 +235,24 @@ export class GraphRunsRepository {
     return stamp;
   }
 
-  /** Read all runs, or the previous discovery's ordered candidates. Never
-   * publish a mixture of revisions to recovery, even for one sweep. */
+  /**
+   * Read all runs, or the previous discovery's ordered candidates. Never
+   * publish a mixture of revisions to recovery, even for one sweep.
+   *
+   * `unresolved` names stored rows this build could not read (a newer format,
+   * an invalid record, a key that does not match its id): their runs may
+   * still be live elsewhere, so the caller keeps what it already knows about
+   * them. `complete: false` means the whole store could not be assembled (a
+   * legacy import no backup could repair): like every tolerant reader of the
+   * store it reads as empty, and the next write replaces it, but nothing it
+   * held can be ruled out, so the caller must not release anything.
+   */
   readGraphRunDiscovery(previous?: { stamp: symbol; ids: ReadonlySet<string> }): {
     runs: GraphRun[];
     full: boolean;
     stamp: symbol | null;
+    unresolved: ReadonlySet<string>;
+    complete: boolean;
   } {
     const file = this.graphRunsFile();
     let before = this.discoveryStamp();
@@ -251,23 +266,38 @@ export class GraphRunsRepository {
         runs.push(validation.value);
       }
       if (runs.length === previous.ids.size && before === this.discoveryStamp()) {
-        return { runs, full: false, stamp: before };
+        return { runs, full: false, stamp: before, unresolved: new Set(), complete: true };
       }
       before = this.discoveryStamp();
     }
     // Bound retries under continuous writes. A failed discovery leaves the
     // scheduler index intact and the startup admission barrier closed.
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const stored = this.context.loadStoreStrict<Record<string, unknown>>(file)?.value ?? {};
+    for (let attempt = 0; attempt < GRAPH_DISCOVERY_READ_ATTEMPTS; attempt++) {
+      let stored: Record<string, unknown>;
+      try {
+        stored = this.context.loadStoreStrict<Record<string, unknown>>(file)?.value ?? {};
+      } catch (error) {
+        if (!(error instanceof StoreCorruptError)) throw error;
+        return { runs: [], full: true, stamp: null, unresolved: new Set(), complete: false };
+      }
       const values = Object.values(stored);
       const runs = this.readable(values);
       const after = this.discoveryStamp();
       if (before === after) {
+        const readable = new Set(runs.map((run) => run.id));
+        const unresolved = new Set<string>();
+        for (const [key, row] of Object.entries(stored)) {
+          if (!readable.has(key)) unresolved.add(key);
+          if (isRecord(row) && typeof row.id === "string" && !readable.has(row.id)) {
+            unresolved.add(row.id);
+          }
+        }
         // An unreadable row or a mismatched key cannot safely be indexed.
         const valid =
+          unresolved.size === 0 &&
           runs.length === values.length &&
           Object.entries(stored).every(([id, row]) => isRecord(row) && row.id === id);
-        return { runs, full: true, stamp: valid ? after : null };
+        return { runs, full: true, stamp: valid ? after : null, unresolved, complete: true };
       }
       before = after;
     }
@@ -648,9 +678,16 @@ export class GraphRunsRepository {
    * provisioning and cancelling runs are never deleted and do not count.
    * Selection and deletion happen in one queued mutation, so a run reopened
    * by a restart (item 210) before it is reached is kept. Attributed by the
-   * stored fields alone, like environment deletion. Returns the removed ids.
+   * stored fields alone, like environment deletion. `retain` spares an
+   * expired run that still owes work outside the record (its branch
+   * worktrees): it stays past the bound until a later prune, because deleting
+   * it would lose the only record a cleanup retry reads. Returns the removed ids.
    */
-  async pruneFinishedGraphRuns(environmentId: string, keep: number): Promise<string[]> {
+  async pruneFinishedGraphRuns(
+    environmentId: string,
+    keep: number,
+    options: { retain?: (run: GraphRun) => boolean } = {},
+  ): Promise<string[]> {
     if (!isNonBlankString(environmentId)) throw new Error("Environment ID must not be blank");
     if (!isNonNegativeInteger(keep)) throw new Error("keep must be a non-negative integer");
     const removed = await this.enqueueGraphRunMutation(async () => {
@@ -671,7 +708,12 @@ export class GraphRunsRepository {
         (left, right) =>
           right.endedAt.localeCompare(left.endedAt) || right.id.localeCompare(left.id),
       );
-      const expired = finished.slice(keep);
+      const expired = finished.slice(keep).filter(({ stored }) => {
+        if (!options.retain || storedFormat(stored) !== "current") return true;
+        const validation = validateGraphRun(stored, { verifyPlan: verifyGraphPlanDigestNative });
+        return !validation.ok || !options.retain(validation.value);
+      });
+      if (expired.length === 0) return [];
       // Repair the crash window between publishing a provisioned run and its
       // creation receipt before disposable history can remove that evidence.
       for (const run of expired)

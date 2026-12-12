@@ -226,6 +226,12 @@ export class GraphRunService implements KeyedWorkflowOwner {
   private discoverySummary?: GraphDiscoverySummary;
   /** Runs a pass has touched since start; recovery seeding never overwrites them. */
   private readonly passed = new Set<string>();
+  /**
+   * Runs whose pass is executing now. Only a pass reserves workspace before
+   * saving, so only these hold a newer view than the store; any other locked
+   * operation (cleanup, a command) leaves discovery's stored view authoritative.
+   */
+  private readonly passing = new Set<string>();
   /** Counts of the latest pass per run (the efficiency benchmark reads them). */
   private readonly lastStats = new Map<string, GraphRunPassStats>();
   /** Restarts and code rewinds (item 210). */
@@ -334,7 +340,9 @@ export class GraphRunService implements KeyedWorkflowOwner {
   private async discover() {
     const previous = this.discoverySummary;
     this.discoverySummary = undefined;
-    const { runs, full, stamp } = this.storage.graphRuns.readGraphRunDiscovery(previous);
+    const { runs, full, stamp, unresolved, complete } =
+      this.storage.graphRuns.readGraphRunDiscovery(previous);
+    if (!complete) log.warn("discovery.store-unreadable", {});
     const finished = new Map<string, number>();
     const overLimit = full ? new Set<string>() : previous!.overLimit;
     const ids = new Set<string>();
@@ -354,21 +362,28 @@ export class GraphRunService implements KeyedWorkflowOwner {
       this.resultKeys.note(run);
       // A pass can reserve workspace before saving. Never overwrite that
       // reservation with an older stored view.
-      if (!this.passed.has(run.id) && (!this.workspaceSeeded || !locked.has(run.id))) {
+      if (!this.passed.has(run.id) && !this.passing.has(run.id)) {
         this.workspaceLocks.set(run.id, graphRunLockedWorkspace(run), graphRunWorkspaceHold(run));
       }
     });
     // Another writer may have completed or deleted a run without a wake.
-    const keep = (id: string) => active.has(id) || locked.has(id) || this.passed.has(id);
+    // Only a confirmed absence releases: a record this build cannot read, or
+    // a store it cannot assemble, may still belong to a live run.
+    const keep = (id: string) =>
+      !complete || active.has(id) || unresolved.has(id) || locked.has(id) || this.passed.has(id);
     this.workspaceLocks.retain(keep);
     this.resultKeys.retain(keep);
+    for (const id of Array.from(this.memories.keys())) {
+      if (!keep(id)) this.memories.delete(id);
+    }
     this.workspaceSeeded = true;
     this.passed.clear();
     for (const [environmentId, count] of finished) {
       if (count > this.historyLimit()) overLimit.add(environmentId);
     }
-    // A failed prune leaves the revision unchanged. Retry until a new scan
-    // establishes that the environment is back within its limit.
+    // A failed prune, or one that spared a run still owed cleanup, leaves the
+    // revision unchanged. Retry until a new scan establishes that the
+    // environment is back within its limit.
     for (const environmentId of overLimit) this.schedulePrune(environmentId);
     if (stamp !== null) this.discoverySummary = boundedGraphSummary({ stamp, ids, overLimit });
     return result;
@@ -396,6 +411,10 @@ export class GraphRunService implements KeyedWorkflowOwner {
       return pending.done;
     }
     const entry = { done: Promise.resolve<string[]>([]), again: false };
+    // A run still owed branch cleanup outlives the bound: its record is
+    // what the cleanup retry reads. Discovery keeps retrying the prune.
+    const janitor = this.options.branchWorktrees;
+    const options = janitor ? { retain: (run: GraphRun) => janitor.wants(run) } : {};
     entry.done = (async () => {
       const removed: string[] = [];
       do {
@@ -404,6 +423,7 @@ export class GraphRunService implements KeyedWorkflowOwner {
           ...(await this.storage.graphRuns.pruneFinishedGraphRuns(
             environmentId,
             this.historyLimit(),
+            options,
           )),
         );
       } while (entry.again && !this.stopped);
@@ -1090,6 +1110,7 @@ export class GraphRunService implements KeyedWorkflowOwner {
   private pass(runId: string, options: GraphRunPassOptions): Promise<GraphRun | null> {
     return this.withLock(runId, async () => {
       if (!this.workspaceSeeded) this.passed.add(runId);
+      this.passing.add(runId);
       try {
         const { run, stats } = await runGraphRunPass(this.passDeps, runId, options);
         if (stats) {
@@ -1104,7 +1125,9 @@ export class GraphRunService implements KeyedWorkflowOwner {
         else this.forgetRun(runId);
         return run;
       } catch (error) {
-        return this.passFailed(runId, error);
+        return await this.passFailed(runId, error);
+      } finally {
+        this.passing.delete(runId);
       }
     });
   }

@@ -653,6 +653,55 @@ for (const history of [10, 100, 1000]) {
   });
 }
 
+test("idle discovery over mixed history decodes only the active runs", async () => {
+  const world = await graphRunWorld();
+  worlds.push(world);
+  const finished = graphRunFixture({ status: "complete", revision: 1 });
+  const paused = graphRunFixture({ status: "paused", revision: 1 });
+  const runs: Record<string, GraphRun> = {};
+  for (let index = 0; index < 100; index++) {
+    const id = `history-${index}`;
+    runs[id] = { ...finished, id, environmentId: `env-${Math.floor(index / 10)}` };
+  }
+  const active = ["active-0", "active-1", "active-2"];
+  for (const id of active) runs[id] = { ...paused, id };
+  seedStore(world.dataDir, "graph-runs.json", runs);
+  const time = new ManualTime(0);
+  const service = world.service({
+    keyedScheduling: true,
+    schedulerClock: { now: time.now, timers: time.timerFactory },
+  });
+  const measure = async (startup: boolean) => {
+    const parse = spyOn(JSON, "parse");
+    try {
+      if (startup) await service.init();
+      else await time.advance(30_000);
+      await settleKeyedWork(time, [service]);
+      const rows = parse.mock.calls
+        .map(([raw]) => raw as string)
+        .filter((raw) => raw.includes(GRAPH_RUN_FORMAT));
+      return {
+        rows: rows.length,
+        completed: rows.filter((raw) => raw.includes('"status":"complete"')).length,
+        keys: service.schedulingStatus()!.keys,
+      };
+    } finally {
+      parse.mockRestore();
+    }
+  };
+  const startup = await measure(true);
+  const idle = await measure(false);
+  expect(service.schedulingStatus()!.failedDiscoveries).toBe(0);
+  // The same scheduling obligations from the active candidates alone.
+  expect(idle.keys).toBe(startup.keys);
+  expect(idle.completed).toBe(0);
+  if (!REPORT_ONLY) {
+    expect(startup.rows).toBe(100 + active.length);
+    expect(startup.completed).toBe(100);
+    expect(idle.rows).toBe(active.length);
+  }
+});
+
 test("records the benchmark table", async () => {
   if (OUTPUT_PATH) {
     await fs.writeFile(

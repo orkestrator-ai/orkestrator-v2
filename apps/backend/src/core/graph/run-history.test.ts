@@ -160,3 +160,52 @@ test("unchanged discovery retries failed cleanup and pruning, then skips settled
     prune.mockRestore();
   }
 });
+
+test("an expired run owed cleanup outlives pruning until its cleanup succeeds", async () => {
+  const world = await graphRunWorld();
+  worlds.push(world);
+  await finishedRun(world, "old", 1);
+  await finishedRun(world, "recent", 2);
+  const time = new ManualTime(0);
+  let clean = false;
+  let attempts = 0;
+  const service = world.service({
+    keyedScheduling: true,
+    schedulerClock: { now: time.now, timers: time.timerFactory },
+    runHistoryPerEnvironment: 1,
+    branchWorktrees: {
+      wants: (run) => run.id === "old" && !clean,
+      reconcile: async () => {
+        if (++attempts === 1) throw new Error("environment stopped");
+        clean = true;
+      },
+    },
+  });
+  const read = spyOn(world.storage.graphRuns, "readGraphRunDiscovery");
+  const prune = spyOn(world.storage.graphRuns, "pruneFinishedGraphRuns");
+  try {
+    await service.init();
+    await advanceKeyedWork(time, [service], 1000, 250);
+    // The prune succeeded but spared the run its failed cleanup still needs.
+    expect(attempts).toBe(1);
+    expect(prune).toHaveBeenCalledTimes(1);
+    expect(await prune.mock.results[0]!.value).toEqual([]);
+    expect(await ids(world)).toEqual(["old", "recent"]);
+    // Nothing was written, so the next sweep is warm, yet both are retried.
+    await service.reconcileScheduling();
+    await advanceKeyedWork(time, [service], 1000, 250);
+    expect(read.mock.results[1]?.value).toMatchObject({ full: false });
+    expect(attempts).toBe(2);
+    expect(prune.mock.calls.length).toBeGreaterThanOrEqual(2);
+    for (let sweep = 0; sweep < 3 && (await ids(world)).length > 1; sweep++) {
+      await service.reconcileScheduling();
+      await advanceKeyedWork(time, [service], 1000, 250);
+    }
+    expect(await ids(world)).toEqual(["recent"]);
+    expect(attempts).toBe(2);
+  } finally {
+    read.mockRestore();
+    prune.mockRestore();
+    await service.shutdown();
+  }
+});

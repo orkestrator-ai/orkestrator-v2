@@ -692,10 +692,13 @@ runs past the bound by end time (`finishedAt`, else `updatedAt`) and deletes
 each with its artifact, usage and effect rows, in the same queued mutation,
 so a run a restart reopened meanwhile is kept; their transcripts go after.
 Running, waiting, paused, provisioning and cancelling runs are never deleted
-and do not count. `GraphRunService` prunes in the background after a save
+and do not count. A finished run still owed branch-worktree cleanup is spared
+(`retain`) until that cleanup succeeds, because the cleanup retry reads its
+record. `GraphRunService` prunes in the background after a save
 leaves a run finished (coalesced per environment; shutdown waits for it) and
 whenever discovery, at startup and every 30 s, counts an environment over the
-bound; it logs only the count and the environment id. The pruned runs'
+bound, retrying on every sweep until a full scan finds it within the bound;
+it logs only the count and the environment id. The pruned runs'
 sealed reference files are then removed from the workspace
 (`GraphArtifactStore.removeRunFiles`, best effort as for environment
 deletion; a stopped container's are left to environment deletion).
@@ -754,7 +757,15 @@ resumes, restarts and rewinds runs; executors register on
 run with an obligation and seeds the workspace locks and the result-key index;
 each run's first pass hands its admitted activations to their executors'
 `recover`. Until that discovery completes, nothing that touches a workspace is
-admitted. `admitting` is saved before any `start`, and executors are
+admitted. Later discoveries skip settled history: while the graph-runs store's
+committed revision and database connection are unchanged, a sweep rereads only
+the active runs and pending cleanups a full scan found (a bounded summary);
+any change, ambiguity or unreadable row brings back a full scan. Each
+discovery reseeds the holds of runs with no pass in flight, and releases a
+run's hold, result keys and execution memory only once its record is
+confirmed finished or deleted: a record this build cannot read keeps them. A
+store no backup could repair reads as empty, like every tolerant reader of it,
+and releases nothing. `admitting` is saved before any `start`, and executors are
 idempotent per activation key. The agent executor journals `dispatching`
 before a prompt is sent and recovers through the bridge's dispatch journal
 (`recoveredDispatchAcceptance`): `dispatched` is promoted to sent, `absent` is

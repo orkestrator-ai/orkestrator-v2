@@ -469,7 +469,8 @@ A command node attached to another command node operates in leaf mode:
     (plan item 7007).
   - *Events* are relayed on request. A client leases a watch on a node for
     some event prefixes (`watch_node_events`, renewed every 30 s, expiring
-    after 90 s; `unwatch_node_events`). The relay (`nodes/node-event-relay.ts`)
+    after 90 s; `unwatch_node_events`). A window renews all its leases in one
+    `renew_node_event_watches` (network-bytes 2016). The relay (`nodes/node-event-relay.ts`)
     takes its events from the read model's own stream to the node, shared
     through `nodes/node-event-hub.ts`: the stream asks for the union of both
     consumers' prefixes, and a change to that union reopens it from its
@@ -694,7 +695,7 @@ node ([federation.md](federation.md#node-scopes-one-scope-per-node-in-the-window
   order (Local first on desktop). In a browser tab it shows the current
   command node first, followed by machines with an enabled HTTPS route in
   registry order. The machine tiles show each machine's CPU (`useMachineCpu`, one coordinated read per machine, routed
-  through the command node). Ordered by machine, a node's environment order belongs to
+  through the command node in one `get_nodes_system_usage` request per cadence; network-bytes 2016). Ordered by machine, a node's environment order belongs to
   that node: a drag within its run is written to the owner
   (`reorder_environments`).
 - **Presentation.** Per-node state (layouts, drafts) is namespaced by node

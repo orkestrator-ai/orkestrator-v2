@@ -199,3 +199,37 @@ describe("outbox polls while the stream is continuous", () => {
     expect((measured + polls * POLL_REQUESTS) / minutes).toBeLessThanOrEqual(3);
   });
 });
+
+describe("a window's node timers (network-bytes 2016)", () => {
+  test("one call renews every lease; one the command node does not hold answers unrenewed", async () => {
+    const { command } = await pair();
+    const relay = command.portal.events;
+    const first = relay.watch({ nodeId: LEAF, prefixes: [RESOURCE_CHANGED_EVENT] });
+    const second = relay.watch({ nodeId: LEAF, prefixes: ["change-projection-changed"] });
+    const lost = "00000000-0000-4000-8000-000000000000";
+    const answer = relay.renew([first.watchId, second.watchId, lost]);
+    expect(answer.watches.map(({ watchId, renewed }) => ({ watchId, renewed }))).toEqual([
+      { watchId: first.watchId, renewed: true },
+      { watchId: second.watchId, renewed: true },
+      { watchId: lost, renewed: false },
+    ]);
+    expect(answer.watches[0]!.expiresAt).toBeGreaterThanOrEqual(first.expiresAt);
+    expect(() => relay.renew("not-a-list")).toThrow("watch identities");
+    relay.unwatch(first.watchId);
+    relay.unwatch(second.watchId);
+  });
+
+  test("one call reads every machine's host sample, each answered on its own", async () => {
+    const { command, leaf } = await pair();
+    const usage = { cpuPercent: 12, ramPercent: 30, sampledAt: "2026-12-12T00:00:00.000Z" };
+    leaf.commands.set("get_system_usage", () => usage);
+    leaf.requests.length = 0;
+    const answer = await command.portal.systemUsage([LEAF, "bk_gone"]);
+    expect(answer.nodes[0]).toEqual({ nodeId: LEAF, usage });
+    expect(answer.nodes[1]!.nodeId).toBe("bk_gone");
+    expect(answer.nodes[1]!.usage).toBeUndefined();
+    expect(typeof answer.nodes[1]!.error).toBe("string");
+    expect(leaf.requests.map((entry) => entry.command)).toEqual(["get_system_usage"]);
+    await expect(command.portal.systemUsage(["not a node"])).rejects.toThrow("node identities");
+  });
+});

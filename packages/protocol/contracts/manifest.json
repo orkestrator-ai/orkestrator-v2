@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1110,
-    "defined": 1110,
+    "commands": 1112,
+    "defined": 1112,
     "untyped": 0,
     "events": 48
   },
@@ -4382,6 +4382,15 @@
       "argsDigest": "sha256:e9816c6def4062c36c8a6e112f9ed1a847b0b3e3f88789cb603aa66537bc1805",
       "resultDigest": "sha256:82b6da48dc3bc07884869b4cf4df74377ba7112e2a4ee21d443921ff815ad859"
     },
+    "get_nodes_system_usage": {
+      "domain": "nodes",
+      "since": 1,
+      "access": "admin",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:3f55ae1c4a7d5e733ec9bfb5428c4a418b880b8e09cb89a9619bb0b2a68aa903",
+      "resultDigest": "sha256:f4bd521734a4d72b602250b35c12030326476d190dce897dad55c7cdfb446b85"
+    },
     "get_opencode_model_catalog_cache": {
       "domain": "agent-servers",
       "since": 1,
@@ -7187,6 +7196,15 @@
       "critical": [],
       "argsDigest": "sha256:bd065b3e0d5cddd967d75d528e13786b2d6b78ac6d6f07397ce7cac002494ac3",
       "resultDigest": "sha256:e14d9798f72fd6e9a220eba5cdb108175bd8c26cce44a332704e6817ec9e9459"
+    },
+    "renew_node_event_watches": {
+      "domain": "nodes",
+      "since": 1,
+      "access": "admin",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:3e810bbac6196324b4e4d1d9a1272c5088535173434290657c9f820b39152c97",
+      "resultDigest": "sha256:559d8f7d67367cd567fb7bb9d33beb1b163a3826bfde3dd4168ef249de7957c7"
     },
     "renew_node_workspace": {
       "domain": "nodes",

@@ -214,6 +214,36 @@ export class NodeEventRelay {
     };
   }
 
+  /**
+   * Renew several leases at once (`renew_node_event_watches`, network-bytes
+   * 2016). Only the expiry moves; a lease this node does not hold answers
+   * `renewed: false`, and its client leases it again with `watch`.
+   */
+  renew(watchIds: unknown): {
+    watches: Array<{ watchId: string; renewed: boolean; expiresAt?: number }>;
+  } {
+    if (
+      !Array.isArray(watchIds) ||
+      watchIds.length > MAX_NODE_EVENT_WATCHES ||
+      !watchIds.every((watchId) => isNodeEventWatchId(watchId))
+    ) {
+      throw new Error("Expected watchIds to be watch identities.");
+    }
+    const held = this.watches.size;
+    this.expire();
+    // A lease that lapsed takes its stream with it, as the sweep would.
+    if (this.watches.size !== held) this.sync();
+    const expiresAt = this.now() + NODE_EVENT_WATCH_TTL_MS;
+    return {
+      watches: (watchIds as string[]).map((watchId) => {
+        const watch = this.watches.get(watchId);
+        if (!watch) return { watchId, renewed: false };
+        watch.expiresAt = expiresAt;
+        return { watchId, renewed: true, expiresAt };
+      }),
+    };
+  }
+
   unwatch(watchId: unknown): { removed: boolean } {
     if (!isNodeEventWatchId(watchId)) throw new Error("Expected watchId to be a watch identity.");
     const removed = this.watches.delete(watchId);

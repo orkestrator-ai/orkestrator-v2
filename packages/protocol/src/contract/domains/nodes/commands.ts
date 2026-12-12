@@ -47,6 +47,8 @@ import {
   HostKeyProbeSchema,
   ImportDesktopConnectionsResultSchema,
   NodeEventWatchResultSchema,
+  NodeEventWatchRenewalsSchema,
+  NodesSystemUsageSchema,
   NodeListResultSchema,
   NodeOutcomeRecordSchema,
   NodeSshPromptViewSchema,
@@ -437,6 +439,46 @@ export const unwatchNodeEventsCommand = defineCommand({
     watchId: optionalUnknown,
   }),
   result: flagResult("removed"),
+  critical: [],
+});
+
+/**
+ * Renews several of this client's event relay leases in one call
+ * (network-bytes 2016). A lease it does not hold answers `renewed: false`,
+ * and the client leases it again with `watch_node_events`. A command node
+ * from before this answers `unknown-command`; the client then renews each
+ * lease with `watch_node_events` as before.
+ */
+export const renewNodeEventWatchesCommand = defineCommand({
+  domain: nodesDomain,
+  name: "renew_node_event_watches",
+  since: 1,
+  access: "admin",
+  read: false,
+  args: Schema.Struct({
+    watchIds: optionalUnknown,
+  }),
+  result: NodeEventWatchRenewalsSchema,
+  critical: [],
+});
+
+/**
+ * Several machines' host samples in one request (network-bytes 2016): the
+ * command node asks each connected machine for `get_system_usage` and answers
+ * them together, each bounded on its own so a slow machine costs only its
+ * own figure. A command node from before this answers `unknown-command`; the
+ * client then reads each machine through `invoke_on_node`.
+ */
+export const getNodesSystemUsageCommand = defineCommand({
+  domain: nodesDomain,
+  name: "get_nodes_system_usage",
+  since: 1,
+  access: "admin",
+  read: true,
+  args: Schema.Struct({
+    nodeIds: optionalUnknown,
+  }),
+  result: NodesSystemUsageSchema,
   critical: [],
 });
 
@@ -890,6 +932,8 @@ export const NODES_COMMANDS = [
   invokeOnNodeCommand,
   watchNodeEventsCommand,
   unwatchNodeEventsCommand,
+  renewNodeEventWatchesCommand,
+  getNodesSystemUsageCommand,
   listNodeOutcomesCommand,
   dismissNodeOutcomeCommand,
   openNodeWorkspaceCommand,

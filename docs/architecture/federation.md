@@ -482,9 +482,17 @@ that name.
 through the command node. A view names a node and the exact events it applies
 (`subscribeNodeEvents`), and gets `onResync` once the subscription is in place
 and again whenever events may have been missed, then `onEvent` for each event.
-One lease per node (`watch_node_events`, renewed every 30 s,
-`NODE_EVENT_WATCH_RENEW_MS`, and dropped with `unwatch_node_events` when the
-last view leaves) covers every view's events. Frames arrive under the node's
+One lease per node (`watch_node_events`, dropped with `unwatch_node_events`
+when the last view leaves) covers every view's events. Every 30 s
+(`NODE_EVENT_WATCH_RENEW_MS`) the window renews all its leases in one
+`renew_node_event_watches` (network-bytes 2016). A lease the command node no
+longer holds comes back unrenewed and is leased again with
+`watch_node_events`, which resyncs its views. A command node from before that
+command answers `unknown-command`, and each lease is then renewed on its own,
+as before. The renewal keeps running while the window is hidden, because
+remote prompts and attention arrive on these leases. Becoming visible again
+renews at once, so a lease that lapsed while the tab was suspended is
+recovered then. Frames arrive under the node's
 own name (`relayed-node-event:<nodeId>`) when the command node relays that way,
 or under the single old name `relayed-node-event` from an older command node,
 so both are listened to. The command node's own resources need no relay:
@@ -964,7 +972,12 @@ button):
   the machine's colour with three dark initials (`machineInitials`: omarchy-hp
   → OHP, beelink2 → BE2, mini → MIN), its bottom half a darker shade with the
   CPU percentage in white (`useMachineCpu`, one coordinated read per machine
-  that the title bar's meters join for the machine on screen).
+  that the title bar's meters join for the machine on screen). The machines
+  read through the command node share one request per cadence
+  (`get_nodes_system_usage`, `lib/federation/node-system-usage.ts`,
+  network-bytes 2016). The command node bounds each machine to 10 s, so a slow
+  machine fails only its own figure. A command node from before that command
+  is read one machine at a time with `invoke_on_node`.
   The full sidebar also shows the bound machine’s tile when there are no peers.
   A machine that is not connected or has no current sample is dimmed and
   shows "—", never an old figure. A tile is a toggle button whose name gives

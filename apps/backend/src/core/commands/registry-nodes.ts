@@ -50,6 +50,8 @@ import {
   syncFileToMachinesCommand,
   trustNodeHostKeyCommand,
   unwatchNodeEventsCommand,
+  renewNodeEventWatchesCommand,
+  getNodesSystemUsageCommand,
   updateNodeCommand,
   updatePortalLayoutCommand,
   updateRepositoryEnvironmentOrderCommand,
@@ -264,6 +266,17 @@ export function registerNodeCommands(register: CommandRegistrar): void {
 
   register(unwatchNodeEventsCommand, async (args, context) => {
     return portal(context).events.unwatch(args.watchId);
+  });
+
+  register(renewNodeEventWatchesCommand, async (args, context) => {
+    return portal(context).events.renew(args.watchIds);
+  });
+
+  register(getNodesSystemUsageCommand, async (args, context, invocation) => {
+    return portal(context).systemUsage(
+      args.nodeIds,
+      invocation?.signal ? { signal: invocation.signal } : {},
+    );
   });
 
   register(listNodeOutcomesCommand, async (args, context) => {

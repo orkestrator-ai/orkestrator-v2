@@ -30,6 +30,11 @@ import {
 import type { NodeService } from "./node-service.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
+/** At most this many machines in one `get_nodes_system_usage`. */
+const MAX_SYSTEM_USAGE_NODES = 64;
+/** Each machine's own bound inside it; the window's read gives up at 20 s. */
+const SYSTEM_USAGE_NODE_TIMEOUT_MS = 10_000;
+
 const log = createLogger("nodes");
 
 /**
@@ -249,6 +254,49 @@ export class NodePortal {
       if (!isReadCommand(args.command)) void this.readModel.requestHydrate(nodeId);
     }
     return result;
+  }
+
+  /**
+   * Several machines' host samples in one request (`get_nodes_system_usage`,
+   * network-bytes 2016): each is that machine's own `get_system_usage`,
+   * routed as `invoke_on_node` would and bounded on its own, so a slow
+   * machine costs only its own figure.
+   */
+  async systemUsage(
+    nodeIds: unknown,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<{ nodes: Array<{ nodeId: string; usage?: unknown; error?: string }> }> {
+    if (
+      !Array.isArray(nodeIds) ||
+      nodeIds.length > MAX_SYSTEM_USAGE_NODES ||
+      !nodeIds.every((nodeId) => isBackendId(nodeId))
+    ) {
+      throw new Error(`Expected nodeIds to be at most ${MAX_SYSTEM_USAGE_NODES} node identities.`);
+    }
+    const unique = [...new Set(nodeIds as BackendId[])];
+    const nodes = await Promise.all(
+      unique.map(async (nodeId) => {
+        const bound = AbortSignal.timeout(SYSTEM_USAGE_NODE_TIMEOUT_MS);
+        const signal = options.signal ? AbortSignal.any([options.signal, bound]) : bound;
+        try {
+          const result = await this.invokeOnNode(
+            { nodeId, command: "get_system_usage" },
+            { signal },
+          );
+          return result.outcome === "ok"
+            ? { nodeId, usage: result.result }
+            : { nodeId, error: "The machine did not answer." };
+        } catch (error) {
+          return {
+            nodeId,
+            error: bound.aborted
+              ? "The machine did not answer in time."
+              : (error instanceof Error ? error.message : String(error)).slice(0, 200),
+          };
+        }
+      }),
+    );
+    return { nodes };
   }
 
   /**

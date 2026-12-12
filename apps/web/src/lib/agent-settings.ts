@@ -25,6 +25,7 @@ import {
   type ActionDefaultKey,
   type ResolvedActionDefault,
 } from "@orkestrator/protocol/action-defaults";
+import type { AgentModelOption } from "./agent-launch";
 import type { AppConfig, Environment } from "@/types";
 
 /** Which tier an inherited value actually came from, for the "Inherit (…)" label. */
@@ -139,4 +140,32 @@ export function withPlatformField<K extends keyof AgentPlatformSettings>(
   if (Object.keys(block).length === 0) delete platforms[platform];
   else platforms[platform] = block;
   return { ...tier, platforms };
+}
+
+/** Apply a model pick from either Settings pane. Merely loading a stale
+ * catalogue must never clear the user's saved choice. */
+export function withPlatformModel(
+  tier: AgentSettingsTier | undefined,
+  platform: AgentPlatform,
+  modelId: string,
+  models: readonly AgentModelOption[],
+): AgentSettingsTier {
+  const model = models.find((entry) => entry.id === modelId || entry.resolvedModel === modelId);
+  let next = withPlatformField(tier, platform, "model", modelId);
+  if (model?.supportsSpeed !== true) {
+    next = withPlatformField(next, platform, "fastMode", undefined);
+  }
+  // Persistent changes how long Codex works. Don't carry it to a different
+  // model that doesn't advertise it as a supported effort.
+  const previous = tier?.platforms?.[platform];
+  if (
+    platform === "codex" &&
+    previous?.reasoningEffort === "persistent" &&
+    previous.model !== modelId &&
+    model &&
+    !model.reasoningEfforts.includes("persistent")
+  ) {
+    next = withPlatformField(next, platform, "reasoningEffort", undefined);
+  }
+  return next;
 }

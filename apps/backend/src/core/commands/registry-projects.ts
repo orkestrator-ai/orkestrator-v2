@@ -87,6 +87,7 @@ import {
   synthesizedOpenCodeAgentModel,
 } from "@orkestrator/protocol/native-agent";
 import type {
+  AgentModelCatalogCache,
   AppConfig,
   ClaudeModelCatalogEntry,
   CodexModelCatalogEntry,
@@ -260,6 +261,28 @@ function normalizedOpenCodeModels(models: readonly OpenCodeModelCatalogEntry[]):
         : {}),
     };
   });
+}
+
+/** Earlier agent-servers decoders reject the entire cache on an unknown effort. */
+function catalogForClient(cache: AgentModelCatalogCache, version?: number): AgentModelCatalogCache {
+  if (version === undefined || version >= 3 || !cache.codex) return cache;
+  return {
+    ...cache,
+    codex: {
+      ...cache.codex,
+      models: cache.codex.models.map((model) => {
+        const copy = { ...model };
+        if (copy.reasoningEfforts)
+          copy.reasoningEfforts = copy.reasoningEfforts.filter((id) => id !== "persistent");
+        if (copy.reasoningOptions)
+          copy.reasoningOptions = copy.reasoningOptions.filter(
+            (option) => option.effort !== "persistent",
+          );
+        if (copy.defaultReasoningEffort === "persistent") delete copy.defaultReasoningEffort;
+        return copy;
+      }),
+    },
+  };
 }
 
 function normalizedCodexModels(models: readonly CodexModelCatalogEntry[]): AgentModel[] {
@@ -638,7 +661,7 @@ export function registerProjectCommands(
 
     return { agent: catalog.agent, modelCount: catalog.models.length };
   });
-  register(getAgentModelCatalogCacheCommand, async (args, context) => {
+  register(getAgentModelCatalogCacheCommand, async (args, context, invocation) => {
     // `seed: true` is asked only by the application's own startup, in the
     // background after the first render, so a first launch downloads every
     // enabled platform's list. `seed: false` is startup's read before that
@@ -652,7 +675,7 @@ export function registerProjectCommands(
       await refreshStaleHostModelCatalogs(context, refreshHostModelCatalog).catch(() => undefined);
     }
     let cache = await context.storage.getAgentModelCatalogCache();
-    if (args.seed === false) return cache;
+    if (args.seed === false) return catalogForClient(cache, invocation?.version);
     // Every other read (a launcher opening, often on another machine's node)
     // answers from the cache and lets the next read see a refreshed list.
     if (args.seed === undefined) {
@@ -674,7 +697,7 @@ export function registerProjectCommands(
         }
       }
     }
-    return cache;
+    return catalogForClient(cache, invocation?.version);
   });
   register(getNativeAgentModelCatalogCommand, async (args, context) => {
     const { storage } = context;

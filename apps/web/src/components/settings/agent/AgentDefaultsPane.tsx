@@ -36,7 +36,12 @@ import {
   toPickerModel,
   type AgentModelCatalog,
 } from "@/lib/agent-launch";
-import { TIER_LABELS, withPlatformField, type AgentSettingsTierName } from "@/lib/agent-settings";
+import {
+  TIER_LABELS,
+  withPlatformField,
+  withPlatformModel,
+  type AgentSettingsTierName,
+} from "@/lib/agent-settings";
 import { cn } from "@/lib/utils";
 import {
   ACTION_DEFAULT_KEYS,
@@ -208,16 +213,8 @@ export function AgentDefaultsPane({
   const selectedSupportsSpeed = reasoningModel?.supportsSpeed === true;
   const inheritedSpeed = resolveAgentPlatformSettings(parentTiers, effectiveAgent).fastMode;
 
-  const setModel = (platform: AgentPlatform, modelId: string): AgentSettingsTier => {
-    let next = withPlatformField(tier, platform, "model", modelId);
-    const nextModel = modelsForAgent(catalog, platform).find(
-      (model) => model.id === modelId || model.resolvedModel === modelId,
-    );
-    if (nextModel?.supportsSpeed !== true) {
-      next = withPlatformField(next, platform, "fastMode", undefined);
-    }
-    return next;
-  };
+  const setModel = (platform: AgentPlatform, modelId: string) =>
+    withPlatformModel(tier, platform, modelId, modelsForAgent(catalog, platform));
 
   const actionDefaults: ActionDefaults = tier?.actionDefaults ?? {};
   const inheritedActions: ActionDefaults = resolveActionDefaults(parentTiers);

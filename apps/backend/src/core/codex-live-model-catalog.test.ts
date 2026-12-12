@@ -54,6 +54,24 @@ describe("fetchCodexBridgeModelsAt", () => {
     expect(result.models[0]?.reasoningEfforts).toContain("ultra");
   });
 
+  test("keeps Persistent only where advertised and still filters unknown efforts", async () => {
+    const astra: CodexModelCatalogEntry = {
+      id: "astra",
+      name: "Astra",
+      reasoningEfforts: ["high", "persistent"],
+      reasoningOptions: [
+        { effort: "persistent", label: "Persistent", description: "Keep working" },
+      ],
+      defaultReasoningEffort: "high",
+    };
+    const port = serveModels({
+      models: [{ ...astra, reasoningEfforts: ["high", "persistent", "future"] }, liveModel],
+      source: "app-server",
+    });
+    const result = await fetchCodexBridgeModelsAt(port, TOKEN);
+    expect(result.models).toEqual([astra, liveModel]);
+  });
+
   test("never treats the bridge's own cached or bundled list as live", async () => {
     for (const source of ["cache", "fallback"]) {
       const port = serveModels({ models: [liveModel], source });

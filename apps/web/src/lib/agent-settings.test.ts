@@ -2,7 +2,35 @@ import { describe, expect, test } from "bun:test";
 import { resolveStartupLaunchFromSettings } from "@orkestrator/protocol/startup-launch";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import type { AppConfig, Environment } from "@/types";
-import { agentSettingsTiers, resolvedActionDefault } from "./agent-settings";
+import { agentSettingsTiers, resolvedActionDefault, withPlatformModel } from "./agent-settings";
+
+describe("withPlatformModel", () => {
+  const tier = {
+    platforms: { codex: { model: "old", reasoningEffort: "persistent", fastMode: true } },
+  };
+  const models = [
+    { id: "astra", name: "Astra", reasoningEfforts: ["high", "persistent"], supportsSpeed: true },
+    { id: "sol", name: "Sol", reasoningEfforts: ["high"], supportsSpeed: true },
+  ];
+
+  test("keeps Persistent only on a switch to another supporting Codex model", () => {
+    expect(withPlatformModel(tier, "codex", "astra", models).platforms?.codex).toEqual({
+      model: "astra",
+      reasoningEffort: "persistent",
+      fastMode: true,
+    });
+    expect(withPlatformModel(tier, "codex", "sol", models).platforms?.codex).toEqual({
+      model: "sol",
+      fastMode: true,
+    });
+  });
+
+  test("a missing catalogue entry is not evidence that an effort is unsupported", () => {
+    expect(withPlatformModel(tier, "codex", "old", []).platforms?.codex?.reasoningEffort).toBe(
+      "persistent",
+    );
+  });
+});
 
 describe("resolvedActionDefault", () => {
   const enabled = ["claude", "codex", "cursor", "grok", "opencode"] as const;

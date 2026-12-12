@@ -18,7 +18,7 @@
       "min": 1
     },
     "agent-servers": {
-      "version": 2,
+      "version": 3,
       "min": 1
     },
     "capabilities": {
@@ -2949,7 +2949,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:b1c31d587502e56491b06870677547d8fb2467faf0bedbe3fb597dae72ded6e1",
-      "resultDigest": "sha256:b12861d2d848203e22522e41b59650f82eb4063fcdc92c755781228edd99c91e"
+      "resultDigest": "sha256:758b24d53c8ad5b734f282fb19e4cec10e4ea495b696ebeb67947186c6c95d5e"
     },
     "get_agent_registry": {
       "domain": "agent-mail",

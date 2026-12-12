@@ -16,9 +16,6 @@ import type {
   NativeAgentModeration,
 } from "@orkestrator/protocol/native-agent";
 
-/** Reasoning effort accepted by the CLI. Open-ended: the CLI adds tiers. */
-export type ModelReasoningEffort = "minimal" | "low" | "medium" | "high" | "xhigh";
-
 export type CommandExecutionStatus = "in_progress" | "completed" | "failed";
 
 /**

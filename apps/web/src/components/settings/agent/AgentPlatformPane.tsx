@@ -32,7 +32,12 @@ import {
   toPickerModel,
   type AgentModelCatalog,
 } from "@/lib/agent-launch";
-import { inheritedFrom, withPlatformField, TIER_LABELS } from "@/lib/agent-settings";
+import {
+  inheritedFrom,
+  withPlatformField,
+  withPlatformModel,
+  TIER_LABELS,
+} from "@/lib/agent-settings";
 import { AGENT_PLATFORM_LABELS, type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import {
   isNativeOnlyPlatform,
@@ -200,16 +205,8 @@ export function AgentPlatformPane({
     field: K,
     value: AgentPlatformSettings[K] | undefined,
   ) => onChange(withPlatformField(tier, platform, field, value));
-  const setModel = (modelId: string) => {
-    let next = withPlatformField(tier, platform, "model", modelId);
-    const nextModel = models.find(
-      (model) => model.id === modelId || model.resolvedModel === modelId,
-    );
-    if (nextModel?.supportsSpeed !== true) {
-      next = withPlatformField(next, platform, "fastMode", undefined);
-    }
-    onChange(next);
-  };
+  const setModel = (modelId: string) =>
+    onChange(withPlatformModel(tier, platform, modelId, models));
 
   const modeSource = inheritedFrom(parentTiers, platform, "mode");
   const modelSource = inheritedFrom(parentTiers, platform, "model");

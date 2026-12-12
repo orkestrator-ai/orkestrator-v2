@@ -5,7 +5,7 @@
   "domains": {
     "accounts": { "current": 1, "adapters": [1] },
     "agent-mail": { "current": 2, "adapters": [2] },
-    "agent-servers": { "current": 2, "adapters": [2] },
+    "agent-servers": { "current": 3, "adapters": [3, 2] },
     "capabilities": { "current": 1, "adapters": [1, 0] },
     "claude-tmux": { "current": 1, "adapters": [1] },
     "config": { "current": 2, "adapters": [2] },

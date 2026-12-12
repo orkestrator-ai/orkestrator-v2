@@ -1,4 +1,4 @@
-import { GOAL_QUALIFIED_PLATFORMS } from "./native-agent-goal.js";
+import { GOAL_QUALIFIED_PLATFORMS } from "./native-agent-goal-platforms.js";
 import {
   AGENT_INTERACTION_KINDS,
   type AgentInteractionKind,

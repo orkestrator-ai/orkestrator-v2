@@ -4504,6 +4504,157 @@ describe("project resource reconfiguration", () => {
     expect(h.child().requests.filter((r) => r.method === "thread/unsubscribe")).toHaveLength(2);
   });
 
+  // app-server's startup plugin sync announces itself as skills/changed, often
+  // while a cold child is still answering the first `thread/start`.
+  test("a skills/changed that leaves the exclusions alone keeps the first thread", async () => {
+    let notifyDuringStart: () => void = () => undefined;
+    const h = await harness({
+      "thread/start": () => {
+        notifyDuringStart();
+        return { thread: threadPayload("thread-1") };
+      },
+    });
+    notifyDuringStart = () => h.child().notify("skills/changed", {});
+    const { sessionId } = h.runtime.createSession({ mode: "build", policy: policy(false) });
+    const outcome = await h.runtime.prompt(sessionId, {
+      prompt: "first",
+      requestId: "plugin-sync",
+      attachments: [],
+    });
+    expect(outcome).toMatchObject({ ok: true });
+    const methods = h.child().requests.map((r) => r.method);
+    expect(methods.filter((m) => m === "thread/start")).toHaveLength(1);
+    expect(methods).not.toContain("thread/unsubscribe");
+    expect(methods.filter((m) => m === "turn/start")).toHaveLength(1);
+  });
+
+  test("a project skill added during the first thread/start replaces the empty thread", async () => {
+    const skills: Array<Record<string, unknown>> = [];
+    const path = "/tmp/ws/.agents/skills/new/SKILL.md";
+    let starts = 0;
+    let notifyDuringStart: () => void = () => undefined;
+    const h = await harness({
+      "skills/list": () => ({ data: [{ errors: [], skills }] }),
+      "thread/start": () => {
+        starts += 1;
+        if (starts === 1) {
+          skills.push({ name: "new", path, scope: "repo", enabled: true });
+          notifyDuringStart();
+        }
+        return { thread: threadPayload(`thread-${starts}`) };
+      },
+      "turn/start": () => ({ turn: { id: "turn-1" } }),
+    });
+    notifyDuringStart = () => h.child().notify("skills/changed", {});
+    const { sessionId } = h.runtime.createSession({ mode: "build", policy: policy(false) });
+    const outcome = await h.runtime.prompt(sessionId, {
+      prompt: "first",
+      requestId: "skill-added",
+      attachments: [],
+    });
+    expect(outcome).toMatchObject({ ok: true });
+    const requests = h.child().requests;
+    const threadStarts = requests.filter((r) => r.method === "thread/start");
+    expect(threadStarts).toHaveLength(2);
+    expect((threadStarts[0]!.params.config as { skills?: unknown } | undefined)?.skills).toBe(
+      undefined,
+    );
+    expect(threadStarts[1]!.params.config).toMatchObject({
+      skills: { config: [{ path, enabled: false }] },
+    });
+    // The empty first thread is released before its replacement starts, and
+    // the turn goes to the replacement.
+    const unsubscribe = requests.findIndex(
+      (r) => r.method === "thread/unsubscribe" && r.params.threadId === "thread-1",
+    );
+    expect(unsubscribe).toBeGreaterThan(requests.indexOf(threadStarts[0]!));
+    expect(unsubscribe).toBeLessThan(requests.indexOf(threadStarts[1]!));
+    const turns = requests.filter((r) => r.method === "turn/start");
+    expect(turns).toHaveLength(1);
+    expect(turns[0]!.params.threadId).toBe("thread-2");
+  });
+
+  test("project skills that change during every replacement start end in a retryable 503", async () => {
+    const skills: Array<Record<string, unknown>> = [];
+    let starts = 0;
+    let notifyDuringStart: () => void = () => undefined;
+    const h = await harness({
+      "skills/list": () => ({ data: [{ errors: [], skills }] }),
+      "thread/start": () => {
+        starts += 1;
+        const name = `skill-${starts}`;
+        skills.push({ name, path: `/tmp/ws/.agents/skills/${name}/SKILL.md`, scope: "repo" });
+        notifyDuringStart();
+        return { thread: threadPayload(`thread-${starts}`) };
+      },
+    });
+    notifyDuringStart = () => h.child().notify("skills/changed", {});
+    const { sessionId } = h.runtime.createSession({ mode: "build", policy: policy(false) });
+    const outcome = await h.runtime.prompt(sessionId, {
+      prompt: "first",
+      requestId: "skills-churn",
+      attachments: [],
+    });
+    expect(outcome).toMatchObject({
+      ok: false,
+      status: 503,
+      error: "Codex project skills kept changing; retry when the inventory settles",
+    });
+    const requests = h.child().requests;
+    // The first start plus three replacements, each releasing the one before.
+    expect(requests.filter((r) => r.method === "thread/start")).toHaveLength(4);
+    expect(
+      requests.filter((r) => r.method === "thread/unsubscribe").map((r) => r.params.threadId),
+    ).toEqual(["thread-1", "thread-2", "thread-3"]);
+    // Refused before dispatch: no turn ran.
+    expect(requests.some((r) => r.method === "turn/start")).toBe(false);
+  });
+
+  test("a skills/changed during a materialized thread's reload keeps the reloaded thread", async () => {
+    const path = "/tmp/ws/.agents/skills/repo/SKILL.md";
+    let notifyDuringResume: () => void = () => undefined;
+    const h = await harness({
+      "skills/list": () => ({
+        data: [{ errors: [], skills: [{ name: "repo", path, scope: "repo", enabled: true }] }],
+      }),
+      "thread/resume": () => {
+        notifyDuringResume();
+        return { thread: threadPayload("thread-1") };
+      },
+    });
+    const { sessionId } = h.runtime.createSession({ mode: "build", policy: policy(false) });
+    await h.runtime.prompt(sessionId, { prompt: "first", requestId: "m-first", attachments: [] });
+    await complete(h);
+    // The first skills/changed moves the revision, so the next prompt reloads
+    // the thread; the second arrives while that reload is in flight and changes
+    // nothing the thread disables.
+    h.child().notify("skills/changed", {});
+    await h.drain();
+    notifyDuringResume = () => h.child().notify("skills/changed", {});
+    const outcome = await h.runtime.prompt(sessionId, {
+      prompt: "second",
+      requestId: "m-second",
+      attachments: [],
+    });
+    expect(outcome).toMatchObject({ ok: true });
+    const requests = h.child().requests;
+    const resumes = requests.filter((r) => r.method === "thread/resume");
+    expect(resumes).toHaveLength(1);
+    expect(resumes[0]!.params.config).toMatchObject({
+      skills: { config: [{ path, enabled: false }] },
+    });
+    expect(requests.filter((r) => r.method === "thread/start")).toHaveLength(1);
+    const turns = requests.filter((r) => r.method === "turn/start");
+    expect(turns).toHaveLength(2);
+    expect(turns[1]!.params.threadId).toBe("thread-1");
+    // The resume answered after the second skills/changed, so its comparison
+    // listing is the last skills/list before the turn.
+    const secondTurn = requests.indexOf(turns[1]!);
+    expect(
+      requests.slice(requests.indexOf(resumes[0]!), secondTurn).map((r) => r.method),
+    ).toContain("skills/list");
+  });
+
   test("skills changed refreshes exclusions before the next attached turn", async () => {
     const skills: Array<Record<string, unknown>> = [];
     const h = await harness({ "skills/list": () => ({ data: [{ errors: [], skills }] }) });

@@ -763,6 +763,82 @@ describe("thread lifecycle", () => {
     ).toEqual(Array(3).fill({ cwds: ["/tmp/workspace"], forceReload: true }));
   });
 
+  test("compares a bound thread's disabled project skills with a fresh listing", async () => {
+    const repoSkill = (name: string) => ({
+      name,
+      path: `/tmp/workspace/.agents/skills/${name}/SKILL.md`,
+      scope: "repo",
+      enabled: true,
+    });
+    const skills = [repoSkill("a")];
+    const h = harness({
+      "skills/list": () => ({ data: [{ cwd: "/tmp/workspace", errors: [], skills }] }),
+      "thread/start": () => ({ thread: thread("t1") }),
+    });
+    const off: EngineTurnConfig = {
+      ...BUILD,
+      policy: {
+        id: "interactive-host",
+        sandbox: "none",
+        approvals: "auto-approve",
+        projectResources: false,
+        networkAccess: "full",
+      },
+    };
+    await h.engine.start();
+    const started = await h.engine.startThread({ config: off });
+    // A user-scope or plugin skill changes nothing this thread disables.
+    skills.push({ ...repoSkill("plugin"), scope: "user" });
+    expect(await h.engine.projectSkillsUnchanged(started.handle)).toBe(true);
+    skills.push(repoSkill("b"));
+    expect(await h.engine.projectSkillsUnchanged(started.handle)).toBe(false);
+    // Unknown handles and policies that load project skills record no key.
+    expect(await h.engine.projectSkillsUnchanged("missing")).toBe(false);
+    const on = await h.engine.startThread({ config: BUILD });
+    expect(await h.engine.projectSkillsUnchanged(on.handle)).toBe(false);
+  });
+
+  test("answers changed when the skills cannot be compared", async () => {
+    let failListing = false;
+    const h = harness({
+      "skills/list": () => {
+        if (failListing) throw new Error("skills unavailable");
+        return { data: [{ cwd: "/tmp/workspace", errors: [], skills: [] }] };
+      },
+      "thread/start": () => ({ thread: thread("t1") }),
+    });
+    const off: EngineTurnConfig = {
+      ...BUILD,
+      policy: {
+        id: "interactive-host",
+        sandbox: "none",
+        approvals: "auto-approve",
+        projectResources: false,
+        networkAccess: "full",
+      },
+    };
+    await h.engine.start();
+    const started = await h.engine.startThread({ config: off });
+    expect(await h.engine.projectSkillsUnchanged(started.handle)).toBe(true);
+
+    // A failed listing is not evidence that nothing changed.
+    failListing = true;
+    expect(await h.engine.projectSkillsUnchanged(started.handle)).toBe(false);
+    failListing = false;
+
+    // A binding from a dead generation describes a thread the new child has
+    // not loaded; it is never compared, so the new child is not asked.
+    const firstChild = h.child();
+    firstChild.exit(1);
+    await h.engine.getSupervisor().ensureReady();
+    expect(h.child()).not.toBe(firstChild);
+    const listingsBefore = h.child().requests.filter((r) => r.method === "skills/list").length;
+    expect(await h.engine.projectSkillsUnchanged(started.handle)).toBe(false);
+    expect(h.child().requests.filter((r) => r.method === "skills/list")).toHaveLength(
+      listingsBefore,
+    );
+  });
+
   test("fails closed when skills/list is not supported", async () => {
     const h = harness({
       "skills/list": () => {

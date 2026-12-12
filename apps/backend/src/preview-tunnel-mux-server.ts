@@ -17,6 +17,7 @@ import {
 import {
   PREVIEW_TUNNEL_DEFLATE_MIN_BYTES,
   PreviewTunnelDeflateGate,
+  previewTunnelDeflateFrameBytes,
 } from "@orkestrator/protocol/node/preview-tunnel-deflate";
 import {
   previewError,
@@ -226,7 +227,10 @@ export function acceptPreviewTunnelMux(
         return;
       }
       const rest = chunk.length - offset;
-      let size = Math.min(PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES, stream.sendCredit, rest);
+      const available = Math.min(stream.sendCredit, rest);
+      let size = stream.deflate
+        ? previewTunnelDeflateFrameBytes(available)
+        : Math.min(PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES, available);
       // Cut a deflating stream's frame so the rest of this read is still long
       // enough to deflate, rather than leaving a sliver that goes raw.
       if (stream.deflate && rest - size > 0 && rest - size < PREVIEW_TUNNEL_DEFLATE_MIN_BYTES) {

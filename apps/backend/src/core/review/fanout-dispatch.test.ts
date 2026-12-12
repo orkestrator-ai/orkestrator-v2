@@ -1,12 +1,18 @@
 import { FakeOpenCode2Server } from "../opencode2/fake-server.test-support.js";
 import { OpenCode2Provider } from "../opencode2/provider.js";
 import { describe, expect, test } from "bun:test";
-import type { ReviewerRecord } from "@orkestrator/protocol/review-fanout";
+import {
+  REVIEW_FANOUT_MAX_IDLE_RESULT_POLLS,
+  type ReviewerRecord,
+} from "@orkestrator/protocol/review-fanout";
 import type { StructuredOutputResult } from "@orkestrator/protocol/structured-output";
 import { resolveNativeAgentExecutionPolicy } from "../native-agent/execution-policy.js";
 import type { BuildPipelineProvider } from "../build-pipeline/provider.js";
 import { MultiReviewProgressTracker } from "./progress.js";
-import { ProviderDispatchPreparationError } from "../build-pipeline/provider.js";
+import {
+  ProviderDispatchPreparationError,
+  ProviderUnavailableError,
+} from "../build-pipeline/provider.js";
 import { ReviewFanoutRunner, type ReviewFanoutHost } from "./fanout.js";
 
 const policy = resolveNativeAgentExecutionPolicy(
@@ -245,6 +251,80 @@ describe("review fan-out dispatch preparation", () => {
     expect(testHarness.sends[1]?.options).toMatchObject({
       workflowResultTool: "submit_review_report",
       workflowResultKey: testHarness.reviewer.requestId,
+    });
+  });
+
+  // Codex refuses a prompt with 503 while a cold app-server's thread
+  // configuration is still settling; nothing was journaled or sent.
+  test("retries a bridge's transient prompt refusal under the same request id", async () => {
+    let fail = true;
+    const testHarness = harness("plan", async () => {
+      if (fail) {
+        throw new ProviderUnavailableError("Codex project skills kept changing", {
+          transientPromptRefusal: true,
+        });
+      }
+    });
+    const runner = new ReviewFanoutRunner(testHarness.host);
+
+    await expect(runner.advanceReviewers([testHarness.reviewer])).resolves.toEqual({
+      kind: "working",
+    });
+    expect(testHarness.reviewer).toMatchObject({ status: "running", dispatchState: "prepared" });
+
+    fail = false;
+    await runner.advanceReviewers([testHarness.reviewer]);
+    expect(testHarness.sends).toHaveLength(2);
+    expect(testHarness.sends[1]?.options.requestId).toBe(testHarness.sends[0]?.options.requestId);
+    expect(testHarness.reviewer.dispatchState).toBe("sent");
+  });
+
+  test("fails a reviewer whose transient refusal outlasts the idle budget", async () => {
+    const testHarness = harness("plan", async () => {
+      throw new ProviderUnavailableError("Codex project skills kept changing", {
+        transientPromptRefusal: true,
+      });
+    });
+    const runner = new ReviewFanoutRunner(testHarness.host);
+
+    // Every refusal but the last only counts against the budget.
+    for (let attempt = 1; attempt < REVIEW_FANOUT_MAX_IDLE_RESULT_POLLS; attempt += 1) {
+      await runner.advanceReviewers([testHarness.reviewer]);
+      expect(testHarness.reviewer).toMatchObject({
+        status: "running",
+        dispatchState: "prepared",
+        idleResultPolls: attempt,
+      });
+    }
+
+    await runner.advanceReviewers([testHarness.reviewer]);
+    expect(testHarness.reviewer).toMatchObject({
+      status: "failed",
+      dispatchState: "prepared",
+      error: "Codex project skills kept changing",
+    });
+    expect(testHarness.reviewer.stalledSince).toBeUndefined();
+    expect(testHarness.abandoned).toEqual(["review-session"]);
+    // Every attempt reused the reviewer's one request id.
+    expect(testHarness.sends).toHaveLength(REVIEW_FANOUT_MAX_IDLE_RESULT_POLLS);
+    expect(new Set(testHarness.sends.map((send) => send.options.requestId))).toEqual(
+      new Set(["review-request"]),
+    );
+
+    // A failed reviewer is not dispatched again.
+    await runner.advanceReviewers([testHarness.reviewer]);
+    expect(testHarness.sends).toHaveLength(REVIEW_FANOUT_MAX_IDLE_RESULT_POLLS);
+  });
+
+  test("still fails a reviewer on a refusal that waiting cannot clear", async () => {
+    const testHarness = harness("plan", async () => {
+      throw new ProviderUnavailableError("The session is closing");
+    });
+    await new ReviewFanoutRunner(testHarness.host).advanceReviewers([testHarness.reviewer]);
+    expect(testHarness.sends).toHaveLength(1);
+    expect(testHarness.reviewer).toMatchObject({
+      status: "failed",
+      error: "The session is closing",
     });
   });
 

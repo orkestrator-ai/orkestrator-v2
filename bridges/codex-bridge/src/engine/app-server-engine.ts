@@ -100,6 +100,7 @@ import {
   codexNetworkDeniedConfig,
   codexNetworkDeniedSearchMode,
   codexProjectSkillsConfig,
+  codexProjectSkillsKey,
   codexProjectTrustConfig,
   codexRequestUserInputConfig,
   codexToolHistoryGaps,
@@ -496,6 +497,11 @@ interface ThreadBinding {
   threadId: string;
   config: EngineTurnConfig;
   generation: EngineGeneration;
+  /**
+   * The project skills this binding's start or resume disabled
+   * (`codexProjectSkillsKey`); undefined when the policy loads them.
+   */
+  projectSkillsKey?: string;
 }
 
 interface TerminalWaiter {
@@ -1775,17 +1781,50 @@ export class AppServerEngine implements CodexEngine {
     });
   }
 
-  /** Thread configuration from the policy that app-server has to be asked for. */
+  /**
+   * Thread configuration from the policy that app-server has to be asked for,
+   * with the key of the project skills it disables (none when the policy
+   * loads them).
+   */
   private async policyThreadConfig(
     generation: EngineGeneration,
     config: EngineTurnConfig,
-  ): Promise<Record<string, unknown>> {
+  ): Promise<{ extra: Record<string, unknown>; projectSkillsKey?: string }> {
     const [skills, mcp, credential] = await Promise.all([
       this.projectResourceThreadConfig(generation, config),
       this.userMcpThreadConfig(generation, config),
       this.githubCredentialThreadConfig(config),
     ]);
-    return { ...skills, ...mcp, ...credential };
+    return {
+      extra: { ...skills, ...mcp, ...credential },
+      ...(config.policy && !codexLoadsProjectSkills(config.policy)
+        ? { projectSkillsKey: codexProjectSkillsKey(skills) }
+        : {}),
+    };
+  }
+
+  /**
+   * Whether the project skills a bound thread disables are exactly the ones
+   * app-server would disable now.
+   *
+   * `skills/changed` is an invalidation mark with no inventory, and app-server
+   * sends it for more than the checkout's skills: its startup plugin sync
+   * sends one whenever the installed-plugin list it fetches differs from its
+   * cache (codex 0.177.1, `effective_plugin_change.rs`). Re-reading the list
+   * here lets a thread whose exclusions still hold keep running instead of
+   * being rebuilt. Anything unknown (no recorded key, another generation, a
+   * failed read) answers false, so the caller rebuilds as before.
+   */
+  async projectSkillsUnchanged(handle: string): Promise<boolean> {
+    const binding = this.bindings.get(handle);
+    if (binding?.projectSkillsKey === undefined) return false;
+    if (binding.generation !== this.supervisor.getGeneration()) return false;
+    try {
+      const current = await this.projectResourceThreadConfig(binding.generation, binding.config);
+      return codexProjectSkillsKey(current) === binding.projectSkillsKey;
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -2063,7 +2102,7 @@ export class AppServerEngine implements CodexEngine {
   async startThread(options: StartThreadOptions): Promise<EngineThread> {
     const generation = await this.assertHostedNetworkLock(options.config);
     await this.assertToolHistoryLock(generation, options.config);
-    const extra = await this.policyThreadConfig(generation, options.config);
+    const { extra, projectSkillsKey } = await this.policyThreadConfig(generation, options.config);
     const instructions = await this.developerInstructions(generation, options.config);
     const response = await this.supervisor.requestOnGeneration<{
       thread: Record<string, unknown>;
@@ -2079,13 +2118,13 @@ export class AppServerEngine implements CodexEngine {
       ),
     );
     this.assertPermissionProfile(response.activePermissionProfile, options.config);
-    return this.bindThread(response.thread, options.config, response.model);
+    return this.bindThread(response.thread, options.config, response.model, projectSkillsKey);
   }
 
   async resumeThread(threadId: string, options: ResumeThreadOptions): Promise<EngineThread> {
     const generation = await this.assertHostedNetworkLock(options.config);
     await this.assertToolHistoryLock(generation, options.config);
-    const extra = await this.policyThreadConfig(generation, options.config);
+    const { extra, projectSkillsKey } = await this.policyThreadConfig(generation, options.config);
     const instructions = await this.developerInstructions(generation, options.config);
     const response = await this.supervisor.requestOnGeneration<{
       thread: Record<string, unknown>;
@@ -2104,7 +2143,12 @@ export class AppServerEngine implements CodexEngine {
       excludeTurns: true,
     });
     this.assertPermissionProfile(response.activePermissionProfile, options.config);
-    const thread = this.bindThread(response.thread, options.config, response.model);
+    const thread = this.bindThread(
+      response.thread,
+      options.config,
+      response.model,
+      projectSkillsKey,
+    );
     await this.assertNoToolHistory(thread.id ?? threadId, options.config, true);
     return thread;
   }
@@ -2158,7 +2202,7 @@ export class AppServerEngine implements CodexEngine {
     // The whole source, not just the forked prefix: stricter, and it needs no
     // rollout the fork may not have written yet.
     await this.assertNoToolHistory(threadId, config, false);
-    const extra = await this.policyThreadConfig(generation, config);
+    const { extra, projectSkillsKey } = await this.policyThreadConfig(generation, config);
     const instructions = await this.developerInstructions(generation, config);
     const response = await this.supervisor.requestOnGeneration<{
       thread: Record<string, unknown>;
@@ -2176,7 +2220,7 @@ export class AppServerEngine implements CodexEngine {
       excludeTurns: true,
     });
     this.assertPermissionProfile(response.activePermissionProfile, config);
-    return this.bindThread(response.thread, config, response.model);
+    return this.bindThread(response.thread, config, response.model, projectSkillsKey);
   }
 
   private assertPermissionProfile(
@@ -2707,6 +2751,7 @@ export class AppServerEngine implements CodexEngine {
     raw: Record<string, unknown>,
     config: EngineTurnConfig,
     confirmedModel?: unknown,
+    projectSkillsKey?: string,
   ): EngineThread {
     const thread = this.toEngineThread(raw);
     if (typeof confirmedModel === "string" && confirmedModel.trim().length > 0) {
@@ -2725,6 +2770,7 @@ export class AppServerEngine implements CodexEngine {
         threadId: thread.id,
         config,
         generation: this.supervisor.getGeneration(),
+        ...(projectSkillsKey !== undefined ? { projectSkillsKey } : {}),
       });
       thread.handle = thread.id;
     }

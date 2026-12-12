@@ -53,6 +53,8 @@ const ON_DEMAND_MODULES = [
   "hooks/useVirtuosoScrollState.ts",
   "lib/agent-handoff.ts",
   "../../../packages/protocol/src/agent-handoff.ts",
+  // The goal loop's rules; startup reads only `native-agent-goal-platforms.ts`.
+  "../../../packages/protocol/src/native-agent-goal.ts",
   "lib/chat/native-message-adapters.ts",
   "lib/terminal-xterm.ts",
   // Shell code imports stores and hooks by path: each barrel holds feature
@@ -103,6 +105,12 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * that. Network-bytes 2037 adds the same-tick read batcher (2 modules, about
  * 16 KB), which batches the boot reads themselves and so cannot load on
  * demand: 898 modules and 7,766,947 bytes, the bytes rounded up as before.
+ * That figure predated its rebase: merged, main at 09413166a measured 898
+ * modules and 7,775,173 bytes (`native-agent.ts`, `node-transport.ts` and
+ * `native-agent-goal.ts` grew in the releases it was rebased onto). Moving
+ * `GOAL_QUALIFIED_PLATFORMS` into `native-agent-goal-platforms.ts` took the
+ * 47 KB goal module off the startup path: 898 modules and 7,728,069 bytes,
+ * under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 903, sourceBytes: 7_770_000 };
 

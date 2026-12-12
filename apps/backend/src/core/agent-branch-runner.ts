@@ -34,6 +34,7 @@ import { REVIEW_FANOUT_MAX_FINAL_USAGE_POLLS } from "@orkestrator/protocol/revie
 import type { NativeAgentExecutionPolicy } from "@orkestrator/protocol/native-agent";
 import { randomUUID } from "node:crypto";
 import {
+  ProviderUnavailableError,
   ProviderUnreachableError,
   type ProviderDispatchStatus,
 } from "./agent-provider-contract.js";
@@ -610,7 +611,13 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
         }
         branch.dispatchState = "prepared";
         await this.commits.commit();
-        if (error instanceof ProviderDispatchPreparationError) {
+        // A bridge's transient refusal ("not processed", e.g. Codex's thread
+        // configuration still settling on a cold app-server) is retried like a
+        // failed preparation: same request id, bounded by the idle budget.
+        if (
+          error instanceof ProviderDispatchPreparationError ||
+          (error instanceof ProviderUnavailableError && error.transientPromptRefusal === true)
+        ) {
           throw new AgentBranchDispatchSetupError(error);
         }
         throw error;

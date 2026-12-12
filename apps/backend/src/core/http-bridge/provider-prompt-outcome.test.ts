@@ -70,4 +70,30 @@ describe("Cursor prompt failure mapping", () => {
     expect(error).toBeInstanceOf(ProviderUnavailableError);
     expect(error).not.toBeInstanceOf(AmbiguousPromptDispatchError);
   });
+
+  test.each([
+    [503, true],
+    [504, true],
+    [408, true],
+    [425, true],
+    [429, true],
+    [404, false],
+    [409, false],
+  ])("HTTP %i marks a transient prompt refusal: %p", async (status, transient) => {
+    const error = await sendFailure(() => Response.json({ error: "Not processed" }, { status }));
+    expect(error).toBeInstanceOf(ProviderUnavailableError);
+    expect(error).not.toBeInstanceOf(AmbiguousPromptDispatchError);
+    expect((error as ProviderUnavailableError).transientPromptRefusal === true).toBe(transient);
+  });
+
+  // An ambiguous dispatch is a ProviderUnavailableError too; carrying the
+  // transient mark would let a caller resend a turn that may already be running.
+  test.each([500, 502])(
+    "HTTP %i stays ambiguous and is never a transient refusal",
+    async (status) => {
+      const error = await sendFailure(() => Response.json({ error: "Not processed" }, { status }));
+      expect(error).toBeInstanceOf(AmbiguousPromptDispatchError);
+      expect((error as ProviderUnavailableError).transientPromptRefusal).toBeUndefined();
+    },
+  );
 });

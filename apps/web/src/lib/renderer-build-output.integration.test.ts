@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import type { Manifest } from "vite";
 import {
   buildRenderer,
+  chunkCounts,
   lazyClosureFigures,
   readManifest,
   staticClosure,
@@ -51,8 +52,12 @@ async function lazySettingsSectionModules(): Promise<string[]> {
 }
 
 describe("Settings (ticket 2021)", () => {
-  /** Measured at 177,662 B brotli in 43 requests; 498,633 B in 81 before the split. */
-  const SETTINGS_PRELOAD_BROTLI_BUDGET = 200_000;
+  /**
+   * 498,633 B brotli in 81 requests before the split; 177,662 B in 43 after
+   * it; 216,639 B in 10 once ticket 2022 merged the small on-demand chunks,
+   * because the merged chunks carry modules other views share.
+   */
+  const SETTINGS_PRELOAD_BROTLI_BUDGET = 235_000;
 
   test("the idle Settings preload is the shell and the default section only", async () => {
     const preload = await lazyClosureFigures(build, manifest, SETTINGS_PAGE);
@@ -61,6 +66,28 @@ describe("Settings (ticket 2021)", () => {
     for (const section of await lazySettingsSectionModules()) {
       expect(manifest[section]?.isDynamicEntry, section).toBe(true);
       expect(shell.has(section), section).toBe(false);
+    }
+  });
+});
+
+describe("on-demand chunks (ticket 2022)", () => {
+  /** 318 chunks, 232 under 10 KB, before the merge; 141 and 48 after it. */
+  const CHUNK_BUDGET = 170;
+  const SMALL_CHUNK_BUDGET = 60;
+  /** The largest lazy closure took 135 requests before the merge and 44 after it. */
+  const LAZY_REQUEST_BUDGET = 55;
+
+  test("few on-demand chunks are under 10 KB and no lazy view loads in over fifty requests", async () => {
+    const counts = await chunkCounts(build, manifest);
+    expect(counts.chunks).toBeLessThan(CHUNK_BUDGET);
+    expect(counts.under10k).toBeLessThan(SMALL_CHUNK_BUDGET);
+    const names = Object.values(manifest).map((chunk) => chunk.name);
+    for (const group of ["monaco-languages", "lazy-small-vendor", "lazy-small-app"]) {
+      expect(names).toContain(group);
+    }
+    for (const key of Object.keys(manifest).filter((k) => manifest[k]?.isDynamicEntry)) {
+      const closure = await lazyClosureFigures(build, manifest, key);
+      expect(closure.requests, key).toBeLessThan(LAZY_REQUEST_BUDGET);
     }
   });
 });

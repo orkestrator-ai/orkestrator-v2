@@ -302,8 +302,32 @@ export function startupChunkGroupsEnabled(env: Record<string, string | undefined
 
 const DEFAULT_SPLIT_PLUGIN = "orkestrator-startup-default-split";
 
-async function defaultSplit(config: ResolvedConfig): Promise<StartupBundleReport["retained"]> {
+/** A chunk of the default-split reference build, as other build plugins read it. */
+export interface ReferenceChunk {
+  fileName: string;
+  isEntry: boolean;
+  isDynamicEntry: boolean;
+  imports: readonly string[];
+  moduleIds: readonly string[];
+  /** Bytes of the rendered (minified) code. */
+  size: number;
+}
+
+/** The default-split reference: what a launch retains, and every chunk it made. */
+export interface StartupReference {
+  retained: StartupBundleReport["retained"];
+  chunks: readonly ReferenceChunk[];
+}
+
+/** What `startupChunksPlugin` shares with other build plugins through its `api`. */
+export interface StartupChunksApi {
+  /** The default-split reference of the current build, once `buildStart` has made it. */
+  reference(): StartupReference | undefined;
+}
+
+async function defaultSplit(config: ResolvedConfig): Promise<StartupReference> {
   let retained: StartupBundleReport["retained"] | undefined;
+  let chunks: ReferenceChunk[] = [];
   const capture: Plugin = {
     name: DEFAULT_SPLIT_PLUGIN,
     outputOptions: {
@@ -324,6 +348,20 @@ async function defaultSplit(config: ResolvedConfig): Promise<StartupBundleReport
         });
         if (report.violations.length > 0) this.error(report.violations.join("\n"));
         retained = report.retained;
+        chunks = Object.values(bundle).flatMap((item) =>
+          item.type === "chunk"
+            ? [
+                {
+                  fileName: item.fileName,
+                  isEntry: item.isEntry,
+                  isDynamicEntry: item.isDynamicEntry,
+                  imports: item.imports,
+                  moduleIds: item.moduleIds,
+                  size: Buffer.byteLength(item.code),
+                },
+              ]
+            : [],
+        );
       },
     },
   };
@@ -339,17 +377,19 @@ async function defaultSplit(config: ResolvedConfig): Promise<StartupBundleReport
     build: { ...config.inlineConfig.build, watch: null, write: false },
   });
   if (!retained) throw new Error("The default-split build produced no startup report");
-  return retained;
+  return { retained, chunks };
 }
 
-export function startupChunksPlugin(options: { enabled?: boolean } = {}): Plugin {
+export function startupChunksPlugin(options: { enabled?: boolean } = {}): Plugin<StartupChunksApi> {
   const enabled = options.enabled ?? startupChunkGroupsEnabled();
   let closures: StartupClosures | undefined;
+  let referenceSplit: StartupReference | undefined;
   let reference: StartupBundleReport["retained"] | undefined;
   let eligible: StartupClosures | undefined;
   let config: ResolvedConfig;
   return {
     name: "orkestrator-startup-chunks",
+    api: { reference: () => referenceSplit },
     apply(config, { command }) {
       return (
         command === "build" &&
@@ -383,7 +423,8 @@ export function startupChunksPlugin(options: { enabled?: boolean } = {}): Plugin
     async buildStart() {
       closures = undefined;
       eligible = undefined;
-      reference = enabled ? await defaultSplit(config) : undefined;
+      referenceSplit = enabled ? await defaultSplit(config) : undefined;
+      reference = referenceSplit?.retained;
     },
     buildEnd(error) {
       if (error) return;

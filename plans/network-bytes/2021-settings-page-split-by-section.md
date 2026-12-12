@@ -115,7 +115,9 @@ skeleton; search opens a field in a section that has not loaded),
 `search/field-navigation.test.ts`, the build test
 `src/lib/renderer-build-output.integration.test.ts` (preload under
 200,000 B brotli; every lazy section is its own dynamic chunk outside the
-shell's static closure) and `e2e/SettingsSearch.spec.ts` "a result in a
+shell's static closure; [2022](2022-merge-micro-chunks.md) raised the budget
+to 235,000 B, because its merged chunks put 39 KB of shared code in the
+preload while cutting it to 10 requests) and `e2e/SettingsSearch.spec.ts` "a result in a
 section whose code is still loading waits behind its skeleton, then opens",
 which holds the Sounds chunk for longer than the navigator's budget.
 Screenshots (not committed): `output/visual-previews/settings-section-loading-desktop.png`,

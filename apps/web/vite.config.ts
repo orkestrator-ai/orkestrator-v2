@@ -5,6 +5,7 @@ import path from "path";
 import { rendererPreloadPlugin } from "./vite-plugin-renderer-preload";
 import { rendererSecurityPlugin } from "./vite-plugin-renderer-security";
 import { startupChunksPlugin } from "./vite-plugin-startup-chunks";
+import { lazyChunksPlugin } from "./vite-plugin-lazy-chunks";
 import { reactCompilerExperimentPlugins } from "./react-compiler-experiment";
 
 const profileOutDir = process.env.ORKESTRATOR_RENDERER_OUT_DIR;
@@ -22,55 +23,60 @@ const port =
     : 1420;
 
 // https://vite.dev/config/
-export default defineConfig(async () => ({
-  // Use relative asset paths so the packaged app can load assets over file://
-  base: "./",
+export default defineConfig(async () => {
+  const startupChunks = startupChunksPlugin();
+  return {
+    // Use relative asset paths so the packaged app can load assets over file://
+    base: "./",
 
-  plugins: [
-    // Efficiency item 3002: empty unless ORKESTRATOR_REACT_COMPILER is set.
-    ...(await reactCompilerExperimentPlugins()),
-    react(),
-    tailwindcss(),
-    rendererSecurityPlugin(),
-    // UI-performance item 1003: preload the renderer entry's chunks.
-    rendererPreloadPlugin(),
-    // UI-performance item 3003: the startup closure as a few grouped chunks,
-    // derived from the module graph and guarded against on-demand code.
-    startupChunksPlugin(),
-  ],
+    plugins: [
+      // Efficiency item 3002: empty unless ORKESTRATOR_REACT_COMPILER is set.
+      ...(await reactCompilerExperimentPlugins()),
+      react(),
+      tailwindcss(),
+      rendererSecurityPlugin(),
+      // UI-performance item 1003: preload the renderer entry's chunks.
+      rendererPreloadPlugin(),
+      // UI-performance item 3003: the startup closure as a few grouped chunks,
+      // derived from the module graph and guarded against on-demand code.
+      startupChunks,
+      // Network-bytes ticket 2022: on-demand code in fewer, larger chunks.
+      lazyChunksPlugin({ reference: () => startupChunks.api?.reference() }),
+    ],
 
-  resolve: {
-    alias: {
-      "@": path.resolve(import.meta.dirname, "./src"),
+    resolve: {
+      alias: {
+        "@": path.resolve(import.meta.dirname, "./src"),
+      },
     },
-  },
 
-  ...(profileOutDir ? { build: { outDir: profileOutDir, emptyOutDir: true } } : {}),
-  ...(viteCacheDir ? { cacheDir: viteCacheDir } : {}),
+    ...(profileOutDir ? { build: { outDir: profileOutDir, emptyOutDir: true } } : {}),
+    ...(viteCacheDir ? { cacheDir: viteCacheDir } : {}),
 
-  clearScreen: false,
-  server: {
-    port,
-    strictPort: true,
-    // Launch attempts must not accept an unrelated server on a reserved port.
-    headers: process.env.ORKESTRATOR_RENDERER_INSTANCE
-      ? { "x-orkestrator-renderer-instance": process.env.ORKESTRATOR_RENDERER_INSTANCE }
-      : undefined,
-    host: host || "127.0.0.1",
-    ws: host
-      ? {
-          protocol: "ws",
-          host,
-          port,
-        }
-      : undefined,
-    watch: {
-      ignored: ["**/apps/desktop/dist/**"],
+    clearScreen: false,
+    server: {
+      port,
+      strictPort: true,
+      // Launch attempts must not accept an unrelated server on a reserved port.
+      headers: process.env.ORKESTRATOR_RENDERER_INSTANCE
+        ? { "x-orkestrator-renderer-instance": process.env.ORKESTRATOR_RENDERER_INSTANCE }
+        : undefined,
+      host: host || "127.0.0.1",
+      ws: host
+        ? {
+            protocol: "ws",
+            host,
+            port,
+          }
+        : undefined,
+      watch: {
+        ignored: ["**/apps/desktop/dist/**"],
+      },
     },
-  },
-  // `dev:test --production-renderer` serves the bundle on the renderer port;
-  // host, strict port and headers fall back to `server`.
-  preview: {
-    port,
-  },
-}));
+    // `dev:test --production-renderer` serves the bundle on the renderer port;
+    // host, strict port and headers fall back to `server`.
+    preview: {
+      port,
+    },
+  };
+});

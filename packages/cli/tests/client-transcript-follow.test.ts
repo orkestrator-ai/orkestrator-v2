@@ -4,7 +4,11 @@ import {
   encodeTranscriptAfterCursor,
   transcriptAfterDelta,
 } from "@orkestrator/protocol/node/public-transcript-after";
-import { publicErrorEnvelope, publicSuccessEnvelope } from "@orkestrator/protocol/public-api";
+import {
+  publicErrorEnvelope,
+  publicSuccessEnvelope,
+  type PublicActionResponse,
+} from "@orkestrator/protocol/public-api";
 import type { PublicTranscriptMessage } from "@orkestrator/protocol/public-api-resources";
 import {
   capabilities,
@@ -58,7 +62,7 @@ function page(
 type Input = { knownToken?: string; after?: string };
 
 async function follow(
-  respond: (input: Input, call: number) => ReturnType<typeof publicSuccessEnvelope> | object,
+  respond: (input: Input, call: number) => PublicActionResponse,
   timeout = "3s",
 ): Promise<{ box: ClientSandbox; gateway: FakeGateway; out: string; inputs: Input[] }> {
   const box = await createSandbox({ virtualClock: true });

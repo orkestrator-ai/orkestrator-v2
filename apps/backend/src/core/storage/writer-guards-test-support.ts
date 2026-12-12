@@ -1865,4 +1865,5 @@ export const REPOSITORIES = [
   "ScheduledJobsRepository",
   "PermissionRulesRepository",
   "RichInteractionsRepository",
+  "AgentRegistryMembershipRepository",
 ];

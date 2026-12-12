@@ -430,6 +430,10 @@ export class StorageService {
     return this.repos.projects.withProjectCreationLock(canonicalProjectPath, operation, options);
   }
 
+  readAgentRegistryMembers(projectId?: string) {
+    return this.repos.agentRegistryMembership.readAgentRegistryMembers(projectId);
+  }
+
   // ProjectsRepository
 
   loadProjects(): Promise<Project[]> {

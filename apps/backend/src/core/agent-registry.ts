@@ -10,6 +10,7 @@ import {
 } from "@orkestrator/protocol/agent-registry";
 import {
   coordinatorConversationRunnable,
+  coordinatorIdFromRuntimeId,
   coordinatorRuntimeId,
 } from "@orkestrator/protocol/coordinator";
 import type { NativeAgentGoalSummary } from "@orkestrator/protocol/native-agent-goal";
@@ -103,32 +104,49 @@ export class AgentRegistry {
   constructor(
     private readonly storage: Pick<
       StorageService,
-      "loadProjects" | "loadEnvironments" | "loadPaneLayoutsForReconciliation"
+      "getEnvironment" | "getProject" | "getPaneLayout" | "readAgentRegistryMembers"
     > & { coordinators: Pick<CoordinatorsStorage, "listCoordinatorWorkspaces"> },
     private readonly sources: AgentRegistrySources = {},
     private readonly timers: TimeoutTimers = runtimeTimeoutTimers,
   ) {}
 
+  private async membership(filter: { projectId?: string; environmentId?: string }) {
+    const { environmentId, projectId } = filter;
+    if (environmentId) {
+      // Coordinator conversations have synthetic runtime IDs. Keep the exact
+      // conversation and project checks in the shared coordinator loop. The
+      // prefix does not reserve the ID, so an environment stored under it (an
+      // imported store) is still read and listed, as a full snapshot would.
+      const coordinators = coordinatorIdFromRuntimeId(environmentId)
+        ? await this.storage.coordinators.listCoordinatorWorkspaces()
+        : [];
+      const environment = await this.storage.getEnvironment(environmentId);
+      if (
+        !environment ||
+        environment.deletionRequestedAt ||
+        (projectId && environment.projectId !== projectId) ||
+        !(await this.storage.getProject(environment.projectId))
+      ) {
+        return { members: [], coordinators };
+      }
+      const layout = await this.storage.getPaneLayout(environmentId);
+      return { members: layout ? [{ environment, layout }] : [], coordinators };
+    }
+
+    const members = this.storage.readAgentRegistryMembers(projectId);
+    const coordinators = await this.storage.coordinators.listCoordinatorWorkspaces();
+    return { members, coordinators };
+  }
+
   async snapshot(
     filter: { projectId?: string; environmentId?: string } = {},
     options: { includePending?: boolean } = {},
   ): Promise<AgentRegistrySnapshot> {
-    const [projects, environments, layouts, coordinators] = await Promise.all([
-      this.storage.loadProjects(),
-      this.storage.loadEnvironments(),
-      this.storage.loadPaneLayoutsForReconciliation(),
-      this.storage.coordinators.listCoordinatorWorkspaces(),
-    ]);
-    const projectIds = new Set(projects.map((project) => project.id));
+    const { members, coordinators } = await this.membership(filter);
     const entries: AgentRegistryEntry[] = [];
     const pendingEntries: Array<{ entry: AgentRegistryEntry; agent: AgentPlatform; key: string }> =
       [];
-    for (const environment of environments) {
-      if (environment.deletionRequestedAt || !projectIds.has(environment.projectId)) continue;
-      if (filter.projectId && environment.projectId !== filter.projectId) continue;
-      if (filter.environmentId && environment.id !== filter.environmentId) continue;
-      const layout = layouts.layouts[environment.id];
-      if (!layout) continue;
+    for (const { environment, layout } of members) {
       const running = environment.status === "running";
       let tabOrdinal = 0;
       for (const leaf of paneLayoutLeaves(layout.root)) {

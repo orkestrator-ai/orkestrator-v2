@@ -77,15 +77,7 @@ export const NATIVE_AGENT_GOAL_LIMITS = Object.freeze({
  */
 export const AGENT_GOAL_TOOL_NAMES = Object.freeze(["report_goal"] as const);
 
-/** Where the loop has passed the live suite (`docs/architecture/goals.md`, Qualification). */
-export const GOAL_QUALIFIED_PLATFORMS = Object.freeze([
-  "claude",
-  "codex",
-  "opencode",
-  "cursor",
-  "grok",
-  "pi",
-] as const);
+export { GOAL_QUALIFIED_PLATFORMS } from "./native-agent-goal-platforms.js";
 
 /** Where the provider's session counters can back a token budget. */
 export const GOAL_TOKEN_BUDGET_PLATFORMS = Object.freeze([
@@ -333,7 +325,7 @@ function isGoalVerifierRun(value: unknown): value is NativeAgentGoalVerifierRun 
 
 /**
  * `MAX_CONTEXT_GENERATION_LENGTH` from `./context-generation.js`, repeated so
- * the renderer, which loads this module at startup, does not load that one
+ * the renderer, which loads this module with its goal UI, does not load that one
  * (`native-agent-goal.test.ts` keeps the two equal).
  */
 export const MAX_CARRIER_GENERATION_LENGTH = 128;

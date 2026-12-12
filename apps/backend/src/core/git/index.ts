@@ -89,10 +89,12 @@ export {
 export { getGitHubPullRequestTimeline } from "./github-pull-request-timeline.js";
 export {
   confirmGitHubPullRequestDeleted,
+  createGitHubConditionalCache,
   getGitHubPullRequest,
   getGitHubPullRequestStatus,
   listGitHubPullRequests,
   type GitHubPullRequestStatus,
+  type ResizableGitHubConditionalCache,
 } from "./github-pull-requests.js";
 export {
   githubRangesSeedMountArguments,

@@ -20,6 +20,10 @@
  *   `historyReconciliationToken`) say "cleared" with an explicit `null`. The
  *   live id list becomes a splice (ids dropped from the head, ids appended at
  *   the tail, checked against the base length) whenever it is one.
+ * - a message whose `content` is exactly its text parts joined (an upsert, or
+ *   a patch's result) carries `contentFromParts: 1` instead of the text a
+ *   second time (network-bytes 2008). The check runs on the exact message at
+ *   send time, so a bridge that builds `content` another way keeps sending it.
  * - a session-state snapshot whose base the backend still holds as
  *   `{ viewVersion, status: "delta", lean, token, set, unset }`: the top-level
  *   fields that changed and those that went away (network-bytes 2010). The
@@ -52,7 +56,10 @@ import {
   type NativeAgentTranscriptView,
   type NativeAgentViewIdentity,
 } from "./native-agent.js";
-import type { NativeAgentMessagePatch } from "./native-agent-transcript-patch.js";
+import {
+  applyNativeAgentMessagePatch,
+  type NativeAgentMessagePatch,
+} from "./native-agent-transcript-patch.js";
 
 export const NATIVE_AGENT_LEAN_UPDATE_VERSION = 1 as const;
 
@@ -64,9 +71,34 @@ export interface NativeAgentLiveIdSplice {
 }
 
 /** A transcript delta with every field equal to its base left out. */
+/**
+ * A message patch in the lean form: `contentFromParts: 1` in place of a
+ * `content` that is the result's joined text parts (2008), and no `fields`
+ * when they equal the held message's own.
+ */
+export type NativeAgentLeanMessagePatch = Omit<NativeAgentMessagePatch, "content" | "fields"> & {
+  fields?: NativeAgentMessagePatch["fields"];
+} & (
+    | { content: NativeAgentMessagePatch["content"]; contentFromParts?: undefined }
+    | { content?: undefined; contentFromParts: 1 }
+  );
+
+/** A message's fields other than `id`, `parts` and `content`, as a patch carries them. */
+function messageFields(message: unknown): Record<string, unknown> | undefined {
+  if (!message || typeof message !== "object") return undefined;
+  const {
+    id: _id,
+    parts: _parts,
+    content: _content,
+    ...fields
+  } = message as Record<string, unknown>;
+  return fields;
+}
+
 export interface NativeAgentLeanTranscriptDelta<TMessage = unknown> {
+  /** A message may carry `contentFromParts: 1` in place of `content` (2008). */
   messageUpserts?: TMessage[];
-  messagePatches?: NativeAgentMessagePatch[];
+  messagePatches?: NativeAgentLeanMessagePatch[];
   /** The whole list, when the change is not a splice. */
   liveMessageIds?: string[];
   liveMessageSplice?: NativeAgentLiveIdSplice;
@@ -167,6 +199,44 @@ function applyLiveIdSplice(
   return [...base.slice(splice.drop), ...splice.append];
 }
 
+/** A message's text parts joined, or `undefined` when it has no part list. */
+function joinedTextParts(message: unknown): string | undefined {
+  if (!message || typeof message !== "object") return undefined;
+  const parts = (message as { parts?: unknown }).parts;
+  if (!Array.isArray(parts)) return undefined;
+  let text = "";
+  for (const part of parts) {
+    if (!part || typeof part !== "object") continue;
+    const { type, content } = part as { type?: unknown; content?: unknown };
+    if (type === "text" && typeof content === "string") text += content;
+  }
+  return text;
+}
+
+/** Whether `content` can be left for the client to derive (2008). */
+function contentDerivable(message: unknown): boolean {
+  const content = (message as { content?: unknown } | null)?.content;
+  return typeof content === "string" && content.length > 0 && joinedTextParts(message) === content;
+}
+
+function withoutContent<TMessage>(message: TMessage): TMessage {
+  const { content: _content, ...rest } = message as Record<string, unknown>;
+  return { ...rest, contentFromParts: 1 } as TMessage;
+}
+
+/** The message a lean upsert stands for, or `null` when it cannot be rebuilt. */
+function withDerivedContent<TMessage>(message: TMessage): TMessage | null {
+  const record = message as Record<string, unknown> | null;
+  if (!record || typeof record !== "object" || record.contentFromParts === undefined) {
+    return message;
+  }
+  if (record.contentFromParts !== 1 || record.content !== undefined) return null;
+  const content = joinedTextParts(record);
+  if (content === undefined) return null;
+  const { contentFromParts: _marker, ...rest } = record;
+  return { ...rest, content } as TMessage;
+}
+
 function sameJson(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
@@ -180,9 +250,26 @@ export function leanNativeAgentTranscriptDelta<TMessage>(
   delta: NativeAgentTranscriptDelta<TMessage>,
 ): NativeAgentLeanTranscriptDelta<TMessage> {
   const lean: NativeAgentLeanTranscriptDelta<TMessage> = {};
-  if (delta.messageUpserts.length > 0) lean.messageUpserts = delta.messageUpserts;
+  if (delta.messageUpserts.length > 0) {
+    lean.messageUpserts = delta.messageUpserts.map((message) =>
+      contentDerivable(message) ? withoutContent(message) : message,
+    );
+  }
   if (delta.messagePatches && delta.messagePatches.length > 0) {
-    lean.messagePatches = delta.messagePatches;
+    const baseById = new Map(
+      base.messages.map((message) => [(message as { id?: unknown }).id, message] as const),
+    );
+    lean.messagePatches = delta.messagePatches.map((patch): NativeAgentLeanMessagePatch => {
+      const previous = baseById.get(patch.id);
+      if (previous === undefined) return patch;
+      const next = applyNativeAgentMessagePatch(previous, patch);
+      const { content, fields, ...rest } = patch;
+      return {
+        ...rest,
+        ...(sameJson(fields, messageFields(previous)) ? {} : { fields }),
+        ...(next && contentDerivable(next) ? { contentFromParts: 1 as const } : { content }),
+      };
+    });
   }
   if (delta.liveMessageIds) {
     const splice = nativeAgentLiveIdSplice(messageIds(base.messages), delta.liveMessageIds);
@@ -231,9 +318,41 @@ export function expandNativeAgentLeanTranscriptDelta<TMessage>(
     lean.historyReconciliationToken === undefined
       ? base.historyReconciliationToken
       : (lean.historyReconciliationToken ?? undefined);
+  const messageUpserts: TMessage[] = [];
+  for (const message of lean.messageUpserts ?? []) {
+    const rebuilt = withDerivedContent(message);
+    if (rebuilt === null) return null;
+    messageUpserts.push(rebuilt);
+  }
+  let messagePatches: NativeAgentMessagePatch[] | undefined;
+  if (lean.messagePatches) {
+    messagePatches = [];
+    for (const patch of lean.messagePatches) {
+      if (patch.contentFromParts === undefined && patch.fields !== undefined) {
+        messagePatches.push(patch as NativeAgentMessagePatch);
+        continue;
+      }
+      const previous = base.messages.find(
+        (message) => (message as { id?: unknown }).id === patch.id,
+      );
+      const fields = patch.fields ?? messageFields(previous);
+      if (previous === undefined || fields === undefined) return null;
+      const { contentFromParts: _marker, ...rest } = patch;
+      if (patch.contentFromParts === undefined) {
+        messagePatches.push({ ...rest, fields } as NativeAgentMessagePatch);
+        continue;
+      }
+      // Apply the parts to the held message, then derive the text from them.
+      const placeholder = { ...rest, fields, content: { value: "" } } as NativeAgentMessagePatch;
+      const next = applyNativeAgentMessagePatch(previous, placeholder);
+      const content = next === null ? undefined : joinedTextParts(next);
+      if (content === undefined) return null;
+      messagePatches.push({ ...placeholder, content: { value: content } });
+    }
+  }
   return {
-    messageUpserts: lean.messageUpserts ?? [],
-    ...(lean.messagePatches ? { messagePatches: lean.messagePatches } : {}),
+    messageUpserts,
+    ...(messagePatches ? { messagePatches } : {}),
     ...(liveMessageIds ? { liveMessageIds } : {}),
     deletedMessageIds: lean.deletedMessageIds ?? [],
     freshness: lean.freshness ?? base.freshness,
@@ -492,6 +611,22 @@ function isLeanDelta(value: unknown): value is NativeAgentLeanTranscriptDelta {
   return isNativeAgentTranscriptDelta({
     ...lean,
     messageUpserts: lean.messageUpserts ?? [],
+    ...(Array.isArray(lean.messagePatches)
+      ? {
+          messagePatches: lean.messagePatches.map((patch: unknown) => {
+            if (!patch || typeof patch !== "object" || Array.isArray(patch)) return patch;
+            const record = patch as Record<string, unknown>;
+            const derived = record.contentFromParts === 1 && record.content === undefined;
+            if (record.contentFromParts !== undefined && !derived) return { invalid: true };
+            const { contentFromParts: _marker, ...rest } = record;
+            return {
+              ...rest,
+              ...(record.fields === undefined ? { fields: {} } : {}),
+              ...(derived ? { content: { value: "" } } : {}),
+            };
+          }),
+        }
+      : {}),
     deletedMessageIds: lean.deletedMessageIds ?? [],
     freshness: lean.freshness ?? "current",
     historyEpoch: lean.historyEpoch ?? "base",

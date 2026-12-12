@@ -18,6 +18,7 @@ import {
   leanNativeAgentTranscriptDelta,
   nativeAgentLiveIdSplice,
 } from "./native-agent-lean-update.js";
+import { buildNativeAgentMessagePatch } from "./native-agent-transcript-patch.js";
 
 const identity: NativeAgentViewIdentity = {
   backendInstanceId: "backend-1",
@@ -422,5 +423,134 @@ describe("lean state deltas (2010)", () => {
     expect(live({ ...delta, set: { identity } })).toBe(false);
     expect(live({ ...delta, unset: ["identity"] })).toBe(false);
     expect(live({ ...delta, set: [] })).toBe(false);
+  });
+});
+
+describe("content derived from text parts (2008)", () => {
+  interface Prose {
+    id: string;
+    role: string;
+    content: string;
+    parts: Array<Record<string, unknown>>;
+    createdAt: string;
+  }
+  const prose = (id: string, texts: string[], content = texts.join("")): Prose => ({
+    id,
+    role: "assistant",
+    content,
+    parts: texts.map((text, index) => ({
+      type: "text",
+      content: text,
+      sourcePartId: `${id}:${index}`,
+    })),
+    createdAt: "2026-12-12T00:00:00.000Z",
+  });
+  const proseDelta = (extra: Record<string, unknown>) =>
+    delta(extra as never) as unknown as NativeAgentTranscriptDelta<Prose>;
+  const proseView = (messages: Prose[]) =>
+    ({ ...view([]), messages }) as unknown as NativeAgentTranscriptView<Prose>;
+  const roundTrip = (
+    base: NativeAgentTranscriptView<Prose>,
+    full: NativeAgentTranscriptDelta<Prose>,
+  ) => {
+    const lean = wire(leanNativeAgentTranscriptDelta(base, full));
+    const expanded = expandNativeAgentLeanTranscriptDelta(base, lean);
+    expect(expanded).not.toBeNull();
+    expect(wire(applyNativeAgentTranscriptDelta(base, expanded!))).toEqual(
+      wire(applyNativeAgentTranscriptDelta(base, wire(full))),
+    );
+    return lean;
+  };
+
+  test("an upsert whose content is its joined text parts sends the text once", () => {
+    const base = proseView([prose("a", ["first"])]);
+    const next = prose("b", ["Hello, ", "world."]);
+    const lean = roundTrip(
+      base,
+      proseDelta({
+        messageUpserts: [next],
+        liveMessageIds: ["a", "b"],
+        providerRevision: undefined,
+      }),
+    );
+    expect(lean.messageUpserts?.[0]).toMatchObject({ contentFromParts: 1 });
+    expect("content" in (lean.messageUpserts![0] as object)).toBe(false);
+  });
+
+  test("a growing text patch sends its append once and halves the patch", () => {
+    const before = prose("a", ["x".repeat(500)]);
+    const after = prose("a", ["x".repeat(500) + "y".repeat(256)]);
+    const patch = buildNativeAgentMessagePatch(before, after)!;
+    const base = proseView([before]);
+    const lean = roundTrip(base, proseDelta({ messagePatches: [patch] }));
+    const leanPatch = lean.messagePatches![0]!;
+    expect(leanPatch).toMatchObject({ contentFromParts: 1 });
+    expect(leanPatch.content).toBeUndefined();
+    // Fields equal to the held message's are left out as well.
+    expect(leanPatch.fields).toBeUndefined();
+    expect(Buffer.byteLength(JSON.stringify(leanPatch))).toBeLessThan(
+      Buffer.byteLength(JSON.stringify(patch)) * 0.6,
+    );
+  });
+
+  test("a message whose content differs from its parts is sent in full", () => {
+    const base = proseView([prose("a", ["one"])]);
+    // ACP joins every part with a newline: two parts make a different content.
+    const joinedByNewline = prose("b", ["one", "two"], "one\ntwo");
+    const noTextParts = { ...prose("c", []), content: "only content" };
+    const lean = roundTrip(
+      base,
+      proseDelta({
+        messageUpserts: [joinedByNewline, noTextParts],
+        liveMessageIds: ["a", "b", "c"],
+      }),
+    );
+    for (const message of lean.messageUpserts as Prose[]) {
+      expect(message).not.toHaveProperty("contentFromParts");
+      expect(typeof message.content).toBe("string");
+    }
+    const before = prose("a", ["one"]);
+    const after = prose("a", ["one", "two"], "one\ntwo");
+    const patch = buildNativeAgentMessagePatch(before, after)!;
+    const patched = roundTrip(proseView([before]), proseDelta({ messagePatches: [patch] }));
+    expect(patched.messagePatches![0]!.content).toEqual(patch.content);
+  });
+
+  test("a marker the client cannot rebuild is refused", () => {
+    const base = proseView([prose("a", ["one"])]);
+    expect(
+      expandNativeAgentLeanTranscriptDelta(base, {
+        messageUpserts: [{ id: "b", contentFromParts: 1 } as unknown as Prose],
+      }),
+    ).toBeNull();
+    expect(
+      expandNativeAgentLeanTranscriptDelta(base, {
+        messagePatches: [
+          {
+            id: "missing",
+            basePartsCount: 0,
+            basePartsDigest: "x",
+            parts: [],
+            contentFromParts: 1,
+          },
+        ],
+      }),
+    ).toBeNull();
+    const live = (patch: unknown) =>
+      isNativeAgentLeanLiveUpdate({
+        viewVersion: 1,
+        transcript: {
+          viewVersion: 1,
+          status: "delta",
+          lean: 1,
+          token: "t-2",
+          delta: { messagePatches: [patch] },
+        },
+        state: { viewVersion: 1, status: "pending" },
+      });
+    const patch = { id: "a", basePartsCount: 1, basePartsDigest: "d1:d2", parts: [{ keep: 0 }] };
+    expect(live({ ...patch, contentFromParts: 1 })).toBe(true);
+    expect(live({ ...patch, contentFromParts: 2 })).toBe(false);
+    expect(live({ ...patch, contentFromParts: 1, content: { value: "x" } })).toBe(false);
   });
 });

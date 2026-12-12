@@ -522,6 +522,15 @@ the usual apply: a splice whose base length differs, or a lean part with no
 held view, is refused like any delta whose base moved, and a snapshot is read.
 The backend finds a delta's base through the view it computed the delta
 against (`lean-live-update.ts`), so a delta it cannot name stays whole.
+A message whose `content` is exactly its text parts joined (an upsert, or the
+result of a patch) carries `contentFromParts: 1` instead of the text a second
+time, and a patch leaves out `fields` equal to the held message's
+(network-bytes 2008). The check runs on the exact message at send time:
+bridges do not all build `content` the same way (Claude and Cursor join their
+text parts, ACP joins every part with a newline), and a message that does not
+match keeps its `content`. The client derives `content` before the delta is
+applied, so everything that reads `message.content` (search, fork, auth
+checks, the renderer's fallback) sees the same string as before.
 A state snapshot whose base the backend still holds (it keeps the last few
 state views per session) becomes `{ status: "delta", lean, token, set, unset }`:
 the top-level fields that changed and those that went away (network-bytes
@@ -533,8 +542,9 @@ without `leanVersion` (an older client) gets the whole form, and a backend
 that does not know the argument ignores it and answers whole, which the
 client still reads. An all-unchanged answer is 145 B instead of about
 900 B; on the push acceptance fixture a streaming read fell from 2,384 B to
-1,566 B, an announced one-field state change from 3,903 B to 974 B, and in
-harness workload `j` (growing prose) a delta answer from 1,347 B to 882 B.
+1,312 B, an announced one-field state change from 3,903 B to 974 B, and in
+harness workload `j` (growing prose) a delta answer from 1,347 B to 540 B,
+of which the message patch fell from 737 B to 395 B per 256 B append.
 
 Discovery is not in the round (`NativeDiscoveryReadSchedule`,
 `native-session-read-policy.ts`). A section refreshes only when a read finds it

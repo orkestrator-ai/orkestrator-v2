@@ -833,6 +833,7 @@ async function patchedStream(
   matches: boolean;
   deltaAnswerBytes: number;
   leanDeltaAnswerBytes?: number;
+  leanDecodedBytes?: number;
   leanMatchesWhole?: boolean;
 }> {
   const source = { messages: [...prefix, tail(0)] as unknown[], revision: 1 };
@@ -869,6 +870,9 @@ async function patchedStream(
     // Whole answers as sent, against the same answer in the lean form.
     let deltaAnswerBytes = 0;
     let leanDeltaAnswerBytes = 0;
+    // Message bytes (upserts and patches) in the lean form, where a message
+    // whose content is its joined text parts carries it once (2008).
+    let leanDecodedBytes = 0;
     let leanMatchesWhole = true;
     for (let step = 1; step <= OBSERVATIONS; step += 1) {
       source.messages = [...prefix, tail(step)];
@@ -883,6 +887,8 @@ async function patchedStream(
         const next = applyNativeAgentTranscriptDelta(view, delta);
         if (lean) {
           const leanDelta = lean.leanNativeAgentTranscriptDelta(view, delta);
+          leanDecodedBytes +=
+            jsonBytes(leanDelta.messageUpserts ?? []) + jsonBytes(leanDelta.messagePatches ?? []);
           leanDeltaAnswerBytes += jsonBytes({
             viewVersion: 1,
             status: "delta",
@@ -921,7 +927,7 @@ async function patchedStream(
       decodedBytes,
       matches,
       deltaAnswerBytes,
-      ...(lean ? { leanDeltaAnswerBytes, leanMatchesWhole } : {}),
+      ...(lean ? { leanDeltaAnswerBytes, leanDecodedBytes, leanMatchesWhole } : {}),
     };
   });
 }
@@ -1008,6 +1014,11 @@ export async function step14Workload(context: WorkloadContext): Promise<Workload
                     ? {}
                     : {
                         leanDeltaAnswerBytes: patched.leanDeltaAnswerBytes,
+                        leanDecodedBytes: patched.leanDecodedBytes,
+                        leanToPatchedDecodedRatio: ratio(
+                          patched.leanDecodedBytes ?? 0,
+                          patched.decodedBytes,
+                        ),
                         leanToWholeAnswerRatio: ratio(
                           patched.leanDeltaAnswerBytes,
                           patched.deltaAnswerBytes,

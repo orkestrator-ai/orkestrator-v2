@@ -956,3 +956,35 @@ mise run test:logged -- --name address-machine-switcher-isolated --show-output -
 ```
 
 The recurrence check against `origin/main` classified it as an open recurrence.
+
+## Recurrence 2026-12-12 (coordinator animation review repair)
+
+The coordinator-animation Address Findings browser run (`mise run test:logged
+-- --name browser -- mise run test:browser`) on branch
+`coordinator-animation-c2049ca52329-r1` at `c017b876e`, based on
+`ae7e3209d0f8d6416ee2a143c05ee8136c2e865e`, reached the 30-minute group
+deadline after about 2,030 of 2,332 starts, as the review's own run at
+`104e18a58` had. Before the deadline it named three assertion failures in
+owners the branch does not touch:
+
+- mobile `e2e/NativeTranscriptAnnotations.spec.ts:42`, “Enter in an
+  annotation comment returns to the draft and the next Enter sends” (the
+  composer still held the draft after Enter, 30 s);
+- desktop `e2e/NativeTranscriptAnnotations.spec.ts:42`, the Escape variant;
+- mobile `e2e/TranscriptArrival.spec.ts:288`, “content updates and another
+  append preserve an active entrance and following”.
+
+The desktop cases reported after the deadline (RepositoryEnvironmentList and
+RemoteEnvironmentRows) were interrupted by the runner's SIGTERM ("Test was
+interrupted", "Target page, context or browser has been closed"), not
+assertion failures. Both owners passed complete with one worker, together
+with KeyInformationTab, KeyboardShortcuts and RepositoryEnvironmentList (160
+passed, 2 skipped; the only failures were the KeyInformationTab read-error
+fixture, repaired in `c017b876e`):
+
+```sh
+mise run test:logged -- --name browser-owners -- bun scripts/loopback-network.ts -- bunx playwright test --config e2e/playwright.config.ts --workers 1 e2e/RepositoryEnvironmentList.spec.ts e2e/KeyInformationTab.spec.ts e2e/NativeTranscriptAnnotations.spec.ts e2e/TranscriptArrival.spec.ts e2e/KeyboardShortcuts.spec.ts
+```
+
+`mise run flaky:recurrence -- 0382 --base ae7e3209d` classified it as an open
+recurrence.

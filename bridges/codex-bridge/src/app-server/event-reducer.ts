@@ -172,6 +172,9 @@ const IGNORED_METHODS = new Set([
   // neither, so neither is ever about something it asked for.
   "thread/attachment/updated",
   "thread/search/partial",
+  // Provisional text for a `thread/sample` request (0.177.1). The bridge never
+  // calls `thread/sample`, so no delta can belong to anything it asked for.
+  "thread/sample/textDelta",
   "hook/started",
   "hook/completed",
   "item/autoApprovalReview/started",

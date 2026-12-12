@@ -217,7 +217,9 @@ export function isPaginatedHistoryUnsupportedError(error: unknown): error is App
  * the materialization signal; the metadata-only read is a defence-in-depth
  * cross-check that this is still the untouched, idle start shape rather than a
  * different paginated-history failure. Verified against Codex 0.166.0 in
- * `live-contract.test.ts`.
+ * `live-contract.test.ts`. Codex 0.177.1 no longer refuses: it answers an
+ * unmaterialized thread's turn read with no turns, so this fallback is kept
+ * only for a binary that still does.
  */
 export function isUnmaterializedThreadError(
   error: unknown,

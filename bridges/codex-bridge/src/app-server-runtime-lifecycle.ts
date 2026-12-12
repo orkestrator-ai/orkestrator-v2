@@ -874,6 +874,8 @@ export class CodexRuntimeLifecycle {
         event.rateLimits,
       );
       retainAccountLimitState(this.ctx, event);
+      const accountWindows = accountUsageFromLimits(this.ctx.accountRateLimits);
+      const unlimitedSpend = this.ctx.accountSpendControl?.unlimited;
       for (const [threadId, usage] of this.ctx.usageByThread) {
         const sessionIds = this.ctx.sessionIdsForThread(threadId);
         // A thread nobody can address any more still has an entry here only until
@@ -885,8 +887,10 @@ export class CodexRuntimeLifecycle {
           rateLimits: this.ctx.accountRateLimits,
           ...accountLimitStateFields(this.ctx),
           account: mergeAccountUsage(
-            usage.account,
-            accountUsageFromLimits(this.ctx.accountRateLimits),
+            unlimitedSpend
+              ? usage.account?.filter((window) => window.window !== "spend")
+              : usage.account,
+            accountWindows,
           ),
           updatedAt: new Date(this.ctx.now()).toISOString(),
         };

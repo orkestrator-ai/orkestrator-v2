@@ -28,6 +28,7 @@ export {
   backgroundBranchFetchRefspec,
   backgroundFetchArgs,
   backgroundFetchRefspec,
+  NO_TAGS,
   NO_WRITE_FETCH_HEAD,
 } from "./background-fetch.js";
 export {

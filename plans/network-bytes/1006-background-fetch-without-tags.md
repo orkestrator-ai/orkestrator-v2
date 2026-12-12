@@ -3,13 +3,13 @@ id: 1006
 title: "Git: background fetches skip tags"
 phase: 1
 plan: "X-2"
-status: not-started
+status: done
 depends_on: []
 blocked_by: ""
 owner: ""
-branch: ""
-pr: ""
-updated: 2026-12-11
+branch: "network-bytes-fixes-fef058474588-r1"
+pr: "pull request from branch network-bytes-fixes-fef058474588-r1 (opened by the build pipeline)"
+updated: 2026-12-12
 ---
 
 # 1006 · Git: background fetches skip tags
@@ -34,14 +34,14 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] Show with a real Git fixture whether this refspec form follows tags today.
-- [ ] Add `--no-tags` if it does, and confirm every consumer reads only `origin/<ref>`.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] Show with a real Git fixture whether this refspec form follows tags today.
+- [x] Add `--no-tags` if it does, and confirm every consumer reads only `origin/<ref>`.
 
 ## Tests
 
-- [ ] The fetch arguments include `--no-tags`.
-- [ ] A fixture remote with a new tag: after a background fetch the tag is absent locally and `origin/<ref>` moved.
+- [x] The fetch arguments include `--no-tags`.
+- [x] A fixture remote with a new tag: after a background fetch the tag is absent locally and `origin/<ref>` moved.
 
 ## Invariants to keep
 
@@ -56,7 +56,7 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Done when
 
-- [ ] A background fetch creates no tag refs.
+- [x] A background fetch creates no tag refs.
 
 ## Validation
 
@@ -68,4 +68,10 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Notes
 
-None yet.
+- **2026-12-12, drift.** `backgroundFetchArgs` is now at `apps/backend/src/core/git/background-fetch.ts:51-53` (same arguments). The same background form is also used by the container fetch script (`commands/files.ts`, `buildContainerFetchScript`, which builds its own command line from `NO_WRITE_FETCH_HEAD` and `backgroundFetchRefspec`) and by the project's base-branch fetch for a launch (`project-git-service.ts`, `baseBranchTip`). The project refresh a user asks for (`ProjectGitService.fetch`) uses neither and is unchanged.
+- **Tag following shown.** With git 2.56 a fetch of `--no-write-fetch-head origin +refs/heads/main:refs/remotes/origin/main` into a clone created both a lightweight and an annotated tag that pointed into the new history; the same fetch with `--no-tags` created none. So the finding holds.
+- **Consumers.** No backend code reads a tag after a background fetch: the scheduler, the container script and `baseBranchTip` resolve only `refs/remotes/origin/<ref>` (or the fetched commit by name). `git grep "refs/tags"` finds no backend consumer.
+- **What changed.** `NO_TAGS` (`--no-tags`) joins `NO_WRITE_FETCH_HEAD` in `backgroundFetchArgs`, the container fetch script and `baseBranchTip`'s fetch. A plain user fetch still follows tags (asserted in the new test).
+- **Decision.** Kept the 5 min interval, as recommended.
+- **Tests.** `git/background-fetch.test.ts`: the argument pin includes `--no-tags`, and "a background fetch moves origin/<ref> and creates no tag refs" against a real bare remote with new lightweight, annotated and tip tags (scheduler and `baseBranchTip`; a following plain `git fetch` does bring them). `containers/git-fetch-git.test.ts` pins the container script's flags.
+- **Doc.** `docs/architecture/recurring-work.md` rows B05 and F02.

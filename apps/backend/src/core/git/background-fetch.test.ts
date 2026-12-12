@@ -8,6 +8,7 @@ import { createProject, StorageService } from "../storage/service.js";
 import {
   backgroundFetchArgs,
   backgroundFetchRefspec,
+  NO_TAGS,
   NO_WRITE_FETCH_HEAD,
 } from "./background-fetch.js";
 
@@ -87,20 +88,22 @@ afterEach(async () => {
 });
 
 describe("backgroundFetchArgs", () => {
-  test("names one remote-tracking ref and suppresses FETCH_HEAD", () => {
+  test("names one remote-tracking ref, skips tags and suppresses FETCH_HEAD", () => {
     expect(backgroundFetchArgs("feature/x")).toEqual([
+      NO_TAGS,
       NO_WRITE_FETCH_HEAD,
       "origin",
       "+refs/heads/feature/x:refs/remotes/origin/feature/x",
     ]);
     expect(NO_WRITE_FETCH_HEAD).toBe("--no-write-fetch-head");
+    expect(NO_TAGS).toBe("--no-tags");
   });
 
   // A recorded creation commit has no branch to track; only its objects are needed.
   test("fetches a full commit SHA by name, without a destination", () => {
     const sha1 = "a".repeat(40);
     const sha256 = "B".repeat(64);
-    expect(backgroundFetchArgs(sha1)).toEqual([NO_WRITE_FETCH_HEAD, "origin", sha1]);
+    expect(backgroundFetchArgs(sha1)).toEqual([NO_TAGS, NO_WRITE_FETCH_HEAD, "origin", sha1]);
     expect(backgroundFetchRefspec(sha256)).toBe(sha256);
     // An abbreviated SHA is indistinguishable from a branch name.
     expect(backgroundFetchRefspec("abc1234")).toBe(
@@ -151,6 +154,46 @@ describe("background fetches leave FETCH_HEAD alone", () => {
 
     expect(await git(checkout, "rev-parse", "refs/remotes/origin/main")).toBe(tip);
     expect(await fetchHead(checkout)).toBe(before);
+  });
+
+  // Network-bytes 1006: without `--no-tags` this refspec form follows every
+  // tag pointing into the fetched history (checked against git 2.56).
+  test("a background fetch moves origin/<ref> and creates no tag refs", async () => {
+    await git(publisher, "tag", "v-light");
+    await git(publisher, "tag", "-a", "v-annotated", "-m", "annotated");
+    const tip = await publish("tagged.txt");
+    await git(publisher, "tag", "v-tip");
+    await git(publisher, "push", "-q", "origin", "--tags");
+
+    const scheduler = createGitFetchScheduler();
+    try {
+      await scheduler.ensureFetched(checkout, "main");
+    } finally {
+      scheduler.forget(checkout);
+    }
+
+    expect(await git(checkout, "rev-parse", "refs/remotes/origin/main")).toBe(tip);
+    expect(await git(checkout, "tag", "-l")).toBe("");
+
+    // The base-branch fetch for a launch skips tags the same way; a fetch
+    // the user asks for (plain `git fetch`) still brings them.
+    const storage = new StorageService(path.join(root, "data"));
+    await storage.init();
+    try {
+      const project = await storage.addProject(createProject(remote, checkout));
+      const next = await publish("tagged-again.txt");
+      await git(publisher, "tag", "v-next");
+      await git(publisher, "push", "-q", "origin", "--tags");
+      expect(await new ProjectGitService(storage).baseBranchTip(project.id, "main")).toMatchObject({
+        commit: next,
+        fetched: true,
+      });
+      expect(await git(checkout, "tag", "-l")).toBe("");
+    } finally {
+      storage.close();
+    }
+    await git(checkout, "fetch", "-q", "origin");
+    expect((await git(checkout, "tag", "-l")).split("\n")).toContain("v-next");
   });
 
   test("the scheduler fetches a missing creation commit without touching FETCH_HEAD", async () => {

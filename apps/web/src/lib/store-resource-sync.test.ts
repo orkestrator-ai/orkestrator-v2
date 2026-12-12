@@ -1,3 +1,4 @@
+import { createDefaultAppConfig } from "@orkestrator/protocol/app-config-defaults";
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { installControlledTimeout } from "../../../../tests/helpers/controlled-timeout";
 import { installVirtualTimeout, type VirtualTimeout } from "@/test/virtual-timeout";
@@ -78,8 +79,12 @@ const {
   resetResourceSync,
   startResourceSync,
 } = await import("./resource-sync");
-const { DEFERRED_WORKFLOW_RETRY_MS, MAX_DEFERRED_WORKFLOW_READS, startStoreResourceSync } =
-  await import("./store-resource-sync");
+const {
+  DEFERRED_WORKFLOW_RETRY_MS,
+  MAX_DEFERRED_WORKFLOW_READS,
+  STORE_RESOURCE_HANDLERS,
+  startStoreResourceSync,
+} = await import("./store-resource-sync");
 const { armBuildPipelineTabActivation, armStartupAgentTabActivation } =
   await import("./pane-layout-authoritative");
 const {
@@ -3574,6 +3579,62 @@ describe("authoritative resync", () => {
       expect(setConfig).not.toHaveBeenCalledWith({ theme: "light" });
     } finally {
       Date.now = realNow;
+    }
+  });
+
+  test("the queued config refresh settles at the deadline while the original read is pending", async () => {
+    detach?.();
+    const realNow = Date.now;
+    const now = realNow();
+    Date.now = () => now;
+    const deadline = installControlledTimeout(10_000);
+    const replacement = createDefaultAppConfig();
+    const original = Promise.withResolvers<typeof replacement>();
+    const getConfig = mock(async () => replacement).mockReturnValueOnce(original.promise);
+    const setConfig = mock(() => {});
+    appCommandStore(configStore).setState({ setConfig } as never);
+
+    let refresh: () => unknown;
+    const config = STORE_RESOURCE_HANDLERS.find(({ name }) => name === "config")!;
+    detach = startStoreResourceSync(
+      { getConfig },
+      {
+        handlers: [
+          {
+            ...config,
+            register(context) {
+              config.register({
+                ...context,
+                onResourceChanged(resource, handler) {
+                  refresh = () => handler({ resource, id: "app", revision: 1 });
+                },
+              });
+            },
+          },
+        ],
+      },
+    );
+    try {
+      const active = refresh!();
+      let settled = false;
+      const queued = Promise.resolve(refresh!()).then(() => {
+        settled = true;
+      });
+      expect(getConfig).toHaveBeenCalledTimes(1);
+      expect(deadline.advance()).toBe(1);
+      await settle();
+      expect(settled).toBe(true);
+      await queued;
+      expect(setConfig).toHaveBeenCalledTimes(1);
+      expect(setConfig).toHaveBeenLastCalledWith(replacement);
+
+      original.resolve({ ...replacement, version: "older" });
+      await active;
+      expect(setConfig).toHaveBeenCalledTimes(1);
+    } finally {
+      detach?.();
+      Date.now = realNow;
+      deadline.restore();
     }
   });
 

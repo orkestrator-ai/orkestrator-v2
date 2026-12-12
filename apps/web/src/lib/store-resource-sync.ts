@@ -260,11 +260,11 @@ const configHandlers = defineStoreResourceHandlers("config", "every-scope", (con
    * trailing read; every further trigger before that starts shares it. A
    * burst of changes and resync passes therefore costs two reads, not one per
    * trigger. A read that has not answered within CONFIG_READ_STALL_MS no
-   * longer holds triggers back: the next one starts a fresh read, and the
-   * generation guard installs only the newest answer.
+   * longer holds triggers back: a queued trigger starts a fresh read at the
+   * deadline, and the generation guard installs only the newest answer.
    */
   let inFlight: { promise: Promise<void>; startedAt: number } | null = null;
-  let trailing: Promise<void> | null = null;
+  let trailing: { promise: Promise<void>; cancel: () => void } | null = null;
   const startRead = (): Promise<void> => {
     const promise: Promise<void> = readAndInstall(++configRequestGeneration).finally(() => {
       if (inFlight?.promise === promise) inFlight = null;
@@ -273,15 +273,33 @@ const configHandlers = defineStoreResourceHandlers("config", "every-scope", (con
     return promise;
   };
   const refreshConfig = (): Promise<void> => {
-    if (!inFlight || Date.now() - inFlight.startedAt > CONFIG_READ_STALL_MS) return startRead();
-    trailing ??= inFlight.promise
-      .catch(() => undefined)
-      .then(() => {
-        trailing = null;
-        return context.disposed() ? undefined : refreshConfig();
-      });
-    return trailing;
+    if (trailing) return trailing.promise;
+    const active = inFlight;
+    if (!active) return startRead();
+    const remaining = CONFIG_READ_STALL_MS - (Date.now() - active.startedAt);
+    if (remaining <= 0) return startRead();
+
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    const release = () => {
+      if (trailing?.promise !== promise) return false;
+      trailing = null;
+      clearTimeout(timer);
+      return true;
+    };
+    const advance = () => {
+      if (release()) void startRead().then(resolve, reject);
+    };
+    const timer = setTimeout(advance, remaining);
+    trailing = {
+      promise,
+      cancel: () => {
+        if (release()) resolve();
+      },
+    };
+    void active.promise.then(advance, advance);
+    return promise;
   };
+  context.onStop(() => trailing?.cancel());
 
   context.onResync("dependents", (pass) => (pass.includes("config") ? refreshConfig() : undefined));
   context.onResourceChanged("config", () => refreshConfig());

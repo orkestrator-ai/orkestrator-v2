@@ -793,15 +793,21 @@ export function useFilesPanel() {
       },
     ).catch((err: unknown) => {
       log.error("files-panel.poll-failed", { error: formatLogError(err) });
-      return true;
+      return false;
     });
     const promise = poll.then(() => undefined);
     loadingTreeRef.current = { key, token, promise };
     loadingChangesRef.current = { key, promise };
     try {
-      return await poll;
+      const handled = await poll;
+      // A failed poll from a previous target must not start separate reads
+      // through callbacks that still refer to that target.
+      return handled || activeSnapshotKeyRef.current !== key;
     } finally {
-      if (loadingTreeRef.current?.token === token) loadingTreeRef.current = null;
+      if (loadingTreeRef.current?.token === token) {
+        loadingTreeRef.current = null;
+        if (activeSnapshotKeyRef.current === key) setLoadingTree(false);
+      }
       if (loadingChangesRef.current?.promise === promise) loadingChangesRef.current = null;
     }
   }, [
@@ -817,6 +823,7 @@ export function useFilesPanel() {
     recordView,
     publishFileTree,
     publishChanges,
+    setLoadingTree,
   ]);
 
   // Silent refresh for auto-refresh (no loading indicator)

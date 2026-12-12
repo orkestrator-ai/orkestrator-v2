@@ -238,6 +238,33 @@ describe("the ticket view's tabs", () => {
     expect(refreshTask).toHaveBeenCalledTimes(1);
   });
 
+  test("retries the same body-free ticket after failed and superseded reads", async () => {
+    const refreshTask = mock(async () => true)
+      .mockRejectedValueOnce(new Error("read failed"))
+      .mockResolvedValueOnce(false);
+    appCommandStore(kanbanStore).setState({ refreshTask });
+    const row = makeTask({ bodyOmitted: true });
+    const dialog = (open: boolean, task = row) => (
+      <KanbanTaskDialog task={task} open={open} onOpenChange={() => {}} />
+    );
+    const view = renderInAppCommandScope(dialog(true));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(refreshTask).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    });
+    expect((screen.getByRole("button", { name: "Edit" }) as HTMLButtonElement).disabled).toBe(true);
+    view.rerender(dialog(false));
+    view.rerender(dialog(true));
+    await waitFor(() => expect(refreshTask).toHaveBeenCalledTimes(3));
+
+    view.rerender(dialog(true, makeTask()));
+    expect((screen.getByRole("button", { name: "Edit" }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+  });
+
   test("are a tablist, Ticket first and Notes second", () => {
     withNotes();
     renderInAppCommandScope(<KanbanTaskDialog task={makeTask()} open onOpenChange={() => {}} />);

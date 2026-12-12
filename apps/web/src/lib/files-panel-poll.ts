@@ -6,7 +6,6 @@ import {
 import type { WorktreeReadStamp } from "@orkestrator/protocol/worktree-snapshots";
 import type { FileNode, FileSubtree, GitFileChange } from "@/lib/backend";
 import { backendForScope } from "@/lib/backend/scope-backend";
-import { loadFileSubtree } from "@/lib/file-subtree-loads";
 import {
   expandedDirectories,
   expandedTreeReadPaths,
@@ -66,7 +65,7 @@ export interface FilesPanelPollSinks {
 /**
  * The directories the separate poll re-read (`reloadFolders`): every loaded,
  * failed or pending directory still on screen that the tree does not list in
- * full, at most the command's bound.
+ * full.
  */
 export function filesPanelPollDirectories(state: {
   fileTree: FileNode[];
@@ -88,10 +87,7 @@ export function filesPanelPollDirectories(state: {
     ...state.failedFolders,
     ...state.loadingFolders,
   ]);
-  return [...directories]
-    .filter((path) => visible.has(path))
-    .sort()
-    .slice(0, MAX_FILES_PANEL_DIRECTORIES);
+  return [...directories].filter((path) => visible.has(path)).sort();
 }
 
 /**
@@ -113,6 +109,8 @@ export async function pollFilesPanel(
 
   const expandedPaths = expandedTreeReadPaths(panel.expandedFolders);
   const directories = filesPanelPollDirectories(panel);
+  if (directories.length > MAX_FILES_PANEL_DIRECTORIES) return false;
+
   const viewDigest = filesPanelViewDigest(expandedPaths, directories);
   const knownDigest = filesPanelKnownDigest({
     viewDigest,
@@ -135,9 +133,32 @@ export async function pollFilesPanel(
       ...(withView ? { expandedPaths, directories } : {}),
     });
   const sendView = state.sentViews.get(target.key) !== viewDigest;
-  let answer = await request(sendView);
-  if (answer !== "unsupported" && answer.status === "view-unknown" && !sendView) {
-    answer = await request(true);
+  // A direct read may start and finish before the reply arrives. Observe token
+  // changes during the request, including invalidation by a collapse or reset.
+  const eligible = new Set(directories.filter((path) => !panel.folderLoadTokens.has(path)));
+  const unsubscribe = store.subscribe((next, previous) => {
+    if (next.fileSubtreeKey !== previous.fileSubtreeKey) {
+      eligible.clear();
+      return;
+    }
+    if (next.expandedFolders !== previous.expandedFolders) {
+      const expanded = new Set(next.expandedFolders);
+      for (const path of Array.from(eligible)) {
+        if (!expanded.has(path)) eligible.delete(path);
+      }
+    }
+    if (next.folderLoadTokens !== previous.folderLoadTokens) {
+      for (const path of next.folderLoadTokens.keys()) eligible.delete(path);
+    }
+  });
+  let answer: Awaited<ReturnType<typeof request>>;
+  try {
+    answer = await request(sendView);
+    if (answer !== "unsupported" && answer.status === "view-unknown" && !sendView) {
+      answer = await request(true);
+    }
+  } finally {
+    unsubscribe();
   }
   if (answer === "unsupported") {
     state.unsupported = true;
@@ -160,19 +181,18 @@ export async function pollFilesPanel(
   if (answer.changes) {
     sinks.publishChanges(target.key, answer.changes.value, answer.changes.digest);
   }
-  // Through the panel's own directory loads, so a read the user started for
-  // the same directory and the load tokens are respected.
-  await Promise.all([
-    ...(answer.subtrees ?? []).map((subtree) =>
-      loadFileSubtree(scope, target.key, subtree.directory, true, async () => ({
-        unchanged: false,
-        digest: subtree.digest,
-        value: subtree.value as FileSubtree,
-      })),
-    ),
-    ...(answer.failedDirectories ?? []).map((directory) =>
-      loadFileSubtree(scope, target.key, directory, true, async () => null),
-    ),
-  ]);
+  // Install observations immediately. A captured value must never queue
+  // behind a direct read and then acquire a fresh write token.
+  const install = (directory: string, value: FileSubtree | null, digest?: string) => {
+    if (!eligible.has(directory)) return;
+    const panel = store.getState();
+    if (!panel.expandedFolders.includes(directory)) return;
+    const token = panel.beginFolderLoad(target.key, directory, true);
+    if (token) panel.finishFolderLoad(target.key, directory, token, value, digest);
+  };
+  for (const subtree of answer.subtrees ?? []) {
+    install(subtree.directory, subtree.value as FileSubtree, subtree.digest);
+  }
+  for (const directory of answer.failedDirectories ?? []) install(directory, null);
   return true;
 }

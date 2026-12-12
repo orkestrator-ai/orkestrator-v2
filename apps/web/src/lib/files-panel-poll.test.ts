@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:
 import {
   filesPanelKnownDigest,
   filesPanelViewDigest,
+  MAX_FILES_PANEL_DIRECTORIES,
 } from "@orkestrator/protocol/files-panel-poll";
 import * as backend from "@/lib/backend";
 import type { FileNode } from "@/lib/backend";
+import { loadFileSubtree } from "@/lib/file-subtree-loads";
 import { appCommandScope } from "@/lib/node-scope-slots";
 import { filesPanelStore } from "@/stores/filesPanelStore";
 import { appCommandStore } from "@/test/app-command-store";
@@ -160,6 +162,64 @@ describe("files panel combined poll", () => {
     ]);
     expect(handlers.publishFileTree).not.toHaveBeenCalled();
     expect(handlers.publishChanges).not.toHaveBeenCalled();
+  });
+
+  test.each([false, true])(
+    "ignores a stale poll when the direct read completed first: %s",
+    async (directFirst) => {
+      const response =
+        Promise.withResolvers<Awaited<ReturnType<typeof backend.getFilesPanelSnapshot>>>();
+      spyOn(backend, "getFilesPanelSnapshot").mockReturnValue(response.promise);
+      const scope = appCommandScope();
+      const poll = pollFilesPanel(scope, target, sinks());
+      const direct = Promise.withResolvers<{
+        unchanged: false;
+        digest: string;
+        value: { children: FileNode[]; truncated: boolean };
+      }>();
+      const read = loadFileSubtree(scope, KEY, "src/deep", true, () => direct.promise);
+      const newest = {
+        children: [{ name: "new.ts", path: "src/deep/new.ts", isDirectory: false }],
+        truncated: false,
+      };
+      const finishRead = async () => {
+        direct.resolve({ unchanged: false, digest: "direct", value: newest });
+        await read;
+      };
+      if (directFirst) await finishRead();
+      response.resolve({
+        status: "changed",
+        digest: "combined",
+        subtrees: [
+          { directory: "src/deep", digest: "old", value: { children: [], truncated: false } },
+        ],
+      });
+      await poll;
+      if (!directFirst) await finishRead();
+      const state = appCommandStore(filesPanelStore).getState();
+      expect(state.fileSubtreeDigests["src/deep"]).toBe("direct");
+      expect(state.fileSubtrees["src/deep"]).toEqual(newest);
+    },
+  );
+
+  test("requests independent reads when the grafted directory set exceeds the cap", async () => {
+    const poll = spyOn(backend, "getFilesPanelSnapshot");
+    const fileTree = Array.from({ length: MAX_FILES_PANEL_DIRECTORIES + 1 }, (_, index) => ({
+      name: `dir-${index}`,
+      path: `dir-${index}`,
+      isDirectory: true,
+      truncated: true,
+    }));
+    appCommandStore(filesPanelStore).setState({
+      fileTree,
+      expandedFolders: fileTree.map(({ path }) => path),
+      fileSubtrees: Object.fromEntries(
+        fileTree.map(({ path }) => [path, { children: [], truncated: true }]),
+      ),
+    });
+
+    expect(await pollFilesPanel(appCommandScope(), target, sinks())).toBe(false);
+    expect(poll).not.toHaveBeenCalled();
   });
 
   test("an older node is asked once, then the panel reads separately", async () => {

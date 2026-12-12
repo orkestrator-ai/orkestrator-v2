@@ -643,25 +643,31 @@ export function KanbanTaskDialog({
     />
   );
 
-  // A board row carries no body (network-bytes 2002): an open ticket reads
-  // itself whole, once per version, and offers no edit until it has.
+  // A board row carries no body (network-bytes 2002). Keep editing disabled
+  // until the whole ticket arrives, and retry failed reads on demand or reopen.
   const bodyLoading = task?.bodyOmitted === true;
-  const bodyReadRef = useRef<string | null>(null);
+  const bodyProjectId = task?.projectId;
+  const bodyTaskId = task?.id;
+  const bodyVersion = task?.updatedAt ?? task?.createdAt;
+  const [bodyReadAttempt, setBodyReadAttempt] = useState(0);
+  const [failedBodyRead, setFailedBodyRead] = useState<string | null>(null);
+  const bodyReadKey = JSON.stringify([bodyProjectId, bodyTaskId, bodyVersion, bodyReadAttempt]);
   useEffect(() => {
-    if (!open || !task?.bodyOmitted) return;
-    const version = `${task.projectId}/${task.id}/${task.updatedAt ?? task.createdAt}`;
-    if (bodyReadRef.current === version) return;
-    bodyReadRef.current = version;
-    void kanban.getState().refreshTask(task.projectId, task.id);
-  }, [
-    open,
-    kanban,
-    task?.bodyOmitted,
-    task?.projectId,
-    task?.id,
-    task?.updatedAt,
-    task?.createdAt,
-  ]);
+    if (!open || !bodyLoading || !bodyProjectId || !bodyTaskId) return;
+    let active = true;
+    const reportFailure = () => {
+      if (active) setFailedBodyRead(bodyReadKey);
+    };
+    void kanban
+      .getState()
+      .refreshTask(bodyProjectId, bodyTaskId)
+      .then((installed) => {
+        if (!installed) reportFailure();
+      }, reportFailure);
+    return () => {
+      active = false;
+    };
+  }, [open, kanban, bodyLoading, bodyProjectId, bodyTaskId, bodyReadKey]);
 
   if (!task && !isCreateMode) return null;
 
@@ -1176,13 +1182,24 @@ export function KanbanTaskDialog({
           {
             key: "description",
             title: "Description",
-            body: (
-              <div role="status" aria-label="Loading the ticket" className="space-y-2">
-                <Skeleton className="h-4 w-11/12" />
-                <Skeleton className="h-4 w-10/12" />
-                <Skeleton className="h-4 w-7/12" />
-              </div>
-            ),
+            body:
+              failedBodyRead === bodyReadKey ? (
+                <div className="space-y-2">
+                  <p role="status">Could not load the ticket.</p>
+                  <Button
+                    variant="outline"
+                    onClick={() => setBodyReadAttempt((attempt) => attempt + 1)}
+                  >
+                    Retry
+                  </Button>
+                </div>
+              ) : (
+                <div role="status" aria-label="Loading the ticket" className="space-y-2">
+                  <Skeleton className="h-4 w-11/12" />
+                  <Skeleton className="h-4 w-10/12" />
+                  <Skeleton className="h-4 w-7/12" />
+                </div>
+              ),
           },
         ]
       : [

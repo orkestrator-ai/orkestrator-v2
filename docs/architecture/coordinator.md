@@ -1135,7 +1135,9 @@ directory with a read-boundary plugin (`git show
 
 Cursor applies the sandbox
 and a tool ban but exposes no approval callback, and is refused outright if its
-sandbox cannot be enabled. `@cursor/sdk` has no per-call hook that sees a
+sandbox cannot be enabled. (Re-checked at `@cursor/sdk` 1.5.7: the new
+`onMcpElicitation` option answers an MCP server's URL-mode elicitation, not a
+tool call, so the tier stays `provider-configured`.) `@cursor/sdk` has no per-call hook that sees a
 built-in tool's path, so a coordinator's agent runs `read`, `grep` (which also
 serves `glob`) and `ls` on the bridge's own executors
 (`local.resourceProviderOptions`; `bridges/cursor-bridge/src/read-boundary.ts`

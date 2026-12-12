@@ -1,7 +1,8 @@
 /**
  * Append-only run events for the SDK's JSONL store (efficiency item 2006, B-1).
  *
- * `JsonlLocalAgentStore.runEvents.append` in `@cursor/sdk` 1.5.3 reads the
+ * `JsonlLocalAgentStore.runEvents.append` in `@cursor/sdk` 1.5.3 (unchanged in
+ * 1.5.7) reads the
  * whole `run_events.ndjson`, parses every line, scans it for the idempotency
  * key, computes the next sequence over every event, pushes one record and
  * rewrites the whole file with an fsync. The SDK awaits that for every stream

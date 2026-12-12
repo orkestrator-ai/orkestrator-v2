@@ -1,9 +1,11 @@
 /**
  * Resolving the credential the SDK runs under, and minting one interactively.
  *
- * Left to itself the SDK (1.5.3) takes an explicit key, then
- * `GROK_BUILD_API_KEY`, then `CURSOR_API_KEY` (either non-blank, matched
- * case-insensitively), then its stored login. This bridge resolves the key
+ * Left to itself the SDK (1.5.7) takes an explicit key or credential
+ * provider, then `GROK_BUILD_API_KEY`, then `CURSOR_API_KEY`, then
+ * `CURSOR_API_KEY_FILE`, then `CURSOR_SERVICE_ACCOUNT_KEY`, then its stored
+ * login, then a pod identity token when a pod identity socket exists. This
+ * bridge resolves the key
  * itself — `CURSOR_API_KEY`, then the login in Orkestrator's own store — and
  * always passes it explicitly, so an environment cannot silently fall back to
  * an ambient key the user did not choose (`GROK_BUILD_API_KEY` included), and

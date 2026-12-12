@@ -72,6 +72,8 @@ Read from the 2.1.314 bundle, not run:
 
 Re-read at `@cursor/sdk` 1.5.3 (2026-12-03): still no capacity or overload code. `RateLimitError` gained `rateLimit` (`X-RateLimit-*`) and every SDK error `retryAfterMs`. The bridge now reports a rate-limited turn as `failureReason: "rate-limit"` with `failedTurn.retryAfterMs` and a `rateLimits` window (`bridges/cursor-bridge/src/provider-failure.ts`), so whatever retries a Cursor rate limit can wait the provider's `retryAfterMs` (`capacityRetryWaitMs`). The bridge itself still retries nothing, so there was no `capacityRetryDelayMs` call to switch, and this task stays blocked on a real refusal's shape.
 
+Re-read at `@cursor/sdk` 1.5.7 (2026-12-11): still no capacity or overload code. The only new exported error is `RunLimitReachedError`, which ends a run that hit its own `send({ limits })` cap and is not a provider refusal. Nothing changes for this task.
+
 **Decisions.**
 - **How to proceed?**
   - **Record one real refusal first (recommended),** then classify on its structured field, as Codex does. Recording it needs a Cursor login and a real refusal, so that part is in 7568 (1010 task 4).

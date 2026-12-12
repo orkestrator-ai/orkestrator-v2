@@ -75,7 +75,10 @@ describe.if(existsSync(distEntry))("the built bundle", () => {
     const bundled = path.join(vendored, "@cursor", "sdk", "dist", "bundled", "index.js");
     const source = await readFile(bundled, "utf8");
     const packages = new Set<string>();
-    for (const [, specifier] of source.matchAll(/\bfrom"([^".][^"]*)"/g)) {
+    // Only a specifier shaped like a package name: 1.5.7's minified code has a
+    // string ending in "from" right before another literal (`"read from",d)`).
+    const specifiers = /\bfrom"((?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*(?:\/[\w.-]+)*)"/g;
+    for (const [, specifier] of source.matchAll(specifiers)) {
       if (!specifier || isBuiltin(specifier) || specifier.startsWith("bun:")) continue;
       const segments = specifier.split("/");
       packages.add(segments.slice(0, specifier.startsWith("@") ? 2 : 1).join("/"));

@@ -45,7 +45,7 @@ import { copyFile, lstat, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import type { MeasuredFileChange, MeasuredWorkspaceChange } from "../tool-diff.js";
-import { runCommand } from "./command-capture.js";
+import { CommandFailedError, runCommand } from "./command-capture.js";
 
 export const DEFAULT_MAX_UNTRACKED_FILE_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_MAX_UNTRACKED_FILES = 5_000;
@@ -563,13 +563,16 @@ export class WorkspaceChangeProbe {
       // A full git add -u can take seconds even on a clean worktree. Compare
       // against the copied index (not HEAD, which would include staged edits)
       // and only ask add to refresh tracked paths that may have changed.
-      const { stdout } = await this.git(["diff-files", "--name-only", "--no-renames", "-z", "--"], {
+      const scan = await this.git(["diff-files", "--name-only", "--no-renames", "-z", "--"], {
         cwd: root,
         env,
+      }).catch((error: unknown) => {
+        if (error instanceof CommandFailedError && error.outputLimitExceeded) return undefined;
+        throw error;
       });
-      const tracked = stdout.split("\0", MAX_TRACKED_PATHSPECS + 1).filter(Boolean);
-      if (tracked.length > MAX_TRACKED_PATHSPECS || stdout.includes("\uFFFD")) {
-        // Non-UTF-8 names also need Git to handle the paths directly.
+      const tracked = scan?.stdout.split("\0", MAX_TRACKED_PATHSPECS + 1).filter(Boolean);
+      if (!tracked || tracked.length > MAX_TRACKED_PATHSPECS || scan?.stdout.includes("\uFFFD")) {
+        // If the list overflowed or decoding lost path bytes, let Git match the paths directly.
         await this.git(["add", "--update", "--", "."], { cwd: root, env });
       } else if (tracked.length > 0) {
         await this.git(["add", "--update", "--pathspec-from-file=-", "--pathspec-file-nul"], {

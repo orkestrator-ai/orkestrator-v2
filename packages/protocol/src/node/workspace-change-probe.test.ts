@@ -5,6 +5,7 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { CommandFailedError } from "./command-capture.js";
 import {
   parseNameStatusZ,
   parseNumstatZ,
@@ -297,6 +298,82 @@ describe("WorkspaceChangeProbe baseline mode", () => {
     }
   });
 
+  test.each([256, 257])(
+    "refreshes %i dirty tracked paths with the appropriate add",
+    async (count) => {
+      const paths = Array.from({ length: count }, (_, index) => `file-${index}.txt`);
+      for (const path of paths) write(path, "first\n");
+      git("add", "--", ...paths);
+      const adds: { args: string[]; stdin?: string }[] = [];
+      const subject = probe({
+        git: (args, options) => {
+          if (args[0] === "add") adds.push({ args, stdin: options.stdin });
+          return runGit(args, options);
+        },
+      });
+      try {
+        await subject.prime(repo);
+        await subject.begin(repo, "rewrite", { baseline: true });
+        for (const path of paths) write(path, "first\nsecond\n");
+        expect(await subject.end("rewrite")).toMatchObject({ additions: count, deletions: 0 });
+        if (count === 256) {
+          expect(adds).toEqual([
+            {
+              args: ["add", "--update", "--pathspec-from-file=-", "--pathspec-file-nul"],
+              stdin: paths
+                .sort()
+                .map((path) => `:(literal)${path}\0`)
+                .join(""),
+            },
+          ]);
+        } else {
+          expect(adds).toEqual([{ args: ["add", "--update", "--", "."] }]);
+        }
+      } finally {
+        await subject.close();
+      }
+    },
+  );
+
+  test.each(["output overflow", "non-UTF-8 path"] as const)(
+    "primes with a full tracked update when diff-files reports %s",
+    async (condition) => {
+      const adds: string[][] = [];
+      let firstScan = true;
+      const subject = probe({
+        git: async (args, options) => {
+          if (args[0] === "add") adds.push(args);
+          if (args[0] === "diff-files" && firstScan) {
+            firstScan = false;
+            if (condition === "output overflow") {
+              throw new CommandFailedError("output limit exceeded", { outputLimitExceeded: true });
+            }
+            // Simulate Git's raw filename bytes after decoding, including on macOS.
+            return { stdout: Buffer.from([0xff, 0]).toString("utf8") };
+          }
+          return runGit(args, options);
+        },
+      });
+      try {
+        write("tracked.txt", lines(8));
+        await subject.prime(repo);
+        expect(adds).toEqual([["add", "--update", "--", "."]]);
+
+        // The first command is observed after it has already written. Its
+        // baseline must include the dirty lines that predated the command.
+        write("tracked.txt", lines(9));
+        await subject.begin(repo, "command", { baseline: true });
+        expect(await subject.end("command")).toEqual({
+          additions: 1,
+          deletions: 0,
+          files: [{ path: "tracked.txt", status: "M", additions: 1, deletions: 0 }],
+        });
+      } finally {
+        await subject.close();
+      }
+    },
+  );
+
   test("retains only the latest private baseline and removes it on close", async () => {
     const subject = probe();
     await subject.prime(repo);
@@ -357,7 +434,9 @@ describe("WorkspaceChangeProbe baseline mode", () => {
     let scans = 0;
     const subject = probe({
       git: async (args, options) => {
-        if (args[0] === "diff-files" && ++scans === 2) throw new Error("scan failed");
+        if (args[0] === "diff-files" && ++scans === 2) {
+          throw new CommandFailedError("scan failed", { exitCode: 128 });
+        }
         return runGit(args, options);
       },
     });

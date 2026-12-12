@@ -99,6 +99,21 @@ describe("usage reading age", () => {
   });
 });
 
+// The formatter's punctuation comes from the runtime's locale data. Keep
+// the whole label under assertion using that runtime's en-GB date pattern.
+function expectedExpiry(timeZone: string): string {
+  const expiry = new Intl.DateTimeFormat("en-GB", {
+    weekday: "short",
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "numeric",
+    timeZone,
+  }).format(new Date("2026-12-03T00:00:00.000Z"));
+  return `Weekly limit reset ×2 · use by ${expiry}`;
+}
+
 describe("limit resets", () => {
   test("a reading lists each grant and renders its expiry in the reader's time zone", () => {
     const toLocaleString = Date.prototype.toLocaleString;
@@ -133,24 +148,17 @@ describe("limit resets", () => {
     }
     expect(screen.getByTestId("usage-resets").textContent).toContain("3 limit resets available");
     const rows = screen.getAllByTestId("usage-reset-item").map((row) => row.textContent);
-    expect(rows).toEqual([
-      "Weekly limit reset ×2 · use by Wed, 2 Dec 2026 at 19:00",
-      "Fable reset",
-    ]);
+    expect(rows).toEqual([expectedExpiry("America/New_York"), "Fable reset"]);
   });
 
   test("an expiry reads as a date and time in the reader's time zone", () => {
     const reset = { count: 2, scope: "weekly", expiresAt: "2026-12-03T00:00:00.000Z" } as const;
-    expect(describePlanUsageReset(reset, "en-GB", "UTC")).toBe(
-      "Weekly limit reset ×2 · use by Thu, 3 Dec 2026 at 00:00",
-    );
+    expect(describePlanUsageReset(reset, "en-GB", "UTC")).toBe(expectedExpiry("UTC"));
     // The same instant is the previous evening in New York and mid-morning in Tokyo.
     expect(describePlanUsageReset(reset, "en-GB", "America/New_York")).toBe(
-      "Weekly limit reset ×2 · use by Wed, 2 Dec 2026 at 19:00",
+      expectedExpiry("America/New_York"),
     );
-    expect(describePlanUsageReset(reset, "en-GB", "Asia/Tokyo")).toBe(
-      "Weekly limit reset ×2 · use by Thu, 3 Dec 2026 at 09:00",
-    );
+    expect(describePlanUsageReset(reset, "en-GB", "Asia/Tokyo")).toBe(expectedExpiry("Asia/Tokyo"));
   });
 
   test("a reset with no expiry, or one that does not parse, has no date or time", () => {

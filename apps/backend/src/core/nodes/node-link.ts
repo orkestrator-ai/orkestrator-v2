@@ -3,6 +3,8 @@ import {
   domainRange,
   hasBackendCapability,
   type BackendHello,
+  CODED_INVOKE_BODY_MIN_BYTES,
+  codedInvokeBodyWorthSending,
 } from "@orkestrator/protocol/backend-profile";
 import {
   buildInvokeEnvelope,
@@ -40,6 +42,22 @@ import {
 import { ReconnectBackoff } from "@orkestrator/protocol/reconnect-backoff";
 
 import { isLocalNetworkHost, type RelayTarget } from "./node-relay.js";
+import { promisify } from "node:util";
+import { gzip } from "node:zlib";
+
+const gzipAsync = promisify(gzip);
+
+/**
+ * The gzip form of an invoke body for a node that advertises
+ * `coded-invoke-bodies`, or null when it is small or does not shrink enough
+ * (an already compressed payload), so the body goes as it is.
+ */
+export async function codedInvokeBody(json: string): Promise<Buffer | null> {
+  const sourceBytes = Buffer.byteLength(json);
+  if (sourceBytes < CODED_INVOKE_BODY_MIN_BYTES) return null;
+  const coded = await gzipAsync(json, { level: 6 });
+  return codedInvokeBodyWorthSending(sourceBytes, coded.byteLength) ? coded : null;
+}
 
 /**
  * The command node's connection to one registered node.
@@ -276,7 +294,10 @@ export class NodeLink {
     ) {
       throw new NodeUnavailableError("Update Orkestrator on the destination before syncing.");
     }
-    return this.request<T>(active.opened.baseUrl, token, command, args, options);
+    return this.request<T>(active.opened.baseUrl, token, command, args, {
+      ...options,
+      codedBodies: hasBackendCapability(active.hello, BACKEND_CAPABILITIES.codedInvokeBodies),
+    });
   }
 
   /**
@@ -301,12 +322,13 @@ export class NodeLink {
     }
     const { envelope: picked, ...rest } = options;
     const envelope = "envelope" in options ? picked : contractEnvelopeFor(active.hello, def, args);
+    const codedBodies = hasBackendCapability(active.hello, BACKEND_CAPABILITIES.codedInvokeBodies);
     return this.request<EncodedResultOf<C>>(
       active.opened.baseUrl,
       token,
       def.name,
       args as Record<string, unknown>,
-      envelope ? { ...rest, envelope } : rest,
+      envelope ? { ...rest, envelope, codedBodies } : { ...rest, codedBodies },
     );
   }
 
@@ -361,6 +383,10 @@ export class NodeLink {
       // only an HTTPS route's own host says whether the hop is local.
       localNetwork:
         this.active.route.kind === "https" && isLocalNetworkHost(new URL(baseUrl).hostname),
+      codedInvokeBodies: hasBackendCapability(
+        this.active.hello,
+        BACKEND_CAPABILITIES.codedInvokeBodies,
+      ),
     };
   }
 
@@ -576,10 +602,21 @@ export class NodeLink {
     token: string,
     command: string,
     args: Record<string, unknown>,
-    options: { timeoutMs?: number; signal?: AbortSignal; envelope?: ContractEnvelope } = {},
+    options: {
+      timeoutMs?: number;
+      signal?: AbortSignal;
+      envelope?: ContractEnvelope;
+      /** The node's hello advertises `coded-invoke-bodies`. */
+      codedBodies?: boolean;
+    } = {},
   ): Promise<T> {
     // Nothing has been sent yet, so a caller that already gave up gets its
     // own reason rather than a request the listener below would never stop.
+    options.signal?.throwIfAborted();
+    const json = JSON.stringify(
+      options.envelope ? { command, args, ...options.envelope } : { command, args },
+    );
+    const coded = options.codedBodies ? await codedInvokeBody(json) : null;
     options.signal?.throwIfAborted();
     const controller = new AbortController();
     const timeout = setTimeout(
@@ -595,11 +632,12 @@ export class NodeLink {
         headers: {
           authorization: `Bearer ${token}`,
           "content-type": "application/json",
+          ...(coded ? { "content-encoding": "gzip" } : {}),
           [CONTROLLER_HEADER]: this.deps.selfId,
         },
-        body: JSON.stringify(
-          options.envelope ? { command, args, ...options.envelope } : { command, args },
-        ),
+        body: coded
+          ? new Uint8Array(coded.buffer as ArrayBuffer, coded.byteOffset, coded.byteLength)
+          : json,
         redirect: "manual",
         signal: controller.signal,
       });

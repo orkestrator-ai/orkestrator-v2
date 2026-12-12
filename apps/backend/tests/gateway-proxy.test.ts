@@ -231,7 +231,7 @@ describe("remote gateway", () => {
     // preflight that omits one blocks every request to that bridge from the
     // browser.
     expect(preflight.headers["access-control-allow-headers"]).toBe(
-      "Authorization, Content-Type, X-Orkestrator-Codex-Token, X-Orkestrator-Claude-Token, X-Orkestrator-OpenCode-Token, X-Orkestrator-Acp-Token",
+      "Authorization, Content-Type, Content-Encoding, X-Orkestrator-Codex-Token, X-Orkestrator-Claude-Token, X-Orkestrator-OpenCode-Token, X-Orkestrator-Acp-Token",
     );
 
     const connected = await requestUrl(endpoint, {

@@ -120,7 +120,7 @@ The gateway already records per-command request and response bytes in `/__orkest
 | 2014 | [Files panel: one conditional request per poll](2014-files-panel-one-request-per-tick.md) | not-started | — | P-7 | M | renderer recurring reads |
 | 2015 | [Federation: fewer idle requests from a command node to each leaf](2015-fewer-idle-requests-per-leaf.md) | not-started | — | F-3 | M | federation summaries and polls |
 | 2016 | [Federation: one lease renewal and one usage read per window](2016-batched-node-timers-per-window.md) | not-started | — | F-4 | S | federation summaries and polls |
-| 2017 | [Gateway: large uploads stop travelling as uncompressed base64](2017-compressed-or-binary-request-bodies.md) | not-started | — | W-4, T-9 | M | gateway transport and compression |
+| 2017 | [Gateway: large uploads stop travelling as uncompressed base64](2017-compressed-or-binary-request-bodies.md) | done | — | W-4, T-9 | M | gateway transport and compression |
 | 2018 | [Previews: the private-origin proxy compresses identity text responses](2018-compress-private-origin-preview-responses.md) | not-started | — | V-2 | M | previews |
 | 2019 | [Proxy and relay: compress compressible responses that declare no length](2019-compress-responses-without-a-length.md) | not-started | — | V-3 | M | gateway transport and compression |
 | 2020 | [Renderer: split the terminal font into text and icon files](2020-split-terminal-font-text-and-icons.md) | not-started | — | A-2 | M | renderer build |

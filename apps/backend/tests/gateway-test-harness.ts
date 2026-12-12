@@ -60,7 +60,7 @@ export const auxiliaryServers: Server[] = [];
 
 export async function requestUrl(
   url: string,
-  options: { method?: string; headers?: Record<string, string>; body?: string } = {},
+  options: { method?: string; headers?: Record<string, string>; body?: string | Uint8Array } = {},
 ): Promise<{
   status: number;
   body: string;

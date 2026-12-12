@@ -3,7 +3,10 @@ import https from "node:https";
 import type { Duplex } from "node:stream";
 import { Readable } from "node:stream";
 import { isIP } from "node:net";
+import { promisify } from "node:util";
+import { gunzip } from "node:zlib";
 
+import { MAX_CODED_INVOKE_BODY_RATIO } from "@orkestrator/protocol/backend-profile";
 import { isBackendId, type BackendId } from "@orkestrator/protocol/federation";
 import {
   TERMINAL_WEBSOCKET_PATH,
@@ -105,6 +108,11 @@ export interface RelayTarget {
    * compressing them there would only be undone here, since `fetch` decodes.
    */
   localNetwork?: boolean;
+  /**
+   * The node's hello advertises `coded-invoke-bodies`, so a client's gzip
+   * invoke body is forwarded as it came. Otherwise the relay sends it decoded.
+   */
+  codedInvokeBodies?: boolean;
 }
 
 /**
@@ -290,6 +298,42 @@ function forwardedHeaders(request: IncomingMessage, target: RelayTarget): Record
   // decodes it here and the client hop is compressed again by this node.
   if (target.localNetwork) headers["accept-encoding"] = "identity";
   return { ...headers, ...target.headers };
+}
+
+const gunzipAsync = promisify(gunzip);
+
+type DecodedInvokeBody =
+  | { kind: "identity" | "coded"; body: Buffer }
+  | { kind: "refused"; status: 400 | 413 | 415; error: string };
+
+/**
+ * The relay reads a relayed invoke's command to apply its allowlist, so a gzip
+ * body (`coded-invoke-bodies`) is decoded here under the same bounds the
+ * leaf's gateway applies: the relay's byte cap and the coded ratio.
+ */
+export async function decodeRelayedInvokeBody(
+  request: IncomingMessage,
+  body: Buffer,
+): Promise<DecodedInvokeBody> {
+  const header = request.headers["content-encoding"];
+  const encoding = (Array.isArray(header) ? header.join(",") : (header ?? "")).trim().toLowerCase();
+  if (encoding === "" || encoding === "identity") return { kind: "identity", body };
+  if (encoding !== "gzip") {
+    return { kind: "refused", status: 415, error: "Unsupported request content encoding" };
+  }
+  try {
+    const decoded = await gunzipAsync(body, {
+      maxOutputLength: Math.min(
+        MAX_RELAYED_INVOKE_BYTES,
+        Math.max(1, body.byteLength) * MAX_CODED_INVOKE_BODY_RATIO,
+      ),
+    });
+    return { kind: "coded", body: decoded };
+  } catch (error) {
+    return (error as { code?: unknown }).code === "ERR_BUFFER_TOO_LARGE"
+      ? { kind: "refused", status: 413, error: RELAY_REQUEST_TOO_LARGE }
+      : { kind: "refused", status: 400, error: "Malformed coded request body" };
+  }
 }
 
 /** Validate the complete invoke object before applying the command allowlist. */
@@ -513,6 +557,7 @@ export async function relayHttp(
     return true;
   }
   let body: Buffer | undefined;
+  let decodedForLeaf = false;
   if (request.method !== "GET" && request.method !== "HEAD") {
     try {
       body = await readBody(request, MAX_RELAYED_INVOKE_BYTES);
@@ -530,7 +575,12 @@ export async function relayHttp(
       return true;
     }
     if (parsed.path === "/__orkestrator/invoke") {
-      const command = relayedInvokeCommand(body);
+      const decoded = await decodeRelayedInvokeBody(request, body);
+      if (decoded.kind === "refused") {
+        json(response, decoded.status, { error: decoded.error });
+        return true;
+      }
+      const command = relayedInvokeCommand(decoded.body);
       if (command === undefined) {
         json(response, 400, { error: "Expected a JSON command." });
         return true;
@@ -539,10 +589,16 @@ export async function relayHttp(
         json(response, 403, { error: "That command cannot be relayed to another node." });
         return true;
       }
+      // A leaf that cannot decode the coded body gets the decoded one.
+      if (decoded.kind === "coded" && !target.codedInvokeBodies) {
+        body = decoded.body;
+        decodedForLeaf = true;
+      }
     }
   }
   const destination = new URL(parsed.path + url.search, target.baseUrl);
   const requestHeaders = forwardedHeaders(request, target);
+  if (decodedForLeaf) delete requestHeaders["content-encoding"];
   encoder?.prepareRequest(parsed.path, requestHeaders);
   const abort = new AbortController();
   response.on("close", () => abort.abort());

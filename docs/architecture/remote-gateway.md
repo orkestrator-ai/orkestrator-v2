@@ -264,6 +264,26 @@ modes against the real gateway with `compression: "body"`. Chromium 158 (Linux,
 probe if a shipped client changes engine; a date-only revalidation there would
 reopen this.
 
+Request bodies can be compressed too. The hello advertises
+`coded-invoke-bodies` (`BACKEND_CAPABILITIES.codedInvokeBodies`), and
+`/__orkestrator/invoke` then accepts `content-encoding: gzip`. The gateway
+decodes it after authentication. The shared cap and each command's limit apply
+to the decoded bytes, and a body that decodes to more than
+`MAX_CODED_INVOKE_BODY_RATIO` (256) times its coded size is refused with 413.
+A truncated, corrupt or trailing-garbage body is a 400, and any other coding is
+a 415. A command node's links to its leaves and the browser's node transport
+code a body of at least `CODED_INVOKE_BODY_MIN_BYTES` (16 KiB), but only after
+a hello that advertises the capability. They send identity when coding saves
+less than a tenth or would pass the ratio. The browser uses `CompressionStream`,
+and does not code while the page is hiding. The relay decodes a coded invoke to
+apply its allowlist. It forwards the coded bytes to a leaf that advertises the
+capability, and the decoded body to any other leaf. `compression.codedRequestBodies`, `codedRequestWireBytes`
+and `codedRequestDecodedBytes` in `/__orkestrator/metrics` count them. A
+route's request bytes are the bytes on the wire, and a command's are decoded.
+Base64 in JSON stays: gzip brings a file chunk of source text to about a third of
+what it sent before, and an image's base64 back to about the image's own size
+(network-bytes ticket 2017).
+
 Streaming gzip contexts are shared by direct, proxied and relayed streams and
 capped at `MAX_CONCURRENT_STREAMING_COMPRESSIONS` (12); a stream that finds the
 pool full continues in identity for its whole life and counts as declined,

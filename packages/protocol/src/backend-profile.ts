@@ -254,7 +254,32 @@ export const BACKEND_CAPABILITIES = {
    * needing an update and never syncs a file to it.
    */
   nodeFileSync: "node-file-sync",
+  /**
+   * `/__orkestrator/invoke` accepts a request body sent with
+   * `content-encoding: gzip` (version 1). Every byte cap applies to the decoded
+   * body, and a body that decodes to more than {@link MAX_CODED_INVOKE_BODY_RATIO}
+   * times its coded size is refused. A peer that does not advertise this gets
+   * identity bodies, as every peer did before.
+   */
+  codedInvokeBodies: "coded-invoke-bodies",
 } as const;
+
+/** Smallest invoke body a client codes: below it the header costs more than it saves. */
+export const CODED_INVOKE_BODY_MIN_BYTES = 16 * 1024;
+/** Most a coded invoke body may grow when decoded; a client sends identity past it. */
+export const MAX_CODED_INVOKE_BODY_RATIO = 256;
+
+/**
+ * Whether a coded invoke body is worth sending: it saves at least a tenth of
+ * the source, and it stays within the ratio the gateway accepts.
+ */
+export function codedInvokeBodyWorthSending(sourceBytes: number, codedBytes: number): boolean {
+  return (
+    codedBytes > 0 &&
+    codedBytes * 10 <= sourceBytes * 9 &&
+    codedBytes * MAX_CODED_INVOKE_BODY_RATIO >= sourceBytes
+  );
+}
 
 const MAX_CAPABILITIES = 64;
 const MAX_CAPABILITY_NAME_LENGTH = 64;

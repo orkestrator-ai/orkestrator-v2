@@ -29,6 +29,7 @@ import {
   normalizeMetricLabel,
   InvalidRequestBodyError,
   RequestBodyTooLargeError,
+  UnsupportedRequestEncodingError,
   sanitizeClientBootReport,
   negotiateEncoding,
   appendHeadersVary,
@@ -129,16 +130,23 @@ export class GatewayHandlers {
     let body: Record<string, unknown>;
     let requestBytes = 0;
     try {
-      const parsed = await readJsonBody(request, MAX_INVOKE_BODY_BYTES);
+      // A gzip body (`coded-invoke-bodies`) is decoded here, after the
+      // gateway authenticated the request; every cap below sees decoded bytes.
+      const parsed = await readJsonBody(request, MAX_INVOKE_BODY_BYTES, { coded: true });
       body = parsed.body;
       requestBytes = parsed.bytes;
-      requestMetrics.setRequestBytes(parsed.bytes);
+      requestMetrics.setRequestBytes(parsed.wireBytes);
+      if (parsed.coded) this.ctx.metrics.recordCodedRequestBody(parsed.wireBytes, parsed.bytes);
     } catch (error) {
       // Without these branches an oversized or malformed body escapes to the
       // generic server catch and surfaces as a 500, which reads as a backend
       // fault rather than as a request the caller can correct.
       if (error instanceof RequestBodyTooLargeError) {
         jsonResponse(response, 413, { error: error.message });
+        return;
+      }
+      if (error instanceof UnsupportedRequestEncodingError) {
+        jsonResponse(response, 415, { error: error.message });
         return;
       }
       if (error instanceof InvalidRequestBodyError) {

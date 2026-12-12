@@ -1,5 +1,6 @@
 import * as support from "./gateway-support-core.js";
 import { GATEWAY_LOGIN_CONTENT_SECURITY_POLICY } from "@orkestrator/protocol/renderer-content-security-policy";
+import { MAX_CODED_INVOKE_BODY_RATIO } from "@orkestrator/protocol/backend-profile";
 import {
   API_PREFIX,
   GATEWAY_AUTH_COOKIE_NAMES,
@@ -7,6 +8,8 @@ import {
   InvalidRequestBodyError,
   MAX_JSON_BODY_BYTES,
   RequestBodyTooLargeError,
+  UnsupportedRequestEncodingError,
+  gunzipAsync,
   createStreamingGzip,
   getGatewayTokenValidationError,
   mkdir,
@@ -206,12 +209,62 @@ export async function readRequestBody(
   return { body: Buffer.concat(chunks), bytes: total };
 }
 
+/**
+ * Reads a body that may be gzip-coded (`coded-invoke-bodies`), bounding both
+ * the coded bytes and the decoded ones by `maxBytes`. The decoded body may be
+ * at most {@link MAX_CODED_INVOKE_BODY_RATIO} times the coded one. A coding
+ * other than gzip is refused before anything is read into memory; a corrupt,
+ * truncated or trailing-garbage body is a bad request.
+ */
+export async function readCodedRequestBody(
+  request: IncomingMessage,
+  maxBytes = MAX_JSON_BODY_BYTES,
+): Promise<{ body: Buffer; bytes: number; wireBytes: number; coded: boolean }> {
+  const encoding = normalizeContentEncodingHeader(request.headers["content-encoding"]);
+  if (encoding === "identity") {
+    const { body, bytes } = await readRequestBody(request, maxBytes);
+    return { body, bytes, wireBytes: bytes, coded: false };
+  }
+  if (encoding !== "gzip") {
+    request.resume();
+    throw new UnsupportedRequestEncodingError("Unsupported request content encoding");
+  }
+  const { body: coded, bytes: wireBytes } = await readRequestBody(request, maxBytes);
+  if (wireBytes === 0) throw new InvalidRequestBodyError("Malformed coded request body");
+  const limit = Math.min(maxBytes, wireBytes * MAX_CODED_INVOKE_BODY_RATIO);
+  let body: Buffer;
+  try {
+    body = await gunzipAsync(coded, { maxOutputLength: limit });
+  } catch (error) {
+    if ((error as { code?: unknown }).code === "ERR_BUFFER_TOO_LARGE") {
+      throw new RequestBodyTooLargeError("Request body is too large");
+    }
+    throw new InvalidRequestBodyError("Malformed coded request body");
+  }
+  return { body, bytes: body.byteLength, wireBytes, coded: true };
+}
+
+/** `identity` for no header or `identity`; otherwise the lower-cased coding (one only). */
+function normalizeContentEncodingHeader(value: string | string[] | undefined): string {
+  const raw = (Array.isArray(value) ? value.join(",") : (value ?? "")).trim().toLowerCase();
+  if (raw === "" || raw === "identity") return "identity";
+  return raw.includes(",") ? "unsupported" : raw;
+}
+
 export async function readJsonBody(
   request: IncomingMessage,
   maxBytes = MAX_JSON_BODY_BYTES,
-): Promise<{ body: Record<string, unknown>; bytes: number }> {
-  const { body, bytes } = await readRequestBody(request, maxBytes);
-  if (body.length === 0) return { body: {}, bytes };
+  options: { coded?: boolean } = {},
+): Promise<{ body: Record<string, unknown>; bytes: number; wireBytes: number; coded: boolean }> {
+  const read = options.coded
+    ? await readCodedRequestBody(request, maxBytes)
+    : await readRequestBody(request, maxBytes).then((result) => ({
+        ...result,
+        wireBytes: result.bytes,
+        coded: false,
+      }));
+  const { body, bytes, wireBytes, coded } = read;
+  if (body.length === 0) return { body: {}, bytes, wireBytes, coded };
   let parsed: unknown;
   try {
     parsed = JSON.parse(body.toString("utf8")) as unknown;
@@ -221,7 +274,7 @@ export async function readJsonBody(
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new InvalidRequestBodyError("Expected JSON object body");
   }
-  return { body: parsed as Record<string, unknown>, bytes };
+  return { body: parsed as Record<string, unknown>, bytes, wireBytes, coded };
 }
 
 export async function readLoginToken(request: IncomingMessage): Promise<string> {

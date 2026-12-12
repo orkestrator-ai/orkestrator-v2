@@ -20,6 +20,7 @@ import {
   createBrotliDecompress,
   createGzip,
   createUnzip,
+  gunzip,
   gzip,
   type Gzip,
 } from "node:zlib";
@@ -405,7 +406,7 @@ export {
 } from "@orkestrator/protocol/gateway-event-stream";
 export const CORS_ALLOWED_METHODS = "GET, POST, PUT, DELETE, OPTIONS";
 export const CORS_ALLOWED_HEADERS =
-  "Authorization, Content-Type, X-Orkestrator-Codex-Token, X-Orkestrator-Claude-Token, X-Orkestrator-OpenCode-Token, X-Orkestrator-Acp-Token";
+  "Authorization, Content-Type, Content-Encoding, X-Orkestrator-Codex-Token, X-Orkestrator-Claude-Token, X-Orkestrator-OpenCode-Token, X-Orkestrator-Acp-Token";
 export const GATEWAY_METRIC_MAP_LIMIT = 128;
 export const GATEWAY_METRIC_LABEL_BYTES = 96;
 export const GATEWAY_METRIC_TOTAL_LABEL_BYTES = 8 * 1024;
@@ -440,6 +441,8 @@ export const METRIC_RESERVED_KEYS: readonly string[] = [
 
 export class InvalidRequestBodyError extends Error {}
 export class RequestBodyTooLargeError extends Error {}
+/** A request body in a `content-encoding` the gateway does not decode (415). */
+export class UnsupportedRequestEncodingError extends Error {}
 
 export type StaticCompressionEncoding = "gzip" | "br";
 export type StaticContentEncoding = "identity" | StaticCompressionEncoding;
@@ -545,6 +548,10 @@ export type GatewayCompressionMetrics = {
   streamingFailures: number;
   streamingSourceBytes: number;
   streamingEncodedBytes: number;
+  /** Invoke bodies that arrived gzip-coded, their bytes on the wire and decoded. */
+  codedRequestBodies: number;
+  codedRequestWireBytes: number;
+  codedRequestDecodedBytes: number;
 };
 
 export type GatewayTerminalWebSocketMetrics = {
@@ -1096,6 +1103,9 @@ export class GatewayMetricsStore {
       streamingFailures: 0,
       streamingSourceBytes: 0,
       streamingEncodedBytes: 0,
+      codedRequestBodies: 0,
+      codedRequestWireBytes: 0,
+      codedRequestDecodedBytes: 0,
     };
   }
 
@@ -1327,6 +1337,12 @@ export class GatewayMetricsStore {
 
   recordStreamingCompressionEncodedBytes(bytes: number): void {
     this.compression.streamingEncodedBytes += Math.max(0, bytes);
+  }
+
+  recordCodedRequestBody(wireBytes: number, decodedBytes: number): void {
+    this.compression.codedRequestBodies += 1;
+    this.compression.codedRequestWireBytes += Math.max(0, wireBytes);
+    this.compression.codedRequestDecodedBytes += Math.max(0, decodedBytes);
   }
 
   recordStreamingCompressionFailure(): void {
@@ -1602,6 +1618,7 @@ export function mimeType(filePath: string): string {
 
 export const brotliCompressAsync = promisify(brotliCompress);
 export const gzipAsync = promisify(gzip);
+export const gunzipAsync = promisify(gunzip);
 
 export function appendVary(existing: string | null, value: string): string {
   const values = [

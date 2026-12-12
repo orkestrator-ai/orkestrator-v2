@@ -266,9 +266,15 @@ Updated 2026-12-11: the `@cursor/sdk` 1.5.7 bump added one Agent engines
 check, the bump's mandatory slash-command re-qualification and CLI
 `live-session` run for Cursor, which its credential-free build could not do.
 
+Updated 2026-12-12: the network-bytes batches "gateway transport and
+compression" and "previews" ([plans/network-bytes](../../../plans/network-bytes/0000-index.md))
+added their checks over a real link between two machines under Transcripts,
+observation and bandwidth ("Network bytes between two machines"), which an
+agent on one host cannot run.
+
 ### Tasks
 
-1. **Manual tests and live checks** (390 items): run each check under
+1. **Manual tests and live checks** (391 items): run each check under
 
    [Manual tests and live checks](#manual-tests-and-live-checks) and record
    its result. Status: open.
@@ -454,8 +460,8 @@ agent can apply it.
 | Design canvas | 5 | 0 |
 | MCP | 8 | 0 |
 | Service previews and web annotations | 19 | 0 |
-| Transcripts, observation and bandwidth | 30 | 0 |
-| **Total** | 390 | 11 |
+| Transcripts, observation and bandwidth | 31 | 0 |
+| **Total** | 391 | 11 |
 
 
 ## Outstanding work
@@ -1231,6 +1237,10 @@ profile with `mise run dev:stop --profile perm-rules-<agent>`, then
 - [ ] **7670 (retired) task 1: the container preview worker on Docker Desktop for Mac (Apple Silicon).** (Background: the [2026-11-13 Linux run](../../development/container-qualification.md#tmux-reopen-static-search-text-and-streamed-reads-in-real-containers-2026-11-13), which found that the worker's seccomp profile stopped runc 1.5.2 from starting the worker container at all and changed the profile; the [container isolation](../../architecture/transcript-artifacts-runtime.md) section describes the profile.) No agent node has a running Docker Desktop, so this needs your Mac. With Docker Desktop running, in a checkout of `main` that has the 2026-11-13 profile change, run `docker/artifact-preview-worker/build.sh`, then `bun test --cwd apps/backend ./src/core/transcript-artifacts/preview-static-search-text.test.ts ./src/core/transcript-artifacts/preview-print.test.ts ./src/core/transcript-artifacts/preview-container.test.ts --parallel=1` and check that no case reports "container case skipped" or "live cases skipped". Then remove the image you built (`docker image rm orkestrator-artifact-preview-worker:1`) and the `docker/artifact-preview-worker/image-pin.json` the build wrote. Record: in the 2026-11-13 section of `docs/development/container-qualification.md`, the Docker Desktop version, `docker info --format '{{.Runtimes}}'`, and the pass, fail and skip counts of each file; a failure there means the profile needs another syscall for that runtime.
 - [ ] **7571 (retired) task 1: bridge observers still go live against the observe-only bridges.** The Claude and Codex bridges now serve only `?observe=1` and keep no replay ring. In a disposable `dev:test` profile (`--no-host-seed`, never the production instance) with a fake model or a disposable login, open a native Claude tab and a native Codex tab in a fixture environment, run one short turn in each, switch to another environment while it runs, then let both idle for five minutes. Expected: each turn's status and messages arrive without a reload, the backend log shows the observation stream connected for both bridges (no repeated `400` on `/event/subscribe`), and the observer group backs off while idle (no reconnect loop). Record: the bridge versions, what you saw and any log lines (no prompts or contents), as a reply to the coordinator. A failure goes to a new to-do for an agent.
 - [ ] **8303 (retired) task 1: real parallel forks from a background subagent leave the Agents panel.** (Background: [Sub-agent card states](../../architecture/agent-engines.md#sub-agent-card-states) and the fork note under "Claude offers fork at a message" in the same doc.) The cause was found in the pinned Claude Code (2.1.319) and covered with recorded-shape fixtures; no real fork run was made, because it needs billed turns. In a disposable profile signed in to Claude (`mise run dev:test --profile fork-cards --fixture --credential-source claude --agent-platforms claude`), in a native Claude tab on the fixture, ask the agent to start one general-purpose agent with `run_in_background: true` whose prompt tells it to start three `fork` agents (`subagent_type: "fork"`) in one response, each running one short read-only command and reporting. When every fork has reported, check the pinned **Agents** panel holds none of them; switch to another environment and back; reload the page; then restart the profile (`mise run dev:stop --profile fork-cards`, start it again) and reopen the tab, which makes the bridge rehydrate the subagents from their transcripts. After each step check that each fork has exactly one card and none reads Active (a fork the CLI was killed under may read Stopped or Ended). Stop and reset the profile afterwards. Record: the date, the Claude Code version, and for each step the number of fork cards and their labels, as a reply to the coordinator; any card still Active needs a new to-do.
+
+##### Network bytes between two machines
+
+- [ ] **[2017](../../../plans/network-bytes/2017-compressed-or-binary-request-bodies.md) network-bytes ticket: does Tailscale Serve pass a gzip invoke body untouched?** Run a `dev:test` profile on host A and serve it to host B through Tailscale Serve (as in the 0052 item above). From B, sign in and paste a large text file into a prompt or sync a source file to a node, then read `/__orkestrator/metrics` on A: `compression.codedRequestBodies` must rise and the command must have run with the right content. Record: the date, both hosts, the Serve version, the counter before and after, and whether any request failed with 400 or 415, in the 2017 ticket's Notes.
 
 ### Decisions, approvals and outward actions
 

@@ -56,7 +56,7 @@ test("a refresh keeps the loaded tree visible while its indicator is set", async
 
   await page.goto("/files-empty-space?tree=short&refreshing");
   await expect(row).toBeVisible();
-  await expect(indicator).toBeVisible();
+  await expect(indicator.getByText("Refreshing", { exact: true })).toBeVisible();
   await pane.screenshot({
     path: path.join(dir, `files-tree-refreshing-${testInfo.project.name}.png`),
   });

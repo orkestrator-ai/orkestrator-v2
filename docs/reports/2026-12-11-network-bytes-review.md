@@ -122,6 +122,8 @@ them.
 
 ### T-1 A pasted image's preview is uploaded and echoed on every draft save
 
+**Status, 2026-12-12:** done in [1001](../../plans/network-bytes/1001-draft-saves-without-image-previews.md). Draft saves leave inline previews out and the save answers without the value.
+
 **[checked]** Size: estimate.
 
 - A pasted image is written to the environment once, then attached with
@@ -220,6 +222,8 @@ main's hand-written client. Output stays a hint over the terminal snapshot.
 
 ### P-1 Every client re-reads a running pipeline's control record every 5 s
 
+**Status 2026-12-12:** done by [2001](../../plans/network-bytes/2001-workflow-record-reads-follow-what-changed.md). A control read names a control fingerprint; while only live fields moved (a checkpoint, a progress observation) the answer is those fields alone. Measured on a fixture, an idle client reads 8.8 KB a minute for a running stage instead of 315 KB, and 8.2 KB instead of 398 KB for a running review.
+
 **[checked]** Size: computed from the repository's recorded record sizes.
 
 - Every pipeline save announces `build-pipeline`
@@ -247,6 +251,8 @@ still arrives with the event and the five-minute manifest still finds a miss.
 
 ### P-2 The Kanban board load is unconditional and carries every ticket body
 
+**Status 2026-12-12:** done by [2002](../../plans/network-bytes/2002-kanban-board-conditional-and-lighter.md). The board read sends the revision it holds (the backend already answered it) and asks for rows without bodies; a ticket is read whole when opened. Measured through the real store on the synthetic 761-ticket board: 11.7 MB raw before, 1.0 MB for a first load, 116 B unchanged.
+
 **[reported]** Size: computed on the repository's synthetic profile.
 
 `get_kanban_tasks` runs on mount, on resync and when several ticket changes
@@ -269,6 +275,13 @@ one-ticket command. **Not verified:** which list views need bodies (search).
 | P-6 | A tab click sends the base and the desired pane layout, gets the whole saved layout back, then re-reads it on its own echo | `apps/web/src/lib/pane-layout-persistence.ts:900-927`; `apps/web/src/lib/store-resource-sync.ts:378-412` | Four layout bodies a click, 0.3 to 0.6 KB per tab each (estimate) | A selection-only intent against a base revision; skip the echo read when the revision is the one just saved | [reported] |
 | P-7 | The Files panel sends a tree read, a status read and one subtree request per expanded directory every 5 s, resending up to 1,000 expanded paths | `apps/web/src/hooks/useFilesPanel.ts:667-686`; `apps/web/src/lib/file-subtrees.ts:93-108` | 38.8 KiB and 43 invokes per 60 s (measured 2026-11-11) | One combined conditional request with a digest of the expanded set | [reported] |
 | P-8 | Smaller: the agent info popover reads the full projection with messages; a config change triggers several unconditional `get_config` reads; a prompt queue change refetches every queue of the environment | `apps/web/src/components/layout/AgentInfoPopover.tsx:596-625`; `store-resource-sync.ts:229-248`, `:305-344` | Not measured | Narrower reads | [reported] |
+
+**Status of the rows above:**
+
+- P-8: **Status 2026-12-12:** done by [1012](../../plans/network-bytes/1012-narrower-small-reads.md): the agent information panel's open read asks for no transcript (`omitMessages`), config refreshes are single-flight with one trailing read, and a prompt-queue change names its queue so the renderer reads that queue alone.
+- P-5: **Status 2026-12-12:** done by [2012](../../plans/network-bytes/2012-manifest-check-without-wasted-snapshots.md). Every handler that confirms a live read acknowledges it, conditional handlers get no prefetched snapshot, and the backend folds repeated journal entries; a caught-up client with a running pipeline loads no record on the check (145 KB a pipeline before, on the 2001 fixture).
+- P-6: **Status 2026-12-12:** done by [2013](../../plans/network-bytes/2013-pane-layout-selection-intent.md). A tab click sends `apply_pane_layout_selection` (the selection against the held revision) and gets the revision alone back; the echo names the row's revision and is not read. 222 B a click against 6,003 B before for eight tabs.
+- P-7: **Status 2026-12-12:** done by [2014](../../plans/network-bytes/2014-files-panel-one-request-per-tick.md). A tick on All files is one `get_files_panel_snapshot` request: the expanded set travels as a digest and the answer is `unchanged` against a digest of the parts the panel holds, or only the parts that differ. The bandwidth matrix's Files panel cell shows 12 panel requests per 60 s (3 with data saving), and the cell 20 invokes and 14.0 KiB including the idle view's own reads; a quiet tick is 238 B whatever the tree.
 
 ## F. Between nodes
 
@@ -337,6 +350,10 @@ missed event is still found.
 | V-4 | On macOS the external forward takes a new port each time, so the browser cache (keyed by origin) starts cold on every re-open | `apps/desktop/electron/preview-external-forward.ts:155-173` | One cold page load per re-open | Try the last port first | [reported]; partly against a recorded decision |
 | V-5 | A capture just uploaded is downloaded again by the window that staged it | `apps/web/src/lib/web-annotations/assets.ts:54-88` | One to two times the image | Seed the cache at commit | [reported] |
 
+**Status of the rows above:**
+
+- V-5: done 2026-12-12 in [1010](../../plans/network-bytes/1010-seed-annotation-asset-cache.md); the committing window seeds its asset cache with the bytes it staged.
+
 ## A. What a client downloads
 
 Measured from one build of this commit: the startup closure is 6 requests
@@ -377,6 +394,10 @@ outlines are the same in both weights.
 an icon glyph is first drawn; put `local("FiraCode Nerd Font")` first. **Not
 verified:** xterm's cell measurement when an icon face arrives late.
 
+**Status 2026-12-12: done** in [2020](../../plans/network-bytes/2020-split-terminal-font-text-and-icons.md):
+text faces of 91,216 and 95,956 B load at idle, the 980,988 B icon file on
+first use; xterm's grid is unchanged when it arrives.
+
 ### A-3 to A-8
 
 | ID | Finding | Where | Size | Change | Evidence |
@@ -386,15 +407,36 @@ verified:** xterm's cell measurement when an icon face arrives late.
 | A-5 | Monaco's icon font is served uncompressed: `.ttf` is skipped by the precompressor and `font/ttf` is not a compressible type | `apps/web/scripts/precompress.ts:35-45`; `gateway-support-core.ts:1584-1598` | 153,228 B against 67,162 B brotli (measured) | Precompress `.ttf`; add the type | [checked] for the type list |
 | A-6 | Lazy closures are over a hundred requests each; 231 of 323 chunks are under 10 KB, many of them single icons | Build output | 100 to 250 KB of header overhead on HTTP/1.1 after startup (estimate) | Merge micro-chunks into their importers | [reported] |
 | A-7 | The highlight worker bundles all 18 grammars because no worker format is set | `apps/web/src/lib/chat/highlighter/highlight.worker.ts:22-39`; `apps/web/vite.config.ts` | 265,017 B brotli against 195,069 B without them (computed) | `worker: { format: "es" }`; check the content security policy | [reported] |
-| A-8 | `orkestrator session transcript --follow` resends the whole 100-message window on every changed poll | `packages/cli/src/client/commands/session.ts:1235-1245` | 658 KB in 18 reads for about 75 KiB of new content ([public-cli.md](../architecture/public-cli.md)) | An after-cursor read, as `attention --follow` has | [reported]; polling within budget is a recorded decision |
+| A-8 | `orkestrator session transcript --follow` resends the whole 100-message window on every changed poll | `packages/cli/src/client/commands/session.ts:1235-1245` | 658 KB in 18 reads for about 75 KiB of new content ([public-cli.md](../architecture/public-cli.md)) | An after-cursor read, as `attention --follow` has. Done in [2024](../../plans/network-bytes/2024-cli-transcript-follow-after-cursor.md): the same minute now moves 107 KB both ways for 84 KB of new messages (measured) | [reported]; polling within budget is a recorded decision |
+
+**Status 2026-12-12.** A-3 is done in
+[2021](../../plans/network-bytes/2021-settings-page-split-by-section.md): the
+idle Settings preload was 177,662 B brotli after 2021, from 498,633 B. It
+measured 216,639 B across 10 requests after 2022 and 217,213 B across 11
+requests after 3006.
+A-6 is done in [2022](../../plans/network-bytes/2022-merge-micro-chunks.md):
+48 of 141 chunks are under 10 KB, from 232 of 318, and the project screen
+loads in 44 requests, from 124.
+A-7 is done in [2023](../../plans/network-bytes/2023-highlight-worker-es-format.md):
+the worker entry is 32,477 B brotli and fetches the engine and each grammar
+on demand (190,389 B for entry and engine, from 265,017 B).
+A-4 waits on the user in [3012](../../plans/network-bytes/3012-monaco-typescript-worker-on-demand.md):
+the worker is 1,042,085 B brotli and gives completions, hover, the outline,
+rename and formatting; the recommendation is to keep it.
+
+A-5 is done 2026-12-12 in [1004](../../plans/network-bytes/1004-compress-ttf-static-files.md); `.ttf` and `.otf` are precompressed and compressible, so the codicon font is served as 67,162 B of brotli.
 
 **A-9.** The hosted landing page (`apps/web-public`) shows a 512 px logo at
 88 px and imports the renderer's whole stylesheet; it was not built, so no
 size is given. **[reported]**
 
+**Status 2026-12-12:** done by [2025](../../plans/network-bytes/2025-hosted-landing-page-assets.md). Measured before: a 325,428 B stylesheet (37,922 B brotli) and the 40,158 B logo. The landing and Releases pages now load a 36,999 B stylesheet (7,313 B brotli) and a 7,376 B 176 px WebP logo; the renderer's stylesheet loads only with the connect page. Not deployed: deploying the hosted site is the user's step.
+
 ## R. Releases, toolchains and the container image
 
 ### R-1 The desktop package ships source maps and type declarations
+
+**Status, 2026-12-12:** done in [1003](../../plans/network-bytes/1003-desktop-package-without-maps-and-declarations.md). Third-party maps and declarations are filtered out of the package (66.5 MB raw in a Linux packaged-test build); Bun does read `backend/main.js.map` for stack traces, so it stays.
 
 **[checked]** for the backend build option; the sizes were measured by a
 sub-review in the installed 2.40.2-beta app.
@@ -432,25 +474,34 @@ Tiptap, xyflow) groups that import only vendor chunks. It adds one startup
 request, which trades against the round-trip goal in
 `apps/web/vite-plugin-startup-chunks.ts`.
 
+**Status 2026-12-12: done** in [3006](../../plans/network-bytes/3006-stable-chunk-names-across-releases.md):
+the version moved into `index.html`, so a version-only release renames no
+chunk (133 chunks, 2,810,210 B brotli before). A first-party startup change
+renames no third-party chunk. Startup is seven script chunks.
+
 ### R-3 to R-6
 
 | ID | Finding | Where | Size | Change | Evidence |
 | --- | --- | --- | --- | --- | --- |
-| R-3 | In the container image Claude is the first CLI layer and Chromium sits above the CLIs, so every CLI pin change re-pulls Chromium and everything above it | `docker/Dockerfile:230`, `:367-376` | A few hundred MB per bump per host (estimate); first pull is 1.50 GB | Move Playwright, Starship and mise above the CLI block; order CLIs rarest change first. Measure with `scripts/docker-image-layers.ts` first | [reported] |
-| R-4 | Grok is the only uncompressed toolchain download | `packages/toolchain/src/manifest.ts:576` | 192 MB on darwin-arm64, about 100 MB saved (estimate) | Fetch a compressed asset if the vendor publishes one (not verified) | [reported] |
-| R-5 | Installers carry the `.br` and `.gz` siblings of the web client | `package.json` `build.extraResources` | About 11.9 MB beside 27.8 MB of originals | Generate them on the host at first start. Dropping them outright would cost remote browsers 133 KB more per cold start (767 KB against 635 KB), so do not | [reported] |
+| R-3 | In the container image Claude is the first CLI layer and Chromium sits above the CLIs, so every CLI pin change re-pulls Chromium and everything above it | `docker/Dockerfile:230`, `:367-376` | A few hundred MB per bump per host (estimate); first pull is 1.50 GB | Move Playwright, Starship and mise above the CLI block; order CLIs rarest change first. Measure with `scripts/docker-image-layers.ts` first. Done in [2026](../../plans/network-bytes/2026-container-image-layer-order.md): a Claude bump re-pulled 3.38 GB uncompressed (the shared ARG block rebuilt every CLI and Chromium) and now 1.61 GB (measured) | [reported] |
+| R-4 | Grok is the only uncompressed toolchain download | `packages/toolchain/src/manifest.ts:576` | 192 MB on darwin-arm64, about 100 MB saved (estimate) | Fetch a compressed asset if the vendor publishes one (not verified). Done in [2027](../../plans/network-bytes/2027-compressed-grok-download.md): the vendor publishes `.gz` beside each binary, 78 MB on darwin-arm64 | [reported] |
+| R-5 | Installers carry the `.br` and `.gz` siblings of the web client | `package.json` `build.extraResources` | About 11.9 MB beside 27.8 MB of originals | Generate them on the host at first start. Dropping them outright would cost remote browsers 133 KB more per cold start (767 KB against 635 KB), so do not. Built in [2028](../../plans/network-bytes/2028-generate-precompressed-siblings-on-host.md) (blocked only on a timing run on the slowest host): the package drops 11.8 MB and the host generates identical siblings on first remote use | [reported] |
 | R-6 | 55 Electron locale directories ship because `electronLanguages` is unset | `electron-builder.release.config.ts` | 8.9 MB raw, full downloads only | Set the languages shipped | [reported] |
+
+**Status of the rows above:**
+
+- R-6: done 2026-12-12 in [1011](../../plans/network-bytes/1011-electron-languages.md); `electronLanguages: ["en"]` keeps two of 55 locale files (7.8 MB less on Linux).
 
 ## X. GitHub, git and npm
 
 | ID | Finding | Where | Size | Change | Evidence |
 | --- | --- | --- | --- | --- | --- |
-| X-1 | The pull request batch selects up to 100 check contexts for every pull request on every 20 s query, though the rollup is used at most once per 60 s | `apps/backend/src/core/commands/pr-monitor-batch.ts:129-141` | About 45 KB per query for 10 pull requests with 30 checks (estimate) | Select contexts only for members due a rollup | [checked] for the query |
-| X-2 | The background fetch has no `--no-tags` and runs every 5 min per project home with no client connected | `apps/backend/src/core/git/background-fetch.ts:52-54` | 70 to 110 B per tag per fetch (estimate) | Add `--no-tags`; a longer interval for scans nobody asked for | [checked] for the arguments; tag following not shown empirically |
-| X-3 | The watched pull request sweep makes four REST reads per watched pull request every 2 min even when notices are off, and its 200-entry ETag cache evicts above about 50 watches | `apps/backend/src/core/coordinator/pr-watches.ts:61-63`, `:339-347` | 304s while the cache holds | Skip the sweep while notices are off; size the cache to the watch | [reported] |
-| X-4 | One `gh pr list` every 5 min for each merged or closed environment, for as long as it exists | `apps/backend/src/core/git/pr-monitor-policy.ts:106` | About 2.6 MB a day each with the TLS handshake (estimate) | One aliased query per host, or lengthen with age | [reported]; the interval is marked a trial value |
-| X-5 | Environment naming runs a full `codex exec` without the lean flags the title runner uses | `apps/backend/src/core/commands/agent-support.ts:637-654` | 15 to 40 KB of request against about 2 KB (estimate) | Reuse the title runner's arguments | [reported] |
-| X-6 | Smaller: the standalone update check fetches the whole abbreviated packument every 6 h; `api.github.com/meta` refreshes hourly with no ETag though the consumer accepts 24 h; a standalone update downloads its dependency closure twice | `apps/backend/src/host-standalone-updater.ts:93-96`; `apps/backend/src/core/git/github-ranges-cache.ts:51`; `packages/protocol/src/node/standalone-service.ts:368-421` | Small | Conditional requests | [reported] |
+| X-1 | The pull request batch selects up to 100 check contexts for every pull request on every 20 s query, though the rollup is used at most once per 60 s | `apps/backend/src/core/commands/pr-monitor-batch.ts:129-141` | About 45 KB per query for 10 pull requests with 30 checks (estimate) | Select contexts only for members due a rollup. Done in [1005](../../plans/network-bytes/1005-pr-batch-contexts-only-when-due.md) | [checked] for the query |
+| X-2 | The background fetch has no `--no-tags` and runs every 5 min per project home with no client connected | `apps/backend/src/core/git/background-fetch.ts:52-54` | 70 to 110 B per tag per fetch (estimate) | Add `--no-tags`; a longer interval for scans nobody asked for. `--no-tags` done in [1006](../../plans/network-bytes/1006-background-fetch-without-tags.md); the interval kept | [checked] for the arguments; tag following shown with a Git 2.56 fixture in 1006 |
+| X-3 | The watched pull request sweep makes four REST reads per watched pull request every 2 min even when notices are off, and its 200-entry ETag cache evicts above about 50 watches | `apps/backend/src/core/coordinator/pr-watches.ts:61-63`, `:339-347` | 304s while the cache holds | Skip the sweep while notices are off; size the cache to the watch. Done in [1014](../../plans/network-bytes/1014-watched-pr-sweep-only-when-notifying.md) | [reported]; confirmed on re-check, eviction at 60 watches shown by a test in 1014 |
+| X-4 | One `gh pr list` every 5 min for each merged or closed environment, for as long as it exists | `apps/backend/src/core/git/pr-monitor-policy.ts:106` | About 2.6 MB a day each with the TLS handshake (estimate) | One aliased query per host, or lengthen with age. Both done in [2029](../../plans/network-bytes/2029-terminal-pr-discovery-batched.md) for local environments: 120 `gh pr list` an hour for ten merged environments became 6 queries in the second hour and 1 to 2 from the fourth | [reported]; confirmed on re-check, counts from the monitor harness in 2029 |
+| X-5 | Environment naming runs a full `codex exec` without the lean flags the title runner uses | `apps/backend/src/core/commands/agent-support.ts:637-654` | 15 to 40 KB of request against about 2 KB (estimate) | Reuse the title runner's arguments. Done in [1008](../../plans/network-bytes/1008-lean-environment-naming-run.md) | [reported]; confirmed on re-check |
+| X-6 | Smaller: the standalone update check fetches the whole abbreviated packument every 6 h; `api.github.com/meta` refreshes hourly with no ETag though the consumer accepts 24 h; a standalone update downloads its dependency closure twice | `apps/backend/src/host-standalone-updater.ts:93-96`; `apps/backend/src/core/git/github-ranges-cache.ts:51`; `packages/protocol/src/node/standalone-service.ts:368-421` | Small | Conditional requests. Done in [1009](../../plans/network-bytes/1009-conditional-small-outbound-reads.md): the dist-tags route, an `If-None-Match` ranges refresh and one shared cache when the lockfiles agree | [reported]; confirmed on re-check |
 
 ## M. Bytes added to model requests
 
@@ -493,7 +544,9 @@ they do not, the whole list goes out on every request.
 **Change.** Drop `$schema`, `minLength`, `maxLength`, `minItems` and
 `maxItems` from published schemas, as `lean-schema.ts` already does for
 voice: 18,983 B off the coordinator list and 7,034 B off the worker list
-(measured). The backend validates arguments either way. For providers that
+(measured). The backend validates arguments either way. Done in
+[1007](../../plans/network-bytes/1007-lean-tool-schemas.md) (2026-12-12): the
+coordinator list went from 129,269 to 110,286 B. For providers that
 load everything, put rarely used groups (credentials 5,227 B, annotations
 3,824 B, schedules 3,794 B) behind the existing find, describe and run
 pattern (`apps/backend/src/core/control-mcp/gateway.ts`).
@@ -518,11 +571,11 @@ request counts.
 
 | ID | Finding | Where | Change | Evidence |
 | --- | --- | --- | --- | --- |
-| B-1 | Each activity sweep read is followed by a `GET /change-evidence` that normally returns an empty page | `apps/backend/src/core/native-agent/launch-activity-reconciler.ts:1122`; `apps/backend/src/core/http-bridge/change-evidence.ts:52-60` | Carry the spool's epoch and cursor in the activity answer and pull only when they move | [reported] |
-| B-2 | Cursor, Pi, Grok and Antigravity never back off when idle although they serve the observe stream | `apps/backend/src/core/native-agent/observation.ts:186-234` | Qualify them while the stream is live | [reported] |
-| B-3 | Discovery sections are re-read from the bridge every 30 s with no revision; the state snapshot already carries `commandRevision` | `apps/backend/src/core/native-agent/progressive-discovery.ts:255-276`; `apps/backend/src/core/http-bridge/catalog.ts:90-95` | Skip the commands read while the revision holds | [reported] |
-| B-4 | Gzip is requested on every bridge fetch, all of it loopback | `apps/backend/src/core/http-bridge/transport.ts:465` | Ask host bridges for identity; measure the Docker Desktop hop first | [reported] |
-| B-5 | Each agent MCP `tools/list` rebuilds the server and returns 53,448 B uncompressed | `apps/backend/src/core/agent-tools.ts:1890-1927` | Cache per scope; tracked for CPU in [to-do 0741](../todo/cross-cutting/0741-backend-responsiveness-under-load.md) | [reported] |
+| B-1 | Each activity sweep read is followed by a `GET /change-evidence` that normally returns an empty page | `apps/backend/src/core/native-agent/launch-activity-reconciler.ts:1122`; `apps/backend/src/core/http-bridge/change-evidence.ts:52-60` | Carry the spool's epoch and cursor in the activity answer and pull only when they move. Done in [2033](../../plans/network-bytes/2033-change-evidence-pulled-when-it-moves.md): an idle sweep costs one bridge request instead of two | [reported]; confirmed on re-check, request count shown by a test in 2033 |
+| B-2 | Cursor, Pi, Grok and Antigravity never back off when idle although they serve the observe stream | `apps/backend/src/core/native-agent/observation.ts:186-234` | Qualify them while the stream is live. Done in [2034](../../plans/network-bytes/2034-idle-backoff-for-every-observed-bridge.md): an idle group of each is read every 4 s instead of every 2 s while its stream is live | [reported]; confirmed on re-check, rate shown per platform by a test in 2034 |
+| B-3 | Discovery sections are re-read from the bridge every 30 s with no revision; the state snapshot already carries `commandRevision` | `apps/backend/src/core/native-agent/progressive-discovery.ts:255-276`; `apps/backend/src/core/http-bridge/catalog.ts:90-95` | Skip the commands read while the revision holds. Done in [2035](../../plans/network-bytes/2035-discovery-reads-follow-command-revision.md) for the catalogues whose bridge says its revision covers every change (`freshness: "push"`: Grok, Antigravity) and for `unsupported` ones (Cursor): 60 reads in 30 idle minutes became 3. Claude, Codex and Pi declare `freshness: "ttl"` (disk edits found only by reading) and keep the 30 s floor | [reported]; partly confirmed: the snapshot carries `commandRevision`, but three bridges declare it incomplete |
+| B-4 | Gzip is requested on every bridge fetch, all of it loopback | `apps/backend/src/core/http-bridge/transport.ts:465` | Ask host bridges for identity; measure the Docker Desktop hop first. Host bridges ask for identity in [1013](../../plans/network-bytes/1013-identity-for-host-bridges.md); container bridges keep gzip until the Docker Desktop hop is measured | [reported]; confirmed on re-check, loopback cost measured in 1013 |
+| B-5 | Each agent MCP `tools/list` rebuilds the server and returns 53,448 B uncompressed | `apps/backend/src/core/agent-tools.ts:1890-1927` | Cache per scope; tracked for CPU in [to-do 0741](../todo/cross-cutting/0741-backend-responsiveness-under-load.md). Done in [2036](../../plans/network-bytes/2036-tools-list-cached-per-scope.md): a lone `tools/list` on the general server is answered from a bounded per-scope cache without a rebuild (2.6 ms of CPU became 0.9 ms in a test process). The response is the same size | [reported]; confirmed on re-check, rebuild-free repeat shown by a test in 2036 |
 
 ## Suggested order
 

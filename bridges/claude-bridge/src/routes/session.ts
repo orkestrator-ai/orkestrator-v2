@@ -107,6 +107,10 @@ import {
   PolicyWideningRefusedError,
 } from "@orkestrator/protocol/execution-policy-narrowing";
 import { effectiveExecutionPolicy } from "../services/read-only-policy.js";
+import {
+  COORDINATOR_INSTRUCTIONS_APPLIED,
+  readCoordinatorInstructions,
+} from "./coordinator-instructions.js";
 import { resolveUltracodeEffort } from "../services/ultracode.js";
 import { registerSessionCloseRoute } from "./session-close.js";
 import { readSessionActivityObservation } from "./session-activity.js";
@@ -872,6 +876,16 @@ session.post("/:id/prompt", async (c) => {
           }
         : undefined;
     const capabilityPlugins = parseCapabilityPlugins(body.capabilityPlugins);
+    const coordinatorRules = readCoordinatorInstructions(body.coordinatorInstructions, sessionData);
+    if (!coordinatorRules.ok) {
+      return c.json({ error: coordinatorRules.error }, 400);
+    }
+    const coordinatorInstructions = coordinatorRules.instructions;
+    // Echoed on acceptance, so the backend knows the rules are in the system
+    // prompt and may leave them out of later turns' messages.
+    const coordinatorEcho = coordinatorInstructions
+      ? { coordinatorInstructions: COORDINATOR_INSTRUCTIONS_APPLIED }
+      : {};
     // Every prompt is deduplicated on this id, not just structured ones: a plain
     // prompt retried after a lost HTTP response would otherwise run its shell
     // commands and file edits twice. Clients always send one; the fallback keeps
@@ -1021,6 +1035,7 @@ session.post("/:id/prompt", async (c) => {
       ...(agentMcp ? { agentMcp } : {}),
       ...(capabilityPlugins ? { capabilityPlugins } : {}),
       ...(workflowResultTurn ? { workflowResultTurn } : {}),
+      ...(coordinatorInstructions ? { coordinatorInstructions } : {}),
     };
     // Refused before anything is journaled: a prompt the session's running CLI
     // cannot take must not be accepted and then dropped by a background send.
@@ -1090,6 +1105,7 @@ session.post("/:id/prompt", async (c) => {
           status: "processing",
           requestId,
           turnStartedAt: sessionData.turnStartedAt,
+          ...coordinatorEcho,
         },
         202,
       );
@@ -1126,6 +1142,7 @@ session.post("/:id/prompt", async (c) => {
         status: "processing",
         requestId,
         turnStartedAt: sessionData.turnStartedAt,
+        ...coordinatorEcho,
       },
       202,
     );

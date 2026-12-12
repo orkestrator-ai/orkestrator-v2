@@ -14,7 +14,10 @@ const { server, start, shutdown } = await import("./server.js");
 const { authToken: TOKEN } = await import("./config.js");
 const { newSessionState, setAgentSessionTestHooks } = await import("./agent-session.js");
 const { sessions } = await import("./state.js");
+const { changeEvidence: piChangeEvidence } = await import("./change-evidence.js");
 const { nativeFetch } = await import("./testing/native-fetch.js");
+const { sessionActivityObservation } = await import("./session-activity.js");
+const { applySessionEvent } = await import("./translate.js");
 
 let origin: string;
 
@@ -84,13 +87,25 @@ describe("POST /sessions/activity", () => {
       const response = await batch({ version: 1, sessionIds: ids });
       expect(response.status).toBe(200);
       const body = (await response.json()) as { observations: Record<string, unknown> };
+      // Every answer reports where this process's evidence spool stands, so
+      // the backend reads `/change-evidence` only when it moved (2033).
+      const changeEvidence = piChangeEvidence().spool.position();
       expect(body).toEqual({
         version: 1,
         observations: {
-          [idle.id]: { activity: "idle" },
-          [running.id]: { activity: "working" },
-          [waiting.id]: { activity: "waiting" },
-          "does-not-exist": { activity: "missing" },
+          // A held session also reports its context generation (2032).
+          [idle.id]: { activity: "idle", changeEvidence, contextGeneration: expect.any(String) },
+          [running.id]: {
+            activity: "working",
+            changeEvidence,
+            contextGeneration: expect.any(String),
+          },
+          [waiting.id]: {
+            activity: "waiting",
+            changeEvidence,
+            contextGeneration: expect.any(String),
+          },
+          "does-not-exist": { activity: "missing", changeEvidence },
         },
       });
       for (const id of ids) expect(body.observations[id]).toEqual(await single(id));
@@ -114,5 +129,62 @@ describe("POST /sessions/activity", () => {
         .status,
     ).toBe(400);
     expect((await batch("x".repeat(200_000))).status).toBe(413);
+  });
+});
+
+describe("the context generation (network-bytes 2032)", () => {
+  const generation = (id: string) => sessionActivityObservation(id).contextGeneration;
+
+  test("an unknown session reports none", () => {
+    expect(sessionActivityObservation("nobody")).not.toHaveProperty("contextGeneration");
+  });
+
+  test("reading it neither moves it nor touches the session", () => {
+    const state = seedSession();
+    state.lastAccessed = 1;
+    try {
+      const first = generation(state.id);
+      expect(typeof first).toBe("string");
+      expect(generation(state.id)).toBe(first);
+      expect(state.lastAccessed).toBe(1);
+    } finally {
+      sessions.delete(state.id);
+    }
+  });
+
+  test("a finished compaction moves it; an aborted or failed one does not", () => {
+    const state = seedSession();
+    state.status = "running";
+    try {
+      const before = generation(state.id);
+      applySessionEvent(state, { type: "compaction_end", reason: "manual", aborted: true });
+      applySessionEvent(state, {
+        type: "compaction_end",
+        reason: "threshold",
+        aborted: false,
+        errorMessage: "summary failed",
+      });
+      expect(generation(state.id)).toBe(before);
+      applySessionEvent(state, {
+        type: "compaction_end",
+        reason: "threshold",
+        aborted: false,
+        result: { summary: "kept the plan" },
+      });
+      expect(generation(state.id)).not.toBe(before);
+    } finally {
+      sessions.delete(state.id);
+    }
+  });
+
+  test("another session object never repeats a token", () => {
+    const first = seedSession();
+    const second = seedSession();
+    try {
+      expect(generation(first.id)).not.toBe(generation(second.id));
+    } finally {
+      sessions.delete(first.id);
+      sessions.delete(second.id);
+    }
   });
 });

@@ -5,15 +5,15 @@
  * gets version 1 (envelope, decoded results), any other node today's call by
  * name.
  */
-import {
-  pipelinesClient,
-  type PipelinesApi,
-} from "@orkestrator/protocol/contract/domains/pipelines";
+import type { PipelinesApi } from "@orkestrator/protocol/contract/domains/pipelines";
 import type { BackendClient } from "@/lib/backend/client";
-import { domainApi } from "./domain-api";
+import { lazyDomainApi } from "./lazy-domain-api";
 
 export type { PipelinesApi } from "@orkestrator/protocol/contract/domains/pipelines";
 
+const loadClient = async () =>
+  (await import("@orkestrator/protocol/contract/domains/pipelines")).pipelinesClient;
+
 export function pipelines(client: BackendClient): PipelinesApi {
-  return domainApi(client, pipelinesClient);
+  return lazyDomainApi(client, loadClient);
 }

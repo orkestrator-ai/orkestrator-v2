@@ -80,6 +80,8 @@ export class NodeLinearSync {
   private readonly olderNodes = new Set<string>();
   private readonly delivering = new Map<string, Promise<void>>();
   private readonly withoutRelay = new Set<string>();
+  /** Whether each node's last read held anything to sync (network-bytes 2015). */
+  private readonly remoteInUse = new Map<string, boolean>();
   private readonly stop = new AbortController();
   private pending: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
@@ -91,6 +93,21 @@ export class NodeLinearSync {
     this.stop.abort(new Error("Linear sync stopped"));
     if (this.pending) clearTimeout(this.pending);
     this.pending = null;
+  }
+
+  /**
+   * Whether Linear is in use between this node and that one: either side holds
+   * board links, revocations or a connection, or this node holds a key (it
+   * writes what a leaf owes). A leaf announces no Linear change, so such a
+   * pair keeps the minute pass; a pair where neither uses Linear is read with
+   * the other outbox polls (network-bytes 2015). A node not read yet counts
+   * as in use.
+   */
+  async inUseWith(nodeId: string): Promise<boolean> {
+    if (this.remoteInUse.get(nodeId) !== false) return true;
+    const local = await readLinearSyncState(this.deps.storage).catch(() => null);
+    if (!local || local.links.length > 0 || local.revocations.length > 0) return true;
+    return Boolean((await this.deps.storage.kanban.getLinearAuth().catch(() => null))?.apiKey);
   }
 
   /** Read-model events from a node's stream. */
@@ -272,11 +289,18 @@ export class NodeLinearSync {
         if (!this.olderNodes.has(nodeId)) log.info("sync.older-node");
         this.olderNodes.add(nodeId);
         this.connections.delete(nodeId);
+        this.remoteInUse.set(nodeId, false);
         return;
       }
       throw error;
     }
     this.olderNodes.delete(nodeId);
+    this.remoteInUse.set(
+      nodeId,
+      Boolean(
+        remote?.links?.length || remote?.revocations?.length || remote?.connection?.connected,
+      ),
+    );
 
     const before = await readLinearSyncState(this.deps.storage);
     await applyLinearSyncState(this.deps.storage, {

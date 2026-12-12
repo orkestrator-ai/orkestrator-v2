@@ -1,3 +1,9 @@
+import {
+  MAX_CONTEXT_GENERATION_LENGTH,
+  contextGenerationToken,
+  newContextGeneration,
+  noteContextRewritten,
+} from "./context-generation.js";
 import { describe, expect, test } from "bun:test";
 import { Readable } from "node:stream";
 import {
@@ -6,6 +12,7 @@ import {
   isBatchableSessionId,
   parseSessionActivityBatchRequest,
   parseSessionActivityBatchResponse,
+  parseChangeEvidencePosition,
   parseSessionActivityObservation,
   readBoundedBody,
   SESSION_ACTIVITY_BATCH_LIMITS,
@@ -114,6 +121,64 @@ describe("session activity observation", () => {
     ]) {
       expect(parseSessionActivityObservation(value)).toBeUndefined();
     }
+  });
+});
+
+describe("change-evidence position (2033)", () => {
+  test("an observation keeps a well-formed position", () => {
+    expect(
+      parseSessionActivityObservation({
+        activity: "idle",
+        changeEvidence: { epoch: "e-1", cursor: 7, gap: true, future: 1 },
+      }),
+    ).toEqual({ activity: "idle", changeEvidence: { epoch: "e-1", cursor: 7, gap: true } });
+    expect(
+      parseSessionActivityObservation({
+        activity: "idle",
+        changeEvidence: { epoch: "e-1", cursor: 0, gap: false },
+      }),
+    ).toEqual({ activity: "idle", changeEvidence: { epoch: "e-1", cursor: 0 } });
+  });
+
+  test("a malformed position is dropped without failing the observation", () => {
+    for (const changeEvidence of [
+      null,
+      "e-1:7",
+      { cursor: 7 },
+      { epoch: "", cursor: 7 },
+      { epoch: "e".repeat(257), cursor: 7 },
+      { epoch: "e-1", cursor: -1 },
+      { epoch: "e-1", cursor: 1.5 },
+      { epoch: "e-1", cursor: "7" },
+      { epoch: "e-1", cursor: 7, gap: "yes" },
+    ]) {
+      expect(parseChangeEvidencePosition(changeEvidence)).toBeUndefined();
+      expect(parseSessionActivityObservation({ activity: "working", changeEvidence })).toEqual({
+        activity: "working",
+      });
+    }
+  });
+});
+
+describe("context generation (network-bytes 2032)", () => {
+  test("an observation keeps a token and drops a malformed one", () => {
+    expect(parseSessionActivityObservation({ activity: "idle", contextGeneration: "n.3" })).toEqual(
+      { activity: "idle", contextGeneration: "n.3" },
+    );
+    for (const contextGeneration of ["", 3, null, "x".repeat(129)]) {
+      expect(parseSessionActivityObservation({ activity: "idle", contextGeneration })).toEqual({
+        activity: "idle",
+      });
+    }
+  });
+
+  test("a token changes with every rewrite and never repeats across objects", () => {
+    const first = newContextGeneration();
+    const before = contextGenerationToken(first);
+    noteContextRewritten(first);
+    expect(contextGenerationToken(first)).not.toBe(before);
+    expect(contextGenerationToken(newContextGeneration())).not.toBe(before);
+    expect(before.length).toBeLessThanOrEqual(MAX_CONTEXT_GENERATION_LENGTH);
   });
 });
 

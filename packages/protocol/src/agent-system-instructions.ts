@@ -24,8 +24,6 @@
  * (hooks, MCP servers, settings), which stays behind project resources.
  */
 
-import { STATIC_PRESENTATION_POLICY } from "./rich-content-policy.js";
-
 /**
  * Markdown images render inline in the transcript, but only from storage the
  * host preview may read. Project-home checkouts are excluded even when they are
@@ -78,19 +76,18 @@ export const AGENT_CHART_FENCE_EXAMPLE =
   '{"schemaVersion":1,"kind":"bar","title":"Passing tests","description":"Passing tests per suite.","xAxis":{"kind":"category","label":"Suite"},"yAxis":{"label":"Tests"},"categories":[{"id":"unit","label":"Unit"},{"id":"browser","label":"Browser"}],"series":[{"id":"passed","label":"Passed","points":[{"categoryId":"unit","value":40},{"categoryId":"browser","value":8}]}]}';
 
 /**
- * Which visual to use for what. The artifact half is conditional because some
- * sessions have no artifact tools; a session's own tool list and the tool
- * server's instructions say whether they are present and whether verification
- * is available right now.
+ * Which visual to use for what. Fences need no tools, so their rules are
+ * here. The artifact rules travel with the artifact tools instead
+ * (`create_artifact`'s description holds each kind's rules, network-bytes
+ * 2030): a session without the tools needs none of them, and one with them
+ * reads them in the tool list. This block keeps a one-line pointer.
  */
 export const AGENT_VISUAL_OUTPUT_INSTRUCTION = [
   "Orkestrator displays rich visuals directly in the conversation; choose one when it helps answer the question.",
   `Flows, architecture, sequences and relationships: a \`mermaid\` code fence. Standard bar, line, area, scatter and donut charts: a \`chart\` code fence holding one ChartSpecV1 JSON object with schemaVersion 1, kind, title and description; ${AGENT_CHART_SPEC_SHAPES}. For example: ${AGENT_CHART_FENCE_EXAMPLE}.`,
-  "When this session has the Orkestrator artifact tools, use them for durable visuals: create_artifact, preview_artifact, get_artifact_operation to inspect the diagnostics and capture, then publish_artifact, and respect their repair limits.",
-  `A custom report, timeline or layout combining text and graphics is an html-static artifact: self-contained HTML, CSS and inline SVG, with no scripts or network resources. Its verified document is displayed in the transcript as real, selectable content, so keep it within ${STATIC_PRESENTATION_POLICY.maxDocumentBytes / 1024} KiB and ${STATIC_PRESENTATION_POLICY.maxElements} elements, use fluid widths, let content set the height (no 100vh on the root), and colour it with the --ork-foreground, --ork-muted-foreground, --ork-background, --ork-border, --ork-primary and --ork-chart-1 to --ork-chart-8 CSS variables, which follow the application theme. Always give them a fallback, such as var(--ork-foreground, #18181b), because the preview defines none of them.`,
-  "Behaviour that needs authored JavaScript, such as a calculator or a filterable dashboard, is an html-interactive artifact; it runs when the reader activates it.",
+  "When this session has the Orkestrator artifact tools, use them for a durable visual, a custom report or layout, or one that needs JavaScript; create_artifact describes each kind.",
   "Use ordinary images only for photographs, screenshots and requested image files.",
-  "HTML, SVG and JavaScript code fences are shown as source and a file path alone publishes nothing: a visual is in the conversation only once publish_artifact succeeds. If verification is unavailable, say so and use a supported form such as a Mermaid or chart fence.",
+  "HTML, SVG and JavaScript code fences are shown as source and a file path alone publishes nothing: a visual is in the conversation only once publish_artifact succeeds. If verification is unavailable, say so and use a Mermaid or chart fence.",
 ].join(" ");
 
 /** The block every provider receives, in order. */

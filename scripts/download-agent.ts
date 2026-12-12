@@ -20,11 +20,12 @@
  * fetched a URL and trusted whatever came back.
  */
 import { spawn } from "node:child_process";
-import { createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream } from "node:fs";
 import { chmod, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { createGunzip } from "node:zlib";
 import {
   PINNED_TOOLCHAIN_VERSIONS,
   pinnedToolchainArtifacts,
@@ -307,6 +308,13 @@ export async function downloadAgent(options: DownloadOptions): Promise<string> {
     switch (artifact.archive.format) {
       case "raw":
         await rename(archivePath, stagedDestination);
+        break;
+      case "gz":
+        await pipeline(
+          createReadStream(archivePath),
+          createGunzip(),
+          createWriteStream(stagedDestination),
+        );
         break;
       case "zip":
         await run("unzip", ["-o", "-q", archivePath, artifact.archive.entryPath, "-d", staging]);

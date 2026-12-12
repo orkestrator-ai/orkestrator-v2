@@ -64,6 +64,17 @@ active status and iteration. Carriers preserve the session mode. A parked
 dispatch pauses the goal with its error. Queue retries keep the iteration
 identity; resuming the goal creates a new one after a retired delivery.
 
+### Brief carriers
+
+Every continuation carries the objective, check and fixed rules. The bridge's
+context generation describes rewrites already observed. A provider can
+automatically compact during a new turn, so the generation before dispatch
+cannot guarantee that the earlier objective will survive that turn.
+
+Older brief carriers remain readable in transcripts. Dispatch restores the
+full objective for a queued brief carrier or a sign-in resend tied to the
+current goal and iteration.
+
 ## Limits
 
 - **Iterations:** always on, default 20, at most 100. The first turn counts.

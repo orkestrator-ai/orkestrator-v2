@@ -131,7 +131,10 @@ export const BuildPipelineMessagePatchSchema = modelRecord<BuildPipelineMessageP
  * With `knownDetailFingerprint`, `detailFingerprint` is the record's current
  * detail fingerprint (absent when its detail cannot be split), and
  * `detailOmitted` says the record was sent without its detail because the
- * caller holds it (`@orkestrator/protocol/build-pipeline-detail`).
+ * caller holds it (`@orkestrator/protocol/build-pipeline-detail`). With
+ * `knownControlFingerprint` as well, `controlFingerprint` is the record's
+ * control fingerprint, and `controlOmitted` answers only the live fields
+ * (`@orkestrator/protocol/build-pipeline-live`).
  */
 export const GetBuildPipelineResultSchema = Schema.Union([
   Schema.Null,
@@ -142,6 +145,23 @@ export const GetBuildPipelineResultSchema = Schema.Union([
     messagePatches: mutableArray(BuildPipelineMessagePatchSchema),
     detailFingerprint: optionalString,
     detailOmitted: Schema.optional(Schema.Literal(true)),
+    controlFingerprint: optionalString,
+  }),
+  // The caller holds the control record at `controlFingerprint`: only its
+  // live fields moved (network-bytes 2001).
+  Schema.Struct({
+    unchanged: Schema.Literal(false),
+    controlOmitted: Schema.Literal(true),
+    revision: Schema.Number,
+    live: Schema.Struct({
+      fields: Schema.Record(Schema.String, Schema.Unknown),
+      sessions: mutableArray(
+        Schema.Tuple([Schema.String, Schema.Record(Schema.String, Schema.Unknown)]),
+      ),
+    }),
+    controlFingerprint: Schema.String,
+    detailFingerprint: optionalString,
+    messagePatches: mutableArray(BuildPipelineMessagePatchSchema),
   }),
   BuildPipelineRecordSchema,
 ]);

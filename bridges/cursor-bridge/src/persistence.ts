@@ -37,6 +37,7 @@ import {
 import { newSessionState } from "./session-factory.js";
 import { sessionChanged, stateChanged } from "./state-revision.js";
 import { createLogger } from "@orkestrator/protocol/logger";
+import { readInstructionsDelivery } from "./instructions-delivery.js";
 
 const log = createLogger("bridge.cursor");
 
@@ -584,6 +585,12 @@ function toEssential(state: SessionState): EssentialRecord {
     ...(typeof state.readOnly === "boolean" ? { readOnly: state.readOnly } : {}),
     ...(state.clientSessionKey ? { clientSessionKey: state.clientSessionKey } : {}),
     ...(state.agentId ? { agentId: state.agentId } : {}),
+    // Prompt and compaction admission publish while dispatching, before the
+    // SDK can rewrite context. Keep delivery evidence in memory for the live
+    // prompt, but never restore it after a crash during a potentially compacting turn.
+    ...(state.generalInstructions && !state.dispatching && state.status !== "running"
+      ? { generalInstructions: state.generalInstructions }
+      : {}),
     ...(state.configResumePending ? { configResumePending: true } : {}),
     // A session that was mid-turn when the process died is not running now.
     // Recording it as `running` would have the next start report a turn that
@@ -676,6 +683,8 @@ function restoreSession(entry: unknown, fileBytes: number): SessionState | undef
   state.policyPending = true;
   if (typeof entry.readOnly === "boolean") state.readOnly = entry.readOnly;
   if (nonBlank(entry.agentId)) state.agentId = entry.agentId;
+  const generalInstructions = readInstructionsDelivery(entry.generalInstructions);
+  if (generalInstructions) state.generalInstructions = generalInstructions;
   if (entry.configResumePending === true) state.configResumePending = true;
   state.status = entry.status === "error" ? "error" : "idle";
   if (nonBlank(entry.error)) state.error = entry.error;

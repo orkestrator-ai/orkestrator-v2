@@ -1,7 +1,8 @@
 import React, { lazy, Suspense } from "react";
 import ReactDOM from "react-dom/client";
-import "@/index.css";
-import "./public.css";
+// Only what the landing and Releases pages use; the connect page brings the
+// renderer's stylesheet with it (network-bytes 2025).
+import "./site-base.css";
 import "./landing.css";
 import "./app-screens.css";
 import "./releases.css";

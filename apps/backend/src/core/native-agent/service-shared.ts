@@ -1,3 +1,4 @@
+import type { ChangeEvidencePosition } from "@orkestrator/protocol/session-activity-batch";
 import type { CapabilitySessionPlugin } from "@orkestrator/protocol/capability-resources";
 import type { CheckedContainerBridge } from "../container-bridge-connection-memo.js";
 import type { NativeAgentSuborkBatchView } from "@orkestrator/protocol/suborks";
@@ -227,6 +228,12 @@ export interface DispatchNativeAgentPromptInput extends EnsureNativeAgentSession
   /** Retry must still be targeting this provider session at admission. */
   failureSessionId?: string;
   prompt: string;
+  /**
+   * The fixed coordinator rules for the provider's system channel
+   * (network-bytes 3007). Backend-computed: caller values are dropped at the
+   * trust boundary.
+   */
+  coordinatorInstructions?: string;
   requestId: string;
   /** Base64 images that still need staging into the workspace. */
   images?: TaskSnapshotImage[];
@@ -352,6 +359,8 @@ export interface NativeAgentLiveUpdateInput {
   stateToken?: string;
   /** Part-level message patches the client can apply (step 14); absent: none. */
   patchVersion?: 2;
+  /** Lean parts the client can expand (network-bytes 2006); absent: the whole form. */
+  leanVersion?: 1;
   /** Internal push observer source read. */
   pushObservation?: boolean;
   /**
@@ -364,6 +373,12 @@ export interface NativeAgentLiveUpdateInput {
 
 export interface NativeAgentDiscoveryUpdateInput extends NativeAgentProgressiveInput {
   sections: NativeAgentDiscoverySection[];
+  /**
+   * The client's token per section (network-bytes 2011). When present, the
+   * answer carries `sectionTokens` and a snapshot holds only the sections
+   * whose token differs.
+   */
+  sectionTokens?: Partial<Record<NativeAgentDiscoverySection, string>>;
 }
 
 export type NativeAgentProgressiveProtocolTypes = [
@@ -737,8 +752,17 @@ export interface NativeAgentChangeTrackingHooks {
     requestId: string,
     outcome: "accepted" | "rejected" | "uncertain",
   ): void;
-  /** One bridge connection was just observed; pull its change evidence. */
-  noteProviderObserved(provider: NativeAgentRuntimeProvider, environmentId: string): void;
+  /**
+   * One bridge connection was just observed; pull its change evidence. With
+   * the spool position the activity answers agreed on, the pull is skipped
+   * while the backend already holds that position; without one it always
+   * pulls (older bridges).
+   */
+  noteProviderObserved(
+    provider: NativeAgentRuntimeProvider,
+    environmentId: string,
+    position?: ChangeEvidencePosition,
+  ): void;
   /** A conversation was forked; its child inherits history by reference. */
   noteFork(input: {
     environmentId: string;

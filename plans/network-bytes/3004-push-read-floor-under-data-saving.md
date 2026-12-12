@@ -3,13 +3,13 @@ id: 3004
 title: "Data saving: floor transcript-only reads at one a second"
 phase: 3
 plan: "P-3"
-status: not-started
+status: blocked
 depends_on: []
-blocked_by: ""
-owner: ""
-branch: ""
+blocked_by: "user decision: whether data saving may slow streaming text under push (decision 1; recommendation in Notes)"
+owner: "build pipeline f1bdd9fd"
+branch: "20261212-014008-f16c55af31fc"
 pr: ""
-updated: 2026-12-11
+updated: 2026-12-12
 ---
 
 # 3004 · Data saving: floor transcript-only reads at one a second
@@ -34,7 +34,7 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
 - [ ] With data saving on, coalesce frames that signal transcript content only into one read per second.
 - [ ] Leave frames that signal state, attention, approvals or a turn end reading at once.
 - [ ] Update `push-events.md`, which says data saving "is kept as it is".
@@ -72,4 +72,38 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Notes
 
-None yet.
+2026-12-12, build pipeline f1bdd9fd. **Blocked on the user's decision; no code
+changed, data saving behaves as before.**
+
+**Drift.** `useNativeAgentSession.ts:2927-2936` has moved: the push frame
+handler is `onPushChange` (`apps/web/src/hooks/useNativeAgentSession.ts:3137`),
+and the rule that data saving does not touch a push-healthy view is now in
+`nativeSessionReadDemand` (`apps/web/src/lib/native-session-read-policy.ts:83-90`,
+`dataSaving: null` when `pushHealthy`). `PUSH_KEY_THROTTLE_MS` is still 150 ms
+(`packages/protocol/src/push-events.ts:131`). `push-events.md` no longer
+contains the sentence "is kept as it is"; the work item that updates it
+applies to whatever text describes data saving when this is built. The data
+saving floor is still `DATA_SAVING_ACTIVE_PROJECTION_REFRESH_MS = 1_000`
+(`apps/web/src/lib/data-saving-policy.ts:14`).
+
+**Baseline (measured, the push acceptance fixture as recorded in
+`push-events.md`, streaming phase, one viewer).** Old 500 ms polling:
+380,417 B a minute. Push on a revisions bridge: 915,857 B of reads plus
+79,794 B of event stream, 995,651 B a minute, about 2.6 times polling,
+because a viewer reads once per frame (about 383 reads a minute).
+
+**After 2006, 2008 and 2009 in this batch (computed, not re-run with the
+doc's scenario).** The lean live-update form cut socket bytes per streaming
+read on the same fixture from 2,384 B to 1,312 B (45 %). At the same read
+rate that is about 0.55 × 915,857 ≈ 504 KB of reads plus about 80 KB of
+stream, about 584 KB a minute: still about 1.5 times polling for a metered
+viewer.
+
+**Recommendation (decision 1).** Yes, to the existing 1 s: with data saving
+on, coalesce frames that signal transcript content only into one read a
+second, and keep state, attention, approval and turn-end frames reading at
+once. At one lean read a second (about 60 reads a minute at 1.3 to 2.4 KB)
+a streaming viewer would spend roughly 80 to 145 KB a minute plus the
+stream, under the 380,417 B polling figure. The ticket's "Needs live
+evidence or user approval" says this changes what a user preference does,
+so it waits for the user to confirm before any code is written.

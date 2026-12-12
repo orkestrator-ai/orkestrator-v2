@@ -1030,6 +1030,37 @@ Beelink's totals fit the same split exactly: 33,670 = 481 + 33,189 and
 content-free shape (`running-quiet-discovery` and
 `running-quiet-two-viewers-discovery` in `agent-tab-requests.json`).
 
+**Since network-bytes 2011 (2026-12-12).** Both causes above are addressed.
+A view sends a token per section (`sectionTokens`) beside its view token,
+and the backend answers with every section's token and only the sections
+whose token moved, so a runtime or MCP change no longer resends the command
+catalogue (`mergeNativeAgentDiscoveryAnswer` puts the view back together; an
+answer that leaves out a section the view does not hold under that token is
+dropped and the next read is whole). In a fixture shaped like the run above
+(120 commands, a 27,598 B whole view) a runtime-only change answered 729 B.
+A discovery read that would start while another is in flight for the view
+joins it (`NativeDiscoveryReads`, `native-discovery-reads.ts`), with one
+trailing read only when a cause arrived after the joined read started or a
+joiner asked for a forced read; overlapping mount rounds no longer each
+send their own read. A request without `sectionTokens` (an older client) is
+answered with the whole view, and a whole answer (an older backend) replaces
+the view as before. The live mount burst has not been re-measured.
+
+**Lean live-update parts (network-bytes 2006, 2026-12-12).** A streaming
+viewer reads `get_native_agent_live_update` once per pushed frame, and most of
+each answer repeated what it held. A view holding both views now asks for lean
+parts (see [native-transcripts.md](native-transcripts.md#one-request-per-round)):
+an `unchanged` part drops its token and identity, and a delta drops every field
+equal to its base. On the deterministic fixture above (revisions bridge, one
+viewer, 10 s of streaming, 68 reads each way) socket bytes per streaming read
+fell from 2,384 B to 1,566 B (34 %) with the envelope alone, and to 1,312 B
+(45 %) once streamed prose was carried once (network-bytes 2008), with the
+same latency samples and no extra snapshot (`apps/backend/tests/push-acceptance-lean.test.ts`). An announced
+state change, one field of a 2.8 KB state view (1.24 KB gzip), went from
+3,903 B to 974 B per read as a field-level state delta (network-bytes 2010).
+An all-unchanged answer body is under 200 B (it was 889 B). The live figures above were not
+re-measured.
+
 ### Two profiles, one leaf (2026-12-03)
 
 The [Relayed nodes](#relayed-nodes) controller was qualified on macOS

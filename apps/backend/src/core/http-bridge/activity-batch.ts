@@ -87,6 +87,8 @@ export class HttpBridgeActivityBatchReader {
           : {}),
         ...(entry.contentRevision !== undefined ? { contentRevision: entry.contentRevision } : {}),
         ...(entry.turnFailed ? { turnFailed: entry.turnFailed } : {}),
+        ...(entry.changeEvidence ? { changeEvidence: entry.changeEvidence } : {}),
+        ...(entry.contextGeneration ? { contextGeneration: entry.contextGeneration } : {}),
       });
     }
     return entries;

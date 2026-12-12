@@ -97,6 +97,35 @@ export function loadWebAnnotationAsset(
   return promise;
 }
 
+/**
+ * Fill the asset cache with bytes this window already holds (network-bytes
+ * 1010): the window that staged a capture's image would otherwise read it
+ * straight back through `web_annotation_asset_get`. Keyed by the id the
+ * backend returned for the staged asset, and held under the store's existing
+ * per-environment bound (`WEB_ANNOTATION_CACHE_LIMITS.assets`), which revokes
+ * an evicted object URL. A ready entry is left as it is.
+ */
+export function seedWebAnnotationAsset(
+  environmentId: string,
+  asset: { id: string; mediaType?: string; bytes?: number },
+  base64: string,
+  scope: NodeScope = appCommandScope(),
+): void {
+  if (!asset.id || !base64 || scope.disposed) return;
+  const existing = getWebAnnotationCache(environmentId, scope).assets.get(asset.id);
+  if (existing?.status === "ready") return;
+  scope
+    .store(webAnnotationStore)
+    .getState()
+    .setAsset(environmentId, asset.id, {
+      url: toObjectUrl(base64, asset.mediaType ?? "image/png"),
+      status: "ready",
+      error: null,
+      usedAt: Date.now(),
+      ...(typeof asset.bytes === "number" ? { bytes: asset.bytes } : {}),
+    });
+}
+
 /** Retry an asset that failed for a transport reason. */
 export function retryWebAnnotationAsset(
   environmentId: string,

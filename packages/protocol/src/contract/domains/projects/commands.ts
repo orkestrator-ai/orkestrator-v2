@@ -76,6 +76,13 @@ export const getProjectsCommand = defineCommand({
   read: true,
   args: Schema.Struct({
     summaryIcons: optionalBoolean,
+    /**
+     * With `summaryIcons`: icon hashes the reader already holds. Each row with
+     * an icon then carries its `iconHash`, and the icon's bytes only when the
+     * hash is not listed (network-bytes 2003). Older nodes ignore it and send
+     * every icon.
+     */
+    knownIconHashes: optionalUnknown,
     includeDefaultBranch: optionalBoolean,
     includeCoordinatorPromptTime: optionalBoolean,
     knownManifestGeneration: optionalUnknown,

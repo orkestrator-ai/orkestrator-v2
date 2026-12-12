@@ -220,6 +220,41 @@ describe("AT-04 controller contact", () => {
     });
     expect(nodeHooks.noteControllerContact).toHaveBeenCalledWith("bk_command");
   });
+
+  test("the hello answers whether the named controller is attached (network-bytes 2015)", async () => {
+    const nodeHooks = {
+      ...hooks([]),
+      controllerAttached: mock((id: string) => id === "bk_command"),
+    };
+    const { info } = await startGateway({ backendHello: async () => identity, nodeHooks });
+    const url = new URL(BACKEND_HELLO_PATH, info.url).toString();
+    const hello = async (headers: Record<string, string>) =>
+      parseBackendHello(
+        (
+          await requestUrl(url, { headers: { authorization: `Bearer ${info.token}`, ...headers } })
+        ).json(),
+      );
+    expect((await hello({ [CONTROLLER_HEADER]: "bk_command" })).controllerAttached).toBe(true);
+    expect((await hello({ [CONTROLLER_HEADER]: "bk_other" })).controllerAttached).toBe(false);
+    // An older command node names nobody on its hello: no answer, and it keeps
+    // asking `list_controllers` as before.
+    const unnamed = (
+      await requestUrl(url, { headers: { authorization: `Bearer ${info.token}` } })
+    ).json() as Record<string, unknown>;
+    expect("controllerAttached" in unnamed).toBe(false);
+    // An older parser rebuilds the hello field by field, so it never sees it;
+    // a gateway without the hook (an older leaf) never answers.
+    const { info: older } = await startGateway({
+      backendHello: async () => identity,
+      nodeHooks: hooks([]),
+    });
+    const olderHello = (
+      await requestUrl(new URL(BACKEND_HELLO_PATH, older.url).toString(), {
+        headers: { authorization: `Bearer ${older.token}`, [CONTROLLER_HEADER]: "bk_command" },
+      })
+    ).json() as Record<string, unknown>;
+    expect("controllerAttached" in olderHello).toBe(false);
+  });
 });
 
 test("public relay identity comes from the authenticated node transport, never request JSON or a workspace grant", async () => {

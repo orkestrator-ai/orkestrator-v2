@@ -19,8 +19,27 @@ import type { EnvironmentProcessUsageSnapshot, SystemUsageSnapshot } from "@/lib
 
 import { portalStore } from "@/lib/portal/portal-store";
 import type { BackendId } from "@orkestrator/protocol/federation";
+import { resetNodeSystemUsageForTests } from "@/lib/federation/node-system-usage";
 
 const nativeInvokeMock = nativeInvoke as ReturnType<typeof mock>;
+
+/**
+ * `get_nodes_system_usage` as a command node answers it: each machine's own
+ * routed `get_system_usage`, settled on its own (network-bytes 2016).
+ */
+async function batchedUsage(args: Record<string, unknown>) {
+  return {
+    nodes: await Promise.all(
+      (args.nodeIds as BackendId[]).map(async (nodeId) => {
+        try {
+          return { nodeId, usage: await portalStore.invokeOnNode(nodeId, "get_system_usage") };
+        } catch (error) {
+          return { nodeId, error: error instanceof Error ? error.message : String(error) };
+        }
+      }),
+    ),
+  };
+}
 
 let reads: FakeReadEnvironment;
 let usageCalls: number[];
@@ -66,7 +85,8 @@ beforeEach(() => {
   let cpu = 0;
   nextUsage = async () => sample((cpu += 1));
   nativeInvokeMock.mockReset();
-  nativeInvokeMock.mockImplementation(async (command: string) => {
+  nativeInvokeMock.mockImplementation(async (command: string, args: Record<string, unknown>) => {
+    if (command === "get_nodes_system_usage") return batchedUsage(args);
     if (command === "get_system_usage") {
       usageCalls.push(reads.clock.now());
       return nextUsage();
@@ -81,6 +101,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetNodeSystemUsageForTests();
   resetReadCoordinatorForTests();
   mock.restore();
 });

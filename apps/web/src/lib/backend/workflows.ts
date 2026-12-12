@@ -30,6 +30,7 @@ import type {
   PersistedWorkflowRecord,
   PersistedNativeAgentSession,
   PersistedComposeDraft,
+  SavedComposeDraft,
   PersistedFileDraft,
   PersistedPromptQueue,
 } from "@/types";
@@ -50,7 +51,6 @@ import type {
   NativeAgentTranscriptUpdate,
   NativeAgentSessionStateUpdate,
   NativeAgentDiscoveryUpdate,
-  NativeAgentLiveUpdate,
   NativeAgentDiscoverySection,
   NativeAgentCommandIntent,
   NativeAgentCommandRefreshOutcome,
@@ -62,10 +62,13 @@ import {
   isNativeAgentTranscriptUpdate,
   isNativeAgentSessionStateUpdate,
   isNativeAgentDiscoveryUpdate,
-  isNativeAgentLiveUpdate,
   NATIVE_AGENT_SYNC_MAX_PAGE_BYTES,
   NATIVE_AGENT_SYNC_MAX_SNAPSHOT_BYTES,
 } from "@orkestrator/protocol/native-agent";
+import type {
+  NATIVE_AGENT_LEAN_UPDATE_VERSION,
+  NativeAgentLeanLiveUpdate,
+} from "@orkestrator/protocol/native-agent-lean-update";
 /** PR detection result containing URL, state, and merge conflict status */
 
 import { parseTerminalSessionCreateResult, type TerminalSessionCreateResult } from "./shared";
@@ -132,7 +135,11 @@ export type NativeAgentSuborkTranscript =
 
 // --- Build pipelines and Multi Review: `build-pipelines.ts`, `multi-reviews.ts` ---
 
-export type { BuildPipelineListRow, ConditionalBuildPipeline } from "./build-pipelines";
+export type {
+  BuildPipelineListRow,
+  BuildPipelineLiveAnswer,
+  ConditionalBuildPipeline,
+} from "./build-pipelines";
 
 // --- Prompt Queues ---
 
@@ -240,6 +247,8 @@ export function createWorkflowsApi(client: BackendClient) {
     messageLimit?: number;
     /** Request the provider's detailed billing/quota snapshot. */
     refreshUsage?: boolean;
+    /** Status only: answer with no transcript messages (network-bytes 1012). */
+    omitMessages?: boolean;
   }): Promise<NativeAgentSessionProjection<TMessage> | null> {
     return asWebModel(native().get_native_agent_projection(input));
   }
@@ -355,7 +364,12 @@ export function createWorkflowsApi(client: BackendClient) {
     stateToken?: string;
     /** Ask for part-level patches; only when the backend advertised them. */
     patchVersion?: 2;
-  }): Promise<NativeAgentLiveUpdate<TMessage>> {
+    /**
+     * Ask for lean parts (network-bytes 2006); only when the caller holds the
+     * views for both tokens. An older backend ignores it and answers whole.
+     */
+    leanVersion?: typeof NATIVE_AGENT_LEAN_UPDATE_VERSION;
+  }): Promise<NativeAgentLeanLiveUpdate<TMessage>> {
     const response = await native().get_native_agent_live_update(input);
     if (
       new TextEncoder().encode(JSON.stringify(response)).byteLength >
@@ -363,10 +377,12 @@ export function createWorkflowsApi(client: BackendClient) {
     ) {
       throw new Error("Native agent live update response exceeded 20 MiB");
     }
-    if (!isNativeAgentLiveUpdate(response)) {
+    const { isNativeAgentLeanLiveUpdate } =
+      await import("@orkestrator/protocol/native-agent-lean-update");
+    if (!isNativeAgentLeanLiveUpdate(response)) {
       throw new Error("Invalid native agent live update response");
     }
-    return response as NativeAgentLiveUpdate<TMessage>;
+    return response as NativeAgentLeanLiveUpdate<TMessage>;
   }
 
   async function getNativeAgentDiscoveryUpdate(input: {
@@ -377,6 +393,8 @@ export function createWorkflowsApi(client: BackendClient) {
     sections: NativeAgentDiscoverySection[];
     knownToken?: string;
     forceSnapshot?: boolean;
+    /** A token per section (network-bytes 2011); an older backend ignores it. */
+    sectionTokens?: Partial<Record<NativeAgentDiscoverySection, string>>;
   }): Promise<NativeAgentDiscoveryUpdate> {
     const response = await native().get_native_agent_discovery_update(input);
     if (!isNativeAgentDiscoveryUpdate(response)) {
@@ -904,14 +922,18 @@ export function createWorkflowsApi(client: BackendClient) {
     ownerId: string,
     value: T,
     expectedRevision?: number,
-  ): Promise<PersistedComposeDraft<T>> {
-    return asWebModel<PersistedComposeDraft<T>>(
+  ): Promise<SavedComposeDraft> {
+    return asWebModel<SavedComposeDraft>(
       native().save_compose_draft({
         draftKey,
         ownerType,
         ownerId,
         value,
         ...(expectedRevision === undefined ? {} : { expectedRevision }),
+        // Revision and time only: nothing reads the echoed value, and it is
+        // the whole draft (network-bytes 1001). An older backend ignores this
+        // and answers the whole record, which is still a valid answer.
+        answer: "revision",
       }),
     );
   }
@@ -1168,6 +1190,7 @@ export {
   getBuildPipelineSessionProjection,
   getBuildPipelineConditional,
   getBuildPipelineControl,
+  getBuildPipelineLive,
   listBuildPipelines,
   listBuildPipelinesConditional,
   deleteBuildPipeline,

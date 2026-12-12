@@ -3,9 +3,29 @@ import {
   answerSessionActivityBatch,
   SESSION_ACTIVITY_BATCH_PATH,
 } from "@orkestrator/protocol/session-activity-batch";
+import {
+  changeEvidencePositionField,
+  type ChangeEvidenceSpool,
+} from "@orkestrator/protocol/node/change-tracking/evidence-spool";
 
 export interface SessionActivityRuntime {
   getActivitySnapshot(sessionId: string): unknown;
+}
+
+/**
+ * The one answer both `GET /session/:id/activity` and `POST /sessions/activity`
+ * give for a session: the runtime's no-touch snapshot plus where this
+ * process's change-evidence spool stands, so the backend reads
+ * `/change-evidence` only when it moved.
+ */
+export function sessionActivityAnswer(
+  runtime: SessionActivityRuntime,
+  sessionId: string,
+  spool?: () => ChangeEvidenceSpool,
+): unknown {
+  const snapshot = runtime.getActivitySnapshot(sessionId);
+  if (!spool || typeof snapshot !== "object" || snapshot === null) return snapshot;
+  return { ...snapshot, ...changeEvidencePositionField(spool) };
 }
 
 /**
@@ -24,12 +44,13 @@ export interface SessionActivityRuntime {
 export function registerSessionActivityBatchRoute(
   app: Hono,
   runtime: SessionActivityRuntime,
+  spool?: () => ChangeEvidenceSpool,
 ): void {
   app.post(SESSION_ACTIVITY_BATCH_PATH, async (c) => {
     const answer = await answerSessionActivityBatch(
       c.req.raw.body,
       // Resolved per call so a replaced runtime method is honoured.
-      (sessionId) => runtime.getActivitySnapshot(sessionId),
+      (sessionId) => sessionActivityAnswer(runtime, sessionId, spool),
       { contentLength: c.req.header("content-length") },
     );
     return c.json(answer.body, answer.status as 200);

@@ -33,7 +33,9 @@ The failures occurred before the fixtures showed they were ready.
 The isolated results establish intermittency. A common root cause
 remains unconfirmed.
 
-## Recurrence (2026-12-12)
+## Recurrences on 2026-12-12
+
+### Codex bridge review
 
 On base `ba5c2c8e33d0ecc2ef2c37db644f0805bd488469`, `mise run test` ran
 the root Node group with one Bun worker alongside the workspace group.
@@ -47,3 +49,20 @@ With the same local server access as the aggregate run,
 passed all 20 tests in 2.43 s. The parent polls 300 times at 10 ms intervals
 for the child to enter its first sleep. Under load the child may still be
 starting when the parent attempts the unconditional read.
+
+### Federation network-bytes review
+
+The federation network-bytes Address Findings rerun of
+`mise run test:logged -- --name review-default-tests -- mise run test`
+ran above reviewed commit `6fc9f491c86df42ffb92fb9ffe825e2d2bde3904`
+on merge base `ba5c2c8e33d0ecc2ef2c37db644f0805bd488469`.
+The root Node group used one Bun worker alongside the other validation
+groups and reported 2,738 passes, one failure and one skip across 220 files.
+
+`tests/unit/tmux-mail-benchmark.test.ts:167`, “SIGTERM unwinds configured
+fixtures and awaits cleanup before exit”, failed after 3,236 ms with
+`ENOENT` opening the fixture's `events` file. The owning file passed on
+its own with `mise run test:files -- tests/unit/tmux-mail-benchmark.test.ts`
+(20 passed, one Bun worker, 8.94 s). The failure again occurred before
+the fixture recorded its ready event. The recurrence check against
+`origin/main` reported the case open.

@@ -838,7 +838,7 @@ export class NativeAgentPromptQueueDispatcher {
       return;
     }
     try {
-      await this.host.dispatchPrompt({
+      const input: DispatchNativeAgentPromptInput = {
         environmentId: queue.environmentId,
         agent,
         logicalSessionKey,
@@ -863,7 +863,8 @@ export class NativeAgentPromptQueueDispatcher {
         ...(parseNativeAgentCommandIntent(message.command)
           ? { command: parseNativeAgentCommandIntent(message.command) }
           : {}),
-      });
+      };
+      await this.host.dispatchPrompt(input);
       await this.storage.acknowledgePromptQueueDispatch(queueKey, reservation.requestId);
       this.clearQueueBackoff(queueKey);
     } catch (error) {

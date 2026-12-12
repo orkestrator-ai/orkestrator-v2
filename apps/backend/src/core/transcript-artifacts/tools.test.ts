@@ -270,12 +270,40 @@ describe("artifact tools over the real MCP server", () => {
 });
 
 describe("visual guidance and authoring availability", () => {
-  test("the concise guidance names chart fences and the static document display", () => {
+  // network-bytes 2030: the rules for each kind are sent once, in
+  // create_artifact's description. The server instructions only point at it.
+  // Measured 2026-12-12: 1,193 bytes before, 273 after.
+  test("the server instructions are a pointer to create_artifact, not a second copy", () => {
     for (const text of [ARTIFACT_TOOL_INSTRUCTIONS, ARTIFACT_ONLY_SERVER_INSTRUCTIONS]) {
-      expect(text).toContain("```chart fences");
-      expect(text).toContain("displayed in the transcript");
-      expect(text).toContain(`${STATIC_PRESENTATION_POLICY.maxDocumentBytes / 1024} KiB`);
+      expect(text).toContain("create_artifact describes each kind");
+      for (const kind of ["html-static", "html-interactive", "workflow-snapshot", "--ork-"])
+        expect(text).not.toContain(kind);
     }
+    expect(new TextEncoder().encode(ARTIFACT_TOOL_INSTRUCTIONS).byteLength).toBeLessThanOrEqual(
+      280,
+    );
+  });
+
+  test("create_artifact's description carries every kind and the display rules", async () => {
+    const connection = server.connection(ENV, PROJECT, "host", "tab-1");
+    const listed = await rpc(connection.url, connection.token, "tools/list");
+    const create = listed.result.tools.find(
+      (tool: { name: string }) => tool.name === "create_artifact",
+    );
+    const published = JSON.stringify(create);
+    for (const term of [
+      "```chart fences",
+      "html-static",
+      "html-interactive",
+      "mermaid",
+      "workflow-snapshot",
+      "--ork-foreground",
+      "the preview defines none",
+      `${STATIC_PRESENTATION_POLICY.maxDocumentBytes / 1024} KiB`,
+      `${STATIC_PRESENTATION_POLICY.maxElements} elements`,
+      "publish_artifact",
+    ])
+      expect(published).toContain(term);
   });
 
   test("an available host adds nothing, and a host that does not report adds nothing", () => {

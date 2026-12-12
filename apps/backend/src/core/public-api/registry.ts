@@ -92,6 +92,7 @@ export function publicFeatures(): PublicCapabilities["features"] {
     enqueue: true,
     nodeRouting: true,
     transcriptKnownToken: true,
+    transcriptAfterCursor: true,
   };
 }
 

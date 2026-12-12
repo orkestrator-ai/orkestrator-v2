@@ -621,6 +621,24 @@ export class NativeAgentProgressiveDiscovery {
       .update(JSON.stringify(value))
       .digest("base64url")
       .slice(0, 43);
+    /*
+     * A token per section (network-bytes 2011), each over the identity and
+     * that section alone, so a runtime or MCP change does not resend the
+     * command catalogue. Only a request that sent section tokens gets them,
+     * and its snapshot leaves out every section whose token it already holds.
+     */
+    const known = input.sectionTokens;
+    const sectionTokens = known
+      ? Object.fromEntries(
+          Object.entries(sections).map(([section, state]) => [
+            section,
+            createHash("sha256")
+              .update(JSON.stringify({ identity, section, state }))
+              .digest("base64url")
+              .slice(0, 43),
+          ]),
+        )
+      : undefined;
     // Served from the section cache: the provider reads are the jobs above,
     // each recorded when it settles. This read's own cost is assembling and
     // hashing the view.
@@ -629,7 +647,13 @@ export class NativeAgentProgressiveDiscovery {
       this.context.reads.recordProgressiveMetric("discovery", startedAt, "memory", "unchanged", {
         normalizeMs,
       });
-      return { viewVersion: 1, status: "unchanged", token, identity };
+      return {
+        viewVersion: 1,
+        status: "unchanged",
+        token,
+        identity,
+        ...(sectionTokens ? { sectionTokens } : {}),
+      };
     }
     this.context.reads.recordProgressiveMetric("discovery", startedAt, "memory", "snapshot", {
       normalizeMs,
@@ -638,7 +662,19 @@ export class NativeAgentProgressiveDiscovery {
       viewVersion: 1,
       status: "snapshot",
       token,
-      value,
+      value:
+        sectionTokens && known && !input.forceSnapshot
+          ? {
+              identity,
+              sections: Object.fromEntries(
+                Object.entries(sections).filter(
+                  ([section]) =>
+                    known[section as NativeAgentDiscoverySection] !== sectionTokens[section],
+                ),
+              ),
+            }
+          : value,
+      ...(sectionTokens ? { sectionTokens } : {}),
       resetReason: input.forceSnapshot ? "forced" : input.knownToken ? "unknown-token" : "initial",
     };
   }

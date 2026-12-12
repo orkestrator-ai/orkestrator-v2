@@ -63,7 +63,12 @@ export function restoreSteeredQueueItem(
  */
 export type NativeAgentDispatchOutcome =
   | void
-  | { dispatched: true; deliveredAgentHandoffId?: string; mode?: "plan" | "build" }
+  | {
+      dispatched: true;
+      deliveredAgentHandoffId?: string;
+      goalCarrier?: { goalId: string };
+      mode?: "plan" | "build";
+    }
   | {
       dispatched: false;
       mailRefused?: true;
@@ -247,8 +252,18 @@ export class NativeAgentDeliveries {
         return { session: updated, dispatched: false };
       }
       const deliveredHandoffId = outcome?.dispatched ? outcome.deliveredAgentHandoffId : undefined;
+      const carrier = outcome?.dispatched ? outcome.goalCarrier : undefined;
+      const goal = carrier ? sessionGoal(session) : undefined;
       const updated: PersistedNativeAgentSession = {
         ...session,
+        ...(carrier && goal?.goalId === carrier.goalId
+          ? {
+              goal: {
+                ...goal,
+                carrierContext: undefined,
+              },
+            }
+          : {}),
         // Any successfully accepted prompt supersedes a prior recovery notice,
         // and a prompt held for re-sending after a sign-in: the conversation
         // has moved on, so sending it later would answer a stale question.
@@ -588,7 +603,7 @@ export class NativeAgentDeliveries {
           pendingSteer: pending,
           updatedAt: nowIso(),
         });
-        this.context.changes.announce("prompt-queue", session.environmentId);
+        this.context.changes.announceRecord("prompt-queue", session.environmentId, queueKey);
         return pending;
       });
     });

@@ -180,25 +180,17 @@ export function normalizeCodexModelCatalogEntries(value: unknown): CodexModelCat
       continue;
     }
 
-    const reasoningEfforts = Array.isArray(candidate.reasoningEfforts)
-      ? candidate.reasoningEfforts.filter((effort): effort is CodexReasoningEffort =>
-          isOneOf(effort, CODEX_REASONING_EFFORTS),
-        )
-      : undefined;
-    if (
-      candidate.reasoningEfforts != null &&
-      (!Array.isArray(candidate.reasoningEfforts) ||
-        reasoningEfforts!.length !== candidate.reasoningEfforts.length)
-    ) {
+    const efforts = candidate.reasoningEfforts;
+    if (efforts != null && (!Array.isArray(efforts) || !efforts.every(isNonBlankString))) {
       continue;
     }
-    const defaultReasoningEffort =
-      candidate.defaultReasoningEffort == null
-        ? undefined
-        : isOneOf(candidate.defaultReasoningEffort, CODEX_REASONING_EFFORTS)
-          ? candidate.defaultReasoningEffort
-          : null;
-    if (defaultReasoningEffort === null) continue;
+    // A newer provider can advertise well-formed effort IDs this client does not support yet.
+    const reasoningEfforts = efforts
+      ?.map((effort) => effort.trim())
+      .filter((effort) => isOneOf(effort, CODEX_REASONING_EFFORTS));
+    const defaultEffort = candidate.defaultReasoningEffort;
+    if (defaultEffort != null && !isNonBlankString(defaultEffort)) continue;
+    const defaultReasoningEffort = defaultEffort?.trim();
 
     let reasoningOptions: CodexModelCatalogEntry["reasoningOptions"];
     if (candidate.reasoningOptions != null) {
@@ -208,15 +200,17 @@ export function normalizeCodexModelCatalogEntries(value: unknown): CodexModelCat
       for (const option of candidate.reasoningOptions) {
         if (
           !isRecord(option) ||
-          !isOneOf(option.effort, CODEX_REASONING_EFFORTS) ||
+          !isNonBlankString(option.effort) ||
           !isNonBlankString(option.label) ||
           (option.description != null && typeof option.description !== "string")
         ) {
           invalid = true;
           break;
         }
+        const effort = option.effort.trim();
+        if (!isOneOf(effort, CODEX_REASONING_EFFORTS)) continue;
         reasoningOptions.push({
-          effort: option.effort,
+          effort,
           label: option.label.trim(),
           ...(isNonBlankString(option.description)
             ? { description: option.description.trim() }
@@ -233,9 +227,11 @@ export function normalizeCodexModelCatalogEntries(value: unknown): CodexModelCat
       ...(isNonBlankString(candidate.description)
         ? { description: candidate.description.trim() }
         : {}),
-      ...(reasoningEfforts ? { reasoningEfforts: [...reasoningEfforts] } : {}),
+      ...(reasoningEfforts ? { reasoningEfforts } : {}),
       ...(reasoningOptions ? { reasoningOptions } : {}),
-      ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
+      ...(isOneOf(defaultReasoningEffort, CODEX_REASONING_EFFORTS)
+        ? { defaultReasoningEffort }
+        : {}),
     });
   }
   return normalized;

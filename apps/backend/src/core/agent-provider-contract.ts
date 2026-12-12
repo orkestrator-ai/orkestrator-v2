@@ -42,6 +42,7 @@ import type {
   NativeAgentTurnActivity,
   NativeAgentTurnPhase,
 } from "@orkestrator/protocol/native-agent";
+import type { ChangeEvidencePosition } from "@orkestrator/protocol/session-activity-batch";
 import type { JsonSchema, StructuredOutputResult } from "@orkestrator/protocol/structured-output";
 import type { NativeAgentBridgeCommandInvocation } from "@orkestrator/protocol/agent-command-catalogue";
 import type { NativeAgentCommandRefreshOutcome } from "@orkestrator/protocol/native-agent";
@@ -67,6 +68,17 @@ export interface ProviderActivityObservation {
    * lets the backend announce a change to an idle session's view.
    */
   contentRevision?: string;
+  /**
+   * Where the bridge's change-evidence spool stands
+   * (`SessionActivityObservation.changeEvidence`). Absent from older bridges,
+   * whose evidence is then read after every sweep as before.
+   */
+  changeEvidence?: ChangeEvidencePosition;
+  /**
+   * Changes whenever the bridge saw the model's context rewritten
+   * (`SessionActivityObservation.contextGeneration`). Absent: unknown.
+   */
+  contextGeneration?: string;
 }
 
 /**
@@ -533,6 +545,13 @@ export interface ProviderSendOptions {
   /** Per-turn mutation boundary; independent of plan/build response semantics. */
   readOnly?: boolean;
   /**
+   * The fixed coordinator rules, for a provider that can hold them in its
+   * system channel (network-bytes 3007). Sent on every coordinator turn; a
+   * provider that holds them says so through
+   * {@link NativeAgentRuntimeProvider.holdsCoordinatorInstructions}.
+   */
+  coordinatorInstructions?: string;
+  /**
    * OpenCode reviewer exception: allow a constrained set of read-only shell
    * commands under this backend policy while readOnly disables mutation tools.
    * Resupplied on dispatch, but applied only to a durably marked reviewer.
@@ -887,6 +906,14 @@ export interface AgentSessionProvider {
     options?: ProviderCreateSessionOptions,
   ): Promise<string>;
   send(sessionId: string, prompt: string, options: ProviderSendOptions): Promise<void>;
+  /**
+   * Whether the provider session's last accepted prompt put exactly these
+   * coordinator rules in its system channel (network-bytes 3007), and its
+   * context has not been rewritten (compacted, rewound, reset) since. Only
+   * then may a coordinator turn leave them out of its message. Absent, false
+   * or a rejection: keep them in the message.
+   */
+  holdsCoordinatorInstructions?(sessionId: string, instructions: string): Promise<boolean>;
   /**
    * Do the provider's cold-start work *before* the at-most-once dispatch window
    * opens.
@@ -1314,6 +1341,13 @@ export interface BridgeConnection {
   accountId?: string;
   baseUrl: string;
   authToken: string;
+  /**
+   * Where the bridge process runs. `host` is a bridge this backend spawned on
+   * the same machine, so its answers never leave loopback and are not worth a
+   * gzip and a gunzip. Absent is treated like `container`: the hop may cross a
+   * user-space proxy (Docker Desktop) where fewer bytes can still pay.
+   */
+  placement?: "host" | "container";
   directory?: string;
   model?: string;
   effort?: string;

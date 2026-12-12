@@ -335,6 +335,12 @@ none of its own and the read reaches the start of the conversation:
   the login, so it cannot be replaced with an empty one.
 - Pipeline and review sessions, and any session no generator could title,
   keep the first-message fallback.
+- Naming a new environment from its prompt
+  (`generateEnvironmentNameWithCodexExec` in `commands/agent-support.ts`) runs
+  the same one-shot Codex command (`buildCodexOneShotCommandArgs`), with its
+  own tool-free catalog entry and a `{ slug }` output schema, so it sends a
+  title-sized request rather than a full agent run's (network-bytes 1008). A
+  failed naming run leaves the placeholder name; it never blocks creation.
 
 The chosen title is stored on the session record (`backendTitle`, scoped to the
 provider session) and pushed through `setSessionTitle`: Codex
@@ -490,6 +496,9 @@ it on any provider: its rules ask the agent to write a file, publish a visual
 or start containers, which a coordinator delegates. Cursor and Grok run every
 read-only session under the coordinator policy, so a read-only review there
 gets none either.
+A Claude coordinator's system prompt carries the coordinator rules instead,
+which the backend sends beside each prompt; the other platforms keep them in
+the turn's message ([The context block](coordinator.md#the-context-block)).
 
 | Provider | Channel | Where |
 | --- | --- | --- |
@@ -498,7 +507,7 @@ gets none either.
 | OpenCode | A durable instruction entry on the session (`PUT /api/experimental/session/:id/instructions/entries/orkestrator`), written at create and resume; OpenCode 2's prompt has no `system` field | `opencode2/instructions.ts` |
 | Pi | `appendSystemPromptOverride`, after any `APPEND_SYSTEM.md`, followed by the connected MCP servers' own instructions (Pi's SDK has no MCP client, so the bridge's client collects them) | `piAppendedInstructions` |
 | Grok | `_meta.rules` on `session/new`, appended to Grok's system prompt and kept with the session, so a `session/load` in a new process retains the original rules (both verified live on 1.0.70). Start a fresh Grok session after upgrading to pick up changed rules, including the shared Docker policy. The `--rules` flag is ignored under `agent stdio` (also verified live). Another ACP agent gets them as standard `systemPrompt` (`append`) on `session/new` and `session/load` when its `initialize` advertises `sessionCapabilities.systemPrompt` (ACP SDK 2.5.0+); Grok 1.0.88 does not | `sessionInstructions`, `sessionInstructionsCarrier` |
-| Cursor | A system-instructions frame after the user's text on every prompt: the SDK's `systemPrompt` replaces Cursor's whole prompt and is enabled per account. History reload strips the frame | `cursorPromptText` |
+| Cursor | A system-instructions frame after the user's text, once per SDK agent: the SDK's `systemPrompt` replaces Cursor's whole prompt and is enabled per account. The settled session persists which agent holds them and a digest of the text (`instructions-delivery.ts`). Prompt and compact preflight omit the marker from disk so a restart during the run resends the frame; a new agent (a resume that fell back to creating one), changed text, the bridge's own compaction or a top-level `summary` update from Cursor's automatic one sends them again. History reload strips the frame | `cursorPromptText`, `generalInstructionsFor` |
 
 ### The repository's AGENTS.md
 
@@ -567,9 +576,10 @@ policy:
 | --- | --- | --- | --- | --- |
 | Claude | Bridge `/activity` (batched) | Bridge observation stream (`/event/subscribe?observe=1`) | Only while `turn.quietObservation` | Background tasks; announced from `contentRevision` |
 | Codex | Bridge `/activity` (batched) | Bridge observation stream (`/event/subscribe?observe=1`) | Only while `turn.quietObservation` | Async questions, late command changes; announced from `contentRevision` |
-| Cursor | Bridge `/activity` (batched) | None: every sweep | Yes | No |
-| Pi | Bridge `/activity` (batched) | None: every sweep | Yes | No |
-| Grok | Bridge `/activity` (batched) | None: every sweep | Yes | No |
+| Cursor | Bridge `/activity` (batched) | Bridge observation stream (`/event/subscribe?observe=1`), since 2034 | Yes | No |
+| Pi | Bridge `/activity` (batched) | Bridge observation stream (`/event/subscribe?observe=1`), since 2034 | Yes | No |
+| Grok | Bridge `/activity` (batched) | Bridge observation stream (`/event/subscribe?observe=1`), since 2034 | Yes | No |
+| Antigravity | Bridge `/activity` (batched; the ACP bridge) | Bridge observation stream (`/event/subscribe?observe=1`), since 2034 | Yes | No |
 | OpenCode | Event-fed batch in the backend | None yet: every sweep (`observationStreamLive` is false) | Yes | No |
 
 A wakeup only makes a stably idle group due; the sweep's no-touch read stays

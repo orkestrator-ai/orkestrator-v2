@@ -10,8 +10,14 @@ import {
   peekSession,
   type SessionActivity,
 } from "../services/session-manager.js";
+import { changeEvidencePositionField } from "@orkestrator/protocol/node/change-tracking/evidence-spool";
+import { claudeChangeEvidence } from "../services/change-evidence.js";
 import { eventEmitter } from "../services/event-emitter.js";
 import { readTranscriptVersion } from "../services/transcript-revision.js";
+import {
+  contextGenerationToken,
+  newContextGeneration,
+} from "@orkestrator/protocol/context-generation";
 
 /**
  * The one activity read both `GET /session/:id/activity` and
@@ -33,6 +39,8 @@ export async function readSessionActivityObservation(sessionId: string): Promise
   completionPending?: boolean;
   contentRevision?: string;
   turnFailed?: true;
+  changeEvidence?: { epoch: string; cursor: number; gap?: true };
+  contextGeneration?: string;
 }> {
   const activity = await getSessionActivity(sessionId);
   const resident = peekSession(sessionId);
@@ -49,6 +57,18 @@ export async function readSessionActivityObservation(sessionId: string): Promise
     // settles to idle, so it never sets this.
     ...(resident?.status === "error" ? { turnFailed: true as const } : {}),
     ...(activity === "missing" ? {} : contentRevisionField(resident)),
+    // One spool per process: the backend pulls `/change-evidence` only when
+    // this moved.
+    ...changeEvidencePositionField(() => claudeChangeEvidence().spool),
+    // Only for a resident session: a token for one this process has not
+    // loaded would claim it saw a context it never held.
+    ...(resident && activity !== "missing"
+      ? {
+          contextGeneration: contextGenerationToken(
+            (resident.contextGeneration ??= newContextGeneration()),
+          ),
+        }
+      : {}),
   };
 }
 

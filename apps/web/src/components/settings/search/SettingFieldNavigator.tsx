@@ -7,7 +7,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { GlobalSettingsSection } from "@/lib/settings-navigation";
 import { createLogger } from "@/lib/logger";
-import { waitForSettingField, revealSettingField } from "./field-navigation";
+import {
+  waitForSettingField,
+  revealSettingField,
+  waitForSettingsHeading,
+} from "./field-navigation";
 import type { PendingOpen } from "./SettingsSearch";
 
 const log = createLogger("web.settings");
@@ -21,8 +25,7 @@ function contentRoot(): HTMLElement | null {
   return document.querySelector<HTMLElement>('[data-slot="settings-content-scrollport"]');
 }
 
-function focusPageHeading(root: HTMLElement | null): void {
-  const heading = root?.querySelector<HTMLElement>("h2");
+function focusPageHeading(heading: HTMLElement | null | undefined): void {
   if (!heading) return;
   if (!heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1");
   heading.scrollIntoView?.({ block: "start" });
@@ -52,12 +55,13 @@ export function SettingFieldNavigator({
     const { descriptor, original } = pending;
     if (descriptor.id.startsWith("section:")) {
       // A request for the section itself (fixing an unsaved change there).
-      const timer = setTimeout(() => {
-        focusPageHeading(contentRoot());
-        setAnnouncement(`Opened ${descriptor.label}.`);
+      return waitForSettingsHeading(contentRoot, (heading) => {
+        focusPageHeading(heading);
+        setAnnouncement(
+          heading ? `Opened ${descriptor.label}.` : `Could not open ${descriptor.label}.`,
+        );
         onSettledRef.current();
-      }, 0);
-      return () => clearTimeout(timer);
+      });
     }
     return waitForSettingField(contentRoot, descriptor, (field) => {
       const redirected = original
@@ -69,7 +73,7 @@ export function SettingFieldNavigator({
         setAnnouncement(`${redirected}Showing ${descriptor.label}.`);
       } else {
         log.info("search.field-missing", { section: descriptor.section });
-        focusPageHeading(contentRoot());
+        focusPageHeading(contentRoot()?.querySelector<HTMLElement>("h2"));
         setAnnouncement(
           `${redirected}${descriptor.label} is not shown on this page right now${
             descriptor.availability ? `: ${descriptor.availability.reason}` : "."

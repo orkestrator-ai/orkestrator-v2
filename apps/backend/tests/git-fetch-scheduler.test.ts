@@ -5,7 +5,9 @@ import { RecurringWorkMetrics } from "../src/core/recurring/work-metrics";
 import { CommandFailedError } from "../src/core/shell";
 
 /** A background fetch: one explicit remote-tracking ref, no FETCH_HEAD write. */
+// Background fetches skip tags (plans/network-bytes 1006).
 const MAIN_REFSPEC = [
+  "--no-tags",
   "--no-write-fetch-head",
   "origin",
   "+refs/heads/main:refs/remotes/origin/main",

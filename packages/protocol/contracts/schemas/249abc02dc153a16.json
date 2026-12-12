@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:249abc02dc153a162e91c1842103c58dc082ed338f8e1bd1f459975919ed8269",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "omitMessages": {
+          "type": "boolean"
+        },
+        "pipelineId": {
+          "type": "string"
+        },
+        "refreshUsage": {
+          "type": "boolean"
+        },
+        "sessionKey": {
+          "type": "string"
+        }
+      },
+      "required": ["pipelineId", "sessionKey"],
+      "type": "object"
+    }
+  }
+}

@@ -318,6 +318,16 @@ files on a large page show `changes.body.batch-limit`.
    only until the producer has accepted that epoch and cursor once in this
    process: a repeat releases nothing, and sending it made every sweep read
    cost three bridge requests instead of two (todo 7567, retired 2026-11-11).
+   Every bridge's activity answer (single and batch) also carries
+   `changeEvidence: { epoch, cursor, gap? }`, the spool's runtime epoch, the
+   sequence of the last entry it assigned and whether dropped entries wait to
+   become a gap frame (`ChangeEvidenceSpool.position()`). When a group's
+   answers agree on it, the backend skips the read while its ledger cursor is
+   that epoch and cursor, that cursor's acknowledgment was accepted in this
+   process, no acknowledgment is pending and no gap is waiting
+   (`holdsEvidencePosition`). A bridge that omits the field, a malformed
+   value or a disagreement in the group pulls as before. An idle session then
+   costs one bridge request per sweep instead of two (2033).
 4. **Reduce**: one operation per native call identity (+ native attempt id);
    terminal phases never regress; a replace revision becomes selected only
    when the adapter declared it supersedes the selected one or a verified

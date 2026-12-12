@@ -324,6 +324,18 @@ export class ChangeEvidenceSpool {
     }
   }
 
+  /**
+   * Where this spool stands, for a bridge's activity answer: the backend
+   * skips its `/change-evidence` read while this equals what it holds.
+   */
+  position(): { epoch: string; cursor: number; gap?: true } {
+    return {
+      epoch: this.runtimeEpoch,
+      cursor: this.nextSeq - 1,
+      ...(this.droppedFrameIds.length > 0 || this.droppedUnknown ? { gap: true as const } : {}),
+    };
+  }
+
   stats() {
     return {
       entries: this.entries.length,
@@ -501,4 +513,19 @@ export function collectBodyIds(frame: ProviderEvidenceFrame): string[] {
     }
   }
   return [...ids];
+}
+
+/**
+ * The `changeEvidence` field of a bridge's activity answer. Never fails the
+ * activity read: a spool that cannot be opened leaves the field absent, which
+ * makes the backend read `/change-evidence` as it would from an older bridge.
+ */
+export function changeEvidencePositionField(spool: () => ChangeEvidenceSpool): {
+  changeEvidence?: { epoch: string; cursor: number; gap?: true };
+} {
+  try {
+    return { changeEvidence: spool().position() };
+  } catch {
+    return {};
+  }
 }

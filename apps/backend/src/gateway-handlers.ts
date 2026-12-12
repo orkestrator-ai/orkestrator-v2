@@ -19,7 +19,6 @@ import { gatewayRequestCredential } from "./gateway-sessions.js";
 import {
   API_PREFIX,
   MAX_INVOKE_BODY_BYTES,
-  INVOKE_COMMAND_BODY_LIMITS,
   DROPPABLE_EVENT_PREFIX,
   SSE_CLIENT_HARD_BUFFER_BYTES,
   SSE_CLIENT_SOFT_BUFFER_BYTES,
@@ -29,6 +28,7 @@ import {
   normalizeMetricLabel,
   InvalidRequestBodyError,
   RequestBodyTooLargeError,
+  UnsupportedRequestEncodingError,
   sanitizeClientBootReport,
   negotiateEncoding,
   appendHeadersVary,
@@ -45,12 +45,14 @@ import type {
   DrainAwareEventClientWriter,
   GatewayEventClient,
 } from "./gateway-internals.js";
-import { isSpliceableResult, spliceEncodedJsonBytes } from "./core/native-agent/index.js";
+import {
+  commandLimitRefusal,
+  executeGatewayCommand,
+  runInvokeBatch,
+} from "./gateway-invoke-batch.js";
 import { backendMetricsSnapshot } from "./core/backend-metrics.js";
 import type { CommandInvocation } from "./core/commands/index.js";
 import { decodeInvokeEnvelope } from "@orkestrator/protocol/contract/envelope";
-import { codedErrorWire } from "@orkestrator/protocol/contract/errors";
-import { mcpFailure } from "@orkestrator/protocol/mcp-management";
 import { parseTerminalInputRequest } from "@orkestrator/protocol/terminal-input-batcher";
 import { parseTerminalLifecycleCommand } from "@orkestrator/protocol/terminal-input-sequencer";
 import * as Result from "effect/Result";
@@ -68,6 +70,31 @@ const KEEPALIVE_EVENT_FRAME = `event: ${GATEWAY_KEEPALIVE_EVENT}\ndata: 1\n\n`;
  * (a listener that needs none) shares one owner, and its stream ids stay
  * unguessable.
  */
+/**
+ * A stream that asks only for terminal output (`includeEvents` of droppable
+ * terminal names with the droppable namespace excluded): it carries its own
+ * snapshot protocol and is counted as a terminal stream.
+ */
+function isTerminalOnlySubscription(
+  prefixes: string[] | null,
+  includedPrefixes: string[] | null,
+  excludedPrefixes: string[] | null,
+): boolean {
+  return Boolean(
+    prefixes === null &&
+    includedPrefixes?.every((prefix) => prefix.startsWith(DROPPABLE_EVENT_PREFIX)) &&
+    excludedPrefixes?.some((prefix) => DROPPABLE_EVENT_PREFIX.startsWith(prefix)),
+  );
+}
+
+function isTerminalOnlyEventFilter(url: URL): boolean {
+  return isTerminalOnlySubscription(
+    parseEventSubscriptionFilter(url.searchParams.get("events")),
+    parseEventSubscriptionFilter(url.searchParams.get("includeEvents")),
+    parseEventSubscriptionFilter(url.searchParams.get("excludeEvents")),
+  );
+}
+
 function pushCredentialOwner(credential: string | null): string {
   return credential
     ? createHash("sha256").update(credential).digest("base64url").slice(0, 32)
@@ -101,14 +128,43 @@ export class GatewayHandlers {
       return;
     }
 
+    // The call's own cancellation: a client that goes away before the answer
+    // (a node link whose caller stopped waiting aborts its request) aborts it.
+    // Handlers may honour it; the answer is still written to a closed socket
+    // harmlessly when they do not.
+    const cancel = new AbortController();
+    const onClose = () => {
+      if (!response.writableFinished) cancel.abort(new Error("The client went away."));
+    };
+    response.once("close", onClose);
+    try {
+      if (response.destroyed) return;
+      await this.handleConnectedInvoke(request, response, requestMetrics, options, cancel.signal);
+    } finally {
+      response.off("close", onClose);
+    }
+  }
+
+  private async handleConnectedInvoke(
+    request: IncomingMessage,
+    response: ServerResponse,
+    requestMetrics: GatewayRequestMetrics,
+    options: { refuseCommand?: (command: string) => boolean; controllerId?: string },
+    signal: AbortSignal,
+  ): Promise<void> {
     let body: Record<string, unknown>;
     let requestBytes = 0;
     try {
-      const parsed = await readJsonBody(request, MAX_INVOKE_BODY_BYTES);
+      // A gzip body (`coded-invoke-bodies`) is decoded here, after the
+      // gateway authenticated the request; every cap below sees decoded bytes.
+      const parsed = await readJsonBody(request, MAX_INVOKE_BODY_BYTES, { coded: true });
+      if (signal.aborted || response.destroyed) return;
       body = parsed.body;
       requestBytes = parsed.bytes;
-      requestMetrics.setRequestBytes(parsed.bytes);
+      requestMetrics.setRequestBytes(parsed.wireBytes);
+      if (parsed.coded) this.ctx.metrics.recordCodedRequestBody(parsed.wireBytes, parsed.bytes);
     } catch (error) {
+      if (signal.aborted || response.destroyed) return;
       // Without these branches an oversized or malformed body escapes to the
       // generic server catch and surfaces as a 500, which reads as a backend
       // fault rather than as a request the caller can correct.
@@ -116,11 +172,32 @@ export class GatewayHandlers {
         jsonResponse(response, 413, { error: error.message });
         return;
       }
+      if (error instanceof UnsupportedRequestEncodingError) {
+        jsonResponse(response, 415, { error: error.message });
+        return;
+      }
       if (error instanceof InvalidRequestBodyError) {
         jsonResponse(response, 400, { error: error.message });
         return;
       }
       throw error;
+    }
+    if (Object.hasOwn(body, "batch")) {
+      // Reads a client issued in the same tick (network-bytes 2037): each
+      // entry is checked, run, measured and answered on its own.
+      const outcome = await runInvokeBatch(
+        {
+          ctx: this.ctx,
+          isRegistered: (name, message) => this.commandIsRegistered(name, message),
+          invocationFromBody,
+        },
+        body,
+        { refuseCommand: options.refuseCommand },
+        signal,
+      );
+      if (signal.aborted || response.destroyed) return;
+      serializedJsonResponse(response, outcome.status, outcome.body);
+      return;
     }
     const command = body.command;
     const args = body.args;
@@ -144,22 +221,9 @@ export class GatewayHandlers {
       jsonResponse(response, 403, { error: "This credential cannot run that command." });
       return;
     }
-    const commandLimit = Object.hasOwn(INVOKE_COMMAND_BODY_LIMITS, command)
-      ? INVOKE_COMMAND_BODY_LIMITS[command]
-      : undefined;
-    if (commandLimit !== undefined && requestBytes > commandLimit) {
-      // Structured so the MCP settings UI decodes a code rather than a transport failure.
-      // Registered code `mcp-management` with its reason; the message keeps
-      // the `McpManagementError:invalid-request:` marker for older renderers.
-      jsonResponse(
-        response,
-        413,
-        codedErrorWire(
-          mcpFailure("invalid-request", {
-            message: `The change is larger than ${Math.floor(commandLimit / 1024)} KiB.`,
-          }),
-        ),
-      );
+    const limitRefusal = commandLimitRefusal(command, requestBytes);
+    if (limitRefusal !== undefined) {
+      jsonResponse(response, 413, limitRefusal);
       return;
     }
     const safeArgs =
@@ -187,84 +251,38 @@ export class GatewayHandlers {
       ),
     );
 
-    // The call's own cancellation: a client that goes away before the answer
-    // (a node link whose caller stopped waiting aborts its request) aborts it.
-    // Handlers may honour it; the answer is still written to a closed socket
-    // harmlessly when they do not.
-    const cancel = new AbortController();
-    const onClose = () => {
-      if (!response.writableFinished) cancel.abort(new Error("The client went away."));
-    };
-    response.once("close", onClose);
-    try {
-      const invokeArgs =
-        command === "public_action" && options.controllerId
-          ? withRelayController(safeArgs, options.controllerId)
-          : safeArgs;
-      const terminal =
-        parseTerminalInputRequest(command, invokeArgs) ??
-        parseTerminalLifecycleCommand(command, invokeArgs);
-      if (terminal && !("kind" in terminal && terminal.kind === "start")) {
-        const drain = this.ctx.terminalWebSocket.drainAcceptedOperations(terminal.sessionId);
-        if (drain) {
-          await drain;
-          if (cancel.signal.aborted) return;
-          if (!this.auth.requestCredentialMatches(request)) {
-            jsonResponse(response, 401, { error: "Authentication required" });
-            return;
-          }
-        }
+    const invokeArgs =
+      command === "public_action" && options.controllerId
+        ? withRelayController(safeArgs, options.controllerId)
+        : safeArgs;
+    const terminal =
+      parseTerminalInputRequest(command, invokeArgs) ??
+      parseTerminalLifecycleCommand(command, invokeArgs);
+    const drainTerminal = async (): Promise<boolean> => {
+      if (!terminal || ("kind" in terminal && terminal.kind === "start")) return true;
+      const drain = this.ctx.terminalWebSocket.drainAcceptedOperations(terminal.sessionId);
+      if (!drain) return true;
+      await drain;
+      if (signal.aborted) return false;
+      if (!this.auth.requestCredentialMatches(request)) {
+        jsonResponse(response, 401, { error: "Authentication required" });
+        return false;
       }
-      const result = await this.ctx.backend.invoke(command, invokeArgs, {
-        ...invocation,
-        signal: cancel.signal,
-      });
-      // A transcript answer's rows were each encoded already to size and hash
-      // them; splice those encodings in rather than serializing them again.
-      // Either way the body is encoded to bytes once, here, and its length
-      // read from the buffer rather than by scanning the string again.
-      const responseBody =
-        (isSpliceableResult(result) ? spliceEncodedJsonBytes({ result }) : undefined) ??
-        Buffer.from(JSON.stringify({ result }));
-      this.ctx.metrics.recordInvoke(
-        command,
-        requestBytes,
-        responseBody.byteLength,
-        Math.max(0, Date.now() - startedAt),
-        true,
-      );
-      serializedJsonResponse(response, 200, responseBody);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      const code = (error as { code?: unknown } | null)?.code;
-      // A registered code also names its bounded details (an
-      // incompatibility's domain and range, or its critical field), never an
-      // argument value (`contract/ipc-error.ts`, `REGISTERED_ERROR_CODES`).
-      const responseBody = JSON.stringify(
-        codedErrorWire(error) ?? {
-          error: message,
-          ...(typeof code === "string" && /^[a-z][a-z0-9-]{0,63}$/.test(code) ? { code } : {}),
-        },
-      );
-      // Never retain the rejected, network-supplied value: a syntactically
-      // valid token-like string is just as sensitive as an obviously malformed
-      // label. Gate on registry membership rather than on the error text, so a
-      // name rejected before the registry is even consulted — during shutdown,
-      // say — still cannot become a label.
-      const metricCommand = this.commandIsRegistered(command, message)
-        ? command
-        : METRIC_UNKNOWN_COMMAND_KEY;
-      this.ctx.metrics.recordInvoke(
-        metricCommand,
-        requestBytes,
-        Buffer.byteLength(responseBody),
-        Math.max(0, Date.now() - startedAt),
-        false,
-      );
-      serializedJsonResponse(response, 500, responseBody);
-    } finally {
-      response.off("close", onClose);
-    }
+      return true;
+    };
+    const outcome = await executeGatewayCommand(
+      this.ctx,
+      command,
+      invokeArgs,
+      invocation,
+      requestBytes,
+      startedAt,
+      signal,
+      (name, message) => this.commandIsRegistered(name, message),
+      drainTerminal,
+    );
+    if (!outcome) return;
+    serializedJsonResponse(response, outcome.status, outcome.body);
   }
 
   handleEvents(request: IncomingMessage, response: ServerResponse, url: URL): void {
@@ -280,7 +298,9 @@ export class GatewayHandlers {
       compressionContext?.mode === "on" &&
       negotiateEncoding(compressionContext.acceptEncoding, ["gzip", "identity"]) === "gzip";
     const releaseStreamingCompression = wantsGzip
-      ? this.ctx.metrics.tryStartStreamingCompression()
+      ? this.ctx.metrics.tryStartStreamingCompression(
+          isTerminalOnlyEventFilter(url) ? "terminal" : "events",
+        )
       : null;
     const useGzip = releaseStreamingCompression !== null;
     const headers: OutgoingHttpHeaders = {
@@ -347,10 +367,11 @@ export class GatewayHandlers {
     // Blank in either position means "no cursor", not a malformed one — a
     // client that always appends `since=` must not be forced to reconcile.
     const rawCursor = lastEventId || explicitSince || null;
-    const isTerminalOnly =
-      state.prefixes === null &&
-      state.includedPrefixes?.every((prefix) => prefix.startsWith(DROPPABLE_EVENT_PREFIX)) &&
-      state.excludedPrefixes?.some((prefix) => DROPPABLE_EVENT_PREFIX.startsWith(prefix));
+    const isTerminalOnly = isTerminalOnlySubscription(
+      state.prefixes,
+      state.includedPrefixes,
+      state.excludedPrefixes,
+    );
     if (isTerminalOnly && url.searchParams.get(GATEWAY_INCLUDE_EVENTS_EXACT_PARAM) === "1") {
       state.terminalEventNames = new Set(state.includedPrefixes);
     }

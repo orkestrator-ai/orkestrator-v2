@@ -1,5 +1,5 @@
 import { readActiveAgentAccountUsage } from "../agent-accounts/accounts.js";
-import { boundSummaryIcons } from "../nodes/index.js";
+import { boundSummaryIcons, parseKnownIconHashes, withIconHashes } from "../nodes/index.js";
 import { randomBytes } from "node:crypto";
 import nodePath from "node:path";
 import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
@@ -505,7 +505,14 @@ export function registerProjectCommands(
       throw new Error("Summary enrichment cannot be combined with a conditional read");
     }
     const stored = await storage.loadProjects();
-    let projects = summaryIcons ? boundSummaryIcons(stored) : stored;
+    // A summary read names each icon by its hash and leaves out the bytes of
+    // one the reader already holds (`knownIconHashes`, network-bytes 2003).
+    // The budget is applied first, so a held icon still counts against it.
+    let projects = summaryIcons
+      ? args.knownIconHashes === undefined
+        ? boundSummaryIcons(stored)
+        : withIconHashes(boundSummaryIcons(stored), parseKnownIconHashes(args.knownIconHashes))
+      : stored;
     if (includeDefaultBranch) {
       try {
         projects = withDefaultBranches(projects, await storage.loadConfig());

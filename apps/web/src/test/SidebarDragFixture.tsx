@@ -421,6 +421,13 @@ function install() {
           return layout as T;
         case "get_system_usage":
           return usageSample(31) as T;
+        case "get_nodes_system_usage":
+          return {
+            nodes: ((args?.nodeIds ?? []) as string[]).map((nodeId) => ({
+              nodeId,
+              usage: usageSample(18),
+            })),
+          } as T;
         case "invoke_on_node":
           if (args?.command === "changes_get_view") return { outcome: "ok", result: null } as T;
           // The machine tiles' CPU reads are not writes.

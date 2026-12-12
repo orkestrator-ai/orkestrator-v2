@@ -696,8 +696,7 @@ export class CodexRuntimePrompt {
       ),
       skillInput,
     );
-    // The baseline its shell commands are measured from, taken before the turn
-    // can run one.
+    // Give the probe a bounded chance to capture a pre-dispatch baseline.
     await this.ctx.callbacks.primeCommandChanges(context);
     try {
       // 5. Journal *before* the write: everything from here to `markAccepted` is

@@ -258,6 +258,27 @@ describe("a prompt queue mutation touches one row", () => {
     });
   });
 
+  test("a queue write names its queue in the announcement (network-bytes 1012)", async () => {
+    const { storage } = await seeded({
+      [KEY]: record(KEY, "e1", [
+        { id: "m1", text: "first" },
+        { id: "m2", text: "second" },
+      ]),
+      [SIBLING]: sibling(),
+    });
+    const events: Array<{ resource: string; id: string; recordId?: string }> = [];
+    storage.setResourceChangeListener((change) => events.push(change));
+    await storage.enqueuePromptQueueMessage(KEY, "e1", { id: "m3" });
+    await storage.reservePromptQueueSteer(SESSION, "m2", "run-1");
+    const queueEvents = events.filter((event) => event.resource === "prompt-queue");
+    expect(queueEvents).toHaveLength(2);
+    for (const event of queueEvents) expect(event).toMatchObject({ id: "e1", recordId: KEY });
+    // A bulk removal names no queue, so readers re-read the environment.
+    events.length = 0;
+    await storage.deletePromptQueuesByEnvironment("e1");
+    expect(events.find((event) => event.resource === "prompt-queue")?.recordId).toBeUndefined();
+  });
+
   test("a mutation that changes nothing writes nothing", async () => {
     const { storage } = await seeded({ [KEY]: record(KEY, "e1", [{ id: "m1" }]) });
     const writes = countRowWrites(storage);

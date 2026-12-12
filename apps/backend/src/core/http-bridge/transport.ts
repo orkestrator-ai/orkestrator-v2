@@ -6,7 +6,11 @@ import {
 } from "@orkestrator/protocol/provider-failures";
 import { AGENT_INTERACTION_LIMITS } from "@orkestrator/protocol/agent-interactions";
 import { POLICY_WIDENING_REFUSED_CODE } from "@orkestrator/protocol/execution-policy-narrowing";
-import { isContentRevision } from "@orkestrator/protocol/session-activity-batch";
+import {
+  isContentRevision,
+  parseChangeEvidencePosition,
+} from "@orkestrator/protocol/session-activity-batch";
+import { parseContextGeneration } from "@orkestrator/protocol/context-generation";
 import {
   NATIVE_AGENT_SIGN_IN_KINDS,
   type NativeAgentNotice,
@@ -174,7 +178,15 @@ export async function readProviderActivityObservation(
     completionPending?: unknown;
     contentRevision?: unknown;
     turnFailed?: unknown;
+    changeEvidence?: unknown;
+    contextGeneration?: unknown;
   };
+  // A malformed position is dropped rather than failing the read: without it
+  // the backend reads `/change-evidence` exactly as for an older bridge.
+  const changeEvidence = parseChangeEvidencePosition(body.changeEvidence);
+  // Likewise a malformed context generation: the goal loop then keeps its
+  // full carrier, exactly as for a bridge that reports none.
+  const contextGeneration = parseContextGeneration(body.contextGeneration);
   // Pi bridges before recurring-processes step 07 answer a parked approval
   // as `blocked`, which is not an activity state. Rejecting it failed the
   // whole provider group — backoff, eviction, and an environment that stopped
@@ -223,6 +235,8 @@ export async function readProviderActivityObservation(
       : {}),
     ...(typeof body.contentRevision === "string" ? { contentRevision: body.contentRevision } : {}),
     ...(body.turnFailed === true ? { turnFailed: true as const } : {}),
+    ...(changeEvidence ? { changeEvidence } : {}),
+    ...(contextGeneration ? { contextGeneration } : {}),
   };
 }
 
@@ -456,13 +470,27 @@ export async function boundedJson(
   }
 }
 
+/**
+ * The `Accept-Encoding` a bridge request sends. This is a server-to-server
+ * fetch, so unlike a browser client it must advertise compression explicitly;
+ * fetch transparently decodes the body and the byte guards measure the decoded
+ * JSON contract either way.
+ *
+ * A host bridge is asked for `identity`: its answer never leaves loopback, and
+ * gzip there only costs time and CPU. Measured on 2026-12-12 (plan 1013), an
+ * 8 MiB transcript read took 173-359 ms with gzip and 9-21 ms without, almost
+ * all of it the bridge compressing. A container bridge (or one whose
+ * placement is unknown) keeps gzip until the Docker Desktop hop, which crosses
+ * a user-space proxy, has been measured.
+ */
+export function bridgeAcceptEncoding(connection: Pick<BridgeConnection, "placement">): string {
+  return connection.placement === "host" ? "identity" : "gzip";
+}
+
 function authHeaders(connection: BridgeConnection): Headers {
   const headers = new Headers({
     "Content-Type": "application/json",
-    // This is a server-to-server fetch, so unlike a browser client it must
-    // advertise compression explicitly. Fetch transparently decodes the body;
-    // the byte guards below continue to measure the decoded JSON contract.
-    "Accept-Encoding": "gzip",
+    "Accept-Encoding": bridgeAcceptEncoding(connection),
   });
   if (connection.agent === "claude") {
     headers.set("X-Orkestrator-Claude-Token", connection.authToken);

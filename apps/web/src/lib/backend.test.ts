@@ -861,6 +861,8 @@ describe("backend setup wrappers", () => {
           ownerId: "env-1",
           value: { text: "draft" },
           expectedRevision: 3,
+          // Revision and time only (network-bytes 1001).
+          answer: "revision",
         },
       ],
       [

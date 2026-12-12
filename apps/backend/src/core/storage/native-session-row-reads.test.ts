@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { goalContinuationRequestId, sessionGoal } from "@orkestrator/protocol/native-agent-goal";
 import { promises as fs, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -61,6 +62,39 @@ function rawRow(storage: StorageService, key: string): unknown {
 }
 
 describe("native session mutations read one row", () => {
+  test("only an acknowledged full goal carrier clears the legacy generation", async () => {
+    const storage = await service();
+    const environment = await storage.addEnvironment(createEnvironment("project-1"));
+    const session = await createSession(storage, environment.id, "goal");
+    const { key, providerSessionId } = session;
+    await storage.updateNativeAgentGoal(key, () => ({
+      goalId: "goal",
+      objective: "Keep the objective",
+      providerSessionId,
+      status: "active",
+      carrierContext: { providerSessionId, generation: "generation.1" },
+      iterations: 1,
+      maxIterations: 5,
+      noProgressStreak: 0,
+      setAt: session.createdAt,
+      updatedAt: session.updatedAt,
+    }));
+    const requestId = goalContinuationRequestId("goal", 0);
+    const refused = await storage.dispatchNativeAgentPromptOnce(key, requestId, async () => ({
+      dispatched: false,
+    }));
+    expect(refused.dispatched).toBe(false);
+    expect(sessionGoal(refused.session)?.carrierContext?.generation).toBe("generation.1");
+
+    const accepted = await storage.dispatchNativeAgentPromptOnce(key, requestId, async () => ({
+      dispatched: true,
+      goalCarrier: { goalId: "goal" },
+    }));
+    expect(accepted.dispatched).toBe(true);
+    expect(accepted.session.dispatchedRequestIds).toContain(requestId);
+    expect(sessionGoal(accepted.session)?.carrierContext).toBeUndefined();
+  });
+
   test("a mutation reads and writes only its own key", async () => {
     const storage = await service();
     const environment = await storage.addEnvironment(createEnvironment("project-1"));

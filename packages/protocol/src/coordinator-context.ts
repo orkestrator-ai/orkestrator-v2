@@ -176,7 +176,7 @@ function delegationLines(delegation: CoordinatorContextDelegation): string {
     // Workers start where a normal environment would: the latest commit of the
     // configured base branch, not wherever this checkout happens to be.
     `Launch base: every launch_environment call must include baseBranch and baseCommit. By default start workers from the latest commit of the base branch ${bounded(delegation.baseBranch, MAX_PATH_LENGTH)}: call get_launch_options and pass coordinatorBase.baseBranch and coordinatorBase.baseCommit unchanged. ` +
-    `Use checkoutBase, the branch and commit of this checkout shown below, only when the user asks to build on the current checkout. If coordinatorBase is unavailable, report that instead of guessing values.\n` +
+    `Use checkoutBase, the branch and commit of this checkout shown each turn, only when the user asks to build on the current checkout. If coordinatorBase is unavailable, report that instead of guessing values.\n` +
     `${COORDINATOR_WORKER_PROMPT_FORMAT_RULE}\n` +
     `${COORDINATOR_LAUNCH_DEFAULTS_RULE}\n` +
     `${COORDINATOR_PR_RULE}\n` +
@@ -187,18 +187,62 @@ function delegationLines(delegation: CoordinatorContextDelegation): string {
   );
 }
 
-/** The whole context block, tags included, with no trailing newline. */
-export function buildCoordinatorContext(input: CoordinatorContextInput): string {
+const ROLE_LINE = `Role: read-only coordinator. You get the project's work done: research and plan here, then have workers make every file change, checkout-mutating command, build and fix in isolated environments through approved Orkestrator controls. Never attempt to alter the project checkout directly.\n`;
+const SCOPE_LINE = `Scope: keep your own work to quick reads, searches and lookups. Anything more serious (a multi-file investigation, running builds or tests, reproducing a bug, writing or reviewing code in depth) belongs in a worker environment you launch, even when it only reads.\n`;
+const TOOLS_LINE = `Tools: report a tool as unavailable or denied only after you called it and the call was refused; never assume a refusal you have not seen.\n`;
+
+/** Opens the rules when they travel in the provider's system channel. */
+export const COORDINATOR_RULES_HEADING =
+  "Orkestrator coordinator rules. They apply to every turn of this conversation; each turn's coordinator context block gives the project, the checkout and the open work.";
+
+/**
+ * Stands in for the rules in a turn's block once the provider holds them in
+ * its system channel (network-bytes 3007).
+ */
+export const COORDINATOR_RULES_POINTER =
+  "Rules: the Orkestrator coordinator rules (role, scope, tools, delegation) are in your system instructions and apply to this turn.\n";
+
+/**
+ * Where a turn's block finds the rules: `inline` repeats them in the block,
+ * `system` points at the provider's system channel, which holds them already.
+ */
+export type CoordinatorRulesPlacement = "inline" | "system";
+
+/**
+ * The fixed part of the block, for a provider's system channel: role, scope,
+ * tools and delegation. It changes only with the delegation settings (base
+ * branch, scheduling, messaging), never with the checkout or open work.
+ */
+export function buildCoordinatorRules(delegation: CoordinatorContextDelegation): string {
+  return (
+    `${COORDINATOR_RULES_HEADING}\n` +
+    ROLE_LINE +
+    SCOPE_LINE +
+    TOOLS_LINE +
+    delegationLines(delegation)
+  ).trimEnd();
+}
+
+/**
+ * The whole context block, tags included, with no trailing newline.
+ *
+ * With `rules: "system"` the block carries only what changes turn to turn
+ * and a pointer to the rules, which the caller has confirmed the provider
+ * holds in its system channel ({@link buildCoordinatorRules}).
+ */
+export function buildCoordinatorContext(
+  input: CoordinatorContextInput,
+  options: { rules?: CoordinatorRulesPlacement } = {},
+): string {
+  const inline = options.rules !== "system";
   return (
     `${COORDINATOR_CONTEXT_OPEN_TAG}\n` +
     projectLine(input.project) +
     `Coordinator: ${input.coordinatorId}\n` +
-    `Role: read-only coordinator. You get the project's work done: research and plan here, then have workers make every file change, checkout-mutating command, build and fix in isolated environments through approved Orkestrator controls. Never attempt to alter the project checkout directly.\n` +
-    `Scope: keep your own work to quick reads, searches and lookups. Anything more serious (a multi-file investigation, running builds or tests, reproducing a bug, writing or reviewing code in depth) belongs in a worker environment you launch, even when it only reads.\n` +
+    (inline ? ROLE_LINE + SCOPE_LINE : COORDINATOR_RULES_POINTER) +
     input.researchLine +
     input.nodeLine +
-    `Tools: report a tool as unavailable or denied only after you called it and the call was refused; never assume a refusal you have not seen.\n` +
-    delegationLines(input.delegation) +
+    (inline ? TOOLS_LINE + delegationLines(input.delegation) : "") +
     `Repository context revision: ${input.repository.contextRevision}\n` +
     `Branch: ${inlineCoordinatorContextText(input.repository.branch ?? "unknown")}\n` +
     `Commit: ${input.repository.headCommit ?? "unknown"}\n` +

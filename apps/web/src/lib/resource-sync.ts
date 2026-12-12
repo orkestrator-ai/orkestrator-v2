@@ -143,6 +143,31 @@ function coalesceKey(change: ResourceChange): string {
   return `${change.resource}\u0000${change.id}\u0000${change.agent ?? ""}\u0000${change.logicalSessionKey ?? ""}`;
 }
 
+/**
+ * What a confirmed read covers: the change's coalesce key and the record it
+ * named, if any. A read of a whole collection (no record) covers the record
+ * changes of the same key as well.
+ */
+function readKey(change: ResourceChange): string {
+  return `${coalesceKey(change)}\u0000${change.recordId ?? ""}`;
+}
+
+/**
+ * Kinds whose change handlers always read with their own conditional
+ * arguments (a known revision, a fingerprint, `omitBodies`), so a snapshot
+ * reconciliation prefetches for them could never answer the handler's read
+ * and would only be discarded (network-bytes 2012): a build pipeline's batch
+ * snapshot is the whole record, 122 to 212 KB. Their handlers' own reads are
+ * conditional, so a record the client already holds costs a small answer.
+ */
+export const RESOURCES_READ_CONDITIONALLY: ReadonlySet<string> = new Set([
+  "build-pipeline",
+  "kanban",
+]);
+
+/** Upper bound on remembered confirmed reads; the oldest is forgotten first. */
+export const MAX_CONFIRMED_READS = 1024;
+
 /** The change without its `recordId`: its subscribers re-read the whole collection. */
 function withoutRecord(change: ResourceChange): ResourceChange {
   if (change.recordId === undefined) return change;
@@ -164,7 +189,15 @@ function coalesceChanges(older: ResourceChange, newer: ResourceChange): Resource
     !nativeSessionInvalidationNamesDiscovery(newer.cause)
       ? { ...newer, cause: older.cause }
       : newer;
-  return older.recordId === newer.recordId ? merged : withoutRecord(merged);
+  const sameRecord = older.recordId === newer.recordId ? merged : withoutRecord(merged);
+  // A record revision is comparable only when every coalesced change carried
+  // one: a deletion in between can restart a pane layout's revisions
+  // (network-bytes 2013).
+  if (older.recordRevision !== undefined || sameRecord.recordRevision === undefined) {
+    return sameRecord;
+  }
+  const { recordRevision: _recordRevision, ...withoutRevision } = sameRecord;
+  return withoutRevision;
 }
 
 /**
@@ -372,9 +405,22 @@ export function startResourceSync(
   let knownRevisions: Partial<ResourceRevisionMap> = {};
   let scopedCursor = 0;
   // Acknowledgements are valid only within this reconciliation epoch. If
-  // bounded history drops an entry, the journal safely re-reads its board.
+  // bounded history drops an entry, the journal safely re-reads it.
   let reconciliationEpoch = 0;
-  const appliedTickets = new Map<number, ResourceChange>();
+  /**
+   * The newest live change, per `readKey`, that a handler confirmed it read
+   * (it resolved `true`): its state is at or after that change, so the
+   * manifest's replay of it, and of older changes to the same key, is
+   * skipped (network-bytes 2012; Kanban tickets were the first kind).
+   */
+  const confirmedReads = new Map<string, number>();
+  const confirmedThrough = (change: ResourceChange): number =>
+    Math.max(
+      confirmedReads.get(readKey(change)) ?? -1,
+      change.recordId === undefined
+        ? -1
+        : (confirmedReads.get(readKey(withoutRecord(change))) ?? -1),
+    );
   let manifestRunning = false;
   let manifestRequested = false;
 
@@ -417,15 +463,18 @@ export function startResourceSync(
     }
     const ordered = Array.from(latest.values()).sort((a, b) => a.revision - b.revision);
     let clearPrefetched: () => void = () => {};
-    if (loadScopedSnapshots && ordered.length > 0) {
+    const prefetchable = ordered.filter(
+      (change) => !RESOURCES_READ_CONDITIONALLY.has(change.resource),
+    );
+    if (loadScopedSnapshots && prefetchable.length > 0) {
       const prefetched: Array<{
         command: string;
         args: Record<string, unknown>;
         snapshot: unknown;
       }> = [];
-      for (let offset = 0; offset < ordered.length; offset += 32) {
+      for (let offset = 0; offset < prefetchable.length; offset += 32) {
         try {
-          const batch = await loadScopedSnapshots(ordered.slice(offset, offset + 32));
+          const batch = await loadScopedSnapshots(prefetchable.slice(offset, offset + 32));
           if (!isScopedResourceSnapshotBatch(batch)) {
             throw new Error("Invalid scoped resource snapshot batch");
           }
@@ -507,7 +556,7 @@ export function startResourceSync(
                 knownRevisions = {};
                 scopedCursor = 0;
                 reconciliationEpoch += 1;
-                appliedTickets.clear();
+                confirmedReads.clear();
               }
               /*
                * Only the final page reports project/environment through
@@ -540,21 +589,15 @@ export function startResourceSync(
                     ) {
                       return false;
                     }
-                    const applied = appliedTickets.get(change.revision);
-                    return !(
-                      applied &&
-                      change.resource === "kanban" &&
-                      applied.id === change.id &&
-                      applied.recordId === change.recordId
-                    );
+                    return confirmedThrough(change) < change.revision;
                   }),
                 );
               }
               if (!pageSucceeded) break;
               knownGeneration = scoped.generation;
               scopedCursor = scoped.cursor;
-              for (const revision of Array.from(appliedTickets.keys())) {
-                if (revision <= scopedCursor) appliedTickets.delete(revision);
+              for (const [key, revision] of Array.from(confirmedReads.entries())) {
+                if (revision <= scopedCursor) confirmedReads.delete(key);
               }
               for (const [resource, revision] of Object.entries(scoped.revisions)) {
                 knownRevisions[resource as ResourceManifestKind] = revision;
@@ -633,15 +676,16 @@ export function startResourceSync(
         disposed ||
         !knownGeneration ||
         epoch !== reconciliationEpoch ||
-        change.resource !== "kanban" ||
-        !change.recordId ||
         change.revision <= scopedCursor
       )
         return;
-      appliedTickets.set(change.revision, change);
-      if (appliedTickets.size > 1024) {
-        const oldest = appliedTickets.keys().next().value;
-        if (oldest !== undefined) appliedTickets.delete(oldest);
+      const key = readKey(change);
+      if ((confirmedReads.get(key) ?? -1) >= change.revision) return;
+      confirmedReads.delete(key);
+      confirmedReads.set(key, change.revision);
+      if (confirmedReads.size > MAX_CONFIRMED_READS) {
+        const oldest = confirmedReads.keys().next().value;
+        if (oldest !== undefined) confirmedReads.delete(oldest);
       }
     });
   });
@@ -652,7 +696,7 @@ export function startResourceSync(
     // without this notification, so they do not trigger a broad refetch.
     lastRevision = null;
     reconciliationEpoch += 1;
-    appliedTickets.clear();
+    confirmedReads.clear();
     connectionAnnounced = true;
     // Only the attach-time resync's own window is suppressed. Anything later is
     // a confirmed miss and must refetch even if this closure never saw a boot

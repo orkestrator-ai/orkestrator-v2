@@ -10,6 +10,7 @@ import {
   HARDENED_GIT_CONFIG,
   isMissingRemoteRefFailure,
   neutralizeGitFilters,
+  NO_TAGS,
   NO_WRITE_FETCH_HEAD,
   parseGitDiffSummary,
   parseGitFileChanges,
@@ -674,9 +675,9 @@ export function buildContainerFetchScript(ref: string, timeoutMs: number): strin
       before="$(git rev-parse --verify --quiet "refs/remotes/origin/$ref^{commit}" 2>/dev/null)"
       err_file="$(mktemp 2>/dev/null)" || err_file=""
       if command -v timeout >/dev/null 2>&1; then
-        timeout -k 5 ${seconds} git fetch --no-recurse-submodules ${NO_WRITE_FETCH_HEAD} origin "$refspec" >/dev/null 2>"\${err_file:-/dev/null}"
+        timeout -k 5 ${seconds} git fetch --no-recurse-submodules ${NO_TAGS} ${NO_WRITE_FETCH_HEAD} origin "$refspec" >/dev/null 2>"\${err_file:-/dev/null}"
       else
-        git fetch --no-recurse-submodules ${NO_WRITE_FETCH_HEAD} origin "$refspec" >/dev/null 2>"\${err_file:-/dev/null}"
+        git fetch --no-recurse-submodules ${NO_TAGS} ${NO_WRITE_FETCH_HEAD} origin "$refspec" >/dev/null 2>"\${err_file:-/dev/null}"
       fi
       status=$?
       after="$(git rev-parse --verify --quiet "refs/remotes/origin/$ref^{commit}" 2>/dev/null)"

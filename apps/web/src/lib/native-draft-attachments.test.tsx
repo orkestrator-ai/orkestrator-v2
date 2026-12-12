@@ -45,8 +45,18 @@ const getNativeAgentModelCatalog = mock(
     _ensureAgent?: "cursor" | "grok" | "pi",
   ): Promise<AgentModel[]> => [],
 );
+const readFileBase64 = mock(async (_path: string): Promise<string> => {
+  throw new Error("File not found");
+});
+const readContainerFileBase64 = mock(
+  async (_containerId: string, _path: string): Promise<string> => {
+    throw new Error("File not found");
+  },
+);
 mock.module("@/lib/backend", () => ({
   ...realBackendSnapshot,
+  readFileBase64,
+  readContainerFileBase64,
   saveComposeDraft,
   deleteComposeDraft,
   getComposeDraft,
@@ -56,8 +66,12 @@ mock.module("@/lib/backend", () => ({
 }));
 
 const { awaitComposeDraftWrites, composeDraftKey } = await import("./compose-draft-persistence");
-const { draftAttachmentPolicy, isPersistedDraftAttachment, restorableDraftAttachments } =
-  await import("./native-draft-attachments");
+const {
+  draftAttachmentPolicy,
+  isPersistedDraftAttachment,
+  persistableDraftAttachments,
+  restorableDraftAttachments,
+} = await import("./native-draft-attachments");
 const { NATIVE_COMPOSE_DRAFT_SAVE_DEBOUNCE_MS, useNativeComposeDraftPersistence } =
   await import("../hooks/useNativeComposeDraftPersistence");
 const {
@@ -209,6 +223,12 @@ beforeEach(() => {
   for (const fn of [saveComposeDraft, deleteComposeDraft, getComposeDraft]) fn.mockReset();
   getNativeAgentModelCatalog.mockReset();
   getNativeAgentModelCatalog.mockImplementation(async () => []);
+  for (const fn of [readFileBase64, readContainerFileBase64]) {
+    fn.mockReset();
+    fn.mockImplementation(async () => {
+      throw new Error("File not found");
+    });
+  }
   toastError.mockClear();
   saveComposeDraft.mockImplementation(async () => undefined);
   deleteComposeDraft.mockImplementation(async () => undefined);
@@ -667,6 +687,199 @@ describe("useNativeComposeDraftPersistence attachment restoration", () => {
     await fireRestoredSave(key);
     expect(saveCallsFor(key)).toHaveLength(1);
     expect(savedAttachments(saveCallsFor(key)[0])).toEqual([file, image]);
+    hook.unmount();
+  });
+});
+
+describe("draft saves without inline image previews (network-bytes 1001)", () => {
+  beforeEach(() => {
+    saveTimers = captureDraftSaveTimers();
+  });
+
+  /** A pasted image as the paste handler attaches it: the whole image inline. */
+  function pastedImage(bytes: number) {
+    return {
+      id: `pasted-${bytes}`,
+      type: "image" as const,
+      path: "/workspace/.orkestrator/clipboard/pasted.png",
+      name: "pasted.png",
+      previewUrl: `data:image/png;base64,${"A".repeat(bytes)}`,
+    };
+  }
+
+  test("persistableDraftAttachments drops data: and blob: previews and keeps the rest", () => {
+    const remote = { ...secondImage, previewUrl: "https://example.test/shot.png" };
+    const blob = { ...secondImage, id: "blob", previewUrl: "blob:http://x/1" };
+    const kept: unknown[] = persistableDraftAttachments<unknown>([
+      pastedImage(16),
+      file,
+      image,
+      remote,
+      blob,
+      "junk",
+    ]);
+    expect(kept).toEqual([
+      {
+        id: "pasted-16",
+        type: "image",
+        path: "/workspace/.orkestrator/clipboard/pasted.png",
+        name: "pasted.png",
+      },
+      file,
+      image,
+      remote,
+      { id: "blob", type: "image", path: secondImage.path, name: secondImage.name },
+      "junk",
+    ]);
+  });
+
+  test("a draft with a pasted image saves no data: URL, whatever the image weighs", async () => {
+    const encodedSaves: number[] = [];
+    for (const bytes of [1_000, 1_500_000]) {
+      const environmentId = `env-paste-${bytes}`;
+      const sessionKey = `${environmentId}:tab`;
+      const key = composeDraftKey("codex", environmentId, sessionKey);
+      const hook = renderHookInAppCommandScope(() =>
+        useNativeComposeDraftPersistence(
+          "codex",
+          environmentId,
+          sessionKey,
+          nativeComposePersistenceStore,
+        ),
+      );
+      await waitFor(() => expect(getComposeDraft).toHaveBeenCalled());
+      await act(async () => {
+        appCommandStore(nativeComposeStore)
+          .getState()
+          .updateDraft(sessionKey, { text: "see this", attachments: [pastedImage(bytes)] });
+      });
+      await waitFor(() => expect(saveTimers?.pendingCount()).toBe(1));
+      await saveTimers!.settle(key);
+      const [call] = saveCallsFor(key);
+      const encoded = JSON.stringify(call?.[3]);
+      expect(encoded).not.toContain("data:");
+      expect(savedAttachments(call)).toEqual([
+        {
+          id: `pasted-${bytes}`,
+          type: "image",
+          path: "/workspace/.orkestrator/clipboard/pasted.png",
+          name: "pasted.png",
+        },
+      ]);
+      encodedSaves.push(encoded.length);
+      // The composer itself still shows the pasted preview.
+      expect(draftAttachmentsOf(sessionKey)?.[0]?.previewUrl).toStartWith("data:image/png");
+      hook.unmount();
+    }
+    // 1 KB and 1.5 MB images save the same few hundred bytes (only the id differs).
+    expect(Math.abs(encodedSaves[0]! - encodedSaves[1]!)).toBeLessThan(8);
+    expect(encodedSaves[1]!).toBeLessThan(2_048);
+  });
+
+  test("a restored image's preview is rebuilt from its path without another save", async () => {
+    const environmentId = "env-restore-preview";
+    const sessionKey = `${environmentId}:tab`;
+    const key = composeDraftKey("codex", environmentId, sessionKey);
+    readFileBase64.mockImplementation(async () => "QUJD");
+    serveDrafts({
+      [key]: storedDraft("codex", environmentId, sessionKey, {
+        text: "restored",
+        mentions: [],
+        attachments: [secondImage],
+      }),
+    });
+    const hook = renderHookInAppCommandScope(() =>
+      useNativeComposeDraftPersistence(
+        "codex",
+        environmentId,
+        sessionKey,
+        nativeComposePersistenceStore,
+      ),
+    );
+    await waitFor(() =>
+      expect(draftAttachmentsOf(sessionKey)).toEqual([
+        { ...secondImage, previewUrl: "data:image/png;base64,QUJD" },
+      ]),
+    );
+    expect(readFileBase64).toHaveBeenCalledWith("/workspace/diagram.png");
+    // Only hydration's own autosave runs, and it sends no preview.
+    await waitFor(() => expect(saveTimers?.pendingCount()).toBe(1));
+    expect(await saveTimers!.settle(key)).toBe(1);
+    expect(savedAttachments(saveCallsFor(key)[0])).toEqual([secondImage]);
+    hook.unmount();
+  });
+
+  test("a container environment reads the preview through the container", async () => {
+    const environmentId = "env-restore-container";
+    const sessionKey = `${environmentId}:tab`;
+    const key = composeDraftKey("codex", environmentId, sessionKey);
+    const previous = appCommandStore(environmentStore).getState().environments;
+    appCommandStore(environmentStore)
+      .getState()
+      .setEnvironments([
+        {
+          id: environmentId,
+          projectId: "project-1",
+          name: "Container",
+          environmentType: "containerized",
+          containerId: "container-1",
+        } as Environment,
+      ]);
+    readContainerFileBase64.mockImplementation(async () => "WFla");
+    serveDrafts({
+      [key]: storedDraft("codex", environmentId, sessionKey, {
+        text: "restored",
+        mentions: [],
+        attachments: [secondImage],
+      }),
+    });
+    try {
+      const hook = renderHookInAppCommandScope(() =>
+        useNativeComposeDraftPersistence(
+          "codex",
+          environmentId,
+          sessionKey,
+          nativeComposePersistenceStore,
+        ),
+      );
+      await waitFor(() =>
+        expect(draftAttachmentsOf(sessionKey)?.[0]?.previewUrl).toBe("data:image/png;base64,WFla"),
+      );
+      expect(readContainerFileBase64).toHaveBeenCalledWith("container-1", "diagram.png");
+      hook.unmount();
+    } finally {
+      appCommandStore(environmentStore).getState().setEnvironments(previous);
+    }
+  });
+
+  test("a draft whose image file has gone keeps its text and attachment row", async () => {
+    const environmentId = "env-restore-gone";
+    const sessionKey = `${environmentId}:tab`;
+    const key = composeDraftKey("codex", environmentId, sessionKey);
+    serveDrafts({
+      [key]: storedDraft("codex", environmentId, sessionKey, {
+        text: "still here",
+        mentions: [],
+        attachments: [secondImage],
+      }),
+    });
+    const hook = renderHookInAppCommandScope(() =>
+      useNativeComposeDraftPersistence(
+        "codex",
+        environmentId,
+        sessionKey,
+        nativeComposePersistenceStore,
+      ),
+    );
+    await waitFor(() => expect(readFileBase64).toHaveBeenCalled());
+    await waitFor(() => expect(saveTimers?.pendingCount()).toBe(1));
+    expect(await saveTimers!.settle(key)).toBe(1);
+    expect(appCommandStore(nativeComposeStore).getState().drafts.get(sessionKey)?.text).toBe(
+      "still here",
+    );
+    expect(draftAttachmentsOf(sessionKey)).toEqual([secondImage]);
+    // Dispatch still has the path to send.
+    expect(savedAttachments(saveCallsFor(key)[0])).toEqual([secondImage]);
     hook.unmount();
   });
 });

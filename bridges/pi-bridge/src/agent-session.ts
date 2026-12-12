@@ -14,6 +14,10 @@
  */
 import { replayRecorder } from "./replay-recorder.js";
 import { randomBytes } from "node:crypto";
+import {
+  newContextGeneration,
+  noteContextRewritten,
+} from "@orkestrator/protocol/context-generation";
 import { existsSync, statSync } from "node:fs";
 import { agentSystemInstructions } from "@orkestrator/protocol/agent-system-instructions";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
@@ -1853,6 +1857,10 @@ export async function navigateSessionHistory(
   // Claimed before the first await, as the compact route does: a cold attach
   // yields, and a prompt must not slip into it.
   state.dispatching = true;
+  // A rewind or a branch switch changes the context the next turn sees. Moved
+  // before the attempt: a failed one costs at most one full goal carrier
+  // (network-bytes 2032).
+  noteContextRewritten((state.contextGeneration ??= newContextGeneration()));
   const run = options.summarize ? beginBranchSummary(state) : undefined;
   let stopped = false;
   try {

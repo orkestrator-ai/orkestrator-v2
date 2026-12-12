@@ -494,7 +494,30 @@ receives data or EOF is closed, never handed out. A safe request with no body
 (`GET`, `HEAD`, `OPTIONS`) whose reused connection turns out to have been
 closed before any response is sent once more on a fresh connection; no other
 request is retried. Upgrades always use a fresh connection. Application
-`ETag`s pass through unchanged on this route.
+`ETag`s pass through unchanged on this route, except on a body the route
+compresses (below), which carries a weak tag derived from the application's
+(`W/"<tag>|ork:<w|s>:<coding>"`). On revalidation the route sends the
+application its own tag and answers its 304 with the derived tag the client
+holds.
+
+The route compresses responses with the gateway path proxy's rule
+(network-bytes ticket 2018, `apps/backend/src/preview-response-compression.ts`
+through the `responseHead` and `upstreamHeaders` hooks of
+`forwardPreviewRequest`). It codes a body only when the client asked, the
+application sent identity without `Cache-Control: no-transform`, the type is
+compressible and the gateway's compression mode is not `off`.
+- **With a declared length** (Vite's dev server sends one): a body of at
+  least 1 KiB is buffered within the path proxy's shared buffer budget and
+  coded with brotli or gzip through the same bounded compressor.
+- **Without one:** in mode `on`, the body is gzip with a sync flush per chunk,
+  in a slot of the gateway's streaming compressor pool (`unsized-body`).
+
+Ranges, `HEAD`, event streams, coded and binary bodies pass through. With no
+buffer budget or slot left a body is sent as identity
+(`http.compression_refused`). Coded bodies are counted in
+`http.compressed`, `http.compressed_streams` and the source and coded byte
+counters of the preview metrics. Electron's local ingress shares the
+forwarder but adds no hooks, so a desktop preview is unchanged.
 
 Certificates are checked for coverage and expiry. A renewed certificate is
 detected and the listener is re-bound on the same port. A certificate that does
@@ -613,6 +636,28 @@ streams on the socket. An `OPEN` refused for capacity fails that stream only.
 Revocation, lease expiry and shutdown close the WebSocket and every stream on
 it. A new attachment retires the old one's sessions: they take no new streams
 and close once their current ones end.
+
+A desktop whose tunnel URL is not this machine's loopback asks for per-frame
+deflate (network-bytes ticket 3010).
+- **Negotiation.** The backend offers `deflate: true` in READY, and the
+  desktop answers DEFLATE before its first OPEN. A backend that does not
+  offer it is never asked, and a desktop that does not ask gets raw frames as
+  before. A local desktop (`127.0.0.1`, `localhost`, `::1`) never asks, so it
+  pays no compression CPU.
+- **Coding.** Each backend data frame of at least 512 B is deflated alone, at
+  level 4 with no shared context. It is sent deflated, with the top bit of its
+  stream id set, only when that saves at least an eighth. A stream whose frames
+  do not shrink (coded or binary bytes) tries again only after 2, 4, … 32
+  frames.
+- **Credit and bounds.** Credit counts decoded bytes on both ends. A frame
+  that inflates past one frame's 32 KiB, or does not inflate, fails its own
+  stream with `invalid-request`. The desktop's uploads are never deflated.
+- **Counters.** `tunnel.deflate_sessions`, `tunnel.deflated_frames`, and the
+  source and wire byte counters.
+
+**Measured.** A Vite 8.3.8 page load (the page, `/@vite/client`,
+`/@vite/env` and three source files) took 230,196 B through the tunnel raw
+and 55,699 B deflated.
 
 A connection refused with `access-expired` or `generation-changed` is retried
 before any application bytes are sent. If a reused replacement is also refused,
@@ -828,7 +873,8 @@ Next.js, Express, OAuth providers), with the service's private origin filled
 in when it is published (`apps/web/src/lib/preview-framework-hints.ts`). They
 are text to copy; Orkestrator never edits the project.
 
-New routes do not rewrite response bodies. Upstream requests carry
+New routes do not rewrite response bodies; the private-origin route may
+compress one, as above, without changing its decoded bytes. Upstream requests carry
 `Host: localhost:<application port>` (with default ports omitted). A same-service
 `Origin` or `Referer` is mapped to the canonical private origin, normally
 `http://localhost:<port>`. Development servers that only accept `localhost` work

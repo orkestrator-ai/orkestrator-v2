@@ -22,10 +22,10 @@ import {
 } from "@orkestrator/protocol/workflow-results";
 import {
   AgentToolsServer,
-  agentMcpAnnounces,
   consumeAgentMailRateLimit,
   dropInheritedAgentToolConnection,
 } from "./agent-tools.js";
+import { agentMcpAnnounces } from "./agent-tool-list-cache.js";
 import { LINEAR_FILE_WORKFLOW_MCP_PATH } from "./linear/files-authorization.js";
 import { StorageService } from "./storage/service.js";
 import { seedUnreadableStore } from "./storage/test-support.js";
@@ -2035,6 +2035,47 @@ describe("agent Kanban tools", () => {
       arguments: { ticketId: ticket.id, sections: { delivery: { policy: "merge" } } },
     });
     expect(invalid.body.result?.isError).toBe(true);
+  });
+
+  // network-bytes 2031: update_ticket publishes sections and kind as
+  // pointers to create_ticket's, and still checks calls against the full
+  // schema, so it accepts and refuses exactly what it did before.
+  test("update_ticket publishes no second copy of the sections schema and checks it all the same", async () => {
+    const connection = server.connection("env-1", "project-1", "host");
+    const listed = await rpc(connection.url, connection.token, "tools/list");
+    const tools = listed.body.result?.tools as Array<{ name: string; inputSchema: any }>;
+    const create = tools.find((tool) => tool.name === "create_ticket")!.inputSchema;
+    const update = tools.find((tool) => tool.name === "update_ticket")!.inputSchema;
+    expect(create.properties.sections.properties.acceptanceCriteria).toBeDefined();
+    expect(update.properties.sections.properties).toBeUndefined();
+    expect(update.properties.sections.description).toContain("create_ticket");
+    expect(update.properties.kind.description).toBe("As in create_ticket.");
+    expect(JSON.stringify(update)).not.toContain(create.properties.sections.description);
+
+    const ticket = await storage.kanban.addKanbanTask("project-1", "Valid", "");
+    for (const sections of [
+      { unknown: "x" },
+      { summary: "x".repeat(100_001) },
+      { acceptanceCriteria: [""] },
+      { custom: [{ title: "two\nlines", body: "" }] },
+    ]) {
+      const refused = await rpc(connection.url, connection.token, "tools/call", {
+        name: "update_ticket",
+        arguments: { ticketId: ticket.id, sections },
+      });
+      expect(refused.body.result?.isError).toBe(true);
+    }
+    const kind = await rpc(connection.url, connection.token, "tools/call", {
+      name: "update_ticket",
+      arguments: { ticketId: ticket.id, kind: "epic" },
+    });
+    expect(kind.body.result?.isError).toBe(true);
+    expect(
+      (await storage.kanban.getKanbanTasks("project-1")).find((t) => t.id === ticket.id),
+    ).toMatchObject({
+      title: "Valid",
+      description: "",
+    });
   });
 
   test("rejects schema boundaries and an update with no editable fields", async () => {

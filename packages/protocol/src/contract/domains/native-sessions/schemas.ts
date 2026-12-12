@@ -337,6 +337,27 @@ export const ComposeDraftSchema = openRecord({
 });
 export type PersistedComposeDraft = Mutable<typeof ComposeDraftSchema.Type>;
 
+/**
+ * `save_compose_draft`'s answer. With `answer: "revision"` the backend leaves
+ * out `value` (the caller just sent it) and answers the revision, the time and
+ * any migration references (network-bytes 1001); without it, the whole record
+ * as before, so a client that still reads `value` keeps working.
+ */
+export const SavedComposeDraftSchema = openRecord({
+  draftKey: Schema.String,
+  ownerType: Schema.Literals(["environment", "project"]),
+  ownerId: Schema.String,
+  value: Schema.optional(Schema.Unknown),
+  sourcePromptQueue: Schema.optional(
+    Schema.Struct({ queueKey: Schema.String, messageId: Schema.String }),
+  ),
+  webAnnotationMigration: Schema.optional(
+    Schema.Struct({ references: Schema.Array(Schema.Unknown) }),
+  ),
+  updatedAt: Schema.String,
+  revision: Schema.Finite,
+});
+
 /** `PersistedFileDraft`: a recoverable unsaved text-file buffer. */
 export const FileDraftSchema = openRecord({
   draftKey: Schema.String,

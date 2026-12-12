@@ -2,6 +2,7 @@ import type { CommandRegistrar, RegistryDependencies } from "./registry-types.js
 import { withAsyncArgumentFailures } from "./registry-async-args.js";
 import {
   applyPaneLayoutIntentCommand,
+  applyPaneLayoutSelectionCommand,
   createSessionCommand,
   deletePaneLayoutCommand,
   deleteSessionCommand,
@@ -241,6 +242,24 @@ export function registerSessionCommands(
       );
     },
   );
+  register(applyPaneLayoutSelectionCommand, (args, { storage }) => {
+    const activeTabIds: Record<string, string | null> = {};
+    for (const [paneId, tabId] of Object.entries(args.activeTabIds ?? {})) {
+      if (!paneId.trim()) throw new Error("Expected activeTabIds keys to be non-empty");
+      if (tabId !== null && !tabId.trim()) {
+        throw new Error("Expected activeTabIds values to be non-empty strings or null");
+      }
+      activeTabIds[paneId] = tabId;
+    }
+    return storage.applyPaneLayoutSelection(args.environmentId, {
+      baseRevision: args.baseRevision,
+      containerId: args.containerId,
+      ...(args.activePaneId === undefined
+        ? {}
+        : { activePaneId: asNonBlankString(args.activePaneId, "activePaneId") }),
+      activeTabIds,
+    });
+  });
   register(deletePaneLayoutCommand, ({ environmentId, expectedRevision }, { storage }) => {
     const envId = asString(environmentId, "environmentId");
     return expectedRevision === undefined

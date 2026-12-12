@@ -2043,6 +2043,104 @@ describe("session routes", () => {
     });
   });
 
+  describe("coordinator rules for the system prompt (network-bytes 3007)", () => {
+    const rules = "Orkestrator coordinator rules. Role: read-only coordinator.";
+    const coordinatorSession = (id: string) =>
+      ({
+        ...defaultGetSession(id)!,
+        executionPolicy: {
+          id: "coordinator-read-only",
+          sandbox: "none",
+          approvals: "auto-approve",
+          projectResources: false,
+          networkAccess: "restricted",
+        },
+      }) as never;
+
+    test("a coordinator session takes them and says so", async () => {
+      mockGetSession.mockImplementation((id) =>
+        id === "s-1" ? coordinatorSession(id) : undefined,
+      );
+      const res = await jsonRequest("POST", "/session/s-1/prompt", {
+        prompt: "What is open?",
+        requestId: "coordinator-1",
+        coordinatorInstructions: rules,
+      });
+      expect(res.status).toBe(202);
+      expect(await jsonBody(res)).toMatchObject({ coordinatorInstructions: "system" });
+      expect(mockSendPrompt.mock.calls[0]?.[2]?.coordinatorInstructions).toBe(rules);
+      expect(mockAssertClaudeRuntimeAccepts).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id: "s-1" }),
+        expect.objectContaining({ coordinatorInstructions: rules }),
+      );
+    });
+
+    test.each(["processing", "already-processed", "duplicate"] as const)(
+      "does not echo coordinator instructions on a %s retry",
+      async (state) => {
+        mockGetSession.mockImplementation((id) =>
+          id === "s-1" ? coordinatorSession(id) : undefined,
+        );
+        if (state === "duplicate") mockClaimPromptDispatch.mockResolvedValueOnce("duplicate");
+        else mockGetPromptDispatchState.mockReturnValueOnce(state);
+        const requestId = "coordinator-retry";
+        const res = await jsonRequest("POST", "/session/s-1/prompt", {
+          prompt: "What is open?",
+          requestId,
+          coordinatorInstructions: rules,
+        });
+        expect(res.status).toBe(state === "processing" ? 202 : 200);
+        const body = await jsonBody(res);
+        expect(body).toMatchObject({
+          status: state === "duplicate" ? "already-processed" : state,
+          requestId,
+          duplicate: true,
+        });
+        expect(body).not.toHaveProperty("coordinatorInstructions");
+        expect(mockSendPrompt).not.toHaveBeenCalled();
+      },
+    );
+
+    test("any other session drops them and does not claim them", async () => {
+      const res = await jsonRequest("POST", "/session/s-1/prompt", {
+        prompt: "Hello",
+        requestId: "plain-1",
+        coordinatorInstructions: rules,
+      });
+      expect(res.status).toBe(202);
+      expect(await jsonBody(res)).not.toHaveProperty("coordinatorInstructions");
+      expect(mockSendPrompt.mock.calls[0]?.[2]).not.toHaveProperty("coordinatorInstructions");
+    });
+
+    test("a prompt without them is answered as before", async () => {
+      mockGetSession.mockImplementation((id) =>
+        id === "s-1" ? coordinatorSession(id) : undefined,
+      );
+      const res = await jsonRequest("POST", "/session/s-1/prompt", {
+        prompt: "What is open?",
+        requestId: "coordinator-2",
+      });
+      expect(res.status).toBe(202);
+      expect(await jsonBody(res)).not.toHaveProperty("coordinatorInstructions");
+    });
+
+    test("a malformed or oversized value is refused before anything is journaled", async () => {
+      mockGetSession.mockImplementation((id) =>
+        id === "s-1" ? coordinatorSession(id) : undefined,
+      );
+      for (const value of [42, "r".repeat(64 * 1024 + 1)]) {
+        const res = await jsonRequest("POST", "/session/s-1/prompt", {
+          prompt: "What is open?",
+          requestId: "coordinator-3",
+          coordinatorInstructions: value,
+        });
+        expect(res.status).toBe(400);
+      }
+      expect(mockClaimPromptDispatch).not.toHaveBeenCalled();
+      expect(mockSendPrompt).not.toHaveBeenCalled();
+    });
+  });
+
   describe("a turn that requires a sandbox this host cannot run commands in", () => {
     const reason =
       "Claude's command sandbox cannot run commands on this host: bubblewrap starts, but AppArmor's bwrap-userns-restrict profile strips capabilities from the user namespace the Claude CLI nests inside it.";
@@ -2661,6 +2759,7 @@ describe("session routes", () => {
       const res = await app.request("/session/s-1/activity");
       expect(res.status).toBe(200);
       expect(await jsonBody(res)).toEqual({
+        changeEvidence: expect.any(Object),
         activity: "working",
         contentRevision: expect.any(String),
       });
@@ -2674,10 +2773,13 @@ describe("session routes", () => {
       const res = await app.request("/session/s-1/activity");
 
       expect(await jsonBody(res)).toEqual({
+        changeEvidence: expect.any(Object),
         activity: "working",
         readyForInput: true,
         completionPending: false,
         contentRevision: expect.any(String),
+        // A session this process holds reports its context generation.
+        contextGeneration: expect.any(String),
       });
     });
 
@@ -2689,8 +2791,10 @@ describe("session routes", () => {
         const res = await app.request("/session/s-1/activity");
 
         expect(await jsonBody(res)).toEqual({
+          changeEvidence: expect.any(Object),
           activity: "working",
           contentRevision: expect.any(String),
+          contextGeneration: expect.any(String),
         });
       }
     });
@@ -2700,6 +2804,7 @@ describe("session routes", () => {
       const res = await app.request("/session/s-1/activity");
 
       expect(await jsonBody(res)).toEqual({
+        changeEvidence: expect.any(Object),
         activity: "working",
         contentRevision: expect.any(String),
       });
@@ -2712,7 +2817,10 @@ describe("session routes", () => {
       // bridge is too old to have this route" and fails the environment, while
       // an in-band "missing" only unmaps this one session.
       expect(res.status).toBe(200);
-      expect(await jsonBody(res)).toEqual({ activity: "missing" });
+      expect(await jsonBody(res)).toEqual({
+        changeEvidence: expect.any(Object),
+        activity: "missing",
+      });
     });
 
     test("does not resolve, materialize or hydrate the session", async () => {
@@ -2730,6 +2838,7 @@ describe("session routes", () => {
 
       const res = await app.request("/session/s-1/activity");
       expect(await jsonBody(res)).toEqual({
+        changeEvidence: expect.any(Object),
         activity: "waiting",
         contentRevision: expect.any(String),
       });

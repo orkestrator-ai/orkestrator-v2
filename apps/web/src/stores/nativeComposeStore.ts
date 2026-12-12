@@ -10,6 +10,7 @@ import {
   type TranscriptAnnotation,
 } from "@/lib/chat/transcript-annotations";
 import { getEnvironmentIdFromSessionKey } from "@/lib/utils";
+import { persistableDraftAttachments } from "@/lib/native-draft-attachments";
 import { appCommandScope } from "@/lib/node-scope-slots";
 import { defineScopedStore } from "@/lib/node-scope/scoped-store";
 import { scopedStoreHook } from "@/lib/node-scope/scoped-store";
@@ -301,7 +302,7 @@ export function nativeComposeDraftPersistValue(
   return {
     text: draft.text,
     mentions: draft.mentions,
-    attachments: draft.attachments,
+    attachments: persistableDraftAttachments(draft.attachments),
     annotations: draft.annotations,
     metadata: persistedDraftMetadata(draft),
   };

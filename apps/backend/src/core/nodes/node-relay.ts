@@ -3,7 +3,18 @@ import https from "node:https";
 import type { Duplex } from "node:stream";
 import { Readable } from "node:stream";
 import { isIP } from "node:net";
+import { promisify } from "node:util";
+import { gunzip } from "node:zlib";
 
+import {
+  BACKEND_HELLO_PATH,
+  MAX_CODED_INVOKE_BODY_RATIO,
+  RELAY_CODED_INVOKE_HEADER,
+} from "@orkestrator/protocol/backend-profile";
+import {
+  parseInvokeBatchBody,
+  RELAY_INVOKE_BATCH_HEADER,
+} from "@orkestrator/protocol/invoke-batch";
 import { isBackendId, type BackendId } from "@orkestrator/protocol/federation";
 import {
   TERMINAL_WEBSOCKET_PATH,
@@ -61,6 +72,8 @@ const DROPPED_REQUEST_HEADERS = new Set([
 
 const DROPPED_RESPONSE_HEADERS = new Set([
   "set-cookie",
+  RELAY_CODED_INVOKE_HEADER,
+  RELAY_INVOKE_BATCH_HEADER,
   "connection",
   "keep-alive",
   "transfer-encoding",
@@ -105,6 +118,11 @@ export interface RelayTarget {
    * compressing them there would only be undone here, since `fetch` decodes.
    */
   localNetwork?: boolean;
+  /**
+   * The node's hello advertises `coded-invoke-bodies`, so a client's gzip
+   * invoke body is forwarded as it came. Otherwise the relay sends it decoded.
+   */
+  codedInvokeBodies?: boolean;
 }
 
 /**
@@ -156,6 +174,17 @@ export interface RelayClientEncoder {
    * otherwise.
    */
   openEventStream(
+    response: ServerResponse,
+    status: number,
+    headers: Record<string, string>,
+  ): RelayEventSink;
+  /**
+   * Writes the head of a compressible body that declared no length, after
+   * {@link negotiateBody} accepted it, and returns its sink: gzip with a sync
+   * flush per write when a streaming compressor slot is free, identity
+   * otherwise. Delivery stays incremental either way.
+   */
+  openBodyStream(
     response: ServerResponse,
     status: number,
     headers: Record<string, string>,
@@ -290,6 +319,61 @@ function forwardedHeaders(request: IncomingMessage, target: RelayTarget): Record
   // decodes it here and the client hop is compressed again by this node.
   if (target.localNetwork) headers["accept-encoding"] = "identity";
   return { ...headers, ...target.headers };
+}
+
+const gunzipAsync = promisify(gunzip);
+
+type DecodedInvokeBody =
+  | { kind: "identity" | "coded"; body: Buffer }
+  | { kind: "refused"; status: 400 | 413 | 415; error: string };
+
+/**
+ * The relay reads a relayed invoke's command to apply its allowlist, so a gzip
+ * body (`coded-invoke-bodies`) is decoded here under the same bounds the
+ * leaf's gateway applies: the relay's byte cap and the coded ratio.
+ */
+export async function decodeRelayedInvokeBody(
+  request: IncomingMessage,
+  body: Buffer,
+): Promise<DecodedInvokeBody> {
+  const header = request.headers["content-encoding"];
+  const encoding = (Array.isArray(header) ? header.join(",") : (header ?? "")).trim().toLowerCase();
+  if (encoding === "" || encoding === "identity") return { kind: "identity", body };
+  if (encoding !== "gzip") {
+    return { kind: "refused", status: 415, error: "Unsupported request content encoding" };
+  }
+  try {
+    const decoded = await gunzipAsync(body, {
+      maxOutputLength: Math.min(
+        MAX_RELAYED_INVOKE_BYTES,
+        Math.max(1, body.byteLength) * MAX_CODED_INVOKE_BODY_RATIO,
+      ),
+    });
+    return { kind: "coded", body: decoded };
+  } catch (error) {
+    return (error as { code?: unknown }).code === "ERR_BUFFER_TOO_LARGE"
+      ? { kind: "refused", status: 413, error: RELAY_REQUEST_TOO_LARGE }
+      : { kind: "refused", status: 400, error: "Malformed coded request body" };
+  }
+}
+
+/**
+ * The commands of a relayed invoke body: one for a single invoke, one per
+ * entry for a batch (network-bytes 2037), so the allow-list applies to every
+ * command the leaf would run. `undefined` for a body that is neither.
+ */
+export function relayedInvokeCommands(body: Buffer): string[] | undefined {
+  try {
+    const parsed = JSON.parse(body.toString("utf8")) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    if (Object.hasOwn(parsed, "batch")) {
+      const batch = parseInvokeBatchBody(parsed);
+      return "entries" in batch ? batch.entries.map((entry) => entry.command as string) : undefined;
+    }
+    return typeof parsed.command === "string" ? [parsed.command] : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Validate the complete invoke object before applying the command allowlist. */
@@ -512,7 +596,12 @@ export async function relayHttp(
     json(response, 503, { error: "That node is not connected to this command node." });
     return true;
   }
+  const abort = new AbortController();
+  response.once("close", () => abort.abort());
+  if (response.destroyed) return true;
+
   let body: Buffer | undefined;
+  let decodedForLeaf = false;
   if (request.method !== "GET" && request.method !== "HEAD") {
     try {
       body = await readBody(request, MAX_RELAYED_INVOKE_BYTES);
@@ -530,22 +619,35 @@ export async function relayHttp(
       return true;
     }
     if (parsed.path === "/__orkestrator/invoke") {
-      const command = relayedInvokeCommand(body);
-      if (command === undefined) {
+      const decoded = await decodeRelayedInvokeBody(request, body);
+      if (abort.signal.aborted || response.destroyed) return true;
+      if (decoded.kind === "refused") {
+        json(response, decoded.status, { error: decoded.error });
+        return true;
+      }
+      const commands = relayedInvokeCommands(decoded.body);
+      if (commands === undefined) {
         json(response, 400, { error: "Expected a JSON command." });
         return true;
       }
-      if (!admits(command)) {
+      // A batch is refused whole when any entry is not admitted; the client
+      // then sends each call alone, and only that one is refused.
+      if (!commands.every((command) => admits(command))) {
         json(response, 403, { error: "That command cannot be relayed to another node." });
         return true;
+      }
+      // A leaf that cannot decode the coded body gets the decoded one.
+      if (decoded.kind === "coded" && !target.codedInvokeBodies) {
+        body = decoded.body;
+        decodedForLeaf = true;
       }
     }
   }
   const destination = new URL(parsed.path + url.search, target.baseUrl);
   const requestHeaders = forwardedHeaders(request, target);
+  if (decodedForLeaf) delete requestHeaders["content-encoding"];
   encoder?.prepareRequest(parsed.path, requestHeaders);
-  const abort = new AbortController();
-  response.on("close", () => abort.abort());
+  if (abort.signal.aborted || response.destroyed) return true;
   let upstream: Response;
   try {
     upstream = await fetchImpl(destination, {
@@ -574,6 +676,13 @@ export async function relayHttp(
   upstream.headers.forEach((value, name) => {
     if (!DROPPED_RESPONSE_HEADERS.has(name)) headers[name] = value;
   });
+  if (parsed.path === BACKEND_HELLO_PATH && upstream.ok) {
+    headers[RELAY_CODED_INVOKE_HEADER] = "gzip";
+    // This relay checks every entry of a batched invoke against its allow-list.
+    headers[RELAY_INVOKE_BATCH_HEADER] = "1";
+    headers["access-control-expose-headers"] =
+      `${RELAY_CODED_INVOKE_HEADER}, ${RELAY_INVOKE_BATCH_HEADER}`;
+  }
   encoder?.prepareResponse(upstream.status, headers);
   if (encoder && upstream.body) {
     const handled = await relayEncoded(
@@ -653,8 +762,24 @@ async function relayEncoded(
   if (noTransform) return false;
   const declared = parseLength(upstream.headers.get("content-length"));
   // Some loopback origins send already-coded incremental bodies. An encoding
-  // alone gives no evidence that the response is finite.
-  if (declared === null || declared > MAX_RELAY_BUFFERED_BYTES) return false;
+  // alone gives no evidence that the response is finite, so a body with no
+  // length streams: gzip with a sync flush per chunk inside the streaming
+  // slots (network-bytes ticket 2019), identity when none is free. `fetch`
+  // has already decoded whatever coding the leaf used.
+  if (declared === null) {
+    if (!encoder.negotiateBody(contentType, headers)) return false;
+    const sink = encoder.openBodyStream(response, status, headers);
+    const reader = body.getReader();
+    try {
+      if (await pump(reader, sink, abort.signal)) sink.end();
+    } catch {
+      sink.destroy();
+    } finally {
+      await reader.cancel().catch(() => undefined);
+    }
+    return true;
+  }
+  if (declared > MAX_RELAY_BUFFERED_BYTES) return false;
   const leafEncoding = upstream.headers.get("content-encoding")?.trim().toLowerCase() ?? "";
   const coded = leafEncoding !== "" && leafEncoding !== "identity";
   const reservation = coded

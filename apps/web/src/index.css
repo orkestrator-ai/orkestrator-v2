@@ -91,21 +91,65 @@
   }
 }
 
-/* FiraCode Nerd Font for terminal */
+/*
+ * FiraCode Nerd Font for terminal (network-bytes ticket 2020). Each weight's
+ * text is its own small file, preloaded at idle; the Nerd Font icons are one
+ * file for both weights, fetched only when a glyph in their range is first
+ * drawn. `scripts/subset-terminal-font.sh` makes the files; keep its ranges and
+ * these `unicode-range` descriptors in step. An installed copy is used first.
+ *
+ * The icon file is declared once per weight with the same descriptors as that
+ * weight's text face: Chromium combines `unicode-range` faces only when their
+ * other descriptors are equal, and picks one weight group per request, so a
+ * single `font-weight: 400 700` icon face hid the regular text face. Both
+ * rules name the same URL, which the browser fetches once.
+ */
 @font-face {
   font-family: "FiraCode Nerd Font";
-  src: url("./assets/fonts/FiraCodeNerdFont-Regular.woff2") format("woff2");
+  src:
+    local("FiraCode Nerd Font Reg"),
+    local("FiraCodeNF-Reg"),
+    url("./assets/fonts/FiraCodeNerdFont-Regular.woff2") format("woff2");
   font-weight: 400;
   font-style: normal;
   font-display: swap;
+  unicode-range: U+0000-DFFF, U+EE00-EE0B, U+F900-EFFFF;
 }
 
 @font-face {
   font-family: "FiraCode Nerd Font";
-  src: url("./assets/fonts/FiraCodeNerdFont-Bold.woff2") format("woff2");
+  src:
+    local("FiraCode Nerd Font Bold"),
+    local("FiraCodeNF-Bold"),
+    url("./assets/fonts/FiraCodeNerdFont-Bold.woff2") format("woff2");
   font-weight: 700;
   font-style: normal;
   font-display: swap;
+  unicode-range: U+0000-DFFF, U+EE00-EE0B, U+F900-EFFFF;
+}
+
+@font-face {
+  font-family: "FiraCode Nerd Font";
+  src:
+    local("FiraCode Nerd Font Reg"),
+    local("FiraCodeNF-Reg"),
+    url("./assets/fonts/FiraCodeNerdFont-Icons.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+E000-EDFF, U+EE0C-F8FF, U+F0000-10FFFF;
+}
+
+@font-face {
+  font-family: "FiraCode Nerd Font";
+  src:
+    local("FiraCode Nerd Font Reg"),
+    local("FiraCodeNF-Reg"),
+    url("./assets/fonts/FiraCodeNerdFont-Icons.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+E000-EDFF, U+EE0C-F8FF, U+F0000-10FFFF;
 }
 
 @theme {

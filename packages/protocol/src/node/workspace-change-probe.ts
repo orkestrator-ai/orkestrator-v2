@@ -34,7 +34,7 @@
  * - a provider that only reports a command once it is already running cannot
  *   snapshot in time — a fast `sed -i` would be over before the snapshot
  *   started. It opens with `{ baseline: true }` instead, and the "before" is
- *   the repository's latest snapshot: the one {@link prime} took at turn start,
+ *   the repository's latest trusted snapshot: the one {@link prime} took at turn start,
  *   or the "after" of the previous measured or noted call, which is when the
  *   tree last changed as far as the agent is concerned.
  */
@@ -123,6 +123,8 @@ interface Snapshot {
   tree: string;
   skipped: SkippedFiles;
   objectDirectory: string;
+  /** Dispatch was allowed to proceed before this prime finished. */
+  latePrime?: true;
 }
 
 interface RepoState {
@@ -173,7 +175,7 @@ interface OpenCall {
   overlapped: boolean;
   /** The "before" snapshot was taken after the command may already have run. */
   late: boolean;
-  unavailable: boolean;
+  duringPrime: boolean;
   before?: Promise<Snapshot | undefined>;
 }
 
@@ -270,16 +272,20 @@ export class WorkspaceChangeProbe {
 
   /**
    * Take a baseline snapshot, e.g. at turn start, for a provider that opens
-   * its windows with `{ baseline: true }`.
+   * its windows with `{ baseline: true }`. If the caller stops waiting and
+   * permits dispatch, aborting the signal disqualifies the snapshot for
+   * attribution. The capture still runs so it counts toward the slow limit.
    */
-  async prime(cwd: string): Promise<void> {
+  async prime(cwd: string, signal?: AbortSignal): Promise<void> {
     const repo = await this.repoFor(cwd);
     if (!repo) return;
     repo.keepsBaseline = true;
     repo.pendingPrimes++;
     try {
       // A failed refresh must not charge edits between turns to a later command.
-      if (!(await this.snapshotShared(repo, "fresh"))) repo.latest = undefined;
+      const snapshot = await this.snapshotShared(repo, "fresh");
+      if (!snapshot) repo.latest = undefined;
+      else if (signal?.aborted) snapshot.latePrime = true;
     } finally {
       repo.pendingPrimes--;
     }
@@ -344,11 +350,18 @@ export class WorkspaceChangeProbe {
       }
 
       const before = await call.before;
-      if (!before) return unavailable("before-unavailable");
+      if (!before) {
+        if (call.mode === "baseline" && !call.repo.disabled) {
+          await this.snapshotShared(call.repo, "fresh");
+        }
+        return unavailable("before-unavailable");
+      }
       if (call.repo.disabled) return unavailable("probe-disabled");
       const after = await this.snapshotShared(call.repo, "fresh");
       if (!after) return unavailable("after-unavailable");
-      if (call.unavailable) return unavailable("baseline-priming");
+      if (call.duringPrime || (call.mode === "baseline" && before.latePrime)) {
+        return unavailable("baseline-priming");
+      }
 
       const change = await this.diff(call.repo, before, after).catch(() => undefined);
       if (!change) return unavailable("diff-failed");
@@ -411,7 +424,7 @@ export class WorkspaceChangeProbe {
       openedAt: this.now(),
       overlapped: false,
       late: false,
-      unavailable: false,
+      duringPrime: false,
     };
     if (repo.open.size > 0) {
       call.overlapped = true;
@@ -426,9 +439,9 @@ export class WorkspaceChangeProbe {
       call.before = this.snapshotShared(repo, "any");
     } else if (mode === "baseline") {
       repo.keepsBaseline = true;
+      call.duringPrime = repo.pendingPrimes > 0;
       if (repo.running) {
         call.before = repo.running;
-        call.unavailable = repo.pendingPrimes > 0;
       } else if (repo.latest) {
         call.before = Promise.resolve(repo.latest);
       } else {
@@ -538,7 +551,16 @@ export class WorkspaceChangeProbe {
       await copyFile(indexPath, tempIndex).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== "ENOENT") throw error;
       });
-      const env = { GIT_INDEX_FILE: tempIndex, ...this.objectEnv(repo, objectDirectory) };
+      const env = {
+        GIT_INDEX_FILE: tempIndex,
+        ...this.objectEnv(repo, objectDirectory),
+        // Path lists below use per-path literal magic even if the parent Git
+        // environment defaults to another pathspec interpretation.
+        GIT_LITERAL_PATHSPECS: "0",
+        GIT_GLOB_PATHSPECS: "0",
+        GIT_NOGLOB_PATHSPECS: "0",
+        GIT_ICASE_PATHSPECS: "0",
+      };
 
       const untracked = splitNul(
         (await this.git(["ls-files", "-z", "--others", "--exclude-standard"], { cwd: root }))

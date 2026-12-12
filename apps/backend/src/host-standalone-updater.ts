@@ -35,9 +35,11 @@ const log = createLogger("updater");
  * The executor of a standalone backend installed with `orkestrator service
  * install`: it updates itself.
  *
- * A check asks the npm registry for the dist-tags of the host's update channel
- * and every more stable one (`latest`, `beta`, `alpha`), and takes the newest
- * of them. An update installs that release beside the running one, with the
+ * A check asks the npm registry for the package's dist-tags (its
+ * `/-/package/<name>/dist-tags` route, a few dozen bytes rather than the
+ * whole packument; network-bytes 1009), reads those of the host's update
+ * channel and every more stable one (`latest`, `beta`, `alpha`), and takes the
+ * newest of them. An update installs that release beside the running one, with the
  * dependency versions its published lockfile names (Bun verifies the integrity
  * of each tarball), smoke-runs it, installs its pinned toolchain before any
  * downtime, waits for the host to be idle when asked, counts down, then
@@ -90,16 +92,23 @@ export function createStandaloneUpdater(options: StandaloneUpdaterOptions) {
   let channelGeneration = 0;
 
   async function latestVersion(channel: HostUpdateChannel): Promise<string> {
-    const response = await fetchImpl(`${registry}/${STANDALONE_PACKAGE}`, {
-      headers: { accept: "application/vnd.npm.install-v1+json" },
-      signal: AbortSignal.timeout(30_000),
-    });
+    const response = await fetchImpl(
+      `${registry}/-/package/${encodeURIComponent(STANDALONE_PACKAGE)}/dist-tags`,
+      {
+        headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(30_000),
+      },
+    );
     if (!response.ok) throw new Error(`The npm registry answered HTTP ${response.status}`);
-    const metadata = (await response.json()) as { "dist-tags"?: Record<string, unknown> };
+    const answer = (await response.json()) as unknown;
+    const tags =
+      typeof answer === "object" && answer !== null && !Array.isArray(answer)
+        ? (answer as Record<string, unknown>)
+        : {};
     // A tag is only moved by its own channel's releases, so a stable release
     // newer than the last beta is found under `latest`, not `beta`.
     const newest = hostUpdateChannelsReceived(channel)
-      .map((received) => metadata["dist-tags"]?.[HOST_UPDATE_CHANNEL_TAGS[received]])
+      .map((received) => tags[HOST_UPDATE_CHANNEL_TAGS[received]])
       .filter(isHostVersion)
       .reduce<string | null>(
         (best, version) => (best === null || isNewerVersion(version, best) ? version : best),

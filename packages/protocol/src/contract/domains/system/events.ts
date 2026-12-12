@@ -31,6 +31,8 @@ export const resourceChangedEvent = defineEvent({
     cause: Schema.optional(Schema.String),
     /** The one record of a collection that changed (a Kanban ticket id); a hint only. */
     recordId: Schema.optional(Schema.String),
+    /** The named record's own revision after the change (a pane layout's); a hint only. */
+    recordRevision: Schema.optional(Schema.Finite),
     revision: Schema.Finite,
   }),
 });

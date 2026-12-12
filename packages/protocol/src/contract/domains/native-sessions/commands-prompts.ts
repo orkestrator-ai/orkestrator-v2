@@ -13,6 +13,7 @@ import { nativeSessionsDomain } from "./domain.js";
 import {
   AgentHandoffSchema,
   ComposeDraftSchema,
+  SavedComposeDraftSchema,
   conditionalSnapshotOf,
   EnvironmentHydrationBatchSchema,
   FileDraftSchema,
@@ -231,8 +232,14 @@ export const saveComposeDraftCommand = defineCommand({
     ownerId: Schema.String,
     value: optionalUnknown,
     expectedRevision: optionalRevision,
+    /**
+     * `"revision"`: answer without the saved `value` (network-bytes 1001). An
+     * older backend ignores it and answers the whole record, which a caller
+     * that asks must therefore still accept.
+     */
+    answer: Schema.optionalKey(Schema.Literals(["revision"])),
   }),
-  result: ComposeDraftSchema,
+  result: SavedComposeDraftSchema,
   critical: ["expectedRevision"],
 });
 

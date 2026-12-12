@@ -36,7 +36,8 @@ import {
 } from "@cursor/sdk";
 import { workingDirectory } from "./config.js";
 import { CURSOR_AUTHENTICATION_REQUIRED_MESSAGE, resolveCredential } from "./credentials.js";
-import { schedulePersist } from "./persistence.js";
+import { noteAgentContextDropped } from "./instructions-delivery.js";
+import { persistBarrier, schedulePersist } from "./persistence.js";
 import { sessionChanged, stateChanged } from "./state-revision.js";
 import {
   cancelSurvivingRuns,
@@ -851,6 +852,19 @@ async function rewindOwned(state: SessionState, messageId: string): Promise<void
   if (!targetRun || !checkpoint) throw new Error("Cursor has no checkpoint for that message");
   const agent = await store.agents.get({ agentId: state.agentId });
   if (!agent) throw new Error("Cursor no longer has this agent");
+  // Publish the invalidation before the SDK can change the checkpoint.
+  // A crash or partial rewind must never restore the old delivery marker.
+  const marker = state.generalInstructions;
+  if (marker) {
+    state.generalInstructions = undefined;
+    await persistBarrier().catch((error) => {
+      // The SDK checkpoint has not changed. Keep the marker so a retry
+      // still requires publication before rewriting it.
+      state.generalInstructions = marker;
+      throw error;
+    });
+  }
+  noteAgentContextDropped(state);
   // The last point at which nothing has been rewritten. Past it the rewind
   // runs to its end and the close waits for it.
   assertSessionOpen(state);

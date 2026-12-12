@@ -1,3 +1,7 @@
+import {
+  newContextGeneration,
+  noteContextRewritten,
+} from "@orkestrator/protocol/context-generation";
 import type { CodexRuntimeContext } from "./app-server-runtime-context.js";
 import type { EngineEvent } from "./engine/types.js";
 import { createMessageId, type NormalizedMessage } from "./messages/types.js";
@@ -49,6 +53,13 @@ export function handleCompactionEvent(
       ? event.item
       : undefined;
   if (!legacy && !turnStarted && !item) return false;
+  // A finished compaction rewrote the model's context, whichever turn it
+  // belongs to: the goal loop resends its full carrier after one
+  // (network-bytes 2032). A legacy notification beside its item counts
+  // twice, which only ever makes the loop resend.
+  if (legacy || (item && event.kind === "item.completed")) {
+    noteContextRewritten((context.contextGeneration ??= newContextGeneration()));
+  }
 
   const turnId = "turnId" in event ? event.turnId : undefined;
   if (!turnId || context.activeTurn?.turnId === turnId) return legacy;

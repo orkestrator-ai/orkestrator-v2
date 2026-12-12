@@ -20,7 +20,9 @@ import {
   createBrotliDecompress,
   createGzip,
   createUnzip,
+  gunzip,
   gzip,
+  type Gzip,
 } from "node:zlib";
 import { RELAYED_NODE_EVENT, RELAYED_NODE_EVENT_PREFIX } from "@orkestrator/protocol/node-events";
 import type { GatewayTokenSettings, WebClientStatus } from "@orkestrator/protocol/web-client";
@@ -59,6 +61,12 @@ export type BackendInvoker = {
    * to them.
    */
   commandAccess?(command: string): CommandAccess | undefined;
+  /**
+   * Whether a registered command may run inside a batched invoke: its
+   * definition is an eligible local read
+   * (`isBatchableCommandDef`). A backend without this runs no batch entry.
+   */
+  commandBatchable?(command: string): boolean;
   /** The database figures `/metrics` reports; absent from a backend with no database. */
   databaseStats?(): DatabaseStats;
   /** Lets the backend's diagnostics read the same snapshot `/metrics` answers. */
@@ -133,6 +141,11 @@ export interface BackendHelloIdentity {
 export interface GatewayNodeHooks {
   isPortalOriginAllowed(origin: string): boolean;
   noteControllerContact(controllerId: string): void;
+  /**
+   * Whether this command node is attached here, as `list_controllers` would
+   * answer; the hello reports it to a caller that names itself.
+   */
+  controllerAttached?(controllerId: string): boolean;
   /** Expiry (ms) of a live client grant this token proves, else `null`. */
   authenticateGrant?(token: string): number | null;
   /**
@@ -199,6 +212,13 @@ export interface OrkestratorGatewayOptions {
   allowNonTailscaleBind?: boolean;
   allowedOrigins?: string[];
   compression?: GatewayCompressionMode;
+  /**
+   * Generate the web client's `.br`/`.gz` siblings into the data directory on
+   * first remote use when the renderer root ships none
+   * (`gateway-precompressed-cache.ts`). The backend turns it on; off by
+   * default so a test gateway compresses on the fly as before.
+   */
+  precompressedSiblings?: boolean;
   keepaliveMs?: number;
   /** Optional traffic clock/scheduler, for deterministic burst attribution tests. */
   trafficSummary?: Pick<
@@ -314,8 +334,31 @@ export const MAX_CONCURRENT_DYNAMIC_COMPRESSIONS = 8;
  * Streaming compressors live for the lifetime of an SSE request, unlike the
  * short body-compression jobs above. Bound them separately so a collection of
  * idle browser tabs cannot retain an unlimited number of zlib contexts.
+ *
+ * Each one uses an 8 KiB window, memory level 7 and 16 KiB output chunks
+ * (`createStreamingGzip`): about 244 KiB resident per compressor on Bun 1.4,
+ * against about 384 KiB at zlib's defaults with 64 KiB chunks
+ * (`apps/backend/scripts/streaming-compressor-memory.ts`, network-bytes ticket
+ * 3003). Twelve of them hold no more memory than the eight the pool allowed
+ * before, so quiet streams fill it later, at a ratio about 1 % lower on build
+ * output and 4 % lower on agent events.
  */
-export const MAX_CONCURRENT_STREAMING_COMPRESSIONS = 8;
+export const MAX_CONCURRENT_STREAMING_COMPRESSIONS = 12;
+export const STREAMING_GZIP_WINDOW_BITS = 13;
+export const STREAMING_GZIP_MEM_LEVEL = 7;
+/**
+ * zlib's own state for the pool at its ceiling (window, hash tables and one
+ * output chunk per compressor), which must stay within what the previous pool
+ * of eight held at zlib's defaults: 8 x (256 KiB + 64 KiB).
+ */
+export const STREAMING_COMPRESSION_STATE_BUDGET_BYTES = 8 * (256 + 64) * 1024;
+export function streamingCompressorStateBytes(): number {
+  return (
+    (1 << (STREAMING_GZIP_WINDOW_BITS + 2)) +
+    (1 << (STREAMING_GZIP_MEM_LEVEL + 9)) +
+    SSE_COMPRESSION_CHUNK_BYTES
+  );
+}
 export const MAX_DYNAMIC_PROXY_BUFFERED_SOURCE_BYTES = 64 * 1024 * 1024;
 /**
  * Idle ceiling for a proxied body that already holds a compression-buffer
@@ -325,7 +368,23 @@ export const MAX_DYNAMIC_PROXY_BUFFERED_SOURCE_BYTES = 64 * 1024 * 1024;
  * fires on genuine silence.
  */
 export const BUFFERED_PROXY_BODY_IDLE_TIMEOUT_MS = 30_000;
-export const SSE_COMPRESSION_CHUNK_BYTES = 64 * 1024;
+export const SSE_COMPRESSION_CHUNK_BYTES = 16 * 1024;
+/**
+ * A sync-flushed gzip stream for one long-lived response, in the pool's memory
+ * shape. `finishFlush` is for a direct event stream that never ends cleanly;
+ * a proxied or relayed stream leaves it unset so a clean end writes the gzip
+ * trailer a strict decoder needs.
+ */
+export function createStreamingGzip(options: { syncFinishFlush?: boolean } = {}): Gzip {
+  return createGzip({
+    level: DYNAMIC_GZIP_LEVEL,
+    windowBits: STREAMING_GZIP_WINDOW_BITS,
+    memLevel: STREAMING_GZIP_MEM_LEVEL,
+    flush: zlibConstants.Z_SYNC_FLUSH,
+    ...(options.syncFinishFlush ? { finishFlush: zlibConstants.Z_SYNC_FLUSH } : {}),
+    chunkSize: SSE_COMPRESSION_CHUNK_BYTES,
+  });
+}
 export const MAX_STATIC_FALLBACK_SOURCE_BYTES = 8 * 1024 * 1024;
 export const MAX_STATIC_FALLBACK_OUTPUT_BYTES = MAX_STATIC_FALLBACK_SOURCE_BYTES + 64 * 1024;
 export const MAX_CONCURRENT_STATIC_FALLBACK_COMPRESSIONS = 4;
@@ -365,7 +424,7 @@ export {
 } from "@orkestrator/protocol/gateway-event-stream";
 export const CORS_ALLOWED_METHODS = "GET, POST, PUT, DELETE, OPTIONS";
 export const CORS_ALLOWED_HEADERS =
-  "Authorization, Content-Type, X-Orkestrator-Codex-Token, X-Orkestrator-Claude-Token, X-Orkestrator-OpenCode-Token, X-Orkestrator-Acp-Token";
+  "Authorization, Content-Type, Content-Encoding, X-Orkestrator-Codex-Token, X-Orkestrator-Claude-Token, X-Orkestrator-OpenCode-Token, X-Orkestrator-Acp-Token";
 export const GATEWAY_METRIC_MAP_LIMIT = 128;
 export const GATEWAY_METRIC_LABEL_BYTES = 96;
 export const GATEWAY_METRIC_TOTAL_LABEL_BYTES = 8 * 1024;
@@ -400,6 +459,8 @@ export const METRIC_RESERVED_KEYS: readonly string[] = [
 
 export class InvalidRequestBodyError extends Error {}
 export class RequestBodyTooLargeError extends Error {}
+/** A request body in a `content-encoding` the gateway does not decode (415). */
+export class UnsupportedRequestEncodingError extends Error {}
 
 export type StaticCompressionEncoding = "gzip" | "br";
 export type StaticContentEncoding = "identity" | StaticCompressionEncoding;
@@ -476,15 +537,39 @@ export type GatewayReplayMetrics = {
   reasons: Record<GatewayReconcileReason, number>;
 };
 
+/**
+ * What a streaming compressor slot was asked for: a direct main event stream,
+ * a direct terminal-only stream, a proxied event stream, a relayed leaf stream
+ * (one leaf's event stream or the multiplexed node stream), or a proxied or
+ * relayed body that declared no length.
+ */
+export const STREAMING_COMPRESSION_KINDS = [
+  "events",
+  "terminal",
+  "proxied",
+  "relayed",
+  "unsized-body",
+] as const;
+export type StreamingCompressionKind = (typeof STREAMING_COMPRESSION_KINDS)[number];
+
 export type GatewayCompressionMetrics = {
   configuredMode: GatewayCompressionMode;
   streamingActive: number;
   streamingPeakActive: number;
   streamingStarted: number;
   streamingDeclined: number;
+  /**
+   * Starts and refusals per kind, so a terminal or relayed stream that ran
+   * uncompressed for lack of a slot is visible on its own. Counts only.
+   */
+  streamingByKind: Record<StreamingCompressionKind, { started: number; declined: number }>;
   streamingFailures: number;
   streamingSourceBytes: number;
   streamingEncodedBytes: number;
+  /** Invoke bodies that arrived gzip-coded, their bytes on the wire and decoded. */
+  codedRequestBodies: number;
+  codedRequestWireBytes: number;
+  codedRequestDecodedBytes: number;
 };
 
 export type GatewayTerminalWebSocketMetrics = {
@@ -1001,6 +1086,12 @@ export class GatewayMetricsStore {
     },
   };
   private readonly compression: GatewayCompressionMetrics;
+  /**
+   * Batched invokes (network-bytes 2037): requests, the entries they carried
+   * and the entries answered `single` (sent again alone). Counts only; each
+   * entry is also counted under its own command.
+   */
+  private readonly invokeBatches = { requests: 0, entries: 0, single: 0 };
   private readonly terminalWebSocket: GatewayTerminalWebSocketMetrics = {
     open: 0,
     opened: 0,
@@ -1030,9 +1121,15 @@ export class GatewayMetricsStore {
       streamingPeakActive: 0,
       streamingStarted: 0,
       streamingDeclined: 0,
+      streamingByKind: Object.fromEntries(
+        STREAMING_COMPRESSION_KINDS.map((kind) => [kind, { started: 0, declined: 0 }]),
+      ) as GatewayCompressionMetrics["streamingByKind"],
       streamingFailures: 0,
       streamingSourceBytes: 0,
       streamingEncodedBytes: 0,
+      codedRequestBodies: 0,
+      codedRequestWireBytes: 0,
+      codedRequestDecodedBytes: 0,
     };
   }
 
@@ -1236,13 +1333,16 @@ export class GatewayMetricsStore {
     this.stream.encodedBodyBytes += Math.max(0, bytes);
   }
 
-  tryStartStreamingCompression(): (() => void) | null {
+  tryStartStreamingCompression(kind: StreamingCompressionKind): (() => void) | null {
+    const byKind = this.compression.streamingByKind[kind];
     if (this.compression.streamingActive >= MAX_CONCURRENT_STREAMING_COMPRESSIONS) {
       this.compression.streamingDeclined += 1;
+      byKind.declined += 1;
       return null;
     }
     this.compression.streamingActive += 1;
     this.compression.streamingStarted += 1;
+    byKind.started += 1;
     this.compression.streamingPeakActive = Math.max(
       this.compression.streamingPeakActive,
       this.compression.streamingActive,
@@ -1261,6 +1361,18 @@ export class GatewayMetricsStore {
 
   recordStreamingCompressionEncodedBytes(bytes: number): void {
     this.compression.streamingEncodedBytes += Math.max(0, bytes);
+  }
+
+  recordInvokeBatch(entries: number, single: number): void {
+    this.invokeBatches.requests += 1;
+    this.invokeBatches.entries += Math.max(0, entries);
+    this.invokeBatches.single += Math.max(0, single);
+  }
+
+  recordCodedRequestBody(wireBytes: number, decodedBytes: number): void {
+    this.compression.codedRequestBodies += 1;
+    this.compression.codedRequestWireBytes += Math.max(0, wireBytes);
+    this.compression.codedRequestDecodedBytes += Math.max(0, decodedBytes);
   }
 
   recordStreamingCompressionFailure(): void {
@@ -1363,8 +1475,17 @@ export class GatewayMetricsStore {
       stream: { ...this.stream },
       replay: { ...this.replay, reasons: { ...this.replay.reasons } },
       relayedReplay: { ...this.relayedReplay, reasons: { ...this.relayedReplay.reasons } },
-      compression: { ...this.compression },
+      compression: {
+        ...this.compression,
+        streamingByKind: Object.fromEntries(
+          Object.entries(this.compression.streamingByKind).map(([kind, counts]) => [
+            kind,
+            { ...counts },
+          ]),
+        ) as GatewayCompressionMetrics["streamingByKind"],
+      },
       terminalWebSocket: { ...this.terminalWebSocket },
+      invokeBatches: { ...this.invokeBatches },
       recentRouteSamples: [...this.recentRouteSamples],
       recentClientBootReports: [...this.recentClientBootReports],
     };
@@ -1521,6 +1642,8 @@ export function mimeType(filePath: string): string {
       return "font/woff2";
     case ".ttf":
       return "font/ttf";
+    case ".otf":
+      return "font/otf";
     default:
       return "application/octet-stream";
   }
@@ -1528,6 +1651,7 @@ export function mimeType(filePath: string): string {
 
 export const brotliCompressAsync = promisify(brotliCompress);
 export const gzipAsync = promisify(gzip);
+export const gunzipAsync = promisify(gunzip);
 
 export function appendVary(existing: string | null, value: string): string {
   const values = [
@@ -1592,6 +1716,10 @@ export function isCompressibleContentType(contentType: string | null): boolean {
     normalized === "application/wasm" ||
     normalized === "application/xml" ||
     normalized === "image/svg+xml" ||
+    // Uncompressed font formats (network-bytes 1004); WOFF and WOFF2 are
+    // compressed already.
+    normalized === "font/ttf" ||
+    normalized === "font/otf" ||
     normalized.endsWith("+json") ||
     normalized.endsWith("+xml")
   );

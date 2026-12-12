@@ -87,6 +87,10 @@ import { legacyCommandChange, type CodexEvidenceSource } from "./change-evidence
 
 import { isMissingRolloutError } from "./app-server/errors.js";
 import { CodexCapacityRetry } from "./app-server-runtime-capacity-retry.js";
+import {
+  newContextGeneration,
+  noteContextRewritten,
+} from "@orkestrator/protocol/context-generation";
 import { handleCompactionEvent } from "./app-server-runtime-compaction.js";
 
 import {
@@ -934,6 +938,8 @@ export class CodexRuntimeLifecycle {
     // Thread-scoped too, and asynchronous: it reads the surviving turns, which
     // the read loop must never wait for.
     if (event.kind === "thread.reverted") {
+      // A rollback drops turns from the model's context.
+      noteContextRewritten((context.contextGeneration ??= newContextGeneration()));
       void this.ctx.callbacks.reconcileExternalRevert(context);
       return;
     }
@@ -1503,15 +1509,20 @@ export class CodexRuntimeLifecycle {
    * on the repository's latest snapshot rather than one of its own; priming
    * here, before the turn is dispatched, keeps edits made between turns (by
    * the user, or another tool) from being charged to the turn's first command.
-   * Wait only up to the probe's slow threshold. A command observed during
-   * priming gets no measurement, and its after snapshot seeds the next one.
+   * Wait only up to the probe's slow threshold. A late prime may already
+   * contain the first command's writes, even if its notification arrives
+   * later. The command's terminal snapshot can seed the next one.
    */
   async primeCommandChanges(context: ThreadContext): Promise<void> {
     const probe = this.ctx.options.commandChangeProbe;
     if (!probe) return;
-    const prime = probe.prime(context.cwd ?? this.ctx.options.cwd).catch(() => undefined);
+    const dispatchDeadline = new AbortController();
+    const prime = probe
+      .prime(context.cwd ?? this.ctx.options.cwd, dispatchDeadline.signal)
+      .catch(() => undefined);
     this.trackCommandChangeWork(prime);
-    await boundedWait(prime, DEFAULT_SLOW_SNAPSHOT_MS);
+    const result = await boundedWait(prime, DEFAULT_SLOW_SNAPSHOT_MS);
+    if (!result.settled) dispatchDeadline.abort();
   }
 
   /**

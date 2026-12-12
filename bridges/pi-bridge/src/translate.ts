@@ -13,6 +13,10 @@
  *    turn is bounded by `boundTranscript` rather than by hope.
  */
 import { randomBytes } from "node:crypto";
+import {
+  newContextGeneration,
+  noteContextRewritten,
+} from "@orkestrator/protocol/context-generation";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import {
   EncodedObjectSizes,
@@ -715,6 +719,9 @@ function applyCompaction(state: SessionState, event: JsonObject): void {
     return;
   }
 
+  // A finished compaction rewrote the model's context: the goal loop resends
+  // its full carrier after one (network-bytes 2032).
+  noteContextRewritten((state.contextGeneration ??= newContextGeneration()));
   const result = isObject(event.result) ? event.result : {};
   const summary = nonBlank(result.summary) ? result.summary : "";
   const tokensBefore = typeof result.tokensBefore === "number" ? result.tokensBefore : undefined;

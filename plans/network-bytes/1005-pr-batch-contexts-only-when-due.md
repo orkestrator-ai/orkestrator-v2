@@ -3,13 +3,13 @@ id: 1005
 title: "GitHub: the pull request batch asks for check contexts only when a rollup is due"
 phase: 1
 plan: "X-1"
-status: not-started
+status: done
 depends_on: []
 blocked_by: ""
 owner: ""
-branch: ""
-pr: ""
-updated: 2026-12-11
+branch: "network-bytes-fixes-fef058474588-r1"
+pr: "pull request from branch network-bytes-fixes-fef058474588-r1 (opened by the build pipeline)"
+updated: 2026-12-12
 ---
 
 # 1005 · GitHub: the pull request batch asks for check contexts only when a rollup is due
@@ -34,14 +34,14 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] Build the query with two fragments: full contexts for members due a rollup, `statusCheckRollup { state }` for the rest.
-- [ ] Keep fresh reads (an explicit refresh) carrying only their requester.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] Build the query with two fragments: full contexts for members due a rollup, `statusCheckRollup { state }` for the rest.
+- [x] Keep fresh reads (an explicit refresh) carrying only their requester.
 
 ## Tests
 
-- [ ] A batch with one due member and nine others asks for contexts once.
-- [ ] A member's rollup is still read at least once per rollup interval, and an explicit refresh reads it at once.
+- [x] A batch with one due member and nine others asks for contexts once.
+- [x] A member's rollup is still read at least once per rollup interval, and an explicit refresh reads it at once.
 
 ## Invariants to keep
 
@@ -56,7 +56,7 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Done when
 
-- [ ] A round with no member due a rollup selects no contexts.
+- [x] A round with no member due a rollup selects no contexts.
 
 ## Validation
 
@@ -68,4 +68,10 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Notes
 
-None yet.
+- **2026-12-12, drift.** The fragment had moved to `pr-monitor-batch.ts:112-139` (`PULL_REQUEST_FRAGMENT`, still `contexts(first: 100)` for every alias). The callers that consume the rollup are `commands/pr-monitor.ts` (`detectEnvironmentPullRequest` for local and container PRs, through `containerPrBatchReading`); the monitor asks for a rollup at most once per `PR_CHECK_SUMMARY_REFRESH_INTERVAL_MS` (60 s) unless a wake or refresh forces it (`git/pr-monitor.ts`, `includeCheckSummary`). No other code reads `PrBatchReading.rollup`.
+- **What changed.** `read()` takes `rollup`. The query uses two fragments: `pr` (the pull request fields only) and `prc` (`...pr` plus the head's contexts). `prc` is defined only when some alias uses it, because GraphQL refuses an unused fragment. A member's contexts are selected when it is the requester and asked for a rollup, or when it has asked for one before and its last contexts reading is at least `PR_BATCH_ROLLUP_DUE_MS` (60 s less the 10 s a shared reading stays usable) old, so its next rollup-due poll finds them in the shared reading. A cached or in-flight reading that did not select a member's contexts never answers a rollup request (`rollupRead`). A lean reading leaves the check fingerprint alone, so it never announces a check change it did not read.
+- **Lean fragment.** The ticket suggested `statusCheckRollup { state }` for the other members; nothing reads that field, so the lean fragment omits `commits` entirely.
+- **Fresh reads.** Read as "a fresh read forces contexts for its requester only": other members ride along with theirs only when due, as in any round. A fresh read still skips cached and in-flight readings and reads at once.
+- **Tests.** `commands/pr-monitor-batch.test.ts`: "a round with no member due a rollup selects no contexts", "a batch with one due member and nine others asks for contexts once", "a reading without contexts never answers a rollup request", "a member's rollup rides along once per rollup interval, and a fresh read reads it at once", "a lean reading does not announce a check change it never read", and the pin of `PR_BATCH_ROLLUP_DUE_MS` against the monitor's interval. Existing boundary tests now register members with their rollup asks and advance a rollup interval (`git/pr-monitor-container-batch.test.ts`, `rollupRound`).
+- **Doc.** `docs/architecture/github-pull-requests.md` ("When GitHub rate-limits the monitor") describes the rule.
+- **Not measured.** Response sizes against github.com; that needs a real account and stays under *Needs live evidence or user approval*.

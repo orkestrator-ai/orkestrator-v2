@@ -23,6 +23,8 @@
  * a failed existence probe `idle`, exactly as its single route does).
  */
 
+import { parseContextGeneration } from "./context-generation.js";
+
 export const SESSION_ACTIVITY_BATCH_PATH = "/sessions/activity";
 export const SESSION_ACTIVITY_BATCH_VERSION = 1;
 
@@ -75,6 +77,55 @@ export interface SessionActivityObservation {
    * Absent from bridges that do not report one.
    */
   contentRevision?: string;
+  /**
+   * Where the bridge's change-evidence spool stands (one spool per bridge, so
+   * every session of a bridge reports the same value). The backend pulls
+   * `/change-evidence` only when this differs from the cursor it holds.
+   * Absent from bridges that predate it; a malformed value is dropped (never
+   * failing the observation), which makes the backend pull as before.
+   */
+  changeEvidence?: ChangeEvidencePosition;
+  /**
+   * Content-free token that changes whenever the bridge sees the model's
+   * context rewritten (`context-generation.ts`). Only bridges whose provider
+   * reports every compaction send it; absent means unknown, and the goal loop
+   * then keeps sending its full carrier. A malformed value is dropped.
+   */
+  contextGeneration?: string;
+}
+
+/**
+ * A change-evidence spool's position: its runtime epoch, the sequence number
+ * of the last entry it assigned (0 before the first), and whether dropped
+ * entries are waiting to be reported as a gap frame on the next read.
+ */
+export interface ChangeEvidencePosition {
+  epoch: string;
+  cursor: number;
+  gap?: true;
+}
+
+/** Characters in a spool epoch carried by an activity answer. */
+const MAX_CHANGE_EVIDENCE_EPOCH_LENGTH = 256;
+
+/**
+ * Leniently read {@link SessionActivityObservation.changeEvidence}: anything
+ * malformed is `undefined`, which a reader treats as "pull as before".
+ */
+export function parseChangeEvidencePosition(value: unknown): ChangeEvidencePosition | undefined {
+  if (!isRecord(value)) return undefined;
+  const { epoch, cursor, gap } = value;
+  if (
+    typeof epoch !== "string" ||
+    epoch.length === 0 ||
+    epoch.length > MAX_CHANGE_EVIDENCE_EPOCH_LENGTH ||
+    !Number.isSafeInteger(cursor) ||
+    (cursor as number) < 0 ||
+    (gap !== undefined && typeof gap !== "boolean")
+  ) {
+    return undefined;
+  }
+  return { epoch, cursor: cursor as number, ...(gap === true ? { gap: true as const } : {}) };
 }
 
 /**
@@ -122,6 +173,8 @@ export function parseSessionActivityObservation(
   if (!isRecord(value)) return undefined;
   const { activity, readyForInput, completionPending, asyncQuestionItemIds, closing } = value;
   const { contentRevision, turnFailed } = value;
+  const changeEvidence = parseChangeEvidencePosition(value.changeEvidence);
+  const contextGeneration = parseContextGeneration(value.contextGeneration);
   if (typeof activity !== "string" || !SESSION_ACTIVITY_STATES.has(activity)) return undefined;
   if (readyForInput !== undefined && typeof readyForInput !== "boolean") return undefined;
   if (completionPending !== undefined && typeof completionPending !== "boolean") return undefined;
@@ -152,6 +205,8 @@ export function parseSessionActivityObservation(
     ...(closing !== undefined ? { closing } : {}),
     ...(turnFailed === true ? { turnFailed } : {}),
     ...(contentRevision !== undefined ? { contentRevision: contentRevision as string } : {}),
+    ...(changeEvidence !== undefined ? { changeEvidence } : {}),
+    ...(contextGeneration !== undefined ? { contextGeneration } : {}),
   };
 }
 

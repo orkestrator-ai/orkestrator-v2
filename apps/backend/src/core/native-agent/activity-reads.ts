@@ -1,4 +1,5 @@
 import {
+  type ChangeEvidencePosition,
   isBatchableSessionId,
   SESSION_ACTIVITY_BATCH_LIMITS,
 } from "@orkestrator/protocol/session-activity-batch";
@@ -236,4 +237,38 @@ export async function readActivityGroup<S extends { providerSessionId: string }>
   });
   await applying;
   if (failure) throw failure.error;
+}
+
+/**
+ * The change-evidence spool position one activity group's answers agree on.
+ * Every session of a bridge reports the same spool, so a group normally
+ * agrees; a session without one (an older bridge, or a read that fell back)
+ * or two different positions (a restart mid-sweep) yield `undefined`, which
+ * makes the change-tracking service read `/change-evidence` as before.
+ */
+export class EvidencePositionAgreement {
+  private position: ChangeEvidencePosition | undefined;
+  private disagreed = false;
+
+  note(position: ChangeEvidencePosition | undefined): void {
+    if (this.disagreed) return;
+    if (!position) {
+      this.disagreed = true;
+      return;
+    }
+    if (
+      this.position &&
+      (this.position.epoch !== position.epoch ||
+        this.position.cursor !== position.cursor ||
+        this.position.gap !== position.gap)
+    ) {
+      this.disagreed = true;
+      return;
+    }
+    this.position = position;
+  }
+
+  agreed(): ChangeEvidencePosition | undefined {
+    return this.disagreed ? undefined : this.position;
+  }
 }

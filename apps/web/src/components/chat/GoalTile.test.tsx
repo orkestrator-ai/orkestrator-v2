@@ -60,6 +60,13 @@ describe("GoalTurnTile", () => {
     expect(screen.getAllByRole("button")).toHaveLength(1);
   });
 
+  test("a brief turn (network-bytes 2032) opens to the continuation note", () => {
+    const { container } = tile(renderGoalCarrier(goal(), { brief: true }));
+    fireEvent.click(screen.getByRole("button", { name: /Goal turn 3 of 20/ }));
+    expect(container.textContent).toContain("Orkestrator sent this turn to continue a goal.");
+    expect(container.textContent).not.toContain("orkestrator-goal");
+  });
+
   test("opens to the objective as plain text and the check", () => {
     const { container } = tile(renderGoalCarrier(goal({ check: "bun test" })));
     fireEvent.click(screen.getByRole("button", { name: /Goal turn 3 of 20/ }));

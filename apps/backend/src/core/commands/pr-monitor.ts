@@ -1,3 +1,4 @@
+import { parseGitHubRepositoryRemote } from "@orkestrator/protocol/github-repository";
 import {
   gitHubCli,
   gitHubCliEnv,
@@ -46,6 +47,9 @@ import {
   type PrBatchReading,
   type PrMonitorBatchReader,
 } from "./pr-monitor-batch.js";
+import type { PrBranchDiscoveryBatchReader } from "./pr-branch-discovery-batch.js";
+
+export { PrBranchDiscoveryBatchReader } from "./pr-branch-discovery-batch.js";
 
 export type StoredKanbanTask = Awaited<ReturnType<KanbanStorage["getKanbanTasks"]>>[number];
 
@@ -353,9 +357,16 @@ export async function localPrBatchGroup(
 ): Promise<PrBatchGroup | null> {
   const repository = prViewerRepository(prUrl);
   if (!repository || !prBatchMember(prUrl)) return null;
+  return localGitHubBatchGroup(repository.host, storage);
+}
+
+async function localGitHubBatchGroup(
+  host: string,
+  storage?: StorageService,
+): Promise<PrBatchGroup> {
   const global = (await storage?.loadConfig())?.global;
   const source = global ? gitHubCredentialSource(global) : "host-cli";
-  return { key: `local-gh:${repository.host}:${source}`, host: repository.host };
+  return { key: `local-gh:${host}:${source}`, host };
 }
 
 /**
@@ -393,7 +404,7 @@ export const CONTAINER_PR_HOST_PROBE_MS = 1_000;
 async function opportunisticHostPrBatch(
   batch: PrMonitorBatchReader,
   prUrl: string,
-  options: { storage?: StorageService; fresh?: boolean },
+  options: { storage?: StorageService; fresh?: boolean; includeCheckSummary?: boolean },
 ): Promise<PrBatchReading | null> {
   let host: PrBatchGroup | null = null;
   let expired = false;
@@ -408,7 +419,11 @@ async function opportunisticHostPrBatch(
     const lookup = async () => {
       host = await localPrBatchGroup(prUrl, options.storage);
       if (!host || expired) return null;
-      return batch.read(host, prUrl, { fresh: options.fresh, respectRateLimit: true });
+      return batch.read(host, prUrl, {
+        fresh: options.fresh,
+        respectRateLimit: true,
+        rollup: options.includeCheckSummary === true,
+      });
     };
     const reading = await Promise.race([deadline, lookup()]).catch(() => null);
     if (!reading && host) batch.forget(host, prUrl);
@@ -434,9 +449,70 @@ async function containerPrBatchReading(
   }
   const own = containerPrBatchGroup(containerId, prUrl);
   if (!own) return host;
-  const reading = await batch.read(own, prUrl, { fresh: options.fresh });
+  const reading = await batch.read(own, prUrl, {
+    fresh: options.fresh,
+    rollup: options.includeCheckSummary === true,
+  });
   if (!reading) batch.forget(own, prUrl);
   return reading ?? host;
+}
+
+/**
+ * A finished local environment's branch listing from its host's shared query,
+ * or null to run `gh pr list` as before: not a background discovery of a
+ * merged or closed pull request, a fresh read, or anything the batch cannot
+ * answer. Use the checkout only when it identifies a single GitHub repository.
+ */
+async function terminalBranchListing(
+  target: PrMonitorTarget,
+  request: PrMonitorDetectionRequest,
+  options: {
+    branchBatch?: PrBranchDiscoveryBatchReader;
+    storage?: StorageService;
+    fresh?: boolean;
+    branchDiscoveryDueAt?: () => number;
+  },
+): Promise<unknown[] | null> {
+  if (!options.branchBatch || options.fresh || request.knownPrUrl || !target.prUrl) return null;
+  if (target.prState !== "merged" && target.prState !== "closed") return null;
+  if (
+    !target.worktreePath ||
+    process.env.GH_REPO ||
+    (process.env.GH_HOST && process.env.GH_HOST !== "github.com")
+  ) {
+    return null;
+  }
+  const remotes = await runCommand("git", ["remote", "-v"], {
+    cwd: target.worktreePath,
+    timeoutMs: PR_DETECTION_TIMEOUT_MS,
+  }).catch(() => null);
+  const fetchRemotes = remotes?.stdout
+    .trim()
+    .split("\n")
+    .flatMap((line) => {
+      const match = /^(\S+)\t(.+) \(fetch\)$/.exec(line);
+      return match?.[1] && match[2] ? [{ name: match[1], url: match[2] }] : [];
+    });
+  const checkoutRemote = fetchRemotes?.length === 1 ? fetchRemotes[0] : undefined;
+  if (!checkoutRemote) return null;
+  const remote = parseGitHubRepositoryRemote(checkoutRemote.url);
+  if (!remote.ok) return null;
+  // A default set through gh can point at a repository outside the remote
+  // list. Let gh resolve explicit overrides that name a different repository.
+  const resolution = await runCommand(
+    "git",
+    ["config", "--get", "--default", "base", `remote.${checkoutRemote.name}.gh-resolved`],
+    { cwd: target.worktreePath, timeoutMs: PR_DETECTION_TIMEOUT_MS },
+  ).catch(() => null);
+  if (resolution?.stdout.trim() !== "base") return null;
+  const { owner, name } = remote.repository;
+  const group = await localGitHubBatchGroup("github.com", options.storage);
+  return options.branchBatch.read(group, {
+    owner,
+    repo: name,
+    branch: request.branch,
+    dueAt: options.branchDiscoveryDueAt,
+  });
 }
 
 export function parsePrMonitorDetectionResponse(
@@ -579,6 +655,14 @@ export async function detectEnvironmentPullRequest(
      * it, else by a group of its own container.
      */
     batch?: PrMonitorBatchReader;
+    /**
+     * Answers a finished local environment's background branch discovery
+     * together with the others of its host and credential
+     * (`pr-branch-discovery-batch.ts`); omitted, each runs its own
+     * `gh pr list`. Never used for a fresh read.
+     */
+    branchBatch?: PrBranchDiscoveryBatchReader;
+    branchDiscoveryDueAt?: () => number;
     /** Skip a shared reading: someone is waiting on GitHub's current answer. */
     fresh?: boolean;
   } = {},
@@ -611,7 +695,10 @@ export async function detectEnvironmentPullRequest(
         : null;
     let reading: PrBatchReading | null = null;
     if (batch && options.batch && request.knownPrUrl) {
-      reading = await options.batch.read(batch, request.knownPrUrl, { fresh: options.fresh });
+      reading = await options.batch.read(batch, request.knownPrUrl, {
+        fresh: options.fresh,
+        rollup: options.includeCheckSummary === true,
+      });
       if (!reading) options.batch.forget(batch, request.knownPrUrl);
     }
     const worktreePath = target.worktreePath;
@@ -623,11 +710,14 @@ export async function detectEnvironmentPullRequest(
           env: await gitHubCliEnv(options.storage),
         })
       ).stdout;
+    const listing = reading ? null : await terminalBranchListing(target, request, options);
     const stdout = reading
       ? JSON.stringify(reading.pullRequest)
-      : batch && options.batch
-        ? await options.batch.readUnbatched(batch, read)
-        : await read();
+      : listing
+        ? JSON.stringify(listing)
+        : batch && options.batch
+          ? await options.batch.readUnbatched(batch, read)
+          : await read();
     const parsed = parseMonitorDetection(request, stdout);
     if (!parsed) return null;
     const detection = await withViewerPermission(

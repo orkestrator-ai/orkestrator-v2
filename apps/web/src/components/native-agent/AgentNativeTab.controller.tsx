@@ -642,6 +642,7 @@ export function SharedNativeAgentController({
     toolOutputTail,
     loadEarlierMessages,
     canLoadEarlierAutomatically,
+    hasRetainedHistory,
   } = useNativeAgentSession<NativeMessage>({
     platform,
     environmentId: data.environmentId,
@@ -1313,6 +1314,7 @@ export function SharedNativeAgentController({
     headId: projection?.messages[0]?.id,
     loading: loadingEarlier || restoringDroppedPlace,
     available: canLoadEarlierAutomatically,
+    historyHeld: hasRetainedHistory,
     load: loadEarlierAutomatically,
   });
   const turnRows = useMemo(() => withGoalTurnsAsPrompts(normalizedMessages), [normalizedMessages]);

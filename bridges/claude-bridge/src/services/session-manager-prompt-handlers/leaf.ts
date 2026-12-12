@@ -1,3 +1,7 @@
+import {
+  newContextGeneration,
+  noteContextRewritten,
+} from "@orkestrator/protocol/context-generation";
 import type {
   SDKAuthStatusMessage,
   SDKMessage,
@@ -242,6 +246,7 @@ function handleConversationReset(turn: TurnState, message: SDKMessage): void {
   // will not answer questions about.
   session.messages = [];
   resetTranscriptEpoch(session);
+  noteContextRewritten((session.contextGeneration ??= newContextGeneration()));
   // No bespoke "cleared" event: the backend re-reads the whole transcript
   // on every projection poll, so the authoritative snapshot already
   // reflects the clear. The status row below is what a live client needs.

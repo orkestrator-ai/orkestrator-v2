@@ -463,3 +463,36 @@ describe("compaction completion", () => {
     ).toMatchObject({ ok: true });
   });
 });
+
+describe("the context generation (network-bytes 2032)", () => {
+  test("a finished compaction moves it, and a started one does not", async () => {
+    const { h, sessionId } = await compactableSession();
+    const before = h.runtime.getActivitySnapshot(sessionId).contextGeneration;
+    expect(typeof before).toBe("string");
+    expect(h.runtime.getActivitySnapshot(sessionId).contextGeneration).toBe(before);
+
+    expect(await h.runtime.compactSession(sessionId)).toBe("accepted");
+    notifyCompactionTurn(h, { complete: false });
+    await h.drain();
+    expect(h.runtime.getActivitySnapshot(sessionId).contextGeneration).toBe(before);
+
+    h.child().notify("item/completed", {
+      threadId: "thread-1",
+      turnId: "turn-compact",
+      item: { id: "compaction-1", type: "contextCompaction" },
+    });
+    await h.drain();
+    const after = h.runtime.getActivitySnapshot(sessionId).contextGeneration;
+    expect(after).not.toBe(before);
+    expect(after?.split(".")[0]).toBe(before?.split(".")[0]);
+  });
+
+  test("an older Codex's thread/compacted moves it too", async () => {
+    const { h, sessionId } = await compactableSession();
+    const before = h.runtime.getActivitySnapshot(sessionId).contextGeneration;
+    expect(await h.runtime.compactSession(sessionId)).toBe("accepted");
+    notifyDeprecatedCompacted(h);
+    await h.drain();
+    expect(h.runtime.getActivitySnapshot(sessionId).contextGeneration).not.toBe(before);
+  });
+});

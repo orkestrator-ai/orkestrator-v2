@@ -32,8 +32,14 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 // 2026-12-11: 129,265 bytes once start_build_pipeline's taskSnapshot was
 // described as context only (a build quotes its ticket); the description's
 // list of saved defaults was trimmed to pay for it.
+// 2026-12-12: 110,286 bytes (from 129,269) once the list stopped publishing
+// `$schema` and length and count bounds; the backend still validates them
+// (network-bytes 1007, `tool-schema.ts`, `leanToolJsonSchema`).
+// 2026-12-12: 105,521 bytes once update_ticket and update_schedule published
+// their sections, kind and action as pointers to create_ticket's and
+// create_schedule's instead of second copies (network-bytes 2031).
 const MAX_TOOLS = 96;
-const MAX_SCHEMA_BYTES = 129_300;
+const MAX_SCHEMA_BYTES = 105_600;
 
 const harness = useControlMcpServerHarness();
 
@@ -69,6 +75,11 @@ test("a main coordinator's tool surface stays within its bound", async () => {
   expect(tools.length).toBeGreaterThan(0);
   expect(tools.length).toBeLessThanOrEqual(MAX_TOOLS);
   expect(total).toBeLessThanOrEqual(MAX_SCHEMA_BYTES);
+  // The lean form: no dialect URI and no length or count bounds.
+  const published = JSON.stringify(tools.map((tool) => tool.inputSchema));
+  for (const keyword of ["$schema", "minLength", "maxLength", "minItems", "maxItems"]) {
+    expect(published).not.toContain(`"${keyword}":`);
+  }
 });
 
 test("retired tools are not offered, and a call to one names its replacement", async () => {

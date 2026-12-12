@@ -397,6 +397,14 @@ export const getBuildPipelineCommand = defineCommand({
      * ignores it and returns the whole record.
      */
     knownDetailFingerprint: checked,
+    /**
+     * The control fingerprint the caller holds (`""` for none), sent with
+     * `knownDetailFingerprint` and without `knownSessions`. When it and the
+     * detail fingerprint still match, the answer carries only the live fields
+     * (`controlOmitted`, `@orkestrator/protocol/build-pipeline-live`). An older
+     * backend ignores it (network-bytes 2001).
+     */
+    knownControlFingerprint: checked,
   }),
   result: GetBuildPipelineResultSchema,
   critical: [],
@@ -412,6 +420,8 @@ export const getBuildPipelineSessionProjectionCommand = defineCommand({
     pipelineId: Schema.String,
     sessionKey: Schema.String,
     refreshUsage: Schema.optionalKey(Schema.Boolean),
+    /** Status only: answer with no transcript messages (network-bytes 1012). */
+    omitMessages: Schema.optionalKey(Schema.Boolean),
   }),
   result: NullableProjectionSchema,
   critical: [],

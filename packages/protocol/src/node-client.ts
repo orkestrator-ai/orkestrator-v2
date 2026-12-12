@@ -102,6 +102,14 @@ export interface NodeInvokeOptions {
    * item 1003). Absent for a legacy call, which is today's `{ command, args }`.
    */
   readonly envelope?: ContractEnvelopeFields;
+  /**
+   * The call may share one request with other reads issued in the same tick
+   * (network-bytes 2037, `@orkestrator/protocol/invoke-batch`). Set from the
+   * command's definition (`isBatchableInvocation`), never by hand; a
+   * transport without batching, or a node that does not advertise
+   * `invoke-batches`, ignores it.
+   */
+  readonly batchable?: boolean;
 }
 
 export interface NodeClient {

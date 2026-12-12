@@ -9,6 +9,7 @@ import path from "node:path";
 import { NativeAgentService, nativeAgentSessionStorageKey } from "./service.js";
 import { StorageService } from "../storage/service.js";
 import { launchInternals } from "./service-test-collaborators.js";
+import type { NativeAgentChangeTrackingHooks } from "./service-shared.js";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 type Answer = Record<string, unknown> | "unavailable";
@@ -76,6 +77,7 @@ async function withSweep(
     connectTo: (port: number, authToken?: string) => void;
     advance: (ms: number) => void;
   }) => Promise<void>,
+  options: { changeTracking?: () => NativeAgentChangeTrackingHooks } = {},
 ): Promise<void> {
   const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-activity-batch-"));
   const storage = new StorageService(dataDir);
@@ -104,7 +106,10 @@ async function withSweep(
     throw new Error(`Unexpected backend command: ${command}`);
   }) as Invoke;
   let clock = 1_000_000;
-  const service = new NativeAgentService(storage, invoke, { now: () => clock });
+  const service = new NativeAgentService(storage, invoke, {
+    now: () => clock,
+    ...(options.changeTracking ? { changeTracking: options.changeTracking } : {}),
+  });
   try {
     await run({
       storage,
@@ -283,4 +288,50 @@ describe("activity sweep over the batch route", () => {
       }
     });
   });
+});
+
+describe("change-evidence position from the activity sweep (2033)", () => {
+  function observedPositions() {
+    const positions: unknown[] = [];
+    const hooks: NativeAgentChangeTrackingHooks = {
+      prepareTurnStart: async () => ({ kind: "untracked" }),
+      markTurnDispatched: () => undefined,
+      noteProviderObserved: (_provider, environmentId, position) => {
+        expect(environmentId).toBe("env-1");
+        positions.push(position);
+      },
+      noteFork: () => undefined,
+    };
+    return { positions, hooks };
+  }
+
+  for (const batch of ["supported", "absent"] as const) {
+    test(`the position the answers agree on reaches change tracking (batch ${batch})`, async () => {
+      const { positions, hooks } = observedPositions();
+      await withSweep(
+        async ({ storage, service, connectTo }) => {
+          const ids = await adoptSessions(storage, 3);
+          const position = { epoch: "spool-1", cursor: 9 };
+          const states = new Map<string, Answer>(
+            ids.map((id) => [id, { activity: "idle", changeEvidence: position }]),
+          );
+          const { server } = fakeBridge({ states, batch });
+          connectTo(server.port!);
+          try {
+            await service.reconcileAgentActivity();
+            expect(positions).toEqual([position]);
+
+            // One answer without it (an older bridge) means no agreement: the
+            // service then pulls as it always did.
+            states.set(ids[1]!, { activity: "idle" });
+            await service.reconcileAgentActivity();
+            expect(positions).toEqual([position, undefined]);
+          } finally {
+            server.stop(true);
+          }
+        },
+        { changeTracking: () => hooks },
+      );
+    });
+  }
 });

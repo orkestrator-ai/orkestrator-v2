@@ -423,7 +423,7 @@ describe("relayed streams (G-1)", () => {
     expect(response.body).toBe("data: one\n\n");
   });
 
-  test("an unknown-length pre-encoded loopback body delivers bytes before EOF", async () => {
+  test("an unknown-length pre-encoded loopback body is re-coded and delivers bytes before EOF", async () => {
     const leaf = await fakeLeaf((_request, response) => {
       response.writeHead(200, { "content-type": "text/plain", "content-encoding": "gzip" });
       const gzip = createGzip({ flush: constants.Z_SYNC_FLUSH });
@@ -445,8 +445,61 @@ describe("relayed streams (G-1)", () => {
         () => stream.text().includes("first preview chunk"),
         "initial stream bytes never arrived",
       );
-      expect(stream.encoding()).toBeUndefined();
+      // `fetch` decoded the leaf's gzip; the gzip here is the command node's
+      // own, sync-flushed per chunk (network-bytes ticket 2019).
+      expect(stream.encoding()).toBe("gzip");
       expect(stream.status()).toBe(200);
+    } finally {
+      stream.close();
+    }
+  });
+
+  test("an unknown-length identity text body is gzip per chunk, and identity with no free slot", async () => {
+    let leafResponse: ServerResponse | null = null;
+    const leaf = await fakeLeaf((_request, response) => {
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      response.write("<p>first</p>");
+      leafResponse = response;
+    });
+    const { gateway, info } = await commandFor(leaf.baseUrl);
+    const { metrics } = (gateway as unknown as { context: { metrics: GatewayMetricsStore } })
+      .context;
+    const url = new URL(
+      `/__orkestrator/nodes/${LEAF}/__orkestrator/proxy/loopback/1234/`,
+      info.url,
+    ).toString();
+    const stream = openRawStream(url, info.token, "gzip");
+    try {
+      await waitUntil(() => stream.text() === "<p>first</p>", "first chunk never arrived");
+      expect(stream.encoding()).toBe("gzip");
+      expect(metrics.snapshot().compression.streamingByKind["unsized-body"]).toEqual({
+        started: 1,
+        declined: 0,
+      });
+      // The second chunk arrives without waiting for the end.
+      (leafResponse as ServerResponse | null)?.write("<p>second</p>");
+      await waitUntil(
+        () => stream.text() === "<p>first</p><p>second</p>",
+        "second chunk never arrived",
+      );
+
+      const held: Array<() => void> = [];
+      while (
+        metrics.snapshot().compression.streamingActive < MAX_CONCURRENT_STREAMING_COMPRESSIONS
+      ) {
+        const release = metrics.tryStartStreamingCompression("events");
+        if (!release) break;
+        held.push(release);
+      }
+      const identity = openRawStream(url, info.token, "gzip");
+      try {
+        await waitUntil(() => identity.text() === "<p>first</p>", "identity chunk never arrived");
+        expect(identity.encoding()).toBeUndefined();
+        expect(metrics.snapshot().compression.streamingByKind["unsized-body"].declined).toBe(1);
+      } finally {
+        identity.close();
+        for (const release of held) release();
+      }
     } finally {
       stream.close();
     }

@@ -104,7 +104,8 @@ export function PipelineTicketView({ pipeline }: { pipeline: BuildPipeline }) {
     const url = ticketImageUrl(image);
     return url ? [{ url, filename: image.filename }] : [];
   });
-  const changed = ticketChangedSinceStart(snapshot, liveTask);
+  // A body-free board row cannot be compared; the ticket's own read can.
+  const changed = ticketChangedSinceStart(snapshot, liveTask?.bodyOmitted ? undefined : liveTask);
   return (
     <article data-testid="pipeline-ticket" className="flex min-w-0 flex-col gap-5 pb-6">
       <header className="min-w-0">

@@ -13,6 +13,7 @@
  * Assertions compare small, content-free JSON bodies only.
  */
 import { BRIDGE_LOG_POLICY_ROUTE } from "@orkestrator/protocol/log-policy";
+import { parseChangeEvidencePosition } from "@orkestrator/protocol/session-activity-batch";
 import { describe, expect, test } from "bun:test";
 import { BRIDGE_CONTRACT_CAPABILITIES } from "./capabilities.js";
 
@@ -252,10 +253,17 @@ export const CONTRACT_SCENARIOS = [
       const id = unseenId("never-existed");
       // 404/405 on these routes may only ever mean "this bridge predates the
       // route"; the backend must be able to tell that from "this one is gone".
-      expect(await bridge.request("GET", `/session/${encode(id)}/activity`)).toEqual({
+      const activity = await bridge.request("GET", `/session/${encode(id)}/activity`);
+      // The answer also carries the bridge's change-evidence spool position,
+      // which must parse whenever it is present (2033).
+      const { changeEvidence, ...body } = activity.body as Record<string, unknown>;
+      expect({ status: activity.status, body }).toEqual({
         status: 200,
         body: { activity: "missing" },
       });
+      if (changeEvidence !== undefined) {
+        expect(parseChangeEvidencePosition(changeEvidence) as unknown).toEqual(changeEvidence);
+      }
       expect(await close(bridge, id)).toEqual({ status: 200, body: MISSING });
     },
   },

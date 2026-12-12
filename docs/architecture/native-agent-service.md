@@ -98,6 +98,17 @@ public-API fakes did not change.
   session-state and discovery views each have a module and share the read
   scheduling (`NativeAgentProgressiveReads`). Direct history pages and tool
   details are read models of their own.
+- **The state cache keeps the last few views per key.** Beside its current
+  view, each key of `NativeAgentProgressiveSessionState` keeps up to three
+  earlier ones (`recent`), so a lean live read (network-bytes 2010) whose
+  token names one of them is answered with the top-level fields that changed
+  rather than the whole view (`recordStateSnapshotBase`,
+  `lean-live-update.ts`). A push observer's read usually moves the cache before
+  the viewer's own read arrives, which is why one earlier view was not enough.
+  The answer stays a snapshot when the identity moved, the change is not
+  smaller, or the request was not lean; a remount holds no view and reads
+  state whole. The protocol is in
+  [native-transcripts.md](native-transcripts.md#one-request-per-round).
 - **The session lifecycle stays on the owner, and each read model forgets its
   own state.** `invalidateProjection`, `pruneProjectionEpoch`,
   `forgetEnvironment` and shutdown cross every read model, so the owner

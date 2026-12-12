@@ -4,7 +4,8 @@
  * The router, the translator and the run follower are production code; only
  * the SDK agent is replaced.
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import type { BridgeMessage } from "./state.js";
 import { type SessionState } from "./state.js";
 import { attachFake, fakeAgent } from "./testing/fake-agent.js";
@@ -16,6 +17,9 @@ import {
   waitFor,
   type RouterHarness,
 } from "./testing/router-harness.js";
+import { agentSystemInstructions } from "@orkestrator/protocol/agent-system-instructions";
+import { instructionsDigest } from "./instructions-delivery.js";
+import { persistBarrier } from "./persistence.js";
 import { modelSelection } from "./models.js";
 import { sessions } from "./state.js";
 import { ABANDONED_COMPACTION_NOTE, FAILED_COMPACTION_NOTE } from "./translate.js";
@@ -64,6 +68,62 @@ describe("POST /session/:id/compact", () => {
       state.messages.flatMap((message) => message.parts).filter((part) => part.type === "text"),
     ).toEqual([]);
     expect(state.messages.filter((message) => message.role === "user")).toEqual([]);
+  });
+
+  test("publishes without the saved marker before summarizing and resends after restart", async () => {
+    const state = await harness.createSession();
+    const agent = attachFake(state);
+    state.generalInstructions = {
+      agentId: state.agentId!,
+      digest: instructionsDigest(agentSystemInstructions()),
+    };
+    await persistBarrier();
+    const hold = holdPublication();
+    const attempt = compact(state);
+    try {
+      await hold.held;
+      expect(agent.summarizes).toBe(0);
+      hold.failWith(new Error("disk full"));
+      hold.release();
+      expect((await attempt).status).toBe(503);
+      expect(agent.summarizes).toBe(0);
+    } finally {
+      hold.release();
+      hold.restore();
+      await attempt;
+    }
+
+    const summarize = agent.summarize.bind(agent);
+    let markerAtSummarize: unknown;
+    const observed = spyOn(agent, "summarize").mockImplementation(() => {
+      const published = JSON.parse(readFileSync(harness.stateFile, "utf8"));
+      markerAtSummarize = published.sessions.find(
+        (entry: { id: string }) => entry.id === state.id,
+      ).generalInstructions;
+      return summarize();
+    });
+    try {
+      expect((await compact(state)).status).toBe(202);
+      expect(agent.summarizes).toBe(1);
+      expect(markerAtSummarize).toBeUndefined();
+    } finally {
+      observed.mockRestore();
+    }
+    await waitFor(() => state.status === "idle");
+    await harness.restart();
+    const restored = sessions.get(state.id)!;
+    const resumed = attachFake(restored);
+    expect(
+      (
+        await harness.call(`/session/${state.id}/prompt`, {
+          method: "POST",
+          body: JSON.stringify({ prompt: "after compact", requestId: "after-compact" }),
+        })
+      ).status,
+    ).toBe(202);
+    expect(resumed.sends[0]?.message).toMatchObject({
+      text: expect.stringContaining(agentSystemInstructions()),
+    });
   });
 
   test("uses the latest model and parameters on the same durable conversation", async () => {

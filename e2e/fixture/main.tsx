@@ -212,6 +212,9 @@ const RichBlockNoticesFixture = lazy(async () => ({
 const ExpandedViewersFixture = lazy(async () => ({
   default: (await import("./ExpandedViewersFixture")).ExpandedViewersFixture,
 }));
+const CodeHighlightingFixture = lazy(async () => ({
+  default: (await import("./CodeHighlightingFixture")).CodeHighlightingFixture,
+}));
 
 const DataSavingGatewayFixture = lazy(async () => ({
   default: (await import("./DataSavingGatewayFixture")).DataSavingGatewayFixture,
@@ -2459,6 +2462,12 @@ function fixtureForPath() {
   if (window.location.pathname === "/focus-visibility") return <FocusVisibilityFixture />;
   if (window.location.pathname === "/styles") return <GlobalStylesFixture />;
   if (window.location.pathname === "/markdown-editor") return <MarkdownEditorFixture />;
+  if (window.location.pathname === "/code-highlighting")
+    return (
+      <Suspense fallback={null}>
+        <CodeHighlightingFixture />
+      </Suspense>
+    );
   if (window.location.pathname === "/rich-block-notices")
     return (
       <Suspense fallback={null}>

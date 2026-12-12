@@ -41,6 +41,12 @@ export const GATEWAY_LOG_AREAS = defineLogAreas({
       "throttle.recovered": "The throttled `site` succeeded again, so its fault has cleared.",
       "throttle.evicted":
         "The tracked-key limit dropped the `site`, so no recovered line follows unless it fails again.",
+      "static.precompress.ready":
+        "The web client's compressed siblings for this build are on disk and served. File count only.",
+      "static.precompress.over-bounds":
+        "The web client is over a file-count or byte bound, so its siblings are not generated and assets are compressed on the fly.",
+      "static.precompress.failed":
+        "Generating the web client's compressed siblings failed; assets are compressed on the fly until the next start. Error class only.",
     },
   },
   "gateway.terminal": {

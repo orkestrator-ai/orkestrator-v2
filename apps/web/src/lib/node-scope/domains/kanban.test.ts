@@ -42,7 +42,7 @@ describe("kanban over a lib/backend client", () => {
     expect(client.invokeRaw).toHaveBeenCalledWith(
       "get_kanban_tasks",
       { projectId: "p-1" },
-      { envelope: { domain: "kanban", version: 2 } },
+      { envelope: { domain: "kanban", version: 2 }, batchable: true },
     );
     await kanban(client).add_kanban_comment({ taskId: "t-1", text: "hi", requestId: "r-1" });
     expect(client.invokeRaw.mock.calls.at(-1)?.[2]).toEqual({

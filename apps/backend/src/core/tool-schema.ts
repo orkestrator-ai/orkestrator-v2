@@ -17,8 +17,10 @@
  *   published).
  *
  * `toolInput(schema)` turns a schema into the Standard Schema with JSON that
- * `McpServer.registerTool` takes: `tools/list` publishes `toolJsonSchema`, and
- * `tools/call` validates with `decodeResult`.
+ * `McpServer.registerTool` takes: `tools/list` publishes `leanToolJsonSchema`
+ * (`toolJsonSchema` without `$schema` and length and count bounds), or that
+ * of a narrower `published` schema, and `tools/call` validates with
+ * `decodeResult` against the whole schema.
  */
 import { fromJsonSchema, type JsonSchemaType } from "@modelcontextprotocol/server";
 import { Effect, Exit, Schema, SchemaAST, SchemaIssue, SchemaTransformation } from "effect";
@@ -541,8 +543,9 @@ function jsonSchemaOf(schema: Schema.Top): JsonObject {
 }
 
 /**
- * The JSON Schema (draft 2020-12) `tools/list` publishes for a tool input:
- * the schema's encoded side, strict objects closed, other objects open.
+ * The JSON Schema (draft 2020-12) of a tool input: the schema's encoded side,
+ * strict objects closed, other objects open. `tools/list` publishes its lean
+ * form ({@link leanToolJsonSchema}).
  */
 export function toolJsonSchema(schema: Schema.Top): JsonObject {
   let json = jsonSchemas.get(schema.ast);
@@ -556,12 +559,76 @@ export function toolJsonSchema(schema: Schema.Top): JsonObject {
   return json;
 }
 
+/**
+ * Keywords a published tool list leaves out (network-bytes 1007): the
+ * dialect URI and the length and count bounds. They are a large share of a
+ * list a provider resends with every request, and the backend refuses an
+ * out-of-bounds argument with the same error either way, because `tools/call`
+ * validates against the whole schema. The voice surface's hand-written
+ * schemas (`control-mcp/lean-schema.ts`) leave out the same keywords.
+ */
+export const LEAN_TOOL_SCHEMA_DROPPED_KEYWORDS: ReadonlySet<string> = new Set([
+  "$schema",
+  "minLength",
+  "maxLength",
+  "minItems",
+  "maxItems",
+]);
+
+/** Keywords whose value maps names to subschemas: the names are kept as they are. */
+const SUBSCHEMA_MAP_KEYWORDS = new Set([
+  "properties",
+  "patternProperties",
+  "$defs",
+  "definitions",
+  "dependentSchemas",
+]);
+
+/** Keywords whose value is data, never a subschema: copied untouched. */
+const DATA_KEYWORDS = new Set(["enum", "const", "default", "examples", "required"]);
+
+function isJsonObject(value: unknown): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** `json` without {@link LEAN_TOOL_SCHEMA_DROPPED_KEYWORDS}, at every depth. */
+export function leanJsonSchema(json: JsonObject): JsonObject {
+  const lean = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(lean);
+    if (!isJsonObject(node)) return node;
+    const out: JsonObject = {};
+    for (const [key, value] of Object.entries(node)) {
+      if (LEAN_TOOL_SCHEMA_DROPPED_KEYWORDS.has(key)) continue;
+      if (DATA_KEYWORDS.has(key)) out[key] = value;
+      else if (SUBSCHEMA_MAP_KEYWORDS.has(key) && isJsonObject(value)) {
+        out[key] = Object.fromEntries(
+          Object.entries(value).map(([name, subschema]) => [name, lean(subschema)]),
+        );
+      } else out[key] = lean(value);
+    }
+    return out;
+  };
+  return lean(json) as JsonObject;
+}
+
+const leanJsonSchemas = new WeakMap<SchemaAST.AST, JsonObject>();
+
+/** What `tools/list` publishes for a tool input: {@link toolJsonSchema}, lean. */
+export function leanToolJsonSchema(schema: Schema.Top): JsonObject {
+  let json = leanJsonSchemas.get(schema.ast);
+  if (!json) {
+    json = leanJsonSchema(toolJsonSchema(schema));
+    leanJsonSchemas.set(schema.ast, json);
+  }
+  return json;
+}
+
 type StandardIssue = { readonly message: string; readonly path?: ReadonlyArray<PropertyKey> };
 
 /**
  * A tool's input as the MCP SDK's `StandardSchemaWithJSON`. The SDK lists the
- * JSON Schema and validates each call with the schema; the handler receives
- * the decoded value.
+ * lean JSON Schema and validates each call with the whole schema; the handler
+ * receives the decoded value.
  */
 export function toolInput<S extends Schema.Top>(
   schema: S,
@@ -585,6 +652,14 @@ export function toolInput<S extends Schema.Top>(
      * tool expects next to what was wrong (for example an example call).
      */
     readonly refusalNote?: string;
+    /**
+     * The schema `tools/list` publishes, when it is narrower than the one
+     * that validates: an update tool can name a field without repeating the
+     * whole sub-schema its create tool already published (network-bytes
+     * 2031). Calls are still checked against `schema` alone, so publishing
+     * less never accepts more.
+     */
+    readonly published?: Schema.Top;
   } = {},
 ): ToolInput<S["Encoded"], S["Type"]> {
   const refuse = (value: unknown, found: ReadonlyArray<StandardIssue>) => {
@@ -608,8 +683,8 @@ export function toolInput<S extends Schema.Top>(
         return refuse(value, schemaErrorIssues(result.error));
       },
       jsonSchema: {
-        input: () => toolJsonSchema(schema),
-        output: () => toolJsonSchema(schema),
+        input: () => leanToolJsonSchema(options.published ?? schema),
+        output: () => leanToolJsonSchema(options.published ?? schema),
       },
     },
   };

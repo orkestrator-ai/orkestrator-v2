@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:52622cb91dea45acd9d7584d01730c169a1ff22f9e8c70564bf426c89a29663e",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "answer": {
+          "anyOf": [
+            {
+              "enum": ["revision"],
+              "type": "string"
+            }
+          ]
+        },
+        "draftKey": {
+          "type": "string"
+        },
+        "expectedRevision": {
+          "type": "number"
+        },
+        "ownerId": {
+          "type": "string"
+        },
+        "ownerType": {
+          "type": "string"
+        },
+        "value": {}
+      },
+      "required": ["draftKey", "ownerId", "ownerType"],
+      "type": "object"
+    }
+  }
+}

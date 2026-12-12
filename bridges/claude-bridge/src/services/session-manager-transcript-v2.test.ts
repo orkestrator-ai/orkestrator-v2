@@ -250,6 +250,17 @@ describe("GET /session/:id/transcript/detail", () => {
     const decoded = JSON.parse(gunzipSync(Buffer.from(await response.arrayBuffer())).toString());
     expect(decoded.detail.toolOutput).toBe(bigOutput);
   });
+
+  test("never compresses a detail for a client that asked for identity", async () => {
+    // The backend asks a host bridge for `identity` (plan 1013).
+    const session = sessionWith([toolMessage("tool", bigOutput)]);
+    const locator = await locatorFor(session);
+    const request = new Request(`http://localhost${detailPath(session.id, locator)}`);
+    request.headers.set("Accept-Encoding", "identity");
+    const response = await app.request(request);
+    expect(response.headers.get("Content-Encoding")).toBeNull();
+    expect((await response.json()).detail.toolOutput).toBe(bigOutput);
+  });
 });
 
 describe("GET /session/:id/transcript/page", () => {

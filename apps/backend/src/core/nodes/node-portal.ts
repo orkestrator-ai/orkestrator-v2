@@ -10,6 +10,7 @@ import type { NegotiatedDomains } from "@orkestrator/protocol/node-client";
 
 import { ClientGrantService, MAX_GRANT_TTL_MS, type ClientGrant } from "./client-grants.js";
 import { FleetUpdatePolicyRunner, type FleetUpdatePolicyStore } from "./fleet-update-policy.js";
+import { NodeEventHub } from "./node-event-hub.js";
 import { NodeEventRelay } from "./node-event-relay.js";
 import { NodePushSubscriptionController } from "./node-push-subscriptions.js";
 import { NodeUnavailableError, type ContractEnvelope } from "./node-link.js";
@@ -19,6 +20,7 @@ import {
   type ReadModelPersistence,
 } from "./node-read-model.js";
 import { NODE_RELAY_PREFIX, type RelayTarget } from "./node-relay.js";
+import { parseKnownIconHashes } from "./project-summary-icons.js";
 import {
   isReadCommand,
   NodeOutcomeLedger,
@@ -27,6 +29,11 @@ import {
 } from "./node-routing.js";
 import type { NodeService } from "./node-service.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+
+/** At most this many machines in one `get_nodes_system_usage`. */
+const MAX_SYSTEM_USAGE_NODES = 64;
+/** Each machine's own bound inside it; the window's read gives up at 20 s. */
+const SYSTEM_USAGE_NODE_TIMEOUT_MS = 10_000;
 
 const log = createLogger("nodes");
 
@@ -105,8 +112,14 @@ export class NodePortal {
       changeMinIntervalMs?: number;
     },
   ) {
+    // One stream per node, shared by the read model and the relay (network-bytes 2015).
+    const eventHub = new NodeEventHub({
+      link: (nodeId) => options.nodes.link(nodeId),
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    });
     this.readModel = new NodeReadModel({
       nodes: options.nodes,
+      eventHub,
       emit: options.emit,
       ...(options.summaries ? { persistence: options.summaries } : {}),
       ...(options.local ? { local: options.local } : {}),
@@ -127,6 +140,7 @@ export class NodePortal {
     this.events = new NodeEventRelay({
       nodes: options.nodes,
       emit: options.emit,
+      eventHub,
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
       ...(options.now ? { now: options.now } : {}),
     });
@@ -162,15 +176,30 @@ export class NodePortal {
    * Command node: portal reads and routing
    */
 
-  summaries(nodeIds?: unknown, includeSelf?: unknown): Promise<NodeSummariesResult> {
+  summaries(
+    nodeIds?: unknown,
+    includeSelf?: unknown,
+    options: { projectIds?: unknown; knownIconHashes?: unknown } = {},
+  ): Promise<NodeSummariesResult> {
     if (nodeIds !== undefined && (!Array.isArray(nodeIds) || !nodeIds.every(isBackendId))) {
       throw new Error("Expected nodeIds to be node identities.");
     }
     if (includeSelf !== undefined && typeof includeSelf !== "boolean") {
       throw new Error("Expected includeSelf to be a boolean.");
     }
+    const { projectIds } = options;
+    if (
+      projectIds !== undefined &&
+      (!Array.isArray(projectIds) ||
+        !projectIds.every((id) => typeof id === "string" && id.length > 0 && id.length <= 256))
+    ) {
+      throw new Error("Expected projectIds to be project identities.");
+    }
+    const knownIconHashes = parseKnownIconHashes(options.knownIconHashes);
     return this.readModel.summaries(nodeIds as BackendId[] | undefined, {
       includeSelf: includeSelf === true,
+      ...(projectIds ? { projectIds: projectIds as string[] } : {}),
+      ...(knownIconHashes.size ? { knownIconHashes } : {}),
     });
   }
 
@@ -225,6 +254,49 @@ export class NodePortal {
       if (!isReadCommand(args.command)) void this.readModel.requestHydrate(nodeId);
     }
     return result;
+  }
+
+  /**
+   * Several machines' host samples in one request (`get_nodes_system_usage`,
+   * network-bytes 2016): each is that machine's own `get_system_usage`,
+   * routed as `invoke_on_node` would and bounded on its own, so a slow
+   * machine costs only its own figure.
+   */
+  async systemUsage(
+    nodeIds: unknown,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<{ nodes: Array<{ nodeId: string; usage?: unknown; error?: string }> }> {
+    if (
+      !Array.isArray(nodeIds) ||
+      nodeIds.length > MAX_SYSTEM_USAGE_NODES ||
+      !nodeIds.every((nodeId) => isBackendId(nodeId))
+    ) {
+      throw new Error(`Expected nodeIds to be at most ${MAX_SYSTEM_USAGE_NODES} node identities.`);
+    }
+    const unique = [...new Set(nodeIds as BackendId[])];
+    const nodes = await Promise.all(
+      unique.map(async (nodeId) => {
+        const bound = AbortSignal.timeout(SYSTEM_USAGE_NODE_TIMEOUT_MS);
+        const signal = options.signal ? AbortSignal.any([options.signal, bound]) : bound;
+        try {
+          const result = await this.invokeOnNode(
+            { nodeId, command: "get_system_usage" },
+            { signal },
+          );
+          return result.outcome === "ok"
+            ? { nodeId, usage: result.result }
+            : { nodeId, error: "The machine did not answer." };
+        } catch (error) {
+          return {
+            nodeId,
+            error: bound.aborted
+              ? "The machine did not answer in time."
+              : (error instanceof Error ? error.message : String(error)).slice(0, 200),
+          };
+        }
+      }),
+    );
+    return { nodes };
   }
 
   /**

@@ -450,7 +450,7 @@ export class GatewayAuth {
         response.end();
         return;
       }
-      await this.handleHello(response, listenerKind);
+      await this.handleHello(response, listenerKind, controllerId);
       return;
     }
 
@@ -538,7 +538,11 @@ export class GatewayAuth {
    * route verifies `endpointRole` is `client` before it trusts the forward.
    * Never paths, the auth file, the token or the process ID.
    */
-  async handleHello(response: ServerResponse, listenerKind: ListenerKind): Promise<void> {
+  async handleHello(
+    response: ServerResponse,
+    listenerKind: ListenerKind,
+    controllerId?: string | null,
+  ): Promise<void> {
     if (!this.ctx.backendHello) {
       jsonResponse(response, 404, { error: "Not found" });
       return;
@@ -547,7 +551,12 @@ export class GatewayAuth {
     const capabilities: Record<string, number> = {
       [BACKEND_CAPABILITIES.backendProfile]: 1,
       [BACKEND_CAPABILITIES.summaryReads]: 1,
+      [BACKEND_CAPABILITIES.codedInvokeBodies]: 1,
     };
+    // Batched same-tick reads (network-bytes 2037); `off` is the rollback.
+    if (this.ctx.env.ORKESTRATOR_INVOKE_BATCH !== "off") {
+      capabilities[BACKEND_CAPABILITIES.invokeBatches] = 1;
+    }
     if (this.ctx.loopbackClientUrl) capabilities[BACKEND_CAPABILITIES.loopbackClientGateway] = 1;
     if (identity.nodeMode) {
       capabilities[BACKEND_CAPABILITIES.nodeAttachment] = 1;
@@ -573,6 +582,12 @@ export class GatewayAuth {
       endpointRole: listenerKind === "control" ? "control" : "client",
     };
     if (identity.nodeMode) hello.nodeMode = identity.nodeMode;
+    // A command node's heartbeat names itself: answer whether it is still
+    // attached, so it needs no `list_controllers` read (network-bytes 2015).
+    const attached = controllerId
+      ? this.ctx.nodeHooks?.controllerAttached?.(controllerId)
+      : undefined;
+    if (attached !== undefined) hello.controllerAttached = attached;
     if (identity.buildCommit) hello.buildCommit = identity.buildCommit;
     // Contract domains are a top-level field, never capabilities, and the
     // schema version stays 1 (§11.2 "Negotiation"). Always present, empty

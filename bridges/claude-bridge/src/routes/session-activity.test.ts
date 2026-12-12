@@ -22,6 +22,7 @@ import { Hono } from "hono";
 import session from "./session.js";
 import { sessionActivityBatch } from "./session-activity.js";
 import { eventEmitter } from "../services/event-emitter.js";
+import { claudeChangeEvidence } from "../services/change-evidence.js";
 import { createPromptStreamState } from "../services/session-manager-prompt-stream.js";
 
 const app = new Hono();
@@ -48,13 +49,34 @@ async function batch(sessionIds: string[]): Promise<Record<string, unknown>> {
   };
   expect(body.version).toBe(1);
   expect(Object.keys(body.observations).sort()).toEqual([...sessionIds].sort());
-  return body.observations;
+  return Object.fromEntries(
+    Object.entries(body.observations).map(([id, observation]) => [
+      id,
+      withoutSpoolPosition(observation),
+    ]),
+  );
 }
 
 async function single(sessionId: string): Promise<unknown> {
   const response = await app.request(`/session/${encodeURIComponent(sessionId)}/activity`);
   expect(response.status).toBe(200);
-  return response.json();
+  return withoutSpoolPosition(await response.json());
+}
+
+/**
+ * Every answer carries this process's change-evidence spool position (2033).
+ * Checked here once per answer, then removed so the activity assertions below
+ * compare only what each test is about.
+ */
+function withoutSpoolPosition(observation: unknown): unknown {
+  const { changeEvidence, contextGeneration, ...rest } = observation as Record<string, unknown>;
+  if ((rest as { activity?: unknown }).activity !== "unavailable") {
+    expect(changeEvidence).toEqual(claudeChangeEvidence().spool.position());
+  }
+  // A resident session's context generation (2032), checked in its own
+  // describe below; a session this process does not hold reports none.
+  if (contextGeneration !== undefined) expect(typeof contextGeneration).toBe("string");
+  return rest;
 }
 
 describe("POST /sessions/activity", () => {
@@ -382,4 +404,63 @@ test("human-prompt output is bounded and does not hydrate or touch the session",
   expect(JSON.stringify(state.messages)).toBe(before);
   const missing = await app.request("/session/not-held/human-prompts");
   expect(await missing.json()).toEqual({ messages: [{ parts: [] }], backgroundTasks: [] });
+});
+
+describe("the context generation (network-bytes 2032)", () => {
+  async function generation(sessionId: string): Promise<unknown> {
+    const response = await app.request(`/session/${encodeURIComponent(sessionId)}/activity`);
+    return ((await response.json()) as { contextGeneration?: unknown }).contextGeneration;
+  }
+
+  test.each(["clear", "plan_mode_exit", "fresh_session"])(
+    "moves on conversation reset (%s)",
+    async (trigger) => {
+      const state = createSession("resetting");
+      track(state.id);
+      const promptPromise = sendPrompt(state.id, "go");
+      const call = await nextQueryCall();
+      try {
+        const before = await generation(state.id);
+        expect(typeof before).toBe("string");
+        call.push({ type: "conversation_reset", trigger });
+        await waitFor(() => state.contextGeneration?.rewrites === 1);
+        expect(await generation(state.id)).not.toBe(before);
+      } finally {
+        call.push({ type: "result", subtype: "success" });
+        call.finish();
+        await promptPromise;
+      }
+    },
+  );
+
+  test("moves on compaction completion, without touching the session", async () => {
+    const state = createSession("compacting");
+    track(state.id);
+    const promptPromise = sendPrompt(state.id, "go");
+    const call = await nextQueryCall();
+    try {
+      const before = await generation(state.id);
+      expect(typeof before).toBe("string");
+      call.push({ type: "system", subtype: "status", status: "compacting" });
+      call.push({
+        type: "system",
+        subtype: "compact_boundary",
+        compact_metadata: { trigger: "auto", pre_tokens: 1000 },
+      });
+      await waitFor(() => state.contextGeneration?.rewrites === 1);
+      expect(await generation(state.id)).not.toBe(before);
+      call.push({ type: "result", subtype: "success" });
+      await waitFor(() => state.status === "idle");
+      // The compacting status and the turn's end moved nothing.
+      expect(state.contextGeneration?.rewrites).toBe(1);
+      const after = await generation(state.id);
+      const readAt = state.lastAccessedAt;
+      expect(await generation(state.id)).toBe(after);
+      expect((await batch([state.id]))[state.id]).toEqual(await single(state.id));
+      expect(state.lastAccessedAt).toBe(readAt);
+    } finally {
+      call.finish();
+      await promptPromise;
+    }
+  });
 });

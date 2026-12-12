@@ -331,6 +331,60 @@ async function writeReleaseManifest(directory: string, version: string): Promise
   );
 }
 
+/** Largest `bun.lock` read to compare integrity hashes; a larger one is not reused. */
+const MAX_COMPARED_LOCKFILE_BYTES = 32 * 1024 * 1024;
+
+/**
+ * Each package's resolution (`name@version`) and integrity hash in a text
+ * `bun.lock`, or null when the file cannot be read or holds an entry this
+ * comparison does not understand (a workspace, git or tarball dependency).
+ */
+async function lockfileIntegrities(file: string): Promise<Map<string, string> | null> {
+  try {
+    const text = await readFile(file, "utf8");
+    if (text.length > MAX_COMPARED_LOCKFILE_BYTES) return null;
+    const lock = Bun.JSONC.parse(text) as { packages?: Record<string, unknown> };
+    if (typeof lock.packages !== "object" || lock.packages === null) return null;
+    const integrities = new Map<string, string>();
+    for (const entry of Object.values(lock.packages)) {
+      if (!Array.isArray(entry) || entry.length !== 4) return null;
+      const [resolution, , , integrity] = entry as unknown[];
+      if (typeof resolution !== "string" || typeof integrity !== "string") return null;
+      if (!integrity.startsWith("sha")) return null;
+      const known = integrities.get(resolution);
+      if (known !== undefined && known !== integrity) return null;
+      integrities.set(resolution, integrity);
+    }
+    return integrities;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether the fetch install's cache may serve the frozen install: both
+ * lockfiles are readable and every resolution they share has one integrity
+ * hash. A cached tarball was checked against the hash in the fetch's lockfile
+ * when it was downloaded, so it is then the tarball the published lockfile
+ * names. Anything else answers false, and the frozen install downloads (and
+ * checks) everything itself.
+ */
+export async function lockfileCacheReusable(
+  fetchedLockfile: string,
+  publishedLockfile: string,
+): Promise<boolean> {
+  const [fetched, locked] = await Promise.all([
+    lockfileIntegrities(fetchedLockfile),
+    lockfileIntegrities(publishedLockfile),
+  ]);
+  if (!fetched || !locked) return false;
+  for (const [resolution, integrity] of fetched) {
+    const named = locked.get(resolution);
+    if (named !== undefined && named !== integrity) return false;
+  }
+  return true;
+}
+
 /**
  * Installs `orkestrator@<version>` with the dependencies it was published with
  * into its own release directory. Bun checks each tarball against an integrity
@@ -338,11 +392,18 @@ async function writeReleaseManifest(directory: string, version: string): Promise
  *
  * The lockfile travels inside the package, so it cannot be read, or name the
  * package's own hash, before the package is fetched. The first install exists
- * only to fetch it. Each install uses its own fresh cache so fetched or host
- * cache entries cannot bypass the frozen install's integrity checks. It resolves
- * dependencies afresh, so it runs no scripts and
+ * only to fetch it. It resolves dependencies afresh, so it runs no scripts and
  * everything but the package is discarded; a frozen install of the published
- * lockfile then supplies the dependencies. A release published without that
+ * lockfile then supplies the dependencies.
+ *
+ * The first install starts from a fresh cache, so no host cache entry can
+ * bypass an integrity check. Bun does not re-check a cached tarball against a
+ * lockfile, so the frozen install reuses the first install's cache only when
+ * every package both lockfiles resolve to the same version carries the same
+ * integrity hash in each (`lockfileCacheReusable`): then every cached tarball
+ * is one the published lockfile names, and the frozen install downloads only
+ * what the first did not (network-bytes 1009). Otherwise it starts from a
+ * fresh cache of its own, as before. A release published without that
  * lockfile (before {@link FIRST_LOCKED_RELEASE}) is refused.
  *
  * The directory appears only once the install verified, by one rename, and an
@@ -371,7 +432,9 @@ export async function installRelease(
       options.bun,
       installArguments(
         options.registry,
-        "--production",
+        // No `--production`: this root has no devDependencies, so it would
+        // change nothing installed, but it stops bun writing the lockfile the
+        // frozen install compares hashes against (`lockfileCacheReusable`).
         "--linker=hoisted",
         "--ignore-scripts",
         "--cache-dir",
@@ -400,13 +463,19 @@ export async function installRelease(
     // a lockfile that exists, and without one bun would resolve afresh.
     await copyFile(path.join(runtime, "package.json"), path.join(staging, "package.json"));
     await copyFile(path.join(runtime, "bun.lock"), path.join(staging, "bun.lock"));
+    const cache = (await lockfileCacheReusable(
+      path.join(fetching, "bun.lock"),
+      path.join(staging, "bun.lock"),
+    ))
+      ? path.join(fetching, ".cache")
+      : path.join(staging, ".cache");
     await run(
       options.bun,
       installArguments(
         options.registry,
         "--frozen-lockfile",
         "--cache-dir",
-        path.join(staging, ".cache"),
+        cache,
         "--production",
         // Resolution from `node_modules/orkestrator` walks up to a flat tree.
         "--linker=hoisted",
@@ -416,7 +485,7 @@ export async function installRelease(
         cwd: staging,
         timeoutMs,
         signal: options.signal,
-        env: { ...process.env, BUN_INSTALL_CACHE_DIR: path.join(staging, ".cache") },
+        env: { ...process.env, BUN_INSTALL_CACHE_DIR: cache },
       },
     );
     await rm(path.join(fetched, "node_modules"), { recursive: true, force: true });

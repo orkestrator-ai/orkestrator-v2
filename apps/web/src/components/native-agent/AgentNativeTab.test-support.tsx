@@ -896,6 +896,8 @@ export async function installAgentNativeTabFixture() {
   }));
   mock.module("@/lib/backend", () => ({
     ...realBackendSnapshot,
+    readFileBase64: async (path: string) =>
+      path === "/tmp/layout.png" ? "abc" : realBackendSnapshot.readFileBase64(path),
     getNativeAgentModelCatalog: getNativeAgentModelCatalogMock,
     getAgentModelCatalogCache: getAgentModelCatalogCacheMock,
     awaitBridgeReady: awaitBridgeReadyMock,

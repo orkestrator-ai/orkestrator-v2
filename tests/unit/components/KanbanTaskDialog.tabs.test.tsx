@@ -231,7 +231,7 @@ describe("the ticket view's tabs", () => {
 
     // The whole ticket arrives.
     view.rerender(<KanbanTaskDialog task={makeTask()} open onOpenChange={() => {}} />);
-    expect(screen.queryByRole("status", { name: "Loading the ticket" })).toBeNull();
+    expect(screen.queryByRole("status", { name: "Loading the ticket" }) === null).toBe(true);
     expect((screen.getByRole("button", { name: "Edit" }) as HTMLButtonElement).disabled).toBe(
       false,
     );

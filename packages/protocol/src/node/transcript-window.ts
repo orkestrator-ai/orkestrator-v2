@@ -149,27 +149,31 @@ export function boundTranscriptResponse<TMessage extends BoundableMessage>(
       : options.contentFallbackBytes;
 
   const tail = options.tailMessages;
-  const selected =
-    tail !== undefined && messages.length > tail ? messages.slice(-tail) : [...messages];
+  const selected = tail !== undefined && messages.length > tail ? messages.slice(-tail) : messages;
   const measure =
     options.measure ?? ((message: unknown) => Buffer.byteLength(JSON.stringify(message)));
-  const sizes = selected.map((message) => measure(message));
-  // Array brackets plus one comma between each adjacent pair.
-  let bytes =
-    envelope + 2 + sizes.reduce((total, size) => total + size, 0) + Math.max(0, sizes.length - 1);
-  let start = 0;
-  while (bytes > maximumBytes && start < selected.length - 1) {
-    bytes -= sizes[start]! + 1;
-    start += 1;
+
+  // Always keep the newest message, even if it needs the fallback below.
+  let bytes = envelope + 2; // array brackets
+  let start = selected.length;
+  if (start > 0) {
+    start -= 1;
+    bytes += measure(selected[start]);
+  }
+  // The window must be contiguous. Once a message and its comma don't fit,
+  // no earlier message can be included.
+  while (start > 0 && bytes < maximumBytes) {
+    const nextBytes = bytes + 1 + measure(selected[start - 1]);
+    if (nextBytes > maximumBytes) break;
+    bytes = nextBytes;
+    start -= 1;
   }
 
+  const bounded = selected.slice(start);
   let omittedParts = 0;
   let truncatedContent = false;
-  const oldestRetained = selected[start];
+  const oldestRetained = bounded[0];
   if (bytes > maximumBytes && oldestRetained) {
-    // Only the newest message can still be over budget: the loop above stops at
-    // the final index, so `selected.slice(start)` is a single message here.
-    //
     // Each part is serialized once and its size subtracted as it is shed.
     // Re-measuring the whole message per shift is quadratic, and this path only
     // ever runs when that message is already multi-megabyte — a message built
@@ -185,24 +189,23 @@ export function boundTranscriptResponse<TMessage extends BoundableMessage>(
       bytes -= shed + (omittedParts < partCount ? 1 : 0);
     }
     if (omittedParts > 0) {
-      selected[start] = {
+      bounded[0] = {
         ...oldestRetained,
         parts: oldestRetained.parts.slice(omittedParts),
       } as TMessage;
     }
     if (bytes > maximumBytes && contentFallbackBytes !== null) {
-      selected[start] = {
+      bounded[0] = {
         ...oldestRetained,
         content: retainUtf8Tail(oldestRetained.content, contentFallbackBytes),
         parts: [],
       } as TMessage;
       omittedParts = oldestRetained.parts.length;
       truncatedContent = true;
-      bytes = envelope + 2 + Buffer.byteLength(JSON.stringify(selected[start]));
+      bytes = envelope + 2 + Buffer.byteLength(JSON.stringify(bounded[0]));
     }
   }
 
-  const bounded = selected.slice(start);
   const omittedMessages = messages.length - bounded.length;
   return {
     messages: bounded,

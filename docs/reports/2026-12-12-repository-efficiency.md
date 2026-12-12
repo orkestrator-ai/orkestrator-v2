@@ -23,11 +23,11 @@ The order weighs frequency, evidence, scope and recovery risk. The figures count
 
 ### 1. Size transcripts from the newest row
 
-[The shared window helper](../../packages/protocol/src/node/transcript-window.ts#L140) measures every selected message, sums the sizes, then subtracts the oldest until the array fits. The result is a contiguous suffix. Starting at the newest message, the first older row that would exceed the budget proves where that suffix starts. Keep the existing single-message parts and content fallback. Charge the envelope, brackets and commas exactly as today.
+At the review baseline, [the shared window helper](../../packages/protocol/src/node/transcript-window.ts#L140) measured every selected message, summed the sizes, then subtracted the oldest until the array fit. It now starts at the newest message and stops when the next older row would exceed the budget. This preserves the contiguous suffix, the single-message parts and content fallback, and the exact cost of the envelope, brackets and commas.
 
 I tried that loop in a scratch copy of the helper. With 100 messages, decimal string IDs, empty parts, a 512 KiB array budget and no envelope reserve, both versions returned deeply equal results.
 
-| ASCII content per row | Rows returned | Current measurements | Newest first |
+| ASCII content per row | Rows returned | Baseline measurements | Newest first |
 | --- | ---: | ---: | ---: |
 | 1 KiB | 100 | 100 | 100 |
 | 8 KiB | 63 | 100 | 64 |

@@ -110,7 +110,32 @@ These are narrower paths or changes with a cost trade-off. Profile them before c
 | Toolchain startup | [Pi bundles](../../packages/toolchain/src/manifest.ts#L657) have 208 auxiliary files per listed platform. [Bundle walking](../../packages/toolchain/src/manager.ts#L536) reads file metadata, then [stamp lookup](../../packages/toolchain/src/file-stamps.ts#L268) reads metadata again. Try deriving mode, size and digest from the same validated initial stat. | Count metadata calls on warm and cold starts. Keep post-hash checks, periodic full verification, signature handling, symlink rejection and invalidation on replacement. |
 | CLI receipts | [run receipts](../../packages/cli/src/client/commands/run.ts#L266) defaults to 50 results. [The reader](../../packages/cli/src/client/receipts.ts#L125) checks and reads every candidate serially across installations. Compare a small bounded pool against serial reads at 50 and 1,000 files. | Keep stable ordering on equal timestamps, sort by validated `updatedAt`, preserve invalid-file handling and the size cap. File modification time cannot prove which receipts are newest. Leave mutation admission untouched. |
 | Docker build | [The bridge stage](../../docker/Dockerfile#L37) copies the whole protocol tree before all five builds. [The ignore file](../../.dockerignore) admits contract history and unit tests. Tracked files include 1,223 contract files (4,952,140 bytes), 375 protocol test files (3,627,053 bytes) and 506 bridge test files (8,594,711 bytes). Test excluding proven build-independent inputs, then compare cache hits after a test-only edit. | These are source sizes, not delivered image or network savings. Prove the build and vendor dependency closure, compare runtime contents on both architectures and run image smoke checks. Keep frozen manifests, patches and required fixtures. |
-| Terminal launch | [Every tmux start](../../apps/backend/src/core/tmux/session-manager.ts#L345) runs separate executable, version and help probes. Count launches and measure simultaneous tab starts. Share only concurrent identical read probes for the same immutable runtime, executable and effective configuration. | Keep capability checks, errors and resume decisions per tab. Never share across environments or persist failures. Leave hook handling, background liveness and permission decisions intact. |
+| Terminal launch | [Every tmux start](../../apps/backend/src/core/tmux/session-manager.ts#L345) runs separate executable, version and help probes. [Measured below](#simultaneous-tmux-launches). Four simultaneous tabs still issued 16 reads with sharing enabled. | Keep capability checks, errors and resume decisions per tab. Never share across environments or persist failures. Leave hook handling, background liveness and permission decisions intact. |
+
+### Simultaneous tmux launches
+
+**Drop in-flight sharing under the current lock.** The [start command](../../apps/backend/src/core/tmux/commands.ts#L312) holds the environment's install lock from before hook installation through the final liveness check. The next tab enters after every eligible read has settled. Different environments can overlap but must stay independent. Keeping completed results for queued starts would violate freshness. Shortening the lock would require a separate design for start, stop and teardown races.
+
+The [benchmark](../../apps/backend/src/core/tmux/launch-probes.test.ts) ran on Linux with Bun 1.4.4 at `1df104514` (tmux sources identical to `81d6da004`). Each row gives the median elapsed time across 11 batches per mode, alternating which mode ran first. Timing starts before dispatch and ends when all commands return running status or reject. Retries are outside the timing window.
+
+| Simultaneous starts | Outcome | Baseline reads | Shared reads | Baseline ms | Shared ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 fresh | Running | 4 | 4 | 20.65 | 20.67 |
+| 4 fresh and resumed (2 each) | Running | 16 | 16 | 82.10 | 82.40 |
+| 1 fresh | Version failed | 3 | 3 | 15.48 | 15.49 |
+| 4 fresh and resumed (2 each) | Version failed | 12 | 12 | 61.31 | 61.41 |
+
+Each successful tab ran `which tmux`, a pinned executable check, version and help once each. A nonzero version exit skipped help and returned the same missing-CLI error in both modes. A one-off failure let the next queued start and a retry succeed. The fixture checked hook settings, launch flags, permission mode, polling handoff and independent liveness answers.
+
+As a positive control, two sessions entering directly after hook installation bypassed the lock and reduced eight reads to four. With identical help missing `--resume`, only the resumed tab failed. Retrying with updated help succeeded. Separate controls varied environment, immutable runtime generation, executable and effective configuration one at a time. The fixture keyed each pending read by these identities and invocation arguments, removing it on success or rejection. A shared spawn error reached both callers and a retry repeated the reads.
+
+The fixture pre-registers sessions and models runtime and configuration with fixed identities. It uses in-memory hook files, fake command responses and a 5 ms delay per eligible read. The separate thinking-display check, writes and liveness calls stay per tab and outside the read counts. Polling is stubbed after launch. These timings include timer noise and exclude real process, Docker, provider and prompt readiness costs. The decisive result is zero avoided reads under the real lock. Revisit if the lock scope changes.
+
+Run from the repository root. Each output pair lists baseline then sharing. Without the environment variable the tests yield once per read and check behavior without timing thresholds.
+
+```bash
+ORK_BENCH_TMUX_PROBES=1 mise run test:logged -- --name tmux-probes --show-output -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/tmux/launch-probes.test.ts --parallel=1
+```
 
 ## Optimizations worth keeping
 

@@ -5,6 +5,7 @@ import { useBoundMachineView } from "@/components/federation/useMachineViews";
 import { buildPipelineStore } from "@/stores/buildPipelineStore";
 import { repositoryRecency } from "@/lib/project-recency";
 import { activityRows } from "@/lib/federation/aggregate";
+import { repositoryEntries } from "@/lib/federation/environment-list";
 import { displayedActivityResolver } from "@/lib/environment-activity-sort";
 import { FederationProvider } from "@/components/federation/FederationProvider";
 import { useMachineViewStore } from "@/stores/machineViewStore";
@@ -262,7 +263,12 @@ test("bound machine repository recency counts an environment with only a creatio
   await waitFor(() => expect(result.current).not.toBeNull());
   const machine = result.current!;
   expect(machine.environmentsByProject.get(project.id)?.[0]?.createdAt).toBe(environment.createdAt);
-  expect(
-    repositoryRecency({ members: [{ machine, project: machine.projects[0]! }] }, new Map()),
-  ).toBe(Date.parse(environment.createdAt));
+  const { entries } = repositoryEntries(
+    [machine],
+    new Set([machine.connectionId]),
+    { projectOrder: [], projectFolders: {}, repositoryOrder: [] },
+    machine.backendId,
+  );
+  expect(entries).toHaveLength(1);
+  expect(repositoryRecency(entries[0]!, new Map())).toBe(Date.parse(environment.createdAt));
 });

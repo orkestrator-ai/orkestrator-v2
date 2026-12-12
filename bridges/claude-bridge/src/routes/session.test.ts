@@ -2680,6 +2680,8 @@ describe("session routes", () => {
         readyForInput: true,
         completionPending: false,
         contentRevision: expect.any(String),
+        // A session this process holds reports its context generation.
+        contextGeneration: expect.any(String),
       });
     });
 
@@ -2694,6 +2696,7 @@ describe("session routes", () => {
           changeEvidence: expect.any(Object),
           activity: "working",
           contentRevision: expect.any(String),
+          contextGeneration: expect.any(String),
         });
       }
     });

@@ -91,7 +91,9 @@ function buildGoalTurnNativeMessage(
       ? {
           iteration: payload.iteration,
           maxIterations: payload.maxIterations,
-          objective: payload.objective,
+          // A brief carrier (network-bytes 2032) names no objective; the tile
+          // then says Orkestrator sent the turn to continue the goal.
+          ...(typeof payload.objective === "string" ? { objective: payload.objective } : {}),
           ...(typeof payload.check === "string" ? { check: payload.check } : {}),
           ...(failedCheck ? { failedCheck } : {}),
           ...(typeof payload.failedVerdict?.summary === "string"

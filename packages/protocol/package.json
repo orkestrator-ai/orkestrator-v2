@@ -54,6 +54,7 @@
     "./logger-core": "./src/logger-core.ts",
     "./log-vocabulary": "./src/log-vocabulary/index.ts",
     "./log-vocabulary/renderer": "./src/log-vocabulary/renderer.ts",
+    "./context-generation": "./src/context-generation.ts",
     "./contract": "./src/contract/index.ts",
     "./contract/client": "./src/contract/client.ts",
     "./contract/client-adapters": "./src/contract/client-adapters.ts",

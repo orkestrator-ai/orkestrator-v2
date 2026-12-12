@@ -1,4 +1,9 @@
 import {
+  contextGenerationToken,
+  newContextGeneration,
+  noteContextRewritten,
+} from "@orkestrator/protocol/context-generation";
+import {
   BUG_REPORT_WORKSPACE_ENV,
   bugReportPolicyBeforeApprovalUpgrade,
 } from "@orkestrator/protocol/bug-report";
@@ -1172,6 +1177,9 @@ export class CodexRuntimeSessions {
     const index = context.messages.findIndex((message) => message.id === messageId);
     const beforeTurnId = context.messages[index]?.turnId;
     if (index < 0 || !beforeTurnId) return "unavailable";
+    // Moved before the attempt, without waiting for app-server's echo: a
+    // failed revert costs at most one full goal carrier (network-bytes 2032).
+    noteContextRewritten((context.contextGeneration ??= newContextGeneration()));
     await this.ctx.options.engine.revertThread(session.threadId, beforeTurnId);
     clearTranscriptPathCache();
     invalidateTranscriptCatalogCache();
@@ -1749,6 +1757,7 @@ export class CodexRuntimeSessions {
     asyncQuestionItemIds?: string[];
     contentRevision?: string;
     turnFailed?: true;
+    contextGeneration?: string;
   } {
     const activity = this.getActivity(sessionId);
     if (activity === "missing") return { activity };
@@ -1757,10 +1766,10 @@ export class CodexRuntimeSessions {
     // How the latest turn ended, for the backend's turn-end bell: the same
     // `failed` phase `getStatus` reports as `error`. A turn the user
     // interrupted settles to idle, so it never sets this.
+    const thread = this.ctx.registry.getThreadForSession(sessionId);
     const turnFailed =
       activity === "idle" &&
-      (this.ctx.registry.getThreadForSession(sessionId)?.phase ??
-        (session.restartFailure ? "failed" : "idle")) === "failed";
+      (thread?.phase ?? (session.restartFailure ? "failed" : "idle")) === "failed";
     return {
       activity,
       ...(turnFailed ? { turnFailed: true as const } : {}),
@@ -1777,6 +1786,15 @@ export class CodexRuntimeSessions {
        * a revision an older read saw.
        */
       contentRevision: `${ACTIVITY_PROCESS}:${session.contentEpoch}.${session.messageRevision}:${session.asyncQuestionItemIds.length}`,
+      // Only while the thread is attached: a detached thread's next context
+      // object starts a new generation anyway.
+      ...(thread
+        ? {
+            contextGeneration: contextGenerationToken(
+              (thread.contextGeneration ??= newContextGeneration()),
+            ),
+          }
+        : {}),
     };
   }
 

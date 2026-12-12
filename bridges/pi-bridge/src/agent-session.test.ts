@@ -1186,10 +1186,14 @@ describe("Pi SDK lifecycle", () => {
 
     state.historyEntries = new Map([["newer-message", "newer-entry"]]);
     expect(state.transcriptEpoch).toBeUndefined();
+    expect(state.contextGeneration).toBeUndefined();
     await navigateSessionHistory(state, "newer-message");
 
     expect(navigatedTo).toBe("newer-entry");
     expect(state.messages).toEqual([]);
+    // The context the next turn sees changed, so a goal resends its full
+    // carrier (network-bytes 2032).
+    expect(state.contextGeneration?.rewrites).toBe(1);
     // Another branch starts at index 0 again, so every earlier position
     // (history cursors, `startIndex`) must belong to a different epoch.
     expect(state.transcriptEpoch).toBe(1);

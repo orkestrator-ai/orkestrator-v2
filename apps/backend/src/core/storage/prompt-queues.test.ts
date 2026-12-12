@@ -91,7 +91,10 @@ describe("StorageService prompt queues", () => {
         second.reservePromptQueueHeadForDispatch(KEY),
       ]);
 
-      expect(first).toEqual(other);
+      const { reused: firstReused, ...firstReservation } = first!;
+      const { reused: otherReused, ...otherReservation } = other!;
+      expect(firstReservation).toEqual(otherReservation);
+      expect([firstReused, otherReused].filter(Boolean)).toEqual([true]);
       expect(first).toMatchObject({
         requestId: "request-1",
         message: { id: "row-1", text: "first" },

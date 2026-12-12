@@ -135,7 +135,7 @@ The gateway already records per-command request and response bytes in `/__orkest
 | 2029 | [Pull requests: finished environments stop costing one `gh` call each](2029-terminal-pr-discovery-batched.md) | done | — | X-4 | M | backend polls and caches |
 | 2030 | [Model requests: artifact guidance is sent once](2030-artifact-guidance-in-one-place.md) | done | — | M-4 | S | model requests |
 | 2031 | [Model requests: update tools take a patch, not a second copy of the schema](2031-shared-sub-schemas-published-once.md) | done | — | M-5 | S | model requests |
-| 2032 | [Goals: later iterations send what changed](2032-goal-carrier-sends-changes.md) | not-started | — | M-6 | S | model requests |
+| 2032 | [Goals: later iterations send what changed](2032-goal-carrier-sends-changes.md) | blocked | — | M-6 | S | model requests |
 | 2033 | [Bridges: pull change evidence only when its cursor moved](2033-change-evidence-pulled-when-it-moves.md) | done | — | B-1 | S | backend polls and caches |
 | 2034 | [Bridges: Cursor, Pi, Grok and Antigravity back off when idle](2034-idle-backoff-for-every-observed-bridge.md) | done | — | B-2 | S | backend polls and caches |
 | 2035 | [Discovery: skip the bridge's command read while its revision holds](2035-discovery-reads-follow-command-revision.md) | done | — | B-3 | S | backend polls and caches |
@@ -243,7 +243,7 @@ These can be prepared by an agent, but a step in each is the user's.
 | [3008](3008-deferred-tool-groups-for-up-front-providers.md) | Paid model turns to check that agents find grouped tools. |
 | [3009](3009-cursor-instructions-once-per-agent.md) | A paid Cursor session to check behaviour after compaction. |
 | [2030](2030-artifact-guidance-in-one-place.md) | A paid model turn to check artifact output with one copy of the guidance. |
-| [2032](2032-goal-carrier-sends-changes.md) | A paid model turn to check a goal with the short carrier. |
+| [2032](2032-goal-carrier-sends-changes.md) | A paid model turn to validate short carriers once a provider guarantees objective retention through same-turn compaction. |
 | [2025](2025-hosted-landing-page-assets.md) | Deploying the hosted site. |
 
 Two real machines are needed to confirm [3001](3001-terminal-websocket-compression.md), [3002](3002-tailnet-leaf-hop-compression.md), [3010](3010-preview-tunnel-frame-compression.md) on a real link, and a physical iOS device for [3005](3005-ios-persistent-asset-cache.md). Each ticket says so under *Needs live evidence or user approval*.

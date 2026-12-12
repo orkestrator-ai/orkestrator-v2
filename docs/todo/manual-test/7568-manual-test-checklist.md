@@ -268,7 +268,7 @@ check, the bump's mandatory slash-command re-qualification and CLI
 
 ### Tasks
 
-1. **Manual tests and live checks** (391 items): run each check under
+1. **Manual tests and live checks** (392 items): run each check under
 
    [Manual tests and live checks](#manual-tests-and-live-checks) and record
    its result. Status: open.
@@ -1235,6 +1235,7 @@ profile with `mise run dev:stop --profile perm-rules-<agent>`, then
 ##### Network bytes: model requests
 
 - [ ] **[2030](../../../plans/network-bytes/2030-artifact-guidance-in-one-place.md) Network bytes, artifact guidance: agents still publish valid artifacts with the guidance in one place.** Billed: real model turns. Since 2026-12-12 each artifact kind's rules are only in `create_artifact`'s description; the system and tool-server instructions carry a one-line pointer. In a throwaway profile (`mise run dev:test --profile qa-nb-2030 --fixture`), on Claude, Codex and one of OpenCode, Cursor, Pi or Grok, ask for a small custom report (expect `html-static`), an interactive calculator (expect `html-interactive` with probes) and a bar chart (expect a `chart` fence or artifact). Record: per provider, the kind chosen, whether the first `create_artifact` validated, how many repairs it needed, whether it used the `--ork-*` variables with a fallback, and whether it published, in the 2030 ticket's Notes.
+- [ ] **[2032](../../../plans/network-bytes/2032-goal-carrier-sends-changes.md) Network bytes, goal carrier: agents keep to a goal with the brief carrier.** Blocked until a provider can retain the objective and check through automatic compaction in the same turn. Current continuations carry the full objective. Once short carriers are enabled for a provider, use a disposable profile and a goal spanning at least four turns. Observe a short continuation that compacts during the turn and verify the agent continues working toward the objective. Record the provider, model, compaction evidence and result in ticket 2032. This check uses billed model turns.
 
 ### Decisions, approvals and outward actions
 

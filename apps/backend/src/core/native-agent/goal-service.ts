@@ -9,6 +9,7 @@ import {
   nextGoalState,
   NATIVE_AGENT_GOAL_LIMITS,
   parseGoalCommandArguments,
+  parseGoalCarrier,
   renderGoalCarrier,
   sessionGoal,
   type GoalAction,
@@ -16,6 +17,7 @@ import {
   type GoalEvent,
   type GoalReportStatus,
   type NativeAgentGoal,
+  type GoalCarrierPayload,
   type NativeAgentGoalVerifier,
   type NativeAgentGoalVerifierRun,
   type NativeAgentGoalView,
@@ -39,6 +41,40 @@ export interface GoalSessionAddress {
   environmentId: string;
   agent: BuildPipelineAgent;
   logicalSessionKey: string;
+}
+
+export interface GoalCarrierDelivery {
+  goalId: string;
+}
+
+/** Expand a legacy brief carrier against the current goal under the dispatch lease. */
+export function prepareGoalCarrier(
+  session: PersistedNativeAgentSession,
+  carrier: GoalCarrierPayload,
+): { text?: string; fullDelivery?: GoalCarrierDelivery } {
+  const goal = sessionGoal(session);
+  if (!goal || goal.goalId !== carrier.goalId || goal.iterations !== carrier.iteration + 1) {
+    if (carrier.brief) throw new GoalCommandError("Resume the goal to restore its full objective.");
+    return {};
+  }
+  // A generation describes prior rewrites. Automatic compaction can still
+  // discard the earlier objective during the turn we are about to dispatch.
+  return {
+    ...(carrier.brief
+      ? { text: renderGoalCarrier({ ...goal, iterations: carrier.iteration }) }
+      : {}),
+    fullDelivery: { goalId: goal.goalId },
+  };
+}
+
+/** Accept a carrier only under the loop's request identity. */
+export function queuedGoalCarrier(text: string, requestId: string): GoalCarrierPayload | undefined {
+  if (!isGoalContinuationRequestId(requestId)) return undefined;
+  const carrier = parseGoalCarrier(text);
+  if (carrier && requestId === goalContinuationRequestId(carrier.goalId, carrier.iteration)) {
+    return carrier;
+  }
+  return undefined;
 }
 
 export type GoalCheckRun =

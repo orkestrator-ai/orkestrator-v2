@@ -74,6 +74,11 @@ export interface ProviderActivityObservation {
    * whose evidence is then read after every sweep as before.
    */
   changeEvidence?: ChangeEvidencePosition;
+  /**
+   * Changes whenever the bridge saw the model's context rewritten
+   * (`SessionActivityObservation.contextGeneration`). Absent: unknown.
+   */
+  contextGeneration?: string;
 }
 
 /**

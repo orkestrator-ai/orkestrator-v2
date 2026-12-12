@@ -1865,12 +1865,14 @@ describe("session routes", () => {
     expect(await (await call(`/session/${state.id}/activity`)).json()).toEqual({
       changeEvidence: expect.any(Object),
       activity: "idle",
+      contextGeneration: expect.any(String),
     });
 
     state.status = "running";
     expect(await (await call(`/session/${state.id}/activity`)).json()).toEqual({
       changeEvidence: expect.any(Object),
       activity: "working",
+      contextGeneration: expect.any(String),
     });
   });
 
@@ -1891,6 +1893,7 @@ describe("session routes", () => {
     expect(await (await call(`/session/${state.id}/activity`)).json()).toEqual({
       changeEvidence: expect.any(Object),
       activity: "waiting",
+      contextGeneration: expect.any(String),
     });
   });
 

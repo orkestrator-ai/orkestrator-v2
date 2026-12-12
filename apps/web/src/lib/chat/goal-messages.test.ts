@@ -86,6 +86,15 @@ describe("createGoalTurnNativeMessage", () => {
     expect(JSON.stringify(row)).not.toContain("orkestrator-goal");
   });
 
+  test("a brief carrier is still a goal turn, with no objective to show", () => {
+    const brief = renderGoalCarrier(fullGoal({ check: "bun test" }), { brief: true });
+    const row = createGoalTurnNativeMessage(userRow("brief-row", brief))!;
+    expect(row.role).toBe("system");
+    expect(row.content).toBe("");
+    expect(row.goalTurn).toStrictEqual({ iteration: 2, maxIterations: 20 });
+    expect(JSON.stringify(row)).not.toContain("orkestrator-goal");
+  });
+
   test("a failed check in the carrier stays visible on the turn that answered it", () => {
     const carrier = renderGoalCarrier(
       fullGoal({

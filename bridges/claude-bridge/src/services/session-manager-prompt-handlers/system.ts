@@ -1,3 +1,7 @@
+import {
+  newContextGeneration,
+  noteContextRewritten,
+} from "@orkestrator/protocol/context-generation";
 import type {
   SDKAPIRetryMessage,
   SDKHookResponseMessage,
@@ -364,6 +368,12 @@ export async function handleSystemMessage(turn: TurnState, message: SDKMessage):
   });
 
   const subtype = sysMsg.subtype;
+  // Every successful compaction, manual or automatic, ends with this frame,
+  // whichever turn it belongs to. The goal loop resends its full carrier
+  // after one (`/activity`'s `contextGeneration`, network-bytes 2032).
+  if (subtype === "compact_boundary") {
+    noteContextRewritten((session.contextGeneration ??= newContextGeneration()));
+  }
   const handled =
     typeof subtype === "string" && Object.hasOwn(SYSTEM_SUBTYPE_HANDLERS, subtype)
       ? SYSTEM_SUBTYPE_HANDLERS[subtype]!(turn, message)

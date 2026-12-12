@@ -374,6 +374,13 @@ export interface RememberedToolInput {
 
 export interface SessionState {
   diagnostics?: BridgeRunDiagnostics;
+  /**
+   * Moves on every compaction, rewind or branch switch this object sees;
+   * created with the object, so a restart starts a new one
+   * (`context-generation.ts`, network-bytes 2032). Runtime-only. Reported by
+   * `/activity`.
+   */
+  contextGeneration?: import("@orkestrator/protocol/context-generation").ContextGeneration;
   /** Workflow-owned tool restriction, independent of Pi thinking/composer modes. */
   readOnly?: boolean;
   /**

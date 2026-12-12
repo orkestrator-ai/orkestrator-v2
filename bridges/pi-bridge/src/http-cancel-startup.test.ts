@@ -268,6 +268,7 @@ describe("cancel during cold attach", () => {
       expect(await (await call(`/session/${state.id}/activity`)).json()).toEqual({
         changeEvidence: expect.any(Object),
         activity: "working",
+        contextGeneration: expect.any(String),
       });
       expect(await (await call(`/session/${state.id}/status`)).json()).toMatchObject({
         status: "running",
@@ -280,6 +281,7 @@ describe("cancel during cold attach", () => {
       expect(await (await call(`/session/${state.id}/activity`)).json()).toEqual({
         changeEvidence: expect.any(Object),
         activity: "idle",
+        contextGeneration: expect.any(String),
       });
 
       // Settled locally: Pi never saw the prompt, and nothing is left owned.
@@ -863,6 +865,7 @@ describe("a provider abort that hangs", () => {
       expect(await (await call(`/session/${state.id}/activity`)).json()).toEqual({
         changeEvidence: expect.any(Object),
         activity: "working",
+        contextGeneration: expect.any(String),
       });
 
       // The backend's escalation still gets an answer, and observes the same
@@ -1187,6 +1190,7 @@ describe("every status projection while a claim is held", () => {
       expect(await (await call(`/session/${state.id}/activity`)).json()).toEqual({
         changeEvidence: expect.any(Object),
         activity: "working",
+        contextGeneration: expect.any(String),
       });
 
       attachGate.resolve();

@@ -574,6 +574,12 @@ export interface SessionAuthNotice {
 
 export interface SessionState {
   id: string;
+  /**
+   * Moves on every compaction this object sees; created with the object, so
+   * a restart or a re-hydration starts a new one (`context-generation.ts`,
+   * network-bytes 2032). Reported by `/activity`.
+   */
+  contextGeneration?: import("@orkestrator/protocol/context-generation").ContextGeneration;
   executionPolicy?: import("@orkestrator/protocol/native-agent").NativeAgentExecutionPolicy;
   title?: string;
   messages: NormalizedMessage[];

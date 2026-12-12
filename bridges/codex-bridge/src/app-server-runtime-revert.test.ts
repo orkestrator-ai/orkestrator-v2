@@ -202,4 +202,20 @@ describe("Codex rewinds", () => {
     }
     expect((await h.runtime.getMessages(sessionId))?.length).toBe(before);
   });
+
+  test("our own rewind and another client's both move the context generation", async () => {
+    const { h, sessionId } = await twoTurns({ turns: ["turn-1"] });
+    const generation = () => h.runtime.getActivitySnapshot(sessionId).contextGeneration;
+    const first = generation();
+    expect(typeof first).toBe("string");
+    const second = (await h.runtime.getMessages(sessionId))!.find(
+      (message) => message.role === "user" && message.content === "second prompt",
+    )!;
+    expect(await h.runtime.rewindMessages(sessionId, second.id)).toBe("rewound");
+    const afterOwn = generation();
+    expect(afterOwn).not.toBe(first);
+    h.child().notify("thread/reverted", { threadId: "thread-1" });
+    await h.drain();
+    expect(generation()).not.toBe(afterOwn);
+  });
 });

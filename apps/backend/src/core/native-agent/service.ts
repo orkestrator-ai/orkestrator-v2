@@ -665,7 +665,7 @@ export class NativeAgentService {
       assertEnvironmentLive: (environmentId) => this.assertEnvironmentLive(environmentId),
       ensureSession: (input) => this.ensureSession(input),
       provider: (input) => this.provider(input),
-      dispatchPrompt: (input) => this.dispatchPrompt(input),
+      dispatchPrompt: (input) => this.promptDispatch.dispatchPrompt(input),
       dispatchQueuedAsyncQuestionAnswer: (input, resolved, text, requestId) =>
         this.promptDispatch.dispatchQueuedAsyncQuestionAnswer(input, resolved, text, requestId),
       recordObservedTurnOutcome: (session, status, detail, provider, failureKind, usage) =>

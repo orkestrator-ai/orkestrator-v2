@@ -41,9 +41,15 @@ export const NODE_OUTCOMES_CHANGED_EVENT = "node-outcomes-changed";
  * Extra `get_environment_snapshots` arguments for a summary read: each
  * environment then carries confirmation, viewer permission and check counts from the
  * node's runtime PR monitor, plus pipeline membership from existing records.
- * Nodes that predate it ignore the argument.
+ * `omitSettledInitialPrompt` leaves out an opening prompt no launch can still
+ * read: the summary projection ({@link toNodeEnvironmentSummary}) reads
+ * neither the prompt nor `hasInitialPrompt`, so the text only cost bytes
+ * (network-bytes plan 1002). Nodes that predate either argument ignore it.
  */
-export const NODE_SUMMARY_ENVIRONMENT_READ_ARGS = { includePrMonitorHealth: true } as const;
+export const NODE_SUMMARY_ENVIRONMENT_READ_ARGS = {
+  includePrMonitorHealth: true,
+  omitSettledInitialPrompt: true,
+} as const;
 
 export const MAX_SUMMARY_PROJECTS = 500;
 export const MAX_SUMMARY_ENVIRONMENTS_PER_PROJECT = 500;

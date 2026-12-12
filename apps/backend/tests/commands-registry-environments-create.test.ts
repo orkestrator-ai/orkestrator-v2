@@ -2274,6 +2274,26 @@ printf '%s\\n' '{}' > "$out"
     expect(updates).toHaveLength(0);
   });
 
+  test("a node summary read leaves a settled opening prompt out (network-bytes 1002)", async () => {
+    const { NODE_SUMMARY_ENVIRONMENT_READ_ARGS } =
+      await import("@orkestrator/protocol/node-summaries");
+    const environment = createEnvironment({
+      status: "running",
+      environmentType: "local",
+      initialPrompt: "Settled opening prompt text",
+      setupScriptsComplete: true,
+    });
+    const { context } = createContext(environment);
+    const commands = createCommandRegistry();
+    const rows = (await commands.get("get_environment_snapshots")?.(
+      { projectId: environment.projectId, ...NODE_SUMMARY_ENVIRONMENT_READ_ARGS },
+      context,
+    )) as Array<Record<string, unknown>>;
+    expect(rows[0]).not.toHaveProperty("initialPrompt");
+    expect(rows[0]).toMatchObject({ id: environment.id, hasInitialPrompt: true });
+    expect(JSON.stringify(rows)).not.toContain("Settled opening prompt text");
+  });
+
   test("a node summary read joins the PR monitor's health; an ordinary read does not", async () => {
     const prUrl = "https://github.com/o/r/pull/1";
     const environment = createEnvironment({

@@ -1,7 +1,7 @@
 # Git fsmonitor scans exceed the aggregate test deadline
 
 - **ID:** 1253
-- **Status:** resolved
+- **Status:** open
 - **Date observed:** 2026-10-28
 - **File:** `apps/backend/src/core/git/fsmonitor.test.ts`
 - **Original command:** `mise run test` during review preparation at `05737aff0133f4d7a377ec30d1cfb37f514b71de`.
@@ -712,3 +712,11 @@ status returns. The earlier deadline timeouts were resolved on 2026-11-15.
 - **If it recurs:** the failure now says whether the first read timed out. A
   daemon that never watches within 30 s after a timed-out read would mean git
   lost the start, which is a different cause.
+
+## Recurrence (2026-12-12): the daemon never reported watching
+
+- **Base:** `ba5c2c8e33d0ecc2ef2c37db644f0805bd488469`. The read-only recurrence check confirmed that this base contains the previous fix (`dd01d1a584`).
+- **Aggregate:** `mise run test:logged -- --name review-default-tests -- mise run test` at `ca2e59017`, with two Bun workers for the contention-sensitive backend suite. Its workspace group reported 908 passes, one failure and three skips across 36 files.
+- **Failure:** `git fsmonitor > project-home status auto-starts and preserves the configured daemon` failed after 41,296.90 ms. The first porcelain status read timed out at 10 s. The retry with fsmonitor disabled succeeded, then the daemon stayed unavailable throughout the 30 s poll. See `validation-05.stderr.txt` in review package `review-validation-e1a7b1c5-0c3e-492d-94a1-14af6a24f7e5`.
+- **Isolated retry:** `mise run test:files -- apps/backend/src/core/git/fsmonitor.test.ts` reported 26 passes and zero failures with one Bun worker in 9.79 s.
+- **Triage:** The preparation report traced a two-hop import to command validation and recorded a merge-base pass. The changed Codex catalogue parser is called only from model discovery and seeding. The Git failure matches the daemon startup timeout, and the log cannot establish whether Git's daemon start was terminated or remained stalled.

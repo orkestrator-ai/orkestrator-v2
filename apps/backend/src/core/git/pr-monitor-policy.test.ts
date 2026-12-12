@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   DEFAULT_PR_MONITOR_POLICY,
   PrCooldownScopes,
+  alignedDelay,
   backgroundDelay,
   classifyPrDetectionFailure,
   detectionPriority,
@@ -9,6 +10,7 @@ import {
   networkHold,
   rateLimitCooldown,
   resolvePrMonitorPolicy,
+  terminalDiscoveryInterval,
   type DelayInput,
 } from "./pr-monitor-policy.js";
 import { CommandFailedError } from "../shell.js";
@@ -60,6 +62,34 @@ describe("PR monitor policy", () => {
     expect(delay({ policy: "terminal-discovery", restored: true, random: 0.5 })).toBe(150_000);
     // Detection errors never make a quiet entry faster than its period.
     expect(delay({ policy: "terminal-discovery", consecutiveErrors: 3 })).toBe(300_000);
+  });
+
+  test("terminal discovery doubles its period each hour since it settled, up to forty minutes", () => {
+    const hour = 60 * 60_000;
+    expect(
+      [0, 1, 2, 3, 4, 48].map((hours) => terminalDiscoveryInterval(hours * hour, policy)),
+    ).toEqual([300_000, 600_000, 1_200_000, 2_400_000, 2_400_000, 2_400_000]);
+    expect(delay({ policy: "terminal-discovery", terminalAgeMs: 2 * hour })).toBe(1_200_000);
+    // An override never undercuts the base period, and a zero step turns the backoff off.
+    expect(
+      resolvePrMonitorPolicy({ terminalDiscoveryMaxIntervalMs: 1 }).terminalDiscoveryMaxIntervalMs,
+    ).toBe(300_000);
+    expect(
+      terminalDiscoveryInterval(
+        9 * hour,
+        resolvePrMonitorPolicy({ terminalDiscoveryBackoffStepMs: 0 }),
+      ),
+    ).toBe(300_000);
+  });
+
+  test("aligned delays land on one grid per group, longer periods on a subset of it", () => {
+    expect(alignedDelay(1_000, 300_000, 0)).toBe(299_000);
+    expect(alignedDelay(300_000, 300_000, 0)).toBe(300_000);
+    expect(alignedDelay(1_000, 300_000, 7_000)).toBe(6_000);
+    for (const now of [0, 123_456, 4_000_000]) {
+      const due = now + alignedDelay(now, 1_200_000, 7_000);
+      expect((due - 7_000) % 300_000).toBe(0);
+    }
   });
 
   test("terminal repair backs off on its own failures, capped at five minutes", () => {

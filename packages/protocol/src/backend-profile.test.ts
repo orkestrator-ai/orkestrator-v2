@@ -108,6 +108,15 @@ describe("backend hello", () => {
     }
   });
 
+  test("keeps whether the asking controller is attached, and only as a boolean (network-bytes 2015)", () => {
+    expect(parseBackendHello(hello({ controllerAttached: true })).controllerAttached).toBe(true);
+    expect(parseBackendHello(hello({ controllerAttached: false })).controllerAttached).toBe(false);
+    expect("controllerAttached" in parseBackendHello(hello())).toBe(false);
+    expect("controllerAttached" in parseBackendHello(hello({ controllerAttached: "yes" }))).toBe(
+      false,
+    );
+  });
+
   test("a hello without a build commit has none", () => {
     const parsed = parseBackendHello(hello());
     expect(parsed.buildCommit).toBeUndefined();

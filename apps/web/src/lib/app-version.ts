@@ -1,9 +1,38 @@
 import webPackage from "../../package.json";
 
-const packagedVersion = typeof webPackage.version === "string" ? webPackage.version.trim() : "";
+/**
+ * The `<meta>` name `vite-plugin-bundled-version.ts` writes the version under
+ * (it keeps its own copy; a test checks they match).
+ */
+export const BUNDLED_VERSION_META = "orkestrator-version";
 
-/** Version baked into this web bundle from `apps/web/package.json`. */
-export const BUNDLED_APP_VERSION = packagedVersion || "0.0.0";
+/**
+ * A production build reads its version from `index.html`, where
+ * `vite-plugin-bundled-version.ts` writes it, so no hashed chunk holds it and
+ * a release that changes only the version renames no chunk (network-bytes
+ * ticket 3006). `import.meta.env.PROD` must stay a constant condition here:
+ * it lets the build drop the `package.json` import, which dev servers and
+ * Bun's test runner still use. A build test checks no chunk holds the version.
+ */
+const fallbackVersion = import.meta.env.PROD
+  ? ""
+  : typeof webPackage.version === "string"
+    ? webPackage.version.trim()
+    : "";
+
+/** The version `index.html` carries, else `fallback` (empty in a production build). */
+export function bundledVersion(
+  doc: Pick<Document, "querySelector"> | undefined = globalThis.document,
+  fallback: string = fallbackVersion,
+): string {
+  const fromDocument =
+    doc?.querySelector(`meta[name="${BUNDLED_VERSION_META}"]`)?.getAttribute("content")?.trim() ??
+    "";
+  return fromDocument || fallback;
+}
+
+/** The version of this web bundle: `apps/web/package.json` when it was built. */
+export const BUNDLED_APP_VERSION = bundledVersion() || "0.0.0";
 
 /**
  * What a backend reports when it could not determine its own version. Current

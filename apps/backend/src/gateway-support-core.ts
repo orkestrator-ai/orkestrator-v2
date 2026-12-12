@@ -135,6 +135,11 @@ export interface BackendHelloIdentity {
 export interface GatewayNodeHooks {
   isPortalOriginAllowed(origin: string): boolean;
   noteControllerContact(controllerId: string): void;
+  /**
+   * Whether this command node is attached here, as `list_controllers` would
+   * answer; the hello reports it to a caller that names itself.
+   */
+  controllerAttached?(controllerId: string): boolean;
   /** Expiry (ms) of a live client grant this token proves, else `null`. */
   authenticateGrant?(token: string): number | null;
   /**

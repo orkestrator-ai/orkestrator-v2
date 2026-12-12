@@ -201,7 +201,8 @@ describe("what a coordinator is offered", () => {
       NATIVE_AGENT_GOAL_LIMITS.maxIterationsLimit,
     );
     expect(schema.properties.maxIterations!.default).toBeUndefined();
-    expect(schema.properties.objective!.maxLength).toBe(NATIVE_AGENT_GOAL_LIMITS.objectiveMaxChars);
+    // Length bounds are left to the backend's validation (network-bytes 1007).
+    expect(schema.properties.objective!.maxLength).toBeUndefined();
   });
 
   test("a call that leaves out or exceeds the limit sets nothing", async () => {

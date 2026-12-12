@@ -22,10 +22,10 @@ import {
 } from "@orkestrator/protocol/workflow-results";
 import {
   AgentToolsServer,
-  agentMcpAnnounces,
   consumeAgentMailRateLimit,
   dropInheritedAgentToolConnection,
 } from "./agent-tools.js";
+import { agentMcpAnnounces } from "./agent-tool-list-cache.js";
 import { LINEAR_FILE_WORKFLOW_MCP_PATH } from "./linear/files-authorization.js";
 import { StorageService } from "./storage/service.js";
 import { seedUnreadableStore } from "./storage/test-support.js";

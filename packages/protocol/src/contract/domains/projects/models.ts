@@ -70,6 +70,8 @@ export const ProjectSummaryRowSchema = Schema.Struct({
   ...projectFields,
   defaultBranch: optionalString,
   lastCoordinatorPromptAt: optionalString,
+  /** A summary read with `knownIconHashes`: the icon's name, sent even when its bytes are not. */
+  iconHash: optionalString,
 });
 export type ProjectSummaryRow = typeof ProjectSummaryRowSchema.Type;
 

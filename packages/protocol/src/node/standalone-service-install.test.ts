@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   installRelease,
+  lockfileCacheReusable,
   readReleaseManifest,
   RELEASE_RUNTIME_PATH,
   releaseDirectory,
@@ -27,6 +28,8 @@ type Published = {
 
 const BUN = process.execPath;
 const published = new Map<string, Published[]>();
+/** Tarball requests the fixture registry served, by path. */
+const tarballRequests = new Map<string, number>();
 let scratch: string;
 let registry: string;
 let server: ReturnType<typeof Bun.serve>;
@@ -123,6 +126,7 @@ beforeAll(async () => {
       const pathname = decodeURIComponent(new URL(request.url).pathname);
       const tarball = /^\/([^/]+)\/-\/[^/]+-(\d+\.\d+\.\d+)\.tgz$/.exec(pathname);
       if (tarball) {
+        tarballRequests.set(pathname, (tarballRequests.get(pathname) ?? 0) + 1);
         const release = published.get(tarball[1]!)?.find((item) => item.version === tarball[2]);
         return release ? new Response(release.tarball) : new Response(null, { status: 404 });
       }
@@ -266,6 +270,44 @@ describe("installRelease with real bun installs", () => {
     // The fetch install's resolution left nothing behind.
     expect(leftInReleases()).toEqual(["2.0.0"]);
     expect(existsSync(path.join(releaseDir, ".cache"))).toBe(false);
+  });
+
+  test("each tarball is downloaded once: the frozen install reuses the fetch's verified cache (1009)", async () => {
+    tarballRequests.clear();
+    const layout = standaloneLayout(dataDir);
+    let fetchLockfile: string | undefined;
+    let fetchCache: string | undefined;
+    const checkingRun: CommandRunner = async (file, args, options) => {
+      const cache = args[args.indexOf("--cache-dir") + 1];
+      if (args.includes("--frozen-lockfile")) {
+        if (!fetchLockfile || !fetchCache) throw new Error("The fetch install must run first");
+        expect(
+          await lockfileCacheReusable(fetchLockfile, path.join(options.cwd!, "bun.lock")),
+        ).toBe(true);
+        expect(cache).toBe(fetchCache);
+      }
+      const result = await run(file, args, options);
+      if (!args.includes("--frozen-lockfile")) {
+        fetchLockfile = path.join(options.cwd!, "bun.lock");
+        fetchCache = cache;
+        expect((await readFile(fetchLockfile, "utf8")).trim()).not.toBe("");
+      }
+      return result;
+    };
+    const releaseDir = await installRelease(layout, "2.0.0", {
+      bun: BUN,
+      run: checkingRun,
+      registry,
+    });
+    expect(await executedVersion(releaseDir)).toBe("1.0.0");
+    // mid 1.0.0 is resolved by both installs; leaf 1.0.0 only by the lockfile
+    // (the fetch resolved the newer 1.1.0).
+    expect(Object.fromEntries(tarballRequests)).toEqual({
+      "/orkestrator/-/orkestrator-2.0.0.tgz": 1,
+      "/mid/-/mid-1.0.0.tgz": 1,
+      "/leaf/-/leaf-1.1.0.tgz": 1,
+      "/leaf/-/leaf-1.0.0.tgz": 1,
+    });
   });
 
   test("refuses a release without a published lockfile rather than resolving afresh", async () => {

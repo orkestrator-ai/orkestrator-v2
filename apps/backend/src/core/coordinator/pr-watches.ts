@@ -20,6 +20,15 @@
  * it has lasted `WATCHED_PR_MISSING_GIVE_UP_MS`, when the watch is dropped
  * quietly. Other read failures keep the watch and back off.
  *
+ * A sweep reads only while someone would be told: with messaging disabled or
+ * status updates `off` it makes no GitHub request at all. When notices come
+ * back on, each watch read before they went off is read once as a fresh
+ * baseline, so a change made while nobody was listening is recorded quietly,
+ * as it was when the sweep still read through the quiet spell. The sweep has
+ * its own conditional cache, sized to four entries per watch (the pull
+ * request, its check runs, its commit status and its reviews) within a byte
+ * bound, so a large watch still answers with 304s.
+ *
  * This is awareness, not ownership: a pull request a coordinator raised
  * through `create_pr` is followed by its `pull-request` association, which
  * this does not replace.
@@ -42,10 +51,13 @@ import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { CoordinatorNoticeRouter } from "./notice-router.js";
 import {
   confirmGitHubPullRequestDeleted,
+  createGitHubConditionalCache,
   getGitHubPullRequestStatus,
   GitHubApiError,
   type GitHubCliSelection,
+  type GitHubFetch,
   type GitHubPullRequestStatus,
+  type ResizableGitHubConditionalCache,
   resolveGitHubToken,
 } from "../git/index.js";
 import type {
@@ -68,6 +80,17 @@ export const WATCHED_PR_TOUCH_AFTER_MS = 60 * 60 * 1_000;
  * deletion before the watch gives up on it. An explicit open watches it again.
  */
 export const WATCHED_PR_MISSING_GIVE_UP_MS = 7 * 24 * 60 * 60 * 1_000;
+/**
+ * Conditional-cache entries one watched pull request uses per reading: the
+ * pull request, its check runs, its commit status and its reviews.
+ */
+export const WATCHED_PR_CACHE_ENTRIES_PER_WATCH = 4;
+/** The sweep cache's entry floor, so a small watch is not resized on every sweep. */
+export const WATCHED_PR_CACHE_MIN_ENTRIES = 32;
+/** The sweep cache's entry ceiling; the store keeps at most 100 watches per project. */
+export const WATCHED_PR_CACHE_MAX_ENTRIES = 2_000;
+/** Bytes the sweep cache retains across every entry. */
+export const WATCHED_PR_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 /** The change phrase of a pull request GitHub confirmed deleted. */
 export const WATCHED_PR_DELETED_PHRASE = "deleted from GitHub";
 /** Same hold as other status notices, so changes landing together arrive together. */
@@ -99,6 +122,8 @@ export interface CoordinatorPullRequestWatchOptions {
   /** Who hears a notice; without one, this machine's coordinator and no new sessions. */
   noticeRouter?: CoordinatorNoticeRouter;
   readStatus?: (token: string, ref: GitHubPullRequestRef) => Promise<GitHubPullRequestStatus>;
+  /** The default reader's `fetch`; for tests that answer GitHub on loopback. */
+  fetchImpl?: GitHubFetch;
   /** After a 404 or 410: true only when GitHub positively shows the pull request is gone. */
   confirmDeleted?: (token: string, ref: GitHubPullRequestRef) => Promise<boolean>;
   /** The Settings GitHub credential; undefined when none is configured. */
@@ -253,12 +278,27 @@ export class CoordinatorPullRequestWatches {
   private sweeping: Promise<void> | null = null;
   private readonly baselined = new Set<string>();
   private readonly router: CoordinatorNoticeRouter;
+  /** The sweep's own conditional cache; see the module comment. */
+  private readonly cache: ResizableGitHubConditionalCache = createGitHubConditionalCache({
+    maxEntries: WATCHED_PR_CACHE_MIN_ENTRIES,
+    maxBytes: WATCHED_PR_CACHE_MAX_BYTES,
+  });
+  /** When a sweep first found notices off; cleared when they come back on. */
+  private quietSince: number | undefined;
+  /** A watch last read at or before this is read once more as a baseline. */
+  private rebaselineThrough: number | undefined;
 
   constructor(options: CoordinatorPullRequestWatchOptions) {
     this.storage = options.storage;
     this.router = options.noticeRouter ?? new CoordinatorNoticeRouter(options.storage);
+    const fetchImpl = options.fetchImpl;
     this.readStatus =
-      options.readStatus ?? ((token, ref) => getGitHubPullRequestStatus(token, ref));
+      options.readStatus ??
+      ((token, ref) =>
+        getGitHubPullRequestStatus(token, ref, {
+          cache: this.cache,
+          ...(fetchImpl ? { fetchImpl } : {}),
+        }));
     this.confirmDeleted =
       options.confirmDeleted ?? ((token, ref) => confirmGitHubPullRequestDeleted(token, ref));
     this.token =
@@ -321,22 +361,38 @@ export class CoordinatorPullRequestWatches {
   }
 
   private async sweepOnce(): Promise<void> {
-    const projects = await this.storage.loadProjects();
     const nowMs = this.now();
+    const config = await this.storage.loadConfig();
+    const messaging = normalizeAgentMessagingSettings(config.global.agentMessaging);
+    if (!messaging.enabled || messaging.coordinatorStatusWakes === "off") {
+      // Nobody would hear a change, so nothing is read.
+      this.quietSince ??= nowMs;
+      return;
+    }
+    if (this.quietSince !== undefined) {
+      this.rebaselineThrough = this.quietSince;
+      this.quietSince = undefined;
+    }
+    const projects = await this.storage.loadProjects();
     const due: Array<{ projectId: string; entry: WatchedPullRequest }> = [];
+    let watched = 0;
     for (const project of projects) {
       for (const entry of this.storage.watchedPullRequests.listWatchedPullRequests(project.id)) {
+        watched += 1;
         const checked = entry.checkedAt ? Date.parse(entry.checkedAt) : Number.NaN;
         if (Number.isFinite(checked) && nowMs - checked < WATCHED_PR_POLL_INTERVAL_MS) continue;
         due.push({ projectId: project.id, entry });
       }
     }
+    this.cache.setMaxEntries(
+      Math.min(
+        WATCHED_PR_CACHE_MAX_ENTRIES,
+        Math.max(WATCHED_PR_CACHE_MIN_ENTRIES, watched * WATCHED_PR_CACHE_ENTRIES_PER_WATCH),
+      ),
+    );
     if (due.length === 0) return;
     const token = await this.token().catch(() => undefined);
     if (!token) return;
-    const config = await this.storage.loadConfig();
-    const messaging = normalizeAgentMessagingSettings(config.global.agentMessaging);
-    const notify = messaging.enabled && messaging.coordinatorStatusWakes !== "off";
     // Never read first, then longest unread.
     due.sort(
       (a, b) =>
@@ -344,6 +400,9 @@ export class CoordinatorPullRequestWatches {
         (b.entry.checkedAt ? Date.parse(b.entry.checkedAt) : 0),
     );
     for (const { projectId, entry } of due.slice(0, WATCHED_PR_MAX_READS_PER_SWEEP)) {
+      // A reading from before notices went off is stale: this read is a baseline.
+      const readingAt = Date.parse(entry.readingAt ?? "");
+      const notify = this.rebaselineThrough === undefined || readingAt > this.rebaselineThrough;
       const stop = await this.observe(projectId, entry, token, notify).catch((error: unknown) => {
         log.warn("pr-watch.observe-failed", { error: formatLogError(error, { stack: false }) });
         return false;
@@ -432,6 +491,7 @@ export class CoordinatorPullRequestWatches {
           ...current,
           ...(title ? { title } : {}),
           reading,
+          readingAt: checkedAt,
           checkedAt,
           notices: Math.max(current.notices, notices),
         };

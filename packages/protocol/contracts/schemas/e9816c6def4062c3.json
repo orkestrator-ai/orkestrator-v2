@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:e9816c6def4062c36c8a6e112f9ed1a847b0b3e3f88789cb603aa66537bc1805",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "includeSelf": {},
+        "knownIconHashes": {},
+        "nodeIds": {},
+        "projectIds": {}
+      },
+      "type": "object"
+    }
+  }
+}

@@ -15,6 +15,7 @@ import {
   stopChild,
   temporaryDirectory,
   waitFor,
+  activityBody,
 } from "./acp-test-harness.js";
 
 describe("ACP bridge", () => {
@@ -567,7 +568,7 @@ describe("ACP bridge", () => {
       }
       expect(
         await nativeFetch(`${base}/session/${created.id}/activity`, { headers }).then((response) =>
-          response.json(),
+          activityBody(response),
         ),
       ).toEqual({ activity: "idle" });
     });
@@ -656,7 +657,7 @@ describe("ACP bridge", () => {
       ).toMatchObject({ toolState: "success", agentState: request.agentState });
       expect(
         await nativeFetch(`${base}/session/${created.id}/activity`, { headers }).then((response) =>
-          response.json(),
+          activityBody(response),
         ),
       ).toEqual({ activity: "idle" });
     });
@@ -721,7 +722,7 @@ describe("ACP bridge", () => {
     // The late frame enriches the card; it may not reopen it.
     expect(
       await nativeFetch(`${base}/session/${created.id}/activity`, { headers }).then((response) =>
-        response.json(),
+        activityBody(response),
       ),
     ).toEqual({ activity: "idle" });
   });
@@ -759,7 +760,7 @@ describe("ACP bridge", () => {
         }>;
       const activity = async () =>
         nativeFetch(`${base}/session/${created.id}/activity`, { headers }).then((response) =>
-          response.json(),
+          activityBody(response),
         ) as Promise<{ activity: string }>;
 
       await nativeFetch(`${base}/session/${created.id}/prompt`, {
@@ -894,7 +895,7 @@ describe("ACP bridge", () => {
       expect(
         await nativeFetch(`${base}/session/${created.id}/activity`, {
           headers,
-        }).then((response) => response.json()),
+        }).then((response) => activityBody(response)),
       ).toEqual({ activity: "working", contentRevision: GROK_CONTENT_REVISION });
 
       expect(
@@ -931,7 +932,7 @@ describe("ACP bridge", () => {
       expect(
         await nativeFetch(`${base}/session/${created.id}/activity`, {
           headers,
-        }).then((response) => response.json()),
+        }).then((response) => activityBody(response)),
       ).toEqual({ activity: "idle", contentRevision: GROK_CONTENT_REVISION });
     });
   }

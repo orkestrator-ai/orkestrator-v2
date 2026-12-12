@@ -42,6 +42,7 @@ import type {
   NativeAgentTurnActivity,
   NativeAgentTurnPhase,
 } from "@orkestrator/protocol/native-agent";
+import type { ChangeEvidencePosition } from "@orkestrator/protocol/session-activity-batch";
 import type { JsonSchema, StructuredOutputResult } from "@orkestrator/protocol/structured-output";
 import type { NativeAgentBridgeCommandInvocation } from "@orkestrator/protocol/agent-command-catalogue";
 import type { NativeAgentCommandRefreshOutcome } from "@orkestrator/protocol/native-agent";
@@ -67,6 +68,12 @@ export interface ProviderActivityObservation {
    * lets the backend announce a change to an idle session's view.
    */
   contentRevision?: string;
+  /**
+   * Where the bridge's change-evidence spool stands
+   * (`SessionActivityObservation.changeEvidence`). Absent from older bridges,
+   * whose evidence is then read after every sweep as before.
+   */
+  changeEvidence?: ChangeEvidencePosition;
 }
 
 /**
@@ -1314,6 +1321,13 @@ export interface BridgeConnection {
   accountId?: string;
   baseUrl: string;
   authToken: string;
+  /**
+   * Where the bridge process runs. `host` is a bridge this backend spawned on
+   * the same machine, so its answers never leave loopback and are not worth a
+   * gzip and a gunzip. Absent is treated like `container`: the hop may cross a
+   * user-space proxy (Docker Desktop) where fewer bytes can still pay.
+   */
+  placement?: "host" | "container";
   directory?: string;
   model?: string;
   effort?: string;

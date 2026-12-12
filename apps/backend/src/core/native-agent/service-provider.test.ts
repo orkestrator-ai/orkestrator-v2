@@ -997,6 +997,7 @@ describe("NativeAgentService", () => {
             agent,
             baseUrl: "http://127.0.0.1:4123",
             authToken: "token",
+            placement: "host",
             ...(agent === "claude" || agent === "codex" ? { accountId: "unknown" } : {}),
             directory: "/tmp/env-1",
             model: "chosen-model",

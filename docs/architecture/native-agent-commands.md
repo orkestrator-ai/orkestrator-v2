@@ -111,6 +111,17 @@ read at, the backend revalidates in the background. That is how Claude's
 `available_commands_update` reach a tab that was not mounted, without any
 polling of a liveness-touching route.
 
+The catalogue answer's `freshness` says whether that revision covers every
+change. A `"push"` catalogue with a `revision` (the ACP bridge: Grok and
+Antigravity) is read again only when the snapshot's `commandRevision` moves,
+on an explicit refresh or forced dispatch read, or after the 10 min
+`COMMAND_CATALOGUE_PUSH_FLOOR_MS` backstop; so is an `unsupported` answer
+(Cursor). A `"ttl"` catalogue (Claude, Codex and Pi, whose skills and
+templates edited on disk are found only by reading) or one without a
+revision is re-read every 30 s (`COMMAND_CATALOGUE_TTL_MS`), its floor. A
+view's 30 s discovery renewal reads the backend's cache, not the bridge
+(network-bytes 2035).
+
 ### Refresh
 
 `POST /session/:id/commands/refresh` answers `{ "outcome": …, "message"?: … }`

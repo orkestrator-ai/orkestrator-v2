@@ -61,12 +61,17 @@ async function getJson(path: string): Promise<Record<string, unknown>> {
 
 /** Everything the backend's state read gets for a Cursor session. */
 async function stateRead(state: SessionState): Promise<unknown> {
-  const [status, approvals, interactions] = await Promise.all([
+  const [status, approvals, interactions, activity] = await Promise.all([
     getJson(`/session/${state.id}/status`),
     getJson(`/session/${state.id}/approvals`),
     getJson(`/session/${state.id}/interactions`),
+    getJson(`/session/${state.id}/activity`),
   ]);
-  return stateReadContent({ status, approvals, interactions });
+  // The activity answer too (2034): the backend backs an idle Cursor group off
+  // only because this stream announces every activity change. The spool
+  // position is the bridge's, not the session's.
+  const { changeEvidence: _position, ...activityBody } = activity;
+  return { state: stateReadContent({ status, approvals, interactions }), activity: activityBody };
 }
 
 function moves(label: string, state: SessionState, mutate: () => unknown) {

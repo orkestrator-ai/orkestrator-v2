@@ -377,6 +377,10 @@ outlines are the same in both weights.
 an icon glyph is first drawn; put `local("FiraCode Nerd Font")` first. **Not
 verified:** xterm's cell measurement when an icon face arrives late.
 
+**Status 2026-12-12: done** in [2020](../../plans/network-bytes/2020-split-terminal-font-text-and-icons.md):
+text faces of 91,216 and 95,956 B load at idle, the 980,988 B icon file on
+first use; xterm's grid is unchanged when it arrives.
+
 ### A-3 to A-8
 
 | ID | Finding | Where | Size | Change | Evidence |
@@ -387,6 +391,21 @@ verified:** xterm's cell measurement when an icon face arrives late.
 | A-6 | Lazy closures are over a hundred requests each; 231 of 323 chunks are under 10 KB, many of them single icons | Build output | 100 to 250 KB of header overhead on HTTP/1.1 after startup (estimate) | Merge micro-chunks into their importers | [reported] |
 | A-7 | The highlight worker bundles all 18 grammars because no worker format is set | `apps/web/src/lib/chat/highlighter/highlight.worker.ts:22-39`; `apps/web/vite.config.ts` | 265,017 B brotli against 195,069 B without them (computed) | `worker: { format: "es" }`; check the content security policy | [reported] |
 | A-8 | `orkestrator session transcript --follow` resends the whole 100-message window on every changed poll | `packages/cli/src/client/commands/session.ts:1235-1245` | 658 KB in 18 reads for about 75 KiB of new content ([public-cli.md](../architecture/public-cli.md)) | An after-cursor read, as `attention --follow` has | [reported]; polling within budget is a recorded decision |
+
+**Status 2026-12-12.** A-3 is done in
+[2021](../../plans/network-bytes/2021-settings-page-split-by-section.md): the
+idle Settings preload was 177,662 B brotli after 2021, from 498,633 B. It
+measured 216,639 B across 10 requests after 2022 and 217,213 B across 11
+requests after 3006.
+A-6 is done in [2022](../../plans/network-bytes/2022-merge-micro-chunks.md):
+48 of 141 chunks are under 10 KB, from 232 of 318, and the project screen
+loads in 44 requests, from 124.
+A-7 is done in [2023](../../plans/network-bytes/2023-highlight-worker-es-format.md):
+the worker entry is 32,477 B brotli and fetches the engine and each grammar
+on demand (190,389 B for entry and engine, from 265,017 B).
+A-4 waits on the user in [3012](../../plans/network-bytes/3012-monaco-typescript-worker-on-demand.md):
+the worker is 1,042,085 B brotli and gives completions, hover, the outline,
+rename and formatting; the recommendation is to keep it.
 
 **A-9.** The hosted landing page (`apps/web-public`) shows a 512 px logo at
 88 px and imports the renderer's whole stylesheet; it was not built, so no
@@ -432,6 +451,11 @@ Tiptap, xyflow) groups that import only vendor chunks. It adds one startup
 request, which trades against the round-trip goal in
 `apps/web/vite-plugin-startup-chunks.ts`.
 
+**Status 2026-12-12: done** in [3006](../../plans/network-bytes/3006-stable-chunk-names-across-releases.md):
+the version moved into `index.html`, so a version-only release renames no
+chunk (133 chunks, 2,810,210 B brotli before). A first-party startup change
+renames no third-party chunk. Startup is seven script chunks.
+
 ### R-3 to R-6
 
 | ID | Finding | Where | Size | Change | Evidence |
@@ -445,12 +469,12 @@ request, which trades against the round-trip goal in
 
 | ID | Finding | Where | Size | Change | Evidence |
 | --- | --- | --- | --- | --- | --- |
-| X-1 | The pull request batch selects up to 100 check contexts for every pull request on every 20 s query, though the rollup is used at most once per 60 s | `apps/backend/src/core/commands/pr-monitor-batch.ts:129-141` | About 45 KB per query for 10 pull requests with 30 checks (estimate) | Select contexts only for members due a rollup | [checked] for the query |
-| X-2 | The background fetch has no `--no-tags` and runs every 5 min per project home with no client connected | `apps/backend/src/core/git/background-fetch.ts:52-54` | 70 to 110 B per tag per fetch (estimate) | Add `--no-tags`; a longer interval for scans nobody asked for | [checked] for the arguments; tag following not shown empirically |
-| X-3 | The watched pull request sweep makes four REST reads per watched pull request every 2 min even when notices are off, and its 200-entry ETag cache evicts above about 50 watches | `apps/backend/src/core/coordinator/pr-watches.ts:61-63`, `:339-347` | 304s while the cache holds | Skip the sweep while notices are off; size the cache to the watch | [reported] |
-| X-4 | One `gh pr list` every 5 min for each merged or closed environment, for as long as it exists | `apps/backend/src/core/git/pr-monitor-policy.ts:106` | About 2.6 MB a day each with the TLS handshake (estimate) | One aliased query per host, or lengthen with age | [reported]; the interval is marked a trial value |
-| X-5 | Environment naming runs a full `codex exec` without the lean flags the title runner uses | `apps/backend/src/core/commands/agent-support.ts:637-654` | 15 to 40 KB of request against about 2 KB (estimate) | Reuse the title runner's arguments | [reported] |
-| X-6 | Smaller: the standalone update check fetches the whole abbreviated packument every 6 h; `api.github.com/meta` refreshes hourly with no ETag though the consumer accepts 24 h; a standalone update downloads its dependency closure twice | `apps/backend/src/host-standalone-updater.ts:93-96`; `apps/backend/src/core/git/github-ranges-cache.ts:51`; `packages/protocol/src/node/standalone-service.ts:368-421` | Small | Conditional requests | [reported] |
+| X-1 | The pull request batch selects up to 100 check contexts for every pull request on every 20 s query, though the rollup is used at most once per 60 s | `apps/backend/src/core/commands/pr-monitor-batch.ts:129-141` | About 45 KB per query for 10 pull requests with 30 checks (estimate) | Select contexts only for members due a rollup. Done in [1005](../../plans/network-bytes/1005-pr-batch-contexts-only-when-due.md) | [checked] for the query |
+| X-2 | The background fetch has no `--no-tags` and runs every 5 min per project home with no client connected | `apps/backend/src/core/git/background-fetch.ts:52-54` | 70 to 110 B per tag per fetch (estimate) | Add `--no-tags`; a longer interval for scans nobody asked for. `--no-tags` done in [1006](../../plans/network-bytes/1006-background-fetch-without-tags.md); the interval kept | [checked] for the arguments; tag following shown with a Git 2.56 fixture in 1006 |
+| X-3 | The watched pull request sweep makes four REST reads per watched pull request every 2 min even when notices are off, and its 200-entry ETag cache evicts above about 50 watches | `apps/backend/src/core/coordinator/pr-watches.ts:61-63`, `:339-347` | 304s while the cache holds | Skip the sweep while notices are off; size the cache to the watch. Done in [1014](../../plans/network-bytes/1014-watched-pr-sweep-only-when-notifying.md) | [reported]; confirmed on re-check, eviction at 60 watches shown by a test in 1014 |
+| X-4 | One `gh pr list` every 5 min for each merged or closed environment, for as long as it exists | `apps/backend/src/core/git/pr-monitor-policy.ts:106` | About 2.6 MB a day each with the TLS handshake (estimate) | One aliased query per host, or lengthen with age. Both done in [2029](../../plans/network-bytes/2029-terminal-pr-discovery-batched.md) for local environments: 120 `gh pr list` an hour for ten merged environments became 6 queries in the second hour and 1 to 2 from the fourth | [reported]; confirmed on re-check, counts from the monitor harness in 2029 |
+| X-5 | Environment naming runs a full `codex exec` without the lean flags the title runner uses | `apps/backend/src/core/commands/agent-support.ts:637-654` | 15 to 40 KB of request against about 2 KB (estimate) | Reuse the title runner's arguments. Done in [1008](../../plans/network-bytes/1008-lean-environment-naming-run.md) | [reported]; confirmed on re-check |
+| X-6 | Smaller: the standalone update check fetches the whole abbreviated packument every 6 h; `api.github.com/meta` refreshes hourly with no ETag though the consumer accepts 24 h; a standalone update downloads its dependency closure twice | `apps/backend/src/host-standalone-updater.ts:93-96`; `apps/backend/src/core/git/github-ranges-cache.ts:51`; `packages/protocol/src/node/standalone-service.ts:368-421` | Small | Conditional requests. Done in [1009](../../plans/network-bytes/1009-conditional-small-outbound-reads.md): the dist-tags route, an `If-None-Match` ranges refresh and one shared cache when the lockfiles agree | [reported]; confirmed on re-check |
 
 ## M. Bytes added to model requests
 
@@ -493,7 +517,9 @@ they do not, the whole list goes out on every request.
 **Change.** Drop `$schema`, `minLength`, `maxLength`, `minItems` and
 `maxItems` from published schemas, as `lean-schema.ts` already does for
 voice: 18,983 B off the coordinator list and 7,034 B off the worker list
-(measured). The backend validates arguments either way. For providers that
+(measured). The backend validates arguments either way. Done in
+[1007](../../plans/network-bytes/1007-lean-tool-schemas.md) (2026-12-12): the
+coordinator list went from 129,269 to 110,286 B. For providers that
 load everything, put rarely used groups (credentials 5,227 B, annotations
 3,824 B, schedules 3,794 B) behind the existing find, describe and run
 pattern (`apps/backend/src/core/control-mcp/gateway.ts`).
@@ -518,11 +544,11 @@ request counts.
 
 | ID | Finding | Where | Change | Evidence |
 | --- | --- | --- | --- | --- |
-| B-1 | Each activity sweep read is followed by a `GET /change-evidence` that normally returns an empty page | `apps/backend/src/core/native-agent/launch-activity-reconciler.ts:1122`; `apps/backend/src/core/http-bridge/change-evidence.ts:52-60` | Carry the spool's epoch and cursor in the activity answer and pull only when they move | [reported] |
-| B-2 | Cursor, Pi, Grok and Antigravity never back off when idle although they serve the observe stream | `apps/backend/src/core/native-agent/observation.ts:186-234` | Qualify them while the stream is live | [reported] |
-| B-3 | Discovery sections are re-read from the bridge every 30 s with no revision; the state snapshot already carries `commandRevision` | `apps/backend/src/core/native-agent/progressive-discovery.ts:255-276`; `apps/backend/src/core/http-bridge/catalog.ts:90-95` | Skip the commands read while the revision holds | [reported] |
-| B-4 | Gzip is requested on every bridge fetch, all of it loopback | `apps/backend/src/core/http-bridge/transport.ts:465` | Ask host bridges for identity; measure the Docker Desktop hop first | [reported] |
-| B-5 | Each agent MCP `tools/list` rebuilds the server and returns 53,448 B uncompressed | `apps/backend/src/core/agent-tools.ts:1890-1927` | Cache per scope; tracked for CPU in [to-do 0741](../todo/cross-cutting/0741-backend-responsiveness-under-load.md) | [reported] |
+| B-1 | Each activity sweep read is followed by a `GET /change-evidence` that normally returns an empty page | `apps/backend/src/core/native-agent/launch-activity-reconciler.ts:1122`; `apps/backend/src/core/http-bridge/change-evidence.ts:52-60` | Carry the spool's epoch and cursor in the activity answer and pull only when they move. Done in [2033](../../plans/network-bytes/2033-change-evidence-pulled-when-it-moves.md): an idle sweep costs one bridge request instead of two | [reported]; confirmed on re-check, request count shown by a test in 2033 |
+| B-2 | Cursor, Pi, Grok and Antigravity never back off when idle although they serve the observe stream | `apps/backend/src/core/native-agent/observation.ts:186-234` | Qualify them while the stream is live. Done in [2034](../../plans/network-bytes/2034-idle-backoff-for-every-observed-bridge.md): an idle group of each is read every 4 s instead of every 2 s while its stream is live | [reported]; confirmed on re-check, rate shown per platform by a test in 2034 |
+| B-3 | Discovery sections are re-read from the bridge every 30 s with no revision; the state snapshot already carries `commandRevision` | `apps/backend/src/core/native-agent/progressive-discovery.ts:255-276`; `apps/backend/src/core/http-bridge/catalog.ts:90-95` | Skip the commands read while the revision holds. Done in [2035](../../plans/network-bytes/2035-discovery-reads-follow-command-revision.md) for the catalogues whose bridge says its revision covers every change (`freshness: "push"`: Grok, Antigravity) and for `unsupported` ones (Cursor): 60 reads in 30 idle minutes became 3. Claude, Codex and Pi declare `freshness: "ttl"` (disk edits found only by reading) and keep the 30 s floor | [reported]; partly confirmed: the snapshot carries `commandRevision`, but three bridges declare it incomplete |
+| B-4 | Gzip is requested on every bridge fetch, all of it loopback | `apps/backend/src/core/http-bridge/transport.ts:465` | Ask host bridges for identity; measure the Docker Desktop hop first. Host bridges ask for identity in [1013](../../plans/network-bytes/1013-identity-for-host-bridges.md); container bridges keep gzip until the Docker Desktop hop is measured | [reported]; confirmed on re-check, loopback cost measured in 1013 |
+| B-5 | Each agent MCP `tools/list` rebuilds the server and returns 53,448 B uncompressed | `apps/backend/src/core/agent-tools.ts:1890-1927` | Cache per scope; tracked for CPU in [to-do 0741](../todo/cross-cutting/0741-backend-responsiveness-under-load.md). Done in [2036](../../plans/network-bytes/2036-tools-list-cached-per-scope.md): a lone `tools/list` on the general server is answered from a bounded per-scope cache without a rebuild (2.6 ms of CPU became 0.9 ms in a test process). The response is the same size | [reported]; confirmed on re-check, rebuild-free repeat shown by a test in 2036 |
 
 ## Suggested order
 

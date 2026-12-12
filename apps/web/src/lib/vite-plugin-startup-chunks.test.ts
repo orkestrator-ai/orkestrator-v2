@@ -20,7 +20,12 @@ const NM = "/w/node_modules";
  */
 const graph: Record<string, StartupModuleInfo> = {
   [`${W}/index.html`]: { isEntry: true, importedIds: [`${W}/src/main.tsx`] },
-  [`${W}/src/main.tsx`]: { isEntry: false, importedIds: [`${W}/src/lib/logger.ts`] },
+  [`${W}/src/main.tsx`]: {
+    isEntry: false,
+    importedIds: [`${W}/src/lib/logger.ts`, "\0vite/preload-helper.js"],
+  },
+  // Tool-generated, imported by both closures.
+  ["\0vite/preload-helper.js"]: { isEntry: false, importedIds: [] },
   [`${W}/src/lib/logger.ts`]: { isEntry: false, importedIds: [`${NM}/effect/Schema.js`] },
   [`${NM}/effect/Schema.js`]: { isEntry: false, importedIds: [] },
   [`${W}/src/renderer-entry.tsx`]: {
@@ -29,7 +34,12 @@ const graph: Record<string, StartupModuleInfo> = {
   },
   [`${W}/src/App.tsx`]: {
     isEntry: false,
-    importedIds: [`${W}/src/lib/logger.ts`, `${W}/src/stores/ui.ts`, `${NM}/react/index.js`],
+    importedIds: [
+      `${W}/src/lib/logger.ts`,
+      `${W}/src/stores/ui.ts`,
+      `${NM}/react/index.js`,
+      "\0vite/preload-helper.js",
+    ],
   },
   [`${W}/src/stores/ui.ts`]: { isEntry: false, importedIds: [] },
   [`${NM}/react/index.js`]: { isEntry: false, importedIds: [] },
@@ -63,7 +73,13 @@ const soundBundle = (): Record<string, StartupBundleChunk> => {
       facadeModuleId: `${W}/index.html`,
       imports: ["assets/startup-shared-b.js"],
     }),
-    chunk("assets/startup-shared-b.js", [`${W}/src/lib/logger.ts`, `${NM}/effect/Schema.js`]),
+    chunk("assets/startup-shared-b.js", [`${W}/src/lib/logger.ts`], {
+      imports: ["assets/startup-shared-vendor-h.js"],
+    }),
+    chunk("assets/startup-shared-vendor-h.js", [
+      `${NM}/effect/Schema.js`,
+      "\0vite/preload-helper.js",
+    ]),
     chunk("assets/renderer-entry-c.js", [`${W}/src/renderer-entry.tsx`], {
       facadeModuleId: `${W}/src/renderer-entry.tsx`,
       imports: [
@@ -72,7 +88,9 @@ const soundBundle = (): Record<string, StartupBundleChunk> => {
         "assets/startup-app-e.js",
       ],
     }),
-    chunk("assets/startup-vendor-d.js", [`${NM}/react/index.js`]),
+    chunk("assets/startup-vendor-d.js", [`${NM}/react/index.js`], {
+      imports: ["assets/startup-shared-vendor-h.js"],
+    }),
     chunk("assets/startup-app-e.js", [`${W}/src/App.tsx`, `${W}/src/stores/ui.ts`], {
       imports: ["assets/startup-shared-b.js", "assets/startup-vendor-d.js"],
     }),
@@ -92,6 +110,7 @@ describe("startup chunk groups (plan item 3003)", () => {
         `${W}/src/main.tsx`,
         `${W}/src/lib/logger.ts`,
         `${NM}/effect/Schema.js`,
+        "\0vite/preload-helper.js",
       ].sort(),
     );
     expect(closures.renderer.has(`${W}/src/App.tsx`)).toBe(true);
@@ -122,7 +141,10 @@ describe("startup chunk groups (plan item 3003)", () => {
   test("assigns each startup module one group and leaves the rest to default chunking", () => {
     const group = (id: string) => startupGroupOf(id, closures);
     expect(group(`${W}/src/lib/logger.ts`)).toBe("startup-shared");
-    expect(group(`${NM}/effect/Schema.js`)).toBe("startup-shared");
+    // Third-party and tool-generated shared modules never share a chunk with
+    // first-party code (network-bytes ticket 3006).
+    expect(group(`${NM}/effect/Schema.js`)).toBe("startup-shared-vendor");
+    expect(group("\0vite/preload-helper.js")).toBe("startup-shared-vendor");
     expect(group(`${NM}/react/index.js`)).toBe("startup-vendor");
     expect(group(`${W}/src/App.tsx`)).toBe("startup-app");
     // Boot-only modules stay with the HTML entry, entries keep their chunks.
@@ -148,12 +170,14 @@ describe("startup chunk groups (plan item 3003)", () => {
     expect(report.files).toEqual([
       "assets/index-a.js",
       "assets/startup-shared-b.js",
+      "assets/startup-shared-vendor-h.js",
       "assets/renderer-entry-c.js",
       "assets/startup-vendor-d.js",
       "assets/startup-app-e.js",
     ]);
-    expect(report.bytes).toBe(50);
+    expect(report.bytes).toBe(60);
     expect(report.groups).toEqual({
+      "startup-shared-vendor": ["assets/startup-shared-vendor-h.js"],
       "startup-shared": ["assets/startup-shared-b.js"],
       "startup-vendor": ["assets/startup-vendor-d.js"],
       "startup-app": ["assets/startup-app-e.js"],
@@ -197,10 +221,10 @@ describe("startup chunk groups (plan item 3003)", () => {
   });
 
   test("holds the closure to its chunk limit and byte budget when grouped", () => {
-    const options = { root: W, chunkLimit: 4, byteBudget: 49 };
+    const options = { root: W, chunkLimit: 5, byteBudget: 59 };
     expect(inspectStartupBundle(soundBundle(), closures, options).violations).toEqual([
-      "the startup closure is 5 chunks, over its limit of 4: assets/index-a.js, assets/startup-shared-b.js, assets/renderer-entry-c.js, assets/startup-vendor-d.js, assets/startup-app-e.js",
-      "the startup closure is 50 bytes, over its budget of 49",
+      "the startup closure is 6 chunks, over its limit of 5: assets/index-a.js, assets/startup-shared-b.js, assets/startup-shared-vendor-h.js, assets/renderer-entry-c.js, assets/startup-vendor-d.js, assets/startup-app-e.js",
+      "the startup closure is 60 bytes, over its budget of 59",
     ]);
     // The default split (measurement only) is over both by design.
     expect(
@@ -233,6 +257,7 @@ describe("startup chunk groups (plan item 3003)", () => {
     };
     const groups = outputOptions({}).codeSplitting.groups;
     expect(groups.map(({ name, priority }) => [name, priority])).toEqual([
+      ["startup-shared-vendor", 40],
       ["startup-shared", 30],
       ["startup-vendor", 20],
       ["startup-app", 10],

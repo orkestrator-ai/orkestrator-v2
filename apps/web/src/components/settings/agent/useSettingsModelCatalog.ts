@@ -8,7 +8,8 @@ import { usePortalNode } from "@/components/federation/FederationProvider";
 import { useProjectModelCatalog } from "@/hooks/useBuildLaunchOptions";
 import * as backend from "@/lib/backend";
 import { buildReviewModelCatalog, includeMissingOpenCodeModels } from "@/lib/review-launch-options";
-import { useProjectStore, useUIStore } from "@/stores";
+import { useProjectStore } from "@/stores/projectStore";
+import { useUIStore } from "@/stores/uiStore";
 import { isWindowMachine, useAccountMachine } from "../account-machine";
 import { useSettingsConfig } from "../settings-config";
 import {

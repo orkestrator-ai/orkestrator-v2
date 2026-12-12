@@ -680,37 +680,94 @@ describe("watching a pull request", () => {
     });
   });
 
-  test("disabled messaging records readings without attempting delivery", async () => {
-    await withHarness(async ({ watches, storage, setStatus, advance, setDeliveryError }) => {
+  test("disabled messaging reads nothing and attempts no delivery", async () => {
+    await withHarness(async ({ watches, storage, reads, advance, setDeliveryError }) => {
+      await watches.watch(PROJECT_ID, ref(7), "rendered");
+      await watches.sweep();
+      expect(reads).toHaveLength(1);
       const config = await storage.loadConfig();
       await storage.updateGlobalConfig({
         ...config.global,
         agentMessaging: { ...config.global.agentMessaging!, enabled: false },
       });
       setDeliveryError(new Error("must not attempt delivery"));
-      await watches.watch(PROJECT_ID, ref(7), "rendered");
-      await watches.sweep();
-      setStatus(7, status({ checksState: "failure" }));
-      advance(WATCHED_PR_POLL_INTERVAL_MS);
-      await watches.sweep();
-      expect(
-        storage.watchedPullRequests.listWatchedPullRequests(PROJECT_ID)[0]?.reading?.checks,
-      ).toBe("failing");
+      for (let sweep = 0; sweep < 3; sweep += 1) {
+        advance(WATCHED_PR_POLL_INTERVAL_MS);
+        await watches.sweep();
+      }
+      expect(reads).toHaveLength(1);
     });
   });
 
-  test("with status updates off, changes are recorded without a notice", async () => {
-    await withHarness(async ({ watches, sent, setStatus, advance, setMode, storage }) => {
+  test("with status updates off, a watch issues no request across three sweep intervals", async () => {
+    await withHarness(async ({ watches, reads, advance, setMode }) => {
       await setMode("off");
       await watches.watch(PROJECT_ID, ref(7), "rendered");
+      for (let sweep = 0; sweep < 3; sweep += 1) {
+        await watches.sweep();
+        advance(WATCHED_PR_POLL_INTERVAL_MS);
+      }
+      expect(reads).toEqual([]);
+    });
+  });
+
+  test("turning status updates back on reads once as a baseline, then reports changes", async () => {
+    await withHarness(async ({ watches, sent, reads, setStatus, advance, setMode, storage }) => {
+      await watches.watch(PROJECT_ID, ref(7), "rendered");
       await watches.sweep();
+      expect(reads).toHaveLength(1);
+      await setMode("off");
+      // Changes while nobody is listening are not read, and not reported later.
       setStatus(7, status({ checksState: "failure" }));
-      advance(WATCHED_PR_POLL_INTERVAL_MS);
+      for (let sweep = 0; sweep < 3; sweep += 1) {
+        advance(WATCHED_PR_POLL_INTERVAL_MS);
+        await watches.sweep();
+      }
+      expect(reads).toHaveLength(1);
+      await setMode("stages");
+      // The first sweep after notices return reads at once, as a baseline.
       await watches.sweep();
+      expect(reads).toHaveLength(2);
       expect(sent).toEqual([]);
       expect(
         storage.watchedPullRequests.listWatchedPullRequests(PROJECT_ID)[0]?.reading?.checks,
       ).toBe("failing");
+      // A later change is reported as usual.
+      setStatus(7, status({ checksState: "success" }));
+      advance(WATCHED_PR_POLL_INTERVAL_MS);
+      await watches.sweep();
+      expect(sent).toHaveLength(1);
+      expect(sent[0]?.body).toContain("checks passing");
+    });
+  });
+
+  test("a rate-limited rebaseline stays silent until a reading is stored", async () => {
+    await withHarness(async ({ watches, sent, reads, setStatus, advance, setMode, storage }) => {
+      await watches.watch(PROJECT_ID, ref(7), "rendered");
+      await watches.sweep();
+      await setMode("off");
+      advance(WATCHED_PR_POLL_INTERVAL_MS);
+      await watches.sweep();
+      expect(reads).toHaveLength(1);
+
+      await setMode("stages");
+      setStatus(7, new GitHubApiError("slow down", { code: "rate-limit", status: 403 }));
+      await watches.sweep();
+      expect(reads).toHaveLength(2);
+
+      setStatus(7, status({ checksState: "failure" }));
+      advance(WATCHED_PR_POLL_INTERVAL_MS);
+      await watches.sweep();
+      expect(reads).toHaveLength(3);
+      expect(sent).toEqual([]);
+      expect(
+        storage.watchedPullRequests.listWatchedPullRequests(PROJECT_ID)[0]?.reading?.checks,
+      ).toBe("failing");
+
+      setStatus(7, status({ checksState: "success" }));
+      advance(WATCHED_PR_POLL_INTERVAL_MS);
+      await watches.sweep();
+      expect(sent).toHaveLength(1);
     });
   });
 

@@ -49,6 +49,8 @@ export interface WatchedPullRequest {
   lastSeenAt: string;
   /** Last time the watch read it from GitHub, successfully or not. */
   checkedAt?: string;
+  /** Time of the last successfully stored reading. */
+  readingAt?: string;
   /**
    * When GitHub first answered "not found" without confirming a deletion;
    * cleared by the next successful reading. See `WATCHED_PR_MISSING_GIVE_UP_MS`.
@@ -109,6 +111,7 @@ function storedEntry(value: unknown): WatchedPullRequest | null {
     ...(typeof value.incarnationId === "string" ? { incarnationId: value.incarnationId } : {}),
     lastSeenAt,
     ...(typeof value.checkedAt === "string" ? { checkedAt: value.checkedAt } : {}),
+    ...(typeof value.readingAt === "string" ? { readingAt: value.readingAt } : {}),
     ...(typeof value.missingSince === "string" ? { missingSince: value.missingSince } : {}),
     ...(reading ? { reading } : {}),
     notices:

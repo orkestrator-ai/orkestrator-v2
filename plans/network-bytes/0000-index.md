@@ -89,7 +89,7 @@ The gateway already records per-command request and response bytes in `/__orkest
 | 1002 | [Federation: node summary reads omit settled opening prompts](1002-node-summary-rows-without-opening-prompts.md) | not-started | — | F-2 (opening prompts) | S | small backend fixes |
 | 1003 | [Release: leave source maps and type declarations out of the desktop package](1003-desktop-package-without-maps-and-declarations.md) | not-started | — | R-1 | S | small client and package fixes |
 | 1004 | [Static files: compress TrueType fonts](1004-compress-ttf-static-files.md) | not-started | — | A-5 | S | small client and package fixes |
-| 1005 | [GitHub: the pull request batch asks for check contexts only when a rollup is due](1005-pr-batch-contexts-only-when-due.md) | not-started | — | X-1 | S | small backend fixes |
+| 1005 | [GitHub: the pull request batch asks for check contexts only when a rollup is due](1005-pr-batch-contexts-only-when-due.md) | done | — | X-1 | S | small backend fixes |
 | 1006 | [Git: background fetches skip tags](1006-background-fetch-without-tags.md) | not-started | — | X-2 | S | small backend fixes |
 | 1007 | [Agent tools: publish lean schemas in the tool lists](1007-lean-tool-schemas.md) | not-started | — | M-2 (schema bounds) | S | small backend fixes |
 | 1008 | [Environment naming uses the lean one-shot run](1008-lean-environment-naming-run.md) | not-started | — | X-5 | S | small backend fixes |

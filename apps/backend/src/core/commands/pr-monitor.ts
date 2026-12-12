@@ -393,7 +393,7 @@ export const CONTAINER_PR_HOST_PROBE_MS = 1_000;
 async function opportunisticHostPrBatch(
   batch: PrMonitorBatchReader,
   prUrl: string,
-  options: { storage?: StorageService; fresh?: boolean },
+  options: { storage?: StorageService; fresh?: boolean; includeCheckSummary?: boolean },
 ): Promise<PrBatchReading | null> {
   let host: PrBatchGroup | null = null;
   let expired = false;
@@ -408,7 +408,11 @@ async function opportunisticHostPrBatch(
     const lookup = async () => {
       host = await localPrBatchGroup(prUrl, options.storage);
       if (!host || expired) return null;
-      return batch.read(host, prUrl, { fresh: options.fresh, respectRateLimit: true });
+      return batch.read(host, prUrl, {
+        fresh: options.fresh,
+        respectRateLimit: true,
+        rollup: options.includeCheckSummary === true,
+      });
     };
     const reading = await Promise.race([deadline, lookup()]).catch(() => null);
     if (!reading && host) batch.forget(host, prUrl);
@@ -434,7 +438,10 @@ async function containerPrBatchReading(
   }
   const own = containerPrBatchGroup(containerId, prUrl);
   if (!own) return host;
-  const reading = await batch.read(own, prUrl, { fresh: options.fresh });
+  const reading = await batch.read(own, prUrl, {
+    fresh: options.fresh,
+    rollup: options.includeCheckSummary === true,
+  });
   if (!reading) batch.forget(own, prUrl);
   return reading ?? host;
 }
@@ -611,7 +618,10 @@ export async function detectEnvironmentPullRequest(
         : null;
     let reading: PrBatchReading | null = null;
     if (batch && options.batch && request.knownPrUrl) {
-      reading = await options.batch.read(batch, request.knownPrUrl, { fresh: options.fresh });
+      reading = await options.batch.read(batch, request.knownPrUrl, {
+        fresh: options.fresh,
+        rollup: options.includeCheckSummary === true,
+      });
       if (!reading) options.batch.forget(batch, request.knownPrUrl);
     }
     const worktreePath = target.worktreePath;

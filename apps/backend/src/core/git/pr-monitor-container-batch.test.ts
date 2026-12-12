@@ -3,7 +3,7 @@ import { BackendRuntime } from "../backend-runtime.js";
 import { EnvironmentLifecycleTaskTracker } from "../environments/lifecycle-tasks.js";
 import type { CommandContext } from "../commands/context.js";
 import type { StorageService } from "../storage/service.js";
-import type { PrMonitorEffects } from "./pr-monitor.js";
+import { PR_CHECK_SUMMARY_REFRESH_INTERVAL_MS, type PrMonitorEffects } from "./pr-monitor.js";
 import * as shell from "../shell.js";
 import {
   CONTAINER_PR_HOST_PROBE_MS,
@@ -157,7 +157,12 @@ function harness(options: {
   const nextRound = () => {
     clock += PR_BATCH_READING_MAX_AGE_MS + 1;
   };
-  return { reader, run, hostQueries, dockerScripts, pollAll, nextRound };
+  // A rollup round later: past the monitor's rollup interval, so every
+  // member's rollup is due again and rides along in a shared query.
+  const rollupRound = () => {
+    clock += PR_CHECK_SUMMARY_REFRESH_INTERVAL_MS;
+  };
+  return { reader, run, hostQueries, dockerScripts, pollAll, nextRound, rollupRound };
 }
 
 test("a container's open PRs cost one in-container read per poll, rollups included", async () => {
@@ -171,7 +176,7 @@ test("a container's open PRs cost one in-container read per poll, rollups includ
   }
   h.dockerScripts.length = 0;
   h.hostQueries.length = 0;
-  h.nextRound();
+  h.rollupRound();
 
   const detections = await h.pollAll();
   for (const detection of detections) {
@@ -293,7 +298,7 @@ test("a host credential entitled to the repository reads a container's PRs with 
   }
   h.dockerScripts.length = 0;
   h.hostQueries.length = 0;
-  h.nextRound();
+  h.rollupRound();
 
   const detections = await h.pollAll();
   expect(detections.every((detection) => detection?.checkSummaryStatus === "succeeded")).toBe(true);

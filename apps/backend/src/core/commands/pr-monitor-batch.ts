@@ -23,6 +23,12 @@
  * a reading the old path would have read differently. Rate-limit and timeout
  * failures are rethrown so the monitor's cooldown and backoff still apply.
  *
+ * Check contexts (up to a page of 100 per PR) are selected only for members
+ * that want a rollup: the requester when its caller asked for one, and other
+ * members whose rollup falls due before the reading expires (network-bytes
+ * 1005). The monitor consumes a rollup at most
+ * once a minute against 20 s pull request polls, so most rounds carry none.
+ *
  * Bounds: groups, members per group and PRs per query are capped; a member
  * that stops asking ages out. Readings are in memory only and never logged.
  */
@@ -55,6 +61,13 @@ const MAX_CONTAINER_GROUPS = 64;
 const MAX_MEMBERS_PER_GROUP = 64;
 /** One page of rollup contexts, as `git/pr-required-checks.ts` reads; more leaves the rollup to `gh pr view`. */
 const CONTEXT_PAGE = 100;
+/**
+ * Another member's contexts ride along once its last rollup reading is this
+ * old: the monitor's rollup interval (`PR_CHECK_SUMMARY_REFRESH_INTERVAL_MS`,
+ * 60 s) less the age a shared reading may have, so the reading that answers
+ * its next rollup-due poll already carries them.
+ */
+export const PR_BATCH_ROLLUP_DUE_MS = 60_000 - PR_BATCH_READING_MAX_AGE_MS;
 
 /**
  * Which `gh` host and credential a batch runs with. `key` is opaque and must
@@ -70,8 +83,13 @@ export interface PrBatchGroup {
 export interface PrBatchReading {
   /** The PR in `gh pr view --json` shape, for the existing parsers. */
   pullRequest: Record<string, unknown>;
-  /** Rollup contexts of `headRefOid`; null when incomplete (more than a page, head moved). */
+  /**
+   * Rollup contexts of `headRefOid`; null when incomplete (more than a page,
+   * head moved) or when the query did not select them (`rollupRead` false).
+   */
   rollup: unknown[] | null;
+  /** Whether the query that produced this reading selected the PR's check contexts. */
+  rollupRead: boolean;
   /** Monotonic start of the query that produced it. */
   startedAt: number;
 }
@@ -97,6 +115,8 @@ interface PrBatchMember {
 
 interface Flight {
   urls: Set<string>;
+  /** Members whose check contexts this flight selected. */
+  rollupUrls: Set<string>;
   promise: Promise<Map<string, PrBatchReading>>;
 }
 
@@ -105,6 +125,10 @@ interface GroupState {
   members: Map<string, number>;
   /** url → monotonic time until which it is read on its own. */
   excluded: Map<string, number>;
+  /** url → monotonic time it last asked for a rollup; only these ride along with contexts. */
+  rollupAskedAt: Map<string, number>;
+  /** url → start of the newest query that read its contexts. */
+  rollupReadAt: Map<string, number>;
   suspendedUntil: number;
   rateLimitedUntil: number;
   rateLimitStrikes: number;
@@ -126,9 +150,15 @@ const PULL_REQUEST_FIELDS = [
   "updatedAt",
 ] as const;
 
+/** The pull request without its checks: what every member's poll needs. */
 const PULL_REQUEST_FRAGMENT = `fragment pr on PullRequest {
   ${PULL_REQUEST_FIELDS.join(" ")}
   autoMergeRequest { enabledAt }
+}`;
+
+/** The pull request with its head's rollup contexts, for members due a rollup. */
+const PULL_REQUEST_WITH_CHECKS_FRAGMENT = `fragment prc on PullRequest {
+  ...pr
   commits(last: 1) { nodes { commit { oid statusCheckRollup {
     contexts(first: ${CONTEXT_PAGE}) {
       pageInfo { hasNextPage }
@@ -151,18 +181,32 @@ export function prBatchMember(url: string): PrBatchMember | null {
   }
 }
 
-/** `gh api graphql` arguments for one aliased query; names travel as variables, never in the text. */
-export function prBatchQueryArgs(host: string, members: readonly PrBatchMember[]): string[] {
+/**
+ * `gh api graphql` arguments for one aliased query; names travel as variables,
+ * never in the text. Members in `rollupUrls` (all of them when it is omitted)
+ * select their head's check contexts; the rest select the pull request only.
+ */
+export function prBatchQueryArgs(
+  host: string,
+  members: readonly PrBatchMember[],
+  rollupUrls?: ReadonlySet<string>,
+): string[] {
+  const withChecks = (member: PrBatchMember) => !rollupUrls || rollupUrls.has(member.url);
   const variables = members
     .map((_, index) => `$o${index}: String!, $r${index}: String!, $n${index}: Int!`)
     .join(", ");
   const aliases = members
     .map(
-      (_, index) =>
-        `p${index}: repository(owner: $o${index}, name: $r${index}) { pullRequest(number: $n${index}) { ...pr } }`,
+      (member, index) =>
+        `p${index}: repository(owner: $o${index}, name: $r${index}) { pullRequest(number: $n${index}) { ...${withChecks(member) ? "prc" : "pr"} } }`,
     )
     .join(" ");
-  const query = `query(${variables}) { ${aliases} } ${PULL_REQUEST_FRAGMENT}`.replace(/\s+/g, " ");
+  // GraphQL refuses a fragment the operation does not use, so `prc` is
+  // defined only when some member selects it (`pr` is always used through it).
+  const fragments = members.some(withChecks)
+    ? `${PULL_REQUEST_FRAGMENT} ${PULL_REQUEST_WITH_CHECKS_FRAGMENT}`
+    : PULL_REQUEST_FRAGMENT;
+  const query = `query(${variables}) { ${aliases} } ${fragments}`.replace(/\s+/g, " ");
   const args = ["api", "graphql", "--hostname", host, "-f", `query=${query}`];
   members.forEach((member, index) => {
     args.push(
@@ -188,12 +232,14 @@ function record(value: unknown): Record<string, unknown> | null {
  * missing, or whose URL differs from the one asked for (a renamed
  * repository), is left out so its caller reads it on its own. Throws when
  * the output is not a GraphQL response with data (an authentication or
- * server failure), which suspends the whole group.
+ * server failure), which suspends the whole group. `rollupUrls` names the
+ * members whose contexts the query selected (all of them when omitted).
  */
 export function parsePrBatchResponse(
   stdout: string,
   urls: readonly string[],
   startedAt: number,
+  rollupUrls?: ReadonlySet<string>,
 ): Map<string, PrBatchReading> {
   let parsed: unknown;
   try {
@@ -233,9 +279,11 @@ export function parsePrBatchResponse(
       if (field in pullRequest) shaped[field] = pullRequest[field];
     }
     if ("autoMergeRequest" in pullRequest) shaped.autoMergeRequest = pullRequest.autoMergeRequest;
+    const rollupRead = !rollupUrls || rollupUrls.has(url);
     readings.set(url, {
       pullRequest: shaped,
-      rollup: error === "rollup" ? null : batchRollup(pullRequest),
+      rollup: !rollupRead || error === "rollup" ? null : batchRollup(pullRequest),
+      rollupRead,
       startedAt,
     });
   });
@@ -256,8 +304,12 @@ function batchRollup(pullRequest: Record<string, unknown>): unknown[] | null {
   return contexts.nodes;
 }
 
-function readingFingerprint(reading: PrBatchReading): string {
-  return JSON.stringify([reading.pullRequest, reading.rollup]);
+function pullRequestFingerprint(reading: PrBatchReading): string {
+  return JSON.stringify(reading.pullRequest);
+}
+
+function rollupFingerprint(reading: PrBatchReading): string {
+  return JSON.stringify(reading.rollup);
 }
 
 /** Shares one GitHub query among the open PRs of a host and credential. */
@@ -268,8 +320,10 @@ export class PrMonitorBatchReader {
   private readonly groups = new Map<string, GroupState>();
   /** `group\0url` → latest reading. */
   private readonly readings = new Map<string, PrBatchReading>();
-  /** `group\0url` → fingerprint of the latest reading, to notice a change. */
+  /** `group\0url` → fingerprint of the latest pull request reading, to notice a change. */
   private readonly fingerprints = new Map<string, string>();
+  /** `group\0url` → fingerprint of the latest rollup read; lean readings leave it as it was. */
+  private readonly rollupFingerprints = new Map<string, string>();
   /** `group\0url` → newest query/fallback sequence; older flights cannot publish or return. */
   private readonly notBefore = new Map<string, number>();
   /** Bumped by invalidation; a batch started under an older epoch stores nothing. */
@@ -287,11 +341,13 @@ export class PrMonitorBatchReader {
    * on its own. `fresh` skips cached and in-flight readings: a user or a
    * pending intent is waiting on GitHub's current answer. A container's
    * opportunistic host lookup respects the host cooldown even when fresh.
+   * `rollup` asks for the head's check contexts too; a cached or in-flight
+   * reading that did not select them never answers it.
    */
   async read(
     group: PrBatchGroup,
     url: string,
-    options: { fresh?: boolean; respectRateLimit?: boolean } = {},
+    options: { fresh?: boolean; respectRateLimit?: boolean; rollup?: boolean } = {},
   ): Promise<PrBatchReading | null> {
     const member = prBatchMember(url);
     if (!member) return null;
@@ -306,24 +362,46 @@ export class PrMonitorBatchReader {
     state.excluded.delete(url);
     state.members.delete(url);
     state.members.set(url, now);
+    const rollup = options.rollup === true;
+    if (rollup) state.rollupAskedAt.set(url, now);
     this.boundMembers(group.key, state, now);
     const key = readingKey(group.key, url);
     if (!options.fresh) {
       const cached = this.readings.get(key);
-      if (cached && now - cached.startedAt <= PR_BATCH_READING_MAX_AGE_MS) return cached;
+      if (
+        cached &&
+        now - cached.startedAt <= PR_BATCH_READING_MAX_AGE_MS &&
+        (!rollup || cached.rollupRead)
+      ) {
+        return cached;
+      }
       for (const flight of Array.from(state.flights).reverse()) {
-        if (flight.urls.has(url)) return (await flight.promise).get(url) ?? null;
+        if (flight.urls.has(url) && (!rollup || flight.rollupUrls.has(url))) {
+          return (await flight.promise).get(url) ?? null;
+        }
       }
     }
     if (state.suspendedUntil > now) return null;
     const members = [member];
+    const rollupUrls = new Set<string>(rollup ? [url] : []);
     for (const candidate of Array.from(state.members.keys()).reverse()) {
       if (members.length >= PR_BATCH_MAX_PULL_REQUESTS) break;
       if (candidate === url || (state.excluded.get(candidate) ?? 0) > now) continue;
       const other = prBatchMember(candidate);
-      if (other) members.push(other);
+      if (!other) continue;
+      members.push(other);
+      // A fresh read forces contexts for its requester only; other members
+      // ride along with theirs just when they are due, as in any round.
+      if (this.rollupDue(state, candidate, now)) rollupUrls.add(candidate);
     }
-    return (await this.start(group, state, members, url)).get(url) ?? null;
+    return (await this.start(group, state, members, url, rollupUrls)).get(url) ?? null;
+  }
+
+  /** Whether another member's next rollup-due poll would find no reading with contexts. */
+  private rollupDue(state: GroupState, url: string, now: number): boolean {
+    if (!state.rollupAskedAt.has(url)) return false;
+    const readAt = state.rollupReadAt.get(url);
+    return readAt === undefined || now - readAt >= PR_BATCH_ROLLUP_DUE_MS;
   }
 
   /** A direct read can exhaust the same credential budget as a batch. */
@@ -373,6 +451,7 @@ export class PrMonitorBatchReader {
     this.groups.clear();
     this.readings.clear();
     this.fingerprints.clear();
+    this.rollupFingerprints.clear();
     this.notBefore.clear();
   }
 
@@ -386,6 +465,7 @@ export class PrMonitorBatchReader {
     state: GroupState,
     members: PrBatchMember[],
     requester: string,
+    rollupUrls: ReadonlySet<string>,
   ): Promise<Map<string, PrBatchReading>> {
     const startedAt = this.now();
     const epoch = this.epoch;
@@ -395,7 +475,7 @@ export class PrMonitorBatchReader {
     const promise = (async () => {
       let stdout: string;
       try {
-        stdout = await this.run(group, prBatchQueryArgs(group.host, members));
+        stdout = await this.run(group, prBatchQueryArgs(group.host, members, rollupUrls));
       } catch (error) {
         const failure = classifyPrDetectionFailure(error);
         if (failure.kind === "rate-limited") this.holdRateLimit(state, failure.retryAfterMs);
@@ -411,7 +491,7 @@ export class PrMonitorBatchReader {
       }
       let readings: Map<string, PrBatchReading>;
       try {
-        readings = parsePrBatchResponse(stdout, urls, startedAt);
+        readings = parsePrBatchResponse(stdout, urls, startedAt, rollupUrls);
       } catch {
         state.suspendedUntil = this.now() + PR_BATCH_FAILURE_BACKOFF_MS;
         return new Map<string, PrBatchReading>();
@@ -434,10 +514,20 @@ export class PrMonitorBatchReader {
         }
 
         this.readings.set(key, reading);
-        const fingerprint = readingFingerprint(reading);
+        // A lean reading says nothing about checks, so only a reading that
+        // selected them can announce a check change.
+        const fingerprint = pullRequestFingerprint(reading);
         const previous = this.fingerprints.get(key);
         this.fingerprints.set(key, fingerprint);
-        if (url !== requester && previous !== undefined && previous !== fingerprint) {
+        let differs = previous !== undefined && previous !== fingerprint;
+        if (reading.rollupRead) {
+          state.rollupReadAt.set(url, startedAt);
+          const rollupPrint = rollupFingerprint(reading);
+          const previousRollup = this.rollupFingerprints.get(key);
+          this.rollupFingerprints.set(key, rollupPrint);
+          differs ||= previousRollup !== undefined && previousRollup !== rollupPrint;
+        }
+        if (url !== requester && differs) {
           changed.push(url);
         }
         // A merged or closed PR is no longer polled by URL; stop carrying it.
@@ -454,7 +544,7 @@ export class PrMonitorBatchReader {
       }
       return readings;
     })();
-    const flight: Flight = { urls: new Set(urls), promise };
+    const flight: Flight = { urls: new Set(urls), rollupUrls: new Set(rollupUrls), promise };
     state.flights.add(flight);
     const settle = () => state.flights.delete(flight);
     promise.then(settle, settle);
@@ -483,6 +573,8 @@ export class PrMonitorBatchReader {
     state = {
       members: new Map(),
       excluded: new Map(),
+      rollupAskedAt: new Map(),
+      rollupReadAt: new Map(),
       suspendedUntil: 0,
       rateLimitedUntil: 0,
       rateLimitStrikes: 0,
@@ -511,13 +603,20 @@ export class PrMonitorBatchReader {
     for (const [url, until] of Array.from(state.excluded)) {
       if (until <= now) state.excluded.delete(url);
     }
+    // A member that stopped asking for rollups stops carrying contexts.
+    for (const [url, askedAt] of Array.from(state.rollupAskedAt)) {
+      if (now - askedAt > PR_BATCH_MEMBER_TTL_MS) state.rollupAskedAt.delete(url);
+    }
   }
 
   private dropMember(groupKey: string, state: GroupState, url: string): void {
     state.members.delete(url);
+    state.rollupAskedAt.delete(url);
+    state.rollupReadAt.delete(url);
     const key = readingKey(groupKey, url);
     this.readings.delete(key);
     this.fingerprints.delete(key);
+    this.rollupFingerprints.delete(key);
     this.notBefore.delete(key);
   }
 

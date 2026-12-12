@@ -360,7 +360,12 @@ per container that runs in that container with its own credential, so a
 container with several open PRs shares a normal poll phase, allowing one batch
 `docker exec` per poll round once its membership is warm. Interactive refreshes
 request fresh readings. Container polls give host settings and the host query
-one second to answer before falling back. A GraphQL field error leaves its
+one second to answer before falling back. A batch selects check contexts (up
+to a page of 100 per PR) only for members due a rollup: the PR whose caller
+asked for one, and others whose last rollup reading is at least 50 seconds old
+(the one-minute rollup interval less the ten seconds a shared reading stays
+usable). A round with no member due a rollup selects none, and a reading
+without contexts never answers a rollup request. A GraphQL field error leaves its
 alias’s rollup unavailable, so the container can read the requested checks
 with its own credential.
 Cold permission and required-check lookups can add their own reads. Container

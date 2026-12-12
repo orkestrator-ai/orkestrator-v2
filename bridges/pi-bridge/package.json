@@ -1,6 +1,6 @@
 {
   "name": "pi-bridge",
-  "version": "2.41.0-beta",
+  "version": "2.41.1-beta",
   "private": true,
   "type": "module",
   "main": "dist/index.js",

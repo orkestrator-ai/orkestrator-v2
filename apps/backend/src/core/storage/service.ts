@@ -39,7 +39,6 @@ import {
   type RetirementSchedule,
   type RetiredLoopedReviewSession,
 } from "./retired-features.js";
-import { readAgentRegistryMembers } from "./agent-registry-membership.js";
 import { StorageContext } from "./context.js";
 import { StorageRepositories } from "./repositories.js";
 import type { AgentAccountsStorage } from "./agent-accounts.js";
@@ -432,7 +431,7 @@ export class StorageService {
   }
 
   readAgentRegistryMembers(projectId?: string) {
-    return readAgentRegistryMembers(this.context, this.repos.files, projectId);
+    return this.repos.agentRegistryMembership.readAgentRegistryMembers(projectId);
   }
 
   // ProjectsRepository

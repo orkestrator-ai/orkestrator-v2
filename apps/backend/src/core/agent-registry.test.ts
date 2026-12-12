@@ -15,7 +15,12 @@ import { goalStatusSummary } from "@orkestrator/protocol/native-agent-goal";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import { encodePublicSessionId } from "@orkestrator/protocol/public-api-resources";
 import { ManualClock } from "@orkestrator/protocol/testing/manual-clock";
-import { seedStore, seedUnreadableStore, storageDatabase } from "./storage/test-support.js";
+import {
+  seedStore,
+  seedUnreadableStore,
+  storageDatabase,
+  storageInternals,
+} from "./storage/test-support.js";
 import { AgentRegistry, type AgentRegistrySources } from "./agent-registry.js";
 import { StorageService } from "./storage/service.js";
 
@@ -315,6 +320,83 @@ describe("Scoped registry snapshots", () => {
         }
       }
       expect((await registry.snapshot({ environmentId: "running-env" })).entries).toEqual(healthy);
+    } finally {
+      storage.close();
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("full and scoped snapshots agree on whole-document stores and buffered writes", async () => {
+    const { storage, dataDir } = await fixture();
+    try {
+      const registry = new AgentRegistry(storage);
+      const running = (await storage.getEnvironment("running-env"))!;
+      const stopped = (await storage.getEnvironment("stopped-env"))!;
+      const layout = (await storage.getPaneLayout("running-env"))!;
+      const { version, containerId, activePaneId } = layout;
+      const environmentEntries = async () =>
+        (await registry.snapshot()).entries.filter((entry) => entry.ownerKind === "environment");
+      expect(await environmentEntries()).toHaveLength(6);
+
+      // Legacy whole documents: an environments array whose duplicate ID is
+      // resolved first-wins, and pane layouts held as one record.
+      seedUnreadableStore(
+        dataDir,
+        "environments.json",
+        JSON.stringify([
+          running,
+          { ...running, projectId: "gone" },
+          { ...stopped, deletionRequestedAt: new Date(0).toISOString() },
+          { ...stopped, deletionRequestedAt: undefined },
+        ]),
+      );
+      seedUnreadableStore(
+        dataDir,
+        "pane-layouts.json",
+        JSON.stringify({ "running-env": layout, "stopped-env": layout }),
+      );
+      expect(storageDatabase(storage).readStoreSerialized("environments")?.mode).toBe("document");
+      expect(storageDatabase(storage).readStoreSerialized("pane-layouts")?.mode).toBe("document");
+      expect((await environmentEntries()).map((entry) => entry.environmentId)).toEqual([
+        "running-env",
+        "running-env",
+        "running-env",
+      ]);
+      await expectScopedSnapshot(registry, "running-env");
+      await expectScopedSnapshot(registry, "stopped-env");
+      await expectScopedSnapshot(registry, "running-env", "p1");
+
+      // Row stores again, then a layout change buffered in an atomic scope:
+      // both reads see the uncommitted layout, and only inside the scope.
+      seedStore(dataDir, "environments.json", [running, stopped]);
+      seedStore(dataDir, "pane-layouts.json", { "running-env": layout, "stopped-env": layout });
+      expect(await environmentEntries()).toHaveLength(6);
+      const single = {
+        version,
+        containerId,
+        activePaneId,
+        root: {
+          kind: "leaf",
+          id: "pane",
+          tabs: [{ id: "native", type: "agent-native", nativeAgentData: { platform: "claude" } }],
+          activeTabId: "native",
+        },
+      };
+      await storageInternals(storage).context.atomically(async () => {
+        await storage.savePaneLayout("stopped-env", single, layout.revision ?? 0);
+        expect(
+          storageInternals(storage).context.loadStoreSerialized(
+            storageInternals(storage).repos.files.paneLayoutsFile(),
+          ),
+        ).toBeUndefined();
+        const entries = await environmentEntries();
+        expect(entries.filter((entry) => entry.environmentId === "stopped-env")).toHaveLength(1);
+        expect(entries).toHaveLength(4);
+        await expectScopedSnapshot(registry, "stopped-env");
+        await expectScopedSnapshot(registry, "running-env");
+      });
+      expect(await environmentEntries()).toHaveLength(4);
+      await expectScopedSnapshot(registry, "stopped-env");
     } finally {
       storage.close();
       await fs.rm(dataDir, { recursive: true, force: true });

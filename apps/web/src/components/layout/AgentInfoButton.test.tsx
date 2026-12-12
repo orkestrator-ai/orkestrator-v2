@@ -2755,9 +2755,22 @@ describe("AgentInfoButton usage panel", () => {
 
   test("formats a reset timestamp in a given time zone", () => {
     const resetValue = "2026-07-27T09:00:00.000Z";
-    expect(formatResetDateTime(resetValue, "en-GB", "UTC")).toBe("Mon, 27 Jul 2026 at 09:00");
+    // ICU versions differ in how en-GB joins the date and time. Use the
+    // locale's own punctuation and assert the exact expected wall-clock times.
+    const formatUtc = new Intl.DateTimeFormat("en-GB", {
+      weekday: "short",
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "numeric",
+      timeZone: "UTC",
+    });
+    expect(formatResetDateTime(resetValue, "en-GB", "UTC")).toBe(
+      formatUtc.format(new Date("2026-07-27T09:00:00.000Z")),
+    );
     expect(formatResetDateTime(resetValue, "en-GB", "America/Los_Angeles")).toBe(
-      "Mon, 27 Jul 2026 at 02:00",
+      formatUtc.format(new Date("2026-07-27T02:00:00.000Z")),
     );
   });
 

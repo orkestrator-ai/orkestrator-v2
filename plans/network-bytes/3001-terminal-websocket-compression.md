@@ -91,7 +91,7 @@ finished. The terminal socket still sends uncompressed frames.
 - `packages/protocol/src/node/preview-websocket.ts:12` still says the
   hand-written client never negotiates an extension.
 
-**Baseline, measured 2026-12-12 on one host (Bun 1.4.4, loopback).**
+**Baseline, measured 2026-12-12 on one host (loopback).** The first runs used Bun 1.4.5, the binary on the host's `PATH`, three runs each. They were repeated on the repository's pinned Bun 1.4.4 (`mise exec`), two runs each. Both are shown.
 
 *Method.*
 - A server process ran Bun's built-in `ws` through `node:http`
@@ -107,12 +107,14 @@ finished. The terminal socket still sends uncompressed frames.
 - "Retained extra per socket" is the growth from 1 to 32 sockets, divided by
   31, minus the same figure with no extension.
 
-| Setting | Bytes on the wire per burst | Against no extension | Resident memory per socket, 1 to 32 | Retained extra per socket |
+| Setting | Bytes on the wire per burst | Against no extension | Resident per socket, 1 to 32 (1.4.5 / 1.4.4) | Retained extra per socket (1.4.5 / 1.4.4) |
 | --- | ---: | ---: | ---: | ---: |
-| No extension (today) | 317,508 | 1× | 54–61 KiB | — |
-| Deflate, no context takeover, default window (15) | 56,073 | 5.66× smaller | 44–57 KiB | about 0 |
-| Deflate, no context takeover, `serverMaxWindowBits: 10` (the doc's 2026-11-05 probe) | 55,363 | 5.73× smaller | 188–199 KiB | about 135 KiB |
-| Deflate with context takeover (window 15) | 39,538 | 8.03× smaller | 333–336 KiB | about 278 KiB |
+| No extension (today) | 317,508 | 1× | 54–61 / 45–48 KiB | — |
+| Deflate, no context takeover, default window (15) | 56,073 | 5.66× smaller | 44–57 / 55–69 KiB | about 0 / 10–20 KiB |
+| Deflate, no context takeover, `serverMaxWindowBits: 10` (the doc's 2026-11-05 probe) | 55,363 | 5.73× smaller | 188–199 / 198–203 KiB | about 135 / 150 KiB |
+| Deflate with context takeover (window 15) | 39,538 | 8.03× smaller | 333–336 / 343–345 KiB | about 278 / 297 KiB |
+
+Bytes on the wire were identical on both versions.
 
 Heap grew by 11–12.5 KiB per socket in every setting. The zlib state is native
 memory, outside the heap.
@@ -123,11 +125,11 @@ memory, outside the heap.
   takeover would be 1.40× the event stream's bytes, inside the ticket's
   "within twice" target. With context takeover it would be 0.99×.
 - **The window-size result is not what the doc assumed.** The doc proposed a
-  small window. Under Bun, a non-default window keeps about 135 KiB per socket
-  alive after the burst. The default window with no context takeover kept
-  nothing measurable beyond an uncompressed socket, which suggests a shared
+  small window. Under Bun, a non-default window keeps about 135–150 KiB per
+  socket alive after the burst. The default window with no context takeover
+  kept 0–20 KiB beyond an uncompressed socket, which suggests a shared
   compressor. At the gateway's socket limit, context takeover would cost about
-  278 KiB per socket for as long as the socket is open.
+  280–300 KiB per socket for as long as the socket is open.
 - **What was not measured.**
   - Peak memory while many sockets compress at the same moment.
   - CPU. The doc's earlier probe gave roughly 30 ms of send CPU per MB.
@@ -144,10 +146,10 @@ memory, outside the heap.
 **default** window and a threshold of about 1 KiB. Small keystroke echoes are
 then sent as they are, and a burst is about 5.7 times smaller, within 1.4 times
 of the event stream. Keep the doc's process-wide ceiling with an uncompressed
-fallback as a guard, although this measurement shows almost no retained memory
-at this setting. Add inflate to main's client in the same change, so desktop
+fallback as a guard, although this measurement shows at most about 20 KiB
+retained per socket at this setting. Add inflate to main's client in the same change, so desktop
 windows gain too. Reject context takeover: it saves a further 30 % of a burst
-for about 278 KiB held per socket for the socket's life. Reject the small
+for about 280–300 KiB held per socket for the socket's life. Reject the small
 window under Bun.
 
 Until the user decides, the remaining work boxes, tests and the done-when box

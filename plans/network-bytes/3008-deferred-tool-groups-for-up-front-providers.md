@@ -91,5 +91,5 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
   | Cursor | Not shown. No fake for Cursor's model wire; the MCP qualification left it open | `docs/todo/mcp/0039-mcp-management.md` |
   | Grok | Not shown | — |
 
-- **Paid check.** The ticket's paid check (do agents find grouped tools as reliably as listed ones) applies only once tools are grouped, so no manual-test checklist item was added for it now; add it with the change that groups them.
+- **Paid check.** The ticket's paid check (do agents find grouped tools as reliably as listed ones) applies only once tools are grouped, and is tracked in the [manual-test checklist](../../docs/todo/manual-test/7568-manual-test-checklist.md) with grouping as a prerequisite.
 - **Commit** on `network-bytes-model-1f03d6954ea0-r1`: the one whose subject names `network-bytes 3008` (Notes only; nothing built).

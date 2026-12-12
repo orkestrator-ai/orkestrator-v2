@@ -3,13 +3,13 @@ id: 1003
 title: "Release: leave source maps and type declarations out of the desktop package"
 phase: 1
 plan: "R-1"
-status: not-started
+status: done
 depends_on: []
 blocked_by: ""
-owner: ""
-branch: ""
-pr: ""
-updated: 2026-12-11
+owner: "build pipeline"
+branch: "network-bytes-fixes-0ab6bb9ae73e-r1"
+pr: "pending: the pull request this branch opens"
+updated: 2026-12-12
 ---
 
 # 1003 · Release: leave source maps and type declarations out of the desktop package
@@ -34,16 +34,16 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] Exclude `*.d.ts`, `*.d.mts`, `*.d.cts` and third-party `*.map` from the bridge `node_modules` copied into the package, in the `extraResources` filters or in the vendor step.
-- [ ] Find out whether the packaged backend's Bun reads `main.js.map` to remap stack traces in logs and bug reports: throw from a packaged-test build with and without the map and compare the trace.
-- [ ] Apply the backend map decision below.
-- [ ] Record the package size before and after from a packaged-test build (`electron-builder.packaged-test.config.ts`), not a release.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] Exclude `*.d.ts`, `*.d.mts`, `*.d.cts` and third-party `*.map` from the bridge `node_modules` copied into the package, in the `extraResources` filters or in the vendor step.
+- [x] Find out whether the packaged backend's Bun reads `main.js.map` to remap stack traces in logs and bug reports: throw from a packaged-test build with and without the map and compare the trace.
+- [x] Apply the backend map decision below.
+- [x] Record the package size before and after from a packaged-test build (`electron-builder.packaged-test.config.ts`), not a release.
 
 ## Tests
 
-- [ ] A packaging test asserts the filters exclude declarations and third-party maps (beside `tests/unit/bridge-packaging.test.ts`).
-- [ ] Every bridge still starts from the packaged layout.
+- [x] A packaging test asserts the filters exclude declarations and third-party maps (beside `tests/unit/bridge-packaging.test.ts`).
+- [x] Every bridge still starts from the packaged layout.
 
 ## Invariants to keep
 
@@ -59,7 +59,7 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Done when
 
-- [ ] The packaged-test build is smaller by the declarations and third-party maps, with the figures in Notes.
+- [x] The packaged-test build is smaller by the declarations and third-party maps, with the figures in Notes.
 
 ## Validation
 
@@ -72,4 +72,10 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Notes
 
-None yet.
+- **2026-12-12, drift.** `apps/backend/scripts/build.ts:15` still builds with `sourcemap: "external"`. `build.extraResources` was as the report describes: every bridge packed `node_modules/**` and `dist/**` whole, and the backend's `dist` and `dist/node_modules` were packed with `**/*`. `bridges/pi-bridge/scripts/vendor.ts` copies whole package directories; the filters are the simpler place, so the vendor step is unchanged (the container image keeps its own copy; this ticket is the desktop package only).
+- **2026-12-12, does Bun read the map?** Yes. A file built with `Bun.build({ sourcemap: "external" })` that throws reports `src/main.ts:2:26` with the map beside it and `out/main.js:5:20` without it (Bun 1.4.4, the pinned version). So the backend map is what makes stack traces in logs and bug reports readable.
+- **2026-12-12, backend map decision.** The third option, decided on that evidence: `backend/main.js.map` stays in the package. Leaving it out would turn every backend trace into bundled positions; publishing it as a release asset would need a way to fetch it on demand, which does not exist. The maintainer may still choose to move it out (see *Needs live evidence*); the figures below exclude it.
+- **2026-12-12, what was done.** Each bridge's `extraResources` filter adds `!**/node_modules/**/*.map`, `*.d.ts`, `*.d.mts` and `*.d.cts`, as does `apps/backend/dist` (whose `node_modules` holds sharp); the `apps/backend/dist/node_modules` entry, rooted inside `node_modules`, uses `!**/*.map` and the three declaration patterns. electron-builder matches with `dot: true`, so the patterns also reach Pi's `.bun` store. No pattern starts with `!dist/node_modules`, so the vendored modules themselves still ship.
+- **2026-12-12, sizes (Linux packaged-test build, `electron-builder --linux --dir --config electron-builder.packaged-test.config.ts`, same `build:all:test` output for both).** Before: 783,850,708 B unpacked, with 4,932 third-party maps (36,425,574 B) and 6,481 declarations (30,027,202 B). After: 717,397,932 B, no declarations and one map (`backend/main.js.map`, 50,099,535 B). Saved: 66,452,776 B raw. By resource: `pi-bridge` 142,974,879 → 81,519,344 B, `cursor-bridge` 48,454,860 → 46,593,079 B, `claude-bridge` 6,548,478 → 5,688,107 B, `backend` 140,001,530 → 137,726,441 B. The compressed size of a release zip was not measured (*Needs live evidence*).
+- **2026-12-12, bridges start.** From the after build, with its packaged `bin/bun`, every bridge (`acp`, `claude`, `codex`, `cursor`, `pi`) printed `Orkestrator bridge listening` (the ACP bridge on a spare port; its `/health` answered 401 without a token), and the backend's sharp still loads.
+

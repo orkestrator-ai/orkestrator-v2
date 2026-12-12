@@ -398,6 +398,8 @@ size is given. **[reported]**
 
 ### R-1 The desktop package ships source maps and type declarations
 
+**Status, 2026-12-12:** done in [1003](../../plans/network-bytes/1003-desktop-package-without-maps-and-declarations.md). Third-party maps and declarations are filtered out of the package (66.5 MB raw in a Linux packaged-test build); Bun does read `backend/main.js.map` for stack traces, so it stays.
+
 **[checked]** for the backend build option; the sizes were measured by a
 sub-review in the installed 2.40.2-beta app.
 

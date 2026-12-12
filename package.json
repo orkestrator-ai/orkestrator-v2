@@ -75,14 +75,22 @@
         "from": "apps/backend/dist",
         "to": "backend",
         "filter": [
-          "**/*"
+          "**/*",
+          "!**/node_modules/**/*.map",
+          "!**/node_modules/**/*.d.ts",
+          "!**/node_modules/**/*.d.mts",
+          "!**/node_modules/**/*.d.cts"
         ]
       },
       {
         "from": "apps/backend/dist/node_modules",
         "to": "backend/node_modules",
         "filter": [
-          "**/*"
+          "**/*",
+          "!**/*.map",
+          "!**/*.d.ts",
+          "!**/*.d.mts",
+          "!**/*.d.cts"
         ]
       },
       {
@@ -92,7 +100,11 @@
           "dist/**",
           "!dist/node_modules/@anthropic-ai/claude-agent-sdk-*{,/**}",
           "package.json",
-          "node_modules/**"
+          "node_modules/**",
+          "!**/node_modules/**/*.map",
+          "!**/node_modules/**/*.d.ts",
+          "!**/node_modules/**/*.d.mts",
+          "!**/node_modules/**/*.d.cts"
         ]
       },
       {
@@ -101,7 +113,11 @@
         "filter": [
           "dist/**",
           "package.json",
-          "node_modules/**"
+          "node_modules/**",
+          "!**/node_modules/**/*.map",
+          "!**/node_modules/**/*.d.ts",
+          "!**/node_modules/**/*.d.mts",
+          "!**/node_modules/**/*.d.cts"
         ]
       },
       {
@@ -110,7 +126,11 @@
         "filter": [
           "dist/**",
           "package.json",
-          "node_modules/**"
+          "node_modules/**",
+          "!**/node_modules/**/*.map",
+          "!**/node_modules/**/*.d.ts",
+          "!**/node_modules/**/*.d.mts",
+          "!**/node_modules/**/*.d.cts"
         ]
       },
       {
@@ -119,7 +139,11 @@
         "filter": [
           "dist/**",
           "package.json",
-          "node_modules/**"
+          "node_modules/**",
+          "!**/node_modules/**/*.map",
+          "!**/node_modules/**/*.d.ts",
+          "!**/node_modules/**/*.d.mts",
+          "!**/node_modules/**/*.d.cts"
         ]
       },
       {
@@ -128,7 +152,11 @@
         "filter": [
           "dist/**",
           "package.json",
-          "node_modules/**"
+          "node_modules/**",
+          "!**/node_modules/**/*.map",
+          "!**/node_modules/**/*.d.ts",
+          "!**/node_modules/**/*.d.mts",
+          "!**/node_modules/**/*.d.cts"
         ]
       },
       {

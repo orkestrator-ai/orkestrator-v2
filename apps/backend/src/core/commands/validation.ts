@@ -641,7 +641,7 @@ export function asNativeAgentSessionAction(value: unknown): NativeAgentSessionAc
   }
 }
 
-export const CODEX_MODEL_REASONING_EFFORTS = new Set<CodexReasoningEffort>([
+const CODEX_MODEL_REASONING_EFFORTS = new Set<CodexReasoningEffort>([
   "minimal",
   "low",
   "medium",
@@ -651,12 +651,13 @@ export const CODEX_MODEL_REASONING_EFFORTS = new Set<CodexReasoningEffort>([
   "ultra",
 ]);
 
-export function asCodexReasoningEffort(value: unknown, name: string): CodexReasoningEffort {
+function supportedCodexReasoningEffort(
+  value: unknown,
+  name: string,
+): CodexReasoningEffort | undefined {
   const effort = asNonBlankString(value, name) as CodexReasoningEffort;
-  if (!CODEX_MODEL_REASONING_EFFORTS.has(effort)) {
-    throw new Error(`Expected ${name} to be a supported reasoning effort`);
-  }
-  return effort;
+  // Codex can advertise new effort IDs before the client contract supports them.
+  return CODEX_MODEL_REASONING_EFFORTS.has(effort) ? effort : undefined;
 }
 
 export function asCachedCodexModels(value: unknown): CodexModelCatalogEntry[] {
@@ -682,9 +683,11 @@ export function asCachedCodexModels(value: unknown): CodexModelCatalogEntry[] {
       model.reasoningEfforts === undefined
         ? undefined
         : Array.isArray(model.reasoningEfforts)
-          ? model.reasoningEfforts.map((effort, effortIndex) =>
-              asCodexReasoningEffort(effort, `${name}.reasoningEfforts[${effortIndex}]`),
-            )
+          ? model.reasoningEfforts
+              .map((effort, effortIndex) =>
+                supportedCodexReasoningEffort(effort, `${name}.reasoningEfforts[${effortIndex}]`),
+              )
+              .filter((effort) => effort !== undefined)
           : (() => {
               throw new Error(`Expected ${name}.reasoningEfforts to be an array`);
             })();
@@ -696,37 +699,35 @@ export function asCachedCodexModels(value: unknown): CodexModelCatalogEntry[] {
       model.reasoningOptions === undefined
         ? undefined
         : Array.isArray(model.reasoningOptions)
-          ? model.reasoningOptions.map((candidateOption, optionIndex) => {
+          ? model.reasoningOptions.flatMap((candidateOption, optionIndex) => {
               const optionName = `${name}.reasoningOptions[${optionIndex}]`;
               const option = asRecord(candidateOption, optionName);
               assertOnlyKeys(option, ["effort", "label", "description"], optionName);
+              const effort = supportedCodexReasoningEffort(option.effort, `${optionName}.effort`);
+              const label = asNonBlankString(option.label, `${optionName}.label`);
               const description =
                 option.description === undefined
                   ? undefined
                   : asString(option.description, `${optionName}.description`).trim();
-              return {
-                effort: asCodexReasoningEffort(option.effort, `${optionName}.effort`),
-                label: asNonBlankString(option.label, `${optionName}.label`),
-                ...(description ? { description } : {}),
-              };
+              return effort ? [{ effort, label, ...(description ? { description } : {}) }] : [];
             })
           : (() => {
               throw new Error(`Expected ${name}.reasoningOptions to be an array`);
             })();
+    const defaultReasoningEffort =
+      model.defaultReasoningEffort === undefined
+        ? undefined
+        : supportedCodexReasoningEffort(
+            model.defaultReasoningEffort,
+            `${name}.defaultReasoningEffort`,
+          );
     return {
       id: asNonBlankString(model.id, `${name}.id`),
       name: asNonBlankString(model.name, `${name}.name`),
       ...(description ? { description } : {}),
       ...(reasoningEfforts ? { reasoningEfforts } : {}),
       ...(reasoningOptions ? { reasoningOptions } : {}),
-      ...(model.defaultReasoningEffort === undefined
-        ? {}
-        : {
-            defaultReasoningEffort: asCodexReasoningEffort(
-              model.defaultReasoningEffort,
-              `${name}.defaultReasoningEffort`,
-            ),
-          }),
+      ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
     };
   });
 }

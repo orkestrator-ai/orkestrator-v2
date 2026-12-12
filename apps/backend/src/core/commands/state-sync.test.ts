@@ -534,6 +534,62 @@ describe("native agent model catalogue command", () => {
     );
   });
 
+  test("refreshes the Codex catalogue when models advertise new reasoning efforts", async () => {
+    const refresh = mock(async () => ({
+      agent: "codex" as const,
+      accountLoginKey: agentAccountLoginKey(),
+      models: [
+        {
+          id: "gpt-codex",
+          name: "Codex",
+          reasoningEfforts: ["medium", "high", "future-tier", "xhigh"],
+          reasoningOptions: [
+            { effort: "medium", label: "Medium" },
+            { effort: "high", label: "High" },
+            { effort: "future-tier", label: "Future" },
+            { effort: "xhigh", label: "Extra high" },
+          ],
+          defaultReasoningEffort: "high",
+        },
+        {
+          id: "gpt-future",
+          name: "Codex Future",
+          reasoningEfforts: ["future-tier"],
+          reasoningOptions: [{ effort: "future-tier", label: "Future" }],
+          defaultReasoningEffort: "future-tier",
+        },
+      ],
+    }));
+    await withCommands(
+      async (invoke, storage) => {
+        expect(await invoke("refresh_host_agent_model_catalog", { agent: "codex" })).toEqual({
+          agent: "codex",
+          modelCount: 2,
+        });
+        expect((await storage.getAgentModelCatalogCache()).codex?.models).toEqual([
+          {
+            id: "gpt-codex",
+            name: "Codex",
+            reasoningEfforts: ["medium", "high", "xhigh"],
+            reasoningOptions: [
+              { effort: "medium", label: "Medium" },
+              { effort: "high", label: "High" },
+              { effort: "xhigh", label: "Extra high" },
+            ],
+            defaultReasoningEffort: "high",
+          },
+          {
+            id: "gpt-future",
+            name: "Codex Future",
+            reasoningEfforts: [],
+            reasoningOptions: [],
+          },
+        ]);
+      },
+      { modelCatalogRefresh: refresh },
+    );
+  });
+
   test("merges host OpenCode models into the repository-scoped catalogue", async () => {
     const refresh = mock(async () => ({
       agent: "opencode" as const,

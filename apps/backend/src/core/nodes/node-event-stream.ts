@@ -45,7 +45,13 @@ export class NodeEventStream {
       onEvent: (event: string, payload: unknown, payloadJson?: string) => void;
       /** Slice each event's payload text out of its frame (G-11); the relay splices it. */
       payloadJson?: boolean;
-      onOpen?: () => void;
+      /**
+       * A connection opened. `resumed`: it asked to resume from this stream's
+       * cursor, so the node replays what was missed or sends an explicit
+       * reconcile frame (`NATIVE_EVENT_STREAM_CONNECTED_EVENT`); a consumer
+       * that only re-reads on a gap need not re-read here.
+       */
+      onOpen?: (info: { resumed: boolean }) => void;
       /**
        * Every `gateway.connected` frame, with what it offered (the push
        * layer's offer for this connection, design D10).
@@ -104,6 +110,7 @@ export class NodeEventStream {
       try {
         const url = new URL("/__orkestrator/events", transport.baseUrl);
         url.searchParams.set("events", this.options.prefixes.join(","));
+        const resumed = this.state.cursor !== null;
         if (this.state.cursor) url.searchParams.set(GATEWAY_EVENT_CURSOR_PARAM, this.state.cursor);
         const response = await fetchImpl(url, {
           headers: {
@@ -121,7 +128,7 @@ export class NodeEventStream {
         backoff.connected();
         lastActivity = Date.now();
         opened = true;
-        this.options.onOpen?.();
+        this.options.onOpen?.({ resumed });
         await readSseStream(
           response.body,
           connection.signal,

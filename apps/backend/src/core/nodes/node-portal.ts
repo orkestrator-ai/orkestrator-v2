@@ -19,6 +19,7 @@ import {
   type ReadModelPersistence,
 } from "./node-read-model.js";
 import { NODE_RELAY_PREFIX, type RelayTarget } from "./node-relay.js";
+import { parseKnownIconHashes } from "./project-summary-icons.js";
 import {
   isReadCommand,
   NodeOutcomeLedger,
@@ -162,15 +163,30 @@ export class NodePortal {
    * Command node: portal reads and routing
    */
 
-  summaries(nodeIds?: unknown, includeSelf?: unknown): Promise<NodeSummariesResult> {
+  summaries(
+    nodeIds?: unknown,
+    includeSelf?: unknown,
+    options: { projectIds?: unknown; knownIconHashes?: unknown } = {},
+  ): Promise<NodeSummariesResult> {
     if (nodeIds !== undefined && (!Array.isArray(nodeIds) || !nodeIds.every(isBackendId))) {
       throw new Error("Expected nodeIds to be node identities.");
     }
     if (includeSelf !== undefined && typeof includeSelf !== "boolean") {
       throw new Error("Expected includeSelf to be a boolean.");
     }
+    const { projectIds } = options;
+    if (
+      projectIds !== undefined &&
+      (!Array.isArray(projectIds) ||
+        !projectIds.every((id) => typeof id === "string" && id.length > 0 && id.length <= 256))
+    ) {
+      throw new Error("Expected projectIds to be project identities.");
+    }
+    const knownIconHashes = parseKnownIconHashes(options.knownIconHashes);
     return this.readModel.summaries(nodeIds as BackendId[] | undefined, {
       includeSelf: includeSelf === true,
+      ...(projectIds ? { projectIds: projectIds as string[] } : {}),
+      ...(knownIconHashes.size ? { knownIconHashes } : {}),
     });
   }
 

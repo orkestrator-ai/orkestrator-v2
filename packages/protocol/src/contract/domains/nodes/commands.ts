@@ -376,6 +376,18 @@ export const getNodeSummariesCommand = defineCommand({
   args: Schema.Struct({
     nodeIds: optionalUnknown,
     includeSelf: optionalUnknown,
+    /**
+     * Read only these projects' environments (the ids a
+     * `node-summary-changed` named). Each node in the answer then carries
+     * `projectIds`, and the reader keeps its other rows (network-bytes 2003).
+     * Older command nodes ignore it and answer whole nodes.
+     */
+    projectIds: optionalUnknown,
+    /**
+     * Icon hashes the reader holds: a project whose `iconHash` is listed comes
+     * without its `icon` bytes. Older command nodes ignore it.
+     */
+    knownIconHashes: optionalUnknown,
   }),
   result: NodeSummariesResultSchema,
   critical: [],

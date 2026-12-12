@@ -414,7 +414,21 @@ which runs with the command node's authority.
   re-reads, debounced by 100 ms, on
   `node-summary-changed`, `nodes-changed`, `node-status-changed` and
   `native-event-stream-connected`. A backend that predates command nodes is
-  marked `unsupported`.
+  marked `unsupported`. A `node-summary-changed` names its node, and the
+  projects whose rows changed when it can (`projectIds`, at most
+  `MAX_SUMMARY_CHANGED_PROJECTS`); the store then reads that node alone, or
+  only those projects' rows (`get_node_summaries` with `projectIds`, whose
+  answer carries `projectIds` so the store keeps its other rows). A command
+  node that predates `projectIds` answers whole nodes, which replace the held
+  ones. The reconnect read (`native-event-stream-connected`) is always whole,
+  which is what finds a missed announcement.
+- **Icons by hash.** Each summary project carries its icon's name
+  (`iconHash`, 32 hex digits of its SHA-256). A reader lists the names it
+  holds (`knownIconHashes`) and is sent the name alone for those, then fills
+  in the bytes it kept. The command node does the same towards each leaf
+  (`get_projects` with `knownIconHashes`), so an icon crosses each hop once
+  per hash. A leaf that predates it sends every icon; the command node names
+  them itself.
 - **Where they come from.** The command node's read model
   (`apps/backend/src/core/nodes/node-read-model.ts`) subscribes to every
   connected node's event stream and keeps its projects and environments. Reads
@@ -425,7 +439,18 @@ which runs with the command node's authority.
   (`SUMMARY_READ_CONCURRENCY`), and every connected node is re-read every
   60 s (`SUMMARY_RECONCILE_MS`). A node that becomes unavailable keeps its
   last-known summaries, labelled `stale`; a new link epoch marks it
-  `catching-up` until it is read again. Summaries never carry transcripts.
+  `catching-up` until it is read again. Summaries never carry transcripts or
+  opening prompts (the read sends `omitSettledInitialPrompt`).
+- **Conditional reads.** The read of another node sends the digest of each
+  project's rows it holds (`get_environment_snapshots` with `knownDigest`);
+  a node answers `{ unchanged: true, digest }` when the enriched rows (PR
+  monitor health, pipeline and mail markers, Docker availability included)
+  still hash the same, so an idle leaf's 60 s pass costs a few bytes a
+  project. A node that predates `knownDigest` answers the rows. Digests are
+  held in memory only, so the first read after a command-node restart is
+  whole. A connection costs one hydrate, taken when the node's event stream
+  opens; a stream that reopens by cursor reads nothing unless the node sends
+  a reconcile frame.
 - **The provider.** `FederationProvider`
   (`components/federation/FederationProvider.tsx`) starts `portalStore` and
   names the **bound machine**: the command node (the portal's `selfId`),

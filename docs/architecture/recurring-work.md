@@ -451,4 +451,4 @@ per read.
 
 ### B26 — Node summary reconciliation
 
-`NodeReadModel` owns the named `node-summary-reconcile` activity due job (60 s). It rereads connected node summaries as a safety pass for missed events, joins each node’s hydrate with one trailing rerun, and stops with the portal. Scheduler diagnostics expose its deadline; recurring-work metrics are not yet recorded for this kind. Unit tests can override `reconcileMs`.
+`NodeReadModel` owns the named `node-summary-reconcile` activity due job (60 s). It rereads connected node summaries as a safety pass for missed events, joins each node’s hydrate with one trailing rerun, and stops with the portal. Each pass reads conditionally (network-bytes plan 2003): an unchanged project answers `unchanged` against the digest of its rows and icons cross by hash, so an idle 200-environment leaf costs about 1.9 KB a pass (in-process figure from `node-read-model-bytes.test.ts`, against about 228 KB before). Scheduler diagnostics expose its deadline; recurring-work metrics are not yet recorded for this kind. Unit tests can override `reconcileMs`.

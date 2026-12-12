@@ -3632,8 +3632,8 @@
       "access": "workspace",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:9dfedaed3f1e1c63a11ae99cb6443536b9383888be8bbb070c38fdc0f06b45fa",
-      "resultDigest": "sha256:e7c2a96bb518718f792277dccdae75e28504c5c838b679298f40931f35a34aed"
+      "argsDigest": "sha256:051fba0f0f01e9e87274e678c76c73fa59dbba59fa39a47df21dd6d444cbd511",
+      "resultDigest": "sha256:6e623bdf103cd97cfb109c3f081b265c4054dcfd71e63d20455c5e23c0dd746e"
     },
     "get_environment_status": {
       "domain": "environments",
@@ -4379,7 +4379,7 @@
       "access": "admin",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:5aa8cf0a7c7134cce2ba9812b5320c8263a567565518e406acbc0e845df3b406",
+      "argsDigest": "sha256:e9816c6def4062c36c8a6e112f9ed1a847b0b3e3f88789cb603aa66537bc1805",
       "resultDigest": "sha256:82b6da48dc3bc07884869b4cf4df74377ba7112e2a4ee21d443921ff815ad859"
     },
     "get_opencode_model_catalog_cache": {
@@ -4649,8 +4649,8 @@
       "access": "workspace",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:aaabddbffe0840b69532a3d60c6b2769a5a912e9a9be7ef7435c2c415cceb82d",
-      "resultDigest": "sha256:343fb51a08b829dcc3bd5f585ec59025e05118a2977d387adfc7c1314bc0e9c8"
+      "argsDigest": "sha256:40218e4ca1571329767d5fcd6aac44f34eb107f56f784d2de088d16b16054841",
+      "resultDigest": "sha256:8ed30b1ec0583cdb5c81ab702f1fe68a11fd12e549aa83d5786b0177b4d2242d"
     },
     "get_prompt_queue": {
       "domain": "native-sessions",
@@ -10302,7 +10302,7 @@
     },
     "node-summary-changed": {
       "domain": "nodes",
-      "payloadDigest": "sha256:82403c9033a3bd6e12c8d6637d368f5657021aec8f9dd5070a0e2436b1838498"
+      "payloadDigest": "sha256:1e9595b1ff6dd9e27fc9d4e24cbebce7bb1273b377c3192a115206b1582678f0"
     },
     "nodes-changed": {
       "domain": "nodes",

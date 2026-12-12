@@ -85,6 +85,12 @@ export interface NodeProjectSummary {
   lastCoordinatorPromptAt?: string;
   /** The project's sidebar icon, a bounded raster data URL (`project-icon`). */
   icon?: string;
+  /**
+   * The icon's name (network-bytes 2003): present with `icon`, and alone when
+   * the reader listed it in `knownIconHashes` and so already holds the bytes.
+   * Absent from nodes and command nodes that predate it.
+   */
+  iconHash?: string;
 }
 
 export interface NodeEnvironmentSummary {
@@ -217,6 +223,27 @@ export interface NodeSummary {
   lastError: string | null;
   projects: NodeProjectSummary[];
   environments: NodeEnvironmentSummary[];
+  /**
+   * Present only on an answer to `get_node_summaries` with `projectIds`
+   * (network-bytes 2003): `environments` then holds only these projects'
+   * rows, and a reader keeps its rows for every other project. `projects` is
+   * still the whole list. Absent from a whole read and from a command node
+   * that predates it, whose answer is always whole.
+   */
+  projectIds?: string[];
+}
+
+/**
+ * The most project ids a `node-summary-changed` event or a
+ * `get_node_summaries` read names; past it the whole node is read.
+ */
+export const MAX_SUMMARY_CHANGED_PROJECTS = 64;
+
+const ICON_HASH_PATTERN = /^[0-9a-f]{32}$/;
+
+/** A summary icon hash as the command node and its leaves name icons. */
+export function isSummaryIconHash(value: unknown): value is string {
+  return typeof value === "string" && ICON_HASH_PATTERN.test(value);
 }
 
 /**
@@ -315,6 +342,7 @@ export function toNodeProjectSummary(
   const defaultBranch =
     typeof raw.defaultBranch === "string" ? boundedText(raw.defaultBranch.trim()) : "";
   const icon = normalizeProjectIcon(raw.icon);
+  const iconHash = isSummaryIconHash(raw.iconHash) ? raw.iconHash : undefined;
   const lastCoordinatorPromptAt = summaryTimestamp(raw.lastCoordinatorPromptAt);
   return {
     ref,
@@ -329,6 +357,7 @@ export function toNodeProjectSummary(
     ...(defaultBranch ? { defaultBranch } : {}),
     ...(lastCoordinatorPromptAt ? { lastCoordinatorPromptAt } : {}),
     ...(icon ? { icon } : {}),
+    ...(iconHash ? { iconHash } : {}),
   };
 }
 

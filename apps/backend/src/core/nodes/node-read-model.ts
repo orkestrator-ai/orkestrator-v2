@@ -11,9 +11,11 @@ import type { NodeListResult, NodeView } from "@orkestrator/protocol/command-nod
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { NATIVE_EVENT_STREAM_CONNECTED_EVENT } from "@orkestrator/protocol/gateway-event-stream";
 import {
+  MAX_SUMMARY_CHANGED_PROJECTS,
   MAX_SUMMARY_ENVIRONMENTS_PER_PROJECT,
   MAX_SUMMARY_PROJECTS,
   boundedText,
+  isSummaryIconHash,
   NODE_SUMMARY_ENVIRONMENT_READ_ARGS,
   toNodeEnvironmentSummary,
   toNodeProjectSummary,
@@ -28,7 +30,12 @@ import { RESOURCE_CHANGED_EVENT } from "@orkestrator/protocol/resource-events";
 import { TICKET_SYNC_OUTBOX_READY_EVENT } from "@orkestrator/protocol/ticket-sync";
 import type { NegotiatedDomains } from "@orkestrator/protocol/node-client";
 
-import { boundSummaryIcons } from "./project-summary-icons.js";
+import {
+  boundSummaryIcons,
+  MAX_KNOWN_ICON_HASHES,
+  summaryIconHash,
+  withoutSummaryIcon,
+} from "./project-summary-icons.js";
 
 import { BackendActivityJobs } from "../backend-activity-jobs.js";
 import { NodeEventStream, type NodeEventTransport } from "./node-event-stream.js";
@@ -51,6 +58,11 @@ import { NodeEventStream, type NodeEventTransport } from "./node-event-stream.js
  *   lost in transit, a change the node did not announce) can show.
  * - On request it also summarizes the command node itself, for a client
  *   whose workspace (and so whose full stores) is on another node.
+ * - Network bytes (plan 2003): a project's rows are read conditionally on the
+ *   digest of the rows last read, so an unchanged project answers in a few
+ *   bytes; icons travel by hash, their bytes once per hash; an announcement
+ *   names the projects whose rows changed, so a reader re-reads those alone;
+ *   and a connection costs one hydrate, taken once the event stream is open.
  */
 
 export interface ReadModelLink {
@@ -135,6 +147,12 @@ interface NodeState {
    * serialised afresh, so a stale fingerprint can never hide a change.
    */
   environmentFingerprints: Map<string, { list: NodeEnvironmentSummary[]; json: string }>;
+  /**
+   * The node's digest of each project's rows as last read, so the next read
+   * asks conditionally (plan 2003). Only for a project whose rows are held,
+   * and never persisted: a restart reads every project whole once.
+   */
+  environmentDigests: Map<string, { digest: string; truncated: boolean }>;
   stream: NodeEventStream | null;
   streamEpoch: number;
   hydrating: Promise<void> | null;
@@ -142,7 +160,21 @@ interface NodeState {
   dirtyProjects: Set<string>;
   refreshTimer: ReturnType<typeof setTimeout> | null;
   lastRevision: number | null;
+  /** Counts the stream's openings; a hydrate records the one it started under. */
+  openSeq: number;
+  hydrateStartedSeq: number;
 }
+
+/** One project's freshly read rows, or the held ones when the node answered `unchanged`. */
+interface EnvironmentRead {
+  environments: NodeEnvironmentSummary[];
+  truncated: boolean;
+  digest?: string;
+  unchanged?: true;
+}
+
+/** Projects whose rows changed, or `null` for "anything may have changed". */
+type ChangedProjects = Set<string> | null;
 
 /** The version a node's current connection announced; a dropped link has none. */
 function connectedVersion(link: ReadModelLink | null): string | null {
@@ -213,7 +245,8 @@ export class NodeReadModel {
   private readonly views = new Map<BackendId, NodeView>();
   private unsubscribe: (() => void) | null = null;
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
-  private readonly changed = new Set<BackendId>();
+  /** Nodes to announce, each with the projects whose rows changed (`null`: the whole node). */
+  private readonly changed = new Map<BackendId, ChangedProjects>();
   private changeTimer: ReturnType<typeof setTimeout> | null = null;
   private changeTimerDueAt: number | null = null;
   private readonly lastChangeEmittedAt = new Map<BackendId, number>();
@@ -319,19 +352,41 @@ export class NodeReadModel {
     return () => this.listeners.delete(listener);
   }
 
+  /**
+   * The summaries clients read. `projectIds` limits each node's rows to those
+   * projects and says so on the node (`NodeSummary.projectIds`);
+   * `knownIconHashes` leaves out the bytes of icons the reader holds.
+   */
   async summaries(
     nodeIds?: readonly string[],
-    options: { includeSelf?: boolean } = {},
+    options: {
+      includeSelf?: boolean;
+      projectIds?: readonly string[];
+      knownIconHashes?: ReadonlySet<string>;
+    } = {},
   ): Promise<NodeSummariesResult> {
     const list = await this.options.nodes.listNodes();
     for (const view of list.nodes) this.views.set(view.nodeId, view);
     const wanted = nodeIds ? new Set(nodeIds) : null;
+    const onlyProjects =
+      options.projectIds && options.projectIds.length <= MAX_SUMMARY_CHANGED_PROJECTS
+        ? new Set(options.projectIds)
+        : null;
+    const knownIcons = options.knownIconHashes;
     const nodes: NodeSummary[] = [];
     for (const view of list.nodes) {
       if (wanted && !wanted.has(view.nodeId)) continue;
       const state = this.states.get(view.nodeId);
       const available = view.connection.state === "connected";
       const link = available ? this.options.nodes.link(view.nodeId) : null;
+      const environments = state
+        ? onlyProjects
+          ? [...onlyProjects].flatMap(
+              (projectId) => state.environmentsByProject.get(projectId) ?? [],
+            )
+          : [...state.environmentsByProject.values()].flat()
+        : [];
+      const projects = state?.projects ?? [];
       nodes.push({
         nodeId: view.nodeId,
         view,
@@ -349,8 +404,11 @@ export class NodeReadModel {
         loadedAt: state?.loadedAt ?? null,
         truncated: state?.truncated ?? false,
         lastError: state?.lastError ?? null,
-        projects: state?.projects ?? [],
-        environments: state ? [...state.environmentsByProject.values()].flat() : [],
+        projects: knownIcons?.size
+          ? projects.map((project) => withoutKnownIcon(project, knownIcons))
+          : projects,
+        environments,
+        ...(onlyProjects ? { projectIds: [...onlyProjects] } : {}),
       });
     }
     const self = options.includeSelf ? await this.readSelf() : null;
@@ -486,15 +544,22 @@ export class NodeReadModel {
       state.streamEpoch = epoch;
       state.lastRevision = null;
       if (state.loadedAt !== null) state.freshness = "catching-up";
+      // One hydrate per connect (plan 2003), taken when the stream opens:
+      // its subscription is then live, so a change made during the read is
+      // still announced. A reopen that resumed by cursor reads nothing; the
+      // node replays what was missed or sends a reconcile frame, which does.
       state.stream = new NodeEventStream({
         transport: () => (link.connected && link.view.epoch === epoch ? link.transport() : null),
         prefixes: NODE_SUMMARY_EVENT_PREFIXES,
         ...(this.options.fetchImpl ? { fetchImpl: this.options.fetchImpl } : {}),
-        onOpen: () => void this.requestHydrate(view.nodeId),
+        onOpen: ({ resumed }) => {
+          if (this.states.get(view.nodeId) !== state || state.epoch !== epoch) return;
+          state.openSeq += 1;
+          if (!resumed) void this.requestHydrate(view.nodeId);
+        },
         onEvent: (event, payload) => void this.handleEvent(view.nodeId, epoch, event, payload),
       });
       state.stream.start();
-      void this.requestHydrate(view.nodeId);
     }
     for (const [nodeId, state] of this.states) {
       if (known.has(nodeId)) continue;
@@ -520,6 +585,7 @@ export class NodeReadModel {
         projects: [],
         environmentsByProject: new Map(),
         environmentFingerprints: new Map(),
+        environmentDigests: new Map(),
         stream: null,
         streamEpoch: -1,
         hydrating: null,
@@ -527,6 +593,8 @@ export class NodeReadModel {
         dirtyProjects: new Set(),
         refreshTimer: null,
         lastRevision: null,
+        openSeq: 0,
+        hydrateStartedSeq: -1,
       };
       this.states.set(nodeId, state);
     }
@@ -550,7 +618,11 @@ export class NodeReadModel {
     }
     if (event === NATIVE_EVENT_STREAM_CONNECTED_EVENT) {
       state.lastRevision = null;
-      void this.requestHydrate(nodeId);
+      // The first frame of a fresh connection says so too; a hydrate already
+      // started since that connection opened covers it.
+      if (state.hydrateStartedSeq !== state.openSeq || state.openSeq === 0) {
+        void this.requestHydrate(nodeId);
+      }
       return;
     }
     if (event === BACKEND_PROFILE_CHANGED_EVENT) {
@@ -646,23 +718,38 @@ export class NodeReadModel {
     const link = this.options.nodes.link(nodeId);
     if (!state || !link?.connected) return;
     const epoch = state.epoch;
+    const heldBefore = new Map(
+      projectIds.map((projectId) => [projectId, state.environmentsByProject.get(projectId)]),
+    );
     const updates = await this.readEnvironments(
       nodeId,
       (command, args) => link.invoke(command, args),
       projectIds,
+      state,
     );
     if (this.states.get(nodeId) !== state || state.epoch !== epoch) return;
     const truncatedBefore = state.truncated;
-    let changed = false;
+    const changed = new Set<string>();
     for (const [projectId, result] of updates) {
       if (!result) continue;
-      if (replaceEnvironments(state, projectId, result.environments)) changed = true;
+      if (state.environmentsByProject.get(projectId) !== heldBefore.get(projectId)) {
+        // A hydrate replaced these rows meanwhile; its digest no longer
+        // matches what this read compared against, so the next read is whole.
+        state.environmentDigests.delete(projectId);
+        if (result.unchanged) continue;
+      } else {
+        recordDigest(state, projectId, result);
+      }
+      if (result.unchanged) continue;
+      if (replaceEnvironments(state, projectId, result.environments)) changed.add(projectId);
       state.truncated ||= result.truncated;
     }
     // A node's own change events often leave its summary as it was (a
     // pipeline checkpoint, a mail count elsewhere); clients re-read on every
-    // announcement, so only a summary that changed is announced.
-    if (changed || state.truncated !== truncatedBefore) this.noteChanged(nodeId);
+    // announcement, so only a summary that changed is announced, and only
+    // the projects that changed are named.
+    if (state.truncated !== truncatedBefore) this.noteChanged(nodeId);
+    else if (changed.size > 0) this.noteChanged(nodeId, changed);
   }
 
   /** Re-read one node's summaries; coalesces concurrent requests. */
@@ -688,13 +775,19 @@ export class NodeReadModel {
     const link = this.options.nodes.link(state.nodeId);
     if (!link?.connected) return;
     const epoch = state.epoch;
+    state.hydrateStartedSeq = state.openSeq;
     try {
       const invoke: SummaryInvoke = (command, args) => link.invoke(command, args);
-      const { projects, truncated: projectsTruncated } = await readProjects(state.nodeId, invoke);
+      const { projects, truncated: projectsTruncated } = await readProjects(
+        state.nodeId,
+        invoke,
+        heldIcons(state.projects),
+      );
       const environments = await this.readEnvironments(
         state.nodeId,
         invoke,
         projects.map((project) => project.ref.projectId),
+        state,
       );
       if (this.states.get(state.nodeId) !== state || state.epoch !== epoch) return;
       const environmentsByProject = new Map<string, NodeEnvironmentSummary[]>();
@@ -702,9 +795,15 @@ export class NodeReadModel {
         string,
         { list: NodeEnvironmentSummary[]; json: string }
       >();
+      const environmentDigests = new Map<string, { digest: string; truncated: boolean }>();
       let truncated = projectsTruncated;
       let failed = false;
-      let rowsChanged = projects.length !== state.environmentsByProject.size;
+      // Projects whose rows changed; `null` once the set of projects itself did.
+      let changedProjects: Set<string> | null =
+        projects.length !== state.environmentsByProject.size ? null : new Set();
+      const noteRowsChanged = (projectId: string) => {
+        changedProjects?.add(projectId);
+      };
       for (const project of projects) {
         const projectId = project.ref.projectId;
         const before = environmentsJson(state, projectId);
@@ -713,13 +812,25 @@ export class NodeReadModel {
           failed = true;
           const kept = state.environmentsByProject.get(projectId) ?? [];
           environmentsByProject.set(projectId, kept);
-          if (before === null) rowsChanged = true;
+          if (before === null) changedProjects = null;
           else environmentFingerprints.set(projectId, { list: kept, json: before });
           continue;
         }
         truncated ||= result.truncated;
+        if (result.digest !== undefined) {
+          environmentDigests.set(projectId, { digest: result.digest, truncated: result.truncated });
+        }
+        if (result.unchanged && before !== null) {
+          // The held list, so its cached text is reused and nothing is serialised.
+          environmentsByProject.set(projectId, result.environments);
+          environmentFingerprints.set(projectId, { list: result.environments, json: before });
+          continue;
+        }
         const json = JSON.stringify(result.environments);
-        if (json !== before) rowsChanged = true;
+        if (json !== before) {
+          if (before === null) changedProjects = null;
+          else noteRowsChanged(projectId);
+        }
         environmentsByProject.set(projectId, result.environments);
         environmentFingerprints.set(projectId, { list: result.environments, json });
       }
@@ -728,6 +839,7 @@ export class NodeReadModel {
       state.projects = projects;
       state.environmentsByProject = environmentsByProject;
       state.environmentFingerprints = environmentFingerprints;
+      state.environmentDigests = environmentDigests;
       state.loadedAt = (this.options.now ?? Date.now)();
       state.truncated = truncated;
       state.lastError = failed ? "Some environments could not be loaded." : null;
@@ -741,9 +853,11 @@ export class NodeReadModel {
           }
         }
       }
-      // A periodic re-read that found nothing new tells no client.
-      if (!rowsChanged && headerFingerprint(state) === before) return;
-      this.noteChanged(state.nodeId);
+      // A periodic re-read that found nothing new tells no client; one that
+      // found only some projects' rows changed names those projects.
+      const headerChanged = headerFingerprint(state) !== before;
+      if (!headerChanged && changedProjects?.size === 0) return;
+      this.noteChanged(state.nodeId, headerChanged ? null : changedProjects);
       this.schedulePersist();
     } catch (error) {
       if (this.states.get(state.nodeId) !== state) return;
@@ -753,24 +867,44 @@ export class NodeReadModel {
     }
   }
 
+  /**
+   * Each project's summary rows. With `held` (another node's state), a
+   * project whose rows and digest are held is read conditionally: a node that
+   * answers `unchanged` costs no rows, and the held list is returned as is
+   * (plan 2003). A node that predates `knownDigest` answers the rows.
+   */
   private async readEnvironments(
     nodeId: BackendId,
     invoke: SummaryInvoke,
     projectIds: string[],
-  ): Promise<Map<string, { environments: NodeEnvironmentSummary[]; truncated: boolean } | null>> {
-    const results = new Map<
-      string,
-      { environments: NodeEnvironmentSummary[]; truncated: boolean } | null
-    >();
+    held?: NodeState,
+  ): Promise<Map<string, EnvironmentRead | null>> {
+    const results = new Map<string, EnvironmentRead | null>();
     let next = 0;
     const worker = async () => {
       while (next < projectIds.length) {
         const projectId = projectIds[next++]!;
         try {
-          const raw = await invoke<unknown>("get_environment_snapshots", {
+          const heldList = held?.environmentsByProject.get(projectId);
+          const known = heldList ? held?.environmentDigests.get(projectId) : undefined;
+          const answer = await invoke<unknown>("get_environment_snapshots", {
             projectId,
             ...NODE_SUMMARY_ENVIRONMENT_READ_ARGS,
+            // Sent on every read of another node, so a node that supports it
+            // answers with a digest even the first time.
+            ...(held ? { knownDigest: known?.digest ?? "" } : {}),
           });
+          const conditional = parseConditionalRows(answer);
+          if (conditional?.unchanged && heldList && known) {
+            results.set(projectId, {
+              environments: heldList,
+              truncated: known.truncated,
+              digest: conditional.digest,
+              unchanged: true,
+            });
+            continue;
+          }
+          const raw = conditional ? conditional.value : answer;
           const list = Array.isArray(raw) ? raw : [];
           const environments = list
             .flatMap((entry, index) => {
@@ -783,9 +917,14 @@ export class NodeReadModel {
             // The node's own sidebar order; its storage order is creation order.
             .sort((a, b) => a.order - b.order)
             .slice(0, MAX_SUMMARY_ENVIRONMENTS_PER_PROJECT);
+          if (conditional && !Array.isArray(conditional.value)) {
+            // `unchanged` for rows this reader no longer holds: read again whole.
+            throw new Error("The node answered unchanged for rows that are not held.");
+          }
           results.set(projectId, {
             environments,
             truncated: list.length > MAX_SUMMARY_ENVIRONMENTS_PER_PROJECT,
+            ...(conditional ? { digest: conditional.digest } : {}),
           });
         } catch {
           results.set(projectId, null);
@@ -798,8 +937,19 @@ export class NodeReadModel {
     return results;
   }
 
-  private noteChanged(nodeId: BackendId): void {
-    this.changed.add(nodeId);
+  /**
+   * Announce that `nodeId`'s summary changed: only `projects` when named,
+   * else the whole node. Announcements batch, and a whole-node one absorbs any
+   * named projects.
+   */
+  private noteChanged(nodeId: BackendId, projects: ReadonlySet<string> | null = null): void {
+    const pending = this.changed.get(nodeId);
+    if (pending === undefined) {
+      this.changed.set(nodeId, projects ? new Set(projects) : null);
+    } else if (pending !== null) {
+      if (projects) for (const projectId of projects) pending.add(projectId);
+      else this.changed.set(nodeId, null);
+    }
     const now = (this.options.now ?? Date.now)();
     const last = this.lastChangeEmittedAt.get(nodeId);
     const eligibleAt =
@@ -828,7 +978,7 @@ export class NodeReadModel {
     const interval = this.options.changeMinIntervalMs ?? NODE_SUMMARY_CHANGE_MIN_INTERVAL_MS;
     const now = (this.options.now ?? Date.now)();
     let nextDueMs: number | null = null;
-    for (const id of Array.from(this.changed)) {
+    for (const [id, projects] of Array.from(this.changed)) {
       const last = this.lastChangeEmittedAt.get(id);
       if (last !== undefined && now - last < interval) {
         const due = last + interval - now;
@@ -840,6 +990,10 @@ export class NodeReadModel {
       this.options.emit(nodeSummaryChangedEvent, {
         nodeId: id,
         epoch: this.states.get(id)?.epoch ?? 0,
+        // Named only while there are few: past that a whole read is as cheap.
+        ...(projects && projects.size > 0 && projects.size <= MAX_SUMMARY_CHANGED_PROJECTS
+          ? { projectIds: [...projects] }
+          : {}),
       });
       // A forgotten node's last announcement needs no throttle record.
       if (!this.states.has(id) && id !== this.self.id) this.lastChangeEmittedAt.delete(id);
@@ -873,7 +1027,7 @@ export class NodeReadModel {
     try {
       if (JSON.stringify(value).length > MAX_PERSISTED_BYTES) {
         // Project icons are the bulkiest optional field; the next read brings them back.
-        for (const node of value.nodes) node.projects = node.projects.map(withoutIcon);
+        for (const node of value.nodes) node.projects = node.projects.map(withoutSummaryIcon);
         if (JSON.stringify(value).length > MAX_PERSISTED_BYTES) return;
       }
       await this.options.persistence.save(value);
@@ -918,9 +1072,16 @@ export class NodeReadModel {
   }
 }
 
+/**
+ * A node's projects for its summary. With `heldIconsByHash` (another node's
+ * read) the node is told which icons this command node holds and sends only
+ * their hashes (plan 2003); the bytes are filled in here. Every icon leaves
+ * with its hash, which a node that predates hashes does not send.
+ */
 async function readProjects(
   nodeId: BackendId,
   invoke: SummaryInvoke,
+  heldIconsByHash?: ReadonlyMap<string, string>,
 ): Promise<{ projects: NodeProjectSummary[]; truncated: boolean }> {
   // A node older than `includeDefaultBranch` ignores it and sends none; the
   // search then falls back to "main", as it does for an unconfigured project.
@@ -929,6 +1090,9 @@ async function readProjects(
     includeDefaultBranch: true,
     includeCoordinatorPromptTime: true,
     summaryIcons: true,
+    ...(heldIconsByHash
+      ? { knownIconHashes: [...heldIconsByHash.keys()].slice(0, MAX_KNOWN_ICON_HASHES) }
+      : {}),
   });
   const list = Array.isArray(raw) ? raw : [];
   const projects = list
@@ -938,16 +1102,79 @@ async function readProjects(
         entry && typeof entry === "object"
           ? toNodeProjectSummary(nodeId, entry as Record<string, unknown>, index)
           : null;
-      return project ? [project] : [];
+      return project ? [withIconBytes(project, heldIconsByHash)] : [];
     })
     .sort((a, b) => a.order - b.order);
   return { projects: boundSummaryIcons(projects), truncated: list.length > MAX_SUMMARY_PROJECTS };
 }
 
-function withoutIcon(project: NodeProjectSummary): NodeProjectSummary {
-  if (!project.icon) return project;
+/** The icons a node's held projects carry, by hash: what its next read need not resend. */
+function heldIcons(projects: readonly NodeProjectSummary[]): Map<string, string> {
+  const held = new Map<string, string>();
+  for (const project of projects) {
+    if (!project.icon) continue;
+    held.set(
+      isSummaryIconHash(project.iconHash) ? project.iconHash : summaryIconHash(project.icon),
+      project.icon,
+    );
+  }
+  return held;
+}
+
+/**
+ * A project read from a node, with its icon's bytes from `held` when the node
+ * sent only the hash, and with the hash when it sent only the bytes. A hash
+ * this reader does not hold (it was never listed) leaves the project without
+ * an icon until the next read.
+ */
+function withIconBytes(
+  project: NodeProjectSummary,
+  held: ReadonlyMap<string, string> | undefined,
+): NodeProjectSummary {
+  if (project.icon) {
+    const iconHash = summaryIconHash(project.icon);
+    return project.iconHash === iconHash ? project : { ...project, iconHash };
+  }
+  if (!project.iconHash) return project;
+  const icon = held?.get(project.iconHash);
+  if (icon) return { ...project, icon };
+  const { iconHash: _iconHash, ...rest } = project;
+  return rest;
+}
+
+/** A client-facing project without the icon bytes the reader said it holds. */
+function withoutKnownIcon(
+  project: NodeProjectSummary,
+  known: ReadonlySet<string>,
+): NodeProjectSummary {
+  if (!project.icon || !project.iconHash || !known.has(project.iconHash)) return project;
   const { icon: _icon, ...rest } = project;
   return rest;
+}
+
+/** A node's `{ unchanged, digest, value? }` answer to a conditional summary read, else null. */
+function parseConditionalRows(
+  answer: unknown,
+): { unchanged: boolean; digest: string; value?: unknown } | null {
+  if (!answer || typeof answer !== "object" || Array.isArray(answer)) return null;
+  const record = answer as { unchanged?: unknown; digest?: unknown; value?: unknown };
+  if (typeof record.unchanged !== "boolean" || typeof record.digest !== "string") return null;
+  if (record.digest.length > 128) return null;
+  return {
+    unchanged: record.unchanged,
+    digest: record.digest,
+    ...(record.value !== undefined ? { value: record.value } : {}),
+  };
+}
+
+/** Keep (or forget) the digest of a project's rows after a read. */
+function recordDigest(state: NodeState, projectId: string, result: EnvironmentRead): void {
+  if (result.digest === undefined) state.environmentDigests.delete(projectId);
+  else
+    state.environmentDigests.set(projectId, {
+      digest: result.digest,
+      truncated: result.truncated,
+    });
 }
 
 function safeMessage(error: unknown): string {

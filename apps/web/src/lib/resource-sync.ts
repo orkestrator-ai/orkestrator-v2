@@ -189,7 +189,15 @@ function coalesceChanges(older: ResourceChange, newer: ResourceChange): Resource
     !nativeSessionInvalidationNamesDiscovery(newer.cause)
       ? { ...newer, cause: older.cause }
       : newer;
-  return older.recordId === newer.recordId ? merged : withoutRecord(merged);
+  const sameRecord = older.recordId === newer.recordId ? merged : withoutRecord(merged);
+  // A record revision is comparable only when every coalesced change carried
+  // one: a deletion in between can restart a pane layout's revisions
+  // (network-bytes 2013).
+  if (older.recordRevision !== undefined || sameRecord.recordRevision === undefined) {
+    return sameRecord;
+  }
+  const { recordRevision: _recordRevision, ...withoutRevision } = sameRecord;
+  return withoutRevision;
 }
 
 /**

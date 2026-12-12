@@ -300,6 +300,24 @@ describe("dispatchResourceChange coalescing", () => {
     expect(seen).toEqual([5, 6, 6, 8, 9]);
   });
 
+  test("a record revision survives coalescing only when every change carried one", async () => {
+    const seen: Array<number | undefined> = [];
+    onResourceChanged("environment", (received) => seen.push(received.recordRevision));
+
+    dispatchResourceChange(change({ revision: 1, recordRevision: 4 }));
+    dispatchResourceChange(change({ revision: 2, recordRevision: 5 }));
+    await tick(COALESCED);
+    // A deletion in between can restart the row's revisions (network-bytes 2013).
+    dispatchResourceChange(change({ revision: 3 }));
+    dispatchResourceChange(change({ revision: 4, recordRevision: 1 }));
+    await tick(COALESCED);
+    dispatchResourceChange(change({ revision: 5, recordRevision: 2 }));
+    dispatchResourceChange(change({ revision: 6 }));
+    await tick(COALESCED);
+
+    expect(seen).toEqual([5, undefined, undefined]);
+  });
+
   test("collapses a burst for one id into a single delivery", async () => {
     const seen: ResourceChange[] = [];
     onResourceChanged("environment", (received) => seen.push(received));

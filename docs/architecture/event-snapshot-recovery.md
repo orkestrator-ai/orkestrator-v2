@@ -204,6 +204,24 @@ delivered. Three things keep that replay cheap (network-bytes 2012):
   pipeline's was the whole record. Their handlers' own reads answer a held
   record with `unchanged` or its live fields.
 
+A pane layout change carries the row's own revision (`recordRevision` on the
+change, network-bytes 2013), so the window that saved it does not read its own
+write back. The pane-layout handler skips a change whose revision the
+persistence mirror already holds while no write is queued or in flight, and
+confirms it (so the manifest skips its replay too). An echo that arrives while
+this window's write is still in flight is compared when that write settles,
+against the newest revision announced meanwhile; another window's later save
+then reads as before. A revision is comparable only when every change it
+stands for carried one: a deletion (no revision) can restart a row's
+revisions, so client coalescing and the backend's fold drop the revision of a
+change merged with one that named none, and the handler reads every later
+change for that environment until a read has installed a layout. A tab click
+itself is `apply_pane_layout_selection`: the selection against the held
+revision, answered with the revision alone, or refused when the row moved on,
+in which case the window takes the three-way `apply_pane_layout_intent` as
+before. A node without the command answers `unknown-command` once, and that
+window uses the intent from then on.
+
 ## Notifications versus state
 
 State convergence and notifications are separate contracts.

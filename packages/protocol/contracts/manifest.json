@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1110,
-    "defined": 1110,
+    "commands": 1111,
+    "defined": 1111,
     "untyped": 0,
     "events": 48
   },
@@ -476,6 +476,15 @@
       "critical": [],
       "argsDigest": "sha256:89ce96b4e4ffe73981c7f178145289e2e2d13d01a9fb86a1651f93841337f1b0",
       "resultDigest": "sha256:10c69932a382bb1e3165945a6516e9f07d4a319c495dd6a2551ca42b584133b0"
+    },
+    "apply_pane_layout_selection": {
+      "domain": "native-sessions",
+      "since": 6,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:79ec4d0ae15e9e161fef2394ba4bd56399e655a81fca767a56439aceac4c541c",
+      "resultDigest": "sha256:d4a3171eb03b96a3fe98939492d24d5473cfd6eb3766dbab376b337732b5d9c4"
     },
     "apply_project_root_changes": {
       "domain": "coordinator",
@@ -10333,7 +10342,7 @@
     },
     "resource-changed": {
       "domain": "system",
-      "payloadDigest": "sha256:fe56e43ec4271ba92a4a13491e09eb6bc14ed2f54dd0bc7240503856d5fa1c1c"
+      "payloadDigest": "sha256:44281eed1ee94eaac8b76dbf0e70c491bfc645e458bb8d7f01f12cff6f776f26"
     },
     "terminal-output-*": {
       "domain": "terminals",

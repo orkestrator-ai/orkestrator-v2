@@ -1,3 +1,4 @@
+import { incompatibility } from "@orkestrator/protocol/contract/errors";
 import { focusedVisitTrace } from "@/lib/focused-visit-trace";
 import { asWebModel, nativeSessions } from "@/lib/node-scope/domains/native-sessions";
 import { files, type FilesApi } from "@/lib/node-scope/domains/files";
@@ -917,6 +918,31 @@ export function createFilesSessionsApi(client: BackendClient) {
     );
   }
 
+  /**
+   * Sets the selection of the layout at `selection.baseRevision` and nothing
+   * else (network-bytes 2013): a tab click's whole write. Answers the revision
+   * alone; `applied: false` means the layout moved on and the caller takes the
+   * three-way merge. A backend without the command answers "unsupported".
+   */
+  async function applyPaneLayoutSelection(
+    environmentId: string,
+    selection: {
+      baseRevision: number;
+      containerId: string | null;
+      activePaneId?: string;
+      activeTabIds?: Record<string, string | null>;
+    },
+  ): Promise<{ applied: boolean; revision: number; updatedAt?: string } | "unsupported"> {
+    try {
+      return await native().apply_pane_layout_selection({ environmentId, ...selection });
+    } catch (error) {
+      if (incompatibility(error, "apply_pane_layout_selection")?.code === "unknown-command") {
+        return "unsupported";
+      }
+      throw error;
+    }
+  }
+
   async function deletePaneLayout(environmentId: string, expectedRevision?: number): Promise<void> {
     return native().delete_pane_layout({
       environmentId,
@@ -1008,6 +1034,7 @@ export function createFilesSessionsApi(client: BackendClient) {
     openEnvironment,
     savePaneLayout,
     applyPaneLayoutIntent,
+    applyPaneLayoutSelection,
     deletePaneLayout,
     findProjectIcons,
     readHostImageFile,
@@ -1077,6 +1104,7 @@ export const {
   openEnvironment,
   savePaneLayout,
   applyPaneLayoutIntent,
+  applyPaneLayoutSelection,
   deletePaneLayout,
   findProjectIcons,
   readHostImageFile,

@@ -13,6 +13,7 @@ import {
   type ResourceChange,
   type ResourceManifestKind,
 } from "@orkestrator/protocol/resource-events";
+import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import type { Environment, Project } from "../models.js";
 
 async function withStorage<T>(
@@ -802,6 +803,39 @@ describe("StorageService resource change announcements", () => {
       { resource: "native-agent-session", id: "e1", revision: 5 },
     ] as ResourceChange[];
     expect(foldRepeatedChanges(changes).map(({ revision }) => revision)).toEqual([2, 3, 4, 5]);
+  });
+
+  test("folding drops a layout revision that a folded unrevisioned entry could restart", () => {
+    const changes = [
+      { resource: "pane-layout", id: "e1", recordRevision: 7, revision: 1 },
+      { resource: "pane-layout", id: "e1", recordRevision: 8, revision: 2 },
+      { resource: "pane-layout", id: "e2", revision: 3 },
+      { resource: "pane-layout", id: "e2", recordRevision: 1, revision: 4 },
+      { resource: "pane-layout", id: "e2", recordRevision: 2, revision: 5 },
+    ] as ResourceChange[];
+    expect(foldRepeatedChanges(changes)).toEqual([
+      { resource: "pane-layout", id: "e1", recordRevision: 8, revision: 2 },
+      { resource: "pane-layout", id: "e2", revision: 5 },
+    ]);
+  });
+
+  test("a pane layout save announces the row's revision", async () => {
+    await withStorage(async (storage, changes) => {
+      await storage.addProject(project("p1"));
+      await storage.addEnvironment(environment("e1", "p1"));
+      const layout = {
+        version: PANE_LAYOUT_VERSION,
+        containerId: null,
+        activePaneId: "default",
+        root: { kind: "leaf", id: "default", tabs: [], activeTabId: null },
+      };
+      changes.length = 0;
+      const saved = await storage.savePaneLayout("e1", layout as never, 0);
+      expect(saved.revision).toBe(1);
+      expect(changes.filter(({ resource }) => resource === "pane-layout")).toEqual([
+        expect.objectContaining({ id: "e1", recordRevision: 1 }),
+      ]);
+    });
   });
 
   test("stops announcing once the listener is detached", async () => {

@@ -43,13 +43,35 @@ function changeKey(change: ResourceChange): string {
  */
 export function foldRepeatedChanges(changes: readonly ResourceChange[]): ResourceChange[] {
   const newest = new Map<string, number>();
+  // Keys with a folded entry that named no record revision (a deleted pane
+  // layout): the kept entry's revision may restart after it, so it is sent
+  // without one and the renderer reads (network-bytes 2013).
+  const unrevisioned = new Set<string>();
   changes.forEach((change, index) => {
-    if (change.resource !== "native-agent-session") newest.set(changeKey(change), index);
+    if (change.resource === "native-agent-session") return;
+    const key = changeKey(change);
+    const previous = newest.get(key);
+    if (previous !== undefined && changes[previous]!.recordRevision === undefined) {
+      unrevisioned.add(key);
+    }
+    newest.set(key, index);
   });
-  return changes.filter(
-    (change, index) =>
-      change.resource === "native-agent-session" || newest.get(changeKey(change)) === index,
-  );
+  const folded: ResourceChange[] = [];
+  changes.forEach((change, index) => {
+    if (change.resource === "native-agent-session") {
+      folded.push(change);
+      return;
+    }
+    const key = changeKey(change);
+    if (newest.get(key) !== index) return;
+    if (change.recordRevision !== undefined && unrevisioned.has(key)) {
+      const { recordRevision: _recordRevision, ...withoutRevision } = change;
+      folded.push(withoutRevision);
+      return;
+    }
+    folded.push(change);
+  });
+  return folded;
 }
 
 /** The store (or, for `config`, the file) each manifest resource is revised by. */
@@ -170,11 +192,12 @@ export class StorageChanges {
     deleted = false,
     cause?: NativeSessionInvalidationCause,
     recordId?: string,
+    recordRevision?: number,
   ): void {
     // Announce-after-commit: an open atomic scope commits first, then replays these.
     if (
       this.context.deferUntilCommit(() =>
-        this.announce(resource, id, projectId, scope_, deleted, cause, recordId),
+        this.announce(resource, id, projectId, scope_, deleted, cause, recordId, recordRevision),
       )
     ) {
       return;
@@ -189,6 +212,9 @@ export class StorageChanges {
       ...(deleted ? { deleted: true } : {}),
       ...(cause ? { cause } : {}),
       ...(recordId ? { recordId } : {}),
+      ...(recordRevision !== undefined && Number.isSafeInteger(recordRevision) && recordRevision > 0
+        ? { recordRevision }
+        : {}),
     };
     if (resource === "native-agent-session") {
       nativeSessionInvalidationMetrics.record(
@@ -235,6 +261,15 @@ export class StorageChanges {
    */
   announceRecord(resource: ResourceKind, id: string, recordId: string): void {
     this.announce(resource, id, undefined, undefined, false, undefined, recordId);
+  }
+
+  /**
+   * Announces a change to one record that has its own revision (a pane
+   * layout's row revision), so the client that wrote exactly that revision can
+   * skip re-reading its own write (network-bytes 2013).
+   */
+  announceRevision(resource: ResourceKind, id: string, recordRevision: number): void {
+    this.announce(resource, id, undefined, undefined, false, undefined, undefined, recordRevision);
   }
 
   /**

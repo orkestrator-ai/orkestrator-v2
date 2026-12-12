@@ -280,6 +280,7 @@ one-ticket command. **Not verified:** which list views need bodies (search).
 
 - P-8: **Status 2026-12-12:** done by [1012](../../plans/network-bytes/1012-narrower-small-reads.md): the agent information panel's open read asks for no transcript (`omitMessages`), config refreshes are single-flight with one trailing read, and a prompt-queue change names its queue so the renderer reads that queue alone.
 - P-5: **Status 2026-12-12:** done by [2012](../../plans/network-bytes/2012-manifest-check-without-wasted-snapshots.md). Every handler that confirms a live read acknowledges it, conditional handlers get no prefetched snapshot, and the backend folds repeated journal entries; a caught-up client with a running pipeline loads no record on the check (145 KB a pipeline before, on the 2001 fixture).
+- P-6: **Status 2026-12-12:** done by [2013](../../plans/network-bytes/2013-pane-layout-selection-intent.md). A tab click sends `apply_pane_layout_selection` (the selection against the held revision) and gets the revision alone back; the echo names the row's revision and is not read. 222 B a click against 6,003 B before for eight tabs.
 
 ## F. Between nodes
 

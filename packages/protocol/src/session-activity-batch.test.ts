@@ -6,6 +6,7 @@ import {
   isBatchableSessionId,
   parseSessionActivityBatchRequest,
   parseSessionActivityBatchResponse,
+  parseChangeEvidencePosition,
   parseSessionActivityObservation,
   readBoundedBody,
   SESSION_ACTIVITY_BATCH_LIMITS,
@@ -113,6 +114,42 @@ describe("session activity observation", () => {
       },
     ]) {
       expect(parseSessionActivityObservation(value)).toBeUndefined();
+    }
+  });
+});
+
+describe("change-evidence position (2033)", () => {
+  test("an observation keeps a well-formed position", () => {
+    expect(
+      parseSessionActivityObservation({
+        activity: "idle",
+        changeEvidence: { epoch: "e-1", cursor: 7, gap: true, future: 1 },
+      }),
+    ).toEqual({ activity: "idle", changeEvidence: { epoch: "e-1", cursor: 7, gap: true } });
+    expect(
+      parseSessionActivityObservation({
+        activity: "idle",
+        changeEvidence: { epoch: "e-1", cursor: 0, gap: false },
+      }),
+    ).toEqual({ activity: "idle", changeEvidence: { epoch: "e-1", cursor: 0 } });
+  });
+
+  test("a malformed position is dropped without failing the observation", () => {
+    for (const changeEvidence of [
+      null,
+      "e-1:7",
+      { cursor: 7 },
+      { epoch: "", cursor: 7 },
+      { epoch: "e".repeat(257), cursor: 7 },
+      { epoch: "e-1", cursor: -1 },
+      { epoch: "e-1", cursor: 1.5 },
+      { epoch: "e-1", cursor: "7" },
+      { epoch: "e-1", cursor: 7, gap: "yes" },
+    ]) {
+      expect(parseChangeEvidencePosition(changeEvidence)).toBeUndefined();
+      expect(parseSessionActivityObservation({ activity: "working", changeEvidence })).toEqual({
+        activity: "working",
+      });
     }
   });
 });

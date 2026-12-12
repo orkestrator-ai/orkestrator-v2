@@ -39,6 +39,8 @@ afterAll(() => {
 });
 
 const authorized = { Authorization: `Bearer ${AUTH_TOKEN}` };
+/** Every answer carries this process's change-evidence spool position (2033). */
+const changeEvidence = { epoch: expect.any(String), cursor: expect.any(Number) };
 
 function batch(body: unknown, headers: Record<string, string> = authorized) {
   return app.request("/sessions/activity", {
@@ -112,8 +114,9 @@ describe("POST /sessions/activity on the real Codex bridge router", () => {
               activity: "idle",
               asyncQuestionItemIds: ["question-1"],
               contentRevision: expect.any(String),
+              changeEvidence,
             },
-            "never-existed": { activity: "missing" },
+            "never-existed": { activity: "missing", changeEvidence },
           },
         });
         // Metadata parity: the batch carries the single route's whole answer.
@@ -137,11 +140,23 @@ describe("POST /sessions/activity on the real Codex bridge router", () => {
       const response = await batch({ version: 1, sessionIds: ["broken", "fine"] });
       expect(await response.json()).toEqual({
         version: 1,
-        observations: { broken: { activity: "unavailable" }, fine: { activity: "working" } },
+        observations: {
+          broken: { activity: "unavailable" },
+          fine: { activity: "working", changeEvidence },
+        },
       });
     } finally {
       runtimeMethods.getActivitySnapshot = original;
     }
+  });
+
+  test("every answer reports where the change-evidence spool stands (2033)", async () => {
+    const spool = __testing.changeEvidenceSpoolForTesting();
+    const response = await batch({ version: 1, sessionIds: ["a", "b"] });
+    const body = (await response.json()) as { observations: Record<string, unknown> };
+    expect(body.observations.a).toEqual({ activity: "missing", changeEvidence: spool.position() });
+    expect(body.observations.b).toEqual(body.observations.a);
+    expect(await single("a")).toEqual(body.observations.a);
   });
 
   test("refuses requests outside the contract", async () => {

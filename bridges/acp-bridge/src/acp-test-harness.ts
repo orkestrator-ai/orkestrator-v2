@@ -93,6 +93,17 @@ if (!nativeWebPlatform && "happyDOM" in globalThis) {
 export const GROK_CONTENT_REVISION = expect.stringMatching(/^[0-9a-f-]{36}:\d+$/);
 
 export const nativeFetch = nativeWebPlatform?.fetch ?? Bun.fetch;
+
+/**
+ * The body of a `GET /session/:id/activity` answer without its
+ * `changeEvidence` spool position (2033), which is checked here for shape so
+ * the tests can compare only the activity they are about.
+ */
+export async function activityBody(response: Response): Promise<any> {
+  const { changeEvidence, ...rest } = (await response.json()) as Record<string, unknown>;
+  expect(changeEvidence).toMatchObject({ epoch: expect.any(String), cursor: expect.any(Number) });
+  return rest;
+}
 export const NativeAbortController = nativeWebPlatform?.AbortController ?? AbortController;
 
 export const children = new Set<ChildProcessWithoutNullStreams>();

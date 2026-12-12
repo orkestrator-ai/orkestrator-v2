@@ -6,7 +6,10 @@ import {
 } from "@orkestrator/protocol/provider-failures";
 import { AGENT_INTERACTION_LIMITS } from "@orkestrator/protocol/agent-interactions";
 import { POLICY_WIDENING_REFUSED_CODE } from "@orkestrator/protocol/execution-policy-narrowing";
-import { isContentRevision } from "@orkestrator/protocol/session-activity-batch";
+import {
+  isContentRevision,
+  parseChangeEvidencePosition,
+} from "@orkestrator/protocol/session-activity-batch";
 import {
   NATIVE_AGENT_SIGN_IN_KINDS,
   type NativeAgentNotice,
@@ -174,7 +177,11 @@ export async function readProviderActivityObservation(
     completionPending?: unknown;
     contentRevision?: unknown;
     turnFailed?: unknown;
+    changeEvidence?: unknown;
   };
+  // A malformed position is dropped rather than failing the read: without it
+  // the backend reads `/change-evidence` exactly as for an older bridge.
+  const changeEvidence = parseChangeEvidencePosition(body.changeEvidence);
   // Pi bridges before recurring-processes step 07 answer a parked approval
   // as `blocked`, which is not an activity state. Rejecting it failed the
   // whole provider group — backoff, eviction, and an environment that stopped
@@ -223,6 +230,7 @@ export async function readProviderActivityObservation(
       : {}),
     ...(typeof body.contentRevision === "string" ? { contentRevision: body.contentRevision } : {}),
     ...(body.turnFailed === true ? { turnFailed: true as const } : {}),
+    ...(changeEvidence ? { changeEvidence } : {}),
   };
 }
 

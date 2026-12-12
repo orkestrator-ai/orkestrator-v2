@@ -898,7 +898,10 @@ describe("session detail route outcomes", () => {
     // two cases have to stay distinguishable.
     const response = await app.request("/session/session-never-existed/activity");
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ activity: "missing" });
+    expect(await response.json()).toEqual({
+      activity: "missing",
+      changeEvidence: { epoch: expect.any(String), cursor: expect.any(Number) },
+    });
   });
 
   test("never answers a session missing while the persisted registry is still restoring", async () => {
@@ -936,6 +939,7 @@ describe("session detail route outcomes", () => {
         expect(await response.json()).toEqual({
           activity: "waiting",
           asyncQuestionItemIds: ["question-1"],
+          changeEvidence: { epoch: expect.any(String), cursor: expect.any(Number) },
         });
       },
     );

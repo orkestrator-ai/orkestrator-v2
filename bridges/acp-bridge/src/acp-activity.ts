@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { changeEvidencePositionField } from "@orkestrator/protocol/node/change-tracking/evidence-spool";
 import { provider, sessions, type JsonObject } from "./acp-context.js";
+import { changeEvidenceSpool } from "./change-evidence.js";
 
 const activityGeneration = randomUUID();
 
@@ -18,6 +20,12 @@ const activityGeneration = randomUUID();
  * until someone answers, and only `waiting` makes the backend surface it.
  */
 export function sessionActivityObservation(sessionId: string): JsonObject {
+  // The spool is per process, so every session reports the same position;
+  // the backend pulls `/change-evidence` only when it moved.
+  return { ...sessionActivity(sessionId), ...changeEvidencePositionField(changeEvidenceSpool) };
+}
+
+function sessionActivity(sessionId: string): JsonObject {
   const state = sessions.get(sessionId);
   if (!state) return { activity: "missing" };
   const revision =

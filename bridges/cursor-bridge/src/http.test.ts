@@ -437,7 +437,10 @@ describe("liveness routes", () => {
   test("an unknown session answers activity in band rather than 404", async () => {
     const response = await call("/session/nope/activity");
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ activity: "missing" });
+    expect(await response.json()).toEqual({
+      changeEvidence: expect.any(Object),
+      activity: "missing",
+    });
   });
 
   test("other routes on an unknown session are a plain 404", async () => {
@@ -466,11 +469,13 @@ describe("liveness routes", () => {
   test("reports working while a turn is in flight and idle once it settles", async () => {
     const state = await createSession();
     expect(await (await call(`/session/${state.id}/activity`)).json()).toEqual({
+      changeEvidence: expect.any(Object),
       activity: "idle",
     });
 
     state.status = "running";
     expect(await (await call(`/session/${state.id}/activity`)).json()).toEqual({
+      changeEvidence: expect.any(Object),
       activity: "working",
     });
   });
@@ -480,6 +485,7 @@ describe("liveness routes", () => {
     state.status = "idle";
     state.activeSubagentDescriptors.set("launch", { toolState: "success" });
     expect(await (await call(`/session/${state.id}/activity`)).json()).toEqual({
+      changeEvidence: expect.any(Object),
       activity: "working",
     });
   });
@@ -1401,6 +1407,7 @@ describe("closing a session", () => {
     // answer in band so the backend can tell this from an older bridge.
     expect((await call(`/session/${state.id}`)).status).toBe(404);
     expect(await (await call(`/session/${state.id}/activity`)).json()).toEqual({
+      changeEvidence: expect.any(Object),
       activity: "missing",
     });
   });

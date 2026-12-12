@@ -289,12 +289,16 @@ describe("NativeAgentService transcript projection", () => {
         };
         await service.ensureSession(identity);
         await storage.savePromptQueue("codex\0env-env-1:tab-question", "env-1", [
-          { id: requestId, text: "Answers to your questions:\n\n- Which target?: Staging" },
+          {
+            id: requestId,
+            text: "Answers to your questions:\n\n- Which target?: Staging",
+            asyncQuestionSelections: [0],
+          },
         ]);
 
         const projection = await service.getProjection(identity);
         expect(projection?.asyncQuestionResponses).toEqual([
-          { itemId, requestId, state: "queued" },
+          { itemId, requestId, state: "queued", selections: [0] },
         ]);
         expect(attention).toHaveBeenCalledTimes(1);
         expect((await storage.getEnvironment("env-1"))?.hasUnreadWork).toBe(true);

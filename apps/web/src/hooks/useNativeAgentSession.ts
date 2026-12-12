@@ -11,6 +11,7 @@ import type {
 } from "@orkestrator/protocol/agent-interactions";
 import type {
   AgentModel,
+  NativeAsyncQuestionSelections,
   NativeAgentCommandIntent,
   NativeAgentComposerState,
   NativeAgentControlUpdate,
@@ -526,6 +527,7 @@ interface UseNativeAgentSessionOptions {
 }
 
 export interface NativeAgentSendOptions {
+  asyncQuestionSelections?: NativeAsyncQuestionSelections;
   requestId?: string;
   failureSessionId?: string;
   model?: string;
@@ -3597,6 +3599,9 @@ export function useNativeAgentSession<TMessage = unknown>({
       await backendForScope(scope).enqueuePromptQueueMessage(queueKey, environmentId, {
         id: options.requestId ?? crypto.randomUUID(),
         text,
+        ...(options.asyncQuestionSelections
+          ? { asyncQuestionSelections: options.asyncQuestionSelections }
+          : {}),
         ...(options.model ? { model: options.model } : {}),
         ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
         ...(options.mode ? { mode: options.mode } : {}),

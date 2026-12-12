@@ -210,6 +210,7 @@ describe("NativeAsyncQuestionCard", () => {
     expect(respond).toHaveBeenCalledWith(
       "item-1",
       "Answers to your questions:\n\n- Which target?: Staging\n- Any constraints?: No downtime",
+      [0, null],
     );
   });
 
@@ -233,6 +234,7 @@ describe("NativeAsyncQuestionCard", () => {
     expect(respond).toHaveBeenCalledWith(
       "item-1",
       "Answers to your questions:\n\n- Which target?: Staging\n- Any constraints?: No downtime",
+      [0, null],
     );
   });
 
@@ -257,6 +259,7 @@ describe("NativeAsyncQuestionCard", () => {
     expect(respond).toHaveBeenCalledWith(
       "item-1",
       "Answers to your questions:\n\n- Which target?: Production",
+      [1],
     );
   });
 
@@ -272,6 +275,75 @@ describe("NativeAsyncQuestionCard", () => {
       metaKey: true,
     });
     expect(respond).not.toHaveBeenCalled();
+  });
+
+  test("keeps a submitted choice through draft cleanup and a fresh mount", async () => {
+    const respond = mock(async () => {});
+    const card = (
+      state?: "queued" | "dispatching" | "sent" | "failed",
+      selections: Array<number | null> = [1, null],
+    ) => (
+      <AsyncQuestionResponseContext.Provider
+        value={{
+          draftScope: "env-env-1:tab-question",
+          respond,
+          responses: state
+            ? [
+                {
+                  itemId: "item-1",
+                  requestId: "async-question:item-1",
+                  state,
+                  selections,
+                },
+              ]
+            : [],
+        }}
+      >
+        <NativeAsyncQuestionCard part={part} />
+      </AsyncQuestionResponseContext.Provider>
+    );
+    const expectProduction = () => {
+      expect(screen.getByRole("button", { name: "Production" }).getAttribute("aria-pressed")).toBe(
+        "true",
+      );
+      expect(screen.getByRole("button", { name: "Staging" }).getAttribute("aria-pressed")).toBe(
+        "false",
+      );
+    };
+    const view = renderInAppCommandScope(card());
+    fireEvent.click(screen.getByRole("button", { name: "Production" }));
+    fireEvent.change(screen.getByLabelText("Custom answer for Any constraints?"), {
+      target: { value: "After 5pm" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    await waitFor(() => expect(appCommandStore(promptDraftStore).getState().drafts.size).toBe(0));
+    expectProduction();
+    for (const state of ["queued", "dispatching", "failed", "sent"] as const) {
+      view.rerender(card(state));
+      expectProduction();
+      expect(
+        (screen.getByRole("group", { name: "Which target?" }) as HTMLFieldSetElement).disabled,
+      ).toBe(true);
+      expect(
+        (screen.getByLabelText("Custom answer for Any constraints?") as HTMLTextAreaElement).value,
+      ).toBe("After 5pm");
+    }
+    // A replacement typed in the queue no longer represents the original picks.
+    view.rerender(card("queued", []));
+    expect(screen.getByRole("button", { name: "Production" }).getAttribute("aria-pressed")).toBe(
+      "false",
+    );
+    view.rerender(card());
+    expect(screen.getByRole("button", { name: "Staging" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(
+      (screen.getByRole("group", { name: "Which target?" }) as HTMLFieldSetElement).disabled,
+    ).toBe(false);
+    view.unmount();
+    renderInAppCommandScope(card("sent"));
+    expectProduction();
+    expect(respond).toHaveBeenCalledTimes(1);
   });
 
   test("rehydrates a sent response as a read-only card", () => {
@@ -292,6 +364,10 @@ describe("NativeAsyncQuestionCard", () => {
     );
 
     expect(screen.getByText("Your answer was sent to Codex.")).toBeTruthy();
+    // Older delivery records carry no choice. Never imply the default was sent.
+    expect(screen.getByRole("button", { name: "Staging" }).getAttribute("aria-pressed")).toBe(
+      "false",
+    );
     expect(screen.queryByRole("button", { name: "Send answer" }) === null).toBe(true);
   });
 
@@ -359,8 +435,8 @@ describe("serializeAsyncQuestionAnswers", () => {
   test("keeps titles attached to answers", () => {
     expect(
       serializeAsyncQuestionAnswers(part.asyncQuestion.questions, {
-        "item-1:0": { option: "Production", freeText: "" },
-        "item-1:1": { option: "", freeText: "After 5pm" },
+        "item-1:0": { optionIndex: 1, freeText: "" },
+        "item-1:1": { optionIndex: null, freeText: "After 5pm" },
       }),
     ).toContain("- Any constraints?: After 5pm");
   });

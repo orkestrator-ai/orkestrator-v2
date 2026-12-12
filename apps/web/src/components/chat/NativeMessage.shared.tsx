@@ -18,6 +18,7 @@ import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import type { StructuredReviewReport } from "@orkestrator/protocol/structured-review";
 import type {
   NativeAgentAsyncQuestionResponse,
+  NativeAsyncQuestionSelections,
   NativeAgentToolDetails,
 } from "@orkestrator/protocol/native-agent";
 import { useMessagePartExpansion } from "@/lib/chat/message-part-expansion";
@@ -52,7 +53,11 @@ export interface NativeMessageProps {
    */
   stopBackgroundTask?: (taskId: string) => Promise<boolean>;
   asyncQuestionResponses?: readonly NativeAgentAsyncQuestionResponse[];
-  respondToAsyncQuestion?: (itemId: string, response: string) => Promise<void>;
+  respondToAsyncQuestion?: (
+    itemId: string,
+    response: string,
+    selections: NativeAsyncQuestionSelections,
+  ) => Promise<void>;
 }
 
 export const MessageExpansionScopeContext = createContext("native-message");
@@ -99,7 +104,7 @@ export const BackgroundTaskChildrenContext = createContext<
 >(new Map());
 export const AsyncQuestionResponseContext = createContext<{
   responses: readonly NativeAgentAsyncQuestionResponse[];
-  respond?: (itemId: string, response: string) => Promise<void>;
+  respond?: NativeMessageProps["respondToAsyncQuestion"];
   draftScope?: string;
 }>({ responses: [] });
 export const ToolDetailLoaderContext = createContext<

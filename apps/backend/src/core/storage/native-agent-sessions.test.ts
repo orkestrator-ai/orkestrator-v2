@@ -866,6 +866,37 @@ describe("StorageService native agent sessions", () => {
     });
   });
 
+  test("recovers the reserved choices with a confirmed question dispatch across clients", async () => {
+    await withStorage(async (first, second) => {
+      await first.getOrCreateNativeAgentSession(
+        { ...input, agent: "codex" },
+        async () => "provider-session",
+      );
+      const requestId = "async-question:question-1";
+      const queueKey = `codex\0${input.logicalSessionKey}`;
+      const prompt = "Answers to your questions:\n\n- Scope: Full\n- Notes: In stages";
+      await first.savePromptQueue(queueKey, input.environmentId, [
+        { id: requestId, text: prompt, asyncQuestionSelections: [2, null] },
+      ]);
+      await first.reservePromptQueueHeadForDispatch(queueKey);
+      await expect(
+        first.dispatchNativeAgentPromptOnce(
+          input.key,
+          requestId,
+          async () => {
+            throw new Error("acknowledgement lost");
+          },
+          { requestId, prompt, createdAt: new Date().toISOString() },
+        ),
+      ).rejects.toThrow("acknowledgement lost");
+      expect(await second.confirmNativeAgentDispatch(input.key, requestId)).toBe(true);
+      await second.acknowledgePromptQueueDispatch(queueKey, requestId);
+      expect((await first.getNativeAgentSession(input.key))?.asyncQuestionSelections).toEqual({
+        [requestId]: [2, null],
+      });
+    });
+  });
+
   test("preserves the first ambiguous dispatch and rejects a competing request", async () => {
     await withStorage(async (first) => {
       await first.getOrCreateNativeAgentSession(input, async () => "provider-session");

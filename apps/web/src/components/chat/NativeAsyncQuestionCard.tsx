@@ -14,7 +14,7 @@ import { AsyncQuestionResponseContext } from "./NativeMessage.shared";
 import { TextPart } from "./NativeMessage.file-parts";
 
 interface Answer {
-  option: string;
+  optionIndex: number | null;
   freeText: string;
 }
 
@@ -27,7 +27,8 @@ export function serializeAsyncQuestionAnswers(
     "",
     ...questions.map((question) => {
       const answer = answers[question.id];
-      return `- ${question.title}: ${answer?.freeText.trim() || answer?.option || ""}`;
+      const option = answer?.optionIndex == null ? undefined : question.options[answer.optionIndex];
+      return `- ${question.title}: ${answer?.freeText.trim() || option || ""}`;
     }),
   ].join("\n");
 }
@@ -72,16 +73,23 @@ export function asyncQuestionContentRepeatsQuestions(
 }
 
 export function NativeAsyncQuestionCard({ part }: { part: NativeAsyncQuestionPart }) {
-  const { responses, respond, draftScope } = useContext(AsyncQuestionResponseContext);
+  const { draftScope } = useContext(AsyncQuestionResponseContext);
+  const draftKey = draftScope
+    ? nativeAsyncQuestionDraftKey(draftScope, part.asyncQuestion.itemId)
+    : undefined;
+  return (
+    <QuestionForm key={draftKey ?? part.asyncQuestion.itemId} part={part} draftKey={draftKey} />
+  );
+}
+
+function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draftKey?: string }) {
+  const { responses, respond } = useContext(AsyncQuestionResponseContext);
   const questions = part.asyncQuestion.questions;
   // Keep the fieldset legend as the question's accessible label and show only
   // context the agent added beyond restating the questions and options.
   const showContent =
     part.content.trim().length > 0 &&
     !asyncQuestionContentRepeatsQuestions(part.content, questions);
-  const draftKey = draftScope
-    ? nativeAsyncQuestionDraftKey(draftScope, part.asyncQuestion.itemId)
-    : undefined;
   const [answers, setAnswers] = usePromptDraftField<Record<string, Answer>>(
     draftKey,
     "answers",
@@ -89,17 +97,25 @@ export function NativeAsyncQuestionCard({ part }: { part: NativeAsyncQuestionPar
       Object.fromEntries(
         questions.map((question) => [
           question.id,
-          { option: question.options[0] ?? "", freeText: "" },
+          { optionIndex: question.options.length ? 0 : null, freeText: "" },
         ]),
       ),
   );
   const drafts = useNodeScope().store(promptDraftStore);
-  const [submitting, setSubmitting] = useState(false);
+  // The enqueue promise and the session snapshot can arrive in either order.
+  // Keep the submitted form across draft cleanup, including local free text.
+  const [submitted, setSubmitted] = useState<Record<string, Answer> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const response = responses.find((candidate) => candidate.itemId === part.asyncQuestion.itemId);
+  const [hadResponse, setHadResponse] = useState(Boolean(response));
+  if (hadResponse !== Boolean(response)) {
+    setHadResponse(Boolean(response));
+    // Removing a queued answer reopens the form.
+    if (!response) setSubmitted(null);
+  }
   const canSubmit = questions.every((question) => {
     const answer = answers[question.id];
-    return Boolean(answer?.option || answer?.freeText.trim());
+    return answer?.optionIndex != null || Boolean(answer?.freeText.trim());
   });
   const status = useMemo(() => {
     if (!response) return null;
@@ -108,20 +124,25 @@ export function NativeAsyncQuestionCard({ part }: { part: NativeAsyncQuestionPar
     if (response.state === "sent") return "Your answer was sent to Codex.";
     return "Your answer could not be sent. Use the queued-prompts recovery controls to retry.";
   }, [response]);
-  const disabled = submitting || Boolean(response);
+  const disabled = Boolean(response || submitted);
 
   const submit = () => {
     if (!respond || !canSubmit || disabled) return;
-    setSubmitting(true);
     setError(null);
-    void respond(part.asyncQuestion.itemId, serializeAsyncQuestionAnswers(questions, answers))
+    const selections = questions.map((question) => answers[question.id]?.optionIndex ?? null);
+    setSubmitted(answers);
+    void respond(
+      part.asyncQuestion.itemId,
+      serializeAsyncQuestionAnswers(questions, answers),
+      selections,
+    )
       .then(() => {
         if (draftKey) drafts.getState().clearDraft(draftKey);
       })
       .catch((reason: unknown) => {
+        setSubmitted(null);
         setError(reason instanceof Error ? reason.message : "Failed to queue answer");
-      })
-      .finally(() => setSubmitting(false));
+      });
   };
 
   useEffect(() => {
@@ -154,8 +175,14 @@ export function NativeAsyncQuestionCard({ part }: { part: NativeAsyncQuestionPar
         </div>
       ) : null}
       <div className="space-y-4">
-        {questions.map((question) => {
-          const answer = answers[question.id] ?? { option: "", freeText: "" };
+        {questions.map((question, index) => {
+          const selection = response?.selections?.[index];
+          // Only an unanswered form can use the draft's default. A legacy
+          // response may still have the submitted form on this client.
+          const local = submitted?.[question.id] ?? (!response ? answers[question.id] : undefined);
+          const selectedIndex = response?.selections ? selection : local?.optionIndex;
+          const freeText =
+            !response?.selections || selection === null ? (local?.freeText ?? "") : "";
           return (
             <fieldset key={question.id} disabled={disabled} className="space-y-2">
               <legend className="text-sm text-foreground">{question.title}</legend>
@@ -166,12 +193,12 @@ export function NativeAsyncQuestionCard({ part }: { part: NativeAsyncQuestionPar
                       key={`${optionIndex}:${option}`}
                       type="button"
                       size="sm"
-                      aria-pressed={answer.option === option && !answer.freeText}
-                      variant={answer.option === option && !answer.freeText ? "default" : "outline"}
+                      aria-pressed={selectedIndex === optionIndex}
+                      variant={selectedIndex === optionIndex ? "default" : "outline"}
                       onClick={() =>
                         setAnswers((current) => ({
                           ...current,
-                          [question.id]: { option, freeText: "" },
+                          [question.id]: { optionIndex, freeText: "" },
                         }))
                       }
                     >
@@ -182,8 +209,8 @@ export function NativeAsyncQuestionCard({ part }: { part: NativeAsyncQuestionPar
               ) : null}
               <textarea
                 aria-label={`Custom answer for ${question.title}`}
-                value={answer.freeText}
-                placeholder="Or type your own answer"
+                value={freeText}
+                placeholder={selection === null ? "Custom answer" : "Or type your own answer"}
                 rows={2}
                 maxLength={16_384}
                 className={cn(
@@ -193,7 +220,7 @@ export function NativeAsyncQuestionCard({ part }: { part: NativeAsyncQuestionPar
                 onChange={(event) =>
                   setAnswers((current) => ({
                     ...current,
-                    [question.id]: { option: "", freeText: event.target.value },
+                    [question.id]: { optionIndex: null, freeText: event.target.value },
                   }))
                 }
               />
@@ -216,11 +243,11 @@ export function NativeAsyncQuestionCard({ part }: { part: NativeAsyncQuestionPar
           <Button
             type="button"
             size="sm"
-            disabled={!respond || !canSubmit || submitting}
+            disabled={!respond || !canSubmit || disabled}
             aria-keyshortcuts="Meta+Enter Control+Enter"
             onClick={submit}
           >
-            {submitting ? "Sending…" : "Send answer"}
+            {submitted ? "Sending…" : "Send answer"}
           </Button>
         </div>
       ) : null}

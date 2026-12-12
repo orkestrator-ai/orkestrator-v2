@@ -12,7 +12,7 @@ import {
   type NativeAgentControlUpdate,
   type NativeAgentSessionActionOutcome,
 } from "@orkestrator/protocol/native-agent";
-import { nativeAgentSessionWithControls } from "../native-agent/index.js";
+import { nativeAgentSessionWithControls, queuedQuestionSelections } from "../native-agent/index.js";
 import type {
   IncompleteTurnNotice,
   PersistedNativeAgentPendingDispatch,
@@ -107,6 +107,34 @@ export class NativeAgentDeliveries {
         return records;
       },
     );
+  }
+
+  /**
+   * Commit the selected options with the dispatch id, before the queue drops
+   * the reservation. Both normal turns and mid-turn answers use this path.
+   * Keep only positions, never a second copy of the user's prompt.
+   */
+  private dispatchHistory(session: PersistedNativeAgentSession, requestId: string) {
+    const previous = (session.dispatchedRequestIds ?? []).filter((id) => id !== requestId);
+    const dispatchedRequestIds = [...previous.slice(-999), requestId];
+    let selections = session.asyncQuestionSelections;
+    if (selections && previous.length >= 1000) {
+      selections = { ...selections };
+      delete selections[previous[0]!];
+    }
+    if (session.agent === "codex" && nativeAsyncQuestionItemId(requestId)) {
+      const queue = this.repos.promptQueues.loadPromptQueue(
+        `${session.agent}\0${session.logicalSessionKey}`,
+      );
+      if (
+        queue?.environmentId === session.environmentId &&
+        queue.inFlight?.requestId === requestId
+      ) {
+        const selected = queuedQuestionSelections(queue.inFlight.message);
+        if (selected) selections = { ...selections, [requestId]: selected };
+      }
+    }
+    return { dispatchedRequestIds, ...(selections ? { asyncQuestionSelections: selections } : {}) };
   }
 
   async dispatchNativeAgentPromptOnce(
@@ -271,7 +299,7 @@ export class NativeAgentDeliveries {
         signInResend: undefined,
         pendingDispatch: undefined,
         retiredDispatch: undefined,
-        dispatchedRequestIds: [...(session.dispatchedRequestIds ?? []).slice(-999), requestId],
+        ...this.dispatchHistory(session, requestId),
         // Atomic with the journal entry above: this one write makes the request
         // dispatched and its handoff delivered, so a crash cannot split them.
         ...(deliveredHandoffId
@@ -395,9 +423,9 @@ export class NativeAgentDeliveries {
         },
         pendingDispatch: undefined,
         retiredDispatch: undefined,
-        dispatchedRequestIds: session.dispatchedRequestIds?.includes(requestId)
-          ? session.dispatchedRequestIds
-          : [...(session.dispatchedRequestIds ?? []).slice(-999), requestId],
+        ...(session.dispatchedRequestIds?.includes(requestId)
+          ? {}
+          : this.dispatchHistory(session, requestId)),
         // The parked request reached the provider, so its handoff did too.
         ...(typeof carriedHandoffId === "string" && carriedHandoffId
           ? {
@@ -677,10 +705,7 @@ export class NativeAgentDeliveries {
                 ? session.lastDispatchedTurn.mode
                 : session.controls?.mode,
             },
-            dispatchedRequestIds: [
-              ...(session.dispatchedRequestIds ?? []).filter((id) => id !== requestId).slice(-999),
-              requestId,
-            ],
+            ...this.dispatchHistory(session, requestId),
           }
         : {}),
       updatedAt: nowIso(),

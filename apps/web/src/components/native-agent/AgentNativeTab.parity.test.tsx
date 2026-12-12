@@ -3011,6 +3011,7 @@ describe("AgentNativeTab", () => {
           "env-1",
           expect.objectContaining({
             id: nativeAsyncQuestionRequestId(itemId),
+            asyncQuestionSelections: [0],
             text: "Answers to your questions:\n\n- Which target?: Staging",
             model: "model-a",
             reasoningEffort: "high",
@@ -3028,6 +3029,7 @@ describe("AgentNativeTab", () => {
           platform: "pi",
           itemId: "question-1",
           response: "Answer",
+          selections: [0],
           enqueue,
         }),
       ).rejects.toThrow("Only Codex supports asynchronous questions");

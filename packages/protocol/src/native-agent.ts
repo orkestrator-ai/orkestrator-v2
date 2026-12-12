@@ -1533,7 +1533,14 @@ export function isNativeInlineErrorMessageId(id: unknown): id is string {
   return typeof id === "string" && id.startsWith(NATIVE_INLINE_ERROR_MESSAGE_ID_PREFIX);
 }
 
+/**
+ * In question order, the zero-based option index or null for a typed answer.
+ * An empty array clears the selection after a manual queue edit.
+ */
+export type NativeAsyncQuestionSelections = Array<number | null>;
+
 export interface NativeAgentAsyncQuestionResponse {
+  selections?: NativeAsyncQuestionSelections;
   itemId: string;
   requestId: string;
   state: "queued" | "dispatching" | "sent" | "failed";

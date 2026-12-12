@@ -340,6 +340,7 @@ export async function enqueueNativeAsyncQuestionResponse(input: {
   platform: string;
   itemId: string;
   response: string;
+  selections: NativeAgentSendOptions["asyncQuestionSelections"];
   model?: NativeAgentSendOptions["model"];
   reasoningEffort?: NativeAgentSendOptions["reasoningEffort"];
   mode?: NativeAgentSendOptions["mode"];
@@ -351,6 +352,7 @@ export async function enqueueNativeAsyncQuestionResponse(input: {
   }
   await input.enqueue(input.response, {
     requestId: nativeAsyncQuestionRequestId(input.itemId),
+    asyncQuestionSelections: input.selections,
     model: input.model,
     reasoningEffort: input.reasoningEffort,
     mode: input.mode,
@@ -1859,11 +1861,16 @@ export function SharedNativeAgentController({
     [stopBackgroundTask],
   );
   const respondToAsyncQuestion = useCallback(
-    async (itemId: string, response: string) => {
+    async (
+      itemId: string,
+      response: string,
+      selections: NativeAgentSendOptions["asyncQuestionSelections"],
+    ) => {
       await enqueueNativeAsyncQuestionResponse({
         platform,
         itemId,
         response,
+        selections,
         model: composer?.selectedModelId,
         reasoningEffort: composer?.selectedReasoningId,
         mode: composer?.selectedModeId,

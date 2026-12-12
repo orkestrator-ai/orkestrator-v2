@@ -30,6 +30,7 @@ import {
   VirtualizedMessageList,
   type TranscriptListScrollProps,
 } from "@/components/chat/VirtualizedMessageList";
+import type { NativeMessageProps } from "@/components/chat/NativeMessage.shared";
 import { NativeMessage } from "@/components/chat/NativeMessage";
 import { TranscriptPromptNavigator } from "@/components/chat/TranscriptPromptNavigator";
 import { useChatColumnShiftStyle } from "@/components/chat/chat-column-shift";
@@ -185,7 +186,7 @@ interface NativeChatShellProps<TMessage extends NativeMessageType> {
    */
   stopBackgroundTask?: (taskId: string) => Promise<boolean>;
   asyncQuestionResponses?: readonly NativeAgentAsyncQuestionResponse[];
-  respondToAsyncQuestion?: (itemId: string, response: string) => Promise<void>;
+  respondToAsyncQuestion?: NativeMessageProps["respondToAsyncQuestion"];
   /**
    * Extra content in the dock's top strip, beside the scroll-to-bottom button
    * — Claude's prompt-suggestion chip.

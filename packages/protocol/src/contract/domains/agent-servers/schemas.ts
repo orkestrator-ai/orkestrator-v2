@@ -14,6 +14,7 @@
  *
  * Browser-safe.
  */
+import { CODEX_REASONING_EFFORTS } from "../../../codex-model-catalog.js";
 import * as Schema from "effect/Schema";
 import type { DeepMutable, Mutable } from "effect/Types";
 import type { AgentModel } from "../../../native-agent.js";
@@ -180,15 +181,7 @@ export const ClaudeModelCatalogSnapshotSchema = openRecord({
 export type ClaudeModelCatalogSnapshot = DeepMutable<typeof ClaudeModelCatalogSnapshotSchema.Type>;
 
 /** `CodexReasoningEffort`: a reasoning effort a Codex model offers. */
-export const CodexReasoningEffortSchema = Schema.Literals([
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-  "ultra",
-]);
+export const CodexReasoningEffortSchema = Schema.Literals(CODEX_REASONING_EFFORTS);
 export type CodexReasoningEffort = typeof CodexReasoningEffortSchema.Type;
 
 /** `CodexModelCatalogEntry`: one model of the Codex catalogue. */

@@ -30,6 +30,32 @@ describe("Orkestrator control MCP server", () => {
     server = harness.server;
   });
 
+  test("a converted coordinator refuses its old main credential even with the same mailbox", async () => {
+    overrides.set("get_project_coordinator", () => ({
+      workspace: {
+        id: "coordinator-1",
+        lifecycleState: "ready",
+        conversations: [
+          { id: "conversation-1", role: "side", mailboxIncarnationId: "incarnation-1" },
+        ],
+      },
+    }));
+    const guarded = server as unknown as {
+      coordinatorInvoker(scope: Record<string, unknown>): Promise<{ ok: boolean }>;
+    };
+    const check = (role: "main" | "side") =>
+      guarded.coordinatorInvoker({
+        role: "coordinator",
+        projectId: "project-1",
+        coordinatorId: "coordinator-1",
+        conversationId: "conversation-1",
+        mailboxIncarnationId: "incarnation-1",
+        capabilities: coordinatorRoleCapabilities(role),
+      });
+    expect(await check("main")).toMatchObject({ ok: false, status: 401 });
+    expect(await check("side")).toMatchObject({ ok: true });
+  });
+
   for (const mode of ["off", "settled"] as const) {
     test("coordinator invoker directly refuses the PR-opening command", async () => {
       overrides.set("get_project_coordinator", () => ({

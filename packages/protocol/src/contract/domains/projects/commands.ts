@@ -84,6 +84,7 @@ export const getProjectsCommand = defineCommand({
      */
     knownIconHashes: optionalUnknown,
     includeDefaultBranch: optionalBoolean,
+    /** Includes coordinator activity alongside recency in node summaries. */
     includeCoordinatorPromptTime: optionalBoolean,
     knownManifestGeneration: optionalUnknown,
     knownResourceRevision: optionalUnknown,

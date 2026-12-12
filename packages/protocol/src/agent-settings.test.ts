@@ -6,6 +6,7 @@ import {
   effectiveClaudeNativeBackend,
   isEmptyAgentSettings,
   isTmuxModeEnabled,
+  migrateBuildDefault,
   normalizeAgentSettings,
   resolveActionDefaults,
   resolveMultiReviewSettings,
@@ -453,5 +454,85 @@ describe("isEmptyAgentSettings", () => {
     expect(isEmptyAgentSettings({ defaultAgent: "codex" })).toBe(false);
     expect(isEmptyAgentSettings({ multiReview: { reviewerCount: 3 } })).toBe(false);
     expect(isEmptyAgentSettings({ executionPolicy: { approvals: "ask" } })).toBe(false);
+  });
+});
+
+describe("migrateBuildDefault", () => {
+  test("returns the same tier when there is no former New environments entry", () => {
+    const tier: AgentSettingsTier = { defaultAgent: "claude", actionDefaults: { review: {} } };
+    expect(migrateBuildDefault(tier)).toBe(tier);
+  });
+
+  test("makes the entry's platform the default and its fields that platform's settings", () => {
+    expect(
+      migrateBuildDefault({
+        defaultAgent: "claude",
+        platforms: { codex: { mode: "native", model: "old" } },
+        actionDefaults: {
+          newProject: { platform: "codex", model: "astra", reasoningEffort: "high" },
+          review: { platform: "claude", model: "opus" },
+        },
+      }),
+    ).toEqual({
+      defaultAgent: "codex",
+      platforms: { codex: { mode: "native", model: "astra", reasoningEffort: "high" } },
+      actionDefaults: { review: { platform: "claude", model: "opus" } },
+    });
+  });
+
+  test("an entry with only a platform changes the default agent and nothing else", () => {
+    expect(
+      migrateBuildDefault({
+        defaultAgent: "claude",
+        platforms: { codex: { model: "kept" } },
+        actionDefaults: { newProject: { platform: "codex" } },
+      }),
+    ).toEqual({ defaultAgent: "codex", platforms: { codex: { model: "kept" } } });
+  });
+
+  test("an entry on the existing default agent only overlays its model", () => {
+    expect(
+      migrateBuildDefault({
+        defaultAgent: "codex",
+        platforms: { codex: { model: "old", fastMode: true } },
+        actionDefaults: { newProject: { platform: "codex", model: "new" } },
+      }),
+    ).toEqual({ defaultAgent: "codex", platforms: { codex: { model: "new", fastMode: true } } });
+  });
+
+  test("drops the entry and leaves no empty actionDefaults behind", () => {
+    const migrated = migrateBuildDefault({
+      actionDefaults: { newProject: { platform: "claude", model: "opus" } },
+    });
+    expect(migrated).toEqual({ defaultAgent: "claude", platforms: { claude: { model: "opus" } } });
+    expect("actionDefaults" in migrated).toBe(false);
+  });
+
+  test("consumes an entry for a disabled platform without applying it", () => {
+    expect(
+      migrateBuildDefault(
+        {
+          defaultAgent: "claude",
+          actionDefaults: { newProject: { platform: "cursor", model: "cursor-a" } },
+        },
+        ["claude", "codex"],
+      ),
+    ).toEqual({ defaultAgent: "claude" });
+  });
+
+  test("consumes an entry with no platform without changing the default", () => {
+    expect(
+      migrateBuildDefault({
+        defaultAgent: "claude",
+        actionDefaults: { newProject: { model: "orphan" } },
+      }),
+    ).toEqual({ defaultAgent: "claude" });
+  });
+
+  test("is idempotent", () => {
+    const once = migrateBuildDefault({
+      actionDefaults: { newProject: { platform: "codex", model: "astra" } },
+    });
+    expect(migrateBuildDefault(once)).toBe(once);
   });
 });

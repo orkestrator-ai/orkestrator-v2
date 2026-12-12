@@ -30,6 +30,7 @@ import {
   VirtualizedMessageList,
   type TranscriptListScrollProps,
 } from "@/components/chat/VirtualizedMessageList";
+import type { NativeMessageProps } from "@/components/chat/NativeMessage.shared";
 import { NativeMessage } from "@/components/chat/NativeMessage";
 import { TranscriptPromptNavigator } from "@/components/chat/TranscriptPromptNavigator";
 import { useChatColumnShiftStyle } from "@/components/chat/chat-column-shift";
@@ -185,7 +186,8 @@ interface NativeChatShellProps<TMessage extends NativeMessageType> {
    */
   stopBackgroundTask?: (taskId: string) => Promise<boolean>;
   asyncQuestionResponses?: readonly NativeAgentAsyncQuestionResponse[];
-  respondToAsyncQuestion?: (itemId: string, response: string) => Promise<void>;
+  asyncQuestionResponsesCurrent?: NativeMessageProps["asyncQuestionResponsesCurrent"];
+  respondToAsyncQuestion?: NativeMessageProps["respondToAsyncQuestion"];
   /**
    * Extra content in the dock's top strip, beside the scroll-to-bottom button
    * — Claude's prompt-suggestion chip.
@@ -261,6 +263,7 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
   loadToolDetails,
   stopBackgroundTask,
   asyncQuestionResponses,
+  asyncQuestionResponsesCurrent,
   respondToAsyncQuestion,
   topAccessory,
   statusAccessory,
@@ -443,6 +446,7 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
         loadToolDetails={loadToolDetails}
         stopBackgroundTask={stopBackgroundTask}
         asyncQuestionResponses={asyncQuestionResponses}
+        asyncQuestionResponsesCurrent={asyncQuestionResponsesCurrent}
         respondToAsyncQuestion={respondToAsyncQuestion}
         platform={platform}
       />
@@ -451,6 +455,7 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
       agentExpansionScope,
       agentLabel,
       asyncQuestionResponses,
+      asyncQuestionResponsesCurrent,
       containerId,
       loadToolDetails,
       messageActions,

@@ -909,7 +909,7 @@ describe("AgentModelPicker", () => {
     );
   });
 
-  test("names each platform's badge on its rail row and as a pill beside its caveat", () => {
+  test("keeps the tier in the button tooltip and shows its pill beside the current caveat", () => {
     setMobileViewport(false);
     renderPicker({
       models: [
@@ -947,10 +947,7 @@ describe("AgentModelPicker", () => {
     );
     expect(document.querySelector("[data-native-platform-caveat]") === null).toBe(true);
     const codexButton = screen.getByRole("button", { name: "codex models, Read-only · Enforced" });
-    expect(codexButton.dataset.platformBadge).toBe("positive");
-    expect(codexButton.querySelector("[data-native-platform-badge]")?.className.split(" ")).toEqual(
-      expect.arrayContaining(["border-success/35", "text-success"]),
-    );
+    expect(codexButton.title).toBe("Read-only · Enforced");
 
     const cursorButton = screen.getByRole("button", {
       name: "cursor models, Read-only · Provider-configured. Cursor exposes no approval callback to verify them.",
@@ -968,7 +965,46 @@ describe("AgentModelPicker", () => {
   });
 
   for (const mobile of [false, true]) {
-    test(`shows every tier before selection (${mobile ? "touch" : "desktop"})`, () => {
+    test(`marks every caveated platform on the rail, badged or not (${mobile ? "touch" : "desktop"})`, () => {
+      setMobileViewport(mobile);
+      renderPicker({
+        models: [
+          { platform: "codex", id: "codex-model", label: "Codex model" },
+          { platform: "cursor", id: "cursor-model", label: "Cursor model" },
+          { platform: "pi", id: "pi-model", label: "Pi model" },
+        ],
+        enabledPlatforms: ["codex", "cursor", "pi"],
+        selectedPlatform: "codex",
+        selectedModelId: "codex-model",
+        platformNotes: {
+          cursor: "Cursor exposes no approval callback to verify them.",
+          pi: "Pi has no MCP client.",
+        },
+        platformBadges: {
+          codex: { label: "Read-only · Enforced", description: "Enforced", tone: "positive" },
+          cursor: {
+            label: "Read-only · Provider-configured",
+            description: "Provider-configured",
+            tone: "caution",
+          },
+        },
+      });
+      openPicker();
+      const marker = (name: string) =>
+        screen.getByRole("button", { name }).querySelector("[data-platform-caveat-marker]");
+      // Badged and caveated: the dot is the only visible caveat signal before selection.
+      expect(
+        marker(
+          "cursor models, Read-only · Provider-configured. Cursor exposes no approval callback to verify them.",
+        )?.className.split(" "),
+      ).toEqual(expect.arrayContaining(["bg-amber-400"]));
+      // Caveat without a badge keeps its dot.
+      expect(marker("pi models, Pi has no MCP client.") === null).toBe(false);
+      // A badge without a caveat gets no dot.
+      expect(marker("codex models, Read-only · Enforced") === null).toBe(true);
+    });
+
+    test(`shows only the current platform's tier above the models (${mobile ? "touch" : "desktop"})`, () => {
       setMobileViewport(mobile);
       const tiers = { codex: "Enforced", cursor: "Provider-configured", pi: "Advisory" } as const;
       renderPicker({
@@ -989,9 +1025,10 @@ describe("AgentModelPicker", () => {
       openPicker();
       for (const [platform, tier] of Object.entries(tiers)) {
         const row = screen.getByRole("button", { name: `${platform} models, Read-only · ${tier}` });
-        expect(row.querySelector("[data-native-platform-badge]")?.textContent).toBe(
-          `Read-only · ${tier}`,
-        );
+        expect(row.textContent).not.toContain("Read-only");
+        fireEvent.click(row);
+        expect(document.querySelectorAll("[data-native-platform-badge]")).toHaveLength(1);
+        expect(screen.getByRole("note").textContent).toContain(`Read-only · ${tier}`);
       }
     });
   }
@@ -1133,6 +1170,49 @@ describe("AgentModelPicker", () => {
         item.textContent?.trim(),
       ),
     ).toEqual(["Provider default", "Minimal", "Low", "Medium", "High", "Extra high", "Max"]);
+  });
+
+  test("offers Persistent last on desktop and in the narrow drill-in when advertised", async () => {
+    const persistentOptions = [
+      { id: "persistent", label: "Persistent" },
+      { id: "high", label: "High" },
+      { id: "__inherit__", label: "Provider default" },
+      { id: "ultra", label: "Ultra" },
+    ];
+    setMobileViewport(false);
+    const desktop = renderPicker({ reasoningOptions: persistentOptions });
+    openPicker();
+    expect(
+      Array.from(
+        screen.getByRole("group", { name: "Reasoning" }).querySelectorAll('[role="menuitemradio"]'),
+      ).map((item) => item.textContent?.trim()),
+    ).toEqual(["Provider default", "High", "Ultra", "Persistent"]);
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Persistent" }));
+    expect(desktop.onReasoningChange).toHaveBeenCalledWith("persistent");
+    cleanup();
+
+    setMobileViewport(true);
+    renderPicker({ reasoningOptions: persistentOptions });
+    openPicker();
+    fireEvent.click(getMobileTrigger("reasoning"));
+    const view = await screen.findByRole("group", { name: "Reasoning choices" });
+    expect(
+      Array.from(view.querySelectorAll('[role="menuitemradio"]')).map((item) =>
+        item.textContent?.trim(),
+      ),
+    ).toEqual(["Provider default", "High", "Ultra", "Persistent"]);
+  });
+
+  test("does not list Persistent for a model that does not advertise it", () => {
+    setMobileViewport(false);
+    renderPicker({
+      reasoningOptions: [
+        { id: "low", label: "Low" },
+        { id: "high", label: "High" },
+      ],
+    });
+    openPicker();
+    expect(screen.queryByRole("menuitemradio", { name: "Persistent" }) === null).toBe(true);
   });
 
   test("keeps unknown and prototype-named reasoning choices stable after known efforts", () => {

@@ -30,7 +30,7 @@ import {
 } from "./index.js";
 import { CoordinatorSnapshotSchema } from "./schemas-project.js";
 
-/** The 69 commands of the project part. */
+/** The commands of the project part. */
 const NAMES = [
   "address_coordinator_multi_review_action",
   "adopt_coordinator_workflow",
@@ -44,6 +44,7 @@ const NAMES = [
   "cancel_coordinator_graph_run",
   "clear_coordinator_worker_goal",
   "close_coordinator_conversation",
+  "convert_coordinator_to_side_agent",
   "create_coordinator_conversation",
   "create_coordinator_pr",
   "custom_fix_coordinator_multi_review_action",

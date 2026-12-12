@@ -1,13 +1,13 @@
-import type { ModelReasoningEffort } from "./codex-item-types.js";
+import {
+  isCodexReasoningEffort,
+  type CodexReasoningEffort,
+} from "@orkestrator/protocol/codex-model-catalog";
 import { fallbackReasoningId } from "@orkestrator/protocol/native-agent";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 const log = createLogger("bridge.codex");
 
-// The Codex CLI can expose reasoning levels before the SDK's declarations are
-// updated. Keep the bridge catalog aligned with the CLI's authoritative model
-// metadata while retaining the SDK's built-in effort type.
-export type BridgeReasoningEffort = ModelReasoningEffort | "max" | "ultra";
+export type BridgeReasoningEffort = CodexReasoningEffort;
 
 export interface ModelReasoningOption {
   effort: BridgeReasoningEffort;
@@ -42,16 +42,6 @@ interface ModelCachePayload {
   models?: unknown;
 }
 
-export const MODEL_REASONING_EFFORTS = new Set<BridgeReasoningEffort>([
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-  "ultra",
-]);
-
 export const DEFAULT_REASONING_EFFORT: BridgeReasoningEffort = "high";
 
 export const REASONING_LABELS: Record<BridgeReasoningEffort, string> = {
@@ -62,6 +52,7 @@ export const REASONING_LABELS: Record<BridgeReasoningEffort, string> = {
   xhigh: "Extra high",
   max: "Max",
   ultra: "Ultra",
+  persistent: "Persistent",
 };
 
 export const REASONING_DESCRIPTIONS: Record<BridgeReasoningEffort, string> = {
@@ -72,6 +63,7 @@ export const REASONING_DESCRIPTIONS: Record<BridgeReasoningEffort, string> = {
   xhigh: "Extra high reasoning depth for complex problems",
   max: "Maximum reasoning depth for the hardest problems",
   ultra: "Maximum reasoning with automatic task delegation",
+  persistent: "Keep working on long-running tasks",
 };
 
 export function normalizeReasoningOptions(value: unknown): ModelReasoningOption[] {
@@ -93,14 +85,11 @@ export function normalizeReasoningOptions(value: unknown): ModelReasoningOption[
         ? (entry as ModelCacheReasoningLevel).effort
         : undefined;
 
-    if (
-      typeof rawEffort !== "string" ||
-      !MODEL_REASONING_EFFORTS.has(rawEffort as BridgeReasoningEffort)
-    ) {
+    if (typeof rawEffort !== "string" || !isCodexReasoningEffort(rawEffort)) {
       continue;
     }
 
-    const effort = rawEffort as BridgeReasoningEffort;
+    const effort = rawEffort;
     if (seenEfforts.has(effort)) continue;
     seenEfforts.add(effort);
     const description =

@@ -12,12 +12,10 @@ import {
   nativeComposerControls,
 } from "./service-shared.js";
 import {
-  nativeAsyncQuestionItemId,
   NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION,
   withoutSuppressedComposerControls,
   type NativeAgentSessionStateUpdate,
   type NativeAgentSessionStateView,
-  type NativeAgentAsyncQuestionResponse,
 } from "@orkestrator/protocol/native-agent";
 import { sessionIncompleteTurnNotice } from "../models.js";
 import type { NativeAgentCatalogCache } from "./catalog-cache.js";
@@ -40,6 +38,7 @@ import {
   type NativeAgentProjectionContext,
   goalProjectionField,
 } from "./projection-context.js";
+import { projectedAsyncQuestionResponses } from "./async-question-responses.js";
 import { nativeAgentQueueEditingField } from "./queue-editing.js";
 import { sameJsonEncoding } from "./json-equality.js";
 
@@ -270,35 +269,7 @@ export class NativeAgentProgressiveSessionState {
         resolved.provider,
       );
     }
-    const asyncQuestionResponses = new Map<string, NativeAgentAsyncQuestionResponse>();
-    const responsePriority: Record<NativeAgentAsyncQuestionResponse["state"], number> = {
-      queued: 1,
-      failed: 2,
-      dispatching: 3,
-      sent: 4,
-    };
-    const recordResponse = (
-      requestId: unknown,
-      state: NativeAgentAsyncQuestionResponse["state"],
-    ) => {
-      if (typeof requestId !== "string") return;
-      const itemId = nativeAsyncQuestionItemId(requestId);
-      if (!itemId) return;
-      const existing = asyncQuestionResponses.get(itemId);
-      if (existing && responsePriority[existing.state] >= responsePriority[state]) return;
-      asyncQuestionResponses.set(itemId, { itemId, requestId, state });
-    };
-    for (const requestId of resolved.session.dispatchedRequestIds ?? []) {
-      recordResponse(requestId, "sent");
-    }
-    for (const message of queue?.messages ?? []) {
-      recordResponse(
-        message && typeof message === "object" ? (message as { id?: unknown }).id : undefined,
-        "queued",
-      );
-    }
-    recordResponse(queue?.inFlight?.requestId, "dispatching");
-    recordResponse(queue?.dispatchError?.messageId, "failed");
+    const asyncQuestionResponses = projectedAsyncQuestionResponses(resolved.session, queue);
     const retiredDispatch = projectedRetiredDispatch(
       input.agent,
       resolved.session,
@@ -405,9 +376,7 @@ export class NativeAgentProgressiveSessionState {
       ...(contextUsage ? { contextUsage } : {}),
       ...goalProjectionField(resolved.session),
       ...this.context.parts.suborkProjectionField(resolved.session),
-      ...(asyncQuestionResponses.size > 0
-        ? { asyncQuestionResponses: [...asyncQuestionResponses.values()] }
-        : {}),
+      ...(asyncQuestionResponses.length > 0 ? { asyncQuestionResponses } : {}),
       ...((stateSnapshot.policy ?? resolved.session.policy)
         ? { policy: stateSnapshot.policy ?? resolved.session.policy }
         : {}),

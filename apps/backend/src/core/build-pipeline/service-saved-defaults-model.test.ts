@@ -116,3 +116,43 @@ describe("a Build started from saved Codex defaults on a login that does not off
     });
   });
 });
+
+test("the former New environments selection becomes the build default and review stays independent", async () => {
+  await withService(async (service, storage) => {
+    const config = await storage.loadConfig();
+    config.global.enabledAgentPlatforms = ["claude", "codex"];
+    config.global.agentSettings = {
+      defaultAgent: "claude",
+      platforms: {
+        claude: { model: "opus", reasoningEffort: "high" },
+        codex: { mode: "native", model: "old" },
+      },
+      actionDefaults: {
+        newProject: {
+          platform: "codex",
+          model: "astra",
+          reasoningEffort: "medium",
+          fastMode: false,
+        },
+        review: { platform: "claude", model: "review-model" },
+      },
+      multiReview: { reviewerCount: 1 },
+    };
+    await storage.saveConfig(config);
+    const saved = (await storage.loadConfig()).global.agentSettings;
+    expect(saved?.defaultAgent).toBe("codex");
+    expect(saved?.platforms?.codex).toMatchObject({
+      mode: "native",
+      model: "astra",
+      reasoningEffort: "medium",
+      fastMode: false,
+    });
+    expect(saved?.actionDefaults).toEqual({
+      review: { platform: "claude", model: "review-model" },
+    });
+    const current = await launchFromSavedDefaults(service, storage);
+    expect(current.agentType).toBe("codex");
+    expect(current.sessions.find((s) => s.phase === "build")?.model).toBe("astra");
+    expect(current.sessions.find((s) => s.phase === "review")?.model).toBe("review-model");
+  });
+});

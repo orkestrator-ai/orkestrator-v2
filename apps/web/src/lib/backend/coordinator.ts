@@ -114,6 +114,18 @@ export function createCoordinatorApi(client: BackendClient) {
   ): Promise<CoordinatorSnapshot> =>
     domain().select_coordinator_conversation({ projectId, conversationId });
 
+  /** `closeUnused` as for {@link createCoordinatorConversation}. */
+  const convertCoordinatorToSideAgent = (
+    projectId: string,
+    conversationId: string,
+    closeUnused?: readonly string[],
+  ): Promise<CoordinatorSnapshot> =>
+    domain().convert_coordinator_to_side_agent({
+      projectId,
+      conversationId,
+      ...(closeUnused?.length ? { closeUnused } : {}),
+    });
+
   const closeCoordinatorConversation = (
     projectId: string,
     conversationId: string,
@@ -232,6 +244,7 @@ export function createCoordinatorApi(client: BackendClient) {
     assignCoordinatorConversationAgent,
     selectCoordinatorConversation,
     closeCoordinatorConversation,
+    convertCoordinatorToSideAgent,
     pauseProjectCoordinator,
     resumeProjectCoordinator,
     getProjectGitStatus,
@@ -261,6 +274,7 @@ export const {
   assignCoordinatorConversationAgent,
   selectCoordinatorConversation,
   closeCoordinatorConversation,
+  convertCoordinatorToSideAgent,
   pauseProjectCoordinator,
   resumeProjectCoordinator,
   getProjectGitStatus,

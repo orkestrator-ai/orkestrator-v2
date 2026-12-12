@@ -1180,15 +1180,16 @@ export function UsagePanel({
       />
     ) : null;
 
-  const continuationSection = continuation ? (
-    <ContinuationExplanation
-      {...continuation}
-      turns={usage?.turns}
-      selectedModelId={modelId}
-      contextCompacted={usage?.contextCompacted}
-      contextTokens={usage?.occupancyUnknown || usage?.estimated ? undefined : usage?.usedTokens}
-    />
-  ) : null;
+  const continuationSection =
+    continuation && continuation.provider !== "codex" ? (
+      <ContinuationExplanation
+        {...continuation}
+        turns={usage?.turns}
+        selectedModelId={modelId}
+        contextCompacted={usage?.contextCompacted}
+        contextTokens={usage?.occupancyUnknown || usage?.estimated ? undefined : usage?.usedTokens}
+      />
+    ) : null;
 
   if (!usage) {
     if (account) {

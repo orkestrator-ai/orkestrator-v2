@@ -19,6 +19,7 @@ import type { CommandContext } from "./context.js";
 import * as commandFiles from "./files.js";
 import { stopLocalServerUnlocked } from "./local-server-lifecycle.js";
 import { defaultCoordinatorHostCapabilities } from "../coordinator/providers.js";
+import { coordinatorRoleCapabilities } from "../control-mcp/tools.js";
 import { CoordinatorService } from "../coordinator/service.js";
 import { startLocalServerUnlocked } from "./servers.js";
 import { createEnvironment, createProject, StorageService } from "../storage/service.js";
@@ -425,6 +426,29 @@ announceBridgeReady();
       expect(
         JSON.parse(await fs.readFile(path.join(isolatedHome, "captured.json"), "utf8")),
       ).toMatchObject({ research: nextMode });
+
+      // Kept as a side agent, the same runtime id must not reuse the bridge
+      // launched as main: its credential carried main capabilities. Busy work
+      // keeps it, refusing a new turn; the next idle start replaces it.
+      await coordinator.convertToSideAgent(project.id, conversation.id);
+      busy = true;
+      await expect(startLocalServerUnlocked(runtimeId, context, "claude")).rejects.toThrow(
+        "current work finishes",
+      );
+      expect(context.runtime.localServers.process(key)?.pid).toBe(changed.pid);
+      busy = false;
+      issue.mockClear();
+      const side = await startLocalServerUnlocked(runtimeId, context, "claude");
+      expect(side.pid).not.toBe(changed.pid);
+      expect(issue).toHaveBeenCalledTimes(1);
+      expect(issue).toHaveBeenCalledWith(
+        expect.objectContaining({
+          conversationId: conversation.id,
+          capabilities: coordinatorRoleCapabilities("side"),
+        }),
+      );
+      // A side launch is reused as usual.
+      expect((await startLocalServerUnlocked(runtimeId, context, "claude")).pid).toBe(side.pid);
     },
   );
 

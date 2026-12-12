@@ -7,7 +7,10 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { nativeAsyncQuestionRequestId } from "@orkestrator/protocol/native-agent";
+import {
+  nativeAsyncQuestionRequestId,
+  type NativeAgentAsyncQuestionResponse,
+} from "@orkestrator/protocol/native-agent";
 
 import {
   NATIVE_FILE_DETAIL_MAX_BYTES,
@@ -289,12 +292,16 @@ describe("NativeAgentService transcript projection", () => {
         };
         await service.ensureSession(identity);
         await storage.savePromptQueue("codex\0env-env-1:tab-question", "env-1", [
-          { id: requestId, text: "Answers to your questions:\n\n- Which target?: Staging" },
+          {
+            id: requestId,
+            text: "Answers to your questions:\n\n- Which target?: Staging",
+            asyncQuestionSelections: [0],
+          },
         ]);
 
         const projection = await service.getProjection(identity);
         expect(projection?.asyncQuestionResponses).toEqual([
-          { itemId, requestId, state: "queued" },
+          { itemId, requestId, state: "queued", selections: [0] },
         ]);
         expect(attention).toHaveBeenCalledTimes(1);
         expect((await storage.getEnvironment("env-1"))?.hasUnreadWork).toBe(true);
@@ -368,6 +375,70 @@ describe("NativeAgentService transcript projection", () => {
 
         const projection = await service.getProjection(identity);
         expect(projection?.asyncQuestionResponses).toEqual([{ itemId, requestId, state: "sent" }]);
+      },
+    );
+  });
+
+  test("both session views keep the accepted choice over a lingering reservation", async () => {
+    const itemId = "question-conflict";
+    const requestId = nativeAsyncQuestionRequestId(itemId);
+    const malformedId = nativeAsyncQuestionRequestId("question-malformed");
+    const stub = createProviderStub("codex", {
+      interactiveSnapshot: async () => ({ status: "idle", messages: [] }),
+    });
+    await withService(
+      {
+        prefix: "orkestrator-native-async-answer-conflict-",
+        provider: async () => stub.provider,
+      },
+      async ({ storage, service }) => {
+        const identity = {
+          environmentId: "env-1",
+          agent: "codex" as const,
+          logicalSessionKey: "env-env-1:tab-answer-conflict",
+        };
+        const key = nativeAgentSessionStorageKey("env-1", "codex", identity.logicalSessionKey);
+        const queueKey = `codex\0${identity.logicalSessionKey}`;
+        await service.ensureSession(identity);
+        await storage.savePromptQueue(queueKey, "env-1", [
+          {
+            id: requestId,
+            text: "Answer: Production",
+            asyncQuestionSelections: [1],
+            asyncQuestionAttempt: "accepted",
+          },
+        ]);
+        await storage.reservePromptQueueHeadForDispatch(queueKey);
+        await storage.dispatchNativeAgentPromptOnce(key, requestId, async () => undefined);
+        await storage.acknowledgePromptQueueDispatch(queueKey, requestId);
+        // A second reservation under the same id, with a different choice, and
+        // a queued answer whose stored selections are out of bounds.
+        await storage.savePromptQueue(queueKey, "env-1", [
+          {
+            id: requestId,
+            text: "Answer: Staging",
+            asyncQuestionSelections: [0],
+            asyncQuestionAttempt: "late",
+          },
+          {
+            id: malformedId,
+            text: "Answer: ?",
+            asyncQuestionSelections: [32],
+            asyncQuestionAttempt: "has spaces",
+          },
+        ]);
+        expect((await storage.reservePromptQueueHeadForDispatch(queueKey))?.requestId).toBe(
+          requestId,
+        );
+
+        const expected: NativeAgentAsyncQuestionResponse[] = [
+          { itemId, requestId, state: "sent", selections: [1], attempt: "accepted" },
+          { itemId: "question-malformed", requestId: malformedId, state: "queued" },
+        ];
+        expect((await service.getProjection(identity))?.asyncQuestionResponses).toEqual(expected);
+        const state = await service.getSessionStateUpdate({ ...identity, viewVersion: 1 });
+        if (state.status !== "snapshot") throw new Error("expected session state");
+        expect(state.value.asyncQuestionResponses).toEqual(expected);
       },
     );
   });

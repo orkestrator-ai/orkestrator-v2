@@ -253,7 +253,6 @@ export function KeyInformationTabFixture() {
           ? { ...keyInformation, summary: LONG_SUMMARY_TOKEN }
           : keyInformation,
     };
-    let reads = 0;
     if (ticket === "kanban") {
       window.orkestrator = {
         invoke: async (command: string) => {
@@ -268,9 +267,14 @@ export function KeyInformationTabFixture() {
     if (hydration) {
       window.orkestrator = {
         invoke: async () => {
-          reads++;
           if (hydration === "loading") return new Promise(() => {});
-          if (hydration === "error" && reads === 1) throw new Error("Fixture read unavailable");
+          // The spec decides when reads recover: the tab may read the pipeline
+          // more than once at mount, so failing only the first read let a
+          // second, successful one hide the error.
+          if (hydration === "error") {
+            const response = await fetch("/key-information-read-fixture");
+            if (!response.ok) throw new Error("Fixture read unavailable");
+          }
           if (hydration === "missing") return null;
           return {
             id: pipeline.id,

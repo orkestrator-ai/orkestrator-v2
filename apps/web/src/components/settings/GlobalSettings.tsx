@@ -77,6 +77,7 @@ import {
 } from "./global-settings-patch";
 import { SETTINGS_PAGE_DEFAULT_WIDTH_CLASS } from "./SettingsPageLayout";
 import { cn } from "@/lib/utils";
+import { editableAgentSettings } from "@/lib/agent-settings";
 import { SETTINGS_CATALOG } from "@/lib/settings-catalog/catalog";
 import { SETTING_TIMING_SHORT } from "@/lib/settings-catalog/scope";
 import { useSettingsDraftRegistry } from "./search/settings-explain";
@@ -145,7 +146,7 @@ export function storedCoreFields(global: GlobalConfig): CoreFieldsSnapshot {
     coordinatorResearchMcpServers: normalizeCoordinatorResearchMcpServers(
       global.coordinatorResearchMcpServers,
     ),
-    agentSettings: normalizeAgentSettings(global.agentSettings),
+    agentSettings: editableAgentSettings(global.agentSettings, global.enabledAgentPlatforms),
     openCodeModelProviders: normalizeOpenCodeModelProviders(global.openCodeModelProviders),
     codexMaxConcurrentThreads:
       global.codexMaxConcurrentThreads ?? DEFAULT_CODEX_MAX_CONCURRENT_THREADS,
@@ -275,7 +276,7 @@ export function globalFormSignature(global: GlobalConfig): string {
     global.addressFindingsPreExistingRepairSupported === true,
     savedAddressFindingsRepair(global),
     // Canonical shape, so an edit that only reorders keys is not a change.
-    normalizeAgentSettings(global.agentSettings),
+    editableAgentSettings(global.agentSettings, global.enabledAgentPlatforms),
   ]);
 }
 
@@ -344,7 +345,7 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
   // whole thing is written on save, which is what makes the three tiers
   // identical in shape.
   const [agentSettings, setAgentSettings] = useState<AgentSettingsTier>(() =>
-    normalizeAgentSettings(global.agentSettings),
+    editableAgentSettings(global.agentSettings, global.enabledAgentPlatforms),
   );
   const [enabledAgentPlatforms, setEnabledAgentPlatforms] = useState<AgentPlatform[]>(
     global.enabledAgentPlatforms ?? ["claude", "codex", "opencode"],
@@ -526,7 +527,9 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
     sync(setCoordinatorResearchMcpServers, (global) =>
       normalizeCoordinatorResearchMcpServers(global.coordinatorResearchMcpServers),
     );
-    sync(setAgentSettings, (global) => normalizeAgentSettings(global.agentSettings));
+    sync(setAgentSettings, (global) =>
+      editableAgentSettings(global.agentSettings, global.enabledAgentPlatforms),
+    );
     sync(setOpenCodeModelProviders, (global) =>
       normalizeOpenCodeModelProviders(global.openCodeModelProviders),
     );

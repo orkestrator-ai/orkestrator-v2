@@ -1,3 +1,22 @@
+/** Known Codex efforts. Offer only those advertised by the selected model. */
+export const CODEX_REASONING_EFFORTS = [
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "ultra",
+  "persistent",
+] as const;
+
+export type CodexReasoningEffort = (typeof CODEX_REASONING_EFFORTS)[number];
+
+const knownEfforts: ReadonlySet<string> = new Set(CODEX_REASONING_EFFORTS);
+export function isCodexReasoningEffort(value: string): value is CodexReasoningEffort {
+  return knownEfforts.has(value);
+}
+
 /**
  * Codex's shipped model catalogue, used only until a live catalogue arrives
  * (the bridge's app-server `model/list`, or the backend's cached copy of it).

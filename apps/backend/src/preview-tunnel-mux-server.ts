@@ -225,11 +225,14 @@ export function acceptPreviewTunnelMux(
         unblock();
         return;
       }
-      const size = Math.min(
-        PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES,
-        stream.sendCredit,
-        chunk.length - offset,
-      );
+      const rest = chunk.length - offset;
+      let size = Math.min(PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES, stream.sendCredit, rest);
+      // Cut a deflating stream's frame so the rest of this read is still long
+      // enough to deflate, rather than leaving a sliver that goes raw.
+      if (stream.deflate && rest - size > 0 && rest - size < PREVIEW_TUNNEL_DEFLATE_MIN_BYTES) {
+        size = Math.max(PREVIEW_TUNNEL_DEFLATE_MIN_BYTES, rest - PREVIEW_TUNNEL_DEFLATE_MIN_BYTES);
+        size = Math.min(size, stream.sendCredit);
+      }
       const payload = chunk.subarray(offset, offset + size);
       const coded = stream.deflate?.code(payload) ?? null;
       if (coded) {

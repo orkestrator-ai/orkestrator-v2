@@ -42,6 +42,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
 import {
   FLOATING_NOTICE_ACTION,
@@ -94,12 +95,13 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
     conversationBusy,
   } = useCoordinatorActions();
   // Closing the main conversation is confirmed; side agents close at once.
-  // Change agent is the same close, followed by a new, unassigned main.
+  // Change agent can also keep the previous conversation as a side agent.
   const [pendingMainClose, setPendingMainClose] = useState<{
     id: string;
     title: string;
     paneId: string;
     changeAgent: boolean;
+    keepAsSide?: boolean;
   } | null>(null);
   const [replacement, setReplacement] = useState<{ projectId: string; id: string } | null>(null);
   const error = actionError ?? loadError;
@@ -304,10 +306,10 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
   const conversationById = new Map(conversations.map((item) => [item.id, item]));
   /**
    * Opens a conversation: the main when none is open, else a side agent.
-   * `replacingMain` closes that main first, so the new one is a fresh,
+   * `replacingMain` closes or demotes that main, so the new one is a fresh,
    * unassigned main whose composer offers every qualified platform.
    */
-  const createConversation = (replacingMain?: string) => {
+  const createConversation = (replacingMain?: string, keepAsSide = false) => {
     // Empty, unassigned side agents close as the new one opens, so unused
     // composers cannot use up the open-conversation limit.
     const closeUnused = unusedCoordinatorConversationIds(
@@ -329,14 +331,22 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
         let createdSnapshot;
         setReplacement(replacingMain ? { projectId, id: replacingMain } : null);
         try {
-          closedSnapshot = replacingMain
-            ? await nodeBackend.closeCoordinatorConversation(projectId, replacingMain)
-            : null;
-          createdSnapshot = await nodeBackend.createCoordinatorConversation(
-            projectId,
-            undefined,
-            closeUnused,
-          );
+          if (replacingMain && keepAsSide) {
+            createdSnapshot = await nodeBackend.convertCoordinatorToSideAgent(
+              projectId,
+              replacingMain,
+              closeUnused,
+            );
+          } else {
+            closedSnapshot = replacingMain
+              ? await nodeBackend.closeCoordinatorConversation(projectId, replacingMain)
+              : null;
+            createdSnapshot = await nodeBackend.createCoordinatorConversation(
+              projectId,
+              undefined,
+              closeUnused,
+            );
+          }
         } catch (cause) {
           // Closing succeeded even though creation failed; never leave a
           // closed conversation visible as though it were still usable.
@@ -381,7 +391,7 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
               pane.conversationIds = pane.conversationIds.filter((id) => id !== replacementId);
             }
             const index = target.conversationIds.indexOf(replacingMain!);
-            if (index >= 0) target.conversationIds[index] = replacementId;
+            if (index >= 0) target.conversationIds.splice(index, keepAsSide ? 0 : 1, replacementId);
             else
               target.conversationIds.splice(
                 Math.min(originalIndex, target.conversationIds.length),
@@ -655,7 +665,7 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
               </AlertDialogTitle>
               <AlertDialogDescription>
                 {pendingMainClose?.changeAgent
-                  ? `${pendingMainClose.title} will close and a new main conversation opens, where you choose its agent. Open delegations move to the new main. A report that arrives before you choose starts it with the default agent.`
+                  ? `${pendingMainClose.keepAsSide ? "You can continue this conversation as a side agent. It keeps its history and can no longer launch workers." : pendingMainClose.title + " will close."} A new main conversation opens, where you choose its agent. Open delegations move to the new main. A report that arrives before you choose starts it with the default agent.`
                   : `${pendingMainClose?.title ?? "The main conversation"} will close. The next message to the Coordinator starts a new main conversation with the default agent, and open delegations move to it.${
                       pendingMainClose && conversationById.get(pendingMainClose.id)?.agent
                         ? " To choose the agent yourself, use Change agent instead."
@@ -663,8 +673,23 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
                     }`}
               </AlertDialogDescription>
             </AlertDialogHeader>
+            {pendingMainClose?.changeAgent && (
+              <label className="flex items-center gap-2 text-sm font-medium">
+                <Checkbox
+                  checked={pendingMainClose.keepAsSide ?? false}
+                  onCheckedChange={(checked) =>
+                    setPendingMainClose(
+                      (current) => current && { ...current, keepAsSide: checked === true },
+                    )
+                  }
+                />
+                Keep this conversation as a side agent
+              </label>
+            )}
             <AlertDialogFooter>
-              <AlertDialogCancel>Keep open</AlertDialogCancel>
+              <AlertDialogCancel>
+                {pendingMainClose?.keepAsSide ? "Cancel" : "Keep open"}
+              </AlertDialogCancel>
               <AlertDialogAction
                 onClick={() => {
                   const target = pendingMainClose;
@@ -676,7 +701,7 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
                   }
                   // The next main joins the group the old one was in.
                   updateLayout((current) => focusCoordinatorPane(current, target.paneId));
-                  createConversation(target.id);
+                  createConversation(target.id, target.keepAsSide);
                 }}
               >
                 {pendingMainClose?.changeAgent ? "Change agent" : "Close conversation"}

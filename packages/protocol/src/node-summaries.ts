@@ -83,6 +83,8 @@ export interface NodeProjectSummary {
   defaultBranch?: string;
   /** The project coordinator's newest user prompt, for sidebar ordering. */
   lastCoordinatorPromptAt?: string;
+  /** Only active coordinator states travel in a project summary. */
+  coordinatorActivity?: Exclude<AgentActivity, "idle">;
   /** The project's sidebar icon, a bounded raster data URL (`project-icon`). */
   icon?: string;
   /**
@@ -356,6 +358,9 @@ export function toNodeProjectSummary(
     ...(checkout ? { pathName: checkout } : {}),
     ...(defaultBranch ? { defaultBranch } : {}),
     ...(lastCoordinatorPromptAt ? { lastCoordinatorPromptAt } : {}),
+    ...(raw.coordinatorActivity === "working" || raw.coordinatorActivity === "waiting"
+      ? { coordinatorActivity: raw.coordinatorActivity }
+      : {}),
     ...(icon ? { icon } : {}),
     ...(iconHash ? { iconHash } : {}),
   };

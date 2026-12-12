@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import type { NativeAsyncQuestionPart } from "@/lib/chat/native-message-types";
 import { AsyncQuestionResponseContext } from "./NativeMessage.shared";
@@ -210,6 +210,8 @@ describe("NativeAsyncQuestionCard", () => {
     expect(respond).toHaveBeenCalledWith(
       "item-1",
       "Answers to your questions:\n\n- Which target?: Staging\n- Any constraints?: No downtime",
+      [0, null],
+      expect.any(String),
     );
   });
 
@@ -233,6 +235,8 @@ describe("NativeAsyncQuestionCard", () => {
     expect(respond).toHaveBeenCalledWith(
       "item-1",
       "Answers to your questions:\n\n- Which target?: Staging\n- Any constraints?: No downtime",
+      [0, null],
+      expect.any(String),
     );
   });
 
@@ -257,6 +261,8 @@ describe("NativeAsyncQuestionCard", () => {
     expect(respond).toHaveBeenCalledWith(
       "item-1",
       "Answers to your questions:\n\n- Which target?: Production",
+      [1],
+      expect.any(String),
     );
   });
 
@@ -272,6 +278,216 @@ describe("NativeAsyncQuestionCard", () => {
       metaKey: true,
     });
     expect(respond).not.toHaveBeenCalled();
+  });
+
+  type DeliveryState = "queued" | "dispatching" | "sent" | "failed";
+  type Respond = (
+    itemId: string,
+    response: string,
+    selections: Array<number | null>,
+    attempt: string,
+  ) => Promise<void>;
+  /** A respond callback whose promises the test settles one by one. */
+  function deferredRespond() {
+    const pending: Array<{ attempt: string; resolve: () => void; reject: (e: Error) => void }> = [];
+    const respond = mock<Respond>(
+      (_itemId, _response, _selections, attempt) =>
+        new Promise<void>((resolve, reject) => pending.push({ attempt, resolve, reject })),
+    );
+    return { respond, pending };
+  }
+  function questionCard(options: {
+    respond?: Respond;
+    current?: boolean;
+    state?: DeliveryState;
+    selections?: Array<number | null>;
+    attempt?: string;
+  }) {
+    return (
+      <AsyncQuestionResponseContext.Provider
+        value={{
+          draftScope: "env-env-1:tab-question",
+          respond: options.respond,
+          ...(options.current === undefined ? {} : { current: options.current }),
+          responses: options.state
+            ? [
+                {
+                  itemId: "item-1",
+                  requestId: "async-question:item-1",
+                  state: options.state,
+                  ...(options.selections ? { selections: options.selections } : {}),
+                  ...(options.attempt ? { attempt: options.attempt } : {}),
+                },
+              ]
+            : [],
+        }}
+      >
+        <NativeAsyncQuestionCard part={part} />
+      </AsyncQuestionResponseContext.Provider>
+    );
+  }
+  const pressed = (name: string) =>
+    screen.getByRole("button", { name }).getAttribute("aria-pressed");
+  const targetDisabled = () =>
+    (screen.getByRole("group", { name: "Which target?" }) as HTMLFieldSetElement).disabled;
+  const constraintsField = () =>
+    screen.getByLabelText("Custom answer for Any constraints?") as HTMLTextAreaElement;
+  const drafts = () => appCommandStore(promptDraftStore).getState().drafts;
+
+  test("keeps a submitted choice through draft cleanup and a fresh mount", async () => {
+    const { respond, pending } = deferredRespond();
+    const card = (
+      state?: DeliveryState,
+      selections: Array<number | null> = [1, null],
+      attempt?: string,
+    ) => questionCard({ respond, state, selections, attempt });
+    const expectProduction = () => {
+      expect(pressed("Production")).toBe("true");
+      expect(pressed("Staging")).toBe("false");
+    };
+    const view = renderInAppCommandScope(card());
+    fireEvent.click(screen.getByRole("button", { name: "Production" }));
+    fireEvent.change(constraintsField(), { target: { value: "After 5pm" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    expect(screen.getByRole("button", { name: "Sending…" })).toBeTruthy();
+    const attempt = pending[0]!.attempt;
+    // The hook's enqueue resolves only after the read that follows it, so the
+    // queued snapshot is on screen first. Seeing it clears the draft.
+    view.rerender(card("queued", [1, null], attempt));
+    await act(async () => pending[0]!.resolve());
+    await waitFor(() => expect(drafts().size).toBe(0));
+    expectProduction();
+    for (const state of ["queued", "dispatching", "failed", "sent"] as const) {
+      view.rerender(card(state, [1, null], attempt));
+      expectProduction();
+      expect(targetDisabled()).toBe(true);
+      // This window's own accepted text.
+      expect(constraintsField().value).toBe("After 5pm");
+    }
+    // A replacement typed in the queue no longer represents the original picks.
+    view.rerender(card("queued", []));
+    expect(pressed("Production")).toBe("false");
+    expect(constraintsField().value).toBe("");
+    view.rerender(card());
+    expect(pressed("Staging")).toBe("true");
+    expect(targetDisabled()).toBe(false);
+    view.unmount();
+    renderInAppCommandScope(card("sent", [1, null], attempt));
+    expectProduction();
+    expect(respond).toHaveBeenCalledTimes(1);
+  });
+
+  test("an answered question stays answered while no current state read backs it", () => {
+    const respond = mock<Respond>(async () => {});
+    // A transcript that arrives before the first state read: nothing is known.
+    const view = renderInAppCommandScope(questionCard({ respond, current: false }));
+    expect(pressed("Staging")).toBe("false");
+    expect(pressed("Production")).toBe("false");
+    expect(targetDisabled()).toBe(true);
+    expect(
+      (screen.getByRole("button", { name: "Send answer" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    fireEvent.keyDown(constraintsField(), { key: "Enter", metaKey: true });
+
+    view.rerender(questionCard({ respond, state: "sent", selections: [1, null] }));
+    expect(pressed("Production")).toBe("true");
+    // The next state read fails and a transcript delta carries no responses.
+    view.rerender(questionCard({ respond, current: false }));
+    expect(pressed("Production")).toBe("true");
+    expect(pressed("Staging")).toBe("false");
+    expect(targetDisabled()).toBe(true);
+    expect(screen.queryByRole("button", { name: "Send answer" }) === null).toBe(true);
+    expect(screen.getByRole("status").textContent).toBe("Your answer was sent to Codex.");
+
+    // Only a current read without the response reopens the form.
+    view.rerender(questionCard({ respond }));
+    expect(targetDisabled()).toBe(false);
+    expect(pressed("Staging")).toBe("true");
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  test("reopens when the answer is removed before this window ever saw it", async () => {
+    const { respond, pending } = deferredRespond();
+    const view = renderInAppCommandScope(questionCard({ respond }));
+    fireEvent.click(screen.getByRole("button", { name: "Production" }));
+    fireEvent.change(constraintsField(), { target: { value: "After 5pm" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    // Current snapshots without the answer, before the enqueue settles: the
+    // enqueue may not have landed yet, so the card keeps waiting.
+    view.rerender(questionCard({ respond }));
+    expect(screen.getByRole("button", { name: "Sending…" })).toBeTruthy();
+    expect(targetDisabled()).toBe(true);
+
+    // The enqueue and its follow-up read settled; another window had already
+    // removed the answer, so that read has none.
+    await act(async () => pending[0]!.resolve());
+    expect(
+      (screen.getByRole("button", { name: "Send answer" }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+    expect(targetDisabled()).toBe(false);
+    // Nothing was delivered, so the user's own answer is still there to resend.
+    expect(pressed("Production")).toBe("true");
+    expect(constraintsField().value).toBe("After 5pm");
+    fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    expect(respond).toHaveBeenCalledTimes(2);
+    expect(pending[1]!.attempt).not.toBe(pending[0]!.attempt);
+  });
+
+  test("a late completion of a removed answer keeps the replacement draft", async () => {
+    const { respond, pending } = deferredRespond();
+    const view = renderInAppCommandScope(questionCard({ respond }));
+    fireEvent.click(screen.getByRole("button", { name: "Production" }));
+    fireEvent.change(constraintsField(), { target: { value: "After 5pm" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    const first = pending[0]!;
+    view.rerender(questionCard({ respond, state: "queued", selections: [1, null] }));
+    // Removed from the queue while the first enqueue is still pending.
+    view.rerender(questionCard({ respond }));
+    expect(targetDisabled()).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Staging" }));
+    fireEvent.change(constraintsField(), { target: { value: "Weekends only" } });
+
+    await act(async () => first.resolve());
+    expect(pressed("Staging")).toBe("true");
+    expect(constraintsField().value).toBe("Weekends only");
+    expect(drafts().size).toBe(1);
+    expect(
+      (screen.getByRole("button", { name: "Send answer" }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+
+    // A late failure of the old attempt must not show its error either.
+    view.rerender(questionCard({ respond }));
+    fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    view.rerender(questionCard({ respond, state: "queued", selections: [0, null] }));
+    view.rerender(questionCard({ respond }));
+    await act(async () => pending[1]!.reject(new Error("Stale failure")));
+    expect(screen.queryByRole("alert") === null).toBe(true);
+    expect(targetDisabled()).toBe(false);
+  });
+
+  test("never shows this window's typed text as another window's accepted answer", async () => {
+    const { respond, pending } = deferredRespond();
+    const view = renderInAppCommandScope(questionCard({ respond }));
+    fireEvent.change(constraintsField(), { target: { value: "Mine, never sent" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    // The enqueue deduplicated on the shared request id: the other window's
+    // answer (Production, custom text) is the accepted one.
+    for (const state of ["queued", "sent"] as const) {
+      view.rerender(
+        questionCard({ respond, state, selections: [1, null], attempt: "other-window" }),
+      );
+      expect(pressed("Production")).toBe("true");
+      expect(pressed("Staging")).toBe("false");
+      expect(constraintsField().value).toBe("");
+      expect(constraintsField().placeholder).toBe("Custom answer");
+      expect(screen.getByRole("status").textContent).toMatch(/^The answer from another window /);
+    }
+    await act(async () => pending[0]!.resolve());
+    expect(constraintsField().value).toBe("");
+    // A response that cannot name its submission is not this window's either.
+    view.rerender(questionCard({ respond, state: "sent", selections: [null, null] }));
+    expect(constraintsField().value).toBe("");
+    expect(constraintsField().placeholder).toBe("Custom answer");
   });
 
   test("rehydrates a sent response as a read-only card", () => {
@@ -292,6 +508,10 @@ describe("NativeAsyncQuestionCard", () => {
     );
 
     expect(screen.getByText("Your answer was sent to Codex.")).toBeTruthy();
+    // Older delivery records carry no choice. Never imply the default was sent.
+    expect(screen.getByRole("button", { name: "Staging" }).getAttribute("aria-pressed")).toBe(
+      "false",
+    );
     expect(screen.queryByRole("button", { name: "Send answer" }) === null).toBe(true);
   });
 
@@ -359,8 +579,8 @@ describe("serializeAsyncQuestionAnswers", () => {
   test("keeps titles attached to answers", () => {
     expect(
       serializeAsyncQuestionAnswers(part.asyncQuestion.questions, {
-        "item-1:0": { option: "Production", freeText: "" },
-        "item-1:1": { option: "", freeText: "After 5pm" },
+        "item-1:0": { optionIndex: 1, freeText: "" },
+        "item-1:1": { optionIndex: null, freeText: "After 5pm" },
       }),
     ).toContain("- Any constraints?: After 5pm");
   });

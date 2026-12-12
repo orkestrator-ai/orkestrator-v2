@@ -24,11 +24,7 @@ import {
   nativeComposerControls,
 } from "./service-shared.js";
 import { type CommandCatalogueSnapshot } from "./command-catalogue.js";
-import {
-  nativeAsyncQuestionItemId,
-  withoutSuppressedComposerControls,
-  type NativeAgentAsyncQuestionResponse,
-} from "@orkestrator/protocol/native-agent";
+import { withoutSuppressedComposerControls } from "@orkestrator/protocol/native-agent";
 import { sessionIncompleteTurnNotice } from "../models.js";
 import type { NativeAgentCatalogCache } from "./catalog-cache.js";
 import { lastAssistantModelRef } from "./composer-selection.js";
@@ -54,6 +50,7 @@ import {
   type NativeAgentProjectionContext,
   goalProjectionField,
 } from "./projection-context.js";
+import { projectedAsyncQuestionResponses } from "./async-question-responses.js";
 import { nativeAgentQueueEditingField } from "./queue-editing.js";
 
 const log = createLogger("native-agent");
@@ -761,42 +758,7 @@ export class NativeAgentFullProjection {
           resolved.provider,
         );
       }
-      const asyncQuestionResponses = new Map<string, NativeAgentAsyncQuestionResponse>();
-      const asyncQuestionResponsePriority: Record<
-        NativeAgentAsyncQuestionResponse["state"],
-        number
-      > = {
-        queued: 1,
-        failed: 2,
-        dispatching: 3,
-        sent: 4,
-      };
-      const recordAsyncQuestionResponse = (
-        requestId: unknown,
-        state: NativeAgentAsyncQuestionResponse["state"],
-      ) => {
-        if (typeof requestId !== "string") return;
-        const itemId = nativeAsyncQuestionItemId(requestId);
-        if (!itemId) return;
-        const existing = asyncQuestionResponses.get(itemId);
-        if (
-          existing &&
-          asyncQuestionResponsePriority[existing.state] >= asyncQuestionResponsePriority[state]
-        )
-          return;
-        asyncQuestionResponses.set(itemId, { itemId, requestId, state });
-      };
-      for (const requestId of resolved.session.dispatchedRequestIds ?? []) {
-        recordAsyncQuestionResponse(requestId, "sent");
-      }
-      for (const message of queue?.messages ?? []) {
-        recordAsyncQuestionResponse(
-          message && typeof message === "object" ? (message as { id?: unknown }).id : undefined,
-          "queued",
-        );
-      }
-      recordAsyncQuestionResponse(queue?.inFlight?.requestId, "dispatching");
-      recordAsyncQuestionResponse(queue?.dispatchError?.messageId, "failed");
+      const asyncQuestionResponses = projectedAsyncQuestionResponses(resolved.session, queue);
       const retiredDispatch = projectedRetiredDispatch(
         input.agent,
         resolved.session,
@@ -887,9 +849,7 @@ export class NativeAgentFullProjection {
             : {}),
         ...goalProjectionField(resolved.session),
         ...this.context.parts.suborkProjectionField(resolved.session),
-        ...(asyncQuestionResponses.size > 0
-          ? { asyncQuestionResponses: [...asyncQuestionResponses.values()] }
-          : {}),
+        ...(asyncQuestionResponses.length > 0 ? { asyncQuestionResponses } : {}),
         ...(contextUsage ? { contextUsage } : {}),
         ...((snapshot.policy ?? resolved.session.policy)
           ? { policy: snapshot.policy ?? resolved.session.policy }

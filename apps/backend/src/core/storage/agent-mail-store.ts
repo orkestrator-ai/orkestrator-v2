@@ -57,6 +57,8 @@ export type PersistedMailbox = {
   conversationId?: string;
   /** Main coordinator or side agent; only on coordinator mailboxes. */
   coordinatorRole?: "main" | "side";
+  /** Bounded by the mailbox. Only these messages arrived while it was main. */
+  formerMainMessageIds?: string[];
   /** Mail address of the main coordinator whose coordinator created this environment. */
   coordinatorOrigin?: string;
   /**

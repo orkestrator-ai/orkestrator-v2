@@ -3,10 +3,12 @@
 // Codex Native is driven by the backend; the renderer only keeps the model
 // catalogue for launchers and settings, hydrated from the backend cache.
 
-import { CODEX_FALLBACK_MODEL_CATALOG } from "@orkestrator/protocol/codex-model-catalog";
+import {
+  CODEX_FALLBACK_MODEL_CATALOG,
+  type CodexReasoningEffort,
+} from "@orkestrator/protocol/codex-model-catalog";
 
-export type CodexReasoningEffort =
-  "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
+export type { CodexReasoningEffort };
 
 export interface CodexReasoningOption {
   effort: CodexReasoningEffort;

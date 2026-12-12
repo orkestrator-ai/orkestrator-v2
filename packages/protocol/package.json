@@ -27,6 +27,7 @@
     "./auto-pipeline-tool": "./src/auto-pipeline-tool.ts",
     "./suborks": "./src/suborks.ts",
     "./ticket-labels": "./src/ticket-labels.ts",
+    "./kanban-list-row": "./src/kanban-list-row.ts",
     "./ticket-sections": "./src/ticket-sections.ts",
     "./ticket-sync": "./src/ticket-sync.ts",
     "./agent-platforms": "./src/agent-platforms.ts",

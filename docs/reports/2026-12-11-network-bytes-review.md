@@ -251,6 +251,8 @@ still arrives with the event and the five-minute manifest still finds a miss.
 
 ### P-2 The Kanban board load is unconditional and carries every ticket body
 
+**Status 2026-12-12:** done by [2002](../../plans/network-bytes/2002-kanban-board-conditional-and-lighter.md). The board read sends the revision it holds (the backend already answered it) and asks for rows without bodies; a ticket is read whole when opened. Measured through the real store on the synthetic 761-ticket board: 11.7 MB raw before, 1.0 MB for a first load, 116 B unchanged.
+
 **[reported]** Size: computed on the repository's synthetic profile.
 
 `get_kanban_tasks` runs on mount, on resync and when several ticket changes

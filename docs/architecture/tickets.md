@@ -497,6 +497,25 @@ commented, was retried and then completed never got its completion comment.
 
 ## Views
 
+**The board's read** (`kanbanStore.loadTasks`) asks for rows without ticket
+bodies (`get_kanban_tasks` with `omitBodies`, `kanbanTaskListRow` in
+`@orkestrator/protocol/kanban-list-row`): no text mirrors, no comments (a
+`commentCount` instead), and of the sections only the card's blurb (the first
+of summary, problem and context, cut to 280 characters), the criteria with
+their text cut to 120 characters, and `checks` and `delivery`. Such a row is
+marked `bodyOmitted`. The read also names the Kanban revision the board was
+last read at, so an unchanged store answers `unchanged` with no rows; any
+local change to the board forgets the revision. Opening a ticket reads it
+whole (`refreshTask`, `get_kanban_task`); until it arrives the ticket view
+shows a skeleton and offers no Edit, and a later board read keeps the whole
+ticket while its row reports the same `updatedAt`, sync sequence, status and
+order. A pipeline's ticket view compares the live ticket only when it is
+whole. Every other caller of `get_kanban_tasks` (agent tools, the build
+pipeline, scoped snapshots) passes neither argument and gets whole rows.
+Measured with `apps/backend/scripts/kanban-board-bytes.ts` on the synthetic
+761-ticket board (network-bytes 2002): 11.7 MB raw before, 1.0 MB for a first
+load, 116 B unchanged.
+
 **The ticket view** (`KanbanTaskDialog`, parts in
 `apps/web/src/components/kanban/ticket-view/`) is a large modal (72rem, the
 top of the modal scale, 90% of the window's height) laid out like the

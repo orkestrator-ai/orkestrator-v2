@@ -11,6 +11,11 @@ import type {
 } from "@/lib/backend";
 import { backendApiForScope } from "@/lib/backend/client";
 import { createKanbanApi } from "@/lib/backend/kanban";
+import {
+  UNKNOWN_LIST_REVISION,
+  type ListRevisionKnowledge,
+} from "@/lib/backend/projects-environments";
+import { ticketUpdatedAt } from "@orkestrator/protocol/ticket-sync";
 import { createWorkflowsApi } from "@/lib/backend/workflows";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { defineScopedStore } from "@/lib/node-scope/scoped-store";
@@ -202,6 +207,7 @@ function kanbanApi(scope: NodeScope) {
   return {
     ...backendApiForScope(scope, createKanbanApi, {
       getKanbanTasks: backend.getKanbanTasks,
+      getKanbanBoard: backend.getKanbanBoard,
       getKanbanTask: backend.getKanbanTask,
       addKanbanTask: backend.addKanbanTask,
       updateKanbanTask: backend.updateKanbanTask,
@@ -224,6 +230,38 @@ function kanbanApi(scope: NodeScope) {
  * The open project's Kanban board and notes, per node: tickets belong to the
  * node that holds the project (plan item 3011).
  */
+/**
+ * A board read's rows, keeping a whole ticket the store already holds in place
+ * of its body-free row while the ticket is unchanged (the same `updatedAt` and
+ * sync sequence): an open ticket keeps its body through a board read
+ * (network-bytes 2002).
+ */
+function keepHeldBodies(rows: KanbanTask[], held: readonly KanbanTask[]): KanbanTask[] {
+  if (!rows.some((row) => row.bodyOmitted)) return rows;
+  const whole = new Map(
+    held.filter((task) => !task.bodyOmitted).map((task) => [task.id, task] as const),
+  );
+  if (whole.size === 0) return rows;
+  return rows.map((row) => {
+    const task = row.bodyOmitted ? whole.get(row.id) : undefined;
+    return task &&
+      ticketUpdatedAt(task) === ticketUpdatedAt(row) &&
+      (task.sync?.seq ?? 0) === (row.sync?.seq ?? 0) &&
+      task.status === row.status &&
+      task.order === row.order
+      ? task
+      : row;
+  });
+}
+
+/**
+ * How many comments a card shows: a body-free row carries the count apart
+ * from its (empty) comments, plus any the store is still adding.
+ */
+export function kanbanCommentCount(task: KanbanTask): number {
+  return task.bodyOmitted ? (task.commentCount ?? 0) + task.comments.length : task.comments.length;
+}
+
 export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (set, get) => {
   /** Read per call, so a suite's module mock installed later is seen. */
   const api = () => kanbanApi(scope);
@@ -236,6 +274,12 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
     complete: boolean;
     read: object | null;
     writes: number;
+    /**
+     * The Kanban store revision `tasks` were read at, while nothing has
+     * changed them since: the next read names it and an unchanged store
+     * answers without rows (network-bytes 2002).
+     */
+    known?: ListRevisionKnowledge | null;
   };
   // Least recently opened first, with a slot for the current board even
   // before its first read. An evicted board's response cannot reinsert it.
@@ -299,6 +343,7 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
       if (next !== board.tasks) {
         board.tasks = next;
         board.writes += 1;
+        board.known = null;
       }
       publish(projectId);
     } else if (get().currentProjectId === null || get().currentProjectId === projectId) {
@@ -410,8 +455,12 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
       });
       const isLatest = () => boards.get(projectId) === board && board.read === read;
       try {
-        const tasks = await api().getKanbanTasks(projectId);
+        const known = board.complete ? board.known : null;
+        const answer = await api().getKanbanBoard(projectId, known ?? UNKNOWN_LIST_REVISION);
         if (!isLatest()) return;
+        // Unchanged: the rows held are the rows the store holds.
+        const tasks =
+          answer.status === "unchanged" ? board.tasks : keepHeldBodies(answer.rows, board.tasks);
         const active = get().currentProjectId === projectId;
         // A read started before a saved mutation may still contain the old
         // ticket. Keep the settled snapshot and request a new read if visible.
@@ -421,6 +470,10 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
         }
         board.tasks = tasks.filter((task) => task.projectId === projectId);
         board.complete = true;
+        board.known =
+          answer.status === "unchanged"
+            ? { generation: answer.generation, revision: answer.revision }
+            : answer.knowledge;
         if (active) {
           if (requestedStatusRevisions.size > 0) {
             const byId = new Map(tasks.map((task) => [task.id, task]));

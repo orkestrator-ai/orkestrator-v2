@@ -104,6 +104,10 @@ export const KanbanTaskSchema = openRecord({
   prMergeDoneUrl: optionalString,
   // `TicketSyncMeta` (`ticket-sync.ts`); absent on rows never synced.
   sync: Schema.optional(OpenObject),
+  // A board row read with `omitBodies` (`kanban-list-row.ts`): the body is
+  // left out and `comments` is empty, so the count travels on its own.
+  bodyOmitted: Schema.optional(Schema.Literal(true)),
+  commentCount: optionalNumber,
 }).annotate({ identifier: "KanbanTask" });
 
 export const KanbanTaskListSchema = mutableArray(KanbanTaskSchema);

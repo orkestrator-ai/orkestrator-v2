@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef, useEffect } from "react";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   Dialog,
   DialogContent,
@@ -642,12 +643,33 @@ export function KanbanTaskDialog({
     />
   );
 
+  // A board row carries no body (network-bytes 2002): an open ticket reads
+  // itself whole, once per version, and offers no edit until it has.
+  const bodyLoading = task?.bodyOmitted === true;
+  const bodyReadRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!open || !task?.bodyOmitted) return;
+    const version = `${task.projectId}/${task.id}/${task.updatedAt ?? task.createdAt}`;
+    if (bodyReadRef.current === version) return;
+    bodyReadRef.current = version;
+    void kanban.getState().refreshTask(task.projectId, task.id);
+  }, [
+    open,
+    kanban,
+    task?.bodyOmitted,
+    task?.projectId,
+    task?.id,
+    task?.updatedAt,
+    task?.createdAt,
+  ]);
+
   if (!task && !isCreateMode) return null;
 
   const content = task ?? null;
   const originalMarkdown = content ? ticketMarkdown(content.sections) : "";
 
   const handleStartEdit = () => {
+    if (bodyLoading) return;
     if (task && content) {
       setEditTitle(task.title);
       setEditKind(content.kind);
@@ -1149,18 +1171,32 @@ export function KanbanTaskDialog({
           ),
         },
       ]
-    : [
-        ...(sectionEntries.length === 0 || onlyTheDeliveryControl
-          ? [{ key: "description", title: "Description", body: emptyPrompt }]
-          : []),
-        ...sectionEntries.map((entry) => ({
-          key: entry.key,
-          title: entry.title,
-          meta: entry.aside,
-          testId: `ticket-tile-${entry.key}`,
-          body: entry.body,
-        })),
-      ];
+    : bodyLoading
+      ? [
+          {
+            key: "description",
+            title: "Description",
+            body: (
+              <div role="status" aria-label="Loading the ticket" className="space-y-2">
+                <Skeleton className="h-4 w-11/12" />
+                <Skeleton className="h-4 w-10/12" />
+                <Skeleton className="h-4 w-7/12" />
+              </div>
+            ),
+          },
+        ]
+      : [
+          ...(sectionEntries.length === 0 || onlyTheDeliveryControl
+            ? [{ key: "description", title: "Description", body: emptyPrompt }]
+            : []),
+          ...sectionEntries.map((entry) => ({
+            key: entry.key,
+            title: entry.title,
+            meta: entry.aside,
+            testId: `ticket-tile-${entry.key}`,
+            body: entry.body,
+          })),
+        ];
   const pullRequest = ticketLinkedPullRequest(task, ticketEnvironment);
   ticketSections.push(
     {
@@ -1339,7 +1375,7 @@ export function KanbanTaskDialog({
                   size="sm"
                   variant="outline"
                   className="h-7 gap-1.5 px-2.5"
-                  disabled={isEditing}
+                  disabled={isEditing || bodyLoading}
                   onClick={handleStartEdit}
                 >
                   <Pencil className="h-3.5 w-3.5" />

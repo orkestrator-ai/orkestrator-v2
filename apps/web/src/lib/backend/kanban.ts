@@ -18,6 +18,8 @@ import { asKanbanModel, kanban } from "@/lib/node-scope/domains/kanban";
 import { ticketSyncClient } from "@orkestrator/protocol/contract/domains/ticket-sync";
 import { domainApi } from "@/lib/node-scope/domains/domain-api";
 import { commandBackendClient, type BackendClient } from "./client";
+import { conditionalListRead } from "./conditional-list-read";
+import type { ConditionalListRead, ListRevisionKnowledge } from "./projects-environments";
 /** PR detection result containing URL, state, and merge conflict status */
 
 // --- File System Utilities ---
@@ -83,6 +85,15 @@ export interface KanbanTask {
    * another machine (`work`). Absent from backends that predate sync.
    */
   sync?: TicketSyncMeta;
+  /**
+   * A board row read without the ticket's body (`kanbanTaskListRow`,
+   * `@orkestrator/protocol/kanban-list-row`): `description` and
+   * `acceptanceCriteria` are empty, `sections` holds excerpts and `comments`
+   * is empty. Opening the ticket reads it whole (network-bytes 2002).
+   */
+  bodyOmitted?: true;
+  /** The ticket's comment count, on a row whose `comments` were left out. */
+  commentCount?: number;
 }
 
 export interface ProjectNotes {
@@ -233,6 +244,26 @@ export function createKanbanApi(client: BackendClient) {
 
   async function getKanbanTasks(projectId: string): Promise<KanbanTask[]> {
     return asKanbanModel<KanbanTask[]>(domain().get_kanban_tasks({ projectId }));
+  }
+
+  /**
+   * The board as the renderer shows it: rows without ticket bodies
+   * (`omitBodies`), and `unchanged` while the Kanban store is still at the
+   * revision `known` names (network-bytes 2002). A backend that predates
+   * either argument answers the whole list.
+   */
+  async function getKanbanBoard(
+    projectId: string,
+    known: ListRevisionKnowledge,
+  ): Promise<ConditionalListRead<KanbanTask>> {
+    const answer: unknown = await domain().get_kanban_tasks({
+      projectId,
+      omitBodies: true,
+      knownManifestGeneration: known.generation,
+      knownResourceRevision: known.revision,
+    });
+    const read = conditionalListRead<KanbanTask>(answer, "get_kanban_tasks");
+    return read;
   }
 
   /**
@@ -420,6 +451,7 @@ export function createKanbanApi(client: BackendClient) {
     retryFeaturePlanning,
     cancelFeaturePlanning,
     getKanbanTasks,
+    getKanbanBoard,
     getKanbanTask,
     addKanbanTask,
     updateKanbanTask,
@@ -454,6 +486,7 @@ export const {
   retryFeaturePlanning,
   cancelFeaturePlanning,
   getKanbanTasks,
+  getKanbanBoard,
   getKanbanTask,
   addKanbanTask,
   updateKanbanTask,

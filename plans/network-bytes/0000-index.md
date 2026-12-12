@@ -105,7 +105,7 @@ The gateway already records per-command request and response bytes in `/__orkest
 | ID | Ticket | Status | Depends on | Findings | Size | Batch |
 | --- | --- | --- | --- | --- | --- | --- |
 | 2001 | [Workflows: a transcript checkpoint does not make every client re-read the control record](2001-workflow-record-reads-follow-what-changed.md) | done | — | P-1 | M | renderer recurring reads |
-| 2002 | [Kanban: a conditional board read with body-free rows](2002-kanban-board-conditional-and-lighter.md) | not-started | — | P-2 | M | renderer recurring reads |
+| 2002 | [Kanban: a conditional board read with body-free rows](2002-kanban-board-conditional-and-lighter.md) | done | — | P-2 | M | renderer recurring reads |
 | 2003 | [Federation: node summaries answer unchanged, send icons by hash and re-read one project](2003-conditional-node-summaries.md) | not-started | [1002](1002-node-summary-rows-without-opening-prompts.md) | F-2 (conditional reads, icons, per-project) | M | federation summaries and polls |
 | 2004 | [Transcripts: acknowledge unread results without a forced snapshot](2004-unread-acknowledged-without-forced-snapshot.md) | not-started | — | T-2 | M | transcript and session reads |
 | 2005 | [Transcripts: a history reconciliation re-reads the rows that changed](2005-history-reconciliation-names-rows.md) | not-started | — | T-3 | M | transcript and session reads |

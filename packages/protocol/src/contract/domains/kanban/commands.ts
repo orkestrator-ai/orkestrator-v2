@@ -64,7 +64,17 @@ export const getKanbanTasksCommand = defineCommand({
   since: 1,
   access: "workspace",
   read: true,
-  args: Schema.Struct({ projectId: Schema.String, ...conditionalReadFields }),
+  args: Schema.Struct({
+    projectId: Schema.String,
+    ...conditionalReadFields,
+    /**
+     * Rows without the ticket's body (`kanbanTaskListRow`,
+     * `@orkestrator/protocol/kanban-list-row`), marked `bodyOmitted`; the body
+     * is read per ticket with `get_kanban_task`. An older backend ignores it
+     * (network-bytes 2002).
+     */
+    omitBodies: Schema.optionalKey(Schema.Boolean),
+  }),
   result: snapshotRead(KanbanTaskListSchema),
   critical: [],
 });

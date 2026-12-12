@@ -1,4 +1,5 @@
 import { ticketHeldByBuild } from "../build-pipeline/index.js";
+import { kanbanTaskListRow } from "@orkestrator/protocol/kanban-list-row";
 import type { CommandRegistrar, RegistryDependencies } from "./registry-types.js";
 import type { PrState } from "../models.js";
 import {
@@ -96,9 +97,11 @@ export function registerKanbanCommands(
 ): void {
   const { conditionalManifestSnapshot } = dependencies;
   register(getKanbanTasksCommand, (args, { storage }) =>
-    conditionalManifestSnapshot(args, storage, "kanban", () =>
-      storage.kanban.getKanbanTasks(asString(args.projectId, "projectId")),
-    ),
+    conditionalManifestSnapshot(args, storage, "kanban", async () => {
+      const tasks = await storage.kanban.getKanbanTasks(asString(args.projectId, "projectId"));
+      // The renderer's board reads rows without bodies (network-bytes 2002).
+      return args.omitBodies === true ? tasks.map((task) => kanbanTaskListRow(task)) : tasks;
+    }),
   );
   // One ticket, read when a `kanban` change names it (PL-3); null once gone.
   register(getKanbanTaskCommand, (args, { storage }) =>

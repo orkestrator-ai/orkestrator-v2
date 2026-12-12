@@ -1272,7 +1272,11 @@ runtime behind one (`egress-gateway.test.ts`), so that topology exists only on
 runtimes from an older image, whose support is retired. A stop withdraws the
 user's own steers still waiting in the session's inbox (behind a card), so the
 next prompt runs alone; mail and queued steers stay and are delivered first
-(to-do 8100 (retired), `opencode2-steer-cards.live.test.ts`). A run whose
+(to-do 8100 (retired), `opencode2-steer-cards.live.test.ts`). Since 2.5.0
+declining a permission ends the run as a user stop (anomalyco/opencode#68079)
+rather than failing the call and carrying on, so a decline applies the same
+rule to steers held behind that card (`opencode2/interactions.ts`; live on
+2.5.1, 2026-12-11). A run whose
 server is stopped under it (a backend restart reaps the server, a crash)
 is never resumed by plain `opencode serve`; the provider reports it as a
 restart interruption (`opencode2/restart-cut.ts`,

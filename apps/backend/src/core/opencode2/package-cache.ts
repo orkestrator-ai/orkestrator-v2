@@ -26,7 +26,10 @@
  * whose `npm.ts` is identical and whose `sdk-factory.ts` keeps the `@ai-v6`
  * mapping, read 2026-11-18; unchanged in 2.4.4, whose `sdk-factory.ts` keeps
  * the mapping and whose `npm.ts` adds only plugin self-updates and a
- * `<generation>.rejected` marker that skips a generation, read 2026-12-03).
+ * `<generation>.rejected` marker that skips a generation, read 2026-12-03;
+ * unchanged in 2.5.1, whose `sdk-factory.ts` is identical and whose `npm.ts`
+ * adds only `installs()`, which names what a package spec installs, read
+ * 2026-12-11).
  * 2.2.6 imports the newest numeric generation whose
  * `node_modules/<name>` exists without installing again; root's is always
  * `1`, which carries no such marker. That rule is the binary's, not the configuration's, so it is pinned to
@@ -59,7 +62,7 @@ export const OPENCODE_PACKAGE_CACHE_TIMEOUT_MS =
  * reproduces. A bump of the pinned `opencode2` fails a test until the layout
  * is checked against the new binary and this is moved.
  */
-export const OPENCODE2_PACKAGE_LAYOUT_VERSION = "2.4.4";
+export const OPENCODE2_PACKAGE_LAYOUT_VERSION = "2.5.1";
 
 /** The image's Bun, run as root from `/` with no configuration or `.env` of the working directory. */
 const ROOT_BUN = "/usr/local/bin/bun --config=/dev/null --no-env-file";

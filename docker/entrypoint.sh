@@ -151,7 +151,9 @@ report_agent_copy_skips() {
 # before that change cannot refresh either. Codex's `last_refresh` is set to now
 # so it uses the access token until it expires rather than trying a refresh it
 # cannot make. OpenCode and Pi keep API keys and the OAuth logins whose refresh
-# token is reused rather than rotated (NON_ROTATING_OAUTH_PROVIDERS there).
+# token is reused rather than rotated (NON_ROTATING_OAUTH_PROVIDERS there); a
+# blanked login also loses the fields that serve only to refresh
+# (REFRESH_ONLY_OAUTH_FIELDS there), such as Google AI Ultra's DPoP private key.
 # Their files also hold logins made inside the container, which are its own to
 # refresh, so only the providers the mounted host file (source root and
 # relative path, the 4th and 5th arguments) holds as rotating OAuth are
@@ -198,10 +200,18 @@ restrict_imported_login() {
             Object.entries(entries && typeof entries === "object" && !Array.isArray(entries) ? entries : {})
               .filter(([provider, entry]) => entry && typeof entry === "object" && entry.type === "oauth" && !reusable.includes(provider))
               .map(([provider]) => provider);
+          const refreshOnly = ["dpopKey", "dpopNonce"];
+          const restrict = (entry) => {
+            entry.refresh = "";
+            for (const field of refreshOnly) delete entry[field];
+            if (entry.metadata && typeof entry.metadata === "object" && !Array.isArray(entry.metadata)) {
+              for (const field of refreshOnly) delete entry.metadata[field];
+            }
+          };
           let host = [];
           try { host = rotating(JSON.parse(fs.readFileSync(source, "utf8"))); } catch {}
           for (const provider of rotating(login)) {
-            if (host.includes(provider)) login[provider].refresh = "";
+            if (host.includes(provider)) restrict(login[provider]);
           }
         } else if (login.tokens && typeof login.tokens === "object") {
           if ("refresh_token" in login.tokens) login.tokens.refresh_token = "";

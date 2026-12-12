@@ -21,6 +21,13 @@
  * - **Confirmed from the source.** A reply is reported `applied` only once the
  *   request has left the server's pending list; a reply whose answer was
  *   lost is reconciled the same way rather than assumed.
+ * - **A declined permission is a stop.** Since 2.5.0 (anomalyco/opencode#68079)
+ *   OpenCode ends the run as a user stop when a permission is declined, instead
+ *   of failing the call and carrying on. A steer held behind the card is then
+ *   never delivered in that run, so an applied decline runs the provider's
+ *   stop rule for steers ({@link OpenCode2InteractionAdapter.onPermissionDeclined}):
+ *   the user's own steers are withdrawn, mail and queued steers stay for the
+ *   next run.
  */
 import {
   AGENT_INTERACTION_CONTRACT_VERSION,
@@ -128,6 +135,13 @@ export class OpenCode2InteractionAdapter implements AgentInteractionProviderCapa
   private readonly identities = new Map<string, Identity>();
   private readonly ruleDetails = new Map<string, PermissionRuleRequestDetail>();
   private readonly resolving = new Set<string>();
+  private permissionDecline?: {
+    runExclusive: (
+      sessionId: string,
+      resolve: () => Promise<AgentInteractionApplyOutcome>,
+    ) => Promise<AgentInteractionApplyOutcome>;
+    cleanup: (sessionId: string) => Promise<void>;
+  };
 
   constructor(
     private readonly client: OpenCode2Client,
@@ -137,6 +151,14 @@ export class OpenCode2InteractionAdapter implements AgentInteractionProviderCapa
 
   register(sessionId: string, registration?: ProviderSessionRegistration): void {
     this.tracker.register(sessionId, registration);
+  }
+
+  /**
+   * OpenCode 2.5 stops the run on a decline. Serialize the reply and cleanup
+   * with input admission, and clean up as soon as the server acknowledges it.
+   */
+  configurePermissionDecline(handlers: NonNullable<typeof this.permissionDecline>): void {
+    this.permissionDecline = handlers;
   }
 
   permissionRuleDetail(sessionId: string, id: string): PermissionRuleRequestDetail | null {
@@ -182,7 +204,23 @@ export class OpenCode2InteractionAdapter implements AgentInteractionProviderCapa
     return this.publish(sessionId, requests);
   }
 
-  async resolveInteraction(
+  resolveInteraction(
+    sessionId: string,
+    id: string,
+    resolution: AgentInteractionResolution,
+  ): Promise<AgentInteractionApplyOutcome> {
+    const resolve = () => this.applyInteraction(sessionId, id, resolution);
+    if (
+      this.permissionDecline &&
+      resolution.action !== "answer" &&
+      resolution.action !== "approve-for-session"
+    ) {
+      return this.permissionDecline.runExclusive(sessionId, resolve);
+    }
+    return resolve();
+  }
+
+  private async applyInteraction(
     sessionId: string,
     id: string,
     resolution: AgentInteractionResolution,
@@ -202,8 +240,10 @@ export class OpenCode2InteractionAdapter implements AgentInteractionProviderCapa
     if (!reply) return outcome("rejected", sessionId, id, snapshot.revision);
     this.resolving.add(id);
     try {
+      let acknowledged = false;
       try {
         await reply();
+        acknowledged = true;
       } catch (error) {
         // Someone else answered it first, or it settled with its turn.
         if (error instanceof OpenCode2RequestError && error.status === 404) {
@@ -219,10 +259,14 @@ export class OpenCode2InteractionAdapter implements AgentInteractionProviderCapa
           return outcome("rejected", sessionId, id, still?.revision ?? snapshot.revision);
         }
       }
+      const decline = identity.kind === "permission" && resolution.action !== "answer";
+      if (decline && acknowledged) await this.permissionDecline?.cleanup(sessionId);
       const reconciled = await this.listPendingInteractions(sessionId).catch(() => null);
       if (!reconciled) return outcome("provider-unavailable", sessionId, id, snapshot.revision);
+      const applied = !reconciled.requests.some((item) => item.id === id);
+      if (applied && decline && !acknowledged) await this.permissionDecline?.cleanup(sessionId);
       return outcome(
-        reconciled.requests.some((item) => item.id === id) ? "provider-unavailable" : "applied",
+        applied ? "applied" : "provider-unavailable",
         sessionId,
         id,
         reconciled.revision,

@@ -4,6 +4,7 @@ import {
   restrictClaudeCredentialsSnapshot,
   nonRotatingOAuthProviders,
   PROVIDER_AUTH_MIN_VALIDITY_MS,
+  refreshOnlyOAuthFields,
   restrictCodexAuthSnapshot,
   restrictGrokAuthSnapshot,
   restrictOpenCodeAuthSnapshot,
@@ -272,6 +273,34 @@ describe("restrictPiAuthSnapshot", () => {
     expect(snapshot).not.toHaveProperty("dropped");
   });
 
+  test("hands Google AI Ultra over access-only, without its DPoP private key", () => {
+    // Pi 1.9's google-ai-ultra login: the refresh token is bound to the key pair
+    // stored beside it (`dpopKey`, private `d` included).
+    const dpopKey = { kty: "EC", crv: "P-256", x: "x", y: "y", d: "SENTINEL-PRIVATE" };
+    const restricted = restrictProviderAuthEntries(
+      "pi",
+      JSON.stringify({
+        "google-ai-ultra": oauth(NOW + HOUR, {
+          refresh: "SENTINEL-REFRESH",
+          dpopKey,
+          dpopNonce: "SENTINEL-NONCE",
+        }),
+      }),
+      NOW,
+    );
+    if ("withheld" in restricted) throw new Error(restricted.withheld);
+    expect(restricted.accessOnly).toEqual(["google-ai-ultra"]);
+    expect(restricted.entries).toEqual({
+      "google-ai-ultra": {
+        type: "oauth",
+        access: "access-token",
+        refresh: "",
+        expires: NOW + HOUR,
+      },
+    });
+    expect(JSON.stringify(restricted)).not.toContain("SENTINEL");
+  });
+
   test("keeps API keys and non-rotating OAuth logins whole, even past expiry", () => {
     const entries = {
       openrouter: { type: "api_key", key: "sk-or" },
@@ -382,6 +411,36 @@ describe("restrictOpenCodeAuthSnapshot", () => {
     });
     expect(snapshot).toMatchObject({ dropped: 1 });
   });
+  test("hands the Google AI Ultra plan over access-only, without its DPoP private key", () => {
+    // OpenCode 2.5's google-ai-plan keeps the key and nonce under `metadata`.
+    const snapshot = restrictOpenCodeAuthSnapshot(
+      JSON.stringify({
+        "google-ai-plan": {
+          type: "oauth",
+          access: "g",
+          refresh: "SENTINEL-REFRESH",
+          expires: NOW + 3_600_000,
+          metadata: {
+            email: "user@example.com",
+            sub: "1",
+            dpopKey: { kty: "EC", crv: "P-256", x: "x", y: "y", d: "SENTINEL-PRIVATE" },
+            dpopNonce: "SENTINEL-NONCE",
+          },
+        },
+      }),
+      NOW,
+    );
+    expect(text(snapshot)).toEqual({
+      "google-ai-plan": {
+        type: "oauth",
+        access: "g",
+        refresh: "",
+        expires: NOW + 3_600_000,
+        metadata: { email: "user@example.com", sub: "1" },
+      },
+    });
+    expect(JSON.stringify(snapshot)).not.toContain("SENTINEL");
+  });
 });
 
 describe("restrictProviderAuthEntries", () => {
@@ -430,5 +489,9 @@ describe("restrictProviderAuthEntries", () => {
   test("names the non-rotating providers the entrypoint must match", () => {
     expect(nonRotatingOAuthProviders("opencode")).toEqual(["github-copilot"]);
     expect(nonRotatingOAuthProviders("pi")).toEqual(["github-copilot", "meta"]);
+  });
+
+  test("names the refresh-only fields the entrypoint must drop", () => {
+    expect(refreshOnlyOAuthFields()).toEqual(["dpopKey", "dpopNonce"]);
   });
 });

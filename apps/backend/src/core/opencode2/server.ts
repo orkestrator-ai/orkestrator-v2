@@ -51,7 +51,7 @@ const log = createLogger("native-agent.opencode2");
 
 export const OPENCODE2_CREDENTIAL_PLUGIN_ID = "orkestrator-credential";
 /**
- * Every 2.4.4 feature flag, on or off by name (`packages/schema/src/config/flag.ts`).
+ * Every 2.5.1 feature flag, on or off by name (`packages/schema/src/config/flag.ts`).
  * An unknown name is ignored, so a flag a release removed must be dropped
  * here rather than left behind. A flag named here beats the same key under
  * `experimental` in any configuration file, the user's included.
@@ -65,13 +65,21 @@ export const OPENCODE2_CREDENTIAL_PLUGIN_ID = "orkestrator-credential";
  *   `user-config.ts`): they wake sessions with prompts Orkestrator never
  *   sent. Video generation is offered whenever a connected provider has a
  *   video model; a read-only turn denies it (`permissions.ts`).
- * - 2.4.1 to 2.4.4 added `model_speeds` (kept off until it graduates),
- *   `codemode_agents`, `machines`, `home_memory` (a shared memory workspace
- *   tidied by a daily session that wakes on its own), `project_overlay` (a
- *   per-project directory under the user's `~/.config/opencode`),
- *   `mcp_resilience`, `mcp_skills`, `compaction_jobs`, `sqlite_fts`,
- *   `browser_stream_tunnel`, and the local-build-only `opencode_api` and
- *   `google_ai_plan`: all off.
+ * - 2.4.1 to 2.4.4 added `model_speeds` (kept off until it graduates; opt-in
+ *   only since 2.5), `codemode_agents`, `machines`, `home_memory` (a shared
+ *   memory workspace tidied by a daily session that wakes on its own),
+ *   `project_overlay` (a per-project directory under the user's
+ *   `~/.config/opencode`), `mcp_skills`, `compaction_jobs`, `sqlite_fts`,
+ *   `browser_stream_tunnel` and the local-build-only `opencode_api`: all off.
+ * - 2.4.5 to 2.5.1 removed `mcp_resilience` (dropped MCP servers now always
+ *   reconnect on the next call) and `google_ai_plan` (Google AI Ultra sign-in
+ *   is now on in releases; a container gets that login access-only, with no
+ *   refresh token and no DPoP key, `login-snapshots.ts`), so both left this
+ *   list. They added `model_promotions`, `codemode_repl` (needs
+ *   `full_codemode`), `litellm` (LiteLLM in `/connect`), `identities`
+ *   (company sign-ins and token commands as bearer tokens), `rich_media`
+ *   (TUI video), `mcp_apps` (MCP App frames in OpenCode's desktop app) and
+ *   the opt-in-only `env_secrets`: all off.
  * - 2.3.1 removed `shell_timeout_background`: a foreground shell still
  *   running when its timeout expires now always moves to the background and
  *   reports to its session when it ends, waking it. The provider treats it as
@@ -123,12 +131,17 @@ export const OPENCODE2_FLAGS = [
   "-home_memory",
   "-project_overlay",
   "-opencode_api",
-  "-mcp_resilience",
   "-mcp_skills",
   "-compaction_jobs",
   "-sqlite_fts",
-  "-google_ai_plan",
   "-browser_stream_tunnel",
+  "-model_promotions",
+  "-codemode_repl",
+  "-litellm",
+  "-identities",
+  "-rich_media",
+  "-mcp_apps",
+  "-env_secrets",
 ].join(",");
 /**
  * Set on every 2.x process Orkestrator starts (servers and terminal TUIs).

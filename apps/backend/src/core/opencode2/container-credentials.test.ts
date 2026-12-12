@@ -9,6 +9,8 @@ import {
   buildSyncOpenCode2ContainerCredentials,
   openCode2ContainerCredentialPayload,
 } from "./container-credentials.js";
+import { legacyLoginFromOpenCode2 } from "./credentials.js";
+import { restrictProviderAuthEntries } from "@orkestrator/protocol/login-snapshots";
 
 // These cases start real Bun processes and open SQLite files under aggregate load.
 setDefaultTimeout(30_000);
@@ -69,6 +71,49 @@ test("a renewed access-only login replaces the database credential, also after s
     ).code,
   ).toBe(0);
   expect(server.credentials).toEqual([]);
+});
+
+test("a Google AI plan login reaches a container access-only, with no DPoP key", () => {
+  // OpenCode 2.5's google-ai-plan credential, as the host database holds it: the
+  // refresh token is bound to the DPoP key pair under `metadata`.
+  const now = Date.parse("2026-12-11T12:00:00Z");
+  const hostCredential = {
+    type: "oauth",
+    methodID: "google",
+    access: "plan-access",
+    refresh: "SENTINEL-REFRESH",
+    expires: now + 3_600_000,
+    metadata: {
+      email: "user@example.com",
+      sub: "1",
+      dpopKey: { kty: "EC", crv: "P-256", x: "x", y: "y", d: "SENTINEL-PRIVATE" },
+      dpopNonce: "SENTINEL-NONCE",
+    },
+  };
+  // The auth.json hand-off keeps no metadata of an OAuth login but its account fields.
+  const handOff = legacyLoginFromOpenCode2(hostCredential);
+  expect(JSON.stringify(handOff)).not.toContain("SENTINEL-PRIVATE");
+  // Even a file that did hold the key loses it with the refresh token on the way in.
+  const restricted = restrictProviderAuthEntries(
+    "opencode",
+    JSON.stringify({ "google-ai-plan": { ...handOff, metadata: hostCredential.metadata } }),
+    now,
+  );
+  if ("withheld" in restricted) throw new Error(restricted.withheld);
+  expect(restricted.accessOnly).toEqual(["google-ai-plan"]);
+  const payload = openCode2ContainerCredentialPayload(
+    JSON.stringify({ logins: restricted.entries, accessOnly: restricted.accessOnly }),
+  );
+  expect(JSON.parse(payload)).toEqual({
+    "google-ai-plan": {
+      type: "oauth",
+      methodID: "oauth",
+      access: "plan-access",
+      refresh: "",
+      expires: now + 3_600_000,
+    },
+  });
+  expect(payload).not.toContain("SENTINEL");
 });
 
 test("revocation scrubs both persistent credential databases and retains conversations after reopen", async () => {

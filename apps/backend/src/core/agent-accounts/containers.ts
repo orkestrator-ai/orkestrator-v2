@@ -22,7 +22,10 @@ import {
   DEFAULT_AGENT_ACCOUNT_ID,
   type AgentAccountPlatform,
 } from "@orkestrator/protocol/agent-accounts";
-import { restrictProviderAuthEntries } from "@orkestrator/protocol/login-snapshots";
+import {
+  refreshOnlyOAuthFields,
+  restrictProviderAuthEntries,
+} from "@orkestrator/protocol/login-snapshots";
 
 import { type CommandContext, dockerExec } from "../commands/index.js";
 import { quoteShell } from "../commands/agent-support.js";
@@ -708,7 +711,8 @@ function providerAuthMergePayload(format: "opencode" | "pi", text: string): stri
  * replace the container's for the same provider. Every provider in
  * `accessOnly` (a host OAuth login with a rotating refresh token) also loses
  * any refresh token the container's copy still holds, such as a full copy
- * imported before access-only staging. Other providers, signed in inside the
+ * imported before access-only staging, and the fields that serve only to
+ * refresh (`refreshOnlyOAuthFields`, Google AI Ultra's DPoP key). Other providers, signed in inside the
  * container, are kept. Pi's lock directory (`auth.json.lock`, from
  * proper-lockfile) is held for the write so a Pi in the container cannot
  * interleave. A lock still held after a second leaves the file alone until
@@ -743,10 +747,17 @@ try {
     }
   } catch {}
   const next = { ...current, ...payload.logins };
+  const refreshOnly = ${JSON.stringify(refreshOnlyOAuthFields())};
   for (const provider of payload.accessOnly) {
     const entry = next[provider];
     if (entry && typeof entry === "object" && entry.type === "oauth") {
-      next[provider] = { ...entry, refresh: "" };
+      const restricted = { ...entry, refresh: "" };
+      for (const field of refreshOnly) delete restricted[field];
+      if (restricted.metadata && typeof restricted.metadata === "object" && !Array.isArray(restricted.metadata)) {
+        restricted.metadata = { ...restricted.metadata };
+        for (const field of refreshOnly) delete restricted.metadata[field];
+      }
+      next[provider] = restricted;
     }
   }
   const temporary = path.join(path.dirname(file), ".auth.json." + process.pid + ".tmp");

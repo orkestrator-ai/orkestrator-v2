@@ -11,7 +11,10 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { nonRotatingOAuthProviders } from "@orkestrator/protocol/login-snapshots";
+import {
+  nonRotatingOAuthProviders,
+  refreshOnlyOAuthFields,
+} from "@orkestrator/protocol/login-snapshots";
 import { titleWithSkip } from "./gnu-shell-tools";
 
 const repoRoot = join(import.meta.dir, "..", "..");
@@ -1290,7 +1293,7 @@ copy_agent_directory "$AGENT_TEST_SOURCE" "$AGENT_TEST_DESTINATION" skills Codex
     });
   });
 
-  test("imported OpenCode and Pi OAuth logins lose rotating refresh tokens, keeping keys", () => {
+  test("imported OpenCode and Pi OAuth logins lose rotating refresh tokens and DPoP keys, keeping keys", () => {
     const entrypoint = read("docker/entrypoint.sh");
     expect(entrypoint).toMatch(
       /chmod 600 "\$HOME\/\.local\/share\/opencode\/auth\.json"[^\n]*\n\s*restrict_imported_login "\$HOME\/\.local\/share\/opencode\/auth\.json" opencode OpenCode \/opencode-data auth\.json\n/,
@@ -1302,6 +1305,10 @@ copy_agent_directory "$AGENT_TEST_SOURCE" "$AGENT_TEST_DESTINATION" skills Codex
     expect(entrypoint).toContain(
       `{ opencode: ${JSON.stringify(nonRotatingOAuthProviders("opencode")).replaceAll(",", ", ")}, pi: ${JSON.stringify(nonRotatingOAuthProviders("pi")).replaceAll(",", ", ")} }[kind]`,
     );
+    // ...and drops the same refresh-only fields (Google AI Ultra's DPoP key).
+    expect(entrypoint).toContain(
+      `const refreshOnly = ${JSON.stringify(refreshOnlyOAuthFields()).replaceAll(",", ", ")};`,
+    );
     withTempDir((dir) => {
       const bin = join(dir, "bin");
       mkdirSync(bin);
@@ -1311,15 +1318,31 @@ copy_agent_directory "$AGENT_TEST_SOURCE" "$AGENT_TEST_DESTINATION" skills Codex
       }
       const opencode = join(dir, "opencode.json");
       const pi = join(dir, "pi.json");
+      const dpopKey = { kty: "EC", crv: "P-256", x: "x", y: "y", d: "SENTINEL-PRIVATE" };
       const opencodeLogins = {
         "opencode-go": { type: "api", key: "go" },
         openai: { type: "oauth", access: "a", refresh: "SENTINEL-OC", expires: 1 },
         "github-copilot": { type: "oauth", access: "gho", refresh: "gho", expires: 0 },
+        "google-ai-plan": {
+          type: "oauth",
+          access: "g",
+          refresh: "SENTINEL-GOOGLE",
+          expires: 3,
+          metadata: { sub: "1", dpopKey, dpopNonce: "SENTINEL-NONCE" },
+        },
       };
       const piLogins = {
         anthropic: { type: "oauth", access: "a", refresh: "SENTINEL-PI", expires: 1 },
         meta: { type: "oauth", access: "key", refresh: "identity", expires: 2 },
         openrouter: { type: "api_key", key: "or" },
+        "google-ai-ultra": {
+          type: "oauth",
+          access: "g",
+          refresh: "SENTINEL-GOOGLE",
+          expires: 3,
+          dpopKey,
+          dpopNonce: "SENTINEL-NONCE",
+        },
       };
       // A host home mounted directly: the source and the copy are the same file.
       mkdirSync(join(dir, "opencode-data"));
@@ -1341,12 +1364,21 @@ restrict_imported_login ${shellQuote(pi)} pi Pi ${shellQuote(join(dir, "pi-confi
         "opencode-go": { type: "api", key: "go" },
         openai: { type: "oauth", access: "a", refresh: "", expires: 1 },
         "github-copilot": { type: "oauth", access: "gho", refresh: "gho", expires: 0 },
+        "google-ai-plan": {
+          type: "oauth",
+          access: "g",
+          refresh: "",
+          expires: 3,
+          metadata: { sub: "1" },
+        },
       });
       expect(JSON.parse(readFileSync(pi, "utf8"))).toEqual({
         anthropic: { type: "oauth", access: "a", refresh: "", expires: 1 },
         meta: { type: "oauth", access: "key", refresh: "identity", expires: 2 },
         openrouter: { type: "api_key", key: "or" },
+        "google-ai-ultra": { type: "oauth", access: "g", refresh: "", expires: 3 },
       });
+      expect(readFileSync(opencode, "utf8") + readFileSync(pi, "utf8")).not.toContain("SENTINEL");
       expect((statSync(pi).mode & 0o777).toString(8)).toBe("600");
       expect(result.stdout + result.stderr).not.toContain("SENTINEL");
     });

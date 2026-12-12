@@ -3,13 +3,13 @@ id: 1008
 title: "Environment naming uses the lean one-shot run"
 phase: 1
 plan: "X-5"
-status: not-started
+status: done
 depends_on: []
 blocked_by: ""
 owner: ""
-branch: ""
-pr: ""
-updated: 2026-12-11
+branch: "network-bytes-fixes-fef058474588-r1"
+pr: "pull request from branch network-bytes-fixes-fef058474588-r1 (opened by the build pipeline)"
+updated: 2026-12-12
 ---
 
 # 1008 · Environment naming uses the lean one-shot run
@@ -34,13 +34,13 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] Build the naming run from the title runner's one-shot arguments.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] Build the naming run from the title runner's one-shot arguments.
 
 ## Tests
 
-- [ ] The naming command line carries the lean flags.
-- [ ] A naming run against the fake model still returns a usable name.
+- [x] The naming command line carries the lean flags.
+- [x] A naming run against the fake model still returns a usable name.
 
 ## Invariants to keep
 
@@ -53,7 +53,7 @@ No material decisions: the change has one sensible form.
 
 ## Done when
 
-- [ ] The naming run and the title run share one argument builder.
+- [x] The naming run and the title run share one argument builder.
 
 ## Validation
 
@@ -65,4 +65,10 @@ No material decisions: the change has one sensible form.
 
 ## Notes
 
-None yet.
+- **2026-12-12, drift.** `generateEnvironmentNameWithCodexExec` is at `apps/backend/src/core/commands/agent-support.ts:627-662` and still ran `codex --model … --sandbox read-only --cd <tmp> exec --skip-git-repo-check --ephemeral --ignore-user-config --ignore-rules --output-last-message <file> <prompt>`: no one-model catalog, no feature disables, no config overrides, and the prompt on the command line. The title runner's builder is now `buildCodexOneShotCommandArgs` in `session-title-runners.ts` (also used by voice chat replies). Callers: `renameEnvironmentFromPrompt` (same file) and `features/build.ts`. The finding holds.
+- **What changed.** Naming writes a one-model catalog (`buildCodexOneShotModelCatalog`, "Environment name generator", tool-free base instructions) and a `{ slug }` output schema into its own temporary directory, runs `buildCodexOneShotCommandArgs` there with the slug prompt on stdin, reads the output file (capped at 64 KiB) and removes the directory. Parsing and sanitising are unchanged (`parseSlugFromResponse`, `sanitizeGeneratedEnvironmentName`). An optional `run` and `temporaryRoot` exist for tests.
+- **Side effect.** The prompt no longer appears in the process list, since it travels on stdin.
+- **Invariants.** The run stays tool-free and bounded (90 s timeout, output cap); a failure still throws to the callers, which keep the placeholder name as before.
+- **Tests.** New `commands/agent-support-environment-name.test.ts`, driving a fake `codex` in the managed toolchain directory: the command line equals `buildCodexOneShotCommandArgs(...)` (every feature disabled, user config ignored, skills off, prompt on stdin only, temporary directory removed); a fake model answer `{"slug": "Fix Login Bug!"}` yields `fix-login-bug`; a failing run throws and leaves nothing behind. `features/build.test.ts` and `commands/agent-support.test.ts` still pass.
+- **Not measured.** The request size against a real Codex login (a paid call). The 15–40 KB against about 2 KB figure stays the report's estimate.
+- **Doc.** `docs/architecture/agent-engines.md` (Session titles).

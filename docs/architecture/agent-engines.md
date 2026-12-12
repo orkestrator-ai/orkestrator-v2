@@ -335,6 +335,12 @@ none of its own and the read reaches the start of the conversation:
   the login, so it cannot be replaced with an empty one.
 - Pipeline and review sessions, and any session no generator could title,
   keep the first-message fallback.
+- Naming a new environment from its prompt
+  (`generateEnvironmentNameWithCodexExec` in `commands/agent-support.ts`) runs
+  the same one-shot Codex command (`buildCodexOneShotCommandArgs`), with its
+  own tool-free catalog entry and a `{ slug }` output schema, so it sends a
+  title-sized request rather than a full agent run's (network-bytes 1008). A
+  failed naming run leaves the placeholder name; it never blocks creation.
 
 The chosen title is stored on the session record (`backendTitle`, scoped to the
 provider session) and pushed through `setSessionTitle`: Codex

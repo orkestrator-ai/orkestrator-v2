@@ -92,7 +92,7 @@ The gateway already records per-command request and response bytes in `/__orkest
 | 1005 | [GitHub: the pull request batch asks for check contexts only when a rollup is due](1005-pr-batch-contexts-only-when-due.md) | done | — | X-1 | S | small backend fixes |
 | 1006 | [Git: background fetches skip tags](1006-background-fetch-without-tags.md) | done | — | X-2 | S | small backend fixes |
 | 1007 | [Agent tools: publish lean schemas in the tool lists](1007-lean-tool-schemas.md) | done | — | M-2 (schema bounds) | S | small backend fixes |
-| 1008 | [Environment naming uses the lean one-shot run](1008-lean-environment-naming-run.md) | not-started | — | X-5 | S | small backend fixes |
+| 1008 | [Environment naming uses the lean one-shot run](1008-lean-environment-naming-run.md) | done | — | X-5 | S | small backend fixes |
 | 1009 | [Outbound: conditional update, range and dependency reads](1009-conditional-small-outbound-reads.md) | not-started | — | X-6 | S | small backend fixes |
 | 1010 | [Annotations: the window that uploads a capture does not download it again](1010-seed-annotation-asset-cache.md) | not-started | — | V-5 | S | small client and package fixes |
 | 1011 | [Release: ship only the Electron locales the app uses](1011-electron-languages.md) | not-started | — | R-6 | S | small client and package fixes |

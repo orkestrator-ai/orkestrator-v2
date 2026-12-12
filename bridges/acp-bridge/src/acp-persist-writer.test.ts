@@ -9,6 +9,7 @@ import type { SessionState } from "./acp-context.js";
 
 const directory = await fs.mkdtemp(join(tmpdir(), "acp-writer-"));
 process.env.ACP_STATE_DIR = directory;
+process.env.ACP_MAX_STATE_FILE_BYTES = String(5 * 1024 * 1024);
 const reservation = createServer();
 await new Promise<void>((resolve) => reservation.listen(0, "127.0.0.1", resolve));
 const address = reservation.address();
@@ -230,4 +231,148 @@ test("a burst of usage updates shares one streaming write, not one whole-state w
     await writer.flushStreamingPersist();
   }
   expect((await read()).sessions[0].usage.turn.contextUsedTokens).toBe(50);
+});
+
+test("one save visits each of 512 messages once and reuses only this save's bytes", async () => {
+  sessions.clear();
+  const visits = Array<number>(512).fill(0);
+  const content = "x".repeat(8192);
+  for (let i = 0; i < 8; i++) {
+    const state = runningState(String(i));
+    state.title = '🧪 "messages":[]\n';
+    const template = state.messages[0]!;
+    state.messages = Array.from({ length: 64 }, (_, j) => ({
+      ...template,
+      id: String(i * 64 + j),
+      get content() {
+        visits[i * 64 + j]!++;
+        return content;
+      },
+    }));
+  }
+  const snapshot = writer.persistedSnapshot();
+  const expected = `${JSON.stringify(snapshot)}\n`;
+  expect(visits.every((count) => count === 2)).toBe(true);
+  visits.fill(0);
+  const { payload, peakScratchBytes } = writer.encodePersistedSnapshot(snapshot);
+  expect(visits.every((count) => count === 1)).toBe(true);
+  expect(payload).toBe(expected);
+  expect(peakScratchBytes).toBe(Buffer.byteLength(expected));
+  expect(peakScratchBytes).toBeLessThan(context.MAX_STATE_FILE_BYTES);
+  visits.fill(0);
+  await writer.persistState();
+  expect(visits.every((count) => count === 1)).toBe(true);
+  expect(await fs.readFile(join(directory, "state.json"), "utf8")).toBe(expected);
+  sessions.get("0")!.messages[0]!.id = "updated";
+  await writer.persistState();
+  expect((await read()).sessions[0].messages[0].id).toBe("updated");
+});
+
+test("exact reserve boundary fits, one extra byte falls back to fair windows and restores", async () => {
+  sessions.clear();
+  const small = runningState("small");
+  small.status = "idle";
+  small.structured.set("result", { nested: { messages: [] } });
+  small.promptJournal.set("pending", { requestId: "pending", state: "accepted", acceptedAt: 1 });
+  const large = runningState("large");
+  large.status = "idle";
+  large.droppedMessages = 3;
+  large.droppedParts = 2;
+  large.messages = Array.from({ length: 5 }, (_, i) => ({
+    ...large.messages[0]!,
+    id: String(i),
+    content: "x".repeat(900_000),
+  }));
+  const snapshot = writer.persistedSnapshot();
+  const limit = context.MAX_STATE_FILE_BYTES - context.PERSISTED_WINDOW_METADATA_RESERVE_BYTES;
+  const first = large.messages[0]!;
+  first.content += "x".repeat(limit - Buffer.byteLength(JSON.stringify(snapshot)) - 1);
+  const exact = writer.encodePersistedSnapshot(snapshot);
+  expect(Buffer.byteLength(exact.payload)).toBe(limit);
+  expect(exact.payload).toBe(`${JSON.stringify(snapshot)}\n`);
+  first.content += "x";
+  const reference = writer.boundPersistedSnapshot(snapshot);
+  expect(reference.sessions[1]).toMatchObject({
+    droppedMessages: 4,
+    droppedParts: 2,
+    transcriptTruncated: true,
+  });
+  expect(reference.sessions[0]).toEqual(snapshot.sessions[0]!);
+  await writer.persistState();
+  expect(await fs.readFile(join(directory, "state.json"), "utf8")).toBe(
+    `${JSON.stringify(reference)}\n`,
+  );
+  expect(large.messages).toHaveLength(5);
+  sessions.clear();
+  const { restorePersistedState } = await import("./acp-persistence.js");
+  await restorePersistedState();
+  expect(sessions.get("large")?.messages.map((m) => m.id)).toEqual(["1", "2", "3", "4"]);
+  expect(sessions.get("large")?.droppedMessages).toBe(4);
+  expect(sessions.get("small")?.structured.get("result")).toEqual({ nested: { messages: [] } });
+  expect(sessions.get("small")?.promptJournal.get("pending")?.state).toBe("ambiguous");
+});
+
+test("an oversized metadata refusal preserves the prior write and the next flush excludes committing closes", async () => {
+  sessions.clear();
+  const state = runningState("prior");
+  await writer.persistState();
+  state.title = "x".repeat(context.MAX_STATE_FILE_BYTES);
+  await expect(writer.persistState()).rejects.toThrow(
+    "ACP persisted session metadata exceeds its byte limit",
+  );
+  expect((await read()).sessions[0].title).toBeUndefined();
+  state.closing = "committing";
+  runningState("next");
+  await writer.flushStreamingPersist();
+  expect((await read()).sessions.map((s: { id: string }) => s.id)).toEqual(["next"]);
+});
+
+test("overflow releases pieces and shares space across both measured and later sessions", () => {
+  sessions.clear();
+  for (let i = 0; i < 8; i++) runningState(String(i));
+  const snapshot = writer.persistedSnapshot();
+  for (const session of snapshot.sessions) {
+    session.messages[0]!.parts = [
+      { type: "text", content: "x".repeat(1_500_000) },
+      { type: "text", content: "retained" },
+    ];
+  }
+  const { payload, peakScratchBytes } = writer.encodePersistedSnapshot(snapshot);
+  expect(peakScratchBytes).toBeGreaterThan(context.MAX_STATE_FILE_BYTES);
+  expect(peakScratchBytes).toBeLessThan(context.MAX_STATE_FILE_BYTES + 1_501_000);
+  const reference = writer.boundPersistedSnapshot(snapshot);
+  expect(payload).toBe(`${JSON.stringify(reference)}\n`);
+  for (const session of reference.sessions) {
+    expect(session.droppedParts).toBe(1);
+    expect(session.transcriptTruncated).toBe(true);
+    expect(session.messages[0]!.parts).toEqual([{ type: "text", content: "retained" }]);
+  }
+});
+
+test("mandatory saves collect in queue order, including a mutation while publication waits", async () => {
+  sessions.clear();
+  const state = runningState("ordered");
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const rename = fs.rename;
+  const publications: string[] = [];
+  const gate = spyOn(fs, "rename").mockImplementation(async (from, to) => {
+    entered.resolve();
+    await resume.promise;
+    await rename(from, to);
+    publications.push((await read()).sessions[0].messages[0].content);
+  });
+  try {
+    const first = writer.persistState();
+    await entered.promise;
+    const second = writer.persistState();
+    state.messages[0]!.content = "next";
+    resume.resolve();
+    await Promise.all([first, second]);
+    expect(publications).toEqual(["go", "next"]);
+  } finally {
+    resume.resolve();
+    gate.mockRestore();
+    await context.persistenceTail;
+  }
 });

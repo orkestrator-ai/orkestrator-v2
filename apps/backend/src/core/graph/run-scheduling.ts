@@ -540,6 +540,13 @@ export class GraphWorkspaceLocks {
     if (runs?.size === 0) this.byWorkspace.delete(workspace);
   }
 
+  /** Drop holds whose owner disappeared without a local deletion event. */
+  retain(keep: (runId: string) => boolean): void {
+    for (const id of Array.from(this.workspaceOf.keys())) {
+      if (!keep(id)) this.release(id);
+    }
+  }
+
   /** What every other run holds on `workspace`. */
   others(workspace: string, runId: string): GraphWorkspaceHold {
     let total = NO_HOLD;

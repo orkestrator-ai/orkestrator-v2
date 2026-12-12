@@ -3,6 +3,7 @@ import type { CompiledGraphPlan } from "@orkestrator/protocol/graphs/compile";
 import {
   GRAPH_RUN_FORMAT,
   GRAPH_RUN_FORMAT_VERSION,
+  isGraphRunTerminal,
   type GraphRun,
   type NodeActivation,
 } from "@orkestrator/protocol/graphs/run";
@@ -16,9 +17,15 @@ import {
   type GraphRunWorld,
 } from "./run-executor-test-support.js";
 import { GraphRunServiceError, type GraphRunService } from "./run-service.js";
-import { GraphRunResultKeys, discoverGraphRuns, graphRunObligation } from "./run-supervisor.js";
+import {
+  boundedGraphSummary,
+  GraphRunResultKeys,
+  discoverGraphRuns,
+  graphRunObligation,
+} from "./run-supervisor.js";
 import { ManualTime, advanceKeyedWork, settleKeyedWork } from "../recurring/test-support.js";
 import { recurringWorkMetrics } from "../recurring/work-metrics.js";
+import { storageDatabase } from "../storage/test-support.js";
 import {
   KEYED_SCHEDULING_DOMAINS,
   KEYED_SCHEDULING_ROLLBACK_ENV,
@@ -66,6 +73,18 @@ function reviewTemplate(): GraphTemplateV1 {
 }
 
 const plan = compiledPlan(reviewTemplate());
+
+/** The service's per-run execution memory, which discovery must keep bounded. */
+function memories(service: GraphRunService): ReadonlyMap<string, unknown> {
+  return (service as unknown as { memories: ReadonlyMap<string, unknown> }).memories;
+}
+
+/** Which run the result-key index routes a key to. */
+function resultOwner(service: GraphRunService, resultKey: string): string | undefined {
+  return (
+    service as unknown as { resultKeys: { owner(key: string): { runId: string } | undefined } }
+  ).resultKeys.owner(resultKey)?.runId;
+}
 
 interface Keyed {
   world: GraphRunWorld;
@@ -228,9 +247,7 @@ describe("graph-run obligations", () => {
       runRecord({ id: "c", activations: [activation("running")], environmentId: "e2" }),
     ];
     const seen: string[] = [];
-    const result = await discoverGraphRuns({ listAllGraphRuns: async () => runs }, (run) =>
-      seen.push(run.id),
-    );
+    const result = discoverGraphRuns(runs, (run) => seen.push(run.id));
     expect(result).toEqual({
       entries: [
         { key: "a", obligation: "advance", target: "e1" },
@@ -434,4 +451,237 @@ describe("the graph-run keyed domain", () => {
     expect(service.schedulingStatus()?.keys).toBe(0);
     expect(await service.get(run.id)).toBeNull();
   });
+});
+
+test("oversized discovery summaries are discarded whole", () => {
+  const ids = new Set(Array.from({ length: 4097 }, (_, i) => String(i)));
+  expect(boundedGraphSummary({ stamp: Symbol(), ids, overLimit: new Set() })).toBeUndefined();
+  expect(
+    boundedGraphSummary({
+      stamp: Symbol(),
+      ids: new Set(),
+      overLimit: new Set(["é".repeat(300000)]),
+    }),
+  ).toBeUndefined();
+});
+
+test("a missed reopen restores paused work, result ownership and holds until completion", async () => {
+  const world = await graphRunWorld();
+  worlds.push(world);
+  const live = await seedRun(world, "paused-run", "running", { session: true });
+  const writer = await graphRunWorld(world.dataDir);
+  worlds.unshift(writer);
+  const runs = writer.storage.graphRuns;
+  const done = await runs.saveGraphRun(
+    { ...live, status: "complete", activations: [] },
+    live.revision,
+  );
+  world.fakes.held.add("review");
+  const { service, time } = await keyed(world);
+  expect((await service.reconcileScheduling())?.keys).toBe(0);
+  await runs.saveGraphRun({ ...live, status: "paused" }, done.revision);
+  expect((await service.reconcileScheduling())?.keys).toBe(1);
+  expect((await service.reconcileScheduling())?.keys).toBe(1);
+  expect(service.workspaceHold("e1")).toEqual({ readers: 1, writers: 0 });
+  const list = spyOn(world.storage.graphRuns, "listGraphRuns");
+  try {
+    service.resultAccepted({
+      resultKey: live.activations[0]!.session!.resultKeys!.report!,
+      environmentId: "e1",
+      kind: "graph-output",
+    });
+    expect(list).not.toHaveBeenCalled();
+    expect(service.schedulingStatus()?.wakes["result-accepted"]).toBe(1);
+  } finally {
+    list.mockRestore();
+  }
+  await settleKeyedWork(time, [service]);
+  const current = (await runs.getGraphRun(live.id))!;
+  expect(current.status).toBe("paused");
+  expect(memories(service).has(live.id)).toBe(true);
+  await runs.saveGraphRun(done, current.revision);
+  expect((await service.reconcileScheduling())?.keys).toBe(0);
+  expect(service.workspaceHold("e1")).toEqual({ readers: 0, writers: 0 });
+  // A completion missed between passes retires the run's execution memory.
+  expect(memories(service).has(live.id)).toBe(false);
+});
+
+test("failed startup and restart keep workspace admission closed until a full scan", async () => {
+  const world = await graphRunWorld();
+  worlds.push(world);
+  world.fakes.held.add("review");
+  await seedRun(world, "held-run", "running");
+  const time = new ManualTime(0);
+  const service = world.service({
+    keyedScheduling: true,
+    schedulerClock: { now: time.now, timers: time.timerFactory },
+  });
+  const read = spyOn(world.storage.graphRuns, "readGraphRunDiscovery");
+  try {
+    for (let start = 0; start < 2; start++) {
+      read.mockClear();
+      read.mockImplementationOnce(() => {
+        throw new Error("unstable discovery");
+      });
+      await service.init();
+      await settleKeyedWork(time, [service]);
+      expect(service.workspaceHold("e1")).toBeNull();
+      expect(read.mock.calls[0]?.[0]).toBeUndefined();
+      await service.reconcileScheduling();
+      expect(service.workspaceHold("e1")).toEqual({ readers: 1, writers: 0 });
+      await settleKeyedWork(time, [service]);
+      await service.shutdown();
+    }
+  } finally {
+    read.mockRestore();
+  }
+});
+
+test("an unreadable record keeps its run's hold, ownership and memory until it is gone", async () => {
+  const world = await graphRunWorld();
+  worlds.push(world);
+  world.fakes.held.add("review");
+  const live = await seedRun(world, "held-run", "running", { session: true });
+  const resultKey = live.activations[0]!.session!.resultKeys!.report!;
+  const { service, time } = await keyed(world);
+  await service.reconcileScheduling();
+  await settleKeyedWork(time, [service]);
+  expect(service.workspaceHold("e1")).toEqual({ readers: 1, writers: 0 });
+  expect(memories(service).has(live.id)).toBe(true);
+  expect(resultOwner(service, resultKey)).toBe(live.id);
+  // Another writer upgrades the record to a format this build cannot read.
+  const db = storageDatabase(world.storage);
+  const stored = db.readStore("graph-runs")!.value as Record<string, Record<string, unknown>>;
+  const newer = { ...stored[live.id]!, formatVersion: GRAPH_RUN_FORMAT_VERSION + 1 };
+  db.writeStore("graph-runs", { ...stored, [live.id]: newer });
+  await service.reconcileScheduling();
+  await service.reconcileScheduling();
+  expect(service.workspaceHold("e1")).toEqual({ readers: 1, writers: 0 });
+  expect(memories(service).has(live.id)).toBe(true);
+  expect(resultOwner(service, resultKey)).toBe(live.id);
+  // Only a confirmed deletion releases them.
+  const { [live.id]: _removed, ...rest } = stored;
+  db.writeStore("graph-runs", rest);
+  await service.reconcileScheduling();
+  expect(service.workspaceHold("e1")).toEqual({ readers: 0, writers: 0 });
+  expect(memories(service).has(live.id)).toBe(false);
+  expect(resultOwner(service, resultKey)).toBeUndefined();
+});
+
+test("a cleanup in flight does not hide a reopened run's workspace reservation", async () => {
+  const world = await graphRunWorld();
+  worlds.push(world);
+  world.fakes.held.add("review");
+  const live = await seedRun(world, "reopened", "running", { session: true });
+  const writer = await graphRunWorld(world.dataDir);
+  worlds.unshift(writer);
+  const runs = writer.storage.graphRuns;
+  const done = await runs.saveGraphRun(
+    { ...live, status: "complete", activations: [] },
+    live.revision,
+  );
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let cleaning = false;
+  let cleaned = false;
+  const time = new ManualTime(0);
+  const service = world.service({
+    keyedScheduling: true,
+    discoveryIntervalMs: 30_000,
+    schedulerClock: { now: time.now, timers: time.timerFactory },
+    branchWorktrees: {
+      wants: (run) => isGraphRunTerminal(run.status) && !cleaned,
+      reconcile: async () => {
+        cleaning = true;
+        await blocked;
+        cleaned = true;
+      },
+    },
+  });
+  await service.init();
+  try {
+    await service.reconcileScheduling();
+    for (let tick = 0; tick < 100 && !cleaning; tick++) await Bun.sleep(1);
+    expect(cleaning).toBe(true);
+    expect(service.workspaceHold("e1")).toEqual({ readers: 0, writers: 0 });
+    // Reopened with an admitted reader while the cleanup holds the run's lock.
+    await runs.saveGraphRun({ ...live, status: "paused" }, done.revision);
+    await service.reconcileScheduling();
+    expect(cleaned).toBe(false);
+    expect(service.workspaceHold("e1")).toEqual({ readers: 1, writers: 0 });
+  } finally {
+    release();
+  }
+  await settleKeyedWork(time, [service]);
+  expect(service.workspaceHold("e1")).toEqual({ readers: 1, writers: 0 });
+  const current = (await runs.getGraphRun(live.id))!;
+  await runs.saveGraphRun({ ...done, status: "complete" }, current.revision);
+  expect((await service.reconcileScheduling())?.keys).toBe(0);
+  expect(service.workspaceHold("e1")).toEqual({ readers: 0, writers: 0 });
+});
+
+test("a corrupt store keeps known holds and opens admission like an empty one", async () => {
+  const world = await graphRunWorld();
+  worlds.push(world);
+  world.fakes.held.add("review");
+  const live = await seedRun(world, "held-run", "running");
+  const { service, time } = await keyed(world);
+  await service.reconcileScheduling();
+  await settleKeyedWork(time, [service]);
+  expect(service.workspaceHold("e1")).toEqual({ readers: 1, writers: 0 });
+  const db = storageDatabase(world.storage);
+  db.transaction(() => db.writeRawDocumentInTransaction("graph-runs", "{not json"));
+  const report = await service.reconcileScheduling();
+  expect(report?.keys).toBe(0);
+  expect(service.workspaceHold("e1")).toEqual({ readers: 1, writers: 0 });
+  expect(memories(service).has(live.id)).toBe(true);
+  // A restart over the corrupt store still opens admission (nothing readable holds it).
+  await service.shutdown();
+  await service.init();
+  await service.reconcileScheduling();
+  expect(service.workspaceHold("e1")).not.toBeNull();
+  await service.shutdown();
+});
+
+test("discovery that keeps losing races fails and keeps startup admission closed", async () => {
+  const world = await graphRunWorld();
+  worlds.push(world);
+  await seedRun(world, "held-run", "running");
+  const writer = await graphRunWorld(world.dataDir);
+  worlds.unshift(writer);
+  const db = storageDatabase(world.storage);
+  const other = storageDatabase(writer.storage);
+  const read = db.readStore.bind(db);
+  let churn = 0;
+  const churning = spyOn(db, "readStore").mockImplementation((store) => {
+    const snapshot = read(store);
+    if (store === "graph-runs" && snapshot) {
+      // Another process commits a change during every full read.
+      churn++;
+      const value = snapshot.value as Record<string, GraphRun>;
+      const run = value["held-run"]!;
+      const updatedAt = new Date(Date.parse(run.updatedAt) + churn).toISOString();
+      other.writeStore("graph-runs", { ...value, [run.id]: { ...run, updatedAt } });
+    }
+    return snapshot;
+  });
+  const time = new ManualTime(0);
+  const service = world.service({
+    keyedScheduling: true,
+    schedulerClock: { now: time.now, timers: time.timerFactory },
+  });
+  try {
+    await service.init();
+    await settleKeyedWork(time, [service]);
+    expect(churn).toBeGreaterThanOrEqual(2);
+    expect(service.schedulingStatus()?.failedDiscoveries).toBeGreaterThan(0);
+    expect(service.workspaceHold("e1")).toBeNull();
+  } finally {
+    churning.mockRestore();
+  }
+  await service.reconcileScheduling();
+  expect(service.workspaceHold("e1")).not.toBeNull();
+  await service.shutdown();
 });

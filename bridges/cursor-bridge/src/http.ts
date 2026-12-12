@@ -61,6 +61,7 @@ import {
   refreshAgentUsage,
   setPromptJournal,
 } from "./prompt.js";
+import { noteAgentContextDropped } from "./instructions-delivery.js";
 import {
   parsePromptAttachments,
   PromptAttachmentError,
@@ -1335,6 +1336,7 @@ async function dispatchClaimedPrompt(
       sessionId: state.id,
       error: formatLogError(error, { message: false }),
     });
+    noteAgentContextDropped(state);
     state.status = "error";
     state.error = errorText(error);
     recordTurnFailure(state, error, state.error, requestId ?? `turn-${state.promptSequence}`);
@@ -1412,7 +1414,8 @@ async function handleCompact(response: ServerResponse, state: SessionState): Pro
       agent = await ensureAgent(state, { atTurnStart: true, requireCurrentModel: true });
       assertSessionOpen(state);
       // The identity of an agent the attach may just have created is on disk
-      // before it can start a run, as for a prompt.
+      // before it can start a run, as for a prompt. The dispatch claim
+      // also keeps the instructions marker out of this publication.
       await persistBarrier();
       assertSessionOpen(state);
     } catch (error) {

@@ -240,16 +240,11 @@ export async function dispatchPrompt(
           // run nor stop the frame from reaching the transcript.
           evidence.observe(update);
           commandChanges.observe(update);
-          const drops = state.contextDrops;
           try {
             applyInteractionUpdate(state, update);
           } catch (error) {
             diagnostics?.translationFailed();
             throw error;
-          } finally {
-            // A compaction cleared the instructions marker: publish that now
-            // (not awaited), so a restart cannot restore the stale one.
-            if (state.contextDrops !== drops) schedulePersist();
           }
         },
         // Cursor's local executor owns custom-tool callbacks per run. Repeat
@@ -279,15 +274,13 @@ export async function dispatchPrompt(
     // Sent (or there was none to send): this agent has the repository's
     // AGENTS.md until it is replaced or compacted.
     if (!state.loadsProjectRules) state.repositoryInstructionsAgentId = state.agentId;
-    // Recorded only for a frame that carried them; persisted by the next
-    // publication, and every prompt's `persistBarrier()` publishes the
-    // current value (set or cleared) before it sends.
+    // Record only a frame that carried them. The terminal publication can
+    // save this marker if nothing drops context before the turn settles.
     if (generalInstructions !== undefined && targetAgentId) {
       state.generalInstructions = {
         agentId: targetAgentId,
         digest: instructionsDigest(generalInstructions),
       };
-      schedulePersist();
     }
   }
 
@@ -324,7 +317,6 @@ export async function dispatchCompaction(
   // A summary may drop the instructions and the AGENTS.md earlier prompts
   // carried; send them again.
   noteAgentContextDropped(state);
-  schedulePersist();
   const start = () => agent.summarize();
   const run = await (diagnostics ? diagnostics.follow(start) : start()).catch((error) => {
     diagnostics?.close("send-failed");
@@ -668,6 +660,7 @@ function failTurn(
   state.cancelTurn = undefined;
   state.activeRun = undefined;
   state.pendingCancelPromptSequence = undefined;
+  if (!result) noteAgentContextDropped(state);
   state.status = "error";
   state.error = errorText(result?.error?.message ?? error);
   // The SDK's error class says more than its text: a 429's quota window and,

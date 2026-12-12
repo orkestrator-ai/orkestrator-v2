@@ -585,7 +585,12 @@ function toEssential(state: SessionState): EssentialRecord {
     ...(typeof state.readOnly === "boolean" ? { readOnly: state.readOnly } : {}),
     ...(state.clientSessionKey ? { clientSessionKey: state.clientSessionKey } : {}),
     ...(state.agentId ? { agentId: state.agentId } : {}),
-    ...(state.generalInstructions ? { generalInstructions: state.generalInstructions } : {}),
+    // Prompt and compaction admission publish while dispatching, before the
+    // SDK can rewrite context. Keep delivery evidence in memory for the live
+    // prompt, but never restore it after a crash during a potentially compacting turn.
+    ...(state.generalInstructions && !state.dispatching && state.status !== "running"
+      ? { generalInstructions: state.generalInstructions }
+      : {}),
     ...(state.configResumePending ? { configResumePending: true } : {}),
     // A session that was mid-turn when the process died is not running now.
     // Recording it as `running` would have the next start report a turn that

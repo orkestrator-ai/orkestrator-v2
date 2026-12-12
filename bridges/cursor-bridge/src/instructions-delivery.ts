@@ -8,8 +8,9 @@
  * nothing in between that could have dropped them, carries none.
  *
  * The marker names the agent and a digest of the text it was sent, and is
- * persisted with the session, so a bridge restart that resumes the same agent
- * does not resend. It is cleared whenever the bridge sees the agent's context
+ * persisted with the settled session. A restart that resumes the same agent
+ * can reuse that evidence. Turn preflight omits it from disk before the SDK
+ * can compact context. It is cleared whenever the bridge sees the agent's context
  * rewritten (rewind, its own `/compact` or a top-level `summary` update from Cursor's
  * automatic compaction), and an agent other than the one named (a failed
  * resume falls back to a new one) never matches it. Set only after `send`

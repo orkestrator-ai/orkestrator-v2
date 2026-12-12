@@ -854,8 +854,17 @@ async function rewindOwned(state: SessionState, messageId: string): Promise<void
   if (!agent) throw new Error("Cursor no longer has this agent");
   // Publish the invalidation before the SDK can change the checkpoint.
   // A crash or partial rewind must never restore the old delivery marker.
+  const marker = state.generalInstructions;
+  if (marker) {
+    state.generalInstructions = undefined;
+    await persistBarrier().catch((error) => {
+      // The SDK checkpoint has not changed. Keep the marker so a retry
+      // still requires publication before rewriting it.
+      state.generalInstructions = marker;
+      throw error;
+    });
+  }
   noteAgentContextDropped(state);
-  await persistBarrier();
   // The last point at which nothing has been rewritten. Past it the rewind
   // runs to its end and the close waits for it.
   assertSessionOpen(state);

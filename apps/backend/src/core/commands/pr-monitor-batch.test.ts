@@ -165,6 +165,22 @@ test("a reading without contexts never answers a rollup request (1005)", async (
   expect(reading?.rollup).toHaveLength(1);
 });
 
+test("an incomplete rollup stays due for the next shared query", async () => {
+  let incomplete = true;
+  const { reader, clock, calls } = harness(async (args) =>
+    answer(args, (number) => (number === 2 && incomplete ? { commits: { nodes: [] } } : {})),
+  );
+  const first = await reader.read(GROUP, url(2), { rollup: true });
+  expect(first).toMatchObject({ rollupRead: true, rollup: null });
+
+  incomplete = false;
+  clock.value += 1;
+  await reader.read(GROUP, url(1));
+  expect(contextSelections(calls.at(-1)!)).toBe(1);
+  expect((await reader.read(GROUP, url(2), { rollup: true }))?.rollup).toHaveLength(1);
+  expect(calls).toHaveLength(2);
+});
+
 test("a member's rollup rides along once per rollup interval, and a fresh read reads it at once (1005)", async () => {
   const { reader, clock, calls } = harness();
   await reader.read(GROUP, url(1), { rollup: true });

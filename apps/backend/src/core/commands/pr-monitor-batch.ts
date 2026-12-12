@@ -520,7 +520,7 @@ export class PrMonitorBatchReader {
         const previous = this.fingerprints.get(key);
         this.fingerprints.set(key, fingerprint);
         let differs = previous !== undefined && previous !== fingerprint;
-        if (reading.rollupRead) {
+        if (reading.rollup !== null) {
           state.rollupReadAt.set(url, startedAt);
           const rollupPrint = rollupFingerprint(reading);
           const previousRollup = this.rollupFingerprints.get(key);

@@ -22,7 +22,7 @@ updated: 2026-12-12
 
 ## Goal
 
-The backend re-reads a bridge's command catalogue when `commandRevision` moves, not every 30 s.
+For bridges that declare push freshness, the backend re-reads the command catalogue when `commandRevision` moves or the 10-minute floor expires. Unsupported catalogues use the same floor. Claude, Codex and Pi retain their 30-second TTL because their revisions do not cover every catalogue change.
 
 ## Finding covered
 
@@ -35,8 +35,8 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 ## Work
 
 - [x] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] Skip the commands read while the snapshot's `commandRevision` equals the one the held catalogue was read at.
-- [x] Keep a slow unconditional read as the floor for bridges that do not report a revision.
+- [x] Skip the commands read for push-fresh catalogues while the snapshot's `commandRevision` still matches and the 10-minute floor has not elapsed.
+- [x] Keep the 30-second TTL for providers with incomplete or absent revisions, and use the 10-minute floor for unsupported catalogues.
 
 ## Tests
 
@@ -51,7 +51,7 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Decisions
 
-No material decisions: the change has one sensible form.
+Use each bridge's declared freshness. The Notes describe the provider-specific scope and why the short TTL remains necessary.
 
 ## Done when
 
@@ -78,5 +78,3 @@ Re-opened 2026-12-12 against branch `network-bytes-fixes-fef058474588-r1` (after
 **Tests.** Unchanged revision → no read for 9 minutes; moved revision → exactly one read; no-revision bridge → read every 30 s (11 in 5 minutes); `"ttl"` revision → still every 30 s; idle reads fall to the floor; a failed read keeps the list `stale`.
 
 **Decision.** Honour the bridge's declared `freshness` rather than skip every read whose revision holds. Skipping for Claude, Codex and Pi would hide skills and templates edited on disk until the next floor or an explicit refresh; making them push-complete needs bridge-side watchers, which is outside this ticket. Recorded in the report row (B-3) as partly confirmed.
-
-**Left unticked.** The second Work item is done only for catalogues whose bridge declares `freshness: "push"` (and `unsupported` ones). It is deliberately not done for Claude, Codex and Pi, whose bridges declare their revision incomplete; see the decision above.

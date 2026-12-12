@@ -414,10 +414,11 @@ so a replacement PR on the same branch, or the old one reopened, is still
 found. Its period starts at 5 min and doubles for each hour since the monitor
 settled the PR, to at most 40 min (`terminalDiscoveryInterval` in
 `git/pr-monitor-policy.ts`). Local finished environments on one GitHub host
-fall due on one grid (`terminalDiscoveryScheduleGroup`), and one aliased
-`gh api graphql` lists every member's branch in place of a `gh pr list` each
-(`commands/pr-branch-discovery-batch.ts`); a branch the query leaves out, a
-failed query and an explicit refresh take the ordinary `gh pr list`. Rate
+fall due on one grid (`terminalDiscoveryScheduleGroup`). An aliased
+`gh api graphql` lists checkout branches whose own deadlines fall within the
+reading window (`commands/pr-branch-discovery-batch.ts`). A branch with a fresh
+reading or a live query uses that result. Ambiguous checkouts, omitted branches,
+failed queries and explicit refreshes use the ordinary `gh pr list`. Rate
 limits and timeouts from the query reach the monitor's cooldown as before.
 Container environments are not batched here and keep their own discovery, at
 the same lengthening period (network-bytes 2029).

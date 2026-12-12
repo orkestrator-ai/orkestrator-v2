@@ -188,6 +188,8 @@ export interface PrMonitorDetectionOptions {
    * a few seconds ago will not do.
    */
   fresh?: true;
+  /** The live terminal discovery deadline in the monitor's monotonic clock. */
+  branchDiscoveryDueAt?: () => number;
 }
 
 /** The slice of a kanban task the reconciliation side effects need. */
@@ -308,6 +310,7 @@ interface PrMonitorEntry {
   /** A check was requested while one was running; run once more when it ends. */
   recheckRequested: boolean;
   timer?: unknown;
+  scheduledAt?: number;
   active: boolean;
   /**
    * Created by a probe rather than by a stored PR or a mode request. Dropped
@@ -879,9 +882,11 @@ export class PrMonitorService {
   private scheduleNext(entry: PrMonitorEntry, delayMs?: number): void {
     this.options.cancel(entry.timer);
     entry.timer = undefined;
+    entry.scheduledAt = undefined;
     entry.cooldownHold = null;
     if (!entry.active || !entry.target.ready) return;
     const delay = delayMs ?? this.backgroundDelayFor(entry);
+    entry.scheduledAt = this.options.monotonicNow() + delay;
     entry.timer = this.options.schedule(() => {
       entry.timer = undefined;
       void this.performCheck(entry);
@@ -1218,6 +1223,17 @@ export class PrMonitorService {
           this.options.effects.detect(detectionTarget, {
             includeCheckSummary,
             ...(fresh ? { fresh: true as const } : {}),
+            ...(!fresh && policy === "terminal-discovery"
+              ? {
+                  branchDiscoveryDueAt: () =>
+                    entry.active &&
+                    entry.target.ready &&
+                    entry.generation === generation &&
+                    this.policyOf(entry) === "terminal-discovery"
+                      ? (entry.scheduledAt ?? Number.POSITIVE_INFINITY)
+                      : Number.POSITIVE_INFINITY,
+                }
+              : {}),
           }),
         );
         if (includeCheckSummary && detection?.checkSummaryStatus !== "skipped") {

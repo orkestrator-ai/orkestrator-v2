@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   installRelease,
+  lockfileCacheReusable,
   readReleaseManifest,
   RELEASE_RUNTIME_PATH,
   releaseDirectory,
@@ -274,7 +275,30 @@ describe("installRelease with real bun installs", () => {
   test("each tarball is downloaded once: the frozen install reuses the fetch's verified cache (1009)", async () => {
     tarballRequests.clear();
     const layout = standaloneLayout(dataDir);
-    const releaseDir = await installRelease(layout, "2.0.0", { bun: BUN, run, registry });
+    let fetchLockfile: string | undefined;
+    let fetchCache: string | undefined;
+    const checkingRun: CommandRunner = async (file, args, options) => {
+      const cache = args[args.indexOf("--cache-dir") + 1];
+      if (args.includes("--frozen-lockfile")) {
+        if (!fetchLockfile || !fetchCache) throw new Error("The fetch install must run first");
+        expect(
+          await lockfileCacheReusable(fetchLockfile, path.join(options.cwd!, "bun.lock")),
+        ).toBe(true);
+        expect(cache).toBe(fetchCache);
+      }
+      const result = await run(file, args, options);
+      if (!args.includes("--frozen-lockfile")) {
+        fetchLockfile = path.join(options.cwd!, "bun.lock");
+        fetchCache = cache;
+        expect((await readFile(fetchLockfile, "utf8")).trim()).not.toBe("");
+      }
+      return result;
+    };
+    const releaseDir = await installRelease(layout, "2.0.0", {
+      bun: BUN,
+      run: checkingRun,
+      registry,
+    });
     expect(await executedVersion(releaseDir)).toBe("1.0.0");
     // mid 1.0.0 is resolved by both installs; leaf 1.0.0 only by the lockfile
     // (the fetch resolved the newer 1.1.0).

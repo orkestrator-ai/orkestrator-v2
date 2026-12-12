@@ -204,14 +204,19 @@ const lastFailedFetch = new Map<string, number>();
  * does not spend the anonymous allowance. In memory only, one entry per data
  * directory (bounded below); a restart's first refresh is unconditional.
  */
-const validators = new Map<string, { etag: string; ranges: readonly string[] }>();
+const validators = new Map<string, { etag: string; contents: string; ranges: readonly string[] }>();
 const MAX_VALIDATORS = 16;
 const MAX_ETAG_LENGTH = 512;
 
-function rememberValidator(file: string, etag: string | null, ranges: readonly string[]): void {
+function rememberValidator(
+  file: string,
+  etag: string | null,
+  contents: string,
+  ranges: readonly string[],
+): void {
   validators.delete(file);
   if (!etag || etag.length > MAX_ETAG_LENGTH) return;
-  validators.set(file, { etag, ranges });
+  validators.set(file, { etag, contents, ranges });
   for (const oldest of validators.keys()) {
     if (validators.size <= MAX_VALIDATORS) break;
     validators.delete(oldest);
@@ -262,10 +267,14 @@ export function pendingGithubRangesSeedRefresh(
   return inFlight.get(githubRangesSeedFile(dataDir));
 }
 
-async function seedAge(file: string, now: () => number): Promise<number> {
+async function readBoundedSeed(file: string): Promise<string> {
   const info = await lstat(file).catch(() => undefined);
-  if (!info?.isFile() || info.size > MAX_RANGES * 19 + 64) return Number.POSITIVE_INFINITY;
-  const seed = await readGithubRangesSeed(file);
+  if (!info?.isFile() || info.size > MAX_RANGES * 19 + 64) return "";
+  return readFile(file, "utf8").catch(() => "");
+}
+
+async function seedAge(file: string, now: () => number): Promise<number> {
+  const seed = parseSeed(await readBoundedSeed(file));
   const age = now() - Date.parse(seed?.fetchedAt ?? "");
   return seed?.ranges.length && age >= 0 ? age : Number.POSITIVE_INFINITY;
 }
@@ -301,12 +310,15 @@ async function refreshGithubRangesSeed(
   }
   const token = (options.token ?? process.env[GITHUB_RANGES_FETCH_TOKEN_ENV] ?? "").trim();
   // Conditional only while the seed on disk is the one the validator names.
-  const validator = Number.isFinite(age) ? validators.get(file) : undefined;
+  const remembered = Number.isFinite(age) ? validators.get(file) : undefined;
+  const validator =
+    remembered && (await readBoundedSeed(file)) === remembered.contents ? remembered : undefined;
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 15_000);
     let ranges: readonly string[] | null;
     let etag: string | null = null;
+    let unchanged = false;
     try {
       const headers: Record<string, string> = {
         ...(token ? { authorization: `Bearer ${token}` } : {}),
@@ -321,6 +333,7 @@ async function refreshGithubRangesSeed(
       if (response.status === 304 && validator) {
         // Unchanged: the ranges already written are current as of now.
         await response.body?.cancel().catch(() => undefined);
+        unchanged = true;
         ranges = validator.ranges;
         etag = validator.etag;
       } else {
@@ -338,14 +351,20 @@ async function refreshGithubRangesSeed(
     // Written beside the bound directory, not in it, so a container never
     // sees a partial file; the rename into it is atomic on one filesystem.
     const temporary = path.join(dataDir, `.${GITHUB_RANGES_SEED_FILENAME}.${process.pid}.tmp`);
+    const contents = formatGithubRangesSeed(ranges, now());
     try {
-      await writeFile(temporary, formatGithubRangesSeed(ranges, now()), { mode: 0o644 });
+      await writeFile(temporary, contents, { mode: 0o644 });
       await chmod(temporary, 0o644);
+      if (unchanged && (await readBoundedSeed(file)) !== validator?.contents) {
+        await rm(temporary, { force: true });
+        validators.delete(file);
+        return (await seedAge(file, now)) < USABLE_FOR_MS ? file : null;
+      }
       await rename(temporary, file);
     } catch {
       throw new FetchFailure("write-failed");
     }
-    rememberValidator(file, etag, ranges);
+    rememberValidator(file, etag, contents, ranges);
     lastFailedFetch.delete(file);
     return file;
   } catch (error) {
@@ -442,7 +461,10 @@ export async function copyGithubRangesSeed(
 export async function readGithubRangesSeed(
   file: string,
 ): Promise<{ fetchedAt: string; ranges: string[] } | null> {
-  const text = await readFile(file, "utf8").catch(() => "");
+  return parseSeed(await readBoundedSeed(file));
+}
+
+function parseSeed(text: string): { fetchedAt: string; ranges: string[] } | null {
   const [header = "", ...lines] = text.trim().split("\n");
   const match = /^# github-ranges (\S+)$/.exec(header);
   if (!match) return null;

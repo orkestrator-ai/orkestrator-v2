@@ -50,7 +50,12 @@ function withBatchedDiscovery(harness: LifecycleHarness) {
       const pr = harness.github.get(environmentId) ?? null;
       const terminal = target.prState === "merged" || target.prState === "closed";
       if (terminal && !options.fresh) {
-        const member: PrBranchMember = { owner: "org", repo: "repo", branch: target.branch };
+        const member: PrBranchMember = {
+          owner: "org",
+          repo: "repo",
+          branch: target.branch,
+          dueAt: options.branchDiscoveryDueAt,
+        };
         const listing = await reader.read(GROUP, member);
         if (listing === null) unbatched += 1;
       } else {
@@ -133,6 +138,30 @@ describe("terminal branch discovery batching and backoff", () => {
     expect(perHour[4]).toBeLessThanOrEqual(2);
     expect(perHour[5]).toBeLessThanOrEqual(2);
     expect(perHour[4]! + perHour[5]!).toBe(3);
+  });
+
+  test("an older member only rides along when its own discovery is due", async () => {
+    const harness = grouped();
+    const batched = withBatchedDiscovery(harness);
+    const older = "env-1";
+    const younger = "env-2";
+    await mergeAll(harness, [older]);
+    await harness.advance(4 * HOUR);
+    // The existing entry remains terminal as the new one joins the same grid.
+    const terminal = harness.addEnvironment(older, { prUrl: url(1), prState: "merged" });
+    harness.github.set(younger, { url: url(2), state: "merged" });
+    harness.service.sync([
+      terminal,
+      harness.addEnvironment(younger, { prUrl: url(2), prState: "merged" }),
+    ]);
+    await harness.advance(DISCOVERY);
+    batched.queries.length = 0;
+    await harness.advance(CAP);
+    const aliases = batched.queries.flatMap((args) =>
+      args.filter((arg) => /^h\d+=/.test(arg)).map((arg) => arg.slice(arg.indexOf("=") + 1)),
+    );
+    expect(aliases.filter((branch) => branch === `feature/${older}`)).toHaveLength(1);
+    expect(aliases.filter((branch) => branch === `feature/${younger}`)).toHaveLength(8);
   });
 
   test("a reopened pull request is noticed within the capped interval", async () => {

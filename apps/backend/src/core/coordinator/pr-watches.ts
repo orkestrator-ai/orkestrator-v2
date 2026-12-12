@@ -401,12 +401,8 @@ export class CoordinatorPullRequestWatches {
     );
     for (const { projectId, entry } of due.slice(0, WATCHED_PR_MAX_READS_PER_SWEEP)) {
       // A reading from before notices went off is stale: this read is a baseline.
-      const checked = entry.checkedAt ? Date.parse(entry.checkedAt) : Number.NaN;
-      const notify = !(
-        this.rebaselineThrough !== undefined &&
-        Number.isFinite(checked) &&
-        checked <= this.rebaselineThrough
-      );
+      const readingAt = Date.parse(entry.readingAt ?? "");
+      const notify = this.rebaselineThrough === undefined || readingAt > this.rebaselineThrough;
       const stop = await this.observe(projectId, entry, token, notify).catch((error: unknown) => {
         log.warn("pr-watch.observe-failed", { error: formatLogError(error, { stack: false }) });
         return false;
@@ -495,6 +491,7 @@ export class CoordinatorPullRequestWatches {
           ...current,
           ...(title ? { title } : {}),
           reading,
+          readingAt: checkedAt,
           checkedAt,
           notices: Math.max(current.notices, notices),
         };

@@ -16,7 +16,7 @@ This board turns [`docs/reports/2026-12-11-network-bytes-review.md`](../../docs/
   - `blocked` (set `blocked_by`);
   - `done` (set `pr`, and no open boxes remain);
   - `dropped` (a dated reason in Notes).
-- **One batch, one pipeline, one pull request.** Tickets are one change each so each can be read, dropped or reordered alone. They are grouped into [batches](#batches), because every pipeline runs the full validation: small tickets by kind, larger ones by the files they share. Commit each ticket separately inside the batch.
+- **One batch, one pipeline, one pull request.** Tickets are one change each so each can be read, dropped or reordered alone. They are grouped into [batches](#batches), because every pipeline runs the full validation: small tickets by kind, larger ones by the files they share. Commit each ticket separately inside the batch. The validated backend fixes series has two ticket-specific test follow-ups: 1006 (`f745b19a5` and `f25c5530b`) and 1008 (`e6fa81c68` and `11ea8f4d1`). Keep each pair together when reverting or selecting changes from that series. The review retains the validated commit and both pairs in history.
 - **Ready.** A ticket is ready when every ticket in its *Depends on* column is `done` on `main` and nothing in [Do not run these in parallel](#do-not-run-these-in-parallel) is in progress.
 - **Branches and PRs.** Put the IDs in the branch name and the PR title, for example branch `network-bytes-small-backend-fixes` and title `perf(backend): network bytes 1002, 1005–1009, 1013, 1014`.
 - **Updating status.** A status change reaches `main` with the PR that does the work. That PR sets `status: done` in the ticket and in its row here, and updates the report line or doc the ticket names.

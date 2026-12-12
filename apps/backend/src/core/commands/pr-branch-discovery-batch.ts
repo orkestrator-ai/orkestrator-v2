@@ -10,7 +10,7 @@
  * selected in Settings, so the monitor gives their terminal discovery one
  * phase per host (`terminalDiscoveryScheduleGroup`) and this reader answers
  * them all from one aliased query: the first discovery that finds no recent
- * reading asks GitHub about every member's branch, and the others due in the
+ * reading asks GitHub about the branches due in its reading window, and the others due in the
  * same tick are answered from that reading.
  *
  * Like `pr-monitor-batch.ts`, the reader is an optimisation only. A member
@@ -68,6 +68,8 @@ export interface PrBranchMember {
   owner: string;
   repo: string;
   branch: string;
+  /** Live deadline from the monitor, in the same monotonic clock as the reader. */
+  dueAt?: () => number;
 }
 
 interface Flight {
@@ -214,14 +216,27 @@ export class PrBranchDiscoveryBatchReader {
     if (cached && now - cached.startedAt <= PR_BRANCH_BATCH_READING_MAX_AGE_MS) {
       return cached.pullRequests;
     }
-    for (const flight of Array.from(state.flights).reverse()) {
+    const inFlight = new Set<string>();
+    for (const flight of state.flights) {
       if (flight.keys.has(key)) return (await flight.promise).get(key) ?? null;
+      for (const branch of flight.keys) inFlight.add(branch);
     }
     if (state.suspendedUntil > now) return null;
     const members = [member];
     for (const [candidate, { member: other }] of Array.from(state.members).reverse()) {
       if (members.length >= PR_BRANCH_BATCH_MAX_BRANCHES) break;
-      if (candidate === key || (state.excluded.get(candidate) ?? 0) > now) continue;
+      // A branch belongs to at most one live query. This also keeps an older
+      // result from overwriting a newer reading or renewing a stale exclusion.
+      if (
+        candidate === key ||
+        inFlight.has(candidate) ||
+        (state.excluded.get(candidate) ?? 0) > now
+      ) {
+        continue;
+      }
+      const reading = state.readings.get(candidate);
+      if (reading && now - reading.startedAt <= PR_BRANCH_BATCH_READING_MAX_AGE_MS) continue;
+      if (other.dueAt && other.dueAt() > now + PR_BRANCH_BATCH_READING_MAX_AGE_MS) continue;
       members.push(other);
     }
     return (await this.start(group, state, members)).get(key) ?? null;
@@ -280,13 +295,14 @@ export class PrBranchDiscoveryBatchReader {
       }
       const now = this.now();
       for (const key of keys) {
+        if (!state.members.has(key)) continue;
         const pullRequests = listings.get(key);
         if (!pullRequests) {
           state.excluded.set(key, now + PR_BRANCH_BATCH_EXCLUDED_MS);
           state.readings.delete(key);
           continue;
         }
-        if (state.members.has(key)) state.readings.set(key, { pullRequests, startedAt });
+        state.readings.set(key, { pullRequests, startedAt });
       }
       return listings;
     })();
@@ -328,6 +344,7 @@ export class PrBranchDiscoveryBatchReader {
       ) {
         state.members.delete(key);
         state.readings.delete(key);
+        state.excluded.delete(key);
       }
     }
     for (const [key, until] of Array.from(state.excluded)) {

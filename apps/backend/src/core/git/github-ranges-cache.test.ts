@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -84,3 +84,30 @@ test("a seed with no validator is fetched unconditionally", async () => {
   expect(await githubRangesSeed(dataDir, { fetcher })).toBe(githubRangesSeedFile(dataDir));
   expect(seen.at(-1)).toBeNull();
 });
+
+test.each(["before request", "while in flight"])(
+  "a replaced seed is preserved when a 304 arrives after replacement %s",
+  async (when) => {
+    const dataDir = await mkdtemp(path.join(root, "data-"));
+    let clock = Date.parse("2026-12-12T00:00:00Z");
+    const now = () => clock;
+    const file = githubRangesSeedFile(dataDir);
+    expect(await githubRangesSeed(dataDir, { fetcher, now })).toBe(file);
+    const fetchedAt = new Date(clock).toISOString();
+    const replacement = `# github-ranges ${fetchedAt}\n143.55.64.0/20\n`;
+    clock += 61 * 60_000;
+    if (when === "before request") await writeFile(file, replacement);
+    let asked: string | undefined;
+    await githubRangesSeed(dataDir, {
+      now,
+      fetcher: async (_url, init) => {
+        asked = init.headers?.["if-none-match"];
+        if (when === "while in flight") await writeFile(file, replacement);
+        return new Response(null, { status: 304 });
+      },
+    });
+    expect(await pendingGithubRangesSeedRefresh(dataDir)).toBe(file);
+    expect(asked).toBe(when === "before request" ? undefined : ETAG);
+    expect(await readGithubRangesSeed(file)).toEqual({ fetchedAt, ranges: ["143.55.64.0/20"] });
+  },
+);

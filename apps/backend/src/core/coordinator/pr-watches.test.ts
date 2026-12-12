@@ -741,6 +741,36 @@ describe("watching a pull request", () => {
     });
   });
 
+  test("a rate-limited rebaseline stays silent until a reading is stored", async () => {
+    await withHarness(async ({ watches, sent, reads, setStatus, advance, setMode, storage }) => {
+      await watches.watch(PROJECT_ID, ref(7), "rendered");
+      await watches.sweep();
+      await setMode("off");
+      advance(WATCHED_PR_POLL_INTERVAL_MS);
+      await watches.sweep();
+      expect(reads).toHaveLength(1);
+
+      await setMode("stages");
+      setStatus(7, new GitHubApiError("slow down", { code: "rate-limit", status: 403 }));
+      await watches.sweep();
+      expect(reads).toHaveLength(2);
+
+      setStatus(7, status({ checksState: "failure" }));
+      advance(WATCHED_PR_POLL_INTERVAL_MS);
+      await watches.sweep();
+      expect(reads).toHaveLength(3);
+      expect(sent).toEqual([]);
+      expect(
+        storage.watchedPullRequests.listWatchedPullRequests(PROJECT_ID)[0]?.reading?.checks,
+      ).toBe("failing");
+
+      setStatus(7, status({ checksState: "success" }));
+      advance(WATCHED_PR_POLL_INTERVAL_MS);
+      await watches.sweep();
+      expect(sent).toHaveLength(1);
+    });
+  });
+
   test("nothing is read without a GitHub credential, and a sweep reads a bounded number", async () => {
     await withHarness(async ({ watches, reads, setToken }) => {
       for (let number = 1; number <= WATCHED_PR_MAX_READS_PER_SWEEP + 3; number += 1) {

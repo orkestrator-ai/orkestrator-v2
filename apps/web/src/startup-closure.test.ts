@@ -24,6 +24,7 @@ const ON_DEMAND_MODULES = [
   "components/command-palette/useCommandPalette.ts",
   // Shell features behind a trigger, preloaded when idle (plan item 3003).
   "components/bug-report/BugReportSheet.tsx",
+  "components/debug-build/DebugBuildDialog.tsx",
   "components/federation/ProjectCopyDialog.tsx",
   "components/files-panel/FilesPanel.tsx",
   "components/github/GitHubCliSetup.tsx",

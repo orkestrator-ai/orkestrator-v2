@@ -31,6 +31,7 @@ import { ArrowUpDown, Plus, Square, Trash2, RotateCw, RefreshCw } from "lucide-r
 import { ProjectHomeActivity } from "./ProjectHomeActivity";
 import { CompactRepositoryList } from "./CompactRepositoryList";
 import { ActivityEnvironmentList } from "./ActivityEnvironmentList";
+import { ReorderAnimatedItem } from "./ReorderAnimatedItem";
 import { SortableProjectGroup } from "./SortableProjectGroup";
 import { SidebarDragOverlay } from "./SidebarDragOverlay";
 import { SidebarEmptyState, SidebarReadError } from "./SidebarEmptyState";
@@ -1151,23 +1152,43 @@ export function HierarchicalSidebar() {
       onDragEnd={handleDragEnd}
     >
       <SortableContext items={projectSortableItems} strategy={projectSortingStrategy}>
-        {projectTree.map((entry) =>
+        {/* "Most recent" reorders projects as they are used; each slides to its new place. */}
+        {projectTree.map((entry, index) =>
           entry.kind === "project" ? (
-            renderProjectGroup(entry.project)
-          ) : (
-            <SortableProjectFolder
-              key={`folder:${entry.key}`}
-              name={entry.name}
-              projectCount={entry.projects.length}
-              isCollapsed={isProjectFolderCollapsed(collapsedProjectFolders, entry.name)}
-              onToggleCollapse={() => toggleProjectFolderCollapse(entry.name)}
-              onRename={(nextName) => handleRenameFolder(entry.name, nextName)}
-              onSort={() => handleSortFolder(entry.name)}
-              onUngroup={() => handleUngroupFolder(entry.name)}
-              reorderDisabled={recentProjectOrder}
+            <ReorderAnimatedItem
+              key={entry.project.id}
+              position={index}
+              animate={recentProjectOrder}
             >
-              {entry.projects.map((project) => renderProjectGroup(project))}
-            </SortableProjectFolder>
+              {renderProjectGroup(entry.project)}
+            </ReorderAnimatedItem>
+          ) : (
+            <ReorderAnimatedItem
+              key={`folder:${entry.key}`}
+              position={index}
+              animate={recentProjectOrder}
+            >
+              <SortableProjectFolder
+                name={entry.name}
+                projectCount={entry.projects.length}
+                isCollapsed={isProjectFolderCollapsed(collapsedProjectFolders, entry.name)}
+                onToggleCollapse={() => toggleProjectFolderCollapse(entry.name)}
+                onRename={(nextName) => handleRenameFolder(entry.name, nextName)}
+                onSort={() => handleSortFolder(entry.name)}
+                onUngroup={() => handleUngroupFolder(entry.name)}
+                reorderDisabled={recentProjectOrder}
+              >
+                {entry.projects.map((project, memberIndex) => (
+                  <ReorderAnimatedItem
+                    key={project.id}
+                    position={memberIndex}
+                    animate={recentProjectOrder}
+                  >
+                    {renderProjectGroup(project)}
+                  </ReorderAnimatedItem>
+                ))}
+              </SortableProjectFolder>
+            </ReorderAnimatedItem>
           ),
         )}
         <SidebarRootDropZone active={activeType === "project"} />

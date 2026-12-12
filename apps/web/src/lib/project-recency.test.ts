@@ -3,6 +3,7 @@ import type { ProjectTreeEntry } from "@/lib/project-folders";
 import type { MachineView } from "@/lib/federation/aggregate";
 import type { RepositoryEntry } from "@/lib/federation/environment-list";
 import {
+  environmentRecency,
   localProjectRecency,
   recencyTime,
   repositoryRecency,
@@ -18,6 +19,20 @@ describe("recencyTime", () => {
     expect(recencyTime(undefined)).toBe(Number.NEGATIVE_INFINITY);
     expect(recencyTime(null)).toBe(Number.NEGATIVE_INFINITY);
     expect(recencyTime("soon")).toBe(Number.NEGATIVE_INFINITY);
+  });
+});
+
+describe("environmentRecency", () => {
+  test("is the newer of the last recorded interaction and the creation", () => {
+    expect(environmentRecency({ lastUserInteractionAt: at(4), createdAt: at(2) })).toBe(
+      Date.parse(at(4)),
+    );
+    // Created with an opening prompt: the launch records no interaction.
+    expect(environmentRecency({ createdAt: at(3) })).toBe(Date.parse(at(3)));
+    expect(environmentRecency({ lastUserInteractionAt: at(1), createdAt: "soon" })).toBe(
+      Date.parse(at(1)),
+    );
+    expect(environmentRecency({})).toBe(Number.NEGATIVE_INFINITY);
   });
 });
 
@@ -51,6 +66,7 @@ describe("localProjectRecency", () => {
         { projectId: "b", lastUserInteractionAt: at(2) },
         { projectId: "c", lastUserInteractionAt: null },
         { projectId: "d", lastUserInteractionAt: "garbled" },
+        { projectId: "f", createdAt: at(6) },
       ],
       new Map([
         ["b", at(5)],
@@ -61,6 +77,7 @@ describe("localProjectRecency", () => {
       a: Date.parse(at(3)),
       b: Date.parse(at(5)),
       e: Date.parse(at(4)),
+      f: Date.parse(at(6)),
     });
   });
 });
@@ -108,7 +125,7 @@ describe("sortProjectTreeByRecency", () => {
 describe("repositoryRecency", () => {
   const machine = (
     bound: boolean,
-    environments: Record<string, { lastUserInteractionAt?: string }[]>,
+    environments: Record<string, { lastUserInteractionAt?: string; createdAt?: string }[]>,
   ): MachineView =>
     ({
       bound,
@@ -119,6 +136,15 @@ describe("repositoryRecency", () => {
       machine: view,
       project: { ref: { projectId }, lastCoordinatorPromptAt },
     }) as unknown as RepositoryEntry["members"][number];
+
+  test("dates another machine's new environment by its creation", () => {
+    // A project here with an older interaction, and a repository whose only
+    // environment was just created (with its opening prompt) on another machine.
+    const here = machine(true, { p: [{ lastUserInteractionAt: at(2), createdAt: at(1) }] });
+    const there = machine(false, { q: [{ createdAt: at(9) }] });
+    expect(repositoryRecency({ members: [member(here, "p")] }, new Map())).toBe(Date.parse(at(2)));
+    expect(repositoryRecency({ members: [member(there, "q")] }, new Map())).toBe(Date.parse(at(9)));
+  });
 
   test("is the newest environment activity across machines", () => {
     const here = machine(true, { p: [{ lastUserInteractionAt: at(2) }] });

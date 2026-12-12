@@ -151,3 +151,53 @@ for (const kind of ["project", "folder"] as const) {
     await expect(page.getByTestId("sidebar-writes")).toHaveText("[]");
   });
 }
+
+for (const merged of [false, true]) {
+  test(`the ${merged ? "repository list" : "project tree"} animates only entries that change position`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.goto(
+      `/sidebar-drag?project-recency&reorder-animation${merged ? "&merged=1" : "&groups=1"}`,
+    );
+    const repository = (name: string) =>
+      page.getByRole("button", { name: new RegExp(`^Open acme/${name}`) });
+    const entries: [string, Locator][] = merged
+      ? [
+          ["source", repository("source")],
+          ["target", repository("target")],
+        ]
+      : [
+          ["Source", page.getByRole("button", { name: /^Source/ })],
+          ["Target", page.getByRole("button", { name: /^Target/ })],
+          ...["p", "p2", "q", "q2", "s"].map((name): [string, Locator] => [
+            name,
+            project(page, name),
+          ]),
+        ];
+    for (const [name, heading] of entries) {
+      await heading.evaluate((element, label) => {
+        element.closest("[data-reorder-item]")!.setAttribute("data-test-reorder-label", label);
+      }, name);
+    }
+    await page.evaluate(() => {
+      const animate = HTMLElement.prototype.animate;
+      HTMLElement.prototype.animate = function (...args) {
+        if (this.hasAttribute("data-test-reorder-label")) {
+          this.setAttribute("data-test-reorder-animated", "");
+        }
+        return animate.apply(this, args);
+      };
+    });
+
+    await chooseProjectOrder(page, "By project", "Most recent");
+    const animated = page.locator("[data-test-reorder-animated]");
+    const expected = merged ? ["source", "target"] : ["Source", "Target", "p", "p2", "q", "s"];
+    await expect(animated).toHaveCount(expected.length);
+    expect(
+      await animated.evaluateAll((items) =>
+        items.map((item) => item.getAttribute("data-test-reorder-label")).sort(),
+      ),
+    ).toEqual(expected.sort());
+  });
+}

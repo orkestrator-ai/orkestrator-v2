@@ -4,8 +4,16 @@
  * newest of
  *
  * - the user's last recorded interaction in any of its environments, its
- *   project home included, and
+ *   project home included,
+ * - the creation of any of its environments, and
  * - the user's last prompt to its coordinator.
+ *
+ * Creation counts because it is the start of an environment's work: an
+ * environment created with an opening prompt has that prompt sent by the
+ * backend's launch, which records no interaction of its own, so without it a
+ * brand-new environment (on this machine or another) left its project at the
+ * bottom until the user's first follow-up. It also dates environments on
+ * machines whose release predates `lastUserInteractionAt`.
  *
  * Projects with neither come last. Ties, those undated projects included, keep
  * the manual order, so the list falls back to it rather than jumping around.
@@ -39,12 +47,26 @@ export function sortByRecency<T>(items: readonly T[], timeOf: (item: T) => numbe
     .map(({ item }) => item);
 }
 
+/** What an environment contributes to its project's recency. */
+export interface RecencyEnvironment {
+  lastUserInteractionAt?: string | null;
+  createdAt?: string | null;
+}
+
+/** An environment's newest dated interaction: its last recorded one, or its creation. */
+export function environmentRecency(environment: RecencyEnvironment): number {
+  return Math.max(
+    recencyTime(environment.lastUserInteractionAt),
+    recencyTime(environment.createdAt),
+  );
+}
+
 /**
  * Each project's recency on this window's machine, keyed by project id. A
  * project with no dated activity is absent.
  */
 export function localProjectRecency(
-  environments: readonly { projectId: string; lastUserInteractionAt?: string | null }[],
+  environments: readonly (RecencyEnvironment & { projectId: string })[],
   coordinatorPrompts: ReadonlyMap<string, string>,
 ): Map<string, number> {
   const recency = new Map<string, number>();
@@ -54,7 +76,7 @@ export function localProjectRecency(
     if (previous === undefined || time > previous) recency.set(projectId, time);
   };
   for (const environment of environments) {
-    note(environment.projectId, recencyTime(environment.lastUserInteractionAt));
+    note(environment.projectId, environmentRecency(environment));
   }
   for (const [projectId, at] of coordinatorPrompts) note(projectId, recencyTime(at));
   return recency;
@@ -92,7 +114,7 @@ export function repositoryRecency(
   for (const member of entry.members) {
     const projectId = member.project.ref.projectId;
     for (const environment of member.machine.environmentsByProject.get(projectId) ?? []) {
-      newest = Math.max(newest, recencyTime(environment.lastUserInteractionAt));
+      newest = Math.max(newest, environmentRecency(environment));
     }
     const promptAt = member.machine.bound
       ? coordinatorPrompts.get(projectId)

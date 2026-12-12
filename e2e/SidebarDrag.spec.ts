@@ -15,6 +15,19 @@ async function drag(page: Page, handle: Locator, target: Locator, targetYFractio
   await page.mouse.up();
 }
 
+async function recordSidebarAnimations(page: Page) {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.evaluate(() => {
+    const animate = HTMLElement.prototype.animate;
+    HTMLElement.prototype.animate = function (...args) {
+      if (this.hasAttribute("data-reorder-item")) {
+        this.setAttribute("data-test-reorder-animated", "");
+      }
+      return animate.apply(this, args);
+    };
+  });
+}
+
 const project = (page: Page, name: string) =>
   page.getByRole("button", { name: new RegExp(`^(Self · )?${name} 3$`) });
 
@@ -133,10 +146,12 @@ test("local project header drop reorders expanded projects and survives reload",
   await page.goto("/sidebar-drag");
   await expect(page.getByText("p-env-3", { exact: true })).toBeVisible();
   await expect(page.getByText("q-env-3", { exact: true })).toBeVisible();
+  await recordSidebarAnimations(page);
   await drag(page, project(page, "q"), project(page, "p"));
   await expect(page.getByTestId("sidebar-writes")).toContainText("arrange_projects_by_intent");
   const write = JSON.parse((await page.getByTestId("sidebar-writes").textContent())!)[0];
   expect(write.args.projectIds).toEqual(["q", "p"]);
+  await expect(page.locator("[data-test-reorder-animated]")).toHaveCount(0);
   expect((await project(page, "q").boundingBox())!.y).toBeLessThan(
     (await project(page, "p").boundingBox())!.y,
   );
@@ -211,10 +226,12 @@ test("repository heading drop on an expanded repository's row moves the whole gr
   await page.goto("/sidebar-drag?groups=1&merged=1");
   const source = repositoryHeading(page, "source");
   await expect(source).toBeVisible();
+  await recordSidebarAnimations(page);
   await drag(page, source, page.getByText("q-env-1", { exact: true }));
   await expect(page.getByTestId("sidebar-writes")).toContainText("repositoryOrder");
   const write = JSON.parse((await page.getByTestId("sidebar-writes").textContent())!)[0];
   expect(write.command).toBe("update_portal_layout");
+  await expect(page.locator("[data-test-reorder-animated]")).toHaveCount(0);
   expect(write.args.repositoryOrder.map((id: string) => JSON.parse(id)[2])).toEqual([
     "q",
     "q2",

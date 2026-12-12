@@ -129,7 +129,7 @@ The gateway already records per-command request and response bytes in `/__orkest
 | 2023 | [Renderer: the highlight worker loads grammars on demand](2023-highlight-worker-es-format.md) | not-started | — | A-7 | S | renderer build |
 | 2024 | [CLI: `session transcript --follow` reads only what is new](2024-cli-transcript-follow-after-cursor.md) | not-started | — | A-8 | M | CLI follow |
 | 2025 | [Hosted site: a right-sized logo and its own stylesheet](2025-hosted-landing-page-assets.md) | not-started | — | A-9 | S | small client and package fixes |
-| 2026 | [Container image: order layers so a CLI bump does not re-pull Chromium](2026-container-image-layer-order.md) | not-started | — | R-3 | M | host downloads |
+| 2026 | [Container image: order layers so a CLI bump does not re-pull Chromium](2026-container-image-layer-order.md) | done | — | R-3 | M | host downloads |
 | 2027 | [Toolchain: download Grok compressed if the vendor publishes it so](2027-compressed-grok-download.md) | done | — | R-4 | S | host downloads |
 | 2028 | [Desktop package: generate the web client's compressed siblings on the host](2028-generate-precompressed-siblings-on-host.md) | not-started | — | R-5 | M | host downloads |
 | 2029 | [Pull requests: finished environments stop costing one `gh` call each](2029-terminal-pr-discovery-batched.md) | not-started | — | X-4 | M | backend polls and caches |

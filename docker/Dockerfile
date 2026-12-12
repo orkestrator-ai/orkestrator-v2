@@ -205,155 +205,6 @@ ENV LC_ALL=en_US.UTF-8
 ENV EDITOR=nano
 ENV VISUAL=nano
 
-# Every agent version in the next block must equal PINNED_TOOLCHAIN_VERSIONS in
-# packages/toolchain/src/manifest.ts, and the SHA literals further down
-# must equal that manifest's linux digests. The image cannot read the manifest,
-# so these are a second copy; `every shipped agent, uniformly` in
-# tests/unit/version-drift.test.ts is what stops the two drifting.
-#   CODEX_CLI_VERSION     ↔ config/codex-version.json and the generated app-server protocol
-#   OPENCODE2_CLI_VERSION ↔ PINNED_TOOLCHAIN_VERSIONS.opencode2 (OpenCode 2.x, the only OpenCode)
-#   PI_CLI_VERSION        ↔ the four @earendil-works/pi-* pins in bridges/pi-bridge/package.json
-#   ANTIGRAVITY_CLI_VERSION ↔ PINNED_TOOLCHAIN_VERSIONS.antigravity
-# Claude CLI has its own release train, distinct from
-# @anthropic-ai/claude-agent-sdk.
-ARG CLAUDE_CLI_VERSION=2.1.341
-ARG CODEX_CLI_VERSION=0.177.1
-ARG OPENCODE2_CLI_VERSION=2.5.1
-ARG GROK_BUILD_VERSION=1.0.106
-ARG PI_CLI_VERSION=1.9.1
-ARG ANTIGRAVITY_CLI_VERSION=1.5.29
-
-# Install Claude Code from the pinned npm package. The package pulls in the
-# platform-native binary via optional dependencies. Every global npm install
-# clears npm's download cache in the same RUN: otherwise ~/.npm/_cacache keeps a
-# second copy of each package (356 MB across the three installs).
-RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CLI_VERSION}" \
- && npm cache clean --force
-ENV CLAUDE_CLI_PATH=/usr/local/share/npm-global/bin/claude
-# Keep the pinned CLI on its pin, as CLAUDE_PINNED_RUNTIME_ENV does on the
-# host: otherwise terminal Claude updates the global install in place and the
-# container runs a version the manifest does not declare. Plugins still update.
-ENV DISABLE_AUTOUPDATER=1 FORCE_AUTOUPDATE_PLUGINS=1
-
-# OpenCode 2.x, the image's only OpenCode, from the same npm platform tarball
-# and digests as the desktop toolchain's `opencode2` entry (glibc build; the
-# image is Debian). Retry transient registry failures with bounded attempts
-# and timeouts. The binary is root-owned in /opt/opencode, because
-# `orkestrator-bridge-launch opencode2` starts the container's server from it:
-# a copy in node's home could be replaced by the agent before the next start.
-# node's ~/.opencode/bin holds symlinks to it: `opencode2`, and `opencode`,
-# which names the root-owned wrapper copied below (docker/opencode-cli.sh) so
-# a terminal's `opencode` runs 2.x with the server's database.
-USER root
-RUN ARCH="$(dpkg --print-architecture)" && \
-  case "$ARCH" in \
-    amd64) OPENCODE2_TARGET=linux-x64; OPENCODE2_SHA=1619d2272a1431b2fe3404a630d916b358979af24de908b1edf01048f849e308 ;; \
-    arm64) OPENCODE2_TARGET=linux-arm64; OPENCODE2_SHA=c9d41425539eb25d55270ef97ab8ea24275f533d34d2eb08ce7101fb41207b14 ;; \
-    *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
-  esac && \
-  install -d -o root -g root -m 0755 /opt/opencode /opt/opencode/bin && \
-  mkdir -p /tmp/opencode2 && \
-  curl -fsSL --retry 5 --retry-max-time 300 --connect-timeout 30 --max-time 300 \
-    "https://registry.npmjs.org/@opencode/cli-${OPENCODE2_TARGET}/-/cli-${OPENCODE2_TARGET}-${OPENCODE2_CLI_VERSION}.tgz" -o /tmp/opencode2.tgz && \
-  printf '%s  %s\n' "$OPENCODE2_SHA" /tmp/opencode2.tgz | sha256sum -c - && \
-  tar -xzf /tmp/opencode2.tgz -C /tmp/opencode2 --no-same-owner package/bin/opencode && \
-  mv /tmp/opencode2/package/bin/opencode /opt/opencode/bin/opencode2 && \
-  chown root:root /opt/opencode/bin/opencode2 && \
-  chmod 755 /opt/opencode/bin/opencode2 && \
-  rm -rf /tmp/opencode2 /tmp/opencode2.tgz && \
-  install -d -o node -g node /home/node/.opencode /home/node/.opencode/bin && \
-  ln -s /opt/opencode/bin/opencode2 /home/node/.opencode/bin/opencode2 && \
-  ln -s /opt/opencode/bin/opencode /home/node/.opencode/bin/opencode && \
-  chown -h node:node /home/node/.opencode/bin/opencode2 /home/node/.opencode/bin/opencode
-USER node
-# Never offer /update: the binary is the image's pin.
-ENV OPENCODE_DISABLE_AUTOUPDATE=1
-ENV OPENCODE2_CLI_PATH=/home/node/.opencode/bin/opencode2
-
-# Install Codex CLI
-RUN npm install -g "@openai/codex@${CODEX_CLI_VERSION}" \
- && npm cache clean --force
-ENV CODEX_CLI_PATH=/usr/local/share/npm-global/bin/codex
-ENV PATH="/usr/local/share/npm-global/bin:/home/node/.opencode/bin:$PATH"
-
-# Grok Build is a single native executable, downloaded as its gzip-compressed
-# release asset (about 40% of the raw size). Both the download and the
-# executable it decompresses to are pinned and hash verified: GROK_SHA is the
-# manifest's archive digest, GROK_EXECUTABLE_SHA its executable digest.
-USER root
-RUN ARCH="$(dpkg --print-architecture)" && \
-  case "$ARCH" in \
-    amd64) GROK_ARCH=x86_64; GROK_SHA=36ab53f0c7e602cc61ef19dedea66ea33d7b104e229d1355e35f2da195a7d9a4; GROK_EXECUTABLE_SHA=73e6e0dcb737e85ead1f463073fae12662262493e4bbc4df5368042ae0bfa1cd ;; \
-    arm64) GROK_ARCH=aarch64; GROK_SHA=17cd3e231246a38f11ef4c253ad836980b8cdd13155a6d88c28347782dfc4bf2; GROK_EXECUTABLE_SHA=235612a56544557bef8cac1b4384a1c17e817df857e640f3f945a2d848fdec13 ;; \
-    *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
-  esac && \
-  curl -fsSL "https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-${GROK_BUILD_VERSION}-linux-${GROK_ARCH}.gz" -o /tmp/grok.gz && \
-  printf '%s  %s\n' "$GROK_SHA" /tmp/grok.gz | sha256sum -c - && \
-  gzip -dc /tmp/grok.gz > /usr/local/bin/grok && \
-  printf '%s  %s\n' "$GROK_EXECUTABLE_SHA" /usr/local/bin/grok | sha256sum -c - && \
-  chmod 755 /usr/local/bin/grok && \
-  rm -f /tmp/grok.gz
-
-# Pi ships as a self-contained bundle: the launcher loads its themes, docs,
-# examples and a native helper module from beside itself, so the tree is kept
-# intact rather than reduced to a single binary. Pinned and hash verified like
-# the two above; the digests match the ones in
-# packages/toolchain/src/manifest.ts for the same version.
-RUN ARCH="$(dpkg --print-architecture)" && \
-  case "$ARCH" in \
-    amd64) PI_ARCH=x64; PI_SHA=14ec898a01f6d0b7ab5a7ce4f91727a34f643ad4061bf1da33bdf3b9a0b242a0 ;; \
-    arm64) PI_ARCH=arm64; PI_SHA=b746a2f2b2f0bb1d6c6219ae370c23b91170b33652423d6f138fce703f00f225 ;; \
-    *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
-  esac && \
-  curl -fsSL "https://github.com/earendil-works/pi/releases/download/v${PI_CLI_VERSION}/pi-linux-${PI_ARCH}.tar.gz" -o /tmp/pi.tar.gz && \
-  printf '%s  %s\n' "$PI_SHA" /tmp/pi.tar.gz | sha256sum -c - && \
-  mkdir -p /opt/pi && \
-  tar -xzf /tmp/pi.tar.gz -C /opt/pi --strip-components=1 --no-same-owner && \
-  ln -s /opt/pi/pi /usr/local/bin/pi && \
-  chmod 755 /opt/pi/pi && \
-  rm -f /tmp/pi.tar.gz
-
-# Google's Antigravity CLI (`agy`) from its official GitHub release: one
-# `antigravity` executable per archive, pinned and hash verified like the
-# others. `agy` is the documented command name. Auto-update is off so the
-# container keeps running the manifest's version.
-RUN ARCH="$(dpkg --print-architecture)" && \
-  case "$ARCH" in \
-    amd64) ANTIGRAVITY_ARCH=x64; ANTIGRAVITY_SHA=617ab53be8c77ad6c496ca9d3d108f569612b82785d639c69c45b0075b263555 ;; \
-    arm64) ANTIGRAVITY_ARCH=arm64; ANTIGRAVITY_SHA=b9669b72775e0fe604ae71389b2b4fd34bf4a0dc8ed4edae7806349a677a6a20 ;; \
-    *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
-  esac && \
-  curl -fsSL --retry 5 --retry-max-time 300 --connect-timeout 30 --max-time 300 \
-    "https://github.com/google-antigravity/antigravity-cli/releases/download/${ANTIGRAVITY_CLI_VERSION}/agy_cli_linux_${ANTIGRAVITY_ARCH}.tar.gz" -o /tmp/agy.tar.gz && \
-  printf '%s  %s\n' "$ANTIGRAVITY_SHA" /tmp/agy.tar.gz | sha256sum -c - && \
-  install -d -o root -g root -m 0755 /opt/antigravity && \
-  tar -xzf /tmp/agy.tar.gz -C /opt/antigravity --no-same-owner antigravity && \
-  chown root:root /opt/antigravity/antigravity && \
-  chmod 755 /opt/antigravity/antigravity && \
-  ln -s /opt/antigravity/antigravity /usr/local/bin/agy && \
-  rm -f /tmp/agy.tar.gz
-USER node
-ENV PI_CLI_PATH=/usr/local/bin/pi
-ENV ANTIGRAVITY_CLI_PATH=/usr/local/bin/agy
-ENV AGY_CLI_DISABLE_AUTO_UPDATE=1
-
-# Fail the image build immediately if an installer completed without leaving a
-# runnable CLI at the path the backend will use.
-RUN "$CLAUDE_CLI_PATH" --version \
- && "$CODEX_CLI_PATH" --version \
- && "$OPENCODE2_CLI_PATH" --version \
- && grok --version \
- && "$PI_CLI_PATH" --version \
- && "$ANTIGRAVITY_CLI_PATH" --version
-
-# Codex spawns `codex-code-mode-host` from its own directory for every code-mode
-# turn, and the models that default to code mode are unusable without it. The
-# npm package vendors it next to `codex`; assert that rather than assume it.
-# `$CODEX_CLI_PATH` is npm's JS shim, so the host sits beside the vendored
-# binary the shim execs, not beside the shim.
-RUN find /usr/local/share/npm-global/lib/node_modules/@openai \
-      -type f -name codex-code-mode-host | grep -q .
-
 # Playwright, with its browser bundle baked into the image. Agents cannot fetch
 # it themselves at runtime: the restricted-network firewall does not allow
 # Playwright's CDN, so an unprepared container fails at `playwright install`.
@@ -398,11 +249,13 @@ USER node
 RUN NODE_PATH=/usr/local/share/npm-global/lib/node_modules \
     node /usr/local/share/verify-playwright.cjs
 
-# Layer order from here on is by how often a layer changes, rarest first: a
-# changed layer re-pulls itself and every layer after it. Starship and mise
-# change a few times a year, the vendored bridge SDKs with each SDK bump, the
-# bridge bundles nearly every release, so the bundles come last of the large
-# layers and the small scripts after them.
+# Layer order is by how often a layer changes, rarest first: a changed layer
+# re-pulls itself and every layer after it. The Playwright browser above (a
+# few times a quarter, and the largest layer), then Starship and mise (a few
+# times a year), then the agent CLIs (several times a month), the vendored
+# bridge SDKs with each SDK bump, and the bridge bundles nearly every release,
+# so the bundles come last of the large layers and the small scripts after
+# them.
 USER root
 
 # Starship owns the interactive Zsh prompt. Use the static musl artifacts on
@@ -423,11 +276,11 @@ RUN ARCH="$(dpkg --print-architecture)" && \
   rm -f "/tmp/${STARSHIP_TARBALL}" && \
   starship --version
 
-# Install mise after the expensive CLI and browser layers so a mise-only version
-# bump does not invalidate them, and before the bridges so a bridge release
-# does not re-pull it. Host installations cannot be reused here: their binaries
-# target macOS and the container runs Linux. Keep both supported image
-# architectures pinned to config/mise-version.json.
+# Install mise below the agent CLIs, which change several times a month, and
+# the bridges, which change nearly every release, so neither re-pulls it. Host
+# installations cannot be reused here: their binaries target macOS and the
+# container runs Linux. Keep both supported image architectures pinned to
+# config/mise-version.json.
 #
 # Bun is the base image's own /usr/local/bin/bun, registered in mise's shared
 # system tool directory with `mise link` rather than downloaded a second time
@@ -468,6 +321,168 @@ RUN ARCH="$(dpkg --print-architecture)" && \
 # self-update hints because the image pin, not mise, owns binary upgrades.
 ENV MISE_TRUSTED_CONFIG_PATHS=/workspace
 ENV MISE_SELF_UPDATE_AVAILABLE=false
+
+USER node
+
+# The agent CLIs, each in its own layer, ordered by how often its pin changed
+# in docker/Dockerfile's git history, rarest first (2026-09-12 to 2026-12-12:
+# Pi 10, Grok 11, Claude 13, Codex 13, Antigravity 3 since 2026-11-23,
+# OpenCode 2.x 5 since 2026-11-09). Each CLI's version ARG is declared just
+# before its own install, never in one block above them: every RUN after an
+# ARG carries it in its cache key, so a block of pins above the first CLI made
+# a bump of any one rebuild, and re-pull, all six and every layer above them.
+#
+# Every agent version ARG below must equal PINNED_TOOLCHAIN_VERSIONS in
+# packages/toolchain/src/manifest.ts, and the SHA literals must equal that
+# manifest's linux digests. The image cannot read the manifest, so these are a
+# second copy; `every shipped agent, uniformly` in
+# tests/unit/version-drift.test.ts is what stops the two drifting.
+#   CODEX_CLI_VERSION     ↔ config/codex-version.json and the generated app-server protocol
+#   OPENCODE2_CLI_VERSION ↔ PINNED_TOOLCHAIN_VERSIONS.opencode2 (OpenCode 2.x, the only OpenCode)
+#   PI_CLI_VERSION        ↔ the four @earendil-works/pi-* pins in bridges/pi-bridge/package.json
+#   ANTIGRAVITY_CLI_VERSION ↔ PINNED_TOOLCHAIN_VERSIONS.antigravity
+# Claude CLI has its own release train, distinct from
+# @anthropic-ai/claude-agent-sdk.
+
+# Pi ships as a self-contained bundle: the launcher loads its themes, docs,
+# examples and a native helper module from beside itself, so the tree is kept
+# intact rather than reduced to a single binary. Pinned and hash verified; the
+# digests match the ones in packages/toolchain/src/manifest.ts for the same
+# version.
+USER root
+ARG PI_CLI_VERSION=1.9.1
+RUN ARCH="$(dpkg --print-architecture)" && \
+  case "$ARCH" in \
+    amd64) PI_ARCH=x64; PI_SHA=14ec898a01f6d0b7ab5a7ce4f91727a34f643ad4061bf1da33bdf3b9a0b242a0 ;; \
+    arm64) PI_ARCH=arm64; PI_SHA=b746a2f2b2f0bb1d6c6219ae370c23b91170b33652423d6f138fce703f00f225 ;; \
+    *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
+  esac && \
+  curl -fsSL "https://github.com/earendil-works/pi/releases/download/v${PI_CLI_VERSION}/pi-linux-${PI_ARCH}.tar.gz" -o /tmp/pi.tar.gz && \
+  printf '%s  %s\n' "$PI_SHA" /tmp/pi.tar.gz | sha256sum -c - && \
+  mkdir -p /opt/pi && \
+  tar -xzf /tmp/pi.tar.gz -C /opt/pi --strip-components=1 --no-same-owner && \
+  ln -s /opt/pi/pi /usr/local/bin/pi && \
+  chmod 755 /opt/pi/pi && \
+  rm -f /tmp/pi.tar.gz
+ENV PI_CLI_PATH=/usr/local/bin/pi
+
+# Grok Build is a single native executable, downloaded as its gzip-compressed
+# release asset (about 40% of the raw size). Both the download and the
+# executable it decompresses to are pinned and hash verified: GROK_SHA is the
+# manifest's archive digest, GROK_EXECUTABLE_SHA its executable digest.
+ARG GROK_BUILD_VERSION=1.0.106
+RUN ARCH="$(dpkg --print-architecture)" && \
+  case "$ARCH" in \
+    amd64) GROK_ARCH=x86_64; GROK_SHA=36ab53f0c7e602cc61ef19dedea66ea33d7b104e229d1355e35f2da195a7d9a4; GROK_EXECUTABLE_SHA=73e6e0dcb737e85ead1f463073fae12662262493e4bbc4df5368042ae0bfa1cd ;; \
+    arm64) GROK_ARCH=aarch64; GROK_SHA=17cd3e231246a38f11ef4c253ad836980b8cdd13155a6d88c28347782dfc4bf2; GROK_EXECUTABLE_SHA=235612a56544557bef8cac1b4384a1c17e817df857e640f3f945a2d848fdec13 ;; \
+    *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
+  esac && \
+  curl -fsSL "https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-${GROK_BUILD_VERSION}-linux-${GROK_ARCH}.gz" -o /tmp/grok.gz && \
+  printf '%s  %s\n' "$GROK_SHA" /tmp/grok.gz | sha256sum -c - && \
+  gzip -dc /tmp/grok.gz > /usr/local/bin/grok && \
+  printf '%s  %s\n' "$GROK_EXECUTABLE_SHA" /usr/local/bin/grok | sha256sum -c - && \
+  chmod 755 /usr/local/bin/grok && \
+  rm -f /tmp/grok.gz
+
+# Install Claude Code from the pinned npm package. The package pulls in the
+# platform-native binary via optional dependencies. Every global npm install
+# clears npm's download cache in the same RUN: otherwise ~/.npm/_cacache keeps a
+# second copy of each package (356 MB across the three installs).
+USER node
+ARG CLAUDE_CLI_VERSION=2.1.341
+RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CLI_VERSION}" \
+ && npm cache clean --force
+ENV CLAUDE_CLI_PATH=/usr/local/share/npm-global/bin/claude
+# Keep the pinned CLI on its pin, as CLAUDE_PINNED_RUNTIME_ENV does on the
+# host: otherwise terminal Claude updates the global install in place and the
+# container runs a version the manifest does not declare. Plugins still update.
+ENV DISABLE_AUTOUPDATER=1 FORCE_AUTOUPDATE_PLUGINS=1
+
+# Install Codex CLI
+ARG CODEX_CLI_VERSION=0.177.1
+RUN npm install -g "@openai/codex@${CODEX_CLI_VERSION}" \
+ && npm cache clean --force
+ENV CODEX_CLI_PATH=/usr/local/share/npm-global/bin/codex
+ENV PATH="/usr/local/share/npm-global/bin:/home/node/.opencode/bin:$PATH"
+
+# Codex spawns `codex-code-mode-host` from its own directory for every code-mode
+# turn, and the models that default to code mode are unusable without it. The
+# npm package vendors it next to `codex`; assert that rather than assume it.
+# `$CODEX_CLI_PATH` is npm's JS shim, so the host sits beside the vendored
+# binary the shim execs, not beside the shim.
+RUN find /usr/local/share/npm-global/lib/node_modules/@openai \
+      -type f -name codex-code-mode-host | grep -q .
+
+# Google's Antigravity CLI (`agy`) from its official GitHub release: one
+# `antigravity` executable per archive, pinned and hash verified like the
+# others. `agy` is the documented command name. Auto-update is off so the
+# container keeps running the manifest's version.
+USER root
+ARG ANTIGRAVITY_CLI_VERSION=1.5.29
+RUN ARCH="$(dpkg --print-architecture)" && \
+  case "$ARCH" in \
+    amd64) ANTIGRAVITY_ARCH=x64; ANTIGRAVITY_SHA=617ab53be8c77ad6c496ca9d3d108f569612b82785d639c69c45b0075b263555 ;; \
+    arm64) ANTIGRAVITY_ARCH=arm64; ANTIGRAVITY_SHA=b9669b72775e0fe604ae71389b2b4fd34bf4a0dc8ed4edae7806349a677a6a20 ;; \
+    *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
+  esac && \
+  curl -fsSL --retry 5 --retry-max-time 300 --connect-timeout 30 --max-time 300 \
+    "https://github.com/google-antigravity/antigravity-cli/releases/download/${ANTIGRAVITY_CLI_VERSION}/agy_cli_linux_${ANTIGRAVITY_ARCH}.tar.gz" -o /tmp/agy.tar.gz && \
+  printf '%s  %s\n' "$ANTIGRAVITY_SHA" /tmp/agy.tar.gz | sha256sum -c - && \
+  install -d -o root -g root -m 0755 /opt/antigravity && \
+  tar -xzf /tmp/agy.tar.gz -C /opt/antigravity --no-same-owner antigravity && \
+  chown root:root /opt/antigravity/antigravity && \
+  chmod 755 /opt/antigravity/antigravity && \
+  ln -s /opt/antigravity/antigravity /usr/local/bin/agy && \
+  rm -f /tmp/agy.tar.gz
+ENV ANTIGRAVITY_CLI_PATH=/usr/local/bin/agy
+ENV AGY_CLI_DISABLE_AUTO_UPDATE=1
+
+# OpenCode 2.x, the image's only OpenCode, from the same npm platform tarball
+# and digests as the desktop toolchain's `opencode2` entry (glibc build; the
+# image is Debian). Retry transient registry failures with bounded attempts
+# and timeouts. The binary is root-owned in /opt/opencode, because
+# `orkestrator-bridge-launch opencode2` starts the container's server from it:
+# a copy in node's home could be replaced by the agent before the next start.
+# node's ~/.opencode/bin holds symlinks to it: `opencode2`, and `opencode`,
+# which names the root-owned wrapper copied below (docker/opencode-cli.sh) so
+# a terminal's `opencode` runs 2.x with the server's database.
+USER root
+ARG OPENCODE2_CLI_VERSION=2.5.1
+RUN ARCH="$(dpkg --print-architecture)" && \
+  case "$ARCH" in \
+    amd64) OPENCODE2_TARGET=linux-x64; OPENCODE2_SHA=1619d2272a1431b2fe3404a630d916b358979af24de908b1edf01048f849e308 ;; \
+    arm64) OPENCODE2_TARGET=linux-arm64; OPENCODE2_SHA=c9d41425539eb25d55270ef97ab8ea24275f533d34d2eb08ce7101fb41207b14 ;; \
+    *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
+  esac && \
+  install -d -o root -g root -m 0755 /opt/opencode /opt/opencode/bin && \
+  mkdir -p /tmp/opencode2 && \
+  curl -fsSL --retry 5 --retry-max-time 300 --connect-timeout 30 --max-time 300 \
+    "https://registry.npmjs.org/@opencode/cli-${OPENCODE2_TARGET}/-/cli-${OPENCODE2_TARGET}-${OPENCODE2_CLI_VERSION}.tgz" -o /tmp/opencode2.tgz && \
+  printf '%s  %s\n' "$OPENCODE2_SHA" /tmp/opencode2.tgz | sha256sum -c - && \
+  tar -xzf /tmp/opencode2.tgz -C /tmp/opencode2 --no-same-owner package/bin/opencode && \
+  mv /tmp/opencode2/package/bin/opencode /opt/opencode/bin/opencode2 && \
+  chown root:root /opt/opencode/bin/opencode2 && \
+  chmod 755 /opt/opencode/bin/opencode2 && \
+  rm -rf /tmp/opencode2 /tmp/opencode2.tgz && \
+  install -d -o node -g node /home/node/.opencode /home/node/.opencode/bin && \
+  ln -s /opt/opencode/bin/opencode2 /home/node/.opencode/bin/opencode2 && \
+  ln -s /opt/opencode/bin/opencode /home/node/.opencode/bin/opencode && \
+  chown -h node:node /home/node/.opencode/bin/opencode2 /home/node/.opencode/bin/opencode
+USER node
+# Never offer /update: the binary is the image's pin.
+ENV OPENCODE_DISABLE_AUTOUPDATE=1
+ENV OPENCODE2_CLI_PATH=/home/node/.opencode/bin/opencode2
+
+# Fail the image build immediately if an installer completed without leaving a
+# runnable CLI at the path the backend will use.
+RUN "$CLAUDE_CLI_PATH" --version \
+ && "$CODEX_CLI_PATH" --version \
+ && "$OPENCODE2_CLI_PATH" --version \
+ && grok --version \
+ && "$PI_CLI_PATH" --version \
+ && "$ANTIGRAVITY_CLI_PATH" --version
+
+USER root
 
 # Bridge runtime output only (built in the bridge-build stage above), at the
 # paths the backend launches: /opt/<name>/dist/index.js. The vendored SDKs go

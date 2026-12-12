@@ -305,6 +305,19 @@ export function codexProjectSkillsConfig(listed: unknown): Record<string, unknow
   return { skills: { config: [...disabled].map((path) => ({ path, enabled: false })) } };
 }
 
+/**
+ * The skills a `codexProjectSkillsConfig` result disables, as an
+ * order-independent key: two inventories with the same key give a thread the
+ * same `skills.config`.
+ */
+export function codexProjectSkillsKey(config: Record<string, unknown>): string {
+  const entries = (config.skills as { config?: unknown } | undefined)?.config;
+  const paths = Array.isArray(entries)
+    ? entries.map((entry) => String((entry as { path?: unknown }).path))
+    : [];
+  return JSON.stringify(paths.sort());
+}
+
 /** Stands in for a session restored without a policy; only its denial matters. */
 const READ_ONLY_TURN_FALLBACK_POLICY: NativeAgentExecutionPolicy = Object.freeze({
   id: "interactive-host",

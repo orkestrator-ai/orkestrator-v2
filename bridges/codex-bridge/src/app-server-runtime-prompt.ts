@@ -488,29 +488,9 @@ export class CodexRuntimePrompt {
     const hadAttachedContext = context !== undefined;
     // 4. Lazily create the Codex thread on first prompt.
     if (!context) {
-      if (this.sessions.sessionAdmissionClosed(session)) return closingRefusal();
-      const initialConfig = promptConfig();
-      const thread = await this.ctx.options.engine.startThread({ config: initialConfig });
-      if (!thread.id) return { ok: false, status: 503, error: "Codex did not return a thread id" };
-      if (this.sessions.sessionAdmissionClosed(session)) {
-        // Close retired the session during `thread/start`. Attaching now would
-        // bind a thread to a session nothing references; the empty thread has
-        // no rollout, so releasing it loses nothing.
-        await this.ctx.options.engine.unsubscribeThread(thread.handle).catch(() => undefined);
-        return closingRefusal();
-      }
-      // A new thread means a new rollout on disk; the next /session/list must
-      // not answer from a catalog scanned before it existed.
-      invalidateTranscriptCatalogCache();
-      context = this.ctx.registry.attach(session.id, thread.id, {
-        engineHandle: thread.handle,
-        engineGeneration: this.ctx.options.engine.info().generation,
-        cwd: thread.cwd,
-        modelId: thread.model,
-        transcriptHydrated: true,
-      });
-      context.promptThreadConfig = promptThreadConfig(initialConfig);
-      await this.ctx.callbacks.persistSession(session);
+      const started = await this.startPromptThread(session, promptConfig());
+      if (!("threadId" in started)) return started;
+      context = started;
     }
     // Re-read after thread/start: updateConfig can be accepted while that RPC is
     // in flight, and turn/start must use the configuration that won that race.
@@ -538,17 +518,24 @@ export class CodexRuntimePrompt {
           error: "Codex project skills kept changing; retry when the inventory settles",
         };
       }
-      if (!context.materialized) {
-        // No rollout exists until the first turn. Refuse before journaling and
-        // release this empty thread so retry starts with the refreshed inventory.
-        await this.lifecycle.detachThread(context, true);
-        return {
-          ok: false,
-          status: 503,
-          error: "Codex project skills changed during attachment; retry the prompt",
-        };
-      }
+      // Taken before the re-read below, so a change after it moves the
+      // revision again and costs another pass.
       projectSkillsRevision = this.ctx.projectSkillsRevision;
+      // app-server also announces plugin changes as skills/changed (its startup
+      // plugin sync does, often during a cold child's first `thread/start`). A
+      // thread whose disabled project skills are still exactly right keeps
+      // running rather than being rebuilt.
+      if (await this.ctx.options.engine.projectSkillsUnchanged(context.engineHandle)) continue;
+      if (!context.materialized) {
+        // No rollout exists until the first turn, so a reload has nothing to
+        // resume from. Release the empty thread and start one from the current
+        // inventory; nothing has been journaled yet.
+        await this.lifecycle.detachThread(context, true);
+        const started = await this.startPromptThread(session, turnConfig);
+        if (!("threadId" in started)) return started;
+        context = started;
+        continue;
+      }
       context = await this.resumeThreadForPrompt(session.id, context, turnConfig);
     }
     context.promptThreadConfig = promptThreadConfig(turnConfig);
@@ -1134,6 +1121,39 @@ export class CodexRuntimePrompt {
       });
       return { ok: false, status: 503, error: classified.engineError.message };
     }
+  }
+
+  /**
+   * Starts and attaches a session's Codex thread for a prompt, or the refusal
+   * to answer with. The thread has no rollout until its first turn.
+   */
+  private async startPromptThread(
+    session: BridgeSession,
+    config: EngineTurnConfig,
+  ): Promise<ThreadContext | PromptDispatchOutcome> {
+    if (this.sessions.sessionAdmissionClosed(session)) return closingRefusal();
+    const thread = await this.ctx.options.engine.startThread({ config });
+    if (!thread.id) return { ok: false, status: 503, error: "Codex did not return a thread id" };
+    if (this.sessions.sessionAdmissionClosed(session)) {
+      // Close retired the session during `thread/start`. Attaching now would
+      // bind a thread to a session nothing references; the empty thread has
+      // no rollout, so releasing it loses nothing.
+      await this.ctx.options.engine.unsubscribeThread(thread.handle).catch(() => undefined);
+      return closingRefusal();
+    }
+    // A new thread means a new rollout on disk; the next /session/list must
+    // not answer from a catalog scanned before it existed.
+    invalidateTranscriptCatalogCache();
+    const context = this.ctx.registry.attach(session.id, thread.id, {
+      engineHandle: thread.handle,
+      engineGeneration: this.ctx.options.engine.info().generation,
+      cwd: thread.cwd,
+      modelId: thread.model,
+      transcriptHydrated: true,
+    });
+    context.promptThreadConfig = promptThreadConfig(config);
+    await this.ctx.callbacks.persistSession(session);
+    return context;
   }
 
   /**

@@ -763,6 +763,41 @@ describe("thread lifecycle", () => {
     ).toEqual(Array(3).fill({ cwds: ["/tmp/workspace"], forceReload: true }));
   });
 
+  test("compares a bound thread's disabled project skills with a fresh listing", async () => {
+    const repoSkill = (name: string) => ({
+      name,
+      path: `/tmp/workspace/.agents/skills/${name}/SKILL.md`,
+      scope: "repo",
+      enabled: true,
+    });
+    const skills = [repoSkill("a")];
+    const h = harness({
+      "skills/list": () => ({ data: [{ cwd: "/tmp/workspace", errors: [], skills }] }),
+      "thread/start": () => ({ thread: thread("t1") }),
+    });
+    const off: EngineTurnConfig = {
+      ...BUILD,
+      policy: {
+        id: "interactive-host",
+        sandbox: "none",
+        approvals: "auto-approve",
+        projectResources: false,
+        networkAccess: "full",
+      },
+    };
+    await h.engine.start();
+    const started = await h.engine.startThread({ config: off });
+    // A user-scope or plugin skill changes nothing this thread disables.
+    skills.push({ ...repoSkill("plugin"), scope: "user" });
+    expect(await h.engine.projectSkillsUnchanged(started.handle)).toBe(true);
+    skills.push(repoSkill("b"));
+    expect(await h.engine.projectSkillsUnchanged(started.handle)).toBe(false);
+    // Unknown handles and policies that load project skills record no key.
+    expect(await h.engine.projectSkillsUnchanged("missing")).toBe(false);
+    const on = await h.engine.startThread({ config: BUILD });
+    expect(await h.engine.projectSkillsUnchanged(on.handle)).toBe(false);
+  });
+
   test("fails closed when skills/list is not supported", async () => {
     const h = harness({
       "skills/list": () => {

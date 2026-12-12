@@ -247,11 +247,22 @@ export class BridgePolicyWideningRefusedError extends Error {
 export class ProviderUnavailableError extends Error {
   /** Delay the next dispatch while a request's terminal evidence is still settling. */
   readonly retryAfterMs?: number;
+  /**
+   * The bridge answered the prompt route with a transient refusal (503, 408,
+   * 425 or 429): it did not process the prompt and the same request id may be
+   * sent again. Set only from a received answer, never from a transport
+   * failure, which stays ambiguous (`AmbiguousPromptDispatchError`).
+   */
+  readonly transientPromptRefusal?: boolean;
 
-  constructor(message: string, options?: { cause?: unknown; retryAfterMs?: number }) {
+  constructor(
+    message: string,
+    options?: { cause?: unknown; retryAfterMs?: number; transientPromptRefusal?: boolean },
+  ) {
     super(message, options?.cause === undefined ? undefined : { cause: options.cause });
     this.name = "ProviderUnavailableError";
     this.retryAfterMs = options?.retryAfterMs;
+    if (options?.transientPromptRefusal) this.transientPromptRefusal = true;
   }
 }
 

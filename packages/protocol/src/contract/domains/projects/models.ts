@@ -64,12 +64,13 @@ export type Project = Mutable<typeof ProjectSchema.Type>;
 
 /**
  * A `get_projects` row for a command node's summary of this node,
- * optionally enriched with default branch and coordinator prompt time.
+ * optionally enriched with default branch, coordinator prompt time and activity.
  */
 export const ProjectSummaryRowSchema = Schema.Struct({
   ...projectFields,
   defaultBranch: optionalString,
   lastCoordinatorPromptAt: optionalString,
+  coordinatorActivity: Schema.optional(Schema.Literals(["working", "waiting"])),
   /** A summary read with `knownIconHashes`: the icon's name, sent even when its bytes are not. */
   iconHash: optionalString,
 });

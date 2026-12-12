@@ -81,7 +81,9 @@ function summaryOf(
   const summaryProjects = projectRecords
     .map((raw, index) => ({
       ...toNodeProjectSummary(NODE, raw as unknown as Record<string, unknown>, index)!,
-      ...(raw.id === "p-1" ? { defaultBranch: "develop" } : {}),
+      ...(raw.id === "p-1"
+        ? { defaultBranch: "develop", coordinatorActivity: "working" as const }
+        : {}),
     }))
     .sort((a, b) => a.order - b.order);
   const summaryEnvironments = summaryProjects.flatMap((project) =>
@@ -127,7 +129,11 @@ test("a node's rows from its scope's records are the rows its summary gives", ()
   const first = fromScope.environmentsByProject.get("p-1")!;
   expect(first.map((row) => row.ref.environmentId)).toEqual(["e-a", "e-b"]);
   expect(first[1]).toMatchObject({ agentMailUnread: 2, buildActive: true, activity: "waiting" });
-  expect(fromScope.projects[0]).toMatchObject({ defaultBranch: "develop", icon: ICON });
+  expect(fromScope.projects[0]).toMatchObject({
+    defaultBranch: "develop",
+    icon: ICON,
+    coordinatorActivity: "working",
+  });
 });
 
 test("the scope's fresher records win over the summary's, the summary-only fields stay", () => {

@@ -125,6 +125,9 @@ export function machineViewWithScopeRows(
           ...project,
           ...(defaultBranch ? { defaultBranch } : {}),
           ...(lastCoordinatorPromptAt ? { lastCoordinatorPromptAt } : {}),
+          ...(summaryProject?.coordinatorActivity
+            ? { coordinatorActivity: summaryProject.coordinatorActivity }
+            : {}),
         },
       ];
     })

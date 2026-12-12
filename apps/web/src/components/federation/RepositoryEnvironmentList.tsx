@@ -15,7 +15,6 @@ import {
   type SortingStrategy,
 } from "@dnd-kit/sortable";
 import { toast } from "sonner";
-import type { CoordinatorActivityState } from "@orkestrator/protocol/coordinator-activity";
 import {
   CoordinatorActivityIcon,
   coordinatorActivityLabel,
@@ -39,7 +38,12 @@ import {
   type RepositoryEntry,
 } from "@/lib/federation/environment-list";
 import { openMachineWorkspace, openRepository } from "@/lib/federation/open-workspace";
-import { repositoryIcon, repositoryTileColor } from "@/lib/federation/sidebar-layout";
+import {
+  repositoryCoordinatorActivity,
+  repositoryOpenTarget,
+  repositoryIcon,
+  repositoryTileColor,
+} from "@/lib/federation/sidebar-layout";
 import { repositoryRecency, sortByRecency } from "@/lib/project-recency";
 import { getGitHubRepositoryUrl } from "@/lib/gitUrl";
 import { cn } from "@/lib/utils";
@@ -88,26 +92,6 @@ export function repositorySubtitle(machineCount: number, environmentCount: numbe
   return environmentCount === 0
     ? plural(machineCount, "machine")
     : `${plural(machineCount, "machine")} · ${plural(environmentCount, "environment")}`;
-}
-
-/**
- * The coordinator activity a repository heading rings its tile with, as a
- * project header does: its members on this window's own machine, whose
- * coordinators this window observes (another machine's summary carries no
- * coordinator activity). A working coordinator wins over a waiting one.
- */
-export function repositoryCoordinatorActivity(
-  members: RepositoryEntry["members"],
-  coordinators: ReadonlyMap<string, CoordinatorActivityState>,
-): CoordinatorActivityState | null {
-  let waiting = false;
-  for (const member of members) {
-    if (!member.machine.bound) continue;
-    const state = coordinators.get(member.project.ref.projectId);
-    if (state === "working") return "working";
-    if (state === "waiting") waiting = true;
-  }
-  return waiting ? "waiting" : null;
 }
 
 /**
@@ -253,8 +237,7 @@ export function RepositoryEnvironmentList({
 
   const renderEntry = (entry: RepositoryEntry) => {
     const ordered = orderRepository(entry, machines, ordering, layout, environmentsOf);
-    const opens =
-      entry.members.find((member) => member.machine.backendId === selfId) ?? entry.members[0]!;
+    const opens = repositoryOpenTarget(entry.members, selfId)!;
     const collapsed = collapsedFolderKeys.includes(repositoryCollapseKey(entry.key));
     const coordinatorGated = opens.machine.bound && leafMode;
     const open = (coordinator = false) =>
@@ -326,7 +309,7 @@ export function RepositoryEnvironmentList({
     });
     const machineCount = new Set(entry.members.map((member) => member.machine.connectionId)).size;
     const isRevealed = revealed !== null && entry.allMembers.some((m) => m.id === revealed.key);
-    const coordinator = repositoryCoordinatorActivity(entry.members, coordinators);
+    const coordinator = repositoryCoordinatorActivity(opens, coordinators);
     const pendingRows = (
       <PendingEnvironmentRows
         targets={entry.members.map((member) => ({

@@ -1385,7 +1385,9 @@ export class OrkestratorBackend {
           // A provider transition in an environment is a hint for the
           // workflows running there; it pulls their next pass forward and is
           // dropped while one is already running.
-          if (event.owner !== "coordinator") {
+          if (event.owner === "coordinator") {
+            this.nodePortal?.readModel.invalidateSelf();
+          } else {
             this.wakeWorkflows(event.environmentId, "provider-transition");
           }
           // Forward readable worker activity edges so leaving waiting ends its

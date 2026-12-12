@@ -150,7 +150,6 @@ describe("the list", () => {
 
 function facts(overrides: Partial<CompactMemberFacts> = {}): CompactMemberFacts {
   return {
-    coordinator: null,
     home: null,
     unreadWork: false,
     ...overrides,
@@ -171,8 +170,8 @@ describe("an icon's status", () => {
   });
 
   test("the coordinator's spinner and halo", () => {
-    expect(compactRepositoryStatus([facts({ coordinator: "working" })]).ring).toBe("working");
-    expect(compactRepositoryStatus([facts({ coordinator: "waiting" })]).ring).toBe("waiting");
+    expect(compactRepositoryStatus([facts()], "working").ring).toBe("working");
+    expect(compactRepositoryStatus([facts()], "waiting").ring).toBe("waiting");
   });
 
   test("the project home's spinner and halo, as its row's", () => {
@@ -203,10 +202,7 @@ describe("an icon's status", () => {
   });
 
   test("across machines the spinner wins and the badge carries the wait", () => {
-    const status = compactRepositoryStatus([
-      facts({ coordinator: "working" }),
-      facts({ coordinator: "waiting" }),
-    ]);
+    const status = compactRepositoryStatus([facts({ waiting: true })], "working");
     expect(status.ring).toBe("working");
     expect(status.badge).toBe("attention");
     expect(status.labels).toEqual(["Working", "Waiting for you"]);
@@ -234,7 +230,6 @@ describe("another machine's facts", () => {
     ).toEqual({
       working: false,
       waiting: false,
-      coordinator: null,
       home: { deleting: false, buildActive: true, activity: "working", hasUnreadWork: false },
       unreadWork: true,
     });
@@ -249,7 +244,6 @@ describe("another machine's facts", () => {
     ).toEqual({
       working: false,
       waiting: false,
-      coordinator: null,
       home: null,
       unreadWork: false,
     });

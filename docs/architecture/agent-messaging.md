@@ -558,6 +558,14 @@ connection comes from some other session. Among the rest it resolves a
 mailbox when exactly one exists, or when the caller passes `tabId` /
 `fromTabId` to claim one.
 
+The endpoint is stateless: each request builds the tool server for its
+credential's scope. The one exception is a request that is a single
+`tools/list`, which `agent-tool-list-cache.ts` answers from a bounded
+per-scope cache (128 lists, 8 MiB) keyed by the scope and every decision that
+changes the list (agent mail and scheduling settings, installed hosts,
+pipeline ownership and the like), so a changed setting or capability gets a
+fresh list on its next request.
+
 The shared connection's MCP instructions name no mailbox. A client reads
 them once, at connect time, so a list of tabs there goes stale as tabs open
 and close, and an agent that trusts it reads another tab's inbox. Each OpenCode turn instead carries its

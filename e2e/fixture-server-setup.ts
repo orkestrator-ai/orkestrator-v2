@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { FullConfig } from "@playwright/test";
 import {
   FIXTURE_IDENTITY_HEADER,
@@ -23,6 +24,24 @@ export default async function fixtureServerSetup(
     throw new Error("Missing fixture preview identity in the Playwright config.");
   }
   await assertFixtureServerOwner(baseURL, identity, mode);
+  if (mode === "prebuilt") {
+    // The per-process nonce identifies the listener. Also check what it
+    // actually serves against the job's entry page with hashed asset URLs.
+    const expected = process.env.ORKESTRATOR_E2E_FIXTURE_DIGEST;
+    if (!expected) throw new Error("Missing ORKESTRATOR_E2E_FIXTURE_DIGEST");
+    const page = await fetch(new URL("/index.html", baseURL), {
+      redirect: "error",
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (
+      !page.ok ||
+      createHash("sha256")
+        .update(await page.bytes())
+        .digest("hex") !== expected
+    ) {
+      throw new Error("Fixture preview does not match this job's component build");
+    }
+  }
   // Playwright stops watching the `webServer` once it has started, so a server
   // that exits mid-run would leave every later case failing with
   // ERR_CONNECTION_REFUSED. The watch ends the run instead, saying why

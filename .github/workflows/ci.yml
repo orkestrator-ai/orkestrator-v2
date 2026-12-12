@@ -282,9 +282,24 @@ jobs:
           path: ~/.cache/orkestrator-apt-archives
           key: ${{ steps.install-cache-keys.outputs.apt-key }}
 
-      - name: Test mobile shell input
+      # Publish only a completed build. RUNNER_TEMP belongs to this job and
+      # is cleaned by the runner. Each check still owns a fresh preview.
+      # The build used to run inside Playwright's 120 s webServer budget; the
+      # wrapper's group deadline keeps that budget and reports a stalled
+      # build, and the step limit is a backstop for the wrapper itself.
+      - name: Build component fixture
+        id: fixture
+        timeout-minutes: 4
         env:
+          ORKESTRATOR_TEST_GROUP_TIMEOUT_MS: "120000"
+        run: mise run test:logged -- --name component-fixture -- bash scripts/build-component-fixture.sh
+
+      - name: Test mobile shell input
+        env: &component-fixture
           ORKESTRATOR_E2E_BROWSER: ${{ matrix.browser }}
+          ORKESTRATOR_E2E_FIXTURE_SERVER: prebuilt
+          ORKESTRATOR_E2E_FIXTURE_OUT_DIR: ${{ steps.fixture.outputs.directory }}
+          ORKESTRATOR_E2E_FIXTURE_DIGEST: ${{ steps.fixture.outputs.digest }}
         run: mise run test:logged -- --name mobile-shell-${{ matrix.browser }} -- bunx playwright test --config e2e/playwright.config.ts e2e/MobileAppShellLayout.spec.ts --workers=1
 
       # A successful mobile test proves that the installed engine launches.
@@ -296,13 +311,11 @@ jobs:
           key: ${{ steps.install-cache-keys.outputs.browser-key }}
 
       - name: Test overview scroll preservation
-        env:
-          ORKESTRATOR_E2E_BROWSER: ${{ matrix.browser }}
+        env: *component-fixture
         run: mise run test:logged -- --name overview-scroll-${{ matrix.browser }} -- bunx playwright test --config e2e/playwright.config.ts e2e/PipelineFlow.spec.ts e2e/GraphRunFlow.spec.ts --grep 'overview.*scroll position' --workers=1
 
       - name: Test inspector transcript preservation and settling
-        env:
-          ORKESTRATOR_E2E_BROWSER: ${{ matrix.browser }}
+        env: *component-fixture
         run: mise run test:logged -- --name inspector-transcript-${{ matrix.browser }} -- bunx playwright test --config e2e/playwright.config.ts e2e/InspectorTranscriptHide.spec.ts --workers=1
 
       - name: Test interaction timing probe fixtures

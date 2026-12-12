@@ -25,17 +25,23 @@ interface WebServer {
   reuseExistingServer: boolean;
 }
 
-/** The real config's `webServer`, loaded in a child so its TMPDIR and handlers stay there. */
-function webServerFor(env: Record<string, string>): WebServer {
-  const run = spawnSync(
+/** Loads the real config in a child so its TMPDIR and handlers stay there. */
+function loadConfig(env: Record<string, string>) {
+  const { [FIXTURE_OUT_DIR_ENV]: _outDir, ...inherited } = childEnv;
+  return spawnSync(
     process.execPath,
     [
       "-e",
       `const { default: config } = await import(${JSON.stringify(configPath)});
        process.stdout.write(JSON.stringify(config.webServer));`,
     ],
-    { cwd: root, env: { ...childEnv, ...env }, encoding: "utf8", timeout: 10_000 },
+    { cwd: root, env: { ...inherited, ...env }, encoding: "utf8", timeout: 10_000 },
   );
+}
+
+/** The real config's `webServer`. */
+function webServerFor(env: Record<string, string>): WebServer {
+  const run = loadConfig(env);
   expect(run.status, run.stderr).toBe(0);
   return JSON.parse(run.stdout) as WebServer;
 }
@@ -45,6 +51,10 @@ describe("fixtureServerMode", () => {
     expect(fixtureServerMode({})).toBe("build");
     expect(fixtureServerMode({ [FIXTURE_SERVER_ENV]: "" })).toBe("build");
     expect(fixtureServerMode({ [FIXTURE_SERVER_ENV]: "dev" })).toBe("dev");
+  });
+
+  test("accepts the mobile shell job's prebuilt mode", () => {
+    expect(fixtureServerMode({ [FIXTURE_SERVER_ENV]: "prebuilt" })).toBe("prebuilt");
   });
 
   test("refuses an unknown mode rather than guessing", () => {
@@ -88,6 +98,39 @@ describe("the component suite's fixture server", () => {
     const outDir = server.env![FIXTURE_OUT_DIR_ENV]!;
     expect(server.command).not.toContain(outDir);
     expect(path.basename(path.dirname(outDir))).toStartWith("ork-test-tmp-");
+  });
+
+  test("a prebuilt run only previews the job directory and keeps its own listener identity", () => {
+    const env = {
+      [FIXTURE_SERVER_ENV]: "prebuilt",
+      [FIXTURE_OUT_DIR_ENV]: path.join(root, "job build"),
+      ORKESTRATOR_E2E_PORT: "23456",
+      CI: "1",
+    };
+    const server = webServerFor(env);
+    expect(server.command).toStartWith("bunx vite preview ");
+    expect(server.command).toContain("--port 23456 --strictPort");
+    expect(server.command).not.toContain(env[FIXTURE_OUT_DIR_ENV]);
+    expect(server.env?.[FIXTURE_OUT_DIR_ENV]).toBe(env[FIXTURE_OUT_DIR_ENV]);
+    expect(server.reuseExistingServer).toBe(false);
+    const identity = server.env?.[FIXTURE_PREVIEW_IDENTITY_ENV];
+    expect(identity).toStartWith("build-");
+    expect(webServerFor(env).env?.[FIXTURE_PREVIEW_IDENTITY_ENV]).not.toBe(identity);
+  });
+
+  test("a prebuilt run refuses a missing or relative job directory", () => {
+    // Previewing a relative path would resolve against apps/web, not the job's
+    // build, and a missing one would fall through to whatever is there.
+    for (const outDir of [undefined, "", "job-build", "./job-build"]) {
+      const run = loadConfig({
+        [FIXTURE_SERVER_ENV]: "prebuilt",
+        ...(outDir === undefined ? {} : { [FIXTURE_OUT_DIR_ENV]: outDir }),
+      });
+      expect({ outDir, status: run.status }).toEqual({ outDir, status: 1 });
+      expect(run.stderr).toContain(
+        `Expected an absolute ${FIXTURE_OUT_DIR_ENV} for the fixture preview`,
+      );
+    }
   });
 
   test("the dev server mode is reused outside CI, as before", () => {

@@ -137,7 +137,7 @@ The gateway already records per-command request and response bytes in `/__orkest
 | 2031 | [Model requests: update tools take a patch, not a second copy of the schema](2031-shared-sub-schemas-published-once.md) | not-started | — | M-5 | S | model requests |
 | 2032 | [Goals: later iterations send what changed](2032-goal-carrier-sends-changes.md) | not-started | — | M-6 | S | model requests |
 | 2033 | [Bridges: pull change evidence only when its cursor moved](2033-change-evidence-pulled-when-it-moves.md) | done | — | B-1 | S | backend polls and caches |
-| 2034 | [Bridges: Cursor, Pi, Grok and Antigravity back off when idle](2034-idle-backoff-for-every-observed-bridge.md) | not-started | — | B-2 | S | backend polls and caches |
+| 2034 | [Bridges: Cursor, Pi, Grok and Antigravity back off when idle](2034-idle-backoff-for-every-observed-bridge.md) | done | — | B-2 | S | backend polls and caches |
 | 2035 | [Discovery: skip the bridge's command read while its revision holds](2035-discovery-reads-follow-command-revision.md) | not-started | — | B-3 | S | backend polls and caches |
 | 2036 | [Agent MCP: `tools/list` is built once per scope](2036-tools-list-cached-per-scope.md) | not-started | — | B-5 | S | backend polls and caches |
 | 2037 | [Gateway: one request for commands the client issues together](2037-batch-invoke-for-bursts.md) | not-started | [1012](1012-narrower-small-reads.md), [2013](2013-pane-layout-selection-intent.md), [2014](2014-files-panel-one-request-per-tick.md) | W-3 | M | gateway transport and compression |

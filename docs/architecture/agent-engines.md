@@ -573,9 +573,10 @@ policy:
 | --- | --- | --- | --- | --- |
 | Claude | Bridge `/activity` (batched) | Bridge observation stream (`/event/subscribe?observe=1`) | Only while `turn.quietObservation` | Background tasks; announced from `contentRevision` |
 | Codex | Bridge `/activity` (batched) | Bridge observation stream (`/event/subscribe?observe=1`) | Only while `turn.quietObservation` | Async questions, late command changes; announced from `contentRevision` |
-| Cursor | Bridge `/activity` (batched) | None: every sweep | Yes | No |
-| Pi | Bridge `/activity` (batched) | None: every sweep | Yes | No |
-| Grok | Bridge `/activity` (batched) | None: every sweep | Yes | No |
+| Cursor | Bridge `/activity` (batched) | Bridge observation stream (`/event/subscribe?observe=1`), since 2034 | Yes | No |
+| Pi | Bridge `/activity` (batched) | Bridge observation stream (`/event/subscribe?observe=1`), since 2034 | Yes | No |
+| Grok | Bridge `/activity` (batched) | Bridge observation stream (`/event/subscribe?observe=1`), since 2034 | Yes | No |
+| Antigravity | Bridge `/activity` (batched; the ACP bridge) | Bridge observation stream (`/event/subscribe?observe=1`), since 2034 | Yes | No |
 | OpenCode | Event-fed batch in the backend | None yet: every sweep (`observationStreamLive` is false) | Yes | No |
 
 A wakeup only makes a stably idle group due; the sweep's no-touch read stays

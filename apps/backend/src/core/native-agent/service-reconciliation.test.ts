@@ -4165,23 +4165,6 @@ describe("NativeAgentService shared observations", () => {
     );
   });
 
-  test("an unqualified provider's idle group is read on every sweep", async () => {
-    // Cursor's bridge has no event stream, so nothing would report work
-    // started elsewhere: a stream claim from the provider cannot qualify it.
-    const { provider, activity } = createProviderStub("cursor", {
-      activity: async () => "idle",
-      observationStreamLive: () => true,
-    });
-    await withService(
-      { prefix: "orkestrator-native-observation-unqualified-", provider: async () => provider },
-      async ({ storage, service }) => {
-        await adopt(storage, "tab-1", "provider-1", "cursor");
-        for (let sweep = 0; sweep < 8; sweep += 1) await service.reconcileAgentActivity();
-        expect(activity).toHaveBeenCalledTimes(8);
-      },
-    );
-  });
-
   test("a Claude group backs off only while its bridge observation stream is live", async () => {
     let streamLive = true;
     const { provider, observeActivity } = createProviderStub("claude", {

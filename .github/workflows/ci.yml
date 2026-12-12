@@ -284,21 +284,15 @@ jobs:
 
       # Publish only a completed build. RUNNER_TEMP belongs to this job and
       # is cleaned by the runner. Each check still owns a fresh preview.
+      # The build used to run inside Playwright's 120 s webServer budget; the
+      # wrapper's group deadline keeps that budget and reports a stalled
+      # build, and the step limit is a backstop for the wrapper itself.
       - name: Build component fixture
         id: fixture
-        shell: bash
-        run: |
-          dir=$(mktemp -d "$RUNNER_TEMP/component-fixture.XXXXXXXX")
-          export ORKESTRATOR_E2E_FIXTURE_OUT_DIR="$dir"
-          NODE_ENV=development mise run test:logged -- --name component-fixture -- \
-            bun run --cwd apps/web vite build ../../e2e/fixture --config vite.fixture.config.ts
-          # Distinguish even two byte-identical builds of the same revision.
-          test -s "$dir/index.html"
-          printf '\n<!-- fixture %s -->\n' "${dir##*/}" >> "$dir/index.html"
-          find "$dir" -type f -exec chmod a-w {} +
-          digest=$(sha256sum "$dir/index.html")
-          echo "directory=$dir" >> "$GITHUB_OUTPUT"
-          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
+        timeout-minutes: 4
+        env:
+          ORKESTRATOR_TEST_GROUP_TIMEOUT_MS: "120000"
+        run: mise run test:logged -- --name component-fixture -- bash scripts/build-component-fixture.sh
 
       - name: Test mobile shell input
         env: &component-fixture

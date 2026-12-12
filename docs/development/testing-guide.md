@@ -252,8 +252,12 @@ Tailwind's CSS unoptimized and nothing minified.
   which starts the renderer's log vocabulary. The same unit test guards
   against a fixture entry mounting a React root directly.
 - Mobile shell CI builds once per browser job in a fresh directory under
-  `RUNNER_TEMP` and makes the files read-only. Mobile input, overview scroll
-  and inspector preservation run separately with
+  `RUNNER_TEMP` and makes the files read-only
+  (`scripts/build-component-fixture.sh`, which publishes the directory and
+  digest only after the build completes). The step keeps the 120 s budget the
+  build had inside Playwright's `webServer`, through
+  `ORKESTRATOR_TEST_GROUP_TIMEOUT_MS` on its `test:logged` wrapper. Mobile
+  input, overview scroll and inspector preservation run separately with
   `ORKESTRATOR_E2E_FIXTURE_SERVER=prebuilt`. Each starts a fresh preview of
   `ORKESTRATOR_E2E_FIXTURE_OUT_DIR` and checks the served entry page, including
   a job-specific marker and hashed asset URLs, against the build step's SHA-256

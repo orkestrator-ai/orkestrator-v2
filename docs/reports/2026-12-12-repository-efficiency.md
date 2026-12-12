@@ -99,6 +99,19 @@ Use one invocation with explicit per-spec selection, or retain separate steps an
 
 **Acceptance** — Compare the complete test ID lists per engine and viewport before and after. The overview grep applies only to the two flow specs. Preserve one worker, server identity and liveness checks, isolated ports and directories, failure traces and job status. Measure build count, job duration and runner minutes before adopting.
 
+**Adopted (2026-12-12): separate steps sharing one job-private build** (`scripts/build-component-fixture.sh`). The paired local runs below executed the CI path on one 16-core Linux host. The candidate ran the build script through `test:logged` with the job's 120 s deadline, then the three selections in `prebuilt` mode. The baseline ran the same three selections in the default build mode. Both had a warm dependency and Vite cache. The timings cover only these steps. Installation, cache restore and save, and job queueing are excluded.
+
+| Run | Engine | Fixture builds observed | Build step | Build and three selections |
+| --- | --- | ---: | ---: | ---: |
+| Baseline | Chromium | 3 | — | 52.78 s |
+| Candidate | Chromium | 1 | 3.76 s | 47.93 s |
+| Baseline | WebKit | 3 | — | 19.61 s |
+| Candidate | WebKit | 1 | 2.68 s | 14.84 s |
+
+Builds were counted from a warning that each Vite build prints once. Both Chromium arms passed with the same counts: 6 passed and 6 skipped for mobile input, 4 for overview scroll and 14 for the inspector. WebKit cannot launch on this host ("Host system is missing dependencies to run browsers") in either arm. Its rows therefore cover the builds, preview start-up and global setup, including the digest check, but no spec. The summed step time across both engines fell from 72.39 s to 62.77 s. Earlier, the implementing worker compared all 60 selected test IDs by file, engine and viewport and found them identical. Its two timed local pairs summed 1.84 to 1.86 and 6.63 to 6.05 runner minutes on a host whose load varied.
+
+Hosted job durations and billed runner minutes still need a pair of GitHub Actions runs. The CI workflow runs only for pull requests and pushes to `main`. Compare the pull request's `mobile-shell-browser` jobs with the latest successful `main` run that used the same cache state.
+
 ## Additional opportunities to measure
 
 These are narrower paths or changes with a cost trade-off. Profile them before committing to a redesign.

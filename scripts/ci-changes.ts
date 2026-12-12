@@ -70,6 +70,7 @@ export const CHANGE_FLAGS = {
     "apps/backend/src/core/permission-rules/request-detail.ts",
     "e2e/**",
     "packages/**",
+    "scripts/build-component-fixture.sh",
     "scripts/stage-playwright-apt-archives.ts",
     "tests/playwright-*.ts",
   ],

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -162,7 +162,77 @@ describe.skipIf(process.platform === "win32")("component fixture startup", () =>
     expect(changed.exitCode, changed.output).toBe(1);
     expect(changed.output).toContain("does not match this job's component build");
     expect(changed.output).not.toContain(specMarker);
+    // A job that lost the build step's digest output must not preview at all.
+    const unverified = await runPlaywright({
+      root,
+      port: await freeLoopbackPort(),
+      mode: "prebuilt",
+      prebuilt: { directory, digest: "" },
+    });
+    expect(unverified.exitCode, unverified.output).toBe(1);
+    expect(unverified.output).toContain("Missing ORKESTRATOR_E2E_FIXTURE_DIGEST");
+    expect(unverified.output).not.toContain(specMarker);
   }, 120_000);
+
+  // The mobile shell CI job's own build step (scripts/build-component-fixture.sh),
+  // run as the job runs it, then previewed in prebuilt mode by the real config.
+  test.skipIf(process.platform === "darwin")(
+    "the CI build step's real fixture build passes the preview's digest check",
+    async () => {
+      const root = tempRoot();
+      const runnerTemp = path.join(root, "runner temp");
+      mkdirSync(runnerTemp);
+      const outputs = path.join(root, "github-output");
+      writeFileSync(outputs, "previous=step\n");
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        RUNNER_TEMP: runnerTemp,
+        GITHUB_OUTPUT: outputs,
+        NODE_ENV: "production",
+      };
+      delete env[FIXTURE_OUT_DIR_ENV];
+      const build = await run(["bash", "scripts/build-component-fixture.sh"], env);
+      expect(build.exitCode, build.output).toBe(0);
+      const published = Object.fromEntries(
+        readFileSync(outputs, "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => line.split(/=(.*)/s, 2) as [string, string]),
+      );
+      expect(Object.keys(published)).toEqual(["previous", "directory", "digest"]);
+      const directory = published.directory!;
+      expect(path.dirname(directory)).toBe(runnerTemp);
+      expect(path.basename(directory)).toMatch(/^component-fixture\.[A-Za-z0-9]{8}$/);
+      const entry = path.join(directory, "index.html");
+      const html = readFileSync(entry);
+      expect(published.digest).toBe(createHash("sha256").update(html).digest("hex"));
+      const text = html.toString("utf8");
+      expect(text).toEndWith(`\n<!-- fixture ${path.basename(directory)} -->\n`);
+      expect(text).toMatch(/src="\/assets\/[^"]+-[A-Za-z0-9_-]{8}\.js"/);
+      // The build is shared by three checks, so none of them may change it.
+      expect(statSync(entry).mode & 0o222).toBe(0);
+      const result = await runPlaywright({
+        root,
+        port: await freeLoopbackPort(),
+        mode: "prebuilt",
+        prebuilt: { directory, digest: published.digest! },
+        spec: `
+        const page = await fetch(baseURL);
+        expect(page.ok).toBe(true);
+        const html = await page.text();
+        expect(html).toContain("Orkestrator browser fixtures");
+        expect(html).toContain(${JSON.stringify(`<!-- fixture ${path.basename(directory)} -->`)});
+        const script = html.match(/src="(\\/assets\\/[^"]+\\.js)"/)?.[1];
+        expect(script).toBeTruthy();
+        const asset = await fetch(new URL(script, baseURL));
+        expect(asset.ok).toBe(true);
+      `,
+      });
+      expect(result.exitCode, result.output).toBe(0);
+      expect(result.output).toContain("1 passed");
+    },
+    180_000,
+  );
 
   test("dev mode refuses to reuse a Vite preview that serves the SPA fallback", async () => {
     const root = tempRoot();

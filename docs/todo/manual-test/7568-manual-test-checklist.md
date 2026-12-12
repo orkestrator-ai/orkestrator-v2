@@ -271,7 +271,8 @@ compression" and "previews" ([plans/network-bytes](../../../plans/network-bytes/
 added their checks over a real link between two machines under Transcripts,
 observation and bandwidth ("Network bytes between two machines"), which an
 agent on one host cannot run, and the decisions that tickets 3001 and 3002
-reopen, under the same area in Decisions, approvals and outward actions.
+reopen, under the same area in Decisions, approvals and outward actions, and
+3011's under Service previews and web annotations.
 
 ### Tasks
 
@@ -279,7 +280,7 @@ reopen, under the same area in Decisions, approvals and outward actions.
 
    [Manual tests and live checks](#manual-tests-and-live-checks) and record
    its result. Status: open.
-2. **Decisions, approvals and outward actions** (13 items): make each call
+2. **Decisions, approvals and outward actions** (14 items): make each call
    or take each action under
    [Decisions, approvals and outward actions](#decisions-approvals-and-outward-actions)
    and record it. Status: open.
@@ -460,9 +461,9 @@ agent can apply it.
 | Cross-cutting | 114 | 5 |
 | Design canvas | 5 | 0 |
 | MCP | 8 | 0 |
-| Service previews and web annotations | 19 | 0 |
+| Service previews and web annotations | 19 | 1 |
 | Transcripts, observation and bandwidth | 34 | 2 |
-| **Total** | 394 | 13 |
+| **Total** | 394 | 14 |
 
 
 ## Outstanding work
@@ -1340,6 +1341,8 @@ None open (both answered on 2026-11-14).
   Decided 2026-11-28 by the user: MCP apply stays on for every provider (Claude, Codex, OpenCode, Cursor, Pi and Grok), so `DEFAULT_MCP_MANAGEMENT_ROLLOUT` is unchanged and nothing is narrowed to write-only. Recorded in [0039 task 10](../mcp/0039-mcp-management.md#10-release-decision-on-the-all-on-mcp-management-default) with the options rejected; the harness gaps the runs found are 0039 tasks 16 and 17, the Cursor and Grok snapshot findings tasks 15 and 18.
 
 #### Service previews and web annotations
+
+- [ ] **[3011](../../../plans/network-bytes/3011-macos-preview-port-reuse.md) network-bytes ticket: should macOS reuse an external preview's last port?** This reopens the rule in [browser-previews.md](../../architecture/browser-previews.md) that macOS always takes an OS-assigned port, so as not to shadow a wildcard listener through `SO_REUSEADDR`. Today each re-open in the external browser starts with a cold cache: one page load, about 230 KB for a Vite page. That is local loopback for a local backend, and about 56 KB through the tunnel for a remote one, now that 3010 deflates it. Reusing the port would warm the cache and keep the site's storage, but on macOS a bind of a port this app once held can silently take another local server's loopback traffic. Recommended: keep OS-assigned ports and retire the ticket. The narrower alternative, with a connect probe before the bind, is in the ticket's Notes. Record your choice in the ticket's Notes, or reply to the coordinator.
 
 - [x] **0047 (retired) task 7: choose any wanted annotation product extensions.** Answered 2026-11-28: you chose shared-component grouping of notes, and do not want issue-tracker export, multi-user discussion or generated thread summaries (on 2026-11-14 you had chosen none for now). The grouping design was 8339 (retired), and you settled its decisions on 2026-12-06.
 

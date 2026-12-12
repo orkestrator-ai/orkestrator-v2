@@ -156,7 +156,7 @@ The gateway already records per-command request and response bytes in `/__orkest
 | 3008 | [Tool lists: rarely used groups behind find, describe and run](3008-deferred-tool-groups-for-up-front-providers.md) | not-started | [1007](1007-lean-tool-schemas.md) | M-2 (provider half) | M | model requests |
 | 3009 | [Cursor: general instructions once per agent, not on every prompt](3009-cursor-instructions-once-per-agent.md) | not-started | — | M-3 | M | model requests |
 | 3010 | [Previews: compress tunnel frames for a remote desktop](3010-preview-tunnel-frame-compression.md) | done | — | V-1 | L | previews |
-| 3011 | [Previews: macOS tries the last port first](3011-macos-preview-port-reuse.md) | not-started | — | V-4 | S | previews |
+| 3011 | [Previews: macOS tries the last port first](3011-macos-preview-port-reuse.md) | blocked | — | V-4 | S | previews |
 | 3012 | [Editor: decide whether TypeScript files need Monaco's TypeScript worker](3012-monaco-typescript-worker-on-demand.md) | not-started | — | A-4 | S | renderer build |
 
 Size is the work, not the saving: S is a few files, M is a new small mechanism with its tests, L crosses a transport or several packages.

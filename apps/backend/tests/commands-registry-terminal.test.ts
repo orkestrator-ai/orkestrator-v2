@@ -817,7 +817,7 @@ describe("Electron backend command registry", () => {
       );
 
       await expect(fs.readFile(logPath, "utf8")).resolves.toContain(
-        "fetch --no-recurse-submodules --no-write-fetch-head origin +refs/heads/main:refs/remotes/origin/main",
+        "fetch --no-recurse-submodules --no-tags --no-write-fetch-head origin +refs/heads/main:refs/remotes/origin/main",
       );
     });
   });

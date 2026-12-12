@@ -299,11 +299,10 @@ export function codexReasoningChoices(
   const labels = new Map<string, string>(
     model.reasoningOptions?.map((option) => [option.effort, option.label]),
   );
-  const ids: readonly string[] = model.reasoningEfforts?.length
-    ? model.reasoningEfforts
-    : model.reasoningOptions?.length
-      ? model.reasoningOptions.map((option) => option.effort)
-      : ["medium", "high"];
+  // Filtering unfamiliar efforts can leave an explicit empty list. Only
+  // catalogues missing both lists need the legacy defaults.
+  const ids = model.reasoningEfforts ??
+    model.reasoningOptions?.map((option) => option.effort) ?? ["medium", "high"];
   return ids.map((effort) => ({
     id: effort,
     label: labels.get(effort) ?? reasoningOptionLabel(effort),

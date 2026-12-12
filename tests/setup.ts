@@ -112,6 +112,11 @@ beforeEach(() => {
 import { cancelAllDraftWriteRetriesForTests } from "../apps/web/src/lib/compose-draft-retry";
 beforeEach(cancelAllDraftWriteRetriesForTests);
 
+// Flow views remember the reader's pinned step, inspector tab and offset in
+// session storage. One test's pin must not select a step in the next test.
+import { resetFlowReaderStoreForTests } from "../apps/web/src/stores/flowReaderStore";
+beforeEach(resetFlowReaderStoreForTests);
+
 // NOTE: @/hooks/useClipboardImagePaste is NOT mocked here because
 // useClipboardImagePaste.test.ts needs to import the real module.
 // Tests that need it mocked (terminal-paste.test.ts) do so per-file.

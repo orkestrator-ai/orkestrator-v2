@@ -70,4 +70,59 @@ test("Graph Run keeps its overview scroll position behind another pane", async (
   await page.getByRole("button", { name: "Activate graph pane" }).click();
   await expect(overview).toBeVisible();
   await expect.poll(() => overview.evaluate((element) => element.scrollTop)).toBe(offset);
+  // Avoid scrolling the toggle into view before collapse.
+  const toggle = page.getByRole("button", { name: "Graph", exact: true });
+  await toggle.evaluate((button: HTMLButtonElement) => button.click());
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  await expect.poll(() => overview.evaluate((element) => element.scrollTop)).toBe(offset);
+});
+
+test("Graph Run follows a newer snapshot while collapsed and restores keyboard actions", async ({
+  page,
+}) => {
+  await page.goto("/graph-run-flow");
+  const toggle = page.getByRole("button", { name: "Graph", exact: true });
+  await toggle.press("Enter");
+  await expect(page.getByRole("tabpanel", { name: "plan", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Activate other pane" }).click();
+  await page.getByRole("button", { name: "Advance graph run" }).click();
+  await page.getByRole("button", { name: "Activate graph pane" }).click();
+  await expect(page.getByRole("tabpanel", { name: "consolidate", exact: true })).toBeVisible();
+  await toggle.press("Enter");
+  const selected = page.getByRole("tab", { name: /^consolidate,/ });
+  await expect(selected).toHaveAttribute("aria-selected", "true");
+  await selected.press("Shift+F10");
+  await expect(page.getByRole("menuitem", { name: "Restart from here" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+});
+
+test("a reload keeps the pinned step and the overview scroll position", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  // Short enough that the overview scrolls at either width.
+  await page.setViewportSize({ width: page.viewportSize()!.width, height: 560 });
+  await page.goto("/graph-run-flow?advanced");
+  const overview = page.getByTestId("graph-run-overview-scroll");
+  const face = (title: string) =>
+    page.getByRole("tablist", { name: "Graph run" }).getByRole("tab", {
+      name: new RegExp(`^${title},`),
+    });
+  await expect(face("consolidate")).toHaveAttribute("aria-selected", "true");
+  await face("plan").click();
+  await expect(face("plan")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tabpanel", { name: /^plan/ })).toBeVisible();
+  const range = await overview.evaluate((element) => element.scrollHeight - element.clientHeight);
+  expect(range).toBeGreaterThan(100);
+  const offset = Math.floor(range / 2);
+  await overview.evaluate((element, top) => {
+    element.scrollTop = top;
+  }, offset);
+  await expect.poll(() => overview.evaluate((element) => element.scrollTop)).toBe(offset);
+
+  await page.reload();
+  // The pin wins over the running step without selecting it again.
+  await expect(face("plan")).toHaveAttribute("aria-selected", "true");
+  await expect(face("consolidate")).toHaveAttribute("aria-selected", "false");
+  await expect.poll(() => overview.evaluate((element) => element.scrollTop)).toBe(offset);
 });

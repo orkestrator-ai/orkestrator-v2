@@ -1018,6 +1018,40 @@ test("validation-only history keeps the replacement reviewer panel together", as
   }
 });
 
+test("a reload keeps the pinned step, its Tests tab and the overview scroll position", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: page.viewportSize()!.width, height: 560 });
+  await page.goto("/pipeline-flow?scenario=validation-history");
+  const older = node(page, "Prepare");
+  const inspector = page.getByTestId("pipeline-inspector");
+  const tests = inspector.getByRole("tab", { name: "Tests", exact: true });
+  const overview = page.getByTestId("pipeline-flow-scroll");
+  await expect(older).toHaveAttribute("aria-selected", "false");
+  await older.click();
+  await tests.click();
+  await expect(tests).toHaveAttribute("aria-selected", "true");
+  const range = await overview.evaluate((element) => element.scrollHeight - element.clientHeight);
+  expect(range).toBeGreaterThan(100);
+  const offset = Math.floor(range / 2);
+  await overview.evaluate((element, top) => {
+    element.scrollTop = top;
+  }, offset);
+  await expect.poll(() => overview.evaluate((element) => element.scrollTop)).toBe(offset);
+
+  await page.reload();
+  // Neither the step nor its tab is chosen again after the reload.
+  await expect(older).toHaveAttribute("aria-selected", "true");
+  await expect(tests).toHaveAttribute("aria-selected", "true");
+  await expect(
+    inspector
+      .getByRole("table", { name: "Validation commands" })
+      .getByText("mise run old-test", { exact: true }),
+  ).toBeVisible();
+  await expect.poll(() => overview.evaluate((element) => element.scrollTop)).toBe(offset);
+});
+
 test("archived Prepare checks and its read-only Tests view survive reload", async ({ page }) => {
   await page.goto("/pipeline-flow?scenario=validation-history");
   for (const reload of [false, true]) {

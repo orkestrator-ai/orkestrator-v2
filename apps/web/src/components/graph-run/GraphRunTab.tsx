@@ -1,13 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import {
   ChevronDown,
@@ -52,7 +43,12 @@ import { FlowInspectorHeader, FlowInspectorPanel } from "@/components/flow-graph
 import { defaultFlowSelection } from "@/components/flow-graph/flow-graph-model";
 import { useOptionalTerminalContext } from "@/contexts/TerminalContext";
 import { useReviewModelCatalog } from "@/hooks/useBuildLaunchOptions";
-import { useScrollOffsetAcrossHide } from "@/hooks/useScrollOffsetAcrossHide";
+import {
+  FlowOverviewScroll,
+  useFlowClock,
+  useFlowExpansionScroll,
+} from "@/components/flow-graph/FlowOverview";
+import { useRuntimeClockNow, type RuntimeClock } from "@/lib/review/runtime-clock";
 import { modelsForAgent } from "@/lib/agent-launch";
 import type { GraphRunRewindBackend } from "@/lib/backend/graph-runs";
 import { resolveCatalogModelLabel } from "@/lib/chat/model-label";
@@ -65,6 +61,7 @@ import {
   flowGraphViewKey,
   useFlowGraphViewStore,
 } from "@/stores/flowGraphViewStore";
+import { useFlowReaderPin } from "@/stores/flowReaderStore";
 import { EMPTY_GRAPH_RUN, useGraphRunStore } from "@/stores/graphRunStore";
 import type { GraphRunTabData } from "@/types/paneLayout";
 import { useGraphRunCodeRewind } from "./GraphRunCodeRewindDialog";
@@ -94,25 +91,6 @@ import { useScopeBackend } from "@/hooks/useScopeBackend";
  * control is an explicit backend command whose answer is the new snapshot.
  * Mock runs (item 213) say so in the header.
  */
-
-const NO_CLOCK_SUBSCRIPTION = () => {};
-
-/** The wall clock behind live durations: re-read once a second while subscribed. */
-function createDisplayClock() {
-  let now = Date.now();
-  return {
-    getSnapshot: () => now,
-    subscribe: (onChange: () => void) => {
-      const tick = () => {
-        now = Date.now();
-        onChange();
-      };
-      tick();
-      const interval = window.setInterval(tick, 1_000);
-      return () => window.clearInterval(interval);
-    },
-  };
-}
 
 const RUN_STATUS_LABEL: Record<GraphRun["status"], string> = {
   provisioning: "Preparing the environment",
@@ -279,10 +257,12 @@ function GraphRunView({
   // View state is remembered per node: run ids are only unique on theirs.
   const storeViewKey = flowGraphViewKey(useScopesWithCommandFallback().scope.nodeId, viewKey);
   const collapsed = useFlowGraphViewStore((state) => state.collapsed.has(storeViewKey));
+  const { graphContainerRef, rememberScroll } = useFlowExpansionScroll(collapsed, storeViewKey);
   const setCollapsed = useFlowGraphViewStore((state) => state.setCollapsed);
   const expandedAttemptKeys = useFlowGraphViewStore((state) => state.expandedAttempts);
   const setAttemptExpanded = useFlowGraphViewStore((state) => state.setAttemptExpanded);
-  const [pinnedId, setPinnedId] = useState<string | null>(null);
+  // A reload keeps the step the reader picked; unpinned, the view follows the run.
+  const [pinnedId, setPinnedId] = useFlowReaderPin(storeViewKey);
   const [pending, setPending] = useState<string | null>(null);
   const [confirmCancel, setConfirmCancel] = useState(false);
 
@@ -300,14 +280,8 @@ function GraphRunView({
     [run, expandedAttempts],
   );
 
-  const [displayClock] = useState(createDisplayClock);
-  const live = model.nodes.some((node) => node.state === "running");
-  const subscribeDisplayClock = useCallback(
-    (onChange: () => void) =>
-      !isActive || !live ? NO_CLOCK_SUBSCRIPTION : displayClock.subscribe(onChange),
-    [displayClock, isActive, live],
-  );
-  const now = useSyncExternalStore(subscribeDisplayClock, displayClock.getSnapshot);
+  const clock = useFlowClock(isActive && model.nodes.some((node) => node.state === "running"));
+  const now = clock.getNow();
 
   // What waits for the user comes first; then what runs, else the last reached.
   const columnOf = new Map<string, number>();
@@ -464,13 +438,14 @@ function GraphRunView({
     );
   };
 
-  const nodeActions = new Map<string, GraphRunActionSpec[]>();
+  if (!selected) return null;
+  let selectedActions: GraphRunActionSpec[] = [];
   const views = new Map<string, FlowNodeModel>();
-  for (const node of model.nodes) {
+  for (const node of collapsed ? [selected] : model.nodes) {
     const actions = graphRunNodeActions(run, node).filter(
       (action) => action.key !== "open-session" || Boolean(createTab),
     );
-    nodeActions.set(node.id, actions);
+    if (node === selected) selectedActions = actions;
     views.set(
       node.id,
       graphRunNodeView({
@@ -480,22 +455,14 @@ function GraphRunView({
         modelLabel,
         canOpen: Boolean(createTab && node.activation?.session?.providerSessionId),
         onOpen: () => openSession(node),
-        contextMenu: contextMenuFor(node, actions),
+        contextMenu: collapsed ? null : contextMenuFor(node, actions),
       }),
     );
   }
 
   const liveNodes = model.nodes.filter((node) => node.kind === "position");
   const reached = liveNodes.filter((node) => !node.placeholder && node.state !== "not-started");
-  const summary = graphRunHeaderSummary(run, {
-    reached: reached.length,
-    total: liveNodes.length,
-    now,
-  });
-
-  if (!selected) return null;
   const selectedView = views.get(selected.id)!;
-  const selectedActions = nodeActions.get(selected.id) ?? [];
   const waitingText =
     waiting.length === 1
       ? `${waiting[0]!.title} is waiting for you.`
@@ -528,7 +495,14 @@ function GraphRunView({
         >
           {RUN_STATUS_LABEL[run.status]}
         </span>
-        <span className="min-w-0 truncate text-[11px] text-muted-foreground">{summary}</span>
+        <span className="min-w-0 truncate text-[11px] text-muted-foreground">
+          <GraphProgress
+            run={run}
+            reached={reached.length}
+            total={liveNodes.length}
+            clock={clock}
+          />
+        </span>
         <div className="ml-auto flex flex-wrap items-center gap-1">
           {selectedActions
             .filter((action) => action.runWide)
@@ -552,7 +526,12 @@ function GraphRunView({
       </header>
       {/* Clear of the graph toggle row below the header. */}
       <FloatingNoticeLayer anchorClassName="top-12 right-3">
-        <OverviewScroll>
+        <FlowOverviewScroll
+          clock={clock}
+          testId="graph-run-overview-scroll"
+          viewKey={storeViewKey}
+          mode={collapsed ? "collapsed" : "expanded"}
+        >
           <div className="@container flex min-h-full flex-col">
             {run.error ? (
               <p
@@ -598,7 +577,10 @@ function GraphRunView({
                 className="h-7 gap-1.5 px-2 text-xs"
                 aria-expanded={!collapsed}
                 aria-controls={graphId}
-                onClick={() => setCollapsed(storeViewKey, !collapsed)}
+                onClick={() => {
+                  rememberScroll();
+                  setCollapsed(storeViewKey, !collapsed);
+                }}
               >
                 {collapsed ? (
                   <ChevronRight className="size-3.5" />
@@ -613,7 +595,12 @@ function GraphRunView({
                 </span>
               ) : null}
             </div>
-            <div id={graphId} hidden={collapsed} className={cn(collapsed && "hidden")}>
+            <div
+              ref={graphContainerRef}
+              id={graphId}
+              hidden={collapsed}
+              className={cn(collapsed && "hidden")}
+            >
               {collapsed ? null : (
                 <GraphRunFlowGraph
                   model={model}
@@ -679,7 +666,7 @@ function GraphRunView({
               />
             </FlowInspectorPanel>
           </div>
-        </OverviewScroll>
+        </FlowOverviewScroll>
       </FloatingNoticeLayer>
       {codeRewind.dialog}
       <AlertDialog open={confirmCancel} onOpenChange={setConfirmCancel}>
@@ -706,21 +693,17 @@ function GraphRunView({
   );
 }
 
-/**
- * The graph and inspector's shared scroll area. A stable gutter keeps the
- * graph's width, and so its zoom, from changing when the inspector grows enough
- * to need a scrollbar. The reader's place survives another tab taking over.
- */
-function OverviewScroll({ children }: { children: ReactNode }) {
-  const scrollRef = useRef<HTMLDivElement>(null);
-  useScrollOffsetAcrossHide(scrollRef);
-  return (
-    <div
-      ref={scrollRef}
-      data-testid="graph-run-overview-scroll"
-      className="flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable]"
-    >
-      {children}
-    </div>
-  );
+function GraphProgress({
+  run,
+  reached,
+  total,
+  clock,
+}: {
+  run: GraphRun;
+  reached: number;
+  total: number;
+  clock: RuntimeClock;
+}) {
+  const now = useRuntimeClockNow(clock);
+  return graphRunHeaderSummary(run, { reached, total, now });
 }

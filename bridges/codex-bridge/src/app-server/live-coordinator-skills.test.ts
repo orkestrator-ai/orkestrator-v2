@@ -224,7 +224,11 @@ describeLive("live coordinator skills", () => {
         if (!request) await Bun.sleep(100);
       }
       expect(request).toBeDefined();
-      for (const canary of Object.values(CANARY)) expect(request).toContain(canary);
+      // Since 0.177.1 (`omit_skill_descriptions`, stable and on) the model is
+      // offered each skill as `- <name>: (file: …)`, without its description.
+      for (const name of ["user-canary", "repo-canary", "claude-canary"]) {
+        expect(request).toContain(`- ${name}: (file: `);
+      }
     } finally {
       await engine.stop();
       await setup.stop();

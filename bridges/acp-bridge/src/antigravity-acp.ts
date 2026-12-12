@@ -76,6 +76,35 @@ export function antigravitySystemPromptMeta(instructions: string): JsonObject {
 }
 
 /**
+ * Names every client MCP server in a session request as eager for agy.
+ *
+ * From 1.5.26 agy connects a session's client MCP servers lazily: their tools
+ * reach the model only once something asks for them, so a first prompt could
+ * not see the Orkestrator tools. `_meta.antigravity.eagerMcpServers` (a list of
+ * exact server names; the 1.5.29 binary also accepts one string and ignores
+ * non-string entries) loads the named servers with the session. It merges into
+ * any `_meta` the request already carries, such as `systemPrompt.append`.
+ * Other providers' requests are returned unchanged.
+ */
+export function withAntigravityEagerMcpServers<T extends JsonObject>(
+  providerId: string,
+  params: T,
+): T {
+  if (providerId !== ANTIGRAVITY_PROVIDER_ID) return params;
+  const servers = Array.isArray(params.mcpServers) ? params.mcpServers : [];
+  const names = servers.flatMap((server) =>
+    isObject(server) && typeof server.name === "string" && server.name ? [server.name] : [],
+  );
+  if (names.length === 0) return params;
+  const meta = isObject(params._meta) ? params._meta : {};
+  const antigravity = isObject(meta.antigravity) ? meta.antigravity : {};
+  return {
+    ...params,
+    _meta: { ...meta, antigravity: { ...antigravity, eagerMcpServers: names } },
+  };
+}
+
+/**
  * The line agy prints on stdout, outside JSON-RPC, when it starts an
  * interactive sign-in (T3 `antigravityAuthSupport.ts`). The bridge treats it
  * as "sign-in required" instead of a malformed frame, and never records or

@@ -11,6 +11,7 @@ import {
   type SessionState,
 } from "./acp-context.js";
 import { sessionForkMethods } from "./acp-provider-config.js";
+import { withAntigravityEagerMcpServers } from "./antigravity-acp.js";
 import { adoptAcpSession, ensureSessionProcess } from "./acp-session.js";
 
 /** One prompt the agent can fork at: `_x.ai/rewind/points`, oldest first. */
@@ -156,12 +157,12 @@ export async function forkAcpSession(
       // The fork takes the source's policy but not its per-tab MCP credential.
       const forked = await child.request(
         "session/fork",
-        {
+        withAntigravityEagerMcpServers(provider, {
           sessionId: state.acpSessionId,
           cwd: workingDirectory,
           additionalDirectories: [],
           mcpServers: child.configuredMcpServers(undefined),
-        },
+        }),
         RPC_TIMEOUT_MS,
         signal,
       );

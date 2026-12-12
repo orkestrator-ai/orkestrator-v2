@@ -162,6 +162,7 @@ import {
 } from "./acp-provider-config.js";
 import {
   ANTIGRAVITY_PROVIDER_ID,
+  withAntigravityEagerMcpServers,
   antigravityQuestion,
   antigravityQuestionResponse,
   isAntigravityQuestionRequest,
@@ -409,7 +410,7 @@ export async function resumeSessionReserved(
     sessions.set(state.id, state);
     const loaded = await child.request(
       "session/load",
-      {
+      withAntigravityEagerMcpServers(provider, {
         cwd: workingDirectory,
         additionalDirectories: [],
         mcpServers: child.configuredMcpServers(state.agentMcp),
@@ -421,7 +422,7 @@ export async function resumeSessionReserved(
           state,
           state.capabilityPlugins,
         )),
-      },
+      }),
       RPC_TIMEOUT_MS,
       signal,
     );
@@ -566,7 +567,7 @@ export async function createSessionReserved(
     const initialized = await child.initialize(signal);
     const created = await child.request(
       "session/new",
-      {
+      withAntigravityEagerMcpServers(provider, {
         cwd: workingDirectory,
         additionalDirectories: [],
         mcpServers: child.configuredMcpServers(spawnOptions.agentMcp),
@@ -577,7 +578,7 @@ export async function createSessionReserved(
           spawnOptions,
           spawnOptions.capabilityPlugins,
         )),
-      },
+      }),
       RPC_TIMEOUT_MS,
       signal,
     );
@@ -761,12 +762,12 @@ async function startDeferredSession(state: SessionState): Promise<AcpProcess> {
     const initialized = await child.initialize();
     const created = await child.request(
       "session/new",
-      {
+      withAntigravityEagerMcpServers(provider, {
         cwd: workingDirectory,
         additionalDirectories: [],
         mcpServers: child.configuredMcpServers(state.agentMcp),
         ...(await sessionResourceFields(child, initialized, "new", state, state.capabilityPlugins)),
-      },
+      }),
       RPC_TIMEOUT_MS,
     );
     if (!isObject(created) || typeof created.sessionId !== "string") {
@@ -1382,7 +1383,7 @@ export async function spawnAndLoadSession(state: SessionState): Promise<AcpProce
     state.historyReplayKeepsUsage = hydratedHistory && state.usage !== undefined;
     const loaded = await child.request(
       "session/load",
-      {
+      withAntigravityEagerMcpServers(provider, {
         cwd: workingDirectory,
         additionalDirectories: [],
         mcpServers: child.configuredMcpServers(state.agentMcp),
@@ -1394,7 +1395,7 @@ export async function spawnAndLoadSession(state: SessionState): Promise<AcpProce
           state,
           state.capabilityPlugins,
         )),
-      },
+      }),
       RPC_TIMEOUT_MS,
     );
     finalizeHistoryReplayTurnUsage(state);
@@ -1446,13 +1447,13 @@ async function resumeAttachedSession(state: SessionState, child: AcpProcess): Pr
   attachChild(state, child);
   const resumed = await child.request(
     "session/resume",
-    {
+    withAntigravityEagerMcpServers(provider, {
       cwd: workingDirectory,
       additionalDirectories: [],
       mcpServers: child.configuredMcpServers(state.agentMcp),
       sessionId: state.acpSessionId,
       ...(await sessionInstructionFields(child, "resume", effectiveTurnExecutionPolicy(state))),
-    },
+    }),
     RPC_TIMEOUT_MS,
   );
   state.cursorTodos = restoreCursorTodosFromMessages(state.messages);

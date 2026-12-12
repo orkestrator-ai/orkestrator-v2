@@ -248,6 +248,12 @@ export interface EngineAccountUsageWindow {
  */
 export interface EngineSpendControl {
   limit?: number;
+  /**
+   * The provider has no spend cap (Codex 0.177.1 `limit: "unlimited"`). Its
+   * `remainingPercent` is then a fixed 100, so no percentage or remaining
+   * amount is kept.
+   */
+  unlimited?: boolean;
   used?: number;
   remaining?: number;
   usedPercent?: number;

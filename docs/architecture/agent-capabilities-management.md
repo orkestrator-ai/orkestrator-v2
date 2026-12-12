@@ -383,7 +383,8 @@ review), whose boundary admits no skill frontmatter hooks or tool grants.
   private resources. The SDK and faux-model conformance test covers first-turn
   selection, isolation, refresh, tampered files and busy admission.
 - **Grok.** A host session receives privately selected skills, prompts,
-  commands and agents through the native Grok Build 1.0.100 ACP route. The
+  commands and agents through the native Grok Build ACP route (qualified on
+  1.0.100; 1.0.106 still advertises `x.ai/pluginDirs`). The
   bridge verifies the staged tree against the launch record and passes a
   child-owned copy in `_meta.pluginDirs` on `session/new` and on reattaching the
   same session through `session/load`. This requires the binary's

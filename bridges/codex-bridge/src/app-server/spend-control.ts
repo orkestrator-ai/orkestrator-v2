@@ -21,6 +21,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** Longest `rateLimitReachedType` kept; the protocol's values are far shorter. */
 const MAX_REACHED_TYPE_LENGTH = 64;
 
+/** Codex 0.177.1 sends `limit: "unlimited"` when the provider has no spend cap. */
+function isUnlimited(value: unknown): boolean {
+  return typeof value === "string" && value.trim() === "unlimited";
+}
+
 /** A decimal amount app-server sends as a string (`"25.00"`), or a number. */
 function amount(value: unknown): number | undefined {
   if (typeof value === "number") return Number.isFinite(value) && value >= 0 ? value : undefined;
@@ -49,14 +54,17 @@ function epochSecondsToIso(value: unknown): string | undefined {
 export function spendControlFromSnapshot(snapshot: unknown): EngineSpendControl | undefined {
   if (!isRecord(snapshot)) return undefined;
   const individual = isRecord(snapshot.individualLimit) ? snapshot.individualLimit : undefined;
+  const unlimited = isUnlimited(individual?.limit);
   const limit = amount(individual?.limit);
   const used = amount(individual?.used);
-  const remainingPercent = percent(individual?.remainingPercent);
+  // An unlimited cap reports `remainingPercent: 100` for compatibility only
+  // (0.177.1), which would read as "0% used".
+  const remainingPercent = unlimited ? undefined : percent(individual?.remainingPercent);
   const resetsAt = epochSecondsToIso(individual?.resetsAt);
   const reached =
     typeof snapshot.spendControlReached === "boolean" ? snapshot.spendControlReached : undefined;
   const control: EngineSpendControl = {
-    ...(limit !== undefined ? { limit } : {}),
+    ...(unlimited ? { unlimited: true } : limit !== undefined ? { limit } : {}),
     ...(used !== undefined ? { used } : {}),
     ...(limit !== undefined && used !== undefined ? { remaining: Math.max(0, limit - used) } : {}),
     ...(remainingPercent !== undefined ? { usedPercent: 100 - remainingPercent } : {}),
@@ -86,7 +94,8 @@ export const SPEND_LIMIT_WINDOW_LABEL = "Spend limit";
 export function spendControlWindow(
   control: EngineSpendControl | undefined,
 ): EngineRateLimitWindow | undefined {
-  if (!control) return undefined;
+  // An unlimited cap is not a limit window at all.
+  if (!control || control.unlimited) return undefined;
   const window: EngineRateLimitWindow = {
     slot: "spend",
     label: SPEND_LIMIT_WINDOW_LABEL,
@@ -109,6 +118,8 @@ export function allowlistSpendControl(snapshot: unknown): Record<string, unknown
   for (const key of ["limit", "used"] as const) {
     if (amount(individual[key]) !== undefined) allowed[key] = String(individual[key]).trim();
   }
+  if (isUnlimited(individual.limit)) allowed.limit = "unlimited";
+  if (individual.unit === "credit" || individual.unit === "usd") allowed.unit = individual.unit;
   const remainingPercent = percent(individual.remainingPercent);
   if (remainingPercent !== undefined) allowed.remainingPercent = remainingPercent;
   if (typeof individual.resetsAt === "number" && Number.isFinite(individual.resetsAt)) {
@@ -131,7 +142,15 @@ export function mergeSpendControl(
 ): EngineSpendControl | undefined {
   if (!update) return retained;
   const merged: EngineSpendControl = { ...retained, ...update };
-  if (merged.limit !== undefined && merged.used !== undefined) {
+  if (update.unlimited === true) {
+    delete merged.limit;
+    delete merged.remaining;
+    delete merged.usedPercent;
+  } else if (update.limit !== undefined) {
+    // A numeric cap replaced an unlimited one.
+    delete merged.unlimited;
+  }
+  if (merged.unlimited !== true && merged.limit !== undefined && merged.used !== undefined) {
     merged.remaining = Math.max(0, merged.limit - merged.used);
   }
   return merged;

@@ -54,13 +54,14 @@ export interface TranscriptArtifactToolHost {
   authenticateArtifactGrant?(token: string): { environmentId: string; projectId: string } | null;
 }
 
-/** Concise guidance appended to the common server's instructions. */
+/**
+ * The pointer appended to the common server's instructions. The rules for
+ * each kind live once, in `create_artifact`'s description, which every
+ * provider with these tools receives (network-bytes 2030); the shared
+ * system instructions carry a one-line pointer too.
+ */
 export const ARTIFACT_TOOL_INSTRUCTIONS =
-  " Artifacts: answer in Markdown by default (small code fences, Mermaid fences and ```chart fences holding one ChartSpecV1 JSON object render inline; HTML code fences never execute). " +
-  `Use an artifact for durable, larger or interactive output: html-static (a custom report or layout; scripts are stripped, and its verified document is displayed in the transcript as selectable content, up to ${STATIC_PRESENTATION_POLICY.maxDocumentBytes / 1024} KiB and ${STATIC_PRESENTATION_POLICY.maxElements} elements; use fluid widths, let content set the height and colour it with --ork-* theme variables, each with a fallback because the preview defines none), html-interactive (runs offline in an isolated viewer when the reader activates it; declare probes to verify behaviour), mermaid, chart (declarative ChartSpecV1 data), or workflow-snapshot (facts come from the backend; pass workflowId and runId only). ` +
-  "Flow: create_artifact → preview_artifact → get_artifact_operation (inspect diagnostics/capture) → publish_artifact with the receipt. " +
-  "Repair failures with update_artifact (full replacement, expectedRevision) and preview again; at most two repairs. " +
-  "Every mutation takes a requestKey you reuse only to retry the same call. Pass scopeCapability when your instructions provide one.";
+  " Artifacts: answer in Markdown by default and use the artifact tools for durable, larger or interactive output; create_artifact describes each kind, then preview_artifact, get_artifact_operation and publish_artifact. Pass scopeCapability when your instructions provide one.";
 
 /**
  * Instructions of the artifact-only `orkestrator-artifacts` server a backend
@@ -113,7 +114,8 @@ const payloadSchema = describe(
   looseObject({
     kind: Schema.Literals(ARTIFACT_KINDS),
   }),
-  'html-static: {kind, html} (self-contained HTML, CSS and inline SVG; displayed as a document in the transcript). html-interactive: {kind, html, dependencyIds? (from "d3@7.9.0", "chart.js@4.5.1"; classic scripts read the globals d3/Chart, module scripts import "d3", "chart.js" or "chart.js/auto"), probes?}. ' +
+  `html-static: {kind, html}, a custom report or layout: self-contained HTML, CSS and inline SVG, no scripts or network; shown as selectable content within ${STATIC_PRESENTATION_POLICY.maxDocumentBytes / 1024} KiB and ${STATIC_PRESENTATION_POLICY.maxElements} elements. Use fluid widths, let content set the height (no 100vh) and colour with --ork-foreground, --ork-muted-foreground, --ork-background, --ork-border, --ork-primary and --ork-chart-1..8, each with a fallback (var(--ork-foreground, #18181b)): the preview defines none. ` +
+    'html-interactive: {kind, html, dependencyIds? (from "d3@7.9.0", "chart.js@4.5.1"; classic scripts read the globals d3/Chart, module scripts import "d3", "chart.js" or "chart.js/auto"), probes?}, for authored JavaScript; runs offline when the reader activates it, and probes verify it. ' +
     "probes: up to 20 of {op:'click',target} | {op:'set-number',target,value} | {op:'fill',target,text} | " +
     "{op:'expect-text',target,equals} | {op:'expect-number',target,equals,tolerance?} | {op:'wait-visible',target,timeoutMs?}; " +
     "target is the value of a unique data-artifact-test attribute. mermaid: {kind, source}. " +
@@ -279,7 +281,7 @@ export function registerTranscriptArtifactTools(
     {
       title: "Create a transcript artifact",
       description:
-        "Create a draft artifact (revision 1). Validates the draft and stores it; does not publish. Returns artifactId and revision. Next: preview_artifact.",
+        "Create a draft artifact (revision 1) for durable, larger or interactive output; Markdown, Mermaid and ```chart fences render inline without one, and HTML fences never execute. Validates and stores the draft; does not publish. Returns artifactId and revision. Next: preview_artifact, get_artifact_operation, then publish_artifact with the receipt.",
       inputSchema: toolInput(strictObject({ requestKey, draft: draftSchema, scopeCapability })),
       annotations: MUTATION,
     },
@@ -290,8 +292,7 @@ export function registerTranscriptArtifactTools(
     "update_artifact",
     {
       title: "Update a transcript artifact",
-      description:
-        "Replace the whole draft as revision expectedRevision + 1 (compare-and-swap; kind is fixed). Older revisions never change. Use this to repair a failed preview.",
+      description: `Replace the whole draft as revision expectedRevision + 1 (compare-and-swap; kind is fixed). Older revisions never change. Use this to repair a failed preview, at most ${ARTIFACT_TOOL_POLICY.maxRepairRevisions} times, previewing again after each.`,
       inputSchema: toolInput(
         strictObject({
           requestKey,

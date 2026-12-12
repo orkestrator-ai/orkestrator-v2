@@ -30,8 +30,13 @@ holds `points`, not `values`.
 Do not funnel every visual into HTML: the simpler paths are faster to write and
 need no verification. Choose a visual when it helps answer the question.
 
-The shared system instructions every provider receives carry this choice
-(`AGENT_VISUAL_OUTPUT_INSTRUCTION`). Read-only coordinators do not receive that
+The shared system instructions every provider receives carry the fence half
+of this choice (`AGENT_VISUAL_OUTPUT_INSTRUCTION`) and one line pointing at
+the artifact tools. Each artifact kind's rules (the `html-static` display
+budget and theme variables, `html-interactive` dependencies and probes, the
+payload shapes) are sent once, in `create_artifact`'s description, which every
+provider with the tools receives; the tool server's instructions point at it
+too (network-bytes 2030). Read-only coordinators do not receive the system
 block, because they delegate publishing to a worker.
 
 ## Interactive cards

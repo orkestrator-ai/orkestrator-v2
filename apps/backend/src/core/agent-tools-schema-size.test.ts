@@ -17,9 +17,12 @@ import { StorageService } from "./storage/service.js";
  */
 // Measured 2026-12-12 with this fixture: 41 tools and 43,569 bytes with
 // `$schema` and the length and count bounds published, 37,143 bytes without
-// them (network-bytes 1007).
+// them (network-bytes 1007). 38,230 bytes once the artifact kinds' rules
+// moved out of the system and server instructions into create_artifact's
+// payload description, which update_artifact still shared (network-bytes
+// 2030: 1,840 bytes left those instructions, 1,087 joined this list).
 const MAX_TOOLS = 41;
-const MAX_SCHEMA_BYTES = 37_200;
+const MAX_SCHEMA_BYTES = 38_300;
 /** Keywords the published lists leave to the backend's own validation. */
 const STRIPPED = ["$schema", "minLength", "maxLength", "minItems", "maxItems"];
 

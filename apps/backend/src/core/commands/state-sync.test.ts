@@ -2,9 +2,11 @@ import { describe, expect, jest, mock, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { isPrMonitorSnapshot } from "@orkestrator/protocol/pr-monitor";
 import { MULTI_REVIEW_WORKFLOW_VERSION } from "@orkestrator/protocol/multi-review";
+import type { AgentModel } from "@orkestrator/protocol/native-agent";
+import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 import {
   INTERACTIVE_AGENT_INTERACTION_POLICY,
   UNATTENDED_AGENT_INTERACTION_POLICY,
@@ -588,6 +590,62 @@ describe("native agent model catalogue command", () => {
       },
       { modelCatalogRefresh: refresh },
     );
+  });
+
+  test("offers a live Codex model without reasoning controls when every effort is unfamiliar", async () => {
+    const token = "test-codex-bridge-token";
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        const pathname = new URL(request.url).pathname;
+        if (pathname === "/global/health") return new Response(null);
+        if (
+          pathname !== "/global/models" ||
+          request.headers.get("authorization") !== `Bearer ${token}`
+        ) {
+          return new Response(null, { status: 404 });
+        }
+        return Response.json({
+          source: "app-server",
+          models: [
+            {
+              id: "gpt-live-future",
+              name: "GPT Live Future",
+              reasoningEfforts: ["future-tier"],
+              reasoningOptions: [{ effort: "future-tier", label: "Future" }],
+              defaultReasoningEffort: "future-tier",
+            },
+          ],
+        });
+      },
+    });
+    try {
+      await withCommands(
+        async (invoke, _storage, _dataDir, _commands, context) => {
+          const localServers = context.runtime.localServers;
+          const child = { pid: fakePid(0), killed: false } as ChildProcessWithoutNullStreams;
+          const key = "codex:e1";
+          localServers.adoptProcess(key, child, { workingDirectory: "/fixture" });
+          localServers.recordBridgeToken("codex", "e1", token);
+          try {
+            const models = (await invoke("get_native_agent_model_catalog", {
+              environmentId: "e1",
+            })) as AgentModel[];
+            const codexModels = models.filter((model) => model.platform === "codex");
+            expect(codexModels).toMatchObject([
+              { id: "gpt-live-future", label: "GPT Live Future", reasoning: [] },
+            ]);
+            expect(codexModels[0]?.defaultReasoningId).toBeUndefined();
+          } finally {
+            localServers.releaseOwnership(key, child);
+          }
+        },
+        { environment: { localCodexPort: server.port } },
+      );
+    } finally {
+      await server.stop(true);
+    }
   });
 
   test("merges host OpenCode models into the repository-scoped catalogue", async () => {

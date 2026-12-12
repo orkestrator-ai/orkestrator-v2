@@ -1,10 +1,60 @@
 import { describe, expect, test } from "bun:test";
 import {
   MAX_EXECUTION_PROFILE_ID_LENGTH,
+  asCachedCodexModels,
   asDispatchNativeAgentPromptInput,
   asNativeAgentControlUpdate,
   asNativeAgentSessionAction,
 } from "./validation.js";
+
+describe("asCachedCodexModels", () => {
+  test.each([
+    ["blank effort in list", { reasoningEfforts: [" "] }, "reasoningEfforts[0]"],
+    ["non-string effort in list", { reasoningEfforts: [false] }, "reasoningEfforts[0]"],
+    ["numeric effort in list", { reasoningEfforts: [42] }, "reasoningEfforts[0]"],
+    [
+      "blank option effort",
+      { reasoningOptions: [{ effort: " ", label: "High" }] },
+      "reasoningOptions[0].effort",
+    ],
+    [
+      "non-string option effort",
+      { reasoningOptions: [{ effort: false, label: "High" }] },
+      "reasoningOptions[0].effort",
+    ],
+    [
+      "numeric option effort",
+      { reasoningOptions: [{ effort: 42, label: "High" }] },
+      "reasoningOptions[0].effort",
+    ],
+    [
+      "non-string option label",
+      { reasoningOptions: [{ effort: "high", label: 42 }] },
+      "reasoningOptions[0].label",
+    ],
+    [
+      "blank option label",
+      { reasoningOptions: [{ effort: "high", label: " " }] },
+      "reasoningOptions[0].label",
+    ],
+    [
+      "blank label on an unfamiliar option",
+      { reasoningOptions: [{ effort: "future-tier", label: " " }] },
+      "reasoningOptions[0].label",
+    ],
+    [
+      "non-string description on an unfamiliar option",
+      { reasoningOptions: [{ effort: "future-tier", label: "Future", description: false }] },
+      "reasoningOptions[0].description",
+    ],
+    ["blank default effort", { defaultReasoningEffort: " " }, "defaultReasoningEffort"],
+    ["numeric default effort", { defaultReasoningEffort: 42 }, "defaultReasoningEffort"],
+  ] as const)("rejects %s", (_name, fields, path) => {
+    expect(() => asCachedCodexModels([{ id: "gpt-test", name: "GPT Test", ...fields }])).toThrow(
+      `Expected models[0].${path} to be`,
+    );
+  });
+});
 
 describe("asDispatchNativeAgentPromptInput", () => {
   test("carries first-session controls on the dispatch request and bounds the profile id", () => {

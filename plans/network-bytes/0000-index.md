@@ -149,7 +149,7 @@ The gateway already records per-command request and response bytes in `/__orkest
 | 3001 | [Terminal WebSocket: compress messages for leaf terminals](3001-terminal-websocket-compression.md) | not-started | — | W-1 | L | gateway transport and compression |
 | 3002 | [Federation: stop treating a tailnet leaf as a LAN for compression](3002-tailnet-leaf-hop-compression.md) | not-started | — | F-1 | L | gateway transport and compression |
 | 3003 | [Gateway: the busiest streams get the compressors](3003-streaming-compressor-pool.md) | not-started | — | W-2 | M | gateway transport and compression |
-| 3004 | [Data saving: floor transcript-only reads at one a second](3004-push-read-floor-under-data-saving.md) | not-started | — | P-3 | S | transcript and session reads |
+| 3004 | [Data saving: floor transcript-only reads at one a second](3004-push-read-floor-under-data-saving.md) | blocked | — | P-3 | S | transcript and session reads |
 | 3005 | [iOS: keep static assets between launches](3005-ios-persistent-asset-cache.md) | not-started | — | A-1 | M | iOS asset cache |
 | 3006 | [Renderer: a release does not rename chunks whose bytes did not change](3006-stable-chunk-names-across-releases.md) | not-started | — | R-2 | M | renderer build |
 | 3007 | [Coordinator: fixed rules go out once, not in every turn's message](3007-coordinator-rules-sent-once.md) | not-started | — | M-1 | L | model requests |

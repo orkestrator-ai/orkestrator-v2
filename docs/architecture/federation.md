@@ -414,7 +414,21 @@ which runs with the command node's authority.
   re-reads, debounced by 100 ms, on
   `node-summary-changed`, `nodes-changed`, `node-status-changed` and
   `native-event-stream-connected`. A backend that predates command nodes is
-  marked `unsupported`.
+  marked `unsupported`. A `node-summary-changed` names its node, and the
+  projects whose rows changed when it can (`projectIds`, at most
+  `MAX_SUMMARY_CHANGED_PROJECTS`); the store then reads that node alone, or
+  only those projects' rows (`get_node_summaries` with `projectIds`, whose
+  answer carries `projectIds` so the store keeps its other rows). A command
+  node that predates `projectIds` answers whole nodes, which replace the held
+  ones. The reconnect read (`native-event-stream-connected`) is always whole,
+  which is what finds a missed announcement.
+- **Icons by hash.** Each summary project carries its icon's name
+  (`iconHash`, 32 hex digits of its SHA-256). A reader lists the names it
+  holds (`knownIconHashes`) and is sent the name alone for those, then fills
+  in the bytes it kept. The command node does the same towards each leaf
+  (`get_projects` with `knownIconHashes`), so an icon crosses each hop once
+  per hash. A leaf that predates it sends every icon; the command node names
+  them itself.
 - **Where they come from.** The command node's read model
   (`apps/backend/src/core/nodes/node-read-model.ts`) subscribes to every
   connected node's event stream and keeps its projects and environments. Reads
@@ -425,7 +439,18 @@ which runs with the command node's authority.
   (`SUMMARY_READ_CONCURRENCY`), and every connected node is re-read every
   60 s (`SUMMARY_RECONCILE_MS`). A node that becomes unavailable keeps its
   last-known summaries, labelled `stale`; a new link epoch marks it
-  `catching-up` until it is read again. Summaries never carry transcripts.
+  `catching-up` until it is read again. Summaries never carry transcripts or
+  opening prompts (the read sends `omitSettledInitialPrompt`).
+- **Conditional reads.** The read of another node sends the digest of each
+  project's rows it holds (`get_environment_snapshots` with `knownDigest`);
+  a node answers `{ unchanged: true, digest }` when the enriched rows (PR
+  monitor health, pipeline and mail markers, Docker availability included)
+  still hash the same, so an idle leaf's 60 s pass costs a few bytes a
+  project. A node that predates `knownDigest` answers the rows. Digests are
+  held in memory only, so the first read after a command-node restart is
+  whole. A connection costs one hydrate, taken when the node's event stream
+  opens; a stream that reopens by cursor reads nothing unless the node sends
+  a reconcile frame.
 - **The provider.** `FederationProvider`
   (`components/federation/FederationProvider.tsx`) starts `portalStore` and
   names the **bound machine**: the command node (the portal's `selfId`),
@@ -457,9 +482,17 @@ that name.
 through the command node. A view names a node and the exact events it applies
 (`subscribeNodeEvents`), and gets `onResync` once the subscription is in place
 and again whenever events may have been missed, then `onEvent` for each event.
-One lease per node (`watch_node_events`, renewed every 30 s,
-`NODE_EVENT_WATCH_RENEW_MS`, and dropped with `unwatch_node_events` when the
-last view leaves) covers every view's events. Frames arrive under the node's
+One lease per node (`watch_node_events`, dropped with `unwatch_node_events`
+when the last view leaves) covers every view's events. Every 30 s
+(`NODE_EVENT_WATCH_RENEW_MS`) the window renews all its leases in one
+`renew_node_event_watches` (network-bytes 2016). A lease the command node no
+longer holds comes back unrenewed and is leased again with
+`watch_node_events`, which resyncs its views. A command node from before that
+command answers `unknown-command`, and each lease is then renewed on its own,
+as before. The renewal keeps running while the window is hidden, because
+remote prompts and attention arrive on these leases. Becoming visible again
+renews at once, so a lease that lapsed while the tab was suspended is
+recovered then. Frames arrive under the node's
 own name (`relayed-node-event:<nodeId>`) when the command node relays that way,
 or under the single old name `relayed-node-event` from an older command node,
 so both are listened to. The command node's own resources need no relay:
@@ -939,7 +972,12 @@ button):
   the machine's colour with three dark initials (`machineInitials`: omarchy-hp
   → OHP, beelink2 → BE2, mini → MIN), its bottom half a darker shade with the
   CPU percentage in white (`useMachineCpu`, one coordinated read per machine
-  that the title bar's meters join for the machine on screen).
+  that the title bar's meters join for the machine on screen). The machines
+  read through the command node share one request per cadence
+  (`get_nodes_system_usage`, `lib/federation/node-system-usage.ts`,
+  network-bytes 2016). The command node bounds each machine to 10 s, so a slow
+  machine fails only its own figure. If the command is unknown or its reply
+  lacks a nodes array, the window reads each machine with `invoke_on_node`.
   The full sidebar also shows the bound machine’s tile when there are no peers.
   A machine that is not connected or has no current sample is dimmed and
   shows "—", never an old figure. A tile is a toggle button whose name gives

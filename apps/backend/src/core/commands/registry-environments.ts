@@ -137,6 +137,7 @@ import {
   enqueueEnvironmentLifecycleOperation,
 } from "./helpers.js";
 import { forkEnvironmentRecord } from "./environment-fork.js";
+import { conditionalSnapshot } from "./terminal.js";
 import type { CommandContext } from "./context.js";
 import { cleanupLogStorage, getLogStorageStats } from "../log-storage.js";
 import { ensureProjectHomeEnvironment, readCheckoutBranch } from "../project-home-environment.js";
@@ -244,7 +245,9 @@ export function registerEnvironmentCommands(
     }
     // A node summary read (`NODE_SUMMARY_ENVIRONMENT_READ_ARGS`). The health is
     // runtime monitor state that the environment manifest revision does not
-    // cover, so this form is never answered `unchanged`.
+    // cover, so the manifest revision never answers this form `unchanged`.
+    // With `knownDigest` it is answered against a digest of the enriched rows
+    // instead, which covers that state too (network-bytes 2003).
     // Startup and lifecycle handlers own monitor reconciliation.
     const environments = await load();
     const announced = runtime.prMonitor.announcedStates();
@@ -263,7 +266,7 @@ export function registerEnvironmentCommands(
     // A machine-level fact, stamped on each row so a command node needs no
     // extra read; absent while unknown.
     const dockerAvailable = await runtime.dockerAvailability.forSummary();
-    return environments.map((environment) => ({
+    const rows = environments.map((environment) => ({
       ...environment,
       ...(dockerAvailable === undefined ? {} : { dockerAvailable }),
       ...runtime.prMonitor.relayedHealth(environment, announced),
@@ -271,6 +274,7 @@ export function registerEnvironmentCommands(
       ...(activeBuildEnvironmentIds.has(environment.id) ? { buildActive: true as const } : {}),
       ...mail.get(environment.id),
     }));
+    return conditionalSnapshot(rows, args.knownDigest);
   });
   // One environment as `get_environment_snapshots` lists it, for a client that
   // was told exactly one changed. Reads only that row.

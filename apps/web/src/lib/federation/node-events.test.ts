@@ -10,6 +10,7 @@ import {
   RELAYED_NODE_EVENT,
   relayedNodeEventName,
 } from "@orkestrator/protocol/node-events";
+import { unknownCommand } from "@orkestrator/protocol/contract/errors";
 import { FakeIntervals } from "@orkestrator/protocol/testing/fake-intervals";
 import { invoke } from "@/lib/native/backend";
 import { listen, NATIVE_EVENT_STREAM_CONNECTED_EVENT } from "@/lib/native/events";
@@ -31,6 +32,8 @@ let listenGate: Promise<void> | null;
 let failListen: boolean;
 let failWatch: boolean;
 let renewed: boolean;
+/** A command node from before `renew_node_event_watches`. */
+let olderCommandNode: boolean;
 let perNodeEvents: boolean;
 let listenOrder: string[];
 let expiresAt: number;
@@ -59,6 +62,7 @@ beforeEach(() => {
   failListen = false;
   failWatch = false;
   renewed = true;
+  olderCommandNode = false;
   perNodeEvents = false;
   listenOrder = [];
   stopped = 0;
@@ -92,6 +96,19 @@ beforeEach(() => {
       };
       expiresAt = result.expiresAt;
       return result;
+    }
+    if (command === "renew_node_event_watches") {
+      if (watchGate) await watchGate;
+      if (olderCommandNode) throw unknownCommand(command);
+      const held = renewed && clock.now < expiresAt;
+      if (held) expiresAt = clock.now + NODE_EVENT_WATCH_TTL_MS;
+      return {
+        watches: (args.watchIds as string[]).map((watchId) => ({
+          watchId,
+          renewed: held,
+          ...(held ? { expiresAt } : {}),
+        })),
+      };
     }
     return { removed: true };
   });
@@ -179,7 +196,11 @@ test("renews the same lease before expiry; an expired lease resyncs every subscr
   expect(calls).toHaveLength(1);
   clock.tick(1);
   await settle();
-  expect(calls[1]!.args.watchId).toBe(calls[0]!.args.watchId);
+  // Renewed in the window's one batched call (network-bytes 2016).
+  expect(calls[1]).toEqual({
+    command: "renew_node_event_watches",
+    args: { watchIds: [calls[0]!.args.watchId] },
+  });
   expect(first.onResync).toHaveBeenCalledTimes(1);
   expiresAt = clock.now;
   clock.tick(NODE_EVENT_WATCH_RENEW_MS);
@@ -190,6 +211,73 @@ test("renews the same lease before expiry; an expired lease resyncs every subscr
   stop2();
   await settle();
   expect(clock.periods()).toEqual([]);
+});
+
+test("six watched nodes renew with one request (network-bytes 2016)", async () => {
+  const nodes = Array.from({ length: 6 }, (_, index) => `bk_leaf${index}` as BackendId);
+  const stops = nodes.map((nodeId) => subscribeNodeEvents(nodeId, subscriber()));
+  await settle();
+  const leased = calls.filter((call) => call.command === "watch_node_events");
+  expect(leased).toHaveLength(6);
+  calls = [];
+  clock.tick(NODE_EVENT_WATCH_RENEW_MS);
+  await settle();
+  expect(calls).toEqual([
+    {
+      command: "renew_node_event_watches",
+      args: { watchIds: leased.map((call) => call.args.watchId) },
+    },
+  ]);
+  calls = [];
+  clock.tick(NODE_EVENT_WATCH_RENEW_MS);
+  await settle();
+  expect(calls).toHaveLength(1);
+  for (const stop of stops) stop();
+  await settle();
+  expect(clock.periods()).toEqual([]);
+});
+
+test("an older command node has each lease renewed with watch_node_events", async () => {
+  olderCommandNode = true;
+  const nodes = ["bk_leaf0", "bk_leaf1"] as BackendId[];
+  const subs = nodes.map(() => subscriber());
+  const stops = nodes.map((nodeId, index) => subscribeNodeEvents(nodeId, subs[index]!));
+  await settle();
+  calls = [];
+  clock.tick(NODE_EVENT_WATCH_RENEW_MS);
+  await settle();
+  expect(calls.map((call) => call.command)).toEqual([
+    "renew_node_event_watches",
+    "watch_node_events",
+    "watch_node_events",
+  ]);
+  // Not asked again for a while: the leases renew one by one, as before.
+  calls = [];
+  clock.tick(NODE_EVENT_WATCH_RENEW_MS);
+  await settle();
+  expect(calls.map((call) => call.command)).toEqual(["watch_node_events", "watch_node_events"]);
+  for (const sub of subs) expect(sub.onResync).toHaveBeenCalledTimes(1);
+  for (const stop of stops) stop();
+  await settle();
+});
+
+test("a lease that lapsed while the window was hidden is leased again and resynced on return", async () => {
+  const sub = subscriber();
+  const stop = subscribeNodeEvents(LEAF, sub);
+  await settle();
+  expect(sub.onResync).toHaveBeenCalledTimes(1);
+  // A suspended tab's timer did not run; the command node let the lease go.
+  expiresAt = clock.now;
+  calls = [];
+  document.dispatchEvent(new Event("visibilitychange"));
+  await settle();
+  expect(calls.map((call) => call.command)).toEqual([
+    "renew_node_event_watches",
+    "watch_node_events",
+  ]);
+  expect(sub.onResync).toHaveBeenCalledTimes(2);
+  stop();
+  await settle();
 });
 
 test("prefix changes during watch setup wait for the confirmed union", async () => {

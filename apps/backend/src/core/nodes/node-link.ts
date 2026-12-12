@@ -696,9 +696,12 @@ export class NodeLink {
     if (!active || !token || !this.running) return;
     const attempt = this.attempt;
     try {
+      // Named, so the node's hello also says whether this command node is
+      // still attached there (network-bytes 2015).
       const outcome = await checkBackendRoute(active.opened.baseUrl, token, {
         timeoutMs: NODE_HELLO_TIMEOUT_MS,
         fetchImpl: this.fetchImpl,
+        headers: { [CONTROLLER_HEADER]: this.deps.selfId },
       });
       if (attempt !== this.attempt || this.active !== active) return;
       if (outcome.hello.installationId !== this.record.nodeId) {
@@ -714,15 +717,20 @@ export class NodeLink {
         return;
       }
       active.hello = outcome.hello;
-      // A user on the node may have detached this command node there.
-      const controllers = await this.request<Array<{ controllerId: string }>>(
-        active.opened.baseUrl,
-        token,
-        "list_controllers",
-        {},
-      );
+      // A user on the node may have detached this command node there. The
+      // hello says so; a node from before that answer is asked separately.
+      const attached =
+        outcome.hello.controllerAttached ??
+        (await this.request<Array<{ controllerId: string }>>(
+          active.opened.baseUrl,
+          token,
+          "list_controllers",
+          {},
+        ).then((controllers) =>
+          controllers.some((entry) => entry.controllerId === this.deps.selfId),
+        ));
       if (attempt !== this.attempt || this.active !== active) return;
-      if (!controllers.some((entry) => entry.controllerId === this.deps.selfId)) {
+      if (!attached) {
         this.lostConnection({
           code: "detached-on-node",
           message: "The node was detached on that machine.",

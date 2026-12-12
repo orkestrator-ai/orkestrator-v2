@@ -10,6 +10,7 @@ import {
   isContentRevision,
   parseChangeEvidencePosition,
 } from "@orkestrator/protocol/session-activity-batch";
+import { parseContextGeneration } from "@orkestrator/protocol/context-generation";
 import {
   NATIVE_AGENT_SIGN_IN_KINDS,
   type NativeAgentNotice,
@@ -178,10 +179,14 @@ export async function readProviderActivityObservation(
     contentRevision?: unknown;
     turnFailed?: unknown;
     changeEvidence?: unknown;
+    contextGeneration?: unknown;
   };
   // A malformed position is dropped rather than failing the read: without it
   // the backend reads `/change-evidence` exactly as for an older bridge.
   const changeEvidence = parseChangeEvidencePosition(body.changeEvidence);
+  // Likewise a malformed context generation: the goal loop then keeps its
+  // full carrier, exactly as for a bridge that reports none.
+  const contextGeneration = parseContextGeneration(body.contextGeneration);
   // Pi bridges before recurring-processes step 07 answer a parked approval
   // as `blocked`, which is not an activity state. Rejecting it failed the
   // whole provider group — backoff, eviction, and an environment that stopped
@@ -231,6 +236,7 @@ export async function readProviderActivityObservation(
     ...(typeof body.contentRevision === "string" ? { contentRevision: body.contentRevision } : {}),
     ...(body.turnFailed === true ? { turnFailed: true as const } : {}),
     ...(changeEvidence ? { changeEvidence } : {}),
+    ...(contextGeneration ? { contextGeneration } : {}),
   };
 }
 

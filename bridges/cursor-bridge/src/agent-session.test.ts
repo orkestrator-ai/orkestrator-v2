@@ -1,3 +1,4 @@
+import { fakeAgent } from "./testing/fake-agent.js";
 import { noteRowRevised, revisedRowIds } from "./transcript.js";
 /**
  * Attaching, resuming, and replaying an existing agent's history.
@@ -153,7 +154,7 @@ const {
   setCursorMcpFingerprintForTests,
   useCursorAgentForTests,
 } = await import("./agent-session.js");
-const { cursorPromptText, refreshAgentUsage } = await import("./prompt.js");
+const { cursorPromptText, dispatchPrompt, refreshAgentUsage } = await import("./prompt.js");
 const {
   resetCursorSandboxBootstrapForTests,
   useCursorLocalAgentStoreForTests,
@@ -162,6 +163,7 @@ const {
 const { resetPlanAccountWindowsForTests } = await import("./plan-usage.js");
 const { useCursorModelsForTests } = await import("./models.js");
 const { useCursorCredentialRuntimeForTests } = await import("./credentials.js");
+const { loadPersistedState, persistBarrier } = await import("./persistence.js");
 const { clientSessionKeys, sessions } = await import("./state.js");
 const { setCursorMcpTimeoutsForTests, setCursorMcpTransportForTests } = await import("./mcp.js");
 const { RESUME_FELL_BACK_NOTICE } = await import("./translate.js");
@@ -284,6 +286,50 @@ describe("rewindSessionHistory", () => {
 
     expect(updatedAgent?.latestCheckpoint).toBe("cp-2");
     expect(deletedRunBatches).toEqual([["run-2", "run-3"]]);
+  });
+
+  test("resends general instructions on the same agent after a persisted rewind", async () => {
+    const state = newSessionState();
+    const agent = fakeAgent();
+    state.agentId = agent.agentId;
+    state.loadsProjectRules = true;
+    sessions.set(state.id, state);
+
+    for (const [index, text] of ["first", "second"].entries()) {
+      // The route places the user row before dispatch. The fake uses a fixed run id.
+      const row = {
+        id: text,
+        role: "user" as const,
+        content: text,
+        parts: [],
+        createdAt: "now",
+        runId: `run-${index + 1}`,
+      };
+      state.messages.push(row);
+      const handle = await dispatchPrompt(state, agent, { prompt: text, images: [] });
+      await handle.completion;
+    }
+    storedRuns = [
+      { runId: "run-1", turnNumber: 1, startCheckpointRef: "cp-1" },
+      { runId: "run-2", turnNumber: 2, startCheckpointRef: "cp-2" },
+    ];
+    const frame = "<orkestrator-system-instructions>";
+    expect(agent.sends[0]?.message).toMatchObject({ text: expect.stringContaining(frame) });
+    expect(agent.sends[1]?.message).toMatchObject({ text: "second" });
+    await persistBarrier();
+
+    await rewindSessionHistory(state, "first");
+    expect(updatedAgent?.latestCheckpoint).toBe("cp-1");
+    expect(state.generalInstructions).toBeUndefined();
+    sessions.clear();
+    await loadPersistedState();
+    const restored = sessions.get(state.id)!;
+    expect(restored.agentId).toBe(agent.agentId);
+    expect(restored.generalInstructions).toBeUndefined();
+    restored.loadsProjectRules = true;
+    const handle = await dispatchPrompt(restored, agent, { prompt: "third", images: [] });
+    await handle.completion;
+    expect(agent.sends[2]?.message).toMatchObject({ text: expect.stringContaining(frame) });
   });
 
   test("fails closed when a message has no originating run id", async () => {

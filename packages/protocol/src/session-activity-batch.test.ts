@@ -1,3 +1,9 @@
+import {
+  MAX_CONTEXT_GENERATION_LENGTH,
+  contextGenerationToken,
+  newContextGeneration,
+  noteContextRewritten,
+} from "./context-generation.js";
 import { describe, expect, test } from "bun:test";
 import { Readable } from "node:stream";
 import {
@@ -151,6 +157,28 @@ describe("change-evidence position (2033)", () => {
         activity: "working",
       });
     }
+  });
+});
+
+describe("context generation (network-bytes 2032)", () => {
+  test("an observation keeps a token and drops a malformed one", () => {
+    expect(parseSessionActivityObservation({ activity: "idle", contextGeneration: "n.3" })).toEqual(
+      { activity: "idle", contextGeneration: "n.3" },
+    );
+    for (const contextGeneration of ["", 3, null, "x".repeat(129)]) {
+      expect(parseSessionActivityObservation({ activity: "idle", contextGeneration })).toEqual({
+        activity: "idle",
+      });
+    }
+  });
+
+  test("a token changes with every rewrite and never repeats across objects", () => {
+    const first = newContextGeneration();
+    const before = contextGenerationToken(first);
+    noteContextRewritten(first);
+    expect(contextGenerationToken(first)).not.toBe(before);
+    expect(contextGenerationToken(newContextGeneration())).not.toBe(before);
+    expect(before.length).toBeLessThanOrEqual(MAX_CONTEXT_GENERATION_LENGTH);
   });
 });
 

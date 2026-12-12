@@ -100,6 +100,24 @@ describe("HTTP bridge activity batch", () => {
     }
   });
 
+  test("both routes carry the context generation and drop a malformed one (2032)", async () => {
+    const answers = {
+      a: { activity: "idle", contextGeneration: "nonce.2" },
+      b: { activity: "idle", contextGeneration: 7 },
+    };
+    const batch = httpProvider(() => batchAnswer(answers), claudeConnection).provider;
+    const map = (await batch.observeActivityBatch!(Object.keys(answers))) as ReadonlyMap<
+      string,
+      unknown
+    >;
+    expect(map.get("a")).toEqual({ state: "idle", contextGeneration: "nonce.2" });
+    expect(map.get("b")).toEqual({ state: "idle" });
+    for (const id of ["a", "b"] as const) {
+      const single = httpProvider(() => Response.json(answers[id]), claudeConnection).provider;
+      expect(map.get(id)).toEqual(await single.observeActivity!(id));
+    }
+  });
+
   test("a 404/405 answers unsupported for that read only", async () => {
     for (const status of [404, 405]) {
       let supported = false;

@@ -555,12 +555,27 @@ function registerScheduleEditTools(
       title: "Change a schedule",
       description:
         "Change one of your schedules: its name, its time (exactly one of at, cron or everyMinutes replaces the old one), timeZone, catchUpMinutes or its action. Fields you leave out keep their value. A new action is checked as create_schedule checks it: it runs as you, with your permissions at fire time, and anything you could not do directly is refused. Only the schedule's owner can change its action. A self-timer that carries the user's account-switch permission keeps it only for the time it was given for: to change its time, timeZone or catchUpMinutes, give the action again with authorizeAccountSwitch in a turn the user started, or cancel it and create a new one. Giving a finished one-shot a new time runs it again.",
+      // The action is published as a pointer to create_schedule's, which
+      // the same list carries in full; calls are still checked against the
+      // whole action schema (network-bytes 2031, `toolInput`'s `published`).
       inputSchema: toolInput(
         strictObject({
           scheduleId,
           ...timingFields,
           action: Schema.optionalKey(actionSchema("coordinator")),
         }),
+        {
+          published: strictObject({
+            scheduleId,
+            ...timingFields,
+            action: Schema.optionalKey(
+              describe(
+                Schema.Record(Schema.String, Schema.Unknown),
+                "A new action, in create_schedule's action shape.",
+              ),
+            ),
+          }),
+        },
       ),
       annotations: { ...write, openWorldHint: true },
     },

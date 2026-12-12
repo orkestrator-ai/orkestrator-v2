@@ -118,6 +118,38 @@ describe("session system prompt", () => {
     }
   });
 
+  test("a read-only coordinator's rules go into the system prompt (network-bytes 3007)", async () => {
+    const session = createSession("coordinator-rules");
+    track(session.id);
+    const rules = "Orkestrator coordinator rules. Role: read-only coordinator.";
+    const prompt = sendPrompt(session.id, "inspect", {
+      readOnly: true,
+      coordinatorInstructions: rules,
+    });
+    const call = await nextQueryCall();
+    const append = (call.options.systemPrompt as { append?: string }).append ?? "";
+    expect(append).toContain("You are a read-only coordinator.");
+    expect(append).toContain(rules);
+    call.push({ type: "result", subtype: "success", is_error: false, result: "" });
+    call.finish();
+    await prompt;
+  });
+
+  test("a writable session never appends coordinator rules", async () => {
+    const session = createSession("not-a-coordinator");
+    track(session.id);
+    const prompt = sendPrompt(session.id, "hello", {
+      coordinatorInstructions: "Orkestrator coordinator rules.",
+    });
+    const call = await nextQueryCall();
+    expect(JSON.stringify(call.options.systemPrompt)).not.toContain(
+      "Orkestrator coordinator rules",
+    );
+    call.push({ type: "result", subtype: "success", is_error: false, result: "" });
+    call.finish();
+    await prompt;
+  });
+
   test("states the background command ceiling the CLI is launched with", async () => {
     const previous = process.env.BASH_MAX_TIMEOUT_MS;
     process.env.BASH_MAX_TIMEOUT_MS = String(12 * 3_600_000);

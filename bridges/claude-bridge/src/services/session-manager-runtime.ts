@@ -129,6 +129,13 @@ export interface ClaudeLaunchProfile {
   /** Digest of the model connection (endpoint and its credential). */
   modelConnection?: string;
   repositoryInstructions?: string;
+  /**
+   * Digest of the coordinator rules the backend sends for the system prompt
+   * (network-bytes 3007); a launch records empty for none, and a request
+   * that leaves them unsaid joins any CLI. The CLI fixes its system prompt
+   * at launch, so different rules need a new CLI.
+   */
+  coordinatorInstructions?: string;
   cwd: string;
   /**
    * The turn's execution policy, which fixes the tool allow/deny lists, the
@@ -202,6 +209,10 @@ export function claudeLaunchProfile(
     outputSchema: options?.outputSchema === undefined ? null : JSON.stringify(options.outputSchema),
     bufferedToolInput: buffersToolInput(session.executionPolicy, options?.workflowResultTurn),
     agent: options?.agent,
+    // Unsaid (a `/compact`, an internal re-prompt) joins whatever CLI runs.
+    coordinatorInstructions: options?.coordinatorInstructions
+      ? createHash("sha256").update(options.coordinatorInstructions).digest("hex")
+      : undefined,
     settingSources:
       options?.includeLocalSettings === undefined
         ? undefined
@@ -256,6 +267,7 @@ export function claudeLaunchedProfile(
   const profile = claudeLaunchProfile(session, options, readOnlyCommandSandbox);
   return {
     ...profile,
+    coordinatorInstructions: profile.coordinatorInstructions ?? "",
     settingSources: JSON.stringify(
       claudeSettingSources(
         claudeTurnPolicy(session.executionPolicy, options?.readOnly),
@@ -295,6 +307,7 @@ const EXTERNAL_LAUNCH_CHANGES: Readonly<Record<string, string>> = {
   "GitHub sign-in": "the GitHub sign-in available to it changed (signed in or out)",
   "model connection": "the model connection in the Claude settings changed",
   plugins: "the enabled Claude plugins changed",
+  "coordinator instructions": "the coordinator’s instructions changed",
   "repository instructions": "the repository's instructions changed",
   "working directory": "its working directory changed",
 };
@@ -535,6 +548,11 @@ export function claudeLaunchConflict(
     runtime.repositoryInstructions !== request.repositoryInstructions
   )
     return "repository instructions";
+  if (
+    request.coordinatorInstructions !== undefined &&
+    (runtime.coordinatorInstructions ?? "") !== request.coordinatorInstructions
+  )
+    return "coordinator instructions";
   if (request.plugins !== undefined && runtime.plugins !== request.plugins) return "plugins";
   if (request.githubSignIn !== undefined && runtime.githubSignIn !== request.githubSignIn)
     return "GitHub sign-in";

@@ -11,7 +11,9 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { newSessionState } from "./agent-session.js";
+import { instructionsDigest } from "./instructions-delivery.js";
 import { publicCursorMcpServers } from "./mcp.js";
+import { generalInstructionsFor } from "./prompt.js";
 import { drainPersistence, loadPersistedState, reopenPersistenceForTests } from "./persistence.js";
 import { clientSessionKeys, sessionIsWorking, sessions, type BridgeToolPart } from "./state.js";
 import { ABANDONED_COMPACTION_NOTE, appendInterruptionNotice } from "./translate.js";
@@ -46,6 +48,49 @@ async function persist(): Promise<Record<string, unknown>> {
 }
 
 describe("round trip", () => {
+  test("keeps which agent holds the instructions, so a restart does not resend them (3009)", async () => {
+    const state = newSessionState();
+    state.agentId = "agent-1";
+    const instructions = generalInstructionsFor(state, "agent-1")!;
+    state.generalInstructions = { agentId: "agent-1", digest: instructionsDigest(instructions) };
+    sessions.set(state.id, state);
+    await persist();
+    sessions.clear();
+    await loadPersistedState();
+
+    const restored = sessions.get(state.id)!;
+    expect(restored.generalInstructions).toEqual(state.generalInstructions);
+    // The same agent, resumed after the restart: nothing to send.
+    expect(generalInstructionsFor(restored, "agent-1")).toBeUndefined();
+    // A new agent (the resume fell back to creating one) gets them.
+    expect(generalInstructionsFor(restored, "agent-2")).toBe(instructions);
+  });
+
+  test("drops a malformed instructions marker on load (3009)", async () => {
+    await writeFile(
+      stateFile,
+      JSON.stringify({
+        version: 1,
+        provider: "cursor",
+        sessions: [
+          {
+            id: "s-bad",
+            agentId: "agent-1",
+            generalInstructions: { agentId: "agent-1", digest: "not-a-digest" },
+            status: "idle",
+            messages: [],
+            revision: 0,
+            structured: [],
+            promptJournal: [],
+          },
+        ],
+      }),
+    );
+    await loadPersistedState();
+    expect(sessions.get("s-bad")?.agentId).toBe("agent-1");
+    expect(sessions.get("s-bad")?.generalInstructions).toBeUndefined();
+  });
+
   test("restores the transcript, composer selection and client key", async () => {
     const state = newSessionState("client-key");
     state.agentId = "agent-1";

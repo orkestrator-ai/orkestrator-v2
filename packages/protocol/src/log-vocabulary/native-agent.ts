@@ -76,6 +76,8 @@ export const NATIVE_AGENT_LOG_AREAS = defineLogAreas({
         "A verifier failed to finish; the goal stays verifying, so the next sweep runs it again.",
       "verifier.stop-failed": "An earlier verifier could not be stopped.",
       "recover.failed": "Goals could not be recovered at startup.",
+      "context-generation.read-failed":
+        "The provider's context generation could not be read, so the full goal carrier is sent.",
     },
   },
   "native-agent.subork": {

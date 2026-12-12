@@ -549,6 +549,12 @@ export function claudeQueryOptions(
         coordinatorReadOnly
           ? "You are a read-only coordinator. Inspect the checkout with reading tools and use the trusted research tools available for this turn. Delegate all mutations and artifact creation to worker environments through Orkestrator tools. Present findings directly in your response."
           : claudeSystemPromptAppend(queryEnvironment),
+        // The fixed coordinator rules (network-bytes 3007). The route accepts
+        // them only for a coordinator; the system prompt is outside the
+        // history, so a compaction cannot drop them.
+        ...(coordinatorReadOnly && options?.coordinatorInstructions
+          ? [options.coordinatorInstructions]
+          : []),
         ...(plan.repositoryInstructions ? [plan.repositoryInstructions] : []),
       ].join("\n\n"),
     },

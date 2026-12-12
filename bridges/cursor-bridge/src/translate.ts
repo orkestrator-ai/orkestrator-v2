@@ -36,6 +36,7 @@ import {
 } from "@orkestrator/protocol/node/transcript-budget";
 import { nextPartOrdinal } from "@orkestrator/protocol/transcript-part-ids";
 import { renderToolCall, type RenderedToolCall } from "./tool-rendering.js";
+import { noteAgentContextDropped } from "./instructions-delivery.js";
 import {
   DETACHED_SUBAGENT_NOTE,
   forgetSubagentLaunch,
@@ -228,14 +229,19 @@ function applyUpdate(state: SessionState, update: unknown, context: UpdateContex
       applyShellToolCallDelta(state, update);
       break;
     case "summary":
+      if (!context.parentTaskUseId) noteAgentContextDropped(state);
       applySummary(state, readText(update.summary), context);
       break;
     case "summary-started":
+      // The agent's context is being rewritten: instructions sent so far may
+      // not survive it (network-bytes 3009). A sub-agent's summary is its own.
+      if (!context.parentTaskUseId) noteAgentContextDropped(state);
       // Open the boundary now: compaction can take a while, and a session that
       // appears to stall with nothing to explain it is the case this fixes.
       applySummaryStarted(state, context);
       break;
     case "summary-completed":
+      if (!context.parentTaskUseId && update.failed !== true) noteAgentContextDropped(state);
       applySummaryCompleted(
         state,
         readText(update.summary),

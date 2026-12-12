@@ -574,6 +574,12 @@ export interface SessionAuthNotice {
 
 export interface SessionState {
   id: string;
+  /**
+   * Moves on every compaction this object sees; created with the object, so
+   * a restart or a re-hydration starts a new one (`context-generation.ts`,
+   * network-bytes 2032). Reported by `/activity`.
+   */
+  contextGeneration?: import("@orkestrator/protocol/context-generation").ContextGeneration;
   executionPolicy?: import("@orkestrator/protocol/native-agent").NativeAgentExecutionPolicy;
   title?: string;
   messages: NormalizedMessage[];
@@ -1531,6 +1537,12 @@ export interface PromptOptions {
   outputSchema?: JsonSchema;
   /** Stable caller id used to reconcile an async structured turn. */
   requestId?: string;
+  /**
+   * The fixed coordinator rules, appended to the system prompt of a
+   * coordinator session (network-bytes 3007). The prompt route drops them
+   * for any other session.
+   */
+  coordinatorInstructions?: string;
   agentMcp?: { url: string; token: string; design?: boolean; artifacts?: { token: string } };
   /**
    * Agent Capabilities: plugin directories the backend staged for this

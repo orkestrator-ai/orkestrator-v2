@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { parseChartSpec } from "./chart-spec.js";
-import { STATIC_PRESENTATION_POLICY } from "./rich-content-policy.js";
 import {
   AGENT_CHART_FENCE_EXAMPLE,
   AGENT_CHART_SPEC_SHAPES,
@@ -31,12 +30,9 @@ describe("agentSystemInstructions", () => {
     for (const term of [
       "`mermaid`",
       "`chart`",
-      "html-static",
-      "html-interactive",
+      "create_artifact",
       "publish_artifact",
       "photographs",
-      "--ork-foreground",
-      "because the preview defines none",
     ])
       expect(AGENT_VISUAL_OUTPUT_INSTRUCTION).toContain(term);
   });
@@ -48,12 +44,15 @@ describe("agentSystemInstructions", () => {
     expect(AGENT_VISUAL_OUTPUT_INSTRUCTION).toContain("If verification is unavailable");
   });
 
-  test("states the display budget the renderer enforces", () => {
-    expect(AGENT_VISUAL_OUTPUT_INSTRUCTION).toContain(
-      `${STATIC_PRESENTATION_POLICY.maxDocumentBytes / 1024} KiB`,
-    );
-    expect(AGENT_VISUAL_OUTPUT_INSTRUCTION).toContain(
-      `${STATIC_PRESENTATION_POLICY.maxElements} elements`,
+  // network-bytes 2030: each kind's rules travel with the artifact tools
+  // (create_artifact's description), so this block only points at them.
+  // Measured 2026-12-12: the general block was 6,083 bytes with them, 5,163
+  // without.
+  test("leaves the artifact kinds' rules to the tool descriptions", () => {
+    for (const term of ["html-static", "html-interactive", "workflow-snapshot", "--ork-"])
+      expect(agentSystemInstructions()).not.toContain(term);
+    expect(new TextEncoder().encode(agentSystemInstructions()).byteLength).toBeLessThanOrEqual(
+      5_200,
     );
   });
 

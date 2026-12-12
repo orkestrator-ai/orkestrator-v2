@@ -23,6 +23,8 @@
  * a failed existence probe `idle`, exactly as its single route does).
  */
 
+import { parseContextGeneration } from "./context-generation.js";
+
 export const SESSION_ACTIVITY_BATCH_PATH = "/sessions/activity";
 export const SESSION_ACTIVITY_BATCH_VERSION = 1;
 
@@ -83,6 +85,13 @@ export interface SessionActivityObservation {
    * failing the observation), which makes the backend pull as before.
    */
   changeEvidence?: ChangeEvidencePosition;
+  /**
+   * Content-free token that changes whenever the bridge sees the model's
+   * context rewritten (`context-generation.ts`). Only bridges whose provider
+   * reports every compaction send it; absent means unknown, and the goal loop
+   * then keeps sending its full carrier. A malformed value is dropped.
+   */
+  contextGeneration?: string;
 }
 
 /**
@@ -165,6 +174,7 @@ export function parseSessionActivityObservation(
   const { activity, readyForInput, completionPending, asyncQuestionItemIds, closing } = value;
   const { contentRevision, turnFailed } = value;
   const changeEvidence = parseChangeEvidencePosition(value.changeEvidence);
+  const contextGeneration = parseContextGeneration(value.contextGeneration);
   if (typeof activity !== "string" || !SESSION_ACTIVITY_STATES.has(activity)) return undefined;
   if (readyForInput !== undefined && typeof readyForInput !== "boolean") return undefined;
   if (completionPending !== undefined && typeof completionPending !== "boolean") return undefined;
@@ -196,6 +206,7 @@ export function parseSessionActivityObservation(
     ...(turnFailed === true ? { turnFailed } : {}),
     ...(contentRevision !== undefined ? { contentRevision: contentRevision as string } : {}),
     ...(changeEvidence !== undefined ? { changeEvidence } : {}),
+    ...(contextGeneration !== undefined ? { contextGeneration } : {}),
   };
 }
 

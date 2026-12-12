@@ -86,6 +86,10 @@ import { legacyCommandChange, type CodexEvidenceSource } from "./change-evidence
 
 import { isMissingRolloutError } from "./app-server/errors.js";
 import { CodexCapacityRetry } from "./app-server-runtime-capacity-retry.js";
+import {
+  newContextGeneration,
+  noteContextRewritten,
+} from "@orkestrator/protocol/context-generation";
 import { handleCompactionEvent } from "./app-server-runtime-compaction.js";
 
 import {
@@ -933,6 +937,8 @@ export class CodexRuntimeLifecycle {
     // Thread-scoped too, and asynchronous: it reads the surviving turns, which
     // the read loop must never wait for.
     if (event.kind === "thread.reverted") {
+      // A rollback drops turns from the model's context.
+      noteContextRewritten((context.contextGeneration ??= newContextGeneration()));
       void this.ctx.callbacks.reconcileExternalRevert(context);
       return;
     }

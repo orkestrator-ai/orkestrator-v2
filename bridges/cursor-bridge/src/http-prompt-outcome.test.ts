@@ -20,6 +20,8 @@ import { afterEach, beforeEach, describe, expect, spyOn, test, type Mock } from 
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { readFileSync } from "node:fs";
 import type { LocalAgentStore } from "@cursor/sdk";
+import { instructionsDigest } from "./instructions-delivery.js";
+import { agentSystemInstructions } from "@orkestrator/protocol/agent-system-instructions";
 import { MAX_PROMPT_JOURNAL } from "./config.js";
 import { persistBarrier } from "./persistence.js";
 import { useCursorLocalAgentStoreForTests, useCursorSdkRuntimeForTests } from "./sdk-runtime.js";
@@ -283,9 +285,17 @@ describe("prompt journal retention", () => {
 });
 
 describe("rewind after the SDK store changed", () => {
-  test("an unsaved rewind is reported as applied, not refused", async () => {
+  test.each([
+    ["an unsaved rewind is reported as applied, not refused", false],
+    ["a rewind with a saved marker waits for successful invalidation", true],
+  ] as const)("%s", async (_name, hasMarker) => {
     const state = await harness.createSession();
     state.agentId = "agent-rewind";
+    const marker = {
+      agentId: state.agentId,
+      digest: instructionsDigest(agentSystemInstructions()),
+    };
+    if (hasMarker) state.generalInstructions = marker;
     state.messages = [
       { id: "u1", role: "user", content: "first", parts: [], createdAt: "t", runId: "run-1" },
       { id: "a1", role: "assistant", content: "one", parts: [], createdAt: "t" },
@@ -332,6 +342,21 @@ describe("rewind after the SDK store changed", () => {
         method: "POST",
         body: JSON.stringify({ messageId: "u2" }),
       });
+      if (hasMarker) {
+        expect(response.status).toBe(503);
+        expect(storeWrites).toEqual([]);
+        expect(state.generalInstructions).toEqual(marker);
+        expect(await publishedSession(state.id)).toHaveProperty("generalInstructions", marker);
+        hold.failWith(undefined);
+        const retry = await harness.call(`/session/${state.id}/rewind-messages`, {
+          method: "POST",
+          body: JSON.stringify({ messageId: "u2" }),
+        });
+        expect(retry.status).toBe(200);
+        expect(storeWrites).toEqual(["agent", "events", "runs"]);
+        expect(await publishedSession(state.id)).not.toHaveProperty("generalInstructions");
+        return;
+      }
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ rewound: true, persisted: false });
       // The SDK store had already been rewound when publication failed.
@@ -443,4 +468,47 @@ describe("a rewind in flight", () => {
       restoreRuntime();
     }
   });
+});
+
+test("a restart during automatic compaction resends instructions even when later writes fail", async () => {
+  const state = await harness.createSession();
+  const initial = attachFake(state);
+  expect((await prompt(state, "first")).status).toBe(202);
+  await waitFor(() => state.status === "idle");
+  await persistBarrier();
+  expect(await publishedSession(state.id)).toHaveProperty("generalInstructions");
+  expect(initial.sends).toHaveLength(1);
+
+  const startup = deferred<void>();
+  const terminal = deferred<void>();
+  const agent = attachFake(state, {
+    holdSend: startup.promise,
+    hold: terminal.promise,
+    updates: [{ type: "summary-started" }],
+  });
+  const request = prompt(state, "compacting");
+  await waitFor(() => agent.sends.length === 1);
+  const fault = holdPublication();
+  fault.failWith(new Error("disk full after admission"));
+  fault.release();
+  try {
+    expect(agent.sends[0]?.message).toEqual({ text: "synthetic prompt" });
+    startup.resolve();
+    expect((await request).status).toBe(202);
+    expect(state.generalInstructions).toBeUndefined();
+    expect(await publishedSession(state.id)).not.toHaveProperty("generalInstructions");
+    await harness.restart();
+    const restored = sessions.get(state.id)!;
+    const resumed = attachFake(restored);
+    fault.restore();
+    expect((await prompt(restored, "after-restart")).status).toBe(202);
+    expect(resumed.sends[0]?.message).toMatchObject({
+      text: expect.stringContaining(agentSystemInstructions()),
+    });
+  } finally {
+    startup.resolve();
+    terminal.resolve();
+    fault.restore();
+    await request;
+  }
 });

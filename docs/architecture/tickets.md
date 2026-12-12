@@ -173,7 +173,10 @@ optional colour (`#rrggbb`) and description. Code:
 Control MCP), the public `ticket.create`/`ticket.update` actions, the CLI
 (`--kind`, `--sections-file`) and the `add_kanban_task`/`update_kanban_task`
 commands accept `kind` and `sections`. A `sections` update replaces only the
-sections it names; an empty value clears one. `description` and
+sections it names; an empty value clears one. `update_ticket` publishes
+`kind` and `sections` as pointers to `create_ticket`'s shapes rather than a
+second copy of them, and checks a call against the full schemas all the same
+(network-bytes 2031). `description` and
 `acceptanceCriteria` are still accepted. Reads return `kind`, the text
 mirrors, `criteria` (id, text start, status, evidence; bounded),
 `deliveryPolicy` and `labels`.

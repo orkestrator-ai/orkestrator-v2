@@ -1,12 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import {
   goalContinuationRequestId,
+  parseGoalCarrier,
+  renderGoalCarrier,
   sessionGoal,
   type NativeAgentGoal,
 } from "@orkestrator/protocol/native-agent-goal";
 import {
   GoalCommandError,
   NativeAgentGoalService,
+  prepareGoalCarrier,
   type GoalCheckRun,
   type NativeAgentGoalHost,
 } from "./goal-service.js";
@@ -873,5 +876,51 @@ describe("continuation ordering", () => {
     expect(h.goal().status).toBe("checking");
     expect(h.goal().lastCheck).toBeUndefined();
     expect(h.state.rung).toHaveLength(0);
+  });
+});
+
+describe("goal carriers on providers with automatic compaction", () => {
+  const OBJECTIVE = "make the parser accept trailing commas";
+  const CHECK = "bun test parser.test.ts";
+
+  test("each continuation can recover the objective and check after history is compacted", async () => {
+    const h = harness();
+    await h.set(`${OBJECTIVE} --check ${CHECK}`);
+    const priorInput = [h.dispatchHead().text];
+    await h.turnEnds();
+    const goal = h.goal();
+    h.state.session = {
+      ...h.state.session,
+      goal: { ...goal, carrierContext: { providerSessionId: "p1", generation: "nonce.0" } },
+    };
+    const continuation = h.dispatchHead().text;
+    const prepared = prepareGoalCarrier(h.state.session, parseGoalCarrier(continuation)!);
+    // The fake provider compacts after accepting this turn, dropping the prior input.
+    priorInput.splice(0, priorInput.length, prepared.text ?? continuation);
+    expect(parseGoalCarrier(priorInput[0]!)).toMatchObject({ objective: OBJECTIVE, check: CHECK });
+  });
+
+  test("expands an older queued brief carrier", async () => {
+    const h = harness();
+    await h.set(OBJECTIVE);
+    h.dispatchHead();
+    await h.turnEnds();
+    const brief = renderGoalCarrier({ ...h.goal(), iterations: 1 }, { brief: true });
+    expect(brief).not.toContain(OBJECTIVE);
+    const prepared = prepareGoalCarrier(h.state.session, parseGoalCarrier(brief)!);
+    expect(parseGoalCarrier(prepared.text!)).toMatchObject({ objective: OBJECTIVE, iteration: 1 });
+  });
+
+  test("report_goal is answered exactly as before", async () => {
+    const h = harness();
+    await h.set(OBJECTIVE);
+    h.dispatchHead();
+    await h.turnEnds();
+    const answer = await h.service.report(
+      { environmentId: "e1", tabId: "t1" },
+      { goalId: h.goal().goalId, status: "progress", message: "m" },
+    );
+    expect(answer).toEqual({ ok: true, message: "Recorded. Keep working." });
+    expect(h.goal().pendingReport?.status).toBe("progress");
   });
 });

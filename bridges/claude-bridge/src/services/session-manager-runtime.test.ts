@@ -317,6 +317,33 @@ describe("one CLI per session", () => {
     },
   );
 
+  test("changed coordinator instructions wait for the busy CLI", async () => {
+    const { session, call, firstPrompt } = await releaseWithBackgroundWork(
+      "coordinator rules",
+      "agent-bg",
+      { coordinatorInstructions: "Original rules." },
+    );
+    try {
+      await expect(
+        sendPrompt(session.id, "Continue", { coordinatorInstructions: "Updated rules." }),
+      ).rejects.toMatchObject({
+        code: "conflict",
+        message: expect.stringContaining("the coordinator’s instructions changed"),
+      });
+      await expectNoSecondProcess();
+      expect(session.claudeRuntime?.state).toBe("open");
+    } finally {
+      call.push({
+        type: "system",
+        subtype: "task_notification",
+        task_id: "agent-bg",
+        status: "completed",
+      });
+      finish(call);
+      await firstPrompt;
+    }
+  });
+
   test("a follow-up that leaves launch-only settings unsaid inherits them", async () => {
     const { session, call, input, firstPrompt } = await releaseWithBackgroundWork("inherit");
     // Mail delivery, the control MCP and the public API say nothing about the
@@ -545,6 +572,26 @@ describe("runtime routing", () => {
   });
 });
 
+describe("coordinator rules in the launch profile (network-bytes 3007)", () => {
+  const base = { cwd: "/w", boundary: "{}", outputSchema: null } as unknown as ClaudeLaunchProfile;
+
+  test("different rules need a new CLI; unsaid rules join any", () => {
+    const launched = { ...base, coordinatorInstructions: "digest-a" };
+    expect(claudeLaunchConflict(launched, { ...base, coordinatorInstructions: "digest-a" })).toBe(
+      undefined,
+    );
+    expect(claudeLaunchConflict(launched, { ...base, coordinatorInstructions: "digest-b" })).toBe(
+      "coordinator instructions",
+    );
+    // A CLI launched without them cannot serve a turn that needs them.
+    expect(claudeLaunchConflict({ ...base, coordinatorInstructions: "" }, launched)).toBe(
+      "coordinator instructions",
+    );
+    // `/compact` and internal re-prompts say nothing about them.
+    expect(claudeLaunchConflict(launched, { ...base })).toBeUndefined();
+  });
+});
+
 describe("GitHub credential in the launch profile", () => {
   const profile = (env: NodeJS.ProcessEnv) => claudeLaunchResourceProfile([], env);
   const base = { cwd: "/w", boundary: "{}", outputSchema: null } as unknown as ClaudeLaunchProfile;
@@ -572,6 +619,11 @@ describe("GitHub credential in the launch profile", () => {
     expect(external).toContain("still running background work");
     expect(external).toContain("Stop the background work");
     expect(external).not.toContain("a prompt that changes");
+    const coordinator = claudeRuntimeBusyRefusalMessage("coordinator instructions");
+    expect(coordinator).toContain("the coordinator’s instructions changed");
+    expect(coordinator).toContain("wait for it to finish");
+    expect(coordinator).not.toContain("send it without that change");
+
     const fromPrompt = claudeRuntimeBusyRefusalMessage("Chrome setting");
     expect(fromPrompt).toContain("it needs a different Chrome setting");
     expect(fromPrompt).toContain("still running background work");

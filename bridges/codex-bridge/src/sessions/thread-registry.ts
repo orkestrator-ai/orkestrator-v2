@@ -194,6 +194,12 @@ export interface ThreadAuthNotice {
 
 export interface ThreadContext {
   threadId: string;
+  /**
+   * Moves on every compaction or rollback this context sees; created with the
+   * context, so a detach, a reload or a restart starts a new one
+   * (`context-generation.ts`, network-bytes 2032). Reported by `/activity`.
+   */
+  contextGeneration?: import("@orkestrator/protocol/context-generation").ContextGeneration;
   /** Engine-side address; changes when a generation restart re-resumes. */
   engineHandle: string;
   /** Generation this context is currently bound to. */

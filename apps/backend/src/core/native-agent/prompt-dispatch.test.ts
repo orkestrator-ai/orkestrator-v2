@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
+  goalContinuationRequestId,
+  renderGoalCarrier,
+  type NativeAgentGoal,
+} from "@orkestrator/protocol/native-agent-goal";
+import {
   NativeAgentPromptDispatch,
   hasPendingTabTeardown,
   type NativeAgentPromptDispatchHost,
@@ -226,6 +231,70 @@ describe("NativeAgentPromptDispatch", () => {
       "bridge:exit",
     ]);
   });
+
+  test.each(["queued", "sign-in resend", "changed sign-in session"] as const)(
+    "handles a legacy brief goal carrier on %s",
+    async (kind) => {
+      const goal: NativeAgentGoal = {
+        goalId: "goal-1",
+        objective: "Restore a missing objective",
+        providerSessionId: "provider-session",
+        status: "active",
+        iterations: 2,
+        maxIterations: 5,
+        noProgressStreak: 0,
+        setAt: "2026-10-31T12:00:00.000Z",
+        updatedAt: "2026-10-31T12:00:00.000Z",
+        carrierContext: { providerSessionId: "provider-session", generation: "generation.0" },
+      };
+      const originalId = goalContinuationRequestId(goal.goalId, 1);
+      const brief = renderGoalCarrier({ ...goal, iterations: 1 }, { brief: true });
+      const resend = kind !== "queued";
+      const sent: string[] = [];
+      const remembered: string[] = [];
+      const { dispatch } = harness({
+        session: { goal, dispatchedRequestIds: resend ? [originalId] : ["earlier"] },
+        provider: {
+          send: async (_id: string, text: string) => {
+            sent.push(text);
+          },
+        },
+        host: {
+          signInResends: {
+            remember: (_session, _input, text) => {
+              remembered.push(text);
+            },
+          },
+        },
+      });
+      const dispatching = dispatch.dispatchPrompt({
+        ...identity,
+        prompt: resend ? `Previous context\n\n${brief}\n\nInteraction instructions` : brief,
+        requestId: resend ? "sign-in-resend:1" : originalId,
+        ...(resend
+          ? {
+              signInResendOf: originalId,
+              requireProviderSessionId:
+                kind === "changed sign-in session" ? "old-session" : "provider-session",
+            }
+          : {}),
+        command: { kind: "literal" },
+      });
+      if (kind === "changed sign-in session") {
+        await expect(dispatching).rejects.toThrow();
+        expect(sent).toEqual([]);
+      } else {
+        await dispatching;
+        expect(sent).toHaveLength(1);
+        expect(sent[0]).toContain(goal.objective);
+        expect(remembered).toEqual(sent);
+        if (resend) {
+          expect(sent[0]).toStartWith("Previous context");
+          expect(sent[0]).toEndWith("Interaction instructions");
+        }
+      }
+    },
+  );
 
   test("Pi receives its staged capabilities on each turn", async () => {
     const plugins = [{ directory: "/staged/selected", treeDigest: "sha256:test" }];

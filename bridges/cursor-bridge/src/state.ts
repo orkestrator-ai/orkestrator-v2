@@ -339,6 +339,18 @@ export interface SessionState {
    */
   repositoryInstructionsAgentId?: string;
   /**
+   * The agent that holds the general instructions, and a digest of the text it
+   * was sent (`instructions-delivery.ts`, network-bytes 3009). Persisted:
+   * a restart that resumes the same agent does not resend them.
+   */
+  generalInstructions?: import("./instructions-delivery.js").InstructionsDelivery;
+  /**
+   * How many context rewrites this process has seen for the session. In
+   * memory only; a prompt compares it across its `send` so a compaction that
+   * lands mid-send is not mistaken for a delivered frame.
+   */
+  contextDrops?: number;
+  /**
    * Detached to adopt a configuration or model change and not yet reattached. The
    * next attach must resume `agentId` or fail; it may never quietly start a
    * new conversation. Persisted, because a restart does not change that.
@@ -657,6 +669,8 @@ export interface PersistedSession {
   readOnly?: boolean;
   clientSessionKey?: string;
   agentId?: string;
+  /** `SessionState.generalInstructions`. Absent: send them on the next prompt. */
+  generalInstructions?: import("./instructions-delivery.js").InstructionsDelivery;
   configResumePending?: boolean;
   status: SessionStatus;
   error?: string;

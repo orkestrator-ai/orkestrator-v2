@@ -82,7 +82,7 @@ import {
 } from "../project-home-environment.js";
 import { isGeneratedEnvironmentName } from "../environments/index.js";
 import { parseGoalCarrier } from "@orkestrator/protocol/native-agent-goal";
-import { GoalCommandError } from "./goal-service.js";
+import { prepareGoalCarrier, queuedGoalCarrier, GoalCommandError } from "./goal-service.js";
 import { withSessionActionSlashCommands } from "@orkestrator/protocol/agent-slash-commands";
 import {
   parseSuborkRequestCarrier,
@@ -1116,6 +1116,20 @@ export class NativeAgentPromptDispatch {
     mailInject: boolean,
     recovery = false,
   ): Promise<PersistedNativeAgentSession> {
+    const queuedText = input.prompt;
+    // Older sign-in holds may contain a brief carrier surrounded by the
+    // handoff and interaction frames from the original provider prompt.
+    const goalRequestId = input.signInResendOf ?? input.requestId;
+    const goalText =
+      input.signInResendOf && goalRequestId.startsWith("goal:")
+        ? Array.from(
+            queuedText.matchAll(/<orkestrator-goal version="1">[\s\S]*?<\/orkestrator-goal>/g),
+          )
+            .map(([frame]) => frame)
+            .find((frame) => queuedGoalCarrier(frame, goalRequestId))
+        : queuedText;
+    const goalCarrier =
+      recovery || goalText === undefined ? undefined : queuedGoalCarrier(goalText, goalRequestId);
     input = await this.host.trustedSessionInput(input);
     const coordinatorContextRevision =
       input.owner?.kind === "coordinator"
@@ -1414,17 +1428,6 @@ export class NativeAgentPromptDispatch {
               durable.key,
               groupKey,
             );
-            // The journal is re-read under this lease, so a delivery another
-            // request settled while this one waited is not sent again.
-            const outgoing = promptWithPendingAgentHandoff(
-              coordinatorPromptWithAttachmentPaths(
-                insertUserCommandContext(preparation.prompt ?? input.prompt, commandContextBlock),
-                durable.environmentId,
-                commandPlan.command ? undefined : input.attachments,
-              ),
-              pendingHandoff,
-              durable,
-            );
             let opening: Environment["openingInteraction"];
             try {
               opening =
@@ -1436,6 +1439,34 @@ export class NativeAgentPromptDispatch {
                   "Start with a regular prompt to apply the environment’s interaction mode, then run the provider command.",
                 );
               }
+              const preparedText = preparation.prompt ?? input.prompt;
+              let carrier: ReturnType<typeof prepareGoalCarrier> | undefined;
+              if (goalCarrier && goalText !== undefined && preparedText.endsWith(queuedText)) {
+                try {
+                  carrier = prepareGoalCarrier(durable, goalCarrier);
+                } catch (error) {
+                  if (error instanceof GoalCommandError)
+                    throw new PromptRejectedError(error.message);
+                  throw error;
+                }
+              }
+              const restoredGoalText = carrier?.text;
+              const dispatchText =
+                restoredGoalText && goalText !== undefined
+                  ? preparedText.slice(0, -queuedText.length) +
+                    queuedText.replace(goalText, () => restoredGoalText)
+                  : preparedText;
+              // The journal is re-read under this lease, so a delivery another
+              // request settled while this one waited is not sent again.
+              const outgoing = promptWithPendingAgentHandoff(
+                coordinatorPromptWithAttachmentPaths(
+                  insertUserCommandContext(dispatchText, commandContextBlock),
+                  durable.environmentId,
+                  commandPlan.command ? undefined : input.attachments,
+                ),
+                pendingHandoff,
+                durable,
+              );
               const providerPrompt = withEnvironmentInteraction(
                 outgoing.prompt,
                 opening?.mode,
@@ -1443,6 +1474,10 @@ export class NativeAgentPromptDispatch {
               );
               await provider.send(durable.providerSessionId, providerPrompt, {
                 requestId: input.requestId,
+                // Set only by the coordinator trust boundary (network-bytes 3007).
+                ...(input.owner?.kind === "coordinator" && input.coordinatorInstructions
+                  ? { coordinatorInstructions: input.coordinatorInstructions }
+                  : {}),
                 // Only a person typing into the composer can mean "run this
                 // command"; workflow-authored prompts are literal text. The plan
                 // above already applied that default and resolved any command.
@@ -1514,6 +1549,7 @@ export class NativeAgentPromptDispatch {
               });
               return {
                 dispatched: true as const,
+                ...(carrier?.fullDelivery ? { goalCarrier: carrier.fullDelivery } : {}),
                 mode: input.mode ?? durable.controls?.mode,
                 ...(outgoing.deliveredId ? { deliveredAgentHandoffId: outgoing.deliveredId } : {}),
               };

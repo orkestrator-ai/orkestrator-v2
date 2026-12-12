@@ -6,11 +6,13 @@ import { criteriaEnvironmentHead } from "../ticket-criteria-head.js";
 import { describe, refine, str, toolInput, withDefault } from "../tool-schema.js";
 import {
   ticketKindField,
+  ticketKindUpdatePublished,
   ticketLabelColorField,
   ticketLabelDescriptionField,
   ticketLabelNameField,
   ticketLabelsField,
   ticketSectionsField,
+  ticketSectionsUpdatePublished,
   ticketStructuredOutput,
 } from "../ticket-tool-fields.js";
 import { onNode as callerOnNode } from "./caller.js";
@@ -33,6 +35,27 @@ import {
   operatorUpdateTicket,
 } from "./operator-tools.js";
 import type { ControlMcpToolContext } from "./tools-shared.js";
+
+/**
+ * `update_ticket`'s fields, with the `kind` and `sections` schemas given: the
+ * full ones validate a call, the short ones are what the list publishes
+ * (network-bytes 2031, `ticket-tool-fields.ts`).
+ */
+function updateTicketFields<K extends Schema.Top, S extends Schema.Top>(kind: K, sections: S) {
+  return {
+    requestId: Schema.optionalKey(str({ trim: true, min: 1, max: 256 })),
+    projectId: str({ trim: true, min: 1, max: 200 }),
+    ticketId: str({ trim: true, min: 1, max: 200 }),
+    title: Schema.optionalKey(str({ trim: true, min: 1, max: 500 })),
+    kind,
+    sections,
+    description: Schema.optionalKey(str({ max: 100_000 })),
+    acceptanceCriteria: Schema.optionalKey(str({ max: 100_000 })),
+    status: Schema.optionalKey(Schema.Literals(["backlog", "in-progress", "review", "done"])),
+    labels: ticketLabelsField,
+    nodeId: nodeIdField,
+  };
+}
 
 function ticketSummary(task: JsonRecord): JsonRecord {
   return {
@@ -273,19 +296,7 @@ export function registerTicketTools(
       description:
         "Update specified editable fields of a ticket in one project; sections replaces only the sections it names. Changes to a synced ticket reach every machine with this project; with nodeId the answer also says whether that machine has it yet.",
       inputSchema: toolInput(
-        Schema.Struct({
-          requestId: Schema.optionalKey(str({ trim: true, min: 1, max: 256 })),
-          projectId: str({ trim: true, min: 1, max: 200 }),
-          ticketId: str({ trim: true, min: 1, max: 200 }),
-          title: Schema.optionalKey(str({ trim: true, min: 1, max: 500 })),
-          kind: ticketKindField,
-          sections: ticketSectionsField,
-          description: Schema.optionalKey(str({ max: 100_000 })),
-          acceptanceCriteria: Schema.optionalKey(str({ max: 100_000 })),
-          status: Schema.optionalKey(Schema.Literals(["backlog", "in-progress", "review", "done"])),
-          labels: ticketLabelsField,
-          nodeId: nodeIdField,
-        }).check(
+        Schema.Struct(updateTicketFields(ticketKindField, ticketSectionsField)).check(
           refine(
             ({ title, kind, sections, description, acceptanceCriteria, status, labels }) =>
               title !== undefined ||
@@ -298,6 +309,11 @@ export function registerTicketTools(
             "Provide at least one field to update",
           ),
         ),
+        {
+          published: Schema.Struct(
+            updateTicketFields(ticketKindUpdatePublished, ticketSectionsUpdatePublished),
+          ),
+        },
       ),
       annotations: {
         readOnlyHint: false,

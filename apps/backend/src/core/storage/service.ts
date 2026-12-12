@@ -1562,7 +1562,7 @@ export class StorageService {
 
   reservePromptQueueHeadForDispatch(
     queueKey: string,
-  ): Promise<PersistedPromptQueue["inFlight"] | null> {
+  ): Promise<NonNullable<PersistedPromptQueue["inFlight"]> | null> {
     return this.repos.prompts.reservePromptQueueHeadForDispatch(queueKey);
   }
 

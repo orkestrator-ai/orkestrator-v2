@@ -18,7 +18,9 @@ import {
   type CoordinatorWorkflowAssociation,
 } from "./coordinator.js";
 import {
+  COORDINATOR_RULES_POINTER,
   buildCoordinatorContext,
+  buildCoordinatorRules,
   coordinatorOpenWorkers,
   inlineCoordinatorContextText,
   type CoordinatorContextDelegation,
@@ -262,6 +264,76 @@ describe("buildCoordinatorContext", () => {
     expect(buildCoordinatorContext(longest).length).toBeLessThan(9_600);
     const side = input({ delegation: { kind: "side", title: "Side 1", messagingEnabled: true } });
     expect(buildCoordinatorContext(side).length).toBeLessThan(2_000);
+  });
+});
+
+describe("rules in the provider's system channel (network-bytes 3007)", () => {
+  const research =
+    "Network: commands you run have no network access, and fetching live web pages is off. For research you may use your web search tool, if your tools include them; use them for documentation and facts, not as a substitute for delegating work.\n";
+  const waitingOn = { names: ["Fix login", "Docs pass", "Flaky test"], total: 5 };
+
+  test("the turn's block keeps what changes and points at the rules", () => {
+    const turn = buildCoordinatorContext(
+      input({ researchLine: research, delegation: { ...main, waitingOn } }),
+      { rules: "system" },
+    );
+    expect(stripCoordinatorContext(`${turn}\n\nhello`)).toBe("hello");
+    expect(turn).toContain("Project: Orkestrator at /home/me/orkestrator (id project-1)");
+    expect(turn).toContain("Repository context revision: 3");
+    expect(turn).toContain("Branch: main");
+    expect(turn).toContain("Commit: abc123");
+    expect(turn).toContain("Waiting on 5 workers:");
+    expect(turn).toContain(research.trim());
+    expect(turn).toContain(COORDINATOR_RULES_POINTER.trim());
+    for (const rule of [
+      "Role: read-only coordinator.",
+      "Scope: keep your own work",
+      "Tools: report a tool",
+      COORDINATOR_ROUTING_RULE,
+      COORDINATOR_ASYNC_CONTRACT,
+    ]) {
+      expect(turn).not.toContain(rule);
+    }
+  });
+
+  test("the rules hold every fixed line the inline block carries", () => {
+    for (const delegation of [
+      main,
+      { ...main, schedulingEnabled: false },
+      { kind: "side", title: "Side 1", messagingEnabled: true } as const,
+      { kind: "unavailable", messagingEnabled: false } as const,
+    ] satisfies CoordinatorContextDelegation[]) {
+      const inline = buildCoordinatorContext(input({ delegation }));
+      const rules = buildCoordinatorRules(delegation);
+      const turn = buildCoordinatorContext(input({ delegation }), { rules: "system" });
+      // Every line of the inline block is in the rules or in the turn's block.
+      for (const line of inline.split("\n")) {
+        expect(rules.includes(line) || turn.includes(line)).toBe(true);
+      }
+      expect(rules).not.toContain(COORDINATOR_CONTEXT_OPEN_TAG);
+      expect(rules).not.toContain("Commit:");
+    }
+  });
+
+  test("the inline block is what it was: rules first, then what changes", () => {
+    const inline = buildCoordinatorContext(input());
+    expect(buildCoordinatorContext(input(), { rules: "inline" })).toBe(inline);
+    expect(inline).not.toContain(COORDINATOR_RULES_POINTER.trim());
+    expect(inline.indexOf("Role:")).toBeLessThan(inline.indexOf("Commit:"));
+  });
+
+  // The size a coordinator turn adds to the history once the rules are in the
+  // system channel: under 1 KB for a standalone node. A federated node adds
+  // its node line, which is state (who controls it, how many nodes it sees).
+  test("stays under 1 KB a turn, against about 9 KB inline", () => {
+    const realistic = input({ researchLine: research, delegation: { ...main, waitingOn } });
+    const turn = buildCoordinatorContext(realistic, { rules: "system" });
+    const inline = buildCoordinatorContext(realistic);
+    expect(Buffer.byteLength(turn)).toBeLessThan(1_000);
+    expect(Buffer.byteLength(inline)).toBeGreaterThan(8_000);
+    expect(Buffer.byteLength(buildCoordinatorRules(realistic.delegation))).toBeLessThan(
+      Buffer.byteLength(inline),
+    );
   });
 });
 

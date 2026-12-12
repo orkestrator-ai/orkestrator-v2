@@ -4805,6 +4805,7 @@ describe("activity polling", () => {
       activity: "working",
       asyncQuestionItemIds: ["question-1"],
       contentRevision: expect.any(String),
+      contextGeneration: expect.any(String),
     });
     // The question changed the view without changing the activity.
     expect(h.runtime.getActivitySnapshot(sessionId).contentRevision).not.toBe(before);
@@ -4835,6 +4836,7 @@ describe("activity polling", () => {
     expect(h.runtime.getActivitySnapshot(sessionId)).toEqual({
       activity: "working",
       contentRevision: expect.any(String),
+      contextGeneration: expect.any(String),
     });
   });
 

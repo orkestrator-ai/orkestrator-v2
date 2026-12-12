@@ -169,7 +169,11 @@ list with every request, and an argument outside a bound is still refused
 with the same error (network-bytes 1007; the size pins are
 `control-mcp/coordinator-schema-size.test.ts` and
 `agent-tools-schema-size.test.ts`). Numeric bounds, enums, patterns and
-required sets stay. `strictObject` refuses unknown keys and publishes
+required sets stay. An update tool whose create twin is in the same list
+passes `toolInput` a narrower `published` schema: `update_ticket`'s `kind`
+and `sections` and `update_schedule`'s `action` are published as pointers
+to the create tool's shapes, while calls are still decoded with the whole
+schema (network-bytes 2031). `strictObject` refuses unknown keys and publishes
 `additionalProperties: false`; a plain `Schema.Struct` drops them. The
 backend has no Zod (`no-zod.test.ts`).
 

@@ -2853,7 +2853,7 @@ describe("NativeAgentService", () => {
         "By default start workers from the latest commit of the base branch main: call get_launch_options and pass coordinatorBase.baseBranch and coordinatorBase.baseCommit unchanged.",
       );
       expect(sent).toContain(
-        "Use checkoutBase, the branch and commit of this checkout shown below, only when the user asks to build on the current checkout.",
+        "Use checkoutBase, the branch and commit of this checkout shown each turn, only when the user asks to build on the current checkout.",
       );
       expect(sent).toContain("Branch: main");
       expect(sent).toContain(`Commit: ${"a".repeat(40)}`);

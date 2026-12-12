@@ -18,8 +18,9 @@
  *
  * `toolInput(schema)` turns a schema into the Standard Schema with JSON that
  * `McpServer.registerTool` takes: `tools/list` publishes `leanToolJsonSchema`
- * (`toolJsonSchema` without `$schema` and length and count bounds), and
- * `tools/call` validates with `decodeResult` against the whole schema.
+ * (`toolJsonSchema` without `$schema` and length and count bounds), or that
+ * of a narrower `published` schema, and `tools/call` validates with
+ * `decodeResult` against the whole schema.
  */
 import { fromJsonSchema, type JsonSchemaType } from "@modelcontextprotocol/server";
 import { Effect, Exit, Schema, SchemaAST, SchemaIssue, SchemaTransformation } from "effect";
@@ -651,6 +652,14 @@ export function toolInput<S extends Schema.Top>(
      * tool expects next to what was wrong (for example an example call).
      */
     readonly refusalNote?: string;
+    /**
+     * The schema `tools/list` publishes, when it is narrower than the one
+     * that validates: an update tool can name a field without repeating the
+     * whole sub-schema its create tool already published (network-bytes
+     * 2031). Calls are still checked against `schema` alone, so publishing
+     * less never accepts more.
+     */
+    readonly published?: Schema.Top;
   } = {},
 ): ToolInput<S["Encoded"], S["Type"]> {
   const refuse = (value: unknown, found: ReadonlyArray<StandardIssue>) => {
@@ -674,8 +683,8 @@ export function toolInput<S extends Schema.Top>(
         return refuse(value, schemaErrorIssues(result.error));
       },
       jsonSchema: {
-        input: () => leanToolJsonSchema(schema),
-        output: () => leanToolJsonSchema(schema),
+        input: () => leanToolJsonSchema(options.published ?? schema),
+        output: () => leanToolJsonSchema(options.published ?? schema),
       },
     },
   };

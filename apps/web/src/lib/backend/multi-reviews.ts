@@ -377,6 +377,8 @@ export function createMultiReviewsApi(client: BackendClient) {
     workflowId: string;
     reviewerId: string;
     refreshUsage?: boolean;
+    /** Status only: answer with no transcript messages (network-bytes 1012). */
+    omitMessages?: boolean;
   }): Promise<NativeAgentSessionProjection<TMessage> | null> {
     return asWebModel<NativeAgentSessionProjection<TMessage> | null>(
       domain().get_multi_review_reviewer_projection(input),

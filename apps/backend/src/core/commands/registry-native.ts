@@ -50,7 +50,11 @@ import { NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION } from "@orkestrator/protocol/nat
 import { BUILD_PIPELINE_AGENTS } from "@orkestrator/protocol/build-pipeline";
 import { nativeAgentSessionStorageKey } from "../native-agent/service.js";
 import { resetAgentMailBudget } from "./registry-mail.js";
-import { markSpliceableResult } from "../native-agent/index.js";
+import {
+  markSpliceableResult,
+  projectionWithoutMessages,
+  readOmitMessages,
+} from "../native-agent/index.js";
 import {
   asString,
   asRecord,
@@ -234,6 +238,7 @@ export function registerNativeAgentCommands(
     if (!context.nativeAgents) {
       throw new Error("Native agent service is unavailable");
     }
+    const omitMessages = readOmitMessages(args.omitMessages);
     const projection = await context.nativeAgents.getProjection({
       environmentId: asNonBlankString(args.environmentId, "environmentId"),
       agent: asString(args.agent, "agent") as import("../models.js").NativeAgentProvider,
@@ -247,6 +252,8 @@ export function registerNativeAgentCommands(
           ? undefined
           : asRequiredBoolean(args.refreshUsage, "refreshUsage"),
     });
+    // A status-only read sends no transcript; there are no rows to splice.
+    if (omitMessages) return projectionWithoutMessages(projection);
     return markSpliceableResult(projection);
   });
 

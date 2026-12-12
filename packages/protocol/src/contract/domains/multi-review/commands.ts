@@ -210,6 +210,8 @@ export const getMultiReviewReviewerProjectionCommand = defineCommand({
     workflowId: Schema.String,
     reviewerId: Schema.String,
     refreshUsage: Schema.optionalKey(Schema.Boolean),
+    /** Status only: answer with no transcript messages (network-bytes 1012). */
+    omitMessages: Schema.optionalKey(Schema.Boolean),
   }),
   result: NullableProjectionSchema,
   critical: [],

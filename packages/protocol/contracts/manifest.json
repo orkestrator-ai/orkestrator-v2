@@ -3047,7 +3047,7 @@
       "access": "workspace",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:0cf60f1d07e47cad9f45fac7ce453fac6d0bde07eb165ba28474efd89b03676f",
+      "argsDigest": "sha256:249abc02dc153a162e91c1842103c58dc082ed338f8e1bd1f459975919ed8269",
       "resultDigest": "sha256:70f2e9d952297c291ff59c6839cf625619758735649cf42b906c58f6dc1b76fd"
     },
     "get_build_pipeline_worker_transcript": {
@@ -4181,7 +4181,7 @@
       "access": "workspace",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:342bade8795c18351d1c721ba4c62a0fb3be6d8cfcf7255038da2d9fd8f5a78b",
+      "argsDigest": "sha256:d198a2bd74f031b15c3b1e016524fab5f80eb771217b2f86a2777246968af3af",
       "resultDigest": "sha256:70f2e9d952297c291ff59c6839cf625619758735649cf42b906c58f6dc1b76fd"
     },
     "get_multi_review_reviewer_tool_details": {
@@ -4289,7 +4289,7 @@
       "access": "workspace",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:3d1b8eaa7adcfea0e9d059cb65da92bf064a9b6046692e84da86a009b6618b16",
+      "argsDigest": "sha256:fa9250a645e039fb74f8f68d64afb9ef3d4a46a2736a12bd043063948fd1e17f",
       "resultDigest": "sha256:70f2e9d952297c291ff59c6839cf625619758735649cf42b906c58f6dc1b76fd"
     },
     "get_native_agent_session": {

@@ -4,6 +4,7 @@ import {
   getEnvironmentSnapshots,
   getPaneLayout,
   getProjects,
+  getPromptQueue,
   listPromptQueues,
 } from "@/lib/backend";
 import {
@@ -37,8 +38,11 @@ import {
   reconcileAuthoritativePaneLayout,
 } from "@/lib/pane-layout-authoritative";
 import {
+  hydratePromptQueue,
   hydratePromptQueuesForEnvironment,
+  parsePromptQueueKey,
   type PromptQueueListLoader,
+  type PromptQueueLoader,
 } from "@/lib/prompt-queue-persistence";
 import { createPromptQueueSources } from "@/lib/prompt-queue-sources";
 import { configStore } from "@/stores/configStore";
@@ -205,6 +209,9 @@ interface DeferredPaneLayoutRefresh {
   reject: (error: unknown) => void;
 }
 
+/** How long a config read may hold later triggers back (network-bytes 1012). */
+const CONFIG_READ_STALL_MS = 10_000;
+
 /**
  * The scope's config store (plan item 3005), and clearing agent mail when
  * messaging is turned off.
@@ -226,8 +233,7 @@ const configHandlers = defineStoreResourceHandlers("config", "every-scope", (con
     );
   };
   let configRequestGeneration = 0;
-  const refreshConfig = async (): Promise<void> => {
-    const generation = ++configRequestGeneration;
+  const readAndInstall = async (generation: number): Promise<void> => {
     try {
       const config = await readConfig();
       if (!context.disposed() && generation === configRequestGeneration) {
@@ -242,6 +248,34 @@ const configHandlers = defineStoreResourceHandlers("config", "every-scope", (con
       log.warn("config.refresh-failed", { error: formatLogError(error) });
       throw error;
     }
+  };
+  /*
+   * One read at a time (network-bytes 1012). A trigger that arrives while a
+   * read is on its way may postdate what that read sees, so it queues one
+   * trailing read; every further trigger before that starts shares it. A
+   * burst of changes and resync passes therefore costs two reads, not one per
+   * trigger. A read that has not answered within CONFIG_READ_STALL_MS no
+   * longer holds triggers back: the next one starts a fresh read, and the
+   * generation guard installs only the newest answer.
+   */
+  let inFlight: { promise: Promise<void>; startedAt: number } | null = null;
+  let trailing: Promise<void> | null = null;
+  const startRead = (): Promise<void> => {
+    const promise: Promise<void> = readAndInstall(++configRequestGeneration).finally(() => {
+      if (inFlight?.promise === promise) inFlight = null;
+    });
+    inFlight = { promise, startedAt: Date.now() };
+    return promise;
+  };
+  const refreshConfig = (): Promise<void> => {
+    if (!inFlight || Date.now() - inFlight.startedAt > CONFIG_READ_STALL_MS) return startRead();
+    trailing ??= inFlight.promise
+      .catch(() => undefined)
+      .then(() => {
+        trailing = null;
+        return context.disposed() ? undefined : refreshConfig();
+      });
+    return trailing;
   };
 
   context.onResync("dependents", (pass) => (pass.includes("config") ? refreshConfig() : undefined));
@@ -322,17 +356,24 @@ const promptQueueHandlers = defineStoreResourceHandlers(
             )
         : undefined,
     );
-    context.onResourceChanged("prompt-queue", ({ id: environmentId }) => {
-      // Queues announce against their environment rather than their tab, so this
-      // refetches every queue the environment owns. That is deliberate: a client
-      // that has never opened a tab still needs its queue if it opens one next.
+    const readPromptQueue: PromptQueueLoader = (queueKey) =>
+      backendApiForScope(context.scope, createWorkflowsApi, { getPromptQueue }).getPromptQueue(
+        queueKey,
+      );
+    context.onResourceChanged("prompt-queue", ({ id: environmentId, recordId: queueKey }) => {
+      // Queues announce against their environment, so a client that has never
+      // opened a tab still installs the queue in case it opens one next. A
+      // change that names one queue re-reads that queue alone (network-bytes
+      // 1012); a bulk change, or two queues coalesced into one change, re-reads
+      // every queue the environment owns. A missed change is a revision gap,
+      // whose resync re-reads every environment's queues.
       if (!context.scope.store(environmentStore).getState().getEnvironmentById(environmentId))
         return;
-      return hydratePromptQueuesForEnvironment(
-        environmentId,
-        promptQueueSources,
-        readPromptQueues,
-      ).catch((error) => {
+      const read =
+        queueKey && parsePromptQueueKey(queueKey)
+          ? hydratePromptQueue(queueKey, promptQueueSources, readPromptQueue)
+          : hydratePromptQueuesForEnvironment(environmentId, promptQueueSources, readPromptQueues);
+      return read.catch((error) => {
         log.warn("prompt-queues.refresh-failed", {
           environmentId,
           error: formatLogError(error),

@@ -272,6 +272,10 @@ one-ticket command. **Not verified:** which list views need bodies (search).
 | P-7 | The Files panel sends a tree read, a status read and one subtree request per expanded directory every 5 s, resending up to 1,000 expanded paths | `apps/web/src/hooks/useFilesPanel.ts:667-686`; `apps/web/src/lib/file-subtrees.ts:93-108` | 38.8 KiB and 43 invokes per 60 s (measured 2026-11-11) | One combined conditional request with a digest of the expanded set | [reported] |
 | P-8 | Smaller: the agent info popover reads the full projection with messages; a config change triggers several unconditional `get_config` reads; a prompt queue change refetches every queue of the environment | `apps/web/src/components/layout/AgentInfoPopover.tsx:596-625`; `store-resource-sync.ts:229-248`, `:305-344` | Not measured | Narrower reads | [reported] |
 
+**Status of the rows above:**
+
+- P-8: **Status 2026-12-12:** done by [1012](../../plans/network-bytes/1012-narrower-small-reads.md): the agent information panel's open read asks for no transcript (`omitMessages`), config refreshes are single-flight with one trailing read, and a prompt-queue change names its queue so the renderer reads that queue alone.
+
 ## F. Between nodes
 
 ### F-1 The leaf hop is uncompressed on a tailnet

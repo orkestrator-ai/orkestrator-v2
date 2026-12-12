@@ -49,6 +49,7 @@ const hydrateBuildPipelinesForProject = mock(async (_id: string) => []);
 const hydrateMultiReviewWorkflow = mock(async (_id: string) => null as unknown);
 const hydrateMultiReviewWorkflowsForEnvironment = mock(async (_id: string) => []);
 const hydratePromptQueuesForEnvironment = mock(async (_id: string, _sources: unknown) => undefined);
+const hydratePromptQueue = mock(async (_queueKey: string, _sources: unknown) => undefined);
 const createPromptQueueSources = mock(() => []);
 
 mock.module("@/lib/build-pipeline-persistence", () => ({
@@ -62,7 +63,11 @@ mock.module("@/lib/multi-review-persistence", () => ({
   hydrateMultiReviewWorkflowsForEnvironment,
   isMultiReviewWorkflowKnownUnavailable: () => false,
 }));
-mock.module("@/lib/prompt-queue-persistence", () => ({ hydratePromptQueuesForEnvironment }));
+mock.module("@/lib/prompt-queue-persistence", () => ({
+  hydratePromptQueue,
+  hydratePromptQueuesForEnvironment,
+  parsePromptQueueKey: realPromptQueue.parsePromptQueueKey,
+}));
 mock.module("@/lib/prompt-queue-sources", () => ({ createPromptQueueSources }));
 
 const {
@@ -215,6 +220,7 @@ beforeEach(() => {
   hydrateMultiReviewWorkflowsForEnvironment.mockClear();
   hydrateMultiReviewWorkflowsForEnvironment.mockImplementation(async () => []);
   hydratePromptQueuesForEnvironment.mockClear();
+  hydratePromptQueue.mockClear();
   appCommandStore(environmentStore).setState({ environments: [] });
   appCommandStore(buildPipelineStore).setState({
     pipelines: new Map(),
@@ -438,6 +444,44 @@ describe("prompt-queue binding", () => {
 
     expect(hydratePromptQueuesForEnvironment).toHaveBeenCalledTimes(1);
     expect(hydratePromptQueuesForEnvironment.mock.calls[0]?.[0]).toBe("env-1");
+  });
+
+  test("a change to one queue reads that queue alone (network-bytes 1012)", async () => {
+    appCommandStore(environmentStore).setState({ environments: [environment("env-1")] });
+    const queueKey = "claude\u0000env-env-1:tab-1";
+
+    dispatchResourceChange({
+      resource: "prompt-queue",
+      id: "env-1",
+      recordId: queueKey,
+      revision: 1,
+    });
+    await tick();
+
+    expect(hydratePromptQueue).toHaveBeenCalledTimes(1);
+    expect(hydratePromptQueue.mock.calls[0]?.[0]).toBe(queueKey);
+    expect(hydratePromptQueuesForEnvironment).not.toHaveBeenCalled();
+  });
+
+  test("two queues coalesced into one change re-read the environment", async () => {
+    appCommandStore(environmentStore).setState({ environments: [environment("env-1")] });
+
+    dispatchResourceChange({
+      resource: "prompt-queue",
+      id: "env-1",
+      recordId: "claude\u0000env-env-1:tab-1",
+      revision: 1,
+    });
+    dispatchResourceChange({
+      resource: "prompt-queue",
+      id: "env-1",
+      recordId: "codex\u0000env-env-1:tab-2",
+      revision: 2,
+    });
+    await tick();
+
+    expect(hydratePromptQueue).not.toHaveBeenCalled();
+    expect(hydratePromptQueuesForEnvironment).toHaveBeenCalledTimes(1);
   });
 
   test("ignores a queue change for an environment this client has not loaded", async () => {
@@ -3447,39 +3491,90 @@ describe("authoritative resync", () => {
     ]);
   });
 
-  test("does not let an older config read overwrite a newer event refresh", async () => {
+  test("a config read in flight holds later triggers to one trailing read (network-bytes 1012)", async () => {
     detach?.();
-    let resolveOlder: ((value: unknown) => void) | undefined;
-    let resolveNewer: ((value: unknown) => void) | undefined;
-    const getConfig = mock()
-      .mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            resolveOlder = resolve;
-          }),
-      )
-      .mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            resolveNewer = resolve;
-          }),
-      );
+    const resolvers: Array<(value: unknown) => void> = [];
+    const getConfig = mock(
+      () =>
+        new Promise((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
     const setConfig = mock(() => {});
     appCommandStore(configStore).setState({ setConfig } as never);
     detach = startTestStoreResourceSync({ getConfig: getConfig as never });
 
     requestResourceResync();
+    await tick();
+    expect(getConfig).toHaveBeenCalledTimes(1);
+    // Changes while that read is out (each past the coalescing window): none
+    // starts a parallel read.
     dispatchResourceChange({ resource: "config", id: "app", revision: 1 });
     await tick();
+    dispatchResourceChange({ resource: "config", id: "app", revision: 2 });
+    await tick();
+    expect(getConfig).toHaveBeenCalledTimes(1);
+
+    resolvers[0]?.({ theme: "light" });
+    await tick(0);
+    // The first answer may predate the changes, so exactly one trailing read follows.
     expect(getConfig).toHaveBeenCalledTimes(2);
-
-    resolveNewer?.({ theme: "dark" });
-    await tick(0);
-    resolveOlder?.({ theme: "light" });
+    resolvers[1]?.({ theme: "dark" });
     await tick(0);
 
+    expect(getConfig).toHaveBeenCalledTimes(2);
+    expect(setConfig).toHaveBeenCalledTimes(2);
+    expect(setConfig).toHaveBeenLastCalledWith({ theme: "dark" });
+  });
+
+  test("one config change issues one get_config (network-bytes 1012)", async () => {
+    detach?.();
+    const getConfig = mock(async () => ({ theme: "dark" }));
+    const setConfig = mock(() => {});
+    appCommandStore(configStore).setState({ setConfig } as never);
+    detach = startTestStoreResourceSync({ getConfig: getConfig as never });
+
+    dispatchResourceChange({ resource: "config", id: "app", revision: 1 });
+    await tick();
+
+    expect(getConfig).toHaveBeenCalledTimes(1);
     expect(setConfig).toHaveBeenCalledTimes(1);
-    expect(setConfig).toHaveBeenCalledWith({ theme: "dark" });
+  });
+
+  test("a stalled config read does not hold triggers back forever", async () => {
+    detach?.();
+    const realNow = Date.now;
+    let now = realNow();
+    Date.now = () => now;
+    try {
+      let resolveStalled: ((value: unknown) => void) | undefined;
+      const getConfig = mock()
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveStalled = resolve;
+            }),
+        )
+        .mockImplementation(async () => ({ theme: "dark" }));
+      const setConfig = mock(() => {});
+      appCommandStore(configStore).setState({ setConfig } as never);
+      detach = startTestStoreResourceSync({ getConfig: getConfig as never });
+
+      requestResourceResync();
+      await tick();
+      now += 11_000;
+      dispatchResourceChange({ resource: "config", id: "app", revision: 1 });
+      await tick();
+
+      expect(getConfig).toHaveBeenCalledTimes(2);
+      expect(setConfig).toHaveBeenLastCalledWith({ theme: "dark" });
+      // The stalled answer arrives late and is older: it is not installed.
+      resolveStalled?.({ theme: "light" });
+      await tick(0);
+      expect(setConfig).not.toHaveBeenCalledWith({ theme: "light" });
+    } finally {
+      Date.now = realNow;
+    }
   });
 
   test("ignores a resync result after detaching", async () => {

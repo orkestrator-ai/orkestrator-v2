@@ -199,6 +199,8 @@ export class StorageChanges {
    * resource: for `kanban`, `id` is the project and `recordId` the ticket
    * (created, edited, moved, commented on or deleted). A client may re-read
    * that ticket alone (`get_kanban_task`); the board read stays authoritative.
+   * For `prompt-queue`, `id` is the environment and `recordId` the queue key
+   * (`get_prompt_queue`).
    */
   announceRecord(resource: ResourceKind, id: string, recordId: string): void {
     this.announce(resource, id, undefined, undefined, false, undefined, recordId);

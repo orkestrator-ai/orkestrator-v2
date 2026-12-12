@@ -9,6 +9,7 @@ import {
   getAutoPipelineStateCommand,
   saveAutoPipelineEditsCommand,
 } from "@orkestrator/protocol/contract/domains/pipelines";
+import { projectionWithoutMessages, readOmitMessages } from "../native-agent/index.js";
 import type { CommandRegistrar, RegistryDependencies } from "./registry-types.js";
 import {
   cancelBuildPipelineCommand,
@@ -347,8 +348,9 @@ export function registerBuildPipelineCommands(
   );
   register(
     getBuildPipelineSessionProjectionCommand,
-    async ({ pipelineId, sessionKey, refreshUsage }, context) => {
+    async ({ pipelineId, sessionKey, refreshUsage, omitMessages }, context) => {
       if (!context.nativeAgents) throw new Error("Native agent service is unavailable");
+      const statusOnly = readOmitMessages(omitMessages);
       const id = asNonBlankString(pipelineId, "pipelineId");
       const key = asNonBlankString(sessionKey, "sessionKey");
       const shouldRefreshUsage =
@@ -370,7 +372,7 @@ export function registerBuildPipelineCommands(
         agent,
         logicalSessionKey: session.sessionKey,
       };
-      return context.nativeAgents.inspectSession({
+      const projection = await context.nativeAgents.inspectSession({
         ...identity,
         providerSessionId: session.sdkSessionId,
         origin: session.origin ?? "build-pipeline",
@@ -379,6 +381,7 @@ export function registerBuildPipelineCommands(
         phase: session.phase,
         refreshUsage: shouldRefreshUsage,
       });
+      return statusOnly ? projectionWithoutMessages(projection) : projection;
     },
   );
   /**

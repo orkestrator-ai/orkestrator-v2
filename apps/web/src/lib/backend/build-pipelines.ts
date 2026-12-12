@@ -286,6 +286,8 @@ export function createBuildPipelinesApi(client: BackendClient) {
     pipelineId: string;
     sessionKey: string;
     refreshUsage?: boolean;
+    /** Status only: answer with no transcript messages (network-bytes 1012). */
+    omitMessages?: boolean;
   }): Promise<NativeAgentSessionProjection<TMessage> | null> {
     return asWebModel<NativeAgentSessionProjection<TMessage> | null>(
       domain().get_build_pipeline_session_projection(input),

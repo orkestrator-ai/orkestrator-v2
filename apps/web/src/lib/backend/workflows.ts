@@ -241,6 +241,8 @@ export function createWorkflowsApi(client: BackendClient) {
     messageLimit?: number;
     /** Request the provider's detailed billing/quota snapshot. */
     refreshUsage?: boolean;
+    /** Status only: answer with no transcript messages (network-bytes 1012). */
+    omitMessages?: boolean;
   }): Promise<NativeAgentSessionProjection<TMessage> | null> {
     return asWebModel(native().get_native_agent_projection(input));
   }

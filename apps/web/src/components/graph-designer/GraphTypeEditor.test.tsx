@@ -146,7 +146,7 @@ describe("GraphTypesEditor", () => {
     expect(container.querySelector('[data-graph-type-issue="unsupported_keyword"]')).not.toBeNull();
   });
 
-  test("warns before removing a type a port still uses", () => {
+  test("blocks removal while a port uses a type", () => {
     const template = {
       ...templateUsing("brief@1"),
       types: [{ ...graphTemplateExample("design-bake-off").types![0]!, name: "brief" }],
@@ -156,6 +156,6 @@ describe("GraphTypesEditor", () => {
     expect(screen.getByRole("alert").textContent).toContain("agent.briefs");
     expect(harness.current().types).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "Remove type brief@1" }));
-    expect(harness.current().types).toBeUndefined();
+    expect(harness.current().types).toHaveLength(1);
   });
 });

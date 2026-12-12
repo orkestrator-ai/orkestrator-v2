@@ -193,8 +193,22 @@ export interface GraphDesignerOutletView {
   handleId: string;
 }
 
+function ruleLabel(rule: import("@orkestrator/protocol/graphs/template").GraphPredicate): string {
+  if ("all" in rule) return rule.all.map(ruleLabel).join(" and ");
+  if ("any" in rule) return rule.any.map(ruleLabel).join(" or ");
+  if ("not" in rule) return "not (" + ruleLabel(rule.not) + ")";
+  return [
+    rule.path,
+    rule.op === "eq" ? "=" : rule.op,
+    "compare" in rule ? rule.compare : "",
+    "value" in rule ? JSON.stringify(rule.value) : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
 export type GraphCanvasNodeData = {
   nodeId: string;
+  rule?: string;
   kind: GraphNodeKind;
   title: string;
   /** Row 2 of the face: `{role} · {profile}` for agents, the action, strategy or form otherwise. */
@@ -477,6 +491,11 @@ export function buildGraphCanvasModel(input: GraphCanvasModelInput): GraphCanvas
         kind: node.kind,
         title,
         detail,
+        ...(node.when
+          ? { rule: "Run if " + ruleLabel(node.when) }
+          : node.kind === "gate" && node.branches[0]
+            ? { rule: "If " + ruleLabel(node.branches[0].when) }
+            : {}),
         ...(enforcement ? { enforcement } : {}),
         ...(replication ? { replication } : {}),
         ...(sideEffect ? { sideEffect } : {}),
@@ -561,7 +580,14 @@ export function buildGraphCanvasModel(input: GraphCanvasModelInput): GraphCanvas
         ? {
             label: [...transforms, ...(edge.zip ? ["zip"] : [])].join(" → "),
           }
-        : {}),
+        : editable
+          ? {
+              label:
+                "node" in edge.from && edge.from.outlet
+                  ? edge.from.outlet
+                  : typeLabel.replace(/@1$/, ""),
+            }
+          : {}),
       ariaLabel: `Edge ${edge.id}: ${typeLabel}`,
       data: { kind: "edge", family, typeLabel, diagnostics: edgeDiagnostics, ref: edge.id },
     });

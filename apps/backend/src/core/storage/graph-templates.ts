@@ -604,8 +604,46 @@ export class GraphTemplatesRepository {
     return { keys, removed: result };
   }
 
+  private graphEditorFile(): string {
+    return this.context.file("graph-editor.json");
+  }
+  getGraphEditorRecord(key: string): { revision: number; text: string | null } {
+    const row = this.context.loadStoreRow(this.graphEditorFile(), key);
+    if (row === undefined || row === null) return { revision: 0, text: null };
+    if (
+      !isRecord(row) ||
+      !Number.isSafeInteger(row.revision) ||
+      (typeof row.text !== "string" && row.text !== null)
+    )
+      throw new GraphTemplateError("invalid-request", "Unreadable graph editor record");
+    return { revision: row.revision as number, text: row.text };
+  }
+
+  saveGraphEditorRecord(
+    key: string,
+    expectedRevision: number,
+    text: string | null,
+    environmentId?: string,
+  ) {
+    return this.context.updateStoreRow(this.graphEditorFile(), key, (current) => {
+      const revision = isRecord(current) ? current.revision : current === undefined ? 0 : null;
+      if (revision !== expectedRevision)
+        throw new GraphTemplateError(
+          "revision-conflict",
+          "Another window changed this draft or library. Reopen it before saving.",
+        );
+      // Keep a revision after clearing so a stale writer cannot resurrect discarded work.
+      const result = { revision: expectedRevision + 1 };
+      return { result, value: { ...result, text, ...(environmentId ? { environmentId } : {}) } };
+    });
+  }
+
   /** Project removal: its trust records and ceiling have nothing left to answer for. */
   deleteGraphProjectSettings(projectId: string): void {
+    this.context.updateStoreRow(this.graphEditorFile(), "project:" + projectId, () => ({
+      delete: true,
+      result: true,
+    }));
     const deletedSettings = this.context.updateStoreRow<boolean>(
       this.graphTemplatesFile(),
       projectId,
@@ -644,6 +682,8 @@ export class GraphTemplatesRepository {
  */
 export type GraphTemplatesStorage = Pick<
   GraphTemplatesRepository,
+  | "getGraphEditorRecord"
+  | "saveGraphEditorRecord"
   | "listGraphTemplateRecords"
   | "getGraphTemplateRecord"
   | "saveGraphTemplateRecord"

@@ -169,6 +169,24 @@ describe("refusals before anything runs", () => {
 });
 
 describe("role bindings", () => {
+  test("a role can override the graph model without changing panels or explicit launch bindings", async () => {
+    const t = sampleGraphTemplate("model-review");
+    t.defaultModel = { platform: "codex", model: "demo", reasoningEffort: "high" };
+    t.roles.find((r) => r.key === "preparer")!.defaultModel = { platform: "codex", model: "other" };
+    await fixture.service.save(t);
+    await service().launch(
+      request({
+        ref: { scope: "user", id: t.id },
+        roles: { describer: { platform: "codex", model: "once" } },
+      }),
+      { requestedBy: "user" },
+    );
+    const roles = created[0]!.roles;
+    expect(roles.preparer).toEqual({ platform: "codex", model: "other" });
+    expect(roles.addresser).toEqual(t.defaultModel);
+    expect(roles.describer).toEqual({ platform: "codex", model: "once" });
+    expect(Array.isArray(roles.reviewer)).toBe(true);
+  });
   test("defaults follow item 108's reading, with the saved reviewer lenses on the panel", async () => {
     const result = await service().launch(request(), { requestedBy: "user" });
     expect(result).toMatchObject({ environmentId: "env-1", repeated: false, status: "running" });

@@ -1,5 +1,5 @@
 /**
- * The `graphs` domain (plan item 7007): its 38 definitions classify reads as
+ * The `graphs` domain (plan item 7007): its 40 definitions classify reads as
  * the routing classifier does, results keep every key the backend sends, the
  * graph guards refine templates and runs tolerantly (an added field or status
  * passes, a broken record does not), and its client sends typed, enveloped
@@ -33,14 +33,14 @@ import {
 } from "./index.js";
 
 describe("graphs definitions", () => {
-  it("defines the domain's 38 commands once each, since version 1", () => {
+  it("defines the domain's 40 commands once each, at their introduction version", () => {
     const names = GRAPHS_COMMANDS.map((def) => def.name);
-    expect(names).toHaveLength(38);
-    expect(new Set(names).size).toBe(38);
+    expect(names).toHaveLength(40);
+    expect(new Set(names).size).toBe(40);
     expect(graphsDomain).toMatchObject({ name: "graphs", version: 2, min: 1 });
     for (const def of GRAPHS_COMMANDS) {
       expect(def.domain).toBe(graphsDomain);
-      expect(def.since).toBe(1);
+      expect(def.since).toBe(def.name.startsWith("graph_editor_") ? 2 : 1);
     }
   });
 

@@ -1,3 +1,4 @@
+import { followFieldRename } from "./graph-field-rename";
 import { useId, useState } from "react";
 import { Wand2 } from "lucide-react";
 import type { FieldError } from "@orkestrator/protocol/field-validation";
@@ -112,7 +113,9 @@ function CustomTypeForm({ index, def }: { index: number; def: ArtifactTypeDef })
         };
         const fromRef = graphTypeRef(before);
         const toRef = graphTypeRef(after);
-        return fromRef === toRef ? next : renameGraphTypeRef(next, fromRef, toRef);
+        return fromRef === toRef
+          ? followFieldRename(next, before, after)
+          : renameGraphTypeRef(next, fromRef, toRef);
       },
       field ? { coalesce: `type:${index}:${field}` } : {},
     );
@@ -160,185 +163,201 @@ function CustomTypeForm({ index, def }: { index: number; def: ArtifactTypeDef })
         Ports name it <span className="font-mono text-foreground">{ref}</span>. A change that would
         reject payloads that were valid needs a new version.
       </p>
-      <TextField
-        label="Label"
-        value={def.label ?? ""}
-        onChange={(value) =>
-          update(
-            `Edit ${ref} label`,
-            (current) => {
-              const next: ArtifactTypeDef = { ...current, label: value };
-              if (!value) delete next.label;
-              return next;
-            },
-            "label",
-          )
-        }
-      />
-      <TextField
-        label="Description"
-        multiline
-        rows={2}
-        value={def.description ?? ""}
-        onChange={(value) =>
-          update(
-            `Edit ${ref} description`,
-            (current) => {
-              const next: ArtifactTypeDef = { ...current, description: value };
-              if (!value) delete next.description;
-              return next;
-            },
-            "description",
-          )
-        }
-      />
-      <SelectField
-        label="Storage"
-        value={def.storage}
-        options={[
-          { value: "value", label: "Value (inline, up to 384 KiB)" },
-          { value: "reference", label: "Reference (a file, up to 32 MiB)" },
-        ]}
-        onChange={(value) =>
-          update(`Change ${ref} storage`, (current) => ({
-            ...current,
-            storage: value as ArtifactTypeDef["storage"],
-          }))
-        }
-      />
-      <FormSection title="Budgets">
-        <div className="grid grid-cols-3 gap-2">
-          <NumberField
-            label="Max bytes"
-            value={def.budgets.maxBytes}
-            min={1}
-            max={maxBytesCap}
-            onCommit={(value) =>
-              value !== undefined &&
-              update(`Edit ${ref} budgets`, (current) => ({
-                ...current,
-                budgets: { ...current.budgets, maxBytes: value },
-              }))
-            }
-          />
-          <NumberField
-            label="Max string bytes"
-            value={def.budgets.maxStringBytes}
-            min={1}
-            optional
-            onCommit={(value) =>
-              update(`Edit ${ref} budgets`, (current) => {
-                const budgets = { ...current.budgets, maxStringBytes: value };
-                if (value === undefined) delete budgets.maxStringBytes;
-                return { ...current, budgets };
-              })
-            }
-          />
-          <NumberField
-            label="Max items"
-            value={def.budgets.maxItems}
-            min={1}
-            max={B.maxArtifactItems}
-            optional
-            onCommit={(value) =>
-              update(`Edit ${ref} budgets`, (current) => {
-                const budgets = { ...current.budgets, maxItems: value };
-                if (value === undefined) delete budgets.maxItems;
-                return { ...current, budgets };
-              })
-            }
-          />
-        </div>
-      </FormSection>
-      <FormSection title="Items (for merges and provenance)">
-        <datalist id={datalistId}>
-          {arrays.map((path) => (
-            <option key={path} value={path} />
-          ))}
-        </datalist>
-        <div className="grid grid-cols-2 gap-2">
-          <ItemsPathField
-            listId={datalistId}
-            value={def.items?.path ?? ""}
-            onCommit={(path) =>
-              update(`Edit ${ref} items`, (current) => {
-                const next = { ...current };
-                if (!path) delete next.items;
-                else next.items = { path, idPrefix: current.items?.idPrefix ?? "item" };
-                return next;
-              })
-            }
-          />
-          <CommitField
-            label="Item ID prefix"
-            value={def.items?.idPrefix ?? ""}
-            disabled={!def.items}
-            validate={(text) =>
-              isGraphId(text) && text.length <= B.maxItemIdPrefixChars
-                ? null
-                : `A kebab-case id of at most ${B.maxItemIdPrefixChars} characters`
-            }
-            onCommit={(text) =>
-              update(`Edit ${ref} items`, (current) =>
-                current.items
-                  ? { ...current, items: { ...current.items, idPrefix: text } }
-                  : current,
-              )
-            }
-          />
-        </div>
-        <CommitField
-          label="Shared fields (comma-separated paths)"
-          value={(def.sharedFields ?? []).join(", ")}
-          validate={validPathList}
-          hint={fields.length > 0 ? `Fields: ${fields.slice(0, 12).join(", ")}` : undefined}
-          onCommit={(text) =>
-            update(`Edit ${ref} shared fields`, (current) => {
-              const paths = pathList(text);
-              const next: ArtifactTypeDef = { ...current, sharedFields: paths };
-              if (paths.length === 0) delete next.sharedFields;
-              return next;
-            })
-          }
-        />
-      </FormSection>
-      <FormSection title="Render">
+      <details>
+        <summary className="cursor-pointer text-xs text-muted-foreground">
+          Label and description
+        </summary>{" "}
         <TextField
-          label="Markdown template"
-          multiline
-          mono
-          rows={4}
-          value={def.render?.markdown ?? ""}
+          label="Label"
+          value={def.label ?? ""}
           onChange={(value) =>
             update(
-              `Edit ${ref} markdown`,
+              `Edit ${ref} label`,
               (current) => {
-                const render: ArtifactTypeRender = { ...current.render, markdown: value };
-                if (!value) delete render.markdown;
-                const next: ArtifactTypeDef = { ...current, render };
-                if (Object.keys(render).length === 0) delete next.render;
+                const next: ArtifactTypeDef = { ...current, label: value };
+                if (!value) delete next.label;
                 return next;
               },
-              "markdown",
+              "label",
             )
           }
         />
-        <CommitField
-          label="Summary fields (comma-separated paths)"
-          value={(def.render?.summary ?? []).join(", ")}
-          validate={validPathList}
-          onCommit={(text) =>
-            update(`Edit ${ref} summary`, (current) => {
-              const paths = pathList(text);
-              const render: ArtifactTypeRender = { ...current.render, summary: paths };
-              if (paths.length === 0) delete render.summary;
-              const next: ArtifactTypeDef = { ...current, render };
-              if (Object.keys(render).length === 0) delete next.render;
-              return next;
-            })
+        <TextField
+          label="Description"
+          multiline
+          rows={2}
+          value={def.description ?? ""}
+          onChange={(value) =>
+            update(
+              `Edit ${ref} description`,
+              (current) => {
+                const next: ArtifactTypeDef = { ...current, description: value };
+                if (!value) delete next.description;
+                return next;
+              },
+              "description",
+            )
+          }
+        />
+      </details>{" "}
+      <FormSection title="Schema">
+        <GraphSchemaEditor
+          schema={def.schema}
+          onChange={(schema) =>
+            update(`Edit ${ref} schema`, (current) => ({ ...current, schema }), "schema")
           }
         />
       </FormSection>
+      <details>
+        <summary className="cursor-pointer text-xs">Storage, limits and rendering</summary>
+        <SelectField
+          label="Storage"
+          value={def.storage}
+          options={[
+            { value: "value", label: "Value (inline, up to 384 KiB)" },
+            { value: "reference", label: "Reference (a file, up to 32 MiB)" },
+          ]}
+          onChange={(value) =>
+            update(`Change ${ref} storage`, (current) => ({
+              ...current,
+              storage: value as ArtifactTypeDef["storage"],
+            }))
+          }
+        />
+        <FormSection title="Budgets">
+          <div className="grid grid-cols-3 gap-2">
+            <NumberField
+              label="Max bytes"
+              value={def.budgets.maxBytes}
+              min={1}
+              max={maxBytesCap}
+              onCommit={(value) =>
+                value !== undefined &&
+                update(`Edit ${ref} budgets`, (current) => ({
+                  ...current,
+                  budgets: { ...current.budgets, maxBytes: value },
+                }))
+              }
+            />
+            <NumberField
+              label="Max string bytes"
+              value={def.budgets.maxStringBytes}
+              min={1}
+              optional
+              onCommit={(value) =>
+                update(`Edit ${ref} budgets`, (current) => {
+                  const budgets = { ...current.budgets, maxStringBytes: value };
+                  if (value === undefined) delete budgets.maxStringBytes;
+                  return { ...current, budgets };
+                })
+              }
+            />
+            <NumberField
+              label="Max items"
+              value={def.budgets.maxItems}
+              min={1}
+              max={B.maxArtifactItems}
+              optional
+              onCommit={(value) =>
+                update(`Edit ${ref} budgets`, (current) => {
+                  const budgets = { ...current.budgets, maxItems: value };
+                  if (value === undefined) delete budgets.maxItems;
+                  return { ...current, budgets };
+                })
+              }
+            />
+          </div>
+        </FormSection>
+        <FormSection title="Items (for merges and provenance)">
+          <datalist id={datalistId}>
+            {arrays.map((path) => (
+              <option key={path} value={path} />
+            ))}
+          </datalist>
+          <div className="grid grid-cols-2 gap-2">
+            <ItemsPathField
+              listId={datalistId}
+              value={def.items?.path ?? ""}
+              onCommit={(path) =>
+                update(`Edit ${ref} items`, (current) => {
+                  const next = { ...current };
+                  if (!path) delete next.items;
+                  else next.items = { path, idPrefix: current.items?.idPrefix ?? "item" };
+                  return next;
+                })
+              }
+            />
+            <CommitField
+              label="Item ID prefix"
+              value={def.items?.idPrefix ?? ""}
+              disabled={!def.items}
+              validate={(text) =>
+                isGraphId(text) && text.length <= B.maxItemIdPrefixChars
+                  ? null
+                  : `A kebab-case id of at most ${B.maxItemIdPrefixChars} characters`
+              }
+              onCommit={(text) =>
+                update(`Edit ${ref} items`, (current) =>
+                  current.items
+                    ? { ...current, items: { ...current.items, idPrefix: text } }
+                    : current,
+                )
+              }
+            />
+          </div>
+          <CommitField
+            label="Shared fields (comma-separated paths)"
+            value={(def.sharedFields ?? []).join(", ")}
+            validate={validPathList}
+            hint={fields.length > 0 ? `Fields: ${fields.slice(0, 12).join(", ")}` : undefined}
+            onCommit={(text) =>
+              update(`Edit ${ref} shared fields`, (current) => {
+                const paths = pathList(text);
+                const next: ArtifactTypeDef = { ...current, sharedFields: paths };
+                if (paths.length === 0) delete next.sharedFields;
+                return next;
+              })
+            }
+          />
+        </FormSection>
+        <FormSection title="Render">
+          <TextField
+            label="Markdown template"
+            multiline
+            mono
+            rows={4}
+            value={def.render?.markdown ?? ""}
+            onChange={(value) =>
+              update(
+                `Edit ${ref} markdown`,
+                (current) => {
+                  const render: ArtifactTypeRender = { ...current.render, markdown: value };
+                  if (!value) delete render.markdown;
+                  const next: ArtifactTypeDef = { ...current, render };
+                  if (Object.keys(render).length === 0) delete next.render;
+                  return next;
+                },
+                "markdown",
+              )
+            }
+          />
+          <CommitField
+            label="Summary fields (comma-separated paths)"
+            value={(def.render?.summary ?? []).join(", ")}
+            validate={validPathList}
+            onCommit={(text) =>
+              update(`Edit ${ref} summary`, (current) => {
+                const paths = pathList(text);
+                const render: ArtifactTypeRender = { ...current.render, summary: paths };
+                if (paths.length === 0) delete render.summary;
+                const next: ArtifactTypeDef = { ...current, render };
+                if (Object.keys(render).length === 0) delete next.render;
+                return next;
+              })
+            }
+          />
+        </FormSection>
+      </details>
       <FormSection
         title="Example"
         actions={
@@ -399,14 +418,6 @@ function CustomTypeForm({ index, def }: { index: number; def: ArtifactTypeDef })
           </div>
         ) : null}
       </FormSection>
-      <FormSection title="Schema">
-        <GraphSchemaEditor
-          schema={def.schema}
-          onChange={(schema) =>
-            update(`Edit ${ref} schema`, (current) => ({ ...current, schema }), "schema")
-          }
-        />
-      </FormSection>
       <FormSection title="Checks">
         <IssueList issues={issues} omitted={omitted} />
       </FormSection>
@@ -458,10 +469,12 @@ function ItemsPathField({
   );
 }
 
-export function GraphTypesEditor() {
+export function GraphTypesEditor({ initialIndex }: { initialIndex?: number } = {}) {
   const { template, edit } = useGraphEditor();
   const types = template.types ?? [];
-  const [selected, setSelected] = useState<number | null>(types.length > 0 ? 0 : null);
+  const [selected, setSelected] = useState<number | null>(
+    initialIndex ?? (types.length > 0 ? 0 : null),
+  );
   const [confirmRemove, setConfirmRemove] = useState<number | null>(null);
   const active = selected !== null && selected < types.length ? selected : null;
   const atMost = types.length >= B.maxTypes;
@@ -475,6 +488,7 @@ export function GraphTypesEditor() {
           disabled={atMost}
           onClick={() => {
             const fresh = blankGraphCustomType(types.map((entry) => entry.name));
+            delete fresh.example;
             edit(`Add type ${graphTypeRef(fresh)}`, (current) => ({
               ...current,
               types: [...(current.types ?? []), fresh],
@@ -520,7 +534,7 @@ export function GraphTypesEditor() {
                     <RemoveButton
                       label={`Remove type ${ref}`}
                       onClick={() => {
-                        if (uses.length > 0 && confirmRemove !== index) {
+                        if (uses.length > 0) {
                           setConfirmRemove(index);
                           return;
                         }
@@ -541,12 +555,15 @@ export function GraphTypesEditor() {
                   </div>
                   {confirmRemove === index ? (
                     <p role="alert" className="px-1.5 text-[11px] text-amber-300">
-                      {uses.join(", ")} {uses.length === 1 ? "uses" : "use"} {ref}. Remove again to
-                      delete it anyway; those ports will not resolve.
+                      {uses.join(", ")} {uses.length === 1 ? "uses" : "use"} {ref}. Change those
+                      ports to another structure before removing this one.
                     </p>
                   ) : null}
                   {active === index ? (
                     <EntryCard className="mt-1">
+                      <p className="text-muted-foreground text-xs">
+                        {uses.length ? "Used by " + uses.join(", ") : "Available in this template"}
+                      </p>
                       <CustomTypeForm index={index} def={def} />
                     </EntryCard>
                   ) : null}

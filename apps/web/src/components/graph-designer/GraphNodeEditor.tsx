@@ -1,4 +1,7 @@
 import { useMemo, useState } from "react";
+import { GraphRulePreview } from "./GraphRulePreview";
+import { GraphReceives, GraphRoutes, GraphReturns } from "./GraphQuickSteps";
+import { GraphModelDefaults } from "./GraphModelDefaults";
 import { Link2, Repeat, Trash2 } from "lucide-react";
 import type { GraphCompileDiagnostic } from "@orkestrator/protocol/graphs/compile";
 import { isGraphId } from "@orkestrator/protocol/graphs/grammar";
@@ -50,7 +53,15 @@ function AgentEditor({ node }: { node: GraphAgentNode }) {
   return (
     <div className="flex flex-col gap-3">
       <EditorTabs label={`${node.id} sections`} tabs={AGENT_TABS} value={tab} onChange={setTab} />
-      {tab === "prompt" ? <GraphPromptEditor node={node} /> : null}
+      {tab === "prompt" ? (
+        <>
+          <GraphReceives node={node} />
+          <GraphPromptEditor node={node} />
+          <WhenEditor node={node} />
+          <GraphReturns node={node} />
+          <GraphModelDefaults node={node} />
+        </>
+      ) : null}
       {tab === "ports" ? (
         <>
           <GraphInputsEditor node={node} />
@@ -88,6 +99,7 @@ function WhenEditor({ node }: { node: GraphNodeSpec }) {
           })
         }
       />
+      <GraphRulePreview node={node} />
     </FormSection>
   );
 }
@@ -108,12 +120,15 @@ export function GraphNodeEditor({
       <header className="flex flex-col gap-1.5">
         <span className="flex items-center gap-1.5">
           <Icon aria-hidden className="size-4 text-muted-foreground" />
-          <h3 className="min-w-0 truncate text-sm font-semibold text-foreground">
+          <h3 className="min-w-0 truncate text-base font-semibold text-foreground">
             {graphNodeTitle(node)}
           </h3>
         </span>
-        <p className="font-mono text-[11px] text-muted-foreground">
-          {GRAPH_NODE_KIND_LABELS[node.kind]} · {node.id}
+        <p className="text-[11px] text-muted-foreground">
+          {GRAPH_NODE_KIND_LABELS[node.kind]} ·{" "}
+          {node.kind === "agent"
+            ? node.capabilities.profile + " · " + node.workspaceAccess
+            : node.id}
           {loop ? ` · in loop ${loop.id}` : ""}
         </p>
         <div className="flex flex-wrap gap-1">
@@ -150,35 +165,24 @@ export function GraphNodeEditor({
         </div>
       </header>
       {diagnostics && diagnostics.length > 0 ? (
-        <FormSection title="Diagnostics">
-          <ul className="flex flex-col gap-1">
-            {diagnostics.map((diagnostic, index) => (
-              <GraphDiagnosticRow
-                key={`${diagnostic.code}:${index}`}
-                diagnostic={diagnostic}
-                onSelect={(selection) => select(selection)}
-              />
-            ))}
-          </ul>
-        </FormSection>
+        <details className="text-xs text-muted-foreground">
+          <summary className="cursor-pointer">
+            {diagnostics.length} {diagnostics.length === 1 ? "issue" : "issues"} to check
+          </summary>
+          <FormSection title="Diagnostics">
+            <ul className="flex flex-col gap-1">
+              {diagnostics.map((diagnostic, index) => (
+                <GraphDiagnosticRow
+                  key={`${diagnostic.code}:${index}`}
+                  diagnostic={diagnostic}
+                  onSelect={(selection) => select(selection)}
+                />
+              ))}
+            </ul>
+          </FormSection>
+        </details>
       ) : null}
-      <FormSection title="Node">
-        <CommitField
-          label="Id"
-          value={node.id}
-          hint="Edges, loops and conditions follow a rename."
-          validate={(id) =>
-            !isGraphId(id)
-              ? "Lower-case letters, digits and single dashes, starting with a letter"
-              : template.nodes.some((other) => other.id === id)
-                ? "Another node has this id"
-                : null
-          }
-          onCommit={(id) => {
-            edit(`Rename ${node.id} to ${id}`, (current) => renameGraphNode(current, node.id, id));
-            select({ kind: "node", id });
-          }}
-        />
+      <FormSection title="Node" className="[&>header]:hidden">
         <TextField
           label="Label"
           value={node.label ?? ""}
@@ -196,24 +200,47 @@ export function GraphNodeEditor({
             )
           }
         />
-        <TextField
-          label="Description"
-          value={node.description ?? ""}
-          multiline
-          rows={2}
-          onChange={(description) =>
-            editNode(
-              "Edit description",
-              (current) => {
-                const next = { ...current };
-                if (description) next.description = description;
-                else delete next.description;
-                return next;
-              },
-              "description",
-            )
-          }
-        />
+        <details>
+          <summary className="cursor-pointer text-muted-foreground text-xs">
+            Identifier and description
+          </summary>{" "}
+          <CommitField
+            label="Id"
+            value={node.id}
+            hint="Edges, loops and conditions follow a rename."
+            validate={(id) =>
+              !isGraphId(id)
+                ? "Lower-case letters, digits and single dashes, starting with a letter"
+                : template.nodes.some((other) => other.id === id)
+                  ? "Another node has this id"
+                  : null
+            }
+            onCommit={(id) => {
+              edit(`Rename ${node.id} to ${id}`, (current) =>
+                renameGraphNode(current, node.id, id),
+              );
+              select({ kind: "node", id });
+            }}
+          />
+          <TextField
+            label="Description"
+            value={node.description ?? ""}
+            multiline
+            rows={2}
+            onChange={(description) =>
+              editNode(
+                "Edit description",
+                (current) => {
+                  const next = { ...current };
+                  if (description) next.description = description;
+                  else delete next.description;
+                  return next;
+                },
+                "description",
+              )
+            }
+          />
+        </details>
       </FormSection>
       {node.kind === "agent" ? <AgentEditor node={node} /> : null}
       {node.kind === "system" ? (
@@ -228,8 +255,12 @@ export function GraphNodeEditor({
       ) : null}
       {node.kind === "gate" ? (
         <>
-          <GraphInputsEditor node={node} title="Inputs (forwarded by every outlet)" />
           <GraphGateEditor node={node} />
+          <GraphRoutes node={node} />
+          <details>
+            <summary className="cursor-pointer">Forwarded data</summary>
+            <GraphInputsEditor node={node} title="Inputs (forwarded by every outlet)" />
+          </details>
           <WhenEditor node={node} />
         </>
       ) : null}

@@ -1196,7 +1196,7 @@ export const nodeMailClient = domainClient(nodeMail, {
 - **Build pipelines, graphs and Multi Review**
   (plan item 7007):
   `pipelines` (40 commands: build launches, controls, reads, the unread
-  badge and the workflow result metrics and rollout read), `graphs` (38: the
+  badge and the workflow result metrics and rollout read), `graphs` (40: draft recovery, reusable structures, the
   template library, sharing, describe jobs, launches, runs and mock runs) and
   `multi-review` (32: workflows and review validation runs). `pipelines` and
   `graphs` are at version 2 and `multi-review` at version 1 (all min 1);

@@ -1,6 +1,11 @@
+import { FieldErrorCollector } from "@orkestrator/protocol/field-validation";
+import { checkArtifactTypeDef } from "@orkestrator/protocol/graphs/artifact-type-def";
+import { checkBoundedJson, graphUtf8Bytes } from "@orkestrator/protocol/graphs/grammar";
 import { parseGraphTemplateRef, type GraphTemplateRef } from "@orkestrator/protocol/graphs/library";
 import { GRAPH_ID_PATTERN, GRAPH_TEMPLATE_BOUNDS } from "@orkestrator/protocol/graphs/grammar";
 import {
+  graphEditorGetCommand,
+  graphEditorSaveCommand,
   graphCapabilityCeilingGetCommand,
   graphTemplateCompileCommand,
   graphTemplateDeleteCommand,
@@ -91,7 +96,62 @@ function optionalBoolean(value: unknown, name: string): boolean | undefined {
   return value;
 }
 
+async function editorKey(
+  context: CommandContext,
+  { scope, owner }: { scope: "global" | "project" | "draft"; owner: string },
+) {
+  if (scope === "global" && owner === "") return "global";
+  if (!owner || owner.length > 200 || scope === "global") invalid("Invalid editor scope");
+  if (
+    scope === "project"
+      ? !(await context.storage.getProject(owner))
+      : !(await context.storage.getEnvironment(owner))
+  )
+    invalid("Unknown editor owner");
+  return scope + ":" + owner;
+}
+function validateEditorText(text: string, draft: boolean) {
+  const maxBytes = GRAPH_TEMPLATE_BOUNDS.maxTemplateBytes;
+  if (graphUtf8Bytes(text) > maxBytes) invalid("The draft or library exceeds 1 MiB");
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    invalid("Invalid editor JSON");
+  }
+  const errors = new FieldErrorCollector(5);
+  if (!checkBoundedJson(value, "", errors, { maxBytes, maxDepth: 64, requireObject: draft }))
+    invalid("Invalid editor document");
+  // A recovery copy may be incomplete. It has no execution path. The renderer
+  // runs the template guard again before opening it on the canvas.
+  if (draft) return;
+  if (!Array.isArray(value) || value.length > 128) invalid("A library holds up to 128 structures");
+  const refs = new Set<string>();
+  for (const item of value) {
+    checkArtifactTypeDef(item, "", errors);
+    if (errors.errors.length) invalid(errors.errors[0]!.message);
+    const ref = item.name + "@" + item.version;
+    if (refs.has(ref)) invalid("Duplicate structure version");
+    refs.add(ref);
+  }
+}
+
 export function registerGraphTemplateCommands(register: CommandRegistrar): void {
+  register(graphEditorGetCommand, async (args, context) =>
+    context.storage.graphTemplates.getGraphEditorRecord(await editorKey(context, args)),
+  );
+  register(graphEditorSaveCommand, async (args, context) => {
+    const key = await editorKey(context, args);
+    if (args.text !== null) validateEditorText(args.text, args.scope === "draft");
+    const revision = revisionArg(args.expectedRevision, "expectedRevision");
+    if (revision === undefined) invalid("A revision is required");
+    return context.storage.graphTemplates.saveGraphEditorRecord(
+      key,
+      revision,
+      args.text,
+      args.scope === "draft" ? args.owner : undefined,
+    );
+  });
   register(graphTemplatesListCommand, async (args, context) => {
     const projectId = projectIdArg(args.projectId);
     return service(context).list(projectId ? { projectId } : {});

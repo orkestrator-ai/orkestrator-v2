@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { createContext, useContext, useId, useMemo, useState } from "react";
 import { Braces, ListTree } from "lucide-react";
 import {
   GRAPH_PREDICATE_COMPARISONS,
@@ -176,6 +176,7 @@ function ValueInput<T>({
   );
 }
 
+const PathOptions = createContext<ReturnType<typeof graphPredicatePathSuggestions>>([]);
 function LeafRow({
   leaf,
   onChange,
@@ -185,15 +186,56 @@ function LeafRow({
   onChange: (next: GraphLeafPredicate) => void;
   suggestionsId: string;
 }) {
+  const suggestions = useContext(PathOptions);
+  const field = suggestions.find((s) => s.path === leaf.path);
+  const choices = field?.choices;
+  const allowed = field?.type.startsWith("array")
+    ? ["exists", "empty", "nonEmpty", "count"]
+    : field?.type.startsWith("object")
+      ? ["exists", "empty", "nonEmpty"]
+      : field?.type.match(/^(integer|number)/)
+        ? ["exists", "eq", "neq", "lt", "lte", "gt", "gte", "in"]
+        : field?.type.match(/^(boolean|string)/)
+          ? ["exists", "eq", "neq", "in", "empty", "nonEmpty"]
+          : null;
   return (
     <div data-graph-predicate-leaf="" className="flex min-w-0 flex-wrap items-center gap-1">
+      {suggestions.length ? (
+        <select
+          className={FIELD_CLASS}
+          aria-label="Choose field"
+          value={field?.path ?? ""}
+          onChange={(event) => {
+            const selected = suggestions.find((s) => s.path === event.target.value);
+            if (!selected) return;
+            const choice = selected.choices?.[0];
+            onChange(
+              choice !== undefined
+                ? { op: "eq", value: choice, path: selected.path }
+                : { path: selected.path, op: "exists" },
+            );
+          }}
+        >
+          <option value="" disabled>
+            Choose field…
+          </option>
+          {suggestions.map((s) => (
+            <option key={s.path} value={s.path}>
+              {s.path} · {s.type}
+            </option>
+          ))}
+        </select>
+      ) : null}
       <input
         aria-label="Path"
         value={leaf.path}
         list={suggestionsId}
         placeholder="report.issues"
         onChange={(event) => onChange({ ...leaf, path: event.target.value })}
-        className={cn(FIELD_CLASS, "w-auto min-w-28 flex-1 font-mono text-[11px]")}
+        className={cn(
+          FIELD_CLASS,
+          field ? "sr-only focus:not-sr-only" : "w-auto min-w-28 flex-1 font-mono text-[11px]",
+        )}
       />
       <select
         aria-label="Operator"
@@ -201,22 +243,46 @@ function LeafRow({
         onChange={(event) => onChange(changeOp(leaf, event.target.value as GraphPredicateOp))}
         className={cn(FIELD_CLASS, "w-auto")}
       >
-        {GRAPH_PREDICATE_OPS.map((op) => (
-          <option key={op} value={op}>
-            {OP_LABELS[op]}
-          </option>
-        ))}
+        {GRAPH_PREDICATE_OPS.filter((op) => !allowed || allowed.includes(op) || op === leaf.op).map(
+          (op) => (
+            <option key={op} value={op}>
+              {OP_LABELS[op]}
+            </option>
+          ),
+        )}
       </select>
       {leaf.op === "eq" || leaf.op === "neq" ? (
         <div className="min-w-20 flex-1">
-          <ValueInput
-            label="Value"
-            value={leaf.value}
-            format={formatGraphPredicateScalar}
-            parse={parseGraphPredicateScalar}
-            onCommit={(value) => onChange({ ...leaf, value })}
-            placeholder="true, 3, text"
-          />
+          {choices?.length ? (
+            <select
+              aria-label="Value"
+              className={FIELD_CLASS}
+              value={formatGraphPredicateScalar(leaf.value)}
+              onChange={(event) =>
+                onChange({ ...leaf, value: parseGraphPredicateScalar(event.target.value) })
+              }
+            >
+              {!choices.some((v) => v === leaf.value) ? (
+                <option value={formatGraphPredicateScalar(leaf.value)}>
+                  {String(leaf.value) || "Choose…"}
+                </option>
+              ) : null}
+              {choices.map((v) => (
+                <option key={JSON.stringify(v)} value={formatGraphPredicateScalar(v)}>
+                  {String(v)}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <ValueInput
+              label="Value"
+              value={leaf.value}
+              format={formatGraphPredicateScalar}
+              parse={parseGraphPredicateScalar}
+              onCommit={(value) => onChange({ ...leaf, value })}
+              placeholder="true, 3, text"
+            />
+          )}
         </div>
       ) : null}
       {(GRAPH_PREDICATE_ORDER_OPS as readonly string[]).includes(leaf.op) ? (
@@ -496,14 +562,16 @@ export function GraphPredicateEditor({
           onCommit={(parsed) => onChange(parsed as GraphPredicate)}
         />
       ) : (
-        <PredicateNode
-          value={value}
-          onChange={onChange}
-          depth={1}
-          suggestionsId={suggestionsId}
-          newLeaf={newLeaf}
-          {...(optional ? { onRemove: () => onChange(undefined) } : {})}
-        />
+        <PathOptions.Provider value={suggestions}>
+          <PredicateNode
+            value={value}
+            onChange={onChange}
+            depth={1}
+            suggestionsId={suggestionsId}
+            newLeaf={newLeaf}
+            {...(optional ? { onRemove: () => onChange(undefined) } : {})}
+          />
+        </PathOptions.Provider>
       )}
       {problems.length > 0 ? (
         <ul

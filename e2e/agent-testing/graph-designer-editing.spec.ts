@@ -113,6 +113,7 @@ test("Graphs designer builds the design bake-off on the canvas, compiles it clea
     /** Adds a node from the palette and gives it its id (it opens selected). */
     const add = async (button: RegExp, id: string, label: string) => {
       await palette.getByRole("button", { name: button }).click();
+      await inspector.getByText("Identifier and description").click();
       const idField = inspector.getByLabel("Id", { exact: true });
       await commit(idField, id);
       await expect(inspector.locator(`[data-graph-node-editor="${id}"]`)).toBeVisible();
@@ -171,6 +172,7 @@ test("Graphs designer builds the design bake-off on the canvas, compiles it clea
     // ---- A new graph: template, run inputs and the custom type.
     await designer.getByRole("button", { name: /New graph/ }).click();
     await expect(palette).toBeVisible();
+    await inspector.getByText("Identifier and description").click();
     await commit(inspector.getByLabel("Template id"), "qa-bake-off");
     await inspector.getByLabel("Template name").fill("QA design bake-off");
     await inspector.getByRole("button", { name: /Add run input/ }).click();
@@ -312,6 +314,7 @@ test("Graphs designer builds the design bake-off on the canvas, compiles it clea
     await inspector.getByLabel("Capability profile").selectOption("builder");
     await inspector.getByLabel("Workspace access").selectOption("write");
     await tab("Prompt");
+    await inspector.getByText("Change prompt source").click();
     await inspector.getByLabel("Prompt source").selectOption("builtin:build");
 
     await add(/Agent/, "describe-pr", "Describe PR");
@@ -327,10 +330,12 @@ test("Graphs designer builds the design bake-off on the canvas, compiles it clea
     await connect("build|out:code", "describe-pr|in:+");
     await connect("approve|outlet:approved", "describe-pr|in:brief");
     await tab("Prompt");
+    await inspector.getByText("Change prompt source").click();
     await inspector.getByLabel("Prompt source").selectOption("builtin:pull-request-description");
 
     await palette.getByRole("button", { name: "System node" }).click();
     await page.getByRole("menuitem", { name: /Open pull request/ }).click();
+    await inspector.getByText("Identifier and description").click();
     await commit(inspector.getByLabel("Id", { exact: true }), "pr");
     await connect("build|out:code", "pr|in:code");
     await connect("describe-pr|out:description", "pr|in:description");
@@ -358,6 +363,7 @@ test("Graphs designer builds the design bake-off on the canvas, compiles it clea
     await expect(pending).toBeHidden();
     await expect(compilePanel.locator("[data-graph-compile-counts]")).toContainText("0 errors");
     await expect(compilePanel).not.toContainText("needs acknowledgements");
+    await compilePanel.getByRole("button", { name: /Show checks/ }).click();
     await expect(compilePanel.locator("[data-graph-cost]")).toContainText("Sessions");
 
     // ---- Save, then reload: the template comes back from the backend.

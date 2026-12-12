@@ -176,6 +176,7 @@ export interface GraphDesignerState {
    * "New graph" passes a blank template; "Describe a graph" (215) its result.
    */
   openDraft: (tabId: string, template: GraphTemplateV1, projectId: string | null) => void;
+  restoreDraft: (tabId: string, template: GraphTemplateV1, projectId: string | null) => void;
   /** Leaves the editor, dropping unsaved edits. */
   closeEditor: (tabId: string) => void;
   /**
@@ -340,12 +341,19 @@ export const graphDesignerStore = defineScopedStore<GraphDesignerState>(
     };
     const patchEditor = (tabId: string, patch: Partial<GraphDesignerEditor>) => {
       const editor = tab(tabId).editor;
-      if (editor) patchTab(tabId, { editor: { ...editor, ...patch } });
+      if (editor)
+        patchTab(tabId, {
+          editor: { ...editor, ...patch },
+          ...(patch.draft && patch.draft !== editor.draft
+            ? { compileStatus: "loading" as const }
+            : {}),
+        });
     };
 
     /** After a save: the editor continues on the stored template (history kept). */
-    const rebase = (tabId: string, saved: GraphTemplateDetail) => {
+    const rebase = (tabId: string, saved: GraphTemplateDetail, started: GraphDesignerEditor) => {
       const editor = tab(tabId).editor;
+      if (!editor?.saving) return;
       patchTab(tabId, {
         detail: saved,
         selected: saved.summary.ref,
@@ -353,6 +361,15 @@ export const graphDesignerStore = defineScopedStore<GraphDesignerState>(
         detailError: null,
         editor: {
           ...freshEditor(saved.template, saved.summary.revision, false),
+          ...(editor.draft !== started.draft
+            ? {
+                draft: {
+                  ...editor.draft,
+                  id: saved.template.id,
+                  revision: saved.template.revision,
+                },
+              }
+            : {}),
           history: editor?.history ?? EMPTY_GRAPH_HISTORY,
         },
       });
@@ -568,6 +585,23 @@ export const graphDesignerStore = defineScopedStore<GraphDesignerState>(
         });
       },
 
+      restoreDraft: (tabId, draft, projectId) => {
+        const isNew = draft.revision === 0;
+        const current = tab(tabId);
+        patchTab(tabId, {
+          projectId,
+          request: current.request + 1,
+          selected: isNew ? null : { scope: "user", id: draft.id },
+          detail:
+            current.detail?.summary.scope === "user" && current.detail.template.id === draft.id
+              ? current.detail
+              : null,
+          detailStatus: "idle",
+          selection: null,
+          compile: null,
+          editor: { ...freshEditor(draft, draft.revision, isNew), saved: null },
+        });
+      },
       closeEditor: (tabId) => {
         const wasNew = tab(tabId).editor?.isNew ?? false;
         patchTab(tabId, { editor: null, ...(wasNew ? { compile: null, selection: null } : {}) });
@@ -661,7 +695,7 @@ export const graphDesignerStore = defineScopedStore<GraphDesignerState>(
             expectedRevision: editor.baseRevision,
             ...(current.projectId ? { projectId: current.projectId } : {}),
           });
-          rebase(tabId, saved);
+          rebase(tabId, saved, editor);
           void get().loadLibrary(current.projectId);
           return saved;
         } catch (error) {
@@ -713,7 +747,7 @@ export const graphDesignerStore = defineScopedStore<GraphDesignerState>(
             });
             return null;
           }
-          rebase(tabId, result.detail);
+          rebase(tabId, result.detail, editor);
           void get().loadLibrary(current.projectId);
           return result.detail;
         } catch (error) {

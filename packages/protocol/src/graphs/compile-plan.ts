@@ -291,7 +291,11 @@ export function assembleGraphPlan(
       ...(source.engine !== undefined ? { engine: source.engine } : {}),
     },
     parameters: template.parameters,
-    roles: template.roles,
+    roles: template.roles.map((role) =>
+      role.multiplicity === "one" && !role.defaultModel && source.defaultModel
+        ? { ...role, defaultModel: source.defaultModel }
+        : role,
+    ),
     types: typeRefs.flatMap((ref) => {
       const def = state.customTypes.get(ref);
       return def ? [def] : [];

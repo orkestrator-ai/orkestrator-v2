@@ -1,3 +1,4 @@
+import { GraphEdgeTools } from "./GraphEdgeTools";
 import { useMemo } from "react";
 import { Trash2 } from "lucide-react";
 import {
@@ -133,41 +134,45 @@ export function GraphEdgeEditor({
         </div>
       </header>
       <Diagnostics list={diagnostics} />
-      <FormSection title="Delivery">
-        <p className="text-[11px] text-muted-foreground">
-          {planEdge?.deliveredType
-            ? `Delivers ${graphPlanValueTypeLabel(planEdge.deliveredType)}${planEdge.fanIn ? " (fan-in)" : ""}.`
-            : "Compile the template without errors to see what this edge delivers."}
-        </p>
-        <CheckboxField
-          label="Zip: branch k feeds branch k"
-          checked={edge.zip === true}
-          hint="Between two nodes replicated the same way; otherwise a replicated producer fans in as a list."
-          onChange={(zip) =>
-            patch(zip ? "Zip edge" : "Unzip edge", (current) => {
-              const next = { ...current };
-              if (zip) next.zip = true;
-              else delete next.zip;
-              return next;
-            })
-          }
-        />
-        <JsonField
-          label="Transforms (pick, filter, limit, flatten, adapt)"
-          value={edge.transform ?? []}
-          rows={4}
-          validate={isTransformList}
-          onCommit={(value) =>
-            patch("Edit transforms", (current) => {
-              const list = value as GraphEdgeTransform[];
-              const next = { ...current };
-              if (list.length > 0) next.transform = list;
-              else delete next.transform;
-              return next;
-            })
-          }
-        />
-      </FormSection>
+      <GraphEdgeTools key={edge.id} edge={edge} />
+      <details>
+        <summary className="cursor-pointer text-xs">Advanced delivery</summary>
+        <FormSection title="Delivery">
+          <p className="text-[11px] text-muted-foreground">
+            {planEdge?.deliveredType
+              ? `Delivers ${graphPlanValueTypeLabel(planEdge.deliveredType)}${planEdge.fanIn ? " (fan-in)" : ""}.`
+              : "Compile the template without errors to see what this edge delivers."}
+          </p>
+          <CheckboxField
+            label="Zip: branch k feeds branch k"
+            checked={edge.zip === true}
+            hint="Between two nodes replicated the same way; otherwise a replicated producer fans in as a list."
+            onChange={(zip) =>
+              patch(zip ? "Zip edge" : "Unzip edge", (current) => {
+                const next = { ...current };
+                if (zip) next.zip = true;
+                else delete next.zip;
+                return next;
+              })
+            }
+          />
+          <JsonField
+            label="Transforms (pick, filter, limit, flatten, adapt)"
+            value={edge.transform ?? []}
+            rows={4}
+            validate={isTransformList}
+            onCommit={(value) =>
+              patch("Edit transforms", (current) => {
+                const list = value as GraphEdgeTransform[];
+                const next = { ...current };
+                if (list.length > 0) next.transform = list;
+                else delete next.transform;
+                return next;
+              })
+            }
+          />
+        </FormSection>
+      </details>
     </div>
   );
 }

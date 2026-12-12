@@ -175,6 +175,7 @@ describe("GraphDesignerTab editing", () => {
     await waitFor(() => expect(container.querySelector("[data-graph-palette]")).not.toBeNull());
     expect(container.querySelector("[data-graph-designer-title]")!.textContent).toBe("New graph");
     expect(container.querySelector('[data-graph-draft-state="dirty"]')).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Add first agent" })).toBeTruthy();
     // The empty canvas still shows both ends, with a + output handle.
     expect(
       container.querySelector('[data-graph-io="outputs"] [data-graph-port="in:+"]'),

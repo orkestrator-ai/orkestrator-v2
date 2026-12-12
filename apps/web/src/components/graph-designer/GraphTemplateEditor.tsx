@@ -18,6 +18,9 @@ import {
   type GraphTemplateV1,
   type GraphWorkspaceSpec,
 } from "@orkestrator/protocol/graphs/template";
+import { NextStep } from "./GraphQuickSteps";
+import { GraphModelDefaults } from "./GraphModelDefaults";
+import { graphIdFrom } from "./graph-designer-edits";
 import { GraphTypesEditor } from "./GraphTypeEditor";
 import { TypeRefField } from "./GraphPortsEditor";
 import {
@@ -254,7 +257,13 @@ function outputSources(template: GraphTemplateV1) {
   );
 }
 
-export function GraphTemplateEditor({ idEditable }: { idEditable: boolean }) {
+export function GraphTemplateEditor({
+  idEditable,
+  boundary,
+}: {
+  idEditable: boolean;
+  boundary?: "inputs" | "outputs" | null;
+}) {
   const { template, library, compile, edit } = useGraphEditor();
   const patch = (
     label: string,
@@ -283,49 +292,65 @@ export function GraphTemplateEditor({ idEditable }: { idEditable: boolean }) {
   return (
     <div className="flex flex-col gap-3" data-graph-template-editor="">
       <FormSection title="Template">
-        <CommitField
-          label="Template id"
-          value={template.id}
-          disabled={!idEditable}
-          hint={
-            idEditable
-              ? "A kebab-case slug; it cannot change once saved."
-              : "Saved templates keep their id; Save as copy forks under a new one."
-          }
-          validate={(id) =>
-            isGraphId(id)
-              ? null
-              : "Lower-case letters, digits and single dashes, starting with a letter"
-          }
-          onCommit={(id) => patch("Template id", (current) => ({ ...current, id }))}
-        />
         <TextField
           label="Template name"
           value={template.name}
           onChange={(name) =>
-            patch("Template name", (current) => ({ ...current, name }), "template:name")
-          }
-        />
-        <TextField
-          label="Template description"
-          value={template.description ?? ""}
-          multiline
-          rows={2}
-          onChange={(description) =>
             patch(
-              "Template description",
-              (current) => {
-                const next = { ...current };
-                if (description) next.description = description;
-                else delete next.description;
-                return next;
-              },
-              "template:description",
+              "Template name",
+              (current) => ({
+                ...current,
+                name,
+                ...(idEditable && current.id === graphIdFrom(current.name, "new-graph")
+                  ? { id: graphIdFrom(name, "new-graph") }
+                  : {}),
+              }),
+              "template:name",
             )
           }
         />
+        <details>
+          <summary className="cursor-pointer text-xs text-muted-foreground">
+            Identifier and description
+          </summary>{" "}
+          <CommitField
+            label="Template id"
+            value={template.id}
+            disabled={!idEditable}
+            hint={
+              idEditable
+                ? "A kebab-case slug; it cannot change once saved."
+                : "Saved templates keep their id; Save as copy forks under a new one."
+            }
+            validate={(id) =>
+              isGraphId(id)
+                ? null
+                : "Lower-case letters, digits and single dashes, starting with a letter"
+            }
+            onCommit={(id) => patch("Template id", (current) => ({ ...current, id }))}
+          />
+          <TextField
+            label="Template description"
+            value={template.description ?? ""}
+            multiline
+            rows={2}
+            onChange={(description) =>
+              patch(
+                "Template description",
+                (current) => {
+                  const next = { ...current };
+                  if (description) next.description = description;
+                  else delete next.description;
+                  return next;
+                },
+                "template:description",
+              )
+            }
+          />
+        </details>{" "}
       </FormSection>
 
+      <GraphModelDefaults />
       <FormSection title="Run">
         <SelectField
           label="Workspace"
@@ -412,115 +437,116 @@ export function GraphTemplateEditor({ idEditable }: { idEditable: boolean }) {
         </div>
       </FormSection>
 
-      <FormSection
-        title="Parameters"
-        actions={
-          <AddButton
-            label="Add parameter"
-            disabled={template.parameters.length >= B.maxParameters}
-            onClick={() =>
-              patch("Add a parameter", (current) => ({
-                ...current,
-                parameters: [
-                  ...current.parameters,
-                  freshParameter(
-                    "boolean",
-                    uniqueGraphKey(
-                      "flag",
-                      current.parameters.map((entry) => entry.key),
+      <div className={boundary === "inputs" ? "-order-1" : ""}>
+        <FormSection
+          title="Parameters"
+          actions={
+            <AddButton
+              label="Add parameter"
+              disabled={template.parameters.length >= B.maxParameters}
+              onClick={() =>
+                patch("Add a parameter", (current) => ({
+                  ...current,
+                  parameters: [
+                    ...current.parameters,
+                    freshParameter(
+                      "boolean",
+                      uniqueGraphKey(
+                        "flag",
+                        current.parameters.map((entry) => entry.key),
+                      ),
                     ),
-                  ),
-                ],
-              }))
-            }
-          />
-        }
-      >
-        {template.parameters.length === 0 ? (
-          <p className="text-[11px] text-muted-foreground">
-            None. Prompts and conditions read parameters as params.&lt;key&gt;.
-          </p>
-        ) : null}
-        {template.parameters.map((parameter, index) => {
-          const replace = (label: string, next: GraphParameter) =>
-            patch(label, (current) => ({
-              ...current,
-              parameters: current.parameters.map((entry, position) =>
-                position === index ? next : entry,
-              ),
-            }));
-          return (
-            <EntryCard key={`${parameter.key}:${index}`}>
-              <div className="flex items-end gap-1.5">
-                <div className="grid min-w-0 flex-1 grid-cols-2 gap-1.5">
-                  <CommitField
-                    label="Key"
-                    value={parameter.key}
-                    validate={(key) =>
-                      !isGraphKey(key)
-                        ? "Letters, digits and _; start with a lower-case letter"
-                        : template.parameters.some(
-                              (other, position) => position !== index && other.key === key,
-                            )
-                          ? "Another parameter has this key"
-                          : null
-                    }
-                    onCommit={(key) =>
-                      patch(`Rename parameter ${parameter.key}`, (current) =>
-                        renameParamPaths(
-                          {
-                            ...current,
-                            parameters: current.parameters.map((entry, position) =>
-                              position === index ? { ...entry, key } : entry,
-                            ),
-                          },
-                          parameter.key,
-                          key,
-                        ),
-                      )
-                    }
-                  />
-                  <SelectField
-                    label="Type"
-                    value={parameter.type}
-                    options={GRAPH_PARAMETER_TYPES.map((type) => ({ value: type, label: type }))}
-                    onChange={(type) =>
-                      replace(
-                        `Parameter ${parameter.key} type`,
-                        freshParameter(type as GraphParameterType, parameter.key, parameter),
-                      )
+                  ],
+                }))
+              }
+            />
+          }
+        >
+          {template.parameters.length === 0 ? (
+            <p className="text-[11px] text-muted-foreground">
+              None. Prompts and conditions read parameters as params.&lt;key&gt;.
+            </p>
+          ) : null}
+          {template.parameters.map((parameter, index) => {
+            const replace = (label: string, next: GraphParameter) =>
+              patch(label, (current) => ({
+                ...current,
+                parameters: current.parameters.map((entry, position) =>
+                  position === index ? next : entry,
+                ),
+              }));
+            return (
+              <EntryCard key={`${parameter.key}:${index}`}>
+                <div className="flex items-end gap-1.5">
+                  <div className="grid min-w-0 flex-1 grid-cols-2 gap-1.5">
+                    <CommitField
+                      label="Key"
+                      value={parameter.key}
+                      validate={(key) =>
+                        !isGraphKey(key)
+                          ? "Letters, digits and _; start with a lower-case letter"
+                          : template.parameters.some(
+                                (other, position) => position !== index && other.key === key,
+                              )
+                            ? "Another parameter has this key"
+                            : null
+                      }
+                      onCommit={(key) =>
+                        patch(`Rename parameter ${parameter.key}`, (current) =>
+                          renameParamPaths(
+                            {
+                              ...current,
+                              parameters: current.parameters.map((entry, position) =>
+                                position === index ? { ...entry, key } : entry,
+                              ),
+                            },
+                            parameter.key,
+                            key,
+                          ),
+                        )
+                      }
+                    />
+                    <SelectField
+                      label="Type"
+                      value={parameter.type}
+                      options={GRAPH_PARAMETER_TYPES.map((type) => ({ value: type, label: type }))}
+                      onChange={(type) =>
+                        replace(
+                          `Parameter ${parameter.key} type`,
+                          freshParameter(type as GraphParameterType, parameter.key, parameter),
+                        )
+                      }
+                    />
+                  </div>
+                  <RemoveButton
+                    label={`Remove parameter ${parameter.key}`}
+                    onClick={() =>
+                      patch(`Remove parameter ${parameter.key}`, (current) => ({
+                        ...current,
+                        parameters: current.parameters.filter((_, position) => position !== index),
+                      }))
                     }
                   />
                 </div>
-                <RemoveButton
-                  label={`Remove parameter ${parameter.key}`}
-                  onClick={() =>
-                    patch(`Remove parameter ${parameter.key}`, (current) => ({
-                      ...current,
-                      parameters: current.parameters.filter((_, position) => position !== index),
-                    }))
-                  }
+                <TextField
+                  label="Label"
+                  value={parameter.label ?? ""}
+                  onChange={(label) => {
+                    const next = { ...parameter };
+                    if (label) next.label = label;
+                    else delete next.label;
+                    replace("Parameter label", next);
+                  }}
                 />
-              </div>
-              <TextField
-                label="Label"
-                value={parameter.label ?? ""}
-                onChange={(label) => {
-                  const next = { ...parameter };
-                  if (label) next.label = label;
-                  else delete next.label;
-                  replace("Parameter label", next);
-                }}
-              />
-              <ParameterDefault
-                parameter={parameter}
-                onChange={(next) => replace(`Parameter ${parameter.key}`, next)}
-              />
-            </EntryCard>
-          );
-        })}
-      </FormSection>
-
+                <ParameterDefault
+                  parameter={parameter}
+                  onChange={(next) => replace(`Parameter ${parameter.key}`, next)}
+                />
+              </EntryCard>
+            );
+          })}
+        </FormSection>
+      </div>
       <FormSection
         title="Roles"
         actions={
@@ -663,164 +689,171 @@ export function GraphTemplateEditor({ idEditable }: { idEditable: boolean }) {
         })}
       </FormSection>
 
-      <FormSection
-        title="Run inputs"
-        actions={
-          <AddButton
-            label="Add run input"
-            disabled={template.inputs.length >= B.maxRunInputs}
-            onClick={() =>
-              patch("Add a run input", (current) => ({
-                ...current,
-                inputs: [
-                  ...current.inputs,
-                  {
-                    name: uniqueGraphKey(
-                      current.inputs.length === 0 ? "ticket" : "input",
-                      current.inputs.map((input) => input.name),
-                    ),
-                    type: current.inputs.length === 0 ? "ticket@1" : "workspace@1",
-                  },
-                ],
-              }))
-            }
-          />
-        }
-      >
-        {template.inputs.map((input) => (
-          <EntryCard key={input.name}>
-            <div className="flex items-end gap-1.5" data-graph-run-input={input.name}>
-              <div className="min-w-0 flex-1">
-                <CommitField
-                  label="Name"
-                  value={input.name}
-                  validate={(name) =>
-                    !isGraphKey(name)
-                      ? "Letters, digits and _; start with a lower-case letter"
-                      : template.inputs.some((other) => other.name === name)
-                        ? "Another run input has this name"
-                        : null
-                  }
-                  onCommit={(name) =>
-                    patch(`Rename run input ${input.name}`, (current) =>
-                      renameGraphRunInput(current, input.name, name),
-                    )
-                  }
-                />
-              </div>
-              <RemoveButton
-                label={`Remove run input ${input.name}`}
-                onClick={() =>
-                  patch(`Remove run input ${input.name}`, (current) =>
-                    removeGraphRunInput(current, input.name),
-                  )
-                }
-              />
-            </div>
-            <TypeRefField
-              label="Type"
-              value={input.type}
-              library={library}
-              onChange={(type) =>
-                patch(`Run input ${input.name} type`, (current) => ({
+      <div className={boundary === "inputs" ? "-order-2" : ""}>
+        <h3 className="font-medium text-sm">Start</h3>
+        <FormSection
+          title="Run inputs"
+          actions={
+            <AddButton
+              label="Add run input"
+              disabled={template.inputs.length >= B.maxRunInputs}
+              onClick={() =>
+                patch("Add a run input", (current) => ({
                   ...current,
-                  inputs: current.inputs.map((entry) =>
-                    entry.name === input.name ? { ...entry, type } : entry,
-                  ),
+                  inputs: [
+                    ...current.inputs,
+                    {
+                      name: uniqueGraphKey(
+                        current.inputs.length === 0 ? "ticket" : "input",
+                        current.inputs.map((input) => input.name),
+                      ),
+                      type: current.inputs.length === 0 ? "ticket@1" : "workspace@1",
+                    },
+                  ],
                 }))
               }
             />
-            <CheckboxField
-              label="Required at launch"
-              checked={input.required !== false}
-              onChange={(required) =>
-                patch(
-                  `Run input ${input.name} ${required ? "required" : "optional"}`,
-                  (current) => ({
-                    ...current,
-                    inputs: current.inputs.map((entry) => {
-                      if (entry.name !== input.name) return entry;
-                      const next = { ...entry };
-                      if (required) delete next.required;
-                      else next.required = false;
-                      return next;
-                    }),
-                  }),
-                )
-              }
-            />
-          </EntryCard>
-        ))}
-      </FormSection>
-
-      <FormSection title="Run outputs">
-        {(template.outputs ?? []).length === 0 ? (
-          <p className="text-[11px] text-muted-foreground">
-            None. Drop a connection on “+ output” of Run outputs.
-          </p>
-        ) : null}
-        {(template.outputs ?? []).map((output) => {
-          const replace = (label: string, next: GraphRunOutputSpec) =>
-            patch(label, (current) => ({
-              ...current,
-              outputs: (current.outputs ?? []).map((entry) =>
-                entry.name === output.name ? next : entry,
-              ),
-            }));
-          return (
-            <EntryCard key={output.name}>
-              <div className="flex items-end gap-1.5">
+          }
+        >
+          {template.inputs.map((input) => (
+            <EntryCard key={input.name}>
+              <div className="flex items-end gap-1.5" data-graph-run-input={input.name}>
                 <div className="min-w-0 flex-1">
                   <CommitField
                     label="Name"
-                    value={output.name}
+                    value={input.name}
                     validate={(name) =>
                       !isGraphKey(name)
                         ? "Letters, digits and _; start with a lower-case letter"
-                        : (template.outputs ?? []).some((other) => other.name === name)
-                          ? "Another run output has this name"
+                        : template.inputs.some((other) => other.name === name)
+                          ? "Another run input has this name"
                           : null
                     }
                     onCommit={(name) =>
-                      replace(`Rename run output ${output.name}`, { ...output, name })
+                      patch(`Rename run input ${input.name}`, (current) =>
+                        renameGraphRunInput(current, input.name, name),
+                      )
                     }
                   />
                 </div>
                 <RemoveButton
-                  label={`Remove run output ${output.name}`}
+                  label={`Remove run input ${input.name}`}
                   onClick={() =>
-                    patch(`Remove run output ${output.name}`, (current) =>
-                      removeGraphRunOutput(current, output.name),
+                    patch(`Remove run input ${input.name}`, (current) =>
+                      removeGraphRunInput(current, input.name),
                     )
                   }
                 />
               </div>
-              <SelectField
-                label="From"
-                value={output.from.outlet ? "" : `${output.from.node}.${output.from.port}`}
-                options={sources}
-                onChange={(value) => {
-                  const source = sources.find((entry) => entry.value === value);
-                  if (!source) return;
-                  const [node, port] = value.split(".") as [string, string];
-                  replace(`Run output ${output.name} source`, {
-                    ...output,
-                    from: { node, port },
-                    type: source.type,
-                  });
-                }}
-              />
               <TypeRefField
                 label="Type"
-                value={output.type}
+                value={input.type}
                 library={library}
-                onChange={(type) => replace(`Run output ${output.name} type`, { ...output, type })}
+                onChange={(type) =>
+                  patch(`Run input ${input.name} type`, (current) => ({
+                    ...current,
+                    inputs: current.inputs.map((entry) =>
+                      entry.name === input.name ? { ...entry, type } : entry,
+                    ),
+                  }))
+                }
+              />
+              <NextStep source={{ node: "$inputs", handle: "out:" + input.name }} />
+              <CheckboxField
+                label="Required at launch"
+                checked={input.required !== false}
+                onChange={(required) =>
+                  patch(
+                    `Run input ${input.name} ${required ? "required" : "optional"}`,
+                    (current) => ({
+                      ...current,
+                      inputs: current.inputs.map((entry) => {
+                        if (entry.name !== input.name) return entry;
+                        const next = { ...entry };
+                        if (required) delete next.required;
+                        else next.required = false;
+                        return next;
+                      }),
+                    }),
+                  )
+                }
               />
             </EntryCard>
-          );
-        })}
-      </FormSection>
-
+          ))}
+        </FormSection>
+      </div>
+      <div className={boundary === "outputs" ? "order-first" : ""}>
+        <h3 className="font-medium text-sm">End</h3>
+        <FormSection title="Run outputs">
+          {(template.outputs ?? []).length === 0 ? (
+            <p className="text-[11px] text-muted-foreground">
+              None. Drop a connection on “+ output” of Run outputs.
+            </p>
+          ) : null}
+          {(template.outputs ?? []).map((output) => {
+            const replace = (label: string, next: GraphRunOutputSpec) =>
+              patch(label, (current) => ({
+                ...current,
+                outputs: (current.outputs ?? []).map((entry) =>
+                  entry.name === output.name ? next : entry,
+                ),
+              }));
+            return (
+              <EntryCard key={output.name}>
+                <div className="flex items-end gap-1.5">
+                  <div className="min-w-0 flex-1">
+                    <CommitField
+                      label="Name"
+                      value={output.name}
+                      validate={(name) =>
+                        !isGraphKey(name)
+                          ? "Letters, digits and _; start with a lower-case letter"
+                          : (template.outputs ?? []).some((other) => other.name === name)
+                            ? "Another run output has this name"
+                            : null
+                      }
+                      onCommit={(name) =>
+                        replace(`Rename run output ${output.name}`, { ...output, name })
+                      }
+                    />
+                  </div>
+                  <RemoveButton
+                    label={`Remove run output ${output.name}`}
+                    onClick={() =>
+                      patch(`Remove run output ${output.name}`, (current) =>
+                        removeGraphRunOutput(current, output.name),
+                      )
+                    }
+                  />
+                </div>
+                <SelectField
+                  label="From"
+                  value={output.from.outlet ? "" : `${output.from.node}.${output.from.port}`}
+                  options={sources}
+                  onChange={(value) => {
+                    const source = sources.find((entry) => entry.value === value);
+                    if (!source) return;
+                    const [node, port] = value.split(".") as [string, string];
+                    replace(`Run output ${output.name} source`, {
+                      ...output,
+                      from: { node, port },
+                      type: source.type,
+                    });
+                  }}
+                />
+                <TypeRefField
+                  label="Type"
+                  value={output.type}
+                  library={library}
+                  onChange={(type) =>
+                    replace(`Run output ${output.name} type`, { ...output, type })
+                  }
+                />
+              </EntryCard>
+            );
+          })}
+        </FormSection>
+      </div>
       <GraphTypesEditor />
 
       <FormSection title="Acknowledgements">

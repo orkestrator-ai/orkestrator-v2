@@ -640,6 +640,8 @@ export class GraphRunLaunchService {
       defaultAgent: resolveDefaultAgent(settings),
       enabledAgents: enabled,
     });
+    // Explicit launch selections win in bindRoles. Designer choices take
+    // priority over remembered settings from a previous revision.
     // A saved binding stands while it still fits the role and every provider
     // it names is enabled; otherwise the settings default takes its place.
     const result: GraphRunBindings["roles"] = {};
@@ -653,7 +655,9 @@ export class GraphRunLaunchService {
         bindingList(kept).every(
           (member) => isAgentPlatform(member.platform) && enabled.includes(member.platform),
         );
-      result[role.key] = structuredClone(fits ? kept! : fromSettings[role.key]!);
+      result[role.key] = structuredClone(
+        role.defaultModel ?? (fits ? kept! : fromSettings[role.key]!),
+      );
     }
     return result;
   }

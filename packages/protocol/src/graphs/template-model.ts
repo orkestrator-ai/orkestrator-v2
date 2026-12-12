@@ -107,8 +107,16 @@ export const GRAPH_ROLE_PANEL_DEFAULT_SOURCES = ["additionalReviewers"] as const
 export type GraphRolePanelDefaultSource = (typeof GRAPH_ROLE_PANEL_DEFAULT_SOURCES)[number];
 export type GraphRoleDefaultSource = GraphRoleDefaultActionKey | GraphRolePanelDefaultSource;
 
+/** A launch suggestion. Capability enforcement is independent of model selection. */
+export interface GraphModelDefault {
+  platform: import("../agent-platforms.js").AgentPlatform;
+  model?: string;
+  reasoningEffort?: string;
+}
+
 /** A model slot bound at launch. */
 export interface GraphRole {
+  defaultModel?: GraphModelDefault;
   key: string;
   label?: string;
   description?: string;
@@ -300,7 +308,7 @@ interface GraphNodeExecution {
 }
 
 /** A user template, or a built-in prompt by id (resolved by item 105). */
-export type GraphPromptSpec = { builtIn: string } | { template: string };
+export type GraphPromptSpec = { builtIn: string } | { template: string; autoInputs?: boolean };
 
 export type GraphSessionSpec = { mode: "fresh" } | { mode: "continue"; from: string };
 
@@ -611,6 +619,7 @@ export interface GraphAcknowledgement {
 // ------------------------------------------------------------------ template
 
 export interface GraphTemplateV1 {
+  defaultModel?: GraphModelDefault;
   format: typeof GRAPH_TEMPLATE_FORMAT;
   formatVersion: typeof GRAPH_TEMPLATE_FORMAT_VERSION;
   /** Stable kebab-case slug: `multi-review`, `design-bake-off`. */

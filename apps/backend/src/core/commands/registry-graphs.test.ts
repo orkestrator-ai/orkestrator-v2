@@ -54,6 +54,38 @@ async function refused(name: string, args: Record<string, unknown>): Promise<str
 const PATH = ".orkestrator/graphs/review.graph.json";
 
 describe("graph template commands", () => {
+  test("structure libraries are isolated, guarded and revision checked", async () => {
+    const project = { scope: "project", owner: fixture.projectId };
+    const global = { scope: "global", owner: "" };
+    const text = JSON.stringify([
+      {
+        name: "brief",
+        version: 1,
+        storage: "value",
+        budgets: { maxBytes: 1024 },
+        schema: { type: "object", additionalProperties: false, properties: {}, required: [] },
+      },
+    ]);
+    expect(await run("graph_editor_get", project)).toEqual({ revision: 0, text: null });
+    expect(await run("graph_editor_save", { ...project, text, expectedRevision: 0 })).toEqual({
+      revision: 1,
+    });
+    expect(await run("graph_editor_get", project)).toEqual({ revision: 1, text });
+    expect(await run("graph_editor_get", global)).toEqual({ revision: 0, text: null });
+    expect(await refused("graph_editor_save", { ...project, text, expectedRevision: 0 })).toBe(
+      "revision-conflict",
+    );
+    expect(
+      await refused("graph_editor_save", { ...global, text: "[{}]", expectedRevision: 0 }),
+    ).toBe("invalid-request");
+    expect(
+      await refused("graph_editor_save", {
+        ...global,
+        text: "a".repeat(1048577),
+        expectedRevision: 0,
+      }),
+    ).toBe("invalid-request");
+  });
   test("are registered through createCommandRegistry", () => {
     for (const name of [
       "graph_templates_list",

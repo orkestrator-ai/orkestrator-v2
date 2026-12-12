@@ -68,6 +68,8 @@ export const STORAGE_LOG_AREAS = defineLogAreas({
       "legacy-json.moved":
         "JSON store files written after the SQLite migration were archived, not imported.",
       "legacy-json.archive-failed": "Imported JSON store files could not be archived.",
+      "multi-review-owners.backfill-failed":
+        "Multi Review ownership could not be indexed at open. Listings also read unowned rows until the next open retries.",
       "native-session-owners.backfill-failed":
         "Native-session rows could not be given their environment as owner at open; an environment delete then parses those rows instead, and the next open retries.",
       "lease.timed-out":

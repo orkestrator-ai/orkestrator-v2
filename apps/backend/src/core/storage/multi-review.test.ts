@@ -6,7 +6,10 @@ import {
   isMultiReviewWorkflow,
   type MultiReviewWorkflow,
 } from "@orkestrator/protocol/multi-review";
+import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
+import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { consolidatedReport } from "../review/service-test-support.js";
+import { StorageDatabase } from "./database.js";
 import { StorageService } from "./service.js";
 import { LEGACY_JSON_DIRECTORY, openBackendDatabase } from "./stores.js";
 import {
@@ -606,5 +609,264 @@ test("a successful fence read cannot authorize a save after another backend take
       clock.mockRestore();
       other.close();
     }
+  });
+});
+
+function reviewRecord(id: string, environmentId = "env-1", reviewing = false) {
+  const snapshot = { ...(reviewing ? workflow(id) : completed(id)), environmentId };
+  return { version: 1, id, environmentId, snapshot, updatedAt: snapshot.updatedAt, revision: 1 };
+}
+
+for (const count of [10, 100, 1000]) {
+  test(`scoped review and worker listings each decode ten of ${count} rows after backfill`, async () => {
+    await withStorage(async (storage) => {
+      const records = Array.from({ length: count }, (_, i) =>
+        reviewRecord(`review-${count - i}`, `env-${Math.floor(i / 10) + 1}`, i % 10 === 0),
+      );
+      const db = storageDatabase(storage);
+      db.writeStore(
+        "multi-reviews",
+        Object.fromEntries(records.map((record) => [record.id, record])),
+      );
+      db.db.query("UPDATE store_rows SET owner = NULL WHERE store = 'multi-reviews'").run();
+      const second = openBackendDatabase(storeDir(storage));
+      second.close();
+      expect(db.listUnownedRows("multi-reviews")).toHaveLength(0);
+      const parse = spyOn(JSON, "parse");
+      try {
+        const reviews = await storage.listMultiReviewWorkflows("env-1");
+        expect(parse).toHaveBeenCalledTimes(10);
+        expect(reviews).toEqual(records.slice(0, 10));
+        parse.mockClear();
+        const groups = await storage.listMultiReviewWorkers("env-1");
+        expect(parse).toHaveBeenCalledTimes(10);
+        expect(groups.map((group) => group.pipelineId)).toEqual([`review-${count}`]);
+      } finally {
+        parse.mockRestore();
+      }
+      expect(await storage.listMultiReviewWorkers()).toHaveLength(count / 10);
+      expect(await storage.listAllMultiReviewWorkflows()).toHaveLength(count);
+    });
+  });
+}
+
+test("legacy documents and mixed ownership preserve stored keys and timestamp ties", async () => {
+  await withStorage(async (storage) => {
+    const records = {
+      z: reviewRecord("z"),
+      middle: reviewRecord("middle", "env-1", true),
+      wrong: reviewRecord("different", "env-1", true),
+      invalid: { environmentId: "env-1" },
+      other: reviewRecord("other", "env-2", true),
+      a: reviewRecord("a"),
+    };
+    const check = async () => {
+      expect((await storage.listMultiReviewWorkflows("env-1")).map((row) => row.id)).toEqual([
+        "z",
+        "middle",
+        "a",
+      ]);
+      expect(
+        (await storage.listMultiReviewWorkers("env-1")).map((group) => group.pipelineId),
+      ).toEqual(["middle", "wrong"]);
+    };
+    const db = storageDatabase(storage);
+    db.transaction(() =>
+      db.writeRawDocumentInTransaction("multi-reviews", JSON.stringify(records)),
+    );
+    await check();
+    db.writeStore("multi-reviews", records);
+    db.db
+      .query(
+        "UPDATE store_rows SET owner = NULL WHERE store = 'multi-reviews' AND key IN ('middle','other','wrong')",
+      )
+      .run();
+    await check();
+    db.db
+      .query("UPDATE store_rows SET value = '{' WHERE store = 'multi-reviews' AND key = 'middle'")
+      .run();
+    expect(await storage.listMultiReviewWorkflows("env-1")).toEqual([]);
+    expect(await storage.listMultiReviewWorkers("env-1")).toEqual([]);
+  });
+});
+
+test("a new review publishes its reviewer mailbox only during reviewing", async () => {
+  await withStorage(async (storage) => {
+    await storage.addProject({
+      id: "project-1",
+      name: "review",
+      gitUrl: "https://example.invalid/review.git",
+      localPath: null,
+      addedAt: new Date(0).toISOString(),
+      order: 0,
+    });
+    const snapshot = workflow("fresh");
+    Object.assign(snapshot.reviewers[0]!, {
+      status: "running",
+      sessionKey: "fresh:reviewer",
+      providerSessionId: "session",
+    });
+    await storage.saveMultiReviewWorkflow("fresh", "env-1", 1, snapshot);
+    expect(storageDatabase(storage).listUnownedRows("multi-reviews")).toHaveLength(0);
+    const mailboxes = async () => {
+      await storage.ensureAgentMailDirectoryFresh(["env-1"]);
+      return (await storage.listAgentMailboxes({ environmentId: "env-1" })).mailboxes.map(
+        (box) => box.tabId,
+      );
+    };
+    expect(await mailboxes()).toContain("pipeline-worker:fresh:reviewer");
+    await storage.saveMultiReviewWorkflow("fresh", "env-1", 1, { ...snapshot, phase: "completed" });
+    expect(await mailboxes()).not.toContain("pipeline-worker:fresh:reviewer");
+  });
+});
+
+test("a backfill between the owned and unowned reads cannot hide a review", async () => {
+  await withStorage(async (storage) => {
+    const database = storageDatabase(storage);
+    const record = reviewRecord("late", "env-1", true);
+    database.writeStore("multi-reviews", { late: record });
+    database.db.query("UPDATE store_rows SET owner = NULL WHERE store = 'multi-reviews'").run();
+    const list = database.listUnownedRows.bind(database);
+    const read = spyOn(database, "listUnownedRows").mockImplementationOnce((store) => {
+      openBackendDatabase(storeDir(storage)).close();
+      return list(store);
+    });
+    try {
+      expect(await storage.listMultiReviewWorkflows("env-1")).toEqual([record]);
+      expect(read).toHaveBeenCalledWith("multi-reviews");
+    } finally {
+      read.mockRestore();
+    }
+    expect(list("multi-reviews")).toHaveLength(0);
+  });
+});
+
+test("a malformed row another environment owns makes scoped and global discovery agree", async () => {
+  await withStorage(async (storage) => {
+    await storage.addProject({
+      id: "project-1",
+      name: "review",
+      gitUrl: "https://example.invalid/review.git",
+      localPath: null,
+      addedAt: new Date(0).toISOString(),
+      order: 0,
+    });
+    // A layout, so a freshness check resyncs only when the workers differ.
+    await storage.savePaneLayout(
+      "env-1",
+      {
+        version: PANE_LAYOUT_VERSION,
+        containerId: null,
+        activePaneId: "pane",
+        root: { kind: "leaf", id: "pane", tabs: [], activeTabId: null },
+      },
+      0,
+    );
+    const snapshot = workflow("healthy");
+    Object.assign(snapshot.reviewers[0]!, {
+      status: "running",
+      sessionKey: "healthy:reviewer",
+      providerSessionId: "session",
+    });
+    await storage.saveMultiReviewWorkflow("healthy", "env-1", 1, snapshot);
+    storageInternals(storage).context.updateStoreRow(
+      path.join(storeDir(storage), "multi-reviews.json"),
+      "broken",
+      () => ({ result: undefined, value: reviewRecord("broken", "env-2", true) }),
+    );
+    const db = storageDatabase(storage);
+    expect(db.listUnownedRows("multi-reviews")).toHaveLength(0);
+    db.transaction(() => {
+      db.db
+        .query("UPDATE store_rows SET value = '{' WHERE store = 'multi-reviews' AND key = 'broken'")
+        .run();
+      db.db.query("UPDATE stores SET revision = revision + 1 WHERE name = 'multi-reviews'").run();
+    });
+    const owner = db.db
+      .query("SELECT owner FROM store_rows WHERE store = 'multi-reviews' AND key = 'broken'")
+      .get() as { owner: string };
+    expect(owner.owner).toBe("env-2");
+
+    // The whole-store read treats the store as unreadable, so the scoped
+    // reads must too, or the two discovery paths disagree about env-1.
+    expect(await storage.listAllMultiReviewWorkflows()).toEqual([]);
+    expect(await storage.listMultiReviewWorkers()).toEqual([]);
+    expect(await storage.listMultiReviewWorkflows("env-1")).toEqual([]);
+    expect(await storage.listMultiReviewWorkers("env-1")).toEqual([]);
+
+    const directory = storageInternals(storage).repos.agentMailboxes;
+    await storage.ensureAgentMailDirectoryFresh(["env-1"]);
+    const sync = spyOn(directory, "synchronizeAgentMailboxes");
+    try {
+      await storage.ensureAgentMailDirectoryFresh(["env-1"]);
+      await storage.ensureAgentMailDirectoryFresh(["env-1"]);
+      expect(sync).not.toHaveBeenCalled();
+      expect(await directory.pipelineWorkerMailboxesStale()).toBe(false);
+    } finally {
+      sync.mockRestore();
+    }
+  });
+});
+
+test("a scoped listing inside an atomic scope reads the buffered store", async () => {
+  await withStorage(async (storage) => {
+    const db = storageDatabase(storage);
+    const committed = reviewRecord("committed", "env-1", true);
+    db.writeStore("multi-reviews", { committed });
+    const { context } = storageInternals(storage);
+    const file = path.join(storeDir(storage), "multi-reviews.json");
+    const buffered = reviewRecord("buffered", "env-1", true);
+    const direct = spyOn(db, "readRecordCandidatesByOwner");
+    try {
+      await context.atomically(async () => {
+        context.updateStoreRow(file, "buffered", () => ({ result: undefined, value: buffered }));
+        expect(context.atomicScopeBuffers(file)).toBe(true);
+        expect(
+          (await storage.listMultiReviewWorkflows("env-1")).map((review) => review.id),
+        ).toEqual(["committed", "buffered"]);
+        expect(
+          (await storage.listMultiReviewWorkers("env-1")).map((group) => group.pipelineId),
+        ).toEqual(["committed", "buffered"]);
+        expect(direct).not.toHaveBeenCalled();
+      });
+    } finally {
+      direct.mockRestore();
+    }
+    expect((await storage.listMultiReviewWorkflows("env-1")).map((review) => review.id)).toEqual([
+      "committed",
+      "buffered",
+    ]);
+  });
+});
+
+test("a failed Multi Review owner backfill still opens and keeps unowned reviews listed", async () => {
+  await withStorage(async (storage) => {
+    const db = storageDatabase(storage);
+    const record = reviewRecord("unowned", "env-1", true);
+    db.writeStore("multi-reviews", { unowned: record });
+    db.db.query("UPDATE store_rows SET owner = NULL WHERE store = 'multi-reviews'").run();
+    const list = StorageDatabase.prototype.listUnownedRows;
+    const failing = spyOn(StorageDatabase.prototype, "listUnownedRows").mockImplementation(
+      function (this: StorageDatabase, store: string) {
+        if (store === "multi-reviews") throw new Error("backfill unavailable");
+        return list.call(this, store);
+      },
+    );
+    const logs = captureLogs();
+    try {
+      const reopened = openBackendDatabase(storeDir(storage));
+      reopened.close();
+      expect(
+        logs.records().filter((row) => row.event === "multi-review-owners.backfill-failed"),
+      ).toHaveLength(1);
+    } finally {
+      logs.restore();
+      failing.mockRestore();
+    }
+    expect(db.listUnownedRows("multi-reviews")).toHaveLength(1);
+    expect(await storage.listMultiReviewWorkflows("env-1")).toEqual([record]);
+    expect(
+      (await storage.listMultiReviewWorkers("env-1")).map((group) => group.pipelineId),
+    ).toEqual(["unowned"]);
   });
 });

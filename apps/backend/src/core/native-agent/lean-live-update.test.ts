@@ -172,7 +172,8 @@ describe("lean live updates over real transcript deltas (2006, 2009)", () => {
           wholeBytes += Buffer.byteLength(JSON.stringify(whole));
           if (name === "one more row joins a full window") {
             // 2009: the window's id list travels as the new ids, not as all of them.
-            const leanDelta = (lean.transcript as unknown as { delta: Record<string, unknown> }).delta;
+            const leanDelta = (lean.transcript as unknown as { delta: Record<string, unknown> })
+              .delta;
             expect(leanDelta.liveMessageIds).toBeUndefined();
             expect(
               Buffer.byteLength(JSON.stringify({ splice: leanDelta.liveMessageSplice })),

@@ -8,6 +8,7 @@ import {
   parsePreviewTunnelMuxClientFrame,
   parsePreviewTunnelMuxServerFrame,
   PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES,
+  PREVIEW_TUNNEL_MUX,
   PREVIEW_TUNNEL_MUX_DEFLATED,
 } from "../preview-tunnel-mux.js";
 import {
@@ -15,6 +16,7 @@ import {
   inflatePreviewTunnelPayload,
   PREVIEW_TUNNEL_DEFLATE_MIN_BYTES,
   PreviewTunnelDeflateGate,
+  previewTunnelDeflateFrameBytes,
 } from "./preview-tunnel-deflate.js";
 
 const TEXT = Buffer.from(
@@ -120,5 +122,52 @@ describe("per-frame deflate", () => {
     expect(frames).toBeLessThanOrEqual(33);
     // After a frame that shrank, the next text frame is coded at once.
     expect(gate.code(TEXT)).not.toBeNull();
+  });
+});
+
+describe("tunnel deflate frame sizes", () => {
+  /** Frame sizes `previewTunnelDeflateFrameBytes` cuts `available` into. */
+  function frames(available: number): number[] {
+    const sizes: number[] = [];
+    for (let left = available; left > 0;) {
+      const size = previewTunnelDeflateFrameBytes(left);
+      sizes.push(size);
+      left -= size;
+    }
+    return sizes;
+  }
+
+  test("a full window ends in a frame large enough to deflate", () => {
+    const sizes = frames(PREVIEW_TUNNEL_MUX.windowBytes);
+    // 256 KiB is eight full frames and 32 bytes: the last two share them.
+    expect(PREVIEW_TUNNEL_MUX.windowBytes % PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES).toBe(32);
+    expect(sizes).toHaveLength(9);
+    expect(sizes.slice(0, 7)).toEqual(Array(7).fill(PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES));
+    expect(sizes.at(-1)).toBe(PREVIEW_TUNNEL_DEFLATE_MIN_BYTES);
+    expect(sizes.reduce((sum, size) => sum + size, 0)).toBe(PREVIEW_TUNNEL_MUX.windowBytes);
+  });
+
+  test.each([
+    PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES + 1,
+    PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES + PREVIEW_TUNNEL_DEFLATE_MIN_BYTES - 1,
+    512 * 1024,
+    3 * PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES + 100,
+  ])("%i bytes leave no frame under the deflate minimum", (available) => {
+    const sizes = frames(available);
+    expect(sizes.every((size) => size <= PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES)).toBe(true);
+    expect(sizes.every((size) => size >= PREVIEW_TUNNEL_DEFLATE_MIN_BYTES)).toBe(true);
+    expect(sizes).toHaveLength(Math.ceil(available / PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES));
+  });
+
+  test.each([
+    [1, 1],
+    [PREVIEW_TUNNEL_DEFLATE_MIN_BYTES - 1, PREVIEW_TUNNEL_DEFLATE_MIN_BYTES - 1],
+    [PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES, PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES],
+    [
+      PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES + PREVIEW_TUNNEL_DEFLATE_MIN_BYTES,
+      PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES,
+    ],
+  ])("%i bytes open with a %i-byte frame", (available, first) => {
+    expect(previewTunnelDeflateFrameBytes(available)).toBe(first);
   });
 });

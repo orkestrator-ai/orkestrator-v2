@@ -23,6 +23,23 @@ export function deflatePreviewTunnelPayload(data: Uint8Array): Buffer | null {
 }
 
 /**
+ * The bytes of `available` (what both credit and the current read allow) to
+ * put in the next frame of a deflating stream. Cutting at the frame limit
+ * alone ends every 256 KiB window in a 32-byte remnant, and every 512 KiB
+ * read in a 64-byte one, too small to deflate. When the bytes left after a
+ * full frame would be under `PREVIEW_TUNNEL_DEFLATE_MIN_BYTES`, this frame
+ * leaves exactly that many instead, so the next one can be coded. The number
+ * of frames is unchanged and no frame waits for credit.
+ */
+export function previewTunnelDeflateFrameBytes(available: number): number {
+  const size = Math.min(PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES, available);
+  const rest = available - size;
+  return rest > 0 && rest < PREVIEW_TUNNEL_DEFLATE_MIN_BYTES
+    ? available - PREVIEW_TUNNEL_DEFLATE_MIN_BYTES
+    : size;
+}
+
+/**
  * The decoded payload. Throws when it is corrupt or would inflate past what
  * one raw frame may carry, so a hostile frame cannot make the reader allocate
  * more than a frame.

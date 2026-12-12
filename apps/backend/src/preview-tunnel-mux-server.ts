@@ -14,7 +14,10 @@ import {
   PREVIEW_TUNNEL_MUX_DEFLATED,
   type PreviewTunnelMuxServerFrame,
 } from "@orkestrator/protocol/preview-tunnel-mux";
-import { PreviewTunnelDeflateGate } from "@orkestrator/protocol/node/preview-tunnel-deflate";
+import {
+  PreviewTunnelDeflateGate,
+  previewTunnelDeflateFrameBytes,
+} from "@orkestrator/protocol/node/preview-tunnel-deflate";
 import {
   previewError,
   previewErrorFromUnknown,
@@ -212,11 +215,10 @@ export function acceptPreviewTunnelMux(
         unblock();
         return;
       }
-      const size = Math.min(
-        PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES,
-        stream.sendCredit,
-        chunk.length - offset,
-      );
+      const available = Math.min(stream.sendCredit, chunk.length - offset);
+      const size = stream.deflate
+        ? previewTunnelDeflateFrameBytes(available)
+        : Math.min(PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES, available);
       const payload = chunk.subarray(offset, offset + size);
       const coded = stream.deflate?.code(payload) ?? null;
       if (coded) {

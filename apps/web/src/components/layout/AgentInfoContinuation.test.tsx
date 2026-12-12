@@ -188,10 +188,51 @@ test.each([false, true])("shows continuation before usage with running=%s", (run
   ).toBeTruthy();
 });
 
-test("retains cache counters but drops continuation evidence after Codex compacts", () => {
+test.each([false, true])("Codex omits continuation and keeps usage with running=%s", (running) => {
+  const continuation = { provider: "codex" as const, running, canCompact: true };
+  const { rerender } = render(
+    <UsagePanel
+      usage={undefined}
+      modelId={undefined}
+      rateLimits={running ? [{ label: "Weekly", usedPercent: 20 }] : undefined}
+      continuation={continuation}
+    />,
+  );
+  expect(screen.queryByRole("region", { name: "Next continuation" }) === null).toBe(true);
+  expect(screen.getByText(running ? /Weekly/ : /Usage will appear/)).toBeTruthy();
+
+  rerender(
+    <UsagePanel
+      usage={{ usedTokens: 98_000, cacheReadTokens: 90_000 }}
+      modelId={undefined}
+      continuation={continuation}
+    />,
+  );
+  expect(screen.queryByRole("region", { name: "Next continuation" }) === null).toBe(true);
+  expect(screen.getByText("90k")).toBeTruthy();
+});
+
+test("Codex still shows cache reads after compaction", () => {
+  render(
+    <UsagePanel
+      usage={{
+        contextCompacted: true,
+        occupancyUnknown: true,
+        usedTokens: 0,
+        cacheReadTokens: 90_000,
+      }}
+      modelId={undefined}
+      continuation={{ provider: "codex", running: false, canCompact: true }}
+    />,
+  );
+  expect(screen.queryByRole("region", { name: "Next continuation" }) === null).toBe(true);
+  expect(screen.getByText("90k")).toBeTruthy();
+});
+
+test("retains cache counters but drops continuation evidence after Claude compacts", () => {
   const usage = { usedTokens: 150_000, turns, cacheReadTokens: 90_000 };
   const continuation = {
-    provider: "codex" as const,
+    provider: "claude" as const,
     running: false,
     canCompact: true,
     nowMs: RESPONSE_MS + MINUTE,

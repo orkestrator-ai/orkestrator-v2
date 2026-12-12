@@ -14,7 +14,10 @@ import {
   PREVIEW_TUNNEL_MUX_DEFLATED,
   type PreviewTunnelMuxServerFrame,
 } from "@orkestrator/protocol/preview-tunnel-mux";
-import { PreviewTunnelDeflateGate } from "@orkestrator/protocol/node/preview-tunnel-deflate";
+import {
+  PREVIEW_TUNNEL_DEFLATE_MIN_BYTES,
+  PreviewTunnelDeflateGate,
+} from "@orkestrator/protocol/node/preview-tunnel-deflate";
 import {
   previewError,
   previewErrorFromUnknown,
@@ -67,6 +70,8 @@ interface MuxStream {
   clientEnded: boolean;
   /** Paused waiting for credit, the WebSocket's drain or the aggregate bound. */
   blocked: boolean;
+  /** Bytes of the read handed back to the upstream when it was paused. */
+  blockedBytes: number;
   /** Present once the client agreed to deflate (network-bytes 3010). */
   deflate: PreviewTunnelDeflateGate | null;
 }
@@ -167,8 +172,15 @@ export function acceptPreviewTunnelMux(
   ws.on("ping", markAlive);
   ws.on("close", cleanup);
 
-  const canSend = (stream: MuxStream) =>
-    stream.sendCredit > 0 &&
+  // A deflating stream with more pending than its credit waits until it may
+  // send at least a deflatable frame, rather than spending the last few bytes
+  // of its window on a frame too small to deflate. The client returns credit
+  // in quarter-window batches, so with under a frame minimum left nearly the
+  // whole window is waiting to be credited and the credit always comes.
+  const hasCredit = (stream: MuxStream, pending: number) =>
+    stream.sendCredit >= Math.min(pending, stream.deflate ? PREVIEW_TUNNEL_DEFLATE_MIN_BYTES : 1);
+  const canSend = (stream: MuxStream, pending: number) =>
+    hasCredit(stream, pending) &&
     ws.bufferedBytes < limits.tunnelQueueMaxBytesPerDirection &&
     context.aggregateQueuedBytes() < limits.tunnelQueueMaxBytesAggregate;
 
@@ -177,10 +189,10 @@ export function acceptPreviewTunnelMux(
     let waiting = false;
     for (const stream of streams.values()) {
       if (!stream.blocked) continue;
-      if (canSend(stream)) {
+      if (canSend(stream, stream.blockedBytes)) {
         stream.blocked = false;
         stream.upstream?.resume();
-      } else if (stream.sendCredit > 0) waiting = true;
+      } else if (hasCredit(stream, stream.blockedBytes)) waiting = true;
     }
     // A stream out of credit waits for its CREDIT frame. One that has credit
     // and is held only by the shared ceiling while this socket is flushed
@@ -203,12 +215,13 @@ export function acceptPreviewTunnelMux(
     if (stream.upstream !== socket) return;
     let offset = 0;
     while (offset < chunk.length) {
-      if (!canSend(stream)) {
+      if (!canSend(stream, chunk.length - offset)) {
         // Hand the rest of this read back to the upstream until credit, a
         // drain or the aggregate bound lets it continue.
         socket.pause();
         socket.unshift(chunk.subarray(offset));
         stream.blocked = true;
+        stream.blockedBytes = chunk.length - offset;
         unblock();
         return;
       }
@@ -341,6 +354,7 @@ export function acceptPreviewTunnelMux(
       flushed: 0,
       clientEnded: false,
       blocked: false,
+      blockedBytes: 0,
       deflate: deflateAgreed ? new PreviewTunnelDeflateGate() : null,
     };
     streams.set(id, stream);

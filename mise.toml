@@ -469,6 +469,11 @@ description = "Run the efficiency counters harness (docs/development/efficiency-
 raw_args = true
 run = "bun scripts/efficiency/run.ts"
 
+[tasks."bench:capture-bitmaps"]
+description = "Electron capture comparison benchmark; pass --verify for the parity and ownership checks alone (needs a display; docs/development/capture-bitmap-benchmark.md)"
+raw_args = true
+run = "bun apps/desktop/scripts/benchmark-capture-bitmaps.ts"
+
 [tasks.typecheck]
 description = "Typecheck every workspace package, the root and e2e tests, and repository scripts"
 # One Turbo call: the packages' checks and the root `tests/` and `e2e/`

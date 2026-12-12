@@ -119,12 +119,20 @@ the rest in one place:
 model for new environments and the Build step, including coordinator launches.
 Repository settings override app settings field by field. A launch can override
 the selection for one run. Reviewers and later steps keep their own action
-defaults.
+defaults. A platform that cannot run pipeline steps (Antigravity) can still be
+chosen for new environments; the pane then names the agent the Build step falls
+back to (`defaultBuildPipelineAgent`).
 
 On upgrade, each app or repository's former **New environments** selection
-sets that tier's agent and any model, reasoning level or speed it specified.
-Disabled platforms are ignored. The next config write drops the old entry so
-later edits to the build model take effect.
+sets that tier's agent and any model, reasoning level or speed it specified
+(`migrateBuildDefault`). Disabled platforms are ignored and their entry is
+discarded. A pre-tier repository `defaultModel` stays on the agent it was
+paired with before the promotion, and an OpenCode selection keeps its provider
+in a derived allowlist. The next config write drops the old entry, and the
+flat repository `actionDefaults` key, so later edits to the build model take
+effect. The same upgrade runs on a leaf node's inherited command-node settings
+and in the Settings editors, so a value from an older node shows and saves as
+the build default rather than being written back over an edit.
 
 All launchers apply `buildPipelineInputWithDefaults`
 (`coordinator/launch-defaults.ts`), which is documented at the top of

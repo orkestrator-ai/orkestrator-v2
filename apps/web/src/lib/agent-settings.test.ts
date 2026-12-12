@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { resolveStartupLaunchFromSettings } from "@orkestrator/protocol/startup-launch";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import type { AppConfig, Environment } from "@/types";
-import { agentSettingsTiers, resolvedActionDefault } from "./agent-settings";
+import { agentSettingsTiers, editableAgentSettings, resolvedActionDefault } from "./agent-settings";
 
 describe("resolvedActionDefault", () => {
   const enabled = ["claude", "codex", "cursor", "grok", "opencode"] as const;
@@ -265,5 +265,35 @@ describe("agentSettingsTiers matches the backend's own assembly", () => {
       repository: undefined,
       global: config.global.agentSettings,
     });
+  });
+});
+
+describe("editableAgentSettings", () => {
+  test("hands the editors the upgraded tier, without the legacy entry", () => {
+    expect(
+      editableAgentSettings(
+        {
+          defaultAgent: "claude",
+          actionDefaults: {
+            newProject: { platform: "codex", model: "gpt-6.3-astra" },
+            review: { platform: "claude" },
+          },
+        },
+        ["claude", "codex"],
+      ),
+    ).toEqual({
+      defaultAgent: "codex",
+      platforms: { codex: { model: "gpt-6.3-astra" } },
+      actionDefaults: { review: { platform: "claude" } },
+    });
+  });
+
+  test("drops a legacy entry for a disabled platform", () => {
+    expect(
+      editableAgentSettings(
+        { actionDefaults: { newProject: { platform: "cursor", model: "cursor-a" } } },
+        ["claude"],
+      ),
+    ).toEqual({});
   });
 });

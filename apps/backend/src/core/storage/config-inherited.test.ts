@@ -52,6 +52,30 @@ describe("settings inherited from a command node", () => {
     });
   });
 
+  test("upgrades an older command node's New environments choice on this leaf", async () => {
+    await withStorage(async (storage) => {
+      const own = await storage.loadConfig();
+      await storage.updateGlobalConfig({ ...own.global, terminalScrollback: 1_000 });
+      storage.inheritedGlobalSettings = () => ({
+        enabledAgentPlatforms: ["claude", "codex"],
+        agentSettings: {
+          defaultAgent: "claude",
+          actionDefaults: {
+            newProject: { platform: "codex", model: "gpt-6.3-astra" },
+            review: { platform: "claude", model: "opus" },
+          },
+        },
+      });
+
+      const agentSettings = (await storage.loadConfig()).global.agentSettings;
+      expect(agentSettings?.defaultAgent).toBe("codex");
+      expect(agentSettings?.platforms?.codex?.model).toBe("gpt-6.3-astra");
+      expect(agentSettings?.actionDefaults).toEqual({
+        review: { platform: "claude", model: "opus" },
+      });
+    });
+  });
+
   test("a whole-config save that echoes inherited values keeps this node's own", async () => {
     await withStorage(async (storage) => {
       const own = await storage.loadConfig();

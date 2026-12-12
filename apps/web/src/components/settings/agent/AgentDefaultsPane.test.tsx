@@ -639,3 +639,42 @@ describe("AgentDefaultsPane speed defaults", () => {
     ).toBe(false);
   });
 });
+
+describe("AgentDefaultsPane pipeline fallback", () => {
+  function renderPane(tier: AgentSettingsTier, tiers: AgentSettingsTiers) {
+    renderInAppCommandScope(
+      <AgentDefaultsPane
+        tier={tier}
+        onChange={() => {}}
+        tiers={tiers}
+        canInherit={tiers.repository !== undefined}
+        enabledPlatforms={["claude", "antigravity"]}
+        catalog={catalog}
+        scopeLabel="by default"
+      />,
+    );
+  }
+
+  test("names the agent Build uses when the default cannot run pipeline steps", () => {
+    const global: AgentSettingsTier = { defaultAgent: "antigravity" };
+    renderPane(global, { global });
+
+    const note = screen.getByRole("note");
+    expect(note.textContent).toContain("New environments start on Antigravity");
+    expect(note.textContent).toContain("The Build step uses Claude");
+  });
+
+  test("says nothing extra when the default can run pipeline steps", () => {
+    const global: AgentSettingsTier = { defaultAgent: "claude" };
+    renderPane(global, { global });
+
+    expect(screen.queryByRole("note") === null).toBe(true);
+  });
+
+  test("leaves the environment tier alone, since it never drives a pipeline", () => {
+    const environment: AgentSettingsTier = { defaultAgent: "antigravity" };
+    renderPane(environment, { global: { defaultAgent: "claude" }, repository: {}, environment });
+
+    expect(screen.queryByRole("note") === null).toBe(true);
+  });
+});

@@ -57,6 +57,8 @@ import {
   type AgentSettingsTiers,
 } from "@orkestrator/protocol/agent-settings";
 import type { AgentModel, AgentReasoningOption } from "@orkestrator/protocol/native-agent";
+import { isPipelineQualifiedAgent } from "@orkestrator/protocol/build-pipeline";
+import { defaultBuildPipelineAgent } from "@orkestrator/protocol/build-pipeline-defaults";
 import { INHERIT } from "./InheritedValue";
 import { SETTINGS_CARD_CLASS, SettingsSectionHeader } from "../SettingsPageLayout";
 
@@ -198,6 +200,15 @@ export function AgentDefaultsPane({
     ];
   }, [reasoningModel, storedForAgent?.reasoningEffort, canInherit]);
 
+  // The environment pane never drives a pipeline. Elsewhere, a platform that
+  // cannot run pipeline steps still starts new environments, but the Build
+  // step falls back to another agent, so say which one rather than leave the
+  // header's promise silently broken.
+  const pipelineFallbackAgent =
+    tiers.environment === undefined && !isPipelineQualifiedAgent(effectiveAgent)
+      ? defaultBuildPipelineAgent(tiers, enabledPlatforms)
+      : undefined;
+
   const speedCapable = platformOwnsSpeed(effectiveAgent);
   const selectedSupportsSpeed = reasoningModel?.supportsSpeed === true;
   const inheritedSpeed = resolveAgentPlatformSettings(parentTiers, effectiveAgent).fastMode;
@@ -279,6 +290,20 @@ export function AgentDefaultsPane({
             </button>
           ))}
         </div>
+        {pipelineFallbackAgent && (
+          <p
+            role="note"
+            className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-xs text-amber-200"
+          >
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+            <span>
+              New environments start on {AGENT_PLATFORM_LABELS[effectiveAgent]}, but{" "}
+              {AGENT_PLATFORM_LABELS[effectiveAgent]} cannot run pipeline steps. The Build step uses{" "}
+              {AGENT_PLATFORM_LABELS[pipelineFallbackAgent]} with its model from the{" "}
+              {AGENT_PLATFORM_LABELS[pipelineFallbackAgent]} tab.
+            </span>
+          </p>
+        )}
         <p className="text-xs text-muted-foreground">
           This picker also updates the model on the {AGENT_PLATFORM_LABELS[effectiveAgent]} tab.
         </p>

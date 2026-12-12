@@ -12,6 +12,7 @@
  */
 import {
   migrateBuildDefault,
+  normalizeAgentSettings,
   resolveActionDefaults,
   resolveAgentPlatformSettings,
   resolveDefaultAgent,
@@ -50,6 +51,21 @@ export function agentSettingsTiers(
     repository: upgrade(projectId ? config.repositories[projectId]?.agentSettings : undefined),
     global: upgrade(config.global.agentSettings),
   };
+}
+
+/**
+ * A stored tier as the settings editors hold it.
+ *
+ * Older nodes can still send the former New environments entry. The editors
+ * upgrade it the same way `agentSettingsTiers` does, so the pane shows the
+ * agent and model launches actually use, and a save consumes the hidden entry
+ * rather than writing it back over the user's edit.
+ */
+export function editableAgentSettings(
+  tier: unknown,
+  enabledPlatforms: readonly AgentPlatform[] | undefined,
+): AgentSettingsTier {
+  return migrateBuildDefault(normalizeAgentSettings(tier), enabledPlatforms);
 }
 
 /** The effective settings for one platform, resolved across the tiers. */

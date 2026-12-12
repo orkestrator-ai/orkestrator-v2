@@ -45,6 +45,9 @@ import { ValidationTestTree } from "./ValidationTestTree";
 
 /** Live output cadence while the modal is open on a queued or running command. */
 export const VALIDATION_OUTPUT_POLL_INTERVAL_MS = 2_000;
+/** Shown when an authoritative re-read is still inconsistent with its own offsets. */
+export const VALIDATION_OUTPUT_RESYNC_FAILED =
+  "The terminal output changed while it was being read. Refresh to try again.";
 
 function elapsedMs(startedAt: string, completedAt: string | undefined, now: number): number | null {
   const start = Date.parse(startedAt);
@@ -155,7 +158,15 @@ function ValidationOutputModal({
               // The answer extends a tail this modal no longer holds: read an
               // authoritative tail instead (bounded to one retry per request).
               outputRef.current = null;
-              if (resyncs++ < 1) rerunRef.current = true;
+              if (resyncs++ < 1) {
+                rerunRef.current = true;
+                continue;
+              }
+              // The authoritative retry was inconsistent too. Never leave the
+              // previous bytes on screen (or copyable) as if they were current:
+              // drop them and say so. A manual refresh starts a fresh read.
+              setOutput(null);
+              setError(VALIDATION_OUTPUT_RESYNC_FAILED);
               continue;
             }
             if (merged.output !== outputRef.current) {

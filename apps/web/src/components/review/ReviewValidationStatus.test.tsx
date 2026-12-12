@@ -11,6 +11,7 @@ import {
   changedTestsSummary,
   ReviewValidationStatus,
   VALIDATION_OUTPUT_POLL_INTERVAL_MS,
+  VALIDATION_OUTPUT_RESYNC_FAILED,
 } from "./ReviewValidationStatus";
 
 afterEach(() => {
@@ -931,6 +932,55 @@ describe("ReviewValidationStatus", () => {
       old.resolve(answer("obsolete output"));
     });
     expect(screen.getByText(/current output/)).toBeTruthy();
+  });
+
+  test("an exhausted resync clears the held output, reports it and recovers on refresh", async () => {
+    const run = runningValidation();
+    run.results[0]!.status = "passed";
+    run.results[0]!.exitCode = 0;
+    const tail = (text: string, totalBytes = text.length): ReviewValidationOutput => ({
+      resultId: "check",
+      status: "passed",
+      stdout: {
+        contentBase64: btoa(text),
+        totalBytes,
+        startOffset: 0,
+        anchor: "a".repeat(32),
+      },
+      stderr: null,
+    });
+    // A short read: fewer decoded bytes than the tail claims to end at.
+    const answers = [tail("first output"), tail("short", 9), tail("short", 9), tail("fixed")];
+    const loadOutput = mock(async (_env: string, _run: string, _result: string, _known?: unknown) =>
+      answers.shift()!,
+    );
+    render(<ReviewValidationStatus environmentId="env-1" run={run} loadOutput={loadOutput} />);
+    const click = async (button: HTMLElement) =>
+      act(async () => {
+        fireEvent.click(button);
+      });
+    await click(screen.getByRole("button", { name: "View terminal output for bun run check" }));
+    expect(screen.getByText(/first output/)).toBeTruthy();
+
+    const refresh = screen.getByRole("button", { name: "Refresh terminal output" });
+    await click(refresh);
+    // One conditional read plus exactly one authoritative retry.
+    expect(loadOutput).toHaveBeenCalledTimes(3);
+    expect(loadOutput.mock.calls[1]?.[3]).toBeDefined();
+    expect(loadOutput.mock.calls[2]).toEqual(["env-1", "validation-1", "check"]);
+    expect(screen.getByRole("alert").textContent).toBe(VALIDATION_OUTPUT_RESYNC_FAILED);
+    expect(screen.queryByText(/first output/)).toBeNull();
+    expect(screen.queryByText(/short/)).toBeNull();
+    const copy = screen.getByRole("button", { name: "Copy terminal output" }) as HTMLButtonElement;
+    expect(copy.disabled).toBe(true);
+    expect(refresh.hasAttribute("disabled")).toBe(false);
+
+    await click(refresh);
+    expect(loadOutput).toHaveBeenCalledTimes(4);
+    expect(loadOutput.mock.calls[3]).toEqual(["env-1", "validation-1", "check"]);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText(/fixed/)).toBeTruthy();
+    expect(copy.disabled).toBe(false);
   });
 
   test("streams appended output by offset, recovers a rotated log, and settles on completion", async () => {

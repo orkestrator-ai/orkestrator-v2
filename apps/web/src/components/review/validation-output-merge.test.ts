@@ -30,6 +30,75 @@ describe("mergeValidationOutput", () => {
     }
   });
 
+  test("resyncs an authoritative tail whose decoded bytes do not end at totalBytes", () => {
+    const content = btoa("short");
+    // Short read: five bytes cannot reach totalBytes 9 from offset 0.
+    const short = output({ contentBase64: content, totalBytes: 9 });
+    expect(mergeValidationOutput(null, short)).toEqual({ output: null, resync: true });
+    // Overlong: five bytes from offset 2 run past totalBytes 5.
+    const overlong = output({ contentBase64: content, totalBytes: 5, startOffset: 2 });
+    expect(mergeValidationOutput(null, overlong).resync).toBe(true);
+    // A short read also discards a valid held tail rather than keeping it.
+    const held = mergeValidationOutput(
+      null,
+      output({ contentBase64: content, totalBytes: 5 }),
+    ).output;
+    expect(held).not.toBeNull();
+    expect(mergeValidationOutput(held, short)).toEqual({ output: null, resync: true });
+    // A short append cannot be placed either.
+    const shortAppend = output({
+      mode: "append",
+      contentBase64: btoa("xy"),
+      startOffset: 5,
+      totalBytes: 9,
+    });
+    expect(mergeValidationOutput(held, shortAppend).resync).toBe(true);
+  });
+
+  test("resyncs a claimed length or a base64 payload larger than the bound", () => {
+    const maxBytes = 8;
+    // The claimed window exceeds the bound even though the payload is small.
+    const oversizeClaim = output({ contentBase64: btoa("abcd"), totalBytes: 12, startOffset: 3 });
+    expect(mergeValidationOutput(null, oversizeClaim, maxBytes).resync).toBe(true);
+    // The payload alone is longer than any encoding of maxBytes bytes.
+    const overlongPayload = output({
+      contentBase64: btoa("a".repeat(maxBytes + 3)),
+      totalBytes: maxBytes,
+    });
+    expect(mergeValidationOutput(null, overlongPayload, maxBytes).resync).toBe(true);
+    // Exactly at the bound is accepted.
+    const atBound = output({ contentBase64: btoa("a".repeat(maxBytes)), totalBytes: maxBytes });
+    const merged = mergeValidationOutput(null, atBound, maxBytes);
+    expect(merged.resync).toBe(false);
+    expect(merged.output?.stdout?.bytes.length).toBe(maxBytes);
+  });
+
+  test("resyncs an invalid anchor on a non-empty tail or append", () => {
+    const content = btoa("abcd");
+    const tail = output({ contentBase64: content, totalBytes: 4, anchor: "not-an-anchor" });
+    expect(mergeValidationOutput(null, tail).resync).toBe(true);
+    const held = mergeValidationOutput(
+      null,
+      output({ contentBase64: content, totalBytes: 4 }),
+    ).output;
+    expect(mergeValidationOutput(held, tail).resync).toBe(true);
+    const append = output({
+      mode: "append",
+      contentBase64: btoa("ef"),
+      startOffset: 4,
+      totalBytes: 6,
+      anchor: "z".repeat(32),
+    });
+    expect(mergeValidationOutput(held, append).resync).toBe(true);
+    // The same append with a valid anchor is placed after the held bytes.
+    const placed = mergeValidationOutput(held, {
+      ...append,
+      stdout: { ...append.stdout!, anchor: anchor("c") },
+    });
+    expect(placed.resync).toBe(false);
+    expect(new TextDecoder().decode(placed.output!.stdout!.bytes)).toBe("abcdef");
+  });
+
   test("ten capped appends convert only new wire bytes and retain exactly one tail per stream", () => {
     const cap = 512 * 1024;
     const initial = output({ contentBase64: btoa("a".repeat(cap)), totalBytes: cap });

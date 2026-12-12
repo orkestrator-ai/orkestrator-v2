@@ -637,6 +637,28 @@ Revocation, lease expiry and shutdown close the WebSocket and every stream on
 it. A new attachment retires the old one's sessions: they take no new streams
 and close once their current ones end.
 
+A desktop whose tunnel URL is not this machine's loopback asks for per-frame
+deflate (network-bytes ticket 3010).
+- **Negotiation.** The backend offers `deflate: true` in READY, and the
+  desktop answers DEFLATE before its first OPEN. A backend that does not
+  offer it is never asked, and a desktop that does not ask gets raw frames as
+  before. A local desktop (`127.0.0.1`, `localhost`, `::1`) never asks, so it
+  pays no compression CPU.
+- **Coding.** Each backend data frame of at least 512 B is deflated alone, at
+  level 4 with no shared context. It is sent deflated, with the top bit of its
+  stream id set, only when that saves at least an eighth. A stream whose frames
+  do not shrink (coded or binary bytes) tries again only after 2, 4, … 32
+  frames.
+- **Credit and bounds.** Credit counts decoded bytes on both ends. A frame
+  that inflates past one frame's 32 KiB, or does not inflate, fails its own
+  stream with `invalid-request`. The desktop's uploads are never deflated.
+- **Counters.** `tunnel.deflate_sessions`, `tunnel.deflated_frames`, and the
+  source and wire byte counters.
+
+**Measured.** A Vite 8.3.8 page load (the page, `/@vite/client`,
+`/@vite/env` and three source files) took 230,196 B through the tunnel raw
+and 55,699 B deflated.
+
 A connection refused with `access-expired` or `generation-changed` is retried
 before any application bytes are sent. If a reused replacement is also refused,
 one further recovery is allowed; the final open is never retried. One revocation

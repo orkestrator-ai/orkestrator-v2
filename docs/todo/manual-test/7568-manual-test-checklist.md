@@ -275,7 +275,7 @@ reopen, under the same area in Decisions, approvals and outward actions.
 
 ### Tasks
 
-1. **Manual tests and live checks** (393 items): run each check under
+1. **Manual tests and live checks** (394 items): run each check under
 
    [Manual tests and live checks](#manual-tests-and-live-checks) and record
    its result. Status: open.
@@ -461,8 +461,8 @@ agent can apply it.
 | Design canvas | 5 | 0 |
 | MCP | 8 | 0 |
 | Service previews and web annotations | 19 | 0 |
-| Transcripts, observation and bandwidth | 33 | 2 |
-| **Total** | 393 | 13 |
+| Transcripts, observation and bandwidth | 34 | 2 |
+| **Total** | 394 | 13 |
 
 
 ## Outstanding work
@@ -1246,6 +1246,8 @@ profile with `mise run dev:stop --profile perm-rules-<agent>`, then
 - [ ] **[3001](../../../plans/network-bytes/3001-terminal-websocket-compression.md) network-bytes ticket: a leaf terminal's build burst over a real link.** Run only after the decision item for 3001 below has been made and built. Put a leaf on host B and open its workspace from host A over a slow real link (a tailnet across the internet, or a link throttled to about 512 kbit/s). Run a long build in a leaf terminal and compare the WebSocket's bytes on the wire and the time to the last line with and without the change. Type in the terminal during the burst and check that keystroke echo does not lag. Record the date, both hosts, the link, the bytes and seconds before and after, and the echo result in the 3001 ticket's Notes.
 
 - [ ] **[3002](../../../plans/network-bytes/3002-tailnet-leaf-hop-compression.md) network-bytes ticket: a relayed transcript read from a tailnet leaf.** Run on two real machines on a tailnet: the command node on A, a leaf on B attached through its `.ts.net` name or `100.x` address, and a client that reaches B only through A's relay. Open a long transcript and read the leaf hop's bytes (B's `/__orkestrator/metrics`, or a packet count on A) and the CPU on both machines per read. Today the leaf hop is identity; after a decision to code it, the bytes should fall about tenfold. Record the date, the hosts, the link, the bytes and CPU per read before (and after, once built) in the 3002 ticket's Notes.
+
+- [ ] **[3010](../../../plans/network-bytes/3010-preview-tunnel-frame-compression.md) network-bytes ticket: a desktop previewing a dev server on another machine.** Follow [preview-two-machine-runbook.md](../../development/preview-two-machine-runbook.md): the backend on host A runs a Vite dev server, and the desktop on host B opens its preview in the in-app tab through the tunnel over the real link. Read A's preview metrics before and after one cold page load: `tunnel.deflate_sessions` should be 1 and `tunnel.deflate_wire_bytes` about a quarter of `tunnel.deflate_source_bytes`. Check that the page and HMR work, and compare the page load time with the direct route (the 1.5 times rule). Record the date, the hosts, the link, both counters, the load times and any stream that failed with `invalid-request` in the 3010 ticket's Notes.
 
 ### Decisions, approvals and outward actions
 

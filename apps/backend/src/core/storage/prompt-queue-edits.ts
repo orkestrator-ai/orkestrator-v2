@@ -334,6 +334,12 @@ export class PromptQueueEditsRepository {
             };
           }
           const { attachments: _attachments, ...rest } = found.message;
+          // The user can replace a formatted question answer with arbitrary text.
+          // Nor is the edited text any client's own submission any more.
+          if (replacement.text !== found.message.text) {
+            if (rest.asyncQuestionSelections) rest.asyncQuestionSelections = [];
+            delete rest.asyncQuestionAttempt;
+          }
           const edited = {
             ...rest,
             text: replacement.text,

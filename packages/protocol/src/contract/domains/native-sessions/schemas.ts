@@ -35,6 +35,7 @@ import { AGENT_PLATFORMS } from "../../../agent-platforms.js";
 import type { TurnFailureKind } from "../../../agent-usage-limits.js";
 import type { AgentSessionOwner } from "../../../coordinator.js";
 import type {
+  NativeAsyncQuestionSelections,
   NativeAgentCommandIntent,
   NativeAgentControlUpdate,
   NativeAgentExecutionPolicy,
@@ -559,6 +560,10 @@ const nativeAgentSessionFields = {
   /** Exact backend-authored frame that may be hidden on the first matching user echo. */
   initialPromptPresentation: Schema.optional(protocolObject<TrustedUserPromptPresentation>()),
   dispatchedRequestIds: Schema.optional(mutableArray(Schema.String)),
+  /** Option positions for answered Codex questions, keyed by dispatched request id. */
+  asyncQuestionSelections: selfValidated<Record<string, NativeAsyncQuestionSelections>>(),
+  /** The submitting card's opaque attempt token, keyed like the selections. */
+  asyncQuestionAttempts: selfValidated<Record<string, string>>(),
   /** The mode the newest accepted turn was sent in. */
   lastDispatchedTurn: Schema.optional(
     openRecord({

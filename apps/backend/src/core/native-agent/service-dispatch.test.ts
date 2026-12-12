@@ -2502,7 +2502,11 @@ describe("NativeAgentService", () => {
           const queueKey = `codex\0${logicalSessionKey}`;
           await service.ensureSession(identity);
           await storage.savePromptQueue(queueKey, "env-1", [
-            { id: requestId, text: "Answers to your questions:\n\n- Target: Production" },
+            {
+              id: requestId,
+              text: "Answers to your questions:\n\n- Target: Production",
+              asyncQuestionSelections: [1],
+            },
           ]);
 
           await queueInternals(service).drainPromptQueues();
@@ -2510,11 +2514,19 @@ describe("NativeAgentService", () => {
             inFlight: { requestId },
           });
 
+          expect((await service.getProjection(identity))?.asyncQuestionResponses).toEqual([
+            { itemId: "question-ambiguous", requestId, state: "dispatching", selections: [1] },
+          ]);
           outcome = "applied";
           await expect(
             service.retryRecoverableDispatch({ ...identity, requestId }),
           ).resolves.toEqual({ outcome: "accepted", requestId });
           expect(await storage.getPromptQueue(queueKey)).toMatchObject({ messages: [] });
+          const state = await service.getSessionStateUpdate({ ...identity, viewVersion: 1 });
+          if (state.status !== "snapshot") throw new Error("expected session state");
+          expect(state.value.asyncQuestionResponses).toEqual([
+            { itemId: "question-ambiguous", requestId, state: "sent", selections: [1] },
+          ]);
         },
       );
     });
@@ -2541,7 +2553,11 @@ describe("NativeAgentService", () => {
             logicalSessionKey,
           });
           await storage.savePromptQueue(queueKey, "env-1", [
-            { id: requestId, text: "Answers to your questions:\n\n- Target: Staging" },
+            {
+              id: requestId,
+              text: "Answers to your questions:\n\n- Target: Staging",
+              asyncQuestionSelections: [0],
+            },
           ]);
 
           await queueInternals(service).drainPromptQueues();
@@ -2554,6 +2570,14 @@ describe("NativeAgentService", () => {
           await queueInternals(service).drainPromptQueues();
           expect(stub.send).toHaveBeenCalledTimes(1);
           expect(await storage.getPromptQueue(queueKey)).toMatchObject({ messages: [] });
+          const projection = await service.getProjection({
+            environmentId: "env-1",
+            agent: "codex",
+            logicalSessionKey,
+          });
+          expect(projection?.asyncQuestionResponses).toEqual([
+            { itemId: "question-ended", requestId, state: "sent", selections: [0] },
+          ]);
         },
       );
     });

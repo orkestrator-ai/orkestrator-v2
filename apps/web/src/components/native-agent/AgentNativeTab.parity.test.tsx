@@ -3011,6 +3011,8 @@ describe("AgentNativeTab", () => {
           "env-1",
           expect.objectContaining({
             id: nativeAsyncQuestionRequestId(itemId),
+            asyncQuestionSelections: [0],
+            asyncQuestionAttempt: expect.stringMatching(/^[A-Za-z0-9_-]{1,64}$/),
             text: "Answers to your questions:\n\n- Which target?: Staging",
             model: "model-a",
             reasoningEffort: "high",
@@ -3021,6 +3023,135 @@ describe("AgentNativeTab", () => {
       );
     });
 
+    function seedAsyncQuestion(
+      itemId: string,
+      responses: () => NativeAgentSessionProjection["asyncQuestionResponses"],
+    ) {
+      seedProjection({
+        phase: "running",
+        messages: [
+          {
+            id: "assistant-question",
+            role: "assistant",
+            content: "Which target?",
+            parts: [
+              {
+                type: "async-question",
+                content: "Choose the deployment target.",
+                asyncQuestion: {
+                  itemId,
+                  questions: [
+                    {
+                      id: `${itemId}:0`,
+                      title: "Which target?",
+                      options: ["Staging", "Production"],
+                    },
+                  ],
+                },
+              },
+            ],
+            createdAt: "2026-09-06T10:00:00.000Z",
+          },
+        ],
+      });
+      const seeded = sessionProjectionMock.getMockImplementation()!;
+      sessionProjectionMock.mockImplementation(async (input) => {
+        const projection = await seeded(input);
+        const current = responses();
+        return projection && current
+          ? { ...projection, asyncQuestionResponses: current }
+          : projection;
+      });
+    }
+
+    test("a transcript that arrives before session state never reopens an answered question", async () => {
+      fixtureState.renderVirtualizedMessages = true;
+      const itemId = "question/transcript-first";
+      seedAsyncQuestion(itemId, () => [
+        {
+          itemId,
+          requestId: nativeAsyncQuestionRequestId(itemId),
+          state: "sent",
+          selections: [1],
+        },
+      ]);
+      const stateRead =
+        sessionBackend.api.getNativeAgentSessionStateUpdate.getMockImplementation()!;
+      let releaseState!: () => void;
+      const stateHeld = new Promise<void>((resolve) => {
+        releaseState = resolve;
+      });
+      sessionBackend.api.getNativeAgentSessionStateUpdate.mockImplementation(async (input) => {
+        await stateHeld;
+        return stateRead(input);
+      });
+      try {
+        renderInAppCommandScope(
+          <AgentNativeTab tabId="tab-async-transcript-first" data={identity("codex")} isActive />,
+        );
+        // Only the transcript has answered: whether this was answered is unknown.
+        const target = await screen.findByRole("group", { name: "Which target?" });
+        expect((target as HTMLFieldSetElement).disabled).toBe(true);
+        expect(screen.getByRole("button", { name: "Staging" }).getAttribute("aria-pressed")).toBe(
+          "false",
+        );
+        expect(
+          (screen.getByRole("button", { name: "Send answer" }) as HTMLButtonElement).disabled,
+        ).toBe(true);
+
+        await act(async () => releaseState());
+        await waitFor(() =>
+          expect(
+            screen.getByRole("button", { name: "Production" }).getAttribute("aria-pressed"),
+          ).toBe("true"),
+        );
+        expect(screen.getByRole("button", { name: "Staging" }).getAttribute("aria-pressed")).toBe(
+          "false",
+        );
+        expect(screen.queryByRole("button", { name: "Send answer" }) === null).toBe(true);
+        expect(enqueuePromptQueueMessageMock).not.toHaveBeenCalled();
+      } finally {
+        sessionBackend.api.getNativeAgentSessionStateUpdate.mockImplementation(stateRead);
+      }
+    });
+
+    test("a window whose answer lost to another window's never shows its own text as sent", async () => {
+      fixtureState.renderVirtualizedMessages = true;
+      const itemId = "question/two-windows";
+      let responses: NativeAgentSessionProjection["asyncQuestionResponses"];
+      seedAsyncQuestion(itemId, () => responses);
+      renderInAppCommandScope(
+        <AgentNativeTab tabId="tab-async-two-windows" data={identity("codex")} isActive />,
+      );
+      const field = await screen.findByLabelText("Custom answer for Which target?");
+      await waitFor(() => expect((field as HTMLTextAreaElement).disabled).toBe(false));
+      fireEvent.change(field, { target: { value: "Canary first, never sent" } });
+      // The other window's different custom answer already holds the shared
+      // request id; the enqueue deduplicates onto it.
+      enqueuePromptQueueMessageMock.mockImplementationOnce(async () => {
+        responses = [
+          {
+            itemId,
+            requestId: nativeAsyncQuestionRequestId(itemId),
+            state: "queued",
+            selections: [null],
+            attempt: "other-window",
+          },
+        ];
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+
+      await screen.findByText("The answer from another window is queued for Codex.");
+      const shown = screen.getByLabelText("Custom answer for Which target?") as HTMLTextAreaElement;
+      expect(shown.value).toBe("");
+      expect(shown.placeholder).toBe("Custom answer");
+      expect(enqueuePromptQueueMessageMock).toHaveBeenCalledWith(
+        expect.any(String),
+        "env-1",
+        expect.objectContaining({ asyncQuestionSelections: [null] }),
+      );
+    });
+
     test("rejects async-question delivery for non-Codex platforms", async () => {
       const enqueue = mock(async () => undefined);
       await expect(
@@ -3028,6 +3159,8 @@ describe("AgentNativeTab", () => {
           platform: "pi",
           itemId: "question-1",
           response: "Answer",
+          selections: [0],
+          attempt: "attempt-1",
           enqueue,
         }),
       ).rejects.toThrow("Only Codex supports asynchronous questions");

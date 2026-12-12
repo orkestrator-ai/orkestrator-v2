@@ -1,6 +1,6 @@
 {
   "name": "claude-bridge",
-  "version": "2.40.4-beta",
+  "version": "2.41.0-beta",
   "description": "Bridge server for Claude Agent SDK integration with Orkestrator AI",
   "type": "module",
   "main": "dist/index.js",

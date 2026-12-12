@@ -47,6 +47,19 @@ export async function sha256File(filePath: string, signal?: AbortSignal): Promis
   return hash.digest("hex");
 }
 
+/**
+ * A bundle entry was not one stable regular file while it was being verified:
+ * it changed type since the directory was listed, or changed during hashing.
+ * Installed-tree callers treat it as an invalid installation (repair), while
+ * staging lets it abort extraction.
+ */
+export class UnstableBundleEntryError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UnstableBundleEntryError";
+  }
+}
+
 /** Anything that can report a file's SHA-256. */
 export type FileDigests = {
   sha256(filePath: string): Promise<string>;
@@ -142,7 +155,7 @@ async function readBundleFile(
   digest: (filePath: string, info: BigStats) => Promise<string>,
 ) {
   const info = await lstatBig(filePath);
-  if (!info.isFile()) throw new Error("Bundle entry is not a regular file");
+  if (!info.isFile()) throw new UnstableBundleEntryError("Bundle entry is not a regular file");
   return {
     size: Number(info.size),
     executable: (info.mode & 0o111n) !== 0n,
@@ -304,7 +317,9 @@ export async function openFileStampStore(
       const entry = await readBundleFile(filePath, digestWithMetadata);
       // A failed post-hash comparison discarded the stamp. Do not combine
       // the initial mode and size with a digest of an unstable file.
-      if (!runFiles.has(filePath)) throw new Error("Bundle entry changed during verification");
+      if (!runFiles.has(filePath)) {
+        throw new UnstableBundleEntryError("Bundle entry changed during verification");
+      }
       return entry;
     },
     async isUnchanged(filePath) {

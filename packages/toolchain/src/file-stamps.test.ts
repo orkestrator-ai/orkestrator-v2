@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   STAMP_FILE,
+  UnstableBundleEntryError,
   directFileDigests,
   openFileStampStore,
   sha256File,
@@ -125,6 +126,7 @@ describe("verified file stamps", () => {
     await rename(file, file + ".old");
     await symlink(file + ".old", file);
     for (const reader of [store, directFileDigests]) {
+      await expect(reader.bundleFile(file)).rejects.toThrow(UnstableBundleEntryError);
       await expect(reader.bundleFile(file)).rejects.toThrow("not a regular file");
     }
     expect(hashed).toEqual([file]);
@@ -143,6 +145,8 @@ describe("verified file stamps", () => {
       },
     });
     await expect(store.bundleFile(file)).rejects.toThrow("changed during verification");
+    // The manager turns this type, and only this type, into a repair.
+    await expect(store.bundleFile(file)).rejects.toBeInstanceOf(UnstableBundleEntryError);
     await store.save([versionDir]);
     expect((await readStampFile(rootDir)).files).toEqual({});
   });

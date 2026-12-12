@@ -55,6 +55,7 @@ import {
   directFileDigests,
   openFileStampStore,
   sha256File,
+  UnstableBundleEntryError,
   type FileDigests,
   type FileStampStore,
 } from "./file-stamps.js";
@@ -165,6 +166,8 @@ export type EnsurePinnedToolchainsOptions = {
   processExistsForTests?: (pid: number) => boolean;
   skipVersionLeaseForTests?: boolean;
   beforeFinalVerificationForTests?: () => void | Promise<void>;
+  /** Replaces the installed-file hash, so tests can change a file mid-hash. */
+  hashFileForTests?: (filePath: string) => Promise<string>;
   /** Publish a verified activation while the install lock is still held. */
   onActivated?: (result: PinnedToolchainResult) => void | Promise<void>;
 };
@@ -478,10 +481,15 @@ async function isValidExecutable(
         return false;
       }
     }
-    return (
-      !artifact.archive.bundleIntegrity ||
-      hasValidBundleIntegrity(artifactDirectory(rootDir, artifact), artifact, digests)
-    );
+    if (!artifact.archive.bundleIntegrity) return true;
+    try {
+      return await hasValidBundleIntegrity(artifactDirectory(rootDir, artifact), artifact, digests);
+    } catch (error) {
+      // A file that changed under the walk is invalid and repaired, as on the
+      // non-repairable branch below; it must not fail the whole launch check.
+      if (error instanceof UnstableBundleEntryError) return false;
+      throw error;
+    }
   }
   const executablePath = artifactExecutablePath(rootDir, artifact);
   try {
@@ -1880,6 +1888,7 @@ export async function ensurePinnedToolchains(
         forceFullCheck: true,
         signal,
         racyWindowMs: timings.racyStampWindowMs,
+        hashFileForTests: options.hashFileForTests,
       });
       return await auditActivation(
         rootDir,
@@ -1914,6 +1923,7 @@ export async function ensurePinnedToolchains(
       deferPeriodicFullCheck: options.deferPeriodicFullCheck === true,
       fullCheckIntervalMs: timings.fullCheckIntervalMs,
       racyWindowMs: timings.racyStampWindowMs,
+      hashFileForTests: options.hashFileForTests,
     });
     const statuses = await Promise.all(
       artifacts.map((artifact) => installationStatus(rootDir, artifact, digests)),

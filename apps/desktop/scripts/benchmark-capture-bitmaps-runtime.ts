@@ -9,6 +9,7 @@ import {
   unstableRegionsBetween,
 } from "../electron/browser-preview-capture-image.js";
 import type { CaptureImageLike } from "../electron/browser-preview-capture-page.js";
+import type { TrialSample } from "./benchmark-capture-bitmaps-shared.js";
 
 if (process.platform === "darwin") app.setActivationPolicy("accessory");
 const scroll = { x: 3, y: 11 };
@@ -29,12 +30,7 @@ function pair(width: number, height: number, scaleFactor: number) {
   return { first, second, viewport };
 }
 
-export interface Measurement {
-  startBytes: number;
-  priorPeakKiB: number;
-  peakKiB: number;
-  externalDelta: number;
-  ms: number;
+export interface Measurement extends TrialSample {
   regions: ReturnType<typeof unstableRegionsBetween>;
 }
 
@@ -163,17 +159,67 @@ function verifyPair(width: number, height: number, scaleFactor: number, multi = 
   return { moving, identical, timedOut, redacted };
 }
 
-function verify() {
-  // 40 disjoint cells exceed the 32-region cap. All must contribute to bounds.
-  const viewport = { width: 640, height: 64 };
-  const pixels = Buffer.alloc(viewport.width * viewport.height * 4, 255);
-  const first = nativeImage.createFromBitmap(pixels, viewport);
-  for (let y = 0; y < 64; y += 32) {
-    for (let x = 0; x < 640; x += 32) pixels[(y * 640 + x) * 4] = 0;
+/**
+ * 40 disjoint changed spots, one per 32 CSS pixels across two rows, exceed the
+ * 32-region cap, so every one of them must contribute to the collapsed bounds.
+ * `spot` and `offset` are CSS pixels; `multi` adds a blank 1x representation
+ * to a 2x pair so only the 2x pixels show the change.
+ */
+function scatteredPair(
+  viewport: { width: number; height: number },
+  scaleFactor: number,
+  { spot = 1, offset = 0, multi = false } = {},
+) {
+  const width = viewport.width * scaleFactor;
+  const height = viewport.height * scaleFactor;
+  const pixels = Buffer.alloc(width * height * 4, 255);
+  const first = nativeImage.createFromBitmap(pixels, { width, height, scaleFactor });
+  for (let y0 = 0; y0 < 64; y0 += 32) {
+    for (let x0 = 0; x0 < 640; x0 += 32) {
+      for (let y = (y0 + offset) * scaleFactor; y < (y0 + offset + spot) * scaleFactor; y++) {
+        const start = (y * width + (x0 + offset) * scaleFactor) * 4;
+        pixels.fill(Buffer.from([0, 0, 0, 255]), start, start + spot * scaleFactor * 4);
+      }
+    }
   }
-  const second = nativeImage.createFromBitmap(pixels, viewport);
+  const second = nativeImage.createFromBitmap(pixels, { width, height, scaleFactor });
+  if (multi) {
+    assert.equal(scaleFactor, 2);
+    for (const image of [first, second]) {
+      image.addRepresentation({
+        ...viewport,
+        scaleFactor: 1,
+        buffer: Buffer.alloc(viewport.width * viewport.height * 4, 255),
+      });
+      assert.deepEqual(image.getScaleFactors().sort(), [1, 2]);
+    }
+  }
+  for (const image of [first, second]) {
+    assert.deepEqual(captureImageRepresentation(image), { width, height, scaleFactor });
+  }
+  return { first, second };
+}
+
+function verify() {
+  // The spots span CSS x 0..624 and y 0..48 in 16-pixel cells on every path:
+  // native 1x, the 2x representation of a multiscale pair, and a 2x pair
+  // resized from 2,560 to the 2,000-pixel comparison ceiling.
+  const expectedBounds = [{ ...scroll, width: 624, height: 48 }];
+  const viewport = { width: 640, height: 64 };
+  const { first, second } = scatteredPair(viewport, 1);
   const bounds = unstableRegionsBetween(first, second, viewport, scroll);
-  assert.deepEqual(bounds, [{ ...scroll, width: 624, height: 48 }]);
+  assert.deepEqual(bounds, expectedBounds);
+  const multiBounds = (() => {
+    const sample = scatteredPair(viewport, 2, { spot: 4, offset: 8, multi: true });
+    return unstableRegionsBetween(sample.first, sample.second, viewport, scroll);
+  })();
+  assert.deepEqual(multiBounds, expectedBounds);
+  const resizedBounds = (() => {
+    const wide = { width: 1280, height: 800 };
+    const sample = scatteredPair(wide, 2, { spot: 4, offset: 8 });
+    return unstableRegionsBetween(sample.first, sample.second, wide, scroll);
+  })();
+  assert.deepEqual(resizedBounds, expectedBounds);
   const missing = unstableRegionsBetween(
     first,
     { ...observe(second).image, toBitmap: undefined },
@@ -187,6 +233,8 @@ function verify() {
     electron: process.versions.electron,
     node: process.versions.node,
     bounds,
+    multiBounds,
+    resizedBounds,
     missing,
     mismatch,
     native: verifyPair(320, 160, 1),

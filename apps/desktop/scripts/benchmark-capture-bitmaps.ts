@@ -1,6 +1,8 @@
 /**
- * Run with Bun from the repository root. Each trial gets a fresh Electron
- * main process so the kernel's peak RSS cannot carry over between variants.
+ * Run with Bun from the repository root (`mise run bench:capture-bitmaps`).
+ * Each trial gets a fresh Electron main process so the kernel's peak RSS
+ * cannot carry over between variants. `--verify` runs only the parity and
+ * ownership checks in both variants, without the timed trials.
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -8,15 +10,20 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { Measurement } from "./benchmark-capture-bitmaps-runtime.js";
+import {
+  benchmarkVariants as variants,
+  comparisonSource,
+  summarizeTrials,
+  type BenchmarkVariant as Variant,
+} from "./benchmark-capture-bitmaps-shared.js";
 
-const variants = ["copied", "direct"] as const;
-type Variant = (typeof variants)[number];
 const trials = 10;
+const verifyOnly = process.argv.includes("--verify");
 const directory = await mkdtemp(path.join(os.tmpdir(), "ork-capture-"));
 
 async function bundle(variant: Variant) {
-  // Keep the experiment out of the shipping code. Fail on source drift
-  // rather than silently benchmarking two identical paths or changing masks.
+  // Keep the experiment out of the shipping code. `comparisonSource` fails on
+  // source drift rather than silently benchmarking two identical paths.
   let loaded = false;
   const built = await Bun.build({
     entrypoints: [path.join(import.meta.dir, "benchmark-capture-bitmaps-runtime.ts")],
@@ -30,15 +37,7 @@ async function bundle(variant: Variant) {
         name: "comparison-only",
         setup(build) {
           build.onLoad({ filter: /browser-preview-capture-image\.ts$/ }, async (args) => {
-            let contents = await readFile(args.path, "utf8");
-            for (const call of [
-              "image.toBitmap({ scaleFactor: native.scaleFactor })",
-              "resized.toBitmap({ scaleFactor: 1 })",
-            ]) {
-              const original = `return Buffer.from(${call});`;
-              assert.equal(contents.split(original).length, 2, "comparison source changed");
-              if (variant === "direct") contents = contents.replace(original, `return ${call};`);
-            }
+            const contents = comparisonSource(await readFile(args.path, "utf8"), variant);
             loaded = true;
             return { contents, loader: "ts" };
           });
@@ -70,18 +69,15 @@ function run(variant: Variant, fixture: string) {
   return JSON.parse(result.stdout.trim().split("\n").at(-1)!);
 }
 
-function median(values: number[]) {
-  values.sort((a, b) => a - b);
-  const mid = Math.floor(values.length / 2);
-  return (values[mid]! + values[values.length - 1 - mid]!) / 2;
-}
-
 try {
   for (const variant of variants) await bundle(variant);
   const parity = run("copied", "verify");
   assert.deepEqual(run("direct", "verify"), parity);
-  console.log(JSON.stringify({ parity, trials }));
-  for (const fixture of ["800x500@1", "1600x1000@2", "2000x2000@1", "2560x1600@2"]) {
+  console.log(JSON.stringify({ parity, trials: verifyOnly ? 0 : trials }));
+  // Timed trials are skipped with --verify; the finally still removes the bundles.
+  const fixtures = verifyOnly ? [] : ["800x500@1", "1600x1000@2", "2000x2000@1", "2560x1600@2"];
+  let qualified = 0;
+  for (const fixture of fixtures) {
     const samples: Record<Variant, Measurement[]> = { copied: [], direct: [] };
     for (let i = 0; i < trials; i++) {
       for (const variant of i % 2 ? variants.toReversed() : variants) {
@@ -91,22 +87,16 @@ try {
       }
     }
     for (const variant of variants) {
-      const rows = samples[variant];
-      const times = rows.map((row) => row.ms);
-      console.log(
-        JSON.stringify({
-          fixture,
-          variant,
-          medianMs: median(times),
-          rangeMs: [Math.min(...times), Math.max(...times)],
-          medianPeakMiB: median(rows.map((row) => row.peakKiB)) / 1024,
-          medianStartMiB: median(rows.map((row) => row.startBytes)) / 2 ** 20,
-          medianGrowthMiB: median(rows.map((row) => row.peakKiB * 1024 - row.startBytes)) / 2 ** 20,
-          newPeaks: rows.filter((row) => row.peakKiB > row.priorPeakKiB).length,
-          medianExternalDelta: median(rows.map((row) => row.externalDelta)),
-        }),
-      );
+      const summary = summarizeTrials(samples[variant]);
+      if (summary.medianGrowthMiB === null) qualified++;
+      console.log(JSON.stringify({ fixture, variant, ...summary }));
     }
+  }
+  if (qualified > 0) {
+    console.error(
+      `${qualified} fixture and variant rows had trials that kept an earlier RSS peak: ` +
+        "their growth is reported only as growthUpperBoundMiB.",
+    );
   }
 } finally {
   await rm(directory, { recursive: true, force: true });

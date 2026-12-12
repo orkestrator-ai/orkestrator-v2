@@ -66,7 +66,7 @@ compiler.
 **Top level.** `format: "orkestrator.graph"`, `formatVersion: 1`, `id`
 (kebab-case, at most 64 characters), `revision` (compare-and-swap counter, 0
 for a template never saved), `name`, `description?`, `engine?` (built-ins
-only), `parameters`, `roles`, `types?` (custom types), `inputs`, `outputs?`,
+only), `parameters`, `roles`, `defaultModel?`, `types?` (custom types), `inputs`, `outputs?`,
 `workspace`, `nodes`, `edges`, `loops?`, `limits`, `acknowledgements?`, and
 two pieces of designer data the compiler and digest ignore: `layout?` (node id
 → `{x, y}`) and `mockPins?` (item 213).
@@ -75,7 +75,8 @@ two pieces of designer data the compiler and digest ignore: `layout?` (node id
   (`maxBytes?`), `enum` (`options`), each with `key`, `label?`,
   `description?`, `default?`. Prompts, `when` and gates read them as
   `params.<key>`.
-- **Roles**: `{key, multiplicity: "one" | "panel", maxPanel?, defaultsFrom?}`.
+- **Roles**: `{key, multiplicity: "one" | "panel", maxPanel?, defaultsFrom?, defaultModel?}`.
+  Both the template and a single role accept `defaultModel` with `{platform, model?, reasoningEffort?}`.
   A role is what a launch binds to models. `defaultsFrom` lists saved action
   defaults (`review`, `review2`, `reviewPreparation`, `addressFindings`,
   `verify`, `pr`, `resolve`, and last, on a panel, `additionalReviewers`).
@@ -99,7 +100,7 @@ invalid-result | timeout]}`, `timeoutMs?` and `onFailure?` (`fail-run`,
 
 | Kind | Fields |
 | --- | --- |
-| `agent` | execution, `outputs?`, `role`, `prompt` (`{builtIn}` or `{template}`), `capabilities` (`{profile, allow?, deny?}`), `workspaceAccess` (`none`, `read`, `write`), `isolation?` (`"worktree"`), `minEnforcement?`, `session?` (`{mode: "fresh"}` or `{mode: "continue", from}`), `replicate?`, `askHuman?` |
+| `agent` | execution, `outputs?`, `role`, `prompt` (`{builtIn}` or `{template, autoInputs?}`), `capabilities` (`{profile, allow?, deny?}`), `workspaceAccess` (`none`, `read`, `write`), `isolation?` (`"worktree"`), `minEnforcement?`, `session?` (`{mode: "fresh"}` or `{mode: "continue", from}`), `replicate?`, `askHuman?` |
 | `system` | execution, `outputs?`, `action` (one of `GRAPH_SYSTEM_ACTIONS`), `params?` |
 | `gate` | `branches: [{to, when, label?}]`, `otherwise?`; no outputs. Each outlet forwards every input |
 | `merge` | `outputs?`, `strategy`: `concat`, `dedupe {key}`, `vote {tie: fail \| first, path?}`, `best {score, prefer?}`, `collect`; `onFailure?` |
@@ -1495,8 +1496,10 @@ history. Every change is one store call, `edit(tabId, label, recipe,
 (`graph-designer-edits.ts`, `graph-designer-connect.ts`). The history keeps at
 most 100 steps; same-key edits within 1.5 s coalesce. Undo and redo are on the
 editing bar and Ctrl/Cmd+Z, Shift+Ctrl/Cmd+Z, Ctrl+Y (outside text fields);
-Ctrl/Cmd+S saves. Leaving unsaved edits asks first; a never-saved draft lives
-only in the store.
+Ctrl/Cmd+S saves. Leaving unsaved edits asks first (opening, importing or duplicating another template included); the editor backs up one draft per environment in the graph-editor store, under the stored id it saves to, and the backup goes with its environment when the environment is removed. A failed backup write keeps the newest draft and retries a few times; a backup another window wrote first is never overwritten. A save answered after the editor was replaced is ignored, and Save & Run saves again when the draft changed during the save, so the launched revision is the one on the canvas.
+`GraphRecovery` debounces and serializes bounded writes using an independent revision. Clearing keeps a tombstone to reject stale writers. The runnable template still requires an explicit save and its own compare-and-swap. Project and global library rows contain validated type definitions. Imports copy them into the template. No runtime reads that library.
+
+**Authoring.** Start and End edit the existing run inputs, parameters and outputs. `GraphQuickSteps` uses the same connection checks as dragging. `GraphEdgeTools` splits an ordinary connection into an incoming edge retaining its transforms, a gate and a forwarding edge. The matching outlet points to the original consumer. `GraphRulePreview` runs the predicate evaluator on sample data. For single roles, compilation applies the graph's `defaultModel` where no role override exists. A launch binding overrides the template. Capability enforcement and role validation still run.
 
 **Canvas editing** (`useGraphDesignerEditing`):
 
@@ -1536,7 +1539,7 @@ check, JSON fallback); merges, human forms, sub-graphs (`GraphSubgraphEditor`:
 the pin, parameter and role bindings, the plan nodes it became); edges and
 loops.
 
-**Prompt editor.** `{{` completes what the node can read
+**Prompt editor.** New agent prompts and connections opt into `autoInputs`. `graphPromptText` adds whole-input evidence partials before linting, estimating size and rendering. Legacy prompts without the flag retain manual insertion until a new connection is made. An explicit `autoInputs: false` keeps the prompt manual across subsequent connections. `{{` completes what the node can read
 (`graph-designer-prompt.ts`). The preview is `renderGraphNodePrompt` with
 `preview: true` over each input type's `example` or a pasted fixture: the user
 part and, below it, the locked system contract. Size is checked against the

@@ -41,6 +41,19 @@ mock.module("@/components/chat/AgentModelPicker", () => ({
       </button>
       <button
         type="button"
+        aria-label={`${props.id} choose Codex Nova`}
+        onClick={() =>
+          props.onModelSelect?.({ platform: "codex", id: "codex-nova", label: "Codex Nova" })
+        }
+      >
+        Choose Codex Nova
+      </button>
+      <span data-testid={`${props.id} reasoning-ids`}>
+        {props.reasoningOptions.map((option) => option.id).join(",")}
+      </span>
+      <span data-testid={`${props.id} reasoning-label`}>{props.selectedReasoningLabel}</span>
+      <button
+        type="button"
         aria-label={`${props.id} choose Claude Slow`}
         onClick={() =>
           props.onModelSelect?.({ platform: "claude", id: "claude-slow", label: "Claude Slow" })
@@ -637,5 +650,170 @@ describe("AgentDefaultsPane speed defaults", () => {
         }) as HTMLButtonElement
       ).disabled,
     ).toBe(false);
+  });
+});
+
+describe("AgentDefaultsPane pipeline fallback", () => {
+  function renderPane(tier: AgentSettingsTier, tiers: AgentSettingsTiers) {
+    renderInAppCommandScope(
+      <AgentDefaultsPane
+        tier={tier}
+        onChange={() => {}}
+        tiers={tiers}
+        canInherit={tiers.repository !== undefined}
+        enabledPlatforms={["claude", "antigravity"]}
+        catalog={catalog}
+        scopeLabel="by default"
+      />,
+    );
+  }
+
+  test("names the agent Build uses when the default cannot run pipeline steps", () => {
+    const global: AgentSettingsTier = { defaultAgent: "antigravity" };
+    renderPane(global, { global });
+
+    const note = screen.getByRole("note");
+    expect(note.textContent).toContain("New environments start on Antigravity");
+    expect(note.textContent).toContain("The Build step uses Claude");
+  });
+
+  test("says nothing extra when the default can run pipeline steps", () => {
+    const global: AgentSettingsTier = { defaultAgent: "claude" };
+    renderPane(global, { global });
+
+    expect(screen.queryByRole("note") === null).toBe(true);
+  });
+
+  test("leaves the environment tier alone, since it never drives a pipeline", () => {
+    const environment: AgentSettingsTier = { defaultAgent: "antigravity" };
+    renderPane(environment, { global: { defaultAgent: "claude" }, repository: {}, environment });
+
+    expect(screen.queryByRole("note") === null).toBe(true);
+  });
+});
+
+describe("AgentDefaultsPane Codex Persistent", () => {
+  const persistentCatalog = (astraEfforts: string[]): AgentModelCatalog => ({
+    ...catalog,
+    codex: [
+      ...catalog.codex,
+      { id: "codex-nova", name: "Codex Nova", reasoningEfforts: ["high", "persistent"] },
+      { id: "codex-astra", name: "Codex Astra", reasoningEfforts: astraEfforts },
+    ],
+  });
+
+  function PersistentHarness({
+    initial,
+    astraEfforts,
+    onChange,
+  }: {
+    initial: AgentSettingsTier;
+    astraEfforts: string[];
+    onChange: (tier: AgentSettingsTier) => void;
+  }) {
+    const [tier, setTier] = useState<AgentSettingsTier>(initial);
+    return (
+      <AgentDefaultsPane
+        tier={tier}
+        onChange={(next) => {
+          setTier(next);
+          onChange(next);
+        }}
+        tiers={{ global: tier }}
+        canInherit={false}
+        enabledPlatforms={["claude", "codex", "opencode"]}
+        catalog={persistentCatalog(astraEfforts)}
+        scopeLabel="by default"
+      />
+    );
+  }
+
+  const persistentPr: AgentSettingsTier = {
+    defaultAgent: "codex",
+    platforms: { codex: { reasoningEffort: "high" } },
+    actionDefaults: {
+      pr: { platform: "codex", model: "codex-astra", reasoningEffort: "persistent" },
+    },
+  };
+
+  test("an action keeps Persistent on a supporting switch and drops it otherwise", () => {
+    const onChange = mock((_tier: AgentSettingsTier) => undefined);
+    renderInAppCommandScope(
+      <PersistentHarness
+        initial={persistentPr}
+        astraEfforts={["high", "persistent"]}
+        onChange={onChange}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "action-default-pr choose Codex Nova" }));
+    expect(onChange.mock.calls.at(-1)?.[0].actionDefaults?.pr).toEqual({
+      platform: "codex",
+      model: "codex-nova",
+      reasoningEffort: "persistent",
+    });
+
+    // Codex A does not advertise Persistent.
+    fireEvent.click(screen.getByRole("button", { name: "action-default-pr choose Codex A" }));
+    expect(onChange.mock.calls.at(-1)?.[0].actionDefaults?.pr).toEqual({
+      platform: "codex",
+      model: "codex-a",
+    });
+  });
+
+  test("an action drops Persistent when it moves to another provider", () => {
+    const onChange = mock((_tier: AgentSettingsTier) => undefined);
+    renderInAppCommandScope(
+      <PersistentHarness
+        initial={persistentPr}
+        astraEfforts={["high", "persistent"]}
+        onChange={onChange}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "action-default-pr choose Claude Slow" }));
+    expect(onChange.mock.calls.at(-1)?.[0].actionDefaults?.pr).toEqual({
+      platform: "claude",
+      model: "claude-slow",
+    });
+  });
+
+  test("an action whose model stopped advertising Persistent reports it instead of offering it", () => {
+    const onChange = mock((_tier: AgentSettingsTier) => undefined);
+    renderInAppCommandScope(
+      <PersistentHarness initial={persistentPr} astraEfforts={["high"]} onChange={onChange} />,
+    );
+    expect(screen.getByTestId("action-default-pr reasoning-ids").textContent).toBe(
+      "__inherit__,high",
+    );
+    expect(screen.getByTestId("action-default-pr reasoning-label").textContent).toBe(
+      "Persistent (not offered)",
+    );
+    expect(
+      screen
+        .getByTestId("picker-action-default-pr")
+        .parentElement?.querySelector('[data-reasoning-unavailable="persistent"]'),
+    ).toBeTruthy();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  test("the platform default reports a Persistent its model stopped advertising", () => {
+    const onChange = mock((_tier: AgentSettingsTier) => undefined);
+    renderInAppCommandScope(
+      <PersistentHarness
+        initial={{
+          defaultAgent: "codex",
+          platforms: { codex: { model: "codex-astra", reasoningEffort: "persistent" } },
+        }}
+        astraEfforts={["high"]}
+        onChange={onChange}
+      />,
+    );
+    expect(screen.getByTestId("agent-default-model reasoning-ids").textContent).toBe(
+      "__inherit__,high",
+    );
+    expect(screen.getByTestId("agent-default-model reasoning-label").textContent).toBe(
+      "Persistent (not offered)",
+    );
+    expect(onChange).not.toHaveBeenCalled();
   });
 });

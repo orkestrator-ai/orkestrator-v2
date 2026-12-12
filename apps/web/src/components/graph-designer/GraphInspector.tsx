@@ -54,14 +54,15 @@ interface GraphInspectorProps {
    * The editable inspector (item 212): forms instead of facts. The caller
    * provides `GraphEditorContext`.
    */
-  editing?: { idEditable: boolean };
+  editing?: { idEditable: boolean; boundary?: "inputs" | "outputs" | null };
 }
 
 export function GraphInspector(props: GraphInspectorProps) {
   const { selection, template, editing } = props;
   let body: ReactNode;
   if (editing) {
-    if (!selection) body = <GraphTemplateEditor idEditable={editing.idEditable} />;
+    if (!selection)
+      body = <GraphTemplateEditor key={editing.boundary ?? "template"} {...editing} />;
     else if (selection.kind === "node") {
       const node = template.nodes.find((candidate) => candidate.id === selection.id);
       body = node ? (
@@ -100,6 +101,7 @@ export function GraphInspector(props: GraphInspectorProps) {
   }
   return (
     <section
+      key={selection ? selection.kind + selection.id : (editing?.boundary ?? "template")}
       aria-label="Inspector"
       data-graph-inspector=""
       className="flex min-h-0 flex-col gap-3 overflow-y-auto p-3 text-xs"

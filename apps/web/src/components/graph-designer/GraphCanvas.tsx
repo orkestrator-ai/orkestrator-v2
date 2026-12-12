@@ -30,7 +30,7 @@ import { GraphPalette } from "./GraphPalette";
 import type { GraphConnectEnd, GraphConnectionVerdict } from "./graph-designer-connect";
 import type { GraphPaletteItem } from "./graph-designer-edits";
 import type { GraphSubgraphChoice } from "./graph-designer-subgraphs";
-import { GRAPH_NODE_WIDTH } from "./graph-designer-layout";
+import { GRAPH_NODE_WIDTH, graphPalettePosition } from "./graph-designer-layout";
 import type { GraphEditorCommand } from "./graph-editor-context";
 import {
   GRAPH_TYPE_FAMILY_COLORS,
@@ -93,6 +93,7 @@ interface GraphCanvasProps {
   focusRequest: number;
   /** Whether the tab is visible; the first fit waits for it. */
   isActive: boolean;
+  onBoundary?: (side: "inputs" | "outputs") => void;
   onSelect: (selection: GraphDesignerSelection) => void;
   className?: string;
 }
@@ -128,6 +129,7 @@ function GraphCanvasInner({
   focusRequest,
   isActive,
   onSelect,
+  onBoundary,
   className,
 }: GraphCanvasProps) {
   const flow = useReactFlow<GraphCanvasNode, GraphCanvasEdge>();
@@ -325,16 +327,8 @@ function GraphCanvasInner({
     const center = rect
       ? flow.screenToFlowPosition({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 })
       : { x: 0, y: 0 };
-    // Cascade, so repeated adds do not stack exactly.
-    const taken = model.nodes.filter(
-      (node) =>
-        Math.abs(node.position.x - center.x) < 30 && Math.abs(node.position.y - center.y) < 30,
-    ).length;
-    return {
-      x: center.x - GRAPH_NODE_WIDTH / 2 + taken * 30,
-      y: center.y - 60 + taken * 30,
-    };
-  }, [flow, model.nodes]);
+    return graphPalettePosition(model.layout, center);
+  }, [flow, model.layout]);
 
   // Ports may move inside a face without changing its size.
   useEffect(() => {
@@ -364,6 +358,33 @@ function GraphCanvasInner({
     });
   }, [flow, isActive, nodesInitialized]);
 
+  // A compact draft grows in both directions as steps are connected.
+  // Refit on changes to node count or available width, never on typing or dragging.
+  const editing = !!editor;
+  useEffect(() => {
+    const root = wrapperRef.current;
+    if (!editing || !root || !nodesInitialized || !isActive || model.order.length > 6) return;
+    let frame = 0;
+    const fit = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        void flow.fitView({ padding: "5.4%", maxZoom: 1 });
+      });
+    };
+    let width = root.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (root.clientWidth !== width) {
+        width = root.clientWidth;
+        fit();
+      }
+    });
+    observer.observe(root);
+    fit();
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [editing, flow, nodesInitialized, isActive, model.order.length]);
   const focusNode = useCallback((id: string) => {
     const element = wrapperRef.current?.querySelector<HTMLElement>(
       `.react-flow__node[data-id="${id}"]`,
@@ -415,9 +436,10 @@ function GraphCanvasInner({
   const onNodeClick: NodeMouseHandler<GraphCanvasNode> = useCallback(
     (_event, node) => {
       if (node.type === "graph-node") onSelect({ kind: "node", id: node.id });
+      else if (node.type === "graph-io") onBoundary?.(node.data.direction);
       else if (node.type === "graph-loop") onSelect({ kind: "loop", id: node.data.loopId });
     },
-    [onSelect],
+    [onSelect, onBoundary],
   );
 
   const onEdgeClick: EdgeMouseHandler<GraphCanvasEdge> = useCallback(
@@ -440,6 +462,11 @@ function GraphCanvasInner({
         event.preventDefault();
         editor.remove(selection);
       }
+      return;
+    }
+    if ((id === "$inputs" || id === "$outputs") && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      onBoundary?.(id === "$inputs" ? "inputs" : "outputs");
       return;
     }
     const index = model.order.indexOf(id);
@@ -524,10 +551,12 @@ function GraphCanvasInner({
         >
           <Background variant={BackgroundVariant.Dots} gap={20} size={1} />
           <Controls showInteractive={false} position="bottom-left" />
-          <MiniMap pannable zoomable position="bottom-right" className="@max-4xl:hidden" />
+          {!editor || model.order.length > 5 ? (
+            <MiniMap pannable zoomable position="bottom-right" className="@max-4xl:hidden" />
+          ) : null}
           {editor ? (
             <>
-              <Panel position="top-left">
+              <Panel position="top-left" className="max-w-[calc(100%-2rem)]">
                 <GraphPalette
                   onAdd={(item) => editor.add(item, viewportCenter())}
                   wrapTarget={selectedNode}

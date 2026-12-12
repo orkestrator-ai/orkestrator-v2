@@ -9,7 +9,7 @@ import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import type { StorageService } from "../storage/index.js";
 
 /**
- * What closed coordinator conversations leave behind, and how it reaches the
+ * What closed or converted coordinator conversations leave behind, and how it reaches the
  * main: the work they still owe (delegations not yet woken, workflows not yet
  * reported) and the mail waiting in a closed main's inbox.
  *
@@ -44,7 +44,8 @@ function liveWork(association: CoordinatorWorkflowAssociation): boolean {
 
 /**
  * One coordinator's half of the sweep's repair, for a write that needs it
- * now. `closedOnly` false also takes over open side conversations' work, as
+ * now. Converted mains count as closed for handover even though their tabs
+ * stay open. `closedOnly` false also takes over other open side agents’ work, as
  * opening or using a main does (`ensureMainConversation`).
  */
 export async function reconcileMainMail(
@@ -150,7 +151,8 @@ async function adoptLiveWork(
       !liveWork(association) ||
       (closedOnly &&
         workspace.conversations.some(
-          (item) => item.id === association.conversationId && !item.closedAt,
+          (item) =>
+            item.id === association.conversationId && !item.closedAt && !item.convertedToSideAt,
         ))
     ) {
       continue;
@@ -194,7 +196,10 @@ export async function closingDelegationWakeKind(
     );
   if (await hasReport(main)) return "report";
   for (const conversation of owner.conversations) {
-    if (conversation.role === "main" && conversation.closedAt && (await hasReport(conversation))) {
+    if (
+      ((conversation.role === "main" && conversation.closedAt) || conversation.convertedToSideAt) &&
+      (await hasReport(conversation))
+    ) {
       return undefined;
     }
   }

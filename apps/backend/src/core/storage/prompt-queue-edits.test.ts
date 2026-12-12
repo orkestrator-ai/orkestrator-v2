@@ -101,6 +101,28 @@ describe("editing a queued prompt in place", () => {
     expect(queue?.editLeases).toBeUndefined();
   });
 
+  test("replacing the text of a queued question answer drops its positions and owner", async () => {
+    const storage = await createStorage();
+    const id = "async-question:question-1";
+    await storage.savePromptQueue(QUEUE, ENVIRONMENT, [
+      {
+        id,
+        text: "Answers to your questions:\n\n- Target: Production",
+        asyncQuestionSelections: [1],
+        asyncQuestionAttempt: "attempt-1",
+      },
+    ]);
+    const begun = await storage.promptQueueEdits.beginPromptQueueMessageEdit(target(id));
+    if (begun.status !== "editing") throw new Error("expected a lease");
+    const result = await storage.promptQueueEdits.finishPromptQueueMessageEdit(
+      { ...target(id), leaseId: begun.lease.leaseId },
+      { outcome: "commit", text: "Use staging instead" },
+    );
+    expect(result.queue?.messages).toEqual([
+      { id, text: "Use staging instead", asyncQuestionSelections: [] },
+    ]);
+  });
+
   test("removing every attachment drops the field", async () => {
     const storage = await createStorage();
     await seedThree(storage);

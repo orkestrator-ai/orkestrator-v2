@@ -422,6 +422,18 @@ which runs with the command node's authority.
   node that predates `projectIds` answers whole nodes, which replace the held
   ones. The reconnect read (`native-event-stream-connected`) is always whole,
   which is what finds a missed announcement.
+- **Coordinator activity.** Project summaries include working or waiting
+  alongside the last prompt time. Idle is absent. A coordinator transition
+  or workspace change refreshes the leaf's `list_coordinator_activity`
+  snapshot without fetching environments. Full reads reconcile missed changes.
+  A leaf that predates the summary field sends rows without it, which reads
+  as idle, so a full read whose rows carry no activity also asks for the
+  snapshot and takes it as authoritative; a leaf that answers neither stays
+  idle. The activity read runs in the same slot as full reads, after any
+  one in flight, and an answer from a dropped or replaced connection is
+  ignored. Warm scopes take this field from the summary only, never from
+  their own project records. Stale or disconnected machines do not animate
+  a last-known coordinator state.
 - **Icons by hash.** Each summary project carries its icon's name
   (`iconHash`, 32 hex digits of its SHA-256). A reader lists the names it
   holds (`knownIconHashes`) and is sent the name alone for those, then fills
@@ -1037,14 +1049,21 @@ button):
   the dragged order above. **Most recent** puts the project or repository
   interacted with most recently first (`apps/web/src/lib/project-recency.ts`):
   the newest user interaction in its environments, project homes included,
-  or user prompt to its coordinators, across every machine it is shown on.
+  the newest creation of one of its environments, or user prompt to its
+  coordinators, across every machine it is shown on.
   Accepted composer prompts, newly queued prompts, submissions in tracked
   agent terminals and successful editor saves record an environment's
-  `lastUserInteractionAt`.
-  Node summaries relay that timestamp and each project's last coordinator
-  prompt. Older nodes and records can omit these fields. Folders stay together
-  and sort by their newest member.
-  Undated projects come last, and ties keep the manual order. Headings and
+  `lastUserInteractionAt`. Creation counts too because an environment created
+  with an opening prompt has it sent by the backend's launch, which records no
+  interaction; without it a new environment, on any machine, left its project
+  at the bottom until the first follow-up.
+  Node summaries relay those timestamps and each project's last coordinator
+  prompt. Older nodes and records can omit `lastUserInteractionAt`; their
+  environments are dated by creation. Folders stay together and sort by their
+  newest member.
+  Undated projects come last, and ties keep the manual order. A project or
+  heading that changes place slides there (`ReorderAnimatedItem`, the same
+  movement as the activity list's rows; none under reduced motion). Headings and
   projects cannot be dragged while it is chosen, and the manual order is kept
   for when Manual is chosen again. A single-machine window offers the same
   choice; compact keeps the manual order.
@@ -1062,10 +1081,10 @@ button):
   for its copy of the repository (none means the house, even when another
   machine has one), else, when the command node has no copy, the first icon in
   machine order. The tile sits in `CoordinatorActivityIcon`, as a project
-  header's icon does: it spins while a coordinator of one of the repository's
-  projects on this window's own machine works and halos while one waits
-  (`repositoryCoordinatorActivity`; another machine's summary carries no
-  coordinator activity), and the heading's name and title add "Coordinator
+  header's icon does. It spins while the coordinator the heading opens works
+  and shows a halo while it waits. `repositoryCoordinatorActivity` reads the
+  bound machine's store or the target machine's project summary. The
+  heading's name and title add "Coordinator
   working" or "Coordinator waiting for you". Its members' project-home
   activity buttons follow the name.
   A **+** button labelled "New environment in <repository>" follows them,
@@ -1265,8 +1284,8 @@ sidebar one large icon wide (56px), listing only top-level repositories.
   the same way.
 - **Status** is `compactRepositoryStatus` over each member's facts, read from what
   its project row reads: this window's stores for its own, the node summary for
-  another machine's, which has no coordinator activity. The ring spins while a
-  coordinator, project home, or ordinary repository environment (including an active
+  another machine's. The ring spins while the coordinator the icon opens,
+  any project home, or any ordinary repository environment (including an active
   build) works and halos while one waits. The spinner wins,
   as on a row, and the badge then carries the wait. The badge is a dot, never a
   count: amber for unread work, a failed agent message or that hidden wait, cyan

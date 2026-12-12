@@ -40,6 +40,32 @@ const repositories = {
   p2: { defaultBranch: "" },
 } as never;
 
+test("project summaries share the local coordinator observation even before a user prompt", async () => {
+  const registry = createCommandRegistry();
+  const context = {
+    storage: {
+      loadProjects: async () => projects,
+      coordinators: {
+        listCoordinatorWorkspaces: async () => [
+          {
+            id: "coord",
+            projectId: "p2",
+            lifecycleState: "ready",
+            conversations: [{ id: "chat", agent: "codex", logicalSessionKey: "session" }],
+          },
+        ],
+      },
+    },
+    nativeAgents: { sessionActivitySnapshot: () => "working" },
+  } as unknown as CommandContext;
+  expect(await registry.get("list_coordinator_activity")!({}, context)).toMatchObject({
+    projects: { p2: "working" },
+  });
+  expect(
+    await registry.get("get_projects")!({ includeCoordinatorPromptTime: true }, context),
+  ).toEqual([projects[0], { ...projects[1], coordinatorActivity: "working" }]);
+});
+
 describe("get_projects includeDefaultBranch", () => {
   const registry = createCommandRegistry();
   const context = {

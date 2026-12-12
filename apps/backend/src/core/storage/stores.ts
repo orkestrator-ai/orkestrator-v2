@@ -152,6 +152,7 @@ const STORE_LAYOUTS: Record<string, StoreLayout> = {
   "graph-runs": { kind: "record", owner: ownerField("environmentId") },
   "graph-artifacts": { kind: "record", owner: ownerField("runId") },
   // "Describe a graph" (item 215): one row per environment, its latest job.
+  "graph-editor": { kind: "record", owner: ownerField("environmentId") },
   "graph-describe": { kind: "record", owner: ownerField("environmentId") },
   // One row per `ask_agents` call (`docs/architecture/suborks.md`).
   "native-agent-suborks": { kind: "record", owner: ownerField("environmentId") },

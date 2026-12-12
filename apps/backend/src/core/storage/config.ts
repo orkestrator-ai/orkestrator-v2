@@ -9,7 +9,7 @@ import {
   INHERITED_GLOBAL_SETTING_KEYS,
   type InheritedGlobalSettings,
 } from "@orkestrator/protocol/controller-settings";
-import { normalizeAgentSettings } from "@orkestrator/protocol/agent-settings";
+import { migrateBuildDefault, normalizeAgentSettings } from "@orkestrator/protocol/agent-settings";
 import { withCoordinatorAccountSwitchGrant } from "@orkestrator/protocol/coordinator-account-switch-grant";
 import { normalizeDebugLogRetentionDays } from "@orkestrator/protocol/debug-logging";
 import {
@@ -340,9 +340,15 @@ export class ConfigRepository {
     if (typeof global.addressFindingsRepairsPreExisting !== "boolean") {
       delete global.addressFindingsRepairsPreExisting;
     }
-    // The command node's default agent may not be enabled on this node.
-    const agentSettings = normalizeAgentSettings(global.agentSettings);
+    // The command node's default agent may not be enabled on this node. An
+    // older command node can also still send the former New environments
+    // entry, which has to become the build default here exactly as it does
+    // in the renderer, or the two would launch different agents.
     const enabled = normalizeAgentPlatforms(global.enabledAgentPlatforms, []);
+    const agentSettings = migrateBuildDefault(
+      normalizeAgentSettings(global.agentSettings),
+      enabled.length > 0 ? enabled : undefined,
+    );
     global.agentSettings =
       enabled.length > 0
         ? {

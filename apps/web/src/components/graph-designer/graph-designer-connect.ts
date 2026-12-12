@@ -525,6 +525,11 @@ function addEdge(
     edges: [...template.edges, { id, from, to, ...(extra.zip ? { zip: true } : {}) }],
   };
   next = withLoopEntry(next, to);
+  next = updateGraphNode(next, to.node, (node) =>
+    node.kind === "agent" && "template" in node.prompt && node.prompt.autoInputs === undefined
+      ? { ...node, prompt: { ...node.prompt, autoInputs: true } }
+      : node,
+  );
   return next;
 }
 

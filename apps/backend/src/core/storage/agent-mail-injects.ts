@@ -430,19 +430,20 @@ export class AgentMailInjects {
     return this.store.enqueue(async () => {
       const store = await this.store.load();
       const target = store.mailboxes[agentMailboxId(to.environmentId, to.tabId)];
-      if (!target || target.tombstonedAt) return 0;
+      if (!target || target.tombstonedAt || target.coordinatorRole === "side") return 0;
       const cutoff = Date.now() - settings.retentionDays * 86_400_000;
       let moved = 0;
       for (const mailbox of Object.values(store.mailboxes)) {
         if (
           mailbox === target ||
-          !mailbox.tombstonedAt ||
           mailbox.ownerKind !== "coordinator" ||
           mailbox.coordinatorId !== coordinatorId ||
-          mailbox.coordinatorRole === "side"
+          (!mailbox.formerMainMessageIds?.length &&
+            (!mailbox.tombstonedAt || mailbox.coordinatorRole === "side"))
         ) {
           continue;
         }
+        const inherited = mailbox.formerMainMessageIds && new Set(mailbox.formerMainMessageIds);
         const keep: AgentMailMessage[] = [];
         for (const message of mailbox.messages) {
           const waiting =
@@ -452,6 +453,8 @@ export class AgentMailInjects {
             (message.placement === "undeliverable" && message.placementReason === "tab-closed");
           if (
             !waiting ||
+            // Keep later mail addressed to the side agent in its own inbox.
+            (inherited && !inherited.has(message.id)) ||
             message.ackedAt ||
             message.discardedAt ||
             Date.parse(message.createdAt) < cutoff ||
@@ -498,6 +501,10 @@ export class AgentMailInjects {
               keep.some((message) => message.id === entry.messageId),
           );
           mailbox.messages = keep;
+          if (inherited)
+            mailbox.formerMainMessageIds = keep
+              .filter((message) => inherited.has(message.id))
+              .map((message) => message.id);
           mailbox.revision += 1;
         }
       }

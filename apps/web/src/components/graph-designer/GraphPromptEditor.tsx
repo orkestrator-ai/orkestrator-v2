@@ -13,6 +13,9 @@ import {
 } from "@orkestrator/protocol/graphs/prompts";
 import { GRAPH_TEMPLATE_BOUNDS } from "@orkestrator/protocol/graphs/grammar";
 import type { GraphAgentNode } from "@orkestrator/protocol/graphs/template";
+import { GraphDataPicker } from "./GraphDataPicker";
+import { applyGraphConnection } from "./graph-designer-connect";
+import { updateGraphNode } from "./graph-designer-edits";
 import { cn } from "@/lib/utils";
 import { useGraphNodeCapabilities } from "./GraphEnforcementMatrix";
 import {
@@ -92,7 +95,7 @@ function parseFixture(
 }
 
 export function GraphPromptEditor({ node }: { node: GraphAgentNode }) {
-  const { template, library, plan, ceiling } = useGraphEditor();
+  const { template, library, plan, ceiling, edit } = useGraphEditor();
   const editNode = useGraphNodeEdit(node.id);
   const planNode = plan?.nodes.find((candidate) => candidate.id === node.id);
   const compiled = useGraphNodeCapabilities(node, planNode, ceiling);
@@ -146,7 +149,13 @@ export function GraphPromptEditor({ node }: { node: GraphAgentNode }) {
   const setTemplate = (next: string) =>
     editNode<GraphAgentNode>(
       "Edit prompt",
-      (current) => ({ ...current, prompt: { template: next } }),
+      (current) => ({
+        ...current,
+        prompt: {
+          ...("template" in current.prompt ? current.prompt : { autoInputs: true }),
+          template: next,
+        },
+      }),
       "prompt",
     );
 
@@ -199,33 +208,55 @@ export function GraphPromptEditor({ node }: { node: GraphAgentNode }) {
   return (
     <div className="flex flex-col gap-3" data-graph-prompt-editor="">
       <FormSection title="Prompt">
-        <SelectField
-          label="Prompt source"
-          value={isBuiltIn ? `builtin:${(node.prompt as { builtIn: string }).builtIn}` : "template"}
-          hint={
-            isBuiltIn
-              ? graphBuiltInPrompt((node.prompt as { builtIn: string }).builtIn)?.description
-              : "Your template: logic-less, {{variables}}, {{#list}}…{{/list}} and {{> input.<port>}}."
-          }
-          options={[
-            { value: "template", label: "Your template" },
-            ...GRAPH_BUILT_IN_PROMPT_IDS.map((id) => ({
-              value: `builtin:${id}`,
-              label: `Built-in: ${graphBuiltInPrompt(id)?.label ?? id}`,
-            })),
-          ]}
-          onChange={(value) =>
-            editNode<GraphAgentNode>("Change prompt", (current) => ({
-              ...current,
-              prompt: value.startsWith("builtin:")
-                ? { builtIn: value.slice("builtin:".length) }
-                : { template: "template" in current.prompt ? current.prompt.template : "" },
-            }))
-          }
-        />
+        <details open={isBuiltIn}>
+          <summary className="text-xs cursor-pointer text-muted-foreground">
+            {isBuiltIn ? "Built-in prompt" : "Change prompt source"}
+          </summary>
+          <SelectField
+            label="Prompt source"
+            value={
+              isBuiltIn ? `builtin:${(node.prompt as { builtIn: string }).builtIn}` : "template"
+            }
+            hint={
+              isBuiltIn
+                ? graphBuiltInPrompt((node.prompt as { builtIn: string }).builtIn)?.description
+                : "Your template: logic-less, {{variables}}, {{#list}}…{{/list}} and {{> input.<port>}}."
+            }
+            options={[
+              { value: "template", label: "Your template" },
+              ...GRAPH_BUILT_IN_PROMPT_IDS.map((id) => ({
+                value: `builtin:${id}`,
+                label: `Built-in: ${graphBuiltInPrompt(id)?.label ?? id}`,
+              })),
+            ]}
+            onChange={(value) =>
+              editNode<GraphAgentNode>("Change prompt", (current) => ({
+                ...current,
+                prompt: value.startsWith("builtin:")
+                  ? { builtIn: value.slice("builtin:".length) }
+                  : {
+                      autoInputs: true,
+                      template: "template" in current.prompt ? current.prompt.template : "",
+                    },
+              }))
+            }
+          />
+        </details>
+        {!isBuiltIn && (node.inputs?.length ?? 0) > 0 ? (
+          <CheckboxField
+            label="Include all inputs automatically"
+            checked={"template" in node.prompt && !!node.prompt.autoInputs}
+            onChange={(autoInputs) =>
+              editNode<GraphAgentNode>("Include connected data", (current) => ({
+                ...current,
+                prompt: { template: text, autoInputs },
+              }))
+            }
+          />
+        ) : null}
         {!isBuiltIn ? (
           <div className="relative flex flex-col gap-1">
-            <label htmlFor={`${listId}-text`} className="text-[11px] text-muted-foreground">
+            <label htmlFor={`${listId}-text`} className="sr-only">
               Template ({formatBytes(new TextEncoder().encode(text).length)} of{" "}
               {formatBytes(GRAPH_TEMPLATE_BOUNDS.maxPromptTemplateBytes)})
             </label>
@@ -233,7 +264,7 @@ export function GraphPromptEditor({ node }: { node: GraphAgentNode }) {
               id={`${listId}-text`}
               ref={textareaRef}
               value={text}
-              rows={8}
+              rows={4}
               spellCheck={false}
               role="combobox"
               aria-autocomplete="list"
@@ -254,7 +285,7 @@ export function GraphPromptEditor({ node }: { node: GraphAgentNode }) {
                 refreshCompletion(event.currentTarget.value, event.currentTarget.selectionStart)
               }
               onBlur={() => setTimeout(() => setCompletion(null), 150)}
-              className={cn(FIELD_CLASS, "h-auto resize-y py-1 font-mono text-[11px] leading-4")}
+              className={cn(FIELD_CLASS, "h-auto resize-y py-2 text-[13px] leading-5")}
             />
             {matches.length > 0 ? (
               <ul
@@ -285,117 +316,150 @@ export function GraphPromptEditor({ node }: { node: GraphAgentNode }) {
                 ))}
               </ul>
             ) : null}
-            <p className="text-[11px] text-muted-foreground">
+            <p className="sr-only">
               Type <span className="font-mono">{"{{"}</span> for the variables this node can read.
             </p>
           </div>
         ) : null}
       </FormSection>
 
-      <FormSection title="Lints">
-        {render && render.diagnostics.length > 0 ? (
-          <ul className="flex flex-col gap-1" data-graph-prompt-lints="">
-            {render.diagnostics.map((diagnostic, index) => {
-              const Icon = SEVERITY_ICON[diagnostic.severity];
-              return (
-                <li
-                  key={`${diagnostic.code}:${index}`}
-                  data-graph-prompt-lint={diagnostic.code}
-                  className="flex items-start gap-1.5 text-[11px]"
-                >
-                  <Icon
-                    aria-hidden
-                    className={cn("mt-0.5 size-3 shrink-0", SEVERITY_TONE[diagnostic.severity])}
-                  />
-                  <span className="min-w-0 flex-1">
-                    {diagnostic.message}
-                    {diagnostic.offset !== undefined && !isBuiltIn ? (
-                      <button
-                        type="button"
-                        className="ml-1 font-mono text-primary hover:underline"
-                        onClick={() => showDiagnostic(diagnostic)}
-                      >
-                        {position(text, diagnostic.offset)}
-                      </button>
-                    ) : null}
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
-        ) : (
-          <p className="text-[11px] text-muted-foreground">No lints.</p>
-        )}
-      </FormSection>
-
-      <FormSection title="Size">
-        {size ? (
-          <div className="flex flex-col gap-1" data-graph-prompt-size={over ? "over" : "ok"}>
-            <div className="h-1.5 w-full overflow-hidden rounded bg-border/60" aria-hidden>
-              <div
-                className={cn("h-full", over ? "bg-failure" : "bg-success/80")}
-                style={{ width: `${Math.min(100, (inputBytes / ceilingBytes) * 100)}%` }}
-              />
-            </div>
-            <p className={cn("text-[11px]", over ? "text-failure" : "text-muted-foreground")}>
-              Rendered inputs up to {formatBytes(inputBytes)} of the {formatBytes(ceilingBytes)}{" "}
-              ceiling
-              {over ? ": render large inputs as file, summary or on demand." : "."} Whole prompt up
-              to {formatBytes(size.nominalBytes)}
-              {size.bounded ? "" : " (an input has no size bound)"}; the system contract is{" "}
-              {formatBytes(size.systemBytes)}.
-            </p>
-          </div>
-        ) : null}
-      </FormSection>
-
-      <FormSection title="Preview">
-        <CheckboxField
-          label="Use a pasted fixture instead of the types' examples"
-          checked={useFixture}
-          onChange={setUseFixture}
+      {!isBuiltIn ? (
+        <GraphDataPicker
+          node={node}
+          suggestions={suggestions}
+          insert={(field, source) => {
+            const area = textareaRef.current;
+            if (!area) return;
+            const start = area.selectionStart;
+            const tag = "{{" + field + "}}";
+            const next = text.slice(0, start) + tag + text.slice(area.selectionEnd);
+            if (source) {
+              edit("Connect and insert data", (t) => {
+                const linked = applyGraphConnection(t, library, source.verdict).template;
+                return updateGraphNode(linked, node.id, (n) =>
+                  n.kind === "agent" && "template" in n.prompt
+                    ? { ...n, prompt: { ...n.prompt, template: next } }
+                    : n,
+                );
+              });
+            } else setTemplate(next);
+            setCompletion(null);
+            requestAnimationFrame(() => {
+              area.focus();
+              area.setSelectionRange(start + tag.length, start + tag.length);
+            });
+          }}
         />
-        {useFixture ? (
-          <div className="flex flex-col gap-1">
-            <label htmlFor={`${listId}-fixture`} className="text-[11px] text-muted-foreground">
-              Fixture (JSON keyed by input port; optional params and ticket)
-            </label>
-            <textarea
-              id={`${listId}-fixture`}
-              value={fixtureText}
-              rows={4}
-              spellCheck={false}
-              onChange={(event) => setFixtureText(event.target.value)}
-              aria-invalid={fixture.error ? true : undefined}
-              className={cn(FIELD_CLASS, "h-auto resize-y py-1 font-mono text-[11px] leading-4")}
-            />
-            {fixture.error ? <p className="text-[11px] text-failure">{fixture.error}</p> : null}
-          </div>
-        ) : null}
-        {render ? (
-          <div className="flex flex-col gap-1" data-graph-prompt-preview="">
-            <p className="text-[11px] text-muted-foreground">
-              {formatBytes(render.bytes)} as rendered with these values.
+      ) : null}
+      <details>
+        <summary className="text-xs cursor-pointer font-medium">
+          Preview prompt &amp; check size
+        </summary>
+        <FormSection title="Lints">
+          {render && render.diagnostics.length > 0 ? (
+            <ul className="flex flex-col gap-1" data-graph-prompt-lints="">
+              {render.diagnostics.map((diagnostic, index) => {
+                const Icon = SEVERITY_ICON[diagnostic.severity];
+                return (
+                  <li
+                    key={`${diagnostic.code}:${index}`}
+                    data-graph-prompt-lint={diagnostic.code}
+                    className="flex items-start gap-1.5 text-[11px]"
+                  >
+                    <Icon
+                      aria-hidden
+                      className={cn("mt-0.5 size-3 shrink-0", SEVERITY_TONE[diagnostic.severity])}
+                    />
+                    <span className="min-w-0 flex-1">
+                      {diagnostic.message}
+                      {diagnostic.offset !== undefined && !isBuiltIn ? (
+                        <button
+                          type="button"
+                          className="ml-1 font-mono text-primary hover:underline"
+                          onClick={() => showDiagnostic(diagnostic)}
+                        >
+                          {position(text, diagnostic.offset)}
+                        </button>
+                      ) : null}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <p className="text-[11px] text-muted-foreground">No lints.</p>
+          )}
+        </FormSection>
+
+        <FormSection title="Size">
+          {size ? (
+            <div className="flex flex-col gap-1" data-graph-prompt-size={over ? "over" : "ok"}>
+              <div className="h-1.5 w-full overflow-hidden rounded bg-border/60" aria-hidden>
+                <div
+                  className={cn("h-full", over ? "bg-failure" : "bg-success/80")}
+                  style={{ width: `${Math.min(100, (inputBytes / ceilingBytes) * 100)}%` }}
+                />
+              </div>
+              <p className={cn("text-[11px]", over ? "text-failure" : "text-muted-foreground")}>
+                Rendered inputs up to {formatBytes(inputBytes)} of the {formatBytes(ceilingBytes)}{" "}
+                ceiling
+                {over ? ": render large inputs as file, summary or on demand." : "."} Whole prompt
+                up to {formatBytes(size.nominalBytes)}
+                {size.bounded ? "" : " (an input has no size bound)"}; the system contract is{" "}
+                {formatBytes(size.systemBytes)}.
+              </p>
+            </div>
+          ) : null}
+        </FormSection>
+
+        <FormSection title="Preview">
+          <CheckboxField
+            label="Use a pasted fixture instead of the types' examples"
+            checked={useFixture}
+            onChange={setUseFixture}
+          />
+          {useFixture ? (
+            <div className="flex flex-col gap-1">
+              <label htmlFor={`${listId}-fixture`} className="text-[11px] text-muted-foreground">
+                Fixture (JSON keyed by input port; optional params and ticket)
+              </label>
+              <textarea
+                id={`${listId}-fixture`}
+                value={fixtureText}
+                rows={4}
+                spellCheck={false}
+                onChange={(event) => setFixtureText(event.target.value)}
+                aria-invalid={fixture.error ? true : undefined}
+                className={cn(FIELD_CLASS, "h-auto resize-y py-1 font-mono text-[11px] leading-4")}
+              />
+              {fixture.error ? <p className="text-[11px] text-failure">{fixture.error}</p> : null}
+            </div>
+          ) : null}
+          {render ? (
+            <div className="flex flex-col gap-1" data-graph-prompt-preview="">
+              <p className="text-[11px] text-muted-foreground">
+                {formatBytes(render.bytes)} as rendered with these values.
+              </p>
+              <pre className="max-h-72 overflow-auto rounded-md bg-flow-canvas p-2 font-mono text-[11px] whitespace-pre-wrap text-foreground/90">
+                {render.user.slice(0, PREVIEW_DISPLAY_CHARS)}
+              </pre>
+              <p className="text-[11px] font-medium text-muted-foreground">
+                Locked system contract (added by Orkestrator)
+              </p>
+              <pre
+                data-graph-prompt-contract=""
+                className="max-h-56 overflow-auto rounded-md border border-dashed border-border bg-flow-canvas/60 p-2 font-mono text-[11px] whitespace-pre-wrap text-muted-foreground"
+              >
+                {render.system.slice(0, PREVIEW_DISPLAY_CHARS)}
+              </pre>
+            </div>
+          ) : (
+            <p className="text-[11px] text-failure">
+              The capability spec is not valid, so the system contract cannot be shown.
             </p>
-            <pre className="max-h-72 overflow-auto rounded-md bg-flow-canvas p-2 font-mono text-[11px] whitespace-pre-wrap text-foreground/90">
-              {render.user.slice(0, PREVIEW_DISPLAY_CHARS)}
-            </pre>
-            <p className="text-[11px] font-medium text-muted-foreground">
-              Locked system contract (added by Orkestrator)
-            </p>
-            <pre
-              data-graph-prompt-contract=""
-              className="max-h-56 overflow-auto rounded-md border border-dashed border-border bg-flow-canvas/60 p-2 font-mono text-[11px] whitespace-pre-wrap text-muted-foreground"
-            >
-              {render.system.slice(0, PREVIEW_DISPLAY_CHARS)}
-            </pre>
-          </div>
-        ) : (
-          <p className="text-[11px] text-failure">
-            The capability spec is not valid, so the system contract cannot be shown.
-          </p>
-        )}
-      </FormSection>
+          )}
+        </FormSection>
+      </details>
     </div>
   );
 }

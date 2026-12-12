@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { AlertCircle, AlertTriangle, Info, Loader2, ShieldCheck } from "lucide-react";
 import type {
   GraphCompileDiagnostic,
@@ -185,16 +186,36 @@ export function GraphCompilePanel({
   className?: string;
 }) {
   const counts = compile ? graphDiagnosticCounts(compile.diagnostics) : null;
+  const [expanded, setExpanded] = useState(false);
+  const compact =
+    !!onAcknowledge &&
+    !expanded &&
+    !error &&
+    !compile?.pendingAcknowledgements.length &&
+    !counts?.errors;
   const cost = compile?.cost;
   return (
     <section
       aria-label="Compile results"
       data-graph-compile-panel=""
       data-graph-compile-source={compile?.source}
-      className={cn("flex min-h-0 flex-col border-t border-border", className)}
+      className={cn(
+        "flex min-h-0 flex-col border-t border-border",
+        compact ? "shrink-0" : className,
+      )}
     >
       <header className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-border/60 px-3 py-1.5 text-xs">
-        <span className="font-semibold text-foreground">Compile</span>
+        {onAcknowledge && !error && !compile?.pendingAcknowledgements.length && !counts?.errors ? (
+          <button
+            className="font-semibold hover:underline"
+            aria-expanded={!compact}
+            onClick={() => setExpanded((v) => !v)}
+          >
+            {compact ? "Show checks ↑" : "Hide checks ↓"}
+          </button>
+        ) : (
+          <span className="font-semibold text-foreground">Compile</span>
+        )}
         {status === "loading" && !compile ? (
           <span className="flex items-center gap-1 text-muted-foreground">
             <Loader2 aria-hidden className="size-3 animate-spin" /> Compiling…
@@ -211,7 +232,12 @@ export function GraphCompilePanel({
             <span className="text-muted-foreground">{counts.infos} info</span>
           </span>
         ) : null}
-        {cost ? (
+        {compact && compile?.diagnostics.length === 0 ? (
+          <span data-graph-compile-clean="" className="text-success">
+            No issues
+          </span>
+        ) : null}
+        {cost && !compact ? (
           <span
             data-graph-cost=""
             className="flex items-center gap-3 text-muted-foreground tabular-nums"
@@ -236,9 +262,11 @@ export function GraphCompilePanel({
         ) : null}
         {compile ? (
           <span className="ml-auto text-muted-foreground">
-            {compile.source === "browser"
-              ? "Draft, compiled in the browser"
-              : "Compiled by the backend under the project's ceiling"}
+            {status === "loading"
+              ? "Updating checks…"
+              : compile.source === "browser"
+                ? "Draft, compiled in the browser"
+                : "Compiled by the backend under the project's ceiling"}
             {compile.blockedBy
               ? ` · launch blocked: template ${compile.blockedBy === "changed" ? "changed since approval" : "not trusted"}`
               : compile.ok && !compile.launchable
@@ -255,7 +283,7 @@ export function GraphCompilePanel({
           onSelect={onSelect}
         />
       ) : null}
-      {compile ? (
+      {compile && !compact ? (
         compile.diagnostics.length === 0 ? (
           <p data-graph-compile-clean="" className="px-3 py-2 text-xs text-muted-foreground">
             No diagnostics: the template compiles cleanly.

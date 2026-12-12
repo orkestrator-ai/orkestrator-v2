@@ -18,6 +18,7 @@ import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import type { StructuredReviewReport } from "@orkestrator/protocol/structured-review";
 import type {
   NativeAgentAsyncQuestionResponse,
+  NativeAsyncQuestionSelections,
   NativeAgentToolDetails,
 } from "@orkestrator/protocol/native-agent";
 import { useMessagePartExpansion } from "@/lib/chat/message-part-expansion";
@@ -52,7 +53,19 @@ export interface NativeMessageProps {
    */
   stopBackgroundTask?: (taskId: string) => Promise<boolean>;
   asyncQuestionResponses?: readonly NativeAgentAsyncQuestionResponse[];
-  respondToAsyncQuestion?: (itemId: string, response: string) => Promise<void>;
+  /**
+   * Whether `asyncQuestionResponses` comes from a current session-state read.
+   * Without one, an absent response means "not known yet", not "unanswered",
+   * so a card must not offer its form again. Defaults to true.
+   */
+  asyncQuestionResponsesCurrent?: boolean;
+  respondToAsyncQuestion?: (
+    itemId: string,
+    response: string,
+    selections: NativeAsyncQuestionSelections,
+    /** Opaque per-submission token; see `NativeAgentAsyncQuestionResponse.attempt`. */
+    attempt: string,
+  ) => Promise<void>;
 }
 
 export const MessageExpansionScopeContext = createContext("native-message");
@@ -99,7 +112,9 @@ export const BackgroundTaskChildrenContext = createContext<
 >(new Map());
 export const AsyncQuestionResponseContext = createContext<{
   responses: readonly NativeAgentAsyncQuestionResponse[];
-  respond?: (itemId: string, response: string) => Promise<void>;
+  /** False while no current session-state read backs `responses`; default true. */
+  current?: boolean;
+  respond?: NativeMessageProps["respondToAsyncQuestion"];
   draftScope?: string;
 }>({ responses: [] });
 export const ToolDetailLoaderContext = createContext<

@@ -4,6 +4,8 @@ import type { ArtifactTypeBudgets, ArtifactTypeDef, GraphJsonSchema } from "./ar
 import { compileGraphCapabilities } from "./capability-profiles.js";
 import { graphTemplateExamples } from "./examples.js";
 import { graphUtf8Bytes } from "./grammar.js";
+import { graphPromptText } from "./prompt-connected-inputs.js";
+import { lintGraphNodePrompt } from "./prompt-lint.js";
 import { renderGraphNodePrompt } from "./prompt-node.js";
 import { renderGraphPromptInput } from "./prompt-render.js";
 import {
@@ -542,4 +544,62 @@ describe("size estimates bound rendered sizes", () => {
       }
     }
   });
+});
+
+describe("connected inputs added automatically", () => {
+  const TEMPLATE = "Review this.\n{{#input.a.tags}}{{> input.a}}{{/input.a.tags}}";
+  const compiled = compileGraphCapabilities({ spec: { profile: "reviewer" }, environment: host });
+
+  test("a partial inside a section does not count as including the port", () => {
+    const node = makeNode(TEMPLATE, "json-frame", "json-frame");
+    expect(graphPromptText(node)).toBe(TEMPLATE);
+    node.prompt = { template: TEMPLATE, autoInputs: true };
+    expect(graphPromptText(node)).toBe(`${TEMPLATE}\n\n{{> input.a}}\n\n{{> input.list}}`);
+    node.prompt = { template: "{{> input.a}} then text", autoInputs: true };
+    expect(graphPromptText(node)).toBe("{{> input.a}} then text\n\n{{> input.list}}");
+  });
+
+  test.each(["json-frame", "summary", "file", "markdown"] as GraphRenderMode[])(
+    "%s: sizing, lint and rendering agree, with the optional list missing",
+    (mode) => {
+      const node = makeNode(TEMPLATE, mode, mode);
+      node.prompt = { template: TEMPLATE, autoInputs: true };
+      const context = { node, template: TEMPLATE_CONTEXT };
+      const estimate = estimateGraphPromptUserSize(context);
+      // The section's expansion plus the appended one; the list is appended once.
+      const manual = estimateGraphPromptUserSize({
+        ...context,
+        node: { ...node, prompt: { template: TEMPLATE } },
+      });
+      const a = (e: typeof estimate) => e.inputs.find((input) => input.port === "a")!.expansions;
+      expect(a(estimate)).toBe(a(manual) + 1);
+      expect(estimate.inputs.find((input) => input.port === "list")?.expansions).toBe(1);
+
+      const lint = lintGraphNodePrompt({ ...context, compiled });
+      expect(lint.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+
+      const value = {
+        title: "t",
+        body: "b",
+        tags: ["x"],
+        items: [],
+        meta: { a: "m", n: 1 },
+      };
+      expect(graphBudgetIssues(RECORD.budgets, value)).toEqual([]);
+      const result = renderGraphNodePrompt({
+        ...context,
+        compiled,
+        values: {
+          inputs: { a: value },
+          resultKeys: { report: "r", notes: "n" },
+          ...(mode === "file"
+            ? { files: { a: { path: "inputs/a.json", sha256: "0".repeat(64) } } }
+            : {}),
+        } as GraphPromptValues,
+      });
+      expect(result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+      expect(result.user.startsWith("Review this.")).toBe(true);
+      expect(graphUtf8Bytes(result.user)).toBeLessThanOrEqual(estimate.maxBytes);
+    },
+  );
 });

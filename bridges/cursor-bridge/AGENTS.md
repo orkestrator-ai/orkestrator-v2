@@ -171,7 +171,10 @@ compare. History hydration (`appendHistoricTurn`) has no step frames and
 starts a row wherever prose or reasoning follows a tool call, so a reload
 matches the live split; it marks `planReview` from the `create_plan` row to the
 end of that turn, because the tab offers Approve and Build only while the
-newest assistant row is marked.
+newest assistant row is marked. A read-only session (a workflow reviewer kept
+in plan mode for its sandbox) marks those rows, live and replayed,
+`planReview: false` instead: the explicit `false` also stops the tab inferring
+a plan to approve from the `create_plan` call.
 
 Those lookups must stay constant-time on a turn of thousands of rows: the
 turn's call index (`indexToolCall`, capped at `MAX_INDEXED_CALLS`), row

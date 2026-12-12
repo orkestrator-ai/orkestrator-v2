@@ -1,3 +1,4 @@
+import { GraphEdgeTools } from "./GraphEdgeTools";
 import { useMemo } from "react";
 import { Trash2 } from "lucide-react";
 import {
@@ -6,6 +7,7 @@ import {
 } from "@orkestrator/protocol/graphs/compile";
 import { GRAPH_TEMPLATE_BOUNDS } from "@orkestrator/protocol/graphs/grammar";
 import {
+  graphEdgeTransformErrors,
   isGraphRunInputRef,
   type GraphEdgeSource,
   type GraphEdgeSpec,
@@ -65,14 +67,19 @@ function Diagnostics({ list }: { list: readonly GraphCompileDiagnostic[] | undef
   );
 }
 
+/** The template guard's first complaint about a transform list, or null. */
 function isTransformList(value: unknown): string | null {
   if (!Array.isArray(value)) return "Transforms are a JSON list";
-  if (value.length > GRAPH_TEMPLATE_BOUNDS.maxTransformsPerEdge) {
-    return `At most ${GRAPH_TEMPLATE_BOUNDS.maxTransformsPerEdge} transforms`;
-  }
-  return value.every((entry) => entry && typeof entry === "object" && typeof entry.op === "string")
-    ? null
-    : 'Each transform is an object with an "op": pick, filter, limit, flatten or adapt';
+  const [error] = graphEdgeTransformErrors(value);
+  if (!error) return null;
+  // "[1].fields" → transform 2, "fields".
+  const at = /^\[(\d+)\](?:\.(.+))?$/.exec(error.path);
+  const where = at
+    ? `Transform ${Number(at[1]) + 1}${at[2] ? `, "${at[2]}"` : ""}: `
+    : error.path
+      ? `${error.path}: `
+      : "";
+  return `${where}${error.message} (each transform is an object with an "op": pick, filter, limit, flatten or adapt)`;
 }
 
 export function GraphEdgeEditor({
@@ -133,41 +140,45 @@ export function GraphEdgeEditor({
         </div>
       </header>
       <Diagnostics list={diagnostics} />
-      <FormSection title="Delivery">
-        <p className="text-[11px] text-muted-foreground">
-          {planEdge?.deliveredType
-            ? `Delivers ${graphPlanValueTypeLabel(planEdge.deliveredType)}${planEdge.fanIn ? " (fan-in)" : ""}.`
-            : "Compile the template without errors to see what this edge delivers."}
-        </p>
-        <CheckboxField
-          label="Zip: branch k feeds branch k"
-          checked={edge.zip === true}
-          hint="Between two nodes replicated the same way; otherwise a replicated producer fans in as a list."
-          onChange={(zip) =>
-            patch(zip ? "Zip edge" : "Unzip edge", (current) => {
-              const next = { ...current };
-              if (zip) next.zip = true;
-              else delete next.zip;
-              return next;
-            })
-          }
-        />
-        <JsonField
-          label="Transforms (pick, filter, limit, flatten, adapt)"
-          value={edge.transform ?? []}
-          rows={4}
-          validate={isTransformList}
-          onCommit={(value) =>
-            patch("Edit transforms", (current) => {
-              const list = value as GraphEdgeTransform[];
-              const next = { ...current };
-              if (list.length > 0) next.transform = list;
-              else delete next.transform;
-              return next;
-            })
-          }
-        />
-      </FormSection>
+      <GraphEdgeTools key={edge.id} edge={edge} />
+      <details>
+        <summary className="cursor-pointer text-xs">Advanced delivery</summary>
+        <FormSection title="Delivery">
+          <p className="text-[11px] text-muted-foreground">
+            {planEdge?.deliveredType
+              ? `Delivers ${graphPlanValueTypeLabel(planEdge.deliveredType)}${planEdge.fanIn ? " (fan-in)" : ""}.`
+              : "Compile the template without errors to see what this edge delivers."}
+          </p>
+          <CheckboxField
+            label="Zip: branch k feeds branch k"
+            checked={edge.zip === true}
+            hint="Between two nodes replicated the same way; otherwise a replicated producer fans in as a list."
+            onChange={(zip) =>
+              patch(zip ? "Zip edge" : "Unzip edge", (current) => {
+                const next = { ...current };
+                if (zip) next.zip = true;
+                else delete next.zip;
+                return next;
+              })
+            }
+          />
+          <JsonField
+            label="Transforms (pick, filter, limit, flatten, adapt)"
+            value={edge.transform ?? []}
+            rows={4}
+            validate={isTransformList}
+            onCommit={(value) =>
+              patch("Edit transforms", (current) => {
+                const list = value as GraphEdgeTransform[];
+                const next = { ...current };
+                if (list.length > 0) next.transform = list;
+                else delete next.transform;
+                return next;
+              })
+            }
+          />
+        </FormSection>
+      </details>
     </div>
   );
 }

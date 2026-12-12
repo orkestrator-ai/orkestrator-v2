@@ -32,7 +32,10 @@
  *    marks a payload that is one raw DEFLATE block sequence with no shared
  *    context (`PREVIEW_TUNNEL_MUX_DEFLATED`), and stream ids stay below it.
  *    Credit always counts decoded bytes, and one payload never inflates past
- *    `PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES`. Client data is never deflated.
+ *    `PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES`. Client data is never deflated. A
+ *    deflating server holds back a frame too small to deflate while more is
+ *    pending, until credit lets it send a deflatable one, so a client must
+ *    return credit before its whole window is outstanding.
  *
  * Any malformed frame, a reused or out-of-order stream id, data beyond the
  * granted credit, or more than `maxStreams` open streams closes the session

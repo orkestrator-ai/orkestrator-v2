@@ -25,12 +25,17 @@ function isRecord(value: unknown): value is JsonRecord {
 export function storedOpenCodeModelIds(
   global: JsonRecord,
   repositories: AppConfig["repositories"] | undefined,
+  enabledPlatforms?: readonly string[],
 ): unknown[] {
   // Read the legacy key as well as the migrated block: the allowlist migration
   // runs against a config that may not have been through the agent-settings
   // migration yet, and a provider the user selected from must be preserved
   // whichever shape it is currently stored in.
-  const ids: unknown[] = [global.opencodeModel, openCodeModelOf(global)];
+  const ids: unknown[] = [
+    global.opencodeModel,
+    openCodeModelOf(global),
+    ...legacyBuildOpenCodeModels(global, enabledPlatforms),
+  ];
   if (Array.isArray(global.favoriteModels)) {
     for (const favorite of global.favoriteModels) {
       if (isRecord(favorite) && favorite.platform === "opencode") {
@@ -42,10 +47,38 @@ export function storedOpenCodeModelIds(
     for (const repository of Object.values(repositories)) {
       // The legacy `defaultModel` is not in the current model; read it as JSON.
       const legacy: unknown = repository;
-      if (isRecord(legacy)) ids.push(legacy.defaultModel, openCodeModelOf(legacy));
+      if (isRecord(legacy)) {
+        ids.push(
+          legacy.defaultModel,
+          openCodeModelOf(legacy),
+          ...legacyBuildOpenCodeModels(legacy, enabledPlatforms),
+        );
+      }
     }
   }
   return ids;
+}
+
+/**
+ * The former New environments choice, when it named OpenCode.
+ *
+ * The build-default migration promotes it into `platforms.opencode.model`
+ * after the allowlist has been derived, so its provider has to count here or
+ * the promoted model is filtered out as unreachable. It is read from both the
+ * flat legacy key and the nested tier. A choice for a disabled platform is
+ * discarded by that migration, so it contributes no provider.
+ */
+function legacyBuildOpenCodeModels(
+  tier: JsonRecord,
+  enabledPlatforms: readonly string[] | undefined,
+): unknown[] {
+  if (enabledPlatforms && !enabledPlatforms.includes("opencode")) return [];
+  const settings = tier.agentSettings;
+  const sources = [tier.actionDefaults, isRecord(settings) ? settings.actionDefaults : undefined];
+  return sources.flatMap((actions) => {
+    const entry = isRecord(actions) ? actions.newProject : undefined;
+    return isRecord(entry) && entry.platform === "opencode" ? [entry.model] : [];
+  });
 }
 
 /** The OpenCode model id inside a migrated tier, if it has one. */

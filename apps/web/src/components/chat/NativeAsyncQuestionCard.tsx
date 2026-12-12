@@ -14,7 +14,7 @@ import { AsyncQuestionResponseContext } from "./NativeMessage.shared";
 import { TextPart } from "./NativeMessage.file-parts";
 
 interface Answer {
-  option: string;
+  optionIndex: number | null;
   freeText: string;
 }
 
@@ -27,7 +27,8 @@ export function serializeAsyncQuestionAnswers(
     "",
     ...questions.map((question) => {
       const answer = answers[question.id];
-      return `- ${question.title}: ${answer?.freeText.trim() || answer?.option || ""}`;
+      const option = answer?.optionIndex == null ? undefined : question.options[answer.optionIndex];
+      return `- ${question.title}: ${answer?.freeText.trim() || option || ""}`;
     }),
   ].join("\n");
 }
@@ -72,16 +73,33 @@ export function asyncQuestionContentRepeatsQuestions(
 }
 
 export function NativeAsyncQuestionCard({ part }: { part: NativeAsyncQuestionPart }) {
-  const { responses, respond, draftScope } = useContext(AsyncQuestionResponseContext);
+  const { draftScope } = useContext(AsyncQuestionResponseContext);
+  const draftKey = draftScope
+    ? nativeAsyncQuestionDraftKey(draftScope, part.asyncQuestion.itemId)
+    : undefined;
+  return (
+    <QuestionForm key={draftKey ?? part.asyncQuestion.itemId} part={part} draftKey={draftKey} />
+  );
+}
+
+interface Attempt {
+  /** Opaque token sent with the answer; the backend echoes the accepted one. */
+  id: string;
+  answers: Record<string, Answer>;
+  /** The enqueue and the session read that follows it have both resolved. */
+  acknowledged: boolean;
+  /** A current session-state read has shown a response for this question. */
+  seen: boolean;
+}
+
+function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draftKey?: string }) {
+  const { responses, current = true, respond } = useContext(AsyncQuestionResponseContext);
   const questions = part.asyncQuestion.questions;
   // Keep the fieldset legend as the question's accessible label and show only
   // context the agent added beyond restating the questions and options.
   const showContent =
     part.content.trim().length > 0 &&
     !asyncQuestionContentRepeatsQuestions(part.content, questions);
-  const draftKey = draftScope
-    ? nativeAsyncQuestionDraftKey(draftScope, part.asyncQuestion.itemId)
-    : undefined;
   const [answers, setAnswers] = usePromptDraftField<Record<string, Answer>>(
     draftKey,
     "answers",
@@ -89,39 +107,81 @@ export function NativeAsyncQuestionCard({ part }: { part: NativeAsyncQuestionPar
       Object.fromEntries(
         questions.map((question) => [
           question.id,
-          { option: question.options[0] ?? "", freeText: "" },
+          { optionIndex: question.options.length ? 0 : null, freeText: "" },
         ]),
       ),
   );
   const drafts = useNodeScope().store(promptDraftStore);
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const response = responses.find((candidate) => candidate.itemId === part.asyncQuestion.itemId);
+  const live = responses.find((candidate) => candidate.itemId === part.asyncQuestion.itemId);
+  // Without a current state read (a transcript that arrived first, or a failed
+  // read) an absent response is unknown, not a removal: keep the last one seen.
+  const [retained, setRetained] = useState(live);
+  const response = live ?? (current ? undefined : retained);
+  if (response !== retained) setRetained(response);
+  const unknown = !current && !response;
+  // The enqueue promise and the session snapshot can arrive in either order.
+  // The attempt keeps the submitted form across draft cleanup, including local
+  // free text, and scopes the promise's completion to this submission.
+  const [form, setForm] = useState<{ attempt: Attempt | null; error: string | null }>({
+    attempt: null,
+    error: null,
+  });
+  const attempt = form.attempt;
+  if (current && attempt) {
+    if (response && !attempt.seen) {
+      setForm({ ...form, attempt: { ...attempt, seen: true } });
+    } else if (!response && (attempt.seen || attempt.acknowledged)) {
+      // A queued answer was removed, or a read made after the enqueue no longer
+      // has it (another window removed it first): reopen the form.
+      setForm({ attempt: null, error: null });
+    }
+  }
   const canSubmit = questions.every((question) => {
     const answer = answers[question.id];
-    return Boolean(answer?.option || answer?.freeText.trim());
+    return answer?.optionIndex != null || Boolean(answer?.freeText.trim());
   });
+  // Two windows can answer under one request id. Only the accepted submission
+  // may show its own typed text; anyone else's stays a placeholder.
+  const owned = Boolean(response?.attempt && attempt && response.attempt === attempt.id);
+  const answeredElsewhere = Boolean(response?.attempt && attempt && !owned);
   const status = useMemo(() => {
     if (!response) return null;
-    if (response.state === "queued") return "Your answer is queued for Codex.";
-    if (response.state === "dispatching") return "Sending your answer to Codex…";
-    if (response.state === "sent") return "Your answer was sent to Codex.";
-    return "Your answer could not be sent. Use the queued-prompts recovery controls to retry.";
-  }, [response]);
-  const disabled = submitting || Boolean(response);
+    const subject = answeredElsewhere ? "the answer from another window" : "your answer";
+    const Subject = subject[0]!.toUpperCase() + subject.slice(1);
+    if (response.state === "queued") return `${Subject} is queued for Codex.`;
+    if (response.state === "dispatching") return `Sending ${subject} to Codex…`;
+    if (response.state === "sent") return `${Subject} was sent to Codex.`;
+    return `${Subject} could not be sent. Use the queued-prompts recovery controls to retry.`;
+  }, [answeredElsewhere, response]);
+  const disabled = Boolean(response || attempt || unknown);
 
   const submit = () => {
     if (!respond || !canSubmit || disabled) return;
-    setSubmitting(true);
-    setError(null);
-    void respond(part.asyncQuestion.itemId, serializeAsyncQuestionAnswers(questions, answers))
-      .then(() => {
-        if (draftKey) drafts.getState().clearDraft(draftKey);
-      })
-      .catch((reason: unknown) => {
-        setError(reason instanceof Error ? reason.message : "Failed to queue answer");
-      })
-      .finally(() => setSubmitting(false));
+    const id = crypto.randomUUID();
+    const selections = questions.map((question) => answers[question.id]?.optionIndex ?? null);
+    setForm({ attempt: { id, answers, acknowledged: false, seen: false }, error: null });
+    // A removal can reopen the form before this settles. A stale completion
+    // must not touch the next attempt, and the draft is cleared only once a
+    // response is visible (the effect below), never on resolution alone.
+    void respond(
+      part.asyncQuestion.itemId,
+      serializeAsyncQuestionAnswers(questions, answers),
+      selections,
+      id,
+    ).then(
+      () =>
+        setForm((previous) =>
+          previous.attempt?.id === id
+            ? { ...previous, attempt: { ...previous.attempt, acknowledged: true } }
+            : previous,
+        ),
+      (reason: unknown) => {
+        const message = reason instanceof Error ? reason.message : "Failed to queue answer";
+        setForm((previous) =>
+          previous.attempt?.id === id ? { attempt: null, error: message } : previous,
+        );
+      },
+    );
   };
 
   useEffect(() => {
@@ -154,8 +214,22 @@ export function NativeAsyncQuestionCard({ part }: { part: NativeAsyncQuestionPar
         </div>
       ) : null}
       <div className="space-y-4">
-        {questions.map((question) => {
-          const answer = answers[question.id] ?? { option: "", freeText: "" };
+        {questions.map((question, index) => {
+          const selection = response?.selections?.[index];
+          let selectedIndex: number | null | undefined;
+          let freeText = "";
+          if (!response || (owned && !response.selections)) {
+            // The pending submission, or the editable draft. An unknown state
+            // shows neither, so no default option looks chosen.
+            const local =
+              attempt?.answers[question.id] ?? (unknown ? undefined : answers[question.id]);
+            selectedIndex = local?.optionIndex;
+            freeText = local?.freeText ?? "";
+          } else {
+            selectedIndex = selection;
+            if (selection === null && owned)
+              freeText = attempt?.answers[question.id]?.freeText ?? "";
+          }
           return (
             <fieldset key={question.id} disabled={disabled} className="space-y-2">
               <legend className="text-sm text-foreground">{question.title}</legend>
@@ -166,12 +240,12 @@ export function NativeAsyncQuestionCard({ part }: { part: NativeAsyncQuestionPar
                       key={`${optionIndex}:${option}`}
                       type="button"
                       size="sm"
-                      aria-pressed={answer.option === option && !answer.freeText}
-                      variant={answer.option === option && !answer.freeText ? "default" : "outline"}
+                      aria-pressed={selectedIndex === optionIndex}
+                      variant={selectedIndex === optionIndex ? "default" : "outline"}
                       onClick={() =>
                         setAnswers((current) => ({
                           ...current,
-                          [question.id]: { option, freeText: "" },
+                          [question.id]: { optionIndex, freeText: "" },
                         }))
                       }
                     >
@@ -182,8 +256,8 @@ export function NativeAsyncQuestionCard({ part }: { part: NativeAsyncQuestionPar
               ) : null}
               <textarea
                 aria-label={`Custom answer for ${question.title}`}
-                value={answer.freeText}
-                placeholder="Or type your own answer"
+                value={freeText}
+                placeholder={selection === null ? "Custom answer" : "Or type your own answer"}
                 rows={2}
                 maxLength={16_384}
                 className={cn(
@@ -193,7 +267,7 @@ export function NativeAsyncQuestionCard({ part }: { part: NativeAsyncQuestionPar
                 onChange={(event) =>
                   setAnswers((current) => ({
                     ...current,
-                    [question.id]: { option: "", freeText: event.target.value },
+                    [question.id]: { optionIndex: null, freeText: event.target.value },
                   }))
                 }
               />
@@ -206,9 +280,9 @@ export function NativeAsyncQuestionCard({ part }: { part: NativeAsyncQuestionPar
           {status}
         </p>
       ) : null}
-      {error ? (
+      {form.error ? (
         <p role="alert" className="mt-3 text-xs text-failure">
-          {error}
+          {form.error}
         </p>
       ) : null}
       {!response ? (
@@ -216,11 +290,11 @@ export function NativeAsyncQuestionCard({ part }: { part: NativeAsyncQuestionPar
           <Button
             type="button"
             size="sm"
-            disabled={!respond || !canSubmit || submitting}
+            disabled={!respond || !canSubmit || disabled}
             aria-keyshortcuts="Meta+Enter Control+Enter"
             onClick={submit}
           >
-            {submitting ? "Sending…" : "Send answer"}
+            {attempt ? "Sending…" : "Send answer"}
           </Button>
         </div>
       ) : null}

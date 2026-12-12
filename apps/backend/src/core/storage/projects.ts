@@ -640,8 +640,20 @@ export class ProjectsRepository {
         error: formatLogError(error, { message: false }),
       });
     }
-    // Its template trust records and capability ceiling (item 109) go with it.
+    // Its template trust records and capability ceiling (item 109) go with it,
+    // and the recovery drafts of any environment of it still listed.
     this.repos.graphTemplates.deleteGraphProjectSettings(projectId);
+    try {
+      for (const environment of await this.loadEnvironments()) {
+        if (environment.projectId === projectId)
+          this.repos.graphTemplates.deleteGraphEditorDraft(environment.id);
+      }
+    } catch (error) {
+      log.warn("graph-editor.cleanup-failed", {
+        projectId,
+        error: formatLogError(error, { message: false }),
+      });
+    }
     // Its coordinator tab groups, upstream-merge decline, auto-merge setting
     // and coordinator action marks.
     this.repos.clientState.deleteProjectClientState(projectId);
@@ -1110,6 +1122,10 @@ export class ProjectsRepository {
         () => ({ result: undefined, delete: true }),
         { archiveCleanup: this.environmentArchiveCleanup(environmentId, true) },
       );
+      // Its graph recovery draft (unsaved prompts and examples) goes with it.
+      // After the row: a backup racing the removal is refused or swept by
+      // the command's own owner re-check.
+      this.repos.graphTemplates.deleteGraphEditorDraft(environmentId);
       this.context.scrubDeletedDatabaseContent();
       this.context.changes.announce(
         "environment",

@@ -18,6 +18,7 @@
  */
 
 import { MAX_PORTAL_LAYOUT_ENTRIES, type PortalLayout } from "@orkestrator/protocol/portal-layout";
+import type { CoordinatorActivityState } from "@orkestrator/protocol/coordinator-activity";
 import { parseProjectKey } from "@orkestrator/protocol/federation";
 import {
   buildProjectTree,
@@ -365,6 +366,23 @@ export function mergedProjectView(
     list,
     tree: mode === "repository" ? buildRepositoryTree(list.shown) : buildProjectTree(list.shown),
   };
+}
+
+/** Follow the click target. Project ids alone are only unique within a node. */
+export function repositoryCoordinatorActivity(
+  opens: MergedProject,
+  bound: ReadonlyMap<string, CoordinatorActivityState>,
+): CoordinatorActivityState | null {
+  const { machine, project } = opens;
+  if (machine.bound) return bound.get(project.ref.projectId) ?? null;
+  if (
+    machine.transport !== "connected" ||
+    machine.freshness === "stale" ||
+    machine.freshness === "catching-up"
+  ) {
+    return null;
+  }
+  return project.coordinatorActivity ?? null;
 }
 
 /** What a repository group's heading opens: the command node's project, else the first shown. */

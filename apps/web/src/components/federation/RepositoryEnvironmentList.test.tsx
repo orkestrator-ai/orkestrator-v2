@@ -33,7 +33,6 @@ import { appCommandStore } from "@/test/app-command-store";
 import { machineView, renderWithFederation } from "./federation-ui-test-fixture";
 import {
   RepositoryEnvironmentList,
-  repositoryCoordinatorActivity,
   repositorySubtitle,
   type BoundEnvironmentRendering,
 } from "./RepositoryEnvironmentList";
@@ -514,33 +513,42 @@ test("the coordinator's activity rings the repository heading's tile", async () 
   }
 });
 
-test("a heading's ring reads only this window's coordinators, the working one winning", () => {
-  const local = boundCopy();
-  const [mini] = fleet();
-  const member = (machine: MachineView) => ({
-    id: machine.projects[0]!.key,
-    name: machine.projects[0]!.name,
-    folder: null,
-    machine,
-    project: machine.projects[0]!,
-  });
-  const second = machineView({
-    ...local,
-    projects: [{ ...local.projects[0]!, ref: projectRef("bk_self" as BackendId, "other") }],
-  });
-  const members = [member(mini!), member(local), member(second)];
-  // Another machine shares the project id, but its coordinator is not this window's.
-  expect(repositoryCoordinatorActivity(members, new Map([["project-1", "working"]]))).toBeNull();
-  expect(
-    repositoryCoordinatorActivity(
-      members,
-      new Map([
-        ["local-project", "waiting"],
-        ["other", "working"],
-      ]),
-    ),
-  ).toBe("working");
-  expect(repositoryCoordinatorActivity(members, new Map([["local-project", "waiting"]]))).toBe(
-    "waiting",
+test("the heading follows the default remote coordinator across transitions and same-id copies", () => {
+  const [mini, bee] = fleet();
+  const view = (activity?: "waiting" | "working", offline = false) => (
+    <RepositoryEnvironmentList
+      machines={[
+        {
+          ...mini!,
+          projects: [
+            { ...mini!.projects[0]!, ...(activity ? { coordinatorActivity: activity } : {}) },
+          ],
+          ...(offline ? { freshness: "stale" as const } : {}),
+        },
+        { ...bee!, projects: [{ ...bee!.projects[0]!, coordinatorActivity: "working" }] },
+      ]}
+      shownIds={new Set(["bk_mini", "bk_bee"])}
+      ordering="machine"
+      bound={bound()}
+    />
   );
+  const rendered = renderWithFederation(view());
+  const icon = () => screen.getByTestId("coordinator-activity-icon");
+  act(() =>
+    appCommandStore(coordinatorActivityStore).setState({
+      projects: new Map([["project-1", "working"]]),
+    }),
+  );
+  expect(icon().dataset.state).toBe("idle");
+  rendered.rerender(view("working"));
+  expect(screen.getByTestId("coordinator-activity-ring").className).toContain(
+    "environment-working-spinner",
+  );
+  expect(screen.getByRole("button", { name: /Coordinator working$/ })).toBeTruthy();
+  rendered.rerender(view("waiting"));
+  expect(icon().dataset.state).toBe("waiting");
+  rendered.rerender(view("working", true));
+  expect(icon().dataset.state).toBe("idle");
+  rendered.rerender(view());
+  expect(icon().dataset.state).toBe("idle");
 });

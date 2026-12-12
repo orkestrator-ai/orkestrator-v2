@@ -1506,6 +1506,9 @@ function newHistoricRow(): HistoricRow {
  * marking just the plan's own row lost them whenever the model said something
  * after it — "The plan is ready." is a step of its own. The record keeps no
  * mode, so the plan is the only evidence and rows before it stay unmarked.
+ *
+ * A session whose boundary is read-only (a workflow's reviewer) offers no plan
+ * to approve, as its live rows do not: its planned rows are marked `false`.
  */
 function pushHistoricRow(state: SessionState, row: HistoricRow, planned: boolean): boolean {
   if (row.parts.length === 0) return planned;
@@ -1514,7 +1517,14 @@ function pushHistoricRow(state: SessionState, row: HistoricRow, planned: boolean
     row.parts.some(
       (part) => part.type === "tool-invocation" && isCreatePlanToolName(part.toolName),
     );
-  pushMessage(state, "assistant", row.content, row.parts, row.messageId, { planReview });
+  pushMessage(
+    state,
+    "assistant",
+    row.content,
+    row.parts,
+    row.messageId,
+    planReview ? { planReview: state.readOnly !== true } : undefined,
+  );
   return planReview;
 }
 
@@ -1637,7 +1647,7 @@ function pushMessage(
           ],
     createdAt: new Date().toISOString(),
     ...(extras?.runId ? { runId: extras.runId } : {}),
-    ...(extras?.planReview ? { planReview: true } : {}),
+    ...(typeof extras?.planReview === "boolean" ? { planReview: extras.planReview } : {}),
   };
   state.messages.push(message);
   chargeTranscript(state, Buffer.byteLength(JSON.stringify(message)));

@@ -1,7 +1,7 @@
 import { defineScopedSlot } from "@/lib/node-scope-slots";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { resolveAgentModeSettings } from "@/lib/build-pipeline-agent";
-import { agentSettingsTiers, resolvedActionDefault } from "@/lib/agent-settings";
+import { agentSettingsTiers } from "@/lib/agent-settings";
 import { useFederationScope } from "@/components/federation/FederationProvider";
 import { useRemoteMachineView } from "@/components/federation/useMachineViews";
 import {
@@ -194,12 +194,9 @@ function normalizeCachedOpenCodeModels(value: unknown): CachedOpenCodeModel[] | 
  * read the repository's single `agentStyle` for every platform, which meant
  * choosing "Native" for Claude silently moved the other agents too.
  */
-export function resolveAgentDefaults(
-  tiers: AgentSettingsTiers,
-  defaultAgentOverride?: AgentPlatform,
-) {
+export function resolveAgentDefaults(tiers: AgentSettingsTiers) {
   return {
-    defaultAgent: defaultAgentOverride ?? resolveDefaultAgent(tiers),
+    defaultAgent: resolveDefaultAgent(tiers),
     claudeMode: resolveAgentPlatformSettings(tiers, "claude").mode,
     opencodeMode: resolveAgentPlatformSettings(tiers, "opencode").mode,
     codexMode: resolveAgentPlatformSettings(tiers, "codex").mode,
@@ -424,12 +421,8 @@ export function CreateEnvironmentDialog({
     () => agentSettingsTiers(config, projectId ?? undefined),
     [config, projectId],
   );
-  const newProjectDefault = useMemo(
-    () => resolvedActionDefault(agentTiers, "newProject", enabledAgentPlatforms),
-    [agentTiers, enabledAgentPlatforms],
-  );
   // Resolve effective defaults: project-level overrides > app-level
-  const resolved = resolveAgentDefaults(agentTiers, newProjectDefault.agent);
+  const resolved = resolveAgentDefaults(agentTiers);
   const configDefaultAgent = firstEnabledAgentPlatform(
     enabledAgentPlatforms,
     resolved.defaultAgent as AgentType,
@@ -533,12 +526,8 @@ export function CreateEnvironmentDialog({
       };
     }, [agentTiers, enabledAgentPlatforms]);
   const openCodeDefaults = resolveAgentPlatformSettings(agentTiers, "opencode");
-  const configuredOpenCodeModel =
-    (newProjectDefault.agent === "opencode" ? newProjectDefault.model : undefined) ??
-    openCodeDefaults.model;
-  const configuredOpenCodeEffort =
-    (newProjectDefault.agent === "opencode" ? newProjectDefault.reasoningEffort : undefined) ??
-    openCodeDefaults.reasoningEffort;
+  const configuredOpenCodeModel = openCodeDefaults.model;
+  const configuredOpenCodeEffort = openCodeDefaults.reasoningEffort;
   /**
    * `buildReviewModelCatalog` synthesises a single `{ id: "default" }` OpenCode
    * entry; only the project's durable OpenCode cache supplies concrete models.
@@ -648,16 +637,8 @@ export function CreateEnvironmentDialog({
       piMode: configPiMode,
       // Each platform's own resolved column, so a model is only ever offered to
       // the platform whose catalogue it came from.
-      models: {
-        ...resolvedModelsByPlatform,
-        ...(newProjectDefault.model ? { [newProjectDefault.agent]: newProjectDefault.model } : {}),
-      },
-      reasoningEfforts: {
-        ...resolvedEffortsByPlatform,
-        ...(newProjectDefault.reasoningEffort
-          ? { [newProjectDefault.agent]: newProjectDefault.reasoningEffort }
-          : {}),
-      },
+      models: resolvedModelsByPlatform,
+      reasoningEfforts: resolvedEffortsByPlatform,
       fastModes: resolvedFastModesByPlatform,
     }),
     [
@@ -670,7 +651,6 @@ export function CreateEnvironmentDialog({
       configGrokMode,
       configPiMode,
       configOpencodeMode,
-      newProjectDefault,
     ],
   );
   const initialAgentDefaults = useMemo(

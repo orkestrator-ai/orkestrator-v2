@@ -956,3 +956,51 @@ mise run test:logged -- --name address-machine-switcher-isolated --show-output -
 ```
 
 The recurrence check against `origin/main` classified it as an open recurrence.
+
+## Mobile Machine switcher focus, default build model review (2026-12-12)
+
+The default-build-model Multi Review ran `mise run test:browser` on reviewed
+commit `69a5327ee916ef113d0b4b63e83ab7ebd74d0480`, based on
+`625172b47e918257ee6e20e9a3b298fdb9ace9be`. Mobile
+`e2e/ProjectMachineSwitcher.spec.ts:25`, “touch opens the Machine list inside
+Tools and returns focus on dismissal”, failed after 34.8 s at the focus
+assertion on line 58: the Machine combobox stayed `inactive` after dismissal.
+Its runner retry passed in 5.7 s. The run reported 2159 passed, 1 flaky,
+2 failed (unrelated `KeyInformationTab` hydration) and 168 skipped in 24.2 min.
+The branch changes agent settings only; it touches no Machine switcher,
+Tools dialog or focus code. `mise run flaky:recurrence -- 0382 --base
+625172b47e918257ee6e20e9a3b298fdb9ace9be` reported the case open. The original
+diagnostics are in `validation-06.stdout.txt` in review package directory
+`review-validation-1e09e480-7007-4f01-8c05-cb3d9f1cc130`.
+
+## Recurrence 2026-12-12 (coordinator animation review repair)
+
+The coordinator-animation Address Findings browser run (`mise run test:logged
+-- --name browser -- mise run test:browser`) on branch
+`coordinator-animation-c2049ca52329-r1` at `c017b876e`, based on
+`ae7e3209d0f8d6416ee2a143c05ee8136c2e865e`, reached the 30-minute group
+deadline after about 2,030 of 2,332 starts, as the review's own run at
+`104e18a58` had. Before the deadline it named three assertion failures in
+owners the branch does not touch:
+
+- mobile `e2e/NativeTranscriptAnnotations.spec.ts:42`, “Enter in an
+  annotation comment returns to the draft and the next Enter sends” (the
+  composer still held the draft after Enter, 30 s);
+- desktop `e2e/NativeTranscriptAnnotations.spec.ts:42`, the Escape variant;
+- mobile `e2e/TranscriptArrival.spec.ts:288`, “content updates and another
+  append preserve an active entrance and following”.
+
+The desktop cases reported after the deadline (RepositoryEnvironmentList and
+RemoteEnvironmentRows) were interrupted by the runner's SIGTERM ("Test was
+interrupted", "Target page, context or browser has been closed"), not
+assertion failures. Both owners passed complete with one worker, together
+with KeyInformationTab, KeyboardShortcuts and RepositoryEnvironmentList (160
+passed, 2 skipped; the only failures were the KeyInformationTab read-error
+fixture, repaired in `c017b876e`):
+
+```sh
+mise run test:logged -- --name browser-owners -- bun scripts/loopback-network.ts -- bunx playwright test --config e2e/playwright.config.ts --workers 1 e2e/RepositoryEnvironmentList.spec.ts e2e/KeyInformationTab.spec.ts e2e/NativeTranscriptAnnotations.spec.ts e2e/TranscriptArrival.spec.ts e2e/KeyboardShortcuts.spec.ts
+```
+
+`mise run flaky:recurrence -- 0382 --base ae7e3209d` classified it as an open
+recurrence.

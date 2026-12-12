@@ -905,6 +905,20 @@ alone (`updateCodexSessionConfig` in `http-bridge/codex-config.ts`). A model
 change without an effort drops the old model's effort, so Codex applies the
 new model's default.
 
+**Persistent** appears under **Reasoning** only for models whose Codex
+catalogue advertises `persistent`. The bridge passes that value as
+`turn/start.effort`. [Codex handles the translation to the inference request](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/protocol/src/openai_models/reasoning_effort.rs).
+This selection leaves permissions, speed and Orkestrator's goal loop independent.
+If a cached list predates the option, use **Settings → Codex → Refresh models**.
+
+Settings offers only the efforts the selected model advertises. A saved effort
+the model stops advertising after a refresh stays saved but is shown as not
+offered, because launches drop it, and is selected again when support returns.
+An action or reviewer override keeps its effort when it switches to another
+model of the same platform that advertises it, and drops it otherwise. The
+native menu takes its efforts from `reasoningEfforts`; `reasoningOptions` only
+labels them, so a partly labelled model still lists every advertised effort.
+
 Codex's reasoning summary (`summary`) and `personality` are not offered.
 `model/list` reports no summary support, and upstream deprecated
 `personality` (`supportsPersonality` is always false). Codex's own

@@ -201,7 +201,10 @@ function PortRow({
         isConnectableEnd={editable && state !== "incompatible"}
         style={{ ...handleStyle(port), ...handleRing(state) }}
       />
-      <span className="truncate">{port.label ?? port.name}</span>
+      <span className="truncate">
+        {port.label ?? port.name}
+        {side === "out" && editable ? " · " + port.type.replace(/@1$/, "") : ""}
+      </span>
     </div>
   );
 }
@@ -325,6 +328,11 @@ function GraphNodeFaceImpl({ data, selected }: NodeProps<GraphCanvasTemplateNode
           ) : null}
           {data.sideEffect ? <SideEffectBadge /> : null}
         </div>
+        {data.rule ? (
+          <div className="truncate mt-1 text-[11px] font-medium text-sky-400" title={data.rule}>
+            {data.rule}
+          </div>
+        ) : null}
       </div>
       {rows > 0 ? (
         <div className="grid grid-cols-2 border-t border-border/60 py-1">
@@ -436,7 +444,7 @@ function GraphIoFaceImpl({ id, data }: NodeProps<GraphCanvasIoNode>) {
       className="w-45 rounded-lg border border-dashed border-border bg-flow-node/70 py-1.5"
     >
       <div className="px-3 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
-        {data.direction === "inputs" ? "Run inputs" : "Run outputs"}
+        {data.direction === "inputs" ? "Start · Run inputs" : "End · Run outputs"}
       </div>
       {data.ports.map((port) => (
         <PortRow
@@ -456,9 +464,7 @@ function GraphIoFaceImpl({ id, data }: NodeProps<GraphCanvasIoNode>) {
         />
       ) : null}
       {editable && data.ports.length === 0 && data.direction === "inputs" ? (
-        <p className="px-3 text-[11px] text-muted-foreground/80">
-          Add run inputs in the template panel.
-        </p>
+        <p className="px-3 text-[11px] text-muted-foreground/80">+ Add an input</p>
       ) : null}
     </div>
   );

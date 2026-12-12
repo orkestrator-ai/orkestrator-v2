@@ -1533,7 +1533,20 @@ export function isNativeInlineErrorMessageId(id: unknown): id is string {
   return typeof id === "string" && id.startsWith(NATIVE_INLINE_ERROR_MESSAGE_ID_PREFIX);
 }
 
+/**
+ * In question order, the zero-based option index or null for a typed answer.
+ * An empty array clears the selection after a manual queue edit.
+ */
+export type NativeAsyncQuestionSelections = Array<number | null>;
+
 export interface NativeAgentAsyncQuestionResponse {
+  selections?: NativeAsyncQuestionSelections;
+  /**
+   * The opaque token of the submission that was accepted. Two windows can
+   * answer one question under the same request id; a card shows its own typed
+   * text only when this matches the token it sent.
+   */
+  attempt?: string;
   itemId: string;
   requestId: string;
   state: "queued" | "dispatching" | "sent" | "failed";

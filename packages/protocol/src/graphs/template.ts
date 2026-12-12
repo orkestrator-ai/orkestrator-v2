@@ -19,8 +19,10 @@ import {
   isPlainRecord,
   joinPath,
   jsonDepthExceeds,
+  type FieldError,
   type FieldValidation,
 } from "../field-validation.js";
+import { isAgentPlatform } from "../agent-platforms.js";
 import { parseStrictJson } from "../canonical-json.js";
 import { parseUtcTimestamp } from "../workflow-snapshot.js";
 import { checkArtifactTypeDef } from "./artifact-type-def.js";
@@ -77,6 +79,7 @@ const TEMPLATE_FIELDS = [
   "engine",
   "parameters",
   "roles",
+  "defaultModel",
   "types",
   "inputs",
   "outputs",
@@ -203,6 +206,21 @@ const ROLE_DEFAULT_SOURCES = [
   ...GRAPH_ROLE_PANEL_DEFAULT_SOURCES,
 ] as const;
 
+function checkModel(value: unknown, path: string, errors: FieldErrorCollector) {
+  if (
+    value === undefined ||
+    !checkObject(value, path, ["platform", "model", "reasoningEffort"], errors)
+  )
+    return;
+  if (!isAgentPlatform(value.platform))
+    errors.add(joinPath(path, "platform"), "platform", "Choose an agent platform");
+  for (const key of ["model", "reasoningEffort"])
+    checkGraphText(value[key], joinPath(path, key), errors, {
+      maxChars: 256,
+      maxBytes: 1024,
+      optional: true,
+    });
+}
 function checkRole(
   value: unknown,
   path: string,
@@ -213,7 +231,7 @@ function checkRole(
     !checkObject(
       value,
       path,
-      ["key", "label", "description", "multiplicity", "maxPanel", "defaultsFrom"],
+      ["key", "label", "description", "multiplicity", "maxPanel", "defaultsFrom", "defaultModel"],
       errors,
     )
   ) {
@@ -223,6 +241,9 @@ function checkRole(
   if (checkGraphId(value.key, keyPath, errors)) scope.add(value.key, keyPath);
   checkGraphLabel(value.label, joinPath(path, "label"), errors);
   checkGraphDescription(value.description, joinPath(path, "description"), errors);
+  checkModel(value.defaultModel, joinPath(path, "defaultModel"), errors);
+  if (value.defaultModel !== undefined && value.multiplicity === "panel")
+    errors.add(path, "not_applicable", "A panel has multiple models");
   const multiplicityPath = joinPath(path, "multiplicity");
   const panel =
     checkRequiredEnum(value.multiplicity, multiplicityPath, errors, GRAPH_ROLE_MULTIPLICITIES) &&
@@ -573,6 +594,7 @@ function checkNamedList(
 function checkTemplateBody(value: Record<string, unknown>, errors: FieldErrorCollector): void {
   checkGraphId(value.id, "id", errors);
   checkGraphInteger(value.revision, "revision", errors, 0, Number.MAX_SAFE_INTEGER);
+  checkModel(value.defaultModel, "defaultModel", errors);
   checkGraphText(value.name, "name", errors, { maxBytes: B.maxNameBytes });
   checkGraphDescription(value.description, "description", errors);
   if (value.engine !== undefined) checkEnum(value.engine, "engine", errors, GRAPH_TEMPLATE_ENGINES);
@@ -656,6 +678,23 @@ function checkTemplateBody(value: Record<string, unknown>, errors: FieldErrorCol
     { max: B.maxAcknowledgements, optional: true, what: "acknowledgement" },
     (entry, path, scope) => checkAcknowledgement(entry, path, errors, scope),
   );
+}
+
+/**
+ * Field errors of an edge's `transform` list as the template guard checks it
+ * (an empty list stands for no transform). The designer runs this before it
+ * evaluates or commits a list, so an incomplete operation never reaches the
+ * type checker.
+ */
+export function graphEdgeTransformErrors(value: unknown): FieldError[] {
+  const errors = new FieldErrorCollector(GRAPH_TEMPLATE_MAX_ERRORS);
+  if (Array.isArray(value) && value.length === 0) return [];
+  if (checkGraphList(value, "", errors, { min: 1, max: B.maxTransformsPerEdge, optional: true })) {
+    (value as unknown[] | undefined)?.forEach((transform, index) =>
+      checkTransform(transform, joinPath("", index), errors),
+    );
+  }
+  return errors.errors;
 }
 
 /** Validate an untrusted value as a `GraphTemplateV1`, with field-path errors. */

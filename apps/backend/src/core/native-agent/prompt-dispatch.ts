@@ -69,6 +69,7 @@ import {
 import { bugReportIdFromRuntimeId } from "@orkestrator/protocol/bug-report";
 import { takesCapabilitySessionPlugins } from "@orkestrator/protocol/capability-resources";
 import { nativeAgentObservationGroupKey } from "./observation.js";
+import { pipelineReviewTurn } from "./pipeline-review-turn.js";
 import { deliverMissedSteer } from "./missed-steer.js";
 import { randomUUID } from "node:crypto";
 import { PromptRejectedError, type ProviderSendOptions } from "../agent-provider-contract.js";
@@ -1355,9 +1356,16 @@ export class NativeAgentPromptDispatch {
           );
         }
       }
+      // A person typing into a tab attached to a pipeline's packaged reviewer
+      // continues that review: it stays read-only, as every pipeline-owned
+      // turn of the session is, and never becomes an interactive plan turn.
+      const reviewTurn = await pipelineReviewTurn(session, (pipelineId) =>
+        this.host.storage.getBuildPipeline(pipelineId),
+      );
       await provider
         .prepareDispatch?.(session.providerSessionId, {
           agentMcp: dispatchAgentMcp,
+          ...(reviewTurn ? { readOnly: true } : {}),
           ...(session.agent === "pi" && capabilityPlugins.length ? { capabilityPlugins } : {}),
         })
         .catch((error: unknown) => {
@@ -1416,6 +1424,8 @@ export class NativeAgentPromptDispatch {
              * answer from before this turn and must never be applied after the
              * `working` recorded below (it would end a turn that just began).
              */
+            const reviewOptions =
+              reviewTurn?.providerSessionId === durable.providerSessionId ? reviewTurn : undefined;
             // Change tracking captures the turn's start before the provider can write.
             const settleChangeTurn = await beginChangeTrackingTurn(
               this.host.options.changeTracking?.(),
@@ -1488,7 +1498,15 @@ export class NativeAgentPromptDispatch {
                 schema: input.schema,
                 // Resolve inheritance under the session lease: Claude's
                 // permission payload treats an omitted mode as Build.
-                mode: input.mode ?? durable.controls?.mode,
+                mode: reviewOptions ? reviewOptions.mode : (input.mode ?? durable.controls?.mode),
+                ...(reviewOptions
+                  ? {
+                      readOnly: true,
+                      ...(reviewOptions.reviewShellPolicy
+                        ? { reviewShellPolicy: reviewOptions.reviewShellPolicy }
+                        : {}),
+                    }
+                  : {}),
                 fastMode: input.fastMode,
                 subAgent: input.subAgent,
                 executionAgent:
@@ -1550,7 +1568,7 @@ export class NativeAgentPromptDispatch {
               return {
                 dispatched: true as const,
                 ...(carrier?.fullDelivery ? { goalCarrier: carrier.fullDelivery } : {}),
-                mode: input.mode ?? durable.controls?.mode,
+                mode: reviewOptions ? reviewOptions.mode : (input.mode ?? durable.controls?.mode),
                 ...(outgoing.deliveredId ? { deliveredAgentHandoffId: outgoing.deliveredId } : {}),
               };
             } catch (error) {

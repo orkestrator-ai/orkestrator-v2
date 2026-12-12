@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:abac4f7f59c2a2aca1f1d41d84cfd178b3285175f3e2378b1b9d3961986ee8cb",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "closeUnused": {},
+        "conversationId": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        }
+      },
+      "required": ["conversationId", "projectId"],
+      "type": "object"
+    }
+  }
+}

@@ -92,6 +92,29 @@ describe("parseModelCatalog", () => {
     expect(() => parseModelCatalog("{not-json")).toThrow();
   });
 
+  test("retains Persistent and its provider description without changing the default", () => {
+    const [model] = parseModelCatalog(
+      JSON.stringify({
+        models: [
+          {
+            slug: "astra",
+            supported_reasoning_levels: [
+              { effort: "high" },
+              { effort: "persistent", description: "Keep working" },
+            ],
+          },
+        ],
+      }),
+    );
+    expect(model?.reasoningEfforts).toEqual(["high", "persistent"]);
+    expect(model?.reasoningOptions[1]).toEqual({
+      effort: "persistent",
+      label: "Persistent",
+      description: "Keep working",
+    });
+    expect(model?.defaultReasoningEffort).toBe("high");
+  });
+
   test("skips reasoning entries with unknown effort values", () => {
     const raw = JSON.stringify({
       models: [

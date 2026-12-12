@@ -3,7 +3,9 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { renderInAppCommandScope, renderHookInAppCommandScope } from "@/test/render-in-node-scope";
 import { useBoundMachineView } from "@/components/federation/useMachineViews";
 import { buildPipelineStore } from "@/stores/buildPipelineStore";
+import { repositoryRecency } from "@/lib/project-recency";
 import { activityRows } from "@/lib/federation/aggregate";
+import { repositoryEntries } from "@/lib/federation/environment-list";
 import { displayedActivityResolver } from "@/lib/environment-activity-sort";
 import { FederationProvider } from "@/components/federation/FederationProvider";
 import { useMachineViewStore } from "@/stores/machineViewStore";
@@ -249,4 +251,24 @@ test("this machine's merged environments sort below unmerged ones in the merged 
     "merged",
   ]);
   unmount();
+});
+
+test("bound machine repository recency counts an environment with only a creation timestamp", async () => {
+  installDesktopFake({ list: connectionList([]), datasets: {} });
+  appCommandStore(environmentStore).setState({ environments: [environment] });
+  appCommandStore(projectStore).setState({ projects: [project] });
+  const { result } = renderHookInAppCommandScope(() => useBoundMachineView(), {
+    wrapper: FederationProvider,
+  });
+  await waitFor(() => expect(result.current).not.toBeNull());
+  const machine = result.current!;
+  expect(machine.environmentsByProject.get(project.id)?.[0]?.createdAt).toBe(environment.createdAt);
+  const { entries } = repositoryEntries(
+    [machine],
+    new Set([machine.connectionId]),
+    { projectOrder: [], projectFolders: {}, repositoryOrder: [] },
+    machine.backendId,
+  );
+  expect(entries).toHaveLength(1);
+  expect(repositoryRecency(entries[0]!, new Map())).toBe(Date.parse(environment.createdAt));
 });

@@ -94,7 +94,7 @@ async function plannedFeature(storage: StorageService): Promise<FeaturePlan> {
 }
 
 describe("startFeaturePlanBuild", () => {
-  test("creates the ticket, claims the plan and starts a Codex build with saved defaults", async () => {
+  test("creates the ticket, claims the plan and starts a build with the saved default agent", async () => {
     await withStorage(async (storage) => {
       const plan = await plannedFeature(storage);
       const supervisor = fakeSupervisor(storage);
@@ -106,7 +106,7 @@ describe("startFeaturePlanBuild", () => {
       expect(result.reused).toBe(false);
       expect(supervisor.started).toHaveLength(1);
       const started = supervisor.started[0]!;
-      expect(started.agentType).toBe("codex");
+      expect(started.agentType).toBe("claude");
       expect(started.environmentType).toBe("local");
       expect(started.featurePlanId).toBe(plan.id);
       expect(started.source).toEqual({ type: "kanban", taskId: result.taskId });
@@ -123,6 +123,23 @@ describe("startFeaturePlanBuild", () => {
         buildPipelineId: "pipeline-1",
         codexEnvironmentId: "env-built",
       });
+    });
+  });
+
+  test("a feature build respects a non-shipped default and an explicit override", async () => {
+    await withStorage(async (storage) => {
+      const config = await storage.loadConfig();
+      config.global.agentSettings = { ...config.global.agentSettings, defaultAgent: "opencode" };
+      await storage.saveConfig(config);
+      const supervisor = fakeSupervisor(storage);
+      for (const agentType of [undefined, "codex"] as const) {
+        const plan = await plannedFeature(storage);
+        await startFeaturePlanBuild(
+          { featureId: plan.id, agentType },
+          { storage, buildPipelines: supervisor.service },
+        );
+      }
+      expect(supervisor.started.map((input) => input.agentType)).toEqual(["opencode", "codex"]);
     });
   });
 

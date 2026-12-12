@@ -248,6 +248,7 @@ export const LEGACY_REPOSITORY_AGENT_KEYS = Object.freeze([
   "claudeNativeBackend",
   "defaultModel",
   "defaultEffort",
+  "actionDefaults",
 ] as const);
 
 export const LEGACY_ENVIRONMENT_AGENT_KEYS = Object.freeze([

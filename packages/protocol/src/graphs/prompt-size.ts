@@ -14,6 +14,7 @@
  * allowance per built-in (`textMaxBytes`) plus its inputs, and `bounded` is
  * false. Browser-safe.
  */
+import { graphPromptText } from "./prompt-connected-inputs.js";
 import {
   GRAPH_EVIDENCE_FRAME_CLOSE,
   escapeFramedEvidenceText,
@@ -312,7 +313,7 @@ export function estimateGraphPromptUserSize(
   if ("builtIn" in prompt) return estimateGraphBuiltInPromptSize(scope, prompt.builtIn);
   return estimateGraphPromptTemplateSize(
     scope,
-    parseGraphPromptTemplate(prompt.template, { allowPartials: true }),
+    parseGraphPromptTemplate(graphPromptText(context.node), { allowPartials: true }),
   );
 }
 

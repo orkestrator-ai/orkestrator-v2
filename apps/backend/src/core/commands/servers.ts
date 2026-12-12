@@ -109,6 +109,7 @@ import {
   COORDINATOR_COMMAND_SANDBOX_ENV,
   COORDINATOR_PROTECTED_DATA_DIR_ENV,
   COORDINATOR_EXECUTION_POLICY,
+  coordinatorConversationIdFromRuntimeId,
   coordinatorIdFromRuntimeId,
 } from "@orkestrator/protocol/coordinator";
 import {
@@ -742,8 +743,26 @@ export async function fetchAcpNormalizedModelsAtResult(
   }
 }
 
-// Child-scoped launch authority; weak keys release exited process records.
-const coordinatorResearchLaunches = new WeakMap<ChildProcessWithoutNullStreams, string>();
+// Child-scoped launch authority (research settings and the conversation's
+// role); weak keys release exited process records.
+const coordinatorLaunches = new WeakMap<ChildProcessWithoutNullStreams, string>();
+
+/**
+ * The role a coordinator conversation's bridge would be launched with. A main
+ * converted to a side agent keeps its runtime id, so a bridge started as main
+ * must not be reused for it: its credential carries main capabilities and was
+ * revoked at conversion.
+ */
+async function coordinatorLaunchRole(
+  context: CommandContext,
+  coordinatorId: string,
+  environmentId: string,
+): Promise<string | null> {
+  const conversationId = coordinatorConversationIdFromRuntimeId(environmentId);
+  const workspace = await context.storage.coordinators.getCoordinatorWorkspaceById(coordinatorId);
+  const conversation = workspace?.conversations.find((item) => item.id === conversationId);
+  return conversation ? (conversation.role === "side" ? "side" : "main") : null;
+}
 
 function canRetryLocalServerStart(
   error: unknown,
@@ -803,7 +822,12 @@ async function startLocalServerAttempt(
         normalizeCoordinatorResearchMcpServers(researchConfig.coordinatorResearchMcpServers),
       )
     : undefined;
-  const researchSignature = JSON.stringify(researchEnv);
+  const launchSignature = coordinatorId
+    ? JSON.stringify({
+        research: researchEnv ?? null,
+        role: await coordinatorLaunchRole(context, coordinatorId, environmentId),
+      })
+    : "";
   const cursorCredentials =
     kind === "cursor" ? await resolveCursorHostCredentialMaterial(context) : undefined;
   const cursorApiKey = cursorCredentials?.apiKey;
@@ -838,16 +862,16 @@ async function startLocalServerAttempt(
     const recordMatches =
       kind !== "opencode" || localServers.openCode2.get(environmentId)?.child === existing;
     let replaceReason: string;
-    if (coordinatorId && coordinatorResearchLaunches.get(existing) !== researchSignature) {
+    if (coordinatorId && coordinatorLaunches.get(existing) !== launchSignature) {
       // Launch authority cannot change on a running agent. Keep its work alive
       // and refuse a new turn until an idle replacement can apply the setting.
       if (await context.nativeAgents?.hasObservedLiveWork(environmentId, kind)) {
         throw retryableBridgeStartupError(
-          "Coordinator research settings will apply when its current work finishes.",
+          "Coordinator settings will apply when its current work finishes.",
           2_000,
         );
       }
-      replaceReason = "coordinator research settings changed";
+      replaceReason = "coordinator launch settings or role changed";
     } else if (!credentialMatches) {
       replaceReason = "Cursor credentials changed";
     } else if (!accountMatches) {
@@ -1365,7 +1389,7 @@ async function startLocalServerAttempt(
     tokenExpiresAt: launchedTokenExpiresAt,
     loginless: launchedLoginless,
   });
-  if (coordinatorId) coordinatorResearchLaunches.set(child, researchSignature);
+  if (coordinatorId) coordinatorLaunches.set(child, launchSignature);
   localServers.reportBridgeStart(key, child);
   forwardBridgeOutput(child, `${kind}:${environmentId}`);
   child.once("exit", (code, signal) => {

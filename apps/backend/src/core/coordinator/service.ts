@@ -5,11 +5,9 @@ import type { HumanPromptEntry } from "@orkestrator/protocol/human-prompts";
 import {
   COORDINATOR_EXECUTION_POLICY,
   COORDINATOR_WORKSPACE_VERSION,
-  coordinatorConversationSessionKey,
   coordinatorMainConversation,
   coordinatorRuntimeId,
   type CoordinatorConversation,
-  type CoordinatorConversationRole,
   type CoordinatorSnapshot,
   type CoordinatorWorkflowAssociation,
   type CoordinatorWorkspace,
@@ -47,6 +45,16 @@ import {
   type OpenDelegationLookup,
 } from "./open-delegations.js";
 import { CoordinatorNoticeRouter } from "./notice-router.js";
+import {
+  CONVERSATION_LIMIT_MESSAGE,
+  MAX_OPEN_COORDINATOR_CONVERSATIONS,
+  closeUnusedConversations,
+  composeDraftHasContent,
+  conversation,
+  convertMainToSide,
+  nextSideOrdinal,
+  retainCoordinatorConversations,
+} from "./conversation-records.js";
 import { CoordinatorNodeReleases } from "./node-release.js";
 import {
   CoordinatorNodeReconnectWakes,
@@ -90,7 +98,6 @@ const DELEGATION_BACKGROUND_WORK_HOLD_MS = 2 * 60_000;
  */
 const DELEGATION_WAKE_RETIRE_ATTEMPTS = 10;
 const DELEGATION_WAKE_RETIRE_MIN_MS = 10 * 60_000;
-const CONVERSATION_LIMIT_MESSAGE = "Coordinator conversation limit reached";
 
 /**
  * A wake failure that is a state the user can change, not a fault of this
@@ -144,63 +151,6 @@ export function sanitizeCoordinatorError(value: unknown): string {
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
     .trim();
   return text.slice(0, MAX_STARTUP_ERROR_CHARS) || "Coordinator startup failed";
-}
-
-/** Whether a saved composer draft holds anything a user wrote or attached. */
-function composeDraftHasContent(value: unknown): boolean {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const draft = value as Record<string, unknown>;
-  if (typeof draft.text === "string" && draft.text.trim().length > 0) return true;
-  return ["mentions", "attachments", "annotations"].some(
-    (field) => Array.isArray(draft[field]) && (draft[field] as unknown[]).length > 0,
-  );
-}
-
-/** At most this many conversations are open: the main coordinator and its side agents. */
-const MAX_OPEN_COORDINATOR_CONVERSATIONS = 16;
-
-function conversation(
-  workspaceId: string,
-  role: CoordinatorConversationRole,
-  sideOrdinal?: number,
-  agent?: AgentPlatform,
-): CoordinatorConversation {
-  const id = randomUUID();
-  const tabId = `coordinator-${id}`;
-  return {
-    id,
-    tabId,
-    logicalSessionKey: coordinatorConversationSessionKey(workspaceId, { id, tabId }),
-    title: role === "main" ? "Coordinator" : `Side ${sideOrdinal}`,
-    createdAt: new Date().toISOString(),
-    mailboxIncarnationId: randomUUID(),
-    role,
-    ...(role === "side" ? { sideOrdinal } : {}),
-    ...(agent ? { agent } : {}),
-  };
-}
-
-function nextSideOrdinal(workspace: CoordinatorWorkspace): number {
-  const used = new Set(
-    workspace.conversations
-      .filter((item) => !item.closedAt && item.role === "side")
-      .map((item) => item.sideOrdinal),
-  );
-  let ordinal = 1;
-  while (used.has(ordinal)) ordinal += 1;
-  return ordinal;
-}
-
-function retainCoordinatorConversations(
-  conversations: CoordinatorConversation[],
-): CoordinatorConversation[] {
-  const open = conversations.filter((item) => !item.closedAt);
-  const closed = conversations.filter((item) => item.closedAt);
-  const closedBudget = Math.max(0, 64 - open.length);
-  const retainedClosed = new Set(
-    (closedBudget > 0 ? closed.slice(-closedBudget) : []).map((item) => item.id),
-  );
-  return conversations.filter((item) => !item.closedAt || retainedClosed.has(item.id));
 }
 
 /** Backend authority for one durable, non-disposable project coordinator. */
@@ -402,9 +352,8 @@ export class CoordinatorService {
 
   /**
    * The project's main coordinator, started with the default agent when there
-   * is none open. Closing the main tab is how a user changes its provider; the
-   * next mail that needs a coordinator starts a fresh one rather than being
-   * lost. Work the closed conversation still owed a report to moves with it.
+   * is none open. Closing the main tab leaves it to the next mail to start a
+   * fresh main. Conversion opens one immediately. Both hand over live work.
    *
    * An open main that has never run gets the default agent the same way: with
    * no agent it could neither read this mail nor be woken for it. With no
@@ -744,29 +693,7 @@ export class CoordinatorService {
         (current, drafts) => {
           if (!current) throw new Error("Coordinator workspace disappeared");
           const now = new Date().toISOString();
-          // Re-checked against the record being written: a conversation
-          // assigned since the read above is no longer unused.
-          const conversations = current.conversations.map((item) =>
-            unused.has(item.id) &&
-            !item.closedAt &&
-            !item.agent &&
-            !item.providerSessionId &&
-            item.role === "side" &&
-            !drafts.some(
-              (draft) =>
-                draft.ownerType === "environment" &&
-                draft.ownerId === coordinatorRuntimeId(current.id, item.id) &&
-                composeDraftHasContent(draft.value),
-            )
-              ? { ...item, closedAt: now }
-              : item,
-          );
-          if (
-            conversations.filter((item) => !item.closedAt).length >=
-            MAX_OPEN_COORDINATOR_CONVERSATIONS
-          ) {
-            throw new Error(CONVERSATION_LIMIT_MESSAGE);
-          }
+          const conversations = closeUnusedConversations(current, drafts, unused, now);
           const remaining = { ...current, conversations };
           const created = coordinatorMainConversation(remaining)
             ? conversation(current.id, "side", nextSideOrdinal(remaining))
@@ -891,6 +818,48 @@ export class CoordinatorService {
     });
     if (!workspace) throw new Error("Coordinator workspace was not found");
     return this.snapshot(workspace, projectPath);
+  }
+
+  /**
+   * Keep the assigned main as a side agent and open a fresh, unassigned main
+   * in the same write.
+   *
+   * `closeUnused` works as in {@link createConversation}, so empty composers
+   * cannot make conversion hit the open-conversation limit. `afterConversion`
+   * runs as soon as the role change is written, before anything that can
+   * fail, so the caller's retirement of the old main authority never depends
+   * on mail handover or the snapshot reads that follow.
+   */
+  async convertToSideAgent(
+    projectId: string,
+    conversationId: string,
+    options: {
+      closeUnused?: readonly string[];
+      afterConversion?: (workspace: CoordinatorWorkspace) => Promise<void>;
+    } = {},
+  ): Promise<CoordinatorSnapshot> {
+    const projectPath = await this.canonicalProjectPath(projectId);
+    const workspace = await this.serialize(projectId, async () => {
+      const existing = await this.storage.coordinators.getCoordinatorWorkspace(projectId);
+      const unused = new Set<string>();
+      for (const id of new Set(options.closeUnused ?? [])) {
+        if (existing && (await this.unusedConversation(existing, id))) unused.add(id);
+      }
+      const written = await this.storage.coordinators.mutateCoordinatorWorkspaceWithComposeDrafts(
+        projectId,
+        (current, drafts) => convertMainToSide(current, drafts, conversationId, unused),
+      );
+      if (written) {
+        await this.storage.coordinators.pruneCoordinatorAttachmentDirectories(
+          written.id,
+          new Set(written.conversations.map((item) => item.id)),
+        );
+      }
+      return written;
+    });
+    if (!workspace) throw new Error("Coordinator workspace disappeared");
+    await options.afterConversion?.(workspace);
+    return this.snapshot(await this.settleNewMain(projectId, workspace), projectPath);
   }
 
   async closeConversation(projectId: string, conversationId: string): Promise<CoordinatorSnapshot> {

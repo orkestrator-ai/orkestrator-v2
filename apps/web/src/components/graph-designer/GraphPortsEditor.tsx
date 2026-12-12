@@ -31,6 +31,7 @@ import {
   updateGraphNode,
 } from "./graph-designer-edits";
 import { useGraphEditor } from "./graph-editor-context";
+import { isGraphDecisionType, withGraphOutputType } from "./graph-designer-types";
 import {
   AddButton,
   CheckboxField,
@@ -399,10 +400,7 @@ export function GraphInputsEditor({
   );
 }
 
-function isDecision(type: string): boolean {
-  const parts = parseGraphTypeRef(type);
-  return parts?.name === "decision" && parts.listDepth === 0;
-}
+const isDecision = isGraphDecisionType;
 
 export function GraphOutputsEditor({ node }: { node: GraphNodeSpec }) {
   const { library, edit } = useGraphEditor();
@@ -499,11 +497,9 @@ export function GraphOutputsEditor({ node }: { node: GraphNodeSpec }) {
             value={port.type}
             library={library}
             onChange={(type) =>
-              patchPort(port.name, `Change ${port.name}'s type`, (current) => {
-                const next = { ...current, type };
-                if (!isDecision(type)) delete next.choices;
-                return next;
-              })
+              patchPort(port.name, `Change ${port.name}'s type`, (current) =>
+                withGraphOutputType(current, type),
+              )
             }
           />
           <div className="grid grid-cols-2 gap-1.5">

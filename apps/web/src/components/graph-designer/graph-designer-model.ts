@@ -193,8 +193,36 @@ export interface GraphDesignerOutletView {
   handleId: string;
 }
 
+type GraphRulePredicate = import("@orkestrator/protocol/graphs/template").GraphPredicate;
+
+/**
+ * A condition as canvas text. A nested and/or of the other kind is
+ * parenthesized, so `all(any(A, B), C)` reads `(A or B) and C`.
+ */
+export function graphRuleLabel(rule: GraphRulePredicate): string {
+  return ruleLabel(rule);
+}
+
+function ruleLabel(rule: GraphRulePredicate): string {
+  const part = (child: GraphRulePredicate, own: "all" | "any") =>
+    ("all" in child && own !== "all") || ("any" in child && own !== "any")
+      ? "(" + ruleLabel(child) + ")"
+      : ruleLabel(child);
+  if ("all" in rule) return rule.all.map((child) => part(child, "all")).join(" and ");
+  if ("any" in rule) return rule.any.map((child) => part(child, "any")).join(" or ");
+  if ("not" in rule) return "not (" + ruleLabel(rule.not) + ")";
+  return [
+    rule.path,
+    rule.op === "eq" ? "=" : rule.op,
+    "compare" in rule ? rule.compare : "",
+    "value" in rule ? JSON.stringify(rule.value) : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
 export type GraphCanvasNodeData = {
   nodeId: string;
+  rule?: string;
   kind: GraphNodeKind;
   title: string;
   /** Row 2 of the face: `{role} · {profile}` for agents, the action, strategy or form otherwise. */
@@ -477,6 +505,11 @@ export function buildGraphCanvasModel(input: GraphCanvasModelInput): GraphCanvas
         kind: node.kind,
         title,
         detail,
+        ...(node.when
+          ? { rule: "Run if " + ruleLabel(node.when) }
+          : node.kind === "gate" && node.branches[0]
+            ? { rule: "If " + ruleLabel(node.branches[0].when) }
+            : {}),
         ...(enforcement ? { enforcement } : {}),
         ...(replication ? { replication } : {}),
         ...(sideEffect ? { sideEffect } : {}),
@@ -561,7 +594,14 @@ export function buildGraphCanvasModel(input: GraphCanvasModelInput): GraphCanvas
         ? {
             label: [...transforms, ...(edge.zip ? ["zip"] : [])].join(" → "),
           }
-        : {}),
+        : editable
+          ? {
+              label:
+                "node" in edge.from && edge.from.outlet
+                  ? edge.from.outlet
+                  : typeLabel.replace(/@1$/, ""),
+            }
+          : {}),
       ariaLabel: `Edge ${edge.id}: ${typeLabel}`,
       data: { kind: "edge", family, typeLabel, diagnostics: edgeDiagnostics, ref: edge.id },
     });

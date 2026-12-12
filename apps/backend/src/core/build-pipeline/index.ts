@@ -88,9 +88,15 @@ export {
   createAgentModelCatalogReader,
   legacyTranscriptFingerprint,
   resolveFastMode,
+  sessionAgent,
   transcriptFingerprint,
 } from "./service-helpers.js";
-export { buildPipelineSessionStage, sessionPhaseForBuildPhase } from "./stages.js";
+export {
+  buildPipelineSessionStage,
+  readOnlyReviewSendOptions,
+  readsReviewPackage,
+  sessionPhaseForBuildPhase,
+} from "./stages.js";
 export {
   type BuildTicketHolds,
   NO_BUILD_TICKET_HOLDS,

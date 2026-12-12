@@ -48,11 +48,11 @@ import {
   buildPipelineStage,
   buildPipelineStageTurn,
   DEFAULT_BUILD_PIPELINE_ITERATIONS,
+  readsReviewPackage,
   usesPackagePreparationSession,
   type BuildPipelineStage,
   type BuildPipelineStageKey,
 } from "../build-pipeline/stages.js";
-import { readsReviewPackage } from "../build-pipeline/prompt-dispatch.js";
 import {
   executionModeOverrideForPhase,
   pullRequestNeedsConflictResolution,

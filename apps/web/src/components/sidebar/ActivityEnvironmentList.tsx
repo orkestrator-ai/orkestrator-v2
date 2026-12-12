@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { Boxes, FolderGit2, Plus } from "lucide-react";
 import { UnreadBellIcon } from "@/components/environments/UnreadBellIcon";
 import { Button } from "@/components/ui/button";
@@ -12,41 +12,19 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { MachineDot } from "@/components/federation/MachineDot";
+import {
+  animateReorderMovement,
+  measureReorderLayoutTop,
+  useReorderAnimation,
+} from "@/hooks/useReorderAnimation";
 import { cn } from "@/lib/utils";
 import { activityRowClassName, type EnvironmentRowFrameData } from "./EnvironmentRowFrame";
 
-export function measureActivityRowLayoutTop(element: HTMLElement): number {
-  const getOffsetTop = (node: HTMLElement | null): number => {
-    let top = 0;
-    let current = node;
-    while (current) {
-      top += current.offsetTop;
-      current = current.offsetParent as HTMLElement | null;
-    }
-    return top;
-  };
-  return getOffsetTop(element) - getOffsetTop(element.parentElement);
-}
-
-export function animateActivityRowMovement(
-  element: HTMLElement,
-  previousTop: number | null,
-  reduceMotion: boolean,
-): { top: number; animation: Animation | null } {
-  const nextTop = measureActivityRowLayoutTop(element);
-  const offset = previousTop === null ? 0 : previousTop - nextTop;
-  let animation: Animation | null = null;
-  if (offset !== 0 && !reduceMotion && typeof element.animate === "function") {
-    animation = element.animate(
-      [{ transform: `translateY(${offset}px)` }, { transform: "translateY(0)" }],
-      {
-        duration: 280,
-        easing: "cubic-bezier(0.22, 1, 0.36, 1)",
-      },
-    );
-  }
-  return { top: nextTop, animation };
-}
+/** The activity list's names for the shared reorder movement (`useReorderAnimation`). */
+export {
+  animateReorderMovement as animateActivityRowMovement,
+  measureReorderLayoutTop as measureActivityRowLayoutTop,
+};
 
 function AnimatedActivityRow({
   environmentId,
@@ -62,46 +40,7 @@ function AnimatedActivityRow({
   children: ReactNode;
 }) {
   const rowRef = useRef<HTMLDivElement>(null);
-  const previousTopRef = useRef<number | null>(null);
-  const previousPositionRef = useRef(position);
-  const animationRef = useRef<Animation | null>(null);
-
-  useLayoutEffect(() => {
-    const row = rowRef.current;
-    if (!row) return;
-
-    // Activity, unread, and status updates all re-render the sidebar. Only run
-    // the FLIP animation when this row's actual list position changes so those
-    // unrelated updates cannot restart transforms across the whole list.
-    if (previousTopRef.current !== null && previousPositionRef.current === position) {
-      // A preceding row may have changed height without changing this row's
-      // numeric position. Refresh the transform-independent layout baseline,
-      // but leave any in-flight animation alone.
-      previousTopRef.current = measureActivityRowLayoutTop(row);
-      return;
-    }
-
-    let previousTop = previousTopRef.current;
-    const activeAnimation = animationRef.current;
-    if (activeAnimation && activeAnimation.playState === "running") {
-      // Preserve the row's current visual position when activity changes again
-      // before the prior movement finishes. Cancelling first would otherwise
-      // make the row jump to its new layout position.
-      const parentTop = row.parentElement?.getBoundingClientRect().top ?? 0;
-      const transformedTop = row.getBoundingClientRect().top - parentTop;
-      activeAnimation.cancel();
-      const layoutTop = row.getBoundingClientRect().top - parentTop;
-      previousTop = (previousTopRef.current ?? layoutTop) + (transformedTop - layoutTop);
-    }
-
-    const reduceMotion =
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const result = animateActivityRowMovement(row, previousTop, reduceMotion);
-    previousTopRef.current = result.top;
-    previousPositionRef.current = position;
-    animationRef.current = result.animation;
-  });
+  useReorderAnimation(rowRef, position);
 
   return (
     <div ref={rowRef} data-environment-id={environmentId} className={className} {...data}>

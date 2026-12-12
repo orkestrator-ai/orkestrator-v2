@@ -4,7 +4,12 @@ import {
   type ArtifactTypeDef,
   type GraphJsonSchema,
 } from "@orkestrator/protocol/graphs/artifact-type-def";
-import type { GraphNodeSpec, GraphTemplateV1 } from "@orkestrator/protocol/graphs/template";
+import { parseGraphTypeRef } from "@orkestrator/protocol/graphs/grammar";
+import type {
+  GraphNodeSpec,
+  GraphOutputPortSpec,
+  GraphTemplateV1,
+} from "@orkestrator/protocol/graphs/template";
 import { isGraphBuiltInTypeName } from "@orkestrator/protocol/graphs/types";
 import { uniqueGraphId } from "./graph-designer-edits";
 
@@ -20,6 +25,26 @@ export const GRAPH_TYPE_EDITOR_MAX_ISSUES = 50;
 
 export function graphTypeRef(def: Pick<ArtifactTypeDef, "name" | "version">): string {
   return `${def.name}@${def.version}`;
+}
+
+/** A single `decision@N`: the only output type that may restrict its choices. */
+export function isGraphDecisionType(type: string): boolean {
+  const parts = parseGraphTypeRef(type);
+  return parts?.name === "decision" && parts.listDepth === 0;
+}
+
+/**
+ * An output port retyped to `type`: its choices go when the new type is not a
+ * decision (the template guard refuses them there). Every way of changing an
+ * output's type (the port form, Returns, Define fields) goes through this.
+ */
+export function withGraphOutputType<P extends Pick<GraphOutputPortSpec, "type" | "choices">>(
+  port: P,
+  type: string,
+): P {
+  const next = { ...port, type };
+  if (!isGraphDecisionType(type)) delete next.choices;
+  return next;
 }
 
 /** A small, valid custom type under a free name. */

@@ -42,6 +42,9 @@ brokenTemplate.nodes.find((node) => node.id === "prepare")!.inputs![0]!.type = "
 const broken = userDetail(brokenTemplate);
 
 let userTemplates: ReturnType<typeof userDetail>[] = [];
+// The environment's recovery draft as the backend stores it.
+let draftRow: { revision: number; text: string | null } = { revision: 0, text: null };
+const draftWrites: Array<string | null> = [];
 
 function installBackend() {
   invokeMock.mockClear();
@@ -78,6 +81,15 @@ function installBackend() {
         };
       case "graph_describe_status":
         return null;
+      case "graph_editor_get":
+        return { ...draftRow };
+      case "graph_editor_save": {
+        draftWrites.push(args.text as string | null);
+        draftRow = { revision: (args.expectedRevision as number) + 1, text: args.text as string };
+        return { revision: draftRow.revision };
+      }
+      case "graph_template_duplicate":
+        return pipeline;
       default:
         throw new Error(`unexpected command ${command}`);
     }
@@ -125,6 +137,8 @@ function renderTab(data: GraphDesignerTabData = {}) {
 
 beforeEach(() => {
   userTemplates = [];
+  draftRow = { revision: 0, text: null };
+  draftWrites.length = 0;
   installBackend();
 });
 
@@ -230,5 +244,92 @@ describe("GraphDesignerTab", () => {
         container.querySelector('[data-graph-compile-source="browser"] [data-graph-compile-clean]'),
       ).not.toBeNull(),
     );
+  });
+
+  /** Opens `broken` in the JSON editor and makes one edit; resolves once it is backed up. */
+  async function editBroken(container: HTMLElement) {
+    await screen.findByRole("button", { name: "Edit as JSON" });
+    fireEvent.click(screen.getByRole("button", { name: "Edit as JSON" }));
+    const editor = container.querySelector(
+      "[data-graph-json-editor] textarea",
+    ) as HTMLTextAreaElement;
+    fireEvent.change(editor, {
+      target: { value: JSON.stringify({ ...broken.template, name: "Unsaved edit" }) },
+    });
+    await waitFor(() =>
+      expect(draftWrites.some((text) => text?.includes("Unsaved edit"))).toBe(true),
+    );
+  }
+
+  test("Import JSON, Import bundle and Duplicate ask before dropping unsaved edits, and keep the backup", async () => {
+    userTemplates = [broken];
+    const { container } = renderTab({ selected: broken.summary.ref });
+    await editBroken(container);
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    for (const name of [/Import JSON/, /Import bundle/, /Duplicate/]) {
+      fireEvent.click(screen.getByRole("button", { name }));
+      const confirm = await screen.findByRole("alertdialog");
+      expect(confirm.textContent).toContain("Discard unsaved changes?");
+      await act(async () => {
+        fireEvent.click(within(confirm).getByRole("button", { name: "Keep editing" }));
+      });
+      await waitFor(() => expect(screen.queryByRole("alertdialog") === null).toBe(true));
+      expect(screen.queryByRole("dialog") === null).toBe(true);
+    }
+    expect(invokeMock.mock.calls.some(([command]) => command === "graph_template_duplicate")).toBe(
+      false,
+    );
+    expect(container.querySelector("[data-graph-designer-editing]")).not.toBeNull();
+    expect(draftWrites).not.toContain(null);
+    expect(draftRow.text).toContain("Unsaved edit");
+
+    // Confirmed, the import dialog opens; cancelling it keeps the draft and its backup.
+    fireEvent.click(screen.getByRole("button", { name: /Import JSON/ }));
+    const confirm = await screen.findByRole("alertdialog");
+    await act(async () => {
+      fireEvent.click(within(confirm).getByRole("button", { name: "Discard changes" }));
+    });
+    const dialog = await screen.findByRole("dialog");
+    await act(async () => {
+      fireEvent.keyDown(dialog, { key: "Escape" });
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
+    expect(container.querySelector("[data-graph-designer-editing]")).not.toBeNull();
+    expect(draftWrites).not.toContain(null);
+  });
+
+  test("resuming a backed-up draft of a saved template keeps it unsaved, and its backup", async () => {
+    userTemplates = [broken];
+    draftRow = {
+      revision: 3,
+      text: JSON.stringify({ ...broken.template, name: "Recovered", revision: 1 }),
+    };
+    const { container } = renderTab({ selected: broken.summary.ref });
+    await screen.findByText(/Unfinished draft · Recovered/);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Resume draft" }));
+    });
+    await waitFor(() =>
+      expect(container.querySelector("[data-graph-designer-title]")!.textContent).toBe("Recovered"),
+    );
+    expect((screen.getByRole("button", { name: /^Save$/ }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+    expect(draftWrites).not.toContain(null);
+    expect(draftRow.text).toContain("Recovered");
+  });
+
+  test("Discard backup clears the stored draft", async () => {
+    draftRow = {
+      revision: 3,
+      text: JSON.stringify({ ...broken.template, name: "Recovered", revision: 1 }),
+    };
+    renderTab();
+    await screen.findByText(/Unfinished draft · Recovered/);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Discard backup" }));
+    });
+    await waitFor(() => expect(draftWrites).toEqual([null]));
+    expect(draftRow).toEqual({ revision: 4, text: null });
   });
 });

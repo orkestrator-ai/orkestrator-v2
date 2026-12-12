@@ -7,6 +7,7 @@ import {
   defaultRepositoryConfig,
   StorageService,
 } from "./service.js";
+import { normalizePersistedConfig } from "./shared-config.js";
 import type { AppConfig } from "../models.js";
 import { MAX_CODEX_CONCURRENT_THREADS } from "../constants.js";
 import { resolveAgentPlatformSettings } from "@orkestrator/protocol/agent-settings";
@@ -1040,5 +1041,200 @@ describe("Codex max concurrent thread config storage", () => {
         expect((await storage.loadConfig()).global.codexMaxConcurrentThreads).toBe(value);
       }
     });
+  });
+});
+
+test("upgrades repository build choices once and ignores disabled legacy platforms", async () => {
+  await withTemporaryStorage(async (storage) => {
+    const config = await storage.loadConfig();
+    config.global.enabledAgentPlatforms = ["claude", "codex"];
+    config.global.agentSettings = {
+      defaultAgent: "codex",
+      actionDefaults: { newProject: { platform: "cursor", model: "disabled" } },
+    };
+    config.repositories.repo = {
+      ...defaultRepositoryConfig(),
+      agentSettings: {
+        defaultAgent: "codex",
+        actionDefaults: { newProject: { platform: "claude", model: "opus" } },
+      },
+    };
+    await storage.saveConfig(config);
+    const migrated = await storage.loadConfig();
+    expect(migrated.global.agentSettings?.defaultAgent).toBe("codex");
+    expect(migrated.global.agentSettings?.actionDefaults?.newProject).toBeUndefined();
+    const tier = migrated.repositories.repo!.agentSettings!;
+    expect(tier).toEqual({ defaultAgent: "claude", platforms: { claude: { model: "opus" } } });
+    tier.defaultAgent = "codex";
+    await storage.saveConfig(migrated);
+    expect((await storage.loadConfig()).repositories.repo?.agentSettings?.defaultAgent).toBe(
+      "codex",
+    );
+  });
+});
+
+describe("legacy New environments migration from flat stored shapes", () => {
+  type Json = Record<string, unknown>;
+  /** A config as an older release wrote it: no nested `agentSettings`. */
+  function legacyConfig(global: Json, repositories: Json = {}): AppConfig {
+    const base = defaultConfig();
+    // Older installs stored neither the nested tier nor a provider allowlist.
+    const { agentSettings: _nested, openCodeModelProviders: _providers, ...rest } = base.global;
+    return {
+      ...base,
+      global: { ...rest, ...global } as unknown as AppConfig["global"],
+      repositories: repositories as unknown as AppConfig["repositories"],
+    };
+  }
+
+  test("keeps a flat repository model on the agent it was launched with", () => {
+    const migrated = normalizePersistedConfig(
+      legacyConfig(
+        {
+          enabledAgentPlatforms: ["claude", "codex"],
+          defaultAgent: "claude",
+          actionDefaults: { newProject: { platform: "codex", model: "gpt-6.3-astra" } },
+        },
+        { repo: { ...defaultRepositoryConfig(), defaultModel: "sonnet" } },
+      ),
+    );
+
+    const global = migrated.global.agentSettings!;
+    expect(global.defaultAgent).toBe("codex");
+    expect(global.platforms?.codex?.model).toBe("gpt-6.3-astra");
+    const repository = migrated.repositories.repo!.agentSettings!;
+    expect(repository).toEqual({ platforms: { claude: { model: "sonnet" } } });
+    expect(resolveAgentPlatformSettings({ global, repository }, "codex").model).toBe(
+      "gpt-6.3-astra",
+    );
+    expect(resolveAgentPlatformSettings({ global, repository }, "claude").model).toBe("sonnet");
+  });
+
+  test("strips a flat repository action entry whose platform is disabled", () => {
+    const migrated = normalizePersistedConfig(
+      legacyConfig(
+        { enabledAgentPlatforms: ["claude", "codex"], defaultAgent: "claude" },
+        {
+          repo: {
+            ...defaultRepositoryConfig(),
+            actionDefaults: { newProject: { platform: "cursor", model: "cursor-a" } },
+          },
+        },
+      ),
+    );
+    const repository = migrated.repositories.repo as unknown as Json;
+    expect("actionDefaults" in repository).toBe(false);
+    expect(repository.agentSettings).toBeUndefined();
+
+    // Enabling the platform later must not resurrect the discarded choice.
+    const enabled = normalizePersistedConfig({
+      ...migrated,
+      global: { ...migrated.global, enabledAgentPlatforms: ["claude", "codex", "cursor"] },
+    });
+    expect(enabled.repositories.repo?.agentSettings).toBeUndefined();
+    expect(enabled.global.agentSettings?.defaultAgent).toBe("claude");
+  });
+
+  test("moves other flat repository actions into the tier and drops the flat key", () => {
+    const migrated = normalizePersistedConfig(
+      legacyConfig(
+        { enabledAgentPlatforms: ["claude", "codex"], defaultAgent: "claude" },
+        {
+          repo: {
+            ...defaultRepositoryConfig(),
+            actionDefaults: { review: { platform: "codex", model: "gpt-6.1-sol" } },
+          },
+        },
+      ),
+    );
+    const repository = migrated.repositories.repo as unknown as Json;
+    expect("actionDefaults" in repository).toBe(false);
+    expect(migrated.repositories.repo?.agentSettings).toEqual({
+      actionDefaults: { review: { platform: "codex", model: "gpt-6.1-sol" } },
+    });
+  });
+
+  test("a cleared override stays cleared when a stale flat action key survived", () => {
+    // An earlier release migrated the tier but left the flat key on disk.
+    const stale = legacyConfig(
+      { enabledAgentPlatforms: ["claude", "codex"], defaultAgent: "claude" },
+      {
+        repo: {
+          ...defaultRepositoryConfig(),
+          agentSettings: { defaultAgent: "codex" },
+          actionDefaults: { review: { platform: "codex", model: "gpt-6.1-sol" } },
+        },
+      },
+    );
+    const migrated = normalizePersistedConfig(stale);
+    expect("actionDefaults" in (migrated.repositories.repo as unknown as Json)).toBe(false);
+    expect(migrated.repositories.repo?.agentSettings).toEqual({ defaultAgent: "codex" });
+
+    const { agentSettings: _cleared, ...withoutOverride } = migrated.repositories.repo!;
+    const reloaded = normalizePersistedConfig({
+      ...migrated,
+      repositories: { repo: withoutOverride },
+    });
+    expect(reloaded.repositories.repo?.agentSettings).toBeUndefined();
+  });
+
+  test("keeps an OpenCode provider only the New environments choice used", () => {
+    const migrated = normalizePersistedConfig(
+      legacyConfig(
+        {
+          enabledAgentPlatforms: ["claude", "opencode"],
+          defaultAgent: "claude",
+          actionDefaults: {
+            newProject: { platform: "opencode", model: "openrouter/vendor/model" },
+          },
+        },
+        {
+          repo: {
+            ...defaultRepositoryConfig(),
+            agentSettings: {
+              actionDefaults: { newProject: { platform: "opencode", model: "groq/vendor-model" } },
+            },
+          },
+        },
+      ),
+    );
+
+    expect(migrated.global.openCodeModelProviders).toContain("openrouter");
+    expect(migrated.global.openCodeModelProviders).toContain("groq");
+    expect(migrated.global.agentSettings?.defaultAgent).toBe("opencode");
+    expect(migrated.global.agentSettings?.platforms?.opencode?.model).toBe(
+      "openrouter/vendor/model",
+    );
+    expect(migrated.repositories.repo?.agentSettings).toEqual({
+      defaultAgent: "opencode",
+      platforms: { opencode: { model: "groq/vendor-model" } },
+    });
+    // Stable across reloads.
+    expect(normalizePersistedConfig(migrated).global.agentSettings).toEqual(
+      migrated.global.agentSettings,
+    );
+  });
+
+  test("an explicit OpenCode provider list is not widened by the legacy choice", () => {
+    const migrated = normalizePersistedConfig(
+      legacyConfig({
+        enabledAgentPlatforms: ["claude", "opencode"],
+        defaultAgent: "claude",
+        openCodeModelProviders: ["opencode"],
+        actionDefaults: { newProject: { platform: "opencode", model: "openrouter/vendor/model" } },
+      }),
+    );
+    expect(migrated.global.openCodeModelProviders).toEqual(["opencode"]);
+  });
+
+  test("an OpenCode choice for a disabled OpenCode contributes no provider", () => {
+    const migrated = normalizePersistedConfig(
+      legacyConfig({
+        enabledAgentPlatforms: ["claude", "codex"],
+        defaultAgent: "claude",
+        actionDefaults: { newProject: { platform: "opencode", model: "openrouter/vendor/model" } },
+      }),
+    );
+    expect(migrated.global.openCodeModelProviders).not.toContain("openrouter");
   });
 });

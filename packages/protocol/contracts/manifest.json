@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1114,
-    "defined": 1114,
+    "commands": 1117,
+    "defined": 1117,
     "untyped": 0,
     "events": 48
   },
@@ -18,7 +18,7 @@
       "min": 1
     },
     "agent-servers": {
-      "version": 2,
+      "version": 3,
       "min": 1
     },
     "capabilities": {
@@ -313,7 +313,7 @@
       "read": false,
       "critical": ["executionProfileId", "expectedProviderSessionId", "interactionPolicy"],
       "argsDigest": "sha256:d0b2eb336ad3835362b1321dec8dc8153c4457778c79b7c868222b0817d1cbdb",
-      "resultDigest": "sha256:25eaae54bb10215317dd5911939e21f3221a436a2d13d848e926df5ed0c288d7"
+      "resultDigest": "sha256:34913fa38930274f9d55979f432cddcf5a31821cf69c596ab74a321e045bdc7c"
     },
     "allow_controller": {
       "domain": "nodes",
@@ -1548,6 +1548,15 @@
       "argsDigest": "sha256:31691b4cb9e3f4683af377201def657a3fe2fdf938d04e69be3c2f34e7534e53",
       "resultDigest": "sha256:941dc72849ec5c916ec590504c3876143758e3c60b32358837af60d8cf6aca10"
     },
+    "convert_coordinator_to_side_agent": {
+      "domain": "coordinator",
+      "since": 1,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:abac4f7f59c2a2aca1f1d41d84cfd178b3285175f3e2378b1b9d3961986ee8cb",
+      "resultDigest": "sha256:748f8da1ac840368ffbdf1cc3b939c38b2041764bf8d63308bb57a171a220b5f"
+    },
     "coordinator_node_multi_review_surface": {
       "domain": "coordinator",
       "since": 1,
@@ -2580,7 +2589,7 @@
         "schema"
       ],
       "argsDigest": "sha256:8f66c5770b2b1c5c0f1f9c592229cb52771b7abcc0b1d7d60b2daaef9f552923",
-      "resultDigest": "sha256:25eaae54bb10215317dd5911939e21f3221a436a2d13d848e926df5ed0c288d7"
+      "resultDigest": "sha256:34913fa38930274f9d55979f432cddcf5a31821cf69c596ab74a321e045bdc7c"
     },
     "docker_cleanup_execute": {
       "domain": "docker",
@@ -2697,7 +2706,7 @@
       "read": false,
       "critical": ["executionProfileId", "interactionPolicy"],
       "argsDigest": "sha256:3576b4142c833df64f049cd2edf63e9686e4373962904a67a6c61655f4f3b35a",
-      "resultDigest": "sha256:cecded6da24d67bbc04747fbd78730f38b7a273b3571a9322ddb7745cb2b0df1"
+      "resultDigest": "sha256:42e9459c3595a2b5ee8f6ad3b9ae06597585b2da9437e4567593a6da49d2fceb"
     },
     "ensure_project_coordinator": {
       "domain": "coordinator",
@@ -2949,7 +2958,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:b1c31d587502e56491b06870677547d8fb2467faf0bedbe3fb597dae72ded6e1",
-      "resultDigest": "sha256:b12861d2d848203e22522e41b59650f82eb4063fcdc92c755781228edd99c91e"
+      "resultDigest": "sha256:758b24d53c8ad5b734f282fb19e4cec10e4ea495b696ebeb67947186c6c95d5e"
     },
     "get_agent_registry": {
       "domain": "agent-mail",
@@ -4317,7 +4326,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:c0468c73ee34dd5490bea392f081c45747c92b68b54a7ac3c77013107fe5415b",
-      "resultDigest": "sha256:571d2cb75ecce57939db49cf0e3997c93874100d8945659eab7a86c0727bd322"
+      "resultDigest": "sha256:979bd39da08ad43084b555587d91a997cd5ea94ed55c53860848017d6bfc91e3"
     },
     "get_native_agent_session_account": {
       "domain": "accounts",
@@ -4677,7 +4686,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:40218e4ca1571329767d5fcd6aac44f34eb107f56f784d2de088d16b16054841",
-      "resultDigest": "sha256:8ed30b1ec0583cdb5c81ab702f1fe68a11fd12e549aa83d5786b0177b4d2242d"
+      "resultDigest": "sha256:4c2bff76b04be64461366c6cf374fd27bcefd6b3453a502c0b7c02a1454f0771"
     },
     "get_prompt_queue": {
       "domain": "native-sessions",
@@ -4975,6 +4984,24 @@
       "critical": [],
       "argsDigest": "sha256:0d06dac3e0feeea0fa7bb17fb897b9dcf70e0737968a71773042e55514216032",
       "resultDigest": "sha256:f669c037d550822e0d7ebd5565a42de3faf15ef5d5800aef5ffb0625e6c39b91"
+    },
+    "graph_editor_get": {
+      "domain": "graphs",
+      "since": 2,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:bb6eb63b33d540ecfa15678ede548df6fba8473ad7277506e85d0cec0fabdd77",
+      "resultDigest": "sha256:02643bc3c2a45b732ed13424bd204b61dbfd0811d5ca3f0e6b31d367006d37b2"
+    },
+    "graph_editor_save": {
+      "domain": "graphs",
+      "since": 2,
+      "access": "workspace",
+      "read": false,
+      "critical": ["expectedRevision"],
+      "argsDigest": "sha256:2067965c1d89d33346b5f27be1e8eaee48d5994e6b7dd2b003bd95b4de8c0260",
+      "resultDigest": "sha256:904224938d76a9aebf2de848b1c9d1078fc7cc04544277026488ee2beeeed4a6"
     },
     "graph_launch_options": {
       "domain": "graphs",

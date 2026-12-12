@@ -42,6 +42,31 @@ export interface GraphDesignerLayout {
   order: string[];
 }
 
+/** Pick an open slot in the visible row. Start and End reposition around
+ * the graph automatically, so they never occupy a permanent slot. */
+export function graphPalettePosition(
+  layout: GraphDesignerLayout,
+  center: GraphLayoutPoint,
+): GraphLayoutPoint {
+  let x = center.x - GRAPH_NODE_WIDTH / 2;
+  const y = center.y - 60;
+  const row = Array.from(layout.boxes.entries())
+    .filter(
+      ([id, box]) =>
+        id !== GRAPH_INPUTS_NODE_ID &&
+        id !== GRAPH_OUTPUTS_NODE_ID &&
+        y < box.y + box.height + ROW_GAP &&
+        y + 180 + ROW_GAP > box.y,
+    )
+    .map(([, box]) => box)
+    .sort((a, b) => a.x - b.x);
+  for (const box of row) {
+    if (x + GRAPH_NODE_WIDTH + LAYER_GAP <= box.x) break;
+    if (x < box.x + box.width + LAYER_GAP) x = box.x + box.width + LAYER_GAP;
+  }
+  return { x, y };
+}
+
 /** The estimated height of a face with this many port rows. */
 export function graphNodeHeight(portRows: number): number {
   return NODE_HEADER_HEIGHT + Math.max(1, portRows) * PORT_ROW_HEIGHT;
@@ -145,7 +170,13 @@ export function layoutGraphTemplate(
   // The editable canvas adds a "+ input" row to every face and always shows
   // both ends, so a first input or output can be drawn.
   const extraRow = options.alwaysIo === true ? 1 : 0;
-  const height = (id: string) => graphNodeHeight(portRows(template, id) + extraRow);
+  const height = (id: string) => {
+    const node = template.nodes.find((n) => n.id === id);
+    return (
+      graphNodeHeight(portRows(template, id) + extraRow) +
+      (node?.when || node?.kind === "gate" ? 21 : 0)
+    );
+  };
   const hasInputs = options.alwaysIo === true || template.inputs.length > 0;
   const hasOutputs = options.alwaysIo === true || (template.outputs?.length ?? 0) > 0;
   const ioHeight = (count: number) => graphNodeHeight(count);

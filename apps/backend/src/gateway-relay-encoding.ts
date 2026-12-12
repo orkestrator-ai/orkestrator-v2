@@ -36,8 +36,9 @@ import { stripTransformedRepresentationHeaders } from "./gateway-support-extra.j
  * - a whole body goes through `prepareCompressedBody`, so it honours the
  *   client's `accept-encoding`, the gateway's compression mode, the size
  *   bounds and the eight dynamic compression slots;
- * - an event stream is gzip with a sync flush per write, inside the shared
- *   streaming compressor slots; a stream that gets no slot is identity.
+ * - an event stream, or a compressible body that declares no length, is gzip
+ *   with a sync flush per write, inside the shared streaming compressor
+ *   slots; a stream that gets no slot is identity.
  *
  * Every `content-encoding` written here is this node's own: the relay has
  * already dropped the leaf's, whose bytes `fetch` decoded. One encoder serves
@@ -115,26 +116,48 @@ export function createRelayClientEncoder(
       delete out["content-length"];
       delete out["content-encoding"];
       mergeVary(out, negotiated?.mode === "on");
-      const release =
-        negotiated?.mode === "on" &&
-        negotiateEncoding(negotiated.acceptEncoding, ["gzip", "identity"]) === "gzip"
-          ? metrics.tryStartStreamingCompression("relayed")
-          : null;
-      if (!release) {
-        return openIdentityEventStream(target, status, out);
-      }
-      out["content-encoding"] = "gzip";
-      try {
-        stripTransformedRepresentationHeaders(out);
-        target.writeHead(status, out);
-        target.flushHeaders();
-        return new GzipRelaySink(target, metrics, release);
-      } catch (error) {
-        release();
-        throw error;
-      }
+      return openGzipOrIdentityStream(target, status, out, "relayed", null);
+    },
+    openBodyStream(target, status, headers) {
+      // `negotiateBody` already set Vary, including preserving a wildcard.
+      const out: Record<string, string> = { ...headers };
+      delete out["content-length"];
+      delete out["content-encoding"];
+      const etag = previewPreconditions ? derivedProxyEtag(out.etag, "gzip", "relay") : null;
+      return openGzipOrIdentityStream(target, status, out, "unsized-body", etag);
     },
   };
+
+  function openGzipOrIdentityStream(
+    target: ServerResponse,
+    status: number,
+    out: Record<string, string>,
+    kind: "relayed" | "unsized-body",
+    etag: string | null,
+  ): RelayEventSink {
+    const negotiated = context();
+    const release =
+      negotiated?.mode === "on" &&
+      negotiateEncoding(negotiated.acceptEncoding, ["gzip", "identity"]) === "gzip"
+        ? metrics.tryStartStreamingCompression(kind)
+        : null;
+    if (!release) {
+      return openIdentityEventStream(target, status, out);
+    }
+    out["content-encoding"] = "gzip";
+    try {
+      // Validators and digests over the leaf's identity bytes cannot describe
+      // the coded stream; a loopback preview keeps a tag derived for it.
+      stripTransformedRepresentationHeaders(out);
+      if (etag) out.etag = etag;
+      target.writeHead(status, out);
+      target.flushHeaders();
+      return new GzipRelaySink(target, metrics, release);
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
 }
 
 /** How long a closing compressed relay stream may take to flush what it was given. */

@@ -168,6 +168,17 @@ export interface RelayClientEncoder {
     status: number,
     headers: Record<string, string>,
   ): RelayEventSink;
+  /**
+   * Writes the head of a compressible body that declared no length, after
+   * {@link negotiateBody} accepted it, and returns its sink: gzip with a sync
+   * flush per write when a streaming compressor slot is free, identity
+   * otherwise. Delivery stays incremental either way.
+   */
+  openBodyStream(
+    response: ServerResponse,
+    status: number,
+    headers: Record<string, string>,
+  ): RelayEventSink;
 }
 
 /** An identity sink over `response`; the caller has written the head. */
@@ -709,8 +720,24 @@ async function relayEncoded(
   if (noTransform) return false;
   const declared = parseLength(upstream.headers.get("content-length"));
   // Some loopback origins send already-coded incremental bodies. An encoding
-  // alone gives no evidence that the response is finite.
-  if (declared === null || declared > MAX_RELAY_BUFFERED_BYTES) return false;
+  // alone gives no evidence that the response is finite, so a body with no
+  // length streams: gzip with a sync flush per chunk inside the streaming
+  // slots (network-bytes ticket 2019), identity when none is free. `fetch`
+  // has already decoded whatever coding the leaf used.
+  if (declared === null) {
+    if (!encoder.negotiateBody(contentType, headers)) return false;
+    const sink = encoder.openBodyStream(response, status, headers);
+    const reader = body.getReader();
+    try {
+      if (await pump(reader, sink, abort.signal)) sink.end();
+    } catch {
+      sink.destroy();
+    } finally {
+      await reader.cancel().catch(() => undefined);
+    }
+    return true;
+  }
+  if (declared > MAX_RELAY_BUFFERED_BYTES) return false;
   const leafEncoding = upstream.headers.get("content-encoding")?.trim().toLowerCase() ?? "";
   const coded = leafEncoding !== "" && leafEncoding !== "identity";
   const reservation = coded

@@ -201,6 +201,14 @@ decided on 2026-11-28 not to publish one.
   `Vary: Accept-Encoding` either way. A proxied upstream that sends
   `Cache-Control: no-transform`, or that already sent a coded body, is forwarded
   as it is.
+  A proxied compressible body that declares no length (a chunked HTML or JSON
+  answer) is gzip in the same way, sync-flushed per chunk and inside the
+  same streaming slots, counted as `unsized-body`; with no free slot, or in
+  `body` mode, it streams as identity. A body with a length is buffered and
+  compressed whole, as below. Before network-bytes ticket 2019 every response
+  without a length streamed as identity; the repository's preview fixture
+  sends all 14 of its compressible responses without one, while a Vite 8 dev
+  server sends a length on each.
 
 A command node's relay to a leaf (`/__orkestrator/nodes/<id>/…` in
 `apps/backend/src/core/nodes/node-relay.ts`, and the multiplexed
@@ -213,7 +221,9 @@ cover the join, the chunks stream as identity. The relay keeps its reservation
 until the downstream write callbacks retire the buffered bytes. Each write
 has 30 seconds to complete before the relay closes the response. A leaf's
 coded answer is decoded by `fetch`, so any `content-encoding` sent is the
-command node's own. A response without a declared length streams immediately. An event stream is gzip,
+command node's own. A compressible response without a declared length streams immediately,
+gzip-coded per chunk in a free streaming slot (`unsized-body`) and identity
+otherwise. An event stream is gzip,
 sync-flushed per write, inside the streaming slots. A leaf marks its event
 streams `no-transform`. The relay chooses the coding for the leaf gateway's
 native `/__orkestrator/events` stream and keeps the directive for downstream

@@ -121,11 +121,14 @@ export function startProxiedEventStreamGzip(options: {
   onError: (error: Error) => void;
   onFinish: () => void;
   compressor?: Gzip;
+  /** A weak tag derived for the coded stream (`derivedProxyEtag`), kept after stripping. */
+  etag?: string | null;
 }): Gzip {
   const compressor = options.compressor ?? createSseGzipCompressor();
   try {
     delete options.responseHeaders["content-length"];
     stripTransformedRepresentationHeaders(options.responseHeaders);
+    if (options.etag) options.responseHeaders.etag = options.etag;
     options.responseHeaders["content-encoding"] = "gzip";
     options.response.writeHead(options.responseStatus, options.responseHeaders);
     // The compressor emits nothing until the first upstream frame.
@@ -301,6 +304,53 @@ export class GatewayProxy {
                 }
                 return;
               }
+            }
+          }
+
+          // A compressible body with no declared length cannot be buffered
+          // against the budget, so it streams: gzip with a sync flush per
+          // chunk inside the streaming slots, identity when none is free
+          // (network-bytes ticket 2019). Each chunk is delivered as it arrives.
+          if (
+            canTransformBody &&
+            !isEventStream &&
+            compressionContext.mode === "on" &&
+            isCompressibleContentType(contentType) &&
+            contentLength === null &&
+            negotiateEncoding(compressionContext.acceptEncoding, ["gzip", "identity"]) === "gzip"
+          ) {
+            const releaseStreamingCompression =
+              this.ctx.metrics.tryStartStreamingCompression("unsized-body");
+            if (releaseStreamingCompression) {
+              appendHeadersVary(responseHeaders, "Accept-Encoding");
+              try {
+                startProxiedEventStreamGzip({
+                  proxyResponse,
+                  response,
+                  responseStatus,
+                  responseHeaders,
+                  etag: derivedProxyEtag(responseHeaders.etag, "gzip"),
+                  recordSourceBytes: (bytes) =>
+                    this.ctx.metrics.recordStreamingCompressionSourceBytes(bytes),
+                  recordEncodedBytes: (bytes) =>
+                    this.ctx.metrics.recordStreamingCompressionEncodedBytes(bytes),
+                  recordFailure: () => this.ctx.metrics.recordStreamingCompressionFailure(),
+                  releaseLease: releaseStreamingCompression,
+                  onError: (error) => {
+                    proxyRequest.destroy(error);
+                    fail(error);
+                  },
+                  onFinish: finish,
+                });
+              } catch (error) {
+                releaseStreamingCompression();
+                this.ctx.metrics.recordStreamingCompressionFailure();
+                const streamError =
+                  error instanceof Error ? error : new Error("Unable to start body compression");
+                proxyRequest.destroy(streamError);
+                fail(streamError);
+              }
+              return;
             }
           }
 

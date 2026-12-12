@@ -11,6 +11,7 @@
  * renderer.
  */
 import {
+  migrateBuildDefault,
   resolveActionDefaults,
   resolveAgentPlatformSettings,
   resolveDefaultAgent,
@@ -41,10 +42,13 @@ export function agentSettingsTiers(
   projectId: string | undefined,
   environment?: Pick<Environment, "agentSettings"> | null,
 ): AgentSettingsTiers {
+  // Older nodes can still send the former New environments entry.
+  const upgrade = (tier?: AgentSettingsTier) =>
+    tier && migrateBuildDefault(tier, config.global.enabledAgentPlatforms);
   return {
     environment: environment?.agentSettings,
-    repository: projectId ? config.repositories[projectId]?.agentSettings : undefined,
-    global: config.global.agentSettings,
+    repository: upgrade(projectId ? config.repositories[projectId]?.agentSettings : undefined),
+    global: upgrade(config.global.agentSettings),
   };
 }
 
@@ -75,8 +79,7 @@ export function resolvedDefaultAgent(
  * narrower one. Environments persist the agent they were created with
  * unconditionally, so the opposite rule meant an action default's platform
  * never applied to a plain click while the launch dialog beside it opened on
- * that platform anyway. `CreateEnvironmentDialog` reads `newProject` through
- * here as well, so the same rule decides what a new environment preselects.
+ * that platform anyway.
  *
  * The generic fallback is clamped to the enabled set before it is used: it is
  * only reached when the action names nothing usable, and a stale `defaultAgent`

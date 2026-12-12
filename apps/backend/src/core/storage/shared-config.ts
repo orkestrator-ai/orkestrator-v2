@@ -10,7 +10,11 @@ import {
   normalizeAgentPlatforms,
   type AgentPlatform,
 } from "@orkestrator/protocol/agent-platforms";
-import { isEmptyAgentSettings, type AgentSettingsTier } from "@orkestrator/protocol/agent-settings";
+import {
+  migrateBuildDefault,
+  isEmptyAgentSettings,
+  type AgentSettingsTier,
+} from "@orkestrator/protocol/agent-settings";
 import { normalizeTerminalHistoryRetention } from "@orkestrator/protocol/terminal-history";
 import {
   DEFAULT_AGENT_MESSAGING_SETTINGS,
@@ -295,7 +299,10 @@ export function normalizePersistedConfig(config: AppConfig): AppConfig {
   // Fold every tier onto the shared agent-settings shape before anything else
   // reads a model or a mode. Downstream normalization below operates on the
   // migrated block only, so there is exactly one shape in play from here on.
-  const migratedGlobal = migrateGlobalAgentSettings(global);
+  const migratedGlobal = migrateBuildDefault(
+    migrateGlobalAgentSettings(global),
+    enabledAgentPlatforms,
+  );
   const agentSettings: AgentSettingsTier = {
     ...migratedGlobal,
     // The default agent has to be one the user still has enabled. A stored
@@ -322,6 +329,7 @@ export function normalizePersistedConfig(config: AppConfig): AppConfig {
   const migratedRepositories = migrateRepositories(
     reviewInstructionSanitized.repositories,
     globalDefaultAgent,
+    enabledAgentPlatforms,
   );
   // A repository default outranks the global one everywhere it is read, so the
   // repointing has to reach it too or the unreachable id simply survives one
@@ -435,6 +443,7 @@ function stripLegacyKeys(record: JsonRecord, keys: readonly string[]): JsonRecor
 function migrateRepositories(
   repositories: AppConfig["repositories"],
   globalDefaultAgent: AgentPlatform,
+  enabled: readonly AgentPlatform[],
 ): AppConfig["repositories"] {
   if (!isRecord(repositories)) return repositories;
   let changed = false;
@@ -444,7 +453,10 @@ function migrateRepositories(
       next[id] = repository;
       continue;
     }
-    const migrated = migrateRepositoryAgentSettings(repository, globalDefaultAgent);
+    const migrated = migrateBuildDefault(
+      migrateRepositoryAgentSettings(repository, globalDefaultAgent),
+      enabled,
+    );
     // An empty tier means "inherit everything", which absence already says, so
     // it is omitted rather than written as a `{}` every repository would carry.
     const agentSettings = isEmptyAgentSettings(migrated) ? undefined : migrated;

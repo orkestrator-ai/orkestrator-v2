@@ -187,6 +187,37 @@ export function isNativeOnlyPlatform(platform: AgentPlatform): boolean {
   return platform === "cursor" || platform === "antigravity";
 }
 
+/**
+ * Upgrade the former New environments choice at its own scope. Its explicit
+ * fields win over the platform defaults it used to shadow. Consume the entry
+ * so it cannot undo a later change to the build model.
+ */
+export function migrateBuildDefault(
+  tier: AgentSettingsTier,
+  enabled: readonly AgentPlatform[] = AGENT_PLATFORMS,
+): AgentSettingsTier {
+  const legacy = tier.actionDefaults?.newProject;
+  if (!legacy) return tier;
+  const { actionDefaults, ...rest } = tier;
+  const actions = { ...actionDefaults };
+  delete actions.newProject;
+  const next = Object.keys(actions).length ? { ...rest, actionDefaults: actions } : rest;
+  const { platform, ...selection } = legacy;
+  if (!platform || !enabled.includes(platform)) return next;
+  return {
+    ...next,
+    defaultAgent: platform,
+    ...(Object.keys(selection).length
+      ? {
+          platforms: {
+            ...tier.platforms,
+            [platform]: { ...tier.platforms?.[platform], ...selection },
+          },
+        }
+      : {}),
+  };
+}
+
 /** The agent used when nothing narrower named one. */
 export function resolveDefaultAgent(tiers: AgentSettingsTiers): AgentPlatform {
   return (

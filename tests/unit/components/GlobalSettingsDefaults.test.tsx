@@ -100,8 +100,9 @@ describe("GlobalSettings defaults section", () => {
   test("offers a picker per action, all on the app default until configured", () => {
     renderInAppCommandScope(<GlobalSettings activeSection="defaults" />);
 
+    expect(screen.getByText("Default build model")).toBeTruthy();
+    expect(screen.queryByText("New environments") === null).toBe(true);
     for (const action of [
-      "New environments",
       "Review",
       "Review 2",
       "Address review findings",

@@ -1042,3 +1042,32 @@ describe("Codex max concurrent thread config storage", () => {
     });
   });
 });
+
+test("upgrades repository build choices once and ignores disabled legacy platforms", async () => {
+  await withTemporaryStorage(async (storage) => {
+    const config = await storage.loadConfig();
+    config.global.enabledAgentPlatforms = ["claude", "codex"];
+    config.global.agentSettings = {
+      defaultAgent: "codex",
+      actionDefaults: { newProject: { platform: "cursor", model: "disabled" } },
+    };
+    config.repositories.repo = {
+      ...defaultRepositoryConfig(),
+      agentSettings: {
+        defaultAgent: "codex",
+        actionDefaults: { newProject: { platform: "claude", model: "opus" } },
+      },
+    };
+    await storage.saveConfig(config);
+    const migrated = await storage.loadConfig();
+    expect(migrated.global.agentSettings?.defaultAgent).toBe("codex");
+    expect(migrated.global.agentSettings?.actionDefaults?.newProject).toBeUndefined();
+    const tier = migrated.repositories.repo!.agentSettings!;
+    expect(tier).toEqual({ defaultAgent: "claude", platforms: { claude: { model: "opus" } } });
+    tier.defaultAgent = "codex";
+    await storage.saveConfig(migrated);
+    expect((await storage.loadConfig()).repositories.repo?.agentSettings?.defaultAgent).toBe(
+      "codex",
+    );
+  });
+});

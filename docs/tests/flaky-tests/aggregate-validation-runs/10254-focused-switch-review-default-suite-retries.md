@@ -66,3 +66,16 @@ its own with `mise run test:files -- tests/unit/tmux-mail-benchmark.test.ts`
 (20 passed, one Bun worker, 8.94 s). The failure again occurred before
 the fixture recorded its ready event. The recurrence check against
 `origin/main` reported the case open.
+
+### Default build model
+
+On 2026-12-12, base `ae7e3209d0f8d6416ee2a143c05ee8136c2e865e`,
+`mise run test:logged -- --name build-suite -- mise run test` failed in
+the root Node group (one Bun worker, 2,744 passed, one failed, one skipped
+across 221 files). The other eight groups passed.
+`SIGTERM unwinds configured fixtures and awaits cleanup before exit` in
+`tests/unit/tmux-mail-benchmark.test.ts:167` hit `ENOENT` reading the
+fixture's `events` file after 3,320.89 ms, before signalling the child.
+The runner's isolated `bun test ./tests/unit/tmux-mail-benchmark.test.ts --parallel=1`
+passed all 20 tests in 4.18 s. The readiness loop again ended before the
+file appeared. The recurrence check against this base found the case open.

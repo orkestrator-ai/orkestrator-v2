@@ -20,6 +20,11 @@
  *   `historyReconciliationToken`) say "cleared" with an explicit `null`. The
  *   live id list becomes a splice (ids dropped from the head, ids appended at
  *   the tail, checked against the base length) whenever it is one.
+ * - a session-state snapshot whose base the backend still holds as
+ *   `{ viewVersion, status: "delta", lean, token, set, unset }`: the top-level
+ *   fields that changed and those that went away (network-bytes 2010). The
+ *   client rebuilds the snapshot from the state view it holds; a remount holds
+ *   none and so still reads state whole.
  *
  * Everything else (snapshots, `missing`, `unavailable`, `pending`) is answered
  * as before. A backend that does not know the version ignores the argument
@@ -40,6 +45,7 @@ import {
   type NativeAgentMessageWindow,
   type NativeAgentPendingUpdate,
   type NativeAgentSessionStateUpdate,
+  type NativeAgentSessionStateView,
   type NativeAgentTranscriptDelta,
   type NativeAgentTranscriptFreshness,
   type NativeAgentTranscriptUpdate,
@@ -99,8 +105,24 @@ export type NativeAgentLeanTranscriptPart<TMessage = unknown> =
   | NativeAgentLeanTranscriptDeltaUpdate<TMessage>
   | NativeAgentPendingUpdate;
 
+/** A session-state change by top-level field, against the view of the sent token. */
+export interface NativeAgentLeanStateDeltaUpdate {
+  viewVersion: typeof NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION;
+  status: "delta";
+  lean: typeof NATIVE_AGENT_LEAN_UPDATE_VERSION;
+  token: string;
+  set: Partial<NativeAgentSessionStateView>;
+  unset?: string[];
+}
+
 export type NativeAgentLeanStatePart =
-  NativeAgentSessionStateUpdate | NativeAgentLeanUnchanged | NativeAgentPendingUpdate;
+  | NativeAgentSessionStateUpdate
+  | NativeAgentLeanUnchanged
+  | NativeAgentLeanStateDeltaUpdate
+  | NativeAgentPendingUpdate;
+
+/** Fields a state delta may name; the view has about twenty. */
+const MAX_STATE_DELTA_FIELDS = 64;
 
 /** A live update that may carry lean parts; the whole form is one of its cases. */
 export interface NativeAgentLeanLiveUpdate<TMessage = unknown> {
@@ -227,6 +249,31 @@ export function expandNativeAgentLeanTranscriptDelta<TMessage>(
 }
 
 /**
+ * The top-level fields taking `base` to `next`, or `null` when the identity
+ * moved or the change would not be smaller than the snapshot.
+ */
+export function leanNativeAgentStateDelta(
+  base: NativeAgentSessionStateView,
+  next: NativeAgentSessionStateView,
+): { set: Partial<NativeAgentSessionStateView>; unset?: string[] } | null {
+  if (!sameJson(base.identity, next.identity)) return null;
+  const set: Record<string, unknown> = {};
+  const unset: string[] = [];
+  const before = base as unknown as Record<string, unknown>;
+  const after = next as unknown as Record<string, unknown>;
+  for (const [field, value] of Object.entries(after)) {
+    if (value !== undefined && !sameJson(value, before[field])) set[field] = value;
+  }
+  for (const [field, value] of Object.entries(before)) {
+    if (value !== undefined && after[field] === undefined) unset.push(field);
+  }
+  const delta = unset.length > 0 ? { set, unset } : { set };
+  return JSON.stringify(delta).length < JSON.stringify(next).length
+    ? (delta as { set: Partial<NativeAgentSessionStateView>; unset?: string[] })
+    : null;
+}
+
+/**
  * The lean form of a whole-form live update answering a request that sent
  * `transcriptToken` and `stateToken`. `transcriptBase` finds the view a delta
  * applies to; a delta whose base it cannot name stays in the whole form.
@@ -237,6 +284,10 @@ export function leanNativeAgentLiveUpdate<TMessage>(
   transcriptBase: (
     delta: NativeAgentTranscriptDelta<TMessage>,
   ) => NativeAgentTranscriptView<TMessage> | undefined,
+  /** The view a state snapshot replaced, when it was the request's own. */
+  stateBase: (
+    snapshot: NativeAgentSessionStateUpdate,
+  ) => NativeAgentSessionStateView | undefined = () => undefined,
 ): NativeAgentLeanLiveUpdate<TMessage> {
   const transcript = update.transcript;
   let leanTranscript: NativeAgentLeanTranscriptPart<TMessage> = transcript;
@@ -264,10 +315,26 @@ export function leanNativeAgentLiveUpdate<TMessage>(
     }
   }
   const state = update.state;
-  const leanState: NativeAgentLeanStatePart =
-    state.status === "unchanged" && sent.stateToken !== undefined && state.token === sent.stateToken
-      ? LEAN_UNCHANGED
-      : state;
+  let leanState: NativeAgentLeanStatePart = state;
+  if (
+    state.status === "unchanged" &&
+    sent.stateToken !== undefined &&
+    state.token === sent.stateToken
+  ) {
+    leanState = LEAN_UNCHANGED;
+  } else if (state.status === "snapshot" && sent.stateToken !== undefined) {
+    const base = stateBase(state);
+    const delta = base ? leanNativeAgentStateDelta(base, state.value) : null;
+    if (delta) {
+      leanState = {
+        viewVersion: NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION,
+        status: "delta",
+        lean: NATIVE_AGENT_LEAN_UPDATE_VERSION,
+        token: state.token,
+        ...delta,
+      };
+    }
+  }
   return { viewVersion: update.viewVersion, transcript: leanTranscript, state: leanState };
 }
 
@@ -279,6 +346,8 @@ export interface NativeAgentLeanBase<TMessage = unknown> {
   stateToken: string;
   /** The identity of the held session state; `undefined` when unknown. */
   stateIdentity: NativeAgentViewIdentity | undefined;
+  /** The held state view for `stateToken`, which a state delta applies to. */
+  stateView?: NativeAgentSessionStateView | null;
 }
 
 /**
@@ -320,6 +389,19 @@ export function expandNativeAgentLeanStatePart(
   base: NativeAgentLeanBase,
 ): NativeAgentSessionStateUpdate | NativeAgentPendingUpdate | null {
   if (!("lean" in part)) return part;
+  if (part.status === "delta") {
+    if (!base.stateView) return null;
+    const value = { ...base.stateView, ...part.set } as Record<string, unknown>;
+    for (const field of part.unset ?? []) delete value[field];
+    const snapshot = {
+      viewVersion: NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION,
+      status: "snapshot" as const,
+      token: part.token,
+      value: value as unknown as NativeAgentSessionStateView,
+    };
+    // A rebuilt view must be one the whole form could have carried.
+    return isNativeAgentSessionStateUpdate(snapshot) ? snapshot : null;
+  }
   if (!base.stateIdentity) return null;
   return {
     viewVersion: NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION,
@@ -353,6 +435,34 @@ function isLeanUnchanged(value: Record<string, unknown>): boolean {
     value.lean === NATIVE_AGENT_LEAN_UPDATE_VERSION &&
     value.token === undefined &&
     value.identity === undefined
+  );
+}
+
+function isLeanStateDelta(value: Record<string, unknown>): boolean {
+  const set = value.set;
+  const unset = value.unset;
+  return (
+    value.viewVersion === NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION &&
+    value.status === "delta" &&
+    value.lean === NATIVE_AGENT_LEAN_UPDATE_VERSION &&
+    typeof value.token === "string" &&
+    value.token.length > 0 &&
+    value.token.length <= 1_024 &&
+    !!set &&
+    typeof set === "object" &&
+    !Array.isArray(set) &&
+    Object.keys(set).length <= MAX_STATE_DELTA_FIELDS &&
+    !("identity" in set) &&
+    (unset === undefined ||
+      (Array.isArray(unset) &&
+        unset.length <= MAX_STATE_DELTA_FIELDS &&
+        unset.every(
+          (field) =>
+            typeof field === "string" &&
+            field.length > 0 &&
+            field.length <= 128 &&
+            field !== "identity",
+        )))
   );
 }
 
@@ -423,6 +533,7 @@ export function isNativeAgentLeanLiveUpdate(value: unknown): value is NativeAgen
         transcript.status === "pending")) &&
     (!!state && typeof state === "object" && !Array.isArray(state)
       ? isLeanUnchanged(state) ||
+        isLeanStateDelta(state) ||
         isNativeAgentSessionStateUpdate(state) ||
         (state.viewVersion === NATIVE_AGENT_LIVE_UPDATE_VERSION && state.status === "pending")
       : false)

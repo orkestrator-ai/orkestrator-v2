@@ -522,13 +522,19 @@ the usual apply: a splice whose base length differs, or a lean part with no
 held view, is refused like any delta whose base moved, and a snapshot is read.
 The backend finds a delta's base through the view it computed the delta
 against (`lean-live-update.ts`), so a delta it cannot name stays whole.
+A state snapshot whose base the backend still holds (it keeps the last few
+state views per session) becomes `{ status: "delta", lean, token, set, unset }`:
+the top-level fields that changed and those that went away (network-bytes
+2010). The client rebuilds the snapshot from the state view it last applied
+whole and applies it as one; a remount holds none, so its first state read is
+whole as before.
 Snapshots, `missing`, `unavailable` and `pending` are unchanged. A request
 without `leanVersion` (an older client) gets the whole form, and a backend
 that does not know the argument ignores it and answers whole, which the
 client still reads. An all-unchanged answer is 145 B instead of about
 900 B; on the push acceptance fixture a streaming read fell from 2,384 B to
-1,566 B, and in harness workload `j` (growing prose) a delta answer from
-1,347 B to 882 B.
+1,566 B, an announced one-field state change from 3,903 B to 974 B, and in
+harness workload `j` (growing prose) a delta answer from 1,347 B to 882 B.
 
 Discovery is not in the round (`NativeDiscoveryReadSchedule`,
 `native-session-read-policy.ts`). A section refreshes only when a read finds it

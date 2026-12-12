@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
   applyNativeAgentTranscriptDelta,
+  nativeAgentCapabilities,
   type NativeAgentLiveUpdate,
+  type NativeAgentSessionStateView,
   type NativeAgentTranscriptDelta,
   type NativeAgentTranscriptView,
   type NativeAgentViewIdentity,
@@ -12,6 +14,7 @@ import {
   expandNativeAgentLeanTranscriptPart,
   isNativeAgentLeanLiveUpdate,
   leanNativeAgentLiveUpdate,
+  leanNativeAgentStateDelta,
   leanNativeAgentTranscriptDelta,
   nativeAgentLiveIdSplice,
 } from "./native-agent-lean-update.js";
@@ -310,5 +313,114 @@ describe("lean live updates", () => {
         state: { viewVersion: 1, status: "unchanged", lean: 1, token: "x" },
       }),
     ).toBe(false);
+  });
+});
+
+describe("lean state deltas (2010)", () => {
+  const stateView = (
+    extra: Partial<NativeAgentSessionStateView> = {},
+  ): NativeAgentSessionStateView => ({
+    identity,
+    connection: "connected",
+    turn: { phase: "running" },
+    interactions: [],
+    composerControls: [],
+    capabilities: nativeAgentCapabilities("claude"),
+    notices: [],
+    title: "A title",
+    contextUsage: { usedTokens: 12_001 },
+    ...extra,
+  });
+  const held = (view: NativeAgentSessionStateView) => ({
+    transcriptToken: "t-1",
+    transcriptView: null,
+    stateToken: "s-1",
+    stateIdentity: identity,
+    stateView: view,
+  });
+  const snapshotOf = (value: NativeAgentSessionStateView, token = "s-2") =>
+    ({ viewVersion: 1, status: "snapshot", token, value }) as const;
+
+  test("a delta applied to its base equals the snapshot", () => {
+    const base = stateView();
+    for (const next of [
+      stateView({ contextUsage: { usedTokens: 12_002 } }),
+      stateView({ turn: { phase: "idle" }, title: undefined }),
+      stateView({ suggestedPrompt: { id: "p", text: "Next?" } } as never),
+    ]) {
+      const update: NativeAgentLiveUpdate = {
+        viewVersion: 1,
+        transcript: { viewVersion: 1, status: "pending" },
+        state: snapshotOf(next),
+      };
+      const lean = wire(
+        leanNativeAgentLiveUpdate(
+          update,
+          { stateToken: "s-1" },
+          () => undefined,
+          () => base,
+        ),
+      );
+      expect(lean.state).toMatchObject({ status: "delta", lean: 1, token: "s-2" });
+      expect(Buffer.byteLength(JSON.stringify(lean.state))).toBeLessThan(
+        Buffer.byteLength(JSON.stringify(update.state)) / 3,
+      );
+      const expanded = expandNativeAgentLeanStatePart(lean.state, held(base));
+      expect(wire(expanded)).toEqual(wire(snapshotOf(next)));
+      expect(isNativeAgentLeanLiveUpdate(lean)).toBe(true);
+    }
+  });
+
+  test("a base the backend cannot name, or another identity, stays a snapshot", () => {
+    const base = stateView();
+    const next = stateView({ contextUsage: { usedTokens: 1 } });
+    const update: NativeAgentLiveUpdate = {
+      viewVersion: 1,
+      transcript: { viewVersion: 1, status: "pending" },
+      state: snapshotOf(next),
+    };
+    expect(leanNativeAgentLiveUpdate(update, { stateToken: "s-1" }, () => undefined).state).toBe(
+      update.state,
+    );
+    expect(
+      leanNativeAgentStateDelta(
+        stateView({ identity: { ...identity, providerSessionId: "other" } }),
+        next,
+      ),
+    ).toBeNull();
+    expect(leanNativeAgentStateDelta(base, next)).toEqual({
+      set: { contextUsage: { usedTokens: 1 } },
+    });
+  });
+
+  test("a delta without a held state view is read on its own", () => {
+    const part = {
+      viewVersion: 1,
+      status: "delta",
+      lean: 1,
+      token: "s-2",
+      set: { turn: { phase: "idle" } },
+    } as const;
+    expect(
+      expandNativeAgentLeanStatePart(part, { ...held(stateView()), stateView: null }),
+    ).toBeNull();
+    // A rebuilt view the whole form could not carry is refused too.
+    expect(
+      expandNativeAgentLeanStatePart({ ...part, unset: ["connection"] }, held(stateView())),
+    ).toBeNull();
+  });
+
+  test("the validator refuses a delta that names the identity", () => {
+    const live = (state: unknown) =>
+      isNativeAgentLeanLiveUpdate({
+        viewVersion: 1,
+        transcript: { viewVersion: 1, status: "pending" },
+        state,
+      });
+    const delta = { viewVersion: 1, status: "delta", lean: 1, token: "s-2", set: {} };
+    expect(live(delta)).toBe(true);
+    expect(live({ ...delta, set: { identity } })).toBe(false);
+    expect(live({ ...delta, unset: ["identity"] })).toBe(false);
+    expect(live({ ...delta, set: [] })).toBe(false);
   });
 });

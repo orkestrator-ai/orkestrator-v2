@@ -939,6 +939,11 @@ export class Viewer {
               turn?: { phase?: string; quietObservation?: boolean };
               contextUsage?: { usedTokens?: number };
             };
+            /** A lean state delta's changed fields (network-bytes 2010). */
+            set?: {
+              turn?: { phase?: string; quietObservation?: boolean };
+              contextUsage?: { usedTokens?: number };
+            };
           };
         };
       }
@@ -954,6 +959,13 @@ export class Viewer {
       this.phase = state.value.turn?.phase;
       this.quietObservation = state.value.turn?.quietObservation === true;
       this.stateMarker = state.value.contextUsage?.usedTokens;
+    } else if (state.status === "delta" && state.set) {
+      // Fields a lean delta leaves out are the ones this viewer already has.
+      if (state.set.turn) {
+        this.phase = state.set.turn.phase;
+        this.quietObservation = state.set.turn.quietObservation === true;
+      }
+      if (state.set.contextUsage) this.stateMarker = state.set.contextUsage.usedTokens;
     }
     this.quietIndex = moved ? 0 : this.quietIndex + 1;
     if (recovery && moved) this.client.noteRecoveryReadFoundChange(NATIVE_SESSION_PUSH_TOPIC);

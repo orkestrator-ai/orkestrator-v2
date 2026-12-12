@@ -37,5 +37,20 @@ describe("lean live-update parts on the push fixture", () => {
     // Lean reads still see every streamed change, as fast.
     expect(lean.streaming.latency.samples).toBe(whole.streaming.latency.samples);
     expect(after.viewer.transcript.snapshot ?? 0).toBe(before.viewer.transcript.snapshot ?? 0);
+
+    // 2010: an announced state change (one field) is a state delta, not the
+    // whole view, and every viewer still sees it.
+    const announced = (result: typeof whole) => {
+      const viewer = result.announced.viewers[0]!;
+      return viewer.httpBytes / viewer.reads;
+    };
+    if (process.env.ORK_NETWORK_BYTES_FIGURES === "1") {
+      process.stderr.write(
+        `push fixture announced state change: whole ${Math.round(announced(whole))} B/read; ` +
+          `lean ${Math.round(announced(lean))} B/read\n`,
+      );
+    }
+    expect(lean.announced.latency.samples).toBe(scenario.announcedChanges);
+    expect(announced(lean)).toBeLessThanOrEqual(announced(whole) / 2);
   }, 120_000);
 });

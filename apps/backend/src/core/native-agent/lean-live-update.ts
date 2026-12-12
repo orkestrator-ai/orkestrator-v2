@@ -4,6 +4,8 @@ import {
 } from "@orkestrator/protocol/native-agent-lean-update";
 import type {
   NativeAgentLiveUpdate,
+  NativeAgentSessionStateUpdate,
+  NativeAgentSessionStateView,
   NativeAgentTranscriptDelta,
   NativeAgentTranscriptView,
 } from "@orkestrator/protocol/native-agent";
@@ -23,10 +25,31 @@ export function recordTranscriptDeltaBase(
   transcriptDeltaBases.set(delta, base);
 }
 
+/**
+ * The state view a snapshot replaced, when the request named it with its
+ * token (network-bytes 2010). Keyed by the answer object, like the deltas.
+ */
+const stateSnapshotBases = new WeakMap<
+  NativeAgentSessionStateUpdate,
+  NativeAgentSessionStateView
+>();
+
+export function recordStateSnapshotBase(
+  snapshot: NativeAgentSessionStateUpdate,
+  base: NativeAgentSessionStateView,
+): void {
+  stateSnapshotBases.set(snapshot, base);
+}
+
 /** The lean form of `update` for a request that sent these tokens. */
 export function leanLiveUpdate(
   update: NativeAgentLiveUpdate,
   sent: { transcriptToken?: string; stateToken?: string },
 ): NativeAgentLeanLiveUpdate {
-  return leanNativeAgentLiveUpdate(update, sent, (delta) => transcriptDeltaBases.get(delta));
+  return leanNativeAgentLiveUpdate(
+    update,
+    sent,
+    (delta) => transcriptDeltaBases.get(delta),
+    (snapshot) => stateSnapshotBases.get(snapshot),
+  );
 }

@@ -875,6 +875,14 @@ export function useNativeAgentSession<TMessage = unknown>({
   );
   /** Never seeded from the shared cache; see the remount reset below. */
   const progressiveStateTokenRef = useRef<string | undefined>(undefined);
+  /**
+   * The state view last applied whole, with its token: what a lean state
+   * delta (network-bytes 2010) rebuilds from. Used only while its token is the
+   * one a request sends, so a reset token or a remount leaves it unused.
+   */
+  const heldStateViewRef = useRef<{ token: string; value: NativeAgentSessionStateView } | null>(
+    null,
+  );
   const progressiveDiscoveryTokenRef = useRef(matchingProgressiveCache?.discoveryToken);
   const progressiveIdentityRef = useRef<NativeAgentViewIdentity | undefined>(
     matchingProgressiveCache?.identity,
@@ -1883,6 +1891,7 @@ export function useNativeAgentSession<TMessage = unknown>({
         generation: value.identity.sourceGeneration,
       };
       progressiveStateTokenRef.current = token;
+      heldStateViewRef.current = { token, value };
       progressiveIdentityRef.current = value.identity;
       markSessionStateAvailability("current");
       setSessionStateError(null);
@@ -2222,7 +2231,7 @@ export function useNativeAgentSession<TMessage = unknown>({
         const liveStateToken = progressiveStateTokenRef.current;
         let stateStartedAt = trace ? performance.now() : 0;
         /*
-         * Lean parts (network-bytes 2006) leave out what the held views
+         * Lean parts (network-bytes 2006, 2010) leave out what the held views
          * already say, so they are asked for only while both are held, and
          * expanded against what was held when the request went out. The token
          * checks in the apply below then refuse a lean delta whose base moved,
@@ -2232,12 +2241,14 @@ export function useNativeAgentSession<TMessage = unknown>({
           liveTranscriptToken &&
           liveStateToken &&
           lastTranscriptViewRef.current &&
-          progressiveIdentityRef.current
+          progressiveIdentityRef.current &&
+          heldStateViewRef.current?.token === liveStateToken
             ? {
                 transcriptToken: liveTranscriptToken,
                 transcriptView: lastTranscriptViewRef.current,
                 stateToken: liveStateToken,
                 stateIdentity: progressiveIdentityRef.current,
+                stateView: heldStateViewRef.current.value,
               }
             : null;
         const liveUpdate =

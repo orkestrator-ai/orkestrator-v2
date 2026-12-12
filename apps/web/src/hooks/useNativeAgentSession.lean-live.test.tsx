@@ -297,4 +297,42 @@ describe("lean live-update parts", () => {
     expect(liveCalls().at(-1)).toMatchObject({ leanVersion: 1 });
     expect(view.result.current.sessionStateAvailability).toBe("current");
   });
+
+  test("a lean state delta changes the field it names (2010)", async () => {
+    const { clock } = installFakeReadCoordinator();
+    const view = await settledSession();
+    getNativeAgentLiveUpdateMock.mockImplementationOnce(async () => ({
+      viewVersion: 1,
+      transcript: lean,
+      state: {
+        viewVersion: 1,
+        status: "delta",
+        lean: 1,
+        token: "state-idle",
+        set: { turn: { phase: "idle" } },
+      },
+    }));
+    const beforeState = stateReads();
+
+    await act(() => clock.advance(500));
+    await waitFor(() => expect(view.result.current.projection?.turn.phase).toBe("idle"));
+    expect(stateReads()).toBe(beforeState);
+    expect(view.result.current.sessionStateAvailability).toBe("current");
+  });
+
+  test("a remount reads state whole before it asks for lean parts", async () => {
+    const { clock } = installFakeReadCoordinator();
+    const first = await settledSession();
+    first.unmount();
+    getNativeAgentSessionStateUpdateMock.mockClear();
+    getNativeAgentLiveUpdateMock.mockClear();
+
+    await settledSession();
+    expect(stateReads()).toBeGreaterThan(0);
+    expect(getNativeAgentSessionStateUpdateMock.mock.calls[0]?.[0].knownToken).toBeUndefined();
+    expect(liveCalls().every((input) => input.leanVersion === undefined)).toBe(true);
+    await act(() => clock.advance(500));
+    await waitFor(() => expect(liveReads()).toBeGreaterThan(0));
+    expect(liveCalls().at(-1)).toMatchObject({ leanVersion: 1 });
+  });
 });

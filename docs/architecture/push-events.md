@@ -1054,8 +1054,10 @@ an `unchanged` part drops its token and identity, and a delta drops every field
 equal to its base. On the deterministic fixture above (revisions bridge, one
 viewer, 10 s of streaming, 68 reads each way) socket bytes per streaming read
 fell from 2,384 B to 1,566 B (34 %), with the same latency samples and no extra
-snapshot (`apps/backend/tests/push-acceptance-lean.test.ts`). An all-unchanged
-answer body is under 200 B (it was 889 B). The live figures above were not
+snapshot (`apps/backend/tests/push-acceptance-lean.test.ts`). An announced
+state change, one field of a 2.8 KB state view (1.24 KB gzip), went from
+3,903 B to 974 B per read as a field-level state delta (network-bytes 2010).
+An all-unchanged answer body is under 200 B (it was 889 B). The live figures above were not
 re-measured.
 
 ### Two profiles, one leaf (2026-12-03)

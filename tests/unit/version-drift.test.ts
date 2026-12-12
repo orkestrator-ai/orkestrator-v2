@@ -365,6 +365,18 @@ describe("every shipped agent, uniformly", () => {
               getDockerfileArchitectureDigest(`${agent.toUpperCase()}_SHA`, architecture),
               `docker/Dockerfile assigns the wrong digest to linux/${architecture} for ${agent}`,
             ).toBe(artifact!.archive.sha256);
+            // A single-file compressed download (`gz`) is decompressed in the
+            // image, so the image checks the executable as well, and that
+            // second literal is bound to the manifest the same way.
+            if (artifact!.archive.format === "gz") {
+              expect(
+                getDockerfileArchitectureDigest(
+                  `${agent.toUpperCase()}_EXECUTABLE_SHA`,
+                  architecture,
+                ),
+                `docker/Dockerfile assigns the wrong executable digest to linux/${architecture} for ${agent}`,
+              ).toBe(artifact!.executable.sha256);
+            }
           }
         });
       }

@@ -276,18 +276,23 @@ RUN npm install -g "@openai/codex@${CODEX_CLI_VERSION}" \
 ENV CODEX_CLI_PATH=/usr/local/share/npm-global/bin/codex
 ENV PATH="/usr/local/share/npm-global/bin:/home/node/.opencode/bin:$PATH"
 
-# Grok Build is a single native executable. The download is pinned and hash
-# verified.
+# Grok Build is a single native executable, downloaded as its gzip-compressed
+# release asset (about 40% of the raw size). Both the download and the
+# executable it decompresses to are pinned and hash verified: GROK_SHA is the
+# manifest's archive digest, GROK_EXECUTABLE_SHA its executable digest.
 USER root
 RUN ARCH="$(dpkg --print-architecture)" && \
   case "$ARCH" in \
-    amd64) GROK_ARCH=x86_64; GROK_SHA=73e6e0dcb737e85ead1f463073fae12662262493e4bbc4df5368042ae0bfa1cd ;; \
-    arm64) GROK_ARCH=aarch64; GROK_SHA=235612a56544557bef8cac1b4384a1c17e817df857e640f3f945a2d848fdec13 ;; \
+    amd64) GROK_ARCH=x86_64; GROK_SHA=36ab53f0c7e602cc61ef19dedea66ea33d7b104e229d1355e35f2da195a7d9a4; GROK_EXECUTABLE_SHA=73e6e0dcb737e85ead1f463073fae12662262493e4bbc4df5368042ae0bfa1cd ;; \
+    arm64) GROK_ARCH=aarch64; GROK_SHA=17cd3e231246a38f11ef4c253ad836980b8cdd13155a6d88c28347782dfc4bf2; GROK_EXECUTABLE_SHA=235612a56544557bef8cac1b4384a1c17e817df857e640f3f945a2d848fdec13 ;; \
     *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
   esac && \
-  curl -fsSL "https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-${GROK_BUILD_VERSION}-linux-${GROK_ARCH}" -o /usr/local/bin/grok && \
-  printf '%s  %s\n' "$GROK_SHA" /usr/local/bin/grok | sha256sum -c - && \
-  chmod 755 /usr/local/bin/grok
+  curl -fsSL "https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-${GROK_BUILD_VERSION}-linux-${GROK_ARCH}.gz" -o /tmp/grok.gz && \
+  printf '%s  %s\n' "$GROK_SHA" /tmp/grok.gz | sha256sum -c - && \
+  gzip -dc /tmp/grok.gz > /usr/local/bin/grok && \
+  printf '%s  %s\n' "$GROK_EXECUTABLE_SHA" /usr/local/bin/grok | sha256sum -c - && \
+  chmod 755 /usr/local/bin/grok && \
+  rm -f /tmp/grok.gz
 
 # Pi ships as a self-contained bundle: the launcher loads its themes, docs,
 # examples and a native helper module from beside itself, so the tree is kept

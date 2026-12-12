@@ -79,7 +79,12 @@ export function agentToolchainsForPlatform(platform: string): AgentToolchainName
 }
 export type ToolchainPlatform = "darwin" | "linux";
 export type ToolchainArchitecture = "arm64" | "x64";
-export type ToolchainArchiveFormat = "tar.gz" | "zip" | "raw";
+/**
+ * - `tar.gz` and `zip` hold the executable at `entryPath`.
+ * - `gz` is the executable itself as one gzip member (`entryPath` is empty).
+ * - `raw` is the executable itself, uncompressed (`entryPath` is empty).
+ */
+export type ToolchainArchiveFormat = "tar.gz" | "zip" | "gz" | "raw";
 
 type InstalledExecutableIntegrity =
   | {
@@ -567,17 +572,23 @@ export const PINNED_TOOLCHAIN_ARTIFACTS: readonly ToolchainArtifact[] = [
       sha256: "7ed575937424744e244f16560d71438c1f4e77f3d1487b24d153d2750eb4baaa",
     },
   },
+  // Grok publishes each executable three ways beside one another: raw, `.gz`
+  // and `.zst`. The `.gz` member is about 40% of the raw size and decompresses
+  // with the `node:zlib` every installer runtime has (Electron's Node, Bun and
+  // the image's `gzip`); `.zst` is smaller still but would need zstd support in
+  // all three. `executable` pins the decompressed bytes, which are the raw
+  // asset's.
   {
     name: "grok",
     version: PINNED_TOOLCHAIN_VERSIONS.grok,
     platform: "darwin",
     architecture: "arm64",
     archive: {
-      format: "raw",
-      url: `https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-${PINNED_TOOLCHAIN_VERSIONS.grok}-macos-aarch64`,
+      format: "gz",
+      url: `https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-${PINNED_TOOLCHAIN_VERSIONS.grok}-macos-aarch64.gz`,
       entryPath: "",
-      size: 192_088_800,
-      sha256: "3ee7ba24e3c1b8252882d5ccd4e30c3b0d0c245527266f81447a1ba20e80ae42",
+      size: 78_051_996,
+      sha256: "a9fa3a41963b573a37cd0667278deea3c2f713e070926baa933516e6057d1f28",
       allowedHosts: GROK_DOWNLOAD_HOSTS,
     },
     executable: {
@@ -592,11 +603,11 @@ export const PINNED_TOOLCHAIN_ARTIFACTS: readonly ToolchainArtifact[] = [
     platform: "darwin",
     architecture: "x64",
     archive: {
-      format: "raw",
-      url: `https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-${PINNED_TOOLCHAIN_VERSIONS.grok}-macos-x86_64`,
+      format: "gz",
+      url: `https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-${PINNED_TOOLCHAIN_VERSIONS.grok}-macos-x86_64.gz`,
       entryPath: "",
-      size: 207_534_400,
-      sha256: "2dfc822e957803ccd70e5836fb74fef2b79f3aba4f232f333a6bfae631581644",
+      size: 83_863_052,
+      sha256: "fb6c79dca53e9993f4bc52db7dc8edfbefcb5debe237673ddf91a4a670a7ef85",
       allowedHosts: GROK_DOWNLOAD_HOSTS,
     },
     executable: {
@@ -611,11 +622,11 @@ export const PINNED_TOOLCHAIN_ARTIFACTS: readonly ToolchainArtifact[] = [
     platform: "linux",
     architecture: "arm64",
     archive: {
-      format: "raw",
-      url: `https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-${PINNED_TOOLCHAIN_VERSIONS.grok}-linux-aarch64`,
+      format: "gz",
+      url: `https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-${PINNED_TOOLCHAIN_VERSIONS.grok}-linux-aarch64.gz`,
       entryPath: "",
-      size: 177_383_392,
-      sha256: "235612a56544557bef8cac1b4384a1c17e817df857e640f3f945a2d848fdec13",
+      size: 75_600_267,
+      sha256: "17cd3e231246a38f11ef4c253ad836980b8cdd13155a6d88c28347782dfc4bf2",
       allowedHosts: GROK_DOWNLOAD_HOSTS,
     },
     executable: {
@@ -630,11 +641,11 @@ export const PINNED_TOOLCHAIN_ARTIFACTS: readonly ToolchainArtifact[] = [
     platform: "linux",
     architecture: "x64",
     archive: {
-      format: "raw",
-      url: `https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-${PINNED_TOOLCHAIN_VERSIONS.grok}-linux-x86_64`,
+      format: "gz",
+      url: `https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-${PINNED_TOOLCHAIN_VERSIONS.grok}-linux-x86_64.gz`,
       entryPath: "",
-      size: 207_793_288,
-      sha256: "73e6e0dcb737e85ead1f463073fae12662262493e4bbc4df5368042ae0bfa1cd",
+      size: 80_924_201,
+      sha256: "36ab53f0c7e602cc61ef19dedea66ea33d7b104e229d1355e35f2da195a7d9a4",
       allowedHosts: GROK_DOWNLOAD_HOSTS,
     },
     executable: {

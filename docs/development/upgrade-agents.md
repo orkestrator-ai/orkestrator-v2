@@ -373,8 +373,8 @@ selects it in a packaged desktop build.
 `binaries/`, verifies it against the manifest's pinned digests, makes it
 executable, probes `--version`, and ad-hoc signs it on macOS. It covers all
 five CLI-backed agents and handles every artifact shape they ship: a plain tar entry, a
-zip entry, a bare `raw` binary, a bundle whose whole tree is kept intact, and
-Codex's companion helper.
+zip entry, a bare `raw` binary, a single gzip-compressed binary (`gz`), a
+bundle whose whole tree is kept intact, and Codex's companion helper.
 
 ```bash
 mise run download:claude    # or download:codex | :opencode (fetches opencode2) | :grok | :pi
@@ -3961,11 +3961,17 @@ session in JSONL". Re-run on 1.0.100 (2026-12-03) for the flag, `local` and
    The same bucket also publishes `alpha` builds under identical URLs, so a
    version whose artifacts exist is not thereby stable.
 2. Mirror it into `GROK_BUILD_VERSION` in `docker/Dockerfile`.
-3. Update the `GROK_SHA` literal for each architecture in the same Dockerfile
-   block.
+3. Update the `GROK_SHA` (the `.gz` download) and `GROK_EXECUTABLE_SHA` (the
+   executable it decompresses to) literals for each architecture in the same
+   Dockerfile block. `tests/unit/version-drift.test.ts` binds both to the
+   manifest.
 4. Refresh and verify the desktop artifact records using the shared binary
-   procedure above. Grok's entries are `format: "raw"`, so archive and
-   executable digests are the same value.
+   procedure above. Grok's entries are `format: "gz"`: the bucket publishes
+   each executable raw, as `.gz` and as `.zst` under the same name, and the
+   `.gz` asset is about 40% of the raw size. The archive digest is the `.gz`
+   file's; the executable digest is the decompressed binary's, which equals
+   the raw asset's. If a release stops publishing `.gz`, switch the entries
+   back to `format: "raw"` with one value for both digests.
 5. Confirm the argv contract by hand using the checks above. This is the
    step nothing else covers.
 6. Re-check [what Grok declares versus what it does](#what-grok-declares-versus-what-it-does).

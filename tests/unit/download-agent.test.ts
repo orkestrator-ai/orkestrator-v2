@@ -14,6 +14,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { gzipSync } from "node:zlib";
 import {
   PINNED_TOOLCHAIN_ARTIFACTS,
   PINNED_TOOLCHAIN_VERSIONS,
@@ -358,6 +359,47 @@ describe("download-agent", () => {
 
       expect(await Bun.file(installed).text()).toBe(contents);
       expect((await stat(installed)).mode & 0o111).not.toBe(0);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("installs a gz artifact as the executable it decompresses to, which every Grok build is", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "ork-dl-test-"));
+    try {
+      const contents = "#!/bin/sh\nprintf 'grok\\n'\n";
+      const compressed = gzipSync(Buffer.from(contents));
+      const destination = path.join(root, "out");
+
+      const installed = await downloadAgent({
+        agent: "grok",
+        platform: "linux",
+        architecture: "x64",
+        directory: destination,
+        log: () => undefined,
+        artifacts: [
+          {
+            name: "grok",
+            version: "9.9.9",
+            platform: "linux",
+            architecture: "x64",
+            archive: {
+              format: "gz",
+              url: "https://downloads.example.test/grok-linux-x86_64.gz",
+              entryPath: "",
+              allowedHosts: ["downloads.example.test"],
+              size: compressed.byteLength,
+              sha256: createHash("sha256").update(compressed).digest("hex"),
+            },
+            executable: { fileName: "grok", ...digestOf(contents) },
+          },
+        ],
+        fetchImpl: async () => new Response(new Uint8Array(compressed)),
+      });
+
+      expect(await Bun.file(installed).text()).toBe(contents);
+      expect((await stat(installed)).mode & 0o111).not.toBe(0);
+      expect(await readdir(destination)).toEqual(["grok"]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

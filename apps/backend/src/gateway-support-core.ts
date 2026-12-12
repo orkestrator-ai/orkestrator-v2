@@ -199,6 +199,13 @@ export interface OrkestratorGatewayOptions {
   allowNonTailscaleBind?: boolean;
   allowedOrigins?: string[];
   compression?: GatewayCompressionMode;
+  /**
+   * Generate the web client's `.br`/`.gz` siblings into the data directory on
+   * first remote use when the renderer root ships none
+   * (`gateway-precompressed-cache.ts`). The backend turns it on; off by
+   * default so a test gateway compresses on the fly as before.
+   */
+  precompressedSiblings?: boolean;
   keepaliveMs?: number;
   /** Optional traffic clock/scheduler, for deterministic burst attribution tests. */
   trafficSummary?: Pick<

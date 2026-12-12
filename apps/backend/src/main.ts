@@ -254,6 +254,7 @@ await lifetime.start(
           backendHello: () => backend.backendHelloIdentity(),
           nodeHooks: backend.nodeGateway(),
           compression: options.compression,
+          precompressedSiblings: true,
           allowNonTailscaleBind: gatewayAllowsNonTailscaleBind(options),
           allowedOrigins: options.allowedOrigins,
           strictPort: options.strictGatewayPort,

@@ -6,6 +6,7 @@ import { rendererPreloadPlugin } from "./vite-plugin-renderer-preload";
 import { rendererSecurityPlugin } from "./vite-plugin-renderer-security";
 import { startupChunksPlugin } from "./vite-plugin-startup-chunks";
 import { lazyChunksPlugin } from "./vite-plugin-lazy-chunks";
+import { bundledVersionPlugin } from "./vite-plugin-bundled-version";
 import { reactCompilerExperimentPlugins } from "./react-compiler-experiment";
 
 const profileOutDir = process.env.ORKESTRATOR_RENDERER_OUT_DIR;
@@ -35,6 +36,8 @@ export default defineConfig(async () => {
       react(),
       tailwindcss(),
       rendererSecurityPlugin(),
+      // Network-bytes ticket 3006: the version lives in index.html, not a chunk.
+      bundledVersionPlugin(),
       // UI-performance item 1003: preload the renderer entry's chunks.
       rendererPreloadPlugin(),
       // UI-performance item 3003: the startup closure as a few grouped chunks,

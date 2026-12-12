@@ -446,6 +446,11 @@ Tiptap, xyflow) groups that import only vendor chunks. It adds one startup
 request, which trades against the round-trip goal in
 `apps/web/vite-plugin-startup-chunks.ts`.
 
+**Status 2026-12-12: done** in [3006](../../plans/network-bytes/3006-stable-chunk-names-across-releases.md):
+the version moved into `index.html`, so a version-only release renames no
+chunk (133 chunks, 2,810,210 B brotli before). A first-party startup change
+renames no third-party chunk. Startup is seven script chunks.
+
 ### R-3 to R-6
 
 | ID | Finding | Where | Size | Change | Evidence |

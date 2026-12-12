@@ -15,6 +15,15 @@ import type { ReferenceChunk, StartupReference } from "./vite-plugin-startup-chu
  *   when everything it imports is startup code or another merged chunk, so
  *   loading a merged chunk never pulls in a large on-demand library.
  *
+ * - `<chunk>-vendor` (network-bytes ticket 3006): where the default split
+ *   put a library in the same on-demand chunk as first-party code (Tiptap
+ *   in the Markdown editor, xterm in the terminal, xyflow in the graph
+ *   designer), the library moves to a chunk of its own, named after that
+ *   chunk. Rolldown writes the hashed names a chunk imports into its own
+ *   hash, so every release renamed the mixed chunk, and the library's bytes
+ *   were downloaded again with it. A library chunk imports only other
+ *   third-party chunks, so its name changes only when the library does.
+ *
  * The plan comes from the startup plugin's default-split reference build
  * (`vite-plugin-startup-chunks.ts`), which already holds every chunk the
  * default split makes, tree-shaken. Startup modules never join: they belong to
@@ -37,6 +46,16 @@ export const LAZY_CHUNK_GROUPS = [
   "lazy-small-vendor",
   "lazy-small-app",
 ] as const;
+
+/** Suffix of the chunks `lazyLibraryChunks` names. */
+export const LAZY_LIBRARY_SUFFIX = "-vendor";
+
+/**
+ * A chunk's third-party part moves out only from this many rendered bytes
+ * (before minification): a smaller one costs a request for less than it
+ * saves, and would undo the small-chunk merge.
+ */
+export const LAZY_LIBRARY_FLOOR = 20 * 1024;
 
 export const MONACO_LANGUAGES =
   /[\\/]monaco-editor[\\/]esm[\\/]vs[\\/]languages[\\/]definitions[\\/]/;
@@ -86,17 +105,54 @@ export function mergeableSmallModules(
   return new Set([...candidates].flatMap((fileName) => byFile.get(fileName)!.moduleIds));
 }
 
+const thirdParty = (id: string) => NODE_MODULES.test(id) || id.startsWith("\0");
+
+/** A reference chunk's name: its file name without directory, hash and extension. */
+function chunkName(fileName: string): string {
+  return fileName.replace(/^.*\//, "").replace(/-[\w-]{8}\.js$/, "");
+}
+
+/**
+ * Third-party modules the default split put in an on-demand chunk together
+ * with first-party code, each mapped to the library chunk it moves to:
+ * `<chunk>-vendor`, when that part reaches the floor. A chunk's own entry
+ * module stays, so every `import()` boundary keeps its chunk.
+ */
+export function lazyLibraryChunks(
+  reference: StartupReference,
+  floor: number = LAZY_LIBRARY_FLOOR,
+): Map<string, string> {
+  const startupModules = new Set([...reference.retained.boot, ...reference.retained.renderer]);
+  const libraries = new Map<string, string>();
+  for (const chunk of reference.chunks) {
+    if (chunk.isEntry || chunk.moduleIds.some((id) => startupModules.has(id))) continue;
+    const vendor = chunk.moduleIds.filter(
+      (id) => thirdParty(id) && id !== chunk.facadeModuleId && !MONACO_LANGUAGES.test(id),
+    );
+    if (vendor.length === 0 || !chunk.moduleIds.some((id) => !thirdParty(id))) continue;
+    const bytes = vendor.reduce((sum, id) => sum + (chunk.moduleSizes[id] ?? 0), 0);
+    if (bytes < floor) continue;
+    const name = `${chunkName(chunk.fileName)}${LAZY_LIBRARY_SUFFIX}`;
+    for (const id of vendor) libraries.set(id, name);
+  }
+  return libraries;
+}
+
 export function lazyChunksPlugin(options: {
   enabled?: boolean;
   reference: () => StartupReference | undefined;
 }): Plugin {
   const enabled = options.enabled ?? lazyChunkGroupsEnabled();
   let small: ReadonlySet<string> = new Set();
+  let libraries: ReadonlyMap<string, string> = new Map();
+  let planned = false;
   return {
     name: "orkestrator-lazy-chunks",
     apply: "build",
     buildStart() {
       small = new Set();
+      libraries = new Map();
+      planned = false;
     },
     outputOptions(output) {
       if (!enabled) return;
@@ -105,7 +161,11 @@ export function lazyChunksPlugin(options: {
       // `buildStart`, before any group test runs.
       const plan = () => {
         const reference = options.reference();
-        if (reference && small.size === 0) small = mergeableSmallModules(reference);
+        if (reference && !planned) {
+          small = mergeableSmallModules(reference);
+          libraries = lazyLibraryChunks(reference);
+          planned = true;
+        }
         return reference;
       };
       return {
@@ -131,6 +191,12 @@ export function lazyChunksPlugin(options: {
               priority: 1,
               includeDependenciesRecursively: false,
               test: (id: string) => !!plan() && small.has(id) && !NODE_MODULES.test(id),
+            },
+            {
+              name: (id: string) => libraries.get(id) ?? null,
+              priority: 1,
+              includeDependenciesRecursively: false,
+              test: (id: string) => !!plan() && libraries.has(id),
             },
           ],
         },

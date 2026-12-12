@@ -7,9 +7,11 @@
  * plan measures, chunk counts and the workers. With `--compare-version` it
  * builds a second time with only the bundled version changed and lists the
  * chunks whose name changed although their content did not (ticket 3006).
+ * `--compare-edit` does the same for one changed statement in a first-party
+ * startup module, the smallest release that touches startup code.
  *
  *   bun scripts/build-size-report.ts                 # one build, JSON report
- *   bun scripts/build-size-report.ts --compare-version
+ *   bun scripts/build-size-report.ts --compare-version --compare-edit
  *   bun scripts/build-size-report.ts --dist <dir>    # report an existing build made with --manifest
  *
  * The integration test `src/lib/renderer-build-output.integration.test.ts`
@@ -26,38 +28,58 @@ export const WEB_ROOT = resolve(import.meta.dir, "..");
 export interface BuildOptions {
   /** Replaces the version `apps/web/package.json` gives the bundle. */
   version?: string;
+  /**
+   * Appends a statement holding this marker to a first-party startup module
+   * (`src/App.tsx`), the smallest release that changes startup code.
+   */
+  edit?: string;
   env?: Record<string, string>;
 }
 
 /**
  * A production build of the renderer with a manifest, into `outDir`. With a
- * version, a wrapper config swaps the version the bundle imports from
- * `package.json` and changes nothing else.
+ * version, a wrapper config swaps the version `index.html` carries
+ * (`vite-plugin-bundled-version.ts`) and the one any module imports from
+ * `package.json`, and changes nothing else.
  */
 export async function buildRenderer(outDir: string, options: BuildOptions = {}) {
   const args = ["build", "--outDir", outDir, "--emptyOutDir", "--manifest", "--logLevel", "error"];
   let wrapper: string | undefined;
-  if (options.version) {
+  if (options.version || options.edit) {
     wrapper = join(outDir + "-config.mjs");
     const base = JSON.stringify(join(WEB_ROOT, "vite.config.ts"));
     const pkg = JSON.stringify(join(WEB_ROOT, "package.json"));
+    const versionPlugin = JSON.stringify(join(WEB_ROOT, "vite-plugin-bundled-version.ts"));
     await writeFile(
       wrapper,
       `import base from ${base};
+import { bundledVersionPlugin } from ${versionPlugin};
 import { readFileSync } from "node:fs";
 const pkg = ${pkg};
-const version = ${JSON.stringify(options.version)};
+const version = ${JSON.stringify(options.version ?? null)};
+const edit = ${JSON.stringify(options.edit ?? null)};
+const editModule = ${JSON.stringify(join(WEB_ROOT, "src/App.tsx"))};
 const swapVersion = {
   name: "orkestrator-build-size-version",
   enforce: "pre",
   load(id) {
-    if (id.replaceAll("\\\\", "/") !== pkg.replaceAll("\\\\", "/")) return null;
+    if (!version || id.replaceAll("\\\\", "/") !== pkg.replaceAll("\\\\", "/")) return null;
     return JSON.stringify({ ...JSON.parse(readFileSync(pkg, "utf8")), version });
+  },
+};
+const editStartup = {
+  name: "orkestrator-build-size-edit",
+  transform(code, id) {
+    if (!edit || id.replaceAll("\\\\", "/") !== editModule.replaceAll("\\\\", "/")) return null;
+    return code + "\\nif (globalThis.__orkestratorSizeReport) console.info(" + JSON.stringify(edit) + ");\\n";
   },
 };
 export default async (env) => {
   const config = await (typeof base === "function" ? base(env) : base);
-  return { ...config, root: ${JSON.stringify(WEB_ROOT)}, plugins: [...config.plugins, swapVersion] };
+  const plugins = config.plugins.map((plugin) =>
+    version && plugin?.name === "orkestrator-bundled-version" ? bundledVersionPlugin({ version }) : plugin,
+  );
+  return { ...config, root: ${JSON.stringify(WEB_ROOT)}, plugins: [...plugins, swapVersion, editStartup] };
 };
 `,
     );
@@ -320,6 +342,18 @@ export async function renamedButEqual(
   return { renamed: renamed.sort(bySize), changed: changed.sort(bySize) };
 }
 
+/** What a client re-downloads after a release, split by whether the bytes changed. */
+export async function releaseComparison(beforeDir: string, afterDir: string) {
+  const { renamed, changed } = await renamedButEqual(beforeDir, afterDir);
+  const total = (chunks: RenamedChunk[]) => chunks.reduce((sum, chunk) => sum + chunk.brotli, 0);
+  return {
+    renamedButEqual: renamed,
+    renamedButEqualBrotli: total(renamed),
+    changed,
+    changedBrotli: total(changed),
+  };
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const distIndex = args.indexOf("--dist");
@@ -333,16 +367,16 @@ async function main() {
     const built = await buildRenderer(first);
     if (built.exit !== 0) throw new Error(built.output);
     const report: Record<string, unknown> = { report: await sizeReport(first) };
-    if (args.includes("--compare-version")) {
-      const second = join(out, "b");
-      const rebuilt = await buildRenderer(second, { version: "99.0.0-size-report" });
+    const comparisons = [
+      ["--compare-version", "versionOnly", { version: "99.0.0-size-report" }],
+      ["--compare-edit", "startupEdit", { edit: "size-report-edit" }],
+    ] as const;
+    for (const [flag, name, options] of comparisons) {
+      if (!args.includes(flag)) continue;
+      const second = join(out, name);
+      const rebuilt = await buildRenderer(second, options);
       if (rebuilt.exit !== 0) throw new Error(rebuilt.output);
-      const { renamed, changed } = await renamedButEqual(first, second);
-      report.versionOnly = {
-        renamedButEqual: renamed,
-        renamedButEqualBrotli: renamed.reduce((sum, chunk) => sum + chunk.brotli, 0),
-        changed,
-      };
+      report[name] = await releaseComparison(first, second);
     }
     console.log(JSON.stringify(report, null, 2));
   } finally {

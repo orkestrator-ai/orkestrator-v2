@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Manifest } from "vite";
@@ -8,9 +8,12 @@ import {
   chunkCounts,
   lazyClosureFigures,
   readManifest,
+  releaseComparison,
+  startupKeys,
   staticClosure,
   workerFigures,
 } from "../../scripts/build-size-report";
+import { STARTUP_CHUNK_LIMIT } from "../../vite-plugin-startup-chunks";
 
 /**
  * What a production build of the renderer ships (network-bytes plan, renderer
@@ -123,5 +126,51 @@ describe("the transcript highlight worker (ticket 2023)", () => {
     }
     // Eighteen grammars, two themes and the Oniguruma engine.
     expect(worker!.onDemandChunks).toBeGreaterThanOrEqual(21);
+  });
+});
+
+describe("a release renames only what it changed (ticket 3006)", () => {
+  let versionOnly = "";
+  let startupEdit = "";
+
+  beforeAll(async () => {
+    versionOnly = join(out, "version-only");
+    const version = await buildRenderer(versionOnly, { version: "99.0.0-release-test" });
+    if (version.exit !== 0) throw new Error(version.output);
+    startupEdit = join(out, "startup-edit");
+    const edit = await buildRenderer(startupEdit, { edit: "release-test-edit" });
+    if (edit.exit !== 0) throw new Error(edit.output);
+  }, 400_000);
+
+  test("the startup closure is at most seven script chunks", () => {
+    const scripts = [...startupKeys(manifest)].filter((key) => manifest[key]?.file.endsWith(".js"));
+    expect(STARTUP_CHUNK_LIMIT).toBe(7);
+    expect(scripts.length).toBeLessThanOrEqual(STARTUP_CHUNK_LIMIT);
+  });
+
+  test("a version-only release renames no chunk; the version is in index.html", async () => {
+    // 133 chunks renamed for 2,810,210 B brotli before (the version lived in startup-app).
+    const comparison = await releaseComparison(build, versionOnly);
+    expect(comparison.renamedButEqual).toEqual([]);
+    expect(comparison.changed).toEqual([]);
+    const html = await readFile(join(versionOnly, "index.html"), "utf8");
+    expect(html).toContain('<meta name="orkestrator-version" content="99.0.0-release-test">');
+    // `app-version.ts` keeps `package.json` out of a production build.
+    const assets = join(versionOnly, "assets");
+    for (const name of await readdir(assets)) {
+      if (!name.endsWith(".js")) continue;
+      expect(await readFile(join(assets, name), "utf8"), name).not.toContain("99.0.0-release-test");
+    }
+  });
+
+  test("a first-party startup change renames no third-party chunk", async () => {
+    const comparison = await releaseComparison(build, startupEdit);
+    expect(comparison.changed.map(({ key }) => key)).toEqual(["_startup-app.js"]);
+    const thirdParty = (chunk: { key: string; after: string }) =>
+      chunk.key.includes("node_modules") ||
+      /(?:^|\/)(?:[\w.-]+-vendor|monaco-languages|editor\.api)-[\w-]{8}\.js$/.test(chunk.after);
+    expect(comparison.renamedButEqual.filter(thirdParty)).toEqual([]);
+    // The rest is first-party code that imports startup-app.
+    expect(comparison.renamedButEqual.length).toBeGreaterThan(0);
   });
 });

@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
   LAZY_CHUNK_FLOOR,
+  LAZY_LIBRARY_FLOOR,
   MONACO_LANGUAGES,
   lazyChunkGroupsEnabled,
+  lazyLibraryChunks,
   mergeableSmallModules,
 } from "../../vite-plugin-lazy-chunks";
 import type { ReferenceChunk, StartupReference } from "../../vite-plugin-startup-chunks";
@@ -12,9 +14,11 @@ function chunk(fileName: string, overrides: Partial<ReferenceChunk> = {}): Refer
     fileName,
     isEntry: false,
     isDynamicEntry: false,
+    facadeModuleId: null,
     imports: [],
     moduleIds: [`/m/${fileName}`],
     size: 1_000,
+    moduleSizes: {},
     ...overrides,
   };
 }
@@ -52,6 +56,65 @@ describe("mergeableSmallModules", () => {
       ]),
     );
     expect([...plan]).toEqual(["/m/ok.js"]);
+  });
+});
+
+describe("lazyLibraryChunks (ticket 3006)", () => {
+  const NM = "/n/node_modules";
+  const big = LAZY_LIBRARY_FLOOR;
+
+  test("moves a library out of an on-demand chunk it shares with first-party code", () => {
+    const plan = lazyLibraryChunks(
+      reference([
+        chunk("assets/MarkdownEditorTab-AbCd1234.js", {
+          isDynamicEntry: true,
+          facadeModuleId: "/m/MarkdownEditorTab.tsx",
+          moduleIds: [
+            "/m/MarkdownEditorTab.tsx",
+            `${NM}/@tiptap/core/index.js`,
+            "\0commonjs-helper",
+          ],
+          moduleSizes: { [`${NM}/@tiptap/core/index.js`]: big - 10, "\0commonjs-helper": 10 },
+        }),
+      ]),
+    );
+    expect(Object.fromEntries(plan)).toEqual({
+      [`${NM}/@tiptap/core/index.js`]: "MarkdownEditorTab-vendor",
+      "\0commonjs-helper": "MarkdownEditorTab-vendor",
+    });
+  });
+
+  test("leaves small libraries, entry modules, pure chunks, grammars and startup chunks alone", () => {
+    const plan = lazyLibraryChunks(
+      reference([
+        chunk("assets/Small-AbCd1234.js", {
+          moduleIds: ["/m/Small.tsx", `${NM}/tiny/index.js`],
+          moduleSizes: { [`${NM}/tiny/index.js`]: big - 1 },
+        }),
+        chunk("assets/mermaid-AbCd1234.js", {
+          isDynamicEntry: true,
+          facadeModuleId: `${NM}/mermaid/index.js`,
+          moduleIds: [`${NM}/mermaid/index.js`, "/m/mermaid-theme.ts"],
+          moduleSizes: { [`${NM}/mermaid/index.js`]: big * 10 },
+        }),
+        chunk("assets/xterm-AbCd1234.js", {
+          moduleIds: [`${NM}/@xterm/xterm/index.js`],
+          moduleSizes: { [`${NM}/@xterm/xterm/index.js`]: big * 10 },
+        }),
+        chunk("assets/editor-AbCd1234.js", {
+          moduleIds: [
+            "/m/editor.ts",
+            `${NM}/monaco-editor/esm/vs/languages/definitions/yaml/yaml.js`,
+          ],
+          moduleSizes: { [`${NM}/monaco-editor/esm/vs/languages/definitions/yaml/yaml.js`]: big },
+        }),
+        chunk("assets/startup-AbCd1234.js", {
+          moduleIds: ["/m/app.js", `${NM}/react/index.js`],
+          moduleSizes: { [`${NM}/react/index.js`]: big * 10 },
+        }),
+      ]),
+    );
+    expect([...plan]).toEqual([]);
   });
 });
 

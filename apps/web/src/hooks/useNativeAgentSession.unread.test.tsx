@@ -250,6 +250,21 @@ test("an older backend's unmarked `unchanged` falls back to the forced snapshot"
   expect(result.current.unreadRead).toEqual({ activityAt, sessionId: identity.providerSessionId });
 });
 
+test("an older backend's cached snapshot falls back to a fresh forced snapshot", async () => {
+  const activityAt = "2026-12-12T09:12:00.000Z";
+  const { result } = await openHeldView(activityAt);
+  transcriptUpdates.push(() => snapshot("t2", [{ id: "m1", text: "one" }], "cached"));
+  transcriptUpdates.push(() => snapshot("t2", [{ id: "m1", text: "one" }]));
+  await act(async () => {
+    await result.current.refresh({ manual: false });
+  });
+  expect(transcriptCalls).toEqual([
+    { knownToken: "t1", forceSnapshot: undefined, freshSource: true },
+    { knownToken: undefined, forceSnapshot: true, freshSource: true },
+  ]);
+  expect(result.current.unreadRead).toEqual({ activityAt, sessionId: identity.providerSessionId });
+});
+
 test("a cached answer never clears the badge", async () => {
   const activityAt = "2026-12-12T09:15:00.000Z";
   const { result } = await openHeldView(activityAt);

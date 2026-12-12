@@ -64,10 +64,9 @@ import {
   NATIVE_AGENT_SYNC_MAX_PAGE_BYTES,
   NATIVE_AGENT_SYNC_MAX_SNAPSHOT_BYTES,
 } from "@orkestrator/protocol/native-agent";
-import {
-  isNativeAgentLeanLiveUpdate,
-  type NATIVE_AGENT_LEAN_UPDATE_VERSION,
-  type NativeAgentLeanLiveUpdate,
+import type {
+  NATIVE_AGENT_LEAN_UPDATE_VERSION,
+  NativeAgentLeanLiveUpdate,
 } from "@orkestrator/protocol/native-agent-lean-update";
 /** PR detection result containing URL, state, and merge conflict status */
 
@@ -371,6 +370,8 @@ export function createWorkflowsApi(client: BackendClient) {
     ) {
       throw new Error("Native agent live update response exceeded 20 MiB");
     }
+    const { isNativeAgentLeanLiveUpdate } =
+      await import("@orkestrator/protocol/native-agent-lean-update");
     if (!isNativeAgentLeanLiveUpdate(response)) {
       throw new Error("Invalid native agent live update response");
     }

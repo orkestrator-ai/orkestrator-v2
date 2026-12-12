@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { NativeDiscoveryReads } from "./native-discovery-reads";
-import { NativeDiscoveryReadSchedule } from "./native-session-read-policy";
+import { DISCOVERY_BACKSTOP_MS, NativeDiscoveryReadSchedule } from "./native-session-read-policy";
 
 describe("NativeDiscoveryReads (network-bytes 2011)", () => {
   test("a read started while another is in flight joins it", () => {
@@ -22,6 +22,28 @@ describe("NativeDiscoveryReads (network-bytes 2011)", () => {
     schedule.markDue();
     expect(reads.start(schedule, false)).toBeNull();
     expect(reads.settle(flight, schedule)).toBe(true);
+  });
+
+  test("a phase change joining a flight is owed exactly one trailing read", () => {
+    const schedule = new NativeDiscoveryReadSchedule();
+    const reads = new NativeDiscoveryReads();
+    expect(schedule.claim(0, "running")).toBe(true);
+    const flight = reads.start(schedule, false)!;
+    expect(schedule.claim(1, "idle")).toBe(true);
+    expect(reads.start(schedule, false)).toBeNull();
+    expect(reads.settle(flight, schedule)).toBe(true);
+    const trailing = reads.start(schedule, false)!;
+    expect(reads.settle(trailing, schedule)).toBe(false);
+  });
+
+  test("a backstop claim can share an outstanding read without a trailing read", () => {
+    const schedule = new NativeDiscoveryReadSchedule();
+    const reads = new NativeDiscoveryReads();
+    expect(schedule.claim(0, "running")).toBe(true);
+    const flight = reads.start(schedule, false)!;
+    expect(schedule.claim(DISCOVERY_BACKSTOP_MS, "running")).toBe(true);
+    expect(reads.start(schedule, false)).toBeNull();
+    expect(reads.settle(flight, schedule)).toBe(false);
   });
 
   test("a forced joiner is owed a trailing read", () => {

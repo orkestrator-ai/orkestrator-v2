@@ -159,7 +159,7 @@ export class NativeDiscoveryReadSchedule {
     this.causes += 1;
   }
 
-  /** Counts {@link markDue} calls; compare two samples to see a cause arrive. */
+  /** Counts explicit due notifications and claimed phase changes. */
   causeCount(): number {
     return this.causes;
   }
@@ -177,6 +177,7 @@ export class NativeDiscoveryReadSchedule {
       (this.followUpMs !== null && elapsed >= this.followUpMs);
     if (phase !== undefined) this.phase = phase;
     if (!read) return false;
+    if (phaseChanged) this.causes += 1;
     this.due = false;
     this.lastReadAt = now;
     return true;

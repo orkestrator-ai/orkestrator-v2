@@ -850,6 +850,9 @@ export function useNativeAgentSession<TMessage = unknown>({
   const lastTranscriptViewRef = useRef<NativeAgentTranscriptView<TMessage> | null>(
     matchingTranscriptView,
   );
+  // Restored projections can carry a client-side history window. Lean omission
+  // requires the backend view that goes with the token.
+  const transcriptViewRestoredRef = useRef(matchingTranscriptView !== null);
   /**
    * The history epoch of the last transcript view this session installed,
    * including the one a previous mount installed.
@@ -1742,6 +1745,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       syncLiveProjectionRef.current = live;
       progressiveTranscriptTokenRef.current = token;
       lastTranscriptViewRef.current = value;
+      transcriptViewRestoredRef.current = false;
       progressiveHistoryEpochRef.current = value.historyEpoch;
       progressiveHistoryEvictionRef.current = evictionGeneration;
       progressiveIdentityRef.current = value.identity;
@@ -2241,6 +2245,7 @@ export function useNativeAgentSession<TMessage = unknown>({
           liveTranscriptToken &&
           liveStateToken &&
           lastTranscriptViewRef.current &&
+          !transcriptViewRestoredRef.current &&
           progressiveIdentityRef.current &&
           heldStateViewRef.current?.token === liveStateToken
             ? {
@@ -2415,8 +2420,7 @@ export function useNativeAgentSession<TMessage = unknown>({
             if (
               result === "applied" &&
               confirmedWithToken &&
-              unreadTranscriptIdentity === undefined &&
-              (update.status === "unchanged" || update.status === "delta")
+              unreadTranscriptIdentity === undefined
             ) {
               // The tokened confirmation could not acknowledge: read as before.
               result = "retry-snapshot";
@@ -3029,6 +3033,7 @@ export function useNativeAgentSession<TMessage = unknown>({
         progressive.transcriptHistoryMetadata,
       );
       lastTranscriptViewRef.current = restoredView;
+      transcriptViewRestoredRef.current = restoredView !== null;
       heldHistoryReconcileOwedRef.current = progressive.heldHistoryReconcileOwed === true;
       // Old cache entries may lack the direct cursor. Owed reads still request
       // a snapshot so recovery also works across cache schema changes.

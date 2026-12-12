@@ -320,7 +320,7 @@ describe("lean live-update parts", () => {
     expect(view.result.current.sessionStateAvailability).toBe("current");
   });
 
-  test("a remount reads state whole before it asks for lean parts", async () => {
+  test("a remount needs a backend transcript view as well as whole state before negotiating lean", async () => {
     const { clock } = installFakeReadCoordinator();
     const first = await settledSession();
     first.unmount();
@@ -333,6 +333,26 @@ describe("lean live-update parts", () => {
     expect(liveCalls().every((input) => input.leanVersion === undefined)).toBe(true);
     await act(() => clock.advance(500));
     await waitFor(() => expect(liveReads()).toBeGreaterThan(0));
+    expect(liveCalls().at(-1)).toMatchObject({
+      transcriptToken: "transcript-1",
+      stateToken: "state-running",
+    });
+    expect(liveCalls().at(-1)?.leanVersion).toBeUndefined();
+
+    getNativeAgentLiveUpdateMock.mockImplementationOnce(async () => ({
+      viewVersion: 1,
+      transcript: transcriptSnapshot(),
+      state: stateUnchanged(),
+    }));
+    const afterUnchanged = liveReads();
+    await act(() => realTick(0));
+    await act(() => clock.advance(500));
+    await waitFor(() => expect(liveReads()).toBe(afterUnchanged + 1));
+    expect(liveCalls().at(-1)?.leanVersion).toBeUndefined();
+
+    await act(() => realTick(0));
+    await act(() => clock.advance(500));
+    await waitFor(() => expect(liveReads()).toBe(afterUnchanged + 2));
     expect(liveCalls().at(-1)).toMatchObject({ leanVersion: 1 });
   });
 });

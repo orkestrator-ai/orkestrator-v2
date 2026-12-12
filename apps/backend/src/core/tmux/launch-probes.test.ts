@@ -21,6 +21,8 @@ type Launch = {
 
 // The experiment lives at the exec boundary. The command, mutex, hook installer,
 // session capability checks and launch command construction are production code.
+// The sharing key below is the fixture's own hypothetical design; `config` in
+// particular never reaches production code.
 function fixture(share: boolean) {
   const sessions = new TmuxSessionManager();
   const context = {
@@ -207,6 +209,14 @@ test("simultaneous start commands under the environment install lock", async () 
   }
 }, 15000);
 
+// Harness checks, not production evidence. No production code shares probes:
+// the sharing map and its key exist only in this fixture, so the next two tests
+// show what a hypothetical sharing layer would save and that the production
+// capability checks and error paths stay per tab behind it. They cannot show
+// that a production key is correct or that production drops failed probes. If
+// sharing is ever adopted, test its keying (environment, runtime generation,
+// executable, effective configuration) and its no-persistence-on-failure rule
+// against the production implementation instead of this fixture.
 test("unlocked positive control shares only matching reads, with tab-local resume checks", async () => {
   for (const share of [false, true]) {
     const f = fixture(share);
@@ -229,19 +239,6 @@ test("unlocked positive control shares only matching reads, with tab-local resum
     expect(f.launches[1]).toContain("--resume");
     expect(f.counts).toEqual(probes(share ? 2 : 3));
   }
-});
-
-test("unlocked control isolates each identity dimension", async () => {
-  const f = fixture(true);
-  const inputs = [
-    {},
-    { environment: "other" },
-    { generation: "runtime-2" },
-    { executable: "/other/claude" },
-    { config: "other" },
-  ];
-  await Promise.all(inputs.map((input) => f.tab(input).unlocked()));
-  expect(f.counts).toEqual(probes(inputs.length));
 });
 
 test("shared spawn rejection drains before retry", async () => {

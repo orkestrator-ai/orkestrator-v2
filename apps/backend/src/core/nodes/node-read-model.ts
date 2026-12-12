@@ -850,7 +850,11 @@ export class NodeReadModel {
     const epoch = state.epoch;
     try {
       const raw = await link.invoke(COORDINATOR_ACTIVITY_COMMAND, {});
+      // A link that dropped or reconnected meanwhile answered for a connection
+      // that is gone; the next connection's own hydrate reads it again.
       if (this.states.get(state.nodeId) !== state || state.epoch !== epoch) return;
+      const current = this.options.nodes.link(state.nodeId);
+      if (!current?.connected || current.view.epoch !== epoch) return;
       const { projects } = parseCoordinatorActivitySnapshot(raw);
       const changed = new Set<string>();
       state.projects = state.projects.map((project) => {
@@ -875,11 +879,9 @@ export class NodeReadModel {
     state.hydrateStartedSeq = state.openSeq;
     try {
       const invoke: SummaryInvoke = (command, args) => link.invoke(command, args);
-      const { projects, truncated: projectsTruncated } = await readProjects(
-        state.nodeId,
-        invoke,
-        heldIcons(state.projects),
-      );
+      const read = await readProjects(state.nodeId, invoke, heldIcons(state.projects));
+      const projectsTruncated = read.truncated;
+      const projects = await withSnapshotCoordinatorActivity(read.projects, invoke);
       const environments = await this.readEnvironments(
         state.nodeId,
         invoke,
@@ -1203,6 +1205,34 @@ async function readProjects(
     })
     .sort((a, b) => a.order - b.order);
   return { projects: boundSummaryIcons(projects), truncated: list.length > MAX_SUMMARY_PROJECTS };
+}
+
+/**
+ * A node older than summary coordinator activity sends project rows without
+ * it, but can still answer `list_coordinator_activity`. A row without activity
+ * also means idle, so the rows alone cannot tell the two apart: when no row
+ * carries any, the snapshot decides, and an empty snapshot clears a finished
+ * turn. A node that answers neither keeps the rows as read (idle).
+ */
+async function withSnapshotCoordinatorActivity(
+  projects: NodeProjectSummary[],
+  invoke: SummaryInvoke,
+): Promise<NodeProjectSummary[]> {
+  if (projects.length === 0 || projects.some((project) => project.coordinatorActivity)) {
+    return projects;
+  }
+  let snapshot: Record<string, NodeProjectSummary["coordinatorActivity"]>;
+  try {
+    snapshot = parseCoordinatorActivitySnapshot(
+      await invoke<unknown>(COORDINATOR_ACTIVITY_COMMAND, {}),
+    ).projects;
+  } catch {
+    return projects;
+  }
+  return projects.map((project) => {
+    const activity = snapshot[project.ref.projectId];
+    return activity ? { ...project, coordinatorActivity: activity } : project;
+  });
 }
 
 /** The icons a node's held projects carry, by hash: what its next read need not resend. */

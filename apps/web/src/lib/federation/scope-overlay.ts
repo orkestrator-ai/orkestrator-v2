@@ -117,6 +117,10 @@ export function machineViewWithScopeRows(
     .flatMap((record, index) => {
       const project = toNodeProjectSummary(nodeId, recordOf(record), index);
       if (!project) return [];
+      // Coordinator activity is the summary's alone: the read model refreshes
+      // it on each turn edge, which a scope's project records do not follow,
+      // so a record's copy could keep a finished turn spinning.
+      delete project.coordinatorActivity;
       const summaryProject = summaryProjects.get(project.ref.projectId);
       const defaultBranch = project.defaultBranch ?? summaryProject?.defaultBranch;
       const lastCoordinatorPromptAt = summaryProject?.lastCoordinatorPromptAt;

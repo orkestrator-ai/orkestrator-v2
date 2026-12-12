@@ -426,8 +426,14 @@ which runs with the command node's authority.
   alongside the last prompt time. Idle is absent. A coordinator transition
   or workspace change refreshes the leaf's `list_coordinator_activity`
   snapshot without fetching environments. Full reads reconcile missed changes.
-  Warm scopes keep this field from the summary. Stale or disconnected
-  machines do not animate a last-known coordinator state.
+  A leaf that predates the summary field sends rows without it, which reads
+  as idle, so a full read whose rows carry no activity also asks for the
+  snapshot and takes it as authoritative; a leaf that answers neither stays
+  idle. The activity read runs in the same slot as full reads, after any
+  one in flight, and an answer from a dropped or replaced connection is
+  ignored. Warm scopes take this field from the summary only, never from
+  their own project records. Stale or disconnected machines do not animate
+  a last-known coordinator state.
 - **Icons by hash.** Each summary project carries its icon's name
   (`iconHash`, 32 hex digits of its SHA-256). A reader lists the names it
   holds (`knownIconHashes`) and is sent the name alone for those, then fills

@@ -79,6 +79,47 @@ export interface PreviewForwardHooks {
    * response. When absent, every exchange uses a fresh connection.
    */
   reuse?(socket: Duplex): void;
+  /** Adjust the request headers sent upstream, after the header policy. */
+  upstreamHeaders?(headers: HeaderList): HeaderList;
+  /**
+   * Called once with the response head, before anything is written. It may
+   * edit `head.headers`. A buffered owner makes the forwarder collect a body
+   * of exactly the declared length, within `downloadMaxBytes`, and hand it to
+   * the owner to write. An encoded owner has the body streamed through its
+   * `encoder` after the head is written as the hook left it. Either owner is
+   * released once, when the exchange settles.
+   */
+  responseHead?(head: PreviewResponseHead): PreviewResponseOwner | null;
+}
+
+export interface PreviewResponseHead {
+  method: string;
+  status: number;
+  /** Downstream headers after the header policy; the hook may edit them. */
+  headers: Record<string, string | string[]>;
+  /** The upstream's single valid `content-length`, or null. */
+  contentLength: number | null;
+}
+
+export interface PreviewBufferedResponse {
+  /** Write the whole response (head and body) from the complete upstream body. */
+  write(response: ServerResponse, status: number, body: Buffer): Promise<void>;
+  release(): void;
+}
+
+export interface PreviewEncodedResponse {
+  /** Codes the body as it streams; what it emits is written downstream. */
+  encoder: Transform;
+  release(): void;
+}
+
+export type PreviewResponseOwner = PreviewBufferedResponse | PreviewEncodedResponse;
+
+function declaredContentLength(headers: HeaderList): number | null {
+  const values = headerValues(headers, "content-length");
+  if (values.length !== 1 || !/^(?:0|[1-9]\d*)$/.test(values[0]!.trim())) return null;
+  const parsed = Number(values[0]!.trim());
+  return Number.isSafeInteger(parsed) ? parsed : null;
 }
 
 const STATUS: Partial<Record<PreviewErrorCategory, number>> = {
@@ -184,7 +225,9 @@ function counter(limit: number, onBytes: (bytes: number) => void): Transform {
 
 /**
  * Forward one HTTP request to an authorized upstream and stream the response
- * back unchanged (apart from the header policy). Failures before the response
+ * back unchanged (apart from the header policy), unless `hooks.responseHead`
+ * takes a body with a declared length to write itself (the backend compresses
+ * one there). Failures before the response
  * starts return a stable safe error; failures after headers destroy the
  * connection rather than writing an error into an HTML or file stream.
  */
@@ -225,6 +268,7 @@ export async function forwardPreviewRequest(
   response.once("close", () => {
     if (!response.writableFinished) abort();
   });
+  let owner: PreviewResponseOwner | null = null;
   const release = hooks.track?.(() => {
     result.outcome = "failed";
     result.category = "access-expired";
@@ -263,7 +307,9 @@ export async function forwardPreviewRequest(
       return http1Request(socket, {
         method,
         path,
-        headers: upstreamRequestHeaders(incoming, policy),
+        headers: hooks.upstreamHeaders
+          ? hooks.upstreamHeaders(upstreamRequestHeaders(incoming, policy))
+          : upstreamRequestHeaders(incoming, policy),
         body,
         bodyLength: length,
         headersTimeoutMs: limits.headersTimeoutMs,
@@ -304,12 +350,34 @@ export async function forwardPreviewRequest(
     const contentType = String(headers["content-type"] ?? "");
     const streaming = /^text\/event-stream/i.test(contentType);
     result.status = upstreamResponse.statusCode;
-    response.writeHead(
-      upstreamResponse.statusCode,
-      upstreamResponse.statusMessage || undefined,
-      headers,
-    );
-    response.flushHeaders?.();
+    const contentLength = declaredContentLength(upstreamResponse.headers);
+    owner =
+      hooks.responseHead?.({
+        method,
+        status: upstreamResponse.statusCode,
+        headers,
+        contentLength,
+      }) ?? null;
+    let collected: Buffer | null = null;
+    const encoder = owner && "encoder" in owner ? owner.encoder : null;
+    if (owner && !encoder) {
+      try {
+        if (contentLength === null || contentLength > limits.downloadMaxBytes) throw new Error();
+        collected = Buffer.allocUnsafe(contentLength);
+      } catch {
+        // Unbounded or refused: stream the body as it is.
+        owner.release();
+        owner = null;
+      }
+    }
+    if (!collected) {
+      response.writeHead(
+        upstreamResponse.statusCode,
+        upstreamResponse.statusMessage || undefined,
+        headers,
+      );
+      response.flushHeaders?.();
+    }
 
     await new Promise<void>((resolve) => {
       const bodyStream = upstreamResponse.body;
@@ -339,14 +407,74 @@ export async function forwardPreviewRequest(
           return;
         }
         resetIdle();
+        if (encoder) {
+          if (!encoder.write(chunk)) {
+            bodyStream.pause();
+            encoder.once("drain", () => bodyStream.resume());
+          }
+          return;
+        }
+        if (collected) {
+          if (result.bytesDown > collected.byteLength) {
+            // More than the upstream declared: never hand on a guessed body.
+            result.outcome = "failed";
+            result.category = "internal";
+            bodyStream.destroy();
+            response.destroy();
+            resolve();
+            return;
+          }
+          chunk.copy(collected, result.bytesDown - chunk.length);
+          return;
+        }
         if (!response.write(chunk)) {
           bodyStream.pause();
           response.once("drain", () => bodyStream.resume());
         }
       });
+      if (encoder) {
+        encoder.on("data", (coded: Buffer) => {
+          if (!response.write(coded)) {
+            encoder.pause();
+            response.once("drain", () => encoder.resume());
+          }
+        });
+        encoder.once("end", () => {
+          response.end();
+          resolve();
+        });
+        encoder.once("error", () => {
+          result.outcome = "failed";
+          result.category ??= "internal";
+          bodyStream.destroy();
+          response.destroy();
+          resolve();
+        });
+      }
       bodyStream.once("end", () => {
-        response.end();
-        resolve();
+        if (encoder) {
+          encoder.end();
+          return;
+        }
+        if (!collected || !owner || !("write" in owner)) {
+          response.end();
+          resolve();
+          return;
+        }
+        if (result.bytesDown !== collected.byteLength) {
+          result.outcome = "failed";
+          result.category = "internal";
+          response.destroy();
+          resolve();
+          return;
+        }
+        if (idle) clearTimeout(idle);
+        owner.write(response, upstreamResponse.statusCode, collected).then(resolve, () => {
+          result.outcome = "failed";
+          result.category ??= "internal";
+          response.destroy();
+          resolve();
+        });
       });
       bodyStream.once("error", () => {
         if (result.outcome === "completed") {
@@ -358,6 +486,7 @@ export async function forwardPreviewRequest(
       });
       response.once("close", () => {
         bodyStream.destroy();
+        encoder?.destroy();
         resolve();
       });
     });
@@ -381,6 +510,7 @@ export async function forwardPreviewRequest(
     if (idle) clearTimeout(idle);
     request.off("aborted", abort);
     upstream?.destroy();
+    owner?.release();
     release?.();
   }
 }

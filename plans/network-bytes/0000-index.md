@@ -124,7 +124,7 @@ The gateway already records per-command request and response bytes in `/__orkest
 | 2018 | [Previews: the private-origin proxy compresses identity text responses](2018-compress-private-origin-preview-responses.md) | not-started | — | V-2 | M | previews |
 | 2019 | [Proxy and relay: compress compressible responses that declare no length](2019-compress-responses-without-a-length.md) | not-started | — | V-3 | M | gateway transport and compression |
 | 2020 | [Renderer: split the terminal font into text and icon files](2020-split-terminal-font-text-and-icons.md) | done | — | A-2 | M | renderer build |
-| 2021 | [Renderer: split the Settings chunk by section](2021-settings-page-split-by-section.md) | not-started | — | A-3 | M | renderer build |
+| 2021 | [Renderer: split the Settings chunk by section](2021-settings-page-split-by-section.md) | done | — | A-3 | M | renderer build |
 | 2022 | [Renderer: merge chunks too small to be worth a request](2022-merge-micro-chunks.md) | not-started | — | A-6 | M | renderer build |
 | 2023 | [Renderer: the highlight worker loads grammars on demand](2023-highlight-worker-es-format.md) | not-started | — | A-7 | S | renderer build |
 | 2024 | [CLI: `session transcript --follow` reads only what is new](2024-cli-transcript-follow-after-cursor.md) | not-started | — | A-8 | M | CLI follow |

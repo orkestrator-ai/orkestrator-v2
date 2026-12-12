@@ -3,13 +3,13 @@ id: 2021
 title: "Renderer: split the Settings chunk by section"
 phase: 2
 plan: "A-3"
-status: not-started
+status: done
 depends_on: []
 blocked_by: ""
-owner: ""
-branch: ""
-pr: ""
-updated: 2026-12-11
+owner: "pipeline 87be225a (renderer build)"
+branch: "network-bytes-renderer-957f8feef21b-r1"
+pr: "renderer build batch (opened by its pipeline)"
+updated: 2026-12-12
 ---
 
 # 2021 · Renderer: split the Settings chunk by section
@@ -34,16 +34,16 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] Make each section a lazy import behind the shell, with a skeleton shaped like the section.
-- [ ] Keep the search catalogue in the shell so search covers sections that are not loaded.
-- [ ] Preload the shell and the default section at idle, since the shortcut gives no warning.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] Make each section a lazy import behind the shell, with a skeleton shaped like the section.
+- [x] Keep the search catalogue in the shell so search covers sections that are not loaded.
+- [x] Preload the shell and the default section at idle, since the shortcut gives no warning.
 
 ## Tests
 
-- [ ] Settings search finds a field in a section that has not been loaded and opens it.
-- [ ] A deep link to a section loads that section only.
-- [ ] The shell chunk is under a pinned size.
+- [x] Settings search finds a field in a section that has not been loaded and opens it.
+- [x] A deep link to a section loads that section only.
+- [x] The shell chunk is under a pinned size.
 
 ## Invariants to keep
 
@@ -58,7 +58,7 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Done when
 
-- [ ] The idle preload for Settings is at least halved in brotli bytes, with figures in Notes, and screenshots of a section loading.
+- [x] The idle preload for Settings is at least halved in brotli bytes, with figures in Notes, and screenshots of a section loading.
 
 ## Validation
 
@@ -70,4 +70,53 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Notes
 
-None yet.
+### 2026-12-12, renderer build batch
+
+**Drift.** `preloadGlobalSettings` is still the eighth idle preload, now at
+`startup-preloads.ts:42` (the report's line 41). `SettingsPage.tsx` imported
+thirteen section components statically; `GlobalSettings` (the default
+section) draws most of the remaining menu entries itself. The recorded
+decision stands: Settings keeps an idle preload because ⌘, gives no warning.
+
+**What changed.**
+
+- `components/settings/lazy-settings-sections.tsx` loads the thirteen
+  sections with a component of their own on demand (Machines, Disk usage,
+  Usage, Capabilities, MCP, MCP servers, Messaging, Schedules,
+  Self-improvement, Permissions, Credentials, Docker, Sounds), each behind a
+  `LazyLoadBoundary` with a skeleton shaped like a section page and a scoped
+  retry if the chunk fails. The shell, the search catalogue and the general
+  form stay in the Settings chunk, so the idle preload is "the shell and the
+  default section".
+- Search opens a result in a section that has not loaded: the skeleton
+  carries `data-settings-section-loading`, and `waitForSettingField` does not
+  count polls against its two-second budget while it is shown (bounded at
+  1,200 polls, one minute).
+- The shell imported `@/stores` and `@/hooks` through their barrels
+  (`SettingsPage.tsx`, `settings-config.tsx`, `GlobalSettings.tsx`,
+  `agent/useSettingsModelCatalog.ts`), which pulled the graph designer, run
+  and describe stores (about 74 KB brotli) into the preload. They now import
+  the store and hook modules directly.
+- `lazyWithPreload` gained `isLoaded()`, which the tests read.
+
+**Sizes** (idle Settings preload: the Settings chunk and the chunks it imports
+that startup has not loaded; brotli quality 11):
+
+| | Requests | Bytes | Brotli |
+| --- | --- | --- | --- |
+| Before (`ba5c2c8e3`) | 81 | 1,940,492 | 498,633 |
+| After | 43 | 670,683 | 177,662 (-64 %) |
+
+The Settings chunk itself is 97,621 B brotli (188,802 B before).
+
+**Tests.** `SettingsPage.lazy-sections.test.tsx` (the default section loads no
+section code; a deep link loads that section only; a cold section shows its
+skeleton; search opens a field in a section that has not loaded),
+`search/field-navigation.test.ts`, the build test
+`src/lib/renderer-build-output.integration.test.ts` (preload under
+200,000 B brotli; every lazy section is its own dynamic chunk outside the
+shell's static closure) and `e2e/SettingsSearch.spec.ts` "a result in a
+section whose code is still loading waits behind its skeleton, then opens",
+which holds the Sounds chunk for longer than the navigator's budget.
+Screenshots (not committed): `output/visual-previews/settings-section-loading-desktop.png`,
+`settings-section-loaded-desktop.png` and their `-narrow` copies.

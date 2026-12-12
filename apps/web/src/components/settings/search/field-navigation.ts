@@ -120,8 +120,17 @@ export function revealSettingField(field: LocatedField): () => void {
 }
 
 /**
+ * Marks a section whose code is still downloading (network-bytes ticket 2021):
+ * a lazy Settings section shows its skeleton with this attribute.
+ */
+export const SECTION_LOADING_SELECTOR = "[data-settings-section-loading]";
+
+/**
  * Poll for the field while its section loads (a remote machine's settings, a
  * form that shows a spinner first), for at most `attempts` × `intervalMs`.
+ * While the section's own code is still downloading (its skeleton is shown),
+ * polls do not count against `attempts`, up to `loadingAttempts` of them, so
+ * a slow link does not report the field missing before its section exists.
  * Calls `onResult` once, with the field or `null`. The returned function stops
  * the polling; the owner calls it on unmount (AGENTS.md invariant 15).
  */
@@ -129,16 +138,23 @@ export function waitForSettingField(
   root: () => ParentNode | null,
   descriptor: SettingDescriptor,
   onResult: (field: LocatedField | null) => void,
-  { attempts = 60, intervalMs = 50 }: { attempts?: number; intervalMs?: number } = {},
+  {
+    attempts = 60,
+    intervalMs = 50,
+    loadingAttempts = 1200,
+  }: { attempts?: number; intervalMs?: number; loadingAttempts?: number } = {},
 ): () => void {
   let remaining = attempts;
+  let loadingRemaining = loadingAttempts;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
   const tick = () => {
     if (stopped) return;
     const container = root();
     const field = container ? locateSettingField(container, descriptor) : null;
-    if (field || --remaining <= 0) {
+    const sectionLoading =
+      !field && !!container?.querySelector(SECTION_LOADING_SELECTOR) && --loadingRemaining > 0;
+    if (field || (!sectionLoading && --remaining <= 0)) {
       stopped = true;
       onResult(field);
       return;

@@ -54,6 +54,17 @@ uses its destination's configuration and remains searchable while that
 configuration is loading or unavailable. Modified filters the current query
 when both controls are active.
 
+The sections with a component of their own (Machines, Disk usage, Usage,
+Capabilities, MCP, MCP servers, Messaging, Schedules, Self-improvement,
+Permissions, Credentials, Docker and Sounds) load their code on demand
+(`lazy-settings-sections.tsx`, network-bytes ticket 2021). The catalogue and
+the general form stay in the Settings page's own chunk, which the window
+preloads at idle, so search covers every section before its code arrives.
+Opening a result in a section that has not loaded shows the section's
+skeleton, which carries `data-settings-section-loading`; field navigation
+keeps waiting while it is on screen rather than counting those polls against
+its two-second budget.
+
 Keyboard: ArrowDown from the field moves into the results, ArrowUp from the
 first result returns, Enter in the field opens the first result, Escape
 clears the search instead of closing Settings.

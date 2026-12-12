@@ -79,3 +79,20 @@ fixture's `events` file after 3,320.89 ms, before signalling the child.
 The runner's isolated `bun test ./tests/unit/tmux-mail-benchmark.test.ts --parallel=1`
 passed all 20 tests in 4.18 s. The readiness loop again ended before the
 file appeared. The recurrence check against this base found the case open.
+
+### Tmux probe-sharing review
+
+Review preparation for reviewed commit
+`5bec7976a51f69a759c6e102f5ac87b2b4486db2` on merge base
+`1df104514708ff872c0f7f3fa0d95d9c8e2b45ba` ran
+`mise run test:logged -- --name review-default-tests -- mise run test`,
+which exited 1 after 935.7 s. The root Node group reported 2,742 passes,
+two failures and one skip. `SIGINT unwinds configured fixtures and awaits
+cleanup before exit` and `SIGTERM unwinds configured fixtures and awaits
+cleanup before exit` in `tests/unit/tmux-mail-benchmark.test.ts:167` both
+hit `ENOENT` opening the fixture's `events` file. The branch changed only
+`apps/backend/src/core/tmux/launch-probes.test.ts` and an efficiency report,
+neither of which the mail benchmark imports. The Address Findings stage
+reran `mise run test:files -- ./tests/unit/tmux-mail-benchmark.test.ts`,
+which passed all 20 tests in 3.96 s. The recurrence check against this base
+found the case open.

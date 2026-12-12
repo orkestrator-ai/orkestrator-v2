@@ -909,7 +909,7 @@ describe("AgentModelPicker", () => {
     );
   });
 
-  test("names each platform's badge on its rail row and as a pill beside its caveat", () => {
+  test("keeps the tier in the button tooltip and shows its pill beside the current caveat", () => {
     setMobileViewport(false);
     renderPicker({
       models: [
@@ -947,10 +947,7 @@ describe("AgentModelPicker", () => {
     );
     expect(document.querySelector("[data-native-platform-caveat]") === null).toBe(true);
     const codexButton = screen.getByRole("button", { name: "codex models, Read-only · Enforced" });
-    expect(codexButton.dataset.platformBadge).toBe("positive");
-    expect(codexButton.querySelector("[data-native-platform-badge]")?.className.split(" ")).toEqual(
-      expect.arrayContaining(["border-success/35", "text-success"]),
-    );
+    expect(codexButton.title).toBe("Read-only · Enforced");
 
     const cursorButton = screen.getByRole("button", {
       name: "cursor models, Read-only · Provider-configured. Cursor exposes no approval callback to verify them.",
@@ -968,7 +965,7 @@ describe("AgentModelPicker", () => {
   });
 
   for (const mobile of [false, true]) {
-    test(`shows every tier before selection (${mobile ? "touch" : "desktop"})`, () => {
+    test(`shows only the current platform's tier above the models (${mobile ? "touch" : "desktop"})`, () => {
       setMobileViewport(mobile);
       const tiers = { codex: "Enforced", cursor: "Provider-configured", pi: "Advisory" } as const;
       renderPicker({
@@ -989,9 +986,10 @@ describe("AgentModelPicker", () => {
       openPicker();
       for (const [platform, tier] of Object.entries(tiers)) {
         const row = screen.getByRole("button", { name: `${platform} models, Read-only · ${tier}` });
-        expect(row.querySelector("[data-native-platform-badge]")?.textContent).toBe(
-          `Read-only · ${tier}`,
-        );
+        expect(row.textContent).not.toContain("Read-only");
+        fireEvent.click(row);
+        expect(document.querySelectorAll("[data-native-platform-badge]")).toHaveLength(1);
+        expect(screen.getByRole("note").textContent).toContain(`Read-only · ${tier}`);
       }
     });
   }

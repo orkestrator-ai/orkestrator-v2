@@ -404,7 +404,7 @@ export function formatFeatureStoriesForBuild(feature: FeaturePlannerFeature): {
     title,
     description: [
       feature.summary ? `Feature summary:\n${feature.summary}` : "",
-      "Implementation instruction: Build all user stories below. Use Codex threads or sub-agents in parallel wherever the stories are independent, then integrate the work and validate the complete result.",
+      "Implementation instruction: Build all user stories below. Use parallel threads or sub-agents when available for independent stories, then integrate the work and validate the complete result.",
       "User stories:",
       storySections.join("\n\n"),
     ]

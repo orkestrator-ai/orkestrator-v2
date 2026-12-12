@@ -15,7 +15,6 @@ import {
   AlertTriangle,
   Eye,
   FilePlus2,
-  FolderPlus,
   GitPullRequest,
   RotateCcw,
   ScanSearch,
@@ -64,6 +63,8 @@ import {
   type AgentSettingsTiers,
 } from "@orkestrator/protocol/agent-settings";
 import type { AgentModel, AgentReasoningOption } from "@orkestrator/protocol/native-agent";
+import { isPipelineQualifiedAgent } from "@orkestrator/protocol/build-pipeline";
+import { defaultBuildPipelineAgent } from "@orkestrator/protocol/build-pipeline-defaults";
 import { UnavailableReasoningNote } from "./UnavailableReasoningNote";
 import { INHERIT } from "./InheritedValue";
 import { SETTINGS_CARD_CLASS, SettingsSectionHeader } from "../SettingsPageLayout";
@@ -72,11 +73,6 @@ const ACTION_DEFINITIONS: Record<
   ActionDefaultKey,
   { label: string; description: string; icon: React.ReactNode }
 > = {
-  newProject: {
-    label: "New environments",
-    description: "Preselected every time you create an environment here.",
-    icon: <FolderPlus className="h-4 w-4" />,
-  },
   createScript: {
     label: "Create run script",
     description: "Preselected when you configure a script from the Run commands button.",
@@ -215,6 +211,15 @@ export function AgentDefaultsPane({
   );
   const reasoningOptions: AgentReasoningOption[] = reasoning.options;
 
+  // The environment pane never drives a pipeline. Elsewhere, a platform that
+  // cannot run pipeline steps still starts new environments, but the Build
+  // step falls back to another agent, so say which one rather than leave the
+  // header's promise silently broken.
+  const pipelineFallbackAgent =
+    tiers.environment === undefined && !isPipelineQualifiedAgent(effectiveAgent)
+      ? defaultBuildPipelineAgent(tiers, enabledPlatforms)
+      : undefined;
+
   const speedCapable = platformOwnsSpeed(effectiveAgent);
   const selectedSupportsSpeed = reasoningModel?.supportsSpeed === true;
   const inheritedSpeed = resolveAgentPlatformSettings(parentTiers, effectiveAgent).fastMode;
@@ -235,8 +240,10 @@ export function AgentDefaultsPane({
   return (
     <div className="@container space-y-8">
       <div className="space-y-3">
-        <SettingsSectionHeader title="Default agent">
-          The agent {scopeLabel} launches when nothing more specific names one.
+        <SettingsSectionHeader title="Default build model">
+          {tiers.environment !== undefined
+            ? `Choose the agent and model for new sessions in ${scopeLabel}.`
+            : "Choose the agent and model for new environments and the Build step in pipelines, including coordinator launches."}
           {canInherit && " Leave on Inherit to follow the level above."}
         </SettingsSectionHeader>
         <div
@@ -286,19 +293,28 @@ export function AgentDefaultsPane({
             </button>
           ))}
         </div>
-      </div>
-
-      <div className="space-y-3">
-        <SettingsSectionHeader title="Default model">
-          The model {AGENT_PLATFORM_LABELS[effectiveAgent]} starts on. This is the same setting as
-          the one on the {AGENT_PLATFORM_LABELS[effectiveAgent]} tab — changing either changes both.
-          Other platforms keep their own.
-        </SettingsSectionHeader>
+        {pipelineFallbackAgent && (
+          <p
+            role="note"
+            className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-xs text-amber-200"
+          >
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+            <span>
+              New environments start on {AGENT_PLATFORM_LABELS[effectiveAgent]}, but{" "}
+              {AGENT_PLATFORM_LABELS[effectiveAgent]} cannot run pipeline steps. The Build step uses{" "}
+              {AGENT_PLATFORM_LABELS[pipelineFallbackAgent]} with its model from the{" "}
+              {AGENT_PLATFORM_LABELS[pipelineFallbackAgent]} tab.
+            </span>
+          </p>
+        )}
+        <p className="text-xs text-muted-foreground">
+          This picker also updates the model on the {AGENT_PLATFORM_LABELS[effectiveAgent]} tab.
+        </p>
         {models.length > 0 ? (
           <AgentModelPicker
             id="agent-default-model"
             ariaLabel="Default model and reasoning"
-            title="Choose the default model and reasoning level"
+            title="Choose the default build model and reasoning level"
             disabled={disabled}
             models={pickerModels}
             enabledPlatforms={enabledPlatforms}
@@ -382,8 +398,7 @@ export function AgentDefaultsPane({
             open on the default set here, and confirming a single run never changes these settings.
           </p>
           <p className="mt-2 max-w-2xl text-xs leading-relaxed text-muted-foreground">
-            An action default is what that action uses, whichever agent the environment was created
-            with. The Default agent above applies only to actions left on Inherit at every level.
+            Each action can use its own model, regardless of which agent created the environment.
           </p>
         </div>
         <div

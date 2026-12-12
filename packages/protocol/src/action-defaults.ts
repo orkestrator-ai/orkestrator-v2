@@ -10,7 +10,6 @@
 import { isAgentPlatform, type AgentPlatform } from "./agent-platforms.js";
 
 export const ACTION_DEFAULT_KEYS = Object.freeze([
-  "newProject",
   "createScript",
   "review",
   "review2",
@@ -61,7 +60,7 @@ export function actionDefaultEntry(
   };
 }
 
-export type ActionDefaults = Partial<Record<ActionDefaultKey, AgentActionDefault>>;
+export type ActionDefaults = Partial<Record<ActionDefaultKey | "newProject", AgentActionDefault>>;
 
 /**
  * The id the model-catalogue builder synthesises for OpenCode when no live or
@@ -103,7 +102,7 @@ export function normalizeActionDefaults(value: unknown): ActionDefaults {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   const record = value as Record<string, unknown>;
   const normalized: ActionDefaults = {};
-  for (const key of ACTION_DEFAULT_KEYS) {
+  for (const key of [...ACTION_DEFAULT_KEYS, "newProject"] as const) {
     const entry = normalizeEntry(record[key]);
     if (entry) normalized[key] = entry;
   }

@@ -18,10 +18,7 @@
  *   linked, and the new ticket is deleted only while no pipeline record holds
  *   it.
  *
- * The build runs on Codex unless the caller names another agent: the story
- * prompt (`formatFeatureStoriesForBuild`) tells the agent to use Codex threads
- * and sub-agents, and the build reuses the plan's Codex planning environment
- * (`codexEnvironmentId`). Every other step takes the saved Build defaults.
+ * Reusing the planning worktree does not pin the Build step to the planner.
  */
 import { kanbanTaskBuildTicket } from "@orkestrator/protocol/build-pipeline-tickets";
 import { isBuildPipeline, type BuildPipeline } from "@orkestrator/protocol/build-pipeline";
@@ -35,9 +32,6 @@ import type { CommandContext } from "../commands/index.js";
 import type { FeaturePlan, KanbanTask } from "../storage/index.js";
 
 type FeaturePlanBuildContext = Pick<CommandContext, "storage" | "buildPipelines">;
-
-/** The agent a feature-plan build runs when the caller names none. */
-export const FEATURE_PLAN_BUILD_AGENT = "codex";
 
 export class FeaturePlanBuildConflictError extends Error {
   constructor() {
@@ -181,7 +175,7 @@ export async function startFeaturePlanBuild(
           projectId: ticket.projectId,
           environmentType:
             args.environmentType ?? (await defaultEnvironmentType(context, plan.projectId)),
-          agentType: args.agentType ?? FEATURE_PLAN_BUILD_AGENT,
+          ...(args.agentType ? { agentType: args.agentType } : {}),
           taskTitle: ticket.title,
           taskSnapshot: ticket.taskSnapshot,
           source: ticket.source,

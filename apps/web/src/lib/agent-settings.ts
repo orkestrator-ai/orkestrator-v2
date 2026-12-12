@@ -11,6 +11,8 @@
  * renderer.
  */
 import {
+  migrateBuildDefault,
+  normalizeAgentSettings,
   resolveActionDefaults,
   resolveAgentPlatformSettings,
   resolveDefaultAgent,
@@ -43,11 +45,29 @@ export function agentSettingsTiers(
   projectId: string | undefined,
   environment?: Pick<Environment, "agentSettings"> | null,
 ): AgentSettingsTiers {
+  // Older nodes can still send the former New environments entry.
+  const upgrade = (tier?: AgentSettingsTier) =>
+    tier && migrateBuildDefault(tier, config.global.enabledAgentPlatforms);
   return {
     environment: environment?.agentSettings,
-    repository: projectId ? config.repositories[projectId]?.agentSettings : undefined,
-    global: config.global.agentSettings,
+    repository: upgrade(projectId ? config.repositories[projectId]?.agentSettings : undefined),
+    global: upgrade(config.global.agentSettings),
   };
+}
+
+/**
+ * A stored tier as the settings editors hold it.
+ *
+ * Older nodes can still send the former New environments entry. The editors
+ * upgrade it the same way `agentSettingsTiers` does, so the pane shows the
+ * agent and model launches actually use, and a save consumes the hidden entry
+ * rather than writing it back over the user's edit.
+ */
+export function editableAgentSettings(
+  tier: unknown,
+  enabledPlatforms: readonly AgentPlatform[] | undefined,
+): AgentSettingsTier {
+  return migrateBuildDefault(normalizeAgentSettings(tier), enabledPlatforms);
 }
 
 /** The effective settings for one platform, resolved across the tiers. */
@@ -77,8 +97,7 @@ export function resolvedDefaultAgent(
  * narrower one. Environments persist the agent they were created with
  * unconditionally, so the opposite rule meant an action default's platform
  * never applied to a plain click while the launch dialog beside it opened on
- * that platform anyway. `CreateEnvironmentDialog` reads `newProject` through
- * here as well, so the same rule decides what a new environment preselects.
+ * that platform anyway.
  *
  * The generic fallback is clamped to the enabled set before it is used: it is
  * only reached when the action names nothing usable, and a stale `defaultAgent`

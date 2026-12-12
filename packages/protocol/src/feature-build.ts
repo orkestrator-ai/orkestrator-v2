@@ -76,11 +76,7 @@ export interface StartFeaturePlanBuildInput {
   featureId: string;
   /** Omitted uses the project's last environment type, else local when it has a checkout. */
   environmentType?: BuildPipelineEnvironmentType;
-  /**
-   * Omitted runs Codex: the stories are formatted with Codex-specific
-   * instructions (threads and sub-agents) and the build reuses the plan's
-   * Codex planning environment.
-   */
+  /** Omitted uses the same default build model as a ticket launch. */
   agentType?: BuildPipelineAgent;
 }
 

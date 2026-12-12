@@ -10,7 +10,11 @@ import {
   normalizeAgentPlatforms,
   type AgentPlatform,
 } from "@orkestrator/protocol/agent-platforms";
-import { isEmptyAgentSettings, type AgentSettingsTier } from "@orkestrator/protocol/agent-settings";
+import {
+  migrateBuildDefault,
+  isEmptyAgentSettings,
+  type AgentSettingsTier,
+} from "@orkestrator/protocol/agent-settings";
 import { normalizeTerminalHistoryRetention } from "@orkestrator/protocol/terminal-history";
 import {
   DEFAULT_AGENT_MESSAGING_SETTINGS,
@@ -290,12 +294,24 @@ export function normalizePersistedConfig(config: AppConfig): AppConfig {
   const openCodeModelProviders = Array.isArray(global.openCodeModelProviders)
     ? normalizeOpenCodeModelProviders(global.openCodeModelProviders)
     : migrateOpenCodeModelProviders(
-        storedOpenCodeModelIds(global, reviewInstructionSanitized.repositories),
+        storedOpenCodeModelIds(
+          global,
+          reviewInstructionSanitized.repositories,
+          enabledAgentPlatforms,
+        ),
       );
   // Fold every tier onto the shared agent-settings shape before anything else
   // reads a model or a mode. Downstream normalization below operates on the
   // migrated block only, so there is exactly one shape in play from here on.
-  const migratedGlobal = migrateGlobalAgentSettings(global);
+  const unifiedGlobal = migrateGlobalAgentSettings(global);
+  // A flat repository `defaultModel` belonged to the agent it was launched
+  // with before the former New environments choice became the default agent,
+  // so repositories are mapped against the pre-promotion default.
+  const legacyGlobalDefaultAgent = firstEnabledAgentPlatform(
+    enabledAgentPlatforms,
+    unifiedGlobal.defaultAgent,
+  );
+  const migratedGlobal = migrateBuildDefault(unifiedGlobal, enabledAgentPlatforms);
   const agentSettings: AgentSettingsTier = {
     ...migratedGlobal,
     // The default agent has to be one the user still has enabled. A stored
@@ -318,10 +334,10 @@ export function normalizePersistedConfig(config: AppConfig): AppConfig {
     },
   };
 
-  const globalDefaultAgent = agentSettings.defaultAgent ?? "claude";
   const migratedRepositories = migrateRepositories(
     reviewInstructionSanitized.repositories,
-    globalDefaultAgent,
+    legacyGlobalDefaultAgent,
+    enabledAgentPlatforms,
   );
   // A repository default outranks the global one everywhere it is read, so the
   // repointing has to reach it too or the unreachable id simply survives one
@@ -435,6 +451,7 @@ function stripLegacyKeys(record: JsonRecord, keys: readonly string[]): JsonRecor
 function migrateRepositories(
   repositories: AppConfig["repositories"],
   globalDefaultAgent: AgentPlatform,
+  enabled: readonly AgentPlatform[],
 ): AppConfig["repositories"] {
   if (!isRecord(repositories)) return repositories;
   let changed = false;
@@ -444,12 +461,19 @@ function migrateRepositories(
       next[id] = repository;
       continue;
     }
-    const migrated = migrateRepositoryAgentSettings(repository, globalDefaultAgent);
+    const migrated = migrateBuildDefault(
+      migrateRepositoryAgentSettings(repository, globalDefaultAgent),
+      enabled,
+    );
     // An empty tier means "inherit everything", which absence already says, so
     // it is omitted rather than written as a `{}` every repository would carry.
     const agentSettings = isEmptyAgentSettings(migrated) ? undefined : migrated;
+    // A flat key left on disk would be read again whenever the nested tier is
+    // absent (for example after the user clears every override), so any one
+    // of them still present is itself a reason to rewrite the record.
     const agentSettingsChanged =
-      JSON.stringify(repository.agentSettings) !== JSON.stringify(agentSettings);
+      JSON.stringify(repository.agentSettings) !== JSON.stringify(agentSettings) ||
+      LEGACY_REPOSITORY_AGENT_KEYS.some((key) => key in repository);
     // Older clients could store arbitrary extension keys in a repository.
     const invalidBuildIntent =
       "lastBuildIntent" in repository && !isBuildIntent(repository.lastBuildIntent);

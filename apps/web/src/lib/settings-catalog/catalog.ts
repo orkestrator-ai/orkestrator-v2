@@ -455,10 +455,17 @@ export const SETTINGS_CATALOG: readonly SettingDescriptor[] = [
   {
     id: "defaults.agent-defaults",
     section: "defaults",
-    label: "Default agent and models",
+    label: "Default build model",
     description:
-      "The agent, model and modes new sessions start with, unless a project overrides them.",
-    aliases: ["default model", "default agent", "favourite models", "favorites", "agent defaults"],
+      "The agent and model for new environments and pipeline Build steps, including coordinator launches.",
+    aliases: [
+      "new environments",
+      "default model",
+      "default agent",
+      "favourite models",
+      "favorites",
+      "agent defaults",
+    ],
     appliesWhen: "new-sessions",
     value: { ...defaultAgent, field: "defaultAgent" },
   },

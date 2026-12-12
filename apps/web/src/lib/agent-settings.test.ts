@@ -4,6 +4,7 @@ import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import type { AppConfig, Environment } from "@/types";
 import {
   agentSettingsTiers,
+  editableAgentSettings,
   reasoningEffortAfterModelSwitch,
   resolvedActionDefault,
   settingsReasoningChoices,
@@ -210,35 +211,22 @@ describe("resolvedActionDefault", () => {
     ).toEqual({ agent: "codex", model: "gpt-5.4" });
   });
 
-  test("resolves newProject the same way, which is what the create dialog reads", () => {
-    // `CreateEnvironmentDialog` shares this resolver, so the rule that stops a
-    // generic tab default displacing an action entry reaches the preselected
-    // agent and model of a new environment too. Deliberate: "New environments"
-    // is a decision about this action, and a repository-wide Default agent is
-    // not. The dialog has no environment tier, so this is the narrowest case.
-    expect(
-      resolvedActionDefault(
-        {
-          global: {
-            defaultAgent: "claude",
-            actionDefaults: { newProject: { platform: "claude", model: "sonnet" } },
-          },
-          repository: { defaultAgent: "codex" },
+  test("upgrades a legacy node’s environment choice before resolving repository overrides", () => {
+    const config = {
+      global: {
+        agentSettings: {
+          defaultAgent: "claude",
+          actionDefaults: { newProject: { platform: "codex", model: "astra" } },
         },
-        "newProject",
-        enabled,
-      ),
-    ).toEqual({ agent: "claude", model: "sonnet" });
-
-    // With no entry to answer for the action, the repository's generic agent is
-    // still the one that does.
-    expect(
-      resolvedActionDefault(
-        { global: { defaultAgent: "claude" }, repository: { defaultAgent: "codex" } },
-        "newProject",
-        enabled,
-      ),
-    ).toEqual({ agent: "codex" });
+      },
+      repositories: { repo: { agentSettings: { defaultAgent: "claude" } } },
+    } as unknown as Pick<AppConfig, "global" | "repositories">;
+    const tiers = agentSettingsTiers(config, "repo");
+    expect(tiers.global).toEqual({
+      defaultAgent: "codex",
+      platforms: { codex: { model: "astra" } },
+    });
+    expect(tiers.repository?.defaultAgent).toBe("claude");
   });
 
   test("clamps the generic fallback to the enabled set when no action names one", () => {
@@ -377,5 +365,35 @@ describe("agentSettingsTiers matches the backend's own assembly", () => {
       repository: undefined,
       global: config.global.agentSettings,
     });
+  });
+});
+
+describe("editableAgentSettings", () => {
+  test("hands the editors the upgraded tier, without the legacy entry", () => {
+    expect(
+      editableAgentSettings(
+        {
+          defaultAgent: "claude",
+          actionDefaults: {
+            newProject: { platform: "codex", model: "gpt-6.3-astra" },
+            review: { platform: "claude" },
+          },
+        },
+        ["claude", "codex"],
+      ),
+    ).toEqual({
+      defaultAgent: "codex",
+      platforms: { codex: { model: "gpt-6.3-astra" } },
+      actionDefaults: { review: { platform: "claude" } },
+    });
+  });
+
+  test("drops a legacy entry for a disabled platform", () => {
+    expect(
+      editableAgentSettings(
+        { actionDefaults: { newProject: { platform: "cursor", model: "cursor-a" } } },
+        ["claude"],
+      ),
+    ).toEqual({});
   });
 });

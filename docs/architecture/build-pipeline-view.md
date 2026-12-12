@@ -115,7 +115,26 @@ the rest in one place:
 | Features view | `start_feature_plan_build` (`features/plan-build.ts`) | The feature plan id |
 | CLI `build launch`, coordinator | `build.launch`, `start_coordinator_build_pipeline` / `start_controller_build_pipeline` | Their request; a coordinator build must name a ticket in the project and is linked to it (`source: kanban`, [coordinator](coordinator.md#launch-defaults)) |
 
-All of them apply `buildPipelineInputWithDefaults`
+**Settings → Defaults → Default build model** selects the agent and its platform
+model for new environments and the Build step, including coordinator launches.
+Repository settings override app settings field by field. A launch can override
+the selection for one run. Reviewers and later steps keep their own action
+defaults. A platform that cannot run pipeline steps (Antigravity) can still be
+chosen for new environments; the pane then names the agent the Build step falls
+back to (`defaultBuildPipelineAgent`).
+
+On upgrade, each app or repository's former **New environments** selection
+sets that tier's agent and any model, reasoning level or speed it specified
+(`migrateBuildDefault`). Disabled platforms are ignored and their entry is
+discarded. A pre-tier repository `defaultModel` stays on the agent it was
+paired with before the promotion, and an OpenCode selection keeps its provider
+in a derived allowlist. The next config write drops the old entry, and the
+flat repository `actionDefaults` key, so later edits to the build model take
+effect. The same upgrade runs on a leaf node's inherited command-node settings
+and in the Settings editors, so a value from an older node shows and saves as
+the build default rather than being written back over an edit.
+
+All launchers apply `buildPipelineInputWithDefaults`
 (`coordinator/launch-defaults.ts`), which is documented at the top of
 `build-pipeline/launch.ts`: an explicit step replaces the saved one, a step with
 no agent keeps the saved selection, and the review step is always the first
@@ -138,9 +157,9 @@ link and naming prompt come from the mappers in
 plan, starts the pipeline and records the link, compensating on failure: a claim
 is released only while no pipeline is linked, and a new ticket deleted only
 while no pipeline record holds it. A plan claimed by a launch that stopped
-midway reuses that claim's ticket. A feature plan's build runs on Codex unless the caller
-names another agent, because the story prompt asks for Codex threads and the
-build reuses the plan's Codex planning environment.
+midway reuses that claim's ticket. Reusing the Codex planning environment
+keeps its worktree, while the Build step uses the default build model unless
+the caller chooses another agent.
 
 ## Shared flow graph
 

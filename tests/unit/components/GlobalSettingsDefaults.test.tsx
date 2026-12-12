@@ -100,8 +100,9 @@ describe("GlobalSettings defaults section", () => {
   test("offers a picker per action, all on the app default until configured", () => {
     renderInAppCommandScope(<GlobalSettings activeSection="defaults" />);
 
+    expect(screen.getByText("Default build model")).toBeTruthy();
+    expect(screen.queryByText("New environments") === null).toBe(true);
     for (const action of [
-      "New environments",
       "Review",
       "Review 2",
       "Address review findings",
@@ -114,6 +115,44 @@ describe("GlobalSettings defaults section", () => {
       });
       expect(picker.textContent).toContain("App default");
     }
+  });
+
+  test("an edit to a legacy New environments choice is saved without the legacy entry", async () => {
+    // An older node can still send the former New environments entry. The
+    // pane shows it as the build default; a save must consume it, or the next
+    // migrated read would put Codex back over the user's edit.
+    const state = appCommandStore(configStore).getState();
+    appCommandStore(configStore).setState({
+      config: {
+        ...state.config,
+        global: {
+          ...state.config.global,
+          agentSettings: {
+            ...state.config.global.agentSettings,
+            defaultAgent: "claude",
+            actionDefaults: { newProject: { platform: "codex", model: "gpt-6.1-sol" } },
+          },
+        },
+      },
+    });
+    renderInAppCommandScope(<GlobalSettings activeSection="defaults" />);
+
+    const agents = screen.getByRole("radiogroup", { name: "Default agent" });
+    expect(within(agents).getByRole("radio", { name: "Codex" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    fireEvent.click(within(agents).getByRole("radio", { name: "Claude Code" }));
+
+    await flushAutoSave();
+    await waitFor(() => expect(mockPatchGlobalConfig).toHaveBeenCalledTimes(1));
+    const saved = savedAgentSettings() as {
+      defaultAgent?: string;
+      actionDefaults?: ActionDefaults;
+      platforms?: Record<string, { model?: string }>;
+    };
+    expect(saved.defaultAgent).toBe("claude");
+    expect(saved.actionDefaults?.newProject).toBeUndefined();
+    expect(saved.platforms?.codex?.model).toBe("gpt-6.1-sol");
   });
 
   test("saves the chosen platform and model for an action", async () => {

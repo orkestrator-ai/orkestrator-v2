@@ -192,6 +192,8 @@ import { RepositorySettings } from "../../../apps/web/src/components/settings/Re
 import type { AppConfig, Project } from "@/types";
 import { appCommandStore } from "../../../apps/web/src/test/app-command-store";
 import { editableRepositorySettings } from "../../../apps/web/src/components/settings/repository-settings-patch";
+import { agentSettingsTiers } from "@/lib/agent-settings";
+import { resolveDefaultAgent } from "@orkestrator/protocol/agent-settings";
 
 /** The picker asks the node of the scope the dialog renders in: here the command scope (3017). */
 const commandNodeId = () => getWindowScope().commandScope().nodeId;
@@ -453,6 +455,52 @@ describe("RepositorySettings", () => {
         };
         expect(saved.agentSettings?.platforms).toEqual({ codex: { reasoningEffort: "high" } });
       });
+    });
+
+    test("an edit to a legacy New environments choice survives the next read", async () => {
+      // An older node can still store the former New environments entry. The
+      // pane shows it as the build default, and a save must consume it rather
+      // than write it back, or the next read would undo the user's edit.
+      renderSettings({
+        section: "defaults",
+        config: {
+          global: { ...makeConfig().global, enabledAgentPlatforms: ["claude", "codex"] },
+          repositories: {
+            "project-1": {
+              defaultBranch: "main",
+              prBaseBranch: "main",
+              agentSettings: {
+                defaultAgent: "claude",
+                actionDefaults: {
+                  newProject: { platform: "codex", model: "gpt-6.1-sol" },
+                  review: { platform: "claude", model: "opus" },
+                },
+              },
+            },
+          },
+        },
+      });
+
+      const agents = screen.getByRole("radiogroup", { name: "Default agent" });
+      expect(
+        within(agents).getByRole("radio", { name: "Codex" }).getAttribute("aria-checked"),
+      ).toBe("true");
+      fireEvent.click(within(agents).getByRole("radio", { name: "Claude Code" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+      await waitFor(() => expect(mockPatchRepositorySettings).toHaveBeenCalledTimes(1));
+      const saved = savedRecords.at(-1) as {
+        agentSettings?: { defaultAgent?: string; actionDefaults?: Record<string, unknown> };
+      };
+      expect(saved.agentSettings?.defaultAgent).toBe("claude");
+      expect(saved.agentSettings?.actionDefaults).toEqual({
+        review: { platform: "claude", model: "opus" },
+      });
+      const reread = agentSettingsTiers(
+        appCommandStore(configStore).getState().config,
+        "project-1",
+      );
+      expect(resolveDefaultAgent(reread)).toBe("claude");
     });
 
     test("omits the block entirely when nothing is overridden", async () => {

@@ -10,7 +10,7 @@ import { AgentPlatformPane } from "./agent/AgentPlatformPane";
 import { AgentPlatformIcon } from "@/components/icons/AgentIcons";
 import { ProjectCapabilitiesSection } from "./capabilities/ProjectCapabilitiesSection";
 import { SlidersHorizontal } from "lucide-react";
-import { agentSettingsTiers } from "@/lib/agent-settings";
+import { agentSettingsTiers, editableAgentSettings } from "@/lib/agent-settings";
 import {
   isTmuxModeEnabled,
   normalizeAgentSettings,
@@ -122,7 +122,7 @@ export function RepositorySettings({
   // One block, same shape as the app and environment tiers. Every field
   // absent means "inherit from the app".
   const [agentSettings, setAgentSettings] = useState<AgentSettingsTier>(() =>
-    normalizeAgentSettings(initialConfig.agentSettings),
+    editableAgentSettings(initialConfig.agentSettings, config.global.enabledAgentPlatforms),
   );
   const [entryPort, setEntryPort] = useState(
     initialConfig.entryPort != null ? String(initialConfig.entryPort) : "",
@@ -162,7 +162,9 @@ export function RepositorySettings({
       setPrBaseBranch(repoConfig.prBaseBranch);
       setPortMappings(repoConfig.defaultPortMappings ?? []);
       setFilesToCopy(repoConfig.filesToCopy ?? []);
-      setAgentSettings(normalizeAgentSettings(repoConfig.agentSettings));
+      setAgentSettings(
+        editableAgentSettings(repoConfig.agentSettings, config.global.enabledAgentPlatforms),
+      );
       setEntryPort(repoConfig.entryPort != null ? String(repoConfig.entryPort) : "");
       setCoordinatorOtherEnvironments(repoConfig.coordinatorOtherEnvironments === true);
     }
@@ -522,13 +524,15 @@ export function RepositorySettings({
     setProjectNameError(null);
 
     // Reset repo config fields
-    const config = getRepositoryConfig(project.id) ?? DEFAULT_CONFIG;
-    setDefaultBranch(config.defaultBranch);
-    setPrBaseBranch(config.prBaseBranch);
-    setPortMappings(config.defaultPortMappings ?? []);
-    setFilesToCopy(config.filesToCopy ?? []);
-    setAgentSettings(normalizeAgentSettings(config.agentSettings));
-    setEntryPort(config.entryPort != null ? String(config.entryPort) : "");
+    const repoConfig = getRepositoryConfig(project.id) ?? DEFAULT_CONFIG;
+    setDefaultBranch(repoConfig.defaultBranch);
+    setPrBaseBranch(repoConfig.prBaseBranch);
+    setPortMappings(repoConfig.defaultPortMappings ?? []);
+    setFilesToCopy(repoConfig.filesToCopy ?? []);
+    setAgentSettings(
+      editableAgentSettings(repoConfig.agentSettings, config.global.enabledAgentPlatforms),
+    );
+    setEntryPort(repoConfig.entryPort != null ? String(repoConfig.entryPort) : "");
     onOpenChange(false);
   };
 

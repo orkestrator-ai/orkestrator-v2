@@ -1,6 +1,6 @@
 # Auto-pipeline long description: the last line is not in the viewport after scrolling it into view
 
-- **ID:** 10270
+- **ID:** 10279
 - **Status:** open
 - **Date observed:** 2026-12-12
 - **Branch base:** `ba5c2c8e3` (branch `20261212-013955-fb7f76b14144`, network-bytes batches 7 and 8; its only renderer change is in `apps/web/src/lib/native/node-transport.ts`, which this fixture page does not reach)

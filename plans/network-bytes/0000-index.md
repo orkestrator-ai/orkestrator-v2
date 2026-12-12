@@ -41,7 +41,7 @@ A batch is one pipeline and one pull request. The 63 tickets make 13 batches. Or
 | # | Batch | Tickets | Sizes | Why together |
 | --- | --- | --- | --- | --- |
 | 1 | small backend fixes | [1005](1005-pr-batch-contexts-only-when-due.md), [1006](1006-background-fetch-without-tags.md), [1007](1007-lean-tool-schemas.md), [1008](1008-lean-environment-naming-run.md), [1009](1009-conditional-small-outbound-reads.md), [1013](1013-identity-for-host-bridges.md), [1014](1014-watched-pr-sweep-only-when-notifying.md) | 7 S | Seven small, separate backend changes with no new wire form: outbound GitHub, git and npm traffic, published tool schemas, the naming run and bridge fetch headers. |
-| 2 | small client and package fixes | [1001](1001-draft-saves-without-image-previews.md), [1003](1003-desktop-package-without-maps-and-declarations.md), [1004](1004-compress-ttf-static-files.md), [1010](1010-seed-annotation-asset-cache.md), [1011](1011-electron-languages.md), [1012](1012-narrower-small-reads.md), [2025](2025-hosted-landing-page-assets.md) | 7 S | Seven small changes to what a client sends or downloads and to what the desktop package holds. None changes a protocol. |
+| 2 | small client and package fixes | [1001](1001-draft-saves-without-image-previews.md), [1003](1003-desktop-package-without-maps-and-declarations.md), [1004](1004-compress-ttf-static-files.md), [1010](1010-seed-annotation-asset-cache.md), [1011](1011-electron-languages.md), [1012](1012-narrower-small-reads.md), [2025](2025-hosted-landing-page-assets.md) | 7 S | Seven small changes to what a client sends or downloads and to what the desktop package holds. The new command arguments are optional and require no protocol domain bump. |
 | 3 | backend polls and caches | [2029](2029-terminal-pr-discovery-batched.md), [2033](2033-change-evidence-pulled-when-it-moves.md), [2034](2034-idle-backoff-for-every-observed-bridge.md), [2035](2035-discovery-reads-follow-command-revision.md), [2036](2036-tools-list-cached-per-scope.md) | 4 S, 1 M | Requests the backend repeats on a timer to its bridges and to GitHub, each given a revision, a cache or a back-off. Mostly loopback request counts. |
 | 4 | transcript and session reads | [2004](2004-unread-acknowledged-without-forced-snapshot.md), [2005](2005-history-reconciliation-names-rows.md), [2006](2006-lean-live-update-envelope.md), [2007](2007-opening-history-page-once.md), [2008](2008-derive-message-content-from-text-parts.md), [2009](2009-live-message-ids-as-a-splice.md), [2010](2010-session-state-delta.md), [2011](2011-discovery-per-section-tokens.md), [3004](3004-push-read-floor-under-data-saving.md) | 3 S, 6 M | All edit `useNativeAgentSession.ts` and the backend's progressive answers, so they cannot run side by side anyway. The read-trigger tickets (2004, 2005, 2007, 2011) come first, then the negotiated delta version: 2006 defines it and 2008 to 2010 add to it. 3004 joins only once the user has decided it; otherwise it is dropped from the pull request. |
 | 5 | renderer recurring reads | [2001](2001-workflow-record-reads-follow-what-changed.md), [2002](2002-kanban-board-conditional-and-lighter.md), [2012](2012-manifest-check-without-wasted-snapshots.md), [2013](2013-pane-layout-selection-intent.md), [2014](2014-files-panel-one-request-per-tick.md) | 1 S, 4 M | The same pattern in the renderer's resource handlers: a conditional or narrower answer for something the client already holds. |
@@ -85,18 +85,18 @@ The gateway already records per-command request and response bytes in `/__orkest
 
 | ID | Ticket | Status | Depends on | Findings | Size | Batch |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1001 | [Composer: stop uploading image previews with every draft save](1001-draft-saves-without-image-previews.md) | not-started | — | T-1 | S | small client and package fixes |
+| 1001 | [Composer: stop uploading image previews with every draft save](1001-draft-saves-without-image-previews.md) | done | — | T-1 | S | small client and package fixes |
 | 1002 | [Federation: node summary reads omit settled opening prompts](1002-node-summary-rows-without-opening-prompts.md) | done | — | F-2 (opening prompts) | S | federation summaries and polls (moved from small backend fixes on 2026-12-12) |
-| 1003 | [Release: leave source maps and type declarations out of the desktop package](1003-desktop-package-without-maps-and-declarations.md) | not-started | — | R-1 | S | small client and package fixes |
-| 1004 | [Static files: compress TrueType fonts](1004-compress-ttf-static-files.md) | not-started | — | A-5 | S | small client and package fixes |
+| 1003 | [Release: leave source maps and type declarations out of the desktop package](1003-desktop-package-without-maps-and-declarations.md) | done | — | R-1 | S | small client and package fixes |
+| 1004 | [Static files: compress TrueType fonts](1004-compress-ttf-static-files.md) | done | — | A-5 | S | small client and package fixes |
 | 1005 | [GitHub: the pull request batch asks for check contexts only when a rollup is due](1005-pr-batch-contexts-only-when-due.md) | done | — | X-1 | S | small backend fixes |
 | 1006 | [Git: background fetches skip tags](1006-background-fetch-without-tags.md) | done | — | X-2 | S | small backend fixes |
 | 1007 | [Agent tools: publish lean schemas in the tool lists](1007-lean-tool-schemas.md) | done | — | M-2 (schema bounds) | S | small backend fixes |
 | 1008 | [Environment naming uses the lean one-shot run](1008-lean-environment-naming-run.md) | done | — | X-5 | S | small backend fixes |
 | 1009 | [Outbound: conditional update, range and dependency reads](1009-conditional-small-outbound-reads.md) | done | — | X-6 | S | small backend fixes |
-| 1010 | [Annotations: the window that uploads a capture does not download it again](1010-seed-annotation-asset-cache.md) | not-started | — | V-5 | S | small client and package fixes |
-| 1011 | [Release: ship only the Electron locales the app uses](1011-electron-languages.md) | not-started | — | R-6 | S | small client and package fixes |
-| 1012 | [Renderer: three reads ask for less](1012-narrower-small-reads.md) | not-started | — | P-8 | S | small client and package fixes |
+| 1010 | [Annotations: the window that uploads a capture does not download it again](1010-seed-annotation-asset-cache.md) | done | — | V-5 | S | small client and package fixes |
+| 1011 | [Release: ship only the Electron locales the app uses](1011-electron-languages.md) | done | — | R-6 | S | small client and package fixes |
+| 1012 | [Renderer: three reads ask for less](1012-narrower-small-reads.md) | done | — | P-8 | S | small client and package fixes |
 | 1013 | [Bridges: do not ask host bridges for gzip on loopback](1013-identity-for-host-bridges.md) | done | — | B-4 | S | small backend fixes |
 | 1014 | [GitHub: the watched pull request sweep reads only when someone is notified](1014-watched-pr-sweep-only-when-notifying.md) | done | — | X-3 | S | small backend fixes |
 
@@ -104,8 +104,8 @@ The gateway already records per-command request and response bytes in `/__orkest
 
 | ID | Ticket | Status | Depends on | Findings | Size | Batch |
 | --- | --- | --- | --- | --- | --- | --- |
-| 2001 | [Workflows: a transcript checkpoint does not make every client re-read the control record](2001-workflow-record-reads-follow-what-changed.md) | not-started | — | P-1 | M | renderer recurring reads |
-| 2002 | [Kanban: a conditional board read with body-free rows](2002-kanban-board-conditional-and-lighter.md) | not-started | — | P-2 | M | renderer recurring reads |
+| 2001 | [Workflows: a transcript checkpoint does not make every client re-read the control record](2001-workflow-record-reads-follow-what-changed.md) | done | — | P-1 | M | renderer recurring reads |
+| 2002 | [Kanban: a conditional board read with body-free rows](2002-kanban-board-conditional-and-lighter.md) | done | — | P-2 | M | renderer recurring reads |
 | 2003 | [Federation: node summaries answer unchanged, send icons by hash and re-read one project](2003-conditional-node-summaries.md) | done | [1002](1002-node-summary-rows-without-opening-prompts.md) | F-2 (conditional reads, icons, per-project) | M | federation summaries and polls |
 | 2004 | [Transcripts: acknowledge unread results without a forced snapshot](2004-unread-acknowledged-without-forced-snapshot.md) | not-started | — | T-2 | M | transcript and session reads |
 | 2005 | [Transcripts: a history reconciliation re-reads the rows that changed](2005-history-reconciliation-names-rows.md) | not-started | — | T-3 | M | transcript and session reads |
@@ -115,9 +115,9 @@ The gateway already records per-command request and response bytes in `/__orkest
 | 2009 | [Transcripts: the live id list changes by a splice](2009-live-message-ids-as-a-splice.md) | not-started | [2006](2006-lean-live-update-envelope.md) | T-7 | S | transcript and session reads |
 | 2010 | [Transcripts: session state changes by field](2010-session-state-delta.md) | not-started | [2006](2006-lean-live-update-envelope.md) | T-8 | M | transcript and session reads |
 | 2011 | [Discovery: a token per section, and one read at a time](2011-discovery-per-section-tokens.md) | not-started | — | P-4 | M | transcript and session reads |
-| 2012 | [Resource sync: the five-minute check stops replaying applied changes](2012-manifest-check-without-wasted-snapshots.md) | not-started | — | P-5 | M | renderer recurring reads |
-| 2013 | [Pane layout: a tab click sends a selection, not four layouts](2013-pane-layout-selection-intent.md) | not-started | — | P-6 | S | renderer recurring reads |
-| 2014 | [Files panel: one conditional request per poll](2014-files-panel-one-request-per-tick.md) | not-started | — | P-7 | M | renderer recurring reads |
+| 2012 | [Resource sync: the five-minute check stops replaying applied changes](2012-manifest-check-without-wasted-snapshots.md) | done | — | P-5 | M | renderer recurring reads |
+| 2013 | [Pane layout: a tab click sends a selection, not four layouts](2013-pane-layout-selection-intent.md) | done | — | P-6 | S | renderer recurring reads |
+| 2014 | [Files panel: one conditional request per poll](2014-files-panel-one-request-per-tick.md) | done | — | P-7 | M | renderer recurring reads |
 | 2015 | [Federation: fewer idle requests from a command node to each leaf](2015-fewer-idle-requests-per-leaf.md) | done | — | F-3 | M | federation summaries and polls |
 | 2016 | [Federation: one lease renewal and one usage read per window](2016-batched-node-timers-per-window.md) | done | — | F-4 | S | federation summaries and polls |
 | 2017 | [Gateway: large uploads stop travelling as uncompressed base64](2017-compressed-or-binary-request-bodies.md) | done | — | W-4, T-9 | M | gateway transport and compression |
@@ -128,7 +128,7 @@ The gateway already records per-command request and response bytes in `/__orkest
 | 2022 | [Renderer: merge chunks too small to be worth a request](2022-merge-micro-chunks.md) | done | — | A-6 | M | renderer build |
 | 2023 | [Renderer: the highlight worker loads grammars on demand](2023-highlight-worker-es-format.md) | done | — | A-7 | S | renderer build |
 | 2024 | [CLI: `session transcript --follow` reads only what is new](2024-cli-transcript-follow-after-cursor.md) | not-started | — | A-8 | M | CLI follow |
-| 2025 | [Hosted site: a right-sized logo and its own stylesheet](2025-hosted-landing-page-assets.md) | not-started | — | A-9 | S | small client and package fixes |
+| 2025 | [Hosted site: a right-sized logo and its own stylesheet](2025-hosted-landing-page-assets.md) | done | — | A-9 | S | small client and package fixes |
 | 2026 | [Container image: order layers so a CLI bump does not re-pull Chromium](2026-container-image-layer-order.md) | not-started | — | R-3 | M | host downloads |
 | 2027 | [Toolchain: download Grok compressed if the vendor publishes it so](2027-compressed-grok-download.md) | not-started | — | R-4 | S | host downloads |
 | 2028 | [Desktop package: generate the web client's compressed siblings on the host](2028-generate-precompressed-siblings-on-host.md) | not-started | — | R-5 | M | host downloads |

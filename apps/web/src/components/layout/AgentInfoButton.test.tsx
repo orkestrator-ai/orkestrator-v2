@@ -937,6 +937,8 @@ describe("AgentInfoButton provider resolution", () => {
         pipelineId: "pipeline-1",
         sessionKey: "pipeline-build-key",
         refreshUsage: true,
+        // The build tab holds the stage's transcript already (network-bytes 1012).
+        omitMessages: true,
       }),
     );
     expect(screen.queryByRole("button", { name: "Messages…" }) === null).toBe(true);

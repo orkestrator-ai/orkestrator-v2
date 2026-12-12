@@ -55,6 +55,7 @@ function paneLayoutBackend(scope: NodeScope) {
     getPaneLayout: backend.getPaneLayout,
     savePaneLayout: backend.savePaneLayout,
     applyPaneLayoutIntent: backend.applyPaneLayoutIntent,
+    applyPaneLayoutSelection: backend.applyPaneLayoutSelection,
   });
 }
 
@@ -84,6 +85,8 @@ type PaneLayoutEnqueue = (
   baseInput?: PersistedPaneLayoutInput,
 ) => Promise<void>;
 type PaneLayoutAdopt = (environmentId: string, state: EnvironmentPaneState) => boolean;
+/** The revision the mirror holds and whether any write is queued or in flight. */
+type PaneLayoutHeld = (environmentId: string) => { idle: boolean; revision?: number };
 
 /**
  * One node's persistence hooks (plan item 3014). `enqueue` and `adopt` are set
@@ -94,6 +97,7 @@ type PaneLayoutAdopt = (environmentId: string, state: EnvironmentPaneState) => b
 interface PaneLayoutPersistenceSlot {
   enqueue: PaneLayoutEnqueue | null;
   adopt: PaneLayoutAdopt | null;
+  held: PaneLayoutHeld | null;
   readonly writeSettledHandlers: Set<PaneLayoutWriteSettledHandler>;
 }
 
@@ -103,11 +107,13 @@ const persistenceSlot = defineScopedSlot<PaneLayoutPersistenceSlot>(
     const slot: PaneLayoutPersistenceSlot = {
       enqueue: null,
       adopt: null,
+      held: null,
       writeSettledHandlers: new Set(),
     };
     scope.onDispose("pane-layout-persistence", () => {
       slot.enqueue = null;
       slot.adopt = null;
+      slot.held = null;
       slot.writeSettledHandlers.clear();
     });
     return slot;
@@ -131,6 +137,20 @@ export function onPaneLayoutWriteSettled(
   return () => {
     writeSettledHandlers.delete(handler);
   };
+}
+
+/**
+ * The layout revision this node's persistence mirror holds for an
+ * environment, and whether a write is queued or in flight (network-bytes
+ * 2013). A change announcing exactly that revision while idle is this
+ * client's own save, or one it already read, and needs no re-read. Without a
+ * running mirror nothing is held.
+ */
+export function heldPaneLayoutRevision(
+  environmentId: string,
+  scope?: NodeScope,
+): { idle: boolean; revision?: number } {
+  return persistenceSlot(scope).held?.(environmentId) ?? { idle: true };
 }
 
 function sanitizeTab(tab: TabInfo): TabInfo {
@@ -248,6 +268,27 @@ function mergeSelectionIntents(
       ...earlier.activeTabIds,
       ...later.activeTabIds,
     },
+  };
+}
+
+/** `input` with the intent's selection set, as `apply_pane_layout_selection` sets it. */
+function withSelectionIntent(
+  input: PersistedPaneLayoutInput,
+  intent: PaneLayoutSelectionIntent,
+): PersistedPaneLayoutInput {
+  const select = (node: PaneNode): PaneNode => {
+    if (node.kind === "split") {
+      return { ...node, children: [select(node.children[0]), select(node.children[1])] };
+    }
+    const activeTabIds = intent.activeTabIds ?? {};
+    return Object.prototype.hasOwnProperty.call(activeTabIds, node.id)
+      ? { ...node, activeTabId: activeTabIds[node.id] ?? null }
+      : node;
+  };
+  return {
+    ...input,
+    activePaneId: intent.activePaneId ?? input.activePaneId,
+    root: select(input.root),
   };
 }
 
@@ -527,6 +568,57 @@ export function startPaneLayoutPersistence(
     commitStartupAgentSetupHandoff(environmentId, restored, scope);
   };
 
+  // Set once the node answers that it has no `apply_pane_layout_selection`;
+  // every later click takes the three-way intent, as before.
+  let selectionCommandUnsupported = false;
+
+  /**
+   * A tab click's write (network-bytes 2013): when the only difference
+   * between the held layout and the desired one is the selection the intent
+   * names, send that selection against the held revision instead of two
+   * whole layouts, and take the revision alone back. Anything else (a
+   * structural change, a selection the intent does not explain, nothing held,
+   * an older node) returns false for the three-way intent; so does a refusal,
+   * which means the stored layout moved on.
+   */
+  const persistSelectionOnly = async (
+    environmentId: string,
+    desiredInput: PersistedPaneLayoutInput,
+    selectionIntent: PaneLayoutSelectionIntent | undefined,
+  ): Promise<boolean> => {
+    const held = authoritative.get(environmentId);
+    if (selectionCommandUnsupported || !selectionIntent || !held || held.revision <= 0) {
+      return false;
+    }
+    if (
+      held.input.version !== desiredInput.version ||
+      held.input.containerId !== desiredInput.containerId ||
+      JSON.stringify(withSelectionIntent(held.input, selectionIntent)) !==
+        JSON.stringify(desiredInput)
+    ) {
+      return false;
+    }
+    const answer = await api.applyPaneLayoutSelection(environmentId, {
+      baseRevision: held.revision,
+      containerId: desiredInput.containerId,
+      ...(selectionIntent.activePaneId === undefined
+        ? {}
+        : { activePaneId: selectionIntent.activePaneId }),
+      ...(selectionIntent.activeTabIds === undefined
+        ? {}
+        : { activeTabIds: selectionIntent.activeTabIds }),
+    });
+    if (answer === "unsupported") {
+      selectionCommandUnsupported = true;
+      return false;
+    }
+    if (!answer.applied) return false;
+    authoritative.set(environmentId, { input: desiredInput, revision: answer.revision });
+    lastEnqueued.set(environmentId, JSON.stringify(desiredInput));
+    clearStoredPaneSelection(environmentId, scope);
+    return true;
+  };
+
   const persistWithRebase = async (
     environmentId: string,
     desiredInput: PersistedPaneLayoutInput,
@@ -534,6 +626,7 @@ export function startPaneLayoutPersistence(
     selectionIntent?: PaneLayoutSelectionIntent,
   ): Promise<void> => {
     if (useBackendIntents) {
+      if (await persistSelectionOnly(environmentId, desiredInput, selectionIntent)) return;
       const saved = await api.applyPaneLayoutIntent(
         environmentId,
         writeBaseInput,
@@ -822,6 +915,14 @@ export function startPaneLayoutPersistence(
     return true;
   };
   slot.adopt = adoptAuthoritative;
+  const heldRevision: PaneLayoutHeld = (environmentId) => ({
+    idle:
+      !pendingWrites.has(environmentId) &&
+      !pendingSelectionWrites.has(environmentId) &&
+      !writeChains.has(environmentId),
+    revision: authoritative.get(environmentId)?.revision,
+  });
+  slot.held = heldRevision;
 
   // Persistence can mount after pane hydration (for example after a renderer
   // remount). Seed the exact snapshot/revision that existing local state was
@@ -972,6 +1073,7 @@ export function startPaneLayoutPersistence(
     unsubscribe();
     if (slot.enqueue === enqueueImmediate) slot.enqueue = null;
     if (slot.adopt === adoptAuthoritative) slot.adopt = null;
+    if (slot.held === heldRevision) slot.held = null;
     window.removeEventListener("pagehide", handlePageHide);
     document.removeEventListener("visibilitychange", handleVisibilityChange);
     // Start all pending writes while the renderer/backend connection is still

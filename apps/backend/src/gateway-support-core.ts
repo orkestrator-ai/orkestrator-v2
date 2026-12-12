@@ -1616,6 +1616,8 @@ export function mimeType(filePath: string): string {
       return "font/woff2";
     case ".ttf":
       return "font/ttf";
+    case ".otf":
+      return "font/otf";
     default:
       return "application/octet-stream";
   }
@@ -1688,6 +1690,10 @@ export function isCompressibleContentType(contentType: string | null): boolean {
     normalized === "application/wasm" ||
     normalized === "application/xml" ||
     normalized === "image/svg+xml" ||
+    // Uncompressed font formats (network-bytes 1004); WOFF and WOFF2 are
+    // compressed already.
+    normalized === "font/ttf" ||
+    normalized === "font/otf" ||
     normalized.endsWith("+json") ||
     normalized.endsWith("+xml")
   );

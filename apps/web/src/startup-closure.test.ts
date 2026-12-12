@@ -60,6 +60,9 @@ const ON_DEMAND_MODULES = [
   "hooks/index.ts",
   // Contract domains first paint never calls; their bindings load them on the first call.
   "../../../packages/protocol/src/contract/domains/graphs/index.ts",
+  "../../../packages/protocol/src/contract/domains/files/index.ts",
+  "../../../packages/protocol/src/contract/domains/multi-review/index.ts",
+  "../../../packages/protocol/src/contract/domains/pipelines/index.ts",
   "../../../packages/protocol/src/contract/domains/rich-interactions/index.ts",
   "../../../packages/protocol/src/contract/domains/web-annotations/index.ts",
   // The aggregate events barrel names every domain's events: shell code

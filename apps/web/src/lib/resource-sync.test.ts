@@ -300,6 +300,24 @@ describe("dispatchResourceChange coalescing", () => {
     expect(seen).toEqual([5, 6, 6, 8, 9]);
   });
 
+  test("a record revision survives coalescing only when every change carried one", async () => {
+    const seen: Array<number | undefined> = [];
+    onResourceChanged("environment", (received) => seen.push(received.recordRevision));
+
+    dispatchResourceChange(change({ revision: 1, recordRevision: 4 }));
+    dispatchResourceChange(change({ revision: 2, recordRevision: 5 }));
+    await tick(COALESCED);
+    // A deletion in between can restart the row's revisions (network-bytes 2013).
+    dispatchResourceChange(change({ revision: 3 }));
+    dispatchResourceChange(change({ revision: 4, recordRevision: 1 }));
+    await tick(COALESCED);
+    dispatchResourceChange(change({ revision: 5, recordRevision: 2 }));
+    dispatchResourceChange(change({ revision: 6 }));
+    await tick(COALESCED);
+
+    expect(seen).toEqual([5, undefined, undefined]);
+  });
+
   test("collapses a burst for one id into a single delivery", async () => {
     const seen: ResourceChange[] = [];
     onResourceChanged("environment", (received) => seen.push(received));
@@ -990,7 +1008,8 @@ describe("manifest reconciliation", () => {
     poll();
     await tick(20);
     expect(boardRead).toHaveBeenCalledTimes(1);
-    expect(loadScopedSnapshots.mock.calls[0]?.[0]?.[0]?.recordId).toBeUndefined();
+    // The board reads conditionally, so nothing is prefetched for it (2012).
+    expect(loadScopedSnapshots).not.toHaveBeenCalled();
 
     const replayAfterReset = { ...live, revision: 4 };
     listenCalls
@@ -1011,6 +1030,123 @@ describe("manifest reconciliation", () => {
     poll();
     await tick(20);
     expect(reset).toHaveBeenCalledWith({ resources: new Set(["kanban"]), reason: "manifest" });
+  });
+
+  describe("confirmed live reads and conditional handlers (network-bytes 2012)", () => {
+    function capturePoll(): () => void {
+      let poll!: () => void;
+      globalThis.setInterval = ((callback: () => void) => {
+        poll = callback;
+        return 42 as unknown as ReturnType<typeof setInterval>;
+      }) as typeof setInterval;
+      return () => poll();
+    }
+
+    test("a client that read every live change gets no snapshot and no replay", async () => {
+      const poll = capturePoll();
+      const pipelineRead = mock(async (_change: ResourceChange) => true);
+      onResourceChanged("build-pipeline", pipelineRead);
+      const loadScopedSnapshots = mock(async (_changes: ResourceChange[]) => ({ entries: [] }));
+      let manifest = scopedManifest();
+      startResourceSync({ loadScopedManifest: async () => manifest, loadScopedSnapshots });
+      await tick(20);
+      const emit = listenCalls.find(({ event }) => event === "resource-changed")!.handler;
+      const first = change({ resource: "build-pipeline", id: "pipeline-1", revision: 1 });
+      const second = { ...first, revision: 2 };
+      emit({ payload: first });
+      emit({ payload: second });
+      await tick(COALESCED);
+      // Two checkpoints coalesce into one read.
+      expect(pipelineRead).toHaveBeenCalledTimes(1);
+
+      manifest = scopedManifest({ cursor: 2, highWater: 2, changes: [first, second] });
+      poll();
+      await tick(20);
+      expect(pipelineRead).toHaveBeenCalledTimes(1);
+      expect(loadScopedSnapshots).not.toHaveBeenCalled();
+    });
+
+    test("a missed change is read by its handler, and only another kind is prefetched", async () => {
+      const poll = capturePoll();
+      const pipelineRead = mock(async (_change: ResourceChange) => true);
+      const sessionRead = mock(async (_change: ResourceChange) => undefined);
+      onResourceChanged("build-pipeline", pipelineRead);
+      onResourceChanged("session", sessionRead);
+      const loadScopedSnapshots = mock(async (_changes: ResourceChange[]) => ({ entries: [] }));
+      let manifest = scopedManifest();
+      startResourceSync({ loadScopedManifest: async () => manifest, loadScopedSnapshots });
+      await tick(20);
+      const emit = listenCalls.find(({ event }) => event === "resource-changed")!.handler;
+      const applied = change({ resource: "build-pipeline", id: "pipeline-1", revision: 2 });
+      emit({ payload: applied });
+      await tick(COALESCED);
+
+      // Revision 3 (another pipeline) and 4 (a session) never arrived live.
+      const missedPipeline = change({ resource: "build-pipeline", id: "pipeline-2", revision: 3 });
+      const missedSession = change({ resource: "session", id: "env-1", revision: 4 });
+      manifest = scopedManifest({
+        cursor: 4,
+        highWater: 4,
+        changes: [applied, missedPipeline, missedSession],
+      });
+      poll();
+      await tick(20);
+      expect(pipelineRead.mock.calls.map(([received]) => received.id)).toEqual([
+        "pipeline-1",
+        "pipeline-2",
+      ]);
+      expect(sessionRead).toHaveBeenCalledTimes(1);
+      // The pipeline reads conditionally; only the session is prefetched.
+      expect(loadScopedSnapshots).toHaveBeenCalledTimes(1);
+      expect(loadScopedSnapshots.mock.calls[0]?.[0]?.map((entry) => entry.resource)).toEqual([
+        "session",
+      ]);
+    });
+
+    test("a handler that did not read (deferred, or no answer) leaves the change to the manifest", async () => {
+      const poll = capturePoll();
+      let reads = 0;
+      onResourceChanged("multi-review", async () => {
+        reads += 1;
+        // The first delivery is deferred (a hidden window); later ones read.
+        return reads === 1 ? undefined : true;
+      });
+      let manifest = scopedManifest();
+      startResourceSync({ loadScopedManifest: async () => manifest });
+      await tick(20);
+      const live = change({ resource: "multi-review", id: "workflow-1", revision: 2 });
+      listenCalls.find(({ event }) => event === "resource-changed")!.handler({ payload: live });
+      await tick(COALESCED);
+      manifest = scopedManifest({ cursor: 2, highWater: 2, changes: [live] });
+      poll();
+      await tick(20);
+      expect(reads).toBe(2);
+    });
+
+    test("a reconnect after a long gap reconciles everything despite confirmed reads", async () => {
+      const poll = capturePoll();
+      onResourceChanged("build-pipeline", async () => true);
+      const requests: Array<string[] | null> = [];
+      onResourceResync((request) => {
+        requests.push(request.resources === null ? null : [...request.resources]);
+      });
+      let manifest = scopedManifest();
+      startResourceSync({ loadScopedManifest: async () => manifest });
+      await tick(20);
+      listenCalls
+        .find(({ event }) => event === "resource-changed")!
+        .handler({
+          payload: change({ resource: "build-pipeline", id: "pipeline-1", revision: 1 }),
+        });
+      await tick(COALESCED);
+      requests.length = 0;
+      manifest = fullScopedManifest();
+      poll();
+      await tick(20);
+      expect(requests[0]).toEqual(["project"]);
+      expect(requests[1]).toEqual(["environment"]);
+      expect(requests[2]).toContain("build-pipeline");
+    });
   });
 
   test("a stable periodic check transfers no snapshots", async () => {
@@ -1386,32 +1522,32 @@ describe("scoped reconciliation across pages", () => {
 
   test("a primed snapshot reaches the handler that refetches the resource", async () => {
     const observed: unknown[] = [];
-    onResourceChanged("kanban", ({ id }) => {
+    onResourceChanged("project-notes", ({ id }) => {
       observed.push(
-        readPrefetchedCommandResponse("get_kanban_tasks", { projectId: id }).value ?? "not-primed",
+        readPrefetchedCommandResponse("get_project_notes", { projectId: id }).value ?? "not-primed",
       );
     });
     startResourceSync({
       loadScopedManifest: async () =>
-        page({ changes: [{ resource: "kanban", id: "project-1", revision: 1 }] }),
+        page({ changes: [{ resource: "project-notes", id: "project-1", revision: 1 }] }),
       loadScopedSnapshots: async (changes) => ({
         entries: changes.map(({ resource, id }) => ({
           resource,
           id,
           status: "ok" as const,
-          command: "get_kanban_tasks",
+          command: "get_project_notes",
           args: { projectId: id },
           generation: "a".repeat(32),
           revision: "b".repeat(32),
-          snapshot: [{ id: "task-1" }],
+          snapshot: { content: "notes" },
         })),
       }),
     });
     await tick(30);
 
-    expect(observed).toEqual([[{ id: "task-1" }]]);
+    expect(observed).toEqual([{ content: "notes" }]);
     // The batch is released once delivery finishes, so nothing later reads it.
-    expect(readPrefetchedCommandResponse("get_kanban_tasks", { projectId: "project-1" })).toEqual({
+    expect(readPrefetchedCommandResponse("get_project_notes", { projectId: "project-1" })).toEqual({
       found: false,
     });
   });

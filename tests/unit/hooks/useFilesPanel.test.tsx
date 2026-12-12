@@ -1,3 +1,4 @@
+import { MAX_FILES_PANEL_DIRECTORIES } from "@orkestrator/protocol/files-panel-poll";
 import { captureLogs, type LogCapture } from "@orkestrator/protocol/testing/log-capture";
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { act, cleanup, waitFor } from "@testing-library/react";
@@ -18,6 +19,8 @@ import {
 import { mockToastError, mockToastSuccess } from "../../mocks/sonner";
 import { setFilesPanelTestState } from "../../../apps/web/src/test/files-panel-state";
 import { appCommandStore } from "../../../apps/web/src/test/app-command-store";
+import { appCommandScope } from "@/lib/node-scope-slots";
+import { resetFilesPanelPollForTests } from "@/lib/files-panel-poll";
 
 const realBackendSnapshot = { ...realBackend };
 let logs: LogCapture;
@@ -141,8 +144,13 @@ const mockCreateLocalFile = mock<
   Promise.resolve(parentDirectory === "." ? fileName : `${parentDirectory}/${fileName}`),
 );
 
+const mockGetFilesPanelSnapshot = mock<typeof realBackend.getFilesPanelSnapshot>(
+  async () => "unsupported",
+);
+
 mock.module("@/lib/backend", () => ({
   ...realBackendSnapshot,
+  getFilesPanelSnapshot: mockGetFilesPanelSnapshot,
   getGitStatus: mockGetGitStatus,
   getLocalGitStatus: mockGetLocalGitStatus,
   getFileTree: mockGetFileTree,
@@ -260,9 +268,11 @@ function resetStores(
 describe("useFilesPanel", () => {
   beforeEach(() => {
     logs = captureLogs();
-    mockGetGitStatus.mockClear();
+    resetFilesPanelPollForTests(appCommandScope());
+    mockGetFilesPanelSnapshot.mockReset().mockResolvedValue("unsupported");
+    mockGetGitStatus.mockReset();
     mockGetLocalGitStatus.mockClear();
-    mockGetFileTree.mockClear();
+    mockGetFileTree.mockReset();
     mockGetLocalFileTree.mockClear();
     mockGetGitStatusSnapshot.mockClear();
     mockGetLocalGitStatusSnapshot.mockClear();
@@ -2109,54 +2119,139 @@ describe("useFilesPanel", () => {
     }
   });
 
-  test("silent auto-refresh reloads changes and tree on the all-files tab", async () => {
+  test("silent auto-refresh publishes directories beyond the combined request cap", async () => {
     const { clock } = installFakeReadCoordinator();
-
     try {
-      const environment = createMockEnvironment({
-        id: "env-container",
-        projectId: "project-1",
-        environmentType: "containerized",
-        containerId: "container-1",
-        status: "running",
-      });
-      const refreshedChange = { ...change, additions: 12 };
-      const refreshedTree: FileNode[] = [
-        {
-          name: "updated.ts",
-          path: "src/updated.ts",
-          isDirectory: false,
-        },
-      ];
-      resetStores(environment);
+      resetStores(
+        createMockEnvironment({
+          id: "env-container",
+          projectId: "project-1",
+          environmentType: "containerized",
+          containerId: "container-1",
+          status: "running",
+        }),
+      );
+      const paths = Array.from(
+        { length: MAX_FILES_PANEL_DIRECTORIES + 1 },
+        (_, index) => `dir-${String(index).padStart(4, "0")}`,
+      );
+      const last = paths.at(-1)!;
+      const boundedTree = paths.map((path) => ({
+        name: path,
+        path,
+        isDirectory: true,
+        truncated: true,
+      }));
+      mockGetFileTreeSnapshot.mockResolvedValue(snapshot(boundedTree));
       setFilesPanelTestState({ isOpen: true, activeTab: "all-files" });
-      mockGetGitStatus
-        .mockImplementationOnce(() => Promise.resolve([]))
-        .mockImplementationOnce(() => Promise.resolve([refreshedChange]));
-      mockGetFileTree
-        .mockImplementationOnce(() => Promise.resolve([]))
-        .mockImplementationOnce(() => Promise.resolve(refreshedTree));
-
       renderHookInAppCommandScope(() => useFilesPanel());
-      await waitFor(() => {
-        expect(mockGetGitStatus).toHaveBeenCalledTimes(1);
-        expect(mockGetFileTree).toHaveBeenCalledTimes(1);
-        expect(appCommandStore(filesPanelStore).getState().isLoadingChanges).toBe(false);
-        expect(appCommandStore(filesPanelStore).getState().isLoadingTree).toBe(false);
-      });
-
+      const store = appCommandStore(filesPanelStore);
+      await waitFor(() => expect(store.getState().fileTree).toEqual(boundedTree));
+      act(() =>
+        store.setState({
+          expandedFolders: paths,
+          fileSubtrees: Object.fromEntries(
+            paths.map((path) => [path, { children: [], truncated: false }]),
+          ),
+        }),
+      );
+      const updated = {
+        children: [{ name: "new.ts", path: `${last}/new.ts`, isDirectory: false }],
+        truncated: false,
+      };
+      mockGetFileSubtreeSnapshot.mockImplementation(async (_container, directory) =>
+        directory === last ? snapshot(updated) : { unchanged: true, digest: "unchanged" },
+      );
       await act(() => clock.advance(5_000));
-
-      await waitFor(() => {
-        expect(mockGetGitStatus).toHaveBeenCalledTimes(2);
-        expect(mockGetFileTree).toHaveBeenCalledTimes(2);
-        expect(appCommandStore(filesPanelStore).getState().changes).toEqual([refreshedChange]);
-        expect(appCommandStore(filesPanelStore).getState().fileTree).toEqual(refreshedTree);
-      });
-      expect(appCommandStore(filesPanelStore).getState().isLoadingChanges).toBe(false);
-      expect(appCommandStore(filesPanelStore).getState().isLoadingTree).toBe(false);
+      await waitFor(() => expect(store.getState().fileSubtrees[last]).toEqual(updated));
+      expect(mockGetFilesPanelSnapshot).not.toHaveBeenCalled();
     } finally {
       resetReadCoordinatorForTests();
     }
   });
+
+  test.each(["unsupported", "combined", "failed"] as const)(
+    "silent auto-refresh reloads changes and tree on the all-files tab (%s)",
+    async (mode) => {
+      const { clock } = installFakeReadCoordinator();
+
+      try {
+        const environment = createMockEnvironment({
+          id: "env-container",
+          projectId: "project-1",
+          environmentType: "containerized",
+          containerId: "container-1",
+          status: "running",
+        });
+        const refreshedChange = { ...change, additions: 12 };
+        const refreshedTree: FileNode[] = [
+          {
+            name: "updated.ts",
+            path: "src/updated.ts",
+            isDirectory: false,
+          },
+        ];
+        resetStores(environment);
+        setFilesPanelTestState({ isOpen: true, activeTab: "all-files" });
+        const pending =
+          Promise.withResolvers<Awaited<ReturnType<typeof mockGetFilesPanelSnapshot>>>();
+        if (mode === "combined") mockGetFilesPanelSnapshot.mockReturnValueOnce(pending.promise);
+        if (mode === "failed") mockGetFilesPanelSnapshot.mockRejectedValue(new Error("git failed"));
+        mockGetGitStatus
+          .mockImplementationOnce(() => Promise.resolve([]))
+          .mockImplementationOnce(() => Promise.resolve([refreshedChange]));
+        mockGetFileTree
+          .mockImplementationOnce(() => Promise.resolve([]))
+          .mockImplementationOnce(() => Promise.resolve(refreshedTree));
+
+        renderHookInAppCommandScope(() => useFilesPanel());
+        await waitFor(() => {
+          expect(mockGetGitStatus).toHaveBeenCalledTimes(1);
+          expect(mockGetFileTree).toHaveBeenCalledTimes(1);
+          expect(appCommandStore(filesPanelStore).getState().isLoadingChanges).toBe(false);
+          expect(appCommandStore(filesPanelStore).getState().isLoadingTree).toBe(false);
+        });
+
+        if (mode === "failed") {
+          mockGetGitStatusSnapshot.mockRejectedValue(new Error("git failed"));
+        }
+        await act(() => clock.advance(5_000));
+
+        if (mode === "combined") {
+          expect(mockGetFilesPanelSnapshot).toHaveBeenCalledTimes(1);
+          act(() => setFilesPanelTestState({ activeTab: "changes" }));
+          act(() => setFilesPanelTestState({ activeTab: "all-files" }));
+          expect(appCommandStore(filesPanelStore).getState().isLoadingTree).toBe(true);
+          await act(async () => {
+            pending.resolve({
+              status: "changed",
+              digest: "combined",
+              tree: { value: refreshedTree, digest: "tree" },
+              changes: { value: [refreshedChange], digest: "changes" },
+            });
+          });
+        }
+
+        await waitFor(() => {
+          expect(appCommandStore(filesPanelStore).getState().fileTree).toEqual(refreshedTree);
+          expect(appCommandStore(filesPanelStore).getState().changes).toEqual(
+            mode === "failed" ? [] : [refreshedChange],
+          );
+        });
+        expect(mockGetFileTree).toHaveBeenCalledTimes(mode === "combined" ? 1 : 2);
+        if (mode === "failed") {
+          mockGetFileTree.mockResolvedValueOnce(tree);
+          await act(() => clock.advance(5_000));
+          await waitFor(() =>
+            expect(appCommandStore(filesPanelStore).getState().fileTree).toEqual(tree),
+          );
+          expect(mockGetFilesPanelSnapshot).toHaveBeenCalledTimes(2);
+        }
+        expect(appCommandStore(filesPanelStore).getState().isLoadingChanges).toBe(false);
+        expect(appCommandStore(filesPanelStore).getState().isLoadingTree).toBe(false);
+      } finally {
+        resetReadCoordinatorForTests();
+      }
+    },
+  );
 });

@@ -103,7 +103,9 @@ function registerWorkflows(context: StoreResourceSyncContext): void {
     return work;
   });
 
-  const refreshPipeline = (pipelineId: string): Promise<void> =>
+  // Both refreshes resolve `true` once they have read: the change is applied,
+  // so the next manifest check need not replay it (network-bytes 2012).
+  const refreshPipeline = (pipelineId: string): Promise<true> =>
     // A missing record means another client finished or deleted this build.
     // Dropping it locally is what stops a stale tab from resuming a dead
     // pipeline, so treat "not found" as authoritative rather than as an error.
@@ -115,20 +117,21 @@ function registerWorkflows(context: StoreResourceSyncContext): void {
       scope,
     )
       .then((pipeline) => {
-        if (pipeline || context.disposed()) return;
+        if (pipeline || context.disposed()) return true as const;
         const local = pipelines.getState().pipelines.get(pipelineId);
         if (local?.backendRevision) {
           pipelines.getState().removePipeline(pipelineId);
         }
+        return true as const;
       })
       .catch((error) => {
         log.warn("build-pipeline.refresh-failed", { pipelineId, error: formatLogError(error) });
         throw error;
       });
 
-  const refreshMultiReview = (workflowId: string): Promise<void> =>
+  const refreshMultiReview = (workflowId: string): Promise<true> =>
     hydrateMultiReviewWorkflow(workflowId, scope)
-      .then(() => undefined)
+      .then(() => true as const)
       .catch((error) => {
         log.warn("multi-review.refresh-failed", { workflowId, error: formatLogError(error) });
         throw error;
@@ -159,7 +162,7 @@ function registerWorkflows(context: StoreResourceSyncContext): void {
         if (generation === deferredWorkflowGeneration) deferredWorkflowReadsOverflowed = false;
         return;
       }
-      const refresh = async (ids: Set<string>, read: (id: string) => Promise<void>) => {
+      const refresh = async (ids: Set<string>, read: (id: string) => Promise<unknown>) => {
         await Promise.allSettled(
           Array.from(ids, async (id) => {
             await read(id);

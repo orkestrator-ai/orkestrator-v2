@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:4cd0f6b9fe77b8e27f311c6e8f8f7188b566d003052d0c9761bcbafd98a2f19e",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "containerId": {
+          "type": "string"
+        },
+        "directories": {
+          "items": {
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "maxItems": 1000,
+          "type": "array"
+        },
+        "expandedPaths": {
+          "items": {
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "maxItems": 1000,
+          "type": "array"
+        },
+        "knownDigest": {
+          "type": "string"
+        },
+        "targetBranch": {
+          "type": "string"
+        },
+        "viewDigest": {
+          "type": "string"
+        },
+        "worktreePath": {
+          "type": "string"
+        }
+      },
+      "required": ["targetBranch", "viewDigest"],
+      "type": "object"
+    }
+  }
+}

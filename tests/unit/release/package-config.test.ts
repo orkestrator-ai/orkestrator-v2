@@ -403,6 +403,21 @@ describe("Electron packaging configuration", () => {
     expect(config.mac?.identity).toBe("-");
   });
 
+  test("every package keeps only Chromium's English locales (network-bytes 1011)", async () => {
+    // A packaged-test Linux build on 2026-12-12 kept en-GB.pak and en-US.pak
+    // of the 55 locale files (8,007,881 B down to 189,808 B) and still started.
+    const { createPackagedTestConfig } =
+      await import("../../../electron-builder.packaged-test.config");
+    const { createLinuxReleaseConfig } =
+      await import("../../../electron-builder.release.linux.config");
+    expect(createPackagedTestConfig().electronLanguages).toEqual(["en"]);
+    expect(createLinuxReleaseConfig("2.23.0").electronLanguages).toEqual(["en"]);
+    const { createReleaseConfig } = await import("../../../electron-builder.release.config");
+    expect(createReleaseConfig({ APPLE_KEYCHAIN_PROFILE: "profile" }).electronLanguages).toEqual([
+      "en",
+    ]);
+  });
+
   test("each release writes its own update channel's feed", async () => {
     const { releasePublish } = await import("../../../electron-builder.release.config");
     const { createLinuxReleaseConfig } =

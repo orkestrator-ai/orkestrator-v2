@@ -529,6 +529,7 @@ describe("build pipeline read model", () => {
       pipelineId: "pipeline-1",
       knownRevision: undefined,
       knownDetailFingerprint: "",
+      knownControlFingerprint: "",
     });
     expect(read?.verificationFeedback).toBe("Fix the header");
     expect(isBuildPipelineDetailOmitted(read ?? undefined)).toBe(false);
@@ -576,6 +577,7 @@ describe("build pipeline read model", () => {
       pipelineId: "pipeline-1",
       knownRevision: 2,
       knownDetailFingerprint: "",
+      knownControlFingerprint: "",
     });
     point.resolve(record({ ...whole, phase: "reviewing", verificationFeedback: "Newer" }, 5));
     await Promise.resolve();
@@ -620,6 +622,7 @@ describe("build pipeline read model", () => {
       pipelineId: "pipeline-1",
       knownRevision: 2,
       knownDetailFingerprint: "",
+      knownControlFingerprint: "",
     });
     expect(restored?.backendRevision).toBe(3);
     expect(restored?.sessions[0]?.messages).toBe(held);

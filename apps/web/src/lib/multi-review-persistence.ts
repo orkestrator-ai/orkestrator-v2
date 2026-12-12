@@ -3,6 +3,7 @@ import {
   isMultiReviewWorkflow,
   type MultiReviewWorkflow,
 } from "@orkestrator/protocol/multi-review";
+import { applyMultiReviewLive } from "@orkestrator/protocol/multi-review-live";
 import type { StoreApi } from "zustand/vanilla";
 import type { PersistedWorkflowRecord } from "@/types";
 import * as backend from "@/lib/backend";
@@ -85,7 +86,21 @@ interface MultiReviewPersistenceState {
    * store current, so pane-layout hydration need not read it again.
    */
   readonly environmentLists: Map<string, Promise<void>>;
+  /**
+   * The control fingerprint of the record each workflow's last read installed,
+   * and that record's revision, least recently installed first
+   * (network-bytes 2001).
+   */
+  readonly heldControls: Map<string, HeldControl>;
 }
+
+interface HeldControl {
+  fingerprint: string;
+  revision: number;
+}
+
+/** Upper bound on held control fingerprints; the oldest is forgotten first. */
+export const MAX_HELD_MULTI_REVIEW_CONTROLS = 512;
 
 /** Upper bound on remembered environment list reads; the oldest is forgotten first. */
 export const MAX_REMEMBERED_MULTI_REVIEW_LISTS = 1024;
@@ -95,6 +110,7 @@ const persistenceState = defineScopedSlot<MultiReviewPersistenceState>(
   () => ({
     unavailableWorkflows: new Set(),
     workflowReads: new Map(),
+    heldControls: new Map(),
     environmentLists: new Map(),
   }),
 );
@@ -123,6 +139,7 @@ export function resetMultiReviewPersistenceForTests(scope: NodeScope = appComman
   state.unavailableWorkflows.clear();
   state.workflowReads.clear();
   state.environmentLists.clear();
+  state.heldControls.clear();
 }
 
 /**
@@ -225,17 +242,50 @@ async function hydrateMultiReviewWorkflowOnce(
 ): Promise<MultiReviewWorkflow | null> {
   // Held across the await: the scope may be disposed by the time it answers.
   const store = scope.store(multiReviewStore);
-  const { unavailableWorkflows } = persistenceState(scope);
+  const { unavailableWorkflows, heldControls } = persistenceState(scope);
   const api = workflowReadsApi(scope);
   const held = store.getState().workflows.get(workflowId);
+  // The control fingerprint is named only while the store holds the record it
+  // describes, so a live answer is laid over that record (network-bytes 2001).
+  const heldControl = heldControls.get(workflowId);
+  const sentControl =
+    held !== undefined && heldControl?.revision === held.backendRevision
+      ? heldControl.fingerprint
+      : "";
   // A list row held without its detail is read whole, never as `unchanged`.
-  const entry =
+  const answer =
     held === undefined || isMultiReviewWorkflowDetailOmitted(held)
       ? await api.getMultiReviewWorkflow(workflowId)
-      : await api.getMultiReviewWorkflowConditional(workflowId, held.backendRevision);
-  if (entry && "unchanged" in entry) {
+      : await api.getMultiReviewWorkflowConditional(workflowId, held.backendRevision, sentControl);
+  if (answer && "unchanged" in answer && answer.unchanged === true) {
     unavailableWorkflows.delete(workflowId);
     return store.getState().workflows.get(workflowId) ?? null;
+  }
+  if (answer && "controlOmitted" in answer) {
+    const local = store.getState().workflows.get(workflowId);
+    const laid =
+      local &&
+      sentControl !== "" &&
+      answer.controlFingerprint === sentControl &&
+      local.backendRevision === heldControl?.revision &&
+      !isMultiReviewWorkflowDetailOmitted(local)
+        ? applyMultiReviewLive(local, answer.live)
+        : null;
+    if (laid) {
+      const workflow = { ...laid, backendRevision: answer.revision };
+      unavailableWorkflows.delete(workflowId);
+      store.getState().replaceWorkflow(workflow);
+      holdControl(heldControls, workflowId, answer.controlFingerprint, answer.revision);
+      return workflow;
+    }
+  }
+  // A live answer that no longer fits the held record asks for the record.
+  const entry =
+    answer && "controlOmitted" in answer
+      ? await api.getMultiReviewWorkflowConditional(workflowId, undefined, "")
+      : answer;
+  if (entry && ("unchanged" in entry || "controlOmitted" in entry)) {
+    throw new Error("Invalid get_multi_review_workflow response");
   }
   if (!entry) {
     markUnavailable(unavailableWorkflows, workflowId);
@@ -249,7 +299,36 @@ async function hydrateMultiReviewWorkflowOnce(
   }
   unavailableWorkflows.delete(workflowId);
   store.getState().replaceWorkflow(workflow);
+  const fingerprint = (entry as { controlFingerprint?: unknown }).controlFingerprint;
+  if (typeof fingerprint === "string" && fingerprint !== "") {
+    holdControl(heldControls, workflowId, fingerprint, workflow.backendRevision);
+  } else {
+    heldControls.delete(workflowId);
+  }
   return workflow;
+}
+
+function holdControl(
+  heldControls: Map<string, HeldControl>,
+  workflowId: string,
+  fingerprint: string,
+  revision: number,
+): void {
+  heldControls.delete(workflowId);
+  heldControls.set(workflowId, { fingerprint, revision });
+  while (heldControls.size > MAX_HELD_MULTI_REVIEW_CONTROLS) {
+    const oldest = heldControls.keys().next().value;
+    if (oldest === undefined) break;
+    heldControls.delete(oldest);
+  }
+}
+
+/** Test seam: the control fingerprint `scope`'s reads hold for `workflowId`. */
+export function heldMultiReviewControlFingerprintForTests(
+  workflowId: string,
+  scope: NodeScope = appCommandScope(),
+): string | undefined {
+  return persistenceState(scope).heldControls.get(workflowId)?.fingerprint;
 }
 
 export async function hydrateMultiReviewWorkflowsForEnvironment(

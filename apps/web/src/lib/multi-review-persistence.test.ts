@@ -20,7 +20,11 @@ const realBackendSnapshot = { ...realBackend };
 const listMultiReviewWorkflowsMock = mock(async (_environmentId: string): Promise<unknown[]> => []);
 const getMultiReviewWorkflowMock = mock(async (_workflowId: string): Promise<unknown> => null);
 const getMultiReviewWorkflowConditionalMock = mock(
-  async (_workflowId: string, _knownRevision?: number): Promise<unknown> => null,
+  async (
+    _workflowId: string,
+    _knownRevision?: number,
+    _knownControlFingerprint?: string,
+  ): Promise<unknown> => null,
 );
 
 mock.module("@/lib/backend", () => ({
@@ -39,6 +43,7 @@ const {
   findActiveMultiReviewWorkflow,
   hydrateMultiReviewWorkflow,
   hydrateMultiReviewWorkflowsForEnvironment,
+  heldMultiReviewControlFingerprintForTests,
   isMultiReviewWorkflowDetailOmitted,
   isMultiReviewWorkflowKnownUnavailable,
   resetMultiReviewPersistenceForTests,
@@ -308,9 +313,121 @@ describe("hydrateMultiReviewWorkflow", () => {
 
     const result = await hydrateMultiReviewWorkflow("wf-held");
 
-    expect(getMultiReviewWorkflowConditionalMock).toHaveBeenCalledWith("wf-held", 4);
+    expect(getMultiReviewWorkflowConditionalMock).toHaveBeenCalledWith("wf-held", 4, "");
     expect(getMultiReviewWorkflowMock).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({ id: "wf-held", backendRevision: 4 });
+  });
+
+  describe("live answers (network-bytes 2001)", () => {
+    /** The live fields of `entry`'s snapshot, as the backend extracts them. */
+    function liveOf(record: ReturnType<typeof entry>, progressAt: string) {
+      return {
+        fields: { backendRevision: record.revision, updatedAt: progressAt },
+        reviewers: [[`${record.id}-r1`, { progressAt, tokenCount: 1234 }]],
+        objects: {
+          reviewSession: null,
+          preparationSession: null,
+          addressFindingsSession: null,
+          activeRequest: null,
+        },
+      };
+    }
+
+    async function holdWithFingerprint(id: string) {
+      const held = entry(id, "reviewing", 4);
+      getMultiReviewWorkflowMock.mockResolvedValue(held);
+      await hydrateMultiReviewWorkflow(id);
+      // The next conditional read learns the fingerprint with the record.
+      getMultiReviewWorkflowConditionalMock.mockResolvedValueOnce({
+        ...entry(id, "reviewing", 5),
+        controlFingerprint: "cf1:a",
+      });
+      await hydrateMultiReviewWorkflow(id);
+      expect(getMultiReviewWorkflowConditionalMock).toHaveBeenLastCalledWith(id, 4, "");
+      expect(heldMultiReviewControlFingerprintForTests(id)).toBe("cf1:a");
+    }
+
+    test("a progress-only save is answered with the live fields and laid over the held record", async () => {
+      await holdWithFingerprint("wf-live");
+      const before = appCommandStore(multiReviewStore).getState().workflows.get("wf-live")!;
+      getMultiReviewWorkflowConditionalMock.mockResolvedValueOnce({
+        unchanged: false,
+        controlOmitted: true,
+        revision: 6,
+        live: liveOf(entry("wf-live", "reviewing", 6), "2026-01-01T00:05:00.000Z"),
+        controlFingerprint: "cf1:a",
+      });
+
+      const result = await hydrateMultiReviewWorkflow("wf-live");
+
+      expect(getMultiReviewWorkflowConditionalMock).toHaveBeenLastCalledWith("wf-live", 5, "cf1:a");
+      expect(getMultiReviewWorkflowConditionalMock).toHaveBeenCalledTimes(2);
+      expect(result).toMatchObject({
+        backendRevision: 6,
+        updatedAt: "2026-01-01T00:05:00.000Z",
+        phase: "reviewing",
+      });
+      expect(result?.reviewers[0]).toMatchObject({
+        progressAt: "2026-01-01T00:05:00.000Z",
+        tokenCount: 1234,
+        report: before.reviewers[0]!.report,
+      });
+      expect(isMultiReviewWorkflow(result)).toBe(true);
+      expect(heldMultiReviewControlFingerprintForTests("wf-live")).toBe("cf1:a");
+    });
+
+    test("a phase change still arrives whole and replaces the held fingerprint", async () => {
+      await holdWithFingerprint("wf-phase");
+      getMultiReviewWorkflowConditionalMock.mockResolvedValueOnce({
+        ...entry("wf-phase", "completed", 6),
+        controlFingerprint: "cf1:b",
+      });
+
+      const result = await hydrateMultiReviewWorkflow("wf-phase");
+
+      expect(result).toMatchObject({ phase: "completed", backendRevision: 6 });
+      expect(heldMultiReviewControlFingerprintForTests("wf-phase")).toBe("cf1:b");
+    });
+
+    test("a live answer that no longer fits the held record reads the record", async () => {
+      await holdWithFingerprint("wf-misfit");
+      getMultiReviewWorkflowConditionalMock.mockResolvedValueOnce({
+        unchanged: false,
+        controlOmitted: true,
+        revision: 6,
+        // Names a reviewer the held record does not have.
+        live: { ...liveOf(entry("wf-misfit", "reviewing", 6), "t"), reviewers: [["other", {}]] },
+        controlFingerprint: "cf1:a",
+      });
+      getMultiReviewWorkflowConditionalMock.mockResolvedValueOnce({
+        ...entry("wf-misfit", "reviewing", 6),
+        controlFingerprint: "cf1:c",
+      });
+
+      const result = await hydrateMultiReviewWorkflow("wf-misfit");
+
+      expect(getMultiReviewWorkflowConditionalMock).toHaveBeenLastCalledWith(
+        "wf-misfit",
+        undefined,
+        "",
+      );
+      expect(result).toMatchObject({ backendRevision: 6 });
+      expect(heldMultiReviewControlFingerprintForTests("wf-misfit")).toBe("cf1:c");
+    });
+
+    test("a record installed some other way drops the fingerprint, so a missed change is read whole", async () => {
+      await holdWithFingerprint("wf-moved");
+      // A list read (a resync after a missed event) installs a newer revision.
+      const store = appCommandStore(multiReviewStore);
+      const listed = store.getState().workflows.get("wf-moved")!;
+      store.getState().replaceWorkflow({ ...listed, backendRevision: 9 });
+      getMultiReviewWorkflowConditionalMock.mockResolvedValueOnce({ unchanged: true, revision: 9 });
+
+      await hydrateMultiReviewWorkflow("wf-moved");
+
+      // The held fingerprint described revision 5, not the record now held.
+      expect(getMultiReviewWorkflowConditionalMock).toHaveBeenLastCalledWith("wf-moved", 9, "");
+    });
   });
 
   test("a burst of change events costs one read in flight and one shared follow-up", async () => {

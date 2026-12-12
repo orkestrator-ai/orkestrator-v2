@@ -68,6 +68,9 @@ import { createPublicActionContext } from "../public-api/dispatch.js";
 import { launchBuildPipeline } from "../build-pipeline/launch.js";
 import {
   conditionalBuildPipelineRead,
+  buildPipelineControlFingerprint,
+  buildPipelineLiveFields,
+  detailOmittable,
   detailResponseFields,
   projectRendererRecord,
   withoutTranscriptBodies,
@@ -295,7 +298,14 @@ export function registerBuildPipelineCommands(
   register(
     getBuildPipelineCommand,
     async (
-      { pipelineId, knownRevision, knownSessions, prioritySessionKey, knownDetailFingerprint },
+      {
+        pipelineId,
+        knownRevision,
+        knownSessions,
+        prioritySessionKey,
+        knownDetailFingerprint,
+        knownControlFingerprint,
+      },
       context,
     ) => {
       const { storage } = context;
@@ -336,11 +346,36 @@ export function registerBuildPipelineCommands(
       }
       if (detail) {
         // Control state only: no transcript window is asked for.
+        const controlFingerprint =
+          typeof knownControlFingerprint === "string"
+            ? buildPipelineControlFingerprint(record)
+            : null;
+        if (
+          controlFingerprint !== null &&
+          controlFingerprint === knownControlFingerprint &&
+          detailOmittable(detail)
+        ) {
+          // Only live fields moved, a transcript checkpoint above all: the
+          // caller lays them over the record it holds (network-bytes 2001).
+          const live = buildPipelineLiveFields(record);
+          if (live) {
+            return {
+              unchanged: false as const,
+              controlOmitted: true as const,
+              revision: record.revision,
+              live,
+              controlFingerprint,
+              messagePatches: [],
+              detailFingerprint: detail.fingerprint!,
+            };
+          }
+        }
         return {
           unchanged: false as const,
           record: projectRendererRecord(record, detail),
           messagePatches: [],
           ...detailResponseFields(detail),
+          ...(controlFingerprint !== null ? { controlFingerprint } : {}),
         };
       }
       return withoutTranscriptBodies(record);

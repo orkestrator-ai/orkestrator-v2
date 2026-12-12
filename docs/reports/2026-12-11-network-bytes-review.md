@@ -222,6 +222,8 @@ main's hand-written client. Output stays a hint over the terminal snapshot.
 
 ### P-1 Every client re-reads a running pipeline's control record every 5 s
 
+**Status 2026-12-12:** done by [2001](../../plans/network-bytes/2001-workflow-record-reads-follow-what-changed.md). A control read names a control fingerprint; while only live fields moved (a checkpoint, a progress observation) the answer is those fields alone. Measured on a fixture, an idle client reads 8.8 KB a minute for a running stage instead of 315 KB, and 8.2 KB instead of 398 KB for a running review.
+
 **[checked]** Size: computed from the repository's recorded record sizes.
 
 - Every pipeline save announces `build-pipeline`

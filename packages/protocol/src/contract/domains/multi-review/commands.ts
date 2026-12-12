@@ -160,7 +160,18 @@ export const getMultiReviewWorkflowCommand = defineCommand({
   since: 1,
   access: "workspace",
   read: true,
-  args: Schema.Struct({ workflowId: Schema.String, knownRevision: checked }),
+  args: Schema.Struct({
+    workflowId: Schema.String,
+    knownRevision: checked,
+    /**
+     * The control fingerprint the caller holds (`""` for none). Its presence
+     * adds `controlFingerprint` to a record answer; while it matches, the
+     * answer carries only the live fields (`controlOmitted`,
+     * `@orkestrator/protocol/multi-review-live`). An older backend ignores it
+     * (network-bytes 2001).
+     */
+    knownControlFingerprint: checked,
+  }),
   result: GetMultiReviewWorkflowResultSchema,
   critical: [],
 });

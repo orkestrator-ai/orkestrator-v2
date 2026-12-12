@@ -133,7 +133,11 @@ export type NativeAgentSuborkTranscript =
 
 // --- Build pipelines and Multi Review: `build-pipelines.ts`, `multi-reviews.ts` ---
 
-export type { BuildPipelineListRow, ConditionalBuildPipeline } from "./build-pipelines";
+export type {
+  BuildPipelineListRow,
+  BuildPipelineLiveAnswer,
+  ConditionalBuildPipeline,
+} from "./build-pipelines";
 
 // --- Prompt Queues ---
 
@@ -1175,6 +1179,7 @@ export {
   getBuildPipelineSessionProjection,
   getBuildPipelineConditional,
   getBuildPipelineControl,
+  getBuildPipelineLive,
   listBuildPipelines,
   listBuildPipelinesConditional,
   deleteBuildPipeline,

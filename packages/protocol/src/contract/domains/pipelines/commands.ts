@@ -397,6 +397,14 @@ export const getBuildPipelineCommand = defineCommand({
      * ignores it and returns the whole record.
      */
     knownDetailFingerprint: checked,
+    /**
+     * The control fingerprint the caller holds (`""` for none), sent with
+     * `knownDetailFingerprint` and without `knownSessions`. When it and the
+     * detail fingerprint still match, the answer carries only the live fields
+     * (`controlOmitted`, `@orkestrator/protocol/build-pipeline-live`). An older
+     * backend ignores it (network-bytes 2001).
+     */
+    knownControlFingerprint: checked,
   }),
   result: GetBuildPipelineResultSchema,
   critical: [],

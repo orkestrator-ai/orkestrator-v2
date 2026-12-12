@@ -84,6 +84,11 @@ export const MultiReviewWorkflowRecordSchema = openRecord({
    * Absent on whole records.
    */
   detailOmitted: Schema.optional(Schema.Literal(true)),
+  /**
+   * The record's control fingerprint, on a `get_multi_review_workflow` answer
+   * that named `knownControlFingerprint` (network-bytes 2001).
+   */
+  controlFingerprint: Schema.optional(Schema.String),
 });
 export type MultiReviewWorkflowRecord = Mutable<typeof MultiReviewWorkflowRecordSchema.Type>;
 
@@ -91,6 +96,24 @@ export type MultiReviewWorkflowRecord = Mutable<typeof MultiReviewWorkflowRecord
 export const GetMultiReviewWorkflowResultSchema = Schema.Union([
   Schema.Null,
   UnchangedRevisionSchema,
+  // The caller holds the record at `controlFingerprint`: only its live fields
+  // moved (network-bytes 2001).
+  Schema.Struct({
+    unchanged: Schema.Literal(false),
+    controlOmitted: Schema.Literal(true),
+    revision: Schema.Number,
+    live: Schema.Struct({
+      fields: Schema.Record(Schema.String, Schema.Unknown),
+      reviewers: mutableArray(
+        Schema.Tuple([Schema.String, Schema.Record(Schema.String, Schema.Unknown)]),
+      ),
+      objects: Schema.Record(
+        Schema.String,
+        Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)),
+      ),
+    }),
+    controlFingerprint: Schema.String,
+  }),
   MultiReviewWorkflowRecordSchema,
 ]);
 

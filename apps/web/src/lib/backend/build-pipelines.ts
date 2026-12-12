@@ -26,6 +26,7 @@ import type {
   StartBuildPipelineInput,
 } from "@orkestrator/protocol/build-pipeline";
 import type { NativeAgentSessionProjection } from "@orkestrator/protocol/native-agent";
+import type { BuildPipelineLive } from "@orkestrator/protocol/build-pipeline-live";
 import type { Environment, PersistedBuildPipeline } from "@/types";
 import type { KanbanTask } from "./kanban";
 import type { ListRevisionKnowledge } from "./projects-environments";
@@ -81,9 +82,30 @@ export type ConditionalBuildPipeline<T> =
       detailFingerprint?: string;
       /** The record was sent without its detail: the caller holds it (`detailFingerprint`). */
       detailOmitted?: true;
+      /** The record's control fingerprint, when the read named one (`knownControlFingerprint`). */
+      controlFingerprint?: string;
     }
   | PersistedBuildPipeline<T>
   | null;
+
+/**
+ * `getBuildPipelineLive`'s answer when the caller's control fingerprint still
+ * matches: only the live fields, to lay over the record it holds
+ * (`@orkestrator/protocol/build-pipeline-live`, network-bytes 2001).
+ */
+export interface BuildPipelineLiveAnswer {
+  unchanged: false;
+  controlOmitted: true;
+  revision: number;
+  live: BuildPipelineLive;
+  controlFingerprint: string;
+  detailFingerprint?: string;
+  messagePatches: [];
+}
+
+export function isBuildPipelineLiveAnswer(value: unknown): value is BuildPipelineLiveAnswer {
+  return isRecord(value) && value.controlOmitted === true;
+}
 
 /**
  * This file's commands on `client`'s node (plan item 3002). `createWorkflowsApi`
@@ -406,6 +428,50 @@ export function createBuildPipelinesApi(client: BackendClient) {
     return response as unknown as PersistedBuildPipeline<T>;
   }
 
+  /**
+   * `getBuildPipelineControl` naming the control fingerprint the caller holds
+   * as well (`""` for none). While both fingerprints match, a current backend
+   * answers only the live fields (`BuildPipelineLiveAnswer`); an older one
+   * ignores the argument (network-bytes 2001).
+   */
+  async function getBuildPipelineLive<T = unknown>(
+    pipelineId: string,
+    knownRevision: number | undefined,
+    knownDetailFingerprint: string,
+    knownControlFingerprint: string,
+  ): Promise<ConditionalBuildPipeline<T> | BuildPipelineLiveAnswer> {
+    const response: unknown = await domain().get_build_pipeline({
+      pipelineId,
+      ...(knownRevision === undefined ? {} : { knownRevision }),
+      knownDetailFingerprint,
+      knownControlFingerprint,
+    });
+    if (isBuildPipelineLiveAnswer(response)) {
+      if (
+        response.unchanged !== false ||
+        !Number.isSafeInteger(response.revision) ||
+        typeof response.controlFingerprint !== "string" ||
+        !isRecord(response.live) ||
+        !isRecord(response.live.fields) ||
+        !Array.isArray(response.live.sessions)
+      ) {
+        throw new Error("Invalid get_build_pipeline response");
+      }
+      return response;
+    }
+    const answer = conditionalResponse<T>(response);
+    if (
+      answer &&
+      "unchanged" in answer &&
+      answer.unchanged === false &&
+      answer.controlFingerprint !== undefined &&
+      (typeof answer.controlFingerprint !== "string" || answer.controlFingerprint === "")
+    ) {
+      throw new Error("Invalid get_build_pipeline response");
+    }
+    return answer;
+  }
+
   async function listBuildPipelines<T = unknown>(
     projectId: string,
   ): Promise<Array<PersistedBuildPipeline<T>>> {
@@ -551,6 +617,7 @@ export function createBuildPipelinesApi(client: BackendClient) {
     getBuildPipelineSessionProjection,
     getBuildPipelineConditional,
     getBuildPipelineControl,
+    getBuildPipelineLive,
     listBuildPipelines,
     listBuildPipelinesConditional,
     deleteBuildPipeline,
@@ -594,6 +661,7 @@ export const {
   getBuildPipelineSessionProjection,
   getBuildPipelineConditional,
   getBuildPipelineControl,
+  getBuildPipelineLive,
   listBuildPipelines,
   listBuildPipelinesConditional,
   deleteBuildPipeline,

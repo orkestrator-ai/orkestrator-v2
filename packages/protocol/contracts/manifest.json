@@ -7968,8 +7968,8 @@
       "access": "workspace",
       "read": false,
       "critical": ["expectedRevision"],
-      "argsDigest": "sha256:efe098b4830a6fac973e4a45cf3b5e209f15464d8338973a27dfeca36a95a8e2",
-      "resultDigest": "sha256:96555bf1050f3bcf5addf8bbcd39f8956db86a7f1f2df5af304878d36aa45d8f"
+      "argsDigest": "sha256:52622cb91dea45acd9d7584d01730c169a1ff22f9e8c70564bf426c89a29663e",
+      "resultDigest": "sha256:726900abffddd00ce8bc5607d66229d9cda31271e19af558a761c9983bcdb295"
     },
     "save_coordinator_pane_layout": {
       "domain": "config",

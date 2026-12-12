@@ -85,7 +85,7 @@ The gateway already records per-command request and response bytes in `/__orkest
 
 | ID | Ticket | Status | Depends on | Findings | Size | Batch |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1001 | [Composer: stop uploading image previews with every draft save](1001-draft-saves-without-image-previews.md) | not-started | — | T-1 | S | small client and package fixes |
+| 1001 | [Composer: stop uploading image previews with every draft save](1001-draft-saves-without-image-previews.md) | done | — | T-1 | S | small client and package fixes |
 | 1002 | [Federation: node summary reads omit settled opening prompts](1002-node-summary-rows-without-opening-prompts.md) | not-started | — | F-2 (opening prompts) | S | small backend fixes |
 | 1003 | [Release: leave source maps and type declarations out of the desktop package](1003-desktop-package-without-maps-and-declarations.md) | not-started | — | R-1 | S | small client and package fixes |
 | 1004 | [Static files: compress TrueType fonts](1004-compress-ttf-static-files.md) | not-started | — | A-5 | S | small client and package fixes |

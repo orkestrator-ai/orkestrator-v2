@@ -199,7 +199,7 @@ export function registerPromptCommands(
   register(
     saveComposeDraftCommand,
     async (
-      { draftKey, ownerType, ownerId, value, expectedRevision },
+      { draftKey, ownerType, ownerId, value, expectedRevision, answer },
       { storage, webAnnotations },
     ) => {
       // A legacy browser note that already lives in a web annotation thread is
@@ -214,9 +214,14 @@ export function registerPromptCommands(
         mapped?.value ?? value,
         expectedRevision === undefined ? undefined : asNumber(expectedRevision, "expectedRevision"),
       );
+      // The caller just sent the value; echoing it would download every
+      // draft save again (network-bytes 1001).
+      const answered: Omit<typeof saved, "value"> & { value?: unknown } =
+        answer === "revision" ? { ...saved } : saved;
+      if (answer === "revision") delete answered.value;
       return mapped && mapped.references.length > 0
-        ? { ...saved, webAnnotationMigration: { references: mapped.references } }
-        : saved;
+        ? { ...answered, webAnnotationMigration: { references: mapped.references } }
+        : answered;
     },
   );
   register(deleteComposeDraftCommand, ({ draftKey, expectedRevision }, { storage }) =>

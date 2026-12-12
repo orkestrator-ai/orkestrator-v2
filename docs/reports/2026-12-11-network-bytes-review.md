@@ -122,6 +122,8 @@ them.
 
 ### T-1 A pasted image's preview is uploaded and echoed on every draft save
 
+**Status, 2026-12-12:** done in [1001](../../plans/network-bytes/1001-draft-saves-without-image-previews.md). Draft saves leave inline previews out and the save answers without the value.
+
 **[checked]** Size: estimate.
 
 - A pasted image is written to the environment once, then attached with

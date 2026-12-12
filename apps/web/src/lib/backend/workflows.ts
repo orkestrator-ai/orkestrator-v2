@@ -30,6 +30,7 @@ import type {
   PersistedWorkflowRecord,
   PersistedNativeAgentSession,
   PersistedComposeDraft,
+  SavedComposeDraft,
   PersistedFileDraft,
   PersistedPromptQueue,
 } from "@/types";
@@ -904,14 +905,18 @@ export function createWorkflowsApi(client: BackendClient) {
     ownerId: string,
     value: T,
     expectedRevision?: number,
-  ): Promise<PersistedComposeDraft<T>> {
-    return asWebModel<PersistedComposeDraft<T>>(
+  ): Promise<SavedComposeDraft> {
+    return asWebModel<SavedComposeDraft>(
       native().save_compose_draft({
         draftKey,
         ownerType,
         ownerId,
         value,
         ...(expectedRevision === undefined ? {} : { expectedRevision }),
+        // Revision and time only: nothing reads the echoed value, and it is
+        // the whole draft (network-bytes 1001). An older backend ignores this
+        // and answers the whole record, which is still a valid answer.
+        answer: "revision",
       }),
     );
   }

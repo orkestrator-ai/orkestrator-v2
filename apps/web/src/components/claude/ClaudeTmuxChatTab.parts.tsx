@@ -6,6 +6,7 @@ import {
   ArrowUp,
   Check,
   ChevronDown,
+  FileText,
   History,
   Plus,
   Sparkles,
@@ -1249,11 +1250,17 @@ export function TmuxComposeBar({
               key={attachment.id}
               className="relative group flex items-center gap-1.5 px-2 py-1 rounded bg-muted/50 border border-border text-xs"
             >
-              <img
-                src={attachment.previewUrl}
-                alt={attachment.name}
-                className="w-6 h-6 object-cover rounded"
-              />
+              {/* A restored draft's preview is rebuilt from its file; until
+                  then, or when the file has gone, the row shows the name. */}
+              {attachment.previewUrl ? (
+                <img
+                  src={attachment.previewUrl}
+                  alt={attachment.name}
+                  className="w-6 h-6 object-cover rounded"
+                />
+              ) : (
+                <FileText className="w-4 h-4 text-muted-foreground" />
+              )}
               <span className="max-w-[120px] truncate">{attachment.name}</span>
               <button
                 type="button"

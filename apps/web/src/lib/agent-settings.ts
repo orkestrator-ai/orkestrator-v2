@@ -27,6 +27,8 @@ import {
   type ActionDefaultKey,
   type ResolvedActionDefault,
 } from "@orkestrator/protocol/action-defaults";
+import type { AgentReasoningOption } from "@orkestrator/protocol/native-agent";
+import { effortLabel, type AgentModelOption } from "./agent-launch";
 import type { AppConfig, Environment } from "@/types";
 
 /** Which tier an inherited value actually came from, for the "Inherit (…)" label. */
@@ -158,4 +160,96 @@ export function withPlatformField<K extends keyof AgentPlatformSettings>(
   if (Object.keys(block).length === 0) delete platforms[platform];
   else platforms[platform] = block;
   return { ...tier, platforms };
+}
+
+/** Apply a model pick from either Settings pane. Merely loading a stale
+ * catalogue must never clear the user's saved choice. */
+export function withPlatformModel(
+  tier: AgentSettingsTier | undefined,
+  platform: AgentPlatform,
+  modelId: string,
+  models: readonly AgentModelOption[],
+): AgentSettingsTier {
+  const model = models.find((entry) => entry.id === modelId || entry.resolvedModel === modelId);
+  let next = withPlatformField(tier, platform, "model", modelId);
+  if (model?.supportsSpeed !== true) {
+    next = withPlatformField(next, platform, "fastMode", undefined);
+  }
+  // Persistent changes how long Codex works. Don't carry it to a different
+  // model that doesn't advertise it as a supported effort.
+  const previous = tier?.platforms?.[platform];
+  if (
+    platform === "codex" &&
+    previous?.reasoningEffort === "persistent" &&
+    previous.model !== modelId &&
+    model &&
+    !model.reasoningEfforts.includes("persistent")
+  ) {
+    next = withPlatformField(next, platform, "reasoningEffort", undefined);
+  }
+  return next;
+}
+
+/**
+ * The reasoning levels a Settings picker offers for one model.
+ *
+ * When the saved model is listed in the catalogue (`modelListed`), only the
+ * levels it advertises are selectable: the launch resolver drops any other
+ * saved level for that model, so offering it would show a choice no launch
+ * applies. A saved level the model no longer advertises is reported as
+ * `unavailableEffort` instead and stays in storage (nothing here writes), so a
+ * refresh that restores support selects it again. Without a listed model there
+ * is nothing to judge against, so the saved level stays selectable as before.
+ */
+export function settingsReasoningChoices({
+  efforts,
+  modelListed,
+  saved,
+  inheritId,
+  inheritLabel,
+}: {
+  /** The levels the model the picker describes advertises. */
+  efforts: readonly string[];
+  /** Whether the model a launch would use is a row in the catalogue. */
+  modelListed: boolean;
+  saved: string | undefined;
+  /** The option id that means "no stored level" in the calling picker. */
+  inheritId: string;
+  inheritLabel: string;
+}): {
+  options: AgentReasoningOption[];
+  selectedLabel: string | undefined;
+  unavailableEffort: string | undefined;
+} {
+  const missing = saved !== undefined && saved !== "" && !efforts.includes(saved);
+  const unavailableEffort = missing && modelListed ? saved : undefined;
+  const ids = missing && !modelListed ? [...efforts, saved] : efforts;
+  const options =
+    ids.length === 0
+      ? []
+      : [
+          { id: inheritId, label: inheritLabel },
+          ...ids.map((effort) => ({ id: effort, label: effortLabel(effort) })),
+        ];
+  const selectedId = saved ?? inheritId;
+  const selectedLabel = unavailableEffort
+    ? `${effortLabel(unavailableEffort)} (not offered)`
+    : options.find((option) => option.id === selectedId)?.label;
+  return { options, selectedLabel, unavailableEffort };
+}
+
+/**
+ * The reasoning level an action or reviewer override keeps when its model
+ * changes. It follows a switch only within one platform, to a catalogued model
+ * that advertises it; a different provider, an uncatalogued model or one that
+ * does not advertise the level clears it, as the launch resolver would.
+ */
+export function reasoningEffortAfterModelSwitch(
+  previous: { platform?: AgentPlatform; reasoningEffort?: string } | undefined,
+  nextPlatform: AgentPlatform,
+  nextModel: Pick<AgentModelOption, "reasoningEfforts"> | undefined,
+): string | undefined {
+  const effort = previous?.reasoningEffort;
+  if (!effort || previous?.platform !== nextPlatform || !nextModel) return undefined;
+  return nextModel.reasoningEfforts.includes(effort) ? effort : undefined;
 }

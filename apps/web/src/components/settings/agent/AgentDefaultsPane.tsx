@@ -28,14 +28,20 @@ import { AgentModelPicker } from "@/components/chat/AgentModelPicker";
 import { AgentPlatformIcon } from "@/components/icons/AgentIcons";
 import { useAgentModelFavorites } from "@/hooks/useAgentModelFavorites";
 import {
-  effortLabel,
   modelSupportsSpeed,
   modelsForAgent,
   platformOwnsSpeed,
   toPickerModel,
   type AgentModelCatalog,
 } from "@/lib/agent-launch";
-import { TIER_LABELS, withPlatformField, type AgentSettingsTierName } from "@/lib/agent-settings";
+import {
+  TIER_LABELS,
+  reasoningEffortAfterModelSwitch,
+  settingsReasoningChoices,
+  withPlatformField,
+  withPlatformModel,
+  type AgentSettingsTierName,
+} from "@/lib/agent-settings";
 import { cn } from "@/lib/utils";
 import {
   ACTION_DEFAULT_KEYS,
@@ -59,6 +65,7 @@ import {
 import type { AgentModel, AgentReasoningOption } from "@orkestrator/protocol/native-agent";
 import { isPipelineQualifiedAgent } from "@orkestrator/protocol/build-pipeline";
 import { defaultBuildPipelineAgent } from "@orkestrator/protocol/build-pipeline-defaults";
+import { UnavailableReasoningNote } from "./UnavailableReasoningNote";
 import { INHERIT } from "./InheritedValue";
 import { SETTINGS_CARD_CLASS, SettingsSectionHeader } from "../SettingsPageLayout";
 
@@ -189,16 +196,20 @@ export function AgentDefaultsPane({
     [catalog, enabledPlatforms],
   );
 
-  const reasoningOptions = useMemo<AgentReasoningOption[]>(() => {
-    const efforts = reasoningModel?.reasoningEfforts ?? [];
-    const current = storedForAgent?.reasoningEffort;
-    const ids = current && !efforts.includes(current) ? [...efforts, current] : efforts;
-    if (ids.length === 0) return [];
-    return [
-      { id: INHERIT, label: canInherit ? "Inherit" : "Provider default" },
-      ...ids.map((effort) => ({ id: effort, label: effortLabel(effort) })),
-    ];
-  }, [reasoningModel, storedForAgent?.reasoningEffort, canInherit]);
+  // Only levels the model advertises are selectable; a saved level it no
+  // longer lists stays saved and is reported below the picker instead.
+  const reasoning = useMemo(
+    () =>
+      settingsReasoningChoices({
+        efforts: reasoningModel?.reasoningEfforts ?? [],
+        modelListed: Boolean(effectiveModel && reasoningModel),
+        saved: storedForAgent?.reasoningEffort,
+        inheritId: INHERIT,
+        inheritLabel: canInherit ? "Inherit" : "Provider default",
+      }),
+    [reasoningModel, effectiveModel, storedForAgent?.reasoningEffort, canInherit],
+  );
+  const reasoningOptions: AgentReasoningOption[] = reasoning.options;
 
   // The environment pane never drives a pipeline. Elsewhere, a platform that
   // cannot run pipeline steps still starts new environments, but the Build
@@ -213,16 +224,8 @@ export function AgentDefaultsPane({
   const selectedSupportsSpeed = reasoningModel?.supportsSpeed === true;
   const inheritedSpeed = resolveAgentPlatformSettings(parentTiers, effectiveAgent).fastMode;
 
-  const setModel = (platform: AgentPlatform, modelId: string): AgentSettingsTier => {
-    let next = withPlatformField(tier, platform, "model", modelId);
-    const nextModel = modelsForAgent(catalog, platform).find(
-      (model) => model.id === modelId || model.resolvedModel === modelId,
-    );
-    if (nextModel?.supportsSpeed !== true) {
-      next = withPlatformField(next, platform, "fastMode", undefined);
-    }
-    return next;
-  };
+  const setModel = (platform: AgentPlatform, modelId: string) =>
+    withPlatformModel(tier, platform, modelId, modelsForAgent(catalog, platform));
 
   const actionDefaults: ActionDefaults = tier?.actionDefaults ?? {};
   const inheritedActions: ActionDefaults = resolveActionDefaults(parentTiers);
@@ -339,11 +342,7 @@ export function AgentDefaultsPane({
             }
             reasoningOptions={reasoningOptions}
             selectedReasoningId={storedForAgent?.reasoningEffort ?? INHERIT}
-            selectedReasoningLabel={
-              reasoningOptions.find(
-                (option) => option.id === (storedForAgent?.reasoningEffort ?? INHERIT),
-              )?.label
-            }
+            selectedReasoningLabel={reasoning.selectedLabel}
             onReasoningChange={(nextId) =>
               onChange(
                 withPlatformField(
@@ -385,6 +384,10 @@ export function AgentDefaultsPane({
             Start an environment to load available models.
           </p>
         )}
+        <UnavailableReasoningNote
+          effort={reasoning.unavailableEffort}
+          modelName={reasoningModel?.name}
+        />
       </div>
 
       <div className="space-y-3">
@@ -427,23 +430,17 @@ export function AgentDefaultsPane({
                 ? actionModels.find((model) => model.id === entry.model)
                 : undefined;
             const actionModelMissing = Boolean(platform && entry?.model && !actionSelected);
-            // A stored level the catalog no longer lists stays selectable, so
-            // opening this pane cannot quietly rewrite a saved default.
-            const actionEfforts = actionSelected?.reasoningEfforts ?? [];
-            const actionEffortIds =
-              entry?.reasoningEffort && !actionEfforts.includes(entry.reasoningEffort)
-                ? [...actionEfforts, entry.reasoningEffort]
-                : actionEfforts;
-            const actionReasoning: AgentReasoningOption[] =
-              actionEffortIds.length === 0
-                ? []
-                : [
-                    { id: INHERIT, label: "Default" },
-                    ...actionEffortIds.map((effort) => ({
-                      id: effort,
-                      label: effortLabel(effort),
-                    })),
-                  ];
+            // Only levels the model advertises are selectable. A stored level
+            // it no longer lists stays saved (opening this pane never rewrites
+            // it) and is reported under the picker instead.
+            const actionReasoningChoices = settingsReasoningChoices({
+              efforts: actionSelected?.reasoningEfforts ?? [],
+              modelListed: actionSelected !== undefined,
+              saved: entry?.reasoningEffort,
+              inheritId: INHERIT,
+              inheritLabel: "Default",
+            });
+            const actionReasoning: AgentReasoningOption[] = actionReasoningChoices.options;
             // Fast is this action's own choice. The platform Fast default is
             // only the fallback when this row has not named one, so setting
             // PR to Fast cannot flip Consolidation (or any other row) too.
@@ -491,15 +488,27 @@ export function AgentDefaultsPane({
                 ...(fastMode !== undefined ? { fastMode } : {}),
               });
             };
-            const persistActionModel = (nextPlatform: AgentPlatform, nextModelId: string) =>
+            // A level this row chose follows a switch to another model of the
+            // same platform that advertises it, and is cleared otherwise
+            // (another provider, or a model that does not offer it).
+            const persistActionModel = (nextPlatform: AgentPlatform, nextModelId: string) => {
+              const reasoningEffort = reasoningEffortAfterModelSwitch(
+                activeEntry,
+                nextPlatform,
+                modelsForAgent(catalog, nextPlatform).find(
+                  (model) => model.id === nextModelId || model.resolvedModel === nextModelId,
+                ),
+              );
               persistAction(nextPlatform, {
                 model: nextModelId,
+                ...(reasoningEffort ? { reasoningEffort } : {}),
                 ...(modelSupportsSpeed(nextPlatform, catalog, nextModelId)
                   ? entry?.fastMode !== undefined
                     ? { fastMode: entry.fastMode }
                     : {}
                   : {}),
               });
+            };
             return (
               <div
                 key={key}
@@ -560,13 +569,7 @@ export function AgentDefaultsPane({
                   }
                   reasoningOptions={actionReasoning}
                   selectedReasoningId={entry?.reasoningEffort ?? INHERIT}
-                  selectedReasoningLabel={
-                    actionReasoning.find(
-                      (option) => option.id === (entry?.reasoningEffort ?? INHERIT),
-                    )?.label
-                  }
-                  // Provider and model move together, so the reasoning level
-                  // belongs to the model: choosing a new one resets it.
+                  selectedReasoningLabel={actionReasoningChoices.selectedLabel}
                   onReasoningChange={(nextId) =>
                     persistAction(actionPlatform, {
                       ...(entry?.model ? { model: entry.model } : {}),
@@ -600,6 +603,10 @@ export function AgentDefaultsPane({
                   // the grid is already two columns but the viewport has not
                   // reached `md` yet.
                   className="mt-auto flex-none"
+                />
+                <UnavailableReasoningNote
+                  effort={actionReasoningChoices.unavailableEffort}
+                  modelName={actionSelected?.name}
                 />
                 {actionModelMissing && (
                   <p className="text-xs text-amber-300">

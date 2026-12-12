@@ -1,10 +1,10 @@
+import { CODEX_REASONING_EFFORTS } from "@orkestrator/protocol/codex-model-catalog";
 import type { AgentModel } from "@orkestrator/protocol/native-agent";
 import type {
   AgentModelCatalogCache,
   ClaudeModelCatalogEntry,
   ClaudeModelCatalogSnapshot,
   CodexModelCatalogEntry,
-  CodexReasoningEffort,
 } from "../models.js";
 import { isNonBlankString, isOneOf, isRecord } from "./shared-core.js";
 
@@ -78,16 +78,6 @@ export function isClaudeModelCatalogSnapshot(
     (value.error == null || typeof value.error === "string")
   );
 }
-
-export const CODEX_REASONING_EFFORTS = [
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-  "ultra",
-] as const satisfies readonly CodexReasoningEffort[];
 
 export function normalizeClaudeModelCatalogEntries(value: unknown): ClaudeModelCatalogEntry[] {
   if (!Array.isArray(value)) return [];

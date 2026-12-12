@@ -4,6 +4,7 @@
  * sends typed, enveloped calls to a node with the domain while a pre-contract
  * node gets today's untyped calls.
  */
+import type { AgentModelCatalogCache } from "./schemas.js";
 import { describe, expect, it } from "bun:test";
 import * as Schema from "effect/Schema";
 import { isNodeReadCommand } from "../../../command-nodes.js";
@@ -41,7 +42,7 @@ describe("agent-servers definitions", () => {
     const names = AGENT_SERVERS_COMMANDS.map((def) => def.name);
     expect(names).toHaveLength(75);
     expect(new Set(names).size).toBe(75);
-    expect(agentServersDomain).toMatchObject({ name: "agent-servers", version: 2, min: 1 });
+    expect(agentServersDomain).toMatchObject({ name: "agent-servers", version: 3, min: 1 });
     for (const def of AGENT_SERVERS_COMMANDS) {
       expect(def.domain).toBe(agentServersDomain);
       // The seven Antigravity bridge commands arrived with version 2.
@@ -163,9 +164,9 @@ describe("agent-servers definitions", () => {
     );
   });
 
-  it("lists its client in DOMAIN_CLIENTS with adapter 2", () => {
+  it("lists its client in DOMAIN_CLIENTS with adapters 3 and 2", () => {
     expect(DOMAIN_CLIENTS).toContain(agentServersClient);
-    expect(agentServersClient.versions).toEqual([2]);
+    expect(agentServersClient.versions).toEqual([3, 2]);
   });
 });
 
@@ -210,6 +211,32 @@ describe("agent-servers client", () => {
       extra: 1,
     });
     expect(node.invoked).toEqual([]);
+    expect(node.usage).toEqual([
+      ["agent-servers", 2],
+      ["agent-servers", 2],
+    ]);
+  });
+
+  it("version 3 decodes Persistent in the cached Codex catalogue", async () => {
+    const cache: AgentModelCatalogCache = {
+      schemaVersion: 1,
+      codex: {
+        updatedAt: "2026-12-12T00:00:00Z",
+        models: [
+          {
+            id: "astra",
+            name: "Astra",
+            reasoningEfforts: ["high", "persistent"],
+            reasoningOptions: [{ effort: "persistent", label: "Persistent" }],
+            defaultReasoningEffort: "persistent",
+          },
+        ],
+      },
+    };
+    const node = fakeNode({ "agent-servers": { min: 1, max: 3 } }, () => cache);
+    const api = createDomainClient(agentServersClient, node.options).api();
+    await expect(api.get_agent_model_catalog_cache({})).resolves.toEqual(cache);
+    expect(node.sent[0]?.envelope?.version).toBe(3);
     expect(node.usage).toEqual([]);
   });
 

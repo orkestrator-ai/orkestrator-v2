@@ -8,6 +8,7 @@ import * as containerExec from "./commands/container-exec.js";
 import * as containerCredentials from "./containers/bridge-credential.js";
 import type { CodexModelCatalogEntry, Environment } from "./models.js";
 import { fetchCodexBridgeModels, fetchCodexBridgeModelsAt } from "./codex-live-model-catalog.js";
+import { normalizedCodexModels } from "./commands/registry-projects.js";
 
 const TOKEN = "test-bridge-token";
 const liveModel: CodexModelCatalogEntry = {
@@ -52,6 +53,33 @@ describe("fetchCodexBridgeModelsAt", () => {
     expect(result.status).toBe("ok");
     expect(result.models.map((model) => model.id)).toEqual(["gpt-6.2-sol"]);
     expect(result.models[0]?.reasoningEfforts).toContain("ultra");
+  });
+
+  test("keeps Persistent only where advertised and still filters unknown efforts", async () => {
+    const astra: CodexModelCatalogEntry = {
+      id: "astra",
+      name: "Astra",
+      reasoningEfforts: ["high", "persistent"],
+      reasoningOptions: [
+        { effort: "persistent", label: "Persistent", description: "Keep working" },
+      ],
+      defaultReasoningEffort: "high",
+    };
+    const port = serveModels({
+      models: [{ ...astra, reasoningEfforts: ["high", "persistent", "future"] }, liveModel],
+      source: "app-server",
+    });
+    const result = await fetchCodexBridgeModelsAt(port, TOKEN);
+    expect(result.models).toEqual([astra, liveModel]);
+
+    // The native menu offers every advertised effort, not just the labelled
+    // one, and keeps the advertised default.
+    const [native] = normalizedCodexModels(result.models);
+    expect(native?.reasoning).toEqual([
+      { id: "high", label: "High" },
+      { id: "persistent", label: "Persistent" },
+    ]);
+    expect(native?.defaultReasoningId).toBe("high");
   });
 
   test("never treats the bridge's own cached or bundled list as live", async () => {

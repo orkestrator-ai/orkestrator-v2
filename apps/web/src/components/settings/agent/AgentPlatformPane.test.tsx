@@ -387,3 +387,125 @@ describe("AgentPlatformPane Cursor speed", () => {
     expect(screen.queryByRole("group", { name: "Speed mode" }) === null).toBe(true);
   });
 });
+
+function setNarrowViewport(): void {
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    value: (query: string) => ({
+      matches: query === "(max-width: 767px)",
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => true,
+    }),
+  });
+}
+
+function codexCatalog(astraEfforts: string[]): AgentModelCatalog {
+  return {
+    claude: [],
+    opencode: [],
+    codex: [
+      { id: "astra", name: "Astra", reasoningEfforts: astraEfforts, supportsSpeed: true },
+      { id: "nova", name: "Nova", reasoningEfforts: ["high", "persistent"], supportsSpeed: true },
+      { id: "sol", name: "Sol", reasoningEfforts: ["high"], supportsSpeed: true },
+    ],
+  };
+}
+
+const savedPersistent: AgentSettingsTier = {
+  platforms: { codex: { model: "astra", reasoningEffort: "persistent" } },
+};
+
+function reasoningLabels(): (string | undefined)[] {
+  return Array.from(
+    screen.getByRole("group", { name: "Reasoning" }).querySelectorAll('[role="menuitemradio"]'),
+  ).map((item) => item.textContent?.trim());
+}
+
+describe("AgentPlatformPane Codex Persistent", () => {
+  test("a refresh that drops Persistent stops offering it without rewriting the saved choice", () => {
+    const onChange = mock((_tier: AgentSettingsTier) => undefined);
+    const pane = (catalog: AgentModelCatalog) => (
+      <AgentPlatformPane
+        platform="codex"
+        tier={savedPersistent}
+        onChange={onChange}
+        tiers={{ global: savedPersistent }}
+        canInherit={false}
+        catalog={catalog}
+      />
+    );
+    const view = renderInAppCommandScope(pane(codexCatalog(["high"])));
+    const trigger = screen.getByRole("combobox", { name: "Codex default model" });
+    expect(trigger.textContent).toContain("Persistent (not offered)");
+    expect(document.querySelector('[data-reasoning-unavailable="persistent"]')).toBeTruthy();
+    fireEvent.pointerDown(trigger);
+    expect(reasoningLabels()).toEqual(["Provider default", "High"]);
+    expect(onChange).not.toHaveBeenCalled();
+    cleanup();
+
+    // Support restored by a later refresh: the saved level is selected again.
+    view.unmount();
+    renderInAppCommandScope(pane(codexCatalog(["high", "persistent"])));
+    expect(document.querySelector("[data-reasoning-unavailable]") === null).toBe(true);
+    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Codex default model" }));
+    expect(reasoningLabels()).toEqual(["Provider default", "High", "Persistent"]);
+    expect(
+      screen.getByRole("menuitemradio", { name: "Persistent" }).getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  test("the narrow drill-in does not list a Persistent the model stopped advertising", async () => {
+    setNarrowViewport();
+    renderInAppCommandScope(
+      <AgentPlatformPane
+        platform="codex"
+        tier={savedPersistent}
+        onChange={() => undefined}
+        tiers={{ global: savedPersistent }}
+        canInherit={false}
+        catalog={codexCatalog(["high"])}
+      />,
+    );
+    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Codex default model" }));
+    fireEvent.click(document.querySelector<HTMLElement>("[data-native-mobile-reasoning-trigger]")!);
+    const choices = await screen.findByRole("group", { name: "Reasoning choices" });
+    expect(
+      Array.from(choices.querySelectorAll('[role="menuitemradio"]')).map((item) =>
+        item.textContent?.trim(),
+      ),
+    ).toEqual(["Provider default", "High"]);
+  });
+
+  test("a model pick goes through withPlatformModel: kept on Nova, cleared on Sol", () => {
+    const onChange = mock((_tier: AgentSettingsTier) => undefined);
+    renderInAppCommandScope(
+      <AgentPlatformPane
+        platform="codex"
+        tier={savedPersistent}
+        onChange={onChange}
+        tiers={{ global: savedPersistent }}
+        canInherit={false}
+        catalog={codexCatalog(["high", "persistent"])}
+      />,
+    );
+    fireEvent.pointerDown(screen.getByRole("combobox", { name: "Codex default model" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /^Nova/ }));
+    expect(onChange.mock.calls.at(-1)?.[0].platforms?.codex).toEqual({
+      model: "nova",
+      reasoningEffort: "persistent",
+    });
+
+    // Picking a model may leave the menu open; reopen it only if it closed.
+    if (!screen.queryByRole("menuitemradio", { name: /^Sol/ })) {
+      fireEvent.pointerDown(screen.getByRole("combobox", { name: "Codex default model" }));
+    }
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /^Sol/ }));
+    expect(onChange.mock.calls.at(-1)?.[0].platforms?.codex).toEqual({ model: "sol" });
+  });
+});

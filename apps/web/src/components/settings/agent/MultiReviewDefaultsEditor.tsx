@@ -6,14 +6,17 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { useAgentModelFavorites } from "@/hooks/useAgentModelFavorites";
 import {
-  effortLabel,
   modelSupportsSpeed,
   modelsForAgent,
   platformOwnsSpeed,
   toPickerModel,
   type AgentModelCatalog,
 } from "@/lib/agent-launch";
-import { resolvedActionDefault } from "@/lib/agent-settings";
+import {
+  reasoningEffortAfterModelSwitch,
+  resolvedActionDefault,
+  settingsReasoningChoices,
+} from "@/lib/agent-settings";
 import {
   AGENT_PLATFORM_LABELS,
   firstEnabledAgentPlatform,
@@ -33,6 +36,7 @@ import {
 } from "@orkestrator/protocol/multi-review";
 import type { AgentModel, AgentReasoningOption } from "@orkestrator/protocol/native-agent";
 import { INHERIT } from "./InheritedValue";
+import { UnavailableReasoningNote } from "./UnavailableReasoningNote";
 import type { ReviewLens, ReviewLensPreset } from "@orkestrator/protocol/review-lens";
 import { ReviewLensField, useReviewLensPresets } from "@/components/review/ReviewLensField";
 import { SettingsSectionHeader } from "../SettingsPageLayout";
@@ -189,20 +193,16 @@ function ReviewerDefaultPicker({
     entry?.reasoningEffort ??
     (inheritsFallbackFields ? fallbackEntry.reasoningEffort : undefined) ??
     platformDefault.reasoningEffort;
-  const effortIds =
-    effectiveReasoningEffort && !efforts.includes(effectiveReasoningEffort)
-      ? [...efforts, effectiveReasoningEffort]
-      : efforts;
-  const reasoningOptions: AgentReasoningOption[] =
-    effortIds.length === 0
-      ? []
-      : [
-          { id: INHERIT, label: "Model default" },
-          ...effortIds.map((effort) => ({
-            id: effort,
-            label: effortLabel(effort),
-          })),
-        ];
+  // Only levels the model advertises are selectable. A saved level it no
+  // longer lists stays saved and is reported under the picker instead.
+  const reasoning = settingsReasoningChoices({
+    efforts,
+    modelListed: selectedModel !== undefined,
+    saved: effectiveReasoningEffort,
+    inheritId: INHERIT,
+    inheritLabel: "Model default",
+  });
+  const reasoningOptions: AgentReasoningOption[] = reasoning.options;
   const modelLabel = selectedModel?.name ?? effectiveModelId ?? "Provider default";
   const label = `Reviewer ${index + 1}`;
   const speedCapable = platformOwnsSpeed(platform);
@@ -225,6 +225,24 @@ function ReviewerDefaultPicker({
         ...(model ? { model } : {}),
         ...(reasoningEffort ? { reasoningEffort } : {}),
         ...(fastMode !== undefined ? { fastMode } : {}),
+      }),
+    );
+  };
+
+  // A level this reviewer chose follows a switch to another model of the same
+  // platform that advertises it, and is cleared otherwise.
+  const persistModel = (nextPlatform: AgentPlatform, nextModelId: string) => {
+    const reasoningEffort = reasoningEffortAfterModelSwitch(
+      entry,
+      nextPlatform,
+      modelsForAgent(catalog, nextPlatform).find(
+        (model) => model.id === nextModelId || model.resolvedModel === nextModelId,
+      ),
+    );
+    onChange(
+      actionDefaultEntry(nextPlatform, {
+        model: nextModelId,
+        ...(reasoningEffort ? { reasoningEffort } : {}),
       }),
     );
   };
@@ -266,14 +284,11 @@ function ReviewerDefaultPicker({
         onPlatformChange={(next) => onChange({ platform: next })}
         selectedModelId={selectedModel?.id}
         selectedModelLabel={`${entry?.platform ? "" : `${fallbackLabel} — `}${AGENT_PLATFORM_LABELS[platform]} · ${modelLabel}`}
-        onModelChange={(model) => onChange({ platform, model })}
-        onModelSelect={(model) => onChange({ platform: model.platform, model: model.id })}
+        onModelChange={(model) => persistModel(platform, model)}
+        onModelSelect={(model) => persistModel(model.platform, model.id)}
         reasoningOptions={reasoningOptions}
         selectedReasoningId={effectiveReasoningEffort ?? INHERIT}
-        selectedReasoningLabel={
-          reasoningOptions.find((option) => option.id === (effectiveReasoningEffort ?? INHERIT))
-            ?.label
-        }
+        selectedReasoningLabel={reasoning.selectedLabel}
         onReasoningChange={(reasoningEffort) =>
           onChange(
             actionDefaultEntry(platform, {
@@ -297,6 +312,11 @@ function ReviewerDefaultPicker({
         onFastModeChange={speedCapable ? persistSpeed : undefined}
         onFastModeInherit={speedCapable ? () => persistSpeed(undefined) : undefined}
         className="min-h-11 w-full max-w-none justify-start border border-zinc-700/80 bg-zinc-900 py-2.5 text-sm text-zinc-100 md:max-w-none md:flex-1"
+      />
+      <UnavailableReasoningNote
+        className="mt-2 text-xs text-amber-300"
+        effort={reasoning.unavailableEffort}
+        modelName={selectedModel?.name}
       />
       {entry?.model && !selectedModel && (
         <p className="mt-2 text-xs text-amber-300">

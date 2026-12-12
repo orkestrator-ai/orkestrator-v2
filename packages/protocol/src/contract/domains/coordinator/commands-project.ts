@@ -252,6 +252,25 @@ export const selectCoordinatorConversationCommand = defineCommand({
   critical: [],
 });
 
+/**
+ * Keeps the current main as a side agent and opens a fresh main. `closeUnused`
+ * is read leniently, as for `create_coordinator_conversation`.
+ */
+export const convertCoordinatorToSideAgentCommand = defineCommand({
+  domain: coordinatorDomain,
+  name: "convert_coordinator_to_side_agent",
+  since: 1,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    projectId: Schema.String,
+    conversationId: Schema.String,
+    closeUnused: optionalUnknown,
+  }),
+  result: CoordinatorSnapshotSchema,
+  critical: [],
+});
+
 /** Closes a conversation: stops its session, revokes its credentials. */
 export const closeCoordinatorConversationCommand = defineCommand({
   domain: coordinatorDomain,
@@ -1167,6 +1186,7 @@ export const COORDINATOR_PROJECT_COMMANDS = [
   assignCoordinatorConversationAgentCommand,
   selectCoordinatorConversationCommand,
   closeCoordinatorConversationCommand,
+  convertCoordinatorToSideAgentCommand,
   pauseProjectCoordinatorCommand,
   resumeProjectCoordinatorCommand,
   getProjectGitStatusCommand,

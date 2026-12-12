@@ -112,8 +112,10 @@ export function pairMessagesInLastHour(
   now: number,
 ): number {
   // A replacement main inherits the hourly history, even though delivered
-  // messages remain in the predecessor's mailbox. Side conversations keep
-  // their own identity. This also covers repeated main replacements.
+  // messages remain in the predecessor's mailbox. That includes a main kept as
+  // a side agent (`formerMainMessageIds` marks the conversion), whose wakes
+  // while it was main still count against its successor. Side conversations
+  // otherwise keep their own identity. This also covers repeated replacements.
   const aliases = (id: string): Set<string> => {
     const mailbox = store.mailboxes[id];
     if (mailbox?.ownerKind !== "coordinator" || mailbox.coordinatorRole === "side")
@@ -123,7 +125,7 @@ export function pairMessagesInLastHour(
         .filter(
           (other) =>
             other.ownerKind === "coordinator" &&
-            other.coordinatorRole !== "side" &&
+            (other.coordinatorRole !== "side" || other.formerMainMessageIds !== undefined) &&
             other.coordinatorId === mailbox.coordinatorId,
         )
         .map((other) => other.mailboxId),
@@ -131,6 +133,9 @@ export function pairMessagesInLastHour(
   };
   const first = aliases(firstMailboxId);
   const second = aliases(secondMailboxId);
+  // A converted side agent's own pair with the main counts only its own mail.
+  if (first.size === 1) for (const id of first) if (second.size > 1) second.delete(id);
+  if (second.size === 1) for (const id of second) if (first.size > 1) first.delete(id);
   const since = now - 3_600_000;
   let count = 0;
   for (const mailboxId of new Set([...first, ...second])) {

@@ -728,8 +728,33 @@ redirected there too.
 A conversation's provider is fixed once it has a session, so changing the
 coordinator's agent means a new main conversation. **Change agent**, a button
 on the assigned main tab and an item in its tab menu, does that after a
-confirmation: it closes the main, then opens a fresh, unassigned main in the
-same tab group and tab position (`createConversation` with no main open), whose composer offers
+confirmation. By default it closes the main first. **Keep this conversation as a
+side agent** instead changes the assigned main's role and opens its replacement
+in one workspace write. The old tab stays beside it with its provider session
+and history. Its bridge retires so it reconnects with side permissions. Pending
+main mail, worker replies and open delegations follow the new main.
+
+Conversion holds the environment fence against new prompts and mail injects
+(`beginCoordinatorConversion`) from its live-work check until the old bridge
+is retired, so no turn can start on a bridge it is about to stop. It refuses
+while live work is observed or a submission is still being acknowledged.
+Retirement (credential revocation and the bridge stop) runs as soon as the
+role is written, before the snapshot reads that follow. Work that appears by
+then is never killed: the stop is skipped. A coordinator bridge records the
+role it was launched with, so a skipped or failed stop still cannot be
+reused for the side tab: the next start refuses a new turn while the old
+bridge is busy and replaces it once idle. `closeUnused` closes empty,
+unassigned side composers in the same write, as it does for a new
+conversation, so they cannot fill the conversation limit.
+
+The converted conversation keeps the mail its own session asked for: its
+side-owned self-reminders and the answers of suborks it started (before or
+after conversion) reach its own inbox. Other agent and system mail addressed
+to it goes to the current main. The wakes it admitted while it was main still
+count against the hourly wake limit of its successor's pairs, so converting
+cannot release held mail early.
+Both paths open a fresh, unassigned main in the
+same tab group and tab position, whose composer offers
 every qualified platform. If agent mail arrives before the user picks one, that
 new main is given the default agent as described below. Once side agents are
 open, the main tab shows a **Main** label, also in its accessible name.
@@ -973,10 +998,11 @@ places the user acts:
   works by touch and keyboard, with the tier's one-sentence meaning from the
   table below, the checkout path and context revision, and a link to
   **Settings → Coordinator**, where the safety level is set. In the picker,
-  each platform's rail row carries a tier-coloured marker and the tier in its
-  accessible name and tooltip, and the note for the platform in view starts
-  with the same pill followed by the qualification reason as the backend
-  wrote it. Nothing appends a second "cannot verify" sentence to the reason.
+  each platform button keeps the tier in its accessible name and tooltip,
+  and a platform with a qualification reason keeps its amber dot on the
+  icon. Only the note above the models shows a tier pill for the platform in view,
+  followed by the backend's qualification reason when available. Nothing
+  appends a second "cannot verify" sentence to the reason.
 
 ## Provider qualification
 

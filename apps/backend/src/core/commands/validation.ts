@@ -1,3 +1,4 @@
+import { isCodexReasoningEffort } from "@orkestrator/protocol/codex-model-catalog";
 import { isValidTimeZone } from "@orkestrator/protocol/schedule-time";
 import { addressFindingsRepairsPreExistingEnabled } from "@orkestrator/protocol/address-findings-pre-existing";
 import { parseNativeAgentCommandIntent } from "@orkestrator/protocol/agent-command-catalogue";
@@ -641,23 +642,13 @@ export function asNativeAgentSessionAction(value: unknown): NativeAgentSessionAc
   }
 }
 
-const CODEX_MODEL_REASONING_EFFORTS = new Set<CodexReasoningEffort>([
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-  "ultra",
-]);
-
 function supportedCodexReasoningEffort(
   value: unknown,
   name: string,
 ): CodexReasoningEffort | undefined {
-  const effort = asNonBlankString(value, name) as CodexReasoningEffort;
+  const effort = asNonBlankString(value, name);
   // Codex can advertise new effort IDs before the client contract supports them.
-  return CODEX_MODEL_REASONING_EFFORTS.has(effort) ? effort : undefined;
+  return isCodexReasoningEffort(effort) ? effort : undefined;
 }
 
 export function asCachedCodexModels(value: unknown): CodexModelCatalogEntry[] {

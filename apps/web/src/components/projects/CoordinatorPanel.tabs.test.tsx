@@ -154,6 +154,7 @@ const pause = mock(async (): Promise<CoordinatorSnapshot> => {
   throw new Error("pause failed");
 });
 const resume = mock(async (): Promise<CoordinatorSnapshot> => ensuredSnapshot);
+const convert = mock(async (): Promise<CoordinatorSnapshot> => ensuredSnapshot);
 const closeConversation = mock(async (): Promise<CoordinatorSnapshot> => ensuredSnapshot);
 const createConversation = mock(async (): Promise<CoordinatorSnapshot> => ensuredSnapshot);
 const select = mock(
@@ -222,6 +223,7 @@ mock.module("@/lib/backend", () => ({
   resumeProjectCoordinator: resume,
   selectCoordinatorConversation: select,
   closeCoordinatorConversation: closeConversation,
+  convertCoordinatorToSideAgent: convert,
   createCoordinatorConversation: createConversation,
   assignCoordinatorConversationAgent: assignAgent,
   ensureNativeAgentSession: ensureSession,
@@ -264,6 +266,7 @@ describe("CoordinatorPanel tab strip", () => {
     select.mockImplementation(async () => ensuredSnapshot);
     pause.mockClear();
     resume.mockClear();
+    convert.mockClear();
     closeConversation.mockClear();
     closeConversation.mockImplementation(async () => ensuredSnapshot);
     createConversation.mockClear();
@@ -321,6 +324,58 @@ describe("CoordinatorPanel tab strip", () => {
     expect(screen.getByRole("tablist", { name: "Coordinator conversations" })).toBeTruthy();
     // Change agent belongs to the main only.
     expect(screen.getAllByRole("button", { name: "Change agent" })).toHaveLength(1);
+  });
+
+  test("Change agent can keep the original tab beside the fresh main", async () => {
+    // An empty, unassigned side composer closes with the conversion, as it
+    // would with close-and-replace, so it cannot use up the conversation limit.
+    const unusedSide: CoordinatorConversation = {
+      ...sideConversation,
+      id: "unused-side",
+      tabId: "coordinator-unused-side",
+      logicalSessionKey: "coordinator-coordinator-1:unused-side",
+      title: "Side 2",
+      sideOrdinal: 2,
+      agent: undefined,
+    };
+    ensuredSnapshot = withWorkspace({ conversations: [mainConversation, unusedSide] });
+    convert.mockImplementation(async () => {
+      ensuredSnapshot = withWorkspace({
+        conversations: [
+          { ...mainConversation, role: "side", title: "Side 1", sideOrdinal: 1 },
+          {
+            ...mainConversation,
+            id: "fresh",
+            tabId: "fresh-tab",
+            logicalSessionKey: "fresh-key",
+            agent: undefined,
+          },
+        ],
+        selectedConversationId: "fresh",
+      });
+      return ensuredSnapshot;
+    });
+    renderInAppCommandScope(<CoordinatorPanel projectId="project-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Change agent" }));
+    const dialog = within(await screen.findByRole("alertdialog"));
+    fireEvent.click(
+      dialog.getByRole("checkbox", { name: "Keep this conversation as a side agent" }),
+    );
+    expect(dialog.getByText(/keeps its history/)).toBeTruthy();
+    fireEvent.click(dialog.getByRole("button", { name: "Change agent" }));
+    const fresh = await screen.findByRole("tab", {
+      name: "Coordinator, main, no agent chosen yet",
+    });
+    expect(convert).toHaveBeenCalledWith("project-1", "conversation-1", ["unused-side"]);
+    expect(closeConversation).not.toHaveBeenCalled();
+    expect(createConversation).not.toHaveBeenCalled();
+    expect(fresh.getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(screen.getByRole("tab", { name: "Side 1, Codex" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("native-agent").getAttribute("data-tab-id")).toBe(
+        mainConversation.tabId,
+      ),
+    );
   });
 
   test("Change agent closes the main and opens an unassigned main in its place", async () => {

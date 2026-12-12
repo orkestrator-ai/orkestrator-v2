@@ -46,6 +46,26 @@ mock.module("@/components/chat/AgentModelPicker", () => ({
       >
         Choose Codex
       </button>
+      {(["codex-nova", "codex-sol", "claude-fast"] as const).map((id) => (
+        <button
+          key={id}
+          type="button"
+          aria-label={`${props.id} pick ${id}`}
+          onClick={() =>
+            props.onModelSelect?.({
+              platform: id.startsWith("claude") ? "claude" : "codex",
+              id,
+              label: id,
+            })
+          }
+        >
+          Pick {id}
+        </button>
+      ))}
+      <span data-testid={`${props.id} reasoning-ids`}>
+        {props.reasoningOptions.map((option) => option.id).join(",")}
+      </span>
+      <span data-testid={`${props.id} reasoning-label`}>{props.selectedReasoningLabel}</span>
     </div>
   ),
 }));
@@ -358,5 +378,89 @@ describe("MultiReviewDefaultsEditor focus", () => {
       target: { value: "" },
     });
     expect(onChange.mock.calls.at(-1)?.[0].multiReview?.reviewerLenses).toBeUndefined();
+  });
+});
+
+describe("MultiReviewDefaultsEditor Codex Persistent", () => {
+  const persistentCatalog = (astraEfforts: string[]): AgentModelCatalog => ({
+    ...catalog,
+    codex: [
+      { id: "codex-astra", name: "Codex Astra", reasoningEfforts: astraEfforts },
+      { id: "codex-nova", name: "Codex Nova", reasoningEfforts: ["high", "persistent"] },
+      { id: "codex-sol", name: "Codex Sol", reasoningEfforts: ["high"] },
+    ],
+  });
+  const persistentReviewer: AgentSettingsTier = {
+    defaultAgent: "codex",
+    platforms: { codex: { reasoningEffort: "high" } },
+    actionDefaults: {
+      review: { platform: "codex", model: "codex-astra", reasoningEffort: "persistent" },
+    },
+  };
+
+  function Harness({
+    astraEfforts,
+    onChange,
+  }: {
+    astraEfforts: string[];
+    onChange: (tier: AgentSettingsTier) => void;
+  }) {
+    const [tier, setTier] = useState<AgentSettingsTier>(persistentReviewer);
+    return (
+      <MultiReviewDefaultsEditor
+        tier={tier}
+        onChange={(next) => {
+          setTier(next);
+          onChange(next);
+        }}
+        tiers={{ global: tier }}
+        canInherit={false}
+        enabledPlatforms={["claude", "codex"]}
+        catalog={persistentCatalog(astraEfforts)}
+      />
+    );
+  }
+
+  test("a reviewer keeps Persistent on a supporting switch and drops it otherwise", () => {
+    const onChange = mock((_tier: AgentSettingsTier) => undefined);
+    renderInAppCommandScope(<Harness astraEfforts={["high", "persistent"]} onChange={onChange} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "multi-review-default-0 pick codex-nova" }));
+    expect(onChange.mock.calls.at(-1)?.[0].actionDefaults?.review).toEqual({
+      platform: "codex",
+      model: "codex-nova",
+      reasoningEffort: "persistent",
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "multi-review-default-0 pick codex-sol" }));
+    expect(onChange.mock.calls.at(-1)?.[0].actionDefaults?.review).toEqual({
+      platform: "codex",
+      model: "codex-sol",
+    });
+  });
+
+  test("a reviewer drops Persistent when it moves to another provider", () => {
+    const onChange = mock((_tier: AgentSettingsTier) => undefined);
+    renderInAppCommandScope(<Harness astraEfforts={["high", "persistent"]} onChange={onChange} />);
+    fireEvent.click(
+      screen.getByRole("button", { name: "multi-review-default-0 pick claude-fast" }),
+    );
+    expect(onChange.mock.calls.at(-1)?.[0].actionDefaults?.review).toEqual({
+      platform: "claude",
+      model: "claude-fast",
+    });
+  });
+
+  test("a reviewer whose model stopped advertising Persistent reports it instead of offering it", () => {
+    const onChange = mock((_tier: AgentSettingsTier) => undefined);
+    renderInAppCommandScope(<Harness astraEfforts={["high"]} onChange={onChange} />);
+    expect(screen.getByTestId("multi-review-default-0 reasoning-ids").textContent).toBe(
+      "__inherit__,high",
+    );
+    expect(screen.getByTestId("multi-review-default-0 reasoning-label").textContent).toBe(
+      "Persistent (not offered)",
+    );
+    expect(document.querySelector('[data-reasoning-unavailable="persistent"]')).toBeTruthy();
+    expect(onChange).not.toHaveBeenCalled();
   });
 });

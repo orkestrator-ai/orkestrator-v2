@@ -362,7 +362,8 @@ describe("host agent model catalogue cache", () => {
           id: "gpt-latest",
           name: "GPT Latest",
           description: "Latest coding model",
-          reasoningEfforts: ["low", "medium", "high", "xhigh", "ultra"],
+          reasoningEfforts: ["low", "medium", "high", "xhigh", "ultra", "persistent"],
+          reasoningOptions: [{ effort: "persistent", label: "Persistent" }],
           defaultReasoningEffort: "medium",
         },
       ];

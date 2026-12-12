@@ -22,7 +22,84 @@ test("registers every agent-servers command with its definition", () => {
       defined: true,
     });
   }
-  expect(registry.helloDomains()["agent-servers"]).toEqual({ min: 1, max: 2 });
+  expect(registry.helloDomains()["agent-servers"]).toEqual({ min: 1, max: 3 });
+});
+
+test("older clients can still decode the cache without losing Persistent for current clients", async () => {
+  const high = { effort: "high", label: "High" };
+  const model = {
+    id: "astra",
+    name: "Astra",
+    reasoningEfforts: ["high", "persistent"],
+    reasoningOptions: [high, { effort: "persistent", label: "Persistent" }],
+    defaultReasoningEffort: "persistent",
+  };
+  const cache = { schemaVersion: 1, codex: { updatedAt: "now", models: [model] } };
+  const context = {
+    storage: { getAgentModelCatalogCache: async () => cache },
+  } as unknown as CommandContext;
+  const read = createCommandRegistry().get("get_agent_model_catalog_cache")!;
+  const domain = "agent-servers";
+  expect(await read({ seed: false }, context, { domain, version: 2 })).toEqual({
+    schemaVersion: 1,
+    codex: {
+      updatedAt: "now",
+      models: [
+        { id: "astra", name: "Astra", reasoningEfforts: ["high"], reasoningOptions: [high] },
+      ],
+    },
+  });
+  expect(await read({ seed: false }, context, { domain, version: 3 })).toEqual(cache);
+  expect(model.defaultReasoningEffort).toBe("persistent");
+  expect(model.reasoningEfforts).toContain("persistent");
+  expect(model.reasoningOptions).toHaveLength(2);
+});
+
+test("every read path filters Persistent below v3 and only below v3", async () => {
+  const model = () => ({
+    id: "astra",
+    name: "Astra",
+    reasoningEfforts: ["high", "persistent"],
+    reasoningOptions: [
+      { effort: "high", label: "High" },
+      { effort: "persistent", label: "Persistent" },
+    ],
+    defaultReasoningEffort: "persistent",
+  });
+  // `updatedAt` is not a timestamp, so the background refresh never runs, and
+  // Pi is not enabled, so its first-use probe is skipped too.
+  const cache = { schemaVersion: 1, codex: { updatedAt: "now", models: [model()] } };
+  const context = {
+    storage: {
+      getAgentModelCatalogCache: async () => cache,
+      loadConfig: async () => ({ global: {} }),
+    },
+  } as unknown as CommandContext;
+  const read = createCommandRegistry().get("get_agent_model_catalog_cache")!;
+  const domain = "agent-servers";
+  const filtered = {
+    schemaVersion: 1,
+    codex: {
+      updatedAt: "now",
+      models: [
+        {
+          id: "astra",
+          name: "Astra",
+          reasoningEfforts: ["high"],
+          reasoningOptions: [{ effort: "high", label: "High" }],
+        },
+      ],
+    },
+  };
+  for (const seed of [false, undefined]) {
+    // A v1 envelope decodes the same narrower vocabulary as v2.
+    expect(await read({ seed }, context, { domain, version: 1 })).toEqual(filtered);
+    expect(await read({ seed }, context, { domain, version: 2 })).toEqual(filtered);
+    expect(await read({ seed }, context, { domain, version: 3 })).toEqual(cache);
+    // An in-process call carries no envelope and gets the stored catalogue.
+    expect(await read({ seed }, context)).toEqual(cache);
+  }
+  expect(cache.codex.models[0]).toEqual(model());
 });
 
 test("a workspace grant runs exactly the agent-servers commands defined as workspace", () => {

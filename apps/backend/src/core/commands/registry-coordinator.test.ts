@@ -10,7 +10,9 @@ import { createEnvironment, createProject, StorageService } from "../storage/ser
 import { runCommand } from "../shell.js";
 import {
   COORDINATOR_REQUEST_ID_REUSED_ERROR,
+  coordinatorMainConversation,
   coordinatorRuntimeId,
+  type CoordinatorWorkspace,
 } from "@orkestrator/protocol/coordinator";
 import { nativeAgentSessionStorageKey } from "../native-agent/service.js";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
@@ -27,6 +29,10 @@ import { BackendRuntime } from "../backend-runtime.js";
 import { seedStore } from "../storage/test-support.js";
 import { multiReviewInputWithDefaults } from "../coordinator/launch-defaults.js";
 import type { AgentModel } from "@orkestrator/protocol/native-agent";
+
+function coordinatorMainConversationOf(workspace: CoordinatorWorkspace) {
+  return coordinatorMainConversation(workspace)!;
+}
 
 describe("coordinator command registry", () => {
   let root: string;
@@ -1094,6 +1100,220 @@ describe("coordinator command registry", () => {
     });
     expect(await storage.coordinators.listOpenCoordinatorDelegations()).toHaveLength(0);
     expect(await storage.listPendingAgentMailInjects()).toHaveLength(1);
+  });
+
+  test("converting the main preserves the binding and retires only its main authority", async () => {
+    const project = await storage.addProject(createProject("remote", checkout));
+    const snapshot = await coordinator.ensure(project.id);
+    const conversation = snapshot.workspace.conversations[0]!;
+    await coordinator.assignConversationAgent(project.id, conversation.id, "codex");
+    const runtimeId = coordinatorRuntimeId(snapshot.workspace.id, conversation.id);
+    const sessionKey = nativeAgentSessionStorageKey(
+      runtimeId,
+      "codex",
+      conversation.logicalSessionKey,
+    );
+    await storage.adoptNativeAgentSession({
+      key: sessionKey,
+      environmentId: runtimeId,
+      agent: "codex",
+      logicalSessionKey: conversation.logicalSessionKey,
+      providerSessionId: "thread-1",
+      origin: "coordinator",
+      executionPolicy: "coordinator-read-only",
+      owner: {
+        kind: "coordinator",
+        projectId: project.id,
+        coordinatorId: snapshot.workspace.id,
+      },
+    });
+
+    await coordinator.createConversation(project.id);
+    const revoke = mock(() => undefined);
+    const stopBridge = mock(async () => undefined);
+    context.controlMcp = {
+      revokeCoordinatorCredentials: revoke,
+    } as unknown as CommandContext["controlMcp"];
+    commands.set("stop_local_codex_server_cmd", stopBridge);
+    const convert = () =>
+      commands.get("convert_coordinator_to_side_agent")!(
+        { projectId: project.id, conversationId: conversation.id },
+        context,
+      );
+    context.nativeAgents = {
+      hasObservedLiveWork: async () => true,
+    } as unknown as CommandContext["nativeAgents"];
+    await expect(convert()).rejects.toThrow("Wait for");
+    expect(revoke).not.toHaveBeenCalled();
+    context.nativeAgents = undefined;
+    await convert();
+    const workspace = (await coordinator.get(project.id))!.workspace;
+    const main = workspace.conversations.filter((item) => item.role === "main");
+    expect(main).toHaveLength(1);
+    expect(main[0]!.agent).toBeUndefined();
+    expect(workspace.selectedConversationId).toBe(main[0]!.id);
+    expect(workspace.conversations.find((item) => item.id === conversation.id)).toMatchObject({
+      role: "side",
+      sideOrdinal: 2,
+      agent: "codex",
+      tabId: conversation.tabId,
+      logicalSessionKey: conversation.logicalSessionKey,
+    });
+    expect((await storage.getNativeAgentSession(sessionKey))?.providerSessionId).toBe("thread-1");
+    expect(revoke).toHaveBeenCalledWith(workspace.id, conversation.id);
+    expect(stopBridge).toHaveBeenCalledWith({ environmentId: runtimeId }, context);
+    await expect(convert()).rejects.toThrow("no longer available");
+    expect(stopBridge).toHaveBeenCalledTimes(1);
+  });
+
+  /** An assigned main ready to convert, with the command's collaborators mocked. */
+  async function convertibleMain() {
+    const project = await storage.addProject(createProject("remote", checkout));
+    const snapshot = await coordinator.ensure(project.id);
+    const conversation = snapshot.workspace.conversations[0]!;
+    await coordinator.assignConversationAgent(project.id, conversation.id, "codex");
+    const runtimeId = coordinatorRuntimeId(snapshot.workspace.id, conversation.id);
+    const revoke = mock(() => undefined);
+    const stopBridge = mock(async () => undefined);
+    context.controlMcp = {
+      revokeCoordinatorCredentials: revoke,
+    } as unknown as CommandContext["controlMcp"];
+    commands.set("stop_local_codex_server_cmd", stopBridge);
+    const convert = (closeUnused?: unknown) =>
+      commands.get("convert_coordinator_to_side_agent")!(
+        { projectId: project.id, conversationId: conversation.id, closeUnused },
+        context,
+      );
+    const role = async () =>
+      (await storage.coordinators.getCoordinatorWorkspace(project.id))!.conversations.find(
+        (item) => item.id === conversation.id,
+      )!.role;
+    return { project, conversation, runtimeId, revoke, stopBridge, convert, role };
+  }
+
+  test("conversion refuses prompts until the old bridge is retired, and waits for a submission", async () => {
+    const { runtimeId, stopBridge, convert, role } = await convertibleMain();
+    const fence = context.runtime.environments.fence;
+    // A submission still being acknowledged refuses conversion outright.
+    const releaseSubmission = fence.beginAgentWork(runtimeId);
+    await expect(convert()).rejects.toThrow("submission is in progress");
+    expect(await role()).toBe("main");
+    releaseSubmission();
+
+    // Dispatch is refused from the live-work check through the bridge stop.
+    const refusals: string[] = [];
+    const checkDispatch = () => {
+      try {
+        fence.assertAcceptsAgentWork(runtimeId);
+        refusals.push("admitted");
+      } catch (error) {
+        refusals.push((error as Error).message);
+      }
+    };
+    context.nativeAgents = {
+      hasObservedLiveWork: async () => {
+        checkDispatch();
+        return false;
+      },
+    } as unknown as CommandContext["nativeAgents"];
+    stopBridge.mockImplementation(async () => {
+      checkDispatch();
+      return undefined;
+    });
+    await convert();
+    expect(refusals).toHaveLength(3);
+    for (const refusal of refusals) expect(refusal).toContain("changing agent");
+    expect(stopBridge).toHaveBeenCalledTimes(1);
+    expect(() => fence.assertAcceptsAgentWork(runtimeId)).not.toThrow();
+    expect(await role()).toBe("side");
+  });
+
+  test("work that appears after the check is never killed; the bridge is replaced when idle", async () => {
+    const { conversation, revoke, stopBridge, convert, role } = await convertibleMain();
+    let checks = 0;
+    context.nativeAgents = {
+      // Idle at the first check, busy (a background task) by the bridge stop.
+      hasObservedLiveWork: async () => ++checks > 1,
+    } as unknown as CommandContext["nativeAgents"];
+    await convert();
+    expect(await role()).toBe("side");
+    expect(revoke).toHaveBeenCalledWith(expect.any(String), conversation.id);
+    expect(stopBridge).not.toHaveBeenCalled();
+  });
+
+  test("retirement happens once the role is written, whatever fails after it", async () => {
+    const { revoke, stopBridge, convert, role } = await convertibleMain();
+    // A failed stop is recorded, not swallowed into a failed command: the role
+    // is already side, and the stale launch is replaced at its next start.
+    stopBridge.mockImplementation(async () => {
+      throw new Error("stop failed");
+    });
+    await expect(convert()).resolves.toBeTruthy();
+    expect(await role()).toBe("side");
+    expect(revoke).toHaveBeenCalledTimes(1);
+  });
+
+  test("a snapshot read failing after the role change still retires the old main", async () => {
+    const { revoke, stopBridge, convert, role } = await convertibleMain();
+    const coordinators = storage.coordinators as unknown as {
+      getCoordinatorWorkflowStoreState: () => Promise<unknown>;
+    };
+    const original = coordinators.getCoordinatorWorkflowStoreState;
+    coordinators.getCoordinatorWorkflowStoreState = async () => {
+      throw new Error("workflow store unreadable");
+    };
+    try {
+      await expect(convert()).rejects.toThrow("workflow store unreadable");
+    } finally {
+      coordinators.getCoordinatorWorkflowStoreState = original;
+    }
+    expect(await role()).toBe("side");
+    expect(revoke).toHaveBeenCalledTimes(1);
+    expect(stopBridge).toHaveBeenCalledTimes(1);
+  });
+
+  test("conversion closes unused side composers before the conversation limit", async () => {
+    const { project, conversation, convert, role } = await convertibleMain();
+    // The main plus fifteen sides is the limit, so conversion has no room.
+    let workspace = (await coordinator.get(project.id))!.workspace;
+    for (let index = 0; index < 15; index += 1) {
+      workspace = (await coordinator.createConversation(project.id)).workspace;
+    }
+    const sides = workspace.conversations.filter((item) => item.role === "side");
+    expect(sides).toHaveLength(15);
+    await expect(convert()).rejects.toThrow("conversation limit");
+    expect(await role()).toBe("main");
+    // A non-string entry is ignored, as for create_coordinator_conversation.
+    const converted = (await convert([sides[0]!.id, 7])) as { workspace: typeof workspace };
+    const closed = converted.workspace.conversations.find((item) => item.id === sides[0]!.id);
+    expect(closed?.closedAt).toBeDefined();
+    expect(
+      converted.workspace.conversations.find((item) => item.id === conversation.id),
+    ).toMatchObject({ role: "side", sideOrdinal: 1 });
+    expect(converted.workspace.conversations.filter((item) => !item.closedAt)).toHaveLength(16);
+  });
+
+  test("conversion refuses a conversation that is not the assigned main", async () => {
+    const { project, conversation, convert } = await convertibleMain();
+    const side = (await coordinator.createConversation(project.id)).workspace.conversations.find(
+      (item) => item.role === "side",
+    )!;
+    // The service validates against the record it writes: a stale id, a side
+    // and an already converted main are all refused.
+    await expect(coordinator.convertToSideAgent(project.id, side.id)).rejects.toThrow(
+      "Only the current main conversation",
+    );
+    await convert();
+    await expect(coordinator.convertToSideAgent(project.id, conversation.id)).rejects.toThrow(
+      "Only the current main conversation",
+    );
+    const fresh = coordinatorMainConversationOf(
+      (await storage.coordinators.getCoordinatorWorkspace(project.id))!,
+    );
+    // An unassigned main has no session to keep.
+    await expect(coordinator.convertToSideAgent(project.id, fresh.id)).rejects.toThrow(
+      "Only the current main conversation",
+    );
   });
 
   test("retires session, credential, bridge, and mailbox before closing a conversation", async () => {

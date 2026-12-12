@@ -911,6 +911,14 @@ catalogue advertises `persistent`. The bridge passes that value as
 This selection leaves permissions, speed and Orkestrator's goal loop independent.
 If a cached list predates the option, use **Settings → Codex → Refresh models**.
 
+Settings offers only the efforts the selected model advertises. A saved effort
+the model stops advertising after a refresh stays saved but is shown as not
+offered, because launches drop it, and is selected again when support returns.
+An action or reviewer override keeps its effort when it switches to another
+model of the same platform that advertises it, and drops it otherwise. The
+native menu takes its efforts from `reasoningEfforts`; `reasoningOptions` only
+labels them, so a partly labelled model still lists every advertised effort.
+
 Codex's reasoning summary (`summary`) and `personality` are not offered.
 `model/list` reports no summary support, and upstream deprecated
 `personality` (`supportsPersonality` is always false). Codex's own

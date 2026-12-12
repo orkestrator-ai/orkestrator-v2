@@ -25,7 +25,6 @@ import {
 } from "@/components/ui/select";
 import { useAgentModelFavorites } from "@/hooks/useAgentModelFavorites";
 import {
-  effortLabel,
   modelsForAgent,
   platformOwnsSpeed,
   resolveCatalogModelId,
@@ -34,6 +33,7 @@ import {
 } from "@/lib/agent-launch";
 import {
   inheritedFrom,
+  settingsReasoningChoices,
   withPlatformField,
   withPlatformModel,
   TIER_LABELS,
@@ -53,6 +53,7 @@ import {
 import type { AgentModel, AgentReasoningOption } from "@orkestrator/protocol/native-agent";
 import { FALLBACK_CLAUDE_MODELS } from "@/lib/claude-fallback-models";
 import { McpServersSettingsLink } from "../mcp-servers/McpServersSettingsLink";
+import { UnavailableReasoningNote } from "./UnavailableReasoningNote";
 import { INHERIT, OptionCards } from "./InheritedValue";
 import { SettingsSectionHeader } from "../SettingsPageLayout";
 
@@ -186,20 +187,26 @@ export function AgentPlatformPane({
   const modelMissingFromCatalog = Boolean(stored?.model && !selectedModel);
   const effectiveModel = stored?.model ?? inherited.model;
   const reasoningModelId = resolveCatalogModelId(platform, models, effectiveModel);
-  const reasoningModel = models.find((model) => model.id === reasoningModelId) ?? models[0];
+  const reasoningRow = effectiveModel
+    ? models.find((model) => model.id === reasoningModelId)
+    : undefined;
+  const reasoningModel = reasoningRow ?? models[0];
 
-  const reasoningOptions = useMemo<AgentReasoningOption[]>(() => {
-    const efforts: readonly string[] = reasoningModel?.reasoningEfforts ?? [];
-    // A stored level the catalog no longer lists stays selectable, so opening
-    // this pane cannot quietly rewrite a saved choice to "inherit".
-    const current = stored?.reasoningEffort;
-    const ids = current && !efforts.includes(current) ? [...efforts, current] : efforts;
-    if (ids.length === 0) return [];
-    return [
-      { id: INHERIT, label: canInherit ? "Inherit" : "Provider default" },
-      ...ids.map((effort) => ({ id: effort, label: effortLabel(effort) })),
-    ];
-  }, [reasoningModel, stored?.reasoningEffort, canInherit]);
+  // Only levels the model advertises are selectable. A saved level it no
+  // longer lists stays saved (opening this pane never rewrites it) and is
+  // reported below instead of being offered as if a launch would apply it.
+  const reasoning = useMemo(
+    () =>
+      settingsReasoningChoices({
+        efforts: reasoningModel?.reasoningEfforts ?? [],
+        modelListed: reasoningRow !== undefined,
+        saved: stored?.reasoningEffort,
+        inheritId: INHERIT,
+        inheritLabel: canInherit ? "Inherit" : "Provider default",
+      }),
+    [reasoningModel, reasoningRow, stored?.reasoningEffort, canInherit],
+  );
+  const reasoningOptions: AgentReasoningOption[] = reasoning.options;
 
   const set = <K extends keyof AgentPlatformSettings>(
     field: K,
@@ -350,10 +357,7 @@ export function AgentPlatformPane({
             onModelSelect={(nextModel) => setModel(nextModel.id)}
             reasoningOptions={reasoningOptions}
             selectedReasoningId={stored?.reasoningEffort ?? INHERIT}
-            selectedReasoningLabel={
-              reasoningOptions.find((option) => option.id === (stored?.reasoningEffort ?? INHERIT))
-                ?.label
-            }
+            selectedReasoningLabel={reasoning.selectedLabel}
             onReasoningChange={(nextId) =>
               set("reasoningEffort", nextId === INHERIT ? undefined : nextId)
             }
@@ -409,6 +413,10 @@ export function AgentPlatformPane({
             pick another model to replace it.
           </p>
         )}
+        <UnavailableReasoningNote
+          effort={reasoning.unavailableEffort}
+          modelName={reasoningModel?.name}
+        />
         {renderSettingExplanation?.(`${platform}.reasoning-effort`)}
         {speedCapable ? renderSettingExplanation?.(`${platform}.fast-mode`) : null}
         {renderSettingExplanation?.(`${platform}.model`)}

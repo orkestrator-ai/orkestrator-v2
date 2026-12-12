@@ -8,6 +8,7 @@ import * as containerExec from "./commands/container-exec.js";
 import * as containerCredentials from "./containers/bridge-credential.js";
 import type { CodexModelCatalogEntry, Environment } from "./models.js";
 import { fetchCodexBridgeModels, fetchCodexBridgeModelsAt } from "./codex-live-model-catalog.js";
+import { normalizedCodexModels } from "./commands/registry-projects.js";
 
 const TOKEN = "test-bridge-token";
 const liveModel: CodexModelCatalogEntry = {
@@ -70,6 +71,15 @@ describe("fetchCodexBridgeModelsAt", () => {
     });
     const result = await fetchCodexBridgeModelsAt(port, TOKEN);
     expect(result.models).toEqual([astra, liveModel]);
+
+    // The native menu offers every advertised effort, not just the labelled
+    // one, and keeps the advertised default.
+    const [native] = normalizedCodexModels(result.models);
+    expect(native?.reasoning).toEqual([
+      { id: "high", label: "High" },
+      { id: "persistent", label: "Persistent" },
+    ]);
+    expect(native?.defaultReasoningId).toBe("high");
   });
 
   test("never treats the bridge's own cached or bundled list as live", async () => {

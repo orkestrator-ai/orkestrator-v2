@@ -2,7 +2,78 @@ import { describe, expect, test } from "bun:test";
 import { resolveStartupLaunchFromSettings } from "@orkestrator/protocol/startup-launch";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import type { AppConfig, Environment } from "@/types";
-import { agentSettingsTiers, resolvedActionDefault, withPlatformModel } from "./agent-settings";
+import {
+  agentSettingsTiers,
+  reasoningEffortAfterModelSwitch,
+  resolvedActionDefault,
+  settingsReasoningChoices,
+  withPlatformModel,
+} from "./agent-settings";
+
+describe("settingsReasoningChoices", () => {
+  const choices = (efforts: string[], saved: string | undefined, modelListed = true) =>
+    settingsReasoningChoices({
+      efforts,
+      modelListed,
+      saved,
+      inheritId: "__inherit__",
+      inheritLabel: "Inherit",
+    });
+
+  test("offers only the levels a listed model advertises", () => {
+    const stale = choices(["high"], "persistent");
+    expect(stale.options.map((option) => option.id)).toEqual(["__inherit__", "high"]);
+    expect(stale.unavailableEffort).toBe("persistent");
+    expect(stale.selectedLabel).toBe("Persistent (not offered)");
+  });
+
+  test("selects the saved level again once the model advertises it", () => {
+    const restored = choices(["high", "persistent"], "persistent");
+    expect(restored.options.map((option) => option.id)).toEqual([
+      "__inherit__",
+      "high",
+      "persistent",
+    ]);
+    expect(restored.unavailableEffort).toBeUndefined();
+    expect(restored.selectedLabel).toBe("Persistent");
+  });
+
+  test("keeps a saved level selectable when there is no listed model to judge it by", () => {
+    const unlisted = choices(["high"], "persistent", false);
+    expect(unlisted.options.map((option) => option.id)).toEqual([
+      "__inherit__",
+      "high",
+      "persistent",
+    ]);
+    expect(unlisted.unavailableEffort).toBeUndefined();
+    expect(choices([], "persistent", false).options.map((option) => option.id)).toEqual([
+      "__inherit__",
+      "persistent",
+    ]);
+  });
+
+  test("labels Inherit when nothing is saved and omits an empty ladder", () => {
+    expect(choices(["high"], undefined).selectedLabel).toBe("Inherit");
+    expect(choices([], undefined).options).toEqual([]);
+  });
+});
+
+describe("reasoningEffortAfterModelSwitch", () => {
+  const persistent = { platform: "codex" as const, reasoningEffort: "persistent" };
+  const astra = { reasoningEfforts: ["high", "persistent"] };
+  const sol = { reasoningEfforts: ["high"] };
+
+  test("follows a switch to another model of the same platform that advertises it", () => {
+    expect(reasoningEffortAfterModelSwitch(persistent, "codex", astra)).toBe("persistent");
+  });
+
+  test("clears it for an unsupporting, uncatalogued or other-provider model", () => {
+    expect(reasoningEffortAfterModelSwitch(persistent, "codex", sol)).toBeUndefined();
+    expect(reasoningEffortAfterModelSwitch(persistent, "codex", undefined)).toBeUndefined();
+    expect(reasoningEffortAfterModelSwitch(persistent, "claude", astra)).toBeUndefined();
+    expect(reasoningEffortAfterModelSwitch(undefined, "codex", astra)).toBeUndefined();
+  });
+});
 
 describe("withPlatformModel", () => {
   const tier = {

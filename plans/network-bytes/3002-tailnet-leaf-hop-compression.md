@@ -3,13 +3,13 @@ id: 3002
 title: "Federation: stop treating a tailnet leaf as a LAN for compression"
 phase: 3
 plan: "F-1"
-status: not-started
+status: blocked
 depends_on: []
-blocked_by: ""
+blocked_by: "user decision: compress the tailnet leaf hop, reopening the 2026-12-06 G-1 decision (identity for a LAN or tailnet leaf); baseline figures in Notes, 2026-12-12"
 owner: ""
 branch: ""
 pr: ""
-updated: 2026-12-11
+updated: 2026-12-12
 ---
 
 # 3002 · Federation: stop treating a tailnet leaf as a LAN for compression
@@ -34,8 +34,8 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] Read the 2026-12-05 efficiency review's G-1 and its fix (`git show 57152c1e1:docs/reports/2026-12-05-efficiency.md`), which chose identity to save CPU, and record the CPU figure it relied on.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] Read the 2026-12-05 efficiency review's G-1 and its fix (`git show 57152c1e1:docs/reports/2026-12-05-efficiency.md`), which chose identity to save CPU, and record the CPU figure it relied on.
 - [ ] Pass the leaf's coded bytes through to the client without decoding when the client accepts the same coding and the relay does not rewrite the body.
 - [ ] Where the relay must read the body, ask for a coding unless the route is loopback, private, link-local or `.local`/`.lan`.
 - [ ] Apply the same rule to the command node's own event subscriptions and the multiplexed stream.
@@ -77,4 +77,81 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Notes
 
-None yet.
+**2026-12-12: blocked until the user decides.** This ticket reopens the
+G-1 leaf-hop decision of 2026-12-06 (commit `f5f7606ab`, "identity for a LAN
+or tailnet leaf, compressed on the client hop", recorded in
+[remote-gateway.md](../../docs/architecture/remote-gateway.md)). As the batch
+brief asked, this pass took the baseline figures only and changed no
+behaviour. `isLocalNetworkHost` and the three `accept-encoding: identity`
+sites are unchanged. The ticked boxes above are the ones this pass finished.
+
+**Sites re-opened.** The behaviour is as the report describes. The line
+numbers in `node-relay.ts` moved because this batch added code above them
+(2017's coded invoke bodies and 2019's unsized bodies):
+- `isLocalNetworkHost` is now at `node-relay.ts:246-275`. It still classes
+  `100.64.0.0/10` and `.ts.net` as local.
+- The identity request is at `node-relay.ts:310`.
+- `node-event-stream.ts:112` and `node-event-multiplexer.ts:386` are unchanged.
+- `node-link.ts:384-385` sets `localNetwork` for any `https` route whose host
+  passes that test.
+
+**The decision's CPU figure.** The 2026-12-05 review's G-1
+(`git show 57152c1e1:docs/reports/2026-12-05-efficiency.md`, lines 885-907)
+proposed "send `accept-encoding: identity` to the leaf when that hop is a LAN
+or tailnet". The reason it gave was that the leaf "has paid to compress"
+bytes that the command node's `fetch` decodes straight away. Neither the
+review nor the commit that applied it (`f5f7606ab`) gives a CPU figure. The
+choice rested on that argument, not on a measurement.
+
+**Baseline, measured 2026-12-12 on one host (Bun 1.4.4).**
+
+*Method.*
+- The body was transcript-shaped JSON, 398,600 B: rows of distinct
+  architecture-doc text, so it compresses less well than a real transcript.
+- Coding used the gateway's buffered settings: brotli quality 4 and gzip
+  level 6.
+- Each operation was run 60 times after a warm-up, three runs each.
+
+| Step | CPU per read |
+| --- | ---: |
+| Brotli q4 encode | 3.5–3.7 ms |
+| Brotli decode | 0.75–0.77 ms |
+| Gzip 6 encode | 4.0–4.1 ms |
+| Gzip decode | 0.80 ms |
+
+On this body brotli gave 136,754 B (2.9× smaller) and gzip 137,574 B. The
+report's real transcript (`f5f7606ab`, two `dev:test` profiles) was 396,097 B
+against 39,955 B coded, 9.9× smaller. Encode CPU scales with input size, so
+the CPU figures carry over to it.
+
+| Leaf-hop choice for a tailnet leaf | Bytes on the leaf hop (report's transcript) | Leaf CPU | Command node CPU | Total |
+| --- | ---: | ---: | ---: | ---: |
+| Today: identity, coded on the client hop | 396,097 | 0 | about 3.6 ms (encode) | about 3.6 ms |
+| Ask for a coding, decode and code again | 39,955 | about 3.6 ms | about 4.4 ms (decode and encode) | about 8 ms |
+| Ask for a coding, pass the leaf's bytes through (recommended) | 39,955 | about 3.6 ms | about 0 | about 3.6 ms |
+
+- **What pass-through changes.** It costs no more CPU in total than today.
+  The encode moves from the command node to the leaf, and the bytes on the
+  leaf hop drop about tenfold. Only the decode-and-re-encode form costs more,
+  about 4.4 ms extra on the command node per 390 KB read.
+- **Link time.** On a 10 Mbit/s tailnet path, 356 KB saved is about 0.28 s
+  per transcript open, compared with 3.6 ms of CPU.
+- **Not measured.**
+  - A relayed read over a real tailnet between two machines. The two-machine
+    check is in
+    [7568-manual-test-checklist.md](../../docs/todo/manual-test/7568-manual-test-checklist.md).
+  - Event streams. Their sync-flush gzip is per frame, and the 3003 probe
+    gives its ratios.
+
+**Recommendation.** Take the recommended option. Class only loopback, RFC
+1918, link-local, ULA and `.local`/`.lan`/`.home.arpa` as local. Treat
+`100.64.0.0/10`, Tailscale's IPv6 range and `.ts.net` as remote, and ask
+those leaves for a coding. Pass the leaf's coded bytes through when the
+client accepts the same coding and the relay does not rewrite the body. That
+removes about 90 % of a transcript read's bytes on the hop most likely to be
+slow, for no extra CPU in total. A tailnet between two machines on one LAN
+would pay about 3.6 ms per 390 KB read on the leaf rather than on the command
+node.
+
+Until the user decides, the remaining work, test and done-when boxes stay
+open.

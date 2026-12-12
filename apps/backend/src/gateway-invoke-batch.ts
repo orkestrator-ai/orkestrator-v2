@@ -1,5 +1,6 @@
 import { codedErrorWire } from "@orkestrator/protocol/contract/errors";
 import {
+  MAX_INVOKE_BATCH_ENTRIES,
   MAX_INVOKE_BATCH_RESPONSE_BYTES,
   parseInvokeBatchBody,
 } from "@orkestrator/protocol/invoke-batch";
@@ -25,11 +26,9 @@ import {
  * check a single invoke makes applies to each entry on its own: the envelope,
  * the credential's command allow-list, the per-command body limit, traffic
  * attribution and the per-command metrics (sizes, counts and ids only). An
- * entry the gateway will not run in a batch (not a plain read by its
- * definition, or one of the commands the single route treats specially) is
- * answered `{ single: true }` and the client sends it alone. The answer
- * holds at most `MAX_INVOKE_BATCH_RESPONSE_BYTES`; entries past it are
- * answered `{ single: true }` as well.
+ * entry the gateway cannot serve in a batch is answered `{ single: true }`
+ * and the client sends it alone. The serialized answer is capped at
+ * `MAX_INVOKE_BATCH_RESPONSE_BYTES`.
  */
 
 /** One command's outcome: the HTTP status a single invoke answers and its body. */
@@ -189,7 +188,7 @@ export async function runInvokeBatch(
     }
     const limitRefusal = commandLimitRefusal(command, requestBytes);
     if (limitRefusal !== undefined) return failureEntry(413, limitRefusal);
-    // Attribute work to its arrival window, as a single invoke does.
+    // Attribute work when the command starts.
     ctx.traffic.noteInvoke(normalizeMetricLabel(command));
     const outcome = await executeGatewayCommand(
       ctx,
@@ -207,19 +206,35 @@ export async function runInvokeBatch(
     // bounded (a message, a code and its bounded details).
     return failureEntry(outcome.status, JSON.parse(outcome.body.toString("utf8")) as unknown);
   };
-  const answers = await Promise.all(parsed.entries.map((entry) => runEntry(entry)));
   const parts: Buffer[] = [Buffer.from('{"results":[')];
-  let bytes = parts[0]!.byteLength + 2;
+  // Reserve every fallback marker, separator and closing byte up front.
+  let remaining =
+    MAX_INVOKE_BATCH_RESPONSE_BYTES -
+    parts[0]!.byteLength -
+    2 -
+    (parsed.entries.length - 1) -
+    parsed.entries.length * SINGLE_ENTRY.byteLength;
+  // Leave at least one entry's share of the original budget before starting
+  // an unknown-size read. Stop after the first answer that exceeds the budget.
+  const minimumHeadroom = MAX_INVOKE_BATCH_RESPONSE_BYTES / MAX_INVOKE_BATCH_ENTRIES;
   let single = 0;
-  for (const [index, answer] of answers.entries()) {
-    let part = answer ?? SINGLE_ENTRY;
-    if (answer && bytes + answer.byteLength + 1 > MAX_INVOKE_BATCH_RESPONSE_BYTES) {
-      part = SINGLE_ENTRY;
+  for (const [index, entry] of parsed.entries.entries()) {
+    let part: Buffer = SINGLE_ENTRY;
+    if (!signal.aborted && remaining >= minimumHeadroom) {
+      const answer = await runEntry(entry);
+      if (answer) {
+        const extraBytes = answer.byteLength - SINGLE_ENTRY.byteLength;
+        if (extraBytes <= remaining) {
+          part = answer;
+          remaining -= extraBytes;
+        } else {
+          remaining = 0;
+        }
+      }
     }
     if (part === SINGLE_ENTRY) single += 1;
     if (index > 0) parts.push(Buffer.from(","));
     parts.push(part);
-    bytes += part.byteLength + 1;
   }
   parts.push(Buffer.from("]}"));
   ctx.metrics.recordInvokeBatch(parsed.entries.length, single);

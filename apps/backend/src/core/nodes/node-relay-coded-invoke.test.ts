@@ -130,6 +130,27 @@ describe("relayed coded invoke bodies", () => {
     expect(response.headersSent).toBe(false);
   });
 
+  test("checks every command in a gzip-coded batch before forwarding", async () => {
+    const json = JSON.stringify({
+      batch: [{ command: "get_projects" }, { command: "get_config" }],
+    });
+    const coded = gzipSync(json);
+    const headers = { "content-encoding": "gzip" };
+    const seen: string[] = [];
+    const admitted = await relay(coded, headers, { codedInvokeBodies: true }, (command) => {
+      seen.push(command);
+      return true;
+    });
+    expect(seen).toEqual(["get_projects", "get_config"]);
+    expect(admitted.response.status).toBe(200);
+    expect(admitted.forwarded).toHaveLength(1);
+    expect(admitted.forwarded[0]?.body.equals(coded)).toBe(true);
+
+    const refused = await relay(coded, headers, {}, (command) => command === "get_projects");
+    expect(refused.response.status).toBe(403);
+    expect(refused.forwarded).toEqual([]);
+  });
+
   test("a capable leaf gets the coded bytes and their coding", async () => {
     const coded = gzipSync(invokeJson);
     const { response, forwarded } = await relay(

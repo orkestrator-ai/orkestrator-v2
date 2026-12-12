@@ -767,15 +767,17 @@ backend `apps/backend/src/gateway-invoke-batch.ts`, client
   (`command`, `args`, `domain`, `version`, `critical`). A body with both
   `batch` and `command` is refused. The existing
   `get_scoped_resource_snapshots` command stays the way the reconnect path
-  fetches resource snapshots; batching carries it like any other read.
+  fetches resource snapshots and can share a batch with other local reads.
 - **One answer per entry, in order.** The answer is
   `{ "results": [ … ] }` with exactly one element per entry: the single
   answer (`{ result }`), the single error body with its HTTP `status` added
   (`{ status, error, code?, … }`), or `{ "single": true }`, which tells the
   client to send that entry again on its own. A failing entry never fails the
   others, and the response status is 200 whenever the batch itself parsed.
-- **Only plain reads.** The client batches a call only when its contract is
-  `read`, not `hotPath` and not `encoded`, carries no `critical` envelope, and
+- **Selected local reads.** The protocol allow-list covers local project,
+  configuration and snapshot reads. GitHub, Git, Docker and file-content
+  reads use single invokes so their latency stays independent. An eligible
+  call must be a `read`, exclude `hotPath` and `encoded`, carry no `critical` envelope, and
   has no argument named like an idempotency or request key
   (`isBatchableInvocation`). The backend re-checks every entry against the
   registered contract (`commandBatchable`) and answers `single` for anything
@@ -791,8 +793,12 @@ backend `apps/backend/src/gateway-invoke-batch.ts`, client
   answered `single`.
 - **Bounds.** At most 16 entries and 64 KiB per batch body; an entry larger
   than 16 KiB is sent alone. The client starts another batch rather than
-  exceed a bound. On the backend, a batch answer is capped at 8 MiB: entries
-  past it are answered `single` and fetched on their own.
+  exceed a bound. The backend runs entries in order and reserves space for
+  fallback markers within the 8 MiB response cap. When less than 512 KiB
+  of additional space remains, it sends the remaining reads as `single`
+  without invoking them. A read whose actual answer exceeds the remaining
+  budget also gets a `single` marker and ends batch execution. That read
+  may run again on fallback because its size is known only after execution.
 - **Same tick only.** The client queues a batchable call and flushes the
   queue on the next macrotask (`setTimeout(0)`), so a lone read waits for one
   tick and is then posted as an ordinary single invoke. An aborted call leaves

@@ -80,11 +80,8 @@ describe("domain clients over a lib/backend client", () => {
     expect(invokeRaw.mock.calls[0]?.[2]).toEqual({
       envelope: { domain: "files", version: 1, critical: ["expected"] },
     });
-    // A plain read may share a request with others (network-bytes 2037);
-    // the write above, a mutation with a critical key, never does.
     expect(invokeRaw.mock.calls[1]?.[2]).toEqual({
       envelope: { domain: "files", version: 1 },
-      batchable: true,
     });
     expect(read).toEqual({ path: "a", content: "x", language: "ts" });
   });

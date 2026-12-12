@@ -88,7 +88,7 @@ describe("native-sessions over a lib/backend client", () => {
       [
         "get_native_agent_session_state_update",
         input,
-        { envelope: { domain: "native-sessions", version: 6 }, batchable: true },
+        { envelope: { domain: "native-sessions", version: 6 } },
       ],
     ]);
   });

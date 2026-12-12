@@ -98,15 +98,17 @@ option).** HTTP/2 was not served. What changed:
 
 - Contract `packages/protocol/src/invoke-batch.ts`: body and answer forms,
   bounds (16 entries, 64 KiB a body, 16 KiB an entry, 8 MiB an answer) and
-  the client rule (`read`, not `hotPath`, not `encoded`, no `critical`
-  envelope, no idempotency or request key argument).
+  the shared allow-list of local reads. Client admission also checks for
+  hot-path and encoded commands, critical fields and idempotency-like keys.
 - Backend `apps/backend/src/gateway-invoke-batch.ts`, called from the invoke
   handler: each entry is checked against the registered contract
   (`commandBatchable`) and answered `{ single: true }` unless it is such a
   read; terminal, push-subscription and public-action commands always go
   alone. Each entry gets the envelope check, the grant's refusal, the
   per-command limit, the traffic monitor and per-command metrics, as alone;
-  `invokeBatches` metrics count requests, entries and singles.
+  `invokeBatches` metrics count requests, entries and singles. The gateway
+  runs eligible entries in order, reserves room for fallback markers and
+  stops launching reads when response headroom runs low.
 - Client `apps/web/src/lib/native/invoke-batcher.ts`, used by
   `node-transport.ts`: calls the domain layer marks batchable queue for one
   macrotask; a lone call is posted as an ordinary invoke. A refused or
@@ -119,7 +121,7 @@ option).** HTTP/2 was not served. What changed:
   profiles pass it through (both profile allowlists).
 - Documented in [remote-gateway.md](../../docs/architecture/remote-gateway.md#batched-invokes).
 
-**Harness figures (2026-12-12).** `scripts/invoke-batch-live.ts` against an
+**Initial implementation harness figures (2026-12-12).** `scripts/invoke-batch-live.ts` against an
 isolated `dev:test` profile (`--fixture --no-agent-credentials --headless
 --agent-platforms claude`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`),
 headless Chromium at 1400x900, through a loopback relay. Phases: page load
@@ -161,5 +163,5 @@ fails the same way run alone, and also with this ticket's renderer changes
 `typed-invoke.ts`) reverted to main, so it is not caused by batching; the
 fixture talks to `window.orkestrator`, which never batches. Not fixed here.
 
-**Commit.** One commit on `batch-network-reads-e36b06c118d7-r1` with 2037 in
+**Initial implementation commit.** One commit on `batch-network-reads-e36b06c118d7-r1` with 2037 in
 the subject.

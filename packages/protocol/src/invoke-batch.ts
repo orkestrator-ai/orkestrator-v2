@@ -3,7 +3,7 @@
  * `invoke-batches` accepts `{ batch: [entry, …] }` on `/__orkestrator/invoke`
  * and answers one entry each, in order: the single answer (`{ result }`), the
  * single error body plus its `status`, or `{ single: true }` (send it alone).
- * Only plain reads travel in a batch; each entry is authorized, limited and
+ * Only selected local reads travel in a batch; each entry is authorized, limited and
  * measured on its own. See docs/architecture/remote-gateway.md, "Batched
  * invokes". Browser-safe.
  */
@@ -18,7 +18,7 @@ export const MAX_INVOKE_BATCH_ENTRIES = 16;
 export const MAX_INVOKE_BATCH_ENTRY_BYTES = 16 * 1024;
 /** Largest batch body a client sends; it starts another batch past it. */
 export const MAX_INVOKE_BATCH_BODY_BYTES = 64 * 1024;
-/** Most answer bytes a gateway holds for one batch; later entries are answered `single`. */
+/** Maximum serialized batch response size. */
 export const MAX_INVOKE_BATCH_RESPONSE_BYTES = 8 * 1024 * 1024;
 
 /** One call in a batch: the single invoke body's fields. */
@@ -48,7 +48,7 @@ export interface InvokeBatchFailure {
   readonly [key: string]: unknown;
 }
 
-/** An entry the gateway did not run in the batch: the client sends it alone. */
+/** An entry the gateway could not serve in the batch: the client sends it alone. */
 export interface InvokeBatchSingle {
   readonly single: true;
 }
@@ -59,11 +59,23 @@ export interface InvokeBatchAnswer {
   readonly results: readonly InvokeBatchAnswerEntry[];
 }
 
-/** A read that is neither hot-path nor spliced pre-encoded. */
-export function isBatchableCommandDef(
-  def: Pick<AnyCommandDef, "read" | "hotPath" | "encoded">,
-): boolean {
-  return def.read === true && def.hotPath !== true && def.encoded !== true;
+// Keep network, subprocess and file-content reads off the shared response path.
+const BATCHABLE_LOCAL_READS: ReadonlySet<string> = new Set([
+  "get_app_version",
+  "get_config",
+  "get_environment_snapshot",
+  "get_environment_snapshots",
+  "get_environments",
+  "get_projects",
+  "get_scoped_resource_revision_manifest",
+  "get_scoped_resource_snapshots",
+  "get_kanban_tasks",
+]);
+
+type BatchCommandDef = Pick<AnyCommandDef, "name" | "read" | "hotPath" | "encoded">;
+
+export function isBatchableCommandDef(def: BatchCommandDef): boolean {
+  return def.read && !def.hotPath && !def.encoded && BATCHABLE_LOCAL_READS.has(def.name);
 }
 
 /** An argument name that reads as an idempotency or request key. */
@@ -71,7 +83,7 @@ const IDEMPOTENCY_ARGUMENT = /idempoten|requestkey|requestid/i;
 
 /** A batchable read with no critical field and no idempotency-shaped argument. */
 export function isBatchableInvocation(
-  def: Pick<AnyCommandDef, "read" | "hotPath" | "encoded">,
+  def: BatchCommandDef,
   args: unknown,
   envelope: { readonly critical?: unknown } | undefined,
 ): boolean {

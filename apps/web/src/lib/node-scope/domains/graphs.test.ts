@@ -65,7 +65,6 @@ describe("graphs domain client over a lib/backend client", () => {
     );
     expect(invokeRaw.mock.calls[1]?.[2]).toEqual({
       envelope: { domain: "graphs", version: 2 },
-      batchable: true,
     });
   });
 

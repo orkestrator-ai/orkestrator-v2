@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import {
+  MAX_INVOKE_BATCH_BODY_BYTES,
   MAX_INVOKE_BATCH_ENTRIES,
   MAX_INVOKE_BATCH_ENTRY_BYTES,
 } from "@orkestrator/protocol/invoke-batch";
@@ -58,6 +59,7 @@ function fakeGateway(
     helloHeaders?: Record<string, string>;
     answer?: (entry: { command: string }) => unknown;
     batchStatus?: number;
+    batchError?: Error;
   } = {},
 ) {
   const bodies: Body[] = [];
@@ -71,6 +73,7 @@ function fakeGateway(
     const body = JSON.parse(String(init?.body)) as Body;
     bodies.push(body);
     if (body.batch) {
+      if (options.batchError) throw options.batchError;
       if (options.batchStatus) {
         return Response.json({ error: "refused" }, { status: options.batchStatus });
       }
@@ -245,6 +248,57 @@ describe("same-tick read batches", () => {
       ),
     );
     expect(bodies.map((body) => body.batch?.length ?? 1)).toEqual([MAX_INVOKE_BATCH_ENTRIES, 2]);
+  });
+
+  test("the cumulative UTF-8 body limit starts a second batch", async () => {
+    const bodies = fakeGateway();
+    const node = transport({ baseUrl: A, credential: "token" });
+    await node.hello();
+    const filter = "é".repeat(7500);
+    await Promise.all(
+      Array.from({ length: 6 }, (_, index) => node.invoke("get_projects", { index, filter }, read)),
+    );
+    expect(bodies.map((body) => body.batch?.length)).toEqual([4, 2]);
+    for (const body of bodies) {
+      expect(new TextEncoder().encode(JSON.stringify(body)).byteLength).toBeLessThanOrEqual(
+        MAX_INVOKE_BATCH_BODY_BYTES,
+      );
+    }
+  });
+
+  test("dispose rejects queued reads before sending a batch", async () => {
+    const bodies = fakeGateway();
+    const node = transport({ baseUrl: A, credential: "token" });
+    await node.hello();
+    const settled = Promise.allSettled([
+      node.invoke("get_projects", {}, read),
+      node.invoke("get_config", {}, read),
+    ]);
+    const reason = new Error("transport closed");
+    node.dispose(reason);
+    expect(await settled).toEqual([
+      { status: "rejected", reason },
+      { status: "rejected", reason },
+    ]);
+    expect(bodies).toEqual([]);
+  });
+
+  test("a failed batch POST rejects every call without sending singles", async () => {
+    const reason = new TypeError("network failed");
+    const bodies = fakeGateway({ batchError: reason });
+    const node = transport({ baseUrl: A, credential: "token" });
+    await node.hello();
+    expect(
+      await Promise.allSettled([
+        node.invoke("get_projects", {}, read),
+        node.invoke("get_config", {}, read),
+      ]),
+    ).toEqual([
+      { status: "rejected", reason },
+      { status: "rejected", reason },
+    ]);
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]?.batch).toHaveLength(2);
   });
 
   test("an aborted call is rejected and the rest of its batch still answers", async () => {

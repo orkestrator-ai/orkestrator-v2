@@ -63,7 +63,7 @@ export type BackendInvoker = {
   commandAccess?(command: string): CommandAccess | undefined;
   /**
    * Whether a registered command may run inside a batched invoke: its
-   * definition is a read that is neither hot-path nor pre-encoded
+   * definition is an eligible local read
    * (`isBatchableCommandDef`). A backend without this runs no batch entry.
    */
   commandBatchable?(command: string): boolean;

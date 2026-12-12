@@ -3361,7 +3361,7 @@ export class OrkestratorBackend {
 
   /**
    * Whether `command` may run inside a batched invoke (network-bytes 2037):
-   * its definition is a plain read. A command without a definition never is.
+   * its definition is an eligible local read. A command without a definition never is.
    */
   commandBatchable(command: string): boolean {
     const def = this.commands.contracts.get(command);

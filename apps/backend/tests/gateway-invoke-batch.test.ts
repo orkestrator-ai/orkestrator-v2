@@ -7,6 +7,7 @@ import {
 } from "@orkestrator/protocol/backend-profile";
 import {
   MAX_INVOKE_BATCH_ENTRIES,
+  MAX_INVOKE_BATCH_RESPONSE_BYTES,
   parseInvokeBatchAnswer,
 } from "@orkestrator/protocol/invoke-batch";
 import type { BackendHelloIdentity } from "../src/gateway";
@@ -165,6 +166,84 @@ describe("invoke batches", () => {
     });
   });
 
+  test("network-backed reads go alone even when submitted alongside a local read", async () => {
+    const { backend, calls } = batchBackend();
+    const { info } = await startGateway({ backend });
+    const response = await postBatch(info, [
+      { command: "list_github_pull_requests" },
+      { command: "get_projects" },
+    ]);
+    expect(parseInvokeBatchAnswer(response.json(), 2)).toEqual([
+      { single: true },
+      { result: { command: "get_projects", args: {} } },
+    ]);
+    expect(calls).toEqual(["get_projects"]);
+  });
+
+  test("near the cap, later entries go alone without first executing in the batch", async () => {
+    const large = "x".repeat(MAX_INVOKE_BATCH_RESPONSE_BYTES - 1024);
+    const { backend, calls } = batchBackend((command) =>
+      command === "get_projects" ? large : "y".repeat(2048),
+    );
+    const { info } = await startGateway({ backend });
+    const response = await postBatch(info, [
+      { command: "get_projects" },
+      { command: "get_config" },
+      { command: "get_environment_snapshots" },
+    ]);
+    const answers = parseInvokeBatchAnswer(response.json(), 3);
+    expect(answers?.[0]).toEqual({ result: large });
+    expect(answers?.slice(1)).toEqual([{ single: true }, { single: true }]);
+    expect(calls).toEqual(["get_projects"]);
+
+    for (const command of ["get_config", "get_environment_snapshots"]) {
+      const single = await requestUrl(`${info.url}__orkestrator/invoke`, {
+        method: "POST",
+        headers: headers(info.token),
+        body: JSON.stringify({ command }),
+      });
+      expect(single.status).toBe(200);
+    }
+    expect(calls).toEqual(["get_projects", "get_config", "get_environment_snapshots"]);
+  });
+
+  test("an unexpectedly oversized answer stops further batch execution", async () => {
+    const { backend, calls } = batchBackend(() => "x".repeat(MAX_INVOKE_BATCH_RESPONSE_BYTES));
+    const { info } = await startGateway({ backend });
+    const response = await postBatch(info, [
+      { command: "get_projects" },
+      { command: "get_config" },
+    ]);
+    expect(parseInvokeBatchAnswer(response.json(), 2)).toEqual([
+      { single: true },
+      { single: true },
+    ]);
+    expect(calls).toEqual(["get_projects"]);
+  });
+
+  test("a command body limit refuses only the oversized entry", async () => {
+    const { backend, calls } = batchBackend();
+    const { info } = await startGateway({
+      backend: {
+        ...backend,
+        // The current limit table covers mutations. Exercise the 413 branch
+        // with a stub classifier that treats one limited command as a read.
+        commandBatchable: (command) =>
+          command === "validate_mcp_mutation" || registryCommandBatchable(command),
+      },
+    });
+    const response = await postBatch(info, [
+      { command: "validate_mcp_mutation", args: { pad: "x".repeat(270 * 1024) } },
+      { command: "get_config" },
+    ]);
+    expect(response.status).toBe(200);
+    expect(parseInvokeBatchAnswer(response.json(), 2)).toEqual([
+      expect.objectContaining({ status: 413, code: "mcp-management" }),
+      { result: { command: "get_config", args: {} } },
+    ]);
+    expect(calls).toEqual(["get_config"]);
+  });
+
   test("a backend that cannot classify commands runs no entry in a batch", async () => {
     const invoke = mock(async () => "ran");
     const { info } = await startGateway({ backend: { invoke } });
@@ -177,7 +256,11 @@ describe("invoke batches", () => {
     const grant = "okg_batch.secret";
     const { backend, calls } = batchBackend();
     const { info } = await startGateway({
-      backend,
+      backend: {
+        ...backend,
+        commandBatchable: (command) =>
+          command === "get_database_stats" || registryCommandBatchable(command),
+      },
       backendHello: async () => identity,
       nodeHooks: {
         isPortalOriginAllowed: () => false,

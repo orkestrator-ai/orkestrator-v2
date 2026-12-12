@@ -7,11 +7,14 @@ import {
   parseInvokeBatchBody,
 } from "./invoke-batch";
 
-const READ = { read: true, hotPath: false, encoded: false };
+const READ = { name: "get_projects", read: true, hotPath: false, encoded: false };
 
 describe("invoke batches (network-bytes 2037)", () => {
   test("only plain reads may travel in a batch", () => {
     expect(isBatchableCommandDef(READ)).toBe(true);
+    for (const name of ["list_github_pull_requests", "get_github_pull_request_timeline"]) {
+      expect(isBatchableInvocation({ ...READ, name }, {}, undefined)).toBe(false);
+    }
     expect(isBatchableCommandDef({ ...READ, read: false })).toBe(false);
     expect(isBatchableCommandDef({ ...READ, hotPath: true })).toBe(false);
     expect(isBatchableCommandDef({ ...READ, encoded: true })).toBe(false);

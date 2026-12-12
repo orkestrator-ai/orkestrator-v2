@@ -122,7 +122,7 @@ export interface NodeTransportInvokeOptions {
   envelope?: NodeTransportEnvelope;
   /**
    * The call may travel in a batch with other reads issued in the same tick
-   * (network-bytes 2037). Set only for a read by its command definition with
+   * (network-bytes 2037). Set only for an eligible local read with
    * no critical field (`isBatchableInvocation`); a node whose hello does not
    * advertise `invoke-batches` gets a single invoke regardless.
    */

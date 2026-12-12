@@ -2753,7 +2753,8 @@ describe("AgentInfoButton usage panel", () => {
 
   test("formats a reset timestamp in a given time zone", () => {
     const resetValue = "2026-07-27T09:00:00.000Z";
-    const utcClock = new Intl.DateTimeFormat("en-GB", {
+    // The wall times are fixed; punctuation comes from the runtime's locale data.
+    const wallTime = new Intl.DateTimeFormat("en-GB", {
       weekday: "short",
       year: "numeric",
       month: "short",
@@ -2763,10 +2764,10 @@ describe("AgentInfoButton usage panel", () => {
       timeZone: "UTC",
     });
     expect(formatResetDateTime(resetValue, "en-GB", "UTC")).toBe(
-      utcClock.format(new Date(resetValue)),
+      wallTime.format(new Date("2026-07-27T09:00:00Z")),
     );
     expect(formatResetDateTime(resetValue, "en-GB", "America/Los_Angeles")).toBe(
-      utcClock.format(new Date("2026-07-27T02:00:00Z")),
+      wallTime.format(new Date("2026-07-27T02:00:00Z")),
     );
   });
 

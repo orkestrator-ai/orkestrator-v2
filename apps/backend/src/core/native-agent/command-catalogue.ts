@@ -38,7 +38,23 @@ import {
   type ProviderCommandCatalogue,
 } from "../agent-provider-contract.js";
 
+/**
+ * How long a catalogue read stays fresh when the bridge's revision does not
+ * cover every change (`freshness: "ttl"`, or no revision at all): Claude,
+ * Codex and Pi find some changes (a template or skill edited on disk) only by
+ * reading, so this unconditional re-read is their floor.
+ */
 export const COMMAND_CATALOGUE_TTL_MS = 30_000;
+/**
+ * Backstop for a catalogue whose bridge pushes every change through its
+ * revision (`freshness: "push"` with a `revision`, today the ACP bridge for
+ * Grok and Antigravity), and for an `unsupported` answer, which names what
+ * the bridge can do rather than what it holds. Both are re-read when the
+ * session snapshot's `commandRevision` moves (`observeProviderRevision`), on
+ * an explicit refresh or a forced dispatch read; otherwise only this often
+ * (2035).
+ */
+export const COMMAND_CATALOGUE_PUSH_FLOOR_MS = 10 * 60_000;
 export const COMMAND_CATALOGUE_MAX_ENTRIES = 256;
 export const COMMAND_CATALOGUE_MAX_BYTES = 16 * 1024 * 1024;
 export const COMMAND_CATALOGUE_RETRY_BASE_MS = 5_000;
@@ -81,6 +97,8 @@ export interface CommandCatalogueCacheOptions {
   /** Tell mounted and unmounted clients alike that a projection changed. */
   announce: (environmentId: string) => void;
   ttlMs?: number;
+  /** See {@link COMMAND_CATALOGUE_PUSH_FLOOR_MS}. */
+  pushFloorMs?: number;
   retryBaseMs?: number;
   maxEntries?: number;
   maxBytes?: number;
@@ -150,6 +168,19 @@ async function readProviderCatalogue(
   };
 }
 
+/**
+ * How long a successful read stays fresh: until the bridge's revision moves
+ * (backstopped by the push floor) when the bridge says its revision covers
+ * every change, else the TTL.
+ */
+function catalogueLifetimeMs(
+  result: ProviderCommandCatalogue,
+  options: { ttlMs: number; pushFloorMs: number },
+): number {
+  const pushed = result.freshness === "push" && result.revision !== undefined;
+  return pushed || result.status === "unsupported" ? options.pushFloorMs : options.ttlMs;
+}
+
 export class NativeAgentCommandCatalogueCache {
   private readonly entries = new Map<string, CatalogueEntry>();
   private readonly reads = new Map<string, InFlightRead>();
@@ -168,6 +199,7 @@ export class NativeAgentCommandCatalogueCache {
   constructor(options: CommandCatalogueCacheOptions) {
     this.options = {
       ttlMs: COMMAND_CATALOGUE_TTL_MS,
+      pushFloorMs: COMMAND_CATALOGUE_PUSH_FLOOR_MS,
       retryBaseMs: COMMAND_CATALOGUE_RETRY_BASE_MS,
       maxEntries: COMMAND_CATALOGUE_MAX_ENTRIES,
       maxBytes: COMMAND_CATALOGUE_MAX_BYTES,
@@ -515,7 +547,7 @@ export class NativeAgentCommandCatalogueCache {
       commands,
       state,
       signature: "",
-      expiresAt: this.options.now() + this.options.ttlMs,
+      expiresAt: this.options.now() + catalogueLifetimeMs(result, this.options),
       failures: 0,
       bytes: 0,
       ...(result.generation ? { generation: result.generation } : {}),

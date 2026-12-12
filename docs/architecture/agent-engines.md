@@ -335,6 +335,12 @@ none of its own and the read reaches the start of the conversation:
   the login, so it cannot be replaced with an empty one.
 - Pipeline and review sessions, and any session no generator could title,
   keep the first-message fallback.
+- Naming a new environment from its prompt
+  (`generateEnvironmentNameWithCodexExec` in `commands/agent-support.ts`) runs
+  the same one-shot Codex command (`buildCodexOneShotCommandArgs`), with its
+  own tool-free catalog entry and a `{ slug }` output schema, so it sends a
+  title-sized request rather than a full agent run's (network-bytes 1008). A
+  failed naming run leaves the placeholder name; it never blocks creation.
 
 The chosen title is stored on the session record (`backendTitle`, scoped to the
 provider session) and pushed through `setSessionTitle`: Codex
@@ -567,9 +573,10 @@ policy:
 | --- | --- | --- | --- | --- |
 | Claude | Bridge `/activity` (batched) | Bridge observation stream (`/event/subscribe?observe=1`) | Only while `turn.quietObservation` | Background tasks; announced from `contentRevision` |
 | Codex | Bridge `/activity` (batched) | Bridge observation stream (`/event/subscribe?observe=1`) | Only while `turn.quietObservation` | Async questions, late command changes; announced from `contentRevision` |
-| Cursor | Bridge `/activity` (batched) | None: every sweep | Yes | No |
-| Pi | Bridge `/activity` (batched) | None: every sweep | Yes | No |
-| Grok | Bridge `/activity` (batched) | None: every sweep | Yes | No |
+| Cursor | Bridge `/activity` (batched) | Bridge observation stream (`/event/subscribe?observe=1`), since 2034 | Yes | No |
+| Pi | Bridge `/activity` (batched) | Bridge observation stream (`/event/subscribe?observe=1`), since 2034 | Yes | No |
+| Grok | Bridge `/activity` (batched) | Bridge observation stream (`/event/subscribe?observe=1`), since 2034 | Yes | No |
+| Antigravity | Bridge `/activity` (batched; the ACP bridge) | Bridge observation stream (`/event/subscribe?observe=1`), since 2034 | Yes | No |
 | OpenCode | Event-fed batch in the backend | None yet: every sweep (`observationStreamLive` is false) | Yes | No |
 
 A wakeup only makes a stably idle group due; the sweep's no-touch read stays

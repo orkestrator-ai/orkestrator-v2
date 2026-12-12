@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:3e810bbac6196324b4e4d1d9a1272c5088535173434290657c9f820b39152c97",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "watchIds": {}
+      },
+      "type": "object"
+    }
+  }
+}

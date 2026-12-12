@@ -204,7 +204,12 @@ describe("bridge authentication and origin policy", () => {
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({
         version: 1,
-        observations: { "not-a-session-id": { activity: "missing" } },
+        observations: {
+          "not-a-session-id": {
+            activity: "missing",
+            changeEvidence: { epoch: expect.any(String), cursor: expect.any(Number) },
+          },
+        },
       });
     } finally {
       __testing.setBridgeAuthForTesting();

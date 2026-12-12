@@ -8,6 +8,7 @@ import {
   PR_BATCH_MAX_PULL_REQUESTS,
   PR_BATCH_MEMBER_TTL_MS,
   PR_BATCH_READING_MAX_AGE_MS,
+  PR_BATCH_ROLLUP_DUE_MS,
   PrMonitorBatchReader,
   parsePrBatchResponse,
   prBatchQueryArgs,
@@ -15,6 +16,7 @@ import {
 } from "./pr-monitor-batch.js";
 import { detectEnvironmentPullRequest } from "./pr-monitor.js";
 import { gitHubCli, type PrMonitorTarget } from "../git/index.js";
+import { PR_CHECK_SUMMARY_REFRESH_INTERVAL_MS } from "../git/pr-monitor.js";
 import { CommandFailedError, runCommand } from "../shell.js";
 
 /**
@@ -117,19 +119,115 @@ test("the query names repositories only through variables", () => {
   expect(args.slice(0, 4)).toEqual(["api", "graphql", "--hostname", "github.com"]);
 });
 
+const queryText = (args: string[]) => args.find((arg) => arg.startsWith("query="))!;
+const contextSelections = (args: string[]) => queryText(args).split("...prc }").length - 1;
+
+test("the rollup interval and the due age agree with the monitor (1005)", () => {
+  expect(PR_BATCH_ROLLUP_DUE_MS).toBe(
+    PR_CHECK_SUMMARY_REFRESH_INTERVAL_MS - PR_BATCH_READING_MAX_AGE_MS,
+  );
+});
+
+test("a round with no member due a rollup selects no contexts (1005)", async () => {
+  const { reader, clock, calls } = harness();
+  for (let number = 1; number <= 10; number += 1) await reader.read(GROUP, url(number));
+  clock.value += PR_BATCH_READING_MAX_AGE_MS + 1;
+  const reading = await reader.read(GROUP, url(1));
+  const query = queryText(calls.at(-1)!);
+  expect(query).not.toContain("contexts");
+  expect(query).not.toContain("fragment prc");
+  expect(reading?.rollupRead).toBe(false);
+  expect(reading?.rollup).toBeNull();
+});
+
+test("a batch with one due member and nine others asks for contexts once (1005)", async () => {
+  const { reader, clock, calls } = harness();
+  for (let number = 1; number <= 10; number += 1) await reader.read(GROUP, url(number));
+  clock.value += PR_BATCH_READING_MAX_AGE_MS + 1;
+  const reading = await reader.read(GROUP, url(1), { rollup: true });
+  const last = calls.at(-1)!;
+  expect(variable(last, "n9")).not.toBeNull();
+  expect(contextSelections(last)).toBe(1);
+  expect(queryText(last).match(/contexts\(first: 100\)/g)).toHaveLength(1);
+  expect(reading?.rollup).toHaveLength(1);
+  // The members that did not want a rollup are answered lean from the same query.
+  const other = await reader.read(GROUP, url(2));
+  expect(calls.at(-1)).toBe(last);
+  expect(other?.rollupRead).toBe(false);
+});
+
+test("a reading without contexts never answers a rollup request (1005)", async () => {
+  const { reader, calls } = harness();
+  await reader.read(GROUP, url(1));
+  const reading = await reader.read(GROUP, url(1), { rollup: true });
+  expect(calls).toHaveLength(2);
+  expect(contextSelections(calls[1]!)).toBe(1);
+  expect(reading?.rollup).toHaveLength(1);
+});
+
+test("an incomplete rollup stays due for the next shared query", async () => {
+  let incomplete = true;
+  const { reader, clock, calls } = harness(async (args) =>
+    answer(args, (number) => (number === 2 && incomplete ? { commits: { nodes: [] } } : {})),
+  );
+  const first = await reader.read(GROUP, url(2), { rollup: true });
+  expect(first).toMatchObject({ rollupRead: true, rollup: null });
+
+  incomplete = false;
+  clock.value += 1;
+  await reader.read(GROUP, url(1));
+  expect(contextSelections(calls.at(-1)!)).toBe(1);
+  expect((await reader.read(GROUP, url(2), { rollup: true }))?.rollup).toHaveLength(1);
+  expect(calls).toHaveLength(2);
+});
+
+test("a member's rollup rides along once per rollup interval, and a fresh read reads it at once (1005)", async () => {
+  const { reader, clock, calls } = harness();
+  await reader.read(GROUP, url(1), { rollup: true });
+  await reader.read(GROUP, url(2), { rollup: true });
+  // Within the interval another member's poll leaves url(2)'s contexts out.
+  clock.value += PR_BATCH_READING_MAX_AGE_MS + 1;
+  await reader.read(GROUP, url(1));
+  expect(contextSelections(calls.at(-1)!)).toBe(0);
+  // Once url(2) is due, the next shared query carries its contexts, so its
+  // rollup poll a few seconds later needs no process.
+  clock.value = 1_000 + PR_BATCH_ROLLUP_DUE_MS;
+  await reader.read(GROUP, url(1));
+  const shared = calls.at(-1)!;
+  expect(contextSelections(shared)).toBe(1);
+  clock.value += PR_BATCH_READING_MAX_AGE_MS - 1;
+  const due = await reader.read(GROUP, url(2), { rollup: true });
+  expect(calls.at(-1)).toBe(shared);
+  expect(due?.rollup).toHaveLength(1);
+  // An explicit refresh reads its rollup now, whatever the interval says.
+  const before = calls.length;
+  const fresh = await reader.read(GROUP, url(2), { fresh: true, rollup: true });
+  expect(calls).toHaveLength(before + 1);
+  expect(fresh?.rollup).toHaveLength(1);
+});
+
+test("a lean reading does not announce a check change it never read (1005)", async () => {
+  const { reader, clock, changed } = harness();
+  await reader.read(GROUP, url(1), { rollup: true });
+  await reader.read(GROUP, url(2), { rollup: true });
+  clock.value += PR_BATCH_READING_MAX_AGE_MS + 1;
+  await reader.read(GROUP, url(1));
+  expect(changed).toEqual([]);
+});
+
 test("PRs sharing a group are fetched in one query and later polls reuse it", async () => {
   const { reader, clock, calls } = harness();
-  expect(await reader.read(GROUP, url(1))).not.toBeNull();
-  expect(await reader.read(GROUP, url(2))).not.toBeNull();
+  expect(await reader.read(GROUP, url(1), { rollup: true })).not.toBeNull();
+  expect(await reader.read(GROUP, url(2), { rollup: true })).not.toBeNull();
   // The second PR joined the group after the first query, so it asked once.
   expect(calls).toHaveLength(2);
-  clock.value += PR_BATCH_READING_MAX_AGE_MS + 1;
-  const first = await reader.read(GROUP, url(1));
+  clock.value += PR_BATCH_ROLLUP_DUE_MS + 1;
+  const first = await reader.read(GROUP, url(1), { rollup: true });
   expect(calls).toHaveLength(3);
   expect(variable(calls[2]!, "n0")).toBe("1");
   expect(variable(calls[2]!, "n1")).toBe("2");
   // The other member is answered from that reading without a process.
-  const second = await reader.read(GROUP, url(2));
+  const second = await reader.read(GROUP, url(2), { rollup: true });
   expect(calls).toHaveLength(3);
   expect(second?.startedAt).toBe(first!.startedAt);
   expect(second?.pullRequest).toMatchObject({ url: url(2), state: "OPEN", headRefOid: HEAD });
@@ -433,19 +531,23 @@ function localTarget(number: number): PrMonitorTarget {
   };
 }
 
-function hostReader(): PrMonitorBatchReader {
+function hostReader(now?: () => number): PrMonitorBatchReader {
   return new PrMonitorBatchReader({
+    ...(now ? { now } : {}),
     run: async (_group, args) =>
       (await runCommand(gitHubCli(undefined), args, { timeoutMs: 10_000 })).stdout,
   });
 }
 
 test("local monitor lookups of one host share one gh process, rollup included", async () => {
-  const batch = hostReader();
-  // Both PRs become members, as their first polls do.
-  await detectEnvironmentPullRequest(localTarget(1), { batch });
-  await detectEnvironmentPullRequest(localTarget(2), { batch });
+  const clock = { value: 1_000 };
+  const batch = hostReader(() => clock.value);
+  // Both PRs become members, as their first polls do (each reads its rollup).
+  await detectEnvironmentPullRequest(localTarget(1), { batch, includeCheckSummary: true });
+  await detectEnvironmentPullRequest(localTarget(2), { batch, includeCheckSummary: true });
   await fs.rm(ghLog, { force: true });
+  // A minute later both rollups are due again.
+  clock.value += PR_CHECK_SUMMARY_REFRESH_INTERVAL_MS;
   const [first, second] = await Promise.all([
     detectEnvironmentPullRequest(localTarget(1), { batch, includeCheckSummary: true, fresh: true }),
     detectEnvironmentPullRequest(localTarget(2), { batch, includeCheckSummary: true }),
@@ -504,10 +606,10 @@ for (const freshFirst of [false, true]) {
     const { reader, changed } = harness(
       (args) => new Promise((resolve) => pending.push({ args, resolve })),
     );
-    const older = reader.read(GROUP, url(1));
+    const older = reader.read(GROUP, url(1), { rollup: true });
     // Same clock tick: ordering must not depend on timestamp resolution.
-    const newer = reader.read(GROUP, url(1), { fresh: true });
-    const joining = reader.read(GROUP, url(1));
+    const newer = reader.read(GROUP, url(1), { fresh: true, rollup: true });
+    const joining = reader.read(GROUP, url(1), { rollup: true });
     const finishOld = () => pending[0]!.resolve(answer(pending[0]!.args));
     const finishNew = () =>
       pending[1]!.resolve(
@@ -527,7 +629,7 @@ for (const freshFirst of [false, true]) {
     expect(latest?.pullRequest.state).toBe("MERGED");
     expect(latest?.rollup).toEqual([expect.objectContaining({ conclusion: "FAILURE" })]);
     expect(await joining).toEqual(latest);
-    expect(await reader.read(GROUP, url(1))).toEqual(latest);
+    expect(await reader.read(GROUP, url(1), { rollup: true })).toEqual(latest);
     expect(changed).toEqual([]);
   });
 }

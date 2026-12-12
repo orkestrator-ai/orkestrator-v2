@@ -14,6 +14,7 @@ import type { BackendEmit } from "../backend-emit.js";
 import type { CommandContext } from "../commands/index.js";
 import {
   containerPrBatchGroup,
+  PrBranchDiscoveryBatchReader,
   detectEnvironmentPullRequest,
   environmentToPrMonitorTarget,
   findKanbanTaskForEnvironment,
@@ -165,6 +166,17 @@ export class PrMonitorRuntime {
           ).stdout,
     onChanged: (prUrls) => this.noteSharedActivity(prUrls),
   });
+  /** One query for the finished local environments' branch discovery per host (network-bytes 2029). */
+  readonly prBranchBatches = new PrBranchDiscoveryBatchReader({
+    now: () => this.options.timing?.monotonicNow?.() ?? performance.now(),
+    run: async (_group, args) =>
+      (
+        await runCommand(gitHubCli(this.options.gitHubCli), args, {
+          timeoutMs: PR_BATCH_TIMEOUT_MS,
+          env: await gitHubCliEnv(this.storage),
+        })
+      ).stdout,
+  });
   /**
    * The monitor-side inputs of each environment's relayed health, as last
    * announced. A change announces `environment-pr-health` so command nodes
@@ -177,7 +189,10 @@ export class PrMonitorRuntime {
   constructor(private readonly options: PrMonitorRuntimeOptions = {}) {
     this.scheduleMergeCleanup = options.scheduleMergeCleanup;
     this.checkoutFollower = options.checkoutFollower ?? new ProjectCheckoutMergeFollower();
-    this.viewerPermissions.onScopeInvalidated = (scope) => this.prBatches.invalidate(scope);
+    this.viewerPermissions.onScopeInvalidated = (scope) => {
+      this.prBatches.invalidate(scope);
+      this.prBranchBatches.invalidate(scope);
+    };
   }
 
   /** The polling service; callers reach it at call time, never hold it. */
@@ -521,6 +536,7 @@ export class PrMonitorRuntime {
     this.viewerPermissions.clear();
     this.requiredChecks.clear();
     this.prBatches.clear();
+    this.prBranchBatches.clear();
     this.relayedInputs.clear();
     this.checkoutFollower.shutdown();
     const monitor = this.monitor;
@@ -578,6 +594,8 @@ export class PrMonitorRuntime {
         target.kind === "container" && target.containerId && target.prUrl
           ? (containerPrBatchGroup(target.containerId, target.prUrl)?.key ?? null)
           : null,
+      // Local `gh` runs share the host's credential, so one grid per GitHub host.
+      terminalDiscoveryScheduleGroup: prMonitorCooldownScope,
       effects: {
         detect: (target, options) =>
           detectEnvironmentPullRequest(target, {
@@ -587,6 +605,7 @@ export class PrMonitorRuntime {
             viewerPermissions: this.viewerPermissions,
             requiredChecks: this.requiredChecks,
             batch: this.prBatches,
+            branchBatch: this.prBranchBatches,
           }),
         canApplyDetection: async (environmentId) => {
           const storage = this.requireStorage();

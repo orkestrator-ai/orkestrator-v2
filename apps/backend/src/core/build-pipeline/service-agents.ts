@@ -176,6 +176,7 @@ export class BuildPipelineAgents {
         agent,
         baseUrl: `http://127.0.0.1:${result.port}`,
         authToken: result.authToken,
+        placement: "host",
         directory: environment.worktreePath,
       };
     }

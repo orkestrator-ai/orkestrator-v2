@@ -587,6 +587,7 @@ describe("background task reducer", () => {
       expect(getSession(created.id)?.status).toBe("idle");
       expect(getSession(created.id)?.completionBlockedByBackgroundTasks).toBe(false);
       expect(await readSessionActivityObservation(created.id)).toEqual({
+        changeEvidence: expect.any(Object),
         activity: "working",
         readyForInput: true,
         completionPending: true,
@@ -611,6 +612,7 @@ describe("background task reducer", () => {
       // composer must not fabricate an idle completion before the root reply.
       for (let poll = 0; poll < 3; poll += 1) {
         expect(await readSessionActivityObservation(created.id)).toEqual({
+          changeEvidence: expect.any(Object),
           activity: "working",
           readyForInput: true,
           completionPending: true,
@@ -662,6 +664,7 @@ describe("background task reducer", () => {
       expect(getSession(created.id)?.status).toBe("idle");
 
       expect(await readSessionActivityObservation(created.id)).toEqual({
+        changeEvidence: expect.any(Object),
         activity: "idle",
         readyForInput: true,
         completionPending: false,
@@ -1644,6 +1647,7 @@ describe("background task reducer", () => {
     await waitFor(() => created.backgroundTasks?.["agent-silent"]?.status === "completed");
     expect(inputClosed).toBe(false);
     expect(await readSessionActivityObservation(created.id)).toEqual({
+      changeEvidence: expect.any(Object),
       activity: "working",
       readyForInput: true,
       completionPending: true,
@@ -1655,6 +1659,7 @@ describe("background task reducer", () => {
     silence.elapse();
     expect(await inputCompletion).toEqual({ done: true, value: undefined });
     expect(await readSessionActivityObservation(created.id)).toEqual({
+      changeEvidence: expect.any(Object),
       activity: "idle",
       readyForInput: true,
       completionPending: false,

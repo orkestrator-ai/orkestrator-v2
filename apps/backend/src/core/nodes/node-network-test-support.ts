@@ -3,6 +3,7 @@ import { registrarFrom } from "../commands/registry-contracts.js";
 import { withRelayController } from "../public-api/relay-context.js";
 import type { BackendProfile } from "@orkestrator/protocol/backend-profile";
 import { BACKEND_HELLO_PATH, CLIENT_API_VERSION } from "@orkestrator/protocol/backend-profile";
+import { GATEWAY_EVENT_CURSOR_PARAM } from "@orkestrator/protocol/gateway-event-stream";
 import {
   CONTROLLER_HEADER,
   emptyNodeAttachments,
@@ -132,6 +133,12 @@ export interface TestNode {
   events: Array<{ event: string; payload: unknown }>;
   /** Commands this node received over `/invoke`, in order. */
   received: Array<{ command: string; controller: string | null }>;
+  /**
+   * Every authenticated request this node answered, in order: the hello,
+   * event streams and invokes (with their command), to count what a link
+   * costs (network-bytes 2015).
+   */
+  requests: Array<{ path: string; command?: string; events?: string; cursor?: string }>;
   /** Advertise `public-action-relay` (false: a leaf from before node routing). */
   publicActionRelay: boolean;
   /** Answer the hello with a different identity (a route that reaches another machine). */
@@ -190,8 +197,18 @@ export class TestNodeNetwork {
     }
     const controller = headers.get(CONTROLLER_HEADER);
     if (controller) node.service.noteControllerContact(controller);
+    if (url.pathname === "/__orkestrator/events") {
+      const cursor = url.searchParams.get(GATEWAY_EVENT_CURSOR_PARAM);
+      node.requests.push({
+        path: url.pathname,
+        events: url.searchParams.get("events") ?? "",
+        ...(cursor ? { cursor } : {}),
+      });
+    } else if (url.pathname !== "/__orkestrator/invoke") {
+      node.requests.push({ path: url.pathname });
+    }
     if (url.pathname === BACKEND_HELLO_PATH) {
-      return json(200, await this.hello(node));
+      return json(200, await this.hello(node, controller));
     }
     if (url.pathname === "/__orkestrator/status") return json(200, { ok: true });
     if (url.pathname === "/__orkestrator/events") {
@@ -222,6 +239,7 @@ export class TestNodeNetwork {
         args: Record<string, unknown>;
       };
       node.received.push({ command: body.command, controller });
+      node.requests.push({ path: url.pathname, command: body.command });
       const extra = node.commands.get(body.command);
       const handler = this.commands.get(body.command);
       if (!handler && !extra) {
@@ -308,6 +326,7 @@ export class TestNodeNetwork {
       service,
       events,
       received: [],
+      requests: [],
       publicActionRelay: true,
       online: true,
       portal,
@@ -367,7 +386,7 @@ export class TestNodeNetwork {
     if (errors.length) throw new AggregateError(errors, "Failed to stop test node network");
   }
 
-  private async hello(node: TestNode) {
+  private async hello(node: TestNode, controller: string | null) {
     return {
       schemaVersion: 1,
       installationId: node.impersonate ?? node.storage.instanceId,
@@ -383,6 +402,15 @@ export class TestNodeNetwork {
       profile: node.storage.profile,
       endpointRole: "client",
       nodeMode: node.service.mode(),
+      // As the gateway answers a caller that names itself; an override of
+      // `undefined` stands in for a leaf from before the answer.
+      ...(controller
+        ? {
+            controllerAttached: node.service
+              .listControllers()
+              .some((entry) => entry.controllerId === controller),
+          }
+        : {}),
       ...node.helloOverrides,
     };
   }

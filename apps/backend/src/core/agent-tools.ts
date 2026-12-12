@@ -98,6 +98,12 @@ import {
 } from "./transcript-artifacts/index.js";
 import { CREDENTIAL_ANY_TAB } from "@orkestrator/protocol/agent-credentials";
 import {
+  AgentToolListCache,
+  agentMcpAnnounces,
+  isLoneToolList,
+  lookUpToolList,
+} from "./agent-tool-list-cache.js";
+import {
   CREDENTIAL_TOOL_INSTRUCTIONS,
   registerCredentialTools,
   type CredentialToolHost,
@@ -382,24 +388,6 @@ async function scopedTicket(
   );
   if (!task) throw new Error(`Kanban ticket not found in this project: ${ticketId}`);
   return task;
-}
-
-/** JSON-RPC methods whose result carries the server's `instructions`. */
-const INSTRUCTION_METHODS = new Set(["initialize", "server/discover"]);
-
-/**
- * Whether a request body (one JSON-RPC message or a batch) asks for the
- * server's instructions. Anything unrecognised counts as asking, so an
- * unexpected shape only costs the lookup it would have cost before.
- */
-export function agentMcpAnnounces(body: unknown): boolean {
-  const messages = Array.isArray(body) ? body : [body];
-  return messages.some((message) => {
-    if (!message || typeof message !== "object") return true;
-    const method = (message as { method?: unknown }).method;
-    if (method === undefined) return false;
-    return typeof method !== "string" || INSTRUCTION_METHODS.has(method);
-  });
 }
 
 /**
@@ -734,6 +722,7 @@ async function createAgentToolServer(
     autoPipelineTools = null,
     credentialTools = null,
     interactionTools = null,
+    toolListCache = null,
   }: {
     instructions?: boolean;
     graphTools?: GraphActivationToolHost | null;
@@ -746,6 +735,8 @@ async function createAgentToolServer(
     autoPipelineTools?: AutoPipelineToolHost | null;
     credentialTools?: CredentialToolHost | null;
     interactionTools?: RichInteractionService | null;
+    /** Set only for a lone `tools/list`, which the general server may answer from it. */
+    toolListCache?: AgentToolListCache | null;
   } = {},
 ): Promise<McpServer> {
   const pipelineScope = { environmentId: scope.environmentId, projectId: scope.projectId };
@@ -1025,6 +1016,39 @@ async function createAgentToolServer(
           tabId: scope.tabId ?? CREDENTIAL_ANY_TAB,
         }
       : null;
+  const annotationScope = { environmentId: scope.environmentId, tabId: scope.tabId ?? null };
+  const diffAdvertised = annotationTools
+    ? await annotationTools.host.resultDiffAvailable?.(annotationScope)
+    : undefined;
+  // Tab-scoped credentials only: the draft belongs to the tab that calls it.
+  const autoPipelineTab =
+    autoPipelineTools && scope.tabId
+      ? { environmentId: scope.environmentId, tabId: scope.tabId }
+      : null;
+  const autoPipelineOffered =
+    !!autoPipelineTab && (await autoPipelineTools!.offered(autoPipelineTab));
+  // A lone `tools/list` is answered from the cache when this scope takes every
+  // decision below the same way (agent-tool-list-cache.ts).
+  const listing = toolListCache
+    ? await lookUpToolList(
+        toolListCache,
+        scope,
+        {
+          messaging: messagingEnabled,
+          scheduling: globalConfig.experimentalScheduling === true,
+          annotations: annotationTools ? (diffAdvertised ?? true) : null,
+          artifacts: !!artifactTools,
+          goals: !!goalTools,
+          interactions: !!(interactionTools && scope.tabId),
+          credentials: !!(credentialTools && credentialCaller),
+          autoPipeline: autoPipelineOffered,
+          suborks: !!suborkTools,
+          schedules: !!schedules,
+        },
+        { keyInformation, longChecks, linearFiles: scope.readOnlyTurn ? null : linearFiles },
+      )
+    : null;
+  if (listing?.cached) return listing.cached;
   const server = new McpServer(
     { name: "orkestrator", version: "1.0.0" },
     {
@@ -1044,6 +1068,7 @@ async function createAgentToolServer(
         (interactionTools && scope.tabId ? RICH_INTERACTION_TOOL_INSTRUCTIONS : ""),
     },
   );
+  const keepList = listing?.keep(server) ?? (() => {});
 
   if (messagingScope)
     registerAgentMessagingTools(
@@ -1082,8 +1107,6 @@ async function createAgentToolServer(
     );
   }
   if (annotationTools) {
-    const annotationScope = { environmentId: scope.environmentId, tabId: scope.tabId ?? null };
-    const diffAdvertised = await annotationTools.host.resultDiffAvailable?.(annotationScope);
     registerWebAnnotationTools(
       server,
       annotationTools.host,
@@ -1109,24 +1132,24 @@ async function createAgentToolServer(
   if (credentialTools && credentialCaller)
     registerCredentialTools(server, credentialTools, credentialCaller);
 
-  // Tab-scoped credentials only: the draft belongs to the tab that calls it.
-  if (autoPipelineTools && scope.tabId) {
-    const tab = { environmentId: scope.environmentId, tabId: scope.tabId };
-    if (await autoPipelineTools.offered(tab))
-      registerAutoPipelineTool(server, autoPipelineTools, tab);
-  }
+  if (autoPipelineTab && autoPipelineOffered)
+    registerAutoPipelineTool(server, autoPipelineTools!, autoPipelineTab);
 
   if (suborkTools) registerSuborkTools(server, storage, callerScope, suborkTools, consumeRateLimit);
 
-  if (keyInformation)
-    await registerKeyInformationTools(server, keyInformation, pipelineScope, outcomeScope);
-
-  if (longChecks) await registerLongCheckTools(server, longChecks, pipelineScope, outcomeScope);
-
-  // Writes into the workspace, so a read-only turn's connection goes without.
-  if (linearFiles && !scope.readOnlyTurn)
-    await registerLinearFileTool(server, linearFiles, pipelineScope);
-
+  keepList({
+    keyInformation:
+      !!keyInformation &&
+      (await registerKeyInformationTools(server, keyInformation, pipelineScope, outcomeScope)),
+    longChecks:
+      !!longChecks &&
+      (await registerLongCheckTools(server, longChecks, pipelineScope, outcomeScope)),
+    // Writes into the workspace, so a read-only turn's connection goes without.
+    linearFiles:
+      !!linearFiles &&
+      !scope.readOnlyTurn &&
+      (await registerLinearFileTool(server, linearFiles, pipelineScope)),
+  });
   return server;
 }
 
@@ -1189,6 +1212,7 @@ export class AgentToolsServer {
   private lifecycle: Promise<void> = Promise.resolve();
   private designRequests = 0;
   private readonly mailRateWindows = new Map<string, number[]>();
+  private readonly toolListCache = new AgentToolListCache();
   private webAnnotationToolHost: WebAnnotationToolHost | null = null;
   private goalToolHost: GoalToolHost | null = null;
   private richInteractionService: RichInteractionService | null = null;
@@ -1916,6 +1940,7 @@ export class AgentToolsServer {
                   autoPipelineTools: this.autoPipelineToolHost,
                   credentialTools: this.credentialToolHost,
                   interactionTools: this.richInteractionService,
+                  toolListCache: isLoneToolList(body) ? this.toolListCache : null,
                 },
               ),
         { legacy: "stateless" },

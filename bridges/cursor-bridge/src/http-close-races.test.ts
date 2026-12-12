@@ -373,6 +373,7 @@ describe("close route and restart", () => {
     expect(clientSessionKeys.has("tab-1")).toBe(false);
     expect(closingTombstones.has("closing-1")).toBe(true);
     expect(await (await harness.call("/session/closing-1/activity")).json()).toEqual({
+      changeEvidence: expect.any(Object),
       activity: "missing",
     });
 
@@ -673,6 +674,7 @@ describe("local work and reads while closing", () => {
         "closing",
       );
       expect(await (await harness.call(`/session/${state.id}/activity`)).json()).toEqual({
+        changeEvidence: expect.any(Object),
         activity: "working",
       });
 
@@ -685,6 +687,7 @@ describe("local work and reads while closing", () => {
         closing: true,
       });
       expect(await (await harness.call(`/session/${state.id}/activity`)).json()).toEqual({
+        changeEvidence: expect.any(Object),
         activity: "working",
         closing: true,
       });
@@ -693,12 +696,14 @@ describe("local work and reads while closing", () => {
       runGate.resolve();
       await waitFor(() => state.turnCompletion === undefined && state.status !== "running");
       expect(await (await harness.call(`/session/${state.id}/activity`)).json()).toEqual({
+        changeEvidence: expect.any(Object),
         activity: "idle",
         closing: true,
       });
       disposeGate.resolve();
       expect((await closing).status).toBe(200);
       expect(await (await harness.call(`/session/${state.id}/activity`)).json()).toEqual({
+        changeEvidence: expect.any(Object),
         activity: "missing",
       });
     } finally {

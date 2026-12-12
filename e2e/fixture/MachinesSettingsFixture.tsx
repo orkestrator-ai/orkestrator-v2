@@ -316,6 +316,13 @@ function installMachinesFixture() {
             return undefined;
           case "get_system_usage":
             return usageSample("bk_self");
+          case "get_nodes_system_usage":
+            return {
+              nodes: ((args?.nodeIds ?? []) as string[]).map((nodeId) => ({
+                nodeId,
+                usage: usageSample(nodeId),
+              })),
+            };
           case "get_backend_profile":
             return { revision: 1, displayName: "Studio", colorToken: "violet", updatedAt: "t" };
           case "get_host_maintenance":

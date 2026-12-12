@@ -186,6 +186,7 @@ interface NativeChatShellProps<TMessage extends NativeMessageType> {
    */
   stopBackgroundTask?: (taskId: string) => Promise<boolean>;
   asyncQuestionResponses?: readonly NativeAgentAsyncQuestionResponse[];
+  asyncQuestionResponsesCurrent?: NativeMessageProps["asyncQuestionResponsesCurrent"];
   respondToAsyncQuestion?: NativeMessageProps["respondToAsyncQuestion"];
   /**
    * Extra content in the dock's top strip, beside the scroll-to-bottom button
@@ -262,6 +263,7 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
   loadToolDetails,
   stopBackgroundTask,
   asyncQuestionResponses,
+  asyncQuestionResponsesCurrent,
   respondToAsyncQuestion,
   topAccessory,
   statusAccessory,
@@ -444,6 +446,7 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
         loadToolDetails={loadToolDetails}
         stopBackgroundTask={stopBackgroundTask}
         asyncQuestionResponses={asyncQuestionResponses}
+        asyncQuestionResponsesCurrent={asyncQuestionResponsesCurrent}
         respondToAsyncQuestion={respondToAsyncQuestion}
         platform={platform}
       />
@@ -452,6 +455,7 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
       agentExpansionScope,
       agentLabel,
       asyncQuestionResponses,
+      asyncQuestionResponsesCurrent,
       containerId,
       loadToolDetails,
       messageActions,

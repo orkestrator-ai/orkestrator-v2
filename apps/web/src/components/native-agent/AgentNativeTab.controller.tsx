@@ -341,6 +341,7 @@ export async function enqueueNativeAsyncQuestionResponse(input: {
   itemId: string;
   response: string;
   selections: NativeAgentSendOptions["asyncQuestionSelections"];
+  attempt: string;
   model?: NativeAgentSendOptions["model"];
   reasoningEffort?: NativeAgentSendOptions["reasoningEffort"];
   mode?: NativeAgentSendOptions["mode"];
@@ -353,6 +354,7 @@ export async function enqueueNativeAsyncQuestionResponse(input: {
   await input.enqueue(input.response, {
     requestId: nativeAsyncQuestionRequestId(input.itemId),
     asyncQuestionSelections: input.selections,
+    asyncQuestionAttempt: input.attempt,
     model: input.model,
     reasoningEffort: input.reasoningEffort,
     mode: input.mode,
@@ -1865,12 +1867,14 @@ export function SharedNativeAgentController({
       itemId: string,
       response: string,
       selections: NativeAgentSendOptions["asyncQuestionSelections"],
+      attempt: string,
     ) => {
       await enqueueNativeAsyncQuestionResponse({
         platform,
         itemId,
         response,
         selections,
+        attempt,
         model: composer?.selectedModelId,
         reasoningEffort: composer?.selectedReasoningId,
         mode: composer?.selectedModeId,
@@ -4841,6 +4845,9 @@ export function SharedNativeAgentController({
           : undefined
       }
       asyncQuestionResponses={projection?.asyncQuestionResponses}
+      // Without a current state read, a missing response is unknown, not a
+      // removal: the card must not reopen an answered question.
+      asyncQuestionResponsesCurrent={sessionStateAuthoritative}
       respondToAsyncQuestion={platform === "codex" ? respondToAsyncQuestion : undefined}
       // The opening prompt is on screen before its turn exists; the indicator
       // says the response is on its way rather than leaving the prompt inert.

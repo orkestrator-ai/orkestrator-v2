@@ -82,8 +82,18 @@ export function NativeAsyncQuestionCard({ part }: { part: NativeAsyncQuestionPar
   );
 }
 
+interface Attempt {
+  /** Opaque token sent with the answer; the backend echoes the accepted one. */
+  id: string;
+  answers: Record<string, Answer>;
+  /** The enqueue and the session read that follows it have both resolved. */
+  acknowledged: boolean;
+  /** A current session-state read has shown a response for this question. */
+  seen: boolean;
+}
+
 function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draftKey?: string }) {
-  const { responses, respond } = useContext(AsyncQuestionResponseContext);
+  const { responses, current = true, respond } = useContext(AsyncQuestionResponseContext);
   const questions = part.asyncQuestion.questions;
   // Keep the fieldset legend as the question's accessible label and show only
   // context the agent added beyond restating the questions and options.
@@ -102,47 +112,76 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
       ),
   );
   const drafts = useNodeScope().store(promptDraftStore);
+  const live = responses.find((candidate) => candidate.itemId === part.asyncQuestion.itemId);
+  // Without a current state read (a transcript that arrived first, or a failed
+  // read) an absent response is unknown, not a removal: keep the last one seen.
+  const [retained, setRetained] = useState(live);
+  const response = live ?? (current ? undefined : retained);
+  if (response !== retained) setRetained(response);
+  const unknown = !current && !response;
   // The enqueue promise and the session snapshot can arrive in either order.
-  // Keep the submitted form across draft cleanup, including local free text.
-  const [submitted, setSubmitted] = useState<Record<string, Answer> | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const response = responses.find((candidate) => candidate.itemId === part.asyncQuestion.itemId);
-  const [hadResponse, setHadResponse] = useState(Boolean(response));
-  if (hadResponse !== Boolean(response)) {
-    setHadResponse(Boolean(response));
-    // Removing a queued answer reopens the form.
-    if (!response) setSubmitted(null);
+  // The attempt keeps the submitted form across draft cleanup, including local
+  // free text, and scopes the promise's completion to this submission.
+  const [form, setForm] = useState<{ attempt: Attempt | null; error: string | null }>({
+    attempt: null,
+    error: null,
+  });
+  const attempt = form.attempt;
+  if (current && attempt) {
+    if (response && !attempt.seen) {
+      setForm({ ...form, attempt: { ...attempt, seen: true } });
+    } else if (!response && (attempt.seen || attempt.acknowledged)) {
+      // A queued answer was removed, or a read made after the enqueue no longer
+      // has it (another window removed it first): reopen the form.
+      setForm({ attempt: null, error: null });
+    }
   }
   const canSubmit = questions.every((question) => {
     const answer = answers[question.id];
     return answer?.optionIndex != null || Boolean(answer?.freeText.trim());
   });
+  // Two windows can answer under one request id. Only the accepted submission
+  // may show its own typed text; anyone else's stays a placeholder.
+  const owned = Boolean(response?.attempt && attempt && response.attempt === attempt.id);
+  const answeredElsewhere = Boolean(response?.attempt && attempt && !owned);
   const status = useMemo(() => {
     if (!response) return null;
-    if (response.state === "queued") return "Your answer is queued for Codex.";
-    if (response.state === "dispatching") return "Sending your answer to Codex…";
-    if (response.state === "sent") return "Your answer was sent to Codex.";
-    return "Your answer could not be sent. Use the queued-prompts recovery controls to retry.";
-  }, [response]);
-  const disabled = Boolean(response || submitted);
+    const subject = answeredElsewhere ? "the answer from another window" : "your answer";
+    const Subject = subject[0]!.toUpperCase() + subject.slice(1);
+    if (response.state === "queued") return `${Subject} is queued for Codex.`;
+    if (response.state === "dispatching") return `Sending ${subject} to Codex…`;
+    if (response.state === "sent") return `${Subject} was sent to Codex.`;
+    return `${Subject} could not be sent. Use the queued-prompts recovery controls to retry.`;
+  }, [answeredElsewhere, response]);
+  const disabled = Boolean(response || attempt || unknown);
 
   const submit = () => {
     if (!respond || !canSubmit || disabled) return;
-    setError(null);
+    const id = crypto.randomUUID();
     const selections = questions.map((question) => answers[question.id]?.optionIndex ?? null);
-    setSubmitted(answers);
+    setForm({ attempt: { id, answers, acknowledged: false, seen: false }, error: null });
+    // A removal can reopen the form before this settles. A stale completion
+    // must not touch the next attempt, and the draft is cleared only once a
+    // response is visible (the effect below), never on resolution alone.
     void respond(
       part.asyncQuestion.itemId,
       serializeAsyncQuestionAnswers(questions, answers),
       selections,
-    )
-      .then(() => {
-        if (draftKey) drafts.getState().clearDraft(draftKey);
-      })
-      .catch((reason: unknown) => {
-        setSubmitted(null);
-        setError(reason instanceof Error ? reason.message : "Failed to queue answer");
-      });
+      id,
+    ).then(
+      () =>
+        setForm((previous) =>
+          previous.attempt?.id === id
+            ? { ...previous, attempt: { ...previous.attempt, acknowledged: true } }
+            : previous,
+        ),
+      (reason: unknown) => {
+        const message = reason instanceof Error ? reason.message : "Failed to queue answer";
+        setForm((previous) =>
+          previous.attempt?.id === id ? { attempt: null, error: message } : previous,
+        );
+      },
+    );
   };
 
   useEffect(() => {
@@ -177,12 +216,20 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
       <div className="space-y-4">
         {questions.map((question, index) => {
           const selection = response?.selections?.[index];
-          // Only an unanswered form can use the draft's default. A legacy
-          // response may still have the submitted form on this client.
-          const local = submitted?.[question.id] ?? (!response ? answers[question.id] : undefined);
-          const selectedIndex = response?.selections ? selection : local?.optionIndex;
-          const freeText =
-            !response?.selections || selection === null ? (local?.freeText ?? "") : "";
+          let selectedIndex: number | null | undefined;
+          let freeText = "";
+          if (!response || (owned && !response.selections)) {
+            // The pending submission, or the editable draft. An unknown state
+            // shows neither, so no default option looks chosen.
+            const local =
+              attempt?.answers[question.id] ?? (unknown ? undefined : answers[question.id]);
+            selectedIndex = local?.optionIndex;
+            freeText = local?.freeText ?? "";
+          } else {
+            selectedIndex = selection;
+            if (selection === null && owned)
+              freeText = attempt?.answers[question.id]?.freeText ?? "";
+          }
           return (
             <fieldset key={question.id} disabled={disabled} className="space-y-2">
               <legend className="text-sm text-foreground">{question.title}</legend>
@@ -233,9 +280,9 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
           {status}
         </p>
       ) : null}
-      {error ? (
+      {form.error ? (
         <p role="alert" className="mt-3 text-xs text-failure">
-          {error}
+          {form.error}
         </p>
       ) : null}
       {!response ? (
@@ -247,7 +294,7 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
             aria-keyshortcuts="Meta+Enter Control+Enter"
             onClick={submit}
           >
-            {submitted ? "Sending…" : "Send answer"}
+            {attempt ? "Sending…" : "Send answer"}
           </Button>
         </div>
       ) : null}

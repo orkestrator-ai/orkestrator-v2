@@ -53,7 +53,7 @@ export {
   type ActivityGroupRead,
   readActivityGroup,
 } from "./activity-reads.js";
-export { queuedQuestionSelections } from "./async-question-responses.js";
+export { queuedQuestionAttempt, queuedQuestionSelections } from "./async-question-responses.js";
 export {
   decodeHistoryCursor,
   DIRECT_HISTORY_CURSOR_MAX_LENGTH,

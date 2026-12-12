@@ -528,6 +528,8 @@ interface UseNativeAgentSessionOptions {
 
 export interface NativeAgentSendOptions {
   asyncQuestionSelections?: NativeAsyncQuestionSelections;
+  /** Opaque token of the question card's submission, kept with the selections. */
+  asyncQuestionAttempt?: string;
   requestId?: string;
   failureSessionId?: string;
   model?: string;
@@ -3601,6 +3603,9 @@ export function useNativeAgentSession<TMessage = unknown>({
         text,
         ...(options.asyncQuestionSelections
           ? { asyncQuestionSelections: options.asyncQuestionSelections }
+          : {}),
+        ...(options.asyncQuestionAttempt
+          ? { asyncQuestionAttempt: options.asyncQuestionAttempt }
           : {}),
         ...(options.model ? { model: options.model } : {}),
         ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),

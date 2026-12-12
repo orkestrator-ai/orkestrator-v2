@@ -53,10 +53,18 @@ export interface NativeMessageProps {
    */
   stopBackgroundTask?: (taskId: string) => Promise<boolean>;
   asyncQuestionResponses?: readonly NativeAgentAsyncQuestionResponse[];
+  /**
+   * Whether `asyncQuestionResponses` comes from a current session-state read.
+   * Without one, an absent response means "not known yet", not "unanswered",
+   * so a card must not offer its form again. Defaults to true.
+   */
+  asyncQuestionResponsesCurrent?: boolean;
   respondToAsyncQuestion?: (
     itemId: string,
     response: string,
     selections: NativeAsyncQuestionSelections,
+    /** Opaque per-submission token; see `NativeAgentAsyncQuestionResponse.attempt`. */
+    attempt: string,
   ) => Promise<void>;
 }
 
@@ -104,6 +112,8 @@ export const BackgroundTaskChildrenContext = createContext<
 >(new Map());
 export const AsyncQuestionResponseContext = createContext<{
   responses: readonly NativeAgentAsyncQuestionResponse[];
+  /** False while no current session-state read backs `responses`; default true. */
+  current?: boolean;
   respond?: NativeMessageProps["respondToAsyncQuestion"];
   draftScope?: string;
 }>({ responses: [] });

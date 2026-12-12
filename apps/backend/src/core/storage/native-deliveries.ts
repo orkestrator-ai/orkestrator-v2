@@ -12,7 +12,11 @@ import {
   type NativeAgentControlUpdate,
   type NativeAgentSessionActionOutcome,
 } from "@orkestrator/protocol/native-agent";
-import { nativeAgentSessionWithControls, queuedQuestionSelections } from "../native-agent/index.js";
+import {
+  nativeAgentSessionWithControls,
+  queuedQuestionAttempt,
+  queuedQuestionSelections,
+} from "../native-agent/index.js";
 import type {
   IncompleteTurnNotice,
   PersistedNativeAgentPendingDispatch,
@@ -118,9 +122,17 @@ export class NativeAgentDeliveries {
     const previous = (session.dispatchedRequestIds ?? []).filter((id) => id !== requestId);
     const dispatchedRequestIds = [...previous.slice(-999), requestId];
     let selections = session.asyncQuestionSelections;
-    if (selections && previous.length >= 1000) {
+    let attempts = session.asyncQuestionAttempts;
+    // Every id before the kept window ages out, so an over-long legacy list
+    // cannot strand selections the window no longer reaches.
+    const expired = previous.slice(0, Math.max(0, previous.length - 999));
+    if (selections && expired.some((id) => id in selections!)) {
       selections = { ...selections };
-      delete selections[previous[0]!];
+      for (const id of expired) delete selections[id];
+    }
+    if (attempts && expired.some((id) => id in attempts!)) {
+      attempts = { ...attempts };
+      for (const id of expired) delete attempts[id];
     }
     if (session.agent === "codex" && nativeAsyncQuestionItemId(requestId)) {
       const queue = this.repos.promptQueues.loadPromptQueue(
@@ -132,9 +144,15 @@ export class NativeAgentDeliveries {
       ) {
         const selected = queuedQuestionSelections(queue.inFlight.message);
         if (selected) selections = { ...selections, [requestId]: selected };
+        const attempt = queuedQuestionAttempt(queue.inFlight.message);
+        if (attempt) attempts = { ...attempts, [requestId]: attempt };
       }
     }
-    return { dispatchedRequestIds, ...(selections ? { asyncQuestionSelections: selections } : {}) };
+    return {
+      dispatchedRequestIds,
+      ...(selections ? { asyncQuestionSelections: selections } : {}),
+      ...(attempts ? { asyncQuestionAttempts: attempts } : {}),
+    };
   }
 
   async dispatchNativeAgentPromptOnce(

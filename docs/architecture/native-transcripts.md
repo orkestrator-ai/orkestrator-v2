@@ -504,6 +504,32 @@ the turn phase. The combined read keeps that: a part still running after 250 ms
 answers `pending` and the client reads it on its own, joining the read already in
 flight. A part that throws answers `unavailable`, as its own command would.
 
+**Lean parts (network-bytes 2006, 2009).** A round whose view holds the
+transcript view and the state identity for the tokens it sends also sends
+`leanVersion: 1` (`native-agent-lean-update.ts`). The backend then answers an
+`unchanged` part as `{ viewVersion, status, lean }`, without the token and
+identity the request already names, and a delta as `{ status: "delta", lean,
+token, delta }` applying to the view of the token the request sent. A lean delta
+leaves out every empty list and every field equal to that base (freshness,
+history epoch and completeness, cursor, title, window, provider revision,
+reconciliation token). The cursor and the reconciliation token, whose
+omission is authoritative in the whole form, say "cleared" with `null`. The
+live id list is a splice (`liveMessageSplice`: the base length, the ids
+dropped from its head and the ids appended at its tail) whenever it is one, and
+the whole list otherwise (a reorder, a removal in the middle). The client
+expands each lean part against what it held when it sent the request, before
+the usual apply: a splice whose base length differs, or a lean part with no
+held view, is refused like any delta whose base moved, and a snapshot is read.
+The backend finds a delta's base through the view it computed the delta
+against (`lean-live-update.ts`), so a delta it cannot name stays whole.
+Snapshots, `missing`, `unavailable` and `pending` are unchanged. A request
+without `leanVersion` (an older client) gets the whole form, and a backend
+that does not know the argument ignores it and answers whole, which the
+client still reads. An all-unchanged answer is 145 B instead of about
+900 B; on the push acceptance fixture a streaming read fell from 2,384 B to
+1,566 B, and in harness workload `j` (growing prose) a delta answer from
+1,347 B to 882 B.
+
 Discovery is not in the round (`NativeDiscoveryReadSchedule`,
 `native-session-read-policy.ts`). A section refreshes only when a read finds it
 expired, 30 s after its last refresh, and the backend announces a refresh that

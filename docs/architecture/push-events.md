@@ -1046,6 +1046,18 @@ send their own read. A request without `sectionTokens` (an older client) is
 answered with the whole view, and a whole answer (an older backend) replaces
 the view as before. The live mount burst has not been re-measured.
 
+**Lean live-update parts (network-bytes 2006, 2026-12-12).** A streaming
+viewer reads `get_native_agent_live_update` once per pushed frame, and most of
+each answer repeated what it held. A view holding both views now asks for lean
+parts (see [native-transcripts.md](native-transcripts.md#one-request-per-round)):
+an `unchanged` part drops its token and identity, and a delta drops every field
+equal to its base. On the deterministic fixture above (revisions bridge, one
+viewer, 10 s of streaming, 68 reads each way) socket bytes per streaming read
+fell from 2,384 B to 1,566 B (34 %), with the same latency samples and no extra
+snapshot (`apps/backend/tests/push-acceptance-lean.test.ts`). An all-unchanged
+answer body is under 200 B (it was 889 B). The live figures above were not
+re-measured.
+
 ### Two profiles, one leaf (2026-12-03)
 
 The [Relayed nodes](#relayed-nodes) controller was qualified on macOS

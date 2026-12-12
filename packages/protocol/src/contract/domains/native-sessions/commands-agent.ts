@@ -323,6 +323,7 @@ export const getNativeAgentLiveUpdateCommand = defineCommand({
     transcriptToken: optionalUnknown,
     stateToken: optionalUnknown,
     patchVersion: optionalUnknown,
+    leanVersion: optionalUnknown,
   }),
   result: LiveUpdateSchema,
   critical: [],

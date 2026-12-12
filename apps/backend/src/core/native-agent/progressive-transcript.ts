@@ -1,3 +1,4 @@
+import { recordTranscriptDeltaBase } from "./lean-live-update.js";
 import type {
   NativeAgentMessageWindow,
   PersistedNativeAgentSession,
@@ -344,7 +345,9 @@ export class NativeAgentProgressiveTranscript {
         messageUpserts: [],
         messagePatches: [],
       }) + (delta.messagePatches ? encodedPatchBytes(delta.messagePatches) : 0);
-    return operationCount <= 1024 && deltaBytes < snapshotBytes ? delta : null;
+    if (operationCount > 1024 || deltaBytes >= snapshotBytes) return null;
+    recordTranscriptDeltaBase(delta, chain.base);
+    return delta;
   }
 
   private scheduleDisplayTailPersist(

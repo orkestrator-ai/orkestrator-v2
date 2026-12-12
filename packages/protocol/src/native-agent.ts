@@ -3309,7 +3309,7 @@ function isRevisedMessageList(value: unknown): boolean {
   });
 }
 
-function isNativeAgentTranscriptDelta(value: unknown): value is NativeAgentTranscriptDelta {
+export function isNativeAgentTranscriptDelta(value: unknown): value is NativeAgentTranscriptDelta {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const candidate = value as Record<string, unknown>;
   if (

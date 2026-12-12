@@ -44,6 +44,7 @@ import {
   NATIVE_AGENT_LIVE_UPDATE_VERSION,
 } from "@orkestrator/protocol/native-agent";
 import { NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION } from "@orkestrator/protocol/native-agent-transcript-patch";
+import { NATIVE_AGENT_LEAN_UPDATE_VERSION } from "@orkestrator/protocol/native-agent-lean-update";
 import {
   NATIVE_AGENT_ACTIVITY_EVENT,
   parseNativeAgentActivityAnnouncement,
@@ -564,6 +565,12 @@ export interface ViewerFaults {
   ignoreActivity?: boolean;
   /** Take push through a command gateway while reads still go to this leaf. */
   pushRoute?: { command: AcceptanceStack; nodeId: string };
+  /**
+   * Not a fault: ask for lean live-update parts once both tokens are held, as
+   * the renderer does (network-bytes 2006). A lean `unchanged` carries no
+   * token, so the viewer keeps the one it sent.
+   */
+  lean?: boolean;
 }
 
 export interface ViewerCounters {
@@ -888,6 +895,9 @@ export class Viewer {
         patchVersion: NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION,
         ...(this.transcriptToken ? { transcriptToken: this.transcriptToken } : {}),
         ...(this.stateToken ? { stateToken: this.stateToken } : {}),
+        ...(this.faults.lean && this.transcriptToken && this.stateToken
+          ? { leanVersion: NATIVE_AGENT_LEAN_UPDATE_VERSION }
+          : {}),
       };
       const answer = await httpCall(this.stack.info.url, "__orkestrator/invoke", {
         method: "POST",
@@ -1279,6 +1289,8 @@ export interface ScenarioInput {
   pushOnly?: boolean;
   /** How the bridge signals changes (default `cadence`). */
   bridge?: BridgeSignalMode;
+  /** Viewers ask for lean live-update parts (see {@link ViewerFaults.lean}). */
+  lean?: boolean;
 }
 
 export const percentile = (values: readonly number[], p: number): number => {
@@ -1374,6 +1386,7 @@ export async function runScenario(input: ScenarioInput): Promise<ScenarioResult>
     for (let index = 0; index < input.viewers; index += 1) {
       await stack.addViewer(String.fromCharCode(97 + index), {
         ignoreActivity: input.pushOnly === true,
+        ...(input.lean ? { lean: true } : {}),
       });
       // Viewers mount 250 ms apart, as two windows would, not in lockstep.
       await stack.advance(250);

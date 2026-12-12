@@ -109,7 +109,7 @@ The gateway already records per-command request and response bytes in `/__orkest
 | 2003 | [Federation: node summaries answer unchanged, send icons by hash and re-read one project](2003-conditional-node-summaries.md) | not-started | [1002](1002-node-summary-rows-without-opening-prompts.md) | F-2 (conditional reads, icons, per-project) | M | federation summaries and polls |
 | 2004 | [Transcripts: acknowledge unread results without a forced snapshot](2004-unread-acknowledged-without-forced-snapshot.md) | done | — | T-2 | M | transcript and session reads |
 | 2005 | [Transcripts: a history reconciliation re-reads the rows that changed](2005-history-reconciliation-names-rows.md) | not-started | — | T-3 | M | transcript and session reads |
-| 2006 | [Transcripts: live-update answers omit what the base already says](2006-lean-live-update-envelope.md) | not-started | — | T-4, W-5 | M | transcript and session reads |
+| 2006 | [Transcripts: live-update answers omit what the base already says](2006-lean-live-update-envelope.md) | done | — | T-4, W-5 | M | transcript and session reads |
 | 2007 | [Transcripts: the automatic opening history page loads once per session](2007-opening-history-page-once.md) | done | — | T-5 | S | transcript and session reads |
 | 2008 | [Transcripts: assistant prose is sent once](2008-derive-message-content-from-text-parts.md) | not-started | [2006](2006-lean-live-update-envelope.md) | T-6 | M | transcript and session reads |
 | 2009 | [Transcripts: the live id list changes by a splice](2009-live-message-ids-as-a-splice.md) | not-started | [2006](2006-lean-live-update-envelope.md) | T-7 | S | transcript and session reads |

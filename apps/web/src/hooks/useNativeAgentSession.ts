@@ -27,12 +27,20 @@ import type {
   NativeAgentDiscoverySectionTokens,
   NativeAgentDiscoveryUpdate,
   NativeAgentDiscoveryView,
-  NativeAgentLiveUpdate,
+  NativeAgentPendingUpdate,
+  NativeAgentSessionStateUpdate,
   NativeAgentSessionStateView,
   NativeAgentTranscriptUpdate,
   NativeAgentTranscriptView,
 } from "@orkestrator/protocol/native-agent";
 import { NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION } from "@orkestrator/protocol/native-agent-transcript-patch";
+import {
+  expandNativeAgentLeanStatePart,
+  expandNativeAgentLeanTranscriptPart,
+  NATIVE_AGENT_LEAN_UPDATE_VERSION,
+  type NativeAgentLeanBase,
+  type NativeAgentLeanLiveUpdate,
+} from "@orkestrator/protocol/native-agent-lean-update";
 import {
   applyNativeAgentTranscriptDelta,
   DEFAULT_NATIVE_AGENT_LIVE_WINDOW,
@@ -331,7 +339,7 @@ async function readLiveUpdate<TMessage>(
   scope: NodeScope,
   send: <T>(command: string, input: object, run: () => Promise<T>) => Promise<T>,
   input: Parameters<typeof getNativeAgentLiveUpdate>[0],
-): Promise<NativeAgentLiveUpdate<TMessage>> {
+): Promise<NativeAgentLeanLiveUpdate<TMessage>> {
   try {
     return await send("live-update", input, () =>
       backendForScope(scope).getNativeAgentLiveUpdate<TMessage>(input),
@@ -2213,6 +2221,25 @@ export function useNativeAgentSession<TMessage = unknown>({
         const liveTranscriptToken = progressiveTranscriptTokenRef.current;
         const liveStateToken = progressiveStateTokenRef.current;
         let stateStartedAt = trace ? performance.now() : 0;
+        /*
+         * Lean parts (network-bytes 2006) leave out what the held views
+         * already say, so they are asked for only while both are held, and
+         * expanded against what was held when the request went out. The token
+         * checks in the apply below then refuse a lean delta whose base moved,
+         * exactly as for a whole one.
+         */
+        const leanBase: NativeAgentLeanBase<TMessage> | null =
+          liveTranscriptToken &&
+          liveStateToken &&
+          lastTranscriptViewRef.current &&
+          progressiveIdentityRef.current
+            ? {
+                transcriptToken: liveTranscriptToken,
+                transcriptView: lastTranscriptViewRef.current,
+                stateToken: liveStateToken,
+                stateIdentity: progressiveIdentityRef.current,
+              }
+            : null;
         const liveUpdate =
           background &&
           !readUnread &&
@@ -2228,6 +2255,7 @@ export function useNativeAgentSession<TMessage = unknown>({
                 ...(nativeTranscriptPatchesSupported(scope)
                   ? { patchVersion: NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION }
                   : {}),
+                ...(leanBase ? { leanVersion: NATIVE_AGENT_LEAN_UPDATE_VERSION } : {}),
               })
             : null;
         let unreadTranscriptIdentity: NativeAgentViewIdentity | undefined;
@@ -2348,9 +2376,12 @@ export function useNativeAgentSession<TMessage = unknown>({
           return "failed";
         };
         const firstTranscript = liveUpdate
-          ? liveUpdate.then(({ transcript }) =>
-              transcript.status === "pending" ? requestTranscript(false) : transcript,
-            )
+          ? liveUpdate.then(({ transcript }) => {
+              const part = leanBase
+                ? expandNativeAgentLeanTranscriptPart(transcript, leanBase)
+                : (transcript as NativeAgentTranscriptUpdate<TMessage> | NativeAgentPendingUpdate);
+              return part === null || part.status === "pending" ? requestTranscript(false) : part;
+            })
           : options?.earlyTranscript && !readUnread
             ? options.earlyTranscript.then((early) =>
                 early?.status === "snapshot" &&
@@ -2432,7 +2463,12 @@ export function useNativeAgentSession<TMessage = unknown>({
           );
         };
         const firstState = liveUpdate
-          ? liveUpdate.then(({ state }) => (state.status === "pending" ? requestState() : state))
+          ? liveUpdate.then(({ state }) => {
+              const part = leanBase
+                ? expandNativeAgentLeanStatePart(state, leanBase)
+                : (state as NativeAgentSessionStateUpdate | NativeAgentPendingUpdate);
+              return part === null || part.status === "pending" ? requestState() : part;
+            })
           : requestState();
         const stateRead = firstState
           .then((update) => {

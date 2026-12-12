@@ -1,0 +1,430 @@
+/**
+ * The lean live-update form (network-bytes 2006 and 2009).
+ *
+ * A streaming viewer reads `get_native_agent_live_update` several times a
+ * second, and most of each whole-form answer repeats what the client already
+ * holds: the identity and token on every `unchanged` part, and on every delta
+ * the history epoch, cursor, title, window and provider revision of the view
+ * it applies to, plus the whole list of live ids whenever one row joins.
+ *
+ * A client that holds the view for both tokens it sends asks for
+ * `leanVersion: NATIVE_AGENT_LEAN_UPDATE_VERSION`. The backend then answers:
+ *
+ * - `unchanged` as `{ viewVersion, status, lean }`: the token is the one the
+ *   request sent and the identity is the held view's, because the token
+ *   already covers identity, epoch and revision.
+ * - a delta as `{ viewVersion, status, lean, token, delta }`, applying to the
+ *   view of the token the request sent. The lean delta leaves out every field
+ *   equal to that base and every empty list; the two fields whose omission
+ *   was authoritative in the whole form (`historyCursor` and
+ *   `historyReconciliationToken`) say "cleared" with an explicit `null`. The
+ *   live id list becomes a splice (ids dropped from the head, ids appended at
+ *   the tail, checked against the base length) whenever it is one.
+ *
+ * Everything else (snapshots, `missing`, `unavailable`, `pending`) is answered
+ * as before. A backend that does not know the version ignores the argument
+ * and answers the whole form, which the client still reads. The client
+ * expands a lean part against the view it holds before applying it, and an
+ * expansion that does not line up (no held view, a base length that differs)
+ * is refused like any delta whose base does not match: a snapshot is read.
+ */
+
+import {
+  isNativeAgentLiveUpdate,
+  isNativeAgentSessionStateUpdate,
+  isNativeAgentTranscriptDelta,
+  isNativeAgentTranscriptUpdate,
+  NATIVE_AGENT_LIVE_UPDATE_VERSION,
+  NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION,
+  type NativeAgentLiveUpdate,
+  type NativeAgentMessageWindow,
+  type NativeAgentPendingUpdate,
+  type NativeAgentSessionStateUpdate,
+  type NativeAgentTranscriptDelta,
+  type NativeAgentTranscriptFreshness,
+  type NativeAgentTranscriptUpdate,
+  type NativeAgentTranscriptView,
+  type NativeAgentViewIdentity,
+} from "./native-agent.js";
+import type { NativeAgentMessagePatch } from "./native-agent-transcript-patch.js";
+
+export const NATIVE_AGENT_LEAN_UPDATE_VERSION = 1 as const;
+
+/** The live ids after a delta: the base's, less `drop` from the head, plus `append`. */
+export interface NativeAgentLiveIdSplice {
+  baseLength: number;
+  drop: number;
+  append: string[];
+}
+
+/** A transcript delta with every field equal to its base left out. */
+export interface NativeAgentLeanTranscriptDelta<TMessage = unknown> {
+  messageUpserts?: TMessage[];
+  messagePatches?: NativeAgentMessagePatch[];
+  /** The whole list, when the change is not a splice. */
+  liveMessageIds?: string[];
+  liveMessageSplice?: NativeAgentLiveIdSplice;
+  deletedMessageIds?: string[];
+  freshness?: NativeAgentTranscriptFreshness;
+  historyEpoch?: string;
+  historyComplete?: boolean;
+  /** Absent: the base's. `null`: cleared. */
+  historyCursor?: string | null;
+  title?: string;
+  messageWindow?: NativeAgentMessageWindow;
+  providerRevision?: number;
+  /** As in the whole form: absent clears transient notes. */
+  revisedMessages?: TMessage[];
+  /** Absent: the base's. `null`: cleared. */
+  historyReconciliationToken?: string | null;
+}
+
+export interface NativeAgentLeanUnchanged {
+  viewVersion: typeof NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION;
+  status: "unchanged";
+  lean: typeof NATIVE_AGENT_LEAN_UPDATE_VERSION;
+}
+
+export interface NativeAgentLeanTranscriptDeltaUpdate<TMessage = unknown> {
+  viewVersion: typeof NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION;
+  status: "delta";
+  lean: typeof NATIVE_AGENT_LEAN_UPDATE_VERSION;
+  token: string;
+  delta: NativeAgentLeanTranscriptDelta<TMessage>;
+}
+
+export type NativeAgentLeanTranscriptPart<TMessage = unknown> =
+  | NativeAgentTranscriptUpdate<TMessage>
+  | NativeAgentLeanUnchanged
+  | NativeAgentLeanTranscriptDeltaUpdate<TMessage>
+  | NativeAgentPendingUpdate;
+
+export type NativeAgentLeanStatePart =
+  NativeAgentSessionStateUpdate | NativeAgentLeanUnchanged | NativeAgentPendingUpdate;
+
+/** A live update that may carry lean parts; the whole form is one of its cases. */
+export interface NativeAgentLeanLiveUpdate<TMessage = unknown> {
+  viewVersion: typeof NATIVE_AGENT_LIVE_UPDATE_VERSION;
+  transcript: NativeAgentLeanTranscriptPart<TMessage>;
+  state: NativeAgentLeanStatePart;
+}
+
+const LEAN_UNCHANGED: NativeAgentLeanUnchanged = {
+  viewVersion: NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION,
+  status: "unchanged",
+  lean: NATIVE_AGENT_LEAN_UPDATE_VERSION,
+};
+
+function messageIds(messages: readonly unknown[]): string[] {
+  return messages.map((message) => (message as { id: string }).id);
+}
+
+/**
+ * The splice taking `base` to `next`, or `null` when `next` is not the base
+ * less a head with ids appended (a reorder, or a removal in the middle).
+ */
+export function nativeAgentLiveIdSplice(
+  base: readonly string[],
+  next: readonly string[],
+): NativeAgentLiveIdSplice | null {
+  const start = next.length === 0 ? -1 : base.indexOf(next[0]!);
+  const drop = start < 0 ? base.length : start;
+  const kept = base.length - drop;
+  if (kept > next.length) return null;
+  for (let index = 0; index < kept; index += 1) {
+    if (base[drop + index] !== next[index]) return null;
+  }
+  return { baseLength: base.length, drop, append: next.slice(kept) };
+}
+
+function applyLiveIdSplice(
+  base: readonly string[],
+  splice: NativeAgentLiveIdSplice,
+): string[] | null {
+  if (splice.baseLength !== base.length || splice.drop > base.length) return null;
+  return [...base.slice(splice.drop), ...splice.append];
+}
+
+function sameJson(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/**
+ * The lean form of `delta`, whose base is `base` (the view the backend sent
+ * under the token the request named).
+ */
+export function leanNativeAgentTranscriptDelta<TMessage>(
+  base: NativeAgentTranscriptView<TMessage>,
+  delta: NativeAgentTranscriptDelta<TMessage>,
+): NativeAgentLeanTranscriptDelta<TMessage> {
+  const lean: NativeAgentLeanTranscriptDelta<TMessage> = {};
+  if (delta.messageUpserts.length > 0) lean.messageUpserts = delta.messageUpserts;
+  if (delta.messagePatches && delta.messagePatches.length > 0) {
+    lean.messagePatches = delta.messagePatches;
+  }
+  if (delta.liveMessageIds) {
+    const splice = nativeAgentLiveIdSplice(messageIds(base.messages), delta.liveMessageIds);
+    if (splice) lean.liveMessageSplice = splice;
+    else lean.liveMessageIds = delta.liveMessageIds;
+  }
+  if (delta.deletedMessageIds.length > 0) lean.deletedMessageIds = delta.deletedMessageIds;
+  if (delta.freshness !== base.freshness) lean.freshness = delta.freshness;
+  if (delta.historyEpoch !== base.historyEpoch) lean.historyEpoch = delta.historyEpoch;
+  if (delta.historyComplete !== base.historyComplete) {
+    lean.historyComplete = delta.historyComplete;
+  }
+  if (delta.historyCursor !== base.historyCursor) lean.historyCursor = delta.historyCursor ?? null;
+  if (delta.title !== undefined && delta.title !== base.title) lean.title = delta.title;
+  if (delta.messageWindow !== undefined && !sameJson(delta.messageWindow, base.messageWindow)) {
+    lean.messageWindow = delta.messageWindow;
+  }
+  if (delta.providerRevision !== undefined && delta.providerRevision !== base.providerRevision) {
+    lean.providerRevision = delta.providerRevision;
+  }
+  if (delta.revisedMessages !== undefined) lean.revisedMessages = delta.revisedMessages;
+  if (delta.historyReconciliationToken !== base.historyReconciliationToken) {
+    lean.historyReconciliationToken = delta.historyReconciliationToken ?? null;
+  }
+  return lean;
+}
+
+/**
+ * The whole delta a lean one stands for, against the view the client holds,
+ * or `null` when it does not line up with that view.
+ */
+export function expandNativeAgentLeanTranscriptDelta<TMessage>(
+  base: NativeAgentTranscriptView<TMessage>,
+  lean: NativeAgentLeanTranscriptDelta<TMessage>,
+): NativeAgentTranscriptDelta<TMessage> | null {
+  let liveMessageIds = lean.liveMessageIds;
+  if (lean.liveMessageSplice) {
+    if (liveMessageIds) return null;
+    const spliced = applyLiveIdSplice(messageIds(base.messages), lean.liveMessageSplice);
+    if (!spliced) return null;
+    liveMessageIds = spliced;
+  }
+  const historyCursor =
+    lean.historyCursor === undefined ? base.historyCursor : (lean.historyCursor ?? undefined);
+  const historyReconciliationToken =
+    lean.historyReconciliationToken === undefined
+      ? base.historyReconciliationToken
+      : (lean.historyReconciliationToken ?? undefined);
+  return {
+    messageUpserts: lean.messageUpserts ?? [],
+    ...(lean.messagePatches ? { messagePatches: lean.messagePatches } : {}),
+    ...(liveMessageIds ? { liveMessageIds } : {}),
+    deletedMessageIds: lean.deletedMessageIds ?? [],
+    freshness: lean.freshness ?? base.freshness,
+    historyEpoch: lean.historyEpoch ?? base.historyEpoch,
+    historyComplete: lean.historyComplete ?? base.historyComplete,
+    ...(historyCursor === undefined ? {} : { historyCursor }),
+    ...(lean.title === undefined ? {} : { title: lean.title }),
+    ...(lean.messageWindow === undefined ? {} : { messageWindow: lean.messageWindow }),
+    ...(lean.providerRevision === undefined ? {} : { providerRevision: lean.providerRevision }),
+    ...(lean.revisedMessages === undefined ? {} : { revisedMessages: lean.revisedMessages }),
+    ...(historyReconciliationToken === undefined ? {} : { historyReconciliationToken }),
+  };
+}
+
+/**
+ * The lean form of a whole-form live update answering a request that sent
+ * `transcriptToken` and `stateToken`. `transcriptBase` finds the view a delta
+ * applies to; a delta whose base it cannot name stays in the whole form.
+ */
+export function leanNativeAgentLiveUpdate<TMessage>(
+  update: NativeAgentLiveUpdate<TMessage>,
+  sent: { transcriptToken?: string; stateToken?: string },
+  transcriptBase: (
+    delta: NativeAgentTranscriptDelta<TMessage>,
+  ) => NativeAgentTranscriptView<TMessage> | undefined,
+): NativeAgentLeanLiveUpdate<TMessage> {
+  const transcript = update.transcript;
+  let leanTranscript: NativeAgentLeanTranscriptPart<TMessage> = transcript;
+  if (
+    transcript.status === "unchanged" &&
+    transcript.freshness === undefined &&
+    sent.transcriptToken !== undefined &&
+    transcript.token === sent.transcriptToken
+  ) {
+    leanTranscript = LEAN_UNCHANGED;
+  } else if (
+    transcript.status === "delta" &&
+    sent.transcriptToken !== undefined &&
+    transcript.baseToken === sent.transcriptToken
+  ) {
+    const base = transcriptBase(transcript.delta);
+    if (base) {
+      leanTranscript = {
+        viewVersion: NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION,
+        status: "delta",
+        lean: NATIVE_AGENT_LEAN_UPDATE_VERSION,
+        token: transcript.token,
+        delta: leanNativeAgentTranscriptDelta(base, transcript.delta),
+      };
+    }
+  }
+  const state = update.state;
+  const leanState: NativeAgentLeanStatePart =
+    state.status === "unchanged" && sent.stateToken !== undefined && state.token === sent.stateToken
+      ? LEAN_UNCHANGED
+      : state;
+  return { viewVersion: update.viewVersion, transcript: leanTranscript, state: leanState };
+}
+
+/** What the client held when it sent a lean request. */
+export interface NativeAgentLeanBase<TMessage = unknown> {
+  transcriptToken: string;
+  /** The held view for `transcriptToken`; `null` when the client holds none. */
+  transcriptView: NativeAgentTranscriptView<TMessage> | null;
+  stateToken: string;
+  /** The identity of the held session state; `undefined` when unknown. */
+  stateIdentity: NativeAgentViewIdentity | undefined;
+}
+
+/**
+ * The transcript part in the whole form. A lean delta that does not line up
+ * with the held view comes back with an empty base token, which no held token
+ * matches, so the caller refuses it and reads a snapshot as for any delta
+ * whose base moved. `null` means the part cannot be answered from what is
+ * held (a lean `unchanged` without a held view): read it on its own.
+ */
+export function expandNativeAgentLeanTranscriptPart<TMessage>(
+  part: NativeAgentLeanTranscriptPart<TMessage>,
+  base: NativeAgentLeanBase<TMessage>,
+): NativeAgentTranscriptUpdate<TMessage> | NativeAgentPendingUpdate | null {
+  if (!("lean" in part)) return part;
+  const view = base.transcriptView;
+  if (part.status === "unchanged") {
+    if (!view) return null;
+    return {
+      viewVersion: NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION,
+      status: "unchanged",
+      token: base.transcriptToken,
+      identity: view.identity,
+    };
+  }
+  const delta = view ? expandNativeAgentLeanTranscriptDelta(view, part.delta) : null;
+  return {
+    viewVersion: NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION,
+    status: "delta",
+    baseToken: delta ? base.transcriptToken : "",
+    token: part.token,
+    identity: view?.identity ?? NO_IDENTITY,
+    delta: delta ?? EMPTY_DELTA,
+  };
+}
+
+/** The state part in the whole form, or `null` when it must be read on its own. */
+export function expandNativeAgentLeanStatePart(
+  part: NativeAgentLeanStatePart,
+  base: NativeAgentLeanBase,
+): NativeAgentSessionStateUpdate | NativeAgentPendingUpdate | null {
+  if (!("lean" in part)) return part;
+  if (!base.stateIdentity) return null;
+  return {
+    viewVersion: NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION,
+    status: "unchanged",
+    token: base.stateToken,
+    identity: base.stateIdentity,
+  };
+}
+
+const NO_IDENTITY: NativeAgentViewIdentity = {
+  backendInstanceId: "",
+  environmentId: "",
+  platform: "claude",
+  logicalSessionKey: "",
+  providerSessionId: "",
+  sourceGeneration: "",
+};
+
+const EMPTY_DELTA: NativeAgentTranscriptDelta<never> = {
+  messageUpserts: [],
+  deletedMessageIds: [],
+  freshness: "cached",
+  historyEpoch: "",
+  historyComplete: false,
+};
+
+function isLeanUnchanged(value: Record<string, unknown>): boolean {
+  return (
+    value.viewVersion === NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION &&
+    value.status === "unchanged" &&
+    value.lean === NATIVE_AGENT_LEAN_UPDATE_VERSION &&
+    value.token === undefined &&
+    value.identity === undefined
+  );
+}
+
+function isSplice(value: unknown): value is NativeAgentLiveIdSplice {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    Number.isSafeInteger(candidate.baseLength) &&
+    (candidate.baseLength as number) >= 0 &&
+    (candidate.baseLength as number) <= 4_096 &&
+    Number.isSafeInteger(candidate.drop) &&
+    (candidate.drop as number) >= 0 &&
+    (candidate.drop as number) <= (candidate.baseLength as number) &&
+    Array.isArray(candidate.append) &&
+    candidate.append.length <= 4_096 &&
+    candidate.append.every((id) => typeof id === "string" && id.length > 0 && id.length <= 4_096)
+  );
+}
+
+function isLeanDelta(value: unknown): value is NativeAgentLeanTranscriptDelta {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const lean = value as Record<string, unknown>;
+  if (lean.liveMessageSplice !== undefined && !isSplice(lean.liveMessageSplice)) return false;
+  if (lean.liveMessageSplice !== undefined && lean.liveMessageIds !== undefined) return false;
+  // Placeholders for the fields a lean delta may leave out, so the whole-form
+  // validator checks the rest with its own bounds.
+  return isNativeAgentTranscriptDelta({
+    ...lean,
+    messageUpserts: lean.messageUpserts ?? [],
+    deletedMessageIds: lean.deletedMessageIds ?? [],
+    freshness: lean.freshness ?? "current",
+    historyEpoch: lean.historyEpoch ?? "base",
+    historyComplete: lean.historyComplete ?? false,
+    historyCursor: lean.historyCursor ?? undefined,
+    historyReconciliationToken: lean.historyReconciliationToken ?? undefined,
+    liveMessageSplice: undefined,
+  });
+}
+
+function isLeanTranscriptPart(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  if (candidate.lean === undefined) return false;
+  if (isLeanUnchanged(candidate)) return true;
+  return (
+    candidate.viewVersion === NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION &&
+    candidate.status === "delta" &&
+    candidate.lean === NATIVE_AGENT_LEAN_UPDATE_VERSION &&
+    typeof candidate.token === "string" &&
+    candidate.token.length > 0 &&
+    candidate.token.length <= 1_024 &&
+    isLeanDelta(candidate.delta)
+  );
+}
+
+/** Whether `value` is a live update in the whole form or with lean parts. */
+export function isNativeAgentLeanLiveUpdate(value: unknown): value is NativeAgentLeanLiveUpdate {
+  if (isNativeAgentLiveUpdate(value)) return true;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  const transcript = candidate.transcript as Record<string, unknown> | undefined;
+  const state = candidate.state as Record<string, unknown> | undefined;
+  return (
+    candidate.viewVersion === NATIVE_AGENT_LIVE_UPDATE_VERSION &&
+    (isLeanTranscriptPart(transcript) ||
+      isNativeAgentTranscriptUpdate(transcript) ||
+      (transcript?.viewVersion === NATIVE_AGENT_LIVE_UPDATE_VERSION &&
+        transcript.status === "pending")) &&
+    (!!state && typeof state === "object" && !Array.isArray(state)
+      ? isLeanUnchanged(state) ||
+        isNativeAgentSessionStateUpdate(state) ||
+        (state.viewVersion === NATIVE_AGENT_LIVE_UPDATE_VERSION && state.status === "pending")
+      : false)
+  );
+}

@@ -4262,7 +4262,7 @@
       "access": "workspace",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:eb95ffe470bde8f17f3c0f3681a9ca5fab923100739d76f8a765807a4fac3efe",
+      "argsDigest": "sha256:736a83eb4beecd71f0d76953a01141c73fb4f22facccf8b979ec41c0835cf6c6",
       "resultDigest": "sha256:0992d68039e2fadcfbc7c6639903360e7882edfe964fa5fea7697a88e839aa5a"
     },
     "get_native_agent_message_page": {

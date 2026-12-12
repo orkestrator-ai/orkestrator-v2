@@ -826,7 +826,15 @@ async function patchedStream(
   prefix: readonly FixtureMessage[],
   tail: TailBuilder,
   patchVersion: 1,
-): Promise<{ deltas: number; snapshots: number; decodedBytes: number; matches: boolean }> {
+): Promise<{
+  deltas: number;
+  snapshots: number;
+  decodedBytes: number;
+  matches: boolean;
+  deltaAnswerBytes: number;
+  leanDeltaAnswerBytes?: number;
+  leanMatchesWhole?: boolean;
+}> {
   const source = { messages: [...prefix, tail(0)] as unknown[], revision: 1 };
   const methods = modules.summary
     ? v2Methods(modules.summary, source)
@@ -836,6 +844,13 @@ async function patchedStream(
     (await import("../../packages/protocol/src/native-agent.ts")) as {
       applyNativeAgentTranscriptDelta: (view: unknown, delta: unknown) => unknown;
     };
+  // The lean live-update form (network-bytes 2006); absent on older trees.
+  const lean = (await import("../../packages/protocol/src/native-agent-lean-update.ts").catch(
+    () => null,
+  )) as {
+    leanNativeAgentTranscriptDelta: (base: unknown, delta: unknown) => Json;
+    expandNativeAgentLeanTranscriptDelta: (base: unknown, lean: unknown) => unknown;
+  } | null;
   return withService(modules, provider, async (service) => {
     const read = (knownToken?: string) =>
       service.getTranscriptUpdate({
@@ -851,6 +866,10 @@ async function patchedStream(
     let deltas = 0;
     let snapshots = 0;
     let decodedBytes = 0;
+    // Whole answers as sent, against the same answer in the lean form.
+    let deltaAnswerBytes = 0;
+    let leanDeltaAnswerBytes = 0;
+    let leanMatchesWhole = true;
     for (let step = 1; step <= OBSERVATIONS; step += 1) {
       source.messages = [...prefix, tail(step)];
       source.revision += 1;
@@ -860,7 +879,25 @@ async function patchedStream(
         const delta = JSON.parse(JSON.stringify(update.delta)) as Json;
         decodedBytes +=
           jsonBytes(delta.messageUpserts ?? []) + jsonBytes(delta.messagePatches ?? []);
-        view = applyNativeAgentTranscriptDelta(view, delta);
+        deltaAnswerBytes += jsonBytes(update);
+        const next = applyNativeAgentTranscriptDelta(view, delta);
+        if (lean) {
+          const leanDelta = lean.leanNativeAgentTranscriptDelta(view, delta);
+          leanDeltaAnswerBytes += jsonBytes({
+            viewVersion: 1,
+            status: "delta",
+            lean: 1,
+            token: update.token,
+            delta: leanDelta,
+          });
+          const expanded = lean.expandNativeAgentLeanTranscriptDelta(
+            view,
+            JSON.parse(JSON.stringify(leanDelta)),
+          );
+          const viaLean = expanded ? applyNativeAgentTranscriptDelta(view, expanded) : null;
+          if (canonicalJson(viaLean) !== canonicalJson(next)) leanMatchesWhole = false;
+        }
+        view = next;
       } else if (update.status === "snapshot") {
         snapshots += 1;
         view = JSON.parse(JSON.stringify(update.value));
@@ -878,7 +915,14 @@ async function patchedStream(
     const matches =
       canonicalJson((view as Json | null)?.messages) ===
       canonicalJson((fresh.value as Json).messages);
-    return { deltas, snapshots, decodedBytes, matches };
+    return {
+      deltas,
+      snapshots,
+      decodedBytes,
+      matches,
+      deltaAnswerBytes,
+      ...(lean ? { leanDeltaAnswerBytes, leanMatchesWhole } : {}),
+    };
   });
 }
 
@@ -959,6 +1003,17 @@ export async function step14Workload(context: WorkloadContext): Promise<Workload
                   patchedDecodedBytes: patched.decodedBytes,
                   patchedToWholeRatio: ratio(patched.decodedBytes, accounting.decodedUpsertBytes),
                   patchedClientMatchesSnapshot: patched.matches,
+                  patchedDeltaAnswerBytes: patched.deltaAnswerBytes,
+                  ...(patched.leanDeltaAnswerBytes === undefined
+                    ? {}
+                    : {
+                        leanDeltaAnswerBytes: patched.leanDeltaAnswerBytes,
+                        leanToWholeAnswerRatio: ratio(
+                          patched.leanDeltaAnswerBytes,
+                          patched.deltaAnswerBytes,
+                        ),
+                        leanMatchesWhole: patched.leanMatchesWhole,
+                      }),
                 }
               : {}),
           },

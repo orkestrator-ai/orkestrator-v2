@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:736a83eb4beecd71f0d76953a01141c73fb4f22facccf8b979ec41c0835cf6c6",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "environmentId": {
+          "type": "string"
+        },
+        "leanVersion": {},
+        "liveWindow": {},
+        "logicalSessionKey": {
+          "type": "string"
+        },
+        "patchVersion": {},
+        "stateToken": {},
+        "transcriptToken": {},
+        "viewVersion": {}
+      },
+      "required": ["agent", "environmentId", "logicalSessionKey"],
+      "type": "object"
+    }
+  }
+}

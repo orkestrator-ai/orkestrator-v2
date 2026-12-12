@@ -49,6 +49,7 @@ import {
   type NativeAgentDiscoverySectionTokens,
 } from "@orkestrator/protocol/native-agent";
 import { NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION } from "@orkestrator/protocol/native-agent-transcript-patch";
+import { NATIVE_AGENT_LEAN_UPDATE_VERSION } from "@orkestrator/protocol/native-agent-lean-update";
 import { BUILD_PIPELINE_AGENTS } from "@orkestrator/protocol/build-pipeline";
 import { nativeAgentSessionStorageKey } from "../native-agent/service.js";
 import { resetAgentMailBudget } from "./registry-mail.js";
@@ -347,26 +348,37 @@ export function registerNativeAgentCommands(
       throw new Error("Native agent live update is unsupported");
     }
     assertNativeAgentLiveWindow(args.liveWindow);
+    const transcriptToken =
+      args.transcriptToken === undefined
+        ? undefined
+        : asBoundedNonBlankString(args.transcriptToken, "transcriptToken", 1024);
+    const stateToken =
+      args.stateToken === undefined
+        ? undefined
+        : asBoundedNonBlankString(args.stateToken, "stateToken", 1024);
+    const input = {
+      environmentId: asNonBlankString(args.environmentId, "environmentId"),
+      agent: asString(args.agent, "agent") as import("../models.js").NativeAgentProvider,
+      logicalSessionKey: asNonBlankString(args.logicalSessionKey, "logicalSessionKey"),
+      viewVersion: NATIVE_AGENT_LIVE_UPDATE_VERSION,
+      liveWindow: { messages: 100, targetBytes: 512 * 1024 },
+      transcriptToken,
+      stateToken,
+      // As on the transcript command: any other value keeps whole-message deltas.
+      ...(args.patchVersion === NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION
+        ? { patchVersion: NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION }
+        : {}),
+    };
+    // A client that asked for the lean form (network-bytes 2006) gets parts
+    // that leave out what its held view already says; any other value, or none,
+    // keeps the whole form an older client reads.
     return markSpliceableResult(
-      await context.nativeAgents.getLiveUpdate({
-        environmentId: asNonBlankString(args.environmentId, "environmentId"),
-        agent: asString(args.agent, "agent") as import("../models.js").NativeAgentProvider,
-        logicalSessionKey: asNonBlankString(args.logicalSessionKey, "logicalSessionKey"),
-        viewVersion: NATIVE_AGENT_LIVE_UPDATE_VERSION,
-        liveWindow: { messages: 100, targetBytes: 512 * 1024 },
-        transcriptToken:
-          args.transcriptToken === undefined
-            ? undefined
-            : asBoundedNonBlankString(args.transcriptToken, "transcriptToken", 1024),
-        stateToken:
-          args.stateToken === undefined
-            ? undefined
-            : asBoundedNonBlankString(args.stateToken, "stateToken", 1024),
-        // As on the transcript command: any other value keeps whole-message deltas.
-        ...(args.patchVersion === NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION
-          ? { patchVersion: NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION }
-          : {}),
-      }),
+      args.leanVersion === NATIVE_AGENT_LEAN_UPDATE_VERSION
+        ? await context.nativeAgents.getLiveUpdate({
+            ...input,
+            leanVersion: NATIVE_AGENT_LEAN_UPDATE_VERSION,
+          })
+        : await context.nativeAgents.getLiveUpdate(input),
     );
   });
 

@@ -24,7 +24,7 @@ test("a failed ticket body read can be retried with the keyboard", async ({ page
   const edit = dialog.getByRole("button", { name: "Edit" });
   await expect(dialog.getByRole("status", { name: "Loading the ticket" })).toBeVisible();
   await expect(edit).toBeDisabled();
-  await preview(page, testInfo, "body-loading");
+  await preview(page, testInfo, "body-retry-loading");
 
   await page.evaluate(() => window.dispatchEvent(new Event("ticket-body-fail")));
   await expect(
@@ -33,12 +33,12 @@ test("a failed ticket body read can be retried with the keyboard", async ({ page
   const retry = dialog.getByRole("button", { name: "Retry", exact: true });
   await expect(retry).toBeVisible();
   await expect(edit).toBeDisabled();
-  await preview(page, testInfo, "body-failure");
+  await preview(page, testInfo, "body-retry-failure");
 
   await retry.press("Enter");
   await expect(edit).toBeEnabled();
   await expect(dialog.getByRole("heading", { name: "Acceptance criteria" })).toBeVisible();
-  await preview(page, testInfo, "body-recovered");
+  await preview(page, testInfo, "body-retry-recovered");
 });
 
 test.describe("the ticket view", () => {

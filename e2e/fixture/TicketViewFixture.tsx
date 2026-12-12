@@ -1,6 +1,7 @@
 import { useConfigStore } from "../../apps/web/src/stores/configStore";
 import { useLayoutEffect, useState } from "react";
 import type { BuildPipelineKeyInformation } from "@orkestrator/protocol/build-pipeline-key-information";
+import { kanbanTaskListRow } from "@orkestrator/protocol/kanban-list-row";
 
 import { keyInformation as briefFixture } from "../../apps/web/src/components/build-pipeline/key-information-test-fixture";
 import { KanbanTaskDialog } from "../../apps/web/src/components/kanban/KanbanTaskDialog";
@@ -203,7 +204,8 @@ export function TicketViewFixture() {
     });
   }, [prBaseBranch, ready, withNotes]);
 
-  const task: KanbanTask = hasBody ? ticket(column) : { ...ticket(column), bodyOmitted: true };
+  const fullTask = ticket(column);
+  const task = hasBody ? fullTask : kanbanTaskListRow(fullTask);
   return (
     <main className="min-h-screen bg-background p-6 text-foreground">
       <button type="button" onClick={() => setOpen(true)}>

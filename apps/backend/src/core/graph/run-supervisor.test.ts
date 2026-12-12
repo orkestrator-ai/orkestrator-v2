@@ -16,7 +16,12 @@ import {
   type GraphRunWorld,
 } from "./run-executor-test-support.js";
 import { GraphRunServiceError, type GraphRunService } from "./run-service.js";
-import { GraphRunResultKeys, discoverGraphRuns, graphRunObligation } from "./run-supervisor.js";
+import {
+  boundedGraphSummary,
+  GraphRunResultKeys,
+  discoverGraphRuns,
+  graphRunObligation,
+} from "./run-supervisor.js";
 import { ManualTime, advanceKeyedWork, settleKeyedWork } from "../recurring/test-support.js";
 import { recurringWorkMetrics } from "../recurring/work-metrics.js";
 import {
@@ -228,9 +233,7 @@ describe("graph-run obligations", () => {
       runRecord({ id: "c", activations: [activation("running")], environmentId: "e2" }),
     ];
     const seen: string[] = [];
-    const result = await discoverGraphRuns({ listAllGraphRuns: async () => runs }, (run) =>
-      seen.push(run.id),
-    );
+    const result = discoverGraphRuns(runs, (run) => seen.push(run.id));
     expect(result).toEqual({
       entries: [
         { key: "a", obligation: "advance", target: "e1" },
@@ -434,4 +437,85 @@ describe("the graph-run keyed domain", () => {
     expect(service.schedulingStatus()?.keys).toBe(0);
     expect(await service.get(run.id)).toBeNull();
   });
+});
+
+test("oversized discovery summaries are discarded whole", () => {
+  const ids = new Set(Array.from({ length: 4097 }, (_, i) => String(i)));
+  expect(boundedGraphSummary({ stamp: Symbol(), ids, overLimit: new Set() })).toBeUndefined();
+  expect(
+    boundedGraphSummary({
+      stamp: Symbol(),
+      ids: new Set(),
+      overLimit: new Set(["é".repeat(300000)]),
+    }),
+  ).toBeUndefined();
+});
+
+test("a missed reopen restores paused work, result ownership and holds until completion", async () => {
+  const world = await graphRunWorld();
+  worlds.push(world);
+  const live = await seedRun(world, "paused-run", "running", { session: true });
+  const writer = await graphRunWorld(world.dataDir);
+  worlds.unshift(writer);
+  const runs = writer.storage.graphRuns;
+  const done = await runs.saveGraphRun(
+    { ...live, status: "complete", activations: [] },
+    live.revision,
+  );
+  world.fakes.held.add("review");
+  const { service, time } = await keyed(world);
+  expect((await service.reconcileScheduling())?.keys).toBe(0);
+  await runs.saveGraphRun({ ...live, status: "paused" }, done.revision);
+  expect((await service.reconcileScheduling())?.keys).toBe(1);
+  expect((await service.reconcileScheduling())?.keys).toBe(1);
+  expect(service.workspaceHold("e1")).toEqual({ readers: 1, writers: 0 });
+  const list = spyOn(world.storage.graphRuns, "listGraphRuns");
+  try {
+    service.resultAccepted({
+      resultKey: live.activations[0]!.session!.resultKeys!.report!,
+      environmentId: "e1",
+      kind: "graph-output",
+    });
+    expect(list).not.toHaveBeenCalled();
+    expect(service.schedulingStatus()?.wakes["result-accepted"]).toBe(1);
+  } finally {
+    list.mockRestore();
+  }
+  await settleKeyedWork(time, [service]);
+  const current = (await runs.getGraphRun(live.id))!;
+  expect(current.status).toBe("paused");
+  await runs.saveGraphRun(done, current.revision);
+  expect((await service.reconcileScheduling())?.keys).toBe(0);
+  expect(service.workspaceHold("e1")).toEqual({ readers: 0, writers: 0 });
+});
+
+test("failed startup and restart keep workspace admission closed until a full scan", async () => {
+  const world = await graphRunWorld();
+  worlds.push(world);
+  world.fakes.held.add("review");
+  await seedRun(world, "held-run", "running");
+  const time = new ManualTime(0);
+  const service = world.service({
+    keyedScheduling: true,
+    schedulerClock: { now: time.now, timers: time.timerFactory },
+  });
+  const read = spyOn(world.storage.graphRuns, "readGraphRunDiscovery");
+  try {
+    for (let start = 0; start < 2; start++) {
+      read.mockClear();
+      read.mockImplementationOnce(() => {
+        throw new Error("unstable discovery");
+      });
+      await service.init();
+      await settleKeyedWork(time, [service]);
+      expect(service.workspaceHold("e1")).toBeNull();
+      expect(read.mock.calls[0]?.[0]).toBeUndefined();
+      await service.reconcileScheduling();
+      expect(service.workspaceHold("e1")).toEqual({ readers: 1, writers: 0 });
+      await settleKeyedWork(time, [service]);
+      await service.shutdown();
+    }
+  } finally {
+    read.mockRestore();
+  }
 });

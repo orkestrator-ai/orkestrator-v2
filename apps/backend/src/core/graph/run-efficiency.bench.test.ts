@@ -46,11 +46,11 @@ import {
   type GraphRunWorld,
 } from "./run-executor-test-support.js";
 import { GraphNodeExecutorRegistry, type GraphNodeExecutor } from "./run-executors.js";
-import { graphEnvironmentFixture } from "./run-test-support.js";
+import { graphEnvironmentFixture, graphRunFixture } from "./run-test-support.js";
 import { multiReviewGraphEngineTemplate } from "../review/graph-template.js";
-import { ManualTime } from "../recurring/test-support.js";
+import { ManualTime, settleKeyedWork } from "../recurring/test-support.js";
 import { runCommand } from "../shell.js";
-import { storageDatabase } from "../storage/test-support.js";
+import { seedStore, storageDatabase } from "../storage/test-support.js";
 
 const REPORT_ONLY = process.env.GRAPH_RUN_BENCH_REPORT_ONLY === "1";
 const OUTPUT_PATH = process.env.GRAPH_RUN_BENCH_OUT;
@@ -602,11 +602,62 @@ describe("graph run control-plane benchmark: the Multi Review shape (item 301)",
   }
 });
 
+const discoveryResults: Array<{
+  history: number;
+  phase: string;
+  rows: number;
+  bytes: number;
+  keys: number;
+}> = [];
+
+for (const history of [10, 100, 1000]) {
+  test(`idle and changing discovery over ${history} finished runs`, async () => {
+    const world = await graphRunWorld();
+    worlds.push(world);
+    const fixture = graphRunFixture({ status: "complete", revision: 1 });
+    const runs: Record<string, GraphRun> = {};
+    for (let index = 0; index < history; index++) {
+      const id = `history-${index}`;
+      runs[id] = { ...fixture, id, environmentId: `env-${Math.floor(index / 10)}` };
+    }
+    seedStore(world.dataDir, "graph-runs.json", runs);
+    const time = new ManualTime(0);
+    const service = world.service({
+      keyedScheduling: true,
+      schedulerClock: { now: time.now, timers: time.timerFactory },
+    });
+    const measure = async (phase: string) => {
+      const parse = spyOn(JSON, "parse");
+      try {
+        const before = service.schedulingStatus()?.discoveries ?? 0;
+        if (phase === "startup") await service.init();
+        else await time.advance(30_000);
+        await settleKeyedWork(time, [service]);
+        const report = service.schedulingStatus()!;
+        expect(report.discoveries).toBe(before + 1);
+        expect(report.failedDiscoveries).toBe(0);
+        const rows = parse.mock.calls.filter(([raw]) => raw.includes(GRAPH_RUN_FORMAT));
+        const bytes = rows.reduce((sum, [raw]) => sum + Buffer.byteLength(raw), 0);
+        discoveryResults.push({ history, phase, rows: rows.length, bytes, keys: report.keys });
+        expect(report.keys).toBe(0);
+        if (!REPORT_ONLY) expect(rows.length).toBe(phase === "idle" ? 0 : history);
+      } finally {
+        parse.mockRestore();
+      }
+    };
+    await measure("startup");
+    await measure("idle");
+    runs["history-0"] = { ...runs["history-0"]!, revision: 2 };
+    seedStore(world.dataDir, "graph-runs.json", runs);
+    await measure("changed");
+  });
+}
+
 test("records the benchmark table", async () => {
   if (OUTPUT_PATH) {
     await fs.writeFile(
       OUTPUT_PATH,
-      `${JSON.stringify([...results, ...multiReviewResults], null, 2)}\n`,
+      `${JSON.stringify([...results, ...multiReviewResults, ...discoveryResults], null, 2)}\n`,
     );
   }
   expect(results.length + multiReviewResults.length).toBeGreaterThan(0);

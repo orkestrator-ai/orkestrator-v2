@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -585,5 +585,68 @@ describe("graph-artifacts store", () => {
       "live",
     ]);
     expect(await storage.graphRuns.getGraphRun("elsewhere")).not.toBeNull();
+  });
+});
+
+describe("graph discovery snapshots", () => {
+  test("another database at the same revision cannot reuse a summary", async () => {
+    const first = await openStorage();
+    const second = await openStorage();
+    await first.graphRuns.createGraphRun(graphRunFixture({ status: "complete" }));
+    await second.graphRuns.createGraphRun(graphRunFixture());
+    const stamp = first.graphRuns.readGraphRunDiscovery().stamp!;
+    expect(first.graphRuns.readGraphRunDiscovery({ stamp, ids: new Set() }).full).toBe(false);
+    const replacement = second.graphRuns.readGraphRunDiscovery({ stamp, ids: new Set() });
+    expect(replacement.full).toBe(true);
+    expect(replacement.runs[0]?.status).toBe("running");
+  });
+
+  test("a concurrent commit during either scan discards the stale result", async () => {
+    const storage = await openStorage();
+    const writer = await openStorage(directories[0]!);
+    const runs = storage.graphRuns;
+    const db = storageDatabase(storage);
+    const other = storageDatabase(writer);
+    const live = await runs.createGraphRun(graphRunFixture());
+    const done = { ...live, status: "complete", revision: 2 };
+    const read = db.readStore.bind(db);
+    const full = spyOn(db, "readStore").mockImplementationOnce((store) => {
+      const snapshot = read(store);
+      other.writeStore("graph-runs", { [live.id]: done });
+      return snapshot;
+    });
+    try {
+      expect(runs.readGraphRunDiscovery().runs[0]?.status).toBe("complete");
+    } finally {
+      full.mockRestore();
+    }
+    const stamp = runs.readGraphRunDiscovery().stamp!;
+    const readRow = db.readStoreRow.bind(db);
+    const row = spyOn(db, "readStoreRow").mockImplementationOnce((store, key) => {
+      const value = readRow(store, key);
+      other.writeStore("graph-runs", { [live.id]: live });
+      return value;
+    });
+    try {
+      const result = runs.readGraphRunDiscovery({ stamp, ids: new Set([live.id]) });
+      expect(result.full).toBe(true);
+      expect(result.runs[0]?.status).toBe("running");
+    } finally {
+      row.mockRestore();
+    }
+  });
+
+  test("missing candidates and unreadable rows never yield a partial index", async () => {
+    const storage = await openStorage();
+    const runs = storage.graphRuns;
+    const run = await runs.createGraphRun(graphRunFixture());
+    const stamp = runs.readGraphRunDiscovery().stamp!;
+    const result = runs.readGraphRunDiscovery({ stamp, ids: new Set(["missing"]) });
+    expect(result.full).toBe(true);
+    expect(result.runs).toEqual([run]);
+    const db = storageDatabase(storage);
+    expect(db.transaction(() => runs.readGraphRunDiscovery().stamp)).toBeNull();
+    db.writeStore("graph-runs", { [run.id]: run, invalid: { formatVersion: 999 } });
+    expect(runs.readGraphRunDiscovery().stamp).toBeNull();
   });
 });

@@ -208,6 +208,72 @@ export class GraphRunsRepository {
     return this.readable(Object.values(stored));
   }
 
+  /**
+   * A discovery can skip settled history only on the same open database and
+   * committed revision. A buffered write or transaction may still roll back.
+   */
+  private readonly discoveryStamps = new WeakMap<
+    StorageContext["database"],
+    { revision: number; stamp: symbol }
+  >();
+
+  private discoveryStamp(): symbol | null {
+    const database = this.context.database;
+    if (this.context.atomicScopeBuffers(this.graphRunsFile()) || database.db.inTransaction)
+      return null;
+    const revision = database.storeRevision("graph-runs");
+    if (revision === null || !Number.isSafeInteger(revision) || revision <= 0) return null;
+    // A restored copy may have both the original instance id and revision.
+    // Tie the token to the live connection without keeping a closed one alive.
+    const known = this.discoveryStamps.get(database);
+    if (known?.revision === revision) return known.stamp;
+    const stamp = Symbol();
+    this.discoveryStamps.set(database, { revision, stamp });
+    return stamp;
+  }
+
+  /** Read all runs, or the previous discovery's ordered candidates. Never
+   * publish a mixture of revisions to recovery, even for one sweep. */
+  readGraphRunDiscovery(previous?: { stamp: symbol; ids: ReadonlySet<string> }): {
+    runs: GraphRun[];
+    full: boolean;
+    stamp: symbol | null;
+  } {
+    const file = this.graphRunsFile();
+    let before = this.discoveryStamp();
+    if (previous && before === previous.stamp) {
+      const runs: GraphRun[] = [];
+      for (const id of previous.ids) {
+        const row = this.context.loadStoreRow(file, id);
+        if (!isRecord(row) || row.id !== id) break;
+        const validation = validateGraphRun(row, { verifyPlan: verifyGraphPlanDigestNative });
+        if (!validation.ok) break;
+        runs.push(validation.value);
+      }
+      if (runs.length === previous.ids.size && before === this.discoveryStamp()) {
+        return { runs, full: false, stamp: before };
+      }
+      before = this.discoveryStamp();
+    }
+    // Bound retries under continuous writes. A failed discovery leaves the
+    // scheduler index intact and the startup admission barrier closed.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const stored = this.context.loadStoreStrict<Record<string, unknown>>(file)?.value ?? {};
+      const values = Object.values(stored);
+      const runs = this.readable(values);
+      const after = this.discoveryStamp();
+      if (before === after) {
+        // An unreadable row or a mismatched key cannot safely be indexed.
+        const valid =
+          runs.length === values.length &&
+          Object.entries(stored).every(([id, row]) => isRecord(row) && row.id === id);
+        return { runs, full: true, stamp: valid ? after : null };
+      }
+      before = after;
+    }
+    throw new Error("Graph runs changed repeatedly during discovery");
+  }
+
   private readable(values: unknown[]): GraphRun[] {
     const runs: GraphRun[] = [];
     for (const value of values) {
@@ -681,6 +747,7 @@ export type GraphRunsStorage = Pick<
   | "listGraphRuns"
   | "listGraphRunIds"
   | "listAllGraphRuns"
+  | "readGraphRunDiscovery"
   | "createGraphRun"
   | "saveGraphRun"
   | "putGraphArtifact"

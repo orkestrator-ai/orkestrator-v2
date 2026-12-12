@@ -116,3 +116,47 @@ describe("graph run history", () => {
     expect(await ids(world)).toEqual(["held", "run-3", "run-4", "run-5"]);
   });
 });
+
+test("unchanged discovery retries failed cleanup and pruning, then skips settled history", async () => {
+  const world = await graphRunWorld();
+  worlds.push(world);
+  await finishedRun(world, "old", 1);
+  await finishedRun(world, "recent", 2);
+  const time = new ManualTime(0);
+  let clean = false;
+  let attempts = 0;
+  const service = world.service({
+    keyedScheduling: true,
+    schedulerClock: { now: time.now, timers: time.timerFactory },
+    runHistoryPerEnvironment: 1,
+    branchWorktrees: {
+      wants: (run) => run.id === "recent" && !clean,
+      reconcile: async () => {
+        if (++attempts === 1) throw new Error("retry cleanup");
+        clean = true;
+      },
+    },
+  });
+  const prune = spyOn(world.storage.graphRuns, "pruneFinishedGraphRuns").mockRejectedValueOnce(
+    new Error("retry prune"),
+  );
+  try {
+    await service.init();
+    await advanceKeyedWork(time, [service], 1000, 250);
+    expect(attempts).toBe(1);
+    expect(prune).toHaveBeenCalledTimes(1);
+    expect((await service.reconcileScheduling())?.scanned).toBe(1);
+    await advanceKeyedWork(time, [service], 1000, 250);
+    expect(attempts).toBe(2);
+    expect(prune).toHaveBeenCalledTimes(2);
+    expect(await ids(world)).toEqual(["recent"]);
+    expect((await service.reconcileScheduling())?.scanned).toBe(1);
+    expect((await service.reconcileScheduling())?.scanned).toBe(0);
+    await service.shutdown();
+    await service.init();
+    await advanceKeyedWork(time, [service], 1000, 250);
+    expect((await service.reconcileScheduling())?.scanned).toBe(0);
+  } finally {
+    prune.mockRestore();
+  }
+});

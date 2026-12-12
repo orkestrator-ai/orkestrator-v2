@@ -2107,8 +2107,16 @@ describe("rewindSessionFiles", () => {
 
   test("opens a bounded, turnless query when no handle is live", async () => {
     const previousBridgeMarker = process.env.ORKESTRATOR_NATIVE_AGENT_BRIDGE;
+    const previousCli = process.env.CLAUDE_CLI_PATH;
+    const previousPath = process.env.PATH;
+    const bin = await mkdtemp(join(tmpdir(), "claude-rewind-bin-"));
     process.env.ORKESTRATOR_NATIVE_AGENT_BRIDGE = "claude";
     try {
+      await writeFile(join(bin, "claude"), "#!/bin/sh\nprintf '%s\\n' '2.1.341 (Claude Code)'\n", {
+        mode: 0o755,
+      });
+      process.env.CLAUDE_CLI_PATH = "claude";
+      process.env.PATH = bin;
       const state = await rewindableSession();
       const rewindFiles = mock(async () => ({ canRewind: true }));
       const closeSpy = mock(() => undefined);
@@ -2129,13 +2137,19 @@ describe("rewindSessionFiles", () => {
       expect(call.options).toMatchObject({
         resume: PERSISTED_SDK_ID,
         enableFileCheckpointing: true,
-        env: { ORKESTRATOR_NATIVE_AGENT_BRIDGE: "claude" },
       });
+      expect(call.options.extraArgs).toEqual({ "allow-account-switch": null });
+      expect(call.options.env?.ORKESTRATOR_NATIVE_AGENT_BRIDGE).toBe("claude");
       expect(call.options.abortController).toBeInstanceOf(AbortController);
       expect(rewindFiles).toHaveBeenCalledWith(U1, { dryRun: false });
       // The transient query is closed on every exit path.
       expect(closeSpy).toHaveBeenCalled();
     } finally {
+      if (previousCli === undefined) delete process.env.CLAUDE_CLI_PATH;
+      else process.env.CLAUDE_CLI_PATH = previousCli;
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+      await rm(bin, { recursive: true, force: true });
       if (previousBridgeMarker === undefined) delete process.env.ORKESTRATOR_NATIVE_AGENT_BRIDGE;
       else process.env.ORKESTRATOR_NATIVE_AGENT_BRIDGE = previousBridgeMarker;
     }

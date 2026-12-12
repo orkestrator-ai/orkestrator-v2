@@ -429,7 +429,7 @@ be resolved without them, and an ambiguous dispatch survives reconstruction
 as unknown rather than unsent.
 
 Traced against the versions in `PROVIDER_STATE_TRACED_VERSIONS` (Claude CLI
-2.1.335, Codex 0.177.1, OpenCode 2.5.1, Pi 1.9.1, `@cursor/sdk` 1.5.7, Grok
+2.1.341, re-traced 2026-12-11: nothing moved; Codex 0.177.1, OpenCode 2.5.1, Pi 1.9.1, `@cursor/sdk` 1.5.7, Grok
 1.0.106; re-traced 2026-12-03, nothing moved: the new files those versions
 write are preferences, caches, logs or notices, which a rebuild may drop; Pi
 1.9.1 re-traced 2026-12-11, its `sessions.md`, `environment-variables.md` and

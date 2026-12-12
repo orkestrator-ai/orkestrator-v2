@@ -26,6 +26,13 @@ function answer(command: string, args: Record<string, unknown> = {}): Promise<un
     case "get_agent_account_login":
       return Promise.resolve({ state: "idle" });
     case "set_active_agent_account":
+      if (args.platform === "claude") {
+        snapshot = {
+          ...snapshot,
+          active: { ...snapshot.active, claude: String(args.accountId) },
+        };
+        return Promise.resolve(snapshot);
+      }
       setAutoSwitch({
         mode: "pinned",
         pinnedAccountId: String(args.accountId),
@@ -289,5 +296,69 @@ describe("a limit stop with nowhere to go", () => {
     render(<AgentAccountsSection platform="codex" />);
     expect(await screen.findByText("Last moved to API key.")).toBeTruthy();
     expect(screen.queryByTestId("auto-switch-kept") === null).toBe(true);
+  });
+});
+
+describe("where a switched conversation continues", () => {
+  const historyNote = /may continue on any included account, which shares its history/i;
+
+  test("Claude says a conversation may continue on any included account", async () => {
+    snapshot = {
+      active: { claude: "c1", codex: "a" },
+      accounts: [
+        {
+          id: "c1",
+          platform: "claude",
+          label: "c1@example.com",
+          isDefault: false,
+          isActive: true,
+          signedIn: true,
+          identity: { email: "c1@example.com" },
+        },
+      ],
+      autoSwitch: { claude: { mode: "automatic", includedAccountIds: ["c1"] } },
+    };
+    render(<AgentAccountsSection platform="claude" />);
+    await mainTick();
+    expect(screen.getByText(historyNote).textContent).toContain(
+      "including the files Claude Code read",
+    );
+  });
+
+  test("discloses sharing before manually using an account excluded from failover", async () => {
+    snapshot = {
+      active: { claude: "c1", codex: "a" },
+      accounts: ["c1", "c2"].map((id) => ({
+        id,
+        platform: "claude",
+        label: `${id}@example.com`,
+        isDefault: false,
+        isActive: id === "c1",
+        signedIn: true,
+        identity: { email: `${id}@example.com` },
+      })),
+      autoSwitch: { claude: { mode: "automatic", includedAccountIds: ["c1"] } },
+    };
+    render(<AgentAccountsSection platform="claude" />);
+    const useAccount = await screen.findByRole("button", { name: "Use" });
+    const disclosure = screen.getByText(/may share its history with the selected account/i);
+    expect(useAccount.getAttribute("aria-describedby")).toBe(disclosure.id);
+    fireEvent.click(useAccount);
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        command: "set_active_agent_account",
+        args: expect.objectContaining({ platform: "claude", accountId: "c2" }),
+      });
+    });
+  });
+
+  test("Codex does not claim it", async () => {
+    setAutoSwitch({ mode: "automatic", includedAccountIds: ["a"] });
+    render(<AgentAccountsSection platform="codex" />);
+    await mainTick();
+    expect(screen.queryByText(historyNote) === null).toBe(true);
+    expect(screen.queryByText(/may share its history with the selected account/i) === null).toBe(
+      true,
+    );
   });
 });

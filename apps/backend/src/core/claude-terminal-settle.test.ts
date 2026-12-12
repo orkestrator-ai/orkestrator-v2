@@ -262,15 +262,16 @@ async function fileContainsAny(path: string, needles: Buffer[]): Promise<boolean
 const pinnedCli = bundledPinnedClaudeCli();
 
 test.skipIf(!pinnedCli)("the pinned CLI still prints both sign-in notices", async () => {
-  // The bundle keeps its JavaScript source; the middle dot is written escaped.
+  // Older bundles kept the JavaScript source, where the middle dot could be
+  // escaped. The ahead-of-time compiled CLI stores these literals as Latin-1.
   const results = await Promise.all(
     CLAUDE_SIGN_IN_NOTICES.map(async (notice) => {
       const forms = [notice, notice.replace("·", "\\xB7"), notice.replace("·", "\\u00B7")];
       return (
-        await fileContainsAny(
-          pinnedCli!,
-          forms.map((form) => Buffer.from(form)),
-        )
+        await fileContainsAny(pinnedCli!, [
+          ...forms.map((form) => Buffer.from(form)),
+          Buffer.from(notice, "latin1"),
+        ])
       ).some(Boolean);
     }),
   );

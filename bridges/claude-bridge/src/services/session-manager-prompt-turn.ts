@@ -7,6 +7,7 @@ import type {
   PromptOptions,
   SessionState,
 } from "../types/index.js";
+import type { ClaudeAccountSwitchRefusal } from "./claude-account-switch.js";
 import type { StructuredUsageRefreshCoordinator } from "./session-manager-core.js";
 import type { PromptStreamState } from "./session-manager-prompt-stream.js";
 import type { ClaudeRuntime, ClaudeRuntimeTurn } from "./session-manager-runtime.js";
@@ -204,6 +205,13 @@ export interface TurnState {
    * `query.provider-refused`; the settle logs the failure the same way.
    */
   providerStateFailure: SDKAssistantMessageError | undefined;
+  /**
+   * Set once the CLI's refusal to continue a conversation on this account was
+   * recognised and its notice published (`claude-account-switch.ts`), so the
+   * settle neither publishes it again nor logs it as a bridge failure.
+   */
+  accountSwitchRefusal: ClaudeAccountSwitchRefusal | undefined;
+  resuming: boolean;
   lastThinkingTokensEmitAt: number;
   compactedTokensBefore: number | undefined;
   /**
@@ -311,6 +319,8 @@ export function createTurnState(
     rateLimitRejected: false,
     apiErrorCode: undefined,
     providerStateFailure: undefined,
+    accountSwitchRefusal: undefined,
+    resuming: false,
     lastThinkingTokensEmitAt: 0,
     compactedTokensBefore: undefined,
     pendingPlanRejectionFeedback: null,

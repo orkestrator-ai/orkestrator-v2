@@ -37,7 +37,7 @@ export interface ProviderStateEntry {
  * "Re-trace preserved provider state").
  */
 export const PROVIDER_STATE_TRACED_VERSIONS: Record<AgentPlatform, string> = {
-  claude: "2.1.335",
+  claude: "2.1.341",
   codex: "0.177.1",
   opencode: "2.5.1",
   pi: "1.9.1",

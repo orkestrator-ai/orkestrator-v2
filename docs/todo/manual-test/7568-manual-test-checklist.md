@@ -254,6 +254,14 @@ which were run. The open
 UI performance item 3005 became to-do
 [8373](../transcripts-and-observation/8373-open-environment-agent-and-file-seeds.md).
 
+Updated 2026-12-11: the Claude bump to Agent SDK 0.3.341, Anthropic SDK
+1.20.0 and CLI 2.1.341 added three Agent engines checks, none of which an
+agent could run credential-free: the two-account account-switch checks from
+the [failover report](../../reports/2026-12-11-claude-account-switch-failover.md)
+("Needs a real two-account check"), the bump's Claude slash-command
+re-qualification with the CLI `live-session` scenario, and a real auto-mode
+"cannot check" approval.
+
 Updated 2026-12-11: the `@cursor/sdk` 1.5.7 bump added one Agent engines
 check, the bump's mandatory slash-command re-qualification and CLI
 `live-session` run for Cursor, which its credential-free build could not do.
@@ -485,6 +493,17 @@ agent can apply it.
   10. Antigravity 1.5.29 first prompt: in a new tab, ask agy to call an Orkestrator tool on the very first prompt. It should call the tool directly rather than through `call_mcp_tool`. The bridge now sends `_meta.antigravity.eagerMcpServers`; this is what [8320](../agent-engines/8320-antigravity-live-qualification.md) task 3 measures. Also check a fork at the latest turn, and an edit, a question, Stop and resume.
   11. `gh` 2.107.0: the in-app GitHub sign-in through the managed `gh`, then PR detection on a fixture branch with an open PR (needs your GitHub login; use a throwaway repository).
   Record: pass/fail per step with result paths, under each provider's section in [upgrade-agents.md](../../development/upgrade-agents.md).
+- [ ] **[0007](../agent-engines/0007-provider-sdk-adoption-backlog.md) task 17: account failover on two real accounts.** ([failover report](../../reports/2026-12-11-claude-account-switch-failover.md), "Needs a real two-account check"; [agent-accounts.md](../../architecture/agent-accounts.md#a-conversation-that-began-on-another-account)). Not run. Needs two real claude.ai logins (A and B) and paid turns; the account-ownership stop is server-gated, so no offline run can turn it on. With a conversation A began:
+  1. Plain resume under B: on CLI 2.1.341 with the rollout reaching the account, run a bridge-style stream-json resume under B without the flag. Record the exact refusal: result subtype, `is_error`, text and exit code. This confirms SDK runs are covered and gives the wording `classifyClaudeAccountSwitchRefusal` must match.
+  2. With `--allow-account-switch`: the same resume succeeds. Then a later plain resume (no flag) under B: is it refused again (the probe says the owner stays A)?
+  3. With `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` instead of the flag: the same as 2.
+  4. `--fork-session` under B: does it pass the check, and is a plain resume of the copy under B then refused (owner A or B)?
+  5. A real automatic switch end to end with this bump: the next turn of an open tab continues on B and the resend completes, with no refusal notice.
+  6. Whether 2.1.335 is reached by the rollout: step 1 on the previous pin.
+  7. A limited-retention organization, only if such an account is available: confirm the separate refusal, whether the flag passes it, and that the tab shows the limited-retention notice rather than a generic error.
+  Record: results per step under "A conversation that began on another account" in agent-accounts.md, and correct the refusal patterns in `claude-account-switch.ts` if step 1 or 7 shows other wording.
+- [ ] **[0007](../agent-engines/0007-provider-sdk-adoption-backlog.md) task 17: slash-command re-qualification at Agent SDK 0.3.341 / CLI 2.1.341.** ([runbook](../../development/upgrade-agents.md#re-qualify-live-features-after-a-bump)). Not run; billed. In a throwaway profile, run `slash-command-inactive.spec.ts` for Claude and `mise run test:cli:scenarios -- --scenario live-session --provider claude` ([cli-testing.md](../../development/cli-testing.md)). Record: pass/fail with result paths under Claude in [upgrade-agents.md](../../development/upgrade-agents.md).
+- [ ] **[0007](../agent-engines/0007-provider-sdk-adoption-backlog.md) task 17: a real auto-mode "cannot check" approval.** Not run; needs a signed-in Claude session in the Auto approval mode where auto mode's safety check cannot run (for example through a gateway that drops it). Expected: the action arrives as an approval card that says auto mode could not check it and offers no "remember" choice, approving runs that call only, denying refuses it, and the turn does not end with an error; under a `deny` policy the call is refused. Record: the card screenshot and outcome under "Approval modes" in [agent-engines.md](../../architecture/agent-engines.md#approval-modes).
 - [ ] **[0007](../agent-engines/0007-provider-sdk-adoption-backlog.md) Cursor SDK 1.5.7 signed-in re-qualification: 2026-12-11 bump.** Follow the [runbook](../../development/upgrade-agents.md#re-qualify-live-features-after-a-bump) in a throwaway profile (`mise run dev:test --profile qa-cursor-157 --fixture --agent-platforms cursor`). This check is pending and requires real Cursor turns on your login or a Cursor API key.
   1. In an ordinary Cursor tab, check that the session's provider catalogue is `unsupported` and the picker offers the supported Orkestrator actions, including `/steer`, `/compact`, `/goal` and `/subork`. Verify that typing an unknown slash token such as `/name` sends ordinary prompt text and that `/goal` still runs. Run these checks by hand for Cursor.
   2. With `CURSOR_API_KEY` exported (using the saved Orkestrator Cursor key is your call), build the bridge (`mise run build:cursor-bridge`), flip Cursor's `PROVIDER_COMPLETION` entry locally and run `mise run test:cli:scenarios -- --scenario live-session --provider cursor`, then again with `--environment-type container --docker-image orkestrator-v2:dev-<worktree hash>` after `mise run docker:build:dev` (as in the [0014](../cli-and-slash-commands/0014-cli-qualification.md) task 1 item below). Do not commit the flip.

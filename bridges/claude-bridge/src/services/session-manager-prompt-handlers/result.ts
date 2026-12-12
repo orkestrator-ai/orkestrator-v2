@@ -36,6 +36,10 @@ import { reconcileClaudeUsage } from "../session-manager-usage.js";
 import { markTranscriptChanged } from "../transcript-revision.js";
 import { appendTranscriptNotice } from "./transcript-notice.js";
 import { providerStateApiError } from "../claude-api-errors.js";
+import {
+  claudeAccountSwitchRefusalMessage,
+  classifyClaudeAccountSwitchRefusal,
+} from "../claude-account-switch.js";
 import { createLogger } from "@orkestrator/protocol/logger";
 
 const log = createLogger("bridge.claude");
@@ -109,6 +113,11 @@ export function claudeStartupFailureMessage(reason: SDKStartupFailureReason): st
       return "Your Claude account has not yet answered the updated Consumer Terms, and Claude cannot ask about them here. Run claude in a terminal to review them, then start the agent again.";
     case "consumer_terms_accept_on_web":
       return "Your Claude account must accept the updated Consumer Terms on claude.ai before it can be used. Accept them at the address in the provider error below, then start the agent again.";
+    // Added in Agent SDK 0.3.341 / Claude Code 2.1.341, which writes it as a
+    // result whether or not CLAUDE_CODE_STARTUP_FAILURE_RESULTS is set. The
+    // CLI has already removed the ended sign-in; a retry gets the same answer.
+    case "org_signin_ended":
+      return "Your organization's Claude sign-in has ended, and Claude Code has removed it. Sign in to Claude again, to that organization or, where its managed settings allow it, to your own account, then retry.";
   }
 }
 
@@ -388,10 +397,30 @@ export async function handleResultMessage(turn: TurnState, message: SDKMessage):
     // An API error is read from this turn's own synthetic reply, and only
     // when the result says the turn ended on one.
     const apiErrorCode = resultIsError ? turn.apiErrorCode : undefined;
-    const providerState = startupFailure ? undefined : providerStateApiError(apiErrorCode);
+    // The CLI refusing to continue this conversation on the current account
+    // (after an automatic account switch): its own text suggests CLI flags, so
+    // the user is told what happened instead.
+    const accountSwitchRefusal =
+      startupFailure || !turn.resuming
+        ? undefined
+        : classifyClaudeAccountSwitchRefusal(
+            [
+              ...(resultMsg.errors ?? []),
+              ...(resultIsError && typeof resultMsg.result === "string" ? [resultMsg.result] : []),
+            ].join("\n"),
+          );
+    const accountSwitchNotice = accountSwitchRefusal
+      ? claudeAccountSwitchRefusalMessage(accountSwitchRefusal)
+      : undefined;
+    if (accountSwitchRefusal) turn.accountSwitchRefusal = accountSwitchRefusal;
+    const providerState =
+      startupFailure || accountSwitchRefusal ? undefined : providerStateApiError(apiErrorCode);
     // A used-up plan allowance is the account's state, not a failed query:
     // the session reports it and the backend acts on it, so it is a warning.
-    if (!startupFailure && (usageLimit || turn.rateLimitRejected)) {
+    if (accountSwitchRefusal) {
+      // The account's relation to the conversation, not a bridge failure.
+      log.warn("query.account-switch-refused", { kind: accountSwitchRefusal, sessionId });
+    } else if (!startupFailure && (usageLimit || turn.rateLimitRejected)) {
       log.warn("query.usage-limited", { subtype: resultMsg.subtype, sessionId });
     } else if (providerState) {
       // So is a refused login, an account on hold or a failing API: the
@@ -410,15 +439,17 @@ export async function handleResultMessage(turn: TurnState, message: SDKMessage):
     }
     const resultError =
       startupFailure ||
+      accountSwitchNotice ||
       resultMsg.errors?.filter(Boolean).join("\n") ||
       usageLimit ||
       (resultMsg.subtype === "success"
         ? "Claude ended the turn on an API error."
         : `Claude query failed: ${resultMsg.subtype}`);
-    if (startupFailure) {
+    const failureNotice = startupFailure ?? accountSwitchNotice;
+    if (failureNotice) {
       appendTranscriptNotice(session, sessionId, (event) => eventEmitter.emit(event), {
         type: "status",
-        content: startupFailure,
+        content: failureNotice,
         severity: "error",
         createdAt: new Date().toISOString(),
       });

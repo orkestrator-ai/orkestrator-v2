@@ -29,6 +29,7 @@
  */
 import { boundedWaitOrThrow } from "@orkestrator/protocol/node/bounded-wait";
 import { randomUUID } from "node:crypto";
+import { noteClaudeCliVersion } from "./claude-account-switch.js";
 import { invalidateClaudeModelCatalog } from "./claude-model-catalog.js";
 import { controlOnlyQuery } from "./control-only-query.js";
 import type { Query, SlashCommand } from "@anthropic-ai/claude-agent-sdk";
@@ -512,7 +513,10 @@ async function runDiscoveryProbe(
       typeof probe.initializationResult === "function"
         ? probe
             .initializationResult()
-            .then((result) => result?.claude_code_version)
+            .then((result) => {
+              noteClaudeCliVersion(result?.claude_code_version);
+              return result?.claude_code_version;
+            })
             .catch(() => undefined)
         : Promise.resolve(undefined);
     // The losing side of the race still settles; keep it from surfacing as

@@ -12,7 +12,7 @@
  * the active account, and each signed-in account's usage can be read afresh
  * on demand (a forced probe, which still waits out a provider rate limit).
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { AlertCircle, Check, Loader2, LogIn, Plus, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -211,6 +211,7 @@ function AccountUsage({
  */
 function AutoSwitchControls({
   platformLabel,
+  sharesHistory,
   state,
   logins,
   busy,
@@ -218,6 +219,12 @@ function AutoSwitchControls({
   onChange,
 }: {
   platformLabel: string;
+  /**
+   * Whether an open conversation continues on the account switched to. Claude
+   * resumes it there, on any included account in any organization, so the
+   * section says that this shares the conversation's history with that account.
+   */
+  sharesHistory: boolean;
   state: AgentAccountAutoSwitchState;
   logins: AgentAccountLogin[];
   busy: boolean;
@@ -275,6 +282,12 @@ function AutoSwitchControls({
             </InfoHint>
             <AutoSwitchBadge state={state} pinnedLabel={pinned?.label} />
           </div>
+          {sharesHistory ? (
+            <p className="text-xs text-muted-foreground">
+              A conversation may continue on any included account, which shares its history with
+              that account, including the files {platformLabel} read.
+            </p>
+          ) : null}
           {state.mode === "automatic" && moved && !kept ? (
             <p className="text-xs text-muted-foreground">Last moved to {moved.label}.</p>
           ) : null}
@@ -353,6 +366,7 @@ function AccountRow({
   usageReloadToken,
   autoSwitchIncluded,
   signIn,
+  switchDescriptionId,
   onUse,
   onRename,
   onRemove,
@@ -364,6 +378,7 @@ function AccountRow({
   /** Absent from a machine that predates automatic switching. */
   autoSwitchIncluded?: boolean;
   signIn: AccountSignIn;
+  switchDescriptionId?: string;
   onAutoSwitchIncluded: (included: boolean) => void;
   onUse: () => void;
   onRename: (label: string) => Promise<void>;
@@ -502,7 +517,14 @@ function AccountRow({
               </Button>
             ) : null}
             {!login.isActive ? (
-              <Button type="button" size="sm" variant="outline" onClick={onUse} disabled={busy}>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={onUse}
+                disabled={busy}
+                aria-describedby={switchDescriptionId}
+              >
                 Use
               </Button>
             ) : null}
@@ -576,6 +598,7 @@ export function AgentAccountsSection({
   const [usageReloadToken, setUsageReloadToken] = useState(0);
   const mounted = useRef(true);
   const platformLabel = AGENT_PLATFORM_LABELS[platform];
+  const historyDisclosureId = useId();
   const { machine, name: machineName } = useAccountMachine();
 
   useEffect(() => {
@@ -765,6 +788,7 @@ export function AgentAccountsSection({
       {autoSwitch ? (
         <AutoSwitchControls
           platformLabel={platformLabel}
+          sharesHistory={platform === "claude"}
           state={autoSwitch}
           logins={logins}
           busy={busy}
@@ -792,6 +816,13 @@ export function AgentAccountsSection({
         />
       ) : null}
 
+      {platform === "claude" && logins.some((entry) => !entry.isActive) ? (
+        <p id={historyDisclosureId} className="mt-4 text-xs text-muted-foreground">
+          Continuing a conversation after switching accounts may share its history with the selected
+          account, including files Claude Code read.
+        </p>
+      ) : null}
+
       {snapshot ? (
         <ul className="mt-4 space-y-2">
           {logins.map((entry) => {
@@ -801,6 +832,7 @@ export function AgentAccountsSection({
                 key={account.id}
                 login={entry}
                 busy={busy}
+                switchDescriptionId={platform === "claude" ? historyDisclosureId : undefined}
                 usageReloadToken={`${reloadToken}:${usageReloadToken}`}
                 {...(autoSwitch
                   ? { autoSwitchIncluded: autoSwitch.includedAccountIds.includes(account.id) }

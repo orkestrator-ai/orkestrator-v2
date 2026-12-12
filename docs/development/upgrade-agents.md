@@ -7,7 +7,7 @@ used by Orkestrator. These integrations do not share one upgrade mechanism:
 
 | Agent | SDK integration | CLI integration | Current pins |
 | --- | --- | --- | --- |
-| Claude | `@anthropic-ai/claude-agent-sdk` drives native sessions; `@anthropic-ai/sdk` supplies message content types | The Agent SDK is pointed at Orkestrator's separately managed `claude` executable | Agent SDK `0.3.335`, Anthropic SDK `1.16.0`, CLI `2.1.335` (npm `latest`, not `stable`; verified 2026-12-03) |
+| Claude | `@anthropic-ai/claude-agent-sdk` drives native sessions; `@anthropic-ai/sdk` supplies message content types | The Agent SDK is pointed at Orkestrator's separately managed `claude` executable | Agent SDK `0.3.341`, Anthropic SDK `1.20.0`, CLI `2.1.341` (npm `latest`, not `stable`; verified 2026-12-11) |
 | Codex | No runtime `@openai/codex-sdk` dependency. The bridge speaks JSON-RPC to `codex app-server` using generated types | The pinned `codex` executable is the app-server and is also used by isolated `codex exec` helpers | CLI and generated protocol `0.177.1` (latest stable, verified 2026-12-11; 0.175.0, 0.176.0 and 0.177.0 skipped, see [Codex 0.177.1](#how-to-upgrade-codex)) |
 | OpenCode | No SDK: the backend's own 2.x client (`apps/backend/src/core/opencode2/`) | The pinned `opencode2` executable (OpenCode 2.x) runs `opencode serve` | CLI `2.5.1` (`opencode2`, npm `@opencode/cli` `latest`; verified 2026-12-11; OpenCode 1.x is retired) |
 | Cursor | `cursor-bridge` drives `@cursor/sdk` in process | No CLI; Cursor is SDK-only | SDK `1.5.7` (npm `latest`, verified 2026-12-11) |
@@ -514,7 +514,7 @@ Update the traced version only after doing the steps below.
 
    | Provider | Where to look | What must still hold |
    | --- | --- | --- |
-   | Claude | The "Application data" table in the Claude Code docs (`claude-directory`); `strings` on the binary for the directory names | Transcripts are under `~/.claude/projects` and rewind snapshots under `~/.claude/file-history`. Anything new the docs list as needed for "resume, continue, and rewind" must be preserved |
+   | Claude | The "Application data" table in the Claude Code docs (`claude-directory`); `strings` on the binary for the directory names (from 2.1.339 the binary is compiled ahead of time: literal names are still found, code paths are not) | Transcripts are under `~/.claude/projects` and rewind snapshots under `~/.claude/file-history`. Anything new the docs list as needed for "resume, continue, and rewind" must be preserved |
    | Codex | `strings "$BIN" \| grep -E '_[0-9]+\.sqlite\|session_index\|archived_sessions\|CODEX_SQLITE_HOME'` | Rollouts are under `sessions/` and `archived_sessions/`. `CODEX_SQLITE_HOME` is still honoured, and every runtime database it relocates matches the `.codex/*.sqlite*` selection in `replacementCopyPlan`. Note any new versioned database name; `thread_history_1` and `goals_1` are examples |
    | OpenCode | `strings "$BIN" \| grep -E 'OPENCODE_DB\|opencode\.db\|snapshot'` on the `opencode2` binary | `OPENCODE_DB` is still a full database path (`OPENCODE2_DB_PATH`), sessions live only in that database, and `snapshot/` is still revert history rather than session state. (The 1.x seeded-data qualifier was retired with 1.x: `git show 5f4e27b1c:scripts/qualify-opencode-seeded-data.sh`.) |
    | Pi | The pinned bundle's own docs: `sessions.md` and `environment-variables.md` under its `docs` directory | Sessions default to `~/.pi/agent/sessions`. The bridge passes `PI_SESSION_DIR` to `SessionManager` itself |
@@ -719,7 +719,14 @@ them breaks a build when it changes, so check them on a bump:
   still apply to overloads only and accept the values in `runtime-env.ts`
   (still so at 2.1.326, which adds an optional total-wait cap for the main
   loop, `CLAUDE_CODE_OVERLOADED_RETRY_MAX_WAIT_MS`; unset, nothing changes,
-  and the bridge does not set it).
+  and the bridge does not set it). Since 2.1.339 the CLI is compiled ahead of
+  time and its code can no longer be read, so this cannot be re-proved from
+  the binary. Instead check that all three names are still in the binary
+  (`strings "$BIN" | grep -c CLAUDE_CODE_OVERLOADED_RETRY_`) and still in the
+  environment-variable reference (`code.claude.com/docs/en/env-vars.md`) with
+  overload-only wording, and read the changelog for a change to them. At
+  2.1.341 all three names are in the binary; that they apply to overloads
+  only now rests on the reference and the changelog, not the code.
 - **OpenCode:** nothing to check since 1.x was retired: OpenCode 2.x has no
   Orkestrator capacity retry (`isOpenCodeCapacityError` went with the 1.x
   provider), so OpenCode's own retries are the only ones. 2.3.0 retries an
@@ -744,7 +751,13 @@ None of them breaks a build when it changes, so check them on a bump:
   (`unavailable` already asks for it); the tier stays `provider-configured`
   until the Windows live run on the manual-test checklist passes. At 2.1.326
   the flag is still read with default `false` (and the
-  `CLAUDE_CODE_NANKEEN_KESTREL` override), unchanged from 2.1.319.
+  `CLAUDE_CODE_NANKEEN_KESTREL` override), unchanged from 2.1.319. From
+  2.1.339 the binary is compiled ahead of time: the flag's name and the
+  override are still found by `strings` (both are in 2.1.341), but its
+  default can no longer be read. So the check is now: the name still
+  present, the changelog silent on a Windows sandbox, and the Windows live run
+  on the manual-test checklist. A default that turned on cannot be detected
+  from the binary and would show only in that run.
 - **Claude (read boundary):** run
   `bridges/claude-bridge/src/conformance-coordinator-read-boundary-live.test.ts`
   on macOS and on Linux with bubblewrap (it runs the pinned CLI against a
@@ -1032,11 +1045,20 @@ union, so a bump that adds a row id fails the typecheck until it is placed.
    `bridges/claude-bridge/src/services/claude-mcp-task-results.ts`, written
    from 2.1.319's backgrounding text) and folds the later
    `<task-notification>` onto the card through the task id. In the new
-   binary, find `buildMcpTaskNotification` and the text that says the call
-   "was moved to the background as task" or is "running in the background as
-   task". If the wording changed, update the pattern and the synthetic frames
-   in `claude-mcp-task-results.test.ts`; if the report gained a
+   binary, find the text that says the call "was moved to the background as
+   task" or is "running in the background as task". If the wording changed,
+   update the pattern and the synthetic frames in
+   `claude-mcp-task-results.test.ts`; if the report gained a
    `<tool-use-id>`, the task-id lookup becomes a fallback and can stay.
+   From 2.1.339 the binary is compiled ahead of time, so the code that builds
+   the report (`buildMcpTaskNotification` up to 2.1.335) can no longer be
+   read; its literal strings still can. Search for the CLI's own placeholder
+   pattern: `strings "$BIN" | grep -F 'started server-side task'` prints the
+   regular expression the CLI uses to recognise its placeholder, which must
+   still name both openings. Whether the report gained a `<tool-use-id>`
+   cannot be read any more; only a live MCP task (or a recording) shows it.
+   At 2.1.341 the CLI's pattern still names `. It was moved` and
+   `, running in the background`, and both full sentences are present.
    At 2.1.335, as at 2.1.326, both openings and the `<tool-use-id>`-less
    report are unchanged. New since 2.1.319: when the server's own note carries
    Artifact content by other authors, the CLI puts an
@@ -1075,6 +1097,30 @@ union, so a bump that adds a row id fails the typecheck until it is placed.
    ```bash
    mise run verify:accounts:resend-live
    ```
+
+   That suite cannot see the account-ownership stop of 2.1.339 and later: its
+   scripted servers never turn the server-side rollout on. Automatic switching
+   depends on `--allow-account-switch`, which every bridge resume passes
+   (`claude-account-switch.ts`; see
+   [agent-accounts.md](../architecture/agent-accounts.md#a-conversation-that-began-on-another-account)).
+   Confirm the new CLI still lists it, with a throwaway home and no network:
+
+   ```bash
+   T=$(mktemp -d)
+   unshare -rn env -i PATH=/usr/bin:/bin HOME="$T" CLAUDE_CONFIG_DIR="$T/.claude" \
+     DISABLE_AUTOUPDATER=1 "$BIN" --help | grep -A3 -- '--allow-account-switch'
+   ```
+
+   (macOS has no `unshare`; the same command without it makes no request.)
+   If it is gone, failover stops on every switched conversation: read the
+   changelog for its replacement before bumping, and update
+   `CLAUDE_ALLOW_ACCOUNT_SWITCH_ARG`. Also check that the refusal wording
+   `classifyClaudeAccountSwitchRefusal` matches is still in the binary
+   (`strings "$BIN" | grep -c -e 'This session belongs to another account'
+   -e "can't continue on your current sign-in" -e 'keeps conversations for a
+   limited time'`); a refusal it no longer recognises shows as a generic
+   error. The real refusal needs two real accounts and is on the manual-test
+   checklist.
 
    Re-prove the MCP editor's Claude plugin rules (`enabledPlugins` for the
    `@inline` plugins the bridge passes, the bridge passing an install only
@@ -1423,6 +1469,107 @@ What changed between 0.3.326 and 0.3.335, and where it went:
   (the CLI's `duration_ms`, else end minus start) and every task
   `cancellable` (true while it runs), in `http-bridge/claude-runtime.ts`.
 
+Checked on 2026-12-11 at Agent SDK 0.3.341 (`claudeCodeVersion` 2.1.341, so
+the SDK's CLI and the managed one are the same build) and Anthropic SDK
+1.20.0, with the managed CLI 2.1.341 on Arch Linux (x64), credential-free:
+fake logins, temporary homes, `CLAUDE_CLI_PATH` pointing at a copy outside
+the data directory, and `unshare -rn` (loopback only) wherever the check runs
+as a non-root user there. Passed:
+
+- `RUN_LIVE_TOOLCHAIN_ARTIFACTS=1 bun scripts/verify-toolchain-artifacts.ts
+  --tool=claude`: all four records, refreshed with `--emit` the same day.
+- `tests/unit/version-drift.test.ts` 66 of 66 and
+  `apps/backend/tests/container-state-layout.test.ts` 4 of 4.
+- `sdk-compatibility.test.ts` 13 of 13 under `unshare -rn`, including the
+  `canUseTool` proof (the comment in `session-manager-prompt-query.ts` now
+  names 0.3.341) and a new case pinning that a resume launches with a bare
+  `--allow-account-switch` and initialize declares
+  `askWhenAutoModeCannotCheck`.
+- The provider-replay corpus 24 of 24 and `test:bridge` 2,202 passed,
+  7 skipped (before the compatibility case was added).
+- `mise run build:claude-bridge` (the vendored SDK is 0.3.341) and
+  `vendor.test.ts` 1 of 1.
+- The refresh trigger probe, all nine cases, under `unshare -rn`: the token
+  host is still `platform.claude.com`, a fake Messages API ended the run with
+  exit 1 in 0.6-0.7 s (2.3-2.6 s after a 401), and the credential file was
+  never rewritten.
+- The read-boundary live test 6 of 6. It fails under `unshare -r`, which maps
+  the user to root, and 2.1.341 refuses `--dangerously-skip-permissions` as
+  root; it was run outside the namespace with its own scripted loopback model.
+- `claude --help` lists `--allow-account-switch` ("When resuming, let your
+  claude.ai account continue a session that was started with another account
+  or an API key (only works with --print)"); 2.1.335's does not. SDK
+  stream-json runs take the print path
+  ([failover report](../reports/2026-12-11-claude-account-switch-failover.md),
+  probes S9 and S10).
+
+Not run at this pin: `verify:claude:mcp-live`,
+`verify:claude:plugin-mcp-live`, `verify:claude:first-turn-live`,
+`claude-mcp-tool-hints.live.test.ts`, `read-only-hardened-git.live.test.ts`,
+`verify:claude:sandbox-live`, the coordinator sandbox live test,
+`verify:accounts:resend-live`, the synthetic-steer probe, the macOS sandbox
+checks, `mise run docker:build` and the final-image smoke. The billed and
+two-account checks (the coordinator-skills probe, `mise run
+test:agent:goals`, slash-command re-qualification, the CLI `live-session`
+scenario, the real account-switch refusal and a real auto-mode "cannot check"
+approval) are on the
+[manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md).
+
+What changed between 0.3.335 and 0.3.341, and where it went:
+
+- **The CLI is compiled ahead of time from 2.1.339.** Its readable JavaScript
+  is gone (the Linux x64 binary went from 420 MB to 301 MB); literal strings
+  remain. Every step above that read a default or a code path from the binary
+  now says what can still be checked: the Windows sandbox flag
+  ([coordinator tier decisions](#re-check-coordinator-tier-decisions)), the
+  capacity retries ([capacity retries](#re-check-capacity-retries)) and the
+  MCP task placeholder (step 6). The terminal sign-in notice canary checks
+  the complete literals in the compiler's Latin-1 string storage as well as
+  the source forms used by earlier bundles. Two notes in the 0.3.335 list below rest on
+  the same reading: whether `CLAUDE_CODE_STARTUP_FAILURE_RESULTS` gained a
+  reader, and whether `print_host_gone` and `backgroundWaitFirstIdle` still
+  wait for input to close. Both names are still in 2.1.341, which is all that
+  can now be checked; the SDK typings still describe the variable as a
+  startup-failure switch.
+- **Account switching.** From 2.1.339 a print or SDK run stops before it
+  continues another account's or API key's conversation (server-gated). Every
+  bridge resume uses `--allow-account-switch` through `extraArgs` on supported
+  CLIs. A bounded version probe checks the PATH fallback before launch. A refusal
+  (account ownership, or a limited-retention organization, which the flag
+  does not pass) becomes a specific notice. Design in
+  [agent-accounts.md](../architecture/agent-accounts.md#a-conversation-that-began-on-another-account);
+  the step after `verify:accounts:resend-live` checks the flag on each bump.
+- **`SDKStartupFailureReason` gained `org_signin_ended`**, mapped in
+  `claudeStartupFailureMessage`. 2.1.341 writes it as a result even without
+  `CLAUDE_CODE_STARTUP_FAILURE_RESULTS`.
+- **Auto mode that cannot check an action.** Since 0.3.337 such an action ends
+  the run with `is_error` unless the host opts in. The bridge sets
+  `askWhenAutoModeCannotCheck`, so the call reaches `canUseTool` with
+  `autoModeUnchecked: true` and is always parked for a person (the `auto`
+  approval mode, kind `auto-review`), even with approvals off; it offers no
+  remembered rule, and a `deny` policy refuses it.
+  `CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR` is not set: it would run such
+  actions unchecked. `SDKPermissionDenial.auto_mode_unchecked` and the
+  `config` decision classification are additive and not read.
+- `task_notification` gained `reason: "unfinished_at_resume"` and
+  `task_type` (0.3.337). The task records keep `reason` only when it is
+  `worker_restart` (`session-manager-task-records.ts`), so the new reason is
+  dropped while the notification's status is still recorded; no run
+  exercised such a task. The `SDKMessage` union, every `system` subtype and
+  the context-category ids are unchanged.
+- 0.3.340: `acceptEdits` no longer auto-allows `mv`, so Accept edits shows
+  more command cards. 0.3.339 keeps partly streamed text as an
+  `aborted: true` assistant message, and `resumeSessionAt` with
+  `forkSession` now works before a compaction. Not adopted:
+  `sandbox.credentials.preset` (2.1.341 already read-denies credential stores
+  in sandboxed commands by default), `customHeadersHelper`,
+  `lockedEffortLevel`, background skills, and `/plugin install <git address>`.
+- `SlashCommand` still has no terminal-only marker. The `@modelcontextprotocol/sdk`
+  peer is still `^1.29.0`; 0.3.340 deprecates it in favour of
+  `@modelcontextprotocol/server` in a later 0.3.x.
+- Anthropic SDK 1.20.0: the three imported types are unchanged; only
+  `ToolResultBlockParam` gained an optional `status`.
+
 Preserved state was re-traced at 2.1.326 against the "Application data"
 table and the binary: resume, continue and rewind still need only
 `projects/` and `file-history/`. The new `archived.json` sits beside
@@ -1436,7 +1583,17 @@ such as `repeat-command-days.json` and `persons-settings.json`, and
 `unattended-mcp-tools-consent.json`), all dropped. A mod's
 `lasts: "transcript"` state (new in 2.1.333) is written through the
 conversation with a message uuid, so it appears to live in the transcript
-under `projects/`; no run confirmed it.
+under `projects/`; no run confirmed it. Re-traced at 2.1.341 against
+the binary's strings alone (it is compiled ahead of time, so only literal
+names remain) and the "Application data" table as read for the 2026-12-11
+bump survey. Every name checked in 2.1.335 is still present in 2.1.341
+(`projects`, `file-history`, `todos`, `shell-snapshots`, `plans`,
+`session-env`, `mcp-tasks`, `child-logs`, `archived.json`, `history.jsonl`,
+`uploads`, `dev-mods`, `paste-cache`, `usage-data`, `transcripts`).
+`resume-head.jsonl`, already in 2.1.335, is a side file that only speeds up
+loading a transcript ("Loads still work, and may read the whole file"), so
+losing it costs nothing. Resume, continue and rewind still need only
+`projects/` and `file-history/`.
 
 The compatibility test's deterministic CLI fixture does not authenticate or
 spend credits, but it is not a full real-CLI smoke test. Before release, start a

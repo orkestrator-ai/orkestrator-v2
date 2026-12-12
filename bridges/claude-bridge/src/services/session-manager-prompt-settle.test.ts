@@ -77,6 +77,44 @@ describe("settleFailedTurn", () => {
     }
   });
 
+  test("a signal after a recorded refusal keeps the restart interruption without a second notice", () => {
+    const turn = preparedTurn({ requestId: "interrupted-resume" });
+    turn.queryStarted = true;
+    turn.resuming = true;
+    turn.accountSwitchRefusal = "account-owner";
+    const messages = Array.from(turn.session.messages);
+    const error = Object.assign(new Error("Claude Code process terminated by signal SIGKILL"), {
+      errorClass: "process_killed_by_signal",
+      signal: "SIGKILL",
+    });
+    try {
+      expect(() => settleFailedTurn(turn, error)).toThrow(error);
+      expect(turn.session.messages).toEqual(messages);
+      expect(turn.session.interruption).toBe("restart");
+      expect(turn.session.interruptedRequestId).toBe("interrupted-resume");
+    } finally {
+      finalizeTurn(turn);
+    }
+  });
+
+  test("a flag mention in a resumed process's stderr remains an ordinary failure", () => {
+    const turn = preparedTurn();
+    turn.queryStarted = true;
+    turn.resuming = true;
+    const error = new Error(
+      "Claude Code process exited with code 1\nConfig read failed for --allow-account-switch",
+    );
+    const messages = Array.from(turn.session.messages);
+    try {
+      expect(() => settleFailedTurn(turn, error)).toThrow(error);
+      expect(turn.session.error).toBe(error.message);
+      expect(turn.session.messages).toEqual(messages);
+      expect(turn.accountSwitchRefusal).toBeUndefined();
+    } finally {
+      finalizeTurn(turn);
+    }
+  });
+
   test("abort resolves the failure and records interrupted structured output once", () => {
     const turn = preparedTurn({ requestId: "aborted", outputSchema: { type: "object" } });
     turn.queryStarted = true;

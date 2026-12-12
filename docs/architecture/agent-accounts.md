@@ -1457,6 +1457,43 @@ without the `representative-claim` header it retries instead. Real refusals were
 in to-do 1250 (retired 2026-11-10) and are now in the manual-test checklist,
 to-do 7568.
 
+### A conversation that began on another account
+
+From Claude Code 2.1.339 a print or SDK run stops before it continues a
+conversation another account or API key began. The owner is the
+`session-owner` row (account and organization ids) the CLI writes into the
+transcript, which every account reads through the shared `projects`, and the
+stop is rolled out by Anthropic's servers. Research, probe and options:
+[the failover report](../reports/2026-12-11-claude-account-switch-failover.md).
+
+- **Every Claude bridge resume carries `--allow-account-switch`**
+  (`claudeResumeExtraArgs` in `bridges/claude-bridge/src/services/claude-account-switch.ts`,
+  through the SDK's `extraArgs`), the documented "continue on the current
+  sign-in" option of 2.1.341, on each turn's query and on the rewind control
+  query. A bounded `--version` probe checks a bare `claude` on PATH before
+  launch. Older CLIs and PATH probes that fail or return an unrecognised
+  version omit the flag. `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG` is not used: it
+  is not on the CLI's environment-variable reference and would reach any
+  interactive `claude` that inherits it.
+- **A refusal anyway is named.** The CLI still refuses a conversation that has
+  been in an organization that keeps conversations for a limited time, and a
+  CLI that dropped the flag would refuse every switched conversation. The
+  bridge recognises both by their wording on resume, in a result's errors or the SDK's
+  stderr tail, and shows a specific notice in the transcript and as the
+  session error (`classifyClaudeAccountSwitchRefusal`) instead of the CLI's
+  text, which suggests CLI flags.
+- **Cross-organization moves are allowed** (user decision, 2026-12-11).
+  Settings says, beside Claude's automatic-switching tick, that a conversation
+  may continue on any included account, which shares its history with that
+  account. Claude's account settings also disclose history sharing before a
+  manual switch, including when the selected account is excluded from
+  automatic switching. Prompt cache and earlier thinking do not carry across
+  organizations, whatever the mechanism.
+- `verify:accounts:resend-live` cannot see this gate: its scripted servers
+  never turn the rollout on. The two-account checks are in the manual-test
+  checklist (to-do 7568), and the upgrade runbook checks that `claude --help`
+  still lists the flag.
+
 ### Manual switches pin
 
 `set_active_agent_account` is every switch from outside this feature: Settings, the

@@ -1,3 +1,4 @@
+import { claudeResumeExtraArgs } from "./claude-account-switch.js";
 import type { SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { replayRecorder } from "./replay-recorder.js";
 import { query } from "@anthropic-ai/claude-agent-sdk";
@@ -305,7 +306,12 @@ async function prepareLaunch(turn: TurnState): Promise<boolean> {
 }
 
 /** Launch the session's CLI with this turn as its first. */
-function launchClaudeRuntime(turn: TurnState, plan: QueryPlan, testHooks?: PromptTestHooks) {
+function launchClaudeRuntime(
+  turn: TurnState,
+  plan: QueryPlan,
+  resumeExtraArgs: Record<string, null>,
+  testHooks?: PromptTestHooks,
+) {
   const { session, options, abortController, stream } = turn;
   const { plugins, sdkPrompt, queryEnvironment, mcpServers, mcpServerNames, mcpServersKey } = plan;
   const heldSdkPrompt = holdSdkPromptOpen(sdkPrompt, abortController.signal, turn.promptUuid);
@@ -319,10 +325,11 @@ function launchClaudeRuntime(turn: TurnState, plan: QueryPlan, testHooks?: Promp
     (toolUseId ? turn.runtime?.toolOwners.get(toolUseId) : undefined) ??
     turn.runtime?.latestTurn ??
     turn.thisTurn!;
+  turn.resuming = Boolean(session.sdkSessionId);
   const queryIterator = query({
     prompt: heldSdkPrompt.prompt,
     options: {
-      ...claudeQueryOptions(turn, plan, turnFor, mcp, requests),
+      ...claudeQueryOptions(turn, plan, turnFor, mcp, requests, resumeExtraArgs),
       ...(testHooks?.spawnClaudeCodeProcess && {
         spawnClaudeCodeProcess: testHooks.spawnClaudeCodeProcess,
       }),
@@ -482,7 +489,23 @@ export async function runTurnOnRuntime(
   }
   if (!turn.runtime) {
     if (!(await prepareLaunch(turn))) return false;
-    const { launched, queryIterator, markEnded } = launchClaudeRuntime(turn, plan, testHooks);
+    const resumeExtraArgs = await claudeResumeExtraArgs(
+      Boolean(turn.session.sdkSessionId),
+      plan.cwd,
+      plan.queryEnvironment,
+    );
+    if (
+      turn.abortController.signal.aborted ||
+      turn.session.deleting ||
+      sessions.get(turn.sessionId) !== turn.session
+    )
+      return false;
+    const { launched, queryIterator, markEnded } = launchClaudeRuntime(
+      turn,
+      plan,
+      resumeExtraArgs,
+      testHooks,
+    );
     // The prompt is already held in the SDK's input, so nothing here has to wait
     // for the CLI to boot. `supportedAgents()` can only be answered once it has,
     // which is seconds on a cold start: awaiting it held the dispatch (and the

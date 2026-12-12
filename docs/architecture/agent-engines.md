@@ -1605,6 +1605,14 @@ There, under `auto-approve`, `on-request` therefore never asks and
 the pick to `untrusted`; under `ask` the bridge already runs `on-request` as
 `untrusted`.
 
+Claude's `auto` mode asks its own classifier about each action. Where that
+check cannot run (for example behind a gateway that drops it), the bridge
+sets `askWhenAutoModeCannotCheck`, so the CLI hands the call to `canUseTool`
+marked `autoModeUnchecked` instead of refusing it and ending the turn with an
+error (Agent SDK 0.3.337 and later). Such a call is always parked for a
+person, even with approvals off, as a card that offers no remembered rule and
+says auto mode could not check it; a `deny` policy still refuses it.
+
 No bridge reads the old per-bridge policy environment variables
 (`CURSOR_BRIDGE_SANDBOX`, `PI_BRIDGE_REQUIRE_APPROVAL` and the rest); the
 backend policy is the only source.

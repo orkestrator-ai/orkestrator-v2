@@ -427,6 +427,7 @@ export function claudeQueryOptions(
   turnFor: (toolUseId?: string) => ClaudeRuntimeTurn,
   mcp: ClaudeRuntimeMcp,
   requests: ClaudeControlRequests,
+  resumeExtraArgs: Record<string, null>,
 ): Options {
   const { session, sessionId, options, abortController } = turn;
   const {
@@ -502,10 +503,16 @@ export function claudeQueryOptions(
             }
           : { type: "adaptive", display: "summarized" },
     ...(effectiveClaudeContext1m(options) ? { betas: ["context-1m-2025-08-07" as const] } : {}),
-    // Explicit flags override ambient CLAUDE_CODE_ENABLE_CFC. Chrome is
-    // opt-in, and a coordinator's read-only boundary always excludes
-    // driving the user's signed-in browser.
-    extraArgs: effectiveClaudeChrome(policy, options) ? { chrome: null } : { "no-chrome": null },
+    extraArgs: {
+      // Explicit flags override ambient CLAUDE_CODE_ENABLE_CFC. Chrome is
+      // opt-in, and a coordinator's read-only boundary always excludes
+      // driving the user's signed-in browser.
+      ...(effectiveClaudeChrome(policy, options) ? { chrome: null } : { "no-chrome": null }),
+      // Every turn of an existing conversation is a resume, and after an
+      // automatic account switch it runs on an account the conversation did
+      // not begin on (`claude-account-switch.ts`).
+      ...resumeExtraArgs,
+    },
     includePartialMessages: true,
     // Preserve the full nested transcript. Every forwarded subagent block
     // carries parent_tool_use_id and is rendered inside its Agent card.
@@ -647,7 +654,13 @@ export function claudeQueryOptions(
     // would have to render model-written HTML. Explicit, so an SDK whose
     // default changes cannot start sending a format the card does not expect.
     toolConfig: { askUserQuestion: { previewFormat: "markdown" } },
-    // Pinned against @anthropic-ai/claude-agent-sdk 0.3.335: although the
+    // Auto mode (the `auto-review` approval kind): where its safety check
+    // cannot run, the CLI asks this callback (`autoModeUnchecked`) instead of
+    // refusing the call and ending the turn with an error (Agent SDK
+    // 0.3.337+). Such a call always goes to a person
+    // (`turnCanUseTool`), so no call runs unchecked. Inert in other modes.
+    askWhenAutoModeCannotCheck: true,
+    // Pinned against @anthropic-ai/claude-agent-sdk 0.3.341: although the
     // SDK warns that bypassPermissions shadows canUseTool for ordinary
     // tool permission checks, AskUserQuestion is a special case. A live
     // contract probe confirmed it still reaches this callback and the SDK

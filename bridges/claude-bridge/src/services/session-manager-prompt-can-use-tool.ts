@@ -39,6 +39,7 @@ import {
 } from "./claude-workflow-result-tools.js";
 import { abortSession } from "./session-manager-lifecycle.js";
 import {
+  claudeAskAutoModeUnchecked,
   claudeAskHasRuleReason,
   requestClaudeToolApproval,
 } from "./session-manager-parked-interactions.js";
@@ -452,12 +453,14 @@ export async function turnCanUseTool(
   // The runtime rule reason overrides auto-approval, including the injected
   // tool exemption. Documented markers still classify cards once parked.
   const hasRuleReason = claudeAskHasRuleReason(permissionContext);
+  // An unchecked Auto mode call also requires a person, including workflow tools.
+  const needsPerson = hasRuleReason || claudeAskAutoModeUnchecked(permissionContext);
   const toolDenied = session.executionPolicy?.toolPolicy?.deny?.includes(toolName);
-  if (hasRuleReason && toolDenied) {
+  if (needsPerson && toolDenied) {
     return { behavior: "deny", message: `${toolName} is denied by this session's tool policy.` };
   }
   if (
-    !hasRuleReason &&
+    !needsPerson &&
     !toolDenied &&
     (claudeWorkflowResultTools(turn.mcpServerNames).includes(toolName) ||
       isOwnClaudeWorkflowResultCall(turn.mcpServerNames, workflowResultTurn, toolName, input) ||
@@ -470,8 +473,10 @@ export async function turnCanUseTool(
   // The user's own ask rule wants a person even where this session would
   // otherwise allow the call (approvals off, `bypassPermissions`): the CLI
   // still hands such a call to this callback, and allowing it here would
-  // silently override the rule. A `deny` policy still refuses it below.
-  if (claudeAsksForApproval(turnPolicy, turn.options) || (approvals !== "deny" && hasRuleReason)) {
+  // silently override the rule. So does a call auto mode could not check:
+  // allowing it here would run it with no check at all. A `deny` policy
+  // still refuses both below.
+  if (claudeAsksForApproval(turnPolicy, turn.options) || (approvals !== "deny" && needsPerson)) {
     recordClaudeToolAwaitingApproval(sessionId, permissionContext?.toolUseID, toolName, input);
     // The CLI is waiting on this answer and still serves its status read, the
     // only place an MCP tool's annotations reach the bridge.

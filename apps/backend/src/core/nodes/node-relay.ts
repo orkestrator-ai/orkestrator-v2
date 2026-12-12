@@ -79,7 +79,6 @@ const DROPPED_RESPONSE_HEADERS = new Set([
   "content-encoding",
   "access-control-allow-origin",
   "access-control-allow-credentials",
-  "access-control-expose-headers",
 ]);
 
 const MAX_RELAYED_INVOKE_BYTES = 48 * 1024 * 1024;

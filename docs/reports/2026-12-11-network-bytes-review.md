@@ -406,6 +406,8 @@ verified:** xterm's cell measurement when an icon face arrives late.
 88 px and imports the renderer's whole stylesheet; it was not built, so no
 size is given. **[reported]**
 
+**Status 2026-12-12:** done by [2025](../../plans/network-bytes/2025-hosted-landing-page-assets.md). Measured before: a 325,428 B stylesheet (37,922 B brotli) and the 40,158 B logo. The landing and Releases pages now load a 36,999 B stylesheet (7,313 B brotli) and a 7,376 B 176 px WebP logo; the renderer's stylesheet loads only with the connect page. Not deployed: deploying the hosted site is the user's step.
+
 ## R. Releases, toolchains and the container image
 
 ### R-1 The desktop package ships source maps and type declarations

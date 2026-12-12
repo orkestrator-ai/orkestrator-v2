@@ -1,0 +1,70 @@
+/*
+ * The base the landing and Releases pages need: Tailwind's reset and the few
+ * renderer base rules they rely on (network-bytes 2025). They style
+ * themselves with their own stylesheets and no utility class, so the
+ * renderer's whole stylesheet (`@/index.css`, about 320 KB) loads only with
+ * the connect page and the app behind it (`PublicApp.tsx`).
+ *
+ * The values below are the renderer's (`apps/web/src/index.css`): keep them
+ * in step if its body colours, font stack or focus ring change.
+ */
+@layer theme, base, components, utilities;
+@import "tailwindcss/preflight.css" layer(base);
+
+@layer base {
+  * {
+    outline-color: #3b82f6;
+  }
+
+  :focus-visible {
+    outline-style: solid;
+    outline-width: 1px;
+    outline-offset: -2px;
+  }
+}
+
+@media (forced-colors: active) {
+  :focus-visible {
+    outline-color: Highlight !important;
+  }
+}
+
+html {
+  color-scheme: dark;
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  background-color: #0e1014;
+  color: #e7e9ee;
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: manipulation;
+}
+
+#root {
+  height: 100%;
+  overflow: hidden;
+}
+
+/* The connect page's placeholder, shown before its stylesheet arrives. */
+.public-app-loading {
+  display: flex;
+  height: 100dvh;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: #07090d;
+  color: #94a0b2;
+  font-size: 12px;
+}
+
+.public-app-loading svg {
+  width: 17px;
+}

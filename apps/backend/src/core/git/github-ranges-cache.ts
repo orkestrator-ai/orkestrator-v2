@@ -198,6 +198,27 @@ const inFlight = new Map<string, Promise<string | null>>();
 const lastFailedFetch = new Map<string, number>();
 
 /**
+ * The validator and ranges of the last `/meta` answer written to each seed
+ * file, so the hourly refresh can ask `If-None-Match` and keep the ranges on
+ * a `304` (network-bytes 1009): GitHub's ranges rarely change, and a `304`
+ * does not spend the anonymous allowance. In memory only, one entry per data
+ * directory (bounded below); a restart's first refresh is unconditional.
+ */
+const validators = new Map<string, { etag: string; ranges: readonly string[] }>();
+const MAX_VALIDATORS = 16;
+const MAX_ETAG_LENGTH = 512;
+
+function rememberValidator(file: string, etag: string | null, ranges: readonly string[]): void {
+  validators.delete(file);
+  if (!etag || etag.length > MAX_ETAG_LENGTH) return;
+  validators.set(file, { etag, ranges });
+  for (const oldest of validators.keys()) {
+    if (validators.size <= MAX_VALIDATORS) break;
+    validators.delete(oldest);
+  }
+}
+
+/**
  * Returns the seed file's path when a usable seed exists, or null. A seed
  * under an hour old is served as it is; one under
  * {@link GITHUB_RANGES_SERVE_WHILE_REFRESHING_MS} is served at once while a
@@ -279,25 +300,40 @@ async function refreshGithubRangesSeed(
     if (since >= 0 && since < GITHUB_RANGES_RETRY_AFTER_FAILURE_MS) return fallback;
   }
   const token = (options.token ?? process.env[GITHUB_RANGES_FETCH_TOKEN_ENV] ?? "").trim();
+  // Conditional only while the seed on disk is the one the validator names.
+  const validator = Number.isFinite(age) ? validators.get(file) : undefined;
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 15_000);
-    let text: string;
+    let ranges: readonly string[] | null;
+    let etag: string | null = null;
     try {
+      const headers: Record<string, string> = {
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...(validator ? { "if-none-match": validator.etag } : {}),
+      };
       const response = await (options.fetcher ?? fetch)("https://api.github.com/meta", {
         signal: controller.signal,
-        ...(token ? { headers: { authorization: `Bearer ${token}` } } : {}),
+        ...(Object.keys(headers).length > 0 ? { headers } : {}),
       }).catch(() => {
         throw new FetchFailure(controller.signal.aborted ? "timeout" : "network-error");
       });
-      if (!response.ok) throw new FetchFailure(httpOutcome(response), response.status);
-      text = await response.text().catch(() => {
-        throw new FetchFailure(controller.signal.aborted ? "timeout" : "network-error");
-      });
+      if (response.status === 304 && validator) {
+        // Unchanged: the ranges already written are current as of now.
+        await response.body?.cancel().catch(() => undefined);
+        ranges = validator.ranges;
+        etag = validator.etag;
+      } else {
+        if (!response.ok) throw new FetchFailure(httpOutcome(response), response.status);
+        etag = response.headers.get("etag");
+        const text = await response.text().catch(() => {
+          throw new FetchFailure(controller.signal.aborted ? "timeout" : "network-error");
+        });
+        ranges = parseGithubMeta(text.slice(0, 1024 * 1024));
+      }
     } finally {
       clearTimeout(timer);
     }
-    const ranges = parseGithubMeta(text.slice(0, 1024 * 1024));
     if (!ranges) throw new FetchFailure("malformed");
     // Written beside the bound directory, not in it, so a container never
     // sees a partial file; the rename into it is atomic on one filesystem.
@@ -309,6 +345,7 @@ async function refreshGithubRangesSeed(
     } catch {
       throw new FetchFailure("write-failed");
     }
+    rememberValidator(file, etag, ranges);
     lastFailedFetch.delete(file);
     return file;
   } catch (error) {

@@ -26,9 +26,7 @@ afterEach(async () => {
 });
 
 function registry(tags: Record<string, string>): typeof fetch {
-  return mock(async () =>
-    Response.json({ name: "orkestrator", "dist-tags": tags }),
-  ) as unknown as unknown as typeof fetch;
+  return mock(async () => Response.json(tags)) as unknown as unknown as typeof fetch;
 }
 
 /** `bun install`, `--version` and `toolchain install` for fake releases. */
@@ -141,6 +139,35 @@ describe("createStandaloneUpdater", () => {
     expect(await newest()).toBe("2.23.0-beta");
     service.setUpdateChannel("unstable");
     expect(await newest()).toBe("2.24.0-alpha");
+  });
+
+  test("reads only the registry's dist-tags route, never the packument (1009)", async () => {
+    const paths: string[] = [];
+    const registryServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        paths.push(new URL(request.url).pathname);
+        return Response.json({ latest: "2.23.0", beta: "2.24.0-beta" });
+      },
+    });
+    try {
+      const { service, updater } = await setup({
+        fetchImpl: ((url: string, init?: RequestInit) =>
+          fetch(
+            String(url).replace(
+              "https://registry.npmjs.org",
+              `http://127.0.0.1:${registryServer.port}`,
+            ),
+            init,
+          )) as typeof fetch,
+      });
+      await updater.check();
+      expect(service.snapshot().updater.latestVersion).toBe("2.23.0");
+      expect(new Set(paths)).toEqual(new Set(["/-/package/orkestrator/dist-tags"]));
+    } finally {
+      await registryServer.stop(true);
+    }
   });
 
   test("a stable release newer than the last beta reaches the Beta channel", async () => {
@@ -280,8 +307,7 @@ for (const outcome of ["success", "failure"] as const) {
     const old = updater.check();
     service.setUpdateChannel("stable");
     const current = updater.check();
-    const response = () =>
-      Response.json({ "dist-tags": { latest: "2.23.0", alpha: "2.24.0-alpha" } });
+    const response = () => Response.json({ latest: "2.23.0", alpha: "2.24.0-alpha" });
     requests.at(-1)!.resolve(response());
     requests[2]!.resolve(response()); // the switch-triggered Stable check
     await current;
@@ -315,11 +341,11 @@ test("returning to the same channel does not revive an obsolete check generation
   service.setUpdateChannel("unstable");
   service.setUpdateChannel("stable");
   service.setUpdateChannel("unstable");
-  requests[2]!(Response.json({ "dist-tags": { latest: "2.23.0", alpha: "2.25.0-alpha" } }));
+  requests[2]!(Response.json({ latest: "2.23.0", alpha: "2.25.0-alpha" }));
   await until(() => service.snapshot().checkRequest === null);
   const expected = service.snapshot();
-  requests[0]!(Response.json({ "dist-tags": { latest: "2.23.0", alpha: "2.99.0-alpha" } }));
-  requests[1]!(Response.json({ "dist-tags": { latest: "2.23.0" } }));
+  requests[0]!(Response.json({ latest: "2.23.0", alpha: "2.99.0-alpha" }));
+  requests[1]!(Response.json({ latest: "2.23.0" }));
   await Bun.sleep(10);
   expect(service.snapshot()).toEqual(expected);
 });

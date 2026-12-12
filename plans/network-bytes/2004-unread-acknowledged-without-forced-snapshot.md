@@ -3,13 +3,13 @@ id: 2004
 title: "Transcripts: acknowledge unread results without a forced snapshot"
 phase: 2
 plan: "T-2"
-status: not-started
+status: done
 depends_on: []
 blocked_by: ""
-owner: ""
-branch: ""
-pr: ""
-updated: 2026-12-11
+owner: "build pipeline f1bdd9fd"
+branch: "20261212-014008-f16c55af31fc"
+pr: "the transcript and session reads batch pull request"
+updated: 2026-12-12
 ---
 
 # 2004 · Transcripts: acknowledge unread results without a forced snapshot
@@ -34,16 +34,16 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] Send `freshSource` together with the known token on the unread read.
-- [ ] Make a tokened fresh-source read wait for the provider read rather than answer from the backend's cache.
-- [ ] Accept a fresh `unchanged` or a non-cached delta as the acknowledgement.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] Send `freshSource` together with the known token on the unread read.
+- [x] Make a tokened fresh-source read wait for the provider read rather than answer from the backend's cache.
+- [x] Accept a fresh `unchanged` or a non-cached delta as the acknowledgement.
 
 ## Tests
 
-- [ ] An unread read with a current token returns `unchanged` or a delta, and the badge clears.
-- [ ] A cached answer never clears the badge.
-- [ ] A client with no token, or with a stale one, still gets a snapshot.
+- [x] An unread read with a current token returns `unchanged` or a delta, and the badge clears.
+- [x] A cached answer never clears the badge.
+- [x] A client with no token, or with a stale one, still gets a snapshot.
 
 ## Invariants to keep
 
@@ -59,7 +59,7 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Done when
 
-- [ ] A turn end with a viewer holding a current token transfers a delta-sized answer, shown by a byte assertion in a test.
+- [x] A turn end with a viewer holding a current token transfers a delta-sized answer, shown by a byte assertion in a test.
 
 ## Validation
 
@@ -71,4 +71,11 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Notes
 
-None yet.
+- **2026-12-12, sites re-opened.** Drift: the unread read is now `useNativeAgentSession.ts:2066-2073` (sampling), `:2153-2170` (request) and `:2223-2228` (snapshot acknowledgement); the backend's cached answer is `progressive-transcript.ts:1640-1667` and the `unchanged` answer `:1690-1695`, as cited. The behaviour matched the report.
+- **Backend.** A `freshSource` read never answers from the persisted tail or the cached view, so with a token it waits for the provider read (`getTranscriptUpdate` already drained running reads for `freshSource`). Its `unchanged` answer carries `freshness`, which no other `unchanged` does. Deltas already carried `freshness`.
+- **Client.** An unread read with a held token and view sends `knownToken` and `freshSource` without `forceSnapshot`. A snapshot, a delta or an `unchanged` acknowledges when its freshness is present and not `cached`. Anything else (an older backend's unmarked `unchanged`, a cached delta) falls back to the forced snapshot read in the same refresh, so an older backend still clears the badge, at the cost of one small extra read. A view with no token, or a manual read, sends the forced snapshot as before. The state half of the confirmation is unchanged (a forced state snapshot), because the ticket is about the transcript window.
+- **Compatibility.** No command argument or schema changed: `freshSource` and `knownToken` already existed, and `ViewUpdateSchema` is an open record. An older client sends `forceSnapshot` with `freshSource` and is answered as before.
+- **Done when, measured in a test.** `progressive-transcript-unread.test.ts`: with a 40-row window (about 160 KB) a turn end answers a one-row delta under a tenth of the forced snapshot, and a current token answers a fresh `unchanged` under 400 B.
+- **Decision 1:** any answer marked fresh from the source acknowledges (recommended option).
+- **Tests:** `apps/backend/src/core/native-agent/progressive-transcript-unread.test.ts` (two of its five fail on the previous backend), `apps/web/src/hooks/useNativeAgentSession.unread.test.tsx`, `packages/protocol/src/native-agent-view-updates.test.ts`.
+- **Doc:** [native-transcripts.md](../../docs/architecture/native-transcripts.md) ("Acknowledging unread results").

@@ -281,6 +281,19 @@ each part; anything that does not line up (a missing message, an index out of
 range, a part digest or length that differs) rejects the whole delta and the
 client falls back to a snapshot. Other clients keep whole-message deltas.
 
+**Acknowledging unread results.** A turn end, a failure, a goal stop or a
+question marks the session unread, and the badge clears only on evidence that
+the client saw the provider's current transcript. A view that already holds a
+token confirms with that token and `freshSource` (network-bytes 2004). Such a
+read waits for a provider read made for it: neither the persisted tail nor the
+cached view may answer it. A fresh `unchanged` says so with its `freshness`,
+which an ordinary conditional `unchanged` never carries, and a delta carries
+its own. Either acknowledges when it is not `cached`, so a turn end costs a
+viewer the turn's rows, not the whole live window. Any other answer (an older
+backend's unmarked `unchanged`, a cached delta) falls back to the forced
+snapshot read with `freshSource`, which is also what a view with no token
+sends. The state half of the confirmation is still a forced state snapshot.
+
 ### Response encoding
 
 Three transcript reads and the legacy whole projection mark their result

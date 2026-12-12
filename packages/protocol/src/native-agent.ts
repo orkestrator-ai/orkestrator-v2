@@ -3011,6 +3011,14 @@ export type NativeAgentDomainUpdate<T> =
       status: "unchanged";
       token: string;
       identity: NativeAgentViewIdentity;
+      /**
+       * Transcript only: the view's freshness after a provider read this
+       * request asked for (`freshSource`). Present only on such a read, so an
+       * `unchanged` that carries a non-cached value proves the client holds the
+       * provider's current transcript and may acknowledge unread work. Absent
+       * from older backends, whose `unchanged` never acknowledges.
+       */
+      freshness?: NativeAgentTranscriptFreshness;
     }
   | {
       viewVersion: typeof NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION;
@@ -3199,7 +3207,11 @@ function isNativeAgentDomainEnvelope(value: unknown): value is NativeAgentDomain
   }
   return candidate.status === "snapshot"
     ? candidate.value !== undefined
-    : isNativeAgentViewIdentity(candidate.identity);
+    : isNativeAgentViewIdentity(candidate.identity) &&
+        (candidate.freshness === undefined ||
+          candidate.freshness === "cached" ||
+          candidate.freshness === "current" ||
+          candidate.freshness === "empty");
 }
 
 function isRevisedMessageList(value: unknown): boolean {

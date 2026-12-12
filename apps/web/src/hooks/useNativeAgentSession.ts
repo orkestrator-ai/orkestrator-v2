@@ -2150,9 +2150,25 @@ export function useNativeAgentSession<TMessage = unknown>({
           trace.record({ kind: "projection", acceptedAt, ...read });
         };
         let transcriptStartedAt: number | undefined;
+        /*
+         * An unread confirmation that already holds a token asks the provider
+         * with it (network-bytes 2004): a fresh `unchanged` or a non-cached
+         * delta acknowledges as well as a snapshot does, without resending the
+         * whole live window at every turn end. An answer that cannot
+         * acknowledge (an older backend's unmarked `unchanged`, a cached delta)
+         * falls back to the forced snapshot below.
+         */
+        let confirmedWithToken = false;
         const requestTranscript = (forceSnapshot: boolean) => {
           if (trace) transcriptStartedAt = performance.now();
           messagesAtRequest = projectionRef.current?.messages;
+          const confirmWithToken =
+            readUnread &&
+            !forceSnapshot &&
+            options?.manual !== true &&
+            progressiveTranscriptTokenRef.current !== undefined &&
+            lastTranscriptViewRef.current != null;
+          confirmedWithToken = confirmWithToken;
           const input = {
             ...identity,
             viewVersion: 1 as const,
@@ -2161,7 +2177,7 @@ export function useNativeAgentSession<TMessage = unknown>({
               ? { patchVersion: NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION }
               : {}),
             ...(readUnread ? { freshSource: true } : {}),
-            ...(forceSnapshot || readUnread
+            ...(forceSnapshot || (readUnread && !confirmWithToken)
               ? { forceSnapshot: true }
               : progressiveTranscriptTokenRef.current
                 ? { knownToken: progressiveTranscriptTokenRef.current }
@@ -2237,6 +2253,9 @@ export function useNativeAgentSession<TMessage = unknown>({
             ) {
               const merged = applyNativeAgentTranscriptDelta(current, update.delta);
               if (merged) {
+                if (readUnread && update.delta.freshness !== "cached") {
+                  unreadTranscriptIdentity = update.identity;
+                }
                 applyProgressiveTranscript(merged, update.token, messagesAtRequest, {
                   deletedMessageIds: update.delta.deletedMessageIds,
                   deliveredIds: new Set(
@@ -2280,6 +2299,10 @@ export function useNativeAgentSession<TMessage = unknown>({
               return "applied";
             }
             progressiveTranscriptTokenRef.current = update.token;
+            // Only a provider read made for this request marks `freshness`.
+            if (readUnread && update.freshness !== undefined && update.freshness !== "cached") {
+              unreadTranscriptIdentity = update.identity;
+            }
             const availability = previousAvailability === "empty" ? "empty" : "current";
             markTranscriptAvailability(availability);
             setTranscriptRefreshing(false);
@@ -2333,6 +2356,15 @@ export function useNativeAgentSession<TMessage = unknown>({
               update,
               progressiveTranscriptTokenRef.current !== undefined && update.status !== "snapshot",
             );
+            if (
+              result === "applied" &&
+              confirmedWithToken &&
+              unreadTranscriptIdentity === undefined &&
+              (update.status === "unchanged" || update.status === "delta")
+            ) {
+              // The tokened confirmation could not acknowledge: read as before.
+              result = "retry-snapshot";
+            }
             if (result === "retry-snapshot") {
               // A delta that no longer applies (a trimmed long turn, a moved
               // base) is routine mid-turn. The held messages stay on screen

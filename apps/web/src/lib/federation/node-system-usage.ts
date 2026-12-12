@@ -11,7 +11,7 @@
  * due on its own (a tile mounted later, a retry) is a batch of one. The command node bounds each
  * machine on its own, so a slow one costs only its own figure.
  *
- * A command node from before that command answers `unknown-command`: the
+ * If the command node answers `unknown-command` or omits the nodes array, the
  * reads then go one by one through `invoke_on_node`, as before, and the
  * batch is tried again after {@link BATCH_RECHECK_MS}.
  */
@@ -92,12 +92,20 @@ async function flush(): Promise<void> {
 
 async function readBatch(entries: Array<[BackendId, Waiter[]]>): Promise<void> {
   try {
-    const answer = await portalNodesApi().get_nodes_system_usage({
-      nodeIds: entries.map(([nodeId]) => nodeId),
-    });
-    const byNode = new Map(
-      (Array.isArray(answer?.nodes) ? answer.nodes : []).map((entry) => [entry.nodeId, entry]),
-    );
+    const answer = await portalNodesApi()
+      .get_nodes_system_usage({ nodeIds: entries.map(([nodeId]) => nodeId) })
+      .catch((error: unknown) => {
+        if (incompatibility(error, "get_nodes_system_usage")?.code === "unknown-command") {
+          return undefined;
+        }
+        throw error;
+      });
+    if (!Array.isArray(answer?.nodes)) {
+      unsupportedUntil = Date.now() + BATCH_RECHECK_MS;
+      for (const [nodeId, waiters] of entries) settleOne(waiters, readOne(nodeId));
+      return;
+    }
+    const byNode = new Map(answer.nodes.map((entry) => [entry.nodeId, entry]));
     for (const [nodeId, waiters] of entries) {
       const entry = byNode.get(nodeId);
       if (entry && entry.usage !== undefined) {
@@ -110,11 +118,6 @@ async function readBatch(entries: Array<[BackendId, Waiter[]]>): Promise<void> {
       }
     }
   } catch (error) {
-    if (incompatibility(error, "get_nodes_system_usage")?.code === "unknown-command") {
-      unsupportedUntil = Date.now() + BATCH_RECHECK_MS;
-      for (const [nodeId, waiters] of entries) settleOne(waiters, readOne(nodeId));
-      return;
-    }
     for (const [, waiters] of entries) for (const waiter of waiters) waiter.reject(error);
   }
 }

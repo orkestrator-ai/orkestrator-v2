@@ -438,6 +438,13 @@ function install() {
         }
         case "get_system_usage":
           return usageSample(12) as T;
+        case "get_nodes_system_usage":
+          return {
+            nodes: ((args?.nodeIds ?? []) as string[]).map((nodeId) => ({
+              nodeId,
+              usage: usageSample(cpuByNode.get(nodeId) ?? 0),
+            })),
+          } as T;
         case "invoke_on_node": {
           const nodeId = String(args?.nodeId);
           const routed = args?.command;

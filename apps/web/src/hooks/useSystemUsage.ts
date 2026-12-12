@@ -6,7 +6,6 @@ import { asSystemModel, systemApi } from "@/lib/node-scope/domains/system";
 import { scopeBackendClient } from "@/lib/backend/client";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { isAppCommandScope } from "@/lib/node-scope-slots";
-import { readNodeSystemUsage } from "@/lib/federation/node-system-usage";
 import {
   getReadCoordinator,
   readCoordinatorFor,
@@ -308,8 +307,12 @@ export function useMachineSystemUsage({
               systemApi(scopeBackendClient(onScope)).get_system_usage(NO_ARGS),
             )
         : // Batched with the other machines read at the same moment (network-bytes 2016).
-          () =>
-            readNodeSystemUsage(nodeId, getReadCoordinator().clock) as Promise<SystemUsageSnapshot>,
+          async () => {
+            const { readNodeSystemUsage } = await import("@/lib/federation/node-system-usage");
+            return asSystemModel<SystemUsageSnapshot>(
+              readNodeSystemUsage(nodeId, getReadCoordinator().clock),
+            );
+          },
     isSample: isSystemUsageSnapshot,
     ...(onScope ? { scope: onScope } : {}),
     ...(staleAfterMs === undefined ? {} : { staleAfterMs }),

@@ -976,8 +976,8 @@ button):
   read through the command node share one request per cadence
   (`get_nodes_system_usage`, `lib/federation/node-system-usage.ts`,
   network-bytes 2016). The command node bounds each machine to 10 s, so a slow
-  machine fails only its own figure. A command node from before that command
-  is read one machine at a time with `invoke_on_node`.
+  machine fails only its own figure. If the command is unknown or its reply
+  lacks a nodes array, the window reads each machine with `invoke_on_node`.
   The full sidebar also shows the bound machine’s tile when there are no peers.
   A machine that is not connected or has no current sample is dimmed and
   shows "—", never an old figure. A tile is a toggle button whose name gives

@@ -10,7 +10,7 @@ import { readNodeSystemUsage, resetNodeSystemUsageForTests } from "./node-system
 
 const invokeMock = nativeInvoke as unknown as ReturnType<typeof mock>;
 let calls: Array<{ command: string; args: Record<string, unknown> }>;
-let olderCommandNode: boolean;
+let unsupportedReply: "unknown-command" | "undefined" | "non-array" | null;
 let clock: FakeClock;
 
 const sample = (nodeId: string) => ({ cpuPercent: nodeId.length, sampledAt: "t" });
@@ -19,13 +19,15 @@ beforeEach(() => {
   resetNodeSystemUsageForTests();
   clock = new FakeClock();
   calls = [];
-  olderCommandNode = false;
+  unsupportedReply = null;
   portalStore.store.setState({ selfId: "bk_command" as BackendId });
   invokeMock.mockReset();
   invokeMock.mockImplementation(async (command: string, args: Record<string, unknown>) => {
     calls.push({ command, args });
     if (command === "get_nodes_system_usage") {
-      if (olderCommandNode) throw unknownCommand(command);
+      if (unsupportedReply === "unknown-command") throw unknownCommand(command);
+      if (unsupportedReply === "undefined") return undefined;
+      if (unsupportedReply === "non-array") return { nodes: {} };
       return {
         nodes: (args.nodeIds as string[]).map((nodeId) =>
           nodeId === "bk_down"
@@ -80,24 +82,27 @@ test("a machine that did not answer fails only its own read", async () => {
   await expect(down).rejects.toThrow("did not answer in time");
 });
 
-test("an older command node is read one machine at a time through invoke_on_node", async () => {
-  olderCommandNode = true;
-  const reads = (["bk_a", "bk_b"] as BackendId[]).map((nodeId) =>
-    readNodeSystemUsage(nodeId, clock),
-  );
-  await due();
-  expect(await Promise.all(reads)).toEqual([sample("bk_a"), sample("bk_b")]);
-  expect(calls.map((call) => call.command)).toEqual([
-    "get_nodes_system_usage",
-    "invoke_on_node",
-    "invoke_on_node",
-  ]);
-  // It is not asked for the batch again for a while.
-  calls = [];
-  const again = readNodeSystemUsage("bk_a" as BackendId, clock);
-  expect(await again).toEqual(sample("bk_a"));
-  expect(calls.map((call) => call.command)).toEqual(["invoke_on_node"]);
-});
+test.each(["unknown-command", "undefined", "non-array"] as const)(
+  "a batch replying %s falls back to one invoke_on_node per machine",
+  async (reply) => {
+    unsupportedReply = reply;
+    const reads = (["bk_a", "bk_b"] as BackendId[]).map((nodeId) =>
+      readNodeSystemUsage(nodeId, clock),
+    );
+    await due();
+    expect(await Promise.all(reads)).toEqual([sample("bk_a"), sample("bk_b")]);
+    expect(calls.map((call) => call.command)).toEqual([
+      "get_nodes_system_usage",
+      "invoke_on_node",
+      "invoke_on_node",
+    ]);
+    // It is not asked for the batch again for a while.
+    calls = [];
+    const again = readNodeSystemUsage("bk_a" as BackendId, clock);
+    expect(await again).toEqual(sample("bk_a"));
+    expect(calls.map((call) => call.command)).toEqual(["invoke_on_node"]);
+  },
+);
 
 test("more machines than the command node takes in one read go out in bounded requests", async () => {
   const ids = Array.from({ length: 70 }, (_, index) => `bk_${index}` as BackendId);

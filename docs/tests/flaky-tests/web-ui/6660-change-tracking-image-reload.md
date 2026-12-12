@@ -1,7 +1,7 @@
 # Change tracking image fallback after reload
 
 - **ID:** 6660
-- **Status:** resolved
+- **Status:** open
 - **Date observed:** 2026-11-05
 - **Test:** `an unreachable image stream retries base64 and releases its capability`
 - **File:** `e2e/ChangeTracking.spec.ts:137`
@@ -60,3 +60,27 @@ Class A candidate (Playwright's default 5 s assertion / 30 s test deadline expir
 - **Reopen:** a recurrence that hangs near the new budgets (120 s test, 30 s
   assertion) means the signal never arrived rather than arrived late; reopen
   this case.
+
+## Recurrence (2026-12-12)
+
+On `ae7e3209d0f8d6416ee2a143c05ee8136c2e865e`, the mobile Chromium case
+`an unreachable image stream retries base64 and releases its capability`
+in `e2e/ChangeTracking.spec.ts:137` reached the image assertion after reload
+but saw **4** base64 reads when line 190 expected **3**. The poll timed out
+after 30 s. This symptom differs from the earlier missing image.
+`mise run flaky:recurrence -- 6660 --base ae7e3209d --registry-ref origin/main`
+confirmed the base includes the previous fix in `6302f96c69`.
+
+- Aggregate run with a free loopback port and six workers across 2,330 cases
+  used `ORKESTRATOR_E2E_PORT=<free> mise run test:logged -- --name persistent-test-browser-retry -- mise run test:browser`.
+- `ORKESTRATOR_E2E_PORT=<free> mise run test:logged -- --name persistent-change-tracking --show-output -- bunx playwright test --config e2e/playwright.config.ts e2e/ChangeTracking.spec.ts --workers=1 --output output/persistence-research/change-tracking`
+  passed all eight cases in 37.0 s, including this case in both viewports.
+
+The default suite and browser gateway suite were also running. The extra
+read suggests checking whether the reload races a refresh. The counter alone
+cannot identify which event issued it.
+
+The runner reached 1,344 of 2,330 cases before the 30-minute deadline,
+with two failures and six interruptions. There was no final pass count.
+The failure log was `orkestrator-test-run.XukkVM/persistent-test-browser-retry.log.gz`
+under the host temporary directory.

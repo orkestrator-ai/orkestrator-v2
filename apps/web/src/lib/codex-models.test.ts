@@ -23,6 +23,7 @@ describe("CODEX_MODELS catalog", () => {
       expect(model.defaultReasoningEffort).toBe("high");
       expect(model.reasoningEfforts).not.toContain("max");
       expect(model.reasoningEfforts).not.toContain("ultra");
+      expect(model.reasoningEfforts).not.toContain("persistent");
     }
   });
 

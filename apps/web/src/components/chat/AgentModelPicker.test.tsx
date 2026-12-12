@@ -1172,6 +1172,49 @@ describe("AgentModelPicker", () => {
     ).toEqual(["Provider default", "Minimal", "Low", "Medium", "High", "Extra high", "Max"]);
   });
 
+  test("offers Persistent last on desktop and in the narrow drill-in when advertised", async () => {
+    const persistentOptions = [
+      { id: "persistent", label: "Persistent" },
+      { id: "high", label: "High" },
+      { id: "__inherit__", label: "Provider default" },
+      { id: "ultra", label: "Ultra" },
+    ];
+    setMobileViewport(false);
+    const desktop = renderPicker({ reasoningOptions: persistentOptions });
+    openPicker();
+    expect(
+      Array.from(
+        screen.getByRole("group", { name: "Reasoning" }).querySelectorAll('[role="menuitemradio"]'),
+      ).map((item) => item.textContent?.trim()),
+    ).toEqual(["Provider default", "High", "Ultra", "Persistent"]);
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Persistent" }));
+    expect(desktop.onReasoningChange).toHaveBeenCalledWith("persistent");
+    cleanup();
+
+    setMobileViewport(true);
+    renderPicker({ reasoningOptions: persistentOptions });
+    openPicker();
+    fireEvent.click(getMobileTrigger("reasoning"));
+    const view = await screen.findByRole("group", { name: "Reasoning choices" });
+    expect(
+      Array.from(view.querySelectorAll('[role="menuitemradio"]')).map((item) =>
+        item.textContent?.trim(),
+      ),
+    ).toEqual(["Provider default", "High", "Ultra", "Persistent"]);
+  });
+
+  test("does not list Persistent for a model that does not advertise it", () => {
+    setMobileViewport(false);
+    renderPicker({
+      reasoningOptions: [
+        { id: "low", label: "Low" },
+        { id: "high", label: "High" },
+      ],
+    });
+    openPicker();
+    expect(screen.queryByRole("menuitemradio", { name: "Persistent" }) === null).toBe(true);
+  });
+
   test("keeps unknown and prototype-named reasoning choices stable after known efforts", () => {
     setMobileViewport(false);
     renderPicker({

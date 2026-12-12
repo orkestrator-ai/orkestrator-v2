@@ -167,6 +167,8 @@ const REASONING_EFFORT_RANK: ReadonlyMap<string, number> = new Map([
   ["extra_high", 6],
   ["max", 7],
   ["ultra", 8],
+  // Codex's Persistent keeps working across turns; it sits past every level.
+  ["persistent", 9],
 ]);
 
 /** Present provider-neutral reasoning choices from least to greatest effort. */

@@ -720,3 +720,11 @@ status returns. The earlier deadline timeouts were resolved on 2026-11-15.
 - **Failure:** `git fsmonitor > project-home status auto-starts and preserves the configured daemon` failed after 41,296.90 ms. The first porcelain status read timed out at 10 s. The retry with fsmonitor disabled succeeded, then the daemon stayed unavailable throughout the 30 s poll. See `validation-05.stderr.txt` in review package `review-validation-e1a7b1c5-0c3e-492d-94a1-14af6a24f7e5`.
 - **Isolated retry:** `mise run test:files -- apps/backend/src/core/git/fsmonitor.test.ts` reported 26 passes and zero failures with one Bun worker in 9.79 s.
 - **Triage:** The preparation report traced a two-hop import to command validation and recorded a merge-base pass. The changed Codex catalogue parser is called only from model discovery and seeding. The Git failure matches the daemon startup timeout, and the log cannot establish whether Git's daemon start was terminated or remained stalled.
+
+## Recurrence (2026-12-12): Persistent reasoning branch
+
+- **Base:** `34d3c55b536d3ff4dfc0bae0a4d68db5e35ed178`. `mise run flaky:recurrence -- 1253 --base 34d3c55b5…` reported the case open and asked for this recurrence to be recorded.
+- **Aggregate:** `mise run test:logged -- --name review-default-tests -- mise run test` at `606066cfe` (review preparation for the Codex Persistent reasoning branch).
+- **Failure:** `git fsmonitor > project-home status auto-starts and preserves the configured daemon` failed after 41,550.11 ms with the same signature: the first porcelain status read timed out at 10 s, the fsmonitor-off retry succeeded, and the daemon was not watching 30 s later. See `validation-02.stderr.txt` in review package `review-validation-e1700a79-157b-4dda-aaa1-bba28d5a218a`. The preparation's own immediate single-file rerun also failed (48.4 s) while the host was still loaded.
+- **Isolated retry:** `mise run test:files -- ./apps/backend/src/core/git/fsmonitor.test.ts` on the same branch (after `606f452b8`) reported 26 passes and zero failures.
+- **Triage:** Labelled `related` only through a two-hop import of `commands/validation.ts`, where the branch replaced a hard-coded Codex effort list with the shared one. No Git or fsmonitor code changed. No fsmonitor implementation, assertion, timeout or skip changed.

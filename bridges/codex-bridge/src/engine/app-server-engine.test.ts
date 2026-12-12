@@ -1682,6 +1682,24 @@ describe("model catalog", () => {
 });
 
 describe("turn dispatch", () => {
+  test("sends Persistent as the app-server effort and lets Codex translate it", async () => {
+    const h = harness({
+      "thread/start": () => ({ thread: thread("t1") }),
+      "turn/start": () => ({ turn: { id: "turn-1" } }),
+    });
+    await h.engine.start();
+    const started = await h.engine.startThread({ config: BUILD });
+    await h.engine.startTurn({
+      handle: started.handle,
+      input: [{ type: "text", text: "continue" }],
+      config: { ...BUILD, reasoningEffort: "persistent" },
+      requestId: "req-persistent",
+    });
+    expect(h.child().requests.find((r) => r.method === "turn/start")?.params.effort).toBe(
+      "persistent",
+    );
+  });
+
   test("forwards the request id as clientUserMessageId", async () => {
     const h = harness({
       "thread/start": () => ({ thread: thread("t1") }),

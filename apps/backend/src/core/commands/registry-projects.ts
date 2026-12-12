@@ -87,6 +87,7 @@ import {
   synthesizedOpenCodeAgentModel,
 } from "@orkestrator/protocol/native-agent";
 import type {
+  AgentModelCatalogCache,
   AppConfig,
   ClaudeModelCatalogEntry,
   CodexModelCatalogEntry,
@@ -262,13 +263,55 @@ function normalizedOpenCodeModels(models: readonly OpenCodeModelCatalogEntry[]):
   });
 }
 
-function normalizedCodexModels(models: readonly CodexModelCatalogEntry[]): AgentModel[] {
+/** Earlier agent-servers decoders reject the entire cache on an unknown effort. */
+function catalogForClient(cache: AgentModelCatalogCache, version?: number): AgentModelCatalogCache {
+  if (version === undefined || version >= 3 || !cache.codex) return cache;
+  return {
+    ...cache,
+    codex: {
+      ...cache.codex,
+      models: cache.codex.models.map((model) => {
+        const copy = { ...model };
+        if (copy.reasoningEfforts)
+          copy.reasoningEfforts = copy.reasoningEfforts.filter((id) => id !== "persistent");
+        if (copy.reasoningOptions)
+          copy.reasoningOptions = copy.reasoningOptions.filter(
+            (option) => option.effort !== "persistent",
+          );
+        if (copy.defaultReasoningEffort === "persistent") delete copy.defaultReasoningEffort;
+        return copy;
+      }),
+    },
+  };
+}
+
+/**
+ * A Codex model's reasoning choices. `reasoningEfforts` is the complete list
+ * of what the model advertises; `reasoningOptions` only carries labels and may
+ * describe some of those efforts. Taking the options as the list would drop
+ * every unlabelled effort (and could leave one the fallback default), so the
+ * ids come from the efforts and the options supply labels where they exist.
+ */
+export function codexReasoningChoices(
+  model: Pick<CodexModelCatalogEntry, "reasoningEfforts" | "reasoningOptions">,
+): AgentReasoningOption[] {
+  const labels = new Map<string, string>(
+    model.reasoningOptions?.map((option) => [option.effort, option.label]),
+  );
+  const ids: readonly string[] = model.reasoningEfforts?.length
+    ? model.reasoningEfforts
+    : model.reasoningOptions?.length
+      ? model.reasoningOptions.map((option) => option.effort)
+      : ["medium", "high"];
+  return ids.map((effort) => ({
+    id: effort,
+    label: labels.get(effort) ?? reasoningOptionLabel(effort),
+  }));
+}
+
+export function normalizedCodexModels(models: readonly CodexModelCatalogEntry[]): AgentModel[] {
   return models.map((model): AgentModel => {
-    const reasoning =
-      model.reasoningOptions?.map((option) => ({
-        id: option.effort,
-        label: option.label,
-      })) ?? reasoningOptions(model.reasoningEfforts ?? ["medium", "high"]);
+    const reasoning = codexReasoningChoices(model);
     return {
       platform: "codex",
       id: model.id,
@@ -638,7 +681,7 @@ export function registerProjectCommands(
 
     return { agent: catalog.agent, modelCount: catalog.models.length };
   });
-  register(getAgentModelCatalogCacheCommand, async (args, context) => {
+  register(getAgentModelCatalogCacheCommand, async (args, context, invocation) => {
     // `seed: true` is asked only by the application's own startup, in the
     // background after the first render, so a first launch downloads every
     // enabled platform's list. `seed: false` is startup's read before that
@@ -652,7 +695,7 @@ export function registerProjectCommands(
       await refreshStaleHostModelCatalogs(context, refreshHostModelCatalog).catch(() => undefined);
     }
     let cache = await context.storage.getAgentModelCatalogCache();
-    if (args.seed === false) return cache;
+    if (args.seed === false) return catalogForClient(cache, invocation?.version);
     // Every other read (a launcher opening, often on another machine's node)
     // answers from the cache and lets the next read see a refreshed list.
     if (args.seed === undefined) {
@@ -674,7 +717,7 @@ export function registerProjectCommands(
         }
       }
     }
-    return cache;
+    return catalogForClient(cache, invocation?.version);
   });
   register(getNativeAgentModelCatalogCommand, async (args, context) => {
     const { storage } = context;

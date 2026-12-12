@@ -201,6 +201,14 @@ decided on 2026-11-28 not to publish one.
   `Vary: Accept-Encoding` either way. A proxied upstream that sends
   `Cache-Control: no-transform`, or that already sent a coded body, is forwarded
   as it is.
+  A proxied compressible body that declares no length (a chunked HTML or JSON
+  answer) is gzip in the same way, sync-flushed per chunk and inside the
+  same streaming slots, counted as `unsized-body`; with no free slot, or in
+  `body` mode, it streams as identity. A body with a length is buffered and
+  compressed whole, as below. Before network-bytes ticket 2019 every response
+  without a length streamed as identity; the repository's preview fixture
+  sends all 14 of its compressible responses without one, while a Vite 8 dev
+  server sends a length on each.
 
 A command node's relay to a leaf (`/__orkestrator/nodes/<id>/…` in
 `apps/backend/src/core/nodes/node-relay.ts`, and the multiplexed
@@ -213,7 +221,9 @@ cover the join, the chunks stream as identity. The relay keeps its reservation
 until the downstream write callbacks retire the buffered bytes. Each write
 has 30 seconds to complete before the relay closes the response. A leaf's
 coded answer is decoded by `fetch`, so any `content-encoding` sent is the
-command node's own. A response without a declared length streams immediately. An event stream is gzip,
+command node's own. A compressible response without a declared length streams immediately,
+gzip-coded per chunk in a free streaming slot (`unsized-body`) and identity
+otherwise. An event stream is gzip,
 sync-flushed per write, inside the streaming slots. A leaf marks its event
 streams `no-transform`. The relay chooses the coding for the leaf gateway's
 native `/__orkestrator/events` stream and keeps the directive for downstream
@@ -292,11 +302,48 @@ modes against the real gateway with `compression: "body"`. Chromium 158 (Linux,
 probe if a shipped client changes engine; a date-only revalidation there would
 reopen this.
 
-Streaming gzip contexts are shared by direct and proxied streams and capped at
-`MAX_CONCURRENT_STREAMING_COMPRESSIONS` (8); a stream that finds the pool full
-continues in identity and counts as declined. A browser holds two event
-streams (the main stream and one shared terminal stream), so four browsers
-fill the pool. The direct writer counts its compressor backlog in the
+Request bodies can be compressed too. The hello advertises
+`coded-invoke-bodies` (`BACKEND_CAPABILITIES.codedInvokeBodies`), and
+`/__orkestrator/invoke` then accepts `content-encoding: gzip`. The gateway
+decodes it after authentication. The shared cap and each command's limit apply
+to the decoded bytes, and a body that decodes to more than
+`MAX_CODED_INVOKE_BODY_RATIO` (256) times its coded size is refused with 413.
+A truncated, corrupt or trailing-garbage body is a 400, and any other coding is
+a 415. A command node's links to its leaves and the browser's node transport
+code a body of at least `CODED_INVOKE_BODY_MIN_BYTES` (16 KiB), but only after
+a hello that advertises the capability. On a relay base the hello comes from
+the leaf, so the browser also requires the command node's
+`x-orkestrator-relay-coded-invoke: gzip` response header. They send identity when coding saves
+less than a tenth or would pass the ratio. The browser uses `CompressionStream`,
+and does not code while the page is hiding. The relay decodes a coded invoke to
+apply its allowlist. It forwards the coded bytes to a leaf that advertises the
+capability, and the decoded body to any other leaf. `compression.codedRequestBodies`, `codedRequestWireBytes`
+and `codedRequestDecodedBytes` in `/__orkestrator/metrics` count them. A
+route's request bytes are the bytes on the wire, and a command's are decoded.
+Base64 in JSON stays: gzip brings a file chunk of source text to about a third of
+what it sent before, and an image's base64 back to about the image's own size
+(network-bytes ticket 2017).
+
+Streaming gzip contexts are shared by direct, proxied and relayed streams and
+capped at `MAX_CONCURRENT_STREAMING_COMPRESSIONS` (12); a stream that finds the
+pool full continues in identity for its whole life and counts as declined,
+in total and for its kind (`compression.streamingByKind` in
+`/__orkestrator/metrics`: `events`, `terminal`, `proxied`, `relayed`,
+`unsized-body`). A browser holds two event streams (the main stream and one
+shared terminal stream), so six browsers with no relayed streams fill the pool.
+
+Every streaming compressor is created by `createStreamingGzip`: level 6, an
+8 KiB window (`windowBits` 13), memory level 7 and 16 KiB output chunks. On
+Bun 1.4 one holds about 244 KiB resident after a build-log burst, against
+about 384 KiB at zlib's defaults (32 KiB window, memory level 8) with the
+64 KiB chunks used before 2026-12-12, so twelve hold slightly less than the
+earlier eight (about 2.9 MiB against 3.0 MiB). The smaller window costs about
+1 % of the ratio on build output (7.93 against 8.04) and 4 % on agent events
+(8.40 against 8.79). `apps/backend/scripts/streaming-compressor-memory.ts`
+measures both; run one setting per process. zlib's own state for the full pool
+(window, hash tables and one output chunk each) is held under
+`STREAMING_COMPRESSION_STATE_BUDGET_BYTES`, the earlier pool's 2.5 MiB, and a
+test fails if a later change raises the ceiling or the window past it. The direct writer counts its compressor backlog in the
 slow-consumer limits. The control listener never compresses
 (`compressionModeForListener`).
 
@@ -763,7 +810,7 @@ streams. Every client carries all its terminals on one filtered stream
 and a direct (bearer) or cross-origin client with `fetch`, because an
 `EventSource` cannot send a bearer token. One stream per terminal would leave
 commands queued behind them on HTTP/1.1, which allows about six connections per
-host, and would hold one of the gateway's eight streaming-gzip slots per
+host, and would hold one of the gateway's streaming-gzip slots per
 terminal. The stream's names are exact (`includeEventsExact=1`), so the gateway
 matches each terminal event with a set lookup.
 

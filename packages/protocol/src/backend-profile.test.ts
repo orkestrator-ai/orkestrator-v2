@@ -3,8 +3,10 @@ import {
   CLIENT_API_VERSION,
   defaultMachineColor,
   FALLBACK_MACHINE_COLOR,
+  codedInvokeBodyWorthSending,
   hasBackendCapability,
   isClientApiCompatible,
+  MAX_CODED_INVOKE_BODY_RATIO,
   machineColorForDisplay,
   MACHINE_COLOR_TOKENS,
   normalizeMachineDisplayName,
@@ -145,5 +147,19 @@ describe("backend hello", () => {
       hello({ clientApi: { minVersion: CLIENT_API_VERSION + 1, maxVersion: 9 } }),
     );
     expect(isClientApiCompatible(parsed)).toBe(false);
+  });
+});
+
+describe("codedInvokeBodyWorthSending (network-bytes 2017)", () => {
+  test("sends a coded body that saves at least a tenth and stays within the ratio", () => {
+    expect(codedInvokeBodyWorthSending(100_000, 30_000)).toBe(true);
+    expect(codedInvokeBodyWorthSending(100_000, 90_000)).toBe(true);
+    // Saves less than a tenth: an already compressed payload.
+    expect(codedInvokeBodyWorthSending(100_000, 90_001)).toBe(false);
+    expect(codedInvokeBodyWorthSending(100_000, 120_000)).toBe(false);
+    // Decodes past the ratio the gateway accepts.
+    expect(codedInvokeBodyWorthSending(MAX_CODED_INVOKE_BODY_RATIO * 1_000, 1_000)).toBe(true);
+    expect(codedInvokeBodyWorthSending(MAX_CODED_INVOKE_BODY_RATIO * 1_000 + 1, 1_000)).toBe(false);
+    expect(codedInvokeBodyWorthSending(100_000, 0)).toBe(false);
   });
 });

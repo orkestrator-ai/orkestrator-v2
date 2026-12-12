@@ -22,6 +22,7 @@ import { startReparentWatchdog } from "@orkestrator/protocol/parent-watchdog";
 import { installFatalRejectionGuard } from "@orkestrator/protocol/fatal-rejections";
 import { TailscaleServeManager } from "./tailscale-serve.js";
 import { createStandaloneServeOwnershipStore } from "./standalone-serve-ownership.js";
+import { resolveGatewayCompressionMode } from "./gateway-internals.js";
 import { logGatewayPortPolicy } from "./gateway-port-policy.js";
 import { createBackendLifetime, gatewayServicesStage } from "./startup-services.js";
 import { configureSshAgentSocketEnvironment } from "./ssh-agent-socket.js";
@@ -318,9 +319,14 @@ await lifetime.start(
     // Private preview origins are optional: a missing domain or certificate only
     // disables browser publication and never blocks the backend from serving.
     startupProgress("preview-publication");
+    const previewCompression = resolveGatewayCompressionMode(options.compression);
     const publication = backend.previews
       ? new PreviewPublicationManager({
           runtime: backend.previews,
+          // The same mode the gateway resolved from these options and the environment.
+          compression: () => previewCompression,
+          // Unsized preview bodies share the gateway's streaming compressor pool.
+          streamingCompression: (kind) => gateway.tryStartStreamingCompression(kind),
           // Warn when the preview domain shares a site with any of these.
           applicationOrigins: () => [
             gatewayInfo.browserUrl,

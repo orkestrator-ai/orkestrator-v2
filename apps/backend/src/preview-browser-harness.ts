@@ -245,6 +245,8 @@ const poolIdleMs = Number(process.env.ORKESTRATOR_TEST_PREVIEW_POOL_IDLE_MS ?? 0
 const poolOff = process.env.ORKESTRATOR_TEST_PREVIEW_POOL_OFF === "1";
 const manager = new PreviewPublicationManager({
   runtime: harness.runtime,
+  compression: () => "on",
+  streamingCompression: (kind) => gateway.tryStartStreamingCompression(kind),
   ...(poolIdleMs > 0 || poolOff
     ? {
         upstreamPool: {

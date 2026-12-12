@@ -803,6 +803,79 @@ describe("contract negotiation over a node transport (plan item 2011)", () => {
       authorization: "Bearer grant-b",
     });
   });
+
+  test.each([false, true])(
+    "coded invokes through relay advertise support: %s",
+    async (supported) => {
+      const encodings: Array<string | null> = [];
+      globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith("/__orkestrator/hello")) {
+          return Response.json(
+            { ...HELLO, capabilities: { "coded-invoke-bodies": 1 } },
+            { headers: supported ? { "x-orkestrator-relay-coded-invoke": "gzip" } : {} },
+          );
+        }
+        const encoding = new Headers(init?.headers).get("content-encoding");
+        encodings.push(encoding);
+        return encoding && !supported
+          ? Response.json({}, { status: 400 })
+          : Response.json({ result: "ok" });
+      }) as unknown as typeof fetch;
+      const node = transport({ baseUrl: RELAY, credential: "grant-a" });
+      await node.hello();
+      const args = { contentBase64: btoa("export const value = 1;\n".repeat(4_000)) };
+      expect(await node.invoke("stage_attachment", args)).toBe("ok");
+      expect(encodings).toEqual([supported ? "gzip" : null]);
+    },
+  );
+
+  // Network-bytes ticket 2017.
+  test("a large invoke body is gzip-coded only after a hello that advertises it", async () => {
+    let capabilities: Record<string, number> = { "coded-invoke-bodies": 1 };
+    const sent: Array<{ encoding: string | null; wireBytes: number; text: string }> = [];
+    globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/__orkestrator/hello")) {
+        return new Response(JSON.stringify({ ...HELLO, capabilities }));
+      }
+      const encoding = new Headers(init?.headers).get("content-encoding");
+      const raw = init?.body;
+      const wire =
+        typeof raw === "string"
+          ? new TextEncoder().encode(raw)
+          : new Uint8Array(raw as ArrayBuffer);
+      const text =
+        encoding === "gzip"
+          ? await new Response(
+              new Blob([wire]).stream().pipeThrough(new DecompressionStream("gzip")),
+            ).text()
+          : new TextDecoder().decode(wire);
+      sent.push({ encoding, wireBytes: wire.byteLength, text });
+      return new Response(JSON.stringify({ result: "ok" }));
+    }) as unknown as typeof fetch;
+    const node = transport({ baseUrl: A, credential: "grant-a" });
+    const args = { contentBase64: btoa("export const value = 1;\n".repeat(4_000)) };
+
+    // No hello read yet: identity.
+    await node.invoke("stage_attachment", args);
+    expect(sent.at(-1)?.encoding).toBeNull();
+
+    await node.hello();
+    await node.invoke("stage_attachment", args);
+    const coded = sent.at(-1)!;
+    expect(coded.encoding).toBe("gzip");
+    expect(JSON.parse(coded.text)).toEqual({ command: "stage_attachment", args });
+    expect(coded.wireBytes * 2).toBeLessThan(coded.text.length);
+
+    // A small body is never coded.
+    await node.invoke("get_projects", { page: 1 });
+    expect(sent.at(-1)?.encoding).toBeNull();
+
+    // A later hello without the capability (an older build) turns it off.
+    capabilities = {};
+    await node.hello();
+    await node.invoke("stage_attachment", args);
+    expect(sent.at(-1)?.encoding).toBeNull();
+  });
 });
 
 describe("a main stream opener (plan item 5005)", () => {

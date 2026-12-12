@@ -332,3 +332,47 @@ test("a routed guarded upload checks the active hello after reconnecting", async
   expect(dispatched).toBeUndefined();
   link.stop();
 });
+
+// Network-bytes ticket 2017: a large invoke body goes gzip-coded to a node that
+// advertises `coded-invoke-bodies`, and as identity to one that does not.
+const sourceText = Array.from(
+  { length: 1_200 },
+  (_, line) =>
+    `export function handler${line % 97}(input: Record<string, unknown>): string { return String(input.value${line % 13}); }\n`,
+).join("");
+
+for (const capable of [true, false])
+  test(`a large file chunk is ${capable ? "gzip-coded" : "identity"} for a node ${capable ? "with" : "without"} coded invoke bodies`, async () => {
+    const { leaf, link } = await setup();
+    leaf.codedInvokeBodies = capable;
+    leaf.commands.set("store_chunk", async (args) => ({
+      bytes: Buffer.from(String(args.contentBase64), "base64").byteLength,
+    }));
+    await link.start();
+    const contentBase64 = Buffer.from(sourceText).toString("base64");
+    const result = await link.invoke<{ bytes: number }>("store_chunk", { contentBase64 });
+    expect(result.bytes).toBe(Buffer.byteLength(sourceText));
+    const sent = leaf.invokeBodies.find((body) => body.command === "store_chunk")!;
+    expect(sent.encoding).toBe(capable ? "gzip" : null);
+    if (capable) expect(sent.wireBytes * 2).toBeLessThan(sent.bytes);
+    else expect(sent.wireBytes).toBe(sent.bytes);
+    link.stop();
+  });
+
+test("a small invoke body stays identity even for a capable node", async () => {
+  const { leaf, link } = await setup();
+  leaf.codedInvokeBodies = true;
+  leaf.commands.set("small", async () => "ok");
+  await link.start();
+  expect(await link.invoke("small", { value: "x".repeat(1_000) })).toBe("ok");
+  expect(leaf.invokeBodies.find((body) => body.command === "small")!.encoding).toBeNull();
+  link.stop();
+});
+
+test("the relay target says whether the node takes coded invoke bodies", async () => {
+  const { leaf, link } = await setup();
+  leaf.codedInvokeBodies = true;
+  await link.start();
+  expect(link.transport()?.codedInvokeBodies).toBe(true);
+  link.stop();
+});

@@ -37,6 +37,7 @@ import type {
   GatewayMetricsStore,
   GatewayStartInfo,
   OrkestratorGatewayOptions,
+  StreamingCompressionKind,
 } from "./gateway-internals.js";
 import { GatewayLifecycle } from "./gateway-lifecycle.js";
 import { GatewayProxy } from "./gateway-proxy.js";
@@ -95,6 +96,11 @@ export class OrkestratorGateway {
 
   emit(event: string, payload: unknown): void {
     this.events.emit(event, payload);
+  }
+
+  /** A slot in this gateway's streaming compressor pool (shared with previews), or null. */
+  tryStartStreamingCompression(kind: StreamingCompressionKind): (() => void) | null {
+    return this.context.metrics.tryStartStreamingCompression(kind);
   }
 
   // -------------------------------------------------------------------------

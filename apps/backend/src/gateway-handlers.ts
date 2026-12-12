@@ -29,6 +29,7 @@ import {
   normalizeMetricLabel,
   InvalidRequestBodyError,
   RequestBodyTooLargeError,
+  UnsupportedRequestEncodingError,
   sanitizeClientBootReport,
   negotiateEncoding,
   appendHeadersVary,
@@ -68,6 +69,31 @@ const KEEPALIVE_EVENT_FRAME = `event: ${GATEWAY_KEEPALIVE_EVENT}\ndata: 1\n\n`;
  * (a listener that needs none) shares one owner, and its stream ids stay
  * unguessable.
  */
+/**
+ * A stream that asks only for terminal output (`includeEvents` of droppable
+ * terminal names with the droppable namespace excluded): it carries its own
+ * snapshot protocol and is counted as a terminal stream.
+ */
+function isTerminalOnlySubscription(
+  prefixes: string[] | null,
+  includedPrefixes: string[] | null,
+  excludedPrefixes: string[] | null,
+): boolean {
+  return Boolean(
+    prefixes === null &&
+    includedPrefixes?.every((prefix) => prefix.startsWith(DROPPABLE_EVENT_PREFIX)) &&
+    excludedPrefixes?.some((prefix) => DROPPABLE_EVENT_PREFIX.startsWith(prefix)),
+  );
+}
+
+function isTerminalOnlyEventFilter(url: URL): boolean {
+  return isTerminalOnlySubscription(
+    parseEventSubscriptionFilter(url.searchParams.get("events")),
+    parseEventSubscriptionFilter(url.searchParams.get("includeEvents")),
+    parseEventSubscriptionFilter(url.searchParams.get("excludeEvents")),
+  );
+}
+
 function pushCredentialOwner(credential: string | null): string {
   return credential
     ? createHash("sha256").update(credential).digest("base64url").slice(0, 32)
@@ -101,19 +127,52 @@ export class GatewayHandlers {
       return;
     }
 
+    // The call's own cancellation: a client that goes away before the answer
+    // (a node link whose caller stopped waiting aborts its request) aborts it.
+    // Handlers may honour it; the answer is still written to a closed socket
+    // harmlessly when they do not.
+    const cancel = new AbortController();
+    const onClose = () => {
+      if (!response.writableFinished) cancel.abort(new Error("The client went away."));
+    };
+    response.once("close", onClose);
+    try {
+      if (response.destroyed) return;
+      await this.handleConnectedInvoke(request, response, requestMetrics, options, cancel.signal);
+    } finally {
+      response.off("close", onClose);
+    }
+  }
+
+  private async handleConnectedInvoke(
+    request: IncomingMessage,
+    response: ServerResponse,
+    requestMetrics: GatewayRequestMetrics,
+    options: { refuseCommand?: (command: string) => boolean; controllerId?: string },
+    signal: AbortSignal,
+  ): Promise<void> {
     let body: Record<string, unknown>;
     let requestBytes = 0;
     try {
-      const parsed = await readJsonBody(request, MAX_INVOKE_BODY_BYTES);
+      // A gzip body (`coded-invoke-bodies`) is decoded here, after the
+      // gateway authenticated the request; every cap below sees decoded bytes.
+      const parsed = await readJsonBody(request, MAX_INVOKE_BODY_BYTES, { coded: true });
+      if (signal.aborted || response.destroyed) return;
       body = parsed.body;
       requestBytes = parsed.bytes;
-      requestMetrics.setRequestBytes(parsed.bytes);
+      requestMetrics.setRequestBytes(parsed.wireBytes);
+      if (parsed.coded) this.ctx.metrics.recordCodedRequestBody(parsed.wireBytes, parsed.bytes);
     } catch (error) {
+      if (signal.aborted || response.destroyed) return;
       // Without these branches an oversized or malformed body escapes to the
       // generic server catch and surfaces as a 500, which reads as a backend
       // fault rather than as a request the caller can correct.
       if (error instanceof RequestBodyTooLargeError) {
         jsonResponse(response, 413, { error: error.message });
+        return;
+      }
+      if (error instanceof UnsupportedRequestEncodingError) {
+        jsonResponse(response, 415, { error: error.message });
         return;
       }
       if (error instanceof InvalidRequestBodyError) {
@@ -187,15 +246,6 @@ export class GatewayHandlers {
       ),
     );
 
-    // The call's own cancellation: a client that goes away before the answer
-    // (a node link whose caller stopped waiting aborts its request) aborts it.
-    // Handlers may honour it; the answer is still written to a closed socket
-    // harmlessly when they do not.
-    const cancel = new AbortController();
-    const onClose = () => {
-      if (!response.writableFinished) cancel.abort(new Error("The client went away."));
-    };
-    response.once("close", onClose);
     try {
       const invokeArgs =
         command === "public_action" && options.controllerId
@@ -208,7 +258,7 @@ export class GatewayHandlers {
         const drain = this.ctx.terminalWebSocket.drainAcceptedOperations(terminal.sessionId);
         if (drain) {
           await drain;
-          if (cancel.signal.aborted) return;
+          if (signal.aborted) return;
           if (!this.auth.requestCredentialMatches(request)) {
             jsonResponse(response, 401, { error: "Authentication required" });
             return;
@@ -217,7 +267,7 @@ export class GatewayHandlers {
       }
       const result = await this.ctx.backend.invoke(command, invokeArgs, {
         ...invocation,
-        signal: cancel.signal,
+        signal,
       });
       // A transcript answer's rows were each encoded already to size and hash
       // them; splice those encodings in rather than serializing them again.
@@ -262,8 +312,6 @@ export class GatewayHandlers {
         false,
       );
       serializedJsonResponse(response, 500, responseBody);
-    } finally {
-      response.off("close", onClose);
     }
   }
 
@@ -280,7 +328,9 @@ export class GatewayHandlers {
       compressionContext?.mode === "on" &&
       negotiateEncoding(compressionContext.acceptEncoding, ["gzip", "identity"]) === "gzip";
     const releaseStreamingCompression = wantsGzip
-      ? this.ctx.metrics.tryStartStreamingCompression()
+      ? this.ctx.metrics.tryStartStreamingCompression(
+          isTerminalOnlyEventFilter(url) ? "terminal" : "events",
+        )
       : null;
     const useGzip = releaseStreamingCompression !== null;
     const headers: OutgoingHttpHeaders = {
@@ -347,10 +397,11 @@ export class GatewayHandlers {
     // Blank in either position means "no cursor", not a malformed one — a
     // client that always appends `since=` must not be forced to reconcile.
     const rawCursor = lastEventId || explicitSince || null;
-    const isTerminalOnly =
-      state.prefixes === null &&
-      state.includedPrefixes?.every((prefix) => prefix.startsWith(DROPPABLE_EVENT_PREFIX)) &&
-      state.excludedPrefixes?.some((prefix) => DROPPABLE_EVENT_PREFIX.startsWith(prefix));
+    const isTerminalOnly = isTerminalOnlySubscription(
+      state.prefixes,
+      state.includedPrefixes,
+      state.excludedPrefixes,
+    );
     if (isTerminalOnly && url.searchParams.get(GATEWAY_INCLUDE_EVENTS_EXACT_PARAM) === "1") {
       state.terminalEventNames = new Set(state.includedPrefixes);
     }

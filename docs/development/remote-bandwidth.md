@@ -14,10 +14,12 @@ cadences in [recurring-work.md](../architecture/recurring-work.md).
 - **Compression is `on` by default** (since 2026-11-01): direct and proxied
   event streams are gzipped, each frame sync-flushed. `--compression body` (or
   `ORKESTRATOR_GATEWAY_COMPRESSION=body`) is the rollback, and the control
-  listener is always `off`. Streaming gzip contexts share a ceiling of eight
-  (`MAX_CONCURRENT_STREAMING_COMPRESSIONS`); past it a stream continues as
-  identity. A browser holds two streams (main and the shared terminal stream),
-  so four browsers fill the pool.
+  listener is always `off`. Streaming gzip contexts share a ceiling of twelve
+  (`MAX_CONCURRENT_STREAMING_COMPRESSIONS`, raised from eight on 2026-12-12 by
+  network-bytes ticket 3003 within the same memory); past it a stream
+  continues as identity and counts as declined for its kind. A browser holds
+  two streams (main and the shared terminal stream), and relayed node streams
+  share the pool, so six browsers with no relayed streams fill it.
 - **The terminal transport stays the shared SSE stream** (decided 2026-11-11 on
   the single-host matrix below). With `on`, a burst of redundant build output
   costs a client about 19 KiB over SSE against 239 KiB over the opt-in

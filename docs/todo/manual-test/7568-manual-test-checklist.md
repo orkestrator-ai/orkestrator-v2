@@ -266,13 +266,21 @@ Updated 2026-12-11: the `@cursor/sdk` 1.5.7 bump added one Agent engines
 check, the bump's mandatory slash-command re-qualification and CLI
 `live-session` run for Cursor, which its credential-free build could not do.
 
+Updated 2026-12-12: the network-bytes batches "gateway transport and
+compression" and "previews" ([plans/network-bytes](../../../plans/network-bytes/0000-index.md))
+added their checks over a real link between two machines under Transcripts,
+observation and bandwidth ("Network bytes between two machines"), which an
+agent on one host cannot run, and the decisions that tickets 3001 and 3002
+reopen, under the same area in Decisions, approvals and outward actions, and
+3011's under Service previews and web annotations.
+
 ### Tasks
 
-1. **Manual tests and live checks** (390 items): run each check under
+1. **Manual tests and live checks** (394 items): run each check under
 
    [Manual tests and live checks](#manual-tests-and-live-checks) and record
    its result. Status: open.
-2. **Decisions, approvals and outward actions** (11 items): make each call
+2. **Decisions, approvals and outward actions** (14 items): make each call
    or take each action under
    [Decisions, approvals and outward actions](#decisions-approvals-and-outward-actions)
    and record it. Status: open.
@@ -453,9 +461,9 @@ agent can apply it.
 | Cross-cutting | 114 | 5 |
 | Design canvas | 5 | 0 |
 | MCP | 8 | 0 |
-| Service previews and web annotations | 19 | 0 |
-| Transcripts, observation and bandwidth | 30 | 0 |
-| **Total** | 390 | 11 |
+| Service previews and web annotations | 19 | 1 |
+| Transcripts, observation and bandwidth | 34 | 2 |
+| **Total** | 394 | 14 |
 
 
 ## Outstanding work
@@ -1232,6 +1240,16 @@ profile with `mise run dev:stop --profile perm-rules-<agent>`, then
 - [ ] **7571 (retired) task 1: bridge observers still go live against the observe-only bridges.** The Claude and Codex bridges now serve only `?observe=1` and keep no replay ring. In a disposable `dev:test` profile (`--no-host-seed`, never the production instance) with a fake model or a disposable login, open a native Claude tab and a native Codex tab in a fixture environment, run one short turn in each, switch to another environment while it runs, then let both idle for five minutes. Expected: each turn's status and messages arrive without a reload, the backend log shows the observation stream connected for both bridges (no repeated `400` on `/event/subscribe`), and the observer group backs off while idle (no reconnect loop). Record: the bridge versions, what you saw and any log lines (no prompts or contents), as a reply to the coordinator. A failure goes to a new to-do for an agent.
 - [ ] **8303 (retired) task 1: real parallel forks from a background subagent leave the Agents panel.** (Background: [Sub-agent card states](../../architecture/agent-engines.md#sub-agent-card-states) and the fork note under "Claude offers fork at a message" in the same doc.) The cause was found in the pinned Claude Code (2.1.319) and covered with recorded-shape fixtures; no real fork run was made, because it needs billed turns. In a disposable profile signed in to Claude (`mise run dev:test --profile fork-cards --fixture --credential-source claude --agent-platforms claude`), in a native Claude tab on the fixture, ask the agent to start one general-purpose agent with `run_in_background: true` whose prompt tells it to start three `fork` agents (`subagent_type: "fork"`) in one response, each running one short read-only command and reporting. When every fork has reported, check the pinned **Agents** panel holds none of them; switch to another environment and back; reload the page; then restart the profile (`mise run dev:stop --profile fork-cards`, start it again) and reopen the tab, which makes the bridge rehydrate the subagents from their transcripts. After each step check that each fork has exactly one card and none reads Active (a fork the CLI was killed under may read Stopped or Ended). Stop and reset the profile afterwards. Record: the date, the Claude Code version, and for each step the number of fork cards and their labels, as a reply to the coordinator; any card still Active needs a new to-do.
 
+##### Network bytes between two machines
+
+- [ ] **[2017](../../../plans/network-bytes/2017-compressed-or-binary-request-bodies.md) network-bytes ticket: does Tailscale Serve pass a gzip invoke body untouched?** Run a `dev:test` profile on host A and serve it to host B through Tailscale Serve (as in the 0052 item above). From B, sign in and paste a large text file into a prompt or sync a source file to a node, then read `/__orkestrator/metrics` on A: `compression.codedRequestBodies` must rise and the command must have run with the right content. Record: the date, both hosts, the Serve version, the counter before and after, and whether any request failed with 400 or 415, in the 2017 ticket's Notes.
+
+- [ ] **[3001](../../../plans/network-bytes/3001-terminal-websocket-compression.md) network-bytes ticket: a leaf terminal's build burst over a real link.** Run only after the decision item for 3001 below has been made and built. Put a leaf on host B and open its workspace from host A over a slow real link (a tailnet across the internet, or a link throttled to about 512 kbit/s). Run a long build in a leaf terminal and compare the WebSocket's bytes on the wire and the time to the last line with and without the change. Type in the terminal during the burst and check that keystroke echo does not lag. Record the date, both hosts, the link, the bytes and seconds before and after, and the echo result in the 3001 ticket's Notes.
+
+- [ ] **[3002](../../../plans/network-bytes/3002-tailnet-leaf-hop-compression.md) network-bytes ticket: a relayed transcript read from a tailnet leaf.** Run on two real machines on a tailnet: the command node on A, a leaf on B attached through its `.ts.net` name or `100.x` address, and a client that reaches B only through A's relay. Open a long transcript and read the leaf hop's bytes (B's `/__orkestrator/metrics`, or a packet count on A) and the CPU on both machines per read. Today the leaf hop is identity; after a decision to code it, the bytes should fall about tenfold. Record the date, the hosts, the link, the bytes and CPU per read before (and after, once built) in the 3002 ticket's Notes.
+
+- [ ] **[3010](../../../plans/network-bytes/3010-preview-tunnel-frame-compression.md) network-bytes ticket: a desktop previewing a dev server on another machine.** Follow [preview-two-machine-runbook.md](../../development/preview-two-machine-runbook.md): the backend on host A runs a Vite dev server, and the desktop on host B opens its preview in the in-app tab through the tunnel over the real link. Read A's preview metrics before and after one cold page load: `tunnel.deflate_sessions` should be 1 and `tunnel.deflate_wire_bytes` about a quarter of `tunnel.deflate_source_bytes`. Check that the page and HMR work, and compare the page load time with the direct route (the 1.5 times rule). Record the date, the hosts, the link, both counters, the load times and any stream that failed with `invalid-request` in the 3010 ticket's Notes.
+
 ### Decisions, approvals and outward actions
 
 #### Agent engines and provider SDKs
@@ -1324,11 +1342,17 @@ None open (both answered on 2026-11-14).
 
 #### Service previews and web annotations
 
+- [ ] **[3011](../../../plans/network-bytes/3011-macos-preview-port-reuse.md) network-bytes ticket: should macOS reuse an external preview's last port?** This reopens the rule in [browser-previews.md](../../architecture/browser-previews.md) that macOS always takes an OS-assigned port, so as not to shadow a wildcard listener through `SO_REUSEADDR`. Today each re-open in the external browser starts with a cold cache: one page load, about 230 KB for a Vite page. That is local loopback for a local backend, and about 56 KB through the tunnel for a remote one, now that 3010 deflates it. Reusing the port would warm the cache and keep the site's storage, but on macOS a bind of a port this app once held can silently take another local server's loopback traffic. Recommended: keep OS-assigned ports and retire the ticket. The narrower alternative, with a connect probe before the bind, is in the ticket's Notes. Record your choice in the ticket's Notes, or reply to the coordinator.
+
 - [x] **0047 (retired) task 7: choose any wanted annotation product extensions.** Answered 2026-11-28: you chose shared-component grouping of notes, and do not want issue-tracker export, multi-user discussion or generated thread summaries (on 2026-11-14 you had chosen none for now). The grouping design was 8339 (retired), and you settled its decisions on 2026-12-06.
 
   Done 2026-12-06: shared-component grouping is built as described in [Shared-component groups](../../architecture/web-page-annotations.md#shared-component-groups), and 8339 was retired. Its one remaining check, a live request on a real provider, is the item "8339 (retired) task 5" under Manual tests and live checks.
 
 #### Transcripts, observation and bandwidth
+
+- [ ] **[3001](../../../plans/network-bytes/3001-terminal-websocket-compression.md) network-bytes ticket: compress the terminal WebSocket for leaf terminals?** This reopens the settled "No `permessage-deflate` for the terminal WebSocket while it is opt-in" in [remote-bandwidth.md](../../development/remote-bandwidth.md). Leaves now use the socket by default. The baseline from 2026-12-12 is in the ticket's Notes. A 4,000-line build burst is 317,508 B today, 56,073 B with deflate and no context takeover (the event stream sends 40,138 B), and 39,538 B with context takeover. Under Bun, the default window with no context takeover kept 0–20 KiB per socket beyond an uncompressed one; a 10-bit window kept about 135–150 KiB, and context takeover about 280–300 KiB. Recommended: deflate with no context takeover, the default window and a 1 KiB threshold, a process-wide ceiling with an uncompressed fallback, and inflate in Electron main's client in the same change. Record your choice in the ticket's Notes, or reply to the coordinator.
+
+- [ ] **[3002](../../../plans/network-bytes/3002-tailnet-leaf-hop-compression.md) network-bytes ticket: should a tailnet leaf answer its command node compressed?** This reopens the G-1 decision of 2026-12-06 ("identity for a LAN or tailnet leaf"). That decision cited no CPU figure. The baseline from 2026-12-12 is in the ticket's Notes. A relayed transcript read is 396,097 B on the leaf hop today against 39,955 B coded. Encoding 390 KB costs about 3.6 ms with brotli q4 and decoding it about 0.8 ms. Passing the leaf's coded bytes through therefore costs no more CPU in total than today: the encode moves from the command node to the leaf. Recommended: treat `100.64.0.0/10`, Tailscale's IPv6 range and `.ts.net` as remote, ask those leaves for a coding, and pass coded bytes through when the client accepts them. Record your choice in the ticket's Notes, or reply to the coordinator.
 
 - [x] **8102 (retired) task 7: measure push against the polling baseline with real Claude.** (The design review this item used to ask for was answered on 2026-11-19 by the ticket that built the layer; see [push-events.md](../../architecture/push-events.md#design-record).) Billed: a few Haiku turns. Rerun baseline A (`running-quiet` and `running-quiet-two-viewers` of `agent-tab-requests-live.spec.ts`) on a disposable profile with a Claude login, as under [The polling baseline](../../architecture/push-events.md#the-polling-baseline-2026-11-15), and record per viewer the requests a second, session invoke wire bytes and the gateway's `push` metrics block. Expected (the deterministic fixture's result, [push-events.md](../../architecture/push-events.md#measured-result)): a quiet running tab sends about one read per 30 s per viewer instead of 2.1–2.2 a second, and a second viewer adds no bridge reads.
 

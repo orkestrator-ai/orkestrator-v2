@@ -4,6 +4,7 @@
  * command (plan item 7012).
  */
 import type { CommandAccess } from "@orkestrator/protocol/contract/command";
+import { isBatchableCommandDef } from "@orkestrator/protocol/invoke-batch";
 import { createCommandRegistry, type CommandRegistry } from "../commands/registry.js";
 import { isWorkspaceGrantCommand } from "./workspace-grant-scope.js";
 
@@ -17,6 +18,12 @@ function realRegistry(): CommandRegistry {
 /** The `access` the real registry's definition of `command` declares. */
 export function registryCommandAccess(command: string): CommandAccess | undefined {
   return realRegistry().contracts.get(command)?.access;
+}
+
+/** Whether the real registry's definition lets `command` travel in a batched invoke. */
+export function registryCommandBatchable(command: string): boolean {
+  const def = realRegistry().contracts.get(command);
+  return def ? isBatchableCommandDef(def) : false;
 }
 
 /** Whether `command` is registered at all. */

@@ -152,6 +152,7 @@
     "./agent-slash-commands": "./src/agent-slash-commands.ts",
     "./backend-instance": "./src/backend-instance.ts",
     "./backend-profile": "./src/backend-profile.ts",
+    "./invoke-batch": "./src/invoke-batch.ts",
     "./browser-preview": "./src/browser-preview.ts",
     "./bug-report": "./src/bug-report.ts",
     "./bridge-readiness": "./src/bridge-readiness.ts",

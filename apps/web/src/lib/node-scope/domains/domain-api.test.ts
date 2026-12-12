@@ -80,7 +80,9 @@ describe("domain clients over a lib/backend client", () => {
     expect(invokeRaw.mock.calls[0]?.[2]).toEqual({
       envelope: { domain: "files", version: 1, critical: ["expected"] },
     });
-    expect(invokeRaw.mock.calls[1]?.[2]).toEqual({ envelope: { domain: "files", version: 1 } });
+    expect(invokeRaw.mock.calls[1]?.[2]).toEqual({
+      envelope: { domain: "files", version: 1 },
+    });
     expect(read).toEqual({ path: "a", content: "x", language: "ts" });
   });
 

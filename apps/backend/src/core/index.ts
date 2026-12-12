@@ -25,6 +25,7 @@ import { usageLimitAccountRouting } from "./coordinator/usage-limit-account-rout
 import type { BackendStartupProgress } from "./backend-startup-progress.js";
 import { unknownCommand } from "@orkestrator/protocol/contract/errors";
 import type { CommandAccess } from "@orkestrator/protocol/contract/command";
+import { isBatchableCommandDef } from "@orkestrator/protocol/invoke-batch";
 import { agentTestTerminalSurvival } from "./agent-test-fixtures.js";
 import { agentTestDispatchHold, installAgentTestDispatchHold } from "./agent-test-dispatch-hold.js";
 import { multiReviewEfficiencyOption } from "./agent-test-fanout-stats.js";
@@ -3356,6 +3357,15 @@ export class OrkestratorBackend {
    */
   commandAccess(command: string): CommandAccess | undefined {
     return this.commands.contracts.get(command)?.access;
+  }
+
+  /**
+   * Whether `command` may run inside a batched invoke (network-bytes 2037):
+   * its definition is an eligible local read. A command without a definition never is.
+   */
+  commandBatchable(command: string): boolean {
+    const def = this.commands.contracts.get(command);
+    return def ? isBatchableCommandDef(def) : false;
   }
 
   /** Orkestrator's own listeners can never be registered as preview targets. */

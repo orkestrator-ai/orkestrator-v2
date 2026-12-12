@@ -11,6 +11,10 @@ import {
   MAX_CODED_INVOKE_BODY_RATIO,
   RELAY_CODED_INVOKE_HEADER,
 } from "@orkestrator/protocol/backend-profile";
+import {
+  parseInvokeBatchBody,
+  RELAY_INVOKE_BATCH_HEADER,
+} from "@orkestrator/protocol/invoke-batch";
 import { isBackendId, type BackendId } from "@orkestrator/protocol/federation";
 import {
   TERMINAL_WEBSOCKET_PATH,
@@ -69,6 +73,7 @@ const DROPPED_REQUEST_HEADERS = new Set([
 const DROPPED_RESPONSE_HEADERS = new Set([
   "set-cookie",
   RELAY_CODED_INVOKE_HEADER,
+  RELAY_INVOKE_BATCH_HEADER,
   "connection",
   "keep-alive",
   "transfer-encoding",
@@ -352,6 +357,25 @@ export async function decodeRelayedInvokeBody(
   }
 }
 
+/**
+ * The commands of a relayed invoke body: one for a single invoke, one per
+ * entry for a batch (network-bytes 2037), so the allow-list applies to every
+ * command the leaf would run. `undefined` for a body that is neither.
+ */
+export function relayedInvokeCommands(body: Buffer): string[] | undefined {
+  try {
+    const parsed = JSON.parse(body.toString("utf8")) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    if (Object.hasOwn(parsed, "batch")) {
+      const batch = parseInvokeBatchBody(parsed);
+      return "entries" in batch ? batch.entries.map((entry) => entry.command as string) : undefined;
+    }
+    return typeof parsed.command === "string" ? [parsed.command] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Validate the complete invoke object before applying the command allowlist. */
 export function relayedInvokeCommand(body: Buffer): string | undefined {
   try {
@@ -601,12 +625,14 @@ export async function relayHttp(
         json(response, decoded.status, { error: decoded.error });
         return true;
       }
-      const command = relayedInvokeCommand(decoded.body);
-      if (command === undefined) {
+      const commands = relayedInvokeCommands(decoded.body);
+      if (commands === undefined) {
         json(response, 400, { error: "Expected a JSON command." });
         return true;
       }
-      if (!admits(command)) {
+      // A batch is refused whole when any entry is not admitted; the client
+      // then sends each call alone, and only that one is refused.
+      if (!commands.every((command) => admits(command))) {
         json(response, 403, { error: "That command cannot be relayed to another node." });
         return true;
       }
@@ -652,7 +678,10 @@ export async function relayHttp(
   });
   if (parsed.path === BACKEND_HELLO_PATH && upstream.ok) {
     headers[RELAY_CODED_INVOKE_HEADER] = "gzip";
-    headers["access-control-expose-headers"] = RELAY_CODED_INVOKE_HEADER;
+    // This relay checks every entry of a batched invoke against its allow-list.
+    headers[RELAY_INVOKE_BATCH_HEADER] = "1";
+    headers["access-control-expose-headers"] =
+      `${RELAY_CODED_INVOKE_HEADER}, ${RELAY_INVOKE_BATCH_HEADER}`;
   }
   encoder?.prepareResponse(upstream.status, headers);
   if (encoder && upstream.body) {

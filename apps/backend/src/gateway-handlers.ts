@@ -19,7 +19,6 @@ import { gatewayRequestCredential } from "./gateway-sessions.js";
 import {
   API_PREFIX,
   MAX_INVOKE_BODY_BYTES,
-  INVOKE_COMMAND_BODY_LIMITS,
   DROPPABLE_EVENT_PREFIX,
   SSE_CLIENT_HARD_BUFFER_BYTES,
   SSE_CLIENT_SOFT_BUFFER_BYTES,
@@ -46,12 +45,14 @@ import type {
   DrainAwareEventClientWriter,
   GatewayEventClient,
 } from "./gateway-internals.js";
-import { isSpliceableResult, spliceEncodedJsonBytes } from "./core/native-agent/index.js";
+import {
+  commandLimitRefusal,
+  executeGatewayCommand,
+  runInvokeBatch,
+} from "./gateway-invoke-batch.js";
 import { backendMetricsSnapshot } from "./core/backend-metrics.js";
 import type { CommandInvocation } from "./core/commands/index.js";
 import { decodeInvokeEnvelope } from "@orkestrator/protocol/contract/envelope";
-import { codedErrorWire } from "@orkestrator/protocol/contract/errors";
-import { mcpFailure } from "@orkestrator/protocol/mcp-management";
 import { parseTerminalInputRequest } from "@orkestrator/protocol/terminal-input-batcher";
 import { parseTerminalLifecycleCommand } from "@orkestrator/protocol/terminal-input-sequencer";
 import * as Result from "effect/Result";
@@ -181,6 +182,23 @@ export class GatewayHandlers {
       }
       throw error;
     }
+    if (Object.hasOwn(body, "batch")) {
+      // Reads a client issued in the same tick (network-bytes 2037): each
+      // entry is checked, run, measured and answered on its own.
+      const outcome = await runInvokeBatch(
+        {
+          ctx: this.ctx,
+          isRegistered: (name, message) => this.commandIsRegistered(name, message),
+          invocationFromBody,
+        },
+        body,
+        { refuseCommand: options.refuseCommand },
+        signal,
+      );
+      if (signal.aborted || response.destroyed) return;
+      serializedJsonResponse(response, outcome.status, outcome.body);
+      return;
+    }
     const command = body.command;
     const args = body.args;
     if (typeof command !== "string") {
@@ -203,22 +221,9 @@ export class GatewayHandlers {
       jsonResponse(response, 403, { error: "This credential cannot run that command." });
       return;
     }
-    const commandLimit = Object.hasOwn(INVOKE_COMMAND_BODY_LIMITS, command)
-      ? INVOKE_COMMAND_BODY_LIMITS[command]
-      : undefined;
-    if (commandLimit !== undefined && requestBytes > commandLimit) {
-      // Structured so the MCP settings UI decodes a code rather than a transport failure.
-      // Registered code `mcp-management` with its reason; the message keeps
-      // the `McpManagementError:invalid-request:` marker for older renderers.
-      jsonResponse(
-        response,
-        413,
-        codedErrorWire(
-          mcpFailure("invalid-request", {
-            message: `The change is larger than ${Math.floor(commandLimit / 1024)} KiB.`,
-          }),
-        ),
-      );
+    const limitRefusal = commandLimitRefusal(command, requestBytes);
+    if (limitRefusal !== undefined) {
+      jsonResponse(response, 413, limitRefusal);
       return;
     }
     const safeArgs =
@@ -246,73 +251,38 @@ export class GatewayHandlers {
       ),
     );
 
-    try {
-      const invokeArgs =
-        command === "public_action" && options.controllerId
-          ? withRelayController(safeArgs, options.controllerId)
-          : safeArgs;
-      const terminal =
-        parseTerminalInputRequest(command, invokeArgs) ??
-        parseTerminalLifecycleCommand(command, invokeArgs);
-      if (terminal && !("kind" in terminal && terminal.kind === "start")) {
-        const drain = this.ctx.terminalWebSocket.drainAcceptedOperations(terminal.sessionId);
-        if (drain) {
-          await drain;
-          if (signal.aborted) return;
-          if (!this.auth.requestCredentialMatches(request)) {
-            jsonResponse(response, 401, { error: "Authentication required" });
-            return;
-          }
-        }
+    const invokeArgs =
+      command === "public_action" && options.controllerId
+        ? withRelayController(safeArgs, options.controllerId)
+        : safeArgs;
+    const terminal =
+      parseTerminalInputRequest(command, invokeArgs) ??
+      parseTerminalLifecycleCommand(command, invokeArgs);
+    const drainTerminal = async (): Promise<boolean> => {
+      if (!terminal || ("kind" in terminal && terminal.kind === "start")) return true;
+      const drain = this.ctx.terminalWebSocket.drainAcceptedOperations(terminal.sessionId);
+      if (!drain) return true;
+      await drain;
+      if (signal.aborted) return false;
+      if (!this.auth.requestCredentialMatches(request)) {
+        jsonResponse(response, 401, { error: "Authentication required" });
+        return false;
       }
-      const result = await this.ctx.backend.invoke(command, invokeArgs, {
-        ...invocation,
-        signal,
-      });
-      // A transcript answer's rows were each encoded already to size and hash
-      // them; splice those encodings in rather than serializing them again.
-      // Either way the body is encoded to bytes once, here, and its length
-      // read from the buffer rather than by scanning the string again.
-      const responseBody =
-        (isSpliceableResult(result) ? spliceEncodedJsonBytes({ result }) : undefined) ??
-        Buffer.from(JSON.stringify({ result }));
-      this.ctx.metrics.recordInvoke(
-        command,
-        requestBytes,
-        responseBody.byteLength,
-        Math.max(0, Date.now() - startedAt),
-        true,
-      );
-      serializedJsonResponse(response, 200, responseBody);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      const code = (error as { code?: unknown } | null)?.code;
-      // A registered code also names its bounded details (an
-      // incompatibility's domain and range, or its critical field), never an
-      // argument value (`contract/ipc-error.ts`, `REGISTERED_ERROR_CODES`).
-      const responseBody = JSON.stringify(
-        codedErrorWire(error) ?? {
-          error: message,
-          ...(typeof code === "string" && /^[a-z][a-z0-9-]{0,63}$/.test(code) ? { code } : {}),
-        },
-      );
-      // Never retain the rejected, network-supplied value: a syntactically
-      // valid token-like string is just as sensitive as an obviously malformed
-      // label. Gate on registry membership rather than on the error text, so a
-      // name rejected before the registry is even consulted — during shutdown,
-      // say — still cannot become a label.
-      const metricCommand = this.commandIsRegistered(command, message)
-        ? command
-        : METRIC_UNKNOWN_COMMAND_KEY;
-      this.ctx.metrics.recordInvoke(
-        metricCommand,
-        requestBytes,
-        Buffer.byteLength(responseBody),
-        Math.max(0, Date.now() - startedAt),
-        false,
-      );
-      serializedJsonResponse(response, 500, responseBody);
-    }
+      return true;
+    };
+    const outcome = await executeGatewayCommand(
+      this.ctx,
+      command,
+      invokeArgs,
+      invocation,
+      requestBytes,
+      startedAt,
+      signal,
+      (name, message) => this.commandIsRegistered(name, message),
+      drainTerminal,
+    );
+    if (!outcome) return;
+    serializedJsonResponse(response, outcome.status, outcome.body);
   }
 
   handleEvents(request: IncomingMessage, response: ServerResponse, url: URL): void {

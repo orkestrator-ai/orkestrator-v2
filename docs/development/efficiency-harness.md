@@ -200,6 +200,24 @@ mise exec -- bun scripts/efficiency/long-thread-volume.ts --turns 400 \
   --out output/efficiency/long-thread.json
 ```
 
+## Invoke requests and header bytes
+
+`scripts/invoke-batch-live.ts` counts `/__orkestrator/invoke` requests, the
+commands they carry and their header and body bytes (Chromium's
+`request.sizes()`) in a running `dev:test` profile (network-bytes 2037). It
+signs in with `dev:login`, drives headless Chromium through a loopback relay
+it owns, and reports four phases: page load, opening the fixture project, an
+idle window and a resync. For the resync it cuts every connection, waits, and
+gives the event stream's reconnect an expired cursor, so the gateway answers
+reconcile-required as after a long outage. To compare with and without
+batched invokes, start the profile once with `ORKESTRATOR_INVOKE_BATCH=off`
+and once without it; it uses no credentials and sends no prompts.
+
+```bash
+mise exec -- bun scripts/invoke-batch-live.ts --profile <profile> --label on \
+  --idle-ms 60000 --out output/benchmarks/invoke-batch-live-on.json
+```
+
 ## Rules for efficiency changes
 
 The 2026-10-27 efficiency report

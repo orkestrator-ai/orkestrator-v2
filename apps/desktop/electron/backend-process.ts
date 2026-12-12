@@ -177,6 +177,10 @@ const AGENT_TEST_SAFE_ENV_NAMES = new Set([
   // would belong to an owner no reaper revisits, and its result dialog takes
   // keyboard focus mid-test. A switch, never a credential.
   "ORKESTRATOR_HOST_REACHABILITY_CHECK",
+  // `off` keeps `invoke-batches` out of the hello, so an isolated profile can
+  // measure single invokes against same-tick batches (network-bytes 2037). A
+  // mode switch, never a credential.
+  "ORKESTRATOR_INVOKE_BATCH",
   // Recurring-work policy switches (rollback and metrics), so an isolated
   // profile can qualify the previous drivers. Policy only, never credentials.
   "ORKESTRATOR_KEYED_SCHEDULING_ROLLBACK",

@@ -750,6 +750,77 @@ the build has one, the client API range, capabilities, the profile and
 `endpointRole`. It never includes data paths,
 the auth file, the token or the process ID.
 
+## Batched invokes
+
+The gateway speaks plain HTTP/1.1, so every command is its own
+`POST /__orkestrator/invoke` with a full set of request headers (cookie,
+origin, user agent, fetch metadata): about 660 bytes for a body that is often
+under 100. A renderer issues reads in bursts: on load, when a project opens
+and when the event stream reconciles after an outage. A backend whose hello
+carries the `invoke-batches` capability lets those bursts share one request
+(network-bytes 2037; contract `packages/protocol/src/invoke-batch.ts`,
+backend `apps/backend/src/gateway-invoke-batch.ts`, client
+`apps/web/src/lib/native/invoke-batcher.ts`).
+
+- **Same route, another body.** A batch is `{ "batch": [entry, …] }` posted to
+  `/__orkestrator/invoke`, where each entry is the ordinary single body
+  (`command`, `args`, `domain`, `version`, `critical`). A body with both
+  `batch` and `command` is refused. The existing
+  `get_scoped_resource_snapshots` command stays the way the reconnect path
+  fetches resource snapshots and can share a batch with other local reads.
+- **One answer per entry, in order.** The answer is
+  `{ "results": [ … ] }` with exactly one element per entry: the single
+  answer (`{ result }`), the single error body with its HTTP `status` added
+  (`{ status, error, code?, … }`), or `{ "single": true }`, which tells the
+  client to send that entry again on its own. A failing entry never fails the
+  others, and the response status is 200 whenever the batch itself parsed.
+- **Selected local reads.** The protocol allow-list covers local project,
+  configuration and snapshot reads. GitHub, Git, Docker and file-content
+  reads use single invokes so their latency stays independent. An eligible
+  call must be a `read`, exclude `hotPath` and `encoded`, carry no `critical` envelope, and
+  has no argument named like an idempotency or request key
+  (`isBatchableInvocation`). The backend re-checks every entry against the
+  registered contract (`commandBatchable`) and answers `single` for anything
+  else, as well as for `set_terminal_stream_events`, `push_set_subscriptions`,
+  `public_action`, terminal input and terminal lifecycle commands, without
+  running it. A mutation is therefore never executed as part of a batch, even
+  when a client sends one.
+- **Same checks per entry.** Each entry goes through the envelope check
+  (domain and version negotiation, 400), the workspace grant's command
+  refusal (403), the per-command body limit (413), the traffic monitor and
+  the per-command invoke metrics, exactly as it would alone. The gateway's
+  `invokeBatches` metrics count batch requests, entries carried and entries
+  answered `single`.
+- **Bounds.** At most 16 entries and 64 KiB per batch body; an entry larger
+  than 16 KiB is sent alone. The client starts another batch rather than
+  exceed a bound. The backend runs entries in order and reserves space for
+  fallback markers within the 8 MiB response cap. When less than 512 KiB
+  of additional space remains, it sends the remaining reads as `single`
+  without invoking them. A read whose actual answer exceeds the remaining
+  budget also gets a `single` marker and ends batch execution. That read
+  may run again on fallback because its size is known only after execution.
+- **Same tick only.** The client queues a batchable call and flushes the
+  queue on the next macrotask (`setTimeout(0)`), so a lone read waits for one
+  tick and is then posted as an ordinary single invoke. An aborted call leaves
+  the queue at once. During page hide the client sends singles, so the
+  keepalive path is unchanged.
+- **Fallback.** A client that sees no capability (an older backend), a 404 or
+  a refused or unparseable batch answer sends singles, and after a refused
+  batch it stops batching until the next hello. An older client never sends a
+  batch body. A 401 on a batch rejects every call in it and reports the lapsed
+  credential once, as a single invoke would.
+- **Relayed nodes.** A command node relays a batch only when every entry
+  passes the relay's admission list; otherwise it refuses the whole request
+  with 403 before reaching the leaf. Its relayed hello adds
+  `x-orkestrator-relay-invoke-batch: 1`, and a client reaching a leaf through
+  a relay batches only when that header is present, so an older command node
+  that would check only one command never sees a batch.
+- **Rollback.** `ORKESTRATOR_INVOKE_BATCH=off` in the backend's environment
+  removes the capability from the hello, so every client sends singles.
+  `dev:test` profiles pass the variable through, which is how
+  `scripts/invoke-batch-live.ts` measures the same profile with and without
+  batching.
+
 ## Vercel-hosted public client
 
 `apps/web-public` is a static frontend. Vercel only delivers the asset bundle.

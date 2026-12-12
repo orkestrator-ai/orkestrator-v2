@@ -61,6 +61,12 @@ export type BackendInvoker = {
    * to them.
    */
   commandAccess?(command: string): CommandAccess | undefined;
+  /**
+   * Whether a registered command may run inside a batched invoke: its
+   * definition is an eligible local read
+   * (`isBatchableCommandDef`). A backend without this runs no batch entry.
+   */
+  commandBatchable?(command: string): boolean;
   /** The database figures `/metrics` reports; absent from a backend with no database. */
   databaseStats?(): DatabaseStats;
   /** Lets the backend's diagnostics read the same snapshot `/metrics` answers. */
@@ -1080,6 +1086,12 @@ export class GatewayMetricsStore {
     },
   };
   private readonly compression: GatewayCompressionMetrics;
+  /**
+   * Batched invokes (network-bytes 2037): requests, the entries they carried
+   * and the entries answered `single` (sent again alone). Counts only; each
+   * entry is also counted under its own command.
+   */
+  private readonly invokeBatches = { requests: 0, entries: 0, single: 0 };
   private readonly terminalWebSocket: GatewayTerminalWebSocketMetrics = {
     open: 0,
     opened: 0,
@@ -1351,6 +1363,12 @@ export class GatewayMetricsStore {
     this.compression.streamingEncodedBytes += Math.max(0, bytes);
   }
 
+  recordInvokeBatch(entries: number, single: number): void {
+    this.invokeBatches.requests += 1;
+    this.invokeBatches.entries += Math.max(0, entries);
+    this.invokeBatches.single += Math.max(0, single);
+  }
+
   recordCodedRequestBody(wireBytes: number, decodedBytes: number): void {
     this.compression.codedRequestBodies += 1;
     this.compression.codedRequestWireBytes += Math.max(0, wireBytes);
@@ -1467,6 +1485,7 @@ export class GatewayMetricsStore {
         ) as GatewayCompressionMetrics["streamingByKind"],
       },
       terminalWebSocket: { ...this.terminalWebSocket },
+      invokeBatches: { ...this.invokeBatches },
       recentRouteSamples: [...this.recentRouteSamples],
       recentClientBootReports: [...this.recentClientBootReports],
     };

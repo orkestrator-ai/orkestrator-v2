@@ -98,8 +98,12 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * 7,747,878 bytes. The budget is that figure plus a
  * margin of one module and 2,122 bytes (the bytes rounded up to the next
  * 10,000), so it no longer hides growth behind the earlier headroom.
+ * Main at e1da71f8d measured 896 modules and 7,750,581 bytes, already past
+ * that. Network-bytes 2037 adds the same-tick read batcher (2 modules, about
+ * 16 KB), which batches the boot reads themselves and so cannot load on
+ * demand: 898 modules and 7,766,947 bytes, the bytes rounded up as before.
  */
-const STARTUP_BUDGET = { modules: 903, sourceBytes: 7_750_000 };
+const STARTUP_BUDGET = { modules: 903, sourceBytes: 7_770_000 };
 
 const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
 const tsxTranspiler = new Bun.Transpiler({ loader: "tsx" });

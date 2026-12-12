@@ -553,6 +553,10 @@ export class GatewayAuth {
       [BACKEND_CAPABILITIES.summaryReads]: 1,
       [BACKEND_CAPABILITIES.codedInvokeBodies]: 1,
     };
+    // Batched same-tick reads (network-bytes 2037); `off` is the rollback.
+    if (this.ctx.env.ORKESTRATOR_INVOKE_BATCH !== "off") {
+      capabilities[BACKEND_CAPABILITIES.invokeBatches] = 1;
+    }
     if (this.ctx.loopbackClientUrl) capabilities[BACKEND_CAPABILITIES.loopbackClientGateway] = 1;
     if (identity.nodeMode) {
       capabilities[BACKEND_CAPABILITIES.nodeAttachment] = 1;

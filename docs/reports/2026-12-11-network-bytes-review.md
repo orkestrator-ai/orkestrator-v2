@@ -401,6 +401,9 @@ loads in 44 requests, from 124.
 A-7 is done in [2023](../../plans/network-bytes/2023-highlight-worker-es-format.md):
 the worker entry is 32,477 B brotli and fetches the engine and each grammar
 on demand (190,389 B for entry and engine, from 265,017 B).
+A-4 waits on the user in [3012](../../plans/network-bytes/3012-monaco-typescript-worker-on-demand.md):
+the worker is 1,042,085 B brotli and gives completions, hover, the outline,
+rename and formatting; the recommendation is to keep it.
 
 **A-9.** The hosted landing page (`apps/web-public`) shows a 512 px logo at
 88 px and imports the renderer's whole stylesheet; it was not built, so no

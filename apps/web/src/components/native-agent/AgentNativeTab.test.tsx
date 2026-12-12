@@ -1718,6 +1718,7 @@ describe("AgentNativeTab", () => {
       path: "/tmp/layout.png",
       previewUrl: "data:image/png;base64,abc",
     };
+    const { previewUrl, ...persistedImage } = image;
     composeDraftRecords.set(draftKey, {
       draftKey,
       ownerType: "environment",
@@ -1747,6 +1748,13 @@ describe("AgentNativeTab", () => {
       expect(await screen.findByRole("button", { name: "Remove layout.png" })).toBeTruthy();
       await flushSave();
       await waitFor(() => expect(composeDraftRecords.get(draftKey)?.revision).toBeGreaterThan(1));
+      const expectedDraft = {
+        text: "Review the layout",
+        mentions: [],
+        attachments: [persistedImage],
+        annotations: [],
+      };
+      expect(composeDraftRecords.get(draftKey)?.value).toEqual(expectedDraft);
       const savedRevision = composeDraftRecords.get(draftKey)!.revision;
       first.unmount();
       appCommandStore(nativeComposeStore).setState({ drafts: new Map() });
@@ -1756,11 +1764,16 @@ describe("AgentNativeTab", () => {
       );
       expect(await screen.findByRole("button", { name: "Remove layout.png" })).toBeTruthy();
       expect((await screen.findByRole("textbox")).textContent).toBe("Review the layout");
+      await waitFor(() => {
+        expect(
+          appCommandStore(nativeComposeStore).getState().drafts.get(sessionKey)?.attachments,
+        ).toEqual([{ ...persistedImage, previewUrl }]);
+      });
       await flushSave();
       await waitFor(() =>
         expect(composeDraftRecords.get(draftKey)?.revision).toBeGreaterThan(savedRevision),
       );
-      expect(composeDraftRecords.get(draftKey)?.value).toMatchObject({ attachments: [image] });
+      expect(composeDraftRecords.get(draftKey)?.value).toEqual(expectedDraft);
       remounted.unmount();
     } finally {
       cleanup();

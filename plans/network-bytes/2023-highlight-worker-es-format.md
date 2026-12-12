@@ -126,6 +126,8 @@ block adds its grammar and theme, about 10 KB more.
 
 **Tests.**
 
+- The shipping Electron security spec runs the emitted highlight worker and
+  Monaco worker constructors from the packaged `file://` window under its CSP.
 - `src/lib/renderer-build-output.integration.test.ts`: the worker entry is
   under 150,000 B and 45,000 B brotli, and fetches at least 21 chunks on
   demand (18 grammars, 2 themes, the engine).

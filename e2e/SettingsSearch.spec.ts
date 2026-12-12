@@ -193,3 +193,37 @@ test("a result in a section whose code is still loading waits behind its skeleto
     release.resolve();
   }
 });
+
+test("a section chunk failure leaves Settings search usable and offers reload", async ({
+  page,
+}, testInfo) => {
+  const chunk = /\/SoundsSettings(?:-[\w-]+\.js|\.tsx)(?:\?|$)/;
+  await page.route(chunk, (route) => route.abort("connectionfailed"));
+  await page.goto("/settings-search");
+
+  const search = visibleSearch(page);
+  const results = page.getByRole("region", { name: "Settings search results" });
+  await search.fill("agent stopped sound");
+  await results.getByRole("button", { name: /^Agent stopped sound/ }).click();
+  const error = page.getByRole("alert").filter({ hasText: "This part of the app failed to load" });
+  await expect(error).toBeVisible();
+  await expect(error.getByRole("button", { name: "Reload application" })).toBeVisible();
+  await shot(page, "settings-section-load-error", testInfo.project.name);
+
+  await search.fill("scrollback");
+  await results.getByRole("button", { name: /^Scrollback buffer/ }).click();
+  await expect(
+    page.locator('[data-setting-anchor="terminal.scrollback"]').getByRole("slider"),
+  ).toBeFocused();
+  await expect(error).toHaveCount(0);
+
+  await page.unroute(chunk);
+  await search.fill("agent stopped sound");
+  await results.getByRole("button", { name: /^Agent stopped sound/ }).click();
+  const reloaded = page.waitForEvent("framenavigated", (frame) => frame === page.mainFrame());
+  await error.getByRole("button", { name: "Reload application" }).click();
+  await reloaded;
+  await search.fill("agent stopped sound");
+  await results.getByRole("button", { name: /^Agent stopped sound/ }).click();
+  await expect(page.getByRole("switch", { name: "Agent stopped sound" })).toBeFocused();
+});

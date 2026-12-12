@@ -37,12 +37,12 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 - [x] Re-open each cited site on the current tree and record drift in Notes.
 - [x] Record the chunk count and the request count for the first project screen and for Settings as a baseline.
 - [x] Merge chunks under a size floor into their importer, or group icons into one chunk.
-- [x] Keep the startup closure's request count at or under its present six.
+- [x] Keep the startup closure within its request budget (six for 2022, seven after 3006).
 
 ## Tests
 
 - [x] A build test pins the chunk count and the number of chunks under 10 KB.
-- [x] The startup closure is still six requests.
+- [x] The 2022 build keeps the startup closure at six script requests. The current limit is seven after 3006.
 
 ## Invariants to keep
 
@@ -68,6 +68,8 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 - Nothing beyond the tests above.
 
 ## Notes
+
+2026-12-12 review follow-up: [ticket 3006](3006-stable-chunk-names-across-releases.md) accepted seven startup script requests to keep vendor chunk names stable across first-party releases. The measurements below describe the 2022 build.
 
 ### 2026-12-12, renderer build batch
 
@@ -123,7 +125,7 @@ tree-shaken, which is what a floor needs to act on.
 | Idle preloads together (requests, brotli) | | 107, 500,690 | 32, 505,260 |
 | Idle preloads and the project screen | | 169, 908,088 | 58, 890,678 |
 
-Startup is still six script chunks plus the stylesheet.
+The measured 2022 build used six startup script chunks plus the stylesheet.
 
 **Trade-off.** A merged chunk carries modules that only some of its importers
 need. A small lazy view that needed a few small modules now loads the whole
@@ -142,7 +144,7 @@ to 235,000 B accordingly, still under half the original 498,633 B.
   under 60 below 10 KB, the three groups present, and no lazy closure at 55
   requests or more.
 - `src/lib/vite-plugin-startup-chunks.integration.test.ts`: still checks the
-  startup closure is at most six chunks. Its lazy-boundary check now expects
+  startup closure stays within the current seven-script budget. Its lazy-boundary check now expects
   exactly the grammars to leave the dynamic entries, merged into
   `monaco-languages`.
 - A production build served on loopback and opened in headless Chromium: the

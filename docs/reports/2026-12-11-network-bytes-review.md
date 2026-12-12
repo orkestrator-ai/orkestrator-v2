@@ -394,7 +394,9 @@ first use; xterm's grid is unchanged when it arrives.
 
 **Status 2026-12-12.** A-3 is done in
 [2021](../../plans/network-bytes/2021-settings-page-split-by-section.md): the
-idle Settings preload is 177,662 B brotli, from 498,633 B.
+idle Settings preload was 177,662 B brotli after 2021, from 498,633 B. It
+measured 216,639 B across 10 requests after 2022 and 217,213 B across 11
+requests after 3006.
 A-6 is done in [2022](../../plans/network-bytes/2022-merge-micro-chunks.md):
 48 of 141 chunks are under 10 KB, from 232 of 318, and the project screen
 loads in 44 requests, from 124.

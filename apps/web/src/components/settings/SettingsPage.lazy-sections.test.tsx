@@ -10,10 +10,12 @@ import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import type { AppConfig, GlobalConfig } from "@/types";
 import { useAccountMachineStore } from "./account-machine";
+import { SettingFieldNavigator, type PendingField } from "./search/SettingFieldNavigator";
 import { SettingsPage } from "./SettingsPage";
 import {
   LAZY_SETTINGS_SECTIONS,
   LazySettingsSectionView,
+  SettingsSectionSkeleton,
   type LazySettingsSection,
 } from "./lazy-settings-sections";
 
@@ -178,4 +180,40 @@ test("search finds a field in a section whose code has not loaded and opens it",
   );
   expect(LAZY_SETTINGS_SECTIONS.permissions.isLoaded()).toBe(true);
   expect(screen.queryByRole("status", { name: "Loading Permissions" }) === null).toBe(true);
+});
+
+test("section navigation waits for the lazy heading and settles once", async () => {
+  install({}, []);
+  const onSettled = mock(() => undefined);
+  const request: PendingField = {
+    descriptor: {
+      id: "section:usage",
+      label: "Usage",
+      section: "usage",
+      description: "",
+      appliesWhen: "immediately",
+    },
+    seq: 1,
+    rank: -1,
+  };
+  const view = (loading: boolean) => (
+    <>
+      <div data-slot="settings-content-scrollport">
+        {loading ? <SettingsSectionSkeleton label="Usage" /> : <h2>Usage</h2>}
+      </div>
+      <SettingFieldNavigator activeSection="usage" pending={request} onSettled={onSettled} />
+    </>
+  );
+  const { rerender } = renderInAppCommandScope(view(true));
+  expect(screen.getByRole("status", { name: "Loading Usage" })).toBeTruthy();
+  // Let the first scheduled lookup run while the heading is still absent.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(onSettled).not.toHaveBeenCalled();
+  expect(screen.getByTestId("settings-navigation-status").textContent).toBe("");
+
+  rerender(view(false));
+  const heading = screen.getByRole("heading", { name: "Usage" });
+  await waitFor(() => expect(document.activeElement).toBe(heading));
+  expect(screen.getByTestId("settings-navigation-status").textContent).toBe("Opened Usage.");
+  expect(onSettled).toHaveBeenCalledTimes(1);
 });

@@ -50,16 +50,6 @@ export const LAZY_SETTINGS_SECTIONS = {
 
 export type LazySettingsSection = keyof typeof LAZY_SETTINGS_SECTIONS;
 
-export function isLazySettingsSection(section: string): section is LazySettingsSection {
-  return Object.hasOwn(LAZY_SETTINGS_SECTIONS, section);
-}
-
-/** Fetches a section's code without rendering it; a failure is retried on render. */
-export function preloadSettingsSection(section: string): Promise<unknown> {
-  if (!isLazySettingsSection(section)) return Promise.resolve();
-  return LAZY_SETTINGS_SECTIONS[section].preload().catch(() => undefined);
-}
-
 /**
  * Marks a section whose code is still loading; field navigation waits while it
  * is shown (`SECTION_LOADING_SELECTOR` in `search/field-navigation.ts`).

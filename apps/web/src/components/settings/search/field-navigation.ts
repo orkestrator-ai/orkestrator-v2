@@ -125,19 +125,44 @@ export function revealSettingField(field: LocatedField): () => void {
  */
 export const SECTION_LOADING_SELECTOR = "[data-settings-section-loading]";
 
-/**
- * Poll for the field while its section loads (a remote machine's settings, a
- * form that shows a spinner first), for at most `attempts` × `intervalMs`.
- * While the section's own code is still downloading (its skeleton is shown),
- * polls do not count against `attempts`, up to `loadingAttempts` of them, so
- * a slow link does not report the field missing before its section exists.
- * Calls `onResult` once, with the field or `null`. The returned function stops
- * the polling; the owner calls it on unmount (AGENTS.md invariant 15).
- */
+export function waitForSettingsHeading(
+  root: () => ParentNode | null,
+  onResult: (heading: HTMLElement | null) => void,
+): () => void {
+  return waitForSettingsTarget(
+    root,
+    (container) => container.querySelector<HTMLElement>("h2"),
+    onResult,
+  );
+}
+
 export function waitForSettingField(
   root: () => ParentNode | null,
   descriptor: SettingDescriptor,
   onResult: (field: LocatedField | null) => void,
+  options?: { attempts?: number; intervalMs?: number; loadingAttempts?: number },
+): () => void {
+  return waitForSettingsTarget(
+    root,
+    (container) => locateSettingField(container, descriptor),
+    onResult,
+    options,
+  );
+}
+
+/**
+ * Poll for the field or heading while its section loads (a remote machine's settings, a
+ * form that shows a spinner first), for at most `attempts` × `intervalMs`.
+ * While the section's own code is still downloading (its skeleton is shown),
+ * polls do not count against `attempts`, up to `loadingAttempts` of them, so
+ * a slow link does not report the field missing before its section exists.
+ * Calls `onResult` once, with the target or `null`. The returned function stops
+ * the polling; the owner calls it on unmount (AGENTS.md invariant 15).
+ */
+function waitForSettingsTarget<T>(
+  root: () => ParentNode | null,
+  locate: (root: ParentNode) => T | null,
+  onResult: (target: T | null) => void,
   {
     attempts = 60,
     intervalMs = 50,
@@ -151,12 +176,12 @@ export function waitForSettingField(
   const tick = () => {
     if (stopped) return;
     const container = root();
-    const field = container ? locateSettingField(container, descriptor) : null;
+    const target = container ? locate(container) : null;
     const sectionLoading =
-      !field && !!container?.querySelector(SECTION_LOADING_SELECTOR) && --loadingRemaining > 0;
-    if (field || (!sectionLoading && --remaining <= 0)) {
+      !target && !!container?.querySelector(SECTION_LOADING_SELECTOR) && --loadingRemaining > 0;
+    if (target || (!sectionLoading && --remaining <= 0)) {
       stopped = true;
-      onResult(field);
+      onResult(target);
       return;
     }
     timer = setTimeout(tick, intervalMs);

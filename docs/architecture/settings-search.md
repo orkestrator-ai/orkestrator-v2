@@ -61,9 +61,8 @@ Permissions, Credentials, Docker and Sounds) load their code on demand
 the general form stay in the Settings page's own chunk, which the window
 preloads at idle, so search covers every section before its code arrives.
 Opening a result in a section that has not loaded shows the section's
-skeleton, which carries `data-settings-section-loading`; field navigation
-keeps waiting while it is on screen rather than counting those polls against
-its two-second budget.
+skeleton, which carries `data-settings-section-loading`. Navigation gives
+the skeleton its own bounded wait before focusing the field or section heading.
 
 Keyboard: ArrowDown from the field moves into the results, ArrowUp from the
 first result returns, Enter in the field opens the first result, Escape

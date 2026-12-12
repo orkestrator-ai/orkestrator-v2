@@ -4,6 +4,7 @@ import {
   LAZY_LIBRARY_FLOOR,
   MONACO_LANGUAGES,
   lazyChunkGroupsEnabled,
+  lazyChunksPlugin,
   lazyLibraryChunks,
   mergeableSmallModules,
 } from "../../vite-plugin-lazy-chunks";
@@ -87,6 +88,11 @@ describe("lazyLibraryChunks (ticket 3006)", () => {
   test("leaves small libraries, entry modules, pure chunks, grammars and startup chunks alone", () => {
     const plan = lazyLibraryChunks(
       reference([
+        chunk("assets/index-AbCd1234.js", {
+          isEntry: true,
+          moduleIds: ["/m/index.ts", `${NM}/entry-dependency/index.js`],
+          moduleSizes: { [`${NM}/entry-dependency/index.js`]: big },
+        }),
         chunk("assets/Small-AbCd1234.js", {
           moduleIds: ["/m/Small.tsx", `${NM}/tiny/index.js`],
           moduleSizes: { [`${NM}/tiny/index.js`]: big - 1 },
@@ -127,4 +133,56 @@ test("the Monaco grammar pattern matches tokenizer definitions only", () => {
 test("the groups are on unless the environment turns them off", () => {
   expect(lazyChunkGroupsEnabled({})).toBe(true);
   expect(lazyChunkGroupsEnabled({ ORKESTRATOR_LAZY_CHUNK_GROUPS: " OFF " })).toBe(false);
+});
+
+test("the lazy plugin preserves startup groups and assigns only matching on-demand modules", () => {
+  const vendor = "/n/node_modules/icons/index.js";
+  const library = "/n/node_modules/editor/index.js";
+  const grammar = "/n/node_modules/monaco-editor/esm/vs/languages/definitions/yaml/yaml.js";
+  const app = "/m/helper.js";
+  let split: StartupReference | undefined;
+  const plugin = lazyChunksPlugin({ enabled: true, reference: () => split });
+  const outputOptions = plugin.outputOptions as (output: object) => {
+    codeSplitting: {
+      groups: {
+        name: string | ((id: string) => string | null);
+        priority: number;
+        includeDependenciesRecursively: boolean;
+        test: (id: string) => boolean;
+      }[];
+    };
+  };
+  const startup = {
+    name: "startup-app",
+    priority: 10,
+    includeDependenciesRecursively: false,
+    test: (id: string) => id === "/m/app.js",
+  };
+  const [preserved, ...groups] = outputOptions({
+    codeSplitting: { groups: [startup] },
+  }).codeSplitting.groups;
+  expect(preserved).toBe(startup);
+  expect(groups.map((group) => group.priority)).toEqual([3, 2, 1, 1]);
+  expect(groups.every((group) => !group.includeDependenciesRecursively)).toBe(true);
+
+  const matches = (id: string) =>
+    groups
+      .filter((group) => group.test(id))
+      .map(({ name }) => (typeof name === "function" ? name(id) : name));
+  expect(matches(grammar)).toEqual([]);
+  split = reference([
+    chunk("icons.js", { moduleIds: [vendor] }),
+    chunk("helper.js", { moduleIds: [app] }),
+    chunk("grammar.js", { isDynamicEntry: true, moduleIds: [grammar] }),
+    chunk("Editor-AbCd1234.js", {
+      isDynamicEntry: true,
+      moduleIds: ["/m/Editor.tsx", library],
+      moduleSizes: { [library]: LAZY_LIBRARY_FLOOR },
+    }),
+  ]);
+  expect(matches(grammar)).toEqual(["monaco-languages"]);
+  expect(matches(vendor)).toEqual(["lazy-small-vendor"]);
+  expect(matches(app)).toEqual(["lazy-small-app"]);
+  expect(matches(library)).toEqual(["Editor-vendor"]);
+  expect(matches("/m/app.js")).toEqual([]);
 });

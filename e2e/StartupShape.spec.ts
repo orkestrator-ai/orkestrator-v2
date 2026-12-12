@@ -128,63 +128,82 @@ test("an open xterm gets the regular font's grid while bold is blocked and then 
   }
 });
 
-test("a Nerd Font icon fetches the icon face on first use and draws in one cell", async ({
-  page,
-}, testInfo) => {
-  // Network-bytes ticket 2020: the icons are a face of their own, reached
-  // through `unicode-range`, so a terminal that draws none never fetches it.
-  const icons = /FiraCodeNerdFont-Icons[^/]*\.woff2(?:\?|$)/;
-  const iconRequests: string[] = [];
-  page.on("request", (request) => {
-    if (icons.test(request.url())) iconRequests.push(request.url());
-  });
-  await page.setViewportSize({ width: 1024, height: 840 });
-  await page.goto("/pane-breakpoint");
-  const terminal = page.locator(".xterm");
-  await expect(terminal).toBeVisible();
-  const grid = () => page.evaluate(() => window.breakpointTerminalState?.()?.cols ?? 0);
-  await expect
-    .poll(() => page.evaluate(() => document.fonts.check('400 16px "FiraCode Nerd Font"')))
-    .toBe(true);
-  await expect.poll(grid).toBeGreaterThan(2);
-  await expect.poll(() => page.evaluate(() => !!window.writeBreakpointTerminal)).toBe(true);
-  const columns = await grid();
-  expect(iconRequests).toHaveLength(0);
+for (const weight of [400, 700] as const) {
+  test(`a ${weight}-weight Nerd Font icon fetches the icon face on first use and draws in one cell`, async ({
+    page,
+  }, testInfo) => {
+    // Network-bytes ticket 2020: the icons are a face of their own, reached
+    // through `unicode-range`, so a terminal that draws none never fetches it.
+    const icons = /FiraCodeNerdFont-Icons[^/]*\.woff2(?:\?|$)/;
+    const iconRequests: string[] = [];
+    page.on("request", (request) => {
+      if (icons.test(request.url())) iconRequests.push(request.url());
+    });
+    await page.setViewportSize({ width: 1024, height: 840 });
+    await page.goto("/pane-breakpoint");
+    const terminal = page.locator(".xterm");
+    await expect(terminal).toBeVisible();
+    const grid = () => page.evaluate(() => window.breakpointTerminalState?.()?.cols ?? 0);
+    await expect
+      .poll(() => page.evaluate(() => document.fonts.check('400 16px "FiraCode Nerd Font"')))
+      .toBe(true);
+    await expect.poll(grid).toBeGreaterThan(2);
+    await expect.poll(() => page.evaluate(() => !!window.writeBreakpointTerminal)).toBe(true);
+    const columns = await grid();
+    expect(iconRequests).toHaveLength(0);
 
-  await page.evaluate(() => window.writeBreakpointTerminal!("\r\n nerd-icons\r\n"));
-  await expect.poll(() => iconRequests.length).toBe(1);
-  await expect
-    .poll(() => page.evaluate(() => document.fonts.check('400 16px "FiraCode Nerd Font"', "")))
-    .toBe(true);
+    await page.evaluate(
+      (weight) =>
+        window.writeBreakpointTerminal!(
+          weight === 700 ? "\r\n\x1b[1m nerd-icons\x1b[0m\r\n" : "\r\n nerd-icons\r\n",
+        ),
+      weight,
+    );
+    await expect.poll(() => iconRequests.length).toBe(1);
+    await expect
+      .poll(() =>
+        page.evaluate(async (weight) => {
+          const faces = await document.fonts.load(`${weight} 16px "FiraCode Nerd Font"`, "");
+          return faces.map((face) => ({ weight: face.weight, status: face.status }));
+        }, weight),
+      )
+      .toEqual([{ weight: String(weight), status: "loaded" }]);
 
-  // Each icon takes one cell: the glyphs and the text after them sit on the
-  // grid the text face measured, and the grid itself did not change.
-  await expect
-    .poll(async () => {
-      const cells = await page.evaluate(() => {
-        const row = Array.from(document.querySelectorAll(".xterm-rows > div")).find((element) =>
-          element.textContent?.includes("nerd-icons"),
-        );
-        if (!row) return null;
-        const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
-        const rects: number[] = [];
-        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-          const text = node.textContent ?? "";
-          for (let index = 0; index < text.length; index += 1) {
-            const range = document.createRange();
-            range.setStart(node, index);
-            range.setEnd(node, index + 1);
-            rects.push(range.getBoundingClientRect().left);
+    // Each icon takes one cell: the glyphs and the text after them sit on the
+    // grid the text face measured, and the grid itself did not change.
+    await expect
+      .poll(async () => {
+        const cells = await page.evaluate((weight) => {
+          const row = Array.from(document.querySelectorAll(".xterm-rows > div")).find((element) =>
+            element.textContent?.includes("nerd-icons"),
+          );
+          if (!row) return null;
+          const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+          const rects: number[] = [];
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            const text = node.textContent ?? "";
+            if (
+              text.includes("") &&
+              getComputedStyle(node.parentElement!).fontWeight !== String(weight)
+            ) {
+              return null;
+            }
+            for (let index = 0; index < text.length; index += 1) {
+              const range = document.createRange();
+              range.setStart(node, index);
+              range.setEnd(node, index + 1);
+              rects.push(range.getBoundingClientRect().left);
+            }
           }
-        }
-        // Starts of the two icons, the space and the first letter.
-        return rects.slice(0, 4);
-      });
-      if (!cells) return null;
-      const steps = cells.slice(1).map((left, index) => left - cells[index]!);
-      return Math.max(...steps) - Math.min(...steps);
-    })
-    .toBeLessThanOrEqual(1);
-  expect(await grid()).toBe(columns);
-  await terminal.screenshot({ path: testInfo.outputPath("nerd-font-icons.png") });
-});
+          // Starts of the two icons, the space and the first letter.
+          return rects.slice(0, 4);
+        }, weight);
+        if (cells?.length !== 4) return Infinity;
+        const steps = cells.slice(1).map((left, index) => left - cells[index]!);
+        return Math.min(...steps) > 0 ? Math.max(...steps) - Math.min(...steps) : Infinity;
+      })
+      .toBeLessThanOrEqual(1);
+    expect(await grid()).toBe(columns);
+    await terminal.screenshot({ path: testInfo.outputPath(`nerd-font-icons-${weight}.png`) });
+  });
+}

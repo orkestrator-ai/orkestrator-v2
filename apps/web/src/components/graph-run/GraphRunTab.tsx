@@ -61,6 +61,7 @@ import {
   flowGraphViewKey,
   useFlowGraphViewStore,
 } from "@/stores/flowGraphViewStore";
+import { useFlowReaderPin } from "@/stores/flowReaderStore";
 import { EMPTY_GRAPH_RUN, useGraphRunStore } from "@/stores/graphRunStore";
 import type { GraphRunTabData } from "@/types/paneLayout";
 import { useGraphRunCodeRewind } from "./GraphRunCodeRewindDialog";
@@ -256,11 +257,12 @@ function GraphRunView({
   // View state is remembered per node: run ids are only unique on theirs.
   const storeViewKey = flowGraphViewKey(useScopesWithCommandFallback().scope.nodeId, viewKey);
   const collapsed = useFlowGraphViewStore((state) => state.collapsed.has(storeViewKey));
-  const { graphContainerRef, rememberScroll } = useFlowExpansionScroll(collapsed);
+  const { graphContainerRef, rememberScroll } = useFlowExpansionScroll(collapsed, storeViewKey);
   const setCollapsed = useFlowGraphViewStore((state) => state.setCollapsed);
   const expandedAttemptKeys = useFlowGraphViewStore((state) => state.expandedAttempts);
   const setAttemptExpanded = useFlowGraphViewStore((state) => state.setAttemptExpanded);
-  const [pinnedId, setPinnedId] = useState<string | null>(null);
+  // A reload keeps the step the reader picked; unpinned, the view follows the run.
+  const [pinnedId, setPinnedId] = useFlowReaderPin(storeViewKey);
   const [pending, setPending] = useState<string | null>(null);
   const [confirmCancel, setConfirmCancel] = useState(false);
 
@@ -524,7 +526,12 @@ function GraphRunView({
       </header>
       {/* Clear of the graph toggle row below the header. */}
       <FloatingNoticeLayer anchorClassName="top-12 right-3">
-        <FlowOverviewScroll clock={clock} testId="graph-run-overview-scroll">
+        <FlowOverviewScroll
+          clock={clock}
+          testId="graph-run-overview-scroll"
+          viewKey={storeViewKey}
+          mode={collapsed ? "collapsed" : "expanded"}
+        >
           <div className="@container flex min-h-full flex-col">
             {run.error ? (
               <p

@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import type { GraphRun } from "@orkestrator/protocol/graphs/run";
 import { GraphRunTab } from "../../apps/web/src/components/graph-run/GraphRunTab";
 import {
   act,
@@ -36,10 +37,27 @@ function transcriptReference(count: number) {
   };
 }
 
+/** The run one step on: every node done but `consolidate`, which runs. */
+function advanced(run: GraphRun): GraphRun {
+  return {
+    ...run,
+    revision: run.revision + 1,
+    activations: [
+      act({ nodeId: "plan" }),
+      act({ nodeId: "package" }),
+      act({ nodeId: "review", branchKey: "panel.1" }),
+      act({ nodeId: "review", branchKey: "panel.2" }),
+      act({ nodeId: "consolidate" }, { state: "running" }),
+    ],
+  };
+}
+
 /**
  * Real run view and renderer; only snapshot transport is replaced.
  * `?longTranscript` gives the running node a transcript that overflows its inspector.
  * `?waiting` leaves the run waiting for an answer from the person.
+ * `?advanced` starts from the run "Advance graph run" produces, so a reload
+ * shows the same run.
  */
 export function GraphRunFlowFixture() {
   const [isActive, setIsActive] = useState(true);
@@ -48,8 +66,8 @@ export function GraphRunFlowFixture() {
   );
   const transcriptLength = useRef(40);
   const [waiting] = useState(() => new URLSearchParams(window.location.search).has("waiting"));
-  const [initialRun] = useState(() =>
-    runOf("multi-review", {
+  const [initialRun] = useState(() => {
+    const run = runOf("multi-review", {
       ...(waiting ? { status: "waiting" as const } : {}),
       activations: [
         act(
@@ -62,8 +80,9 @@ export function GraphRunFlowFixture() {
           },
         ),
       ],
-    }),
-  );
+    });
+    return new URLSearchParams(window.location.search).has("advanced") ? advanced(run) : run;
+  });
   useLayoutEffect(() => {
     const original = window.orkestrator;
     window.orkestrator = {
@@ -102,19 +121,7 @@ export function GraphRunFlowFixture() {
         </button>
         <button
           onClick={() =>
-            appCommandStore(useGraphRunStore.def)
-              .getState()
-              .applyRun({
-                ...initialRun,
-                revision: initialRun.revision + 1,
-                activations: [
-                  act({ nodeId: "plan" }),
-                  act({ nodeId: "package" }),
-                  act({ nodeId: "review", branchKey: "panel.1" }),
-                  act({ nodeId: "review", branchKey: "panel.2" }),
-                  act({ nodeId: "consolidate" }, { state: "running" }),
-                ],
-              })
+            appCommandStore(useGraphRunStore.def).getState().applyRun(advanced(initialRun))
           }
         >
           Advance graph run

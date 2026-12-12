@@ -1,8 +1,8 @@
-import { useState } from "react";
 import { useBuildPipelineStore } from "@/stores/buildPipelineStore";
 import { isBuildPipelineDetailOmitted } from "@/lib/build-pipeline-persistence";
 import { StackedEyes } from "@/components/icons/StackedEyesIcon";
 import { PipelineFlowView } from "./PipelineFlowView";
+import { usePipelineFlowPin } from "./pipeline-flow-pin";
 import { usePipelineControls } from "./usePipelineControls";
 import { PipelineDetailStatus } from "./PipelineDetailStatus";
 
@@ -25,7 +25,7 @@ export function PipelineReviewTab({
   ownsGlobalShortcuts?: boolean;
 }) {
   const pipeline = useBuildPipelineStore((state) => state.pipelines.get(pipelineId));
-  const [pinnedId, setPinnedId] = useState<string | null>(null);
+  const [pinnedId, setPinnedId] = usePipelineFlowPin(pipelineId, passKey);
   const controls = usePipelineControls(pipeline, () => setPinnedId(null));
   if (!pipeline || isBuildPipelineDetailOmitted(pipeline)) {
     return (

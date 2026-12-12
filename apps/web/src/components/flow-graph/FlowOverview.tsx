@@ -5,6 +5,7 @@ import {
   RuntimeClockContext,
   type RuntimeClock,
 } from "@/lib/review/runtime-clock";
+import { useFlowReaderStore, type FlowOverviewMode } from "@/stores/flowReaderStore";
 
 /** The overview owns the timer. Only time labels and live validation subscribe. */
 export function useFlowClock(live: boolean) {
@@ -15,18 +16,83 @@ export function useFlowClock(live: boolean) {
   return clock;
 }
 
-/** Keep the graph's width stable as the inspector grows, and its offset across tab switches. */
+/** How long scrolling must pause before the offset is saved. */
+export const FLOW_SCROLL_SAVE_DELAY_MS = 150;
+
+function scrollerOf(element: HTMLElement | null | undefined): HTMLElement | null {
+  return element?.closest<HTMLElement>("[data-flow-overview]") ?? null;
+}
+
+function maxScrollTop(scroller: HTMLElement): number {
+  return scroller.scrollHeight - scroller.clientHeight;
+}
+
+/**
+ * Keep the graph's width stable as the inspector grows, and its offset across
+ * tab switches and reloads. `viewKey` is the view's node-qualified key; the
+ * expanded and collapsed overviews keep separate offsets, and a reload puts
+ * back the offset of the overview it opens on.
+ */
 export function FlowOverviewScroll({
   clock,
   testId,
+  viewKey,
+  mode,
   children,
 }: {
   clock: RuntimeClock;
   testId: string;
+  viewKey: string;
+  mode: FlowOverviewMode;
   children: ReactNode;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
-  useScrollOffsetAcrossHide(scrollRef);
+  const isHidden = useScrollOffsetAcrossHide(scrollRef);
+  // Read by the mount restore only, which must not rerun on a mode change.
+  const modeRef = useRef(mode);
+  useLayoutEffect(() => {
+    modeRef.current = mode;
+  }, [mode]);
+
+  // Save the reader's offset once scrolling settles, and before the page goes.
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let pending: { mode: FlowOverviewMode; top: number } | null = null;
+    const flush = () => {
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+      if (!pending) return;
+      useFlowReaderStore.getState().setScrollTop(viewKey, pending.mode, pending.top);
+      pending = null;
+    };
+    const onScroll = () => {
+      // A hidden scroller's offset is the browser's, and a restore in
+      // progress has not reached the reader's offset yet.
+      if (isHidden() || scroller.dataset.flowRestoring !== undefined) return;
+      pending = { mode, top: scroller.scrollTop };
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(flush, FLOW_SCROLL_SAVE_DELAY_MS);
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("pagehide", flush);
+    return () => {
+      scroller.removeEventListener("scroll", onScroll);
+      window.removeEventListener("pagehide", flush);
+      flush();
+    };
+    // A mode change flushes the old overview's offset before saving the new one's.
+  }, [isHidden, mode, viewKey]);
+
+  // On mount, put back the saved offset once the content is tall enough.
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    const top = useFlowReaderStore.getState().entries[viewKey]?.scrollTop?.[modeRef.current];
+    if (!scroller || !top) return;
+    return restoreScrollTop(scroller, top);
+  }, [viewKey]);
+
   return (
     <RuntimeClockContext.Provider value={clock}>
       <div
@@ -41,35 +107,83 @@ export function FlowOverviewScroll({
   );
 }
 
-/** Save before hiding the graph, while the overview can still scroll to this offset. */
-export function useFlowExpansionScroll(collapsed: boolean) {
+/**
+ * Scrolls `scroller` to `top` as soon as its content reaches that far. Until
+ * then the scroller is marked `data-flow-restoring` so its clamped offsets are
+ * not saved; the reader scrolling first wins. Returns the cancel.
+ */
+function restoreScrollTop(scroller: HTMLElement, top: number): () => void {
+  scroller.dataset.flowRestoring = "";
+  const finish = () => {
+    delete scroller.dataset.flowRestoring;
+    observer.disconnect();
+    for (const event of USER_SCROLL_EVENTS) scroller.removeEventListener(event, finish);
+  };
+  const restore = () => {
+    if (scroller.clientHeight === 0 || maxScrollTop(scroller) < top) return;
+    scroller.scrollTop = top;
+    finish();
+  };
+  // Content mounts unmeasured (the graph lays out after its first frame), so
+  // wait for the children's real height.
+  const observer = new ResizeObserver(restore);
+  observer.observe(scroller);
+  for (const child of Array.from(scroller.children)) observer.observe(child);
+  for (const event of USER_SCROLL_EVENTS) {
+    scroller.addEventListener(event, finish, { passive: true });
+  }
+  restore();
+  return finish;
+}
+
+const USER_SCROLL_EVENTS = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+
+/**
+ * Save before hiding the graph, while the overview can still scroll to this
+ * offset. When nothing was saved in this mount (the page reloaded while the
+ * graph was collapsed), expansion uses the offset remembered for `viewKey`.
+ */
+export function useFlowExpansionScroll(collapsed: boolean, viewKey: string) {
   const graphContainerRef = useRef<HTMLDivElement>(null);
   const expandedScrollTop = useRef<number | null>(null);
+  const wasCollapsed = useRef(collapsed);
   useLayoutEffect(() => {
-    if (collapsed || expandedScrollTop.current === null) return;
+    const expanding = wasCollapsed.current && !collapsed;
+    wasCollapsed.current = collapsed;
+    if (!expanding) return;
+    const top =
+      expandedScrollTop.current ??
+      useFlowReaderStore.getState().entries[viewKey]?.scrollTop?.expanded ??
+      null;
     const graph = graphContainerRef.current;
-    const scroller = graph?.closest<HTMLElement>("[data-flow-overview]");
-    if (!graph || !scroller) return;
+    const scroller = scrollerOf(graph);
+    if (top === null || !graph || !scroller) return;
+    // The offsets the browser clamps to meanwhile are not the reader's.
+    scroller.dataset.flowRestoring = "";
+    const stop = () => {
+      delete scroller.dataset.flowRestoring;
+      observer.disconnect();
+    };
     const restore = () => {
-      const top = expandedScrollTop.current;
-      if (top === null || scroller.scrollHeight - scroller.clientHeight < top) return;
+      if (maxScrollTop(scroller) < top) return;
       scroller.scrollTop = top;
       expandedScrollTop.current = null;
-      observer.disconnect();
+      stop();
     };
     // Expansion mounts an unmeasured graph first. Wait for its real height
     // before restoring an offset the collapsed inspector may have clamped.
     const observer = new ResizeObserver(restore);
     observer.observe(graph);
     restore();
-    return () => observer.disconnect();
-  }, [collapsed]);
+    return stop;
+  }, [collapsed, viewKey]);
 
   const rememberScroll = () => {
-    if (!collapsed) {
-      expandedScrollTop.current =
-        graphContainerRef.current?.closest<HTMLElement>("[data-flow-overview]")?.scrollTop ?? null;
-    }
+    if (collapsed) return;
+    const top = scrollerOf(graphContainerRef.current)?.scrollTop ?? null;
+    expandedScrollTop.current = top;
+    // Saved now too: the debounced save may not have run before collapsing.
+    if (top !== null) useFlowReaderStore.getState().setScrollTop(viewKey, "expanded", top);
   };
   return { graphContainerRef, rememberScroll };
 }

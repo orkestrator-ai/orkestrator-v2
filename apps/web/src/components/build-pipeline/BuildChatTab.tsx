@@ -29,6 +29,7 @@ import { useOptionalTerminalContext } from "@/contexts/TerminalContext";
 import { BuildCompletionStatus } from "./BuildCompletionStatus";
 import { PipelineErrorNotice } from "./PipelineErrorNotice";
 import { PipelineFlowView } from "./PipelineFlowView";
+import { usePipelineFlowPin } from "./pipeline-flow-pin";
 import { buildErrorLabel } from "./pipeline-flow";
 import { PipelineKeyInformationButton } from "./PipelineKeyInformation";
 import { usePipelineControls } from "./usePipelineControls";
@@ -114,7 +115,8 @@ export function BuildChatTab({
   const pipeline = useBuildPipelineStore((state) => state.pipelines.get(data.pipelineId));
   const isMobile = useMediaQuery(MOBILE_MEDIA_QUERY);
   // Distinguishes "the user picked this step" from "we follow the pipeline".
-  const [pinnedId, setPinnedId] = useState<string | null>(null);
+  // Remembered across a reload of the window.
+  const [pinnedId, setPinnedId] = usePipelineFlowPin(data.pipelineId);
   const controls = usePipelineControls(pipeline, () => setPinnedId(null));
   const createTab = useOptionalTerminalContext()?.createTab;
   // The flow view renders the step count, elapsed time and graph toggle here.

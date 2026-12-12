@@ -15,6 +15,8 @@ import { invoke as nativeInvoke } from "@/lib/native/backend";
 import type { GraphRunRewindBackend } from "@/lib/backend/graph-runs";
 import { dispatchResourceChange, resetResourceSync } from "@/lib/resource-sync";
 import { useFlowGraphViewStore } from "@/stores/flowGraphViewStore";
+import { useFlowReaderStore } from "@/stores/flowReaderStore";
+import { reloadFlowReaderStore } from "@/test/flow-reader-reload";
 import { graphRunStore } from "@/stores/graphRunStore";
 import { GraphRunTab } from "./GraphRunTab";
 import { FIXTURE_AT, POLICY, act, agentSession, runOf } from "./graph-run.test-fixtures";
@@ -93,8 +95,8 @@ function RegisterCreateTab() {
   return null;
 }
 
-function renderTab(props: { isActive?: boolean; rewindBackend?: GraphRunRewindBackend } = {}) {
-  return renderInAppCommandScope(
+function tabUi(props: { isActive?: boolean; rewindBackend?: GraphRunRewindBackend } = {}) {
+  return (
     <TerminalProvider>
       <RegisterCreateTab />
       <div style={{ width: 1400, height: 900, position: "relative" }}>
@@ -106,8 +108,12 @@ function renderTab(props: { isActive?: boolean; rewindBackend?: GraphRunRewindBa
           {...(props.rewindBackend ? { rewindBackend: props.rewindBackend } : {})}
         />
       </div>
-    </TerminalProvider>,
+    </TerminalProvider>
   );
+}
+
+function renderTab(props: { isActive?: boolean; rewindBackend?: GraphRunRewindBackend } = {}) {
+  return renderInAppCommandScope(tabUi(props));
 }
 
 function reviewRun(activations: NodeActivation[], overrides: Partial<GraphRun> = {}): GraphRun {
@@ -176,6 +182,36 @@ describe("GraphRunTab faces", () => {
     } finally {
       views.mockRestore();
       actions.mockRestore();
+      interval.mockRestore();
+      date.mockRestore();
+    }
+  });
+
+  test("the clock stops while the tab is inactive and resumes at the current time", async () => {
+    let now = Date.parse(FIXTURE_AT) + 5000;
+    const date = spyOn(Date, "now").mockImplementation(() => now);
+    const interval = spyOn(window, "setInterval");
+    const clear = spyOn(window, "clearInterval");
+    try {
+      stored = reviewRun([act({ nodeId: "plan" }, { state: "running" })]);
+      const view = renderTab({ isActive: false });
+      await screen.findByTestId("graph-run-title");
+      const clockTimers = () => interval.mock.calls.filter(([, ms]) => ms === 1000);
+      expect(clockTimers()).toHaveLength(0);
+
+      // Time passes while another pane is shown; returning reads it at once.
+      now += 60_000;
+      view.rerender(tabUi({ isActive: true }));
+      expect(clockTimers()).toHaveLength(1);
+      expect(faceOf("plan").textContent).toContain("1m");
+      const timer = interval.mock.results.find(
+        (_, index) => interval.mock.calls[index]?.[1] === 1000,
+      )?.value;
+
+      view.rerender(tabUi({ isActive: false }));
+      expect(clear).toHaveBeenCalledWith(timer);
+    } finally {
+      clear.mockRestore();
       interval.mockRestore();
       date.mockRestore();
     }
@@ -563,6 +599,36 @@ describe("GraphRunTab actions", () => {
 });
 
 describe("GraphRunTab rehydration", () => {
+  test("a reload keeps the step the reader pinned; unpinned, the view follows the run", async () => {
+    stored = reviewRun([act({ nodeId: "plan" }), act({ nodeId: "package" }, { state: "running" })]);
+    const first = renderTab();
+    await screen.findByTestId("graph-run-title");
+    const selected = (title: string) => faceOf(title).getAttribute("aria-selected");
+    expect(selected("package")).toBe("true");
+    fireEvent.click(faceOf("plan"));
+    expect(selected("plan")).toBe("true");
+
+    // Reload: the view and its in-memory stores are gone.
+    first.unmount();
+    appCommandStore(graphRunStore).setState({ runs: new Map() });
+    useFlowGraphViewStore.setState({ views: new Map(), collapsed: new Set() });
+    await reloadFlowReaderStore();
+    const second = renderTab();
+    await screen.findByTestId("graph-run-title");
+    expect(selected("plan")).toBe("true");
+    expect(selected("package")).toBe("false");
+
+    // Unpinned (a control acting on the run unpins), the reload follows the run.
+    second.unmount();
+    useFlowReaderStore
+      .getState()
+      .setPinned(Object.keys(useFlowReaderStore.getState().entries)[0]!, null);
+    await reloadFlowReaderStore();
+    renderTab();
+    await screen.findByTestId("graph-run-title");
+    expect(selected("package")).toBe("true");
+  });
+
   test("a collapsed inspector binds restart and rewind to the latest attempt", async () => {
     const rewind = fakeRewind();
     const first = act({ nodeId: "plan" }, { inputs: { code: "artifact-target" } });

@@ -38,6 +38,8 @@ import {
   flowGraphViewKey,
   useFlowGraphViewStore,
 } from "@/stores/flowGraphViewStore";
+import { useFlowReaderStore } from "@/stores/flowReaderStore";
+import { pipelineFlowViewKey } from "./pipeline-flow-pin";
 import { useOptionalTerminalContext, type CreateTabOptions } from "@/contexts/TerminalContext";
 import { useReviewModelCatalog } from "@/hooks/useBuildLaunchOptions";
 import {
@@ -194,7 +196,7 @@ export function PipelineFlowView({
   const modelCatalog = useReviewModelCatalog(pipeline.projectId, true);
   const pullRequest = usePipelinePullRequest(environmentId);
   const { viewPR } = usePullRequest({ environmentId });
-  const viewKey = passKey ? `${pipeline.id}\u0000${passKey}` : pipeline.id;
+  const viewKey = pipelineFlowViewKey(pipeline.id, passKey);
   // View state is remembered per node: pipeline ids are only unique on theirs.
   const viewNodeId = useScopesWithCommandFallback().scope.nodeId;
   const collapsedKey = flowGraphViewKey(viewNodeId, viewKey);
@@ -203,7 +205,9 @@ export function PipelineFlowView({
   const setCollapsed = useFlowGraphViewStore((state) => state.setCollapsed);
   const expandedAttemptKeys = useFlowGraphViewStore((state) => state.expandedAttempts);
   const setAttemptExpanded = useFlowGraphViewStore((state) => state.setAttemptExpanded);
-  const [inspectorTab, setInspectorTab] = useState<Record<string, string>>({});
+  // Which tab each step shows survives a reload, like the pinned step.
+  const inspectorTab = useFlowReaderStore((state) => state.entries[collapsedKey]?.inspectorTabs);
+  const setInspectorTab = useFlowReaderStore((state) => state.setInspectorTab);
 
   // Previous attempts the reader expanded; the rest stay one node each.
   const expandedAttempts = useMemo(
@@ -264,7 +268,7 @@ export function PipelineFlowView({
   if (landedViewKey !== null && (!followsNotes || landedViewKey !== viewKey)) {
     setLandedViewKey(null);
   }
-  const { graphContainerRef, rememberScroll } = useFlowExpansionScroll(collapsed);
+  const { graphContainerRef, rememberScroll } = useFlowExpansionScroll(collapsed, collapsedKey);
   const selectedSessionId = selected?.session?.sdkSessionId ?? null;
   // The shell's info pane reads which stage session is on screen.
   useEffect(() => {
@@ -648,7 +652,12 @@ export function PipelineFlowView({
     <div ref={setTabRoot} className="relative flex min-h-0 flex-1 flex-col">
       {/* Below the overview's own header row when it has one, so its controls stay reachable. */}
       <FloatingNoticeLayer anchorClassName={headerSlots ? "top-3 right-3" : "top-12 right-3"}>
-        <FlowOverviewScroll clock={clock} testId="pipeline-flow-scroll">
+        <FlowOverviewScroll
+          clock={clock}
+          testId="pipeline-flow-scroll"
+          viewKey={collapsedKey}
+          mode={collapsed ? "collapsed" : "expanded"}
+        >
           <div className="@container flex min-h-full flex-col">
             {notices}
             {pipelineReviewWorktreeChanged(pipeline) ? (
@@ -772,10 +781,8 @@ export function PipelineFlowView({
                 </div>
               ) : selected.hasValidation && (selected.validationRun ?? pipeline.validationRun) ? (
                 <Tabs
-                  value={inspectorTab[selected.id] ?? "transcript"}
-                  onValueChange={(value) =>
-                    setInspectorTab((previous) => ({ ...previous, [selected.id]: value }))
-                  }
+                  value={inspectorTab?.[selected.id] ?? "transcript"}
+                  onValueChange={(value) => setInspectorTab(collapsedKey, selected.id, value)}
                   className="mb-1 shrink-0"
                 >
                   <TabsList variant="segmented" aria-label="Inspector views">
@@ -803,7 +810,7 @@ export function PipelineFlowView({
                 session={showTranscript ? selected.session : undefined}
                 visible={
                   showTranscript &&
-                  !(selected.hasValidation && inspectorTab[selected.id] === "tests")
+                  !(selected.hasValidation && inspectorTab?.[selected.id] === "tests")
                 }
                 isActive={isActive}
                 ownsGlobalShortcuts={ownsGlobalShortcuts}

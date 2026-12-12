@@ -173,6 +173,7 @@ Multi Review and the pipeline draw with the same components in
 | `FlowViewport.tsx`, `flow-viewport.ts` | Zoom and pan maths and the viewport hook (Ctrl/⌘ + wheel, trackpad and touch pinch, drag to pan, opt-in Fit), the zoom controls and divider. |
 | `FlowInspector.tsx` | The inspector frame: the tab panel the nodes control, and its header (icon, title, status pill, tokens, actions). |
 | `stores/flowGraphViewStore.ts` | Renderer-only view state per workflow: zoom and pan (at most 50) and whether the graph is collapsed (at most 50). Never sent to the backend. |
+| `stores/flowReaderStore.ts`, `FlowOverview.tsx` | Where the reader was in each overview (at most 50 views): the pinned step, each step's inspector tab (at most 32) and the overview's scroll offset, separately for the expanded and collapsed graph. Kept in session storage, so it survives a window reload; `FlowOverviewScroll` saves the offset once scrolling settles and puts it back once the content is tall enough. Renderer-only; a remembered step applies only while the run still has it. |
 
 A workflow supplies the nodes in keyboard order, a layout function from width
 to geometry, the edges, ports and the stacked stages. Multi Review keeps its
@@ -683,7 +684,10 @@ renderer, virtualization, find and report footer the tab always had
 pipeline is running, under the rules the tab already had. Only the active,
 focused pane publishes its selected session to the shell and owns transcript
 find shortcuts; activation republishes that pane’s independent selection. A Prepare node with a
-validation run has a Tests view; the transcript stays mounted behind it.
+validation run has a Tests view; the transcript stays mounted behind it. A
+window reload keeps the pinned step, the tab each step shows and the overview's
+scroll offset (`flowReaderStore`); with no pin the view follows the pipeline
+again. Graph Run views keep the same reader state.
 
 The message box (`PipelineMessageComposer`) treats a message the way a native
 agent tab does. Queued messages show as the same strips above the box

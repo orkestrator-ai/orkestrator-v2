@@ -668,6 +668,11 @@ export class AgentMailboxDirectory {
           ([key, value]) => !sameMetadataValue(current[key as keyof PersistedMailbox], value),
         );
         if (changed) {
+          // Capture the handover under the mail lock. A timestamp cutoff can
+          // steal a new side message sent within the same millisecond.
+          if (current.coordinatorRole === "main" && metadata.coordinatorRole === "side") {
+            current.formerMainMessageIds = current.messages.map((message) => message.id);
+          }
           Object.assign(current, metadata);
           current.revision += 1;
           changedMailboxIds.add(mailboxId);

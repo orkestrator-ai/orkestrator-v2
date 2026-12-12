@@ -26,6 +26,7 @@ import { controlMcpAuthority } from "../public-api/index.js";
 import {
   COORDINATOR_CAPABILITIES,
   coordinatorToolGranted,
+  coordinatorRoleCapabilities,
   createControlMcp,
   RETIRED_COORDINATOR_TOOLS,
   type CoordinatorControlScope,
@@ -529,6 +530,12 @@ export class ControlMcpServer {
       workspace.id !== coordinatorScope.coordinatorId ||
       !isRecord(conversation) ||
       conversation.closedAt !== undefined ||
+      // A converted conversation retains its mailbox and session, but an
+      // in-flight bridge start may still carry its old main capabilities.
+      (conversation.role === "side" &&
+        coordinatorScope.capabilities.some(
+          (capability) => !coordinatorRoleCapabilities("side").includes(capability),
+        )) ||
       conversation.mailboxIncarnationId !== coordinatorScope.mailboxIncarnationId
     ) {
       return { ok: false, status: 401, error: "Coordinator credential is no longer valid" };

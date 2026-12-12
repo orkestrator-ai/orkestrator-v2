@@ -75,6 +75,7 @@ export class EnvironmentMutationFence {
    */
   private readonly moving = new Set<string>();
   private readonly closingTabs = new Map<string, number>();
+  private readonly convertingCoordinators = new Map<string, number>();
   private readonly recoveryPending = new Set<string>();
   private readonly pendingMutations = new Map<string, number>();
   private readonly movingPaths = new Map<string, string[]>();
@@ -101,6 +102,19 @@ export class EnvironmentMutationFence {
     if (this.pendingAgentWork.has(environmentId))
       throw new Error("An agent submission is in progress; retry closing after it finishes");
     return hold(this.closingTabs, environmentId);
+  }
+
+  /**
+   * Refuse new submissions while a coordinator conversation changes role. Its
+   * bridge is retired once the role is written, so a prompt admitted in between
+   * would be killed mid-turn. Refused, like close, while a submission is
+   * still being acknowledged.
+   */
+  beginCoordinatorConversion(environmentId: string): () => void {
+    this.assertAcceptsAgentWork(environmentId);
+    if (this.pendingAgentWork.has(environmentId))
+      throw new Error("An agent submission is in progress; retry changing agent after it finishes");
+    return hold(this.convertingCoordinators, environmentId);
   }
 
   /** Raw-path writers (including coordinator attachments) share move admission. */
@@ -188,6 +202,10 @@ export class EnvironmentMutationFence {
   assertAcceptsAgentWork(environmentId: string): void {
     if (this.closingTabs.has(environmentId))
       throw new Error("A worker tab is being closed; retry the prompt when closing finishes");
+    if (this.convertingCoordinators.has(environmentId))
+      throw new Error(
+        "This coordinator conversation is changing agent. The prompt was not sent; send it again when the change finishes.",
+      );
     if (this.recoveryPending.has(environmentId)) this.assertNotMoving(environmentId);
     if (this.moving.has(environmentId)) {
       throw new Error(

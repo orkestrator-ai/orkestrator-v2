@@ -318,6 +318,233 @@ describe("StorageService agent mail routes", () => {
     },
   );
 
+  test("conversion hands waiting mail and stale worker replies to the successor while keeping the side address", async () => {
+    const { storage, dataDir } = await coordinatorFixture();
+    try {
+      const old = coordinatorSender("conversation-1");
+      const main = coordinatorSender("conversation-2");
+      const send = (requestId: string) =>
+        storage.sendAgentMail(tab("e1"), {
+          requestId,
+          toEnvironmentId: old.environmentId,
+          toTabId: old.tabId,
+          body: "done",
+        });
+      await send("waiting");
+      await storage.coordinators.mutateCoordinatorWorkspace("p1", (current) => ({
+        ...current!,
+        conversations: current!.conversations.map((item) =>
+          item.id === old.conversationId
+            ? { ...item, role: "side", sideOrdinal: 1, convertedToSideAt: new Date().toISOString() }
+            : { ...item, role: "main", sideOrdinal: undefined },
+        ),
+      }));
+      await storage.synchronizeAgentMailboxes();
+      expect(await storage.moveClosedCoordinatorMail("coordinator-1", main, new Set())).toBe(1);
+      expect(await send("after")).toMatchObject({ toEnvironmentId: main.environmentId });
+      expect(
+        await storage.sendAgentMail(main, {
+          requestId: "to-side",
+          toEnvironmentId: old.environmentId,
+          toTabId: old.tabId,
+          body: "hello",
+        }),
+      ).toMatchObject({ toEnvironmentId: old.environmentId });
+      expect(await storage.moveClosedCoordinatorMail("coordinator-1", main, new Set())).toBe(0);
+    } finally {
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  /** conversation-1, the main, is kept as a side agent; conversation-2 is the new main. */
+  async function convertFirstConversation(storage: StorageService) {
+    await storage.coordinators.mutateCoordinatorWorkspace("p1", (current) => ({
+      ...current!,
+      conversations: current!.conversations.map((item) =>
+        item.id === "conversation-1"
+          ? { ...item, role: "side", sideOrdinal: 1, convertedToSideAt: new Date().toISOString() }
+          : { ...item, role: "main", sideOrdinal: undefined },
+      ),
+    }));
+    await storage.synchronizeAgentMailboxes();
+  }
+  const systemSender = (source: "workflow" | "self-reminder", resourceId: string) =>
+    ({ kind: "system", projectId: "p1", source, resourceId }) as const;
+
+  test("side agents keep the mail their own session asked for, converted mains included", async () => {
+    const { storage, dataDir } = await coordinatorFixture();
+    try {
+      const old = coordinatorSender("conversation-1");
+      const main = coordinatorSender("conversation-2");
+      // An ordinary side agent receives its own reminder; other system mail
+      // still cannot reach it.
+      await storage.coordinators.mutateCoordinatorWorkspace("p1", (current) => ({
+        ...current!,
+        conversations: current!.conversations.map((item) =>
+          item.id === "conversation-1"
+            ? { ...item, role: "main" }
+            : { ...item, role: "side", sideOrdinal: 1 },
+        ),
+      }));
+      await storage.synchronizeAgentMailboxes();
+      expect(
+        await storage.sendAgentMail(systemSender("self-reminder", "job-side"), {
+          requestId: "side-reminder",
+          toEnvironmentId: main.environmentId,
+          toTabId: "",
+          body: "check",
+        }),
+      ).toMatchObject({ toEnvironmentId: main.environmentId, toTabId: main.tabId });
+      await expect(
+        storage.sendAgentMail(systemSender("workflow", "e1"), {
+          requestId: "side-notice",
+          toEnvironmentId: main.environmentId,
+          toTabId: main.tabId,
+          body: "status",
+        }),
+      ).rejects.toMatchObject({ code: "policy-denied" });
+
+      await convertFirstConversation(storage);
+      // The retained session's reminder and its suborks' answers stay with it.
+      for (const [sender, requestId] of [
+        [systemSender("self-reminder", "job-1"), "reminder"],
+        [systemSender("workflow", "subork:batch-1"), "subork:batch-1"],
+      ] as const) {
+        expect(
+          await storage.sendAgentMail(sender, {
+            requestId,
+            toEnvironmentId: old.environmentId,
+            toTabId: "",
+            body: "for the side",
+          }),
+        ).toMatchObject({ toEnvironmentId: old.environmentId, toTabId: old.tabId });
+      }
+      // A notice or report for the former main's work belongs to the main.
+      expect(
+        await storage.sendAgentMail(systemSender("workflow", "e1"), {
+          requestId: "notice",
+          toEnvironmentId: old.environmentId,
+          toTabId: old.tabId,
+          body: "status",
+        }),
+      ).toMatchObject({ toEnvironmentId: main.environmentId });
+      expect(
+        await storage.sendAgentMail(tab("e1"), {
+          requestId: "report",
+          toEnvironmentId: old.environmentId,
+          toTabId: old.tabId,
+          body: "done",
+        }),
+      ).toMatchObject({ toEnvironmentId: main.environmentId });
+    } finally {
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("conversion keeps the former main's hourly wake history for its successor", async () => {
+    const { storage, dataDir } = await coordinatorFixture();
+    try {
+      const config = await storage.loadConfig();
+      await storage.updateGlobalConfig({
+        ...config.global,
+        agentMessaging: { ...config.global.agentMessaging!, hourlyWakeLimit: 2 },
+      });
+      const old = coordinatorSender("conversation-1");
+      const main = coordinatorSender("conversation-2");
+      const send = (requestId: string) =>
+        storage.sendAgentMail(tab("e1"), {
+          requestId,
+          toEnvironmentId: old.environmentId,
+          toTabId: old.tabId,
+          body: "report",
+        });
+      for (const requestId of ["one", "two"]) {
+        const sent = await send(requestId);
+        expect(sent.placement).toBe("pending-inject");
+        await inject(storage, old.environmentId, old.tabId, sent.id);
+      }
+      const held = await send("held");
+      expect(held).toMatchObject({ placementReason: "hourly-limit" });
+
+      await convertFirstConversation(storage);
+      // The held report and its hold notice move; the delivered wakes stay in
+      // the side's inbox.
+      expect(await storage.moveClosedCoordinatorMail("coordinator-1", main, new Set())).toBe(2);
+      expect(await storage.releaseHourlyHeldAgentMail()).toBe(0);
+      const moved = (await storage.getAgentMailMailbox(main.environmentId, main.tabId)).messages;
+      expect(moved.find((message) => message.id === held.id)).toMatchObject({
+        placement: "inject-held",
+        placementReason: "hourly-limit",
+      });
+      expect(await send("after")).toMatchObject({
+        toEnvironmentId: main.environmentId,
+        placementReason: "hourly-limit",
+      });
+
+      // Once the former main's wakes leave the window, the hold releases.
+      const persisted = readStoredValue<StoredMail>(dataDir, "agent-mail.json")!;
+      const aged = new Date(Date.now() - 2 * 3_600_000).toISOString();
+      for (const message of persisted.mailboxes[`${old.environmentId}\0${old.tabId}`]!.messages)
+        message.createdAt = message.wakeAdmittedAt = aged;
+      seedStore(dataDir, "agent-mail.json", persisted);
+      const restarted = new StorageService(dataDir);
+      await restarted.init();
+      expect(await restarted.releaseHourlyHeldAgentMail()).toBe(1);
+      const released = (await restarted.getAgentMailMailbox(main.environmentId, main.tabId))
+        .messages;
+      expect(released.filter((message) => message.placementReason === "hourly-limit")).toHaveLength(
+        0,
+      );
+      expect(released.find((message) => message.id === held.id)?.placement).toBe("pending-inject");
+    } finally {
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("a partial handover keeps only the former main's mail that stayed behind", async () => {
+    const { storage, dataDir } = await coordinatorFixture();
+    try {
+      const old = coordinatorSender("conversation-1");
+      const main = coordinatorSender("conversation-2");
+      const send = (requestId: string) =>
+        storage.sendAgentMail(tab("e1"), {
+          requestId,
+          toEnvironmentId: old.environmentId,
+          toTabId: old.tabId,
+          body: requestId,
+        });
+      const acked = await send("acked");
+      await storage.ackAgentMail(old.environmentId, old.tabId, acked.id);
+      const waiting = await send("waiting");
+      await convertFirstConversation(storage);
+      const fromMain = await storage.sendAgentMail(main, {
+        requestId: "later",
+        toEnvironmentId: old.environmentId,
+        toTabId: old.tabId,
+        body: "for the side",
+      });
+      const inherited = () =>
+        readStoredValue<{
+          mailboxes: Record<
+            string,
+            { formerMainMessageIds?: string[]; messages: { id: string }[] }
+          >;
+        }>(dataDir, "agent-mail.json")!.mailboxes[`${old.environmentId}\0${old.tabId}`]!;
+      expect(inherited().formerMainMessageIds?.sort()).toEqual([acked.id, waiting.id].sort());
+      // Acknowledged mail and the main's later mail stay; the handover list
+      // shrinks to what is still there, so a later pass moves nothing more.
+      expect(await storage.moveClosedCoordinatorMail("coordinator-1", main, new Set())).toBe(1);
+      const mailbox = inherited();
+      expect(mailbox.formerMainMessageIds).toEqual([acked.id]);
+      expect(mailbox.messages.map((message) => message.id).sort()).toEqual(
+        [acked.id, fromMain.id].sort(),
+      );
+      expect(await storage.moveClosedCoordinatorMail("coordinator-1", main, new Set())).toBe(0);
+    } finally {
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
   test("a worker launched by a closed conversation reports to the current main", async () => {
     const { storage, dataDir } = await coordinatorFixture({ closeCreator: true });
     try {

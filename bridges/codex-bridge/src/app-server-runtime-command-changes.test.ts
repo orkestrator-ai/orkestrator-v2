@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { installControlledTimeout } from "../../../tests/helpers/controlled-timeout.js";
+import { DEFAULT_SLOW_SNAPSHOT_MS } from "@orkestrator/protocol/node/workspace-change-probe";
 import type { MeasuredWorkspaceChange } from "@orkestrator/protocol/tool-diff";
 import type {
   BeginOptions,
@@ -99,6 +101,36 @@ function patchedParts(h: Harness, from = 0): NormalizedPart[] {
 }
 
 describe("shell command line changes", () => {
+  test("dispatches after the slow snapshot threshold while Git is still working", async () => {
+    const probe = new FakeProbe();
+    const entered = deferredSignal();
+    const release = deferredSignal();
+    probe.prime = async () => {
+      entered.resolve();
+      await release.promise;
+    };
+    const h = await harness({}, { commandChangeProbe: probe });
+    const { sessionId } = h.runtime.createSession({ mode: "build" });
+    const timer = installControlledTimeout(DEFAULT_SLOW_SNAPSHOT_MS);
+    try {
+      const pending = h.runtime.prompt(sessionId, {
+        prompt: "run",
+        requestId: "req",
+        attachments: [],
+      });
+      await entered.promise;
+      const started = () => h.child().requests.filter((r) => r.method === "turn/start");
+      expect(started()).toHaveLength(0);
+      expect(timer.advance()).toBe(1);
+      expect(await pending).toMatchObject({ ok: true });
+      expect(started()).toHaveLength(1);
+    } finally {
+      release.resolve();
+      timer.restore();
+    }
+    await h.drain();
+  });
+
   test("primes before dispatch and puts a live measurement on the command's row", async () => {
     const probe = new FakeProbe();
     const { h, sessionId } = await startTurn(probe);

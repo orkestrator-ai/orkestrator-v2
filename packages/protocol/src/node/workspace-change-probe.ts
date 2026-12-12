@@ -34,7 +34,7 @@
  * - a provider that only reports a command once it is already running cannot
  *   snapshot in time — a fast `sed -i` would be over before the snapshot
  *   started. It opens with `{ baseline: true }` instead, and the "before" is
- *   the repository's latest snapshot: the one {@link prime} took at turn start,
+ *   the repository's latest trusted snapshot: the one {@link prime} took at turn start,
  *   or the "after" of the previous measured or noted call, which is when the
  *   tree last changed as far as the agent is concerned.
  */
@@ -45,7 +45,7 @@ import { copyFile, lstat, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import type { MeasuredFileChange, MeasuredWorkspaceChange } from "../tool-diff.js";
-import { runCommand } from "./command-capture.js";
+import { CommandFailedError, runCommand } from "./command-capture.js";
 
 export const DEFAULT_MAX_UNTRACKED_FILE_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_MAX_UNTRACKED_FILES = 5_000;
@@ -63,6 +63,9 @@ export const DEFAULT_MAX_OPEN_CALLS = 256;
 export const DEFAULT_MAX_WINDOW_MS = 15 * 60_000;
 const GIT_TIMEOUT_MS = 20_000;
 const GIT_MAX_BUFFER = 16 * 1024 * 1024;
+// Git matches each pathspec against the index. Keep that work bounded for
+// mass rewrites, where a single repository-wide update is cheaper.
+const MAX_TRACKED_PATHSPECS = 256;
 const temporaryObjectDirectories = new Set<string>();
 process.once("exit", () => {
   for (const directory of temporaryObjectDirectories) {
@@ -120,6 +123,8 @@ interface Snapshot {
   tree: string;
   skipped: SkippedFiles;
   objectDirectory: string;
+  /** Dispatch was allowed to proceed before this prime finished. */
+  latePrime?: true;
 }
 
 interface RepoState {
@@ -140,7 +145,7 @@ interface RepoState {
    */
   keepsBaseline: boolean;
   snapshots: Set<Snapshot>;
-  priming: boolean;
+  pendingPrimes: number;
 }
 
 type OpenMode = "fresh" | "baseline" | "note";
@@ -170,7 +175,7 @@ interface OpenCall {
   overlapped: boolean;
   /** The "before" snapshot was taken after the command may already have run. */
   late: boolean;
-  unavailable: boolean;
+  duringPrime: boolean;
   before?: Promise<Snapshot | undefined>;
 }
 
@@ -267,17 +272,22 @@ export class WorkspaceChangeProbe {
 
   /**
    * Take a baseline snapshot, e.g. at turn start, for a provider that opens
-   * its windows with `{ baseline: true }`.
+   * its windows with `{ baseline: true }`. If the caller stops waiting and
+   * permits dispatch, aborting the signal disqualifies the snapshot for
+   * attribution. The capture still runs so it counts toward the slow limit.
    */
-  async prime(cwd: string): Promise<void> {
+  async prime(cwd: string, signal?: AbortSignal): Promise<void> {
     const repo = await this.repoFor(cwd);
     if (!repo) return;
     repo.keepsBaseline = true;
-    repo.priming = true;
+    repo.pendingPrimes++;
     try {
-      await this.snapshotShared(repo, "fresh");
+      // A failed refresh must not charge edits between turns to a later command.
+      const snapshot = await this.snapshotShared(repo, "fresh");
+      if (!snapshot) repo.latest = undefined;
+      else if (signal?.aborted) snapshot.latePrime = true;
     } finally {
-      repo.priming = false;
+      repo.pendingPrimes--;
     }
   }
 
@@ -340,11 +350,18 @@ export class WorkspaceChangeProbe {
       }
 
       const before = await call.before;
-      if (!before) return unavailable("before-unavailable");
+      if (!before) {
+        if (call.mode === "baseline" && !call.repo.disabled) {
+          await this.snapshotShared(call.repo, "fresh");
+        }
+        return unavailable("before-unavailable");
+      }
       if (call.repo.disabled) return unavailable("probe-disabled");
       const after = await this.snapshotShared(call.repo, "fresh");
       if (!after) return unavailable("after-unavailable");
-      if (call.unavailable) return unavailable("baseline-priming");
+      if (call.duringPrime || (call.mode === "baseline" && before.latePrime)) {
+        return unavailable("baseline-priming");
+      }
 
       const change = await this.diff(call.repo, before, after).catch(() => undefined);
       if (!change) return unavailable("diff-failed");
@@ -407,7 +424,7 @@ export class WorkspaceChangeProbe {
       openedAt: this.now(),
       overlapped: false,
       late: false,
-      unavailable: false,
+      duringPrime: false,
     };
     if (repo.open.size > 0) {
       call.overlapped = true;
@@ -422,9 +439,9 @@ export class WorkspaceChangeProbe {
       call.before = this.snapshotShared(repo, "any");
     } else if (mode === "baseline") {
       repo.keepsBaseline = true;
+      call.duringPrime = repo.pendingPrimes > 0;
       if (repo.running) {
         call.before = repo.running;
-        call.unavailable = repo.priming;
       } else if (repo.latest) {
         call.before = Promise.resolve(repo.latest);
       } else {
@@ -449,7 +466,7 @@ export class WorkspaceChangeProbe {
         open: new Set(),
         keepsBaseline: false,
         snapshots: new Set(),
-        priming: false,
+        pendingPrimes: 0,
       };
       this.repos.set(location.root, repo);
     }
@@ -534,7 +551,16 @@ export class WorkspaceChangeProbe {
       await copyFile(indexPath, tempIndex).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== "ENOENT") throw error;
       });
-      const env = { GIT_INDEX_FILE: tempIndex, ...this.objectEnv(repo, objectDirectory) };
+      const env = {
+        GIT_INDEX_FILE: tempIndex,
+        ...this.objectEnv(repo, objectDirectory),
+        // Path lists below use per-path literal magic even if the parent Git
+        // environment defaults to another pathspec interpretation.
+        GIT_LITERAL_PATHSPECS: "0",
+        GIT_GLOB_PATHSPECS: "0",
+        GIT_NOGLOB_PATHSPECS: "0",
+        GIT_ICASE_PATHSPECS: "0",
+      };
 
       const untracked = splitNul(
         (await this.git(["ls-files", "-z", "--others", "--exclude-standard"], { cwd: root }))
@@ -556,7 +582,27 @@ export class WorkspaceChangeProbe {
         }
       }
 
-      await this.git(["add", "--update", "--", "."], { cwd: root, env });
+      // A full git add -u can take seconds even on a clean worktree. Compare
+      // against the copied index (not HEAD, which would include staged edits)
+      // and only ask add to refresh tracked paths that may have changed.
+      const scan = await this.git(["diff-files", "--name-only", "--no-renames", "-z", "--"], {
+        cwd: root,
+        env,
+      }).catch((error: unknown) => {
+        if (error instanceof CommandFailedError && error.outputLimitExceeded) return undefined;
+        throw error;
+      });
+      const tracked = scan?.stdout.split("\0", MAX_TRACKED_PATHSPECS + 1).filter(Boolean);
+      if (!tracked || tracked.length > MAX_TRACKED_PATHSPECS || scan?.stdout.includes("\uFFFD")) {
+        // If the list overflowed or decoding lost path bytes, let Git match the paths directly.
+        await this.git(["add", "--update", "--", "."], { cwd: root, env });
+      } else if (tracked.length > 0) {
+        await this.git(["add", "--update", "--pathspec-from-file=-", "--pathspec-file-nul"], {
+          cwd: root,
+          env,
+          stdin: tracked.map((path) => `:(literal)${path}\0`).join(""),
+        });
+      }
       if (included.length > 0) {
         await this.git(["add", "--pathspec-from-file=-", "--pathspec-file-nul"], {
           cwd: root,

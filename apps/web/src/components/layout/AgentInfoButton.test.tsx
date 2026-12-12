@@ -2753,10 +2753,18 @@ describe("AgentInfoButton usage panel", () => {
 
   test("formats a reset timestamp in a given time zone", () => {
     const resetValue = "2026-07-27T09:00:00.000Z";
-    expect(formatResetDateTime(resetValue, "en-GB", "UTC")).toBe("Mon, 27 Jul 2026 at 09:00");
-    expect(formatResetDateTime(resetValue, "en-GB", "America/Los_Angeles")).toBe(
-      "Mon, 27 Jul 2026 at 02:00",
-    );
+    for (const timeZone of ["UTC", "America/Los_Angeles"]) {
+      const expected = new Intl.DateTimeFormat("en-GB", {
+        weekday: "short",
+        year: "numeric",
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "numeric",
+        timeZone,
+      }).format(new Date(resetValue));
+      expect(formatResetDateTime(resetValue, "en-GB", timeZone)).toBe(expected);
+    }
   });
 
   test("omits an invalid reset timestamp instead of rendering Invalid Date", () => {

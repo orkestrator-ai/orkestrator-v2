@@ -257,6 +257,16 @@ function outputSources(template: GraphTemplateV1) {
   );
 }
 
+/** A run output whose producer may be skipped: a route outlet, or a node with Runs when. */
+export function graphOutputIsConditional(
+  template: GraphTemplateV1,
+  output: GraphRunOutputSpec,
+): boolean {
+  if (output.from.outlet !== undefined) return true;
+  const producer = template.nodes.find((node) => node.id === output.from.node);
+  return producer !== undefined && "when" in producer && producer.when !== undefined;
+}
+
 export function GraphTemplateEditor({
   idEditable,
   boundary,
@@ -619,6 +629,9 @@ export function GraphTemplateEditor({
                         ...role,
                         multiplicity: value as GraphRoleMultiplicity,
                       };
+                      // A panel binds several models: a single-model override
+                      // cannot stay (undo brings it back).
+                      if (value === "panel") delete next.defaultModel;
                       if (value === "one") {
                         delete next.maxPanel;
                         if (next.defaultsFrom)
@@ -849,6 +862,25 @@ export function GraphTemplateEditor({
                     replace(`Run output ${output.name} type`, { ...output, type })
                   }
                 />
+                <CheckboxField
+                  label="Required result"
+                  checked={output.required !== false}
+                  onChange={(required) => {
+                    const next = { ...output };
+                    if (required) delete next.required;
+                    else next.required = false;
+                    replace(
+                      `Run output ${output.name} ${required ? "required" : "optional"}`,
+                      next,
+                    );
+                  }}
+                />
+                {output.required !== false && graphOutputIsConditional(template, output) ? (
+                  <p className="text-[11px] text-muted-foreground" data-graph-output-conditional="">
+                    Its producer runs only on some routes. A required result fails the whole run
+                    when that route is not taken; untick Required result to allow it.
+                  </p>
+                ) : null}
               </EntryCard>
             );
           })}

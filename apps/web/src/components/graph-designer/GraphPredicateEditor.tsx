@@ -176,6 +176,24 @@ function ValueInput<T>({
   );
 }
 
+/**
+ * The operators the predicate checker accepts on a field of `type` (a
+ * suggestion's display type, `string | null` and the like): emptiness only on
+ * lists and strings, order only on numbers, and equality with null on any
+ * nullable field. Null when the type is unknown (everything is offered).
+ */
+export function graphPredicateOpsFor(type: string): GraphPredicateOp[] | null {
+  const nullable = type.endsWith(" | null");
+  const nullEquality: GraphPredicateOp[] = nullable ? ["eq", "neq"] : [];
+  if (type.startsWith("array")) return ["exists", "empty", "nonEmpty", "count", ...nullEquality];
+  if (type.startsWith("object")) return ["exists", ...nullEquality];
+  if (/^(integer|number)/.test(type))
+    return ["exists", "eq", "neq", "lt", "lte", "gt", "gte", "in"];
+  if (type.startsWith("boolean")) return ["exists", "eq", "neq", "in"];
+  if (type.startsWith("string")) return ["exists", "eq", "neq", "in", "empty", "nonEmpty"];
+  return null;
+}
+
 const PathOptions = createContext<ReturnType<typeof graphPredicatePathSuggestions>>([]);
 function LeafRow({
   leaf,
@@ -189,15 +207,7 @@ function LeafRow({
   const suggestions = useContext(PathOptions);
   const field = suggestions.find((s) => s.path === leaf.path);
   const choices = field?.choices;
-  const allowed = field?.type.startsWith("array")
-    ? ["exists", "empty", "nonEmpty", "count"]
-    : field?.type.startsWith("object")
-      ? ["exists", "empty", "nonEmpty"]
-      : field?.type.match(/^(integer|number)/)
-        ? ["exists", "eq", "neq", "lt", "lte", "gt", "gte", "in"]
-        : field?.type.match(/^(boolean|string)/)
-          ? ["exists", "eq", "neq", "in", "empty", "nonEmpty"]
-          : null;
+  const allowed = field ? graphPredicateOpsFor(field.type) : null;
   return (
     <div data-graph-predicate-leaf="" className="flex min-w-0 flex-wrap items-center gap-1">
       {suggestions.length ? (
@@ -269,7 +279,7 @@ function LeafRow({
               ) : null}
               {choices.map((v) => (
                 <option key={JSON.stringify(v)} value={formatGraphPredicateScalar(v)}>
-                  {String(v)}
+                  {v === null ? "null (no value)" : typeof v === "string" ? v : String(v)}
                 </option>
               ))}
             </select>

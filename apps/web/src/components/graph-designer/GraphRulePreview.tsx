@@ -1,7 +1,11 @@
 import { graphLaunchParams } from "@orkestrator/protocol/graphs/launch";
 import { useState } from "react";
 import { evaluateGraphPredicate } from "@orkestrator/protocol/graphs/predicates";
-import type { GraphNodeSpec, GraphTemplateV1 } from "@orkestrator/protocol/graphs/template";
+import {
+  isGraphRunInputRef,
+  type GraphNodeSpec,
+  type GraphTemplateV1,
+} from "@orkestrator/protocol/graphs/template";
 import { graphMockValue } from "@orkestrator/protocol/graphs/mock";
 import {
   validateGraphArtifactValue,
@@ -12,18 +16,69 @@ import { useGraphEditor } from "./graph-editor-context";
 import { graphNodePredicateScopeFor, graphPredicatePathSuggestions } from "./graph-designer-scopes";
 import { FIELD_CLASS } from "./graph-form-controls";
 
-function example(type: GraphValueType): unknown {
-  if (type.kind === "list") return [example(type.element)];
-  return type.kind === "named" ? graphMockValue(type.definition, "example").value : null;
+/**
+ * The `choices` of the decision port feeding `port`, when every producer
+ * agrees: the compiler narrows a condition's scope the same way, so the
+ * preview neither suggests nor accepts a value the producer cannot submit.
+ */
+export function graphRuleProducerChoices(
+  template: GraphTemplateV1,
+  node: string,
+  port: string,
+): string[] | undefined {
+  const sources = [
+    ...template.edges.filter((e) => e.to.node === node && e.to.port === port).map((e) => e.from),
+    ...(template.loops ?? []).flatMap((loop) =>
+      loop.carry.filter((c) => c.to.node === node && c.to.port === port).map((c) => c.from),
+    ),
+  ];
+  const choices = sources.map((from) => {
+    if (isGraphRunInputRef(from) || from.outlet !== undefined) return undefined;
+    const source = template.nodes.find((n) => n.id === from.node);
+    if (!source || !("outputs" in source)) return undefined;
+    return source.outputs?.find((output) => output.name === from.port)?.choices;
+  });
+  const first = choices[0];
+  return first !== undefined && choices.every((entry) => entry === first) ? first : undefined;
 }
-function valid(type: GraphValueType, value: unknown): boolean {
+
+function example(type: GraphValueType, choices?: string[]): unknown {
+  if (type.kind === "list") return [example(type.element, choices)];
+  return type.kind === "named"
+    ? graphMockValue(type.definition, "example", choices ? { choices } : {}).value
+    : null;
+}
+function valid(type: GraphValueType, value: unknown, choices?: string[]): boolean {
   if (type.kind === "list")
-    return Array.isArray(value) && value.every((v) => valid(type.element, v));
-  return type.kind === "named" && validateGraphArtifactValue(type.definition, value).length === 0;
+    return Array.isArray(value) && value.every((v) => valid(type.element, v, choices));
+  return (
+    type.kind === "named" &&
+    validateGraphArtifactValue(type.definition, value, choices ? { choices } : {}).length === 0
+  );
 }
 function record(x: unknown): x is Record<string, unknown> {
   return x !== null && typeof x === "object" && !Array.isArray(x);
 }
+/** The preview's starting sample: each input's example and the parameters' defaults. */
+export function graphRuleSample(
+  template: GraphTemplateV1,
+  node: GraphNodeSpec,
+  library: GraphTypeLibrary,
+) {
+  return {
+    inputs: Object.fromEntries(
+      (node.inputs ?? []).map((p) => {
+        const type = library.resolve(p.type);
+        return [
+          p.name,
+          type.ok ? example(type.type, graphRuleProducerChoices(template, node.id, p.name)) : null,
+        ];
+      }),
+    ),
+    params: Object.fromEntries(template.parameters.map((p) => [p.key, p.default])),
+  };
+}
+
 export function previewRule(
   template: GraphTemplateV1,
   node: GraphNodeSpec,
@@ -47,7 +102,8 @@ export function previewRule(
       continue;
     }
     const type = library.resolve(port.type);
-    if (!type.ok || !valid(type.type, values[port.name]))
+    const choices = graphRuleProducerChoices(template, node.id, port.name);
+    if (!type.ok || !valid(type.type, values[port.name], choices))
       return "Invalid sample for " + port.name + " · expected " + port.type;
   }
   const launch = graphLaunchParams(
@@ -116,7 +172,7 @@ function SampleChoices({
         Sample · {path}
         <select
           className={FIELD_CLASS}
-          value={choices.indexOf(parent[key] as string | boolean | number)}
+          value={choices.indexOf(parent[key] as string | boolean | number | null)}
           onChange={(event) => {
             parent[key] = choices[Number(event.target.value)];
             onChange(JSON.stringify(data, null, 2));
@@ -143,20 +199,7 @@ export function GraphRulePreview({ node }: { node: GraphNodeSpec }) {
   if (!node.when && node.kind !== "gate") return null;
   const sample = !open
     ? ""
-    : (text ??
-      JSON.stringify(
-        {
-          inputs: Object.fromEntries(
-            (node.inputs ?? []).map((p) => {
-              const type = library.resolve(p.type);
-              return [p.name, type.ok ? example(type.type) : null];
-            }),
-          ),
-          params: Object.fromEntries(template.parameters.map((p) => [p.key, p.default])),
-        },
-        null,
-        2,
-      ));
+    : (text ?? JSON.stringify(graphRuleSample(template, node, library), null, 2));
   return (
     <details onToggle={(e) => setOpen(e.currentTarget.open)} className="text-xs">
       <summary className="cursor-pointer font-medium">Try a value</summary>

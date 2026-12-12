@@ -121,19 +121,25 @@ export function graphLoopPredicateScopeFor(
   return graphLoopPredicateScope(outputs, template.parameters, library);
 }
 
-function fieldChoices(schema: Record<string, unknown>) {
-  const inner = graphSchemaNonNull(schema).schema;
+/**
+ * The values a field can hold, for a dropdown: an enum's or a boolean's, and
+ * `null` (the literal, distinct from the string "null") when it is nullable.
+ */
+function fieldChoices(schema: Record<string, unknown>): {
+  choices?: (string | number | boolean | null)[];
+} {
+  const { schema: inner, nullable } = graphSchemaNonNull(schema);
+  let choices: (string | number | boolean | null)[] | undefined;
   if (Array.isArray(inner.enum))
-    return {
-      choices: inner.enum.filter((x): x is string | number | boolean =>
-        ["string", "number", "boolean"].includes(typeof x),
-      ),
-    };
-  if (inner.type === "boolean") return { choices: [true, false] };
-  return {};
+    choices = inner.enum.filter((x): x is string | number | boolean =>
+      ["string", "number", "boolean"].includes(typeof x),
+    );
+  else if (inner.type === "boolean") choices = [true, false];
+  if (!choices) return {};
+  return { choices: nullable && !choices.includes(null) ? [...choices, null] : choices };
 }
 export interface GraphPathSuggestion {
-  choices?: (string | number | boolean)[];
+  choices?: (string | number | boolean | null)[];
   path: string;
   /** For display: `string`, `integer`, `array`, `string | null`, … */
   type: string;

@@ -193,9 +193,23 @@ export interface GraphDesignerOutletView {
   handleId: string;
 }
 
-function ruleLabel(rule: import("@orkestrator/protocol/graphs/template").GraphPredicate): string {
-  if ("all" in rule) return rule.all.map(ruleLabel).join(" and ");
-  if ("any" in rule) return rule.any.map(ruleLabel).join(" or ");
+type GraphRulePredicate = import("@orkestrator/protocol/graphs/template").GraphPredicate;
+
+/**
+ * A condition as canvas text. A nested and/or of the other kind is
+ * parenthesized, so `all(any(A, B), C)` reads `(A or B) and C`.
+ */
+export function graphRuleLabel(rule: GraphRulePredicate): string {
+  return ruleLabel(rule);
+}
+
+function ruleLabel(rule: GraphRulePredicate): string {
+  const part = (child: GraphRulePredicate, own: "all" | "any") =>
+    ("all" in child && own !== "all") || ("any" in child && own !== "any")
+      ? "(" + ruleLabel(child) + ")"
+      : ruleLabel(child);
+  if ("all" in rule) return rule.all.map((child) => part(child, "all")).join(" and ");
+  if ("any" in rule) return rule.any.map((child) => part(child, "any")).join(" or ");
   if ("not" in rule) return "not (" + ruleLabel(rule.not) + ")";
   return [
     rule.path,

@@ -50,6 +50,7 @@ import { useConfigStore } from "@/stores/configStore";
 import { useEnvironmentStore } from "@/stores/environmentStore";
 import {
   EMPTY_GRAPH_DESIGNER_TAB,
+  graphCompileMatchesDraft,
   graphDesignerLibraryKey,
   graphDraftDirty,
   useGraphDesignerStore,
@@ -171,6 +172,7 @@ export function GraphDesignerTab({
   const closeEditor = useGraphDesignerStore((state) => state.closeEditor);
   const compileDraft = useGraphDesignerStore((state) => state.compileDraft);
   const saveDraft = useGraphDesignerStore((state) => state.saveDraft);
+  const saveForLaunch = useGraphDesignerStore((state) => state.saveForLaunch);
   const saveDraftAsCopy = useGraphDesignerStore((state) => state.saveDraftAsCopy);
   const reloadDraft = useGraphDesignerStore((state) => state.reloadDraft);
   const undo = useGraphDesignerStore((state) => state.undo);
@@ -411,20 +413,23 @@ export function GraphDesignerTab({
   // Run (item 214) and Mock run (item 213) launch a stored template: an
   // unsaved or new draft is saved first (a launch reads the stored revision,
   // never the canvas). Null when the save did not happen; the editing bar
-  // says why.
+  // says why. Edits made while saving are saved too, so the launched
+  // revision is the one on the canvas.
   const storedRef = async (): Promise<GraphTemplateRef | null> => {
     let ref = view.selected ?? null;
     if (editor && (editor.isNew || graphDraftDirty(editor))) {
-      const saved = await saveDraft(tabId);
+      const saved = await saveForLaunch(tabId);
       if (!saved) return null;
       persistSelected(saved.summary.ref);
       ref = saved.summary.ref;
     }
     return ref;
   };
+  // A browser compile counts only for the very draft it checked.
   const launchable =
     view.compileStatus === "ready" &&
     compile?.launchable === true &&
+    graphCompileMatchesDraft(compile, editor) &&
     (editor !== null || summary?.launchable === true);
   const runTemplate = () =>
     run("prepare the launch", async () => {
@@ -463,15 +468,21 @@ export function GraphDesignerTab({
         ? "Choose a template first"
         : null;
 
+  // Duplicating and importing replace the shown template: unsaved edits are
+  // dropped only once the user agrees, and their backup with them.
   const duplicate = () =>
-    run("duplicate the template", async () => {
-      if (!summary) return;
-      const copy = await duplicateTemplate(tabId, summary, projectId);
-      persistSelected(copy.summary.ref);
-      toast.success(`Duplicated as ${copy.summary.name}`, {
-        description: "Your copy runs on the graph runtime; edit it on the canvas.",
-      });
-    });
+    guardDiscard(
+      "duplicate the template",
+      () =>
+        void run("duplicate the template", async () => {
+          if (!summary) return;
+          const copy = await duplicateTemplate(tabId, summary, projectId);
+          persistSelected(copy.summary.ref);
+          toast.success(`Duplicated as ${copy.summary.name}`, {
+            description: "Your copy runs on the graph runtime; edit it on the canvas.",
+          });
+        }),
+    );
 
   const download = () =>
     run("export the template", async () => {
@@ -583,7 +594,11 @@ export function GraphDesignerTab({
               <FilePlus2 className="size-3.5" />
               New graph
             </Button>
-            <Button variant="ghost" size="sm" onClick={() => setImportOpen(true)}>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => guardDiscard("import a template", () => setImportOpen(true))}
+            >
               <FileUp className="size-3.5" />
               Import JSON…
             </Button>
@@ -634,7 +649,11 @@ export function GraphDesignerTab({
               <Share2 className="size-3.5" />
               Share…
             </Button>
-            <Button variant="ghost" size="sm" onClick={() => setBundleImportOpen(true)}>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => guardDiscard("import a bundle", () => setBundleImportOpen(true))}
+            >
               <PackageOpen className="size-3.5" />
               Import bundle…
             </Button>

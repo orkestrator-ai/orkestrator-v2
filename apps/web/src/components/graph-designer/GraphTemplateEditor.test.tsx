@@ -9,6 +9,8 @@ import { GraphCompilePanel } from "./GraphCompilePanel";
 import { GraphEdgeEditor, GraphLoopEditor } from "./GraphStructureEditors";
 import { GraphTemplateEditor } from "./GraphTemplateEditor";
 import { renderWithGraphEditor } from "./graph-editor.test-support";
+import { gatedTemplate } from "./graph-designer-kinds.test-fixtures";
+import { validateGraphTemplate } from "@orkestrator/protocol/graphs/template";
 
 afterEach(cleanup);
 
@@ -64,6 +66,34 @@ describe("GraphTemplateEditor", () => {
     const review = current.nodes.find((node) => node.id === "review")!;
     expect(review.kind === "agent" && review.role).toBe("critic");
     expect(review.kind === "agent" && review.replicate).toEqual({ over: "panel", role: "critic" });
+  });
+
+  test("switching an overridden role to a panel drops its single model", () => {
+    const template = gatedTemplate();
+    template.roles[0]!.defaultModel = { platform: "codex", model: "custom" };
+    const { harness, container } = renderWithGraphEditor(template, () => (
+      <GraphTemplateEditor idEditable={false} />
+    ));
+    const roles = within(container.querySelector('[aria-label="Roles"]') as HTMLElement);
+    fireEvent.change(roles.getByLabelText("Models"), { target: { value: "panel" } });
+    const role = harness.current().roles[0]!;
+    expect(role.multiplicity).toBe("panel");
+    expect(role.defaultModel).toBeUndefined();
+    expect(validateGraphTemplate(harness.current()).ok).toBe(true);
+  });
+
+  test("a run output can be marked optional, and a conditional producer says why it matters", () => {
+    const template = gatedTemplate();
+    const { harness, container } = renderWithGraphEditor(template, () => (
+      <GraphTemplateEditor idEditable={false} />
+    ));
+    expect(container.querySelector("[data-graph-output-conditional]")).not.toBeNull();
+    fireEvent.click(screen.getByLabelText("Required result"));
+    expect(harness.current().outputs![0]!.required).toBe(false);
+    expect(container.querySelector("[data-graph-output-conditional]") === null).toBe(true);
+    expect(compile(harness.current()).ok).toBe(true);
+    fireEvent.click(screen.getByLabelText("Required result"));
+    expect(harness.current().outputs![0]).not.toHaveProperty("required");
   });
 
   test("run inputs: add, rename (edges follow) and type", () => {

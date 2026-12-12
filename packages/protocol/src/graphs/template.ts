@@ -19,6 +19,7 @@ import {
   isPlainRecord,
   joinPath,
   jsonDepthExceeds,
+  type FieldError,
   type FieldValidation,
 } from "../field-validation.js";
 import { isAgentPlatform } from "../agent-platforms.js";
@@ -677,6 +678,23 @@ function checkTemplateBody(value: Record<string, unknown>, errors: FieldErrorCol
     { max: B.maxAcknowledgements, optional: true, what: "acknowledgement" },
     (entry, path, scope) => checkAcknowledgement(entry, path, errors, scope),
   );
+}
+
+/**
+ * Field errors of an edge's `transform` list as the template guard checks it
+ * (an empty list stands for no transform). The designer runs this before it
+ * evaluates or commits a list, so an incomplete operation never reaches the
+ * type checker.
+ */
+export function graphEdgeTransformErrors(value: unknown): FieldError[] {
+  const errors = new FieldErrorCollector(GRAPH_TEMPLATE_MAX_ERRORS);
+  if (Array.isArray(value) && value.length === 0) return [];
+  if (checkGraphList(value, "", errors, { min: 1, max: B.maxTransformsPerEdge, optional: true })) {
+    (value as unknown[] | undefined)?.forEach((transform, index) =>
+      checkTransform(transform, joinPath("", index), errors),
+    );
+  }
+  return errors.errors;
 }
 
 /** Validate an untrusted value as a `GraphTemplateV1`, with field-path errors. */

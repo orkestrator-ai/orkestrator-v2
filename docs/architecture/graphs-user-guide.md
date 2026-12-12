@@ -75,7 +75,7 @@ redoes (outside text fields), up to 100 steps. **Ctrl/Cmd+S** saves.
 - **Keyboard.** Arrow keys move between nodes, Enter selects, **C** opens
   "Connect to…", **L** opens "Loop…", **Shift+arrows** move a node.
 
-The editor backs up one unfinished draft per environment. Wait for **Draft backed up** before reloading, then choose **Resume draft**. If a draft is incomplete, repair the highlighted problem in the recovery JSON to resume. Backups do not publish revisions. **Save** writes the template, while **Save & Run** and **Save & Mock run** save before launching. A backup warning means you should save your work before leaving. Leaving unsaved changes asks first. If someone else saved the same template while you were editing,
+The editor backs up one unfinished draft per environment. Wait for **Draft backed up** before reloading, then choose **Resume draft**. If a draft is incomplete, repair the highlighted problem in the recovery JSON to resume. Backups do not publish revisions. **Save** writes the template, while **Save & Run** and **Save & Mock run** save before launching. A backup warning means you should save your work before leaving; **Retry backup** tries again after repeated failures. Removing the environment removes its backup. Leaving unsaved changes asks first. If someone else saved the same template while you were editing,
 **Save** offers **Save as copy** or **Reload latest**.
 
 ### Build a conditional workflow
@@ -85,7 +85,7 @@ The editor backs up one unfinished draft per environment. Wait for **Draft backe
 3. Click **+ Next step**. The second agent receives the first result automatically. Type instructions for a revision. **Insert data** searches by node, field or type. Choose a field to insert it at the cursor. **Connect and insert** adds a new connection and inserts a reference in one undoable edit. The full result travels over the connection. **Preview prompt & check size** shows the evidence and system instructions.
 4. To guard just this step, under **Runs when** choose **Add condition**, select `result.verdict`, choose **equals** and select `revise`. **Try a value** predicts the result from sample data. Switch between choices or yes and no to see the prediction change. A missing required input, a false condition or an unknown comparison skips the step.
 5. To branch directly from an output, choose **Connect to… → Branch · add condition** and review the suggested rule. To branch on an existing path, select the connection and use **Add condition**, then **Insert condition**. The editor replaces the connection with a visible condition node. Its first matching rule forwards the data. Add a next step to an outlet, or set an Otherwise route for unmatched values. Without a fallback that path ends. Use a separate gate before joins and zipped connections.
-6. Set **Connect to… → End · graph result** on the original review output to return it even when revisions are skipped. Select **End** to inspect final outputs. Mark results from paths that may be skipped as optional.
+6. Set **Connect to… → End · graph result** on the original review output to return it even when revisions are skipped. Select **End** to inspect final outputs. Untick **Required result** on results from paths that may be skipped, so an untaken route does not fail the run.
 
 On a narrow pane choose **Back to canvas** to leave the inspector. **Templates** reopens the template list and runs. **More** includes sharing and import actions. Expand **Show checks** for details.
 

@@ -13,7 +13,12 @@ import {
 import { useScopeApi } from "@/hooks/useScopeBackend";
 import * as api from "@/lib/backend/graph-templates";
 import { GraphTypesEditor } from "./GraphTypeEditor";
-import { graphTypeRef, graphCustomTypeIssues, blankGraphCustomType } from "./graph-designer-types";
+import {
+  graphTypeRef,
+  graphCustomTypeIssues,
+  blankGraphCustomType,
+  withGraphOutputType,
+} from "./graph-designer-types";
 import { useGraphEditor } from "./graph-editor-context";
 import { CheckboxField, SelectField } from "./graph-form-controls";
 import { updateGraphNode } from "./graph-designer-edits";
@@ -28,7 +33,9 @@ export function assignStructure(t: GraphTemplateV1, source: GraphProducer, type:
     n.kind === "agent"
       ? {
           ...n,
-          outputs: n.outputs?.map((p) => (p.name === source.port ? { ...p, type } : p)) ?? [],
+          outputs:
+            n.outputs?.map((p) => (p.name === source.port ? withGraphOutputType(p, type) : p)) ??
+            [],
         }
       : n,
   );

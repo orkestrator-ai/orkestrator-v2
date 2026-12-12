@@ -9,7 +9,7 @@ import { useReviewModelCatalog } from "@/hooks/useBuildLaunchOptions";
 import { modelsForAgent } from "@/lib/agent-launch";
 import { Button } from "@/components/ui/button";
 import { useGraphEditor } from "./graph-editor-context";
-import { uniqueGraphId, updateGraphNode } from "./graph-designer-edits";
+import { uniqueGraphId } from "./graph-designer-edits";
 import { SelectField } from "./graph-form-controls";
 
 export function setGraphModel(
@@ -25,10 +25,13 @@ export function setGraphModel(
   }
   const role = template.roles.find((r) => r.key === node.role);
   if (!role || role.multiplicity !== "one") return template;
+  // A continued session keeps its source's agent and model: the node and
+  // every agent continuing it (transitively) are bound together.
+  const group = graphSessionGroup(template, node.id);
   const shared = template.nodes.some((other) => {
     if (other.kind === "subgraph") return Object.values(other.roles ?? {}).includes(role.key);
     if (other.kind !== "agent") return false;
-    if (other.id !== node.id && other.role === role.key) return true;
+    if (!group.has(other.id) && other.role === role.key) return true;
     const axes = other.replicate?.over === "cross" ? other.replicate.axes : [other.replicate];
     return axes.some(
       (axis) => axis?.over === "lenses" && axis.lenses.some((lens) => lens.role === role.key),
@@ -42,10 +45,35 @@ export function setGraphModel(
     node.id,
     template.roles.map((r) => r.key),
   );
-  return updateGraphNode({ ...template, roles: [...template.roles, next] }, node.id, (current) => ({
-    ...current,
-    role: next.key,
-  }));
+  return {
+    ...template,
+    roles: [...template.roles, next],
+    nodes: template.nodes.map((current) =>
+      current.kind === "agent" && group.has(current.id) && current.role === role.key
+        ? { ...current, role: next.key }
+        : current,
+    ),
+  };
+}
+
+/** `nodeId` and every agent node that continues its session, directly or through another. */
+export function graphSessionGroup(template: GraphTemplateV1, nodeId: string): Set<string> {
+  const group = new Set([nodeId]);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const node of template.nodes) {
+      if (
+        node.kind === "agent" &&
+        !group.has(node.id) &&
+        node.session?.mode === "continue" &&
+        group.has(node.session.from)
+      ) {
+        group.add(node.id);
+        grew = true;
+      }
+    }
+  }
+  return group;
 }
 function ModelFields({
   binding,

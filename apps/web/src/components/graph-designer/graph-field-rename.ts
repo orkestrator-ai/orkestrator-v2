@@ -46,6 +46,12 @@ export function followFieldRename(
       ? newPath + path.slice(oldPath.length)
       : path;
   const definition = { ...after };
+  // The structure's own field references are validated against its schema.
+  if (after.items && rename(after.items.path) !== after.items.path)
+    definition.items = { ...after.items, path: rename(after.items.path) };
+  if (after.sharedFields) definition.sharedFields = after.sharedFields.map(rename);
+  if (after.render?.summary)
+    definition.render = { ...after.render, summary: after.render.summary.map(rename) };
   if (after.example !== undefined) {
     definition.example = structuredClone(after.example);
     let parent = definition.example;

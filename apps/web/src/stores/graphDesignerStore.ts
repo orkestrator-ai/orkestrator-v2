@@ -89,6 +89,8 @@ export interface GraphDesignerCompile {
   cost: GraphCompileCost | null;
   pendingAcknowledgements: GraphPlanAcknowledgementRef[];
   plan: CompiledGraphPlan | null;
+  /** The draft a browser compile checked; only that draft may act on it. */
+  template?: GraphTemplateV1;
 }
 
 export interface GraphDesignerEditor {
@@ -108,6 +110,16 @@ export interface GraphDesignerEditor {
   saveErrors: FieldError[];
   /** The last save lost a compare-and-swap: someone saved a newer revision. */
   conflict: boolean;
+  /**
+   * This editing session: a save answered after the editor was replaced
+   * (another template opened, a new draft) must not touch its successor.
+   */
+  session: number;
+  /**
+   * The stored id a non-new editor saves to, whatever undo, redo or the JSON
+   * editor did to the draft's own id (null while never saved).
+   */
+  identity: string | null;
 }
 
 export interface GraphDesignerTabState {
@@ -196,6 +208,11 @@ export interface GraphDesignerState {
   compileDraft: (tabId: string, context: GraphDraftCompileContext) => void;
   /** Saves the draft with compare-and-swap on its base revision; the saved detail, or null. */
   saveDraft: (tabId: string) => Promise<GraphTemplateDetail | null>;
+  /**
+   * Saves until the stored revision holds every edit (edits made while a save
+   * was in flight are saved too), for Run and Mock run; null when it could not.
+   */
+  saveForLaunch: (tabId: string) => Promise<GraphTemplateDetail | null>;
   /** Saves the draft as a new user template (after a conflict, or to fork it). */
   saveDraftAsCopy: (tabId: string) => Promise<GraphTemplateDetail | null>;
   /** Drops the draft's edits and starts again from the stored template. */
@@ -276,11 +293,14 @@ export function parseGraphDraft(
     : { ok: false, errors: parsed.errors, value: JSON.parse(text) };
 }
 
+let editorSessions = 0;
+
 function freshEditor(
   template: GraphTemplateV1,
   revision: number,
   isNew: boolean,
 ): GraphDesignerEditor {
+  editorSessions += 1;
   return {
     draft: template,
     saved: template,
@@ -291,7 +311,35 @@ function freshEditor(
     error: null,
     saveErrors: [],
     conflict: false,
+    session: editorSessions,
+    identity: isNew ? null : template.id,
   };
+}
+
+/**
+ * What the editor would store: the draft under its pinned id and base
+ * revision. Save and the recovery backup both write this, so neither can
+ * address another template after an undo restored an earlier id.
+ */
+export function graphEditorTemplate(editor: GraphDesignerEditor): GraphTemplateV1 {
+  return { ...editor.draft, id: editor.identity ?? editor.draft.id, revision: editor.baseRevision };
+}
+
+/** `template` under the editor's pinned id (unchanged while it has none). */
+function pinIdentity(editor: GraphDesignerEditor, template: GraphTemplateV1): GraphTemplateV1 {
+  return editor.identity === null || template.id === editor.identity
+    ? template
+    : { ...template, id: editor.identity };
+}
+
+/** A browser compile that checked exactly the draft the tab shows now. */
+export function graphCompileMatchesDraft(
+  compile: GraphDesignerCompile | null,
+  editor: GraphDesignerEditor | null,
+): boolean {
+  if (!compile) return false;
+  if (!editor) return compile.source === "backend";
+  return compile.source === "browser" && compile.template === editor.draft;
 }
 
 /** Unsaved edits in the tab's editor (a new draft always counts). */
@@ -350,17 +398,38 @@ export const graphDesignerStore = defineScopedStore<GraphDesignerState>(
         });
     };
 
-    /** After a save: the editor continues on the stored template (history kept). */
-    const rebase = (tabId: string, saved: GraphTemplateDetail, started: GraphDesignerEditor) => {
+    /** Patches the editor only while it is still the session `started` belongs to. */
+    const patchSession = (
+      tabId: string,
+      started: GraphDesignerEditor,
+      patch: Partial<GraphDesignerEditor>,
+    ): boolean => {
+      if (tab(tabId).editor?.session !== started.session) return false;
+      patchEditor(tabId, patch);
+      return true;
+    };
+
+    /**
+     * After a save: the editor continues on the stored template (history
+     * kept), pinned to the stored id. False when the editor that started the
+     * save is gone: the response belongs to no one on screen.
+     */
+    const rebase = (
+      tabId: string,
+      saved: GraphTemplateDetail,
+      started: GraphDesignerEditor,
+    ): boolean => {
       const editor = tab(tabId).editor;
-      if (!editor?.saving) return;
+      if (!editor?.saving || editor.session !== started.session) return false;
+      const next = freshEditor(saved.template, saved.summary.revision, false);
       patchTab(tabId, {
         detail: saved,
         selected: saved.summary.ref,
         detailStatus: "ready",
         detailError: null,
         editor: {
-          ...freshEditor(saved.template, saved.summary.revision, false),
+          ...next,
+          session: editor.session,
           ...(editor.draft !== started.draft
             ? {
                 draft: {
@@ -370,9 +439,10 @@ export const graphDesignerStore = defineScopedStore<GraphDesignerState>(
                 },
               }
             : {}),
-          history: editor?.history ?? EMPTY_GRAPH_HISTORY,
+          history: editor.history,
         },
       });
+      return true;
     };
 
     const load = async (tabId: string, ref: GraphTemplateRef, projectId: string | null) => {
@@ -380,14 +450,16 @@ export const graphDesignerStore = defineScopedStore<GraphDesignerState>(
       const sameTemplate =
         tab(tabId).selected !== null &&
         graphTemplateRefKey(tab(tabId).selected!) === graphTemplateRefKey(ref);
+      // A draft being edited keeps its own browser compile: a refresh of the
+      // stored template never marks it checked or unchecked.
+      const keepsEditor = sameTemplate && tab(tabId).editor !== null;
       patchTab(tabId, {
         projectId,
         selected: ref,
         request,
         detailStatus: "loading",
         detailError: null,
-        compileStatus: "loading",
-        compileError: null,
+        ...(keepsEditor ? {} : { compileStatus: "loading" as const, compileError: null }),
         ...(sameTemplate ? {} : { detail: null, compile: null, selection: null, editor: null }),
       });
       const input = projectId ? { projectId } : {};
@@ -403,10 +475,7 @@ export const graphDesignerStore = defineScopedStore<GraphDesignerState>(
           : { detail: null, detailStatus: "error", detailError: errorText(detail.reason) },
       );
       // A draft being edited keeps its own browser compile.
-      if (tab(tabId).editor) {
-        patchIfCurrent(tabId, request, { compileStatus: "ready", compileError: null });
-        return;
-      }
+      if (tab(tabId).editor) return;
       patchIfCurrent(
         tabId,
         request,
@@ -626,7 +695,11 @@ export const graphDesignerStore = defineScopedStore<GraphDesignerState>(
         if (!editor) return null;
         const step = undoGraphHistory(editor.history, editor.draft);
         if (!step) return null;
-        patchEditor(tabId, { draft: step.template, history: step.history, error: null });
+        patchEditor(tabId, {
+          draft: pinIdentity(editor, step.template),
+          history: step.history,
+          error: null,
+        });
         return step.label;
       },
 
@@ -635,7 +708,11 @@ export const graphDesignerStore = defineScopedStore<GraphDesignerState>(
         if (!editor) return null;
         const step = redoGraphHistory(editor.history, editor.draft);
         if (!step) return null;
-        patchEditor(tabId, { draft: step.template, history: step.history, error: null });
+        patchEditor(tabId, {
+          draft: pinIdentity(editor, step.template),
+          history: step.history,
+          error: null,
+        });
         return step.label;
       },
 
@@ -670,6 +747,7 @@ export const graphDesignerStore = defineScopedStore<GraphDesignerState>(
             cost: result.cost,
             pendingAcknowledgements: result.pendingAcknowledgements,
             plan: result.plan,
+            template: editor.draft,
           },
           compileStatus: "ready",
           compileError: null,
@@ -680,7 +758,7 @@ export const graphDesignerStore = defineScopedStore<GraphDesignerState>(
         const current = tab(tabId);
         const editor = current.editor;
         if (!editor || editor.saving) return null;
-        const template = { ...editor.draft, revision: editor.baseRevision };
+        const template = graphEditorTemplate(editor);
         const guard = validateGraphTemplate(template);
         if (!guard.ok) {
           patchEditor(tabId, {
@@ -695,17 +773,17 @@ export const graphDesignerStore = defineScopedStore<GraphDesignerState>(
             expectedRevision: editor.baseRevision,
             ...(current.projectId ? { projectId: current.projectId } : {}),
           });
-          rebase(tabId, saved, editor);
           void get().loadLibrary(current.projectId);
-          return saved;
+          // Saved, but the editor was replaced meanwhile: nothing to continue.
+          return rebase(tabId, saved, editor) ? saved : null;
         } catch (error) {
           const conflict = isGraphRevisionConflict(error);
-          patchEditor(tabId, {
+          patchSession(tabId, editor, {
             saving: false,
             conflict,
             error: conflict
               ? editor.isNew
-                ? `A template with the id ${editor.draft.id} already exists. Save as a copy, or change the id.`
+                ? `A template with the id ${template.id} already exists. Save as a copy, or change the id.`
                 : `Someone saved this template since you started editing (your edit is based on revision ${editor.baseRevision}). Your edits are kept: save them as a copy, or reload the latest revision.`
               : errorText(error),
           });
@@ -740,20 +818,41 @@ export const graphDesignerStore = defineScopedStore<GraphDesignerState>(
             current.projectId ? { projectId: current.projectId } : {},
           );
           if (!result.ok) {
-            patchEditor(tabId, {
+            patchSession(tabId, editor, {
               saving: false,
               saveErrors: result.errors,
               error: "The copy was refused.",
             });
             return null;
           }
-          rebase(tabId, result.detail, editor);
           void get().loadLibrary(current.projectId);
-          return result.detail;
+          return rebase(tabId, result.detail, editor) ? result.detail : null;
         } catch (error) {
-          patchEditor(tabId, { saving: false, error: errorText(error) });
+          patchSession(tabId, editor, { saving: false, error: errorText(error) });
           return null;
         }
+      },
+
+      saveForLaunch: async (tabId) => {
+        const started = tab(tabId).editor;
+        if (!started) return null;
+        let saved: GraphTemplateDetail | null = null;
+        // Each pass saves what the canvas holds; an edit made during a save
+        // leaves the draft dirty, and the next pass saves it too.
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const editor = tab(tabId).editor;
+          if (!editor || editor.session !== started.session) return null;
+          if (saved && !graphDraftDirty(editor)) return saved;
+          saved = await get().saveDraft(tabId);
+          if (!saved) return null;
+        }
+        const editor = tab(tabId).editor;
+        if (!editor || editor.session !== started.session) return null;
+        if (!graphDraftDirty(editor)) return saved;
+        patchEditor(tabId, {
+          error: "The graph kept changing while it was saved; save again, then run it.",
+        });
+        return null;
       },
 
       reloadDraft: async (tabId) => {

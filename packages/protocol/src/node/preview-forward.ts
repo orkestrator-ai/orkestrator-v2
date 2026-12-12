@@ -502,7 +502,7 @@ export async function forwardPreviewRequest(
           result.category ??= "internal";
         }
         response.destroy();
-        if (response.writableEnded) await settled.promise;
+        if (response.headersSent) await settled.promise;
       } finally {
         response.off("finish", settled.resolve);
         response.off("close", settled.resolve);

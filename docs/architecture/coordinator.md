@@ -728,8 +728,13 @@ redirected there too.
 A conversation's provider is fixed once it has a session, so changing the
 coordinator's agent means a new main conversation. **Change agent**, a button
 on the assigned main tab and an item in its tab menu, does that after a
-confirmation: it closes the main, then opens a fresh, unassigned main in the
-same tab group and tab position (`createConversation` with no main open), whose composer offers
+confirmation. By default it closes the main first. **Keep this conversation as a
+side agent** instead changes the assigned main's role and opens its replacement
+in one workspace write. The old tab stays beside it with its provider session
+and history. Its bridge retires so it reconnects with side permissions. Pending
+main mail, worker replies and open delegations follow the new main.
+Both paths open a fresh, unassigned main in the
+same tab group and tab position, whose composer offers
 every qualified platform. If agent mail arrives before the user picks one, that
 new main is given the default agent as described below. Once side agents are
 open, the main tab shows a **Main** label, also in its accessible name.

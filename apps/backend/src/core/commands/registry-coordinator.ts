@@ -3,6 +3,7 @@ import {
   assertCoordinatorDelegationAvailableCommand,
   assignCoordinatorConversationAgentCommand,
   closeCoordinatorConversationCommand,
+  convertCoordinatorToSideAgentCommand,
   createCoordinatorConversationCommand,
   ensureProjectCoordinatorCommand,
   fetchProjectGitCommand,
@@ -308,6 +309,35 @@ export function registerCoordinatorCommands(
       asNonBlankString(projectId, "projectId"),
       conversationId === null ? null : asNonBlankString(conversationId, "conversationId"),
     );
+  });
+  register(convertCoordinatorToSideAgentCommand, async ({ projectId, conversationId }, context) => {
+    if (!context.coordinators) throw new Error("Coordinator service is unavailable");
+    const id = asNonBlankString(projectId, "projectId");
+    const conversation = asNonBlankString(conversationId, "conversationId");
+    const current = await context.storage.coordinators.getCoordinatorWorkspace(id);
+    const item = current?.conversations.find(
+      (entry) => entry.id === conversation && !entry.closedAt,
+    );
+    if (!current || !item?.agent || item.role !== "main")
+      throw new Error("The assigned main conversation is no longer available");
+    const runtimeId = coordinatorRuntimeId(current.id, conversation);
+    // Restarting the bridge also stops background tasks and in-flight dispatches.
+    if (await context.nativeAgents?.hasObservedLiveWork(runtimeId, item.agent)) {
+      throw new Error(
+        "Wait for the Coordinator's active work to finish or stop it before changing agent.",
+      );
+    }
+    const snapshot = await context.coordinators.convertToSideAgent(id, conversation);
+    // Retire the main credential and its bridge. The session mapping stays
+    // intact so the side tab reattaches to the same provider conversation.
+    context.controlMcp?.revokeCoordinatorCredentials(current.id, conversation);
+    await Promise.resolve(
+      dependencies.commands.get(localServerStopCommandName(item.agent))?.(
+        { environmentId: runtimeId },
+        context,
+      ),
+    ).catch(() => undefined);
+    return snapshot;
   });
   register(closeCoordinatorConversationCommand, async ({ projectId, conversationId }, context) => {
     if (!context.coordinators) throw new Error("Coordinator service is unavailable");

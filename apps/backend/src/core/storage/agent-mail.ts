@@ -192,7 +192,12 @@ export class AgentMailRepository {
       const conversationId = coordinatorConversationIdFromRuntimeId(input.toEnvironmentId);
       const conversation = workspace.conversations.find((item) => item.id === conversationId);
       // One mailbox per conversation, so its tab id is never in doubt.
-      if (conversation && !conversation.closedAt) {
+      // Replies to the former main from workers still belong to the main.
+      const redirect =
+        conversation?.convertedToSideAt &&
+        sender.kind !== "user" &&
+        !(sender.kind === "coordinator" && sender.conversationId === open?.id);
+      if (conversation && !conversation.closedAt && !redirect) {
         if (open?.id === conversation.id) await this.startUnassignedMain(sender, workspace, open);
         return { ...input, toTabId: conversation.tabId };
       }

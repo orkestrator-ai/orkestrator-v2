@@ -318,6 +318,44 @@ describe("StorageService agent mail routes", () => {
     },
   );
 
+  test("conversion hands waiting mail and stale worker replies to the successor while keeping the side address", async () => {
+    const { storage, dataDir } = await coordinatorFixture();
+    try {
+      const old = coordinatorSender("conversation-1");
+      const main = coordinatorSender("conversation-2");
+      const send = (requestId: string) =>
+        storage.sendAgentMail(tab("e1"), {
+          requestId,
+          toEnvironmentId: old.environmentId,
+          toTabId: old.tabId,
+          body: "done",
+        });
+      await send("waiting");
+      await storage.coordinators.mutateCoordinatorWorkspace("p1", (current) => ({
+        ...current!,
+        conversations: current!.conversations.map((item) =>
+          item.id === old.conversationId
+            ? { ...item, role: "side", sideOrdinal: 1, convertedToSideAt: new Date().toISOString() }
+            : { ...item, role: "main", sideOrdinal: undefined },
+        ),
+      }));
+      await storage.synchronizeAgentMailboxes();
+      expect(await storage.moveClosedCoordinatorMail("coordinator-1", main, new Set())).toBe(1);
+      expect(await send("after")).toMatchObject({ toEnvironmentId: main.environmentId });
+      expect(
+        await storage.sendAgentMail(main, {
+          requestId: "to-side",
+          toEnvironmentId: old.environmentId,
+          toTabId: old.tabId,
+          body: "hello",
+        }),
+      ).toMatchObject({ toEnvironmentId: old.environmentId });
+      expect(await storage.moveClosedCoordinatorMail("coordinator-1", main, new Set())).toBe(0);
+    } finally {
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
   test("a worker launched by a closed conversation reports to the current main", async () => {
     const { storage, dataDir } = await coordinatorFixture({ closeCreator: true });
     try {

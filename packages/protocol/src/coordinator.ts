@@ -160,6 +160,8 @@ export interface CoordinatorConversation {
   role?: CoordinatorConversationRole;
   /** The N in "Side N"; only on side agents. */
   sideOrdinal?: number;
+  /** Mail addressed to this conversation before conversion belongs to its successor. */
+  convertedToSideAt?: string;
 }
 
 export type CoordinatorConversationRole = "main" | "side";

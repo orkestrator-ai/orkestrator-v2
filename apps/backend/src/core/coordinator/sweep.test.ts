@@ -335,6 +335,24 @@ describe("the sweep's global work", () => {
     expect((await delegationOf(world, second.associationId)).state).toBe("running");
   });
 
+  test("conversion moves an open delegation while the former main stays open", async () => {
+    const world = await create();
+    const owner = await own(world);
+    const worker = await addWorker(world, owner, "retained-worker");
+    const result = await world.coordinator.convertToSideAgent(
+      owner.projectId,
+      owner.main.conversationId!,
+    );
+    const main = coordinatorMainConversation(result.workspace)!;
+    expect(main.id).not.toBe(owner.main.conversationId!);
+    expect(result.workflows.find((item) => item.id === worker.associationId)?.conversationId).toBe(
+      main.id,
+    );
+    expect(
+      result.workspace.conversations.find((item) => item.id === owner.main.conversationId)?.role,
+    ).toBe("side");
+  });
+
   test("moves each closed main's mail to its own next main in one pass", async () => {
     const world = await create();
     const coordinators = [await own(world), await addProject(world, "second")];

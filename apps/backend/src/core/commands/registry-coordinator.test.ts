@@ -1096,6 +1096,70 @@ describe("coordinator command registry", () => {
     expect(await storage.listPendingAgentMailInjects()).toHaveLength(1);
   });
 
+  test("converting the main preserves the binding and retires only its main authority", async () => {
+    const project = await storage.addProject(createProject("remote", checkout));
+    const snapshot = await coordinator.ensure(project.id);
+    const conversation = snapshot.workspace.conversations[0]!;
+    await coordinator.assignConversationAgent(project.id, conversation.id, "codex");
+    const runtimeId = coordinatorRuntimeId(snapshot.workspace.id, conversation.id);
+    const sessionKey = nativeAgentSessionStorageKey(
+      runtimeId,
+      "codex",
+      conversation.logicalSessionKey,
+    );
+    await storage.adoptNativeAgentSession({
+      key: sessionKey,
+      environmentId: runtimeId,
+      agent: "codex",
+      logicalSessionKey: conversation.logicalSessionKey,
+      providerSessionId: "thread-1",
+      origin: "coordinator",
+      executionPolicy: "coordinator-read-only",
+      owner: {
+        kind: "coordinator",
+        projectId: project.id,
+        coordinatorId: snapshot.workspace.id,
+      },
+    });
+
+    await coordinator.createConversation(project.id);
+    const revoke = mock(() => undefined);
+    const stopBridge = mock(async () => undefined);
+    context.controlMcp = {
+      revokeCoordinatorCredentials: revoke,
+    } as unknown as CommandContext["controlMcp"];
+    commands.set("stop_local_codex_server_cmd", stopBridge);
+    const convert = () =>
+      commands.get("convert_coordinator_to_side_agent")!(
+        { projectId: project.id, conversationId: conversation.id },
+        context,
+      );
+    context.nativeAgents = {
+      hasObservedLiveWork: async () => true,
+    } as unknown as CommandContext["nativeAgents"];
+    await expect(convert()).rejects.toThrow("Wait for");
+    expect(revoke).not.toHaveBeenCalled();
+    context.nativeAgents = undefined;
+    await convert();
+    const workspace = (await coordinator.get(project.id))!.workspace;
+    const main = workspace.conversations.filter((item) => item.role === "main");
+    expect(main).toHaveLength(1);
+    expect(main[0]!.agent).toBeUndefined();
+    expect(workspace.selectedConversationId).toBe(main[0]!.id);
+    expect(workspace.conversations.find((item) => item.id === conversation.id)).toMatchObject({
+      role: "side",
+      sideOrdinal: 2,
+      agent: "codex",
+      tabId: conversation.tabId,
+      logicalSessionKey: conversation.logicalSessionKey,
+    });
+    expect((await storage.getNativeAgentSession(sessionKey))?.providerSessionId).toBe("thread-1");
+    expect(revoke).toHaveBeenCalledWith(workspace.id, conversation.id);
+    expect(stopBridge).toHaveBeenCalledWith({ environmentId: runtimeId }, context);
+    await expect(convert()).rejects.toThrow("no longer available");
+    expect(stopBridge).toHaveBeenCalledTimes(1);
+  });
+
   test("retires session, credential, bridge, and mailbox before closing a conversation", async () => {
     const project = await storage.addProject(createProject("remote", checkout));
     const snapshot = await coordinator.ensure(project.id);

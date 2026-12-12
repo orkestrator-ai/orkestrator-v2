@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1114,
-    "defined": 1114,
+    "commands": 1115,
+    "defined": 1115,
     "untyped": 0,
     "events": 48
   },
@@ -1547,6 +1547,15 @@
       "critical": ["addressFindingsModel"],
       "argsDigest": "sha256:31691b4cb9e3f4683af377201def657a3fe2fdf938d04e69be3c2f34e7534e53",
       "resultDigest": "sha256:941dc72849ec5c916ec590504c3876143758e3c60b32358837af60d8cf6aca10"
+    },
+    "convert_coordinator_to_side_agent": {
+      "domain": "coordinator",
+      "since": 1,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:76e52e8acb69ca97d72bac91b227241a35ab90def4f06242aaf6d0b11f978000",
+      "resultDigest": "sha256:748f8da1ac840368ffbdf1cc3b939c38b2041764bf8d63308bb57a171a220b5f"
     },
     "coordinator_node_multi_review_surface": {
       "domain": "coordinator",

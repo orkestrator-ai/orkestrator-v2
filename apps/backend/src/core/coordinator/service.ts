@@ -402,9 +402,8 @@ export class CoordinatorService {
 
   /**
    * The project's main coordinator, started with the default agent when there
-   * is none open. Closing the main tab is how a user changes its provider; the
-   * next mail that needs a coordinator starts a fresh one rather than being
-   * lost. Work the closed conversation still owed a report to moves with it.
+   * is none open. Closing the main tab leaves it to the next mail to start a
+   * fresh main. Conversion opens one immediately. Both hand over live work.
    *
    * An open main that has never run gets the default agent the same way: with
    * no agent it could neither read this mail nor be woken for it. With no
@@ -891,6 +890,50 @@ export class CoordinatorService {
     });
     if (!workspace) throw new Error("Coordinator workspace was not found");
     return this.snapshot(workspace, projectPath);
+  }
+
+  async convertToSideAgent(
+    projectId: string,
+    conversationId: string,
+  ): Promise<CoordinatorSnapshot> {
+    const projectPath = await this.canonicalProjectPath(projectId);
+    // Validate against the same record we write. A stale dialog or a retry can
+    // never convert the successor, and no mail wake can see a gap between mains.
+    const workspace = await this.mutateSerialized(projectId, (current) => {
+      const main = current && coordinatorMainConversation(current);
+      if (!current || !main?.agent || main.id !== conversationId) {
+        throw new Error(
+          "Only the current main conversation with an assigned agent can become a side agent.",
+        );
+      }
+      if (
+        current.conversations.filter((item) => !item.closedAt).length >=
+        MAX_OPEN_COORDINATOR_CONVERSATIONS
+      ) {
+        throw new Error(CONVERSATION_LIMIT_MESSAGE);
+      }
+      const next = conversation(current.id, "main");
+      const sideOrdinal = nextSideOrdinal(current);
+      const conversations = current.conversations.map((item) =>
+        item.id === main.id
+          ? {
+              ...item,
+              role: "side" as const,
+              sideOrdinal,
+              title: item.title === "Coordinator" ? `Side ${sideOrdinal}` : item.title,
+              convertedToSideAt: next.createdAt,
+            }
+          : item,
+      );
+      return {
+        ...current,
+        conversations: retainCoordinatorConversations([...conversations, next]),
+        selectedConversationId: next.id,
+        updatedAt: next.createdAt,
+      };
+    });
+    if (!workspace) throw new Error("Coordinator workspace disappeared");
+    return this.snapshot(await this.settleNewMain(projectId, workspace), projectPath);
   }
 
   async closeConversation(projectId: string, conversationId: string): Promise<CoordinatorSnapshot> {

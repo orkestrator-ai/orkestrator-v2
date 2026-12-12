@@ -75,3 +75,4 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 - **Decision.** Kept the 5 min interval, as recommended.
 - **Tests.** `git/background-fetch.test.ts`: the argument pin includes `--no-tags`, and "a background fetch moves origin/<ref> and creates no tag refs" against a real bare remote with new lightweight, annotated and tip tags (scheduler and `baseBranchTip`; a following plain `git fetch` does bring them). `containers/git-fetch-git.test.ts` pins the container script's flags.
 - **Doc.** `docs/architecture/recurring-work.md` rows B05 and F02.
+- **2026-12-12, follow-up.** `apps/backend/tests/git-fetch-scheduler.test.ts` pinned the old fetch arguments and was missed by the first commit (the branch-wide `mise run test:changed` found it). A second 1006 commit adds `--no-tags` to its expected refspec; the file passes through `mise run test:files`.

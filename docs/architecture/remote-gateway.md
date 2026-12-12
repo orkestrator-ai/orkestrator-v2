@@ -264,11 +264,26 @@ modes against the real gateway with `compression: "body"`. Chromium 158 (Linux,
 probe if a shipped client changes engine; a date-only revalidation there would
 reopen this.
 
-Streaming gzip contexts are shared by direct and proxied streams and capped at
-`MAX_CONCURRENT_STREAMING_COMPRESSIONS` (8); a stream that finds the pool full
-continues in identity and counts as declined. A browser holds two event
-streams (the main stream and one shared terminal stream), so four browsers
-fill the pool. The direct writer counts its compressor backlog in the
+Streaming gzip contexts are shared by direct, proxied and relayed streams and
+capped at `MAX_CONCURRENT_STREAMING_COMPRESSIONS` (12); a stream that finds the
+pool full continues in identity for its whole life and counts as declined,
+in total and for its kind (`compression.streamingByKind` in
+`/__orkestrator/metrics`: `events`, `terminal`, `proxied`, `relayed`,
+`unsized-body`). A browser holds two event streams (the main stream and one
+shared terminal stream), so six browsers with no relayed streams fill the pool.
+
+Every streaming compressor is created by `createStreamingGzip`: level 6, an
+8 KiB window (`windowBits` 13), memory level 7 and 16 KiB output chunks. On
+Bun 1.4 one holds about 244 KiB resident after a build-log burst, against
+about 384 KiB at zlib's defaults (32 KiB window, memory level 8) with the
+64 KiB chunks used before 2026-12-12, so twelve hold slightly less than the
+earlier eight (about 2.9 MiB against 3.0 MiB). The smaller window costs about
+1 % of the ratio on build output (7.93 against 8.04) and 4 % on agent events
+(8.40 against 8.79). `apps/backend/scripts/streaming-compressor-memory.ts`
+measures both; run one setting per process. zlib's own state for the full pool
+(window, hash tables and one output chunk each) is held under
+`STREAMING_COMPRESSION_STATE_BUDGET_BYTES`, the earlier pool's 2.5 MiB, and a
+test fails if a later change raises the ceiling or the window past it. The direct writer counts its compressor backlog in the
 slow-consumer limits. The control listener never compresses
 (`compressionModeForListener`).
 
@@ -735,7 +750,7 @@ streams. Every client carries all its terminals on one filtered stream
 and a direct (bearer) or cross-origin client with `fetch`, because an
 `EventSource` cannot send a bearer token. One stream per terminal would leave
 commands queued behind them on HTTP/1.1, which allows about six connections per
-host, and would hold one of the gateway's eight streaming-gzip slots per
+host, and would hold one of the gateway's streaming-gzip slots per
 terminal. The stream's names are exact (`includeEventsExact=1`), so the gateway
 matches each terminal event with a set lookup.
 

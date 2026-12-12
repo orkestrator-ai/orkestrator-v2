@@ -2,14 +2,12 @@ import * as support from "./gateway-support-core.js";
 import { GATEWAY_LOGIN_CONTENT_SECURITY_POLICY } from "@orkestrator/protocol/renderer-content-security-policy";
 import {
   API_PREFIX,
-  DYNAMIC_GZIP_LEVEL,
   GATEWAY_AUTH_COOKIE_NAMES,
   GatewayTokenValidationError,
   InvalidRequestBodyError,
   MAX_JSON_BODY_BYTES,
   RequestBodyTooLargeError,
-  SSE_COMPRESSION_CHUNK_BYTES,
-  createGzip,
+  createStreamingGzip,
   getGatewayTokenValidationError,
   mkdir,
   normalizeGatewayToken,
@@ -20,7 +18,6 @@ import {
   rm,
   timingSafeEqual,
   writeFile,
-  zlibConstants,
 } from "./gateway-support-core.js";
 type IncomingHttpHeaders = support.IncomingHttpHeaders;
 type IncomingMessage = support.IncomingMessage;
@@ -571,12 +568,7 @@ export class IdentityEventClientWriter implements DrainAwareEventClientWriter {
 }
 
 export class GzipEventClientWriter implements DrainAwareEventClientWriter {
-  private readonly compressor = createGzip({
-    level: DYNAMIC_GZIP_LEVEL,
-    flush: zlibConstants.Z_SYNC_FLUSH,
-    finishFlush: zlibConstants.Z_SYNC_FLUSH,
-    chunkSize: SSE_COMPRESSION_CHUNK_BYTES,
-  });
+  private readonly compressor = createStreamingGzip({ syncFinishFlush: true });
   private readonly drainListeners = new Set<() => void>();
   private pendingBytes = 0;
   private closed = false;

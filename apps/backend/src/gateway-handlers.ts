@@ -68,6 +68,31 @@ const KEEPALIVE_EVENT_FRAME = `event: ${GATEWAY_KEEPALIVE_EVENT}\ndata: 1\n\n`;
  * (a listener that needs none) shares one owner, and its stream ids stay
  * unguessable.
  */
+/**
+ * A stream that asks only for terminal output (`includeEvents` of droppable
+ * terminal names with the droppable namespace excluded): it carries its own
+ * snapshot protocol and is counted as a terminal stream.
+ */
+function isTerminalOnlySubscription(
+  prefixes: string[] | null,
+  includedPrefixes: string[] | null,
+  excludedPrefixes: string[] | null,
+): boolean {
+  return Boolean(
+    prefixes === null &&
+    includedPrefixes?.every((prefix) => prefix.startsWith(DROPPABLE_EVENT_PREFIX)) &&
+    excludedPrefixes?.some((prefix) => DROPPABLE_EVENT_PREFIX.startsWith(prefix)),
+  );
+}
+
+function isTerminalOnlyEventFilter(url: URL): boolean {
+  return isTerminalOnlySubscription(
+    parseEventSubscriptionFilter(url.searchParams.get("events")),
+    parseEventSubscriptionFilter(url.searchParams.get("includeEvents")),
+    parseEventSubscriptionFilter(url.searchParams.get("excludeEvents")),
+  );
+}
+
 function pushCredentialOwner(credential: string | null): string {
   return credential
     ? createHash("sha256").update(credential).digest("base64url").slice(0, 32)
@@ -280,7 +305,9 @@ export class GatewayHandlers {
       compressionContext?.mode === "on" &&
       negotiateEncoding(compressionContext.acceptEncoding, ["gzip", "identity"]) === "gzip";
     const releaseStreamingCompression = wantsGzip
-      ? this.ctx.metrics.tryStartStreamingCompression()
+      ? this.ctx.metrics.tryStartStreamingCompression(
+          isTerminalOnlyEventFilter(url) ? "terminal" : "events",
+        )
       : null;
     const useGzip = releaseStreamingCompression !== null;
     const headers: OutgoingHttpHeaders = {
@@ -347,10 +374,11 @@ export class GatewayHandlers {
     // Blank in either position means "no cursor", not a malformed one — a
     // client that always appends `since=` must not be forced to reconcile.
     const rawCursor = lastEventId || explicitSince || null;
-    const isTerminalOnly =
-      state.prefixes === null &&
-      state.includedPrefixes?.every((prefix) => prefix.startsWith(DROPPABLE_EVENT_PREFIX)) &&
-      state.excludedPrefixes?.some((prefix) => DROPPABLE_EVENT_PREFIX.startsWith(prefix));
+    const isTerminalOnly = isTerminalOnlySubscription(
+      state.prefixes,
+      state.includedPrefixes,
+      state.excludedPrefixes,
+    );
     if (isTerminalOnly && url.searchParams.get(GATEWAY_INCLUDE_EVENTS_EXACT_PARAM) === "1") {
       state.terminalEventNames = new Set(state.includedPrefixes);
     }

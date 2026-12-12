@@ -167,6 +167,7 @@ export type GatewayMetricsSnapshot = {
     streamingPeakActive: number;
     streamingStarted: number;
     streamingDeclined: number;
+    streamingByKind: Record<string, { started: number; declined: number }>;
     streamingFailures: number;
     streamingSourceBytes: number;
     streamingEncodedBytes: number;

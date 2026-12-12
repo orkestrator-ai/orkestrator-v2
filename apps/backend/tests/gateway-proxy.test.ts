@@ -1279,7 +1279,7 @@ describe("remote gateway", () => {
 
   test("destroys the SSE compressor when writeHead fails and releases its lease", () => {
     const metrics = new GatewayMetricsStore("on");
-    const releaseLease = metrics.tryStartStreamingCompression();
+    const releaseLease = metrics.tryStartStreamingCompression("proxied");
     expect(releaseLease).toBeFunction();
     const compressor = createGzip();
     const recordedFailures: number[] = [];
@@ -1331,7 +1331,7 @@ describe("remote gateway", () => {
       recordSourceBytes: (bytes) => metrics.recordStreamingCompressionSourceBytes(bytes),
       recordEncodedBytes: (bytes) => metrics.recordStreamingCompressionEncodedBytes(bytes),
       recordFailure: () => metrics.recordStreamingCompressionFailure(),
-      releaseLease: metrics.tryStartStreamingCompression() ?? (() => undefined),
+      releaseLease: metrics.tryStartStreamingCompression("proxied") ?? (() => undefined),
       onError: (error) => pipelineErrors.push(error),
       onFinish: () => undefined,
     });
@@ -1372,7 +1372,7 @@ describe("remote gateway", () => {
       recordSourceBytes: () => undefined,
       recordEncodedBytes: () => undefined,
       recordFailure: () => metrics.recordStreamingCompressionFailure(),
-      releaseLease: metrics.tryStartStreamingCompression() ?? (() => undefined),
+      releaseLease: metrics.tryStartStreamingCompression("proxied") ?? (() => undefined),
       onError: (error) => failures.push(error),
       onFinish: () => undefined,
     });

@@ -1,6 +1,6 @@
 import type { OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { pipeline } from "node:stream";
-import { constants as zlibConstants, createGzip, type Gzip } from "node:zlib";
+import type { Gzip } from "node:zlib";
 
 import {
   openIdentityEventStream,
@@ -16,8 +16,7 @@ import {
   type MappedPreconditions,
 } from "./gateway-proxy-etag.js";
 import {
-  DYNAMIC_GZIP_LEVEL,
-  SSE_COMPRESSION_CHUNK_BYTES,
+  createStreamingGzip,
   appendVary,
   dynamicProxyCompressionBufferBudget,
   isCompressibleContentType,
@@ -37,7 +36,7 @@ import { stripTransformedRepresentationHeaders } from "./gateway-support-extra.j
  * - a whole body goes through `prepareCompressedBody`, so it honours the
  *   client's `accept-encoding`, the gateway's compression mode, the size
  *   bounds and the eight dynamic compression slots;
- * - an event stream is gzip with a sync flush per write, inside the eight
+ * - an event stream is gzip with a sync flush per write, inside the shared
  *   streaming compressor slots; a stream that gets no slot is identity.
  *
  * Every `content-encoding` written here is this node's own: the relay has
@@ -119,7 +118,7 @@ export function createRelayClientEncoder(
       const release =
         negotiated?.mode === "on" &&
         negotiateEncoding(negotiated.acceptEncoding, ["gzip", "identity"]) === "gzip"
-          ? metrics.tryStartStreamingCompression()
+          ? metrics.tryStartStreamingCompression("relayed")
           : null;
       if (!release) {
         return openIdentityEventStream(target, status, out);
@@ -159,11 +158,7 @@ class GzipRelaySink implements RelayEventSink {
   ) {
     // No `finishFlush`: a relayed stream that ends cleanly needs the gzip
     // trailer, or a strict decoder fails the whole body at its end.
-    this.compressor = createGzip({
-      level: DYNAMIC_GZIP_LEVEL,
-      flush: zlibConstants.Z_SYNC_FLUSH,
-      chunkSize: SSE_COMPRESSION_CHUNK_BYTES,
-    });
+    this.compressor = createStreamingGzip();
     this.compressor.on("data", (chunk: Buffer) =>
       this.metrics.recordStreamingCompressionEncodedBytes(chunk.byteLength),
     );

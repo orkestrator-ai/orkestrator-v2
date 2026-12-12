@@ -14,12 +14,11 @@ import http, {
 } from "node:http";
 import { pipeline, type Readable } from "node:stream";
 import path from "node:path";
-import { constants as zlibConstants, createGzip, type Gzip } from "node:zlib";
+import type { Gzip } from "node:zlib";
 import {
   IMMUTABLE_ASSET_CACHE_CONTROL,
   REVALIDATED_DOCUMENT_CACHE_CONTROL,
-  DYNAMIC_GZIP_LEVEL,
-  SSE_COMPRESSION_CHUNK_BYTES,
+  createStreamingGzip,
   MAX_STATIC_FALLBACK_SOURCE_BYTES,
   normalizeContentEncoding,
   headerValueToString,
@@ -107,11 +106,7 @@ export function createSseGzipCompressor(): Gzip {
   // No `finishFlush`: a proxied stream can end cleanly when its upstream does,
   // and it needs the gzip trailer then. Without one a strict decoder (`fetch`
   // outside a browser, for one) fails the whole response at the end of the body.
-  return createGzip({
-    level: DYNAMIC_GZIP_LEVEL,
-    flush: zlibConstants.Z_SYNC_FLUSH,
-    chunkSize: SSE_COMPRESSION_CHUNK_BYTES,
-  });
+  return createStreamingGzip();
 }
 
 export function startProxiedEventStreamGzip(options: {
@@ -269,7 +264,8 @@ export class GatewayProxy {
             if (
               negotiateEncoding(compressionContext.acceptEncoding, ["gzip", "identity"]) === "gzip"
             ) {
-              const releaseStreamingCompression = this.ctx.metrics.tryStartStreamingCompression();
+              const releaseStreamingCompression =
+                this.ctx.metrics.tryStartStreamingCompression("proxied");
               if (!releaseStreamingCompression) {
                 // Compression is optional. Preserve a usable identity stream
                 // when every bounded zlib slot is occupied.

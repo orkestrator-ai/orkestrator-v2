@@ -97,3 +97,20 @@ completed. The Address Findings stage then ran
 `mise run test:logged -- --name tmux-mail-benchmark -- bun test ./tests/unit/tmux-mail-benchmark.test.ts`,
 which passed in 4.0 s. `mise run flaky:recurrence -- 10254 --base 1df104514708ff872c0f7f3fa0d95d9c8e2b45ba`
 reported the case open.
+
+### Tmux probe-sharing review
+
+Review preparation for reviewed commit
+`5bec7976a51f69a759c6e102f5ac87b2b4486db2` on merge base
+`1df104514708ff872c0f7f3fa0d95d9c8e2b45ba` ran
+`mise run test:logged -- --name review-default-tests -- mise run test`,
+which exited 1 after 935.7 s. The root Node group reported 2,742 passes,
+two failures and one skip. `SIGINT unwinds configured fixtures and awaits
+cleanup before exit` and `SIGTERM unwinds configured fixtures and awaits
+cleanup before exit` in `tests/unit/tmux-mail-benchmark.test.ts:167` both
+hit `ENOENT` opening the fixture's `events` file. The branch changed only
+`apps/backend/src/core/tmux/launch-probes.test.ts` and an efficiency report,
+neither of which the mail benchmark imports. The Address Findings stage
+reran `mise run test:files -- ./tests/unit/tmux-mail-benchmark.test.ts`,
+which passed all 20 tests in 3.96 s. The recurrence check against this base
+found the case open.

@@ -268,10 +268,10 @@ test.skipIf(!pinnedCli)("the pinned CLI still prints both sign-in notices", asyn
     CLAUDE_SIGN_IN_NOTICES.map(async (notice) => {
       const forms = [notice, notice.replace("·", "\\xB7"), notice.replace("·", "\\u00B7")];
       return (
-        await fileContainsAny(
-          pinnedCli!,
-          [...forms.map((form) => Buffer.from(form)), Buffer.from(notice, "latin1")],
-        )
+        await fileContainsAny(pinnedCli!, [
+          ...forms.map((form) => Buffer.from(form)),
+          Buffer.from(notice, "latin1"),
+        ])
       ).some(Boolean);
     }),
   );

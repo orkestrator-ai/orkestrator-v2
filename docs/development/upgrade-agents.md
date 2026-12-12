@@ -1428,7 +1428,9 @@ What changed between 0.3.335 and 0.3.341, and where it went:
   now says what can still be checked: the Windows sandbox flag
   ([coordinator tier decisions](#re-check-coordinator-tier-decisions)), the
   capacity retries ([capacity retries](#re-check-capacity-retries)) and the
-  MCP task placeholder (step 6). Two notes in the 0.3.335 list below rest on
+  MCP task placeholder (step 6). The terminal sign-in notice canary checks
+  the complete literals in the compiler's Latin-1 string storage as well as
+  the source forms used by earlier bundles. Two notes in the 0.3.335 list below rest on
   the same reading: whether `CLAUDE_CODE_STARTUP_FAILURE_RESULTS` gained a
   reader, and whether `print_host_gone` and `backgroundWaitFirstIdle` still
   wait for input to close. Both names are still in 2.1.341, which is all that

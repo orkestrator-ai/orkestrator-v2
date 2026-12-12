@@ -57,9 +57,8 @@ import {
 } from "./AgentModelPickerRows";
 
 /**
- * A short named property of a platform, shown on its rail row and as a pill in
- * the note for the platform in view, such as a coordinator platform's
- * read-only tier. `description` is the pill's tooltip.
+ * A short property such as a coordinator platform's read-only tier, shown
+ * as a pill in the note for the platform in view. `description` is its tooltip.
  */
 export interface AgentPlatformBadge {
   label: string;
@@ -202,12 +201,10 @@ function PlatformIcon({ platform }: { platform: AgentPlatform }) {
 }
 
 /**
- * One platform in the picker's rail.
- *
- * A platform with a caveat or a badge carries a visible marker, amber unless
- * its badge is positive, and the badge and caveat as its accessible name and
- * tooltip, so the limitation is discoverable on the row for that platform as
- * well as in the note the picker shows for the catalogue currently in view.
+ * Keep the rail compact. The accessible name and tooltip include the tier
+ * and caveat before selection. Only the current catalogue's note shows a pill.
+ * The amber dot marks every platform with a caveat, badged or not: with no
+ * tier pill on the button it is the only visible signal before selection.
  */
 function PlatformRailButton({
   platform,
@@ -235,20 +232,18 @@ function PlatformRailButton({
       disabled={disabled}
       title={detail || undefined}
       data-platform-caveat={caveat ? "true" : undefined}
-      data-platform-badge={badge ? badge.tone : undefined}
       onClick={onSelect}
       className={cn(
         "relative grid size-8 place-items-center rounded disabled:cursor-not-allowed disabled:opacity-30",
-        badge && "h-auto min-h-8 w-full gap-1 p-1 text-center",
         active ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-muted/60",
         className,
       )}
     >
       <PlatformIcon platform={platform} />
-      {badge ? <PlatformBadgePill badge={badge} /> : null}
-      {caveat && !badge ? (
+      {caveat ? (
         <span
           aria-hidden="true"
+          data-platform-caveat-marker=""
           className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-amber-400"
         />
       ) : null}
@@ -256,7 +251,6 @@ function PlatformRailButton({
   );
 }
 
-/** A visible platform tier, shared by rail options and the selected note. */
 function PlatformBadgePill({ badge }: { badge: AgentPlatformBadge }) {
   return (
     <span
@@ -1046,10 +1040,7 @@ export function AgentModelPicker({
               Agent
             </DropdownMenuLabel>
             <div
-              className={cn(
-                "flex max-w-full gap-1 overflow-x-auto px-2 pb-2",
-                platformBadges && "flex-col",
-              )}
+              className="flex max-w-full gap-1 overflow-x-auto px-2 pb-2"
               role="group"
               aria-label="Agent platforms"
               data-native-mobile-platforms
@@ -1083,11 +1074,7 @@ export function AgentModelPicker({
                   {...(platformBadges?.[availablePlatform]
                     ? { badge: platformBadges[availablePlatform] }
                     : {})}
-                  className={
-                    platformBadges?.[availablePlatform]
-                      ? "w-full shrink-0 grid-cols-[1rem_minmax(0,1fr)] justify-items-start"
-                      : "shrink-0"
-                  }
+                  className="shrink-0"
                   onSelect={(event) => {
                     event.preventDefault();
                     setSearch("");
@@ -1210,16 +1197,10 @@ export function AgentModelPicker({
             className={cn(
               "grid min-h-0 flex-1 overflow-hidden divide-x divide-zinc-700/60",
               showReasoningControls && showSpeedControls
-                ? platformBadges
-                  ? "grid-cols-[11rem_repeat(3,minmax(0,1fr))]"
-                  : "grid-cols-[3rem_repeat(3,minmax(0,1fr))]"
+                ? "grid-cols-[3rem_repeat(3,minmax(0,1fr))]"
                 : showReasoningControls || showSpeedControls
-                  ? platformBadges
-                    ? "grid-cols-[11rem_repeat(2,minmax(0,1fr))]"
-                    : "grid-cols-[3rem_repeat(2,minmax(0,1fr))]"
-                  : platformBadges
-                    ? "grid-cols-[11rem_minmax(0,1fr)]"
-                    : "grid-cols-[3rem_minmax(0,1fr)]",
+                  ? "grid-cols-[3rem_repeat(2,minmax(0,1fr))]"
+                  : "grid-cols-[3rem_minmax(0,1fr)]",
             )}
             onKeyDown={handleCatalogKeyDown}
           >

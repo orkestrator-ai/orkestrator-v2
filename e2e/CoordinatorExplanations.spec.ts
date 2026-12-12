@@ -26,7 +26,7 @@ test("short panes keep onboarding, starter and sending reachable", async ({ page
   await expect(page.locator("[data-coordinator-intro-card]")).toHaveCount(0);
 });
 
-test("toolbar fits and every picker tier is visible before selection", async ({
+test("toolbar fits and the picker shows the tier only above the provider icons", async ({
   page,
 }, testInfo) => {
   await page.goto("/coordinator-explanations");
@@ -42,18 +42,34 @@ test("toolbar fits and every picker tier is visible before selection", async ({
     true,
   );
   await page.getByRole("button", { name: "Fixture model", exact: true }).click();
-  for (const tier of ["Enforced", "Provider-configured", "Advisory"]) {
-    const pill = page
-      .getByRole("group", { name: "Agent platforms", exact: true })
-      .locator("[data-native-platform-badge]")
-      .filter({ hasText: `Read-only · ${tier}` });
-    await pill.scrollIntoViewIfNeeded();
-    await expect(pill).toBeInViewport();
-    await expect(pill).toBeVisible();
-  }
+  const platforms = page.getByRole("group", { name: "Agent platforms", exact: true });
+  await expect(platforms).toBeInViewport();
+  await expect(platforms).not.toContainText("Read-only");
+  const tier = page.getByRole("note").locator("[data-native-platform-badge]");
+  await expect(tier).toHaveText("Read-only · Enforced");
+  // A badged platform with a caveat keeps its amber dot; one without a caveat has none.
+  const marker = "[data-platform-caveat-marker]";
+  await expect(
+    platforms.getByRole("button", { name: /^cursor models/ }).locator(marker),
+  ).toBeVisible();
+  await expect(
+    platforms.getByRole("button", { name: /^codex models/ }).locator(marker),
+  ).toHaveCount(0);
   await page.screenshot({
     path: path.resolve(`output/visual-previews/c10-picker-after-${testInfo.project.name}.png`),
   });
+  for (const [platform, label] of [
+    ["cursor", "Provider-configured"],
+    ["pi", "Advisory"],
+  ]) {
+    const button = platforms.getByRole("button", {
+      name: `${platform} models, Read-only · ${label}`,
+    });
+    await expect(button).toBeInViewport();
+    await button.click();
+    await expect(tier).toHaveText(`Read-only · ${label}`);
+    await expect(tier).toBeInViewport();
+  }
 });
 
 test("wrapped coordinator placeholder stays above controls and recovers after clearing", async ({

@@ -114,7 +114,7 @@ The gateway already records per-command request and response bytes in `/__orkest
 | 2008 | [Transcripts: assistant prose is sent once](2008-derive-message-content-from-text-parts.md) | not-started | [2006](2006-lean-live-update-envelope.md) | T-6 | M | transcript and session reads |
 | 2009 | [Transcripts: the live id list changes by a splice](2009-live-message-ids-as-a-splice.md) | not-started | [2006](2006-lean-live-update-envelope.md) | T-7 | S | transcript and session reads |
 | 2010 | [Transcripts: session state changes by field](2010-session-state-delta.md) | not-started | [2006](2006-lean-live-update-envelope.md) | T-8 | M | transcript and session reads |
-| 2011 | [Discovery: a token per section, and one read at a time](2011-discovery-per-section-tokens.md) | not-started | — | P-4 | M | transcript and session reads |
+| 2011 | [Discovery: a token per section, and one read at a time](2011-discovery-per-section-tokens.md) | blocked | — | P-4 | M | transcript and session reads |
 | 2012 | [Resource sync: the five-minute check stops replaying applied changes](2012-manifest-check-without-wasted-snapshots.md) | not-started | — | P-5 | M | renderer recurring reads |
 | 2013 | [Pane layout: a tab click sends a selection, not four layouts](2013-pane-layout-selection-intent.md) | not-started | — | P-6 | S | renderer recurring reads |
 | 2014 | [Files panel: one conditional request per poll](2014-files-panel-one-request-per-tick.md) | not-started | — | P-7 | M | renderer recurring reads |

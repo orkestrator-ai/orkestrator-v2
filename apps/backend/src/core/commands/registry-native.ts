@@ -43,8 +43,10 @@ import {
   updateNativeAgentControlsCommand,
 } from "@orkestrator/protocol/contract/domains/native-sessions";
 import {
+  isNativeAgentDiscoverySectionTokens,
   NATIVE_AGENT_DISCOVERY_SECTIONS,
   NATIVE_AGENT_LIVE_UPDATE_VERSION,
+  type NativeAgentDiscoverySectionTokens,
 } from "@orkestrator/protocol/native-agent";
 import { NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION } from "@orkestrator/protocol/native-agent-transcript-patch";
 import { BUILD_PIPELINE_AGENTS } from "@orkestrator/protocol/build-pipeline";
@@ -77,6 +79,14 @@ function assertNativeAgentLiveWindow(liveWindow: unknown): void {
   ) {
     throw new Error("Native agent live window is unsupported");
   }
+}
+
+/** A discovery read's per-section tokens (network-bytes 2011); bounded per section. */
+function discoverySectionTokens(value: unknown): NativeAgentDiscoverySectionTokens {
+  if (!isNativeAgentDiscoverySectionTokens(value)) {
+    throw new Error("Native agent discovery section tokens are invalid");
+  }
+  return value;
 }
 
 export function registerNativeAgentCommands(
@@ -393,6 +403,9 @@ export function registerNativeAgentCommands(
         args.forceSnapshot === undefined
           ? undefined
           : asRequiredBoolean(args.forceSnapshot, "forceSnapshot"),
+      ...(args.sectionTokens === undefined
+        ? {}
+        : { sectionTokens: discoverySectionTokens(args.sectionTokens) }),
     });
   });
 

@@ -364,6 +364,12 @@ export interface NativeAgentLiveUpdateInput {
 
 export interface NativeAgentDiscoveryUpdateInput extends NativeAgentProgressiveInput {
   sections: NativeAgentDiscoverySection[];
+  /**
+   * The client's token per section (network-bytes 2011). When present, the
+   * answer carries `sectionTokens` and a snapshot holds only the sections
+   * whose token differs.
+   */
+  sectionTokens?: Partial<Record<NativeAgentDiscoverySection, string>>;
 }
 
 export type NativeAgentProgressiveProtocolTypes = [

@@ -151,9 +151,17 @@ export class NativeDiscoveryReadSchedule {
   private lastReadAt = Number.NEGATIVE_INFINITY;
   private phase: string | undefined;
   private followUpMs: number | null = null;
+  /** Moves on every cause, so a read in flight can tell one arrived after it started. */
+  private causes = 0;
 
   markDue(): void {
     this.due = true;
+    this.causes += 1;
+  }
+
+  /** Counts {@link markDue} calls; compare two samples to see a cause arrive. */
+  causeCount(): number {
+    return this.causes;
   }
 
   /** A background round asks; `true` means it must send the read. */

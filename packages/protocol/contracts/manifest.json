@@ -4244,7 +4244,7 @@
       "access": "workspace",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:e5fe8b582f6f2227a8eadb1e142e824c812ec41cd60b4fbc60ddf9b2509373d0",
+      "argsDigest": "sha256:c2787c5b9692275e79b1d163c959fa4bbacd3b35074a872b5509927fdc5121d4",
       "resultDigest": "sha256:c77141b5221ccedacfd7df5c4938853e6eeff7ab74e9b0a984b0611cffe1d1c8"
     },
     "get_native_agent_goal": {

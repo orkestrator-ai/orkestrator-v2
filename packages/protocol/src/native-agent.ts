@@ -3068,7 +3068,93 @@ export type NativeAgentTranscriptUpdate<TMessage = unknown> =
       delta: NativeAgentTranscriptDelta<TMessage>;
     };
 export type NativeAgentSessionStateUpdate = NativeAgentDomainUpdate<NativeAgentSessionStateView>;
-export type NativeAgentDiscoveryUpdate = NativeAgentDomainUpdate<NativeAgentDiscoveryView>;
+
+/** A validator per discovery section (network-bytes 2011). */
+export type NativeAgentDiscoverySectionTokens = Partial<
+  Record<NativeAgentDiscoverySection, string>
+>;
+
+/**
+ * A discovery answer. A request that sends `sectionTokens` (even an empty
+ * object) is answered with `sectionTokens` for every section it named, and a
+ * snapshot then holds only the sections whose token differs from the
+ * request's: a section the value leaves out is the one the client holds. A
+ * snapshot without `sectionTokens` (an older backend, or a request that sent
+ * none) is the whole view, as before.
+ */
+export type NativeAgentDiscoveryUpdate = NativeAgentDomainUpdate<NativeAgentDiscoveryView> & {
+  sectionTokens?: NativeAgentDiscoverySectionTokens;
+};
+
+/** Bound on one section token, as on the view tokens. */
+export const NATIVE_AGENT_DISCOVERY_SECTION_TOKEN_MAX = 128;
+
+/** Whether `value` is a usable section-token map (each known section at most once). */
+export function isNativeAgentDiscoverySectionTokens(
+  value: unknown,
+): value is NativeAgentDiscoverySectionTokens {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  return Object.entries(value).every(
+    ([section, token]) =>
+      NATIVE_AGENT_DISCOVERY_SECTIONS.includes(section as never) &&
+      typeof token === "string" &&
+      token.length > 0 &&
+      token.length <= NATIVE_AGENT_DISCOVERY_SECTION_TOKEN_MAX,
+  );
+}
+
+/**
+ * Merge a discovery answer that carries `sectionTokens` onto the view the
+ * client holds. Returns the whole view and its section tokens, or `null` when
+ * the answer leaves out a section the client cannot supply (it holds no copy
+ * whose token matches, or the identity moved): the caller then reads a whole
+ * view. A whole answer (no `sectionTokens`) is returned as it is.
+ */
+export function mergeNativeAgentDiscoveryAnswer(
+  held: { view: NativeAgentDiscoveryView; sectionTokens: NativeAgentDiscoverySectionTokens } | null,
+  requested: readonly NativeAgentDiscoverySection[],
+  sent: NativeAgentDiscoverySectionTokens,
+  answer: { value: NativeAgentDiscoveryView; sectionTokens?: NativeAgentDiscoverySectionTokens },
+): { view: NativeAgentDiscoveryView; sectionTokens: NativeAgentDiscoverySectionTokens } | null {
+  if (!answer.sectionTokens) return { view: answer.value, sectionTokens: {} };
+  const sections: NativeAgentDiscoveryView["sections"] = {};
+  const sectionTokens: NativeAgentDiscoverySectionTokens = {};
+  for (const section of requested) {
+    const token = answer.sectionTokens[section];
+    const delivered = answer.value.sections[section];
+    if (delivered !== undefined) {
+      Object.assign(sections, { [section]: delivered });
+      if (token) sectionTokens[section] = token;
+      continue;
+    }
+    // Left out: the backend says the client's copy is current.
+    const kept = held?.view.sections[section];
+    if (
+      !held ||
+      kept === undefined ||
+      token === undefined ||
+      sent[section] !== token ||
+      held.sectionTokens[section] !== token ||
+      !sameDiscoveryIdentity(held.view.identity, answer.value.identity)
+    ) {
+      return null;
+    }
+    Object.assign(sections, { [section]: kept });
+    sectionTokens[section] = token;
+  }
+  return { view: { identity: answer.value.identity, sections }, sectionTokens };
+}
+
+function sameDiscoveryIdentity(left: NativeAgentViewIdentity, right: NativeAgentViewIdentity) {
+  return (
+    left.backendInstanceId === right.backendInstanceId &&
+    left.environmentId === right.environmentId &&
+    left.platform === right.platform &&
+    left.logicalSessionKey === right.logicalSessionKey &&
+    left.providerSessionId === right.providerSessionId &&
+    left.sourceGeneration === right.sourceGeneration
+  );
+}
 
 /**
  * One request for a session's transcript and state, each with its own token,
@@ -3436,6 +3522,10 @@ export function isNativeAgentLiveUpdate(value: unknown): value is NativeAgentLiv
 
 export function isNativeAgentDiscoveryUpdate(value: unknown): value is NativeAgentDiscoveryUpdate {
   if (!isNativeAgentDomainEnvelope(value)) return false;
+  const sectionTokens = (value as { sectionTokens?: unknown }).sectionTokens;
+  if (sectionTokens !== undefined && !isNativeAgentDiscoverySectionTokens(sectionTokens)) {
+    return false;
+  }
   if (value.status !== "snapshot") return true;
   const discovery = value.value as unknown as Record<string, unknown>;
   if (

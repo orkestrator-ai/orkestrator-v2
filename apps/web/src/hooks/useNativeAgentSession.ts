@@ -24,6 +24,8 @@ import type {
   NativeAgentToolDetails,
   NativeAgentViewIdentity,
   NativeAgentDiscoverySection,
+  NativeAgentDiscoverySectionTokens,
+  NativeAgentDiscoveryUpdate,
   NativeAgentDiscoveryView,
   NativeAgentLiveUpdate,
   NativeAgentSessionStateView,
@@ -34,6 +36,7 @@ import { NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION } from "@orkestrator/protocol/nat
 import {
   applyNativeAgentTranscriptDelta,
   DEFAULT_NATIVE_AGENT_LIVE_WINDOW,
+  mergeNativeAgentDiscoveryAnswer,
   NATIVE_AGENT_LIVE_UPDATE_VERSION,
   nativeAgentCapabilities,
   withResolvedNativeComposerModel,
@@ -61,6 +64,7 @@ import {
   sameHistoryPageSession,
   type HistoryPageFence,
 } from "@/lib/native-history-page-fence";
+import { NativeDiscoveryReads } from "@/lib/native-discovery-reads";
 import {
   NativeDiscoveryReadSchedule,
   nativeSessionReadDemand,
@@ -871,6 +875,10 @@ export function useNativeAgentSession<TMessage = unknown>({
     matchingProgressiveCache?.discovery,
   );
   const [discoverySchedule] = useState(() => new NativeDiscoveryReadSchedule());
+  /** One discovery read in flight, and its section tokens (network-bytes 2011). */
+  const [discoveryReads] = useState(
+    () => new NativeDiscoveryReads(matchingProgressiveCache?.discoverySectionTokens),
+  );
   const [discoveryFollowUpAt, setDiscoveryFollowUpAt] = useState<number | null>(null);
   const syncLiveProjectionRef = useRef<NativeAgentSessionProjection<TMessage> | null>(
     (sharedSyncCache?.liveProjection as NativeAgentSessionProjection<TMessage> | undefined) ?? null,
@@ -1900,11 +1908,16 @@ export function useNativeAgentSession<TMessage = unknown>({
   );
 
   const applyProgressiveDiscovery = useCallback(
-    (value: NativeAgentDiscoveryView, token: string) => {
+    (
+      value: NativeAgentDiscoveryView,
+      token: string,
+      sectionTokens: NativeAgentDiscoverySectionTokens = {},
+    ) => {
       if (!identityBelongsToView(value.identity)) return;
       const knownIdentity = progressiveIdentityRef.current;
       if (knownIdentity && !sameProgressiveIdentity(knownIdentity, value.identity)) return;
       progressiveDiscoveryTokenRef.current = token;
+      discoveryReads.remember(token, sectionTokens);
       progressiveDiscoveryRef.current = value;
       const current = projectionRef.current;
       if (current) {
@@ -1953,9 +1966,10 @@ export function useNativeAgentSession<TMessage = unknown>({
         identity: value.identity,
         discoveryToken: token,
         discovery: value,
+        discoverySectionTokens: discoveryReads.heldFor(token),
       });
     },
-    [applyProjection, identityBelongsToView, updateProgressiveCache],
+    [applyProjection, discoveryReads, identityBelongsToView, updateProgressiveCache],
   );
 
   /**
@@ -2498,46 +2512,92 @@ export function useNativeAgentSession<TMessage = unknown>({
         let readDiscovery = true;
         if (background) readDiscovery = discoverySchedule.claim(Date.now(), turnPhase);
         else discoverySchedule.claimExplicit(Date.now(), turnPhase);
-        if (readDiscovery) {
+        const forcedDiscovery = options?.manual === true;
+        // A read in flight answers this cause too (network-bytes 2011).
+        const discoveryFlight = readDiscovery
+          ? discoveryReads.start(discoverySchedule, forcedDiscovery)
+          : null;
+        if (discoveryFlight) {
+          const requestedSections = [
+            "models",
+            "commands",
+            "mcp",
+            "runtime",
+          ] satisfies NativeAgentDiscoverySection[];
+          const sentDiscoveryToken = progressiveDiscoveryTokenRef.current;
+          const sentHeld = forcedDiscovery ? undefined : discoveryReads.heldFor(sentDiscoveryToken);
+          const sentSectionTokens = sentHeld?.sections ?? {};
+          const heldDiscovery = progressiveDiscoveryRef.current;
           const discoveryInput = {
             ...identity,
             viewVersion: 1 as const,
-            sections: [
-              "models",
-              "commands",
-              "mcp",
-              "runtime",
-            ] satisfies NativeAgentDiscoverySection[],
-            ...(progressiveDiscoveryTokenRef.current
-              ? { knownToken: progressiveDiscoveryTokenRef.current }
-              : {}),
-            ...(options?.manual === true ? { forceSnapshot: true } : {}),
+            sections: requestedSections,
+            ...(sentDiscoveryToken ? { knownToken: sentDiscoveryToken } : {}),
+            ...(forcedDiscovery ? { forceSnapshot: true } : {}),
+            sectionTokens: sentSectionTokens,
           };
-          void send("discovery", discoveryInput, () =>
-            backendForScope(scope).getNativeAgentDiscoveryUpdate(discoveryInput),
-          )
-            .then((update) => {
-              // Nothing else re-reads a discarded or failed answer soon.
-              if (!stillCurrent()) {
-                discoverySchedule.markDue();
-                return;
-              }
-              if (update.status === "snapshot") {
-                applyProgressiveDiscovery(update.value, update.token);
-                if (progressiveDiscoveryRef.current !== update.value) {
-                  discoverySchedule.markDue();
-                }
-              } else if (update.status === "unchanged") {
-                progressiveDiscoveryTokenRef.current = update.token;
+          /*
+           * Only one read is in flight, so a newer refresh no longer means a
+           * newer discovery answer: this one stays current until a mutation
+           * moves the operation epoch. Identity is checked when it is applied.
+           */
+          const discoveryCurrent = () => operationEpoch === projectionOperationEpochRef.current;
+          void (async () => {
+            let update: NativeAgentDiscoveryUpdate | null = null;
+            try {
+              update = await send("discovery", discoveryInput, () =>
+                backendForScope(scope).getNativeAgentDiscoveryUpdate(discoveryInput),
+              );
+            } catch {
+              update = null;
+            }
+            // Sampled before this answer's own follow-ups mark the schedule due.
+            const trailing = discoveryReads.settle(discoveryFlight, discoverySchedule);
+            if (!discoveryCurrent()) {
+              // Nothing else re-reads a discarded answer soon.
+              discoverySchedule.markDue();
+              return;
+            }
+            if (update?.status === "snapshot") {
+              const merged = mergeNativeAgentDiscoveryAnswer(
+                sentHeld &&
+                  heldDiscovery &&
+                  progressiveDiscoveryTokenRef.current === sentDiscoveryToken &&
+                  progressiveDiscoveryRef.current === heldDiscovery
+                  ? { view: heldDiscovery, sectionTokens: sentHeld.sections }
+                  : null,
+                requestedSections,
+                sentSectionTokens,
+                update,
+              );
+              if (merged) {
+                applyProgressiveDiscovery(merged.view, update.token, merged.sectionTokens);
+                if (progressiveDiscoveryRef.current !== merged.view) discoverySchedule.markDue();
               } else {
+                // The answer left out a section this view cannot supply: read
+                // the whole view next time.
+                discoveryReads.forget();
                 discoverySchedule.markDue();
               }
-              discoverySchedule.observe(progressiveDiscoveryRef.current);
-            })
-            .catch(() => discoverySchedule.markDue())
-            .finally(() => {
-              if (stillCurrent()) setDiscoveryFollowUpAt(discoverySchedule.followUpAt());
-            });
+            } else if (update?.status === "unchanged") {
+              progressiveDiscoveryTokenRef.current = update.token;
+              if (update.sectionTokens && progressiveDiscoveryRef.current) {
+                discoveryReads.remember(update.token, update.sectionTokens);
+                updateProgressiveCache({
+                  discoverySectionTokens: discoveryReads.heldFor(update.token),
+                });
+              }
+            } else {
+              discoverySchedule.markDue();
+            }
+            discoverySchedule.observe(progressiveDiscoveryRef.current);
+            setDiscoveryFollowUpAt(discoverySchedule.followUpAt());
+            if (trailing && backgroundRefreshEnabledRef.current) {
+              // One read for every cause that joined this one after it started.
+              discoverySchedule.markDue();
+              queueMicrotask(() => coordinatedInvalidateRef.current());
+            }
+          })();
         }
 
         await Promise.allSettled([transcriptRead, stateRead]);
@@ -2622,6 +2682,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       applyProgressiveTranscript,
       beginSessionStateRefresh,
       discoverySchedule,
+      discoveryReads,
       enabled,
       environmentId,
       sessionKey,
@@ -2938,6 +2999,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       progressiveStateTokenRef.current = undefined;
       progressiveDiscoveryTokenRef.current = progressive.discoveryToken;
       progressiveDiscoveryRef.current = progressive.discovery;
+      discoveryReads.restore(progressive.discoverySectionTokens);
       discoverySchedule.markDue();
       markTranscriptAvailability(
         progressive.transcriptAvailability === "empty"
@@ -2958,6 +3020,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       progressiveStateTokenRef.current = undefined;
       progressiveDiscoveryTokenRef.current = undefined;
       progressiveDiscoveryRef.current = undefined;
+      discoveryReads.restore(undefined);
       discoverySchedule.markDue();
       // No matching transcript metadata, so a retained or foreign projection is
       // only ever `cached` here: its message count cannot prove the transcript
@@ -2970,6 +3033,7 @@ export function useNativeAgentSession<TMessage = unknown>({
   }, [
     projectionStore,
     discoverySchedule,
+    discoveryReads,
     enabled,
     environmentId,
     identity,

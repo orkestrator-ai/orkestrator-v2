@@ -377,6 +377,8 @@ export function createWorkflowsApi(client: BackendClient) {
     sections: NativeAgentDiscoverySection[];
     knownToken?: string;
     forceSnapshot?: boolean;
+    /** A token per section (network-bytes 2011); an older backend ignores it. */
+    sectionTokens?: Partial<Record<NativeAgentDiscoverySection, string>>;
   }): Promise<NativeAgentDiscoveryUpdate> {
     const response = await native().get_native_agent_discovery_update(input);
     if (!isNativeAgentDiscoveryUpdate(response)) {

@@ -1030,6 +1030,22 @@ Beelink's totals fit the same split exactly: 33,670 = 481 + 33,189 and
 content-free shape (`running-quiet-discovery` and
 `running-quiet-two-viewers-discovery` in `agent-tab-requests.json`).
 
+**Since network-bytes 2011 (2026-12-12).** Both causes above are addressed.
+A view sends a token per section (`sectionTokens`) beside its view token,
+and the backend answers with every section's token and only the sections
+whose token moved, so a runtime or MCP change no longer resends the command
+catalogue (`mergeNativeAgentDiscoveryAnswer` puts the view back together; an
+answer that leaves out a section the view does not hold under that token is
+dropped and the next read is whole). In a fixture shaped like the run above
+(120 commands, a 27,598 B whole view) a runtime-only change answered 729 B.
+A discovery read that would start while another is in flight for the view
+joins it (`NativeDiscoveryReads`, `native-discovery-reads.ts`), with one
+trailing read only when a cause arrived after the joined read started or a
+joiner asked for a forced read; overlapping mount rounds no longer each
+send their own read. A request without `sectionTokens` (an older client) is
+answered with the whole view, and a whole answer (an older backend) replaces
+the view as before. The live mount burst has not been re-measured.
+
 ### Two profiles, one leaf (2026-12-03)
 
 The [Relayed nodes](#relayed-nodes) controller was qualified on macOS

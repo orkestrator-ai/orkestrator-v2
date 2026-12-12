@@ -336,7 +336,13 @@ export const getNativeAgentDiscoveryUpdateCommand = defineCommand({
   since: 1,
   access: "workspace",
   read: true,
-  args: Schema.Struct({ ...sessionKey, ...progressive, sections: optionalUnknown }),
+  args: Schema.Struct({
+    ...sessionKey,
+    ...progressive,
+    sections: optionalUnknown,
+    /** A token per section (network-bytes 2011); older backends ignore it. */
+    sectionTokens: optionalUnknown,
+  }),
   result: ViewUpdateSchema,
   critical: [],
 });

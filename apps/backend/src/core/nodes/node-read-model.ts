@@ -38,7 +38,8 @@ import {
 } from "./project-summary-icons.js";
 
 import { BackendActivityJobs } from "../backend-activity-jobs.js";
-import { NodeEventStream, type NodeEventTransport } from "./node-event-stream.js";
+import type { NodeEventTransport } from "./node-event-stream.js";
+import { NodeEventHub, type NodeEventSubscription } from "./node-event-hub.js";
 
 /**
  * The portal's live read model: for every connected node, its projects and
@@ -153,8 +154,16 @@ interface NodeState {
    * and never persisted: a restart reads every project whole once.
    */
   environmentDigests: Map<string, { digest: string; truncated: boolean }>;
-  stream: NodeEventStream | null;
+  stream: NodeEventSubscription | null;
   streamEpoch: number;
+  /** The shared stream is open (network-bytes 2015). */
+  streamOpen: boolean;
+  /**
+   * Counts the stream's breaks in continuity: a fresh open, a reconcile frame
+   * or a revision gap. Unchanged while it stays open means every event since
+   * was delivered or replayed (network-bytes 2015).
+   */
+  streamBreaks: number;
   hydrating: Promise<void> | null;
   dirty: boolean;
   dirtyProjects: Set<string>;
@@ -279,8 +288,31 @@ export class NodeReadModel {
       refreshDebounceMs?: number;
       /** Test seam for {@link NODE_SUMMARY_CHANGE_MIN_INTERVAL_MS}. */
       changeMinIntervalMs?: number;
+      /** The node streams shared with the relay (network-bytes 2015); one of its own otherwise. */
+      eventHub?: NodeEventHub;
     },
-  ) {}
+  ) {
+    this.eventHub =
+      options.eventHub ??
+      new NodeEventHub({
+        link: (nodeId) => options.nodes.link(nodeId),
+        ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      });
+  }
+
+  private readonly eventHub: NodeEventHub;
+
+  /**
+   * A token that stays the same while this node's stream stays open and
+   * continuous (no fresh open, reconcile frame or revision gap), or `null`
+   * while it is not open. The outbox polls slow down while it holds
+   * (network-bytes 2015): the ready events arrive on this stream.
+   */
+  streamContinuity(nodeId: BackendId): number | null {
+    const state = this.states.get(nodeId);
+    if (!state?.stream || !state.streamOpen) return null;
+    return state.streamBreaks;
+  }
 
   async start(): Promise<void> {
     if (this.started) return;
@@ -321,8 +353,9 @@ export class NodeReadModel {
     this.reconcileJobs?.stop();
     this.reconcileJobs = null;
     for (const state of this.states.values()) {
-      state.stream?.stop();
+      state.stream?.close();
       state.stream = null;
+      state.streamOpen = false;
       if (state.refreshTimer) clearTimeout(state.refreshTimer);
     }
     if (this.persistTimer) {
@@ -529,8 +562,9 @@ export class NodeReadModel {
       const state = this.stateFor(view.nodeId);
       const link = this.options.nodes.link(view.nodeId);
       if (!link?.connected) {
-        state.stream?.stop();
+        state.stream?.close();
         state.stream = null;
+        state.streamOpen = false;
         if (state.freshness !== "stale" && state.loadedAt !== null) {
           state.freshness = "stale";
           this.noteChanged(view.nodeId);
@@ -539,7 +573,8 @@ export class NodeReadModel {
       }
       const epoch = link.view.epoch;
       if (state.stream && state.streamEpoch === epoch) continue;
-      state.stream?.stop();
+      state.stream?.close();
+      state.streamOpen = false;
       state.epoch = epoch;
       state.streamEpoch = epoch;
       state.lastRevision = null;
@@ -548,23 +583,29 @@ export class NodeReadModel {
       // its subscription is then live, so a change made during the read is
       // still announced. A reopen that resumed by cursor reads nothing; the
       // node replays what was missed or sends a reconcile frame, which does.
-      state.stream = new NodeEventStream({
-        transport: () => (link.connected && link.view.epoch === epoch ? link.transport() : null),
+      // The stream is shared with the relay (network-bytes 2015).
+      const current = () => this.states.get(view.nodeId) === state && state.epoch === epoch;
+      state.stream = this.eventHub.subscribe(view.nodeId, epoch, {
         prefixes: NODE_SUMMARY_EVENT_PREFIXES,
-        ...(this.options.fetchImpl ? { fetchImpl: this.options.fetchImpl } : {}),
         onOpen: ({ resumed }) => {
-          if (this.states.get(view.nodeId) !== state || state.epoch !== epoch) return;
+          if (!current()) return;
           state.openSeq += 1;
-          if (!resumed) void this.requestHydrate(view.nodeId);
+          state.streamOpen = true;
+          if (!resumed) {
+            state.streamBreaks += 1;
+            void this.requestHydrate(view.nodeId);
+          }
+        },
+        onClosed: () => {
+          if (current()) state.streamOpen = false;
         },
         onEvent: (event, payload) => void this.handleEvent(view.nodeId, epoch, event, payload),
       });
-      state.stream.start();
     }
     for (const [nodeId, state] of this.states) {
       if (known.has(nodeId)) continue;
       // Forgotten: its summaries go too.
-      state.stream?.stop();
+      state.stream?.close();
       if (state.refreshTimer) clearTimeout(state.refreshTimer);
       this.states.delete(nodeId);
       this.views.delete(nodeId);
@@ -588,6 +629,8 @@ export class NodeReadModel {
         environmentDigests: new Map(),
         stream: null,
         streamEpoch: -1,
+        streamOpen: false,
+        streamBreaks: 0,
         hydrating: null,
         dirty: false,
         dirtyProjects: new Set(),
@@ -618,6 +661,7 @@ export class NodeReadModel {
     }
     if (event === NATIVE_EVENT_STREAM_CONNECTED_EVENT) {
       state.lastRevision = null;
+      state.streamBreaks += 1;
       // The first frame of a fresh connection says so too; a hydrate already
       // started since that connection opened covers it.
       if (state.hydrateStartedSeq !== state.openSeq || state.openSeq === 0) {
@@ -651,6 +695,7 @@ export class NodeReadModel {
         (change.revision <= state.lastRevision || change.revision > state.lastRevision + 1);
       state.lastRevision = change.revision;
       if (gap) {
+        state.streamBreaks += 1;
         void this.requestHydrate(nodeId);
         return;
       }

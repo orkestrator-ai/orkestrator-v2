@@ -207,6 +207,13 @@ to everything it runs, on every machine it controls.
 - Every route is verified with the authenticated hello before use; identity
   mismatches and host-key or certificate failures are blocked, not bypassed
   by trying another route.
+- While connected, the link repeats the hello every 30 s
+  (`NODE_HEARTBEAT_MS`). It names this command node
+  (`x-orkestrator-controller`), so the leaf records the contact and answers
+  `controllerAttached`: one request notices both a leaf that stopped
+  answering and a user who detached this command node there. A leaf from
+  before that answer omits it, and the link asks `list_controllers` as well
+  (network-bytes 2015).
 - SSH routes are run by the command node's backend using the host's OpenSSH
   (owned loopback forwards, host-key trust, no remote install). Interactive
   SSH prompts are relayed to the user through the portal; unattended
@@ -319,7 +326,10 @@ native connection-switch flow.
 ## Updates from leaves
 
 Every attached command node keeps its own subscription to the leaf's event
-stream, so status, activity and environment changes reach all of them.
+stream, so status, activity and environment changes reach all of them. Within
+a command node the read model and the event relay share that one stream
+(`nodes/node-event-hub.ts`, network-bytes 2015), so a watched leaf's changes
+cross once.
 Updates that have a single destination are routed intelligently:
 
 - A reply goes back to whoever sent the message it answers: a command
@@ -459,8 +469,12 @@ A command node attached to another command node operates in leaf mode:
     (plan item 7007).
   - *Events* are relayed on request. A client leases a watch on a node for
     some event prefixes (`watch_node_events`, renewed every 30 s, expiring
-    after 90 s; `unwatch_node_events`). The command node keeps one stream
-    per watched node (`nodes/node-event-relay.ts`). Portal badge and hover
+    after 90 s; `unwatch_node_events`). The relay (`nodes/node-event-relay.ts`)
+    takes its events from the read model's own stream to the node, shared
+    through `nodes/node-event-hub.ts`: the stream asks for the union of both
+    consumers' prefixes, and a change to that union reopens it from its
+    cursor, so it resumes rather than starting fresh. A consumer that joins an
+    open stream is told it opened, which the relay passes on as a `resync`. Portal badge and hover
     events share a stable prefix superset so opening or closing a card does
     not reconnect the stream or resync unrelated views. Other prefix additions
     may expand the subscription; removals filter locally until the last watch
@@ -909,7 +923,13 @@ ticket outbox, conflicts, tombstones) is in
   reaches the command node.
 - **When.** On every connect and stream resync, when the leaf announces queued
   changes (`ticket-sync-outbox-ready`), a moment after any change to a shared
-  board here, and every 60 s.
+  board here, and every 60 s. While the leaf's event stream has stayed open
+  and continuous since the last pass (no fresh open, reconcile frame or
+  revision gap), its announcements have all arrived, so that pass, Linear sync
+  and the mail collect run only every 5 min for that leaf
+  (`nodes/node-poll-schedule.ts`, network-bytes 2015). A stream that drops
+  returns them to the minute at once, and a change to the repositories this
+  node tells leaves about is sent on the next pass.
 - **Commands.** `apply_ticket_sync`, `get_ticket_sync_cursor`,
   `collect_ticket_sync_outbox` and `ack_ticket_sync_outbox` run only over the
   link of an attached command node; like the mail outbox they are never

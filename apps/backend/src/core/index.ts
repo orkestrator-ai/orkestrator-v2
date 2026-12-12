@@ -3485,6 +3485,8 @@ export class OrkestratorBackend {
     return {
       isPortalOriginAllowed: (origin) => this.nodes.isPortalOriginAllowed(origin),
       noteControllerContact: (id) => this.nodes.noteControllerContact(id),
+      controllerAttached: (id) =>
+        this.nodes.listControllers().some((entry) => entry.controllerId === id),
       authenticateGrant: (token) => this.nodePortal.grants.authenticate(token)?.expiresAt ?? null,
       onGrantRevoked: (token, listener) => this.nodePortal.grants.onRevoke(token, listener),
       relayTarget: (nodeId) => this.nodePortal.relayTarget(nodeId),

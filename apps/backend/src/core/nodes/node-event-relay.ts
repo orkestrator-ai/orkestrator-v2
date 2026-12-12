@@ -26,7 +26,7 @@ import {
   type RelayedNodeEvent,
 } from "@orkestrator/protocol/node-events";
 
-import { NodeEventStream } from "./node-event-stream.js";
+import { NodeEventHub, type NodeEventSubscription } from "./node-event-hub.js";
 import type { ReadModelLink } from "./node-read-model.js";
 
 /**
@@ -43,7 +43,11 @@ import type { ReadModelLink } from "./node-read-model.js";
  *
  * Every stream open and every gap the node could not replay is relayed as a
  * `resync` frame: the client re-reads what it shows from that node. Portal
- * prefixes share a stable superset; other prefix additions may replace the stream. Removing prefixes filters locally without reconnecting.
+ * prefixes share a stable superset; other prefix additions may reconnect the stream. Removing prefixes filters locally without reconnecting.
+ *
+ * The subscription is the read model's own stream to the node, shared through
+ * a {@link NodeEventHub} (network-bytes 2015), so a watched node's events
+ * cross once.
  */
 
 /**
@@ -84,7 +88,7 @@ interface Watch {
 }
 
 interface Relay {
-  stream: NodeEventStream;
+  stream: NodeEventSubscription;
   prefixes: string[];
   subscribedPrefixes: string[];
   epoch: number;
@@ -109,6 +113,7 @@ export class NodeEventRelay {
   private unsubscribe: (() => void) | null = null;
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
   private started = false;
+  private readonly hub: NodeEventHub;
 
   constructor(
     private readonly options: {
@@ -116,8 +121,17 @@ export class NodeEventRelay {
       emit: BackendEmit;
       fetchImpl?: typeof fetch;
       now?: () => number;
+      /** The node streams shared with the read model (network-bytes 2015); one of its own otherwise. */
+      eventHub?: NodeEventHub;
     },
-  ) {}
+  ) {
+    this.hub =
+      options.eventHub ??
+      new NodeEventHub({
+        link: (nodeId) => options.nodes.link(nodeId),
+        ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      });
+  }
 
   start(): void {
     if (this.started) return;
@@ -276,15 +290,23 @@ export class NodeEventRelay {
       if (subscribedPrefixes.length > MAX_NODE_EVENT_WATCHES * MAX_NODE_EVENT_PREFIXES) {
         subscribedPrefixes = prefixes;
       }
+      if (current && current.epoch === epoch) {
+        // The shared stream reconnects from its cursor and its reopen resyncs
+        // clients; one that already carried the prefixes resyncs them now, as
+        // a new stream did before it was shared.
+        current.prefixes = prefixes;
+        current.subscribedPrefixes = subscribedPrefixes;
+        if (!current.stream.setPrefixes(subscribedPrefixes)) this.relayResync(nodeId);
+        continue;
+      }
       if (current) this.stopRelay(nodeId, current);
-      this.startRelay(nodeId, link, prefixes, subscribedPrefixes, epoch);
+      this.startRelay(nodeId, prefixes, subscribedPrefixes, epoch);
     }
     this.scheduleSweep();
   }
 
   private startRelay(
     nodeId: BackendId,
-    link: ReadModelLink,
     prefixes: string[],
     subscribedPrefixes: string[],
     epoch: number,
@@ -293,61 +315,59 @@ export class NodeEventRelay {
       prefixes,
       subscribedPrefixes,
       epoch,
-      stream: new NodeEventStream({
-        transport: () => (link.connected && link.view.epoch === epoch ? link.transport() : null),
-        prefixes: subscribedPrefixes,
-        payloadJson: true,
-        ...(this.options.fetchImpl ? { fetchImpl: this.options.fetchImpl } : {}),
-        // A fresh or resumed stream may have missed events since the client read.
-        onOpen: () => {
-          if (this.relays.get(nodeId) === relay) this.relayResync(nodeId);
-        },
-        onConnected: (info) => {
-          if (this.relays.get(nodeId) === relay) this.push?.upstreamConnected(nodeId, info.push);
-        },
-        onClosed: () => {
-          if (this.relays.get(nodeId) === relay) this.push?.upstreamClosed(nodeId);
-        },
-        onEvent: (event, payload, payloadJson) => {
-          if (this.relays.get(nodeId) !== relay) return;
-          if (event === NATIVE_EVENT_STREAM_CONNECTED_EVENT) {
-            this.relayResync(nodeId);
-            this.push?.upstreamResync(nodeId);
-            return;
-          }
-          // This stream's push connection is the controller's (design D10).
-          if (event === PUSH_CHANGED_EVENT || event === PUSH_RESYNC_EVENT) {
-            this.push?.upstreamFrame(nodeId, event, payload);
-            return;
-          }
-          // The node filters by prefix too; this keeps the relay's promise
-          // even if it does not.
-          if (
-            !isRelayableEvent(event) ||
-            !relay.prefixes.some((prefix) => event.startsWith(prefix))
-          ) {
-            return;
-          }
-          const frame: RelayedNodeEvent = { nodeId, kind: "event", event, payload };
-          // Forwarded unchanged: the ring splices the node's own payload text
-          // into the frame instead of serialising the parsed copy (G-11). The
-          // text is in `JSON.stringify(frame)`'s key order.
-          if (payloadJson !== undefined) {
-            withSerializedJson(
-              frame,
-              `{"nodeId":${JSON.stringify(nodeId)},"kind":"event","event":${JSON.stringify(event)},"payload":${payloadJson}}`,
-            );
-          }
-          this.options.emit(relayedNodeEvents.at(nodeId), frame);
-        },
-      }),
+      stream: undefined as unknown as NodeEventSubscription,
     };
+    // Recorded first: a stream that is already open tells a new consumer so at once.
     this.relays.set(nodeId, relay);
-    relay.stream.start();
+    relay.stream = this.hub.subscribe(nodeId, epoch, {
+      prefixes: subscribedPrefixes,
+      // A fresh or resumed stream may have missed events since the client read.
+      onOpen: () => {
+        if (this.relays.get(nodeId) === relay) this.relayResync(nodeId);
+      },
+      onConnected: (info) => {
+        if (this.relays.get(nodeId) === relay) this.push?.upstreamConnected(nodeId, info.push);
+      },
+      onClosed: () => {
+        if (this.relays.get(nodeId) === relay) this.push?.upstreamClosed(nodeId);
+      },
+      onEvent: (event, payload, payloadJson) => {
+        if (this.relays.get(nodeId) !== relay) return;
+        if (event === NATIVE_EVENT_STREAM_CONNECTED_EVENT) {
+          this.relayResync(nodeId);
+          this.push?.upstreamResync(nodeId);
+          return;
+        }
+        // This stream's push connection is the controller's (design D10).
+        if (event === PUSH_CHANGED_EVENT || event === PUSH_RESYNC_EVENT) {
+          this.push?.upstreamFrame(nodeId, event, payload);
+          return;
+        }
+        // The node filters by prefix too; this keeps the relay's promise
+        // even if it does not.
+        if (
+          !isRelayableEvent(event) ||
+          !relay.prefixes.some((prefix) => event.startsWith(prefix))
+        ) {
+          return;
+        }
+        const frame: RelayedNodeEvent = { nodeId, kind: "event", event, payload };
+        // Forwarded unchanged: the ring splices the node's own payload text
+        // into the frame instead of serialising the parsed copy (G-11). The
+        // text is in `JSON.stringify(frame)`'s key order.
+        if (payloadJson !== undefined) {
+          withSerializedJson(
+            frame,
+            `{"nodeId":${JSON.stringify(nodeId)},"kind":"event","event":${JSON.stringify(event)},"payload":${payloadJson}}`,
+          );
+        }
+        this.options.emit(relayedNodeEvents.at(nodeId), frame);
+      },
+    });
   }
 
   private stopRelay(nodeId: BackendId, relay: Relay): void {
-    relay.stream.stop();
+    relay.stream.close();
     if (this.relays.get(nodeId) !== relay) return;
     this.relays.delete(nodeId);
     this.push?.upstreamClosed(nodeId);

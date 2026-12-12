@@ -90,6 +90,12 @@ export type HelloOptions = {
   /** Message used when the route is a network path the user can check. */
   unreachableMessage?: string;
   fetchImpl?: typeof fetch;
+  /**
+   * Extra request headers, never the authorization: a command node's
+   * heartbeat names itself (`x-orkestrator-controller`) so the hello also
+   * says whether it is still attached.
+   */
+  headers?: Record<string, string>;
 };
 
 /**
@@ -110,7 +116,13 @@ export async function checkBackendRoute(
   const timeout = setTimeout(() => controller.abort(), options.timeoutMs);
   const started = performance.now();
   try {
-    const hello = await requestJson(fetchImpl, new URL(BACKEND_HELLO_PATH, baseUrl), token, signal);
+    const hello = await requestJson(
+      fetchImpl,
+      new URL(BACKEND_HELLO_PATH, baseUrl),
+      token,
+      signal,
+      options.headers,
+    );
     options.signal?.throwIfAborted();
     if (hello.status === 401)
       throw connectionCheckError("authentication-required", "The gateway token was rejected.");
@@ -170,9 +182,10 @@ async function requestJson(
   url: URL,
   token: string,
   signal: AbortSignal,
+  extraHeaders?: Record<string, string>,
 ): Promise<{ status: number; json: unknown }> {
   const response = await fetchImpl(url, {
-    headers: { authorization: `Bearer ${token}`, accept: "application/json" },
+    headers: { ...extraHeaders, authorization: `Bearer ${token}`, accept: "application/json" },
     redirect: "manual",
     signal,
   });

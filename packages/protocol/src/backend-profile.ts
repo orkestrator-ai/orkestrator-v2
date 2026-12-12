@@ -296,6 +296,15 @@ export interface BackendHello {
    * see {@link isPreContract}. Domain names this build does not know are kept.
    */
   domains?: NegotiatedDomains;
+  /**
+   * Whether the command node that asked (its `x-orkestrator-controller`
+   * header) is still attached here, so a heartbeat needs no separate
+   * `list_controllers` read (network-bytes 2015). Present only when the
+   * request named a controller and this backend answers for its controllers;
+   * absent from older backends, whose callers fall back to `list_controllers`.
+   * A top-level field like `domains`: older parsers drop it unseen.
+   */
+  controllerAttached?: boolean;
 }
 
 /** The most domains a hello may advertise, the same bound as its capabilities. */
@@ -419,6 +428,9 @@ export function parseBackendHello(value: unknown): BackendHello {
     const parsed = parseHelloDomains(record.domains);
     if (parsed.ok) hello.domains = parsed.domains;
     else contractLog.warn("hello.domains-malformed", { reason: parsed.problem });
+  }
+  if (typeof record.controllerAttached === "boolean") {
+    hello.controllerAttached = record.controllerAttached;
   }
   return hello;
 }

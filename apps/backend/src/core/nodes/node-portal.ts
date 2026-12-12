@@ -10,6 +10,7 @@ import type { NegotiatedDomains } from "@orkestrator/protocol/node-client";
 
 import { ClientGrantService, MAX_GRANT_TTL_MS, type ClientGrant } from "./client-grants.js";
 import { FleetUpdatePolicyRunner, type FleetUpdatePolicyStore } from "./fleet-update-policy.js";
+import { NodeEventHub } from "./node-event-hub.js";
 import { NodeEventRelay } from "./node-event-relay.js";
 import { NodePushSubscriptionController } from "./node-push-subscriptions.js";
 import { NodeUnavailableError, type ContractEnvelope } from "./node-link.js";
@@ -106,8 +107,14 @@ export class NodePortal {
       changeMinIntervalMs?: number;
     },
   ) {
+    // One stream per node, shared by the read model and the relay (network-bytes 2015).
+    const eventHub = new NodeEventHub({
+      link: (nodeId) => options.nodes.link(nodeId),
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    });
     this.readModel = new NodeReadModel({
       nodes: options.nodes,
+      eventHub,
       emit: options.emit,
       ...(options.summaries ? { persistence: options.summaries } : {}),
       ...(options.local ? { local: options.local } : {}),
@@ -128,6 +135,7 @@ export class NodePortal {
     this.events = new NodeEventRelay({
       nodes: options.nodes,
       emit: options.emit,
+      eventHub,
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
       ...(options.now ? { now: options.now } : {}),
     });

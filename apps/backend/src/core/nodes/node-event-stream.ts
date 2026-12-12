@@ -36,6 +36,11 @@ export interface NodeEventTransport {
 export class NodeEventStream {
   private abort: AbortController | null = null;
   private readonly state: GatewayEventStreamState;
+  private prefixes: readonly string[];
+  /** The open connection, so a prefix change can end it. */
+  private connection: AbortController | null = null;
+  /** Reconnect without the backoff delay: the connection was ended on purpose. */
+  private reconnectNow = false;
 
   constructor(
     private readonly options: {
@@ -65,6 +70,25 @@ export class NodeEventStream {
     },
   ) {
     this.state = new GatewayEventStreamState({ payloadJson: options.payloadJson === true });
+    this.prefixes = options.prefixes;
+  }
+
+  /**
+   * Ask for other prefixes. An open connection is ended and reopened at once
+   * from this stream's cursor, so it resumes (`onOpen` says `resumed`) and the
+   * node replays what the new filter missed or sends a reconcile frame.
+   */
+  setPrefixes(prefixes: readonly string[]): void {
+    if (
+      prefixes.length === this.prefixes.length &&
+      prefixes.every((p, i) => p === this.prefixes[i])
+    )
+      return;
+    this.prefixes = prefixes;
+    if (this.connection) {
+      this.reconnectNow = true;
+      this.connection.abort();
+    }
   }
 
   get running(): boolean {
@@ -75,6 +99,7 @@ export class NodeEventStream {
     if (this.abort) return;
     const abort = new AbortController();
     this.abort = abort;
+    this.reconnectNow = false;
     void this.consume(abort.signal);
   }
 
@@ -96,6 +121,7 @@ export class NodeEventStream {
       if (!transport) return;
       // One connection's lifetime: ended by the stream, by stop(), or by silence.
       const connection = new AbortController();
+      this.connection = connection;
       const endConnection = () => connection.abort();
       signal.addEventListener("abort", endConnection, { once: true });
       let lastActivity = Date.now();
@@ -109,7 +135,7 @@ export class NodeEventStream {
       (watchdog as { unref?: () => void }).unref?.();
       try {
         const url = new URL("/__orkestrator/events", transport.baseUrl);
-        url.searchParams.set("events", this.options.prefixes.join(","));
+        url.searchParams.set("events", this.prefixes.join(","));
         const resumed = this.state.cursor !== null;
         if (this.state.cursor) url.searchParams.set(GATEWAY_EVENT_CURSOR_PARAM, this.state.cursor);
         const response = await fetchImpl(url, {
@@ -152,11 +178,16 @@ export class NodeEventStream {
       } catch {
         if (signal.aborted) return;
       } finally {
+        if (this.connection === connection) this.connection = null;
         clearInterval(watchdog);
         signal.removeEventListener("abort", endConnection);
         if (opened) this.options.onClosed?.();
       }
       if (signal.aborted) return;
+      if (this.reconnectNow) {
+        this.reconnectNow = false;
+        continue;
+      }
       await new Promise<void>((resolve) => {
         const timer = setTimeout(done, backoff.nextDelayMs());
         (timer as { unref?: () => void }).unref?.();

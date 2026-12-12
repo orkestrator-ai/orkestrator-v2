@@ -224,6 +224,14 @@ describe("tool call lifecycle", () => {
     });
   });
 
+  test("a read-only plan-mode turn marks its rows as offering no plan", () => {
+    const state = running();
+    state.composer.selectedModeId = "plan";
+    state.readOnly = true;
+    applyInteractionUpdate(state, { type: "text-delta", text: "Review findings." });
+    expect(state.messages[0]).toMatchObject({ role: "assistant", planReview: false });
+  });
+
   test("build mode does not stamp planReview", () => {
     const state = running();
     applyInteractionUpdate(state, { type: "text-delta", text: "Implementing." });

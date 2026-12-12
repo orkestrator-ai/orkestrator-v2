@@ -137,17 +137,15 @@ import {
   buildPhaseForSessionPhase,
   buildPipelineSessionStage,
   buildPipelineStage,
+  readOnlyReviewSendOptions,
+  readsReviewPackage,
   usesPackagePreparationSession,
 } from "./stages.js";
 import {
   pipelineReviewPreparationInstructions,
   withBuildStepInstructions,
 } from "@orkestrator/protocol/build-pipeline-stage-instructions";
-import {
-  BuildPipelinePromptDispatch,
-  readOnlyReviewSendOptions,
-  readsReviewPackage,
-} from "./prompt-dispatch.js";
+import { BuildPipelinePromptDispatch } from "./prompt-dispatch.js";
 import { WorkspaceBusyError } from "../workspace-writers.js";
 import { stopAfterBuild } from "./build-stop.js";
 import {

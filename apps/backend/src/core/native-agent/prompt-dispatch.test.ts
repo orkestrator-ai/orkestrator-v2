@@ -17,6 +17,11 @@ import {
   type PersistedNativeAgentSession,
   type StorageService,
 } from "./service-shared.js";
+import {
+  PACKAGED_REVIEWER,
+  packagedReviewPipelineRecord,
+  pipelineSessionTabKey,
+} from "./pipeline-review-turn-test-support.js";
 
 const identity = {
   environmentId: "env-1",
@@ -484,6 +489,48 @@ describe("NativeAgentPromptDispatch", () => {
     const prompt = harness({ session: { pendingDispatch: { requestId: "prompt-3" } } as never });
     await prompt.dispatch.discardRecoverableDispatch({ ...identity, requestId: "prompt-3" });
     expect(prompt.events).toEqual(["clear-dispatch:prompt-3"]);
+  });
+
+  test.each([
+    ["an attached packaged reviewer", true],
+    ["an ordinary plan tab", false],
+  ] as const)("a follow-up typed into %s", async (_label, attached) => {
+    const sent: Array<{ mode?: string; readOnly?: boolean }> = [];
+    const prepared: Array<{ readOnly?: boolean }> = [];
+    const { dispatch } = harness({
+      session: {
+        logicalSessionKey: attached
+          ? pipelineSessionTabKey(identity.environmentId, PACKAGED_REVIEWER.sessionKey)
+          : `env-${identity.environmentId}:agent-tab`,
+        providerSessionId: PACKAGED_REVIEWER.sdkSessionId,
+        controls: { mode: "plan" },
+      } as Partial<PersistedNativeAgentSession>,
+      storage: { getBuildPipeline: async () => packagedReviewPipelineRecord() },
+      provider: {
+        prepareDispatch: async (_id: string, options: { readOnly?: boolean }) => {
+          prepared.push(options);
+        },
+        send: async (_id: string, _prompt: string, options: (typeof sent)[number]) => {
+          sent.push(options);
+        },
+      },
+    });
+    // The tab shows the session's own Plan selection, or a Build one it can no longer change.
+    await dispatch.dispatchPrompt({
+      ...identity,
+      prompt: "Why?",
+      requestId: "follow-up",
+      mode: "build",
+    });
+    expect(sent).toHaveLength(1);
+    if (attached) {
+      expect(sent[0]).toMatchObject({ mode: "plan", readOnly: true });
+      expect(prepared[0]?.readOnly).toBe(true);
+    } else {
+      expect(sent[0]?.mode).toBe("build");
+      expect(sent[0]?.readOnly).toBeUndefined();
+      expect(prepared[0]?.readOnly).toBeUndefined();
+    }
   });
 
   test("hasPendingTabTeardown matches only the environment's own tab keys", () => {

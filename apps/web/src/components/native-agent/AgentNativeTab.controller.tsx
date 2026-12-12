@@ -406,6 +406,9 @@ export function SharedNativeAgentController({
   sendingHeldReason,
 }: AgentNativeTabProps) {
   const isReadOnlyCoordinator = executionPolicy === "coordinator-read-only";
+  // Pipeline reviewers can be backed by plan-mode sessions for read-only
+  // execution. The pipeline owns mode changes and dispatches fixes separately.
+  const isPipelineReview = isReviewTab && tabId.startsWith("build-pipeline-session:");
   const sendingHeld = sendingHeldReason !== undefined;
   // A bug report's session runs in its own scratch directory, like a
   // coordinator without an Environment record or pane layout behind it.
@@ -3260,6 +3263,7 @@ export function SharedNativeAgentController({
    */
   const latestPendingControls = optimisticControls.latest;
   const cycleMode = useMemo(() => {
+    if (isPipelineReview) return undefined;
     const modes = composer?.modes ?? [];
     if (modes.length >= 2 && !settingsLocked) {
       return () => {
@@ -3288,6 +3292,7 @@ export function SharedNativeAgentController({
     composer?.modes,
     composer?.selectedModeId,
     effectiveComposeProfileId,
+    isPipelineReview,
     latestPendingControls,
     settingsLocked,
     updateControlsSafely,
@@ -3554,12 +3559,16 @@ export function SharedNativeAgentController({
     },
     [forkEnabled, forkPlan, joinMessageActions, renderForkAction, renderRewindAction],
   );
+  // Cursor rows without the marker (older transcripts) fall back to their plan
+  // call. An explicit `false` is a read-only workflow turn: never a plan to approve.
   const latestIsPlanReview =
     latestAssistantMessage?.planReview === true ||
     (platform === "cursor" &&
       latestAssistantMessage !== undefined &&
+      latestAssistantMessage.planReview !== false &&
       nativeMessageHasPlanTool(latestAssistantMessage));
   const showPlanReview =
+    !isPipelineReview &&
     (platform === "codex" || platform === "cursor") &&
     composer?.selectedModeId === "plan" &&
     phase === "idle" &&
@@ -5170,7 +5179,7 @@ export function SharedNativeAgentController({
                   );
                 })}
                 <SelectionPricingBadge pricing={composer.selectionPricing} />
-                {!isReadOnlyCoordinator && composer.modes.length > 0 ? (
+                {!isReadOnlyCoordinator && !isPipelineReview && composer.modes.length > 0 ? (
                   <ComposerIconPicker
                     label="Mode"
                     shortcut="Shift+Tab"
@@ -5184,7 +5193,9 @@ export function SharedNativeAgentController({
                       void updateControlsSafely({ mode: mode as "build" | "plan" });
                     }}
                   />
-                ) : !isReadOnlyCoordinator && composeExecutionProfiles.length > 0 ? (
+                ) : !isReadOnlyCoordinator &&
+                  !isPipelineReview &&
+                  composeExecutionProfiles.length > 0 ? (
                   <ComposerIconPicker
                     label="Mode"
                     shortcut="Shift+Tab"
@@ -5233,7 +5244,7 @@ export function SharedNativeAgentController({
           onStop={stopSafely}
           isStopping={isStopping}
           showAddressAll={Boolean(
-            isReviewTab && projection && !isTurnActive && messages.length > 0,
+            isReviewTab && !isPipelineReview && projection && !isTurnActive && messages.length > 0,
           )}
           onAddressAll={async () => {
             if (composer?.selectedModeId === "plan") {

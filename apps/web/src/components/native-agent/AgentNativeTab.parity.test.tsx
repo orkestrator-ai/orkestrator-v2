@@ -3370,6 +3370,41 @@ describe("AgentNativeTab", () => {
       expect(screen.getByRole("menuitem", { name: "Mention file from workspace" })).toBeTruthy();
     });
 
+    test.each(["codex", "cursor"] as const)(
+      "keeps mode and implementation actions out of an attached %s pipeline review",
+      async (platform) => {
+        seedProjection({
+          composer: { selectedModeId: "plan" },
+          messages: [
+            {
+              id: "assistant-review",
+              role: "assistant",
+              content: "Review interrupted",
+              planReview: true,
+              parts: [],
+              createdAt: "2026-09-08T10:00:00.000Z",
+            },
+          ],
+        });
+        renderInAppCommandScope(
+          <AgentNativeTab
+            tabId="build-pipeline-session:pipeline:review"
+            data={identity(platform)}
+            isActive
+            isReviewTab
+          />,
+        );
+
+        const input = await screen.findByRole("textbox");
+        expect(screen.queryByTestId("native-mode-picker") === null).toBe(true);
+        expect(screen.queryByRole("button", { name: "Approve plan" }) === null).toBe(true);
+        expect(screen.queryByRole("button", { name: "Switch to Build" }) === null).toBe(true);
+        expect(screen.queryByRole("button", { name: "Address all" }) === null).toBe(true);
+        fireEvent.keyDown(input, { key: "Tab", shiftKey: true });
+        expect(updateNativeAgentControlsMock).not.toHaveBeenCalled();
+      },
+    );
+
     test("cycles conversation mode with Shift+Tab", async () => {
       seedProjection();
       renderInAppCommandScope(
@@ -3427,6 +3462,41 @@ describe("AgentNativeTab", () => {
       expect(updateNativeAgentControlsMock.mock.calls.at(-1)?.[0]).toMatchObject({
         update: { executionProfileId: "reviewer" },
       });
+    });
+
+    test("an OpenCode pipeline review offers no execution-profile switch", async () => {
+      seedProjection({
+        composer: {
+          modes: [],
+          selectedModeId: undefined,
+          fastModeEnabled: null,
+          fastModeAvailable: false,
+          executionProfiles: [
+            { id: "build", label: "build" },
+            { id: "plan", label: "plan" },
+          ],
+          selectedExecutionProfileId: "plan",
+        },
+        composerCapabilities: {
+          speed: false,
+          mode: false,
+          executionProfile: true,
+        },
+      });
+      renderInAppCommandScope(
+        <AgentNativeTab
+          tabId="build-pipeline-session:pipeline:review"
+          data={identity("opencode")}
+          isActive
+          isReviewTab
+        />,
+      );
+
+      const input = await screen.findByRole("textbox");
+      expect(screen.queryByTestId("native-execution-profile-picker") === null).toBe(true);
+      expect(screen.queryByTestId("native-mode-picker") === null).toBe(true);
+      fireEvent.keyDown(input, { key: "Tab", shiftKey: true });
+      expect(updateNativeAgentControlsMock).not.toHaveBeenCalled();
     });
 
     test("keeps Plan/Build on an OpenCode session whose agent list has not arrived", async () => {
@@ -4885,6 +4955,49 @@ describe("AgentNativeTab", () => {
         ],
       };
     }
+
+    test("a Cursor read-only workflow turn's plan call offers no implementation in any tab", async () => {
+      fixtureState.renderVirtualizedMessages = true;
+      seedProjection({
+        composer: { selectedModeId: "plan" },
+        messages: [
+          { ...cursorPlan("read-only-plan", "# Discovery\n\nUse a stream."), planReview: false },
+        ],
+      });
+      renderInAppCommandScope(
+        <AgentNativeTab tabId="graph-run-session:run:node" data={identity("cursor")} isActive />,
+      );
+
+      const plan = await screen.findByRole("region", { name: "Implementation plan: Discovery" });
+      expect(within(plan).queryByRole("button", { name: "Implement this plan" }) === null).toBe(
+        true,
+      );
+      expect(screen.queryByRole("button", { name: "Approve plan" }) === null).toBe(true);
+    });
+
+    test("a Cursor pipeline review shows its plan without the actions that implement it", async () => {
+      fixtureState.renderVirtualizedMessages = true;
+      seedProjection({
+        composer: { selectedModeId: "plan" },
+        messages: [cursorPlan("review-plan", "# Discovery\n\nUse a stream.")],
+      });
+      renderInAppCommandScope(
+        <AgentNativeTab
+          tabId="build-pipeline-session:pipeline:review"
+          data={identity("cursor")}
+          isActive
+          isReviewTab
+        />,
+      );
+
+      const plan = await screen.findByRole("region", { name: "Implementation plan: Discovery" });
+      expect(within(plan).getByText("Use a stream.")).toBeTruthy();
+      expect(within(plan).queryByRole("button", { name: "Implement this plan" }) === null).toBe(
+        true,
+      );
+      expect(screen.queryByRole("button", { name: "Approve plan" }) === null).toBe(true);
+      expect(screen.queryByRole("button", { name: "Switch to Build" }) === null).toBe(true);
+    });
 
     test.each(["# Discovery\n\nUse a stream.", "Use a stream.\n"])(
       "Cursor implements only the reviewed body of the current revision (%s)",

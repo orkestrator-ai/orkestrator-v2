@@ -11,10 +11,12 @@ import {
   REVIEW_PACKAGE_SESSION_LABEL,
   usesReviewFanout,
   type BuildPipeline,
+  type BuildPipelineAgent,
   type PipelineSessionPhase,
   type ResumableBuildPhase,
 } from "@orkestrator/protocol/build-pipeline";
 import type { WorkflowResultKind } from "@orkestrator/protocol/workflow-results";
+import type { NativeAgentExecutionPolicy } from "@orkestrator/protocol/native-agent";
 
 /** `maxIterations` when a launch names none; the protocol accepts 1 to `MAX_BUILD_PIPELINE_ITERATIONS`. */
 export const DEFAULT_BUILD_PIPELINE_ITERATIONS = 3;
@@ -214,4 +216,33 @@ export function buildPipelineStageTurn(
   stage: BuildPipelineStage,
 ): { mode: "plan"; readOnly: true } | { mode: "build" } {
   return stage.turn === "read-only" ? { mode: "plan", readOnly: true } : { mode: "build" };
+}
+
+/**
+ * Whether a session of this phase reviews the immutable package: the turn
+ * Multi Review would run as a read-only reviewer.
+ */
+export function readsReviewPackage(
+  pipeline: Pick<BuildPipeline, "reviewPackage">,
+  sessionPhase: PipelineSessionPhase,
+): boolean {
+  return (
+    buildPipelineSessionStage(sessionPhase).turn === "read-only" &&
+    pipeline.reviewPackage !== undefined
+  );
+}
+
+/**
+ * The per-turn read-only boundary for a packaged review, as Multi Review
+ * reviewers send it. OpenCode also gets its constrained reviewer shell, which
+ * it applies only to a session created as a reviewer.
+ */
+export function readOnlyReviewSendOptions(
+  agent: BuildPipelineAgent,
+  policy: NativeAgentExecutionPolicy | undefined,
+): { readOnly: true; reviewShellPolicy?: NativeAgentExecutionPolicy } {
+  return {
+    readOnly: true,
+    ...(agent === "opencode" && policy ? { reviewShellPolicy: policy } : {}),
+  };
 }

@@ -3,15 +3,15 @@
  * 7007): `multiReview(client).cancel_multi_review({ workflowId })`. See
  * `./domain-api.ts` for the adapter choice.
  */
-import {
-  multiReviewClient,
-  type MultiReviewApi,
-} from "@orkestrator/protocol/contract/domains/multi-review";
+import type { MultiReviewApi } from "@orkestrator/protocol/contract/domains/multi-review";
 import type { BackendClient } from "@/lib/backend/client";
-import { domainApi } from "./domain-api";
+import { lazyDomainApi } from "./lazy-domain-api";
 
 export type { MultiReviewApi } from "@orkestrator/protocol/contract/domains/multi-review";
 
+const loadClient = async () =>
+  (await import("@orkestrator/protocol/contract/domains/multi-review")).multiReviewClient;
+
 export function multiReview(client: BackendClient): MultiReviewApi {
-  return domainApi(client, multiReviewClient);
+  return lazyDomainApi(client, loadClient);
 }

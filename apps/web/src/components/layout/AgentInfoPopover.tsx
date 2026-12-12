@@ -597,27 +597,60 @@ export function AgentInfoPopover({
     if (!open || !activeSession || !currentSessionId) return;
     let cancelled = false;
     const requestedSessionId = currentSessionId;
+    // The mounted tab already holds this session's transcript and keeps it
+    // live, so the panel asks only for the usage it refreshes on open
+    // (network-bytes 1012). Without a held projection it reads in full.
+    const statusOnly =
+      projections.getState().projections.get(activeSession.sessionKey)?.sessionId ===
+      requestedSessionId;
+    const lean = statusOnly ? { omitMessages: true } : {};
     const projection = activeSession.buildPipelineId
       ? backendForScope(nodeScope).getBuildPipelineSessionProjection({
           pipelineId: activeSession.buildPipelineId,
           sessionKey: activeSession.sessionKey,
           refreshUsage: true,
+          ...lean,
         })
       : activeSession.multiReviewReviewer
         ? backendForScope(nodeScope).getMultiReviewReviewerProjection({
             ...activeSession.multiReviewReviewer,
             refreshUsage: true,
+            ...lean,
           })
         : backendForScope(nodeScope).getNativeAgentProjection({
             environmentId: activeSession.environmentId,
             agent: activeSession.provider,
             logicalSessionKey: activeSession.sessionKey,
             refreshUsage: true,
+            ...lean,
           });
     void projection
       .then((projection) => {
         if (cancelled || !projection || projection.sessionId !== requestedSessionId) return;
-        projections.getState().setProjection(activeSession.sessionKey, projection);
+        const store = projections.getState();
+        if (!statusOnly) {
+          store.setProjection(activeSession.sessionKey, projection);
+          return;
+        }
+        // Everything but the transcript comes from the read, as a full read
+        // did (share state, usage, runtime); the transcript stays the one the
+        // tab holds and keeps live. An older backend that ignores
+        // `omitMessages` is treated the same way.
+        const held = store.projections.get(activeSession.sessionKey);
+        if (!held || held.sessionId !== requestedSessionId) return;
+        const {
+          terminalMessages: _terminalMessages,
+          turnBoundaries: _turnBoundaries,
+          messageWindow: _messageWindow,
+          ...control
+        } = projection;
+        store.setProjection(activeSession.sessionKey, {
+          ...control,
+          messages: held.messages,
+          ...(held.terminalMessages ? { terminalMessages: held.terminalMessages } : {}),
+          ...(held.turnBoundaries ? { turnBoundaries: held.turnBoundaries } : {}),
+          ...(held.messageWindow ? { messageWindow: held.messageWindow } : {}),
+        });
       })
       .catch(() => undefined);
     return () => {

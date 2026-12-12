@@ -3,6 +3,7 @@ import {
   readReviewValidationOutput,
   readReviewValidationTests,
 } from "../review/validation-service.js";
+import { projectionWithoutMessages, readOmitMessages } from "../native-agent/index.js";
 import type { CommandRegistrar, RegistryDependencies } from "./registry-types.js";
 import type { RendererWorkflowRecord } from "./terminal.js";
 import {
@@ -59,6 +60,8 @@ import {
   asNonBlankString,
   asRequiredBoolean,
   stripWorkflowRendererSecrets,
+  workflowControlFingerprint,
+  workflowLiveFields,
   workflowListRow,
   stripWorkflowSnapshotSecrets,
 } from "./helpers.js";
@@ -137,14 +140,37 @@ export function registerReviewWorkflowCommands(
    * instead of the whole record again. Every open window re-reads on each
    * change event, so the full answer would otherwise go out once per window.
    */
-  register(getMultiReviewWorkflowCommand, ({ workflowId, knownRevision }, { storage }) =>
-    storage.getMultiReviewWorkflow(asNonBlankString(workflowId, "workflowId")).then((record) => {
-      if (!record) return null;
-      if (Number.isSafeInteger(knownRevision) && knownRevision === record.revision) {
-        return { unchanged: true, revision: record.revision };
-      }
-      return stripWorkflowRendererSecrets(record);
-    }),
+  /*
+   * `knownControlFingerprint` goes further: while only the live fields moved
+   * (a progress clock, token usage, an activity line) the answer is those
+   * fields alone, for the caller to lay over the record it holds
+   * (network-bytes 2001).
+   */
+  register(
+    getMultiReviewWorkflowCommand,
+    ({ workflowId, knownRevision, knownControlFingerprint }, { storage }) =>
+      storage.getMultiReviewWorkflow(asNonBlankString(workflowId, "workflowId")).then((record) => {
+        if (!record) return null;
+        if (Number.isSafeInteger(knownRevision) && knownRevision === record.revision) {
+          return { unchanged: true, revision: record.revision };
+        }
+        const rendered = stripWorkflowRendererSecrets(record);
+        if (typeof knownControlFingerprint !== "string") return rendered;
+        const controlFingerprint = workflowControlFingerprint(rendered);
+        if (controlFingerprint === null) return rendered;
+        const live =
+          controlFingerprint === knownControlFingerprint ? workflowLiveFields(rendered) : null;
+        if (live) {
+          return {
+            unchanged: false as const,
+            controlOmitted: true as const,
+            revision: record.revision,
+            live,
+            controlFingerprint,
+          };
+        }
+        return { ...rendered, controlFingerprint };
+      }),
   );
   register(listMultiReviewWorkflowsCommand, (args, { storage }) =>
     conditionalManifestSnapshot<RendererWorkflowRecord[]>(args, storage, "multi-review", () =>
@@ -183,8 +209,9 @@ export function registerReviewWorkflowCommands(
    */
   register(
     getMultiReviewReviewerProjectionCommand,
-    async ({ workflowId, reviewerId, refreshUsage }, context) => {
+    async ({ workflowId, reviewerId, refreshUsage, omitMessages }, context) => {
       if (!context.nativeAgents) throw new Error("Native agent service is unavailable");
+      const statusOnly = readOmitMessages(omitMessages);
       const id = asNonBlankString(workflowId, "workflowId");
       const reviewerKey = asNonBlankString(reviewerId, "reviewerId");
       const shouldRefreshUsage =
@@ -196,7 +223,7 @@ export function registerReviewWorkflowCommands(
       const workflow = record.snapshot;
       const reviewer = workflow.reviewers.find((entry) => entry.id === reviewerKey);
       if (!reviewer?.providerSessionId) throw new Error("Multi review reviewer is unavailable");
-      return context.nativeAgents.inspectSession({
+      const projection = await context.nativeAgents.inspectSession({
         environmentId: workflow.environmentId,
         agent: reviewer.agent,
         // The key the supervisor dispatches a reviewer under when it has not rotated one.
@@ -208,6 +235,7 @@ export function registerReviewWorkflowCommands(
         phase: "review",
         refreshUsage: shouldRefreshUsage,
       });
+      return statusOnly ? projectionWithoutMessages(projection) : projection;
     },
   );
   register(

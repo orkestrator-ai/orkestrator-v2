@@ -231,7 +231,7 @@ export class SessionsRepository {
     ) => T,
     changedLayouts?: string[],
   ): T {
-    let saved = false;
+    let saved: PersistedPaneLayout | undefined;
     const result = this.context.updateStoreRow(
       this.files.paneLayoutsFile(),
       environmentId,
@@ -242,14 +242,19 @@ export class SessionsRepository {
           isRecord(current) ? (current as PersistedPaneLayout) : undefined,
           save,
         );
-        saved = next !== undefined;
+        saved = next;
         return next === undefined ? { result } : { result, value: next };
       },
       { unreadableRow: "replace" },
     );
-    if (saved) {
+    // Assigned inside the callback, which control-flow narrowing cannot see.
+    const savedLayout = saved as PersistedPaneLayout | undefined;
+    if (savedLayout) {
       if (changedLayouts) changedLayouts.push(environmentId);
-      else this.context.changes.announce("pane-layout", environmentId);
+      // The row's revision rides along so the writer can skip re-reading its
+      // own save (network-bytes 2013).
+      else
+        this.context.changes.announceRevision("pane-layout", environmentId, savedLayout.revision);
     }
     return result;
   }
@@ -597,6 +602,77 @@ export class SessionsRepository {
     });
     await this.pruneDroppedAgentHandoffs(environmentId, previousRoot, saved.root);
     return saved;
+  }
+
+  /**
+   * Sets the selection of the layout at `baseRevision` and nothing else
+   * (`apply_pane_layout_selection`, network-bytes 2013). Refused, with no
+   * write, when the row has moved on, belongs to another container generation
+   * or does not hold a named pane or tab: the caller then takes the three-way
+   * merge. An unchanged selection is answered at the current revision without
+   * a write or an announcement.
+   */
+  async applyPaneLayoutSelection(
+    environmentId: string,
+    selection: {
+      baseRevision: number;
+      containerId: string | null;
+      activePaneId?: string;
+      activeTabIds: Readonly<Record<string, string | null>>;
+    },
+  ): Promise<{ applied: boolean; revision: number; updatedAt?: string }> {
+    if (Object.keys(selection.activeTabIds).length > 1_024) {
+      throw new Error("activeTabIds exceeds the 1024 entry limit");
+    }
+    return this.enqueuePaneLayoutMutation(async () => {
+      const environment = await this.repos.projects.getEnvironment(environmentId);
+      if (!environment) {
+        throw new Error(`Environment not found: ${environmentId}`);
+      }
+      assertPaneLayoutGeneration(environment, selection.containerId, "intent");
+      return this.updatePaneLayoutRow(environmentId, (previous, save) => {
+        const refused = { applied: false, revision: previous?.revision ?? 0 };
+        if (
+          !previous ||
+          previous.revision !== selection.baseRevision ||
+          previous.version !== PANE_LAYOUT_VERSION ||
+          previous.containerId !== selection.containerId
+        ) {
+          return refused;
+        }
+        const root = JSON.parse(JSON.stringify(previous.root)) as unknown;
+        const leaves = new Map(paneLayoutLeaves(root).map((leaf) => [leaf.id, leaf]));
+        const activePaneId = selection.activePaneId ?? previous.activePaneId;
+        if (!leaves.has(activePaneId)) return refused;
+        let changed = previous.activePaneId !== activePaneId;
+        for (const [paneId, tabId] of Object.entries(selection.activeTabIds)) {
+          const leaf = leaves.get(paneId);
+          if (!leaf) return refused;
+          if (tabId === null ? leaf.tabs.length > 0 : !leaf.tabs.some((tab) => tab.id === tabId)) {
+            return refused;
+          }
+          if (leaf.activeTabId !== tabId) {
+            leaf.activeTabId = tabId;
+            changed = true;
+          }
+        }
+        if (!changed) {
+          return {
+            applied: true,
+            revision: previous.revision,
+            ...(previous.updatedAt ? { updatedAt: previous.updatedAt } : {}),
+          };
+        }
+        const saved = save({
+          ...previous,
+          activePaneId,
+          root: root as PersistedPaneLayout["root"],
+          updatedAt: nowIso(),
+          revision: previous.revision + 1,
+        });
+        return { applied: true, revision: saved.revision, updatedAt: saved.updatedAt };
+      });
+    });
   }
 
   /** Add the backend-owned build surface before start_build_pipeline returns. */

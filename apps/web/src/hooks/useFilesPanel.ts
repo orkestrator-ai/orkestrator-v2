@@ -26,6 +26,7 @@ import {
   mergeFileSubtrees,
 } from "@/lib/file-subtrees";
 import { loadFileSubtree } from "@/lib/file-subtree-loads";
+import { pollFilesPanel } from "@/lib/files-panel-poll";
 import { environmentBaselineCommit, resolveComparisonRef } from "@/lib/diff-baseline";
 import { useCoordinatedRead } from "@/hooks/useCoordinatedRead";
 import { useWorktreeSnapshotRevisions } from "@/hooks/useWorktreeSnapshotRevisions";
@@ -388,6 +389,8 @@ export function useFilesPanel() {
     promise: Promise<void>;
   } | null>(null);
   const activeSnapshotKeyRef = useRef(environmentSnapshotKey);
+  // The tree the combined poll last published (network-bytes 2014).
+  const polledTreeRef = useRef<backend.FileNode[] | null>(null);
   // Published at commit, before any effect below starts a read for the new key
   // and before the browser paints. The panel state holds one environment's
   // view at a time and keeps a few others (plan item 2003): showing a key
@@ -703,7 +706,7 @@ export function useFilesPanel() {
       if (seen && sameTreeInputs(seen, inputs)) return;
       const treeChanged = seen !== null && seen.fileTree !== inputs.fileTree;
       seen = inputs;
-      if (treeChanged) void reloadFolders();
+      if (treeChanged && inputs.fileTree !== polledTreeRef.current) void reloadFolders();
       const tree = mergeFileSubtrees(state.fileTree, state.fileSubtrees);
       for (const directory of expandedTruncatedDirectories(tree, new Set(state.expandedFolders))) {
         void loadFolder(directory, false);
@@ -758,15 +761,81 @@ export function useFilesPanel() {
     [activeTab, loadChanges, loadFileTree, projectionOwnsChanges, refreshChangeProjection],
   );
 
-  // Silent refresh for auto-refresh (no loading indicator)
-  const silentRefresh = useCallback(() => {
-    if (projectionOwnsChanges) return Promise.resolve();
-    if (activeTab === "changes") {
-      return loadChanges(true);
-    } else {
-      return Promise.all([loadFileTree(true), loadChanges(true)]).then(reloadFolders);
+  // The All files tick as one request (network-bytes 2014): the tree, the
+  // status and every grafted directory, `unchanged` when nothing moved. It
+  // holds both read slots while it runs, so a read started meanwhile joins it
+  // and an explicit refresh waits for it before observing afresh. Resolves
+  // false when the node cannot answer it; the tick then reads separately.
+  const pollAllFiles = useCallback(async (): Promise<boolean> => {
+    if (!isAvailable || loadingTreeRef.current || loadingChangesRef.current) return false;
+    const key = environmentSnapshotKey;
+    const token = Symbol();
+    const poll = pollFilesPanel(
+      scope,
+      {
+        key,
+        containerId: isLocalEnvironment ? null : containerId,
+        worktreePath: isLocalEnvironment ? worktreePath : null,
+        comparisonRef,
+      },
+      {
+        knownTreeDigest,
+        knownChangesDigest,
+        isCurrent: () =>
+          activeSnapshotKeyRef.current === key && loadingTreeRef.current?.token === token,
+        recordView,
+        publishFileTree: (treeKey, tree, digest) => {
+          // Its directories came in the same answer: no separate re-read.
+          polledTreeRef.current = tree;
+          publishFileTree(treeKey, tree, digest);
+        },
+        publishChanges,
+      },
+    ).catch((err: unknown) => {
+      log.error("files-panel.poll-failed", { error: formatLogError(err) });
+      return false;
+    });
+    const promise = poll.then(() => undefined);
+    loadingTreeRef.current = { key, token, promise };
+    loadingChangesRef.current = { key, promise };
+    try {
+      const handled = await poll;
+      // A failed poll from a previous target must not start separate reads
+      // through callbacks that still refer to that target.
+      return handled || activeSnapshotKeyRef.current !== key;
+    } finally {
+      if (loadingTreeRef.current?.token === token) {
+        loadingTreeRef.current = null;
+        if (activeSnapshotKeyRef.current === key) setLoadingTree(false);
+      }
+      if (loadingChangesRef.current?.promise === promise) loadingChangesRef.current = null;
     }
-  }, [activeTab, loadChanges, loadFileTree, projectionOwnsChanges, reloadFolders]);
+  }, [
+    scope,
+    isAvailable,
+    environmentSnapshotKey,
+    isLocalEnvironment,
+    containerId,
+    worktreePath,
+    comparisonRef,
+    knownTreeDigest,
+    knownChangesDigest,
+    recordView,
+    publishFileTree,
+    publishChanges,
+    setLoadingTree,
+  ]);
+
+  // Silent refresh for auto-refresh (no loading indicator)
+  const silentRefresh = useCallback(async () => {
+    if (projectionOwnsChanges) return;
+    if (activeTab === "changes") {
+      await loadChanges(true);
+      return;
+    }
+    if (await pollAllFiles()) return;
+    await Promise.all([loadFileTree(true), loadChanges(true)]).then(reloadFolders);
+  }, [activeTab, loadChanges, loadFileTree, pollAllFiles, projectionOwnsChanges, reloadFolders]);
 
   // The 5 s auto-refresh is owned by the shared read coordinator: one timer
   // per environment/tab key, paused while the document is hidden,

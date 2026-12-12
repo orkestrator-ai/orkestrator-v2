@@ -25,7 +25,7 @@ import {
 
 /** The keys each handler read before (2026-11-07), strict or lenient. */
 const HANDLER_KEYS: Record<string, readonly string[]> = {
-  get_kanban_tasks: ["projectId", "knownManifestGeneration", "knownResourceRevision"],
+  get_kanban_tasks: ["projectId", "knownManifestGeneration", "knownResourceRevision", "omitBodies"],
   get_kanban_task: ["projectId", "taskId"],
   add_kanban_task: [
     "requestId",

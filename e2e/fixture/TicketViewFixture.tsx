@@ -1,12 +1,17 @@
 import { useConfigStore } from "../../apps/web/src/stores/configStore";
 import { useLayoutEffect, useState } from "react";
 import type { BuildPipelineKeyInformation } from "@orkestrator/protocol/build-pipeline-key-information";
+import { kanbanTaskListRow } from "@orkestrator/protocol/kanban-list-row";
 
 import { keyInformation as briefFixture } from "../../apps/web/src/components/build-pipeline/key-information-test-fixture";
 import { KanbanTaskDialog } from "../../apps/web/src/components/kanban/KanbanTaskDialog";
 import { useBuildPipelineStore } from "../../apps/web/src/stores/buildPipelineStore";
 import { useEnvironmentStore } from "../../apps/web/src/stores/environmentStore";
-import type { KanbanStatus, KanbanTask } from "../../apps/web/src/stores/kanbanStore";
+import {
+  kanbanStore,
+  type KanbanStatus,
+  type KanbanTask,
+} from "../../apps/web/src/stores/kanbanStore";
 import { usePrMonitorStore } from "../../apps/web/src/stores/prMonitorStore";
 import { appCommandStore } from "../../apps/web/src/test/app-command-store";
 import { buildPipelineFixture } from "../../apps/web/src/test/build-pipeline-fixture";
@@ -105,6 +110,30 @@ export function TicketViewFixture() {
   const prBaseBranch = params.get("base") ?? "main";
   const withNotes = !params.has("nonotes");
   const [open, setOpen] = useState(true);
+  const simulateBodyFailure = params.has("body-retry");
+  const [hasBody, setHasBody] = useState(!simulateBodyFailure);
+
+  useLayoutEffect(() => {
+    if (!simulateBodyFailure) return;
+    const store = appCommandStore(kanbanStore);
+    const { refreshTask } = store.getState();
+    const first = Promise.withResolvers<boolean>();
+    const fail = () => first.resolve(false);
+    let reads = 0;
+    window.addEventListener("ticket-body-fail", fail);
+    store.setState({
+      async refreshTask() {
+        if (reads++ === 0) return first.promise;
+        setHasBody(true);
+        return true;
+      },
+    });
+    return () => {
+      window.removeEventListener("ticket-body-fail", fail);
+      fail();
+      store.setState({ refreshTask });
+    };
+  }, [simulateBodyFailure]);
 
   useLayoutEffect(() => {
     installTicketBackend();
@@ -175,7 +204,8 @@ export function TicketViewFixture() {
     });
   }, [prBaseBranch, ready, withNotes]);
 
-  const task = ticket(column);
+  const fullTask = ticket(column);
+  const task = hasBody ? fullTask : kanbanTaskListRow(fullTask);
   return (
     <main className="min-h-screen bg-background p-6 text-foreground">
       <button type="button" onClick={() => setOpen(true)}>

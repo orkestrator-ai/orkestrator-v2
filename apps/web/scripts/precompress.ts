@@ -32,15 +32,26 @@ export function contentTypeFor(filePath: string): string {
       return "text/plain";
     case ".xml":
       return "application/xml";
+    case ".ttf":
+      return "font/ttf";
+    case ".otf":
+      return "font/otf";
     default:
       return "application/octet-stream";
   }
 }
 
+/**
+ * TrueType and OpenType are uncompressed font formats (Monaco's codicon font
+ * shrinks from 153 KB to 67 KB with brotli); WOFF and WOFF2 are already
+ * compressed and are left alone (network-bytes 1004).
+ */
+const COMPRESSIBLE_FONT_TYPES = new Set(["font/ttf", "font/otf"]);
+
 export function shouldPrecompress(filePath: string): boolean {
   const contentType = contentTypeFor(filePath);
   if (contentType === "application/octet-stream") return false;
-  if (contentType.startsWith("font/")) return false;
+  if (contentType.startsWith("font/") && !COMPRESSIBLE_FONT_TYPES.has(contentType)) return false;
   if (contentType.startsWith("image/") && contentType !== "image/svg+xml") return false;
   return !filePath.endsWith(".br") && !filePath.endsWith(".gz");
 }

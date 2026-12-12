@@ -129,6 +129,13 @@ export type PersistedComposeDraft<T = unknown> = Omit<ProtocolComposeDraft, "val
 };
 
 /**
+ * `save_compose_draft`'s answer: the record without the value the caller just
+ * sent (network-bytes 1001). An older backend still echoes `value`; nothing
+ * should read it.
+ */
+export type SavedComposeDraft = Omit<ProtocolComposeDraft, "value"> & { value?: unknown };
+
+/**
  * Sensitive provider-to-provider handoff persisted by the backend.
  *
  * `snapshot` is validated by `lib/agent-handoff.ts`; the backend deliberately

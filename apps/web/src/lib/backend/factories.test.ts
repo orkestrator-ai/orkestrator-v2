@@ -20,7 +20,10 @@ const modules = readdirSync(directory)
   .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"))
   // Not command files: the client builders, shared helpers and the per-scope
   // aggregate of every factory (`backendForScope`, plan item 4001).
-  .filter((file) => file !== "client.ts" && file !== "shared.ts" && file !== "scope-backend.ts")
+  .filter(
+    (file) =>
+      !["client.ts", "shared.ts", "scope-backend.ts", "conditional-list-read.ts"].includes(file),
+  )
   // Bound to one node by design, so they have no factory (#2230):
   // command-node commands always go to the command node over the portal, and
   // self-improvement is this window's own backend.

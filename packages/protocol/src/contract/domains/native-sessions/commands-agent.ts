@@ -222,6 +222,8 @@ export const getNativeAgentProjectionCommand = defineCommand({
     ...sessionKey,
     messageLimit: optionalUnknown,
     refreshUsage: optionalUnknown,
+    /** Status only: answer with no transcript messages (network-bytes 1012). */
+    omitMessages: Schema.optionalKey(Schema.Boolean),
   }),
   result: NullableProjectionSchema,
   critical: [],

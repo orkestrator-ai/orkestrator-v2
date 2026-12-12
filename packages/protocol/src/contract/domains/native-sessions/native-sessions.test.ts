@@ -40,14 +40,15 @@ const ENCODED = new Set([
 ]);
 
 describe("native-sessions definitions", () => {
-  it("defines the domain's 82 commands once each, since version 1 unless added later", () => {
+  it("defines the domain's 83 commands once each, since version 1 unless added later", () => {
     const names = NATIVE_SESSIONS_COMMANDS.map((def) => def.name);
-    expect(names).toHaveLength(82);
-    expect(new Set(names).size).toBe(82);
+    expect(names).toHaveLength(83);
+    expect(new Set(names).size).toBe(83);
     expect(nativeSessionsDomain).toMatchObject({ name: "native-sessions", version: 6, min: 1 });
     const addedSince: Record<string, number> = {
       get_native_agent_tool_output: 5,
       open_environment: 6,
+      apply_pane_layout_selection: 6,
     };
     for (const def of NATIVE_SESSIONS_COMMANDS) {
       expect(def.domain).toBe(nativeSessionsDomain);

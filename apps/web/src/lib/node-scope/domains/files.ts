@@ -3,12 +3,15 @@
  * `files(client).read_local_file({ worktreePath, filePath })`. See
  * `./domain-api.ts` for the adapter choice.
  */
-import { filesClient, type FilesApi } from "@orkestrator/protocol/contract/domains/files";
+import type { FilesApi } from "@orkestrator/protocol/contract/domains/files";
 import type { BackendClient } from "@/lib/backend/client";
-import { domainApi } from "./domain-api";
+import { lazyDomainApi } from "./lazy-domain-api";
 
 export type { FilesApi } from "@orkestrator/protocol/contract/domains/files";
 
+const loadClient = async () =>
+  (await import("@orkestrator/protocol/contract/domains/files")).filesClient;
+
 export function files(client: BackendClient): FilesApi {
-  return domainApi(client, filesClient);
+  return lazyDomainApi(client, loadClient);
 }

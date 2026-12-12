@@ -21,6 +21,59 @@ import { nativeSessionInvalidationMetrics } from "../native-session-invalidation
 
 const log = createLogger("storage");
 
+function changeKey(change: ResourceChange): string {
+  return [
+    change.resource,
+    change.id,
+    change.agent ?? "",
+    change.logicalSessionKey ?? "",
+    change.recordId ?? "",
+  ].join("\u0000");
+}
+
+/**
+ * A page's changes with repeats folded: of several entries naming exactly the
+ * same thing (resource, id, agent, logical session and record) only the
+ * newest is sent, in revision order. A renderer re-reads a named thing once
+ * however many entries name it, so the older ones only cost bytes: a running
+ * pipeline's 5 s checkpoints were 60 entries per five-minute check
+ * (network-bytes 2012). Native session changes are left as they are, because
+ * their `cause` decides what the renderer reads. The page's cursor and
+ * `resetResources` still account for every entry.
+ */
+export function foldRepeatedChanges(changes: readonly ResourceChange[]): ResourceChange[] {
+  const newest = new Map<string, number>();
+  // Keys with a folded entry that named no record revision (a deleted pane
+  // layout): the kept entry's revision may restart after it, so it is sent
+  // without one and the renderer reads (network-bytes 2013).
+  const unrevisioned = new Set<string>();
+  changes.forEach((change, index) => {
+    if (change.resource === "native-agent-session") return;
+    const key = changeKey(change);
+    const previous = newest.get(key);
+    if (previous !== undefined && changes[previous]!.recordRevision === undefined) {
+      unrevisioned.add(key);
+    }
+    newest.set(key, index);
+  });
+  const folded: ResourceChange[] = [];
+  changes.forEach((change, index) => {
+    if (change.resource === "native-agent-session") {
+      folded.push(change);
+      return;
+    }
+    const key = changeKey(change);
+    if (newest.get(key) !== index) return;
+    if (change.recordRevision !== undefined && unrevisioned.has(key)) {
+      const { recordRevision: _recordRevision, ...withoutRevision } = change;
+      folded.push(withoutRevision);
+      return;
+    }
+    folded.push(change);
+  });
+  return folded;
+}
+
 /** The store (or, for `config`, the file) each manifest resource is revised by. */
 export const RESOURCE_MANIFEST_FILES: Readonly<Record<ResourceManifestKind, string>> = {
   project: "projects.json",
@@ -139,11 +192,12 @@ export class StorageChanges {
     deleted = false,
     cause?: NativeSessionInvalidationCause,
     recordId?: string,
+    recordRevision?: number,
   ): void {
     // Announce-after-commit: an open atomic scope commits first, then replays these.
     if (
       this.context.deferUntilCommit(() =>
-        this.announce(resource, id, projectId, scope_, deleted, cause, recordId),
+        this.announce(resource, id, projectId, scope_, deleted, cause, recordId, recordRevision),
       )
     ) {
       return;
@@ -158,6 +212,9 @@ export class StorageChanges {
       ...(deleted ? { deleted: true } : {}),
       ...(cause ? { cause } : {}),
       ...(recordId ? { recordId } : {}),
+      ...(recordRevision !== undefined && Number.isSafeInteger(recordRevision) && recordRevision > 0
+        ? { recordRevision }
+        : {}),
     };
     if (resource === "native-agent-session") {
       nativeSessionInvalidationMetrics.record(
@@ -199,9 +256,20 @@ export class StorageChanges {
    * resource: for `kanban`, `id` is the project and `recordId` the ticket
    * (created, edited, moved, commented on or deleted). A client may re-read
    * that ticket alone (`get_kanban_task`); the board read stays authoritative.
+   * For `prompt-queue`, `id` is the environment and `recordId` the queue key
+   * (`get_prompt_queue`).
    */
   announceRecord(resource: ResourceKind, id: string, recordId: string): void {
     this.announce(resource, id, undefined, undefined, false, undefined, recordId);
+  }
+
+  /**
+   * Announces a change to one record that has its own revision (a pane
+   * layout's row revision), so the client that wrote exactly that revision can
+   * skip re-reading its own write (network-bytes 2013).
+   */
+  announceRevision(resource: ResourceKind, id: string, recordRevision: number): void {
+    this.announce(resource, id, undefined, undefined, false, undefined, undefined, recordRevision);
   }
 
   /**
@@ -349,7 +417,7 @@ export class StorageChanges {
         highWater,
         reset: false,
         resetResources: [],
-        changes: pending.map((entry) => entry.change),
+        changes: foldRepeatedChanges(pending.map((entry) => entry.change)),
         revisions,
         hasMore: true,
       };
@@ -382,7 +450,7 @@ export class StorageChanges {
       highWater,
       reset: false,
       resetResources,
-      changes: pending.map((entry) => entry.change),
+      changes: foldRepeatedChanges(pending.map((entry) => entry.change)),
       revisions: current.revisions,
       hasMore: false,
     };

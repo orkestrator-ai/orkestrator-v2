@@ -493,7 +493,9 @@ they do not, the whole list goes out on every request.
 **Change.** Drop `$schema`, `minLength`, `maxLength`, `minItems` and
 `maxItems` from published schemas, as `lean-schema.ts` already does for
 voice: 18,983 B off the coordinator list and 7,034 B off the worker list
-(measured). The backend validates arguments either way. For providers that
+(measured). The backend validates arguments either way. Done in
+[1007](../../plans/network-bytes/1007-lean-tool-schemas.md) (2026-12-12): the
+coordinator list went from 129,269 to 110,286 B. For providers that
 load everything, put rarely used groups (credentials 5,227 B, annotations
 3,824 B, schedules 3,794 B) behind the existing find, describe and run
 pattern (`apps/backend/src/core/control-mcp/gateway.ts`).

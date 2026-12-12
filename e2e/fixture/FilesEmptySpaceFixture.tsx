@@ -19,11 +19,13 @@ const longTree: FileNode[] = Array.from({ length: 80 }, (_, index) => ({
 
 /** `?tree=empty|short|long` picks the workspace the All files pane lists. */
 export function installFilesEmptySpaceFixture() {
-  const tree = new URLSearchParams(window.location.search).get("tree");
+  const params = new URLSearchParams(window.location.search);
+  const tree = params.get("tree");
   appCommandStore(useFilesPanelStore.def).setState({
     changes: [],
     expandedFolders: [],
-    isLoadingTree: false,
+    hasFileTree: true,
+    isLoadingTree: params.has("refreshing"),
     fileTree: tree === "empty" ? [] : tree === "long" ? longTree : shortTree,
   });
 }

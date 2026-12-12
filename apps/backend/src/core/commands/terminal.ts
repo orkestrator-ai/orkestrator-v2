@@ -13,6 +13,11 @@ import type {
 import type { TerminalOutputBuffer, TerminalSessionConfig } from "../terminals/index.js";
 import { createLogger, type LogEventOf, type LogFields } from "@orkestrator/protocol/logger";
 import { omitMultiReviewListDetail } from "@orkestrator/protocol/multi-review";
+import {
+  extractMultiReviewLive,
+  omitMultiReviewLive,
+  type MultiReviewLive,
+} from "@orkestrator/protocol/multi-review-live";
 
 const log = createLogger("terminal");
 
@@ -157,6 +162,25 @@ export function stripWorkflowRendererSecrets(
   } = workflow;
   if (workflow.snapshot === undefined) return rendererWorkflow;
   return { ...rendererWorkflow, snapshot: stripWorkflowSnapshotSecrets(workflow.snapshot) };
+}
+
+/**
+ * The fingerprint of a renderer workflow record apart from its live fields
+ * (`@orkestrator/protocol/multi-review-live`): equal fingerprints mean only
+ * live fields differ. `null` when the record cannot be split, which is never
+ * answered live (network-bytes 2001).
+ */
+export function workflowControlFingerprint(record: RendererWorkflowRecord): string | null {
+  if (record.snapshot === undefined || !extractMultiReviewLive(record.snapshot)) return null;
+  const { revision: _revision, updatedAt: _updatedAt, snapshot, ...envelope } = record;
+  const control = omitMultiReviewLive(snapshot);
+  const digest = createHash("sha256").update(JSON.stringify({ envelope, control }));
+  return `cf1:${digest.digest("hex").slice(0, 32)}`;
+}
+
+/** The live fields of a renderer workflow record, or `null`. */
+export function workflowLiveFields(record: RendererWorkflowRecord): MultiReviewLive | null {
+  return record.snapshot === undefined ? null : extractMultiReviewLive(record.snapshot);
 }
 
 /**

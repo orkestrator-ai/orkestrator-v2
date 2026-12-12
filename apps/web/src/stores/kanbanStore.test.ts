@@ -19,6 +19,26 @@ const clearTaskBuildStatusMock = mock(async (taskId: string) => ({
 const getProjectNotesMock = mock(async (_projectId: string) => ({ content: "" }));
 const saveProjectNotesMock = mock(async (_projectId: string, _content: string) => {});
 const getKanbanTasksMock = mock(async () => [] as KanbanTask[]);
+type BoardRead =
+  | { status: "unchanged"; generation: string; revision: string }
+  | {
+      status: "changed";
+      rows: KanbanTask[];
+      knowledge: { generation: string; revision: string } | null;
+    };
+// The store's board read (network-bytes 2002). Unless a test says otherwise
+// it answers like a backend that predates the conditional form, with the
+// rows `getKanbanTasksMock` gives.
+const getKanbanBoardMock = mock(
+  async (
+    _projectId: string,
+    _known: { generation: string; revision: string },
+  ): Promise<BoardRead> => ({
+    status: "changed",
+    rows: await getKanbanTasksMock(),
+    knowledge: null,
+  }),
+);
 const getKanbanTaskMock = mock(
   async (_projectId: string, _taskId: string) => null as KanbanTask | null,
 );
@@ -38,6 +58,7 @@ mock.module("@/lib/backend", () => ({
   getProjectNotes: getProjectNotesMock,
   saveProjectNotes: saveProjectNotesMock,
   getKanbanTasks: getKanbanTasksMock,
+  getKanbanBoard: getKanbanBoardMock,
   getKanbanTask: getKanbanTaskMock,
   addKanbanTask: addKanbanTaskMock,
   updateKanbanTask: updateKanbanTaskMock,
@@ -50,6 +71,7 @@ mock.module("@/lib/backend", () => ({
 
 const {
   findTaskForEnvironment,
+  kanbanCommentCount,
   isPendingCommentId,
   isPendingTicketId,
   kanbanCreateResultId,
@@ -1174,5 +1196,147 @@ describe("open ticket request", () => {
     expect(state().openTicketRequest).toEqual({ projectId: "project-2", ticketId: "ticket-b" });
     state().clearOpenTicketRequest();
     expect(state().openTicketRequest).toBeNull();
+  });
+});
+
+describe("kanbanStore conditional, body-free board reads (network-bytes 2002)", () => {
+  const PROJECT = "project-bodies";
+  const board = () => appCommandStore(kanbanStore);
+  const known = { generation: "a".repeat(32), revision: "b".repeat(32) };
+  const row = (overrides: Partial<KanbanTask> = {}) =>
+    task({
+      id: "t1",
+      projectId: PROJECT,
+      updatedAt: "2026-12-12T00:00:00.000Z",
+      bodyOmitted: true,
+      commentCount: 2,
+      ...overrides,
+    });
+
+  beforeEach(() => {
+    resetWindowScopeForTests();
+    getKanbanBoardMock.mockReset();
+    getKanbanTaskMock.mockReset();
+    board().setState({ tasks: [], isLoading: false, currentProjectId: null });
+  });
+
+  test("the first read names no revision; the next names the one it learned and keeps its rows on unchanged", async () => {
+    getKanbanBoardMock.mockResolvedValueOnce({
+      status: "changed",
+      rows: [row()],
+      knowledge: known,
+    });
+    await board().getState().loadTasks(PROJECT);
+    expect(getKanbanBoardMock.mock.calls[0]?.[1]).toEqual({
+      generation: "0".repeat(32),
+      revision: "0".repeat(32),
+    });
+    const held = board().getState().tasks;
+
+    getKanbanBoardMock.mockResolvedValueOnce({ status: "unchanged", ...known });
+    await board().getState().loadTasks(PROJECT);
+    expect(getKanbanBoardMock.mock.calls[1]?.[1]).toEqual(known);
+    expect(board().getState().tasks).toEqual(held);
+    expect(board().getState().taskLoadResult).toBe("loaded");
+  });
+
+  test("a read after a missed event installs the changed board and its new revision", async () => {
+    getKanbanBoardMock.mockResolvedValueOnce({
+      status: "changed",
+      rows: [row()],
+      knowledge: known,
+    });
+    await board().getState().loadTasks(PROJECT);
+    const next = { generation: known.generation, revision: "c".repeat(32) };
+    getKanbanBoardMock.mockResolvedValueOnce({
+      status: "changed",
+      rows: [row({ title: "Renamed", updatedAt: "2026-12-12T00:01:00.000Z" })],
+      knowledge: next,
+    });
+    await board().getState().loadTasks(PROJECT);
+    expect(
+      board()
+        .getState()
+        .tasks.map((ticket) => ticket.title),
+    ).toEqual(["Renamed"]);
+    getKanbanBoardMock.mockResolvedValueOnce({ status: "unchanged", ...next });
+    await board().getState().loadTasks(PROJECT);
+    expect(getKanbanBoardMock.mock.calls[2]?.[1]).toEqual(next);
+  });
+
+  test("a local write forgets the revision, so the next read cannot answer unchanged over it", async () => {
+    getKanbanBoardMock.mockResolvedValueOnce({
+      status: "changed",
+      rows: [row()],
+      knowledge: known,
+    });
+    await board().getState().loadTasks(PROJECT);
+    getKanbanTaskMock.mockResolvedValueOnce(row({ bodyOmitted: undefined, title: "Whole" }));
+    await board().getState().refreshTask(PROJECT, "t1");
+    getKanbanBoardMock.mockResolvedValueOnce({
+      status: "changed",
+      rows: [row()],
+      knowledge: known,
+    });
+    await board().getState().loadTasks(PROJECT);
+    expect(getKanbanBoardMock.mock.calls[1]?.[1]).toEqual({
+      generation: "0".repeat(32),
+      revision: "0".repeat(32),
+    });
+  });
+
+  test("an opened ticket's whole record survives a board read until the ticket changes", async () => {
+    getKanbanBoardMock.mockResolvedValueOnce({
+      status: "changed",
+      rows: [row()],
+      knowledge: known,
+    });
+    await board().getState().loadTasks(PROJECT);
+    // Opening the ticket reads it whole.
+    const whole = row({
+      bodyOmitted: undefined,
+      commentCount: undefined,
+      description: "the body",
+      comments: [
+        { id: "c1", text: "one", createdAt: "" },
+        { id: "c2", text: "two", createdAt: "" },
+      ] as KanbanTask["comments"],
+    });
+    getKanbanTaskMock.mockResolvedValueOnce(whole);
+    await board().getState().refreshTask(PROJECT, "t1");
+    expect(board().getState().tasks[0]?.description).toBe("the body");
+
+    // An unrelated change: the same ticket comes back body-free and unchanged.
+    getKanbanBoardMock.mockResolvedValueOnce({
+      status: "changed",
+      rows: [row()],
+      knowledge: known,
+    });
+    await board().getState().loadTasks(PROJECT);
+    expect(board().getState().tasks[0]).toEqual(whole);
+
+    // The ticket itself changed: the body-free row replaces it.
+    const changed = row({ updatedAt: "2026-12-12T00:05:00.000Z" });
+    getKanbanBoardMock.mockResolvedValueOnce({
+      status: "changed",
+      rows: [changed],
+      knowledge: known,
+    });
+    await board().getState().loadTasks(PROJECT);
+    expect(board().getState().tasks[0]).toEqual(changed);
+  });
+
+  test("a body-free card counts the comments the row reports", () => {
+    expect(kanbanCommentCount(row())).toBe(2);
+    expect(
+      kanbanCommentCount(
+        row({ comments: [{ id: "p", text: "pending", createdAt: "" }] as KanbanTask["comments"] }),
+      ),
+    ).toBe(3);
+    expect(
+      kanbanCommentCount(
+        task({ comments: [{ id: "c", text: "x", createdAt: "" }] as KanbanTask["comments"] }),
+      ),
+    ).toBe(1);
   });
 });

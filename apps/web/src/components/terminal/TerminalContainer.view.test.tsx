@@ -393,6 +393,7 @@ mock.module("@/lib/backend", () => ({
   getPaneLayout: getPaneLayoutMock,
   getBuildPipelineConditional: mock(async () => null),
   getBuildPipelineControl: mock(async () => null),
+  getBuildPipelineLive: mock(async () => null),
   deletePaneLayout: deletePaneLayoutMock,
   teardownTab: teardownTabMock,
   listMultiReviewWorkflows: listMultiReviewWorkflowsMock,

@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:8ca24d3fcfe82d106f4497b45dd70252923d52306f3b6e76b098875779b070c4",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "knownControlFingerprint": {},
+        "knownDetailFingerprint": {},
+        "knownRevision": {},
+        "knownSessions": {},
+        "pipelineId": {
+          "type": "string"
+        },
+        "prioritySessionKey": {}
+      },
+      "required": ["pipelineId"],
+      "type": "object"
+    }
+  }
+}

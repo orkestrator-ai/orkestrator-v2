@@ -89,7 +89,8 @@ export class PromptQueueStore {
       { unreadableRow: "replace" },
     );
     if (written && options.announce !== false) {
-      this.context.changes.announce("prompt-queue", written.environmentId);
+      // Names the queue, so a client re-reads it alone (network-bytes 1012).
+      this.context.changes.announceRecord("prompt-queue", written.environmentId, queueKey);
     }
     return result;
   }

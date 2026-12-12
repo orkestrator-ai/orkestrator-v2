@@ -48,6 +48,9 @@ describe("precompress asset selection", () => {
       "icon.svg",
       "robots.txt",
       "feed.xml",
+      // Uncompressed font formats (network-bytes 1004).
+      "codicon-37A3DWZT.ttf",
+      "display.otf",
     ];
     for (const filePath of eligible) {
       expect(shouldPrecompress(filePath)).toBe(true);
@@ -59,6 +62,9 @@ describe("precompress asset selection", () => {
 
     expect(contentTypeFor("APP.JS")).toBe("text/javascript");
     expect(contentTypeFor("font.woff2")).toBe("application/octet-stream");
+    expect(contentTypeFor("codicon.ttf")).toBe("font/ttf");
+    expect(contentTypeFor("display.otf")).toBe("font/otf");
+    expect(shouldPrecompress("font.woff")).toBe(false);
   });
 });
 

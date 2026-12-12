@@ -21,7 +21,9 @@
  * Browser-safe.
  */
 import * as Schema from "effect/Schema";
+import { MAX_FILES_PANEL_DIRECTORIES } from "../../../files-panel-poll.js";
 import { defineCommand } from "../../command.js";
+import { GitFileChangeSchema } from "../git/schemas.js";
 import { filesDomain } from "./domain.js";
 
 const optionalUnknown = Schema.optionalKey(Schema.Unknown);
@@ -249,6 +251,71 @@ export const getLocalFileSubtreeCommand = defineCommand({
     directChildren: Schema.optionalKey(Schema.Boolean),
   }),
   result: FileSubtreeReadSchema,
+  critical: [],
+});
+
+/**
+ * The Files panel's whole All files poll in one request (network-bytes 2014,
+ * `@orkestrator/protocol/files-panel-poll`): the tree for the panel's
+ * expanded directories, the git status against `targetBranch` and each
+ * directory it reads separately. One of `containerId` and `worktreePath`
+ * names the target. The view is named by `viewDigest`; `expandedPaths` and
+ * `directories` travel only when the backend answered `view-unknown`, or the
+ * panel's view changed. `knownDigest` names what the panel holds; the answer
+ * is `unchanged`, or the parts that differ from it (all of them when the
+ * backend cannot tell which).
+ */
+export const getFilesPanelSnapshotCommand = defineCommand({
+  domain: filesDomain,
+  name: "get_files_panel_snapshot",
+  since: 1,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct({
+    containerId: Schema.optionalKey(Schema.String),
+    worktreePath: Schema.optionalKey(Schema.String),
+    targetBranch: Schema.String,
+    viewDigest: Schema.String,
+    expandedPaths: ExpandedPathsSchema,
+    directories: Schema.optionalKey(
+      Schema.Array(
+        Schema.String.check(Schema.isMaxLength(MAX_FILE_TREE_EXPANDED_PATH_CHARS)),
+      ).check(Schema.isMaxLength(MAX_FILES_PANEL_DIRECTORIES)),
+    ),
+    knownDigest: Schema.optionalKey(Schema.String),
+  }),
+  result: Schema.Union([
+    Schema.Struct({ status: Schema.Literal("view-unknown") }),
+    Schema.Struct({
+      status: Schema.Literal("unchanged"),
+      digest: Schema.String,
+      treeView: Schema.optionalKey(WorktreeReadStampSchema),
+      changesView: Schema.optionalKey(WorktreeReadStampSchema),
+    }),
+    Schema.Struct({
+      status: Schema.Literal("changed"),
+      digest: Schema.String,
+      treeView: Schema.optionalKey(WorktreeReadStampSchema),
+      changesView: Schema.optionalKey(WorktreeReadStampSchema),
+      tree: Schema.optionalKey(Schema.Struct({ digest: Schema.String, value: FileTreeSchema })),
+      changes: Schema.optionalKey(
+        Schema.Struct({
+          digest: Schema.String,
+          value: Schema.mutable(Schema.Array(GitFileChangeSchema)),
+        }),
+      ),
+      subtrees: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({
+            directory: Schema.String,
+            digest: Schema.String,
+            value: FileSubtreeSchema,
+          }),
+        ),
+      ),
+      failedDirectories: Schema.optionalKey(Schema.Array(Schema.String)),
+    }),
+  ]),
   critical: [],
 });
 
@@ -646,6 +713,7 @@ export const FILES_COMMANDS = [
   getLocalFileTreeCommand,
   getFileSubtreeCommand,
   getLocalFileSubtreeCommand,
+  getFilesPanelSnapshotCommand,
   getWorktreeSnapshotRevisionsCommand,
   readLocalFileCommand,
   readContainerFileCommand,

@@ -45,15 +45,19 @@ export function precompressContentTypeFor(filePath: string): string {
       return "text/plain";
     case ".xml":
       return "application/xml";
+    case ".ttf":
+      return "font/ttf";
+    case ".otf":
+      return "font/otf";
     default:
       return "application/octet-stream";
   }
 }
 
+// TrueType and OpenType benefit from compression. WOFF and WOFF2 are already compressed.
 export function shouldPrecompressPath(filePath: string): boolean {
   const contentType = precompressContentTypeFor(filePath);
   if (contentType === "application/octet-stream") return false;
-  if (contentType.startsWith("font/")) return false;
   if (contentType.startsWith("image/") && contentType !== "image/svg+xml") return false;
   return !filePath.endsWith(".br") && !filePath.endsWith(".gz");
 }

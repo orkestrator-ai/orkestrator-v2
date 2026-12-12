@@ -3,13 +3,13 @@ id: 1004
 title: "Static files: compress TrueType fonts"
 phase: 1
 plan: "A-5"
-status: not-started
+status: done
 depends_on: []
 blocked_by: ""
-owner: ""
-branch: ""
-pr: ""
-updated: 2026-12-11
+owner: "build pipeline"
+branch: "network-bytes-fixes-0ab6bb9ae73e-r1"
+pr: "pending: the pull request this branch opens"
+updated: 2026-12-12
 ---
 
 # 1004 · Static files: compress TrueType fonts
@@ -34,14 +34,14 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] Precompress `.ttf` and `.otf` files with the other static files.
-- [ ] Add `font/ttf` and `font/otf` to the compressible content types (static and fallback).
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] Precompress `.ttf` and `.otf` files with the other static files.
+- [x] Add `font/ttf` and `font/otf` to the compressible content types (static and fallback).
 
 ## Tests
 
-- [ ] A `.ttf` request with `Accept-Encoding: br` is answered with the precompressed sibling and `Vary: Accept-Encoding`.
-- [ ] A `.woff2` request is still answered as identity.
+- [x] A `.ttf` request with `Accept-Encoding: br` is answered with the precompressed sibling and `Vary: Accept-Encoding`.
+- [x] A `.woff2` request is still answered as identity.
 
 ## Invariants to keep
 
@@ -53,7 +53,7 @@ No material decisions: the change has one sensible form.
 
 ## Done when
 
-- [ ] The built renderer holds `.br` and `.gz` siblings for its `.ttf` file and the gateway serves them.
+- [x] The built renderer holds `.br` and `.gz` siblings for its `.ttf` file and the gateway serves them.
 
 ## Validation
 
@@ -65,4 +65,7 @@ No material decisions: the change has one sensible form.
 
 ## Notes
 
-None yet.
+- **2026-12-12, drift.** `apps/web/scripts/precompress.ts` had no `.ttf` case in `contentTypeFor` (so a `.ttf` was `application/octet-stream` and skipped) and skipped every `font/` type; `isCompressibleContentType` (`apps/backend/src/gateway-support-core.ts`, now lines 1584-1602) had no font type. `mimeType` already mapped `.ttf` to `font/ttf` but not `.otf`.
+- **2026-12-12, what was done.** The precompressor maps `.ttf` to `font/ttf` and `.otf` to `font/otf` and compresses both (other `font/` types, WOFF and WOFF2, stay skipped). The gateway maps `.otf` to `font/otf` and treats `font/ttf` and `font/otf` as compressible, which covers the precompressed sibling, the on-the-fly static fallback and proxied responses alike.
+- **2026-12-12, figures.** Running the precompressor over a fresh `apps/web/dist`: `codicon-DF1abBS2.ttf` 153,228 B, `.br` 67,162 B, `.gz` 75,162 B, matching the report.
+

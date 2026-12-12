@@ -496,21 +496,6 @@
   app-region: no-drag;
 }
 
-.public-app-loading {
-  display: flex;
-  height: 100dvh;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  background: #07090d;
-  color: #94a0b2;
-  font-size: 12px;
-}
-
-.public-app-loading svg {
-  width: 17px;
-}
-
 .public-connection-chip > span:first-child {
   width: 6px;
   height: 6px;

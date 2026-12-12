@@ -93,6 +93,14 @@ describe("isResourceChange", () => {
     }
   });
 
+  test("accepts a pane layout change naming its row revision and rejects a malformed one", () => {
+    const layout = { resource: "pane-layout" as const, id: "env-1" };
+    expect(isResourceChange(change({ ...layout, recordRevision: 4 }))).toBe(true);
+    for (const recordRevision of [0, -1, 1.5, "4", null, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(isResourceChange({ ...(change(layout) as object), recordRevision })).toBe(false);
+    }
+  });
+
   test("accepts a change carrying extra fields", () => {
     expect(isResourceChange({ ...(change() as object), extra: "ignored" })).toBe(true);
   });

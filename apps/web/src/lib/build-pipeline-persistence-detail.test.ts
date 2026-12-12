@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, mock, test } from "bun:test";
 import { UNATTENDED_AGENT_INTERACTION_POLICY } from "@orkestrator/protocol/agent-interactions";
 import { omitBuildPipelineDetail } from "@orkestrator/protocol/build-pipeline-detail";
 import { invoke } from "@/lib/native/backend";
+import { extractBuildPipelineLive } from "@orkestrator/protocol/build-pipeline-live";
 import {
+  heldBuildPipelineControlFingerprintForTests,
   heldBuildPipelineDetailFingerprintForTests,
   hydrateBuildPipeline,
   isBuildPipelineKnownUnavailable,
@@ -134,7 +136,11 @@ describe("build pipeline point reads and the held detail", () => {
     const id = "detail-unchanged";
     invokeMock.mockResolvedValueOnce(answer(wire(pipeline(id)), id, 1, { fingerprint: "d1-a" }));
     await hydrateBuildPipeline(id);
-    expect(lastArgs()).toEqual({ pipelineId: id, knownDetailFingerprint: "" });
+    expect(lastArgs()).toEqual({
+      pipelineId: id,
+      knownDetailFingerprint: "",
+      knownControlFingerprint: "",
+    });
     expect(heldBuildPipelineDetailFingerprintForTests(id)).toBe("d1-a");
 
     // A transcript-only change: the cursor moved, the detail did not.
@@ -149,6 +155,7 @@ describe("build pipeline point reads and the held detail", () => {
       pipelineId: id,
       knownRevision: 1,
       knownDetailFingerprint: "d1-a",
+      knownControlFingerprint: "",
     });
     expect(invokeMock).toHaveBeenCalledTimes(2);
     const expected = { ...next, backendRevision: 2 };
@@ -303,7 +310,11 @@ describe("build pipeline point reads and the held detail", () => {
     const full = pipeline(id);
     invokeMock.mockResolvedValueOnce(record(wire(full), id, 1));
     await hydrateBuildPipeline(id);
-    expect(lastArgs()).toEqual({ pipelineId: id, knownDetailFingerprint: "" });
+    expect(lastArgs()).toEqual({
+      pipelineId: id,
+      knownDetailFingerprint: "",
+      knownControlFingerprint: "",
+    });
     expect(stored(id)).toEqual({ ...full, backendRevision: 1 });
     expect(heldBuildPipelineDetailFingerprintForTests(id)).toBeUndefined();
 
@@ -352,5 +363,125 @@ describe("build pipeline point reads and the held detail", () => {
     expect(lastArgs().knownDetailFingerprint).toBe("d1-a");
     expect(isBuildPipelineKnownUnavailable(id)).toBe(true);
     expect(heldBuildPipelineDetailFingerprintForTests(id)).toBeUndefined();
+  });
+});
+
+describe("build pipeline control reads and live answers (network-bytes 2001)", () => {
+  beforeEach(() => {
+    invokeMock.mockReset();
+    resetBuildPipelineUnavailableMarkersForTests();
+    appCommandStore(buildPipelineStore).setState({
+      pipelines: new Map(),
+      buildEnvironmentIds: new Set(),
+    });
+  });
+
+  /** A checkpoint: the build session's cursor, usage and activity moved. */
+  function checkpoint(id: string): BuildPipeline {
+    const base = pipeline(id);
+    return {
+      ...base,
+      sessions: [{ ...base.sessions[0]!, messageRevision: 2, tokenCount: 900 }, base.sessions[1]!],
+    };
+  }
+
+  async function holdControl(id: string) {
+    invokeMock.mockResolvedValueOnce({
+      ...answer(wire(pipeline(id)), id, 1, { fingerprint: "d1-a" }),
+      controlFingerprint: "cf1:a",
+    });
+    await hydrateBuildPipeline(id);
+    expect(heldBuildPipelineControlFingerprintForTests(id)).toBe("cf1:a");
+  }
+
+  function liveAnswer(next: BuildPipeline, revision: number, fingerprint = "cf1:a") {
+    return {
+      unchanged: false,
+      controlOmitted: true,
+      revision,
+      live: extractBuildPipelineLive({ ...wire(next), backendRevision: revision }),
+      controlFingerprint: fingerprint,
+      detailFingerprint: "d1-a",
+      messagePatches: [],
+    };
+  }
+
+  test("a checkpoint-only save is laid over the held pipeline", async () => {
+    const id = "live-checkpoint";
+    await holdControl(id);
+    const next = checkpoint(id);
+    invokeMock.mockResolvedValueOnce(liveAnswer(next, 2));
+
+    const restored = await hydrateBuildPipeline(id);
+
+    expect(lastArgs()).toEqual({
+      pipelineId: id,
+      knownRevision: 1,
+      knownDetailFingerprint: "d1-a",
+      knownControlFingerprint: "cf1:a",
+    });
+    expect(invokeMock).toHaveBeenCalledTimes(2);
+    expect(restored).toMatchObject({ ...next, backendRevision: 2 });
+    // The detail the live answer never carried is still held.
+    expect(stored(id)?.taskSnapshot.description).toHaveLength(500);
+    expect(heldBuildPipelineControlFingerprintForTests(id)).toBe("cf1:a");
+  });
+
+  test("a phase change still arrives whole and replaces the control fingerprint", async () => {
+    const id = "live-phase";
+    await holdControl(id);
+    invokeMock.mockResolvedValueOnce({
+      ...answer(wire(pipeline(id, { phase: "reviewing" })), id, 2, {
+        fingerprint: "d1-a",
+        omitted: true,
+      }),
+      controlFingerprint: "cf1:b",
+    });
+
+    const restored = await hydrateBuildPipeline(id);
+
+    expect(restored?.phase).toBe("reviewing");
+    expect(heldBuildPipelineControlFingerprintForTests(id)).toBe("cf1:b");
+  });
+
+  test("a live answer that does not fit the held pipeline reads the control record", async () => {
+    const id = "live-misfit";
+    await holdControl(id);
+    const misfit = liveAnswer(checkpoint(id), 2);
+    misfit.live = { ...misfit.live!, sessions: [["other", {}]] };
+    invokeMock.mockResolvedValueOnce(misfit);
+    invokeMock.mockResolvedValueOnce({
+      ...answer(wire(checkpoint(id)), id, 2, { fingerprint: "d1-a", omitted: true }),
+      controlFingerprint: "cf1:c",
+    });
+
+    const restored = await hydrateBuildPipeline(id);
+
+    expect(lastArgs()).toMatchObject({ knownControlFingerprint: "" });
+    expect(restored).toMatchObject({ ...checkpoint(id), backendRevision: 2 });
+    expect(heldBuildPipelineControlFingerprintForTests(id)).toBe("cf1:c");
+  });
+
+  test("a record installed some other way is not named, so a missed change arrives whole", async () => {
+    const id = "live-missed";
+    await holdControl(id);
+    // A resync after a missed event installs a newer revision directly.
+    const store = appCommandStore(buildPipelineStore);
+    store.getState().replacePipeline({ ...stored(id)!, backendRevision: 5 });
+    invokeMock.mockResolvedValueOnce({ unchanged: true, revision: 5 });
+
+    await hydrateBuildPipeline(id);
+
+    expect(lastArgs()).toMatchObject({ knownRevision: 5, knownControlFingerprint: "" });
+  });
+
+  test("a transcript read never names the control fingerprint", async () => {
+    const id = "live-transcripts";
+    await holdControl(id);
+    invokeMock.mockResolvedValueOnce({
+      ...answer(wire(checkpoint(id)), id, 2, { fingerprint: "d1-a", omitted: true }),
+    });
+    await hydrateBuildPipeline(id, undefined, { transcripts: true, prioritySessionKey: "build" });
+    expect(lastArgs()).not.toHaveProperty("knownControlFingerprint");
   });
 });

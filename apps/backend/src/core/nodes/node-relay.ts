@@ -6,7 +6,11 @@ import { isIP } from "node:net";
 import { promisify } from "node:util";
 import { gunzip } from "node:zlib";
 
-import { MAX_CODED_INVOKE_BODY_RATIO } from "@orkestrator/protocol/backend-profile";
+import {
+  BACKEND_HELLO_PATH,
+  MAX_CODED_INVOKE_BODY_RATIO,
+  RELAY_CODED_INVOKE_HEADER,
+} from "@orkestrator/protocol/backend-profile";
 import { isBackendId, type BackendId } from "@orkestrator/protocol/federation";
 import {
   TERMINAL_WEBSOCKET_PATH,
@@ -64,6 +68,7 @@ const DROPPED_REQUEST_HEADERS = new Set([
 
 const DROPPED_RESPONSE_HEADERS = new Set([
   "set-cookie",
+  RELAY_CODED_INVOKE_HEADER,
   "connection",
   "keep-alive",
   "transfer-encoding",
@@ -74,6 +79,7 @@ const DROPPED_RESPONSE_HEADERS = new Set([
   "content-encoding",
   "access-control-allow-origin",
   "access-control-allow-credentials",
+  "access-control-expose-headers",
 ]);
 
 const MAX_RELAYED_INVOKE_BYTES = 48 * 1024 * 1024;
@@ -567,6 +573,10 @@ export async function relayHttp(
     json(response, 503, { error: "That node is not connected to this command node." });
     return true;
   }
+  const abort = new AbortController();
+  response.once("close", () => abort.abort());
+  if (response.destroyed) return true;
+
   let body: Buffer | undefined;
   let decodedForLeaf = false;
   if (request.method !== "GET" && request.method !== "HEAD") {
@@ -587,6 +597,7 @@ export async function relayHttp(
     }
     if (parsed.path === "/__orkestrator/invoke") {
       const decoded = await decodeRelayedInvokeBody(request, body);
+      if (abort.signal.aborted || response.destroyed) return true;
       if (decoded.kind === "refused") {
         json(response, decoded.status, { error: decoded.error });
         return true;
@@ -611,8 +622,7 @@ export async function relayHttp(
   const requestHeaders = forwardedHeaders(request, target);
   if (decodedForLeaf) delete requestHeaders["content-encoding"];
   encoder?.prepareRequest(parsed.path, requestHeaders);
-  const abort = new AbortController();
-  response.on("close", () => abort.abort());
+  if (abort.signal.aborted || response.destroyed) return true;
   let upstream: Response;
   try {
     upstream = await fetchImpl(destination, {
@@ -641,6 +651,10 @@ export async function relayHttp(
   upstream.headers.forEach((value, name) => {
     if (!DROPPED_RESPONSE_HEADERS.has(name)) headers[name] = value;
   });
+  if (parsed.path === BACKEND_HELLO_PATH && upstream.ok) {
+    headers[RELAY_CODED_INVOKE_HEADER] = "gzip";
+    headers["access-control-expose-headers"] = RELAY_CODED_INVOKE_HEADER;
+  }
   encoder?.prepareResponse(upstream.status, headers);
   if (encoder && upstream.body) {
     const handled = await relayEncoded(

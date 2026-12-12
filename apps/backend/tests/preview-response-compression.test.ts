@@ -84,6 +84,7 @@ describe("private-origin preview compression (network-bytes 2018)", () => {
   let ingressPort: number;
   let mode: GatewayCompressionMode;
   let budget: DynamicCompressionBufferBudget;
+  let slotReleased: ReturnType<typeof Promise.withResolvers<void>>;
   let slotsFree: number;
   let slotsHeld: number;
   let target: "length" | "fixture";
@@ -97,6 +98,7 @@ describe("private-origin preview compression (network-bytes 2018)", () => {
     fixture = await startPreviewFixture({ marker: "fixture-2018" });
     mode = "on";
     budget = new DynamicCompressionBufferBudget();
+    slotReleased = Promise.withResolvers<void>();
     slotsFree = 4;
     slotsHeld = 0;
     target = "length";
@@ -133,6 +135,7 @@ describe("private-origin preview compression (network-bytes 2018)", () => {
               released = true;
               slotsFree += 1;
               slotsHeld -= 1;
+              slotReleased.resolve();
             };
           },
         }),
@@ -293,6 +296,36 @@ describe("private-origin preview compression (network-bytes 2018)", () => {
     expect(done.headers["content-encoding"]).toBe("gzip");
     expect(gunzipSync(done.body).toString()).toContain('<p id="second">second</p>');
     expect(slotsHeld).toBe(0);
+  });
+
+  test("a client abort releases the streaming gzip slot", async () => {
+    target = "fixture";
+    const closed = Promise.withResolvers<void>();
+    const request = httpRequest(
+      {
+        host: "127.0.0.1",
+        port: ingressPort,
+        path: "/chunked",
+        headers: { "accept-encoding": "gzip" },
+        agent: false,
+      },
+      (response) => {
+        response.once("data", () => request.destroy());
+        response.once("error", () => {});
+        response.once("close", closed.resolve);
+      },
+    );
+    request.once("error", closed.reject);
+    request.end();
+    try {
+      await closed.promise;
+      expect(counts.streamed).toBe(1);
+      await slotReleased.promise;
+      expect(slotsHeld).toBe(0);
+      expect(slotsFree).toBe(4);
+    } finally {
+      request.destroy();
+    }
   });
 
   test("with no streaming slot, or in body mode, a chunked body stays identity", async () => {

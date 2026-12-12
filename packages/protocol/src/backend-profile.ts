@@ -167,6 +167,9 @@ export function parseBackendProfileUpdate(value: unknown): BackendProfileUpdate 
  * Hello handshake
  */
 
+/** Set by the command node on a successful relayed hello. */
+export const RELAY_CODED_INVOKE_HEADER = "x-orkestrator-relay-coded-invoke";
+
 export const BACKEND_HELLO_PATH = "/__orkestrator/hello";
 export const BACKEND_HELLO_SCHEMA_VERSION = 1;
 

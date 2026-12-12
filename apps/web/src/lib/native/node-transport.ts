@@ -20,6 +20,7 @@ import { GatewayHttpError } from "@/lib/native/gateway-http-error";
 import { terminalSizeClientId } from "@/lib/terminal-size-client";
 import {
   BACKEND_HELLO_PATH,
+  RELAY_CODED_INVOKE_HEADER,
   parseBackendHello,
   BACKEND_CAPABILITIES,
   CODED_INVOKE_BODY_MIN_BYTES,
@@ -1656,7 +1657,8 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), HELLO_TIMEOUT_MS);
     try {
-      const response = await fetch(apiUrl(BACKEND_HELLO_PATH), {
+      const helloUrl = apiUrl(BACKEND_HELLO_PATH);
+      const response = await fetch(helloUrl, {
         credentials,
         headers: requestHeaders({ accept: "application/json" }),
         redirect: "manual",
@@ -1677,10 +1679,10 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
       if (text.length > MAX_HELLO_BYTES) return null;
       try {
         const parsed = parseBackendHello(JSON.parse(text) as unknown);
-        acceptsCodedInvokeBodies = hasBackendCapability(
-          parsed,
-          BACKEND_CAPABILITIES.codedInvokeBodies,
-        );
+        const relayed = /\/__orkestrator\/nodes\/[^/]+\/__orkestrator\/hello$/.test(helloUrl);
+        acceptsCodedInvokeBodies =
+          hasBackendCapability(parsed, BACKEND_CAPABILITIES.codedInvokeBodies) &&
+          (!relayed || response.headers.get(RELAY_CODED_INVOKE_HEADER) === "gzip");
         return parsed;
       } catch {
         // A 200 that is not a hello is an older backend serving its page.

@@ -283,7 +283,9 @@ to the decoded bytes, and a body that decodes to more than
 A truncated, corrupt or trailing-garbage body is a 400, and any other coding is
 a 415. A command node's links to its leaves and the browser's node transport
 code a body of at least `CODED_INVOKE_BODY_MIN_BYTES` (16 KiB), but only after
-a hello that advertises the capability. They send identity when coding saves
+a hello that advertises the capability. On a relay base the hello comes from
+the leaf, so the browser also requires the command node's
+`x-orkestrator-relay-coded-invoke: gzip` response header. They send identity when coding saves
 less than a tenth or would pass the ratio. The browser uses `CompressionStream`,
 and does not code while the page is hiding. The relay decodes a coded invoke to
 apply its allowlist. It forwards the coded bytes to a leaf that advertises the

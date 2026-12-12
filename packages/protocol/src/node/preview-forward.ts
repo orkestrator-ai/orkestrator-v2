@@ -260,7 +260,7 @@ export async function forwardPreviewRequest(
   let idle: ReturnType<typeof setTimeout> | null = null;
   const abort = () => {
     if (finished) return;
-    result.outcome = "client-aborted";
+    if (result.outcome === "completed") result.outcome = "client-aborted";
     controller.abort();
     upstream?.destroy();
   };
@@ -379,6 +379,7 @@ export async function forwardPreviewRequest(
       response.flushHeaders?.();
     }
 
+    let bufferedBodyComplete = false;
     await new Promise<void>((resolve) => {
       const bodyStream = upstreamResponse.body;
       const resetIdle = () => {
@@ -469,12 +470,8 @@ export async function forwardPreviewRequest(
           return;
         }
         if (idle) clearTimeout(idle);
-        owner.write(response, upstreamResponse.statusCode, collected).then(resolve, () => {
-          result.outcome = "failed";
-          result.category ??= "internal";
-          response.destroy();
-          resolve();
-        });
+        bufferedBodyComplete = true;
+        resolve();
       });
       bodyStream.once("error", () => {
         if (result.outcome === "completed") {
@@ -490,6 +487,27 @@ export async function forwardPreviewRequest(
         resolve();
       });
     });
+    if (bufferedBodyComplete && collected && owner && "write" in owner && !response.destroyed) {
+      // Observe settlement before the writer can queue output. A disconnect
+      // settles the response, but the codec can still hold the input.
+      const settled = Promise.withResolvers<void>();
+      response.once("finish", settled.resolve);
+      response.once("close", settled.resolve);
+      try {
+        await owner.write(response, upstreamResponse.statusCode, collected);
+        await settled.promise;
+      } catch {
+        if (result.outcome !== "client-aborted") {
+          result.outcome = "failed";
+          result.category ??= "internal";
+        }
+        response.destroy();
+        if (response.writableEnded) await settled.promise;
+      } finally {
+        response.off("finish", settled.resolve);
+        response.off("close", settled.resolve);
+      }
+    }
     return result;
   } catch (error) {
     const category =

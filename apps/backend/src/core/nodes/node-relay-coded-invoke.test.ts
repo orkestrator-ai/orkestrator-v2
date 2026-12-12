@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable, Writable } from "node:stream";
@@ -83,6 +83,53 @@ const invokeJson = JSON.stringify({
 });
 
 describe("relayed coded invoke bodies", () => {
+  test("advertises the command node's support on relayed hello", async () => {
+    const response = new CapturedResponse();
+    await relayHttp(
+      Object.assign(incoming(Buffer.alloc(0), {}), { method: "GET" }),
+      response as unknown as ServerResponse,
+      new URL("__orkestrator/hello", relayUrl.href.replace("/__orkestrator/invoke", "/")),
+      () => ({ baseUrl: "https://leaf.test", headers: {} }),
+      () => true,
+      (async () =>
+        Response.json(
+          { hello: true },
+          {
+            headers: { "x-orkestrator-relay-coded-invoke": "leaf-value" },
+          },
+        )) as unknown as typeof fetch,
+    );
+    expect(response.headers["x-orkestrator-relay-coded-invoke"]).toBe("gzip");
+    expect(response.headers["access-control-expose-headers"]).toBe(
+      "x-orkestrator-relay-coded-invoke",
+    );
+  });
+
+  test("does not forward if the response closes while gzip decoding is pending", async () => {
+    const body = gzipSync(invokeJson);
+    const request = incoming(body, { "content-encoding": "gzip" });
+    const response = new CapturedResponse();
+    const fetchLeaf = mock(async () => Response.json({ result: "ok" }));
+    request.once("end", () => {
+      // Yield through the body reader's continuations without giving the
+      // native gzip callback an event-loop turn.
+      void (async () => {
+        for (let hop = 0; hop < 8; hop++) await Promise.resolve();
+        response.emit("close");
+      })();
+    });
+    await relayHttp(
+      request,
+      response as unknown as ServerResponse,
+      relayUrl,
+      () => ({ baseUrl: "https://leaf.test", headers: {} }),
+      () => true,
+      fetchLeaf as unknown as typeof fetch,
+    );
+    expect(fetchLeaf).not.toHaveBeenCalled();
+    expect(response.headersSent).toBe(false);
+  });
+
   test("a capable leaf gets the coded bytes and their coding", async () => {
     const coded = gzipSync(invokeJson);
     const { response, forwarded } = await relay(

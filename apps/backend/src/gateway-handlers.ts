@@ -127,17 +127,43 @@ export class GatewayHandlers {
       return;
     }
 
+    // The call's own cancellation: a client that goes away before the answer
+    // (a node link whose caller stopped waiting aborts its request) aborts it.
+    // Handlers may honour it; the answer is still written to a closed socket
+    // harmlessly when they do not.
+    const cancel = new AbortController();
+    const onClose = () => {
+      if (!response.writableFinished) cancel.abort(new Error("The client went away."));
+    };
+    response.once("close", onClose);
+    try {
+      if (response.destroyed) return;
+      await this.handleConnectedInvoke(request, response, requestMetrics, options, cancel.signal);
+    } finally {
+      response.off("close", onClose);
+    }
+  }
+
+  private async handleConnectedInvoke(
+    request: IncomingMessage,
+    response: ServerResponse,
+    requestMetrics: GatewayRequestMetrics,
+    options: { refuseCommand?: (command: string) => boolean; controllerId?: string },
+    signal: AbortSignal,
+  ): Promise<void> {
     let body: Record<string, unknown>;
     let requestBytes = 0;
     try {
       // A gzip body (`coded-invoke-bodies`) is decoded here, after the
       // gateway authenticated the request; every cap below sees decoded bytes.
       const parsed = await readJsonBody(request, MAX_INVOKE_BODY_BYTES, { coded: true });
+      if (signal.aborted || response.destroyed) return;
       body = parsed.body;
       requestBytes = parsed.bytes;
       requestMetrics.setRequestBytes(parsed.wireBytes);
       if (parsed.coded) this.ctx.metrics.recordCodedRequestBody(parsed.wireBytes, parsed.bytes);
     } catch (error) {
+      if (signal.aborted || response.destroyed) return;
       // Without these branches an oversized or malformed body escapes to the
       // generic server catch and surfaces as a 500, which reads as a backend
       // fault rather than as a request the caller can correct.
@@ -220,15 +246,6 @@ export class GatewayHandlers {
       ),
     );
 
-    // The call's own cancellation: a client that goes away before the answer
-    // (a node link whose caller stopped waiting aborts its request) aborts it.
-    // Handlers may honour it; the answer is still written to a closed socket
-    // harmlessly when they do not.
-    const cancel = new AbortController();
-    const onClose = () => {
-      if (!response.writableFinished) cancel.abort(new Error("The client went away."));
-    };
-    response.once("close", onClose);
     try {
       const invokeArgs =
         command === "public_action" && options.controllerId
@@ -241,7 +258,7 @@ export class GatewayHandlers {
         const drain = this.ctx.terminalWebSocket.drainAcceptedOperations(terminal.sessionId);
         if (drain) {
           await drain;
-          if (cancel.signal.aborted) return;
+          if (signal.aborted) return;
           if (!this.auth.requestCredentialMatches(request)) {
             jsonResponse(response, 401, { error: "Authentication required" });
             return;
@@ -250,7 +267,7 @@ export class GatewayHandlers {
       }
       const result = await this.ctx.backend.invoke(command, invokeArgs, {
         ...invocation,
-        signal: cancel.signal,
+        signal,
       });
       // A transcript answer's rows were each encoded already to size and hash
       // them; splice those encodings in rather than serializing them again.
@@ -295,8 +312,6 @@ export class GatewayHandlers {
         false,
       );
       serializedJsonResponse(response, 500, responseBody);
-    } finally {
-      response.off("close", onClose);
     }
   }
 

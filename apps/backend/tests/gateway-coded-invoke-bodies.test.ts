@@ -1,4 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
+import { ServerResponse, type IncomingMessage } from "node:http";
+import { Readable } from "node:stream";
 import { gzipSync } from "node:zlib";
 import {
   BACKEND_CAPABILITIES,
@@ -7,6 +9,7 @@ import {
   parseBackendHello,
 } from "@orkestrator/protocol/backend-profile";
 
+import { GatewayHandlers } from "../src/gateway-handlers";
 import { INVOKE_COMMAND_BODY_LIMITS, MAX_INVOKE_BODY_BYTES } from "../src/gateway";
 import { readGatewayMetrics, requestUrl, startGateway } from "./gateway-test-harness.js";
 
@@ -64,6 +67,42 @@ describe("coded invoke bodies", () => {
       codedRequestWireBytes: coded.byteLength,
       codedRequestDecodedBytes: Buffer.byteLength(json),
     });
+  });
+
+  test("does not dispatch if the response closes while gzip decoding is pending", async () => {
+    const invoke = mock(async () => "ok");
+    type Dependencies = ConstructorParameters<typeof GatewayHandlers>;
+    const handlers = new GatewayHandlers(
+      {
+        backend: { invoke },
+        metrics: { recordCodedRequestBody: mock() },
+        traffic: { noteInvoke: mock() },
+      } as unknown as Dependencies[0],
+      {} as Dependencies[1],
+      {} as Dependencies[2],
+      {} as Dependencies[3],
+    );
+    const wire = gzipSync(JSON.stringify({ command: "get_projects", args: {} }));
+    const request = Object.assign(Readable.from([wire]), {
+      method: "POST",
+      headers: { "content-type": "application/json", "content-encoding": "gzip" },
+    }) as unknown as IncomingMessage;
+    const response = new ServerResponse(request);
+    request.once("end", () => {
+      // Let the body reader submit gzip work before the codec callback can run.
+      void (async () => {
+        for (let hop = 0; hop < 8; hop++) await Promise.resolve();
+        response.emit("close");
+      })();
+    });
+    const metrics = { setRequestBytes: mock() } as unknown as Parameters<
+      typeof handlers.handleInvoke
+    >[2];
+    await handlers.handleInvoke(request, response, metrics);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(response.headersSent).toBe(false);
+    expect(response.listenerCount("close")).toBe(0);
+    response.destroy();
   });
 
   test("an identity body is unchanged", async () => {

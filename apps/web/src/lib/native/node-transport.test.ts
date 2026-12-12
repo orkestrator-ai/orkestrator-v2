@@ -804,6 +804,31 @@ describe("contract negotiation over a node transport (plan item 2011)", () => {
     });
   });
 
+  test.each([false, true])(
+    "coded invokes through relay advertise support: %s",
+    async (supported) => {
+      const encodings: Array<string | null> = [];
+      globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith("/__orkestrator/hello")) {
+          return Response.json(
+            { ...HELLO, capabilities: { "coded-invoke-bodies": 1 } },
+            { headers: supported ? { "x-orkestrator-relay-coded-invoke": "gzip" } : {} },
+          );
+        }
+        const encoding = new Headers(init?.headers).get("content-encoding");
+        encodings.push(encoding);
+        return encoding && !supported
+          ? Response.json({}, { status: 400 })
+          : Response.json({ result: "ok" });
+      }) as unknown as typeof fetch;
+      const node = transport({ baseUrl: RELAY, credential: "grant-a" });
+      await node.hello();
+      const args = { contentBase64: btoa("export const value = 1;\n".repeat(4_000)) };
+      expect(await node.invoke("stage_attachment", args)).toBe("ok");
+      expect(encodings).toEqual([supported ? "gzip" : null]);
+    },
+  );
+
   // Network-bytes ticket 2017.
   test("a large invoke body is gzip-coded only after a hello that advertises it", async () => {
     let capabilities: Record<string, number> = { "coded-invoke-bodies": 1 };

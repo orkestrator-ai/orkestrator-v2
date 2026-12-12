@@ -193,6 +193,46 @@ describe("useAutoLoadEarlier", () => {
     expect(next.load).toHaveBeenCalledTimes(1);
   });
 
+  test("a remount over retained history issues no automatic history read (2007)", async () => {
+    // The session retains the opening page across a remount: the head the
+    // remount sees is the retained head, not a new opening head.
+    let retained = 0;
+    const historyHeld = () => retained > 0;
+    const first = pages();
+    const view = render(
+      <Harness {...baseInput({ load: first.load, historyHeld })} withSentinel={false} />,
+    );
+    expect(first.load).toHaveBeenCalledTimes(1);
+    retained = 200;
+    view.rerender(
+      <Harness
+        {...baseInput({ load: first.load, historyHeld })}
+        headId="row-0"
+        withSentinel={false}
+      />,
+    );
+    await first.settle();
+    view.unmount();
+
+    const second = pages();
+    const input = baseInput({ load: second.load, historyHeld, headId: "row-0" });
+    const remounted = render(<Harness {...input} withSentinel />);
+    remounted.rerender(<Harness {...input} withSentinel />);
+    expect(second.load).not.toHaveBeenCalled();
+
+    // Scrolling near the top still pages.
+    setHeadInView(true);
+    expect(second.load).toHaveBeenCalledTimes(1);
+    remounted.rerender(<Harness {...input} headId="row-minus-200" withSentinel />);
+    await second.settle();
+  });
+
+  test("a first open with no retained history still loads its opening page (2007)", () => {
+    const { load } = pages();
+    render(<Harness {...baseInput({ load, historyHeld: () => false })} withSentinel={false} />);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
   test("with no opening page, waits until the reader nears the top", async () => {
     const { load, settle } = pages();
     const input = baseInput({ load, openingPage: false });

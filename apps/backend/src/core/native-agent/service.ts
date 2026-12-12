@@ -10,6 +10,11 @@ export * from "./service-shared.js";
 import { STARTUP_AGENT_TAB_ID } from "@orkestrator/protocol/tab-initial-prompt";
 import * as shared from "./service-shared.js";
 import { readNativeAgentLiveUpdate } from "./live-update.js";
+import { leanLiveUpdate } from "./lean-live-update.js";
+import {
+  NATIVE_AGENT_LEAN_UPDATE_VERSION,
+  type NativeAgentLeanLiveUpdate,
+} from "@orkestrator/protocol/native-agent-lean-update";
 import type {
   BuildPipelineAgent,
   TaskSnapshotImage,
@@ -273,8 +278,21 @@ export class NativeAgentService {
     return update;
   }
 
-  getLiveUpdate(input: NativeAgentLiveUpdateInput): Promise<NativeAgentLiveUpdate> {
-    return readNativeAgentLiveUpdate(this.projections, input);
+  getLiveUpdate(
+    input: NativeAgentLiveUpdateInput & { leanVersion: typeof NATIVE_AGENT_LEAN_UPDATE_VERSION },
+  ): Promise<NativeAgentLeanLiveUpdate>;
+  getLiveUpdate(input: NativeAgentLiveUpdateInput): Promise<NativeAgentLiveUpdate>;
+  /**
+   * A request that names `leanVersion` (network-bytes 2006) is answered with
+   * lean parts where its tokens allow; any other is answered whole.
+   */
+  async getLiveUpdate(
+    input: NativeAgentLiveUpdateInput,
+  ): Promise<NativeAgentLiveUpdate | NativeAgentLeanLiveUpdate> {
+    const update = await readNativeAgentLiveUpdate(this.projections, input);
+    return input.leanVersion === NATIVE_AGENT_LEAN_UPDATE_VERSION
+      ? leanLiveUpdate(update, input)
+      : update;
   }
 
   getDiscoveryUpdate(input: NativeAgentDiscoveryUpdateInput): Promise<NativeAgentDiscoveryUpdate> {

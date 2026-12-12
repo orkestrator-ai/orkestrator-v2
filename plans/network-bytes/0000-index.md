@@ -107,14 +107,14 @@ The gateway already records per-command request and response bytes in `/__orkest
 | 2001 | [Workflows: a transcript checkpoint does not make every client re-read the control record](2001-workflow-record-reads-follow-what-changed.md) | done | — | P-1 | M | renderer recurring reads |
 | 2002 | [Kanban: a conditional board read with body-free rows](2002-kanban-board-conditional-and-lighter.md) | done | — | P-2 | M | renderer recurring reads |
 | 2003 | [Federation: node summaries answer unchanged, send icons by hash and re-read one project](2003-conditional-node-summaries.md) | done | [1002](1002-node-summary-rows-without-opening-prompts.md) | F-2 (conditional reads, icons, per-project) | M | federation summaries and polls |
-| 2004 | [Transcripts: acknowledge unread results without a forced snapshot](2004-unread-acknowledged-without-forced-snapshot.md) | not-started | — | T-2 | M | transcript and session reads |
-| 2005 | [Transcripts: a history reconciliation re-reads the rows that changed](2005-history-reconciliation-names-rows.md) | not-started | — | T-3 | M | transcript and session reads |
-| 2006 | [Transcripts: live-update answers omit what the base already says](2006-lean-live-update-envelope.md) | not-started | — | T-4, W-5 | M | transcript and session reads |
-| 2007 | [Transcripts: the automatic opening history page loads once per session](2007-opening-history-page-once.md) | not-started | — | T-5 | S | transcript and session reads |
-| 2008 | [Transcripts: assistant prose is sent once](2008-derive-message-content-from-text-parts.md) | not-started | [2006](2006-lean-live-update-envelope.md) | T-6 | M | transcript and session reads |
-| 2009 | [Transcripts: the live id list changes by a splice](2009-live-message-ids-as-a-splice.md) | not-started | [2006](2006-lean-live-update-envelope.md) | T-7 | S | transcript and session reads |
-| 2010 | [Transcripts: session state changes by field](2010-session-state-delta.md) | not-started | [2006](2006-lean-live-update-envelope.md) | T-8 | M | transcript and session reads |
-| 2011 | [Discovery: a token per section, and one read at a time](2011-discovery-per-section-tokens.md) | not-started | — | P-4 | M | transcript and session reads |
+| 2004 | [Transcripts: acknowledge unread results without a forced snapshot](2004-unread-acknowledged-without-forced-snapshot.md) | done | — | T-2 | M | transcript and session reads |
+| 2005 | [Transcripts: a history reconciliation re-reads the rows that changed](2005-history-reconciliation-names-rows.md) | blocked | — | T-3 | M | transcript and session reads |
+| 2006 | [Transcripts: live-update answers omit what the base already says](2006-lean-live-update-envelope.md) | done | — | T-4, W-5 | M | transcript and session reads |
+| 2007 | [Transcripts: the automatic opening history page loads once per session](2007-opening-history-page-once.md) | done | — | T-5 | S | transcript and session reads |
+| 2008 | [Transcripts: assistant prose is sent once](2008-derive-message-content-from-text-parts.md) | done | [2006](2006-lean-live-update-envelope.md) | T-6 | M | transcript and session reads |
+| 2009 | [Transcripts: the live id list changes by a splice](2009-live-message-ids-as-a-splice.md) | done | [2006](2006-lean-live-update-envelope.md) | T-7 | S | transcript and session reads |
+| 2010 | [Transcripts: session state changes by field](2010-session-state-delta.md) | done | [2006](2006-lean-live-update-envelope.md) | T-8 | M | transcript and session reads |
+| 2011 | [Discovery: a token per section, and one read at a time](2011-discovery-per-section-tokens.md) | blocked | — | P-4 | M | transcript and session reads |
 | 2012 | [Resource sync: the five-minute check stops replaying applied changes](2012-manifest-check-without-wasted-snapshots.md) | done | — | P-5 | M | renderer recurring reads |
 | 2013 | [Pane layout: a tab click sends a selection, not four layouts](2013-pane-layout-selection-intent.md) | done | — | P-6 | S | renderer recurring reads |
 | 2014 | [Files panel: one conditional request per poll](2014-files-panel-one-request-per-tick.md) | done | — | P-7 | M | renderer recurring reads |
@@ -149,7 +149,7 @@ The gateway already records per-command request and response bytes in `/__orkest
 | 3001 | [Terminal WebSocket: compress messages for leaf terminals](3001-terminal-websocket-compression.md) | blocked | — | W-1 | L | gateway transport and compression |
 | 3002 | [Federation: stop treating a tailnet leaf as a LAN for compression](3002-tailnet-leaf-hop-compression.md) | blocked | — | F-1 | L | gateway transport and compression |
 | 3003 | [Gateway: the busiest streams get the compressors](3003-streaming-compressor-pool.md) | done | — | W-2 | M | gateway transport and compression |
-| 3004 | [Data saving: floor transcript-only reads at one a second](3004-push-read-floor-under-data-saving.md) | not-started | — | P-3 | S | transcript and session reads |
+| 3004 | [Data saving: floor transcript-only reads at one a second](3004-push-read-floor-under-data-saving.md) | blocked | — | P-3 | S | transcript and session reads |
 | 3005 | [iOS: keep static assets between launches](3005-ios-persistent-asset-cache.md) | not-started | — | A-1 | M | iOS asset cache |
 | 3006 | [Renderer: a release does not rename chunks whose bytes did not change](3006-stable-chunk-names-across-releases.md) | done | — | R-2 | M | renderer build |
 | 3007 | [Coordinator: fixed rules go out once, not in every turn's message](3007-coordinator-rules-sent-once.md) | not-started | — | M-1 | L | model requests |

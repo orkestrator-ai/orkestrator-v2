@@ -41,6 +41,13 @@ export interface AutoLoadEarlierInput {
   /** Load one page as the tab opens, as well as near the top. On unless false. */
   openingPage?: boolean;
   /**
+   * Rows from before the live window are already held when the tab opens: a
+   * remount over the session's retained history, whose opening page an
+   * earlier mount loaded (or the reader paged past). Sampled once per opening;
+   * the opening page is not owed again, and paging near the top still works.
+   */
+  historyHeld?: () => boolean;
+  /**
    * Load one page. The caller holds the reader's place and owns `loading`;
    * `scroller` is the transcript's scroll container when the head is on screen.
    */
@@ -52,7 +59,9 @@ export interface AutoLoadEarlierInput {
  * transcript whose start is not loaded, so it opens with the live window plus
  * one history page (about 300 rows rather than 100), and again whenever the
  * reader scrolls near the top. Returns the ref for a sentinel rendered at the
- * transcript's head.
+ * transcript's head. A remount over history the session still retains owes no
+ * opening page (network-bytes 2007): the retained head is not a new opening
+ * head, and treating it as one paged a step deeper on every return to the tab.
  *
  * A page can come back with nothing new: a mutation or a rotated history
  * supersedes it while it is in flight (a background poll does not), or it
@@ -74,12 +83,20 @@ export function useAutoLoadEarlier({
   loading,
   available,
   openingPage = true,
+  historyHeld,
   load,
 }: AutoLoadEarlierInput): (element: HTMLElement | null) => void {
   const [sentinel, setSentinel] = useState<HTMLElement | null>(null);
   const [headInView, setHeadInView] = useState(false);
-  /** The head the session opened at: the opening page is owed until it moves. */
-  const openedAtRef = useRef<{ sessionKey: string; headId: string | undefined } | null>(null);
+  /**
+   * The head the session opened at: the opening page is owed until it moves,
+   * unless the session already held history when it opened.
+   */
+  const openedAtRef = useRef<{
+    sessionKey: string;
+    headId: string | undefined;
+    owed: boolean;
+  } | null>(null);
   const inFlightRef = useRef(false);
   const lifecycleRef = useRef<object | null>(null);
   // A completion from a hidden, replaced or unmounted view cannot settle a
@@ -120,9 +137,11 @@ export function useAutoLoadEarlier({
     if (automaticPagingDisabled || !isActive || !settled || loading || inFlightRef.current) {
       return;
     }
-    if (openedAtRef.current?.sessionKey !== sessionKey)
-      openedAtRef.current = { sessionKey, headId };
-    const opening = openingPage && openedAtRef.current.headId === headId;
+    if (openedAtRef.current?.sessionKey !== sessionKey) {
+      openedAtRef.current = { sessionKey, headId, owed: historyHeld?.() !== true };
+    }
+    const opening =
+      openingPage && openedAtRef.current.owed && openedAtRef.current.headId === headId;
     if (!canLoadEarlier || stalled || !(opening || (sentinel && headInView)) || !available()) {
       return;
     }
@@ -156,6 +175,7 @@ export function useAutoLoadEarlier({
     finished,
     headId,
     headInView,
+    historyHeld,
     isActive,
     load,
     loading,

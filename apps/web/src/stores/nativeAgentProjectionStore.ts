@@ -87,6 +87,14 @@ export interface NativeAgentProgressiveCacheEntry {
   stateAvailability: "unavailable" | "refreshing" | "current";
   stateError?: string;
   discovery?: NativeAgentDiscoveryView;
+  /**
+   * The backend's token per discovery section (network-bytes 2011), valid only
+   * while `token` is still `discoveryToken`.
+   */
+  discoverySectionTokens?: {
+    token: string;
+    sections: Partial<Record<"models" | "commands" | "mcp" | "runtime", string>>;
+  };
 }
 
 export interface NativeAgentProjectionState {

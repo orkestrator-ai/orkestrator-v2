@@ -1,3 +1,4 @@
+import { recordStateSnapshotBase } from "./lean-live-update.js";
 import type {
   StorageService,
   ProviderSessionStateSnapshot,
@@ -43,6 +44,9 @@ import { nativeAgentQueueEditingField } from "./queue-editing.js";
 import { sameJsonEncoding } from "./json-equality.js";
 
 const log = createLogger("native-agent");
+
+/** Earlier state views kept per key for lean reads (network-bytes 2010). */
+const RECENT_STATE_VIEWS = 3;
 
 /**
  * The progressive session-state view (`get_native_agent_session_state_update`):
@@ -103,7 +107,17 @@ export class NativeAgentProgressiveSessionState {
 
   private readonly progressiveStateCache = new Map<
     string,
-    { token: string; value: NativeAgentSessionStateView }
+    {
+      token: string;
+      value: NativeAgentSessionStateView;
+      /**
+       * The views this key held before, newest first and at most
+       * {@link RECENT_STATE_VIEWS}, so a lean read can be answered by field
+       * against the view it holds (network-bytes 2010). A push observer's read
+       * usually moves the cache before the viewer's own read arrives.
+       */
+      recent?: Array<{ token: string; value: NativeAgentSessionStateView }>;
+    }
   >();
 
   private async readProgressiveSessionState(
@@ -509,8 +523,15 @@ export class NativeAgentProgressiveSessionState {
             .digest("base64url")
             .slice(0, 43);
         });
+      const recent =
+        previous && previous.token !== token
+          ? [{ token: previous.token, value: previous.value }, ...(previous.recent ?? [])].slice(
+              0,
+              RECENT_STATE_VIEWS,
+            )
+          : (previous?.recent ?? []);
       this.progressiveStateCache.delete(key);
-      this.progressiveStateCache.set(key, { token, value });
+      this.progressiveStateCache.set(key, { token, value, recent });
       while (this.progressiveStateCache.size > 128) {
         const oldest = this.progressiveStateCache.keys().next().value as string | undefined;
         if (!oldest || oldest === key) break;
@@ -533,7 +554,7 @@ export class NativeAgentProgressiveSessionState {
         "snapshot",
         phases.phases(),
       );
-      return {
+      const snapshot: NativeAgentSessionStateUpdate = {
         viewVersion: 1,
         status: "snapshot",
         token,
@@ -547,6 +568,12 @@ export class NativeAgentProgressiveSessionState {
               ? "unknown-token"
               : "initial",
       };
+      const base =
+        input.forceSnapshot || !input.knownToken
+          ? undefined
+          : recent.find((entry) => entry.token === input.knownToken);
+      if (base) recordStateSnapshotBase(snapshot, base.value);
+      return snapshot;
     } catch (error) {
       this.context.reads.recordProgressiveMetric(
         "state",

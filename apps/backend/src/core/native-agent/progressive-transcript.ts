@@ -1,3 +1,4 @@
+import { recordTranscriptDeltaBase } from "./lean-live-update.js";
 import type {
   NativeAgentMessageWindow,
   PersistedNativeAgentSession,
@@ -344,7 +345,9 @@ export class NativeAgentProgressiveTranscript {
         messageUpserts: [],
         messagePatches: [],
       }) + (delta.messagePatches ? encodedPatchBytes(delta.messagePatches) : 0);
-    return operationCount <= 1024 && deltaBytes < snapshotBytes ? delta : null;
+    if (operationCount > 1024 || deltaBytes >= snapshotBytes) return null;
+    recordTranscriptDeltaBase(delta, chain.base);
+    return delta;
   }
 
   private scheduleDisplayTailPersist(
@@ -1608,7 +1611,13 @@ export class NativeAgentProgressiveTranscript {
         else commit();
         return projection.value;
       });
-    if (!cached && !input.forceSnapshot && !input.pushObservation) {
+    /*
+     * An unread confirmation that holds a token (network-bytes 2004) waits for
+     * the provider read like a forced one, so neither the persisted tail nor
+     * the cached view may answer it: only a provider read can acknowledge.
+     */
+    const confirmsSource = input.freshSource === true;
+    if (!cached && !input.forceSnapshot && !input.pushObservation && !confirmsSource) {
       const persisted = await this.storage.getNativeAgentDisplayTail(sessionKey).catch(() => null);
       if (persisted && persisted.logicalSessionKey === input.logicalSessionKey) {
         const historyComplete = persisted.historyComplete === true;
@@ -1641,6 +1650,7 @@ export class NativeAgentProgressiveTranscript {
       cached &&
       !input.forceSnapshot &&
       !input.pushObservation &&
+      !confirmsSource &&
       input.knownToken !== cached.token
     ) {
       void publish().catch(() => undefined);
@@ -1692,6 +1702,9 @@ export class NativeAgentProgressiveTranscript {
           status: "unchanged",
           token: entry.token,
           identity: entry.value.identity,
+          // Says this `unchanged` came from a provider read made for this
+          // request, which is what lets it acknowledge unread work (2004).
+          ...(confirmsSource ? { freshness: entry.value.freshness } : {}),
         };
       }
       // The push observer compares tokens only and drops the body, so its

@@ -4262,7 +4262,7 @@
       "access": "workspace",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:e5fe8b582f6f2227a8eadb1e142e824c812ec41cd60b4fbc60ddf9b2509373d0",
+      "argsDigest": "sha256:c2787c5b9692275e79b1d163c959fa4bbacd3b35074a872b5509927fdc5121d4",
       "resultDigest": "sha256:c77141b5221ccedacfd7df5c4938853e6eeff7ab74e9b0a984b0611cffe1d1c8"
     },
     "get_native_agent_goal": {
@@ -4280,7 +4280,7 @@
       "access": "workspace",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:eb95ffe470bde8f17f3c0f3681a9ca5fab923100739d76f8a765807a4fac3efe",
+      "argsDigest": "sha256:736a83eb4beecd71f0d76953a01141c73fb4f22facccf8b979ec41c0835cf6c6",
       "resultDigest": "sha256:0992d68039e2fadcfbc7c6639903360e7882edfe964fa5fea7697a88e839aa5a"
     },
     "get_native_agent_message_page": {

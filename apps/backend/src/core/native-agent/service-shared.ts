@@ -353,6 +353,8 @@ export interface NativeAgentLiveUpdateInput {
   stateToken?: string;
   /** Part-level message patches the client can apply (step 14); absent: none. */
   patchVersion?: 2;
+  /** Lean parts the client can expand (network-bytes 2006); absent: the whole form. */
+  leanVersion?: 1;
   /** Internal push observer source read. */
   pushObservation?: boolean;
   /**
@@ -365,6 +367,12 @@ export interface NativeAgentLiveUpdateInput {
 
 export interface NativeAgentDiscoveryUpdateInput extends NativeAgentProgressiveInput {
   sections: NativeAgentDiscoverySection[];
+  /**
+   * The client's token per section (network-bytes 2011). When present, the
+   * answer carries `sectionTokens` and a snapshot holds only the sections
+   * whose token differs.
+   */
+  sectionTokens?: Partial<Record<NativeAgentDiscoverySection, string>>;
 }
 
 export type NativeAgentProgressiveProtocolTypes = [

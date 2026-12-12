@@ -24,16 +24,27 @@ import type {
   NativeAgentToolDetails,
   NativeAgentViewIdentity,
   NativeAgentDiscoverySection,
+  NativeAgentDiscoverySectionTokens,
+  NativeAgentDiscoveryUpdate,
   NativeAgentDiscoveryView,
-  NativeAgentLiveUpdate,
+  NativeAgentPendingUpdate,
+  NativeAgentSessionStateUpdate,
   NativeAgentSessionStateView,
   NativeAgentTranscriptUpdate,
   NativeAgentTranscriptView,
 } from "@orkestrator/protocol/native-agent";
 import { NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION } from "@orkestrator/protocol/native-agent-transcript-patch";
 import {
+  expandNativeAgentLeanStatePart,
+  expandNativeAgentLeanTranscriptPart,
+  NATIVE_AGENT_LEAN_UPDATE_VERSION,
+  type NativeAgentLeanBase,
+  type NativeAgentLeanLiveUpdate,
+} from "@orkestrator/protocol/native-agent-lean-update";
+import {
   applyNativeAgentTranscriptDelta,
   DEFAULT_NATIVE_AGENT_LIVE_WINDOW,
+  mergeNativeAgentDiscoveryAnswer,
   NATIVE_AGENT_LIVE_UPDATE_VERSION,
   nativeAgentCapabilities,
   withResolvedNativeComposerModel,
@@ -61,6 +72,7 @@ import {
   sameHistoryPageSession,
   type HistoryPageFence,
 } from "@/lib/native-history-page-fence";
+import { NativeDiscoveryReads } from "@/lib/native-discovery-reads";
 import {
   NativeDiscoveryReadSchedule,
   nativeSessionReadDemand,
@@ -327,7 +339,7 @@ async function readLiveUpdate<TMessage>(
   scope: NodeScope,
   send: <T>(command: string, input: object, run: () => Promise<T>) => Promise<T>,
   input: Parameters<typeof getNativeAgentLiveUpdate>[0],
-): Promise<NativeAgentLiveUpdate<TMessage>> {
+): Promise<NativeAgentLeanLiveUpdate<TMessage>> {
   try {
     return await send("live-update", input, () =>
       backendForScope(scope).getNativeAgentLiveUpdate<TMessage>(input),
@@ -838,6 +850,9 @@ export function useNativeAgentSession<TMessage = unknown>({
   const lastTranscriptViewRef = useRef<NativeAgentTranscriptView<TMessage> | null>(
     matchingTranscriptView,
   );
+  // Restored projections can carry a client-side history window. Lean omission
+  // requires the backend view that goes with the token.
+  const transcriptViewRestoredRef = useRef(matchingTranscriptView !== null);
   /**
    * The history epoch of the last transcript view this session installed,
    * including the one a previous mount installed.
@@ -863,6 +878,14 @@ export function useNativeAgentSession<TMessage = unknown>({
   );
   /** Never seeded from the shared cache; see the remount reset below. */
   const progressiveStateTokenRef = useRef<string | undefined>(undefined);
+  /**
+   * The state view last applied whole, with its token: what a lean state
+   * delta (network-bytes 2010) rebuilds from. Used only while its token is the
+   * one a request sends, so a reset token or a remount leaves it unused.
+   */
+  const heldStateViewRef = useRef<{ token: string; value: NativeAgentSessionStateView } | null>(
+    null,
+  );
   const progressiveDiscoveryTokenRef = useRef(matchingProgressiveCache?.discoveryToken);
   const progressiveIdentityRef = useRef<NativeAgentViewIdentity | undefined>(
     matchingProgressiveCache?.identity,
@@ -871,6 +894,10 @@ export function useNativeAgentSession<TMessage = unknown>({
     matchingProgressiveCache?.discovery,
   );
   const [discoverySchedule] = useState(() => new NativeDiscoveryReadSchedule());
+  /** One discovery read in flight, and its section tokens (network-bytes 2011). */
+  const [discoveryReads] = useState(
+    () => new NativeDiscoveryReads(matchingProgressiveCache?.discoverySectionTokens),
+  );
   const [discoveryFollowUpAt, setDiscoveryFollowUpAt] = useState<number | null>(null);
   const syncLiveProjectionRef = useRef<NativeAgentSessionProjection<TMessage> | null>(
     (sharedSyncCache?.liveProjection as NativeAgentSessionProjection<TMessage> | undefined) ?? null,
@@ -1718,6 +1745,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       syncLiveProjectionRef.current = live;
       progressiveTranscriptTokenRef.current = token;
       lastTranscriptViewRef.current = value;
+      transcriptViewRestoredRef.current = false;
       progressiveHistoryEpochRef.current = value.historyEpoch;
       progressiveHistoryEvictionRef.current = evictionGeneration;
       progressiveIdentityRef.current = value.identity;
@@ -1867,6 +1895,7 @@ export function useNativeAgentSession<TMessage = unknown>({
         generation: value.identity.sourceGeneration,
       };
       progressiveStateTokenRef.current = token;
+      heldStateViewRef.current = { token, value };
       progressiveIdentityRef.current = value.identity;
       markSessionStateAvailability("current");
       setSessionStateError(null);
@@ -1900,11 +1929,16 @@ export function useNativeAgentSession<TMessage = unknown>({
   );
 
   const applyProgressiveDiscovery = useCallback(
-    (value: NativeAgentDiscoveryView, token: string) => {
+    (
+      value: NativeAgentDiscoveryView,
+      token: string,
+      sectionTokens: NativeAgentDiscoverySectionTokens = {},
+    ) => {
       if (!identityBelongsToView(value.identity)) return;
       const knownIdentity = progressiveIdentityRef.current;
       if (knownIdentity && !sameProgressiveIdentity(knownIdentity, value.identity)) return;
       progressiveDiscoveryTokenRef.current = token;
+      discoveryReads.remember(token, sectionTokens);
       progressiveDiscoveryRef.current = value;
       const current = projectionRef.current;
       if (current) {
@@ -1953,9 +1987,10 @@ export function useNativeAgentSession<TMessage = unknown>({
         identity: value.identity,
         discoveryToken: token,
         discovery: value,
+        discoverySectionTokens: discoveryReads.heldFor(token),
       });
     },
-    [applyProjection, identityBelongsToView, updateProgressiveCache],
+    [applyProjection, discoveryReads, identityBelongsToView, updateProgressiveCache],
   );
 
   /**
@@ -2150,9 +2185,25 @@ export function useNativeAgentSession<TMessage = unknown>({
           trace.record({ kind: "projection", acceptedAt, ...read });
         };
         let transcriptStartedAt: number | undefined;
+        /*
+         * An unread confirmation that already holds a token asks the provider
+         * with it (network-bytes 2004): a fresh `unchanged` or a non-cached
+         * delta acknowledges as well as a snapshot does, without resending the
+         * whole live window at every turn end. An answer that cannot
+         * acknowledge (an older backend's unmarked `unchanged`, a cached delta)
+         * falls back to the forced snapshot below.
+         */
+        let confirmedWithToken = false;
         const requestTranscript = (forceSnapshot: boolean) => {
           if (trace) transcriptStartedAt = performance.now();
           messagesAtRequest = projectionRef.current?.messages;
+          const confirmWithToken =
+            readUnread &&
+            !forceSnapshot &&
+            options?.manual !== true &&
+            progressiveTranscriptTokenRef.current !== undefined &&
+            lastTranscriptViewRef.current != null;
+          confirmedWithToken = confirmWithToken;
           const input = {
             ...identity,
             viewVersion: 1 as const,
@@ -2161,7 +2212,7 @@ export function useNativeAgentSession<TMessage = unknown>({
               ? { patchVersion: NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION }
               : {}),
             ...(readUnread ? { freshSource: true } : {}),
-            ...(forceSnapshot || readUnread
+            ...(forceSnapshot || (readUnread && !confirmWithToken)
               ? { forceSnapshot: true }
               : progressiveTranscriptTokenRef.current
                 ? { knownToken: progressiveTranscriptTokenRef.current }
@@ -2183,6 +2234,28 @@ export function useNativeAgentSession<TMessage = unknown>({
         const liveTranscriptToken = progressiveTranscriptTokenRef.current;
         const liveStateToken = progressiveStateTokenRef.current;
         let stateStartedAt = trace ? performance.now() : 0;
+        /*
+         * Lean parts (network-bytes 2006, 2010) leave out what the held views
+         * already say, so they are asked for only while both are held, and
+         * expanded against what was held when the request went out. The token
+         * checks in the apply below then refuse a lean delta whose base moved,
+         * exactly as for a whole one.
+         */
+        const leanBase: NativeAgentLeanBase<TMessage> | null =
+          liveTranscriptToken &&
+          liveStateToken &&
+          lastTranscriptViewRef.current &&
+          !transcriptViewRestoredRef.current &&
+          progressiveIdentityRef.current &&
+          heldStateViewRef.current?.token === liveStateToken
+            ? {
+                transcriptToken: liveTranscriptToken,
+                transcriptView: lastTranscriptViewRef.current,
+                stateToken: liveStateToken,
+                stateIdentity: progressiveIdentityRef.current,
+                stateView: heldStateViewRef.current.value,
+              }
+            : null;
         const liveUpdate =
           background &&
           !readUnread &&
@@ -2198,6 +2271,7 @@ export function useNativeAgentSession<TMessage = unknown>({
                 ...(nativeTranscriptPatchesSupported(scope)
                   ? { patchVersion: NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION }
                   : {}),
+                ...(leanBase ? { leanVersion: NATIVE_AGENT_LEAN_UPDATE_VERSION } : {}),
               })
             : null;
         let unreadTranscriptIdentity: NativeAgentViewIdentity | undefined;
@@ -2237,6 +2311,9 @@ export function useNativeAgentSession<TMessage = unknown>({
             ) {
               const merged = applyNativeAgentTranscriptDelta(current, update.delta);
               if (merged) {
+                if (readUnread && update.delta.freshness !== "cached") {
+                  unreadTranscriptIdentity = update.identity;
+                }
                 applyProgressiveTranscript(merged, update.token, messagesAtRequest, {
                   deletedMessageIds: update.delta.deletedMessageIds,
                   deliveredIds: new Set(
@@ -2280,6 +2357,10 @@ export function useNativeAgentSession<TMessage = unknown>({
               return "applied";
             }
             progressiveTranscriptTokenRef.current = update.token;
+            // Only a provider read made for this request marks `freshness`.
+            if (readUnread && update.freshness !== undefined && update.freshness !== "cached") {
+              unreadTranscriptIdentity = update.identity;
+            }
             const availability = previousAvailability === "empty" ? "empty" : "current";
             markTranscriptAvailability(availability);
             setTranscriptRefreshing(false);
@@ -2311,9 +2392,12 @@ export function useNativeAgentSession<TMessage = unknown>({
           return "failed";
         };
         const firstTranscript = liveUpdate
-          ? liveUpdate.then(({ transcript }) =>
-              transcript.status === "pending" ? requestTranscript(false) : transcript,
-            )
+          ? liveUpdate.then(({ transcript }) => {
+              const part = leanBase
+                ? expandNativeAgentLeanTranscriptPart(transcript, leanBase)
+                : (transcript as NativeAgentTranscriptUpdate<TMessage> | NativeAgentPendingUpdate);
+              return part === null || part.status === "pending" ? requestTranscript(false) : part;
+            })
           : options?.earlyTranscript && !readUnread
             ? options.earlyTranscript.then((early) =>
                 early?.status === "snapshot" &&
@@ -2333,6 +2417,14 @@ export function useNativeAgentSession<TMessage = unknown>({
               update,
               progressiveTranscriptTokenRef.current !== undefined && update.status !== "snapshot",
             );
+            if (
+              result === "applied" &&
+              confirmedWithToken &&
+              unreadTranscriptIdentity === undefined
+            ) {
+              // The tokened confirmation could not acknowledge: read as before.
+              result = "retry-snapshot";
+            }
             if (result === "retry-snapshot") {
               // A delta that no longer applies (a trimmed long turn, a moved
               // base) is routine mid-turn. The held messages stay on screen
@@ -2386,7 +2478,12 @@ export function useNativeAgentSession<TMessage = unknown>({
           );
         };
         const firstState = liveUpdate
-          ? liveUpdate.then(({ state }) => (state.status === "pending" ? requestState() : state))
+          ? liveUpdate.then(({ state }) => {
+              const part = leanBase
+                ? expandNativeAgentLeanStatePart(state, leanBase)
+                : (state as NativeAgentSessionStateUpdate | NativeAgentPendingUpdate);
+              return part === null || part.status === "pending" ? requestState() : part;
+            })
           : requestState();
         const stateRead = firstState
           .then((update) => {
@@ -2466,46 +2563,92 @@ export function useNativeAgentSession<TMessage = unknown>({
         let readDiscovery = true;
         if (background) readDiscovery = discoverySchedule.claim(Date.now(), turnPhase);
         else discoverySchedule.claimExplicit(Date.now(), turnPhase);
-        if (readDiscovery) {
+        const forcedDiscovery = options?.manual === true;
+        // A read in flight answers this cause too (network-bytes 2011).
+        const discoveryFlight = readDiscovery
+          ? discoveryReads.start(discoverySchedule, forcedDiscovery)
+          : null;
+        if (discoveryFlight) {
+          const requestedSections = [
+            "models",
+            "commands",
+            "mcp",
+            "runtime",
+          ] satisfies NativeAgentDiscoverySection[];
+          const sentDiscoveryToken = progressiveDiscoveryTokenRef.current;
+          const sentHeld = forcedDiscovery ? undefined : discoveryReads.heldFor(sentDiscoveryToken);
+          const sentSectionTokens = sentHeld?.sections ?? {};
+          const heldDiscovery = progressiveDiscoveryRef.current;
           const discoveryInput = {
             ...identity,
             viewVersion: 1 as const,
-            sections: [
-              "models",
-              "commands",
-              "mcp",
-              "runtime",
-            ] satisfies NativeAgentDiscoverySection[],
-            ...(progressiveDiscoveryTokenRef.current
-              ? { knownToken: progressiveDiscoveryTokenRef.current }
-              : {}),
-            ...(options?.manual === true ? { forceSnapshot: true } : {}),
+            sections: requestedSections,
+            ...(sentDiscoveryToken ? { knownToken: sentDiscoveryToken } : {}),
+            ...(forcedDiscovery ? { forceSnapshot: true } : {}),
+            sectionTokens: sentSectionTokens,
           };
-          void send("discovery", discoveryInput, () =>
-            backendForScope(scope).getNativeAgentDiscoveryUpdate(discoveryInput),
-          )
-            .then((update) => {
-              // Nothing else re-reads a discarded or failed answer soon.
-              if (!stillCurrent()) {
-                discoverySchedule.markDue();
-                return;
-              }
-              if (update.status === "snapshot") {
-                applyProgressiveDiscovery(update.value, update.token);
-                if (progressiveDiscoveryRef.current !== update.value) {
-                  discoverySchedule.markDue();
-                }
-              } else if (update.status === "unchanged") {
-                progressiveDiscoveryTokenRef.current = update.token;
+          /*
+           * Only one read is in flight, so a newer refresh no longer means a
+           * newer discovery answer: this one stays current until a mutation
+           * moves the operation epoch. Identity is checked when it is applied.
+           */
+          const discoveryCurrent = () => operationEpoch === projectionOperationEpochRef.current;
+          void (async () => {
+            let update: NativeAgentDiscoveryUpdate | null = null;
+            try {
+              update = await send("discovery", discoveryInput, () =>
+                backendForScope(scope).getNativeAgentDiscoveryUpdate(discoveryInput),
+              );
+            } catch {
+              update = null;
+            }
+            // Sampled before this answer's own follow-ups mark the schedule due.
+            const trailing = discoveryReads.settle(discoveryFlight, discoverySchedule);
+            if (!discoveryCurrent()) {
+              // Nothing else re-reads a discarded answer soon.
+              discoverySchedule.markDue();
+              return;
+            }
+            if (update?.status === "snapshot") {
+              const merged = mergeNativeAgentDiscoveryAnswer(
+                sentHeld &&
+                  heldDiscovery &&
+                  progressiveDiscoveryTokenRef.current === sentDiscoveryToken &&
+                  progressiveDiscoveryRef.current === heldDiscovery
+                  ? { view: heldDiscovery, sectionTokens: sentHeld.sections }
+                  : null,
+                requestedSections,
+                sentSectionTokens,
+                update,
+              );
+              if (merged) {
+                applyProgressiveDiscovery(merged.view, update.token, merged.sectionTokens);
+                if (progressiveDiscoveryRef.current !== merged.view) discoverySchedule.markDue();
               } else {
+                // The answer left out a section this view cannot supply: read
+                // the whole view next time.
+                discoveryReads.forget();
                 discoverySchedule.markDue();
               }
-              discoverySchedule.observe(progressiveDiscoveryRef.current);
-            })
-            .catch(() => discoverySchedule.markDue())
-            .finally(() => {
-              if (stillCurrent()) setDiscoveryFollowUpAt(discoverySchedule.followUpAt());
-            });
+            } else if (update?.status === "unchanged") {
+              progressiveDiscoveryTokenRef.current = update.token;
+              if (update.sectionTokens && progressiveDiscoveryRef.current) {
+                discoveryReads.remember(update.token, update.sectionTokens);
+                updateProgressiveCache({
+                  discoverySectionTokens: discoveryReads.heldFor(update.token),
+                });
+              }
+            } else {
+              discoverySchedule.markDue();
+            }
+            discoverySchedule.observe(progressiveDiscoveryRef.current);
+            setDiscoveryFollowUpAt(discoverySchedule.followUpAt());
+            if (trailing && backgroundRefreshEnabledRef.current) {
+              // One read for every cause that joined this one after it started.
+              discoverySchedule.markDue();
+              queueMicrotask(() => coordinatedInvalidateRef.current());
+            }
+          })();
         }
 
         await Promise.allSettled([transcriptRead, stateRead]);
@@ -2590,6 +2733,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       applyProgressiveTranscript,
       beginSessionStateRefresh,
       discoverySchedule,
+      discoveryReads,
       enabled,
       environmentId,
       sessionKey,
@@ -2889,6 +3033,7 @@ export function useNativeAgentSession<TMessage = unknown>({
         progressive.transcriptHistoryMetadata,
       );
       lastTranscriptViewRef.current = restoredView;
+      transcriptViewRestoredRef.current = restoredView !== null;
       heldHistoryReconcileOwedRef.current = progressive.heldHistoryReconcileOwed === true;
       // Old cache entries may lack the direct cursor. Owed reads still request
       // a snapshot so recovery also works across cache schema changes.
@@ -2906,6 +3051,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       progressiveStateTokenRef.current = undefined;
       progressiveDiscoveryTokenRef.current = progressive.discoveryToken;
       progressiveDiscoveryRef.current = progressive.discovery;
+      discoveryReads.restore(progressive.discoverySectionTokens);
       discoverySchedule.markDue();
       markTranscriptAvailability(
         progressive.transcriptAvailability === "empty"
@@ -2926,6 +3072,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       progressiveStateTokenRef.current = undefined;
       progressiveDiscoveryTokenRef.current = undefined;
       progressiveDiscoveryRef.current = undefined;
+      discoveryReads.restore(undefined);
       discoverySchedule.markDue();
       // No matching transcript metadata, so a retained or foreign projection is
       // only ever `cached` here: its message count cannot prove the transcript
@@ -2938,6 +3085,7 @@ export function useNativeAgentSession<TMessage = unknown>({
   }, [
     projectionStore,
     discoverySchedule,
+    discoveryReads,
     enabled,
     environmentId,
     identity,
@@ -3684,6 +3832,8 @@ export function useNativeAgentSession<TMessage = unknown>({
    * null without reading anything when there is none.
    */
   const canLoadEarlierAutomatically = useCallback(() => Boolean(historyCursorRef.current), []);
+  /** Rows from before the live tail are held, retained across remounts (network-bytes 2007). */
+  const hasRetainedHistory = useCallback(() => historyMessagesRef.current.length > 0, []);
   const loadEarlierMessages = useCallback(
     async function loadEarlierMessagesPage(options?: {
       automatic?: boolean;
@@ -4113,6 +4263,7 @@ export function useNativeAgentSession<TMessage = unknown>({
     toolOutputTail,
     loadEarlierMessages,
     canLoadEarlierAutomatically,
+    hasRetainedHistory,
     initialLaunchOptionsRef,
     initialLaunchOptionsPendingRef,
     acknowledgeInitialLaunchOptions,

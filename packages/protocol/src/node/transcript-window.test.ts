@@ -16,11 +16,144 @@ function textPart(bytes: number) {
 }
 
 describe("boundTranscriptResponse", () => {
-  test("reports an empty transcript as untruncated", () => {
-    const bounded = boundTranscriptResponse([], 1024);
-    expect(bounded.messages).toEqual([]);
-    expect(bounded.messageWindow).toEqual({ truncated: false });
-    expect(bounded.overflowed).toBe(false);
+  test.each([
+    { kib: 64, retained: 7, measurements: 8 },
+    { kib: 8, retained: 63, measurements: 64 },
+    { kib: 1, retained: 100, measurements: 100 },
+  ])(
+    "bounds 100 messages of $kib KiB without measuring earlier history",
+    ({ kib, retained, measurements }) => {
+      const messages = Array.from({ length: 100 }, (_, index) =>
+        message(String(index), [], "x".repeat(kib * 1024)),
+      );
+      let measured = 0;
+      const bounded = boundTranscriptResponse(messages, 512 * 1024, {
+        envelopeReserveBytes: 0,
+        measure: (entry) => {
+          measured += 1;
+          return Buffer.byteLength(JSON.stringify(entry));
+        },
+      });
+      expect(bounded).toEqual({
+        messages: messages.slice(-retained),
+        messageWindow:
+          retained === 100
+            ? { truncated: false }
+            : { truncated: true, omittedMessages: 100 - retained },
+        overflowed: false,
+      });
+      expect(measured).toBeLessThanOrEqual(measurements);
+    },
+  );
+
+  test("matches whole-array JSON sizing at every suffix boundary", () => {
+    const messages = [
+      message("a", []),
+      message("b", [textPart(300)], "中\n😃"),
+      message("c", [], 'é"\\\t'),
+      message("d", [], "終"),
+    ];
+    const envelopeReserveBytes = 37;
+    const bytes = (rows: typeof messages) =>
+      envelopeReserveBytes + Buffer.byteLength(JSON.stringify(rows));
+    for (let start = 0; start < messages.length; start += 1) {
+      const exact = bytes(messages.slice(start));
+      for (const budget of [exact, exact - 1]) {
+        // Use the full serialized array as an independent oldest-first reference.
+        const expected = messages.slice();
+        while (expected.length > 1 && bytes(expected) > budget) expected.shift();
+        const omittedMessages = messages.length - expected.length;
+        expect(
+          boundTranscriptResponse(messages, budget, {
+            envelopeReserveBytes,
+            contentFallbackBytes: null,
+          }),
+        ).toEqual({
+          messages: expected,
+          messageWindow: omittedMessages
+            ? { truncated: true, omittedMessages }
+            : { truncated: false },
+          overflowed: bytes(expected) > budget,
+        });
+      }
+    }
+  });
+
+  test("only measures the oversized newest message and preserves its fallback metadata", () => {
+    const newest = message("last", [textPart(20), textPart(10)], "prefix😀😀!");
+    const messages = [message("old", []), message("middle", []), newest];
+    const trimmed = message("last", [], "😀!");
+    const budget = Buffer.byteLength(JSON.stringify([trimmed]));
+    for (const contentFallbackBytes of [6, null]) {
+      const measured: unknown[] = [];
+      const bounded = boundTranscriptResponse(messages, budget, {
+        envelopeReserveBytes: 0,
+        contentFallbackBytes,
+        measure: (entry) => {
+          measured.push(entry);
+          return Buffer.byteLength(JSON.stringify(entry));
+        },
+      });
+      expect(bounded).toEqual({
+        messages: [contentFallbackBytes === null ? { ...newest, parts: [] } : trimmed],
+        messageWindow: { truncated: true, omittedMessages: 2, omittedParts: 2 },
+        overflowed: contentFallbackBytes === null,
+      });
+      expect(measured).toEqual([newest]);
+    }
+  });
+
+  test("stops at an exact fill without measuring the next older message", () => {
+    const messages = Array.from({ length: 5 }, (_, index) =>
+      message(String(index), [textPart(64)]),
+    );
+    const envelopeReserveBytes = 11;
+    // The newest three messages fill the budget to the byte, so the loop must
+    // stop on the fill itself rather than measuring the fourth to reject it.
+    const budget = envelopeReserveBytes + Buffer.byteLength(JSON.stringify(messages.slice(-3)));
+    const measured: unknown[] = [];
+    const bounded = boundTranscriptResponse(messages, budget, {
+      envelopeReserveBytes,
+      measure: (entry) => {
+        measured.push(entry);
+        return Buffer.byteLength(JSON.stringify(entry));
+      },
+    });
+    expect(bounded).toEqual({
+      messages: messages.slice(-3),
+      messageWindow: { truncated: true, omittedMessages: 2 },
+      overflowed: false,
+    });
+    expect(measured).toEqual(messages.slice(-3).reverse());
+  });
+
+  test("leaves the caller's array untouched when the oversized newest message falls back", () => {
+    const newest = message("last", [textPart(4 * 1024), textPart(4 * 1024)], "y".repeat(64 * 1024));
+    const messages = [message("old", []), message("middle", []), newest];
+    const snapshot = structuredClone(messages);
+    const originals = messages.slice();
+    for (const contentFallbackBytes of [1024, null]) {
+      // No `tailMessages`, so the selection is the caller's own array.
+      const bounded = boundTranscriptResponse(messages, 2 * 1024, { contentFallbackBytes });
+      expect(bounded.messages).not.toBe(messages);
+      expect(bounded.messages).toHaveLength(1);
+      expect(bounded.messages[0]).not.toBe(newest);
+      expect(bounded.messageWindow).toMatchObject({ truncated: true, omittedMessages: 2 });
+      expect(bounded.messageWindow.omittedParts).toBe(2);
+      expect(messages).toEqual(snapshot);
+      messages.forEach((entry, index) => expect(entry).toBe(originals[index]!));
+      expect(newest.parts).toHaveLength(2);
+    }
+  });
+
+  test("charges only the envelope and brackets for an empty transcript", () => {
+    for (const budget of [258, 257]) {
+      expect(boundTranscriptResponse([], budget)).toEqual({
+        messages: [],
+        messageWindow: { truncated: false },
+        overflowed: budget < 258,
+      });
+    }
   });
 
   test("returns a transcript that already fits untouched", () => {

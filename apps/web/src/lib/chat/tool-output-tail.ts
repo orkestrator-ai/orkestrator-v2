@@ -90,6 +90,7 @@ export interface ToolOutputTailView {
 }
 
 interface Held {
+  textBytes: number;
   text: string;
   start: number;
   end: number;
@@ -102,7 +103,7 @@ interface Held {
 
 /** Drop text from the front until it fits, at a line break where one is near. */
 function trimFront(held: Held): Held {
-  const excess = pushUtf8Bytes(held.text) - TOOL_OUTPUT_TAIL_MAX_HELD_BYTES;
+  const excess = held.textBytes - TOOL_OUTPUT_TAIL_MAX_HELD_BYTES;
   if (excess <= 0) return held;
   let cut = 0;
   let removedBytes = 0;
@@ -111,8 +112,9 @@ function trimFront(held: Held): Held {
     removedBytes += pushUtf8Bytes(character);
     if (removedBytes >= excess) break;
   }
-  const newline = held.text.indexOf("\n", cut);
-  if (newline >= 0 && newline - cut < 4096) {
+  const nearby = held.text.slice(cut, cut + 4096).indexOf("\n");
+  if (nearby >= 0) {
+    const newline = cut + nearby;
     removedBytes += pushUtf8Bytes(held.text.slice(cut, newline + 1));
     cut = newline + 1;
   }
@@ -120,6 +122,7 @@ function trimFront(held: Held): Held {
   return {
     ...held,
     text: held.text.slice(cut),
+    textBytes: held.textBytes - removedBytes,
     start: held.start + removedBytes,
     startAnchor: undefined,
   };
@@ -218,10 +221,12 @@ export function useToolOutputTail(
         const base = heldRef.current;
         const behind = result.totalBytes - result.end;
         const complete = result.complete && behind === 0;
+        const incomingBytes = pushUtf8Bytes(result.text);
         let next: Held;
         if (!base || result.reset || result.start !== base.end) {
           next = {
             text: result.text,
+            textBytes: incomingBytes,
             start: result.start,
             end: result.end,
             totalBytes: result.totalBytes,
@@ -234,6 +239,7 @@ export function useToolOutputTail(
           next = {
             ...base,
             text: base.text + result.text,
+            textBytes: base.textBytes + incomingBytes,
             end: result.end,
             totalBytes: result.totalBytes,
             endAnchor: result.endAnchor,
@@ -308,7 +314,7 @@ export function useToolOutputTail(
   const loadEarlier = useCallback(() => {
     const current = heldRef.current;
     if (!active || !source || toolUseId === undefined || !current || current.start === 0) return;
-    if (pushUtf8Bytes(current.text) >= TOOL_OUTPUT_TAIL_MAX_HELD_BYTES) return;
+    if (current.textBytes >= TOOL_OUTPUT_TAIL_MAX_HELD_BYTES) return;
     const epoch = epochRef.current;
     setLoadingEarlier(true);
     void source
@@ -339,11 +345,13 @@ export function useToolOutputTail(
           void readForward();
           return;
         }
-        const room = TOOL_OUTPUT_TAIL_MAX_HELD_BYTES - pushUtf8Bytes(base.text);
-        if (pushUtf8Bytes(result.text) > room) return;
+        const room = TOOL_OUTPUT_TAIL_MAX_HELD_BYTES - base.textBytes;
+        const incomingBytes = pushUtf8Bytes(result.text);
+        if (incomingBytes > room) return;
         commit({
           ...base,
           text: result.text + base.text,
+          textBytes: base.textBytes + incomingBytes,
           start: result.start,
           startAnchor: result.startAnchor,
         });
@@ -355,7 +363,7 @@ export function useToolOutputTail(
   }, [active, commit, messageId, readForward, source, toolUseId]);
 
   if (!active || fallback) return null;
-  const heldBytes = held ? pushUtf8Bytes(held.text) : 0;
+  const heldBytes = held ? held.textBytes : 0;
   return {
     loading: held === null,
     text: held?.text ?? "",

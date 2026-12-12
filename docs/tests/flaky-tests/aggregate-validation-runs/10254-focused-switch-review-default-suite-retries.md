@@ -80,6 +80,24 @@ The runner's isolated `bun test ./tests/unit/tmux-mail-benchmark.test.ts --paral
 passed all 20 tests in 4.18 s. The readiness loop again ended before the
 file appeared. The recurrence check against this base found the case open.
 
+### Efficiency 06 output-conversions review
+
+On base `1df104514708ff872c0f7f3fa0d95d9c8e2b45ba`, review preparation
+for reviewed commit `4c7afc30435ffd8abdee22c3263d983095d897de` ran
+`mise run test:logged -- --name review-default-tests -- mise run test`,
+which exited 1 after 996.3 s. Only the root Node group failed (one Bun
+worker, 2,743 passed, one failed, one skipped across 220 files).
+`SIGTERM unwinds configured fixtures and awaits cleanup before exit` in
+`tests/unit/tmux-mail-benchmark.test.ts:167` hit `ENOENT` opening the
+fixture's `events` file after 3,219.90 ms, before signalling the child.
+The failure triage labelled it `undetermined`
+(`reaches-changed-file-indirectly`, seven import hops to
+`packages/protocol/src/native-agent-tool-output.ts`); no merge-base rerun
+completed. The Address Findings stage then ran
+`mise run test:logged -- --name tmux-mail-benchmark -- bun test ./tests/unit/tmux-mail-benchmark.test.ts`,
+which passed in 4.0 s. `mise run flaky:recurrence -- 10254 --base 1df104514708ff872c0f7f3fa0d95d9c8e2b45ba`
+reported the case open.
+
 ### Tmux probe-sharing review
 
 Review preparation for reviewed commit

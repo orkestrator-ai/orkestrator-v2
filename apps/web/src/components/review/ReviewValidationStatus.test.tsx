@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type {
   ReviewValidationOutput,
@@ -11,6 +11,7 @@ import {
   changedTestsSummary,
   ReviewValidationStatus,
   VALIDATION_OUTPUT_POLL_INTERVAL_MS,
+  VALIDATION_OUTPUT_RESYNC_FAILED,
 } from "./ReviewValidationStatus";
 
 afterEach(() => {
@@ -790,6 +791,196 @@ describe("ReviewValidationStatus", () => {
       await clock.advance(VALIDATION_OUTPUT_POLL_INTERVAL_MS);
     });
     expect(loadOutput).toHaveBeenCalledTimes(2);
+  });
+
+  test("ten stdout appends at the cap leave the stderr display decoded once", async () => {
+    const cap = 512 * 1024;
+    const run = runningValidation();
+    run.results[0]!.status = "passed";
+    const initial = (letter: string) => ({
+      contentBase64: btoa(letter.repeat(cap)),
+      anchor: "a".repeat(32),
+      totalBytes: cap,
+      startOffset: 0,
+    });
+    const delta = btoa("x".repeat(1024));
+    let reads = 0;
+    const loadOutput = async (): Promise<ReviewValidationOutput> => {
+      const totalBytes = cap + reads++ * 1024;
+      return {
+        resultId: "check",
+        status: "passed",
+        stdout:
+          reads === 1
+            ? initial("a")
+            : {
+                mode: "append",
+                contentBase64: delta,
+                startOffset: totalBytes - 1024,
+                totalBytes,
+                anchor: "b".repeat(32),
+              },
+        stderr:
+          reads === 1
+            ? initial("e")
+            : {
+                mode: "append",
+                contentBase64: "",
+                startOffset: cap,
+                totalBytes: cap,
+                anchor: "a".repeat(32),
+              },
+      };
+    };
+    render(<ReviewValidationStatus environmentId="env-1" run={run} loadOutput={loadOutput} />);
+    const decode = spyOn(TextDecoder.prototype, "decode");
+    try {
+      const click = async (button: HTMLElement) =>
+        act(async () => {
+          fireEvent.click(button);
+        });
+      await click(screen.getByRole("button", { name: "View terminal output for bun run check" }));
+      const refresh = screen.getByRole("button", { name: "Refresh terminal output" });
+      for (let i = 0; i < 10; i++) await click(refresh);
+      const streams = decode.mock.calls
+        .map(([bytes]) => bytes)
+        .filter(
+          (bytes): bytes is Uint8Array => bytes instanceof Uint8Array && bytes.length === cap,
+        );
+      expect(streams.filter((bytes) => bytes[0] === "e".charCodeAt(0))).toHaveLength(1);
+      expect(streams.filter((bytes) => bytes[0] === "a".charCodeAt(0))).toHaveLength(11);
+    } finally {
+      decode.mockRestore();
+    }
+  });
+
+  test("copy and display agree after split UTF-8 and ANSI appends, a gap and reopen", async () => {
+    const run = runningValidation();
+    const stream = (binary: string, startOffset = 0) => ({
+      contentBase64: btoa(binary),
+      startOffset,
+      totalBytes: startOffset + binary.length,
+      anchor: "a".repeat(32),
+      mode: startOffset ? ("append" as const) : ("tail" as const),
+    });
+    const response = (
+      stdout: ReturnType<typeof stream>,
+      stderr: ReturnType<typeof stream> | null = null,
+    ): ReviewValidationOutput => ({ resultId: "check", status: "running", stdout, stderr });
+    const answers = [
+      response(stream("\xf0\x9f"), stream("\x1b[3")),
+      response(stream("\x98\x80", 2), stream("1mwarn\x1b[0m", 3)),
+      response(stream("gap", 20)),
+      response(stream("recovered")),
+      response(stream("reopened")),
+    ];
+    const loadOutput = mock(async (_env: string, _run: string, _result: string, _known?: unknown) =>
+      answers.shift()!,
+    );
+    render(<ReviewValidationStatus environmentId="env-1" run={run} loadOutput={loadOutput} />);
+    const open = screen.getByRole("button", { name: "View terminal output for bun run check" });
+    const click = async (button: HTMLElement) =>
+      act(async () => {
+        fireEvent.click(button);
+      });
+    await click(open);
+    const refresh = screen.getByRole("button", { name: "Refresh terminal output" });
+    await click(refresh);
+    const expected = "stdout\n😀\n\nstderr\nwarn";
+    expect(screen.getByRole("dialog").querySelector("pre")?.textContent).toBe(expected);
+    const write = spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    try {
+      await click(screen.getByRole("button", { name: "Copy terminal output" }));
+      expect(write).toHaveBeenCalledWith(expected);
+    } finally {
+      write.mockRestore();
+    }
+    await click(refresh);
+    expect(screen.getByText(/recovered/)).toBeTruthy();
+    expect(loadOutput.mock.calls[3]).toEqual(["env-1", "validation-1", "check"]);
+    await click(screen.getByRole("button", { name: "Close" }));
+    await click(open);
+    expect(screen.getByText(/reopened/)).toBeTruthy();
+    expect(loadOutput.mock.calls[4]).toEqual(["env-1", "validation-1", "check"]);
+  });
+
+  test("a late answer cannot replace a new run with the same result id", async () => {
+    const run = runningValidation();
+    const answer = (text: string): ReviewValidationOutput => ({
+      resultId: "check",
+      status: "running",
+      stdout: { contentBase64: btoa(text), totalBytes: text.length, startOffset: 0 },
+      stderr: null,
+    });
+    const old = Promise.withResolvers<ReviewValidationOutput>();
+    const loadOutput = mock(async (_env: string, id: string) =>
+      id === run.id ? old.promise : answer("current output"),
+    );
+    const view = render(
+      <ReviewValidationStatus environmentId="env-1" run={run} loadOutput={loadOutput} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "View terminal output for bun run check" }));
+    view.rerender(
+      <ReviewValidationStatus
+        environmentId="env-1"
+        run={{ ...run, id: "next" }}
+        loadOutput={loadOutput}
+      />,
+    );
+    await screen.findByText(/current output/);
+    await act(async () => {
+      old.resolve(answer("obsolete output"));
+    });
+    expect(screen.getByText(/current output/)).toBeTruthy();
+  });
+
+  test("an exhausted resync clears the held output, reports it and recovers on refresh", async () => {
+    const run = runningValidation();
+    run.results[0]!.status = "passed";
+    run.results[0]!.exitCode = 0;
+    const tail = (text: string, totalBytes = text.length): ReviewValidationOutput => ({
+      resultId: "check",
+      status: "passed",
+      stdout: {
+        contentBase64: btoa(text),
+        totalBytes,
+        startOffset: 0,
+        anchor: "a".repeat(32),
+      },
+      stderr: null,
+    });
+    // A short read: fewer decoded bytes than the tail claims to end at.
+    const answers = [tail("first output"), tail("short", 9), tail("short", 9), tail("fixed")];
+    const loadOutput = mock(async (_env: string, _run: string, _result: string, _known?: unknown) =>
+      answers.shift()!,
+    );
+    render(<ReviewValidationStatus environmentId="env-1" run={run} loadOutput={loadOutput} />);
+    const click = async (button: HTMLElement) =>
+      act(async () => {
+        fireEvent.click(button);
+      });
+    await click(screen.getByRole("button", { name: "View terminal output for bun run check" }));
+    expect(screen.getByText(/first output/)).toBeTruthy();
+
+    const refresh = screen.getByRole("button", { name: "Refresh terminal output" });
+    await click(refresh);
+    // One conditional read plus exactly one authoritative retry.
+    expect(loadOutput).toHaveBeenCalledTimes(3);
+    expect(loadOutput.mock.calls[1]?.[3]).toBeDefined();
+    expect(loadOutput.mock.calls[2]).toEqual(["env-1", "validation-1", "check"]);
+    expect(screen.getByRole("alert").textContent).toBe(VALIDATION_OUTPUT_RESYNC_FAILED);
+    expect(screen.queryByText(/first output/)).toBeNull();
+    expect(screen.queryByText(/short/)).toBeNull();
+    const copy = screen.getByRole("button", { name: "Copy terminal output" }) as HTMLButtonElement;
+    expect(copy.disabled).toBe(true);
+    expect(refresh.hasAttribute("disabled")).toBe(false);
+
+    await click(refresh);
+    expect(loadOutput).toHaveBeenCalledTimes(4);
+    expect(loadOutput.mock.calls[3]).toEqual(["env-1", "validation-1", "check"]);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText(/fixed/)).toBeTruthy();
+    expect(copy.disabled).toBe(false);
   });
 
   test("streams appended output by offset, recovers a rotated log, and settles on completion", async () => {

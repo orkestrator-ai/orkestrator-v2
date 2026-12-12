@@ -1713,7 +1713,7 @@ describe("AgentNativeTab", () => {
     const draftKey = composeDraftKey("grok", "env-1", sessionKey);
     const image = {
       id: "grok-image-1",
-      type: "image",
+      type: "image" as const,
       name: "layout.png",
       path: "/tmp/layout.png",
       previewUrl: "data:image/png;base64,abc",

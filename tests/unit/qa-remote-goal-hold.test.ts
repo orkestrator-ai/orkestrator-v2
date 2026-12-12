@@ -15,6 +15,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
+import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import type { AgentActivityState } from "@orkestrator/protocol/agent-activity";
 import { goalStatusSummary, sessionGoal } from "@orkestrator/protocol/native-agent-goal";
 import type { NodeSummariesResult } from "@orkestrator/protocol/node-summaries";
@@ -38,7 +39,7 @@ afterEach(async () => {
 
 /** The leaf's tab layout: one native Claude tab, as the fixtures' worker has. */
 const layout = {
-  version: 1,
+  version: PANE_LAYOUT_VERSION,
   containerId: null,
   activePaneId: "pane",
   root: {
@@ -91,27 +92,18 @@ async function seededLeaf() {
   cleanups.push(async () => storage.close());
 
   const leaf: { tab: AgentActivityState } = { tab: "working" };
-  const registry = new AgentRegistry(
-    {
-      loadProjects: () => storage.loadProjects(),
-      loadEnvironments: () => storage.loadEnvironments(),
-      // The tab layout the renderer would have committed for the worker.
-      loadPaneLayoutsForReconciliation: async () =>
-        ({ available: true, layouts: { [WORKER.environmentId]: layout } }) as never,
-      coordinators: { listCoordinatorWorkspaces: async () => [] },
+  await storage.savePaneLayout(WORKER.environmentId, layout, 0);
+  const registry = new AgentRegistry(storage, {
+    native: () => leaf.tab,
+    // As `core/index.ts` wires it.
+    goal: async (environmentId, agent, logicalSessionKey) => {
+      const session = await storage.getNativeAgentSession(
+        nativeAgentSessionStorageKey(environmentId, agent, logicalSessionKey),
+      );
+      const goal = session ? sessionGoal(session) : undefined;
+      return goal ? goalStatusSummary(goal) : undefined;
     },
-    {
-      native: () => leaf.tab,
-      // As `core/index.ts` wires it.
-      goal: async (environmentId, agent, logicalSessionKey) => {
-        const session = await storage.getNativeAgentSession(
-          nativeAgentSessionStorageKey(environmentId, agent, logicalSessionKey),
-        );
-        const goal = session ? sessionGoal(session) : undefined;
-        return goal ? goalStatusSummary(goal) : undefined;
-      },
-    },
-  );
+  });
   const answer = async (command: string, args: Record<string, unknown>): Promise<unknown> => {
     switch (command) {
       case "get_environment":

@@ -1,7 +1,7 @@
 import { registrarFrom } from "./commands/registry-contracts.js";
 import { registerAgentMailCommands } from "./commands/registry-mail.js";
 import type { CommandContext, CommandHandler } from "./commands/context.js";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -15,7 +15,8 @@ import { goalStatusSummary } from "@orkestrator/protocol/native-agent-goal";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import { encodePublicSessionId } from "@orkestrator/protocol/public-api-resources";
 import { ManualClock } from "@orkestrator/protocol/testing/manual-clock";
-import { AgentRegistry } from "./agent-registry.js";
+import { seedStore, seedUnreadableStore } from "./storage/test-support.js";
+import { AgentRegistry, type AgentRegistrySources } from "./agent-registry.js";
 import { StorageService } from "./storage/service.js";
 
 async function fixture(extraNativeTabs = 0) {
@@ -103,6 +104,139 @@ async function fixture(extraNativeTabs = 0) {
   return { storage, dataDir };
 }
 
+async function expectScopedSnapshot(
+  registry: AgentRegistry,
+  environmentId: string,
+  projectId?: string,
+) {
+  const full = await registry.snapshot();
+  const entries = full.entries.filter(
+    (entry) =>
+      entry.environmentId === environmentId && (!projectId || entry.projectId === projectId),
+  );
+  expect(await registry.snapshot({ environmentId, projectId })).toEqual({
+    generatedAt: expect.any(String),
+    entries,
+    environments: entries.length
+      ? full.environments.filter((summary) => summary.environmentId === environmentId)
+      : [],
+  });
+}
+
+describe("Scoped registry snapshots", () => {
+  test.each([1, 20, 200])("decodes one environment and layout among %i", async (count) => {
+    const { storage, dataDir } = await fixture(5);
+    try {
+      const template = await storage.getEnvironment("running-env");
+      const layout = await storage.getPaneLayout("running-env");
+      const environments = Array.from({ length: count }, (_, i) => ({
+        ...template!,
+        id: `sample-${i}`,
+        name: `registry-env-${i}`,
+      }));
+      seedStore(dataDir, "environments.json", environments);
+      seedStore(
+        dataDir,
+        "pane-layouts.json",
+        Object.fromEntries(environments.map(({ id }) => [id, { ...layout!, environmentId: id }])),
+      );
+      const registry = new AgentRegistry(storage);
+      const environmentId = environments[count - 1]!.id;
+      const full = await registry.snapshot();
+      expect(full.entries).toHaveLength(count * 8 + 1);
+      const list = spyOn(storage.coordinators, "listCoordinatorWorkspaces");
+      const projects = spyOn(storage, "loadProjects");
+      const parse = spyOn(JSON, "parse");
+      try {
+        const scoped = await registry.snapshot({ environmentId });
+        const rows = parse.mock.calls.map(([value]) => value);
+        expect(rows.filter((value) => value.includes('"name":"registry-env-'))).toHaveLength(1);
+        expect(rows.filter((value) => value.includes('"environmentId":"sample-'))).toHaveLength(1);
+        expect(list).not.toHaveBeenCalled();
+        expect(projects).not.toHaveBeenCalled();
+        expect(scoped.entries).toEqual(
+          full.entries.filter((entry) => entry.environmentId === environmentId),
+        );
+        expect(scoped.environments).toEqual(
+          full.environments.filter((item) => item.environmentId === environmentId),
+        );
+      } finally {
+        parse.mockRestore();
+        projects.mockRestore();
+        list.mockRestore();
+      }
+    } finally {
+      storage.close();
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("matches full membership across filters, deletion, orphaned records and unreadable layouts", async () => {
+    const { storage, dataDir } = await fixture();
+    try {
+      const registry = new AgentRegistry(storage);
+      await expectScopedSnapshot(registry, "stopped-env", "p1");
+      await expectScopedSnapshot(registry, "running-env", "other");
+      await expectScopedSnapshot(registry, "missing");
+      const environment = await storage.getEnvironment("running-env");
+      seedStore(dataDir, "environments.json", [
+        { ...environment, deletionRequestedAt: new Date(0).toISOString() },
+      ]);
+      await expectScopedSnapshot(registry, "running-env");
+      await expectScopedSnapshot(registry, "stopped-env");
+      seedStore(dataDir, "environments.json", [{ ...environment, projectId: "gone" }]);
+      await expectScopedSnapshot(registry, "running-env");
+      seedStore(dataDir, "environments.json", [environment]);
+      seedUnreadableStore(dataDir, "pane-layouts.json");
+      await expectScopedSnapshot(registry, "running-env");
+      expect(await storage.loadPaneLayoutsForReconciliation()).toEqual({
+        available: false,
+        layouts: {},
+      });
+    } finally {
+      storage.close();
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("returning and reloading read live activity and prompts without an event", async () => {
+    const { storage, dataDir } = await fixture();
+    try {
+      let request: string | undefined;
+      const sources: AgentRegistrySources = {
+        native: () => (request ? "waiting" : "working"),
+        pending: async () =>
+          request
+            ? { interactionId: request, kind: "question", label: "Question", since: 1, count: 1 }
+            : undefined,
+      };
+      const registry = new AgentRegistry(storage, sources);
+      const read = async (reader: AgentRegistry) =>
+        (await reader.snapshot({ environmentId: "running-env" }, { includePending: true }))
+          .entries[0];
+      expect((await read(registry))?.state).toBe("working");
+      await registry.snapshot({ environmentId: "stopped-env" });
+      request = "first";
+      expect(await read(registry)).toMatchObject({
+        state: "waiting",
+        pending: { interactionId: "first" },
+      });
+      request = "second";
+      expect(await read(new AgentRegistry(storage, sources))).toMatchObject({
+        state: "waiting",
+        pending: { interactionId: "second" },
+      });
+      request = undefined;
+      const resumed = await read(registry);
+      expect(resumed?.state).toBe("working");
+      expect(resumed?.pending).toBeUndefined();
+    } finally {
+      storage.close();
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("AgentRegistry", () => {
   test("a tab between a goal's iterations reads idle, with the goal saying it will continue", async () => {
     const { storage, dataDir } = await fixture();
@@ -133,6 +267,7 @@ describe("AgentRegistry", () => {
       // Only native tabs can hold a goal; a coordinator conversation never does.
       expect(asked.toSorted()).toEqual(["env-running-env:native", "env-stopped-env:native"]);
       expect(entries.filter((entry) => entry.goal)).toHaveLength(1);
+      await expectScopedSnapshot(registry, "running-env", "p1");
     } finally {
       storage.close();
       await fs.rm(dataDir, { recursive: true, force: true });
@@ -161,6 +296,10 @@ describe("AgentRegistry", () => {
         native: () => "idle",
         tmux: () => undefined,
       });
+      await expectScopedSnapshot(registry, coordinatorRuntimeId("coordinator-1", "main"));
+      await expectScopedSnapshot(registry, coordinatorRuntimeId("coordinator-1", "side"), "p1");
+      await expectScopedSnapshot(registry, coordinatorRuntimeId("coordinator-1", "side"), "other");
+      await expectScopedSnapshot(registry, coordinatorRuntimeId("coordinator-1"));
       const states = Object.fromEntries(
         (await registry.snapshot({ projectId: "p1" })).entries
           .filter((entry) => entry.ownerKind === "coordinator")

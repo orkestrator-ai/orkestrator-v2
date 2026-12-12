@@ -341,12 +341,21 @@ assemble records in stored order with their original keys, then check the
 environment on each value. Whole documents and buffered writes still use the
 full record. Global discovery reads every workflow.
 
+A row that is not valid JSON makes a full read of the store unreadable, so it
+reads as empty. The scoped read must agree, whichever environment owns that
+row: otherwise the reviewer mailbox check for one environment sees workers that
+the global sync never publishes, and it resyncs on every check. Each store with
+an unowned-row index therefore also has a partial index of rows that SQLite's
+`json_valid` rejects (`store_rows_malformed_<store>`). The scoped read checks it
+in the same snapshot and reports the store unreadable without parsing the
+other environments' rows.
+
 `store_rows_position` indexes `(store, collection, position)`, so an insert's
 next position (`max(position) + 1` of its collection) is one index lookup
 rather than a scan of the collection. It changes no stored value, so
 `StorageDatabase` creates it on open instead of through a numbered migration:
 the schema version does not move and an older build still opens the database.
-The unowned-row partial indexes are created the same way.
+The unowned-row and malformed-row partial indexes are created the same way.
 
 Each store row records its layout, so `assembleStoredValue` rebuilds the value
 without the registry. Scripts use `readStorageDatabaseStore`, which opens the

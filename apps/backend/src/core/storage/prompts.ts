@@ -214,11 +214,6 @@ export function isFrozenPromptQueueMessage(message: unknown): boolean {
   return isRecord(message) && isRecord(message.origin) && isNonBlankString(message.origin.kind);
 }
 
-/** `reused` is returned to the dispatcher and never written to the queue. */
-export type PromptQueueDispatchReservation = NonNullable<PersistedPromptQueue["inFlight"]> & {
-  reused?: true;
-};
-
 export class PromptsRepository {
   constructor(
     private readonly context: StorageContext,
@@ -757,39 +752,38 @@ export class PromptsRepository {
 
   async reservePromptQueueHeadForDispatch(
     queueKey: string,
-  ): Promise<PromptQueueDispatchReservation | null> {
+  ): Promise<NonNullable<PersistedPromptQueue["inFlight"]> | null> {
     if (!isNonBlankString(queueKey)) {
       throw new Error("Prompt queue key must not be blank");
     }
     return this.repos.promptQueues.enqueuePromptQueueMutation(async () => {
-      return this.repos.promptQueues.updatePromptQueue<PromptQueueDispatchReservation | null>(
-        queueKey,
-        (previous) => {
-          if (!previous) return { result: null };
-          if (previous.dispatchError) return { result: null };
-          if (previous.inFlight) return { result: { ...previous.inFlight, reused: true } };
-          const message = previous.messages[0];
-          if (!isRecord(message) || !isNonBlankString(message.id)) return { result: null };
-          // Someone is editing the head (`prompt-queue-edit.ts`). It is held,
-          // not skipped: the items behind it wait so the order never changes.
-          if (promptQueueEditLease(previous, message.id)) return { result: null };
-          const inFlight = {
-            message,
-            requestId: isNonBlankString(message.requestId) ? message.requestId : message.id,
-            reservedAt: nowIso(),
-          };
-          return {
-            result: inFlight,
-            value: {
-              ...previous,
-              messages: previous.messages.slice(1),
-              inFlight,
-              updatedAt: nowIso(),
-              revision: previous.revision + 1,
-            },
-          };
-        },
-      );
+      return this.repos.promptQueues.updatePromptQueue<NonNullable<
+        PersistedPromptQueue["inFlight"]
+      > | null>(queueKey, (previous) => {
+        if (!previous) return { result: null };
+        if (previous.dispatchError) return { result: null };
+        if (previous.inFlight) return { result: previous.inFlight };
+        const message = previous.messages[0];
+        if (!isRecord(message) || !isNonBlankString(message.id)) return { result: null };
+        // Someone is editing the head (`prompt-queue-edit.ts`). It is held,
+        // not skipped: the items behind it wait so the order never changes.
+        if (promptQueueEditLease(previous, message.id)) return { result: null };
+        const inFlight = {
+          message,
+          requestId: isNonBlankString(message.requestId) ? message.requestId : message.id,
+          reservedAt: nowIso(),
+        };
+        return {
+          result: inFlight,
+          value: {
+            ...previous,
+            messages: previous.messages.slice(1),
+            inFlight,
+            updatedAt: nowIso(),
+            revision: previous.revision + 1,
+          },
+        };
+      });
     });
   }
 

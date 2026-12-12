@@ -1,4 +1,3 @@
-import type { PromptQueueDispatchReservation } from "./prompts.js";
 export * from "./shared.js";
 export type { AgentAccountsStorage } from "./agent-accounts.js";
 export type { CoordinatorsStorage } from "./coordinators.js";
@@ -1557,7 +1556,7 @@ export class StorageService {
 
   reservePromptQueueHeadForDispatch(
     queueKey: string,
-  ): Promise<PromptQueueDispatchReservation | null> {
+  ): Promise<NonNullable<PersistedPromptQueue["inFlight"]> | null> {
     return this.repos.prompts.reservePromptQueueHeadForDispatch(queueKey);
   }
 

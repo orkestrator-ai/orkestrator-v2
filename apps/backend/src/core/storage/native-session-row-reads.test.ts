@@ -62,7 +62,7 @@ function rawRow(storage: StorageService, key: string): unknown {
 }
 
 describe("native session mutations read one row", () => {
-  test("only an acknowledged full goal carrier updates the generation recorded with dispatch", async () => {
+  test("only an acknowledged full goal carrier clears the legacy generation", async () => {
     const storage = await service();
     const environment = await storage.addEnvironment(createEnvironment("project-1"));
     const session = await createSession(storage, environment.id, "goal");
@@ -72,6 +72,7 @@ describe("native session mutations read one row", () => {
       objective: "Keep the objective",
       providerSessionId,
       status: "active",
+      carrierContext: { providerSessionId, generation: "generation.1" },
       iterations: 1,
       maxIterations: 5,
       noProgressStreak: 0,
@@ -83,27 +84,15 @@ describe("native session mutations read one row", () => {
       dispatched: false,
     }));
     expect(refused.dispatched).toBe(false);
-    expect(sessionGoal(refused.session)?.carrierContext).toBeUndefined();
+    expect(sessionGoal(refused.session)?.carrierContext?.generation).toBe("generation.1");
 
     const accepted = await storage.dispatchNativeAgentPromptOnce(key, requestId, async () => ({
       dispatched: true,
-      goalCarrier: { goalId: "goal", generation: "generation.1" },
+      goalCarrier: { goalId: "goal" },
     }));
     expect(accepted.dispatched).toBe(true);
     expect(accepted.session.dispatchedRequestIds).toContain(requestId);
-    expect(sessionGoal(accepted.session)?.carrierContext).toEqual({
-      providerSessionId,
-      generation: "generation.1",
-    });
-
-    await storage.updateNativeAgentGoal(key, (goal) => goal && { ...goal, iterations: 2 });
-    const replay = await storage.dispatchNativeAgentPromptOnce(
-      key,
-      goalContinuationRequestId("goal", 1),
-      async () => ({ dispatched: true, goalCarrier: { goalId: "goal" } }),
-    );
-    expect(replay.dispatched).toBe(true);
-    expect(sessionGoal(replay.session)?.carrierContext).toBeUndefined();
+    expect(sessionGoal(accepted.session)?.carrierContext).toBeUndefined();
   });
 
   test("a mutation reads and writes only its own key", async () => {

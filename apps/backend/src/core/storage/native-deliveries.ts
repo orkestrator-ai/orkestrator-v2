@@ -66,7 +66,7 @@ export type NativeAgentDispatchOutcome =
   | {
       dispatched: true;
       deliveredAgentHandoffId?: string;
-      goalCarrier?: { goalId: string; generation?: string };
+      goalCarrier?: { goalId: string };
       mode?: "plan" | "build";
     }
   | {
@@ -260,9 +260,7 @@ export class NativeAgentDeliveries {
           ? {
               goal: {
                 ...goal,
-                carrierContext: carrier.generation
-                  ? { providerSessionId: session.providerSessionId, generation: carrier.generation }
-                  : undefined,
+                carrierContext: undefined,
               },
             }
           : {}),

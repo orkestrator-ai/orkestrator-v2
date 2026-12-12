@@ -58,7 +58,7 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Done when
 
-- [x] A goal fixture's per-iteration bytes are in Notes, before and after.
+- [ ] A goal fixture's per-iteration bytes are in Notes, before and after.
 
 ## Validation
 
@@ -70,7 +70,7 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Notes
 
-- **Review correction, 2026-12-12.** The measurements and implementation notes below describe the brief-carrier prototype. Dispatch now sends the full carrier on every platform, including after a matching generation read would previously have shortened it. A compaction can occur after that read and discard the objective in the current turn. Older queued brief carriers and matching sign-in resends expand at dispatch. Context generation remains available for coordinator rules.
+- **Review correction, 2026-12-12.** The measurements and implementation notes below describe the brief-carrier prototype. Dispatch now sends the full carrier on every platform, including after a matching generation read would previously have shortened it. A compaction can occur after that read and discard the objective in the current turn. Older queued brief carriers and matching sign-in resends expand at dispatch. Context generation remains available for coordinator rules. Measured with the shipped renderer using a UUID, a 400-character ASCII objective, a `bun test` check and a 20-iteration cap: 1,206 B for iteration 0, 1,257 B for iterations 1–9 and 1,258 B for iterations 10–19 (25,099 B total). Both the baseline and shipped dispatch use the full form.
 
 
 - **2026-12-12, drift.** The carrier is `renderGoalCarrier` in `packages/protocol/src/native-agent-goal.ts` (now about lines 780-860, moved by later goal work); the fixed text is unchanged. Continuations are queued by `sendContinuation` in `apps/backend/src/core/native-agent/goal-service.ts`, and the first turn is iteration 0. `goals.md` says the carrier is what survives compaction; nothing else re-states the objective.

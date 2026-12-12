@@ -21,6 +21,37 @@ import { nativeSessionInvalidationMetrics } from "../native-session-invalidation
 
 const log = createLogger("storage");
 
+function changeKey(change: ResourceChange): string {
+  return [
+    change.resource,
+    change.id,
+    change.agent ?? "",
+    change.logicalSessionKey ?? "",
+    change.recordId ?? "",
+  ].join("\u0000");
+}
+
+/**
+ * A page's changes with repeats folded: of several entries naming exactly the
+ * same thing (resource, id, agent, logical session and record) only the
+ * newest is sent, in revision order. A renderer re-reads a named thing once
+ * however many entries name it, so the older ones only cost bytes: a running
+ * pipeline's 5 s checkpoints were 60 entries per five-minute check
+ * (network-bytes 2012). Native session changes are left as they are, because
+ * their `cause` decides what the renderer reads. The page's cursor and
+ * `resetResources` still account for every entry.
+ */
+export function foldRepeatedChanges(changes: readonly ResourceChange[]): ResourceChange[] {
+  const newest = new Map<string, number>();
+  changes.forEach((change, index) => {
+    if (change.resource !== "native-agent-session") newest.set(changeKey(change), index);
+  });
+  return changes.filter(
+    (change, index) =>
+      change.resource === "native-agent-session" || newest.get(changeKey(change)) === index,
+  );
+}
+
 /** The store (or, for `config`, the file) each manifest resource is revised by. */
 export const RESOURCE_MANIFEST_FILES: Readonly<Record<ResourceManifestKind, string>> = {
   project: "projects.json",
@@ -351,7 +382,7 @@ export class StorageChanges {
         highWater,
         reset: false,
         resetResources: [],
-        changes: pending.map((entry) => entry.change),
+        changes: foldRepeatedChanges(pending.map((entry) => entry.change)),
         revisions,
         hasMore: true,
       };
@@ -384,7 +415,7 @@ export class StorageChanges {
       highWater,
       reset: false,
       resetResources,
-      changes: pending.map((entry) => entry.change),
+      changes: foldRepeatedChanges(pending.map((entry) => entry.change)),
       revisions: current.revisions,
       hasMore: false,
     };

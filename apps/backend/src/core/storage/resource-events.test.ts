@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { StorageService } from "./service.js";
+import { foldRepeatedChanges } from "./changes.js";
 import { resolveNativeAgentExecutionPolicy } from "../native-agent/execution-policy.js";
 import { databaseStoreForPath } from "./stores.js";
 import { seedStore } from "./test-support.js";
@@ -769,6 +770,40 @@ describe("StorageService resource change announcements", () => {
     });
   });
 
+  test("folds repeated entries for the same thing into the newest (network-bytes 2012)", async () => {
+    await withStorage(async (storage) => {
+      await storage.addProject(project("p1"));
+      await storage.addProject(project("p2"));
+      const initial = await storage.getScopedResourceRevisionManifest(undefined, 0);
+      for (const content of ["one", "two", "three"]) {
+        await storage.kanban.saveProjectNotes("p1", content);
+      }
+      await storage.kanban.saveProjectNotes("p2", "other");
+      await storage.kanban.saveProjectNotes("p1", "four");
+      const scoped = await storage.getScopedResourceRevisionManifest(
+        initial.generation,
+        initial.cursor,
+        initial.revisions,
+      );
+      const notes = scoped.changes.filter(({ resource }) => resource === "project-notes");
+      expect(notes.map(({ id }) => id)).toEqual(["p2", "p1"]);
+      // The newest p1 entry is the one kept, and the cursor covers every entry.
+      expect(notes[1]!.revision).toBe(scoped.cursor);
+      expect(scoped.resetResources).not.toContain("project-notes");
+    });
+  });
+
+  test("folding keeps distinct records and every native session change", () => {
+    const changes = [
+      { resource: "kanban", id: "p1", recordId: "t1", revision: 1 },
+      { resource: "kanban", id: "p1", recordId: "t2", revision: 2 },
+      { resource: "kanban", id: "p1", recordId: "t1", revision: 3 },
+      { resource: "native-agent-session", id: "e1", revision: 4 },
+      { resource: "native-agent-session", id: "e1", revision: 5 },
+    ] as ResourceChange[];
+    expect(foldRepeatedChanges(changes).map(({ revision }) => revision)).toEqual([2, 3, 4, 5]);
+  });
+
   test("stops announcing once the listener is detached", async () => {
     await withStorage(async (storage, changes) => {
       storage.setResourceChangeListener(null);
@@ -1002,7 +1037,11 @@ describe("StorageService resource change announcements", () => {
         first.highWater,
       );
       expect(second.hasMore).toBe(false);
-      expect(first.changes.length + second.changes.length).toBe(300);
+      // Every entry names the same notes, so each page sends only its newest
+      // (network-bytes 2012); the cursors still cover all 300.
+      expect(first.changes.length + second.changes.length).toBe(2);
+      expect(second.cursor).toBe(first.highWater);
+      expect(second.changes[0]!.revision).toBe(second.cursor);
       expect(second.resetResources).not.toContain("project-notes");
     });
   });

@@ -10,6 +10,7 @@
  * See docs/architecture/change-tracking.md.
  */
 
+import type { ChangeEvidencePosition } from "@orkestrator/protocol/session-activity-batch";
 import type { BackendEmit } from "../backend-emit.js";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -512,9 +513,9 @@ export class ChangeTrackingService {
       prepareTurnStart: (context) => this.prepareTurnStart(context),
       markTurnDispatched: (environmentId, logicalSessionKey, requestId, outcome) =>
         this.markTurnDispatched(environmentId, logicalSessionKey, requestId, outcome),
-      noteProviderObserved: (provider, environmentId) => {
+      noteProviderObserved: (provider, environmentId, position) => {
         const source = provider.changeEvidenceSource?.(environmentId);
-        if (source) void this.pullEvidence(source);
+        if (source) void this.pullEvidence(source, position);
       },
       noteFork: (input) => this.noteFork(input),
     };
@@ -820,7 +821,7 @@ export class ChangeTrackingService {
    * Pull, durably ingest and acknowledge one producer's evidence. Single
    * flight per producer; a bridge without the route is rechecked later.
    */
-  pullEvidence(source: EvidenceSource): Promise<number> {
+  pullEvidence(source: EvidenceSource, position?: ChangeEvidencePosition): Promise<number> {
     if (this.deletedEnvironments.has(source.environmentId)) return Promise.resolve(0);
     this.recordEvidenceSourceOnce(source.environmentId, source.sourceKey);
     this.sources.set(`${source.environmentId}\0${source.provider}`, source);
@@ -830,6 +831,11 @@ export class ChangeTrackingService {
     }
     const pending = this.pulls.get(source.sourceKey);
     if (pending) return pending;
+    // The activity answer said where the producer's spool stands; nothing to
+    // read or acknowledge while this process already holds exactly that.
+    if (position && this.holdsEvidencePosition(source.sourceKey, position)) {
+      return Promise.resolve(0);
+    }
     const unsupportedAt = this.unsupported.get(source.sourceKey);
     if (
       unsupportedAt !== undefined &&
@@ -853,6 +859,26 @@ export class ChangeTrackingService {
       .finally(() => this.pulls.delete(source.sourceKey));
     this.pulls.set(source.sourceKey, run);
     return run;
+  }
+
+  /**
+   * Whether a pull could find nothing to do: the ledger's cursor is the
+   * reported position in the same epoch, that cursor's acknowledgment was
+   * accepted by this process, no acknowledgment is pending, and the spool has
+   * no dropped entries waiting to become a gap frame. Anything else reads, so
+   * a restart (new epoch), new evidence or an unsettled acknowledgment is
+   * pulled on the sweep that reports it.
+   */
+  private holdsEvidencePosition(sourceKey: string, position: ChangeEvidencePosition): boolean {
+    if (position.gap) return false;
+    const cursor = this.ledger.cursor(sourceKey);
+    if (!cursor || cursor.runtimeEpoch !== position.epoch || cursor.cursor !== position.cursor) {
+      return false;
+    }
+    if (this.acknowledged.get(sourceKey) !== `${cursor.runtimeEpoch}\0${cursor.cursor}`) {
+      return false;
+    }
+    return !this.ledger.meta(`pending-evidence-ack:${sourceKey}`);
   }
 
   private noteAcknowledged(sourceKey: string, runtimeEpoch: string, upTo: number): void {

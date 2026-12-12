@@ -360,7 +360,12 @@ per container that runs in that container with its own credential, so a
 container with several open PRs shares a normal poll phase, allowing one batch
 `docker exec` per poll round once its membership is warm. Interactive refreshes
 request fresh readings. Container polls give host settings and the host query
-one second to answer before falling back. A GraphQL field error leaves its
+one second to answer before falling back. A batch selects check contexts (up
+to a page of 100 per PR) only for members due a rollup: the PR whose caller
+asked for one, and others whose last rollup reading is at least 50 seconds old
+(the one-minute rollup interval less the ten seconds a shared reading stays
+usable). A round with no member due a rollup selects none, and a reading
+without contexts never answers a rollup request. A GraphQL field error leaves its
 alias’s rollup unavailable, so the container can read the requested checks
 with its own credential.
 Cold permission and required-check lookups can add their own reads. Container
@@ -403,6 +408,20 @@ waiting out any rate-limit cooldown) instead of at its old deadline; a check
 already in flight when the outage was found does not end it. Without the hold,
 every monitored environment found an outage (a laptop waking from sleep, say)
 on its own, and each attempt counted as a failed `pr-detection` job.
+
+A finished environment (its PR merged or closed) keeps a slow branch discovery
+so a replacement PR on the same branch, or the old one reopened, is still
+found. Its period starts at 5 min and doubles for each hour since the monitor
+settled the PR, to at most 40 min (`terminalDiscoveryInterval` in
+`git/pr-monitor-policy.ts`). Local finished environments on one GitHub host
+fall due on one grid (`terminalDiscoveryScheduleGroup`). An aliased
+`gh api graphql` lists checkout branches whose own deadlines fall within the
+reading window (`commands/pr-branch-discovery-batch.ts`). A branch with a fresh
+reading or a live query uses that result. Ambiguous checkouts, omitted branches,
+failed queries and explicit refreshes use the ordinary `gh pr list`. Rate
+limits and timeouts from the query reach the monitor's cooldown as before.
+Container environments are not batched here and keep their own discovery, at
+the same lengthening period (network-bytes 2029).
 
 An environment stops being monitored as soon as its deletion begins, when the
 tombstone is written, not when its record is removed: the steps in between take

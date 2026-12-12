@@ -1849,7 +1849,10 @@ describe("session routes", () => {
     // and fail the environment instead of dropping a dead session mapping.
     const response = await call("/session/does-not-exist/activity");
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ activity: "missing" });
+    expect(await response.json()).toEqual({
+      activity: "missing",
+      changeEvidence: expect.any(Object),
+    });
   });
 
   test("404s every other route for an unknown session", async () => {
@@ -1860,11 +1863,13 @@ describe("session routes", () => {
   test("reports a running session as working and an idle one as idle", async () => {
     const state = seedSession();
     expect(await (await call(`/session/${state.id}/activity`)).json()).toEqual({
+      changeEvidence: expect.any(Object),
       activity: "idle",
     });
 
     state.status = "running";
     expect(await (await call(`/session/${state.id}/activity`)).json()).toEqual({
+      changeEvidence: expect.any(Object),
       activity: "working",
     });
   });
@@ -1884,6 +1889,7 @@ describe("session routes", () => {
     // The shared activity vocabulary: the backend observer rejects anything
     // else, and `blocked` used to fail the whole provider group.
     expect(await (await call(`/session/${state.id}/activity`)).json()).toEqual({
+      changeEvidence: expect.any(Object),
       activity: "waiting",
     });
   });

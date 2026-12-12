@@ -16,7 +16,7 @@ This board turns [`docs/reports/2026-12-11-network-bytes-review.md`](../../docs/
   - `blocked` (set `blocked_by`);
   - `done` (set `pr`, and no open boxes remain);
   - `dropped` (a dated reason in Notes).
-- **One batch, one pipeline, one pull request.** Tickets are one change each so each can be read, dropped or reordered alone. They are grouped into [batches](#batches), because every pipeline runs the full validation: small tickets by kind, larger ones by the files they share. Commit each ticket separately inside the batch.
+- **One batch, one pipeline, one pull request.** Tickets are one change each so each can be read, dropped or reordered alone. They are grouped into [batches](#batches), because every pipeline runs the full validation: small tickets by kind, larger ones by the files they share. Commit each ticket separately inside the batch. The validated backend fixes series has two ticket-specific test follow-ups: 1006 (`f745b19a5` and `f25c5530b`) and 1008 (`e6fa81c68` and `11ea8f4d1`). Keep each pair together when reverting or selecting changes from that series. The review retains the validated commit and both pairs in history.
 - **Ready.** A ticket is ready when every ticket in its *Depends on* column is `done` on `main` and nothing in [Do not run these in parallel](#do-not-run-these-in-parallel) is in progress.
 - **Branches and PRs.** Put the IDs in the branch name and the PR title, for example branch `network-bytes-small-backend-fixes` and title `perf(backend): network bytes 1002, 1005–1009, 1013, 1014`.
 - **Updating status.** A status change reaches `main` with the PR that does the work. That PR sets `status: done` in the ticket and in its row here, and updates the report line or doc the ticket names.
@@ -89,16 +89,16 @@ The gateway already records per-command request and response bytes in `/__orkest
 | 1002 | [Federation: node summary reads omit settled opening prompts](1002-node-summary-rows-without-opening-prompts.md) | done | — | F-2 (opening prompts) | S | federation summaries and polls (moved from small backend fixes on 2026-12-12) |
 | 1003 | [Release: leave source maps and type declarations out of the desktop package](1003-desktop-package-without-maps-and-declarations.md) | not-started | — | R-1 | S | small client and package fixes |
 | 1004 | [Static files: compress TrueType fonts](1004-compress-ttf-static-files.md) | not-started | — | A-5 | S | small client and package fixes |
-| 1005 | [GitHub: the pull request batch asks for check contexts only when a rollup is due](1005-pr-batch-contexts-only-when-due.md) | not-started | — | X-1 | S | small backend fixes |
-| 1006 | [Git: background fetches skip tags](1006-background-fetch-without-tags.md) | not-started | — | X-2 | S | small backend fixes |
-| 1007 | [Agent tools: publish lean schemas in the tool lists](1007-lean-tool-schemas.md) | not-started | — | M-2 (schema bounds) | S | small backend fixes |
-| 1008 | [Environment naming uses the lean one-shot run](1008-lean-environment-naming-run.md) | not-started | — | X-5 | S | small backend fixes |
-| 1009 | [Outbound: conditional update, range and dependency reads](1009-conditional-small-outbound-reads.md) | not-started | — | X-6 | S | small backend fixes |
+| 1005 | [GitHub: the pull request batch asks for check contexts only when a rollup is due](1005-pr-batch-contexts-only-when-due.md) | done | — | X-1 | S | small backend fixes |
+| 1006 | [Git: background fetches skip tags](1006-background-fetch-without-tags.md) | done | — | X-2 | S | small backend fixes |
+| 1007 | [Agent tools: publish lean schemas in the tool lists](1007-lean-tool-schemas.md) | done | — | M-2 (schema bounds) | S | small backend fixes |
+| 1008 | [Environment naming uses the lean one-shot run](1008-lean-environment-naming-run.md) | done | — | X-5 | S | small backend fixes |
+| 1009 | [Outbound: conditional update, range and dependency reads](1009-conditional-small-outbound-reads.md) | done | — | X-6 | S | small backend fixes |
 | 1010 | [Annotations: the window that uploads a capture does not download it again](1010-seed-annotation-asset-cache.md) | not-started | — | V-5 | S | small client and package fixes |
 | 1011 | [Release: ship only the Electron locales the app uses](1011-electron-languages.md) | not-started | — | R-6 | S | small client and package fixes |
 | 1012 | [Renderer: three reads ask for less](1012-narrower-small-reads.md) | not-started | — | P-8 | S | small client and package fixes |
-| 1013 | [Bridges: do not ask host bridges for gzip on loopback](1013-identity-for-host-bridges.md) | not-started | — | B-4 | S | small backend fixes |
-| 1014 | [GitHub: the watched pull request sweep reads only when someone is notified](1014-watched-pr-sweep-only-when-notifying.md) | not-started | — | X-3 | S | small backend fixes |
+| 1013 | [Bridges: do not ask host bridges for gzip on loopback](1013-identity-for-host-bridges.md) | done | — | B-4 | S | small backend fixes |
+| 1014 | [GitHub: the watched pull request sweep reads only when someone is notified](1014-watched-pr-sweep-only-when-notifying.md) | done | — | X-3 | S | small backend fixes |
 
 ## Phase 2: medium
 
@@ -132,14 +132,14 @@ The gateway already records per-command request and response bytes in `/__orkest
 | 2026 | [Container image: order layers so a CLI bump does not re-pull Chromium](2026-container-image-layer-order.md) | not-started | — | R-3 | M | host downloads |
 | 2027 | [Toolchain: download Grok compressed if the vendor publishes it so](2027-compressed-grok-download.md) | not-started | — | R-4 | S | host downloads |
 | 2028 | [Desktop package: generate the web client's compressed siblings on the host](2028-generate-precompressed-siblings-on-host.md) | not-started | — | R-5 | M | host downloads |
-| 2029 | [Pull requests: finished environments stop costing one `gh` call each](2029-terminal-pr-discovery-batched.md) | not-started | — | X-4 | M | backend polls and caches |
+| 2029 | [Pull requests: finished environments stop costing one `gh` call each](2029-terminal-pr-discovery-batched.md) | done | — | X-4 | M | backend polls and caches |
 | 2030 | [Model requests: artifact guidance is sent once](2030-artifact-guidance-in-one-place.md) | not-started | — | M-4 | S | model requests |
 | 2031 | [Model requests: update tools take a patch, not a second copy of the schema](2031-shared-sub-schemas-published-once.md) | not-started | — | M-5 | S | model requests |
 | 2032 | [Goals: later iterations send what changed](2032-goal-carrier-sends-changes.md) | not-started | — | M-6 | S | model requests |
-| 2033 | [Bridges: pull change evidence only when its cursor moved](2033-change-evidence-pulled-when-it-moves.md) | not-started | — | B-1 | S | backend polls and caches |
-| 2034 | [Bridges: Cursor, Pi, Grok and Antigravity back off when idle](2034-idle-backoff-for-every-observed-bridge.md) | not-started | — | B-2 | S | backend polls and caches |
-| 2035 | [Discovery: skip the bridge's command read while its revision holds](2035-discovery-reads-follow-command-revision.md) | not-started | — | B-3 | S | backend polls and caches |
-| 2036 | [Agent MCP: `tools/list` is built once per scope](2036-tools-list-cached-per-scope.md) | not-started | — | B-5 | S | backend polls and caches |
+| 2033 | [Bridges: pull change evidence only when its cursor moved](2033-change-evidence-pulled-when-it-moves.md) | done | — | B-1 | S | backend polls and caches |
+| 2034 | [Bridges: Cursor, Pi, Grok and Antigravity back off when idle](2034-idle-backoff-for-every-observed-bridge.md) | done | — | B-2 | S | backend polls and caches |
+| 2035 | [Discovery: skip the bridge's command read while its revision holds](2035-discovery-reads-follow-command-revision.md) | done | — | B-3 | S | backend polls and caches |
+| 2036 | [Agent MCP: `tools/list` is built once per scope](2036-tools-list-cached-per-scope.md) | done | — | B-5 | S | backend polls and caches |
 | 2037 | [Gateway: one request for commands the client issues together](2037-batch-invoke-for-bursts.md) | not-started | [1012](1012-narrower-small-reads.md), [2013](2013-pane-layout-selection-intent.md), [2014](2014-files-panel-one-request-per-tick.md) | W-3 | M | gateway transport and compression |
 
 ## Phase 3: structural

@@ -96,7 +96,9 @@ map to them). A channel also installs every more stable channel's releases.
   provider sorts public releases by version before applying channel filters,
   so publication order cannot hide a newer eligible prerelease.
 - **Standalone.** A check reads the npm dist-tags of the channel and every
-  more stable one (`latest`, `beta`, `alpha`) and takes the newest. Each
+  more stable one (`latest`, `beta`, `alpha`) and takes the newest. It asks
+  the registry's `/-/package/orkestrator/dist-tags` route, which answers with
+  the tags alone, rather than the package's whole metadata. Each
   release moves only its own tag, so a stable release newer than the last beta
   still reaches Beta.
 - **No downgrades.** Neither executor installs an older version, so moving to
@@ -125,6 +127,11 @@ map to them). A channel also installs every more stable channel's releases.
         hash. A release published without that lockfile (before
         2.36.4-beta, `FIRST_LOCKED_RELEASE`) is refused with an error naming
         the reason, rather than installed with dependencies resolved afresh.
+        The second install reuses the first's download cache only when every
+        package both installs resolved to the same version has the same
+        integrity hash in both lockfiles (`lockfileCacheReusable`), since Bun
+        does not re-check a cached tarball; then each tarball is downloaded
+        once. Otherwise it starts from a fresh cache of its own.
      2. The release's `engines.bun` must accept the service's recorded Bun.
      3. `bin/orkestrator.js --version` must print the version.
      4. The release's `toolchain install` runs before any downtime.

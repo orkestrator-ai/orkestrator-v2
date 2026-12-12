@@ -1284,6 +1284,9 @@ restricted container's root phase, so the seed is what keeps boots off
 authenticated fetch is the Container live qualification workflow's unseeded
 C23 step, which sets `ORKESTRATOR_QUALIFICATION_GITHUB_META_TOKEN` to the job
 token for that step only (to-do 8322 task 1); nothing in the product sets it.
+The hourly refresh sends the last answer's `ETag` as `If-None-Match` and, on a
+`304`, re-dates the seed it already holds (the validator is kept in memory, so
+a restarted backend's first refresh is unconditional).
 A backend fetch that writes no seed logs `github-ranges.fetch-failed` with its
 outcome class (`http-4xx`, `rate-limited`, `timeout`, `malformed`, …), never
 the answer's body or a token.

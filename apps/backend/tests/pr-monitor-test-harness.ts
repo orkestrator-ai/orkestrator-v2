@@ -50,6 +50,7 @@ export interface LifecycleHarnessOptions {
   admission?: WorkAdmissionPool;
   cooldownScope?: PrMonitorServiceOptions["cooldownScope"];
   policy?: PrMonitorServiceOptions["policy"];
+  terminalDiscoveryScheduleGroup?: PrMonitorServiceOptions["terminalDiscoveryScheduleGroup"];
   /** Omit the durable reread effect (older composition roots). */
   withoutReadTarget?: boolean;
 }
@@ -155,6 +156,7 @@ export function createLifecycleHarness(options: LifecycleHarnessOptions = {}) {
     admission,
     cooldownScope: options.cooldownScope,
     policy: options.policy,
+    terminalDiscoveryScheduleGroup: options.terminalDiscoveryScheduleGroup,
     effects: {
       detect: async (target, detectOptions) => {
         calls.detect.push({

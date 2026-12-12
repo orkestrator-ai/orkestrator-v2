@@ -78,6 +78,28 @@ describe("HTTP bridge activity batch", () => {
     expect(map.get("f")).toBe("deferred");
   });
 
+  test("both routes carry the change-evidence position and drop a malformed one (2033)", async () => {
+    const position = { epoch: "epoch-1", cursor: 12 };
+    const answers = {
+      a: { activity: "idle", changeEvidence: position },
+      b: { activity: "working", changeEvidence: { ...position, gap: true } },
+      // A malformed position never fails the read; the backend pulls as before.
+      c: { activity: "idle", changeEvidence: { epoch: "epoch-1", cursor: "12" } },
+    };
+    const batch = httpProvider(() => batchAnswer(answers), claudeConnection).provider;
+    const map = (await batch.observeActivityBatch!(Object.keys(answers))) as ReadonlyMap<
+      string,
+      unknown
+    >;
+    expect(map.get("a")).toEqual({ state: "idle", changeEvidence: position });
+    expect(map.get("b")).toEqual({ state: "working", changeEvidence: { ...position, gap: true } });
+    expect(map.get("c")).toEqual({ state: "idle" });
+    for (const id of ["a", "b", "c"] as const) {
+      const single = httpProvider(() => Response.json(answers[id]), claudeConnection).provider;
+      expect(map.get(id)).toEqual(await single.observeActivity!(id));
+    }
+  });
+
   test("a 404/405 answers unsupported for that read only", async () => {
     for (const status of [404, 405]) {
       let supported = false;

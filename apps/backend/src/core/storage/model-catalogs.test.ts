@@ -441,6 +441,59 @@ describe("host agent model catalogue cache", () => {
     });
   });
 
+  test("keeps Codex models with mixed or entirely unfamiliar reasoning efforts", async () => {
+    await withTemporaryStorage(async (storage, dataDir) => {
+      const futureOption = { effort: "future-tier", label: "Future" };
+      const highOption = { effort: "high", label: "High" } as const;
+      const models = [
+        {
+          id: "gpt-mixed",
+          name: "GPT Mixed",
+          reasoningEfforts: ["high", "future-tier"],
+          reasoningOptions: [highOption, futureOption],
+          defaultReasoningEffort: "high",
+        },
+        {
+          id: "gpt-future",
+          name: "GPT Future",
+          reasoningEfforts: ["future-tier"],
+          reasoningOptions: [futureOption],
+          defaultReasoningEffort: "future-tier",
+        },
+      ];
+      const expected: CodexModelCatalogEntry[] = [
+        {
+          id: "gpt-mixed",
+          name: "GPT Mixed",
+          reasoningEfforts: ["high"],
+          reasoningOptions: [highOption],
+          defaultReasoningEffort: "high",
+        },
+        {
+          id: "gpt-future",
+          name: "GPT Future",
+          reasoningEfforts: [],
+          reasoningOptions: [],
+        },
+      ];
+
+      // Read a raw store written by a client that recognises the future tier.
+      seedStore(dataDir, "agent-model-catalog.json", {
+        schemaVersion: 1,
+        codex: { updatedAt: new Date(0).toISOString(), models },
+      });
+      expect((await storage.getAgentModelCatalogCache()).codex?.models).toStrictEqual(expected);
+
+      await storage.cacheAgentModelCatalog("codex", models as CodexModelCatalogEntry[]);
+      expect(readStoredValue(dataDir, "agent-model-catalog.json")).toMatchObject({
+        codex: { models: expected },
+      });
+      const reopened = new StorageService(dataDir);
+      await reopened.init();
+      expect((await reopened.getAgentModelCatalogCache()).codex?.models).toStrictEqual(expected);
+    });
+  });
+
   test("does not rewrite an unchanged catalogue and ignores malformed persisted entries", async () => {
     await withTemporaryStorage(async (storage, dataDir) => {
       const models = [{ id: "gpt-latest", name: "GPT Latest" }];
@@ -456,7 +509,7 @@ describe("host agent model catalogue cache", () => {
         },
         codex: {
           updatedAt: new Date().toISOString(),
-          models: [{ id: "gpt-broken", name: "Broken", reasoningEfforts: ["impossible"] }],
+          models: [{ id: "gpt-broken", name: "Broken", reasoningEfforts: [" "] }],
         },
         cursor: {
           updatedAt: new Date().toISOString(),
@@ -521,12 +574,17 @@ describe("host agent model catalogue cache", () => {
         {
           id: "gpt-invalid-effort",
           name: "Invalid",
-          reasoningEfforts: ["impossible"],
+          reasoningEfforts: [42],
         },
         {
           id: "gpt-invalid-option",
           name: "Invalid",
           reasoningOptions: [{ effort: "medium", label: "   " }],
+        },
+        {
+          id: "gpt-invalid-unknown-option",
+          name: "Invalid",
+          reasoningOptions: [{ effort: "future-tier", label: 42 }],
         },
         {
           id: "gpt-invalid-description",
@@ -612,7 +670,7 @@ describe("host agent model catalogue cache", () => {
           {
             id: "gpt-invalid",
             name: "Invalid",
-            defaultReasoningEffort: "impossible",
+            defaultReasoningEffort: " ",
           },
         ] as unknown as CodexModelCatalogEntry[]),
       ).rejects.toThrow("at least one valid model");

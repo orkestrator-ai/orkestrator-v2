@@ -14,6 +14,7 @@ import { CommandFailedError, runCommand } from "./shell.js";
 import {
   backgroundBranchFetchRefspec,
   isMissingRemoteRefFailure,
+  NO_TAGS,
   NO_WRITE_FETCH_HEAD,
   runGitWithFsmonitorFallback,
   runRemoteGit,
@@ -921,7 +922,7 @@ export class ProjectGitService {
         try {
           await runRemoteGit(
             "fetch",
-            [NO_WRITE_FETCH_HEAD, "origin", backgroundBranchFetchRefspec(branch)],
+            [NO_TAGS, NO_WRITE_FETCH_HEAD, "origin", backgroundBranchFetchRefspec(branch)],
             { cwd: root, timeoutMs: FETCH_TIMEOUT_MS },
           );
           const commit = await readCommit(root, remoteRef);

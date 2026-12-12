@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
+import { changeEvidenceSpool } from "./change-evidence.js";
 import { authToken } from "./config.js";
 import { route } from "./http.js";
 import { clientSessionKeys, sessions, type SessionState } from "./state.js";
@@ -86,14 +87,17 @@ describe("POST /sessions/activity", () => {
     const response = await batch({ version: 1, sessionIds: ids });
     expect(response.status).toBe(200);
     const body = (await response.json()) as { observations: Record<string, unknown> };
+    // Every answer reports where this process's evidence spool stands, so the
+    // backend reads `/change-evidence` only when it moved (2033).
+    const changeEvidence = changeEvidenceSpool().position();
     expect(body).toEqual({
       version: 1,
       observations: {
-        [idle.id]: { activity: "idle" },
-        [running.id]: { activity: "working" },
+        [idle.id]: { activity: "idle", changeEvidence },
+        [running.id]: { activity: "working", changeEvidence },
         // The whole single-route answer travels, including `closing`.
-        [closing.id]: { activity: "idle", closing: true },
-        nope: { activity: "missing" },
+        [closing.id]: { activity: "idle", closing: true, changeEvidence },
+        nope: { activity: "missing", changeEvidence },
       },
     });
     for (const id of ids) expect(body.observations[id]).toEqual(await single(id));

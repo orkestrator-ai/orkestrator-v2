@@ -1,5 +1,6 @@
 import {
   REVIEW_VALIDATION_OUTPUT_MAX_BYTES,
+  isReviewValidationOutputAnchor,
   type ReviewValidationOutput,
   type ReviewValidationOutputKnown,
   type ReviewValidationOutputStream,
@@ -25,70 +26,71 @@ function decode(base64: string): Uint8Array {
   return bytes;
 }
 
-function encode(bytes: Uint8Array): string {
-  let binary = "";
-  const chunk = 0x8000;
-  for (let index = 0; index < bytes.length; index += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(index, index + chunk));
-  }
-  return btoa(binary);
-}
+// Keep raw bytes instead of the wire representation. Each snapshot owns only
+// its bounded tail, so a split UTF-8 character can be decoded on the next read.
+export type HeldStream = Pick<
+  ReviewValidationOutputStream,
+  "totalBytes" | "startOffset" | "anchor"
+> & {
+  bytes: Uint8Array;
+};
 
-function sameStream(
-  left: ReviewValidationOutputStream | null,
-  right: ReviewValidationOutputStream | null,
-): boolean {
-  if (left === right) return true;
-  if (!left || !right) return false;
-  return (
-    left.totalBytes === right.totalBytes &&
-    left.startOffset === right.startOffset &&
-    left.anchor === right.anchor &&
-    left.contentBase64 === right.contentBase64
-  );
-}
+export type HeldValidationOutput = Pick<ReviewValidationOutput, "resultId" | "status"> & {
+  stdout: HeldStream | null;
+  stderr: HeldStream | null;
+};
 
-type StreamMerge = { stream: ReviewValidationOutputStream | null } | { resync: true };
+type StreamMerge = { stream: HeldStream | null } | { resync: true };
 
 function mergeStream(
-  previous: ReviewValidationOutputStream | null | undefined,
+  previous: HeldStream | null | undefined,
   next: ReviewValidationOutputStream | null,
   maxBytes: number,
 ): StreamMerge {
-  if (!next || next.mode !== "append") {
-    // Authoritative tail (or an older backend's full answer).
-    return { stream: previous && sameStream(previous, next) ? previous : next };
+  if (!next) return { stream: null };
+  const { totalBytes, startOffset, anchor } = next;
+  const append = next.mode === "append";
+  if (append && (!previous || previous.totalBytes !== startOffset)) return { resync: true };
+  if (anchor !== undefined && !isReviewValidationOutputAnchor(anchor)) return { resync: true };
+  if (
+    totalBytes - startOffset > maxBytes ||
+    next.contentBase64.length > Math.ceil(maxBytes / 3) * 4
+  )
+    return { resync: true };
+  if (append && previous && !next.contentBase64) {
+    if (totalBytes !== startOffset) return { resync: true };
+    if (previous.anchor === anchor) return { stream: previous };
+    if (previous.anchor && anchor) return { resync: true };
+    return { stream: { ...previous, anchor } };
   }
-  if (!previous || previous.totalBytes !== next.startOffset) return { resync: true };
-  if (next.totalBytes === previous.totalBytes) {
-    return {
-      stream: previous.anchor === next.anchor ? previous : { ...previous, anchor: next.anchor },
-    };
+  const incoming = decode(next.contentBase64);
+  if (startOffset < 0 || startOffset + incoming.length !== totalBytes) return { resync: true };
+  let bytes = incoming;
+  if (append && previous) {
+    // Copy only the suffix that fits. Never retain a view of a larger buffer.
+    const keep = Math.min(previous.bytes.length, maxBytes - incoming.length);
+    if (keep > 0) {
+      bytes = new Uint8Array(keep + incoming.length);
+      bytes.set(previous.bytes.subarray(previous.bytes.length - keep));
+      bytes.set(incoming, keep);
+    }
+  } else if (
+    previous &&
+    previous.totalBytes === totalBytes &&
+    previous.startOffset === startOffset &&
+    previous.anchor === anchor &&
+    incoming.every((byte, index) => previous.bytes[index] === byte)
+  ) {
+    return { stream: previous };
   }
-  const held = decode(previous.contentBase64);
-  const delta = decode(next.contentBase64);
-  if (previous.startOffset + held.length !== previous.totalBytes) return { resync: true };
-  const combined = new Uint8Array(held.length + delta.length);
-  combined.set(held);
-  combined.set(delta, held.length);
-  const kept =
-    combined.length > maxBytes ? combined.subarray(combined.length - maxBytes) : combined;
-  return {
-    stream: {
-      contentBase64: encode(kept),
-      totalBytes: next.totalBytes,
-      startOffset: next.totalBytes - kept.length,
-      ...(next.anchor ? { anchor: next.anchor } : {}),
-      mode: "tail",
-    },
-  };
+  return { stream: { bytes, totalBytes, startOffset: totalBytes - bytes.length, anchor } };
 }
 
 export type ValidationOutputMerge =
-  { output: ReviewValidationOutput; resync: false } | { output: null; resync: true };
+  { output: HeldValidationOutput; resync: false } | { output: null; resync: true };
 
 export function mergeValidationOutput(
-  previous: ReviewValidationOutput | null,
+  previous: HeldValidationOutput | null,
   next: ReviewValidationOutput,
   maxBytes = REVIEW_VALIDATION_OUTPUT_MAX_BYTES,
 ): ValidationOutputMerge {
@@ -112,7 +114,7 @@ export function mergeValidationOutput(
 
 /** The position to echo back; empty for an older backend that sends no anchor. */
 export function knownValidationOutput(
-  output: ReviewValidationOutput | null,
+  output: HeldValidationOutput | null,
 ): ReviewValidationOutputKnown | undefined {
   if (!output) return undefined;
   const known: ReviewValidationOutputKnown = {};

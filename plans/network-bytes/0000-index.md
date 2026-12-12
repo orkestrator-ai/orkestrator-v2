@@ -95,7 +95,7 @@ The gateway already records per-command request and response bytes in `/__orkest
 | 1008 | [Environment naming uses the lean one-shot run](1008-lean-environment-naming-run.md) | not-started | — | X-5 | S | small backend fixes |
 | 1009 | [Outbound: conditional update, range and dependency reads](1009-conditional-small-outbound-reads.md) | not-started | — | X-6 | S | small backend fixes |
 | 1010 | [Annotations: the window that uploads a capture does not download it again](1010-seed-annotation-asset-cache.md) | done | — | V-5 | S | small client and package fixes |
-| 1011 | [Release: ship only the Electron locales the app uses](1011-electron-languages.md) | not-started | — | R-6 | S | small client and package fixes |
+| 1011 | [Release: ship only the Electron locales the app uses](1011-electron-languages.md) | done | — | R-6 | S | small client and package fixes |
 | 1012 | [Renderer: three reads ask for less](1012-narrower-small-reads.md) | not-started | — | P-8 | S | small client and package fixes |
 | 1013 | [Bridges: do not ask host bridges for gzip on loopback](1013-identity-for-host-bridges.md) | not-started | — | B-4 | S | small backend fixes |
 | 1014 | [GitHub: the watched pull request sweep reads only when someone is notified](1014-watched-pr-sweep-only-when-notifying.md) | not-started | — | X-3 | S | small backend fixes |

@@ -453,6 +453,10 @@ request, which trades against the round-trip goal in
 | R-5 | Installers carry the `.br` and `.gz` siblings of the web client | `package.json` `build.extraResources` | About 11.9 MB beside 27.8 MB of originals | Generate them on the host at first start. Dropping them outright would cost remote browsers 133 KB more per cold start (767 KB against 635 KB), so do not | [reported] |
 | R-6 | 55 Electron locale directories ship because `electronLanguages` is unset | `electron-builder.release.config.ts` | 8.9 MB raw, full downloads only | Set the languages shipped | [reported] |
 
+**Status of the rows above:**
+
+- R-6: done 2026-12-12 in [1011](../../plans/network-bytes/1011-electron-languages.md); `electronLanguages: ["en"]` keeps two of 55 locale files (7.8 MB less on Linux).
+
 ## X. GitHub, git and npm
 
 | ID | Finding | Where | Size | Change | Evidence |

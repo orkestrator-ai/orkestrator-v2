@@ -48,6 +48,9 @@
   "build": {
     "appId": "com.orkestrator.v2",
     "productName": "OrkestratorV2",
+    "electronLanguages": [
+      "en"
+    ],
     "directories": {
       "buildResources": "apps/desktop/electron/resources",
       "output": "release"

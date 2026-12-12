@@ -1,10 +1,17 @@
 import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
-import { promisify } from "node:util";
+import {
+  precompressContentTypeFor,
+  precompressVariant,
+  shouldPrecompressPath,
+} from "@orkestrator/protocol/node/static-precompress";
 
-const brotliCompressAsync = promisify(brotliCompress);
-const gzipAsync = promisify(gzip);
+/*
+ * The compression itself lives in `@orkestrator/protocol/node/static-precompress`,
+ * which the gateway's on-host generator also uses: an installer does not carry
+ * these siblings, the host makes the same bytes on first remote use
+ * (`apps/backend/src/gateway-precompressed-cache.ts`).
+ */
 
 const distRoot = path.resolve(import.meta.dir, "../dist");
 
@@ -14,46 +21,11 @@ export interface PrecompressResult {
 }
 
 export function contentTypeFor(filePath: string): string {
-  switch (path.extname(filePath).toLowerCase()) {
-    case ".css":
-      return "text/css";
-    case ".html":
-      return "text/html";
-    case ".js":
-    case ".mjs":
-      return "text/javascript";
-    case ".json":
-      return "application/json";
-    case ".map":
-      return "application/json";
-    case ".svg":
-      return "image/svg+xml";
-    case ".txt":
-      return "text/plain";
-    case ".xml":
-      return "application/xml";
-    case ".ttf":
-      return "font/ttf";
-    case ".otf":
-      return "font/otf";
-    default:
-      return "application/octet-stream";
-  }
+  return precompressContentTypeFor(filePath);
 }
 
-/**
- * TrueType and OpenType are uncompressed font formats (Monaco's codicon font
- * shrinks from 153 KB to 67 KB with brotli); WOFF and WOFF2 are already
- * compressed and are left alone (network-bytes 1004).
- */
-const COMPRESSIBLE_FONT_TYPES = new Set(["font/ttf", "font/otf"]);
-
 export function shouldPrecompress(filePath: string): boolean {
-  const contentType = contentTypeFor(filePath);
-  if (contentType === "application/octet-stream") return false;
-  if (contentType.startsWith("font/") && !COMPRESSIBLE_FONT_TYPES.has(contentType)) return false;
-  if (contentType.startsWith("image/") && contentType !== "image/svg+xml") return false;
-  return !filePath.endsWith(".br") && !filePath.endsWith(".gz");
+  return shouldPrecompressPath(filePath);
 }
 
 export async function* walk(root: string): AsyncGenerator<string> {
@@ -95,11 +67,7 @@ export async function precompressDirectory(root: string): Promise<PrecompressRes
     processedFileCount += 1;
     const source = await readFile(filePath);
 
-    const brotli = await brotliCompressAsync(source, {
-      params: {
-        [zlibConstants.BROTLI_PARAM_QUALITY]: 11,
-      },
-    });
+    const brotli = await precompressVariant(source, "br");
     if (brotli.byteLength < source.byteLength) {
       await writeCompressedVariant(filePath, ".br", brotli);
       compressedCount += 1;
@@ -107,7 +75,7 @@ export async function precompressDirectory(root: string): Promise<PrecompressRes
       await removeVariant(filePath, ".br");
     }
 
-    const gzipped = await gzipAsync(source, { level: 9 });
+    const gzipped = await precompressVariant(source, "gzip");
     if (gzipped.byteLength < source.byteLength) {
       await writeCompressedVariant(filePath, ".gz", gzipped);
       compressedCount += 1;

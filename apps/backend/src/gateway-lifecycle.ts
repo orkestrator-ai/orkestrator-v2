@@ -413,6 +413,8 @@ export class GatewayLifecycle {
     this.ctx.relayedEventReplay.releaseRetained();
     this.ctx.terminalWebSocket.close();
     this.ctx.previewTunnel?.close();
+    // Stops a sibling generation between files. A later start resumes it.
+    await this.ctx.precompressedSiblings?.stop();
     for (const proxyRequest of this.ctx.proxyRequests) {
       proxyRequest.destroy(new Error("Remote gateway stopped"));
     }

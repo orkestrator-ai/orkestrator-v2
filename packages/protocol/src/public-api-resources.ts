@@ -405,6 +405,19 @@ export interface PublicTranscriptPage {
   token: string | null;
   historyEpoch: string | null;
   freshness: "current" | "cached" | "empty";
+  /**
+   * Cursor to pass back as `after` on the next newest-page read, so the answer
+   * holds only what is new or revised. Issued on newest-page reads by a
+   * backend that advertises `features.transcriptAfterCursor`.
+   */
+  afterCursor?: string;
+  /**
+   * Present only on a read that sent `after`. `after`: `messages` are only the
+   * rows that are new or revised since the cursor (no `olderCursor`). `reset`:
+   * the cursor no longer lines up (another history epoch, or its newest message
+   * left the window), and `messages` are the whole newest page.
+   */
+  delta?: "after" | "reset";
 }
 
 /**

@@ -20,16 +20,31 @@ import process from "node:process";
 export type Layer = { diffId: string; size: number; createdBy: string };
 export type HistoryRow = { size: number; createdBy: string };
 
+/** BuildKit instructions that always commit a layer, even an empty one. */
+const LAYER_INSTRUCTION = /^(RUN|COPY|ADD|WORKDIR)\b/;
+
 /**
  * Pairs `RootFS.Layers` (oldest first) with `docker history` rows (newest
- * first). Only rows with a size made a layer; anything else (ENV, ARG,
- * metadata) is skipped. Throws if the counts disagree, rather than guess.
+ * first). Metadata rows (ENV, ARG, USER, ...) made no layer and are skipped.
+ *
+ * A row with a size made a layer. On some stores (the containerd image store,
+ * rootless Docker) `docker history` also reports 0 for a RUN or COPY whose
+ * layer is real but empty or tiny, so when the sized rows do not account for
+ * every layer, every RUN, COPY, ADD and WORKDIR row is counted as a layer
+ * too. Throws if neither reading matches the layer count, rather than guess.
  */
 export function pairLayers(diffIds: string[], history: HistoryRow[]): Layer[] {
-  const rows = history.filter((row) => row.size > 0).reverse();
+  const sized = history.filter((row) => row.size > 0).reverse();
+  const rows =
+    sized.length === diffIds.length
+      ? sized
+      : history
+          .filter((row) => row.size > 0 || LAYER_INSTRUCTION.test(row.createdBy.trimStart()))
+          .reverse();
   if (rows.length !== diffIds.length) {
     throw new Error(
-      `${diffIds.length} layers but ${rows.length} history rows with a size; cannot pair them`,
+      `${diffIds.length} layers but ${sized.length} history rows with a size and ` +
+        `${rows.length} layer-making rows; cannot pair them`,
     );
   }
   return diffIds.map((diffId, index) => ({

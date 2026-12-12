@@ -95,9 +95,13 @@ it, because it stops a declared package's maintainer script starting a
 service ([declared-system-packages.md](../docs/architecture/declared-system-packages.md)).
 
 Layer order is by how often a layer changes, rarest first, because a changed
-layer re-pulls every layer after it: agent CLIs and the browser, then starship
-and mise, then the vendored bridge SDKs (`/opt/bridge-deps/*`, one layer each),
-then the bridge bundles, then the small scripts. Each global `npm install -g`
+layer re-pulls every layer after it: the Playwright browser, then starship and
+mise, then the agent CLIs (one layer each, ordered by how often each pin
+changes), then the vendored bridge SDKs (`/opt/bridge-deps/*`, one layer each),
+then the bridge bundles, then the small scripts. Declare each version `ARG`
+just before the step that uses it, never in a block above earlier steps: every
+`RUN` after an `ARG` carries its value in the cache key, so a block of agent
+pins above the browser rebuilt (and re-pulled) Chromium on every CLI bump. Each global `npm install -g`
 ends with `npm cache clean --force` in the same `RUN`, and there is one apt
 layer; add packages to it rather than running `apt-get update` again.
 

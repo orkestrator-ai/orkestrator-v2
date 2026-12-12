@@ -252,6 +252,34 @@ tag for another route is not sent upstream. Reloads of a previewed dev server
 then revalidate instead of downloading, rewriting and compressing every
 module again.
 
+**Host-generated siblings.** The desktop installer carries the web client without its `.br` and `.gz`
+siblings (about 12 MB beside 28 MB of originals): the root `package.json`
+filters them out of the `web` resource. The backend's gateway makes them on the
+host instead (`apps/backend/src/gateway-precompressed-cache.ts`, turned on by
+`precompressedSiblings` in `main.ts`):
+
+- The first request for a coded static asset that has no sibling starts one
+  run. It compresses the whole client with the build's own settings
+  (`@orkestrator/protocol/node/static-precompress`, brotli 11 and gzip 9), so a
+  generated sibling is byte for byte what the build would have shipped.
+- Until the run finishes, such a request is compressed on the fly as below. A
+  host nobody opens remotely never pays for a run.
+- The set lives in `<data dir>/web-client-precompressed/<build key>/`. The key
+  is a digest of every source's path, size and modification time, so an update
+  makes a new set and the run removes the old one.
+- A sibling is served only from a complete set, and only while its source
+  still has the size and time it was made from. Files are written into a
+  staging directory that is renamed to the key at the end, so an interrupted
+  run leaves nothing that can be served.
+- zlib works on the libuv pool, one file at a time. On a Core Ultra 9 285H the
+  whole client (334 sources, 663 siblings, 11.8 MB) took 23 s with at most
+  2 ms of event-loop lag (2026-12-12).
+- Bounds: 4,096 sources, 16,384 scanned entries, 256 MiB of sources, and no
+  sibling for a single file over 32 MiB. Past a bound nothing is generated and
+  assets keep being compressed on the fly.
+- A renderer root that already holds siblings (a development build) is left
+  as it is, and nothing is ever written under the renderer root.
+
 A static file with no precompressed sibling is compressed on the fly, up to
 `MAX_STATIC_FALLBACK_SOURCE_BYTES`. Its tags depend only on the source file and
 the coding, so a revalidation is compared with them before anything is

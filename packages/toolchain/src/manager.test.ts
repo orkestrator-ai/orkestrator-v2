@@ -343,6 +343,88 @@ describe("pinned desktop toolchain cache", () => {
     expect(await readFile(target)).toEqual(body);
   });
 
+  function gzipExecutableArtifact(
+    body: Buffer,
+    executable: Buffer,
+    executableSize = executable.byteLength,
+  ): ToolchainArtifact {
+    return {
+      ...artifactWithBody(
+        artifacts[0]!,
+        body,
+        {
+          format: "gz",
+          entryPath: "",
+          url: "https://downloads.example.test/grok.gz",
+        },
+        {
+          fileName: "grok",
+          size: executableSize,
+          sha256: sha256(executable),
+        },
+      ),
+      name: "grok",
+    };
+  }
+
+  test("installs a gzip-compressed executable artifact", async () => {
+    const dataDir = await createDataDir();
+    const executable = Buffer.from("#!/bin/sh\nprintf 'grok 1.0.3\\n'\n");
+    const body = gzipSync(executable);
+    const result = await ensurePinnedToolchains({
+      dataDir,
+      artifacts: [gzipExecutableArtifact(body, executable)],
+      fetchImpl: async () =>
+        new Response(body, {
+          status: 200,
+          headers: { "content-length": String(body.byteLength) },
+        }),
+      skipExecutableProbeForTests: true,
+    });
+
+    const target = await readlink(path.join(result.binDir, "grok"));
+    expect(await readFile(target)).toEqual(executable);
+    // The compressed download is not kept beside the executable.
+    expect((await readdir(path.dirname(target))).sort()).toEqual(["grok"]);
+  });
+
+  test("rejects a gzip artifact that decompresses past the pinned executable size", async () => {
+    const dataDir = await createDataDir();
+    const executable = Buffer.alloc(64 * 1024, 0x61);
+    const body = gzipSync(executable);
+    await expect(
+      ensurePinnedToolchains({
+        dataDir,
+        artifacts: [gzipExecutableArtifact(body, executable, 1024)],
+        fetchImpl: async () =>
+          new Response(body, {
+            status: 200,
+            headers: { "content-length": String(body.byteLength) },
+          }),
+        skipExecutableProbeForTests: true,
+      }),
+    ).rejects.toThrow("grok executable did not match the pinned manifest");
+  });
+
+  test("rejects a gzip artifact whose executable digest is not the pinned one", async () => {
+    const dataDir = await createDataDir();
+    const executable = Buffer.from("#!/bin/sh\nexit 0\n");
+    const body = gzipSync(executable);
+    const artifact = gzipExecutableArtifact(body, Buffer.from("#!/bin/sh\nexit 1\n"));
+    await expect(
+      ensurePinnedToolchains({
+        dataDir,
+        artifacts: [artifact],
+        fetchImpl: async () =>
+          new Response(body, {
+            status: 200,
+            headers: { "content-length": String(body.byteLength) },
+          }),
+        skipExecutableProbeForTests: true,
+      }),
+    ).rejects.toThrow("grok executable checksum did not match the pinned manifest");
+  });
+
   test("retains an extracted launcher bundle beside its runtime", async () => {
     const dataDir = await createDataDir();
     const launcher = Buffer.from('#!/bin/sh\nexec "$(dirname "$0")/node/bin/node"\n');

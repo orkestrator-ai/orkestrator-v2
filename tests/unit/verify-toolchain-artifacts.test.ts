@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import type { ToolchainArtifact } from "@orkestrator/toolchain/manifest";
 import {
   expectDigest,
@@ -529,6 +530,42 @@ describe("verify-toolchain-artifacts", () => {
               executable.byteOffset + executable.byteLength,
             ),
           ),
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("hashes a gz artifact's executable as its decompressed bytes", async () => {
+    // A `gz` artifact is the executable as one gzip member: the archive digest
+    // covers the download, the executable digest the decompressed bytes.
+    const root = await mkdtemp(join(tmpdir(), "ork-artifact-test-"));
+    try {
+      const executable = Buffer.from("#!/bin/sh\nprintf 'grok\\n'\n");
+      const compressed = gzipSync(executable);
+      const archivePath = join(root, "grok.gz");
+      await writeFile(archivePath, compressed);
+      const digestOf = (bytes: Buffer) => ({
+        size: bytes.byteLength,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      });
+      const artifact = testArtifact({
+        name: "grok",
+        platform: "darwin",
+        architecture: "arm64",
+        archive: {
+          format: "gz",
+          url: "https://downloads.example.test/grok-macos-aarch64.gz",
+          entryPath: "",
+          allowedHosts: ["downloads.example.test"],
+          ...digestOf(compressed),
+        },
+        executable: { fileName: "grok", ...digestOf(executable) },
+      });
+
+      expect(await hashExecutable(artifact, archivePath)).toEqual(digestOf(executable));
+      await verifyArtifact(artifact, root, {
+        fetchImpl: async () => new Response(new Uint8Array(compressed)),
       });
     } finally {
       await rm(root, { recursive: true, force: true });

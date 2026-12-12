@@ -10,6 +10,7 @@ import { TerminalWebSocketGateway } from "./terminal-websocket-server.js";
 import type { PreviewRuntime } from "./core/previews/index.js";
 import { PreviewMetrics } from "./preview-metrics.js";
 import { PreviewTunnelServer } from "./preview-tunnel-server.js";
+import { PrecompressedSiblingCache } from "./gateway-precompressed-cache.js";
 import type { GatewayAuth } from "./gateway-auth.js";
 import { GatewayCredentialThrottle } from "./gateway-credential-throttle.js";
 import { GatewayHostPolicy } from "./gateway-host-policy.js";
@@ -58,6 +59,8 @@ export class GatewayContext {
   readonly dataDir: string;
   readonly rendererRoot: string;
   readonly rendererDevServerUrl?: string;
+  /** Host-generated compressed siblings of the web client; null when off. */
+  readonly precompressedSiblings: PrecompressedSiblingCache | null;
   readonly bindAddress?: string;
   readonly fallbackBindAddress?: string;
   readonly port?: number;
@@ -135,6 +138,13 @@ export class GatewayContext {
     this.dataDir = options.dataDir;
     this.rendererRoot = options.rendererRoot;
     this.rendererDevServerUrl = options.rendererDevServerUrl;
+    this.precompressedSiblings =
+      options.precompressedSiblings === true && !options.rendererDevServerUrl
+        ? new PrecompressedSiblingCache({
+            rendererRoot: options.rendererRoot,
+            dataDir: options.dataDir,
+          })
+        : null;
     this.bindAddress = options.bindAddress;
     this.fallbackBindAddress = options.fallbackBindAddress;
     this.port = options.port;

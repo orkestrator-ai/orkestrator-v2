@@ -365,6 +365,18 @@ describe("every shipped agent, uniformly", () => {
               getDockerfileArchitectureDigest(`${agent.toUpperCase()}_SHA`, architecture),
               `docker/Dockerfile assigns the wrong digest to linux/${architecture} for ${agent}`,
             ).toBe(artifact!.archive.sha256);
+            // A single-file compressed download (`gz`) is decompressed in the
+            // image, so the image checks the executable as well, and that
+            // second literal is bound to the manifest the same way.
+            if (artifact!.archive.format === "gz") {
+              expect(
+                getDockerfileArchitectureDigest(
+                  `${agent.toUpperCase()}_EXECUTABLE_SHA`,
+                  architecture,
+                ),
+                `docker/Dockerfile assigns the wrong executable digest to linux/${architecture} for ${agent}`,
+              ).toBe(artifact!.executable.sha256);
+            }
           }
         });
       }
@@ -1163,6 +1175,38 @@ describe("version drift between SDK pins and managed/container CLIs", () => {
     // `playwright install chrome` pulls Google's own package, which has no
     // linux/arm64 build — it would break the image build on Apple Silicon.
     expect(instructions).not.toMatch(/playwright install[^\n]*\bchrome\b/);
+  });
+
+  test("Docker: an agent CLI bump does not rebuild Chromium, Starship or mise", () => {
+    // Every RUN after an ARG carries that ARG in its build cache key. With the
+    // agent pins declared in one block above the browser, a bump of any CLI
+    // rebuilt (and every host re-pulled) Chromium and every layer above it.
+    // So each agent pin is declared after the rarely changing layers, and
+    // after every earlier agent's install (network bytes 2026).
+    const instructions = dockerfileInstructions();
+    const finalStage = instructions.lastIndexOf("\nFROM ");
+    const after = (needle: string) => instructions.indexOf(needle, finalStage);
+    const rarelyChanging = [
+      after("playwright install --with-deps chromium"),
+      after("STARSHIP_TARBALL="),
+      after("MISE_TARBALL="),
+    ];
+    for (const position of rarelyChanging) expect(position).toBeGreaterThan(finalStage);
+    const lastRarelyChanging = Math.max(...rarelyChanging);
+    for (const pins of Object.values(AGENT_PINS)) {
+      const declared = instructions.indexOf(`\nARG ${pins.dockerArg}=`, finalStage);
+      expect(declared, `ARG ${pins.dockerArg}`).toBeGreaterThan(lastRarelyChanging);
+      // The ARG belongs to the next RUN: nothing but USER may sit between.
+      const between = instructions
+        .slice(declared, instructions.indexOf("\nRUN ", declared + 1))
+        .split("\n")
+        .slice(2)
+        .filter((line) => line.trim() !== "");
+      expect(
+        between.every((line) => line.startsWith("USER ")),
+        `ARG ${pins.dockerArg} is not declared directly before its install`,
+      ).toBe(true);
+    }
   });
 
   test("Docker: the Chromium launch check runs as `node` and as uid 0", () => {

@@ -657,6 +657,30 @@ export class GatewayProxy {
       }
     }
 
+    const generated = this.ctx.precompressedSiblings;
+    if (generated && selectedEncoding === "identity" && preferredEncodings.length > 0) {
+      // The installer ships no siblings: the host makes them once, and until
+      // that set is complete this falls through to on-the-fly compression.
+      generated.ensureStarted();
+      for (const encoding of preferredEncodings) {
+        const siblingPath = generated.siblingPath(filePath, fileStat, encoding);
+        if (!siblingPath) continue;
+        const siblingStat = await stat(siblingPath).catch(() => null);
+        if (
+          siblingStat?.isFile() &&
+          siblingStat.mtimeMs >= fileStat.mtimeMs &&
+          siblingStat.size < fileStat.size
+        ) {
+          selectedEncoding = encoding;
+          bodyPath = siblingPath;
+          bodyLength = siblingStat.size;
+          variantMtimeMs = siblingStat.mtimeMs;
+          variantSize = siblingStat.size;
+          break;
+        }
+      }
+    }
+
     const heldEncoding =
       selectedEncoding === "identity" && request.method !== "HEAD"
         ? heldStaticFallbackEncoding(

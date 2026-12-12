@@ -103,6 +103,49 @@ describe("boundTranscriptResponse", () => {
     }
   });
 
+  test("stops at an exact fill without measuring the next older message", () => {
+    const messages = Array.from({ length: 5 }, (_, index) =>
+      message(String(index), [textPart(64)]),
+    );
+    const envelopeReserveBytes = 11;
+    // The newest three messages fill the budget to the byte, so the loop must
+    // stop on the fill itself rather than measuring the fourth to reject it.
+    const budget = envelopeReserveBytes + Buffer.byteLength(JSON.stringify(messages.slice(-3)));
+    const measured: unknown[] = [];
+    const bounded = boundTranscriptResponse(messages, budget, {
+      envelopeReserveBytes,
+      measure: (entry) => {
+        measured.push(entry);
+        return Buffer.byteLength(JSON.stringify(entry));
+      },
+    });
+    expect(bounded).toEqual({
+      messages: messages.slice(-3),
+      messageWindow: { truncated: true, omittedMessages: 2 },
+      overflowed: false,
+    });
+    expect(measured).toEqual(messages.slice(-3).reverse());
+  });
+
+  test("leaves the caller's array untouched when the oversized newest message falls back", () => {
+    const newest = message("last", [textPart(4 * 1024), textPart(4 * 1024)], "y".repeat(64 * 1024));
+    const messages = [message("old", []), message("middle", []), newest];
+    const snapshot = structuredClone(messages);
+    const originals = messages.slice();
+    for (const contentFallbackBytes of [1024, null]) {
+      // No `tailMessages`, so the selection is the caller's own array.
+      const bounded = boundTranscriptResponse(messages, 2 * 1024, { contentFallbackBytes });
+      expect(bounded.messages).not.toBe(messages);
+      expect(bounded.messages).toHaveLength(1);
+      expect(bounded.messages[0]).not.toBe(newest);
+      expect(bounded.messageWindow).toMatchObject({ truncated: true, omittedMessages: 2 });
+      expect(bounded.messageWindow.omittedParts).toBe(2);
+      expect(messages).toEqual(snapshot);
+      messages.forEach((entry, index) => expect(entry).toBe(originals[index]!));
+      expect(newest.parts).toHaveLength(2);
+    }
+  });
+
   test("charges only the envelope and brackets for an empty transcript", () => {
     for (const budget of [258, 257]) {
       expect(boundTranscriptResponse([], budget)).toEqual({

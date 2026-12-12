@@ -86,6 +86,7 @@ describe("pipelines and multi-review domain clients over a lib/backend client", 
     ).resolves.toEqual(record as never);
     expect(invokeRaw.mock.calls[1]?.[2]).toEqual({
       envelope: { domain: "multi-review", version: 1 },
+      batchable: true,
     });
   });
 

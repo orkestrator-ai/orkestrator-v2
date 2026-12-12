@@ -1,0 +1,227 @@
+import { codedErrorWire } from "@orkestrator/protocol/contract/errors";
+import {
+  MAX_INVOKE_BATCH_RESPONSE_BYTES,
+  parseInvokeBatchBody,
+} from "@orkestrator/protocol/invoke-batch";
+import { mcpFailure } from "@orkestrator/protocol/mcp-management";
+import { PUSH_SET_SUBSCRIPTIONS_COMMAND } from "@orkestrator/protocol/push-events";
+import { SET_TERMINAL_STREAM_EVENTS_COMMAND } from "@orkestrator/protocol/gateway-event-stream";
+import { parseTerminalInputRequest } from "@orkestrator/protocol/terminal-input-batcher";
+import { parseTerminalLifecycleCommand } from "@orkestrator/protocol/terminal-input-sequencer";
+import type { CommandInvocation } from "./core/commands/index.js";
+import { isSpliceableResult, spliceEncodedJsonBytes } from "./core/native-agent/index.js";
+import type { GatewayContext } from "./gateway-context.js";
+import {
+  INVOKE_COMMAND_BODY_LIMITS,
+  METRIC_UNKNOWN_COMMAND_KEY,
+  normalizeMetricLabel,
+} from "./gateway-internals.js";
+
+/**
+ * Batched invokes (network-bytes ticket 2037, `@orkestrator/protocol/invoke-batch`).
+ *
+ * `{ batch: [entry, …] }` on `/__orkestrator/invoke` runs each entry the way
+ * a single invoke runs its body, and answers one entry each, in order. Every
+ * check a single invoke makes applies to each entry on its own: the envelope,
+ * the credential's command allow-list, the per-command body limit, traffic
+ * attribution and the per-command metrics (sizes, counts and ids only). An
+ * entry the gateway will not run in a batch (not a plain read by its
+ * definition, or one of the commands the single route treats specially) is
+ * answered `{ single: true }` and the client sends it alone. The answer
+ * holds at most `MAX_INVOKE_BATCH_RESPONSE_BYTES`; entries past it are
+ * answered `{ single: true }` as well.
+ */
+
+/** One command's outcome: the HTTP status a single invoke answers and its body. */
+export interface GatewayCommandOutcome {
+  readonly status: number;
+  readonly body: Buffer;
+}
+
+type ExecuteContext = Pick<GatewayContext, "backend" | "metrics">;
+
+/**
+ * Runs one admitted command and encodes its answer as a single invoke would:
+ * `{ result }` with 200, or the coded error body with 500. Records the
+ * command's metrics either way. `prepare` runs first inside the same error
+ * handling (the single route's terminal drain); when it answers false the
+ * caller has responded already and this answers `null`.
+ */
+export async function executeGatewayCommand(
+  ctx: ExecuteContext,
+  command: string,
+  args: Record<string, unknown>,
+  invocation: CommandInvocation | undefined,
+  requestBytes: number,
+  startedAt: number,
+  signal: AbortSignal,
+  isRegistered: (command: string, errorMessage: string) => boolean,
+  prepare?: () => Promise<boolean>,
+): Promise<GatewayCommandOutcome | null> {
+  try {
+    if (prepare && !(await prepare())) return null;
+    const result = await ctx.backend.invoke(command, args, { ...invocation, signal });
+    // A transcript answer's rows were each encoded already to size and hash
+    // them; splice those encodings in rather than serializing them again.
+    // Either way the body is encoded to bytes once, here, and its length
+    // read from the buffer rather than by scanning the string again.
+    const body =
+      (isSpliceableResult(result) ? spliceEncodedJsonBytes({ result }) : undefined) ??
+      Buffer.from(JSON.stringify({ result }));
+    ctx.metrics.recordInvoke(
+      command,
+      requestBytes,
+      body.byteLength,
+      Math.max(0, Date.now() - startedAt),
+      true,
+    );
+    return { status: 200, body };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const code = (error as { code?: unknown } | null)?.code;
+    // A registered code also names its bounded details (an
+    // incompatibility's domain and range, or its critical field), never an
+    // argument value (`contract/ipc-error.ts`, `REGISTERED_ERROR_CODES`).
+    const body = Buffer.from(
+      JSON.stringify(
+        codedErrorWire(error) ?? {
+          error: message,
+          ...(typeof code === "string" && /^[a-z][a-z0-9-]{0,63}$/.test(code) ? { code } : {}),
+        },
+      ),
+    );
+    // Never retain the rejected, network-supplied value: a syntactically
+    // valid token-like string is just as sensitive as an obviously malformed
+    // label. Gate on registry membership rather than on the error text, so a
+    // name rejected before the registry is even consulted — during shutdown,
+    // say — still cannot become a label.
+    const metricCommand = isRegistered(command, message) ? command : METRIC_UNKNOWN_COMMAND_KEY;
+    ctx.metrics.recordInvoke(
+      metricCommand,
+      requestBytes,
+      body.byteLength,
+      Math.max(0, Date.now() - startedAt),
+      false,
+    );
+    return { status: 500, body };
+  }
+}
+
+/** The 413 a single invoke answers when a command's own body limit is passed. */
+export function commandLimitRefusal(command: string, requestBytes: number): unknown | undefined {
+  const commandLimit = Object.hasOwn(INVOKE_COMMAND_BODY_LIMITS, command)
+    ? INVOKE_COMMAND_BODY_LIMITS[command]
+    : undefined;
+  if (commandLimit === undefined || requestBytes <= commandLimit) return undefined;
+  // Structured so the MCP settings UI decodes a code rather than a transport failure.
+  // Registered code `mcp-management` with its reason; the message keeps
+  // the `McpManagementError:invalid-request:` marker for older renderers.
+  return codedErrorWire(
+    mcpFailure("invalid-request", {
+      message: `The change is larger than ${Math.floor(commandLimit / 1024)} KiB.`,
+    }),
+  );
+}
+
+/** Commands the single route handles itself, never run inside a batch. */
+const UNBATCHED_COMMANDS: ReadonlySet<string> = new Set([
+  SET_TERMINAL_STREAM_EVENTS_COMMAND,
+  PUSH_SET_SUBSCRIPTIONS_COMMAND,
+  "public_action",
+]);
+
+const SINGLE_ENTRY = Buffer.from('{"single":true}');
+
+export interface InvokeBatchOptions {
+  readonly refuseCommand?: (command: string) => boolean;
+}
+
+export interface InvokeBatchDeps {
+  readonly ctx: Pick<GatewayContext, "backend" | "metrics" | "traffic">;
+  readonly isRegistered: (command: string, errorMessage: string) => boolean;
+  readonly invocationFromBody: (body: Record<string, unknown>) => {
+    readonly invocation?: CommandInvocation;
+    readonly refused?: string;
+  };
+}
+
+function failureEntry(status: number, payload: unknown): Buffer {
+  const record =
+    typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>) : {};
+  return Buffer.from(JSON.stringify({ ...record, status }));
+}
+
+/**
+ * Runs a batch body. Answers `{ status, body }` for the whole request: a 400
+ * for a body that is not a batch, else 200 with one answer per entry.
+ */
+export async function runInvokeBatch(
+  deps: InvokeBatchDeps,
+  body: Record<string, unknown>,
+  options: InvokeBatchOptions,
+  signal: AbortSignal,
+): Promise<GatewayCommandOutcome> {
+  const parsed = parseInvokeBatchBody(body);
+  if ("refused" in parsed) {
+    return { status: 400, body: Buffer.from(JSON.stringify({ error: parsed.refused })) };
+  }
+  const { ctx } = deps;
+  const runEntry = async (entry: Record<string, unknown>): Promise<Buffer | null> => {
+    const command = entry.command as string;
+    const args =
+      entry.args && typeof entry.args === "object" && !Array.isArray(entry.args)
+        ? (entry.args as Record<string, unknown>)
+        : {};
+    if (
+      UNBATCHED_COMMANDS.has(command) ||
+      ctx.backend.commandBatchable?.(command) !== true ||
+      (parseTerminalInputRequest(command, args) ?? parseTerminalLifecycleCommand(command, args))
+    ) {
+      return null;
+    }
+    const requestBytes = Buffer.byteLength(JSON.stringify(entry));
+    const envelope = deps.invocationFromBody(entry);
+    if (envelope.refused !== undefined) {
+      return failureEntry(400, { error: envelope.refused });
+    }
+    if (options.refuseCommand?.(command)) {
+      return failureEntry(403, { error: "This credential cannot run that command." });
+    }
+    const limitRefusal = commandLimitRefusal(command, requestBytes);
+    if (limitRefusal !== undefined) return failureEntry(413, limitRefusal);
+    // Attribute work to its arrival window, as a single invoke does.
+    ctx.traffic.noteInvoke(normalizeMetricLabel(command));
+    const outcome = await executeGatewayCommand(
+      ctx,
+      command,
+      args,
+      envelope.invocation,
+      requestBytes,
+      Date.now(),
+      signal,
+      deps.isRegistered,
+    );
+    if (!outcome) return null;
+    if (outcome.status === 200) return outcome.body;
+    // The coded error body with its status beside it; it is small and
+    // bounded (a message, a code and its bounded details).
+    return failureEntry(outcome.status, JSON.parse(outcome.body.toString("utf8")) as unknown);
+  };
+  const answers = await Promise.all(parsed.entries.map((entry) => runEntry(entry)));
+  const parts: Buffer[] = [Buffer.from('{"results":[')];
+  let bytes = parts[0]!.byteLength + 2;
+  let single = 0;
+  for (const [index, answer] of answers.entries()) {
+    let part = answer ?? SINGLE_ENTRY;
+    if (answer && bytes + answer.byteLength + 1 > MAX_INVOKE_BATCH_RESPONSE_BYTES) {
+      part = SINGLE_ENTRY;
+    }
+    if (part === SINGLE_ENTRY) single += 1;
+    if (index > 0) parts.push(Buffer.from(","));
+    parts.push(part);
+    bytes += part.byteLength + 1;
+  }
+  parts.push(Buffer.from("]}"));
+  ctx.metrics.recordInvokeBatch(parsed.entries.length, single);
+  return { status: 200, body: Buffer.concat(parts) };
+}

@@ -172,6 +172,8 @@ export type GatewayMetricsSnapshot = {
     streamingSourceBytes: number;
     streamingEncodedBytes: number;
   };
+  /** Batched invokes (network-bytes 2037). */
+  invokeBatches: { requests: number; entries: number; single: number };
   terminalWebSocket: {
     open: number;
     opened: number;

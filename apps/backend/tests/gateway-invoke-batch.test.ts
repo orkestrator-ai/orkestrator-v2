@@ -1,0 +1,251 @@
+import { describe, expect, mock, test } from "bun:test";
+import { gzipSync } from "node:zlib";
+import {
+  BACKEND_CAPABILITIES,
+  BACKEND_HELLO_PATH,
+  parseBackendHello,
+} from "@orkestrator/protocol/backend-profile";
+import {
+  MAX_INVOKE_BATCH_ENTRIES,
+  parseInvokeBatchAnswer,
+} from "@orkestrator/protocol/invoke-batch";
+import type { BackendHelloIdentity } from "../src/gateway";
+import {
+  registryCommandAccess,
+  registryCommandBatchable,
+} from "../src/core/nodes/workspace-grant-test-support.js";
+import { readGatewayMetrics, requestUrl, startGateway } from "./gateway-test-harness.js";
+
+// Network-bytes ticket 2037: `{ batch }` on `/__orkestrator/invoke` runs the
+// reads a client issued in the same tick, one answer per entry.
+
+const identity: BackendHelloIdentity = {
+  installationId: "bk_batch-node",
+  generation: "generation-1",
+  appVersion: "9.9.9-test",
+  profile: {
+    revision: 1,
+    displayName: "Batch",
+    colorToken: "teal",
+    updatedAt: "2026-12-12T00:00:00.000Z",
+  },
+};
+
+function headers(token: string): Record<string, string> {
+  return { authorization: `Bearer ${token}`, "content-type": "application/json" };
+}
+
+async function postBatch(
+  info: { url: string; token: string },
+  batch: unknown[],
+  token = info.token,
+) {
+  const response = await requestUrl(`${info.url}__orkestrator/invoke`, {
+    method: "POST",
+    headers: headers(token),
+    body: JSON.stringify({ batch }),
+  });
+  return response;
+}
+
+function batchBackend(
+  invoke: (command: string, args: Record<string, unknown>) => unknown = (command, args) => ({
+    command,
+    args,
+  }),
+) {
+  const calls: string[] = [];
+  return {
+    calls,
+    backend: {
+      invoke: mock(async (command: string, args: Record<string, unknown>) => {
+        calls.push(command);
+        return invoke(command, args);
+      }),
+      hasCommand: () => true,
+      commandAccess: registryCommandAccess,
+      commandBatchable: registryCommandBatchable,
+    },
+  };
+}
+
+describe("invoke batches", () => {
+  test("the hello advertises the capability unless it is turned off", async () => {
+    for (const [env, expected] of [
+      [{}, 1],
+      [{ ORKESTRATOR_INVOKE_BATCH: "off" }, undefined],
+    ] as const) {
+      const { info } = await startGateway({
+        backendHello: async () => identity,
+        env: { ORKESTRATOR_GATEWAY_TOKEN: "test-token-123456", ...env },
+      });
+      const response = await requestUrl(new URL(BACKEND_HELLO_PATH, info.url).toString(), {
+        headers: { authorization: `Bearer ${info.token}` },
+      });
+      const hello = parseBackendHello(response.json());
+      expect(hello.capabilities[BACKEND_CAPABILITIES.invokeBatches]).toBe(expected);
+    }
+  });
+
+  test("three reads become one request with three answers, in order", async () => {
+    const { backend, calls } = batchBackend();
+    const { info } = await startGateway({ backend });
+    const response = await postBatch(info, [
+      { command: "get_projects", args: { summaryIcons: true } },
+      { command: "get_environment_snapshots", args: {} },
+      { command: "get_config" },
+    ]);
+    expect(response.status).toBe(200);
+    const answers = parseInvokeBatchAnswer(response.json(), 3);
+    expect(answers).toEqual([
+      { result: { command: "get_projects", args: { summaryIcons: true } } },
+      { result: { command: "get_environment_snapshots", args: {} } },
+      { result: { command: "get_config", args: {} } },
+    ]);
+    expect(calls.sort()).toEqual(["get_config", "get_environment_snapshots", "get_projects"]);
+
+    // Per-command metrics still see each entry; the batch is counted once.
+    const metrics = await readGatewayMetrics(info);
+    expect(metrics.commands.get_projects?.count).toBe(1);
+    expect(metrics.commands.get_environment_snapshots?.count).toBe(1);
+    expect(metrics.commands.get_config?.count).toBe(1);
+    expect(metrics.invokeBatches).toEqual({ requests: 1, entries: 3, single: 0 });
+    expect(metrics.routes.invoke?.requests).toBe(1);
+  });
+
+  test("one failing entry answers its own error and the others still succeed", async () => {
+    const { backend } = batchBackend((command, args) => {
+      if (command === "get_environment_snapshots") {
+        throw Object.assign(new Error("No such project"), { code: "project-missing" });
+      }
+      return { command, args };
+    });
+    const { info } = await startGateway({ backend });
+    const response = await postBatch(info, [
+      { command: "get_projects", args: {} },
+      { command: "get_environment_snapshots", args: {} },
+      { command: "get_config", args: {} },
+    ]);
+    expect(response.status).toBe(200);
+    const answers = parseInvokeBatchAnswer(response.json(), 3);
+    expect(answers?.[0]).toEqual({ result: { command: "get_projects", args: {} } });
+    expect(answers?.[1]).toEqual({
+      status: 500,
+      error: "No such project",
+      code: "project-missing",
+    });
+    expect(answers?.[2]).toEqual({ result: { command: "get_config", args: {} } });
+    const metrics = await readGatewayMetrics(info);
+    expect(metrics.commands.get_environment_snapshots?.failures).toBe(1);
+  });
+
+  test("a mutation or a hot-path command is never run inside a batch", async () => {
+    const { backend, calls } = batchBackend();
+    const { info } = await startGateway({ backend });
+    const response = await postBatch(info, [
+      { command: "get_projects", args: {} },
+      { command: "update_backend_profile", args: { expectedRevision: 1, displayName: "x" } },
+      { command: "terminal_write", args: { sessionId: "s", data: "rm -rf /\n" } },
+      { command: "set_terminal_stream_events", args: {} },
+      { command: "public_action", args: {} },
+    ]);
+    expect(response.status).toBe(200);
+    expect(parseInvokeBatchAnswer(response.json(), 5)).toEqual([
+      { result: { command: "get_projects", args: {} } },
+      { single: true },
+      { single: true },
+      { single: true },
+      { single: true },
+    ]);
+    expect(calls).toEqual(["get_projects"]);
+    expect((await readGatewayMetrics(info)).invokeBatches).toEqual({
+      requests: 1,
+      entries: 5,
+      single: 4,
+    });
+  });
+
+  test("a backend that cannot classify commands runs no entry in a batch", async () => {
+    const invoke = mock(async () => "ran");
+    const { info } = await startGateway({ backend: { invoke } });
+    const response = await postBatch(info, [{ command: "get_projects" }]);
+    expect(parseInvokeBatchAnswer(response.json(), 1)).toEqual([{ single: true }]);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  test("each entry is authorized on its own under a workspace grant", async () => {
+    const grant = "okg_batch.secret";
+    const { backend, calls } = batchBackend();
+    const { info } = await startGateway({
+      backend,
+      backendHello: async () => identity,
+      nodeHooks: {
+        isPortalOriginAllowed: () => false,
+        noteControllerContact: () => undefined,
+        authenticateGrant: (token: string) => (token === grant ? Date.now() + 60_000 : null),
+      },
+    });
+    const response = await postBatch(
+      info,
+      [
+        { command: "get_projects", args: {} },
+        // A read, but an admin one: a workspace grant may not run it.
+        { command: "get_database_stats", args: {} },
+      ],
+      grant,
+    );
+    expect(response.status).toBe(200);
+    const answers = parseInvokeBatchAnswer(response.json(), 2);
+    expect(answers?.[0]).toEqual({ result: { command: "get_projects", args: {} } });
+    expect(answers?.[1]).toMatchObject({ status: 403 });
+    expect(calls).toEqual(["get_projects"]);
+  });
+
+  test("an entry's envelope is checked on its own", async () => {
+    const { backend, calls } = batchBackend();
+    const { info } = await startGateway({ backend });
+    const response = await postBatch(info, [
+      { command: "get_projects", args: {}, domain: "projects", version: 1 },
+      { command: "get_config", args: {}, domain: 7 },
+    ]);
+    const answers = parseInvokeBatchAnswer(response.json(), 2);
+    expect(answers?.[0]).toEqual({ result: { command: "get_projects", args: {} } });
+    expect(answers?.[1]).toMatchObject({ status: 400 });
+    expect(calls).toEqual(["get_projects"]);
+  });
+
+  test("a malformed or oversized batch is refused whole", async () => {
+    const { backend, calls } = batchBackend();
+    const { info } = await startGateway({ backend });
+    for (const batch of [
+      [],
+      [{ args: {} }],
+      ["get_projects"],
+      Array.from({ length: MAX_INVOKE_BATCH_ENTRIES + 1 }, () => ({ command: "get_projects" })),
+    ]) {
+      const response = await postBatch(info, batch);
+      expect(response.status).toBe(400);
+    }
+    expect(calls).toEqual([]);
+  });
+
+  test("a gzip-coded batch is decoded like any invoke body", async () => {
+    const { backend } = batchBackend();
+    const { info } = await startGateway({ backend });
+    const json = JSON.stringify({
+      batch: [
+        { command: "get_projects", args: { pad: "x".repeat(32 * 1024) } },
+        { command: "get_config", args: {} },
+      ],
+    });
+    const response = await requestUrl(`${info.url}__orkestrator/invoke`, {
+      method: "POST",
+      headers: { ...headers(info.token), "content-encoding": "gzip" },
+      body: gzipSync(json),
+    });
+    expect(response.status).toBe(200);
+    expect(parseInvokeBatchAnswer(response.json(), 2)?.[1]).toEqual({
+      result: { command: "get_config", args: {} },
+    });
+  });
+});

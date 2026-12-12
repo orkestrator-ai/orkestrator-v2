@@ -17,6 +17,8 @@
  * `web-gateway.ts` composes the two into today's `window.orkestrator`.
  */
 import { GatewayHttpError } from "@/lib/native/gateway-http-error";
+import { InvokeBatcher } from "@/lib/native/invoke-batcher";
+import { RELAY_INVOKE_BATCH_HEADER } from "@orkestrator/protocol/invoke-batch";
 import { terminalSizeClientId } from "@/lib/terminal-size-client";
 import {
   BACKEND_HELLO_PATH,
@@ -118,6 +120,13 @@ export interface NodeTransportInvokeOptions {
    * read; the arguments always come from the call.
    */
   envelope?: NodeTransportEnvelope;
+  /**
+   * The call may travel in a batch with other reads issued in the same tick
+   * (network-bytes 2037). Set only for a read by its command definition with
+   * no critical field (`isBatchableInvocation`); a node whose hello does not
+   * advertise `invoke-batches` gets a single invoke regardless.
+   */
+  batchable?: boolean;
 }
 
 /**
@@ -1581,14 +1590,15 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
    * does not, so a node that was replaced by an older build gets identity.
    */
   let acceptsCodedInvokeBodies = false;
+  /**
+   * The last hello advertised `invoke-batches` (and, through a command node,
+   * the relay said it checks batch entries): reads issued in the same tick
+   * then share one request. False until a hello says so, and after a batch
+   * was refused whole.
+   */
+  let acceptsInvokeBatches = false;
 
-  const invokeImmediately = async <T = unknown>(
-    command: string,
-    args?: Record<string, unknown>,
-    signal?: AbortSignal,
-    envelope?: NodeTransportEnvelope,
-  ): Promise<T> => {
-    const body = JSON.stringify({ command, args: args ?? {}, ...envelopeBodyFields(envelope) });
+  const postInvokeBody = async (body: string, signal?: AbortSignal): Promise<Response> => {
     // A body sent as the page hides stays identity: it rides `keepalive`.
     const coded =
       acceptsCodedInvokeBodies && !pageHiding ? await gzipInvokeBody(body).catch(() => null) : null;
@@ -1605,9 +1615,34 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
       // and ends with the page like any other request.
       ...(pageHiding && body.length * 3 <= KEEPALIVE_MAX_BODY_BYTES ? { keepalive: true } : {}),
     });
+    return response;
+  };
+
+  const invokeBody = async <T = unknown>(body: string, signal?: AbortSignal): Promise<T> => {
+    const response = await postInvokeBody(body, signal);
     const payload = await readGatewayResponse<{ result?: T }>(response, "Gateway command failed");
     return payload.result as T;
   };
+
+  const invokeImmediately = <T = unknown>(
+    command: string,
+    args?: Record<string, unknown>,
+    signal?: AbortSignal,
+    envelope?: NodeTransportEnvelope,
+  ): Promise<T> =>
+    invokeBody<T>(
+      JSON.stringify({ command, args: args ?? {}, ...envelopeBodyFields(envelope) }),
+      signal,
+    );
+
+  const invokeBatcher = new InvokeBatcher({
+    post: (body) => postInvokeBody(body),
+    readResponse: readGatewayResponse,
+    sendSingle: (body, signal) => invokeBody(body, signal),
+    refused: () => {
+      acceptsInvokeBatches = false;
+    },
+  });
 
   /**
    * The shared terminal input ordering contract. It also answers the
@@ -1667,6 +1702,7 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
       });
       if (response.status === 404) {
         acceptsCodedInvokeBodies = false;
+        acceptsInvokeBatches = false;
         return null;
       }
       if (!response.ok) {
@@ -1676,6 +1712,7 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
       const text = await response.text();
       // Only a hello that advertises it turns coding on; anything else is older.
       acceptsCodedInvokeBodies = false;
+      acceptsInvokeBatches = false;
       if (text.length > MAX_HELLO_BYTES) return null;
       try {
         const parsed = parseBackendHello(JSON.parse(text) as unknown);
@@ -1683,6 +1720,10 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
         acceptsCodedInvokeBodies =
           hasBackendCapability(parsed, BACKEND_CAPABILITIES.codedInvokeBodies) &&
           (!relayed || response.headers.get(RELAY_CODED_INVOKE_HEADER) === "gzip");
+        // Through a command node, the relay must check each entry itself.
+        acceptsInvokeBatches =
+          hasBackendCapability(parsed, BACKEND_CAPABILITIES.invokeBatches) &&
+          (!relayed || response.headers.get(RELAY_INVOKE_BATCH_HEADER) === "1");
         return parsed;
       } catch {
         // A 200 that is not a hello is an older backend serving its page.
@@ -1718,6 +1759,14 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
       }
       const ordered = terminalInput.invoke(command, args);
       if (ordered) return ordered as Promise<T>;
+      // A body sent as the page hides goes at once, on its own `keepalive`.
+      if (options?.batchable === true && acceptsInvokeBatches && !pageHiding && !disposed) {
+        const queued = invokeBatcher.enqueue(
+          JSON.stringify({ command, args: args ?? {}, ...envelopeBodyFields(options.envelope) }),
+          options.signal,
+        );
+        if (queued) return queued as Promise<T>;
+      }
       return invokeImmediately<T>(command, args, options?.signal, options?.envelope);
     },
 
@@ -1794,6 +1843,7 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
       mainStreamConnectionListeners.clear();
       for (const stop of lifecycleStops.splice(0)) stop();
       terminalInput.dispose(reason);
+      invokeBatcher.dispose(reason);
       terminalSocket?.dispose();
       terminalSocket = null;
       stopTerminalEventFallbacks();

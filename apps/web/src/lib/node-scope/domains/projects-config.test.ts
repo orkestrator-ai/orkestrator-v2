@@ -85,7 +85,7 @@ describe("config over a lib/backend client", () => {
     await expect(config(client)().get_config({})).resolves.toEqual(stored);
     await config(client)().clientStateCapabilities();
     expect(client.invokeRaw.mock.calls).toEqual([
-      ["get_config", {}, { envelope: { domain: "config", version: 2 } }],
+      ["get_config", {}, { envelope: { domain: "config", version: 2 }, batchable: true }],
     ] as never);
   });
 

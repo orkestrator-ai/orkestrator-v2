@@ -265,6 +265,13 @@ export const BACKEND_CAPABILITIES = {
    * identity bodies, as every peer did before.
    */
   codedInvokeBodies: "coded-invoke-bodies",
+  /**
+   * `/__orkestrator/invoke` accepts `{ batch: [...] }`: reads a client issued
+   * in the same tick, answered one entry each (version 1,
+   * `@orkestrator/protocol/invoke-batch`). A peer that does not advertise
+   * this gets single invokes, as every peer did before.
+   */
+  invokeBatches: "invoke-batches",
 } as const;
 
 /** Smallest invoke body a client codes: below it the header costs more than it saves. */

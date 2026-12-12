@@ -201,6 +201,7 @@ export function createWindowOrkestratorClient(
     const sent = options?.envelope
       ? api.invoke<T>(command, wireArgs, {
           envelope: options.envelope as unknown as Record<string, unknown>,
+          ...(options.batchable === true ? { batchable: true } : {}),
         })
       : api.invoke<T>(command, wireArgs);
     // A registered code arrives as a `[code …] ` message prefix; every screen

@@ -101,7 +101,7 @@ describe("relayed coded invoke bodies", () => {
     );
     expect(response.headers["x-orkestrator-relay-coded-invoke"]).toBe("gzip");
     expect(response.headers["access-control-expose-headers"]).toBe(
-      "x-orkestrator-relay-coded-invoke",
+      "x-orkestrator-relay-coded-invoke, x-orkestrator-relay-invoke-batch",
     );
   });
 

@@ -22,6 +22,7 @@ import {
   type EncodedArgsOf,
   type ResultOf,
 } from "@orkestrator/protocol/contract/command";
+import { isBatchableInvocation } from "@orkestrator/protocol/invoke-batch";
 import type { NodeClient, NodeInvokeOptions } from "@orkestrator/protocol/node-client";
 import * as Result from "effect/Result";
 
@@ -42,6 +43,7 @@ export function typedInvoke(invokeRaw: RawInvoke): NodeClient["invoke"] {
     const envelope = contractEnvelopeFields(def, wire, def.domain.version);
     const raw = await invokeRaw(def.name, wire as Readonly<Record<string, unknown>>, {
       envelope,
+      ...(isBatchableInvocation(def, wire, envelope) ? { batchable: true } : {}),
     });
     const decoded = decodeCommandResult(def, raw);
     if (Result.isFailure(decoded)) throw decoded.failure;
@@ -59,6 +61,11 @@ export function nodeDomainCall(client: Pick<NodeClient, "invokeRaw">): DomainCal
     client.invokeRaw<unknown>(
       def.name,
       args as Readonly<Record<string, unknown>> | undefined,
-      envelope ? { envelope } : undefined,
+      envelope
+        ? {
+            envelope,
+            ...(isBatchableInvocation(def, args, envelope) ? { batchable: true } : {}),
+          }
+        : undefined,
     );
 }

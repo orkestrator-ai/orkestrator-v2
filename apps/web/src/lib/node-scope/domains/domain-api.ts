@@ -53,6 +53,8 @@ import {
   type DomainClient,
   type DomainClientDef,
 } from "@orkestrator/protocol/contract/client";
+import type { AnyCommandDef } from "@orkestrator/protocol/contract/command";
+import { isBatchableInvocation } from "@orkestrator/protocol/invoke-batch";
 import type { BackendClient } from "@/lib/backend/client";
 import { recordDomainAdapterUsage } from "@/lib/domain-adapter-usage-ring";
 
@@ -83,9 +85,17 @@ function invokeWire(
   command: string,
   args: unknown,
   envelope: ContractEnvelopeFields | undefined,
+  def?: AnyCommandDef,
 ): Promise<unknown> {
   const wire = args as Readonly<Record<string, unknown>> | undefined;
-  if (envelope) return client.invokeRaw(command, wire ?? {}, { envelope });
+  if (envelope) {
+    // A plain read may share a request with others issued in the same tick
+    // (network-bytes 2037); the transport decides whether the node takes it.
+    return client.invokeRaw(command, wire ?? {}, {
+      envelope,
+      ...(def && isBatchableInvocation(def, wire, envelope) ? { batchable: true } : {}),
+    });
+  }
   return isEmptyArgs(wire) ? client.invokeRaw(command) : client.invokeRaw(command, wire);
 }
 
@@ -102,7 +112,7 @@ export function domainClientFor<D extends DomainClientDef>(
   const existing = clients.get(def);
   if (existing) return existing as DomainClient<ApiOf<D>>;
   const created = createDomainClient(def as DomainClientDef<D["domain"], ApiOf<D>>, {
-    call: (command, args, envelope) => invokeWire(client, command.name, args, envelope),
+    call: (command, args, envelope) => invokeWire(client, command.name, args, envelope, command),
     domains: () => client.domains?.get() ?? null,
     capabilities: () => client.capabilities?.get() ?? null,
     invoke: (command, args) => invokeWire(client, command, args, undefined),

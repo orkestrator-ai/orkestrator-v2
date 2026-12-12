@@ -11,9 +11,11 @@ import type { GraphTemplateV1 } from "@orkestrator/protocol/graphs/template";
 import { addGraphNode, blankGraphTemplate } from "@/components/graph-designer/graph-designer-edits";
 import { GRAPH_DESIGNER_HISTORY_LIMIT } from "@/components/graph-designer/graph-designer-history";
 import {
+  graphCompileMatchesDraft,
   graphDesignerStore,
   graphDesignerTab,
   graphDraftDirty,
+  graphEditorTemplate,
   isGraphRevisionConflict,
   parseGraphDraft,
 } from "./graphDesignerStore";
@@ -433,6 +435,172 @@ describe("graphDesignerStore", () => {
       expect(await store.saveDraft("tab-n")).toBeNull();
       expect(graphDesignerTab("tab-n").editor).toMatchObject({ conflict: true });
       expect(graphDesignerTab("tab-n").editor!.error).toContain("already exists");
+    });
+
+    /** A save the test answers later: `resolve`/`reject` settle the oldest pending one. */
+    function deferredSaves() {
+      const pending: Array<{
+        template: GraphTemplateV1;
+        resolve: (detail: unknown) => void;
+        reject: (error: Error) => void;
+      }> = [];
+      install({
+        graph_template_save: (args) =>
+          new Promise((resolve, reject) =>
+            pending.push({ template: args.template as GraphTemplateV1, resolve, reject }),
+          ),
+        graph_templates_list: () => listResult([]),
+      });
+      return pending;
+    }
+    const withAgent = (id: string) =>
+      addGraphNode(blankGraphTemplate({ id, name: id }), { kind: "agent" }, { x: 0, y: 0 })
+        .template;
+
+    test("after the first save, undo and redo keep the stored id, so a later save cannot address another graph", async () => {
+      const store = appCommandStore(graphDesignerStore).getState();
+      store.openDraft("tab-n", withAgent("new-graph"), null);
+      // Naming a new draft also renames its id (the template form does this).
+      store.edit("tab-n", "Template name", (t) => ({ ...t, name: "Alpha", id: "alpha" }));
+      install({
+        graph_template_save: (args) => userDetail(args.template as GraphTemplateV1, 1),
+        graph_templates_list: () => listResult([]),
+      });
+      expect((await store.saveDraft("tab-n"))?.summary.id).toBe("alpha");
+      expect(graphDesignerTab("tab-n").editor).toMatchObject({ identity: "alpha", isNew: false });
+
+      // Undo the rename: the draft keeps the stored id, not "new-graph".
+      expect(store.undo("tab-n")).toBe("Template name");
+      let editor = graphDesignerTab("tab-n").editor!;
+      expect(editor.draft.name).toBe("new-graph");
+      expect(editor.draft.id).toBe("alpha");
+      expect(graphEditorTemplate(editor)).toMatchObject({ id: "alpha", revision: 1 });
+      await store.saveDraft("tab-n");
+      expect(calls("graph_template_save").at(-1)).toMatchObject({
+        expectedRevision: 1,
+        template: expect.objectContaining({ id: "alpha", revision: 1 }),
+      });
+      store.redo("tab-n");
+      editor = graphDesignerTab("tab-n").editor!;
+      expect(editor.draft.id).toBe("alpha");
+      // An id typed into the JSON editor is not where a saved template saves either.
+      store.edit("tab-n", "Edit JSON", (t) => ({ ...t, id: "someone-else" }));
+      await store.saveDraft("tab-n");
+      expect(calls("graph_template_save").at(-1)!.template).toMatchObject({ id: "alpha" });
+    });
+
+    test("a late save answer never rebases the editor that replaced it", async () => {
+      const store = appCommandStore(graphDesignerStore).getState();
+      const pending = deferredSaves();
+      store.openDraft("tab-n", withAgent("graph-a"), null);
+      const saveA = store.saveDraft("tab-n");
+      // The user starts another graph and saves it while A is still in flight.
+      store.openDraft("tab-n", withAgent("graph-b"), null);
+      const saveB = store.saveDraft("tab-n");
+      expect(graphDesignerTab("tab-n").editor).toMatchObject({ saving: true, isNew: true });
+
+      pending[0]!.resolve(userDetail(pending[0]!.template, 1));
+      expect(await saveA).toBeNull();
+      let tab = graphDesignerTab("tab-n");
+      expect(tab.selected).toBeNull();
+      expect(tab.editor).toMatchObject({ saving: true, isNew: true, identity: null });
+      expect(tab.editor!.draft.id).toBe("graph-b");
+
+      pending[1]!.resolve(userDetail(pending[1]!.template, 1));
+      expect((await saveB)?.summary.id).toBe("graph-b");
+      tab = graphDesignerTab("tab-n");
+      expect(tab.selected).toEqual({ scope: "user", id: "graph-b" });
+      expect(tab.editor).toMatchObject({ saving: false, identity: "graph-b", baseRevision: 1 });
+    });
+
+    test("a late save failure leaves the replacement editor alone", async () => {
+      const store = appCommandStore(graphDesignerStore).getState();
+      const pending = deferredSaves();
+      store.openDraft("tab-n", withAgent("graph-a"), null);
+      const saveA = store.saveDraft("tab-n");
+      store.openDraft("tab-n", withAgent("graph-b"), null);
+      const saveB = store.saveDraft("tab-n");
+      pending[0]!.reject(new Error("Template graph-a is at revision 2, not 0"));
+      expect(await saveA).toBeNull();
+      expect(graphDesignerTab("tab-n").editor).toMatchObject({
+        saving: true,
+        conflict: false,
+        error: null,
+      });
+      pending[1]!.resolve(userDetail(pending[1]!.template, 1));
+      expect((await saveB)?.summary.id).toBe("graph-b");
+    });
+
+    test("a refresh while the draft waits to compile never marks the old result as current", async () => {
+      await openMine();
+      const store = appCommandStore(graphDesignerStore).getState();
+      store.edit("tab-1", "Name", rename("Checked"));
+      store.compileDraft("tab-1", {});
+      let tab = graphDesignerTab("tab-1");
+      expect(graphCompileMatchesDraft(tab.compile, tab.editor)).toBe(true);
+      // A newer edit, then the backend refresh lands before the debounce.
+      store.edit("tab-1", "Name", rename("Not checked yet"));
+      let release: () => void = () => {};
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      install({
+        graph_template_get: async () => {
+          await gate;
+          return mine;
+        },
+        graph_template_compile: () => compileResponse(mine.template),
+      });
+      const refresh = store.refreshTab("tab-1");
+      release();
+      await refresh;
+      tab = graphDesignerTab("tab-1");
+      expect(tab.compileStatus).toBe("loading");
+      expect(graphCompileMatchesDraft(tab.compile, tab.editor)).toBe(false);
+      store.compileDraft("tab-1", {});
+      tab = graphDesignerTab("tab-1");
+      expect(tab.compileStatus).toBe("ready");
+      expect(graphCompileMatchesDraft(tab.compile, tab.editor)).toBe(true);
+    });
+
+    test("a resumed draft of a saved template is unsaved work on its stored revision", () => {
+      install({});
+      const store = appCommandStore(graphDesignerStore).getState();
+      const recovered = { ...mine.template, name: "Recovered", revision: 4 };
+      store.restoreDraft("tab-r", recovered, null);
+      const editor = graphDesignerTab("tab-r").editor!;
+      expect(editor).toMatchObject({ isNew: false, baseRevision: 4, identity: "mine" });
+      expect(graphDraftDirty(editor)).toBe(true);
+      expect(graphDesignerTab("tab-r").selected).toEqual({ scope: "user", id: "mine" });
+    });
+
+    test("a resumed draft saves its recovered content on the stored revision", async () => {
+      const store = appCommandStore(graphDesignerStore).getState();
+      install({
+        graph_template_save: (args) => userDetail(args.template as GraphTemplateV1, 5),
+        graph_templates_list: () => listResult([]),
+      });
+      store.restoreDraft("tab-r", { ...mine.template, name: "Recovered", revision: 4 }, null);
+      expect(await store.saveDraft("tab-r")).not.toBeNull();
+      expect(calls("graph_template_save")[0]).toMatchObject({
+        expectedRevision: 4,
+        template: expect.objectContaining({ name: "Recovered", id: "mine" }),
+      });
+    });
+
+    test("saving for a launch also saves edits made while the save was in flight", async () => {
+      const store = appCommandStore(graphDesignerStore).getState();
+      const pending = deferredSaves();
+      store.openDraft("tab-n", withAgent("launch-me"), null);
+      const launched = store.saveForLaunch("tab-n");
+      // Edited while the first save is on the wire.
+      store.edit("tab-n", "Name", rename("Later edit"));
+      pending[0]!.resolve(userDetail(pending[0]!.template, 1));
+      await Bun.sleep(0);
+      expect(pending).toHaveLength(2);
+      expect(pending[1]!.template).toMatchObject({ name: "Later edit", revision: 1 });
+      pending[1]!.resolve(userDetail(pending[1]!.template, 2));
+      const detail = await launched;
+      expect(detail?.summary.revision).toBe(2);
+      expect(graphDraftDirty(graphDesignerTab("tab-n").editor)).toBe(false);
     });
 
     test("records an acknowledgement against the warning's digest as an undoable edit", async () => {

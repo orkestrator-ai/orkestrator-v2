@@ -28,9 +28,7 @@ export function FormSection({
   return (
     <section className={cn("flex flex-col gap-2", className)} aria-label={title}>
       <header className="flex items-center gap-2">
-        <h4 className="text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
-          {title}
-        </h4>
+        <h4 className="text-xs font-semibold text-foreground">{title}</h4>
         {actions ? <div className="ml-auto flex items-center gap-1">{actions}</div> : null}
       </header>
       {children}

@@ -264,7 +264,8 @@ function checkPrompt(value: unknown, path: string, errors: FieldErrorCollector):
     }
     return;
   }
-  if (!checkObject(value, path, ["template"], errors)) return;
+  if (!checkObject(value, path, ["template", "autoInputs"], errors)) return;
+  checkGraphBoolean(value.autoInputs, joinPath(path, "autoInputs"), errors);
   checkGraphText(value.template, joinPath(path, "template"), errors, {
     maxBytes: B.maxPromptTemplateBytes,
     multiline: true,

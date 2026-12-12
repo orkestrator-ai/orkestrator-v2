@@ -9,6 +9,7 @@
  * user part, last, so every branch shares the cached prefix before it
  * (item 205). Browser-safe.
  */
+import { graphPromptText } from "./prompt-connected-inputs.js";
 import type { GraphBranchWorktreeFrame } from "./system-contract.js";
 import { escapeFramedEvidenceText } from "../review-evidence-frames.js";
 import type {
@@ -174,7 +175,7 @@ export function renderGraphNodePrompt(input: GraphNodePromptRenderInput): GraphN
   const scope = graphPromptScope(context);
   const template =
     "template" in input.node.prompt
-      ? parseGraphPromptTemplate(input.node.prompt.template, { allowPartials: true })
+      ? parseGraphPromptTemplate(graphPromptText(input.node), { allowPartials: true })
       : undefined;
   const lint = lintGraphNodePrompt(context, { scope, ...(template ? { template } : {}) });
   const diagnostics = new GraphPromptDiagnostics();

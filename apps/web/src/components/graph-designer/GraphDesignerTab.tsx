@@ -50,6 +50,7 @@ import { useConfigStore } from "@/stores/configStore";
 import { useEnvironmentStore } from "@/stores/environmentStore";
 import {
   EMPTY_GRAPH_DESIGNER_TAB,
+  graphCompileMatchesDraft,
   graphDesignerLibraryKey,
   graphDraftDirty,
   useGraphDesignerStore,
@@ -61,6 +62,8 @@ import { GraphCanvas } from "./GraphCanvas";
 import { GraphConnectDialog, GraphLoopDialog } from "./GraphCommandDialogs";
 import { GraphDescribeControl } from "./GraphDescribeControl";
 import { GraphCompilePanel } from "./GraphCompilePanel";
+import { GraphRecovery } from "./GraphRecovery";
+import { GraphStructures } from "./GraphStructures";
 import { GraphEditorToolbar } from "./GraphEditorToolbar";
 import { GraphImportDialog } from "./GraphImportDialog";
 import { GraphInspector } from "./GraphInspector";
@@ -91,7 +94,7 @@ import { useScopeApi } from "@/hooks/useScopeBackend";
  * The tab keeps only the template it shows in the pane layout; everything
  * else is re-read from the backend when it mounts, when a `graph-template`
  * change is announced and on view safety checks (invariants 1 and 3). An
- * unsaved draft lives only in the designer store.
+ * editor keeps undo history in memory and backs up the draft separately.
  */
 
 /** Wait this long after the last edit before compiling the draft in the browser. */
@@ -169,12 +172,17 @@ export function GraphDesignerTab({
   const closeEditor = useGraphDesignerStore((state) => state.closeEditor);
   const compileDraft = useGraphDesignerStore((state) => state.compileDraft);
   const saveDraft = useGraphDesignerStore((state) => state.saveDraft);
+  const saveForLaunch = useGraphDesignerStore((state) => state.saveForLaunch);
   const saveDraftAsCopy = useGraphDesignerStore((state) => state.saveDraftAsCopy);
   const reloadDraft = useGraphDesignerStore((state) => state.reloadDraft);
   const undo = useGraphDesignerStore((state) => state.undo);
   const redo = useGraphDesignerStore((state) => state.redo);
   const acknowledge = useGraphDesignerStore((state) => state.acknowledge);
   const edit = useGraphDesignerStore((state) => state.edit);
+  const [inspect, setInspect] = useState(false);
+  const [boundary, setBoundary] = useState<"inputs" | "outputs" | null>(null);
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [more, setMore] = useState(false);
   const [jsonOpen, setJsonOpen] = useState(false);
   // Leaving unsaved edits asks first; this is what to do once confirmed.
   const [pendingDiscard, setPendingDiscard] = useState<{ label: string; run: () => void } | null>(
@@ -250,16 +258,25 @@ export function GraphDesignerTab({
   const newGraph = () =>
     guardDiscard("start a new graph", () => {
       updateTabGraphDesigner(tabId, {}, environmentId);
+      setInspect(false);
+      setBoundary(null);
       openDraft(tabId, blankGraphTemplate(), projectId);
       setJsonOpen(false);
     });
 
   const onSelect = useCallback(
-    (selection: GraphDesignerSelection, focus = false) => select(tabId, selection, focus),
+    (selection: GraphDesignerSelection, focus = false) => {
+      setBoundary(null);
+      setInspect(!!selection);
+      select(tabId, selection, focus);
+    },
     [select, tabId],
   );
   const onSelectAndFocus = useCallback(
-    (selection: GraphDesignerSelection) => select(tabId, selection, true),
+    (selection: GraphDesignerSelection) => {
+      setInspect(!!selection);
+      select(tabId, selection, true);
+    },
     [select, tabId],
   );
 
@@ -396,19 +413,24 @@ export function GraphDesignerTab({
   // Run (item 214) and Mock run (item 213) launch a stored template: an
   // unsaved or new draft is saved first (a launch reads the stored revision,
   // never the canvas). Null when the save did not happen; the editing bar
-  // says why.
+  // says why. Edits made while saving are saved too, so the launched
+  // revision is the one on the canvas.
   const storedRef = async (): Promise<GraphTemplateRef | null> => {
     let ref = view.selected ?? null;
     if (editor && (editor.isNew || graphDraftDirty(editor))) {
-      const saved = await saveDraft(tabId);
+      const saved = await saveForLaunch(tabId);
       if (!saved) return null;
       persistSelected(saved.summary.ref);
       ref = saved.summary.ref;
     }
     return ref;
   };
+  // A browser compile counts only for the very draft it checked.
   const launchable =
-    compile?.launchable === true && (editor !== null || summary?.launchable === true);
+    view.compileStatus === "ready" &&
+    compile?.launchable === true &&
+    graphCompileMatchesDraft(compile, editor) &&
+    (editor !== null || summary?.launchable === true);
   const runTemplate = () =>
     run("prepare the launch", async () => {
       const ref = await storedRef();
@@ -442,19 +464,25 @@ export function GraphDesignerTab({
     ? "Mock runs need a project"
     : summary?.engine !== undefined && !editor
       ? "A built-in runs on its own engine; duplicate it to mock a copy"
-      : !summary && !editor?.isNew
+      : !summary && !editor
         ? "Choose a template first"
         : null;
 
+  // Duplicating and importing replace the shown template: unsaved edits are
+  // dropped only once the user agrees, and their backup with them.
   const duplicate = () =>
-    run("duplicate the template", async () => {
-      if (!summary) return;
-      const copy = await duplicateTemplate(tabId, summary, projectId);
-      persistSelected(copy.summary.ref);
-      toast.success(`Duplicated as ${copy.summary.name}`, {
-        description: "Your copy runs on the graph runtime; edit it on the canvas.",
-      });
-    });
+    guardDiscard(
+      "duplicate the template",
+      () =>
+        void run("duplicate the template", async () => {
+          if (!summary) return;
+          const copy = await duplicateTemplate(tabId, summary, projectId);
+          persistSelected(copy.summary.ref);
+          toast.success(`Duplicated as ${copy.summary.name}`, {
+            description: "Your copy runs on the graph runtime; edit it on the canvas.",
+          });
+        }),
+    );
 
   const download = () =>
     run("export the template", async () => {
@@ -515,47 +543,84 @@ export function GraphDesignerTab({
           </span>
         ) : null}
         <div className="ml-auto flex flex-wrap items-center gap-1">
-          <GraphDescribeControl
-            environmentId={environmentId}
-            projectId={projectId}
-            isActive={isActive}
-            providers={providers}
-            currentTemplate={shownTemplate}
-            onOpenDraft={(template, opened) =>
-              guardDiscard("open the described graph", () => {
-                updateTabGraphDesigner(tabId, {}, environmentId);
-                openDraft(tabId, template, projectId);
-                setJsonOpen(false);
-                opened();
-              })
-            }
-          />
-          <Button variant="ghost" size="sm" onClick={newGraph}>
-            <FilePlus2 className="size-3.5" />
-            New graph
-          </Button>
-          <Button variant="ghost" size="sm" onClick={() => setImportOpen(true)}>
-            <FileUp className="size-3.5" />
-            Import JSON…
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={!summary || busy !== null}
-            onClick={() => void download()}
-          >
-            <Download className="size-3.5" />
-            Export
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={!summary || busy !== null}
-            onClick={() => void copyJson()}
-          >
-            <ClipboardCopy className="size-3.5" />
-            Copy JSON
-          </Button>
+          {editing.context ? (
+            <GraphEditorContext.Provider value={editing.context}>
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-pressed={libraryOpen}
+                onClick={() => setLibraryOpen((v) => !v)}
+              >
+                Templates
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  onSelect(null);
+                  setInspect(true);
+                }}
+              >
+                Settings
+              </Button>
+              <GraphStructures />
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-expanded={more}
+                onClick={() => setMore((v) => !v)}
+              >
+                More
+              </Button>
+            </GraphEditorContext.Provider>
+          ) : null}
+          <div className={editor && !more ? "hidden" : "contents"}>
+            <GraphDescribeControl
+              environmentId={environmentId}
+              projectId={projectId}
+              isActive={isActive}
+              providers={providers}
+              currentTemplate={shownTemplate}
+              onOpenDraft={(template, opened) =>
+                guardDiscard("open the described graph", () => {
+                  updateTabGraphDesigner(tabId, {}, environmentId);
+                  openDraft(tabId, template, projectId);
+                  setJsonOpen(false);
+                  opened();
+                })
+              }
+            />
+            <Button variant="ghost" size="sm" onClick={newGraph}>
+              <FilePlus2 className="size-3.5" />
+              New graph
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => guardDiscard("import a template", () => setImportOpen(true))}
+            >
+              <FileUp className="size-3.5" />
+              Import JSON…
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={!summary || busy !== null}
+              onClick={() => void download()}
+            >
+              <Download className="size-3.5" />
+              Export
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={!summary || busy !== null}
+              onClick={() => void copyJson()}
+            >
+              <ClipboardCopy className="size-3.5" />
+              Copy JSON
+            </Button>
+          </div>
           <Button
             variant="ghost"
             size="sm"
@@ -572,50 +637,56 @@ export function GraphDesignerTab({
             ) : (
               <PlayCircle className="size-3.5" />
             )}
-            Mock run
+            {dirty ? "Save & Mock run" : "Mock run"}
           </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={!summary || busy !== null}
-            onClick={() => setShareOpen(true)}
-          >
-            <Share2 className="size-3.5" />
-            Share…
-          </Button>
-          <Button variant="ghost" size="sm" onClick={() => setBundleImportOpen(true)}>
-            <PackageOpen className="size-3.5" />
-            Import bundle…
-          </Button>
-          {projectId ? (
+          <div className={editor && !more ? "hidden" : "contents"}>
             <Button
-              variant={needsReview > 0 ? "outline" : "ghost"}
+              variant="ghost"
               size="sm"
-              onClick={() => setReviewOpen(true)}
-              data-graph-review-count={needsReview}
+              disabled={!summary || busy !== null}
+              onClick={() => setShareOpen(true)}
             >
-              <ShieldAlert className={cn("size-3.5", needsReview > 0 && "text-amber-300")} />
-              Review{needsReview > 0 ? ` (${needsReview})` : ""}
+              <Share2 className="size-3.5" />
+              Share…
             </Button>
-          ) : null}
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={!summary || busy !== null}
-            title={
-              summary?.scope === "project" && summary.trust !== "trusted"
-                ? "Duplicating copies the content you are looking at, as approving would"
-                : "Copy into a new template of yours"
-            }
-            onClick={() => void duplicate()}
-          >
-            {busy === "duplicate the template" ? (
-              <Loader2 className="size-3.5 animate-spin" />
-            ) : (
-              <CopyPlus className="size-3.5" />
-            )}
-            Duplicate
-          </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => guardDiscard("import a bundle", () => setBundleImportOpen(true))}
+            >
+              <PackageOpen className="size-3.5" />
+              Import bundle…
+            </Button>
+            {projectId ? (
+              <Button
+                variant={needsReview > 0 ? "outline" : "ghost"}
+                size="sm"
+                onClick={() => setReviewOpen(true)}
+                data-graph-review-count={needsReview}
+              >
+                <ShieldAlert className={cn("size-3.5", needsReview > 0 && "text-amber-300")} />
+                Review{needsReview > 0 ? ` (${needsReview})` : ""}
+              </Button>
+            ) : null}
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={!summary || busy !== null}
+              title={
+                summary?.scope === "project" && summary.trust !== "trusted"
+                  ? "Duplicating copies the content you are looking at, as approving would"
+                  : "Copy into a new template of yours"
+              }
+              onClick={() => void duplicate()}
+            >
+              {busy === "duplicate the template" ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <CopyPlus className="size-3.5" />
+              )}
+              Duplicate
+            </Button>
+          </div>
           <Button
             size="sm"
             variant="outline"
@@ -632,7 +703,7 @@ export function GraphDesignerTab({
             ) : (
               <Play className="size-3.5" />
             )}
-            Run
+            {dirty ? "Save & Run" : "Run"}
           </Button>
           {summary?.scope === "user" && !view.editor ? (
             <>
@@ -661,6 +732,12 @@ export function GraphDesignerTab({
           ) : null}
         </div>
       </header>
+      <GraphRecovery
+        key={environmentId}
+        tabId={tabId}
+        environmentId={environmentId}
+        projectId={projectId}
+      />
       {editor ? (
         <GraphEditorToolbar
           editor={editor}
@@ -671,7 +748,10 @@ export function GraphDesignerTab({
           onSave={() => void save()}
           onSaveAsCopy={() => void saveAsCopy()}
           onReload={() => guardDiscard("reload the latest revision", () => void reloadDraft(tabId))}
-          onToggleJson={() => setJsonOpen((value) => !value)}
+          onToggleJson={() => {
+            setInspect(true);
+            setJsonOpen((value) => !value);
+          }}
           onArrange={() => edit(tabId, "Arrange automatically", arrangeGraphLayout)}
           onClose={() =>
             guardDiscard("stop editing", () => {
@@ -683,7 +763,12 @@ export function GraphDesignerTab({
       ) : null}
 
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto @4xl:flex-row @4xl:overflow-hidden">
-        <aside className="flex max-h-80 min-h-0 w-full shrink-0 flex-col border-b border-border @4xl:max-h-none @4xl:w-64 @4xl:border-r @4xl:border-b-0">
+        <aside
+          className={cn(
+            editor && !libraryOpen ? "hidden" : "flex",
+            "max-h-80 min-h-0 w-full shrink-0 flex-col border-b border-border @4xl:max-h-none @4xl:w-64 @4xl:border-r @4xl:border-b-0",
+          )}
+        >
           <GraphLibraryList
             library={library}
             selected={view.selected}
@@ -699,7 +784,12 @@ export function GraphDesignerTab({
           />
         </aside>
 
-        <main className="flex min-h-[32rem] min-w-0 flex-1 flex-col @4xl:min-h-0">
+        <main
+          className={cn(
+            "flex min-h-[32rem] min-w-0 flex-1 flex-col @4xl:min-h-0",
+            editor && inspect && "@max-4xl:hidden",
+          )}
+        >
           <div className="relative min-h-[18rem] flex-1 bg-flow-canvas">
             {model && shown ? (
               <GraphCanvas
@@ -710,6 +800,11 @@ export function GraphDesignerTab({
                 focusRequest={view.focusRequest}
                 isActive={isActive}
                 onSelect={onSelect}
+                onBoundary={(side) => {
+                  onSelect(null);
+                  setBoundary(side);
+                  setInspect(true);
+                }}
               />
             ) : (
               <div className="flex h-full items-center justify-center p-6 text-center text-sm text-muted-foreground">
@@ -727,22 +822,53 @@ export function GraphDesignerTab({
               </div>
             )}
           </div>
-          <GraphCompilePanel
-            className={editor ? "h-56 shrink-0" : "h-48 shrink-0"}
-            compile={compile}
-            status={view.compileStatus}
-            error={view.compileError}
-            onSelect={onSelect}
-            {...(editor ? { onAcknowledge: (ref) => acknowledge(tabId, ref) } : {})}
-          />
+          {editor?.draft.nodes.length === 0 &&
+          editing.canvasEditor &&
+          !view.compileError &&
+          !compile?.diagnostics.some((d) => d.path !== "nodes") ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border p-4">
+              <div className="space-y-1">
+                <p className="text-sm font-medium">What should happen first?</p>
+                <p className="text-xs text-muted-foreground">
+                  Write a prompt and choose what the step returns, or pick another node above.
+                </p>
+              </div>
+              <Button
+                size="sm"
+                onClick={() => editing.canvasEditor?.add({ kind: "agent" }, { x: 0, y: 0 })}
+              >
+                Add first agent
+              </Button>
+            </div>
+          ) : (
+            <GraphCompilePanel
+              className={editor ? "h-40 shrink-0" : "h-48 shrink-0"}
+              compile={compile}
+              status={view.compileStatus}
+              error={view.compileError}
+              onSelect={onSelect}
+              {...(editor ? { onAcknowledge: (ref) => acknowledge(tabId, ref) } : {})}
+            />
+          )}
         </main>
 
         <aside
           className={cn(
             "flex min-h-0 w-full shrink-0 flex-col border-t border-border @4xl:border-t-0 @4xl:border-l",
-            editor ? "@4xl:w-96" : "@4xl:w-80",
+            editor ? "@4xl:w-[26rem]" : "@4xl:w-80",
+            editor && (inspect ? "@max-4xl:flex-1" : "@max-4xl:hidden"),
           )}
         >
+          {editor ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="self-start @4xl:hidden"
+              onClick={() => setInspect(false)}
+            >
+              ← Back to canvas
+            </Button>
+          ) : null}
           {editor && jsonOpen ? (
             <div className="flex min-h-80 flex-col @4xl:min-h-0 @4xl:flex-[3]">
               <GraphJsonEditor
@@ -771,7 +897,7 @@ export function GraphDesignerTab({
                     {...(ceiling ? { ceiling } : {})}
                     providers={providers}
                     onSelect={onSelectAndFocus}
-                    editing={{ idEditable: editor?.isNew ?? false }}
+                    editing={{ idEditable: editor?.isNew ?? false, boundary }}
                   />
                 </GraphEditorContext.Provider>
               ) : (

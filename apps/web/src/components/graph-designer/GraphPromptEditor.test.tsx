@@ -3,6 +3,7 @@ import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { graphTemplateExample } from "@orkestrator/protocol/graphs/examples";
 import { GRAPH_UNTRUSTED_EVIDENCE_INSTRUCTION } from "@orkestrator/protocol/graphs/prompts";
 import type { GraphAgentNode, GraphTemplateV1 } from "@orkestrator/protocol/graphs/template";
+import { addGraphNode, blankGraphTemplate } from "./graph-designer-edits";
 import { GraphPromptEditor } from "./GraphPromptEditor";
 import {
   applyGraphPromptCompletion,
@@ -58,6 +59,22 @@ describe("graph prompt completion", () => {
 });
 
 describe("GraphPromptEditor", () => {
+  test("search and connect a result in the same edit as its prompt reference", () => {
+    const first = addGraphNode(blankGraphTemplate(), { kind: "agent" }, { x: 0, y: 0 });
+    const second = addGraphNode(first.template, { kind: "agent" }, { x: 320, y: 0 });
+    const { harness } = renderPrompt(second.template, second.nodeId);
+    fireEvent.click(screen.getByRole("button", { name: "Insert data…" }));
+    fireEvent.change(screen.getByLabelText("Search fields"), {
+      target: { value: "Entire result" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Connect and insert/ }));
+    const t = harness.current();
+    expect(harness.edits).toHaveLength(1);
+    expect(t.edges[0]?.to).toEqual({ node: second.nodeId, port: "result" });
+    expect((agent(t, second.nodeId).prompt as { template: string }).template).toContain(
+      "{{> input.result}}",
+    );
+  });
   test("autocompletes variables from the input schemas and the node's lens", () => {
     const { harness } = renderPrompt(bakeOff(), "design");
     const area = textarea();

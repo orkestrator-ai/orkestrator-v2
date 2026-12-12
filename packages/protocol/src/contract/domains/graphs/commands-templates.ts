@@ -225,7 +225,40 @@ export const graphProjectTemplateReviewDecideCommand = defineCommand({
   critical: [],
 });
 
+/** Recovery and structure libraries never participate in launch or template revisions. */
+const editorTarget = {
+  scope: Schema.Literals(["draft", "project", "global"]),
+  owner: Schema.String,
+};
+const editorRecord = Schema.Struct({ revision: Schema.Int, text: Schema.NullOr(Schema.String) });
+export const graphEditorGetCommand = defineCommand({
+  domain: graphsDomain,
+  name: "graph_editor_get",
+  since: 2,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct(editorTarget),
+  result: editorRecord,
+  critical: [],
+});
+export const graphEditorSaveCommand = defineCommand({
+  domain: graphsDomain,
+  name: "graph_editor_save",
+  since: 2,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    ...editorTarget,
+    expectedRevision: Schema.Int,
+    text: Schema.NullOr(Schema.String),
+  }),
+  result: Schema.Struct({ revision: Schema.Int }),
+  critical: ["expectedRevision"],
+});
+
 export const GRAPH_TEMPLATE_COMMANDS = [
+  graphEditorGetCommand,
+  graphEditorSaveCommand,
   graphTemplatesListCommand,
   graphTemplateGetCommand,
   graphTemplateSaveCommand,

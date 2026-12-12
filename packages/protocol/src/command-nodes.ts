@@ -598,6 +598,7 @@ const NAMED_NODE_READ_COMMANDS: ReadonlySet<string> = new Set([
   "graph_run_get",
   "graph_runs_list",
   // graphs domain (7007)
+  "graph_editor_get",
   "graph_templates_list",
   "graph_template_get",
   "graph_template_compile",

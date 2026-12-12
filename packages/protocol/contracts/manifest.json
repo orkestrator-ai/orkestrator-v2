@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1115,
-    "defined": 1115,
+    "commands": 1117,
+    "defined": 1117,
     "untyped": 0,
     "events": 48
   },
@@ -4984,6 +4984,24 @@
       "critical": [],
       "argsDigest": "sha256:0d06dac3e0feeea0fa7bb17fb897b9dcf70e0737968a71773042e55514216032",
       "resultDigest": "sha256:f669c037d550822e0d7ebd5565a42de3faf15ef5d5800aef5ffb0625e6c39b91"
+    },
+    "graph_editor_get": {
+      "domain": "graphs",
+      "since": 2,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:bb6eb63b33d540ecfa15678ede548df6fba8473ad7277506e85d0cec0fabdd77",
+      "resultDigest": "sha256:02643bc3c2a45b732ed13424bd204b61dbfd0811d5ca3f0e6b31d367006d37b2"
+    },
+    "graph_editor_save": {
+      "domain": "graphs",
+      "since": 2,
+      "access": "workspace",
+      "read": false,
+      "critical": ["expectedRevision"],
+      "argsDigest": "sha256:2067965c1d89d33346b5f27be1e8eaee48d5994e6b7dd2b003bd95b4de8c0260",
+      "resultDigest": "sha256:904224938d76a9aebf2de848b1c9d1078fc7cc04544277026488ee2beeeed4a6"
     },
     "graph_launch_options": {
       "domain": "graphs",

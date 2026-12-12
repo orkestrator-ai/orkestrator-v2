@@ -25,6 +25,7 @@
  * Keyword lints skip a match negated earlier in its sentence ("do not push").
  * Browser-safe.
  */
+import { graphPromptText } from "./prompt-connected-inputs.js";
 import {
   type CompiledGraphCapabilities,
   GRAPH_CAPABILITY_PROFILE_DEFINITIONS,
@@ -578,7 +579,8 @@ export function lintGraphNodePrompt(
     builtInLints(input, scope, prompt.builtIn, diagnostics);
   } else {
     const template =
-      parsed?.template ?? parseGraphPromptTemplate(prompt.template, { allowPartials: true });
+      parsed?.template ??
+      parseGraphPromptTemplate(graphPromptText(input.node), { allowPartials: true });
     diagnostics.addAll(template.diagnostics);
     const analysis = analyzeGraphPromptTemplate(template, { kind: "scope", scope });
     for (const occurrence of analysis.occurrences) {

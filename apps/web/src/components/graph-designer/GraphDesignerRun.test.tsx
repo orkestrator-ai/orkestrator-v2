@@ -100,7 +100,7 @@ function renderTab(data: GraphDesignerTabData) {
 }
 
 function runButton(): HTMLButtonElement {
-  return screen.getByRole("button", { name: /^Run$/ }) as HTMLButtonElement;
+  return screen.getByRole("button", { name: /^(Save & )?Run$/ }) as HTMLButtonElement;
 }
 
 beforeEach(() => {

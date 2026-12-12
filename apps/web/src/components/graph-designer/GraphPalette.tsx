@@ -55,7 +55,7 @@ export function GraphPalette({
       aria-label="Add to the graph"
       aria-orientation="horizontal"
       data-graph-palette=""
-      className="flex w-max flex-wrap items-center gap-0.5 rounded-lg border border-border bg-flow-node/95 p-1 shadow-md"
+      className="flex w-max max-w-full flex-wrap items-center gap-0.5 rounded-lg border border-border bg-flow-node/95 p-1 shadow-md"
     >
       <span className="px-1.5 text-[10px] font-semibold tracking-wide text-muted-foreground uppercase">
         Add

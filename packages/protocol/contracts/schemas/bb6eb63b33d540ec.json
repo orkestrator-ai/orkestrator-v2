@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:bb6eb63b33d540ecfa15678ede548df6fba8473ad7277506e85d0cec0fabdd77",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "owner": {
+          "type": "string"
+        },
+        "scope": {
+          "enum": ["draft", "project", "global"],
+          "type": "string"
+        }
+      },
+      "required": ["owner", "scope"],
+      "type": "object"
+    }
+  }
+}

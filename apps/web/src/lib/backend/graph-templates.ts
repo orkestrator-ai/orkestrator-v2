@@ -9,8 +9,10 @@ import type {
 } from "@orkestrator/protocol/graphs/library";
 import type { GraphTemplateV1 } from "@orkestrator/protocol/graphs/template";
 import { type AccountMachine } from "./agent-accounts";
-import { graphsOn } from "@/lib/node-scope/domains/graphs";
+import { graphs, graphsOn } from "@/lib/node-scope/domains/graphs";
 import { commandBackendClient, type BackendClient } from "./client";
+
+type EditorTarget = { scope: "draft" | "project" | "global"; owner: string };
 
 /**
  * The graph template library (item 109): built-in, user and project
@@ -100,6 +102,9 @@ export function createGraphTemplatesApi(client: BackendClient) {
   }
 
   return {
+    readEditorRecord: (target: EditorTarget) => graphs(client).graph_editor_get(target),
+    writeEditorRecord: (target: EditorTarget, text: string | null, expectedRevision: number) =>
+      graphs(client).graph_editor_save({ ...target, text, expectedRevision }),
     listGraphTemplates,
     getGraphTemplate,
     saveGraphTemplate,
@@ -115,6 +120,8 @@ export type GraphTemplatesApi = ReturnType<typeof createGraphTemplatesApi>;
 
 /** The window's command-scope binding (the counted shim, plan item 3002). */
 export const {
+  readEditorRecord,
+  writeEditorRecord,
   listGraphTemplates,
   getGraphTemplate,
   saveGraphTemplate,

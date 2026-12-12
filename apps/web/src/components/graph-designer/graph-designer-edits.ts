@@ -178,7 +178,7 @@ function freshAgent(id: string): GraphAgentNode {
     role: id,
     capabilities: { profile: "reviewer" },
     workspaceAccess: "read",
-    prompt: { template: "Describe what this step should do.\n" },
+    prompt: { template: "Summarize the key findings and recommend next steps.", autoInputs: true },
     inputs: [],
     outputs: [{ name: "result", type: "markdown@1" }],
   };
@@ -454,6 +454,13 @@ export function renameGraphInputPort(
       port.name === from ? { ...port, name: to } : port,
     );
     let next = { ...node, inputs } as GraphNodeSpec;
+    if (next.kind === "agent" && "template" in next.prompt) {
+      const template = next.prompt.template.replace(
+        /({{\s*[#^/>]?\s*input\.)([\w-]+)(?=[.\s}])/g,
+        (tag, prefix, key) => (key === from ? prefix + to : tag),
+      );
+      next = { ...next, prompt: { ...next.prompt, template } };
+    }
     if (next.when)
       next = {
         ...next,

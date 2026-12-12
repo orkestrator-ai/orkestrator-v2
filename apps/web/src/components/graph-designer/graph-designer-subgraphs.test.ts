@@ -241,8 +241,14 @@ describe("browser compile of a draft with sub-graphs", () => {
   }
 
   async function settle() {
-    for (let index = 0; index < 5; index++) await Promise.resolve();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    // The graphs domain loads lazily. Wait for the actual child read and
+    // its follow-up compile, even when the first import spans multiple ticks.
+    const store = appCommandStore(graphDesignerStore).getState();
+    const draft = store.tabs.get("tab-1")?.editor?.draft;
+    for (const node of draft?.nodes ?? []) {
+      if (node.kind === "subgraph") await store.loadSubgraphTemplate(null, node.template);
+    }
+    await Promise.resolve();
   }
 
   test("reads a user child once, then compiles the draft with it inlined", async () => {

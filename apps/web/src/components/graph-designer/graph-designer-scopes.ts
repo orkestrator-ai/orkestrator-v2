@@ -121,7 +121,25 @@ export function graphLoopPredicateScopeFor(
   return graphLoopPredicateScope(outputs, template.parameters, library);
 }
 
+/**
+ * The values a field can hold, for a dropdown: an enum's or a boolean's, and
+ * `null` (the literal, distinct from the string "null") when it is nullable.
+ */
+function fieldChoices(schema: Record<string, unknown>): {
+  choices?: (string | number | boolean | null)[];
+} {
+  const { schema: inner, nullable } = graphSchemaNonNull(schema);
+  let choices: (string | number | boolean | null)[] | undefined;
+  if (Array.isArray(inner.enum))
+    choices = inner.enum.filter((x): x is string | number | boolean =>
+      ["string", "number", "boolean"].includes(typeof x),
+    );
+  else if (inner.type === "boolean") choices = [true, false];
+  if (!choices) return {};
+  return { choices: nullable && !choices.includes(null) ? [...choices, null] : choices };
+}
 export interface GraphPathSuggestion {
+  choices?: (string | number | boolean | null)[];
   path: string;
   /** For display: `string`, `integer`, `array`, `string | null`, … */
   type: string;
@@ -154,7 +172,11 @@ export function graphPredicatePathSuggestions(
       if (out.length >= MAX_SUGGESTIONS) return;
       if (!child || typeof child !== "object" || Array.isArray(child)) continue;
       const path = prefix ? `${prefix}.${name}` : name;
-      out.push({ path, type: schemaTypeLabel(child as Record<string, unknown>) });
+      out.push({
+        path,
+        type: schemaTypeLabel(child as Record<string, unknown>),
+        ...fieldChoices(child as Record<string, unknown>),
+      });
       walk(child as Record<string, unknown>, path, depth + 1);
     }
   };
@@ -164,7 +186,11 @@ export function graphPredicatePathSuggestions(
   }
   for (const root of scope.roots) {
     if (out.length >= MAX_SUGGESTIONS) break;
-    out.push({ path: root.name, type: root.schema ? schemaTypeLabel(root.schema) : root.label });
+    out.push({
+      path: root.name,
+      ...(root.schema ? fieldChoices(root.schema) : {}),
+      type: root.schema ? schemaTypeLabel(root.schema) : root.label,
+    });
     if (root.schema) walk(root.schema, root.name, 0);
   }
   return out.slice(0, MAX_SUGGESTIONS);

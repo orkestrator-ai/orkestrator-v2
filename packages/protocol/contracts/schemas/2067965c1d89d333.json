@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:2067965c1d89d33346b5f27be1e8eaee48d5994e6b7dd2b003bd95b4de8c0260",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "expectedRevision": {
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "scope": {
+          "enum": ["draft", "project", "global"],
+          "type": "string"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["expectedRevision", "owner", "scope", "text"],
+      "type": "object"
+    }
+  }
+}

@@ -75,13 +75,23 @@ redoes (outside text fields), up to 100 steps. **Ctrl/Cmd+S** saves.
 - **Keyboard.** Arrow keys move between nodes, Enter selects, **C** opens
   "Connect to…", **L** opens "Loop…", **Shift+arrows** move a node.
 
-Leaving unsaved changes asks first. A new draft that was never saved is lost
-on reload. If someone else saved the same template while you were editing,
+The editor backs up one unfinished draft per environment. Wait for **Draft backed up** before reloading, then choose **Resume draft**. If a draft is incomplete, repair the highlighted problem in the recovery JSON to resume. Backups do not publish revisions. **Save** writes the template, while **Save & Run** and **Save & Mock run** save before launching. A backup warning means you should save your work before leaving; **Retry backup** tries again after repeated failures. Removing the environment removes its backup. Leaving unsaved changes asks first. If someone else saved the same template while you were editing,
 **Save** offers **Save as copy** or **Reload latest**.
+
+### Build a conditional workflow
+
+1. Choose **New graph**, give it a name in **Settings** and add an **Agent**. Click **Start** to set launch inputs and parameters. Choose a **Default model** in Settings or make that choice at launch.
+2. Write the review instructions. In **Returns**, choose **Define fields**. Add a text field named `verdict` with allowed values `pass, revise`. Click **Done**.
+3. Click **+ Next step**. The second agent receives the first result automatically. Type instructions for a revision. **Insert data** searches by node, field or type. Choose a field to insert it at the cursor. **Connect and insert** adds a new connection and inserts a reference in one undoable edit. The full result travels over the connection. **Preview prompt & check size** shows the evidence and system instructions.
+4. To guard just this step, under **Runs when** choose **Add condition**, select `result.verdict`, choose **equals** and select `revise`. **Try a value** predicts the result from sample data. Switch between choices or yes and no to see the prediction change. A missing required input, a false condition or an unknown comparison skips the step.
+5. To branch directly from an output, choose **Connect to… → Branch · add condition** and review the suggested rule. To branch on an existing path, select the connection and use **Add condition**, then **Insert condition**. The editor replaces the connection with a visible condition node. Its first matching rule forwards the data. Add a next step to an outlet, or set an Otherwise route for unmatched values. Without a fallback that path ends. Use a separate gate before joins and zipped connections.
+6. Set **Connect to… → End · graph result** on the original review output to return it even when revisions are skipped. Select **End** to inspect final outputs. Untick **Required result** on results from paths that may be skipped, so an untaken route does not fail the run.
+
+On a narrow pane choose **Back to canvas** to leave the inspector. **Templates** reopens the template list and runs. **More** includes sharing and import actions. Expand **Show checks** for details.
 
 ### Configure a node
 
-Select a node to edit it in the inspector. An agent node has four tabs:
+Select a node to edit it in the inspector. An agent node has five tabs. The Prompt tab also shows the connected data, condition, results and effective model. **Override for this node** sets its agent, model and reasoning effort. Change permissions under **Capabilities**. Providers and project policy still constrain the choices.
 
 - **Prompt.** Type `{{` for what the node can read: `> input.<port>` inserts an
   input as an evidence block, `input.<port>.<field>` a field, plus
@@ -105,6 +115,8 @@ Select a node to edit it in the inspector. An agent node has four tabs:
   (`ask_human`), retries, timeout, what happens on failure, and a `when`
   condition.
 
+- **Mock run.** Pin a test output without contacting a model.
+
 System nodes take their action's parameters in a typed form. Gates take
 branches with conditions (built with the condition editor, with path
 suggestions from the input types). Merges take a strategy: concat, dedupe (by
@@ -113,6 +125,12 @@ before approving) or choose (one of several options), and an optional
 timeout.
 
 ### Types
+
+Open **Structures** to build definitions within this template, or use **Define fields** on a result. **Edit fields** edits the shared local definition. Check **Used by** before changing it. The field form follows direct input references in prompts and rules on rename. Review complex paths, list items, pins and raw JSON manually. Reassign ports before removing a definition in use.
+
+**Global library** and **Project library** each offer **Review export** and a choice to include the example. Examples are omitted by default. **Use in template** takes an independent copy. A name and version collision with different content requires an explicit rename or version change.
+
+Click a connection to **Select fields**, **Filter list** or **Limit results** where the incoming type supports it. Choose **Create matching input structure** for a direct projection when the receiving input needs the reduced fields. **Advanced delivery** keeps the original transform JSON accessible. A prompt field reference alone does not restrict delivery.
 
 Results are typed. The library has built-in types (ticket, review report,
 workspace, decision, ...). For your own, open **Custom types** in the

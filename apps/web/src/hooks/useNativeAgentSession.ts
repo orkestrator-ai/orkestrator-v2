@@ -3684,6 +3684,8 @@ export function useNativeAgentSession<TMessage = unknown>({
    * null without reading anything when there is none.
    */
   const canLoadEarlierAutomatically = useCallback(() => Boolean(historyCursorRef.current), []);
+  /** Rows from before the live tail are held, retained across remounts (network-bytes 2007). */
+  const hasRetainedHistory = useCallback(() => historyMessagesRef.current.length > 0, []);
   const loadEarlierMessages = useCallback(
     async function loadEarlierMessagesPage(options?: {
       automatic?: boolean;
@@ -4113,6 +4115,7 @@ export function useNativeAgentSession<TMessage = unknown>({
     toolOutputTail,
     loadEarlierMessages,
     canLoadEarlierAutomatically,
+    hasRetainedHistory,
     initialLaunchOptionsRef,
     initialLaunchOptionsPendingRef,
     acknowledgeInitialLaunchOptions,

@@ -3,13 +3,13 @@ id: 2007
 title: "Transcripts: the automatic opening history page loads once per session"
 phase: 2
 plan: "T-5"
-status: not-started
+status: done
 depends_on: []
 blocked_by: ""
-owner: ""
-branch: ""
-pr: ""
-updated: 2026-12-11
+owner: "build pipeline f1bdd9fd"
+branch: "20261212-014008-f16c55af31fc"
+pr: "the transcript and session reads batch pull request"
+updated: 2026-12-12
 ---
 
 # 2007 · Transcripts: the automatic opening history page loads once per session
@@ -34,16 +34,16 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] Write a failing test first: mount, let the opening page load, unmount, remount, and count history reads.
-- [ ] If it reproduces, record that the opening page is done beside the retained history and skip it when history is held.
-- [ ] If it does not reproduce, strike the finding in Notes with the evidence.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] Write a failing test first: mount, let the opening page load, unmount, remount, and count history reads.
+- [x] If it reproduces, record that the opening page is done beside the retained history and skip it when history is held.
+- [x] ~~If it does not reproduce, strike the finding in Notes with the evidence.~~ Not applicable: it reproduced (Notes).
 
 ## Tests
 
-- [ ] A remount with retained history issues no automatic history read.
-- [ ] Scrolling near the top still pages.
-- [ ] A first open still loads its opening page.
+- [x] A remount with retained history issues no automatic history read.
+- [x] Scrolling near the top still pages.
+- [x] A first open still loads its opening page.
 
 ## Invariants to keep
 
@@ -59,7 +59,7 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Done when
 
-- [ ] The remount test passes, or the finding is struck with evidence.
+- [x] The remount test passes, or the finding is struck with evidence. (The test passes.)
 
 ## Validation
 
@@ -71,4 +71,8 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Notes
 
-None yet.
+- **2026-12-12, sites re-opened.** Drift from the report's lines: the opened-at marker is now `useAutoLoadEarlier.ts:80` and the effect `:117-151` (same code); the caller is `AgentNativeTab.controller.tsx:1308`. The session hook's cited lines moved with later edits, but `historyMessagesRef` is still seeded from the store's shared sync cache, so retained history survives a remount as the report said.
+- **Reproduced.** The new test "a remount over retained history issues no automatic history read" failed on the unmodified hook (the remount loaded one page from the retained head) and passes with the change.
+- **Change.** `useAutoLoadEarlier` takes `historyHeld`, sampled once when a session opens; when it is true the opening page is not owed. The session hook exposes `hasRetainedHistory` (rows held before the live tail) and the native tab passes it. Nothing new is stored, so no new bound is needed: the fact lives in the retained history itself, which already has its byte and count bounds. Paging near the top is unchanged.
+- **Decision 1:** kept the opening page under data saving (recommended option); no preference change.
+- **Doc:** [native-transcripts.md](../../docs/architecture/native-transcripts.md) ("Automatic paging") says the opening page is owed once per session.

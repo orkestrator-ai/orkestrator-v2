@@ -110,7 +110,7 @@ The gateway already records per-command request and response bytes in `/__orkest
 | 2004 | [Transcripts: acknowledge unread results without a forced snapshot](2004-unread-acknowledged-without-forced-snapshot.md) | not-started | — | T-2 | M | transcript and session reads |
 | 2005 | [Transcripts: a history reconciliation re-reads the rows that changed](2005-history-reconciliation-names-rows.md) | not-started | — | T-3 | M | transcript and session reads |
 | 2006 | [Transcripts: live-update answers omit what the base already says](2006-lean-live-update-envelope.md) | not-started | — | T-4, W-5 | M | transcript and session reads |
-| 2007 | [Transcripts: the automatic opening history page loads once per session](2007-opening-history-page-once.md) | not-started | — | T-5 | S | transcript and session reads |
+| 2007 | [Transcripts: the automatic opening history page loads once per session](2007-opening-history-page-once.md) | done | — | T-5 | S | transcript and session reads |
 | 2008 | [Transcripts: assistant prose is sent once](2008-derive-message-content-from-text-parts.md) | not-started | [2006](2006-lean-live-update-envelope.md) | T-6 | M | transcript and session reads |
 | 2009 | [Transcripts: the live id list changes by a splice](2009-live-message-ids-as-a-splice.md) | not-started | [2006](2006-lean-live-update-envelope.md) | T-7 | S | transcript and session reads |
 | 2010 | [Transcripts: session state changes by field](2010-session-state-delta.md) | not-started | [2006](2006-lean-live-update-envelope.md) | T-8 | M | transcript and session reads |

@@ -181,7 +181,11 @@ offers no control for it (a click that finds no cursor retires the control).
 (`useAutoLoadEarlier`): once when it opens on a transcript with earlier
 history, so it shows the live window plus one page (up to 200 rows and
 1 MiB), and again whenever the transcript's head comes within 800 px of the
-viewport. It pages from the cursor the tab holds
+viewport. The opening page is owed once per session, not once per mount: a
+remount over history the session still retains (`hasRetainedHistory`) loads
+no opening page, because the retained head is not a new opening head and
+treating it as one paged a step deeper on every return to the tab
+(network-bytes 2007). It pages from the cursor the tab holds
 (`canLoadEarlierAutomatically`), which is always a direct one. A page has its
 own request identity (`native-history-page-fence.ts`), separate from the
 live-tail reads: requesting one does not cancel a tail read already in flight,

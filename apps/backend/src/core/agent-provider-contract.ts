@@ -1314,6 +1314,13 @@ export interface BridgeConnection {
   accountId?: string;
   baseUrl: string;
   authToken: string;
+  /**
+   * Where the bridge process runs. `host` is a bridge this backend spawned on
+   * the same machine, so its answers never leave loopback and are not worth a
+   * gzip and a gunzip. Absent is treated like `container`: the hop may cross a
+   * user-space proxy (Docker Desktop) where fewer bytes can still pay.
+   */
+  placement?: "host" | "container";
   directory?: string;
   model?: string;
   effort?: string;

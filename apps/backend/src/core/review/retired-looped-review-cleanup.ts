@@ -89,7 +89,7 @@ export async function cleanupRetiredLoopedReviews(
         agent: target.agent,
         baseUrl: `http://127.0.0.1:${port}`,
         authToken: connection.authToken,
-        ...(local ? { directory: environment.worktreePath } : {}),
+        ...(local ? { placement: "host" as const, directory: environment.worktreePath } : {}),
       },
       { planUsage },
     );

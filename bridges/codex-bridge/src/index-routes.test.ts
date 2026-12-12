@@ -731,6 +731,31 @@ describe("session detail route outcomes", () => {
     );
   });
 
+  test("never compresses transcript responses for a client that asked for identity", async () => {
+    // The backend asks a host bridge for `identity` (plan 1013).
+    const messages = [
+      {
+        id: "message-identity",
+        role: "assistant" as const,
+        content: "done",
+        parts: [{ type: "text" as const, content: "compressible ".repeat(8_192) }],
+        createdAt: "2026-07-25T12:00:00.000Z",
+      },
+    ];
+    await withRuntimeMethod(
+      "getMessages",
+      async () => messages,
+      async () => {
+        const request = new Request("http://localhost/session/session-1/messages");
+        request.headers.set("Accept-Encoding", "identity");
+        const response = await app.request(request);
+        expect(response.status).toBe(200);
+        expect(response.headers.get("Content-Encoding")).toBeNull();
+        expect((await response.json()).messages[0]?.id).toBe("message-identity");
+      },
+    );
+  });
+
   test("uses the runtime completeness flag on the exact messages route", async () => {
     const { sessionId } = runtime.createSession({ mode: "build" });
     try {

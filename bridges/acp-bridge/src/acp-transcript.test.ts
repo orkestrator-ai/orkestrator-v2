@@ -2687,6 +2687,15 @@ describe("ACP bridge", () => {
     expect(((await refused.json()) as { messages: unknown[] }).messages.length).toBe(
       restored.messages.length,
     );
+
+    // The backend asks a host bridge for `identity` (plan 1013).
+    const identity = await nativeFetch(`${second.base}/session/${created.id}/messages`, {
+      headers: { ...second.headers, "accept-encoding": "identity" },
+    });
+    expect(identity.headers.get("content-encoding")).toBeNull();
+    expect(((await identity.json()) as { messages: unknown[] }).messages.length).toBe(
+      restored.messages.length,
+    );
   });
 
   /**

@@ -456,13 +456,27 @@ export async function boundedJson(
   }
 }
 
+/**
+ * The `Accept-Encoding` a bridge request sends. This is a server-to-server
+ * fetch, so unlike a browser client it must advertise compression explicitly;
+ * fetch transparently decodes the body and the byte guards measure the decoded
+ * JSON contract either way.
+ *
+ * A host bridge is asked for `identity`: its answer never leaves loopback, and
+ * gzip there only costs time and CPU. Measured on 2026-12-12 (plan 1013), an
+ * 8 MiB transcript read took 173-359 ms with gzip and 9-21 ms without, almost
+ * all of it the bridge compressing. A container bridge (or one whose
+ * placement is unknown) keeps gzip until the Docker Desktop hop, which crosses
+ * a user-space proxy, has been measured.
+ */
+export function bridgeAcceptEncoding(connection: Pick<BridgeConnection, "placement">): string {
+  return connection.placement === "host" ? "identity" : "gzip";
+}
+
 function authHeaders(connection: BridgeConnection): Headers {
   const headers = new Headers({
     "Content-Type": "application/json",
-    // This is a server-to-server fetch, so unlike a browser client it must
-    // advertise compression explicitly. Fetch transparently decodes the body;
-    // the byte guards below continue to measure the decoded JSON contract.
-    "Accept-Encoding": "gzip",
+    "Accept-Encoding": bridgeAcceptEncoding(connection),
   });
   if (connection.agent === "claude") {
     headers.set("X-Orkestrator-Claude-Token", connection.authToken);

@@ -174,8 +174,9 @@ async function compare(database: StorageDatabase, query: UsageHistoryQuery) {
       results.push(report);
       if (round) samples.push({ mode, ms, pause });
     }
-    deepStrictEqual(results[0], results[1]);
-    const result = results[0];
+    const [result, other] = results;
+    if (!result) throw new Error("benchmark round produced no report");
+    deepStrictEqual(result, other);
     equal(result.sessions, query.platform ? 57 : count);
     equal(result.recordingSince, shiftUsageDay(today, 80));
     deepStrictEqual(result.recordedPlatforms, ["claude", "codex", "pi"]);
@@ -216,7 +217,12 @@ try {
       .rows(USAGE_HISTORY_STORE)
       .list({ values: false })
       .reduce((sum, row) => sum + row.bytes, 0);
-    console.log({ bun: Bun.version, cpu: cpus()[0].model, count, payloadMiB: bytes / mib });
+    console.log({
+      bun: Bun.version,
+      cpu: cpus()[0]?.model ?? "unknown",
+      count,
+      payloadMiB: bytes / mib,
+    });
     await compare(database, { days: 90 });
     await compare(database, { days: 7, platform: "codex", environmentId: "env-0" });
   } finally {

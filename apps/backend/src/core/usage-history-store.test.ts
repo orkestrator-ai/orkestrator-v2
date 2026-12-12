@@ -3,7 +3,11 @@ import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { NativeAgentTurnUsage } from "@orkestrator/protocol/native-agent";
-import { usageDayKey } from "@orkestrator/protocol/usage-history";
+import {
+  shiftUsageDay,
+  usageDayKey,
+  type UsageHistoryQuery,
+} from "@orkestrator/protocol/usage-history";
 import type { StorageDatabase } from "./storage/database.js";
 import { openBackendDatabase } from "./storage/stores.js";
 import { USAGE_HISTORY_STORE } from "./usage-history-layout.js";
@@ -15,7 +19,12 @@ import {
 } from "./usage-history-store.js";
 import { UsageHistoryRecorder } from "./usage-history-recorder.js";
 import { normalizeProviderContextUsage } from "./agent-provider-runtime.js";
-import { MAX_RECORDED_TURN_IDS } from "./usage-history-record.js";
+import {
+  applyTurnToRecord,
+  emptyUsageSessionRecord,
+  MAX_RECORDED_TURN_IDS,
+  type UsageSessionRecord,
+} from "./usage-history-record.js";
 
 const directories: string[] = [];
 const databases: StorageDatabase[] = [];
@@ -344,6 +353,84 @@ test("reports where recording began and which platforms exist past every filter"
     "claude",
     "codex",
   ]);
+});
+
+test("a large recording reports the same as reading every session before aggregating", async () => {
+  // The default-suite counterpart of scripts/benchmark-usage-history.ts: the
+  // incremental reader must agree with the materializing one it replaced,
+  // including whole-recording metadata taken from sessions a filter excludes.
+  const now = new Date(2026, 11, 12, 12);
+  const today = usageDayKey(now);
+  const count = 2_000;
+  const database = connect(await dataDirectory());
+  const rows: Record<string, UsageSessionRecord> = {};
+  for (let i = 0; i < count; i++) {
+    const platform = i === 0 ? "pi" : i % 2 ? "claude" : "codex";
+    const stamp = new Date(now.getTime() - (count - i) * 1000).toISOString();
+    const record = emptyUsageSessionRecord(`env-${Math.floor(i / 2) % 100}`, platform, stamp);
+    record.environmentName = `Environment ${i}`;
+    record.projectName = `Project ${i}`;
+    for (let j = 0; j < 4; j++) {
+      const day = shiftUsageDay(today, i === 0 ? 80 : (i % 14) + Math.floor(j / 2));
+      applyTurnToRecord(
+        record,
+        {
+          turnId: `turn-${j}`,
+          inputTokens: 100 + i,
+          outputTokens: 50,
+          cacheReadTokens: 20,
+          cacheWriteTokens: 10,
+          modelId: `model-${j % 2}`,
+          costUsd: 0.125,
+        },
+        day,
+        stamp,
+      );
+    }
+    rows[`session-${String(i).padStart(5, "0")}`] = record;
+  }
+  rows["session-unreadable"] = rows["session-00001"]!;
+  rows["session-invalid"] = rows["session-00001"]!;
+  database.writeStore(USAGE_HISTORY_STORE, rows);
+  database.db
+    .query(
+      "UPDATE store_rows SET value = '{ not json' WHERE store = ? AND key = 'session-unreadable'",
+    )
+    .run(USAGE_HISTORY_STORE);
+  database.db
+    .query("UPDATE store_rows SET value = '[1]' WHERE store = ? AND key = 'session-invalid'")
+    .run(USAGE_HISTORY_STORE);
+  database.db
+    .query("UPDATE stores SET revision = revision + 1 WHERE name = ?")
+    .run(USAGE_HISTORY_STORE);
+
+  type Reader = { readRecords(): Iterable<{ key: string; record: UsageSessionRecord }> };
+  const incremental = new UsageHistoryStore({ database: () => database, now: () => now });
+  expect(Array.isArray((incremental as unknown as Reader).readRecords())).toBe(false);
+  const materialized = new UsageHistoryStore({ database: () => database, now: () => now });
+  const production = (materialized as unknown as Reader).readRecords.bind(materialized);
+  Object.assign(materialized, { readRecords: () => Array.from(production()) });
+
+  const queries: UsageHistoryQuery[] = [
+    { days: 90 },
+    { days: 30, platform: "claude" },
+    { days: 7, platform: "codex", environmentId: "env-0" },
+  ];
+  for (const query of queries) {
+    const reference = materialized.report(query);
+    const report = incremental.report(query);
+    expect({ ...report, generatedAt: reference.generatedAt }).toEqual(reference);
+    expect(report.sessions).toBeGreaterThan(0);
+    expect(report.recordingSince).toBe(shiftUsageDay(today, 80));
+    expect(report.recordedPlatforms).toEqual(["claude", "codex", "pi"]);
+  }
+  expect(incremental.report({ days: 90 }).sessions).toBe(count);
+  // The newest env-0 stamp belongs to a Claude session the Codex filter excludes.
+  const label = incremental
+    .report({ days: 7, platform: "codex", environmentId: "env-0" })
+    .environments.find((entry) => entry.environmentId === "env-0");
+  expect(label?.name).toBe("Environment 1801");
+  expect(label?.projectName).toBe("Project 1801");
 });
 
 test("a report never prunes; retention is swept from the write path", async () => {

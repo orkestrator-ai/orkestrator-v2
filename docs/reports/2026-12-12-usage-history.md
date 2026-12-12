@@ -65,6 +65,13 @@ instance. Both readers use the same parser, aggregation and cache insertion.
   next query saw both commits. Tests also cover replacing a database at the
   same revision, repeat reads, mutation of returned reports, changes to
   labels and turns, deletion, eviction and local day rollover.
+- The benchmark is opt-in, so the default suite carries a smaller copy of its
+  parity check: `usage-history-store.test.ts` seeds 2,000 sessions of the
+  same shape plus an unreadable and an invalid row, and requires the
+  incremental and materializing readers to return equal reports for full,
+  platform-filtered and environment-filtered queries, including the
+  whole-recording start date, platform options and the newest label taken
+  from an excluded session.
 
 The pause includes scheduling overhead and any collections during the query.
 The synchronous generator yields to the aggregation loop only. It does not

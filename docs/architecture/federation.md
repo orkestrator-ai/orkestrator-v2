@@ -1037,14 +1037,21 @@ button):
   the dragged order above. **Most recent** puts the project or repository
   interacted with most recently first (`apps/web/src/lib/project-recency.ts`):
   the newest user interaction in its environments, project homes included,
-  or user prompt to its coordinators, across every machine it is shown on.
+  the newest creation of one of its environments, or user prompt to its
+  coordinators, across every machine it is shown on.
   Accepted composer prompts, newly queued prompts, submissions in tracked
   agent terminals and successful editor saves record an environment's
-  `lastUserInteractionAt`.
-  Node summaries relay that timestamp and each project's last coordinator
-  prompt. Older nodes and records can omit these fields. Folders stay together
-  and sort by their newest member.
-  Undated projects come last, and ties keep the manual order. Headings and
+  `lastUserInteractionAt`. Creation counts too because an environment created
+  with an opening prompt has it sent by the backend's launch, which records no
+  interaction; without it a new environment, on any machine, left its project
+  at the bottom until the first follow-up.
+  Node summaries relay those timestamps and each project's last coordinator
+  prompt. Older nodes and records can omit `lastUserInteractionAt`; their
+  environments are dated by creation. Folders stay together and sort by their
+  newest member.
+  Undated projects come last, and ties keep the manual order. A project or
+  heading that changes place slides there (`ReorderAnimatedItem`, the same
+  movement as the activity list's rows; none under reduced motion). Headings and
   projects cannot be dragged while it is chosen, and the manual order is kept
   for when Manual is chosen again. A single-machine window offers the same
   choice; compact keeps the manual order.

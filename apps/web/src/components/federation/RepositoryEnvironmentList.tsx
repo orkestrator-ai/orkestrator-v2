@@ -21,6 +21,7 @@ import {
   coordinatorActivityLabel,
 } from "@/components/projects/CoordinatorActivityIcon";
 import { PendingEnvironmentRows } from "@/components/sidebar/PendingEnvironmentRows";
+import { ReorderAnimatedItem } from "@/components/sidebar/ReorderAnimatedItem";
 import { SortableProjectFolder } from "@/components/sidebar/SortableProjectFolder";
 import { SortableEnvironmentRowFrame } from "@/components/sidebar/EnvironmentRowFrame";
 import { SidebarDragOverlay, type SidebarDragItem } from "@/components/sidebar/SidebarDragOverlay";
@@ -435,7 +436,13 @@ export function RepositoryEnvironmentList({
           items={shownEntries.map((entry) => entry.dragId)}
           strategy={verticalListSortingStrategy}
         >
-          {shownEntries.map(renderEntry)}
+          {shownEntries.map((entry, index) => (
+            // "Most recent" moves a heading whenever another repository gets
+            // newer; it slides to its new place rather than jumping there.
+            <ReorderAnimatedItem key={entry.dragId} position={index} animate={recent}>
+              {renderEntry(entry)}
+            </ReorderAnimatedItem>
+          ))}
         </SortableContext>
       </DndContext>
     </div>

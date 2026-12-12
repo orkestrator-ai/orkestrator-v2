@@ -176,6 +176,9 @@ function boundEnvironments(
         ? { lastUserInteractionAt: environment.lastUserInteractionAt }
         : {}),
       ...(environment.prState ? { prState: environment.prState } : {}),
+      // As a node summary carries it: the "Most recent" order dates a new
+      // environment by its creation (`project-recency.ts`).
+      ...(environment.createdAt ? { createdAt: environment.createdAt } : {}),
       hasUnreadWork: environment.hasUnreadWork === true,
       ...(environment.environmentType ? { environmentType: environment.environmentType } : {}),
       deleting: environmentHasDeletionTombstone(environment),

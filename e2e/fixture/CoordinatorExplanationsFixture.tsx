@@ -71,6 +71,7 @@ export function CoordinatorExplanationsFixture() {
                 selectedModelId="model"
                 selectedModelLabel="Fixture model"
                 onModelChange={() => {}}
+                platformNotes={{ cursor: "Cursor exposes no approval callback to verify them." }}
                 platformBadges={{
                   codex: {
                     label: "Read-only · Enforced",

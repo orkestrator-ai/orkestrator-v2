@@ -973,8 +973,9 @@ places the user acts:
   works by touch and keyboard, with the tier's one-sentence meaning from the
   table below, the checkout path and context revision, and a link to
   **Settings → Coordinator**, where the safety level is set. In the picker,
-  each platform button keeps the tier in its accessible name and tooltip.
-  Only the note above the models shows a tier pill for the platform in view,
+  each platform button keeps the tier in its accessible name and tooltip,
+  and a platform with a qualification reason keeps its amber dot on the
+  icon. Only the note above the models shows a tier pill for the platform in view,
   followed by the backend's qualification reason when available. Nothing
   appends a second "cannot verify" sentence to the reason.
 

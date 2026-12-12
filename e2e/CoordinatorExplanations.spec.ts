@@ -47,6 +47,14 @@ test("toolbar fits and the picker shows the tier only above the provider icons",
   await expect(platforms).not.toContainText("Read-only");
   const tier = page.getByRole("note").locator("[data-native-platform-badge]");
   await expect(tier).toHaveText("Read-only · Enforced");
+  // A badged platform with a caveat keeps its amber dot; one without a caveat has none.
+  const marker = "[data-platform-caveat-marker]";
+  await expect(
+    platforms.getByRole("button", { name: /^cursor models/ }).locator(marker),
+  ).toBeVisible();
+  await expect(
+    platforms.getByRole("button", { name: /^codex models/ }).locator(marker),
+  ).toHaveCount(0);
   await page.screenshot({
     path: path.resolve(`output/visual-previews/c10-picker-after-${testInfo.project.name}.png`),
   });

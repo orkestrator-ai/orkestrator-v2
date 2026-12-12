@@ -965,6 +965,45 @@ describe("AgentModelPicker", () => {
   });
 
   for (const mobile of [false, true]) {
+    test(`marks every caveated platform on the rail, badged or not (${mobile ? "touch" : "desktop"})`, () => {
+      setMobileViewport(mobile);
+      renderPicker({
+        models: [
+          { platform: "codex", id: "codex-model", label: "Codex model" },
+          { platform: "cursor", id: "cursor-model", label: "Cursor model" },
+          { platform: "pi", id: "pi-model", label: "Pi model" },
+        ],
+        enabledPlatforms: ["codex", "cursor", "pi"],
+        selectedPlatform: "codex",
+        selectedModelId: "codex-model",
+        platformNotes: {
+          cursor: "Cursor exposes no approval callback to verify them.",
+          pi: "Pi has no MCP client.",
+        },
+        platformBadges: {
+          codex: { label: "Read-only · Enforced", description: "Enforced", tone: "positive" },
+          cursor: {
+            label: "Read-only · Provider-configured",
+            description: "Provider-configured",
+            tone: "caution",
+          },
+        },
+      });
+      openPicker();
+      const marker = (name: string) =>
+        screen.getByRole("button", { name }).querySelector("[data-platform-caveat-marker]");
+      // Badged and caveated: the dot is the only visible caveat signal before selection.
+      expect(
+        marker(
+          "cursor models, Read-only · Provider-configured. Cursor exposes no approval callback to verify them.",
+        )?.className.split(" "),
+      ).toEqual(expect.arrayContaining(["bg-amber-400"]));
+      // Caveat without a badge keeps its dot.
+      expect(marker("pi models, Pi has no MCP client.") === null).toBe(false);
+      // A badge without a caveat gets no dot.
+      expect(marker("codex models, Read-only · Enforced") === null).toBe(true);
+    });
+
     test(`shows only the current platform's tier above the models (${mobile ? "touch" : "desktop"})`, () => {
       setMobileViewport(mobile);
       const tiers = { codex: "Enforced", cursor: "Provider-configured", pi: "Advisory" } as const;

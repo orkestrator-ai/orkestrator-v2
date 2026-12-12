@@ -203,6 +203,8 @@ function PlatformIcon({ platform }: { platform: AgentPlatform }) {
 /**
  * Keep the rail compact. The accessible name and tooltip include the tier
  * and caveat before selection. Only the current catalogue's note shows a pill.
+ * The amber dot marks every platform with a caveat, badged or not: with no
+ * tier pill on the button it is the only visible signal before selection.
  */
 function PlatformRailButton({
   platform,
@@ -238,9 +240,10 @@ function PlatformRailButton({
       )}
     >
       <PlatformIcon platform={platform} />
-      {caveat && !badge ? (
+      {caveat ? (
         <span
           aria-hidden="true"
+          data-platform-caveat-marker=""
           className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-amber-400"
         />
       ) : null}

@@ -622,6 +622,10 @@ is created and prompted in provider plan mode with `readOnly: true` (the
 fan-out host's `reviewerMode: "plan"`; for a single pipeline reviewer,
 `startStage` and every redispatch of its session, including repairs, reminders
 and user messages). OpenCode reviewers also get the constrained reviewer shell.
+Codex skips its implementation-plan instructions and plan approval marker on
+explicitly read-only turns. A pipeline review opened in a native tab also
+omits the mode picker, Shift+Tab mode cycling, plan approval and Address all,
+including for earlier transcripts. The pipeline dispatches fixes separately.
 Consolidation is a report-only turn and is read-only too. How strongly
 read-only is enforced depends on the provider: Claude (with its OS sandbox)
 and Codex enforce it, OpenCode and Cursor configure it, Grok treats it as

@@ -3237,6 +3237,41 @@ describe("AgentNativeTab", () => {
       expect(screen.getByRole("menuitem", { name: "Mention file from workspace" })).toBeTruthy();
     });
 
+    test.each(["codex", "cursor"] as const)(
+      "keeps mode and implementation actions out of an attached %s pipeline review",
+      async (platform) => {
+        seedProjection({
+          composer: { selectedModeId: "plan" },
+          messages: [
+            {
+              id: "assistant-review",
+              role: "assistant",
+              content: "Review interrupted",
+              planReview: true,
+              parts: [],
+              createdAt: "2026-09-08T10:00:00.000Z",
+            },
+          ],
+        });
+        renderInAppCommandScope(
+          <AgentNativeTab
+            tabId="build-pipeline-session:pipeline:review"
+            data={identity(platform)}
+            isActive
+            isReviewTab
+          />,
+        );
+
+        const input = await screen.findByRole("textbox");
+        expect(screen.queryByTestId("native-mode-picker")).toBeNull();
+        expect(screen.queryByRole("button", { name: "Approve plan" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Switch to Build" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Address all" })).toBeNull();
+        fireEvent.keyDown(input, { key: "Tab", shiftKey: true });
+        expect(updateNativeAgentControlsMock).not.toHaveBeenCalled();
+      },
+    );
+
     test("cycles conversation mode with Shift+Tab", async () => {
       seedProjection();
       renderInAppCommandScope(

@@ -411,7 +411,10 @@ export class CodexRuntimePrompt {
       );
       if (unavailable) return commandRefusal(unavailable.message);
     }
-    const isPlanReview = session.config.mode === "plan";
+    // Workflows also use plan sessions for their sandbox. An explicitly
+    // read-only dispatch carries its own task (e.g. report findings), so it
+    // must neither request an implementation plan nor offer to approve one.
+    const isPlanReview = session.config.mode === "plan" && !input.readOnly;
     // Consolidation is a structured report turn, not a planning turn. Keep the
     // reusable Fix session in build mode while applying the read-only boundary
     // and workflow-result approval only to this dispatch. Where Codex's command
@@ -691,7 +694,9 @@ export class CodexRuntimePrompt {
     const recordsTypedPrompt = promptWithRecoveredContext !== input.prompt;
     const engineInput: EngineUserInput[] = withSkillInput(
       toEngineInput(
-        wrapPromptForConversationMode(promptWithRecoveredContext, session.config.mode),
+        isPlanReview
+          ? wrapPromptForConversationMode(promptWithRecoveredContext, "plan")
+          : promptWithRecoveredContext,
         input.attachments,
       ),
       skillInput,

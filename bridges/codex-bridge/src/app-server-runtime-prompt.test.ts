@@ -1323,25 +1323,30 @@ describe("at-most-once dispatch", () => {
     expect(h.child().requests.some((request) => request.method === "turn/start")).toBe(false);
   });
 
-  test("a read-only build turn uses the sandbox without the plan preamble", async () => {
-    const h = await harness();
-    const { sessionId } = h.runtime.createSession({ mode: "build" });
+  test.each(["build", "plan"] as const)(
+    "a read-only workflow turn in %s uses the sandbox without requesting a plan",
+    async (mode) => {
+      const h = await harness();
+      const { sessionId } = h.runtime.createSession({ mode });
 
-    expect(
-      await h.runtime.prompt(sessionId, {
-        prompt: "Consolidate the reports",
-        requestId: "review-1",
-        attachments: [],
-        readOnly: true,
-      }),
-    ).toMatchObject({ ok: true });
+      expect(
+        await h.runtime.prompt(sessionId, {
+          prompt: "Consolidate the reports",
+          requestId: "review-1",
+          attachments: [],
+          readOnly: true,
+        }),
+      ).toMatchObject({ ok: true });
 
-    const turn = h.child().requests.find((request) => request.method === "turn/start")!;
-    expect(turn.params.sandboxPolicy).toEqual({ type: "readOnly", networkAccess: false });
-    expect(turn.params.input).toEqual([
-      { type: "text", text: "Consolidate the reports", text_elements: [] },
-    ]);
-  });
+      expect((await h.runtime.getMessages(sessionId))![1]!.planReview).toBeUndefined();
+      expect(await h.runtime.getConfig(sessionId)).toMatchObject({ mode });
+      const turn = h.child().requests.find((request) => request.method === "turn/start")!;
+      expect(turn.params.sandboxPolicy).toEqual({ type: "readOnly", networkAccess: false });
+      expect(turn.params.input).toEqual([
+        { type: "text", text: "Consolidate the reports", text_elements: [] },
+      ]);
+    },
+  );
 
   test("a read-only workflow result turn approves its attempt-scoped MCP tools", async () => {
     const h = await harness();

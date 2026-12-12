@@ -733,6 +733,26 @@ side agent** instead changes the assigned main's role and opens its replacement
 in one workspace write. The old tab stays beside it with its provider session
 and history. Its bridge retires so it reconnects with side permissions. Pending
 main mail, worker replies and open delegations follow the new main.
+
+Conversion holds the environment fence against new prompts and mail injects
+(`beginCoordinatorConversion`) from its live-work check until the old bridge
+is retired, so no turn can start on a bridge it is about to stop. It refuses
+while live work is observed or a submission is still being acknowledged.
+Retirement (credential revocation and the bridge stop) runs as soon as the
+role is written, before the snapshot reads that follow. Work that appears by
+then is never killed: the stop is skipped. A coordinator bridge records the
+role it was launched with, so a skipped or failed stop still cannot be
+reused for the side tab: the next start refuses a new turn while the old
+bridge is busy and replaces it once idle. `closeUnused` closes empty,
+unassigned side composers in the same write, as it does for a new
+conversation, so they cannot fill the conversation limit.
+
+The converted conversation keeps the mail its own session asked for: its
+side-owned self-reminders and the answers of suborks it started (before or
+after conversion) reach its own inbox. Other agent and system mail addressed
+to it goes to the current main. The wakes it admitted while it was main still
+count against the hourly wake limit of its successor's pairs, so converting
+cannot release held mail early.
 Both paths open a fresh, unassigned main in the
 same tab group and tab position, whose composer offers
 every qualified platform. If agent mail arrives before the user picks one, that

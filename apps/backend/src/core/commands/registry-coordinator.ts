@@ -68,6 +68,7 @@ import { isGitHubPullRequestRef } from "@orkestrator/protocol/github-pull-reques
 import { nativeAgentSessionStorageKey } from "../native-agent/service.js";
 import { localServerStopCommandName } from "../local-server-runtime.js";
 import { isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
+import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import {
   coordinatorActivityByProject,
   coordinatorLastUserPromptByProject,
@@ -120,6 +121,8 @@ async function assertWorkerDelegationAvailable(
     throw new Error("That worker tab already has an outstanding coordinator delegation");
   }
 }
+
+const log = createLogger("coordinator");
 
 /** The report contract a worker on this node is given with its delegation. */
 export function localReportInstruction(): string {
@@ -310,35 +313,68 @@ export function registerCoordinatorCommands(
       conversationId === null ? null : asNonBlankString(conversationId, "conversationId"),
     );
   });
-  register(convertCoordinatorToSideAgentCommand, async ({ projectId, conversationId }, context) => {
-    if (!context.coordinators) throw new Error("Coordinator service is unavailable");
-    const id = asNonBlankString(projectId, "projectId");
-    const conversation = asNonBlankString(conversationId, "conversationId");
-    const current = await context.storage.coordinators.getCoordinatorWorkspace(id);
-    const item = current?.conversations.find(
-      (entry) => entry.id === conversation && !entry.closedAt,
-    );
-    if (!current || !item?.agent || item.role !== "main")
-      throw new Error("The assigned main conversation is no longer available");
-    const runtimeId = coordinatorRuntimeId(current.id, conversation);
-    // Restarting the bridge also stops background tasks and in-flight dispatches.
-    if (await context.nativeAgents?.hasObservedLiveWork(runtimeId, item.agent)) {
-      throw new Error(
-        "Wait for the Coordinator's active work to finish or stop it before changing agent.",
+  register(
+    convertCoordinatorToSideAgentCommand,
+    async ({ projectId, conversationId, closeUnused }, context) => {
+      const coordinators = context.coordinators;
+      if (!coordinators) throw new Error("Coordinator service is unavailable");
+      const id = asNonBlankString(projectId, "projectId");
+      const conversation = asNonBlankString(conversationId, "conversationId");
+      const current = await context.storage.coordinators.getCoordinatorWorkspace(id);
+      const item = current?.conversations.find(
+        (entry) => entry.id === conversation && !entry.closedAt,
       );
-    }
-    const snapshot = await context.coordinators.convertToSideAgent(id, conversation);
-    // Retire the main credential and its bridge. The session mapping stays
-    // intact so the side tab reattaches to the same provider conversation.
-    context.controlMcp?.revokeCoordinatorCredentials(current.id, conversation);
-    await Promise.resolve(
-      dependencies.commands.get(localServerStopCommandName(item.agent))?.(
-        { environmentId: runtimeId },
-        context,
-      ),
-    ).catch(() => undefined);
-    return snapshot;
-  });
+      if (!current || !item?.agent || item.role !== "main")
+        throw new Error("The assigned main conversation is no longer available");
+      const agent = item.agent;
+      const runtimeId = coordinatorRuntimeId(current.id, conversation);
+      // Refuse new prompts and mail injects for the whole conversion, from
+      // before the live-work check until the old bridge is retired, so nothing
+      // can start on a bridge this command is about to stop.
+      const releaseFence = context.runtime.environments.fence.beginCoordinatorConversion(runtimeId);
+      try {
+        // Restarting the bridge also stops background tasks and in-flight dispatches.
+        if (await context.nativeAgents?.hasObservedLiveWork(runtimeId, agent)) {
+          throw new Error(
+            "Wait for the Coordinator's active work to finish or stop it before changing agent.",
+          );
+        }
+        return await coordinators.convertToSideAgent(id, conversation, {
+          closeUnused: Array.isArray(closeUnused)
+            ? closeUnused
+                .filter((entry): entry is string => typeof entry === "string" && entry.length > 0)
+                .slice(0, 64)
+            : [],
+          // Runs once the role is written, before anything that can fail. The
+          // session mapping stays intact so the side tab reattaches to the same
+          // provider conversation. Should the stop not happen, the bridge's
+          // launch still records the main role, so the next idle start
+          // replaces it with one holding side capabilities (servers.ts).
+          afterConversion: async () => {
+            context.controlMcp?.revokeCoordinatorCredentials(current.id, conversation);
+            if (await context.nativeAgents?.hasObservedLiveWork(runtimeId, agent)) {
+              log.warn("convert.retire-deferred", { coordinatorId: current.id, reason: "busy" });
+              return;
+            }
+            try {
+              await dependencies.commands.get(localServerStopCommandName(agent))?.(
+                { environmentId: runtimeId },
+                context,
+              );
+            } catch (error: unknown) {
+              log.warn("convert.retire-deferred", {
+                coordinatorId: current.id,
+                reason: "stop-failed",
+                error: formatLogError(error, { stack: false }),
+              });
+            }
+          },
+        });
+      } finally {
+        releaseFence();
+      }
+    },
+  );
   register(closeCoordinatorConversationCommand, async ({ projectId, conversationId }, context) => {
     if (!context.coordinators) throw new Error("Coordinator service is unavailable");
     const id = asNonBlankString(projectId, "projectId");

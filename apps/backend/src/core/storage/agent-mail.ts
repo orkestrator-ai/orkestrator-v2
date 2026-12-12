@@ -128,6 +128,22 @@ function sortableId(): string {
 }
 
 /**
+ * Backend mail a session requested for itself: a reminder its own schedule
+ * fires, or the answers of the suborks it started. A side agent receives these
+ * like any other session, though no other system mail reaches it, and a
+ * converted main keeps them rather than having them redirected to its
+ * successor. The senders are backend code that already addressed the owning
+ * session (`scheduled-jobs/executor.ts`, `native-agent/suborks.ts`).
+ */
+function sessionOwnedSystemMail(sender: AgentMailSender): boolean {
+  return (
+    sender.kind === "system" &&
+    (sender.source === "self-reminder" ||
+      (sender.source === "workflow" && sender.resourceId.startsWith("subork:")))
+  );
+}
+
+/**
  * Agent mail (`agent-mail.json`): sending and replying, per-message state,
  * conversations, and deletion and retention. Mailbox synchronisation, inject
  * scheduling and budgets are collaborators sharing one {@link AgentMailStore}
@@ -157,7 +173,10 @@ export class AgentMailRepository {
    * worker launched by a replaced main still holds. Redirected mail starts a
    * new message rather than replying into the closed conversation's thread,
    * whose other end no longer exists. Open conversations, side agents
-   * included, are left alone; who may mail them is checked at send.
+   * included, are left alone; who may mail them is checked at send. A main
+   * converted to a side agent is the exception: agents' mail to it is a reply
+   * to the former main and goes to the current one, while the user's, the
+   * main's and its own session's mail (`sessionOwnedSystemMail`) stays.
    */
   private async resolveCoordinatorAddress(
     sender: AgentMailSender,
@@ -192,10 +211,13 @@ export class AgentMailRepository {
       const conversationId = coordinatorConversationIdFromRuntimeId(input.toEnvironmentId);
       const conversation = workspace.conversations.find((item) => item.id === conversationId);
       // One mailbox per conversation, so its tab id is never in doubt.
-      // Replies to the former main from workers still belong to the main.
+      // Replies to the former main from workers still belong to the main. Mail
+      // the retained session asked for itself (its reminders, its suborks'
+      // answers) follows the session, as do the user and the main.
       const redirect =
         conversation?.convertedToSideAt &&
         sender.kind !== "user" &&
+        !sessionOwnedSystemMail(sender) &&
         !(sender.kind === "coordinator" && sender.conversationId === open?.id);
       if (conversation && !conversation.closedAt && !redirect) {
         if (open?.id === conversation.id) await this.startUnassignedMain(sender, workspace, open);
@@ -291,6 +313,7 @@ export class AgentMailRepository {
     if (
       recipient.coordinatorRole === "side" &&
       sender.kind !== "user" &&
+      !sessionOwnedSystemMail(sender) &&
       !(
         senderMailbox?.coordinatorRole === "main" &&
         senderMailbox.coordinatorId === recipient.coordinatorId

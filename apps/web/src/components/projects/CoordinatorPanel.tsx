@@ -335,6 +335,7 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
             createdSnapshot = await nodeBackend.convertCoordinatorToSideAgent(
               projectId,
               replacingMain,
+              closeUnused,
             );
           } else {
             closedSnapshot = replacingMain

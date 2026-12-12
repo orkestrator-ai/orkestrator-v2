@@ -252,7 +252,10 @@ export const selectCoordinatorConversationCommand = defineCommand({
   critical: [],
 });
 
-/** Keeps the current main as a side agent and opens a fresh main. */
+/**
+ * Keeps the current main as a side agent and opens a fresh main. `closeUnused`
+ * is read leniently, as for `create_coordinator_conversation`.
+ */
 export const convertCoordinatorToSideAgentCommand = defineCommand({
   domain: coordinatorDomain,
   name: "convert_coordinator_to_side_agent",
@@ -262,6 +265,7 @@ export const convertCoordinatorToSideAgentCommand = defineCommand({
   args: Schema.Struct({
     projectId: Schema.String,
     conversationId: Schema.String,
+    closeUnused: optionalUnknown,
   }),
   result: CoordinatorSnapshotSchema,
   critical: [],

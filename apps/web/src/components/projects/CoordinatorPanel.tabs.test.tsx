@@ -327,6 +327,18 @@ describe("CoordinatorPanel tab strip", () => {
   });
 
   test("Change agent can keep the original tab beside the fresh main", async () => {
+    // An empty, unassigned side composer closes with the conversion, as it
+    // would with close-and-replace, so it cannot use up the conversation limit.
+    const unusedSide: CoordinatorConversation = {
+      ...sideConversation,
+      id: "unused-side",
+      tabId: "coordinator-unused-side",
+      logicalSessionKey: "coordinator-coordinator-1:unused-side",
+      title: "Side 2",
+      sideOrdinal: 2,
+      agent: undefined,
+    };
+    ensuredSnapshot = withWorkspace({ conversations: [mainConversation, unusedSide] });
     convert.mockImplementation(async () => {
       ensuredSnapshot = withWorkspace({
         conversations: [
@@ -354,7 +366,7 @@ describe("CoordinatorPanel tab strip", () => {
     const fresh = await screen.findByRole("tab", {
       name: "Coordinator, main, no agent chosen yet",
     });
-    expect(convert).toHaveBeenCalledWith("project-1", "conversation-1");
+    expect(convert).toHaveBeenCalledWith("project-1", "conversation-1", ["unused-side"]);
     expect(closeConversation).not.toHaveBeenCalled();
     expect(createConversation).not.toHaveBeenCalled();
     expect(fresh.getAttribute("aria-selected")).toBe("true");

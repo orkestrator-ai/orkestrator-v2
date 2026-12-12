@@ -7,6 +7,7 @@ import {
   canStartStaticFallbackCompression,
   COMPRESSION_MIN_BYTES,
   compressionModeForListener,
+  createStreamingGzip,
   GATEWAY_COMMAND_METRIC_MAP_LIMIT,
   GATEWAY_COMMAND_METRIC_TOTAL_LABEL_BYTES,
   GATEWAY_COMPRESSION_MODES,
@@ -29,11 +30,14 @@ import {
   recoverBodyResponseError,
   resolveGatewayCompressionMode,
   settlePreparedBodyResponse,
+  STREAMING_COMPRESSION_STATE_BUDGET_BYTES,
+  streamingCompressorStateBytes,
   truncateUtf8,
 } from "../src/gateway";
 import { writeFile } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import { Writable } from "node:stream";
+import { constants as zlibConstants, gunzipSync } from "node:zlib";
 
 import {
   auxiliaryServers,
@@ -648,26 +652,60 @@ describe("remote gateway", () => {
   test("bounds streaming compression contexts and records byte outcomes", () => {
     const metrics = new GatewayMetricsStore("on");
     const releases = Array.from({ length: MAX_CONCURRENT_STREAMING_COMPRESSIONS }, () =>
-      metrics.tryStartStreamingCompression(),
+      metrics.tryStartStreamingCompression("events"),
     );
     expect(releases.every(Boolean)).toBe(true);
-    expect(metrics.tryStartStreamingCompression()).toBeNull();
+    expect(metrics.tryStartStreamingCompression("terminal")).toBeNull();
     metrics.recordStreamingCompressionSourceBytes(4_096);
     metrics.recordStreamingCompressionEncodedBytes(1_024);
     metrics.recordStreamingCompressionFailure();
 
     releases[0]?.();
     releases[0]?.();
-    expect(metrics.tryStartStreamingCompression()).toBeFunction();
+    expect(metrics.tryStartStreamingCompression("relayed")).toBeFunction();
     expect(metrics.snapshot().compression).toMatchObject({
       streamingActive: MAX_CONCURRENT_STREAMING_COMPRESSIONS,
       streamingPeakActive: MAX_CONCURRENT_STREAMING_COMPRESSIONS,
       streamingStarted: MAX_CONCURRENT_STREAMING_COMPRESSIONS + 1,
       streamingDeclined: 1,
+      streamingByKind: {
+        events: { started: MAX_CONCURRENT_STREAMING_COMPRESSIONS, declined: 0 },
+        terminal: { started: 0, declined: 1 },
+        proxied: { started: 0, declined: 0 },
+        relayed: { started: 1, declined: 0 },
+        "unsized-body": { started: 0, declined: 0 },
+      },
       streamingFailures: 1,
       streamingSourceBytes: 4_096,
       streamingEncodedBytes: 1_024,
     });
+  });
+
+  test("keeps the streaming pool at its ceiling within the previous pool's zlib memory", () => {
+    // Ticket 3003: twelve compressors in an 8 KiB window, memory level 7 and
+    // 16 KiB output chunks against eight at zlib's defaults with 64 KiB chunks.
+    expect(MAX_CONCURRENT_STREAMING_COMPRESSIONS).toBe(12);
+    expect(streamingCompressorStateBytes()).toBe(32 * 1024 + 64 * 1024 + 16 * 1024);
+    expect(
+      MAX_CONCURRENT_STREAMING_COMPRESSIONS * streamingCompressorStateBytes(),
+    ).toBeLessThanOrEqual(STREAMING_COMPRESSION_STATE_BUDGET_BYTES);
+  });
+
+  test("streams a sync-flushed gzip that decodes as each write arrives", async () => {
+    const compressor = createStreamingGzip();
+    const chunks: Buffer[] = [];
+    compressor.on("data", (chunk: Buffer) => chunks.push(chunk));
+    const line = "[  1/99] Compiling packages/module-1/src/component-1.ts ... ok\r\n".repeat(64);
+    await new Promise<void>((resolve, reject) =>
+      compressor.write(line, (error) => (error ? reject(error) : resolve())),
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    const partial = gunzipSync(Buffer.concat(chunks), { finishFlush: zlibConstants.Z_SYNC_FLUSH });
+    expect(partial.toString("utf8")).toBe(line);
+    const ended = new Promise((resolve) => compressor.once("end", resolve));
+    compressor.end();
+    await ended;
+    expect(gunzipSync(Buffer.concat(chunks)).toString("utf8")).toBe(line);
   });
 
   test("sums pending input, compressor backlog, and response buffer for gzip SSE writers", async () => {

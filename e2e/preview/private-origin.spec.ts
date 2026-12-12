@@ -140,6 +140,40 @@ test("bootstrap signs in top-level and the app runs unchanged at its own origin"
   await context.close();
 });
 
+test("a private preview decodes gzip and revalidates its coded ETag", async () => {
+  const context = await newContext();
+  try {
+    const page = await context.newPage();
+    await signIn(page, "app");
+    const result = await page.evaluate(async () => {
+      const path = "/conditional/app.js";
+      const first = await fetch(path, { cache: "no-store" });
+      const etag = first.headers.get("etag");
+      const source = await first.text();
+      const revalidated = await fetch(path, {
+        cache: "no-store",
+        headers: { "if-none-match": etag ?? "" },
+      });
+      return {
+        source,
+        status: first.status,
+        encoding: first.headers.get("content-encoding"),
+        etag,
+        revalidatedStatus: revalidated.status,
+        revalidatedEtag: revalidated.headers.get("etag"),
+      };
+    });
+    expect(result.status).toBe(200);
+    expect(result.encoding).toBe("gzip");
+    expect(result.source).toContain('document.body.dataset.conditional="browser-app";');
+    expect(result.etag).toBe('W/"js-browser-app|ork:w:gzip"');
+    expect(result.revalidatedStatus).toBe(304);
+    expect(result.revalidatedEtag).toBe(result.etag);
+  } finally {
+    await context.close();
+  }
+});
+
 test("the application's WebSocket connects through its origin with its subprotocol", async () => {
   const context = await newContext();
   const page = await context.newPage();

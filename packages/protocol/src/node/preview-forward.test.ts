@@ -14,7 +14,7 @@ import {
   type Server as NetServer,
   Socket,
 } from "node:net";
-import { PassThrough } from "node:stream";
+import { Duplex, PassThrough } from "node:stream";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
 
 import {
@@ -25,6 +25,7 @@ import {
   DEFAULT_PREVIEW_FORWARD_LIMITS,
   forwardPreviewRequest,
   forwardPreviewUpgrade,
+  type PreviewBufferedResponse,
   type PreviewForwardLimits,
   type PreviewForwardResult,
 } from "./preview-forward.js";
@@ -1202,6 +1203,135 @@ describe("forwardPreviewRequest body idle deadline", () => {
       expect(idleTimers).toBe(1);
     } finally {
       globalThis.setTimeout = realSetTimeout;
+    }
+  });
+});
+
+describe("buffered preview response ownership", () => {
+  function forward(
+    write: PreviewBufferedResponse["write"],
+    upstreamBody = "abc",
+    holdOutput?: Promise<void>,
+  ) {
+    const transport = new Socket();
+    const request = new IncomingMessage(transport);
+    request.method = "GET";
+    request.url = "/";
+    request.rawHeaders = ["Host", "preview.test"];
+    const response = new ServerResponse(request);
+    const outputStarted = Promise.withResolvers<void>();
+    const downstream = new Socket();
+    response.assignSocket(downstream);
+    if (holdOutput) {
+      // Bun's socket compatibility shim reports a write to a synthetic socket
+      // as finished immediately. Model a real response that still has output.
+      let flushed = false;
+      Object.defineProperty(response, "writableFinished", { get: () => flushed });
+      response.end = (() => {
+        outputStarted.resolve();
+        void holdOutput.then(() => {
+          flushed = true;
+          response.emit("finish");
+        });
+        return response;
+      }) as typeof response.end;
+    }
+    const upstream = new Duplex({
+      read() {},
+      write(_chunk, _encoding, callback) {
+        callback();
+      },
+    });
+    const release = mock();
+    const result = forwardPreviewRequest(
+      request,
+      response,
+      policyFor(3000, "http://preview.test"),
+      DEFAULT_PREVIEW_FORWARD_LIMITS,
+      { connect: async () => upstream, responseHead: () => ({ write, release }) },
+    );
+    upstream.push(`HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n${upstreamBody}`);
+    upstream.push(null);
+    return {
+      response,
+      downstream,
+      outputStarted: outputStarted.promise,
+      release,
+      result,
+      cleanup() {
+        downstream.destroy();
+        upstream.destroy();
+        transport.destroy();
+      },
+    };
+  }
+
+  test("keeps the reservation after disconnect until compression settles", async () => {
+    const started = Promise.withResolvers<void>();
+    const codec = Promise.withResolvers<void>();
+    const exchange = forward(async () => {
+      started.resolve();
+      await codec.promise;
+    });
+    try {
+      await started.promise;
+      const closed = new Promise((resolve) => exchange.response.once("close", resolve));
+      exchange.downstream.destroy();
+      await closed;
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(exchange.release).not.toHaveBeenCalled();
+      codec.resolve();
+      expect((await exchange.result).outcome).toBe("client-aborted");
+      expect(exchange.release).toHaveBeenCalledTimes(1);
+    } finally {
+      codec.resolve();
+      exchange.cleanup();
+    }
+  });
+
+  test("keeps the reservation until queued output finishes", async () => {
+    const flush = Promise.withResolvers<void>();
+    const exchange = forward(
+      async (response, _status, body) => {
+        response.end(body);
+      },
+      "abc",
+      flush.promise,
+    );
+    try {
+      await exchange.outputStarted;
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(exchange.release).not.toHaveBeenCalled();
+      flush.resolve();
+      expect((await exchange.result).outcome).toBe("completed");
+      expect(exchange.release).toHaveBeenCalledTimes(1);
+    } finally {
+      flush.resolve();
+      exchange.cleanup();
+    }
+  });
+
+  test("releases a truncated upstream body without calling the codec", async () => {
+    const write = mock(async () => {});
+    const exchange = forward(write, "ab");
+    try {
+      expect((await exchange.result).outcome).toBe("failed");
+      expect(write).not.toHaveBeenCalled();
+      expect(exchange.release).toHaveBeenCalledTimes(1);
+    } finally {
+      exchange.cleanup();
+    }
+  });
+
+  test("releases once when the buffered writer rejects", async () => {
+    const exchange = forward(async () => {
+      throw new Error("codec failed");
+    });
+    try {
+      expect((await exchange.result).outcome).toBe("failed");
+      expect(exchange.release).toHaveBeenCalledTimes(1);
+    } finally {
+      exchange.cleanup();
     }
   });
 });

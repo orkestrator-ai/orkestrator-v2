@@ -60,7 +60,7 @@ export const auxiliaryServers: Server[] = [];
 
 export async function requestUrl(
   url: string,
-  options: { method?: string; headers?: Record<string, string>; body?: string } = {},
+  options: { method?: string; headers?: Record<string, string>; body?: string | Uint8Array } = {},
 ): Promise<{
   status: number;
   body: string;
@@ -167,6 +167,7 @@ export type GatewayMetricsSnapshot = {
     streamingPeakActive: number;
     streamingStarted: number;
     streamingDeclined: number;
+    streamingByKind: Record<string, { started: number; declined: number }>;
     streamingFailures: number;
     streamingSourceBytes: number;
     streamingEncodedBytes: number;

@@ -2,7 +2,7 @@
 
 This board turns [`docs/reports/2026-12-11-network-bytes-review.md`](../../docs/reports/2026-12-11-network-bytes-review.md) into tickets. The report holds the analysis, the sizes and the evidence for each finding. Each file here is one change: its goal, the finding it covers, a checklist, tests, the invariants it must keep, its decisions and a record of the work.
 
-- **Status:** not started. Written 2026-12-11.
+- **Status:** in progress. Written 2026-12-11. On 2026-12-12 batches 7 and 8 (without 2037) set five tickets `done` and three `blocked` on the user's decision (3001, 3002, 3011); every other ticket is not started.
 - **Written against:** `main` at `69d101351`. File and line citations are the report's. Findings marked *reported* were read by one sub-review only, so every ticket's first box is to re-open its sites.
 - **Ticket count:** 63 tickets in 3 phases. Each of the report's 63 findings has a ticket: see [Finding to ticket](#finding-to-ticket). Two pairs of findings share a ticket because they are one change (T-4 with W-5 in [2006](2006-lean-live-update-envelope.md), W-4 with T-9 in [2017](2017-compressed-or-binary-request-bodies.md)), and two findings are split because half is plain and half is not (F-2 into [1002](1002-node-summary-rows-without-opening-prompts.md) and [2003](2003-conditional-node-summaries.md), M-2 into [1007](1007-lean-tool-schemas.md) and [3008](3008-deferred-tool-groups-for-up-front-providers.md)). The hosted landing page note is A-9 ([2025](2025-hosted-landing-page-assets.md)).
 - **No saving is promised.** Sizes are the report's and carry its labels (*measured*, *computed*, *estimate*). Nothing was measured between two real machines.
@@ -120,9 +120,9 @@ The gateway already records per-command request and response bytes in `/__orkest
 | 2014 | [Files panel: one conditional request per poll](2014-files-panel-one-request-per-tick.md) | done | — | P-7 | M | renderer recurring reads |
 | 2015 | [Federation: fewer idle requests from a command node to each leaf](2015-fewer-idle-requests-per-leaf.md) | done | — | F-3 | M | federation summaries and polls |
 | 2016 | [Federation: one lease renewal and one usage read per window](2016-batched-node-timers-per-window.md) | done | — | F-4 | S | federation summaries and polls |
-| 2017 | [Gateway: large uploads stop travelling as uncompressed base64](2017-compressed-or-binary-request-bodies.md) | not-started | — | W-4, T-9 | M | gateway transport and compression |
-| 2018 | [Previews: the private-origin proxy compresses identity text responses](2018-compress-private-origin-preview-responses.md) | not-started | — | V-2 | M | previews |
-| 2019 | [Proxy and relay: compress compressible responses that declare no length](2019-compress-responses-without-a-length.md) | not-started | — | V-3 | M | gateway transport and compression |
+| 2017 | [Gateway: large uploads stop travelling as uncompressed base64](2017-compressed-or-binary-request-bodies.md) | done | — | W-4, T-9 | M | gateway transport and compression |
+| 2018 | [Previews: the private-origin proxy compresses identity text responses](2018-compress-private-origin-preview-responses.md) | done | — | V-2 | M | previews |
+| 2019 | [Proxy and relay: compress compressible responses that declare no length](2019-compress-responses-without-a-length.md) | done | — | V-3 | M | gateway transport and compression |
 | 2020 | [Renderer: split the terminal font into text and icon files](2020-split-terminal-font-text-and-icons.md) | done | — | A-2 | M | renderer build |
 | 2021 | [Renderer: split the Settings chunk by section](2021-settings-page-split-by-section.md) | done | — | A-3 | M | renderer build |
 | 2022 | [Renderer: merge chunks too small to be worth a request](2022-merge-micro-chunks.md) | done | — | A-6 | M | renderer build |
@@ -146,17 +146,17 @@ The gateway already records per-command request and response bytes in `/__orkest
 
 | ID | Ticket | Status | Depends on | Findings | Size | Batch |
 | --- | --- | --- | --- | --- | --- | --- |
-| 3001 | [Terminal WebSocket: compress messages for leaf terminals](3001-terminal-websocket-compression.md) | not-started | — | W-1 | L | gateway transport and compression |
-| 3002 | [Federation: stop treating a tailnet leaf as a LAN for compression](3002-tailnet-leaf-hop-compression.md) | not-started | — | F-1 | L | gateway transport and compression |
-| 3003 | [Gateway: the busiest streams get the compressors](3003-streaming-compressor-pool.md) | not-started | — | W-2 | M | gateway transport and compression |
+| 3001 | [Terminal WebSocket: compress messages for leaf terminals](3001-terminal-websocket-compression.md) | blocked | — | W-1 | L | gateway transport and compression |
+| 3002 | [Federation: stop treating a tailnet leaf as a LAN for compression](3002-tailnet-leaf-hop-compression.md) | blocked | — | F-1 | L | gateway transport and compression |
+| 3003 | [Gateway: the busiest streams get the compressors](3003-streaming-compressor-pool.md) | done | — | W-2 | M | gateway transport and compression |
 | 3004 | [Data saving: floor transcript-only reads at one a second](3004-push-read-floor-under-data-saving.md) | not-started | — | P-3 | S | transcript and session reads |
 | 3005 | [iOS: keep static assets between launches](3005-ios-persistent-asset-cache.md) | not-started | — | A-1 | M | iOS asset cache |
 | 3006 | [Renderer: a release does not rename chunks whose bytes did not change](3006-stable-chunk-names-across-releases.md) | done | — | R-2 | M | renderer build |
 | 3007 | [Coordinator: fixed rules go out once, not in every turn's message](3007-coordinator-rules-sent-once.md) | not-started | — | M-1 | L | model requests |
 | 3008 | [Tool lists: rarely used groups behind find, describe and run](3008-deferred-tool-groups-for-up-front-providers.md) | not-started | [1007](1007-lean-tool-schemas.md) | M-2 (provider half) | M | model requests |
 | 3009 | [Cursor: general instructions once per agent, not on every prompt](3009-cursor-instructions-once-per-agent.md) | not-started | — | M-3 | M | model requests |
-| 3010 | [Previews: compress tunnel frames for a remote desktop](3010-preview-tunnel-frame-compression.md) | not-started | — | V-1 | L | previews |
-| 3011 | [Previews: macOS tries the last port first](3011-macos-preview-port-reuse.md) | not-started | — | V-4 | S | previews |
+| 3010 | [Previews: compress tunnel frames for a remote desktop](3010-preview-tunnel-frame-compression.md) | done | — | V-1 | L | previews |
+| 3011 | [Previews: macOS tries the last port first](3011-macos-preview-port-reuse.md) | blocked | — | V-4 | S | previews |
 | 3012 | [Editor: decide whether TypeScript files need Monaco's TypeScript worker](3012-monaco-typescript-worker-on-demand.md) | blocked | — | A-4 | S | renderer build |
 
 Size is the work, not the saving: S is a few files, M is a new small mechanism with its tests, L crosses a transport or several packages.

@@ -551,6 +551,7 @@ export class GatewayAuth {
     const capabilities: Record<string, number> = {
       [BACKEND_CAPABILITIES.backendProfile]: 1,
       [BACKEND_CAPABILITIES.summaryReads]: 1,
+      [BACKEND_CAPABILITIES.codedInvokeBodies]: 1,
     };
     if (this.ctx.loopbackClientUrl) capabilities[BACKEND_CAPABILITIES.loopbackClientGateway] = 1;
     if (identity.nodeMode) {

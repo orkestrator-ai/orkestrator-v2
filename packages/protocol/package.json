@@ -333,6 +333,7 @@
     "./node/preview-forward": "./src/node/preview-forward.ts",
     "./preview-header-policy": "./src/preview-header-policy.ts",
     "./node/preview-http1": "./src/node/preview-http1.ts",
+    "./node/preview-tunnel-deflate": "./src/node/preview-tunnel-deflate.ts",
     "./node/preview-websocket": "./src/node/preview-websocket.ts",
     "./preview-services": "./src/preview-services.ts",
     "./node/progressive-transcript": "./src/node/progressive-transcript.ts",

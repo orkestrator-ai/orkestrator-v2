@@ -587,7 +587,10 @@ function bodyStream(
     else {
       finished = true;
       detach();
-      body.destroy(new PreviewHttp1Error("connection-closed", "Upstream closed mid-body"));
+      // A FIN can follow the response head before the caller has the body.
+      setImmediate(() =>
+        body.destroy(new PreviewHttp1Error("connection-closed", "Upstream closed mid-body")),
+      );
     }
   };
   const onError = (error: Error) => {

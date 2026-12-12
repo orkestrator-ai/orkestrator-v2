@@ -1,3 +1,4 @@
+import { gunzipSync } from "node:zlib";
 import { eventSink } from "../backend-emit.js";
 import { registrarFrom } from "../commands/registry-contracts.js";
 import { withRelayController } from "../public-api/relay-context.js";
@@ -141,6 +142,15 @@ export interface TestNode {
   requests: Array<{ path: string; command?: string; events?: string; cursor?: string }>;
   /** Advertise `public-action-relay` (false: a leaf from before node routing). */
   publicActionRelay: boolean;
+  /** Advertise `coded-invoke-bodies` and decode gzip invoke bodies as a gateway does. */
+  codedInvokeBodies?: boolean;
+  /** Each invoke body as it arrived: its coding and its bytes on the wire and decoded. */
+  invokeBodies: Array<{
+    command: string;
+    encoding: string | null;
+    wireBytes: number;
+    bytes: number;
+  }>;
   /** Answer the hello with a different identity (a route that reaches another machine). */
   impersonate?: string;
   /** Replaces hello fields: a new version or generation, or `undefined` to omit one. */
@@ -234,10 +244,24 @@ export class TestNodeNetwork {
       return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
     }
     if (url.pathname === "/__orkestrator/invoke") {
-      const body = JSON.parse(String(init?.body ?? "{}")) as {
+      const encoding = new Headers(init?.headers).get("content-encoding");
+      if (encoding && !(encoding === "gzip" && node.codedInvokeBodies)) {
+        return json(415, { error: "Unsupported request content encoding" });
+      }
+      const raw = init?.body ?? "{}";
+      const wire =
+        typeof raw === "string" ? Buffer.from(raw) : Buffer.from(raw as Uint8Array<ArrayBuffer>);
+      const text = encoding === "gzip" ? gunzipSync(wire).toString("utf8") : wire.toString("utf8");
+      const body = JSON.parse(text) as {
         command: string;
         args: Record<string, unknown>;
       };
+      node.invokeBodies.push({
+        command: body.command,
+        encoding,
+        wireBytes: wire.byteLength,
+        bytes: Buffer.byteLength(text),
+      });
       node.received.push({ command: body.command, controller });
       node.requests.push({ path: url.pathname, command: body.command });
       const extra = node.commands.get(body.command);
@@ -326,6 +350,7 @@ export class TestNodeNetwork {
       service,
       events,
       received: [],
+      invokeBodies: [],
       requests: [],
       publicActionRelay: true,
       online: true,
@@ -398,6 +423,7 @@ export class TestNodeNetwork {
         "summary-reads": 1,
         "node-attachment": 1,
         ...(node.publicActionRelay ? { "public-action-relay": 1 } : {}),
+        ...(node.codedInvokeBodies ? { "coded-invoke-bodies": 1 } : {}),
       },
       profile: node.storage.profile,
       endpointRole: "client",

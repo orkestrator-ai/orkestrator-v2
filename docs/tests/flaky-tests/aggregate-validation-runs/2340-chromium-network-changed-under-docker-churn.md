@@ -466,3 +466,24 @@ now signs in through the browser context's request client (the login exchange,
 no page navigation), which Chromium's network-change abort cannot reach. It
 then passed 6 of 6 under the same churn. Not counted as a recurrence: the
 cause was this case's known one, and the fix removes the spec from it.
+
+## 2026-12-12: the full Electron suite for the network-bytes batches 7 and 8
+
+Observed on beelink (Linux 7.1.8, Electron 45.4.1 under `xvfb-run`, host
+network namespace) on branch `20261212-013955-fb7f76b14144`, base
+`ba5c2c8e3`, one Playwright worker, while other worktrees' Docker work ran.
+`mise run test:agent:electron` (84 passed, 3 failed, 7 skipped, 6 did not
+run, 23.5 min) failed two cases on this cause:
+
+- `a pull request link opens the PR pane without moving native window focus`
+  (`pull-request-pane-electron.spec.ts:229`): the renderer showed
+  "Orkestrator couldn't connect", with `Failed to fetch dynamically imported
+  module: …/src/renderer-entry.tsx` after a run of `net::ERR_NETWORK_CHANGED`.
+- `a Vite app keeps HMR updates made while its tab is hidden, unmounted or
+  reloaded` (`service-preview-electron.spec.ts:2249`): `waitForApi` timed out
+  after 60 s, the diagnostics holding only `net::ERR_NETWORK_CHANGED` errors.
+
+Both passed when rerun alone the same morning (one worker, same host and
+namespace). `mise run flaky:recurrence -- 2340` called it environmental. The
+third failure in that run was a different, unrelated cause (a missing
+`apps/backend/dist` bundle, then [10267](../electron-and-desktop/10267-local-transport-renderer-segfault.md)).

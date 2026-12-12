@@ -11,14 +11,15 @@ import { formatPublicNamespace } from "@orkestrator/protocol/public-api";
 import { LocalReceiptStore, type LocalReceipt } from "../src/client/receipts.js";
 
 export const widths = [1, 2, 4, 8] as const;
-type Width = (typeof widths)[number];
+export type Width = (typeof widths)[number];
 const rounds = 40;
+const defaultLimit = 50;
 
 /** The all-installations path used by run receipts. Width one is the shipped implementation. */
 export async function listReceipts(
   root: string,
   width: Width,
-  limit = 50,
+  limit = defaultLimit,
 ): Promise<LocalReceipt[]> {
   const store = new LocalReceiptStore(root);
   if (width === 1) return store.list(undefined, limit);
@@ -45,7 +46,7 @@ export async function listReceipts(
   return receipts.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, limit);
 }
 
-async function seed(root: string, count: number) {
+export async function seed(root: string, count: number) {
   const base = 1_790_000_000_000;
   for (const installation of ["a", "b"]) {
     await fs.mkdir(path.join(root, installation));
@@ -72,12 +73,23 @@ async function seed(root: string, count: number) {
   }
 }
 
-async function sample(root: string, width: Width) {
+/**
+ * This process's high-water resident size in MiB. `process.resourceUsage().maxRSS`
+ * follows Node's `getrusage` contract and is in KiB on every platform (Bun 1.4.4
+ * on macOS arm64 reported 4,560 KiB for a 4.67 MB resident set). A child's
+ * `Subprocess.resourceUsage().maxRSS`, as in `container-exec-cost.ts`, is bytes.
+ */
+export function peakResidentMiB(): number {
+  return process.resourceUsage().maxRSS / 1024;
+}
+
+export async function sample(root: string, width: Width) {
   let active = 0;
   let peak = 0;
   let reads = 0;
   const read = fs.readFile;
-  // Only in the isolated sample process. Count pending content reads, excluding lstat.
+  // The benchmark samples in an isolated child; tests call it in process. Restored below.
+  // Counts pending content reads, excluding lstat.
   fs.readFile = (async (...args: Parameters<typeof read>) => {
     reads++;
     peak = Math.max(peak, ++active);
@@ -91,7 +103,7 @@ async function sample(root: string, width: Width) {
     const start = performance.now();
     const items = await listReceipts(root, width);
     const ms = performance.now() - start;
-    const peakMiB = process.resourceUsage().maxRSS / 1024;
+    const peakMiB = peakResidentMiB();
     return {
       ms,
       peakMiB,
@@ -105,69 +117,90 @@ async function sample(root: string, width: Width) {
   }
 }
 
-type Sample = Awaited<ReturnType<typeof sample>>;
+export type Sample = Awaited<ReturnType<typeof sample>>;
+export type SampleRunner = (root: string, width: Width) => Promise<Sample>;
 
-function percentile(values: number[], fraction: number) {
+/** Nearest-rank percentile, formatted to two decimals. */
+export function percentile(values: number[], fraction: number) {
   const sorted = values.toSorted((a, b) => a - b);
   return sorted[Math.ceil(sorted.length * fraction) - 1].toFixed(2);
 }
 
-async function compare(count: number) {
+/** Runs one sample in a fresh process so a preceding scan cannot set its peak RSS. */
+export const spawnSample: SampleRunner = async (root, width) => {
+  const child = Bun.spawnSync(
+    [process.execPath, import.meta.path, "--sample", root, String(width)],
+    {
+      stderr: "inherit",
+    },
+  );
+  assert.equal(child.exitCode, 0);
+  return JSON.parse(child.stdout.toString()) as Sample;
+};
+
+/**
+ * Seeds `count` receipts, times every width `rounds` times and checks each sample
+ * against the serial reference. Returns one tab-separated row per width.
+ */
+export async function compare(
+  count: number,
+  options: { rounds?: number; runSample?: SampleRunner } = {},
+): Promise<string[]> {
+  const { rounds: roundCount = rounds, runSample = spawnSample } = options;
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "ork-receipt-bench-"));
   try {
     await seed(root, count);
     const baseline = await new LocalReceiptStore(root).list();
-    assert.equal(baseline.length, 50);
+    const returned = Math.min(count, defaultLimit);
+    assert.equal(baseline.length, returned);
     const expected = createHash("sha256").update(JSON.stringify(baseline)).digest("hex");
     const samples = widths.map(() => [] as Sample[]);
-    for (let round = 0; round < rounds; round++) {
+    for (let round = 0; round < roundCount; round++) {
       // Balance each variant's position on a shared host.
       for (let offset = 0; offset < widths.length; offset++) {
         const index = (round + offset) % widths.length;
         const width = widths[index];
-        const child = Bun.spawnSync(
-          [process.execPath, import.meta.path, "--sample", root, String(width)],
-          { stderr: "inherit" },
-        );
-        assert.equal(child.exitCode, 0);
-        const result: Sample = JSON.parse(child.stdout.toString());
+        const result = await runSample(root, width);
         assert.equal(result.reads, count);
         assert.ok(result.peak > 0 && result.peak <= width);
-        assert.equal(result.returned, 50);
+        assert.equal(result.returned, returned);
         assert.equal(result.digest, expected);
         samples[index].push(result);
       }
     }
-    for (const [index, group] of samples.entries()) {
+    return samples.map((group, index) => {
       const times = group.map((s) => s.ms);
       const memory = group.map((s) => s.peakMiB);
-      console.log(
-        [
-          count,
-          widths[index],
-          percentile(times, 0.5),
-          percentile(times, 0.95),
-          Math.max(...group.map((s) => s.peak)),
-          percentile(memory, 0.5),
-          percentile(memory, 1),
-        ].join("\t"),
-      );
-    }
+      return [
+        count,
+        widths[index],
+        percentile(times, 0.5),
+        percentile(times, 0.95),
+        Math.max(...group.map((s) => s.peak)),
+        percentile(memory, 0.5),
+        percentile(memory, 1),
+      ].join("\t");
+    });
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
 }
 
+/** The `--sample <root> <width>` child entry point. Prints one JSON sample. */
+export async function sampleCommand(args: readonly string[]): Promise<string> {
+  const width = widths.find((w) => String(w) === args[1]);
+  assert.ok(args[0] && width, "usage: --sample <root> <width>");
+  return JSON.stringify(await sample(args[0], width));
+}
+
 if (import.meta.main) {
   if (process.argv[2] === "--sample") {
-    const width = widths.find((w) => String(w) === process.argv[4]);
-    assert.ok(width);
-    console.log(JSON.stringify(await sample(process.argv[3], width)));
+    console.log(await sampleCommand(process.argv.slice(3)));
   } else {
     console.log(
       `Bun ${Bun.version} ${os.platform()} ${os.release()} ${os.arch()}, ${rounds} rounds`,
     );
     console.log("files\twidth\tp50_ms\tp95_ms\tpeak_reads\tp50_peak_MiB\tmax_peak_MiB");
-    for (const count of [50, 1000]) await compare(count);
+    for (const count of [50, 1000]) for (const row of await compare(count)) console.log(row);
   }
 }

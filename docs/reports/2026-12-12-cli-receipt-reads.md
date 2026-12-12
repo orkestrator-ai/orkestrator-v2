@@ -41,6 +41,9 @@ From the repository root with dependencies installed, run the first command
 twice for the two independent samples. The [benchmark](../../packages/cli/scripts/benchmark-receipts.ts)
 prints one table per invocation and cleans up its temporary directories.
 The [parity tests](../../packages/cli/tests/client-receipt-list.test.ts) run separately.
+The [benchmark tests](../../packages/cli/tests/client-receipt-benchmark.test.ts)
+exercise sampling, percentiles, the memory unit, the `--sample` entry point and
+the comparison's checks in process, without timing anything.
 
 ```sh
 mise run test:logged -- --name receipt-benchmark --show-output -- bun packages/cli/scripts/benchmark-receipts.ts
@@ -59,13 +62,21 @@ mise run test:logged -- --name cli-list --show-output -- bun test --cwd packages
   stays within the bound and the 50 returned items match the reference by
   SHA-256 digest of the ordered JSON. Percentiles use nearest rank. Peak RSS comes from
   `process.resourceUsage().maxRSS` immediately after the scan, before hashing.
+  That value is in KiB (Node's `getrusage` contract, which Bun follows; Bun
+  1.4.4 on this host reported 4,560 for a 4.67 MB resident set), so the script
+  divides it by 1,024 for MiB. A child's `Subprocess.resourceUsage().maxRSS`
+  is in bytes instead.
 - Each pool processes one directory at a time. Workers take the next index and
   call the store's existing reader, including its size and type checks. Results
   occupy their enumeration slots so a stable sort by validated `updatedAt`
   preserves serial ties. The limit applies once across all valid receipts.
 - Tests compare complete objects against the command's JSON for the default
-  and limits 1, 51 and 1,000. They force the first tied file to finish last,
-  inject permission and disappearance errors after the metadata check, and
+  and limits 1, 51 and 1,000. With one more tied file than the widest pool,
+  they force the first file, and from four readers also the first reused
+  worker's file, to finish last. They assert that no width ever has more files
+  between metadata check and content read than its bound, and that pools reach
+  exactly that bound. They inject permission and disappearance errors in and
+  after the metadata check, and
   cover a missing root, malformed JSON, an invalid namespace, the 8 KiB
   boundary, a directory, a symlink and a non-JSON file. Spies observed no file
   mutations, receipt saves or updates, or network requests during listing.

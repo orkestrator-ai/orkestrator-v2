@@ -74,33 +74,100 @@ test("run receipts applies one limit after sorting validated contents across ins
   }
 });
 
-test("pooled reads preserve tied order when the first read finishes last", async () => {
+/** Writes `count` receipts that all share one update time, so only enumeration order breaks ties. */
+async function seedTied(dir: string, count: number) {
+  await fs.mkdir(dir, { recursive: true });
+  const updatedAt = receipt("a", 0).updatedAt;
+  for (let i = 0; i < count; i++)
+    await fs.writeFile(
+      path.join(dir, `${i}.json`),
+      JSON.stringify({ ...receipt("a", i), updatedAt }),
+    );
+}
+
+test("pooled reads preserve tied order when the first and first reused reads finish last", async () => {
   box = await createSandbox();
   const dir = path.join(box.root, "a");
-  await fs.mkdir(dir);
-  for (const i of [0, 1])
-    await fs.writeFile(path.join(dir, `${i}.json`), JSON.stringify(receipt("a", i)));
+  // One more file than the widest pool, so every width reuses at least one worker.
+  const count = Math.max(...widths) + 1;
+  await seedTied(dir, count);
   const serial = await listReceipts(box.root, 1);
-  expect(serial).toHaveLength(2);
-  // lstat can also complete out of order. Hold the first enumerated file specifically.
-  const firstFile = path.join(dir, (await fs.readdir(dir))[0]);
+  expect(serial).toHaveLength(count);
+  // lstat can also complete out of order, so hold files by enumeration position.
+  const files = (await fs.readdir(dir)).map((name) => path.join(dir, name));
   const read = fs.readFile;
   for (const width of widths.slice(1)) {
-    const second = Promise.withResolvers<void>();
+    // Index `width` is the first claim made by a reused worker. Holding it as well
+    // as the first file needs two more free workers to finish the rest.
+    const held = width >= 4 ? [files[width], files[0]] : [files[0]];
+    const gates = new Map(held.map((file) => [file, Promise.withResolvers<void>()]));
+    let completed = 0;
     const delayed = spyOn(fs, "readFile").mockImplementation((async (
       ...args: Parameters<typeof read>
     ) => {
-      const first = args[0] === firstFile;
-      if (first) await second.promise;
+      const file = String(args[0]);
+      const gate = gates.get(file);
+      if (gate) await gate.promise;
       const contents = await read(...args);
-      if (!first) second.resolve();
+      // Every other file completes first, then the held files in `held` order.
+      const following = gate ? held[held.indexOf(file) + 1] : undefined;
+      if (following) gates.get(following)!.resolve();
+      if (!gate && ++completed === count - held.length) gates.get(held[0])!.resolve();
       return contents;
     }) as typeof read);
     try {
       expect(await listReceipts(box.root, width)).toEqual(serial);
+      expect(delayed).toHaveBeenCalledTimes(count);
     } finally {
       delayed.mockRestore();
     }
+  }
+});
+
+test("every width keeps at most its bound of files in flight", async () => {
+  box = await createSandbox();
+  const dir = path.join(box.root, "a");
+  const count = 20;
+  await seedTied(dir, count);
+  const lstat = fs.lstat;
+  const read = fs.readFile;
+  let claimed = 0;
+  let claimedPeak = 0;
+  let reading = 0;
+  let readingPeak = 0;
+  // A file is in flight from its metadata check until its content read settles. Every
+  // worker that starts reaches lstat before anything resolves, so an unbounded scan
+  // would show all files in flight at once.
+  const metadata = spyOn(fs, "lstat").mockImplementation((async (
+    ...args: Parameters<typeof lstat>
+  ) => {
+    claimedPeak = Math.max(claimedPeak, ++claimed);
+    return lstat(...args);
+  }) as typeof lstat);
+  const content = spyOn(fs, "readFile").mockImplementation((async (
+    ...args: Parameters<typeof read>
+  ) => {
+    readingPeak = Math.max(readingPeak, ++reading);
+    try {
+      return await read(...args);
+    } finally {
+      reading--;
+      claimed--;
+    }
+  }) as typeof read);
+  try {
+    for (const width of widths) {
+      claimedPeak = 0;
+      readingPeak = 0;
+      expect(await listReceipts(box.root, width)).toHaveLength(count);
+      expect(claimed).toBe(0);
+      expect(claimedPeak).toBe(Math.min(width, count));
+      expect(readingPeak).toBeGreaterThan(0);
+      expect(readingPeak).toBeLessThanOrEqual(width);
+    }
+  } finally {
+    metadata.mockRestore();
+    content.mockRestore();
   }
 });
 
@@ -122,9 +189,23 @@ test("all scans skip failed reads and invalid files and enforce the size and fil
   await fs.writeFile(path.join(dir, "ignored.tmp"), text);
   await fs.mkdir(path.join(dir, "directory.json"));
   await fs.symlink("at-cap.json", path.join(dir, "link.json"));
-  for (const code of ["EACCES", "ENOENT"]) await fs.writeFile(path.join(dir, code + ".json"), text);
+  for (const code of ["EACCES", "ENOENT"]) {
+    await fs.writeFile(path.join(dir, code + ".json"), text);
+    await fs.writeFile(path.join(dir, `lstat-${code}.json`), text);
+  }
 
-  // Fail after lstat, independent of OS permissions or timing of a concurrent removal.
+  // Fail in lstat or after it, independent of OS permissions or timing of a concurrent removal.
+  const lstat = fs.lstat;
+  const metadata = spyOn(fs, "lstat").mockImplementation((async (
+    ...args: Parameters<typeof lstat>
+  ) => {
+    const name = path.basename(String(args[0]), ".json");
+    if (name.startsWith("lstat-")) {
+      const code = name.slice("lstat-".length);
+      throw Object.assign(new Error(code), { code });
+    }
+    return lstat(...args);
+  }) as typeof lstat);
   const read = fs.readFile;
   const injected = spyOn(fs, "readFile").mockImplementation((async (
     ...args: Parameters<typeof read>
@@ -136,7 +217,11 @@ test("all scans skip failed reads and invalid files and enforce the size and fil
   try {
     for (const width of widths) {
       injected.mockClear();
+      metadata.mockClear();
       expect(await listReceipts(root, width)).toEqual([valid]);
+      const checked = metadata.mock.calls.map(([file]) => path.basename(String(file)));
+      expect(checked).toContain("lstat-EACCES.json");
+      expect(checked).toContain("lstat-ENOENT.json");
       expect(injected.mock.calls.map(([file]) => path.basename(String(file))).sort()).toEqual([
         "EACCES.json",
         "ENOENT.json",
@@ -147,5 +232,6 @@ test("all scans skip failed reads and invalid files and enforce the size and fil
     }
   } finally {
     injected.mockRestore();
+    metadata.mockRestore();
   }
 });

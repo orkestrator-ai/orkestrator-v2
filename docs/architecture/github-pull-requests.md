@@ -409,6 +409,19 @@ already in flight when the outage was found does not end it. Without the hold,
 every monitored environment found an outage (a laptop waking from sleep, say)
 on its own, and each attempt counted as a failed `pr-detection` job.
 
+A finished environment (its PR merged or closed) keeps a slow branch discovery
+so a replacement PR on the same branch, or the old one reopened, is still
+found. Its period starts at 5 min and doubles for each hour since the monitor
+settled the PR, to at most 40 min (`terminalDiscoveryInterval` in
+`git/pr-monitor-policy.ts`). Local finished environments on one GitHub host
+fall due on one grid (`terminalDiscoveryScheduleGroup`), and one aliased
+`gh api graphql` lists every member's branch in place of a `gh pr list` each
+(`commands/pr-branch-discovery-batch.ts`); a branch the query leaves out, a
+failed query and an explicit refresh take the ordinary `gh pr list`. Rate
+limits and timeouts from the query reach the monitor's cooldown as before.
+Container environments are not batched here and keep their own discovery, at
+the same lengthening period (network-bytes 2029).
+
 An environment stops being monitored as soon as its deletion begins, when the
 tombstone is written, not when its record is removed: the steps in between take
 its worktree and container apart, and a check run against what was left failed.

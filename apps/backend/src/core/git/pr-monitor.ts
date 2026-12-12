@@ -1,6 +1,6 @@
 import { prMonitorChangedEvent } from "@orkestrator/protocol/contract/domains/events";
 import type { BackendEmit } from "../backend-emit.js";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   PR_MONITOR_INTERVALS_MS,
   PR_MONITOR_MODE_TIMEOUTS_MS,
@@ -26,13 +26,16 @@ import {
 } from "../work-admission.js";
 import {
   PrCooldownScopes,
+  alignedDelay,
   backgroundDelay,
   classifyPrDetectionFailure,
   detectionPriority,
+  groupPhase,
   isPrNetworkFailure,
   networkHold,
   rateLimitCooldown,
   resolvePrMonitorPolicy,
+  terminalDiscoveryInterval,
   type PrDetectionFailure,
   type PrMonitorPolicyConfig,
   type PrMonitorWakeReason,
@@ -277,6 +280,8 @@ export interface PrMonitorServiceOptions {
   random?: () => number;
   /** Share the normal background phase for targets that use one batch credential. */
   batchScheduleGroup?: (target: PrMonitorTarget) => string | null;
+  /** Share the terminal discovery grid for targets whose branch discovery one query answers. */
+  terminalDiscoveryScheduleGroup?: (target: PrMonitorTarget) => string | null;
   /** Internal policy overrides (trial values; not a user setting). */
   policy?: Partial<PrMonitorPolicyConfig>;
   /**
@@ -386,6 +391,8 @@ interface PrMonitorEntry {
   cooldownHold: "due" | "postponed" | null;
   /** Restored by reconciliation: spread the first terminal discovery over a period. */
   spreadFirstDiscovery: boolean;
+  /** Monotonic time terminal discovery began; its period lengthens with age. */
+  terminalSince: number | null;
   /**
    * Monotonic time the PR last showed activity: a changed reading, a new
    * `updatedAt`, or any wake. An open PR quiet for long enough is polled at
@@ -424,6 +431,7 @@ export class PrMonitorService {
   private readonly random: () => number;
   private readonly policy: PrMonitorPolicyConfig;
   private readonly batchScheduleGroup: PrMonitorServiceOptions["batchScheduleGroup"];
+  private readonly terminalGroup: PrMonitorServiceOptions["terminalDiscoveryScheduleGroup"];
   private readonly cooldownScope: (target: PrMonitorTarget) => string | null;
   private readonly cooldowns: PrCooldownScopes;
   /** Network holds per {@link networkScopeOf} scope; see `networkHoldMs`. */
@@ -435,6 +443,7 @@ export class PrMonitorService {
     this.policy = resolvePrMonitorPolicy(options.policy);
     this.random = options.random ?? Math.random;
     this.batchScheduleGroup = options.batchScheduleGroup;
+    this.terminalGroup = options.terminalDiscoveryScheduleGroup;
     this.cooldownScope = options.cooldownScope ?? (() => null);
     this.cooldowns = new PrCooldownScopes(this.policy.maxCooldownScopes);
     this.networkHolds = new PrCooldownScopes(this.policy.maxCooldownScopes);
@@ -794,6 +803,7 @@ export class PrMonitorService {
       restoreJitter: behaviour.restored === true,
       cooldownHold: null,
       spreadFirstDiscovery: behaviour.restored === true,
+      terminalSince: null,
       lastActivityAt: now,
       activityKey: null,
       rollupKnown: false,
@@ -884,6 +894,9 @@ export class PrMonitorService {
       policy === "terminal-discovery" ? entry.spreadFirstDiscovery : entry.restoreJitter;
     entry.restoreJitter = false;
     if (policy === "terminal-discovery") entry.spreadFirstDiscovery = false;
+    const now = this.options.monotonicNow();
+    entry.terminalSince = policy === "terminal-discovery" ? (entry.terminalSince ?? now) : null;
+    const terminalAgeMs = now - (entry.terminalSince ?? now);
     let delay = backgroundDelay(
       {
         policy,
@@ -892,26 +905,34 @@ export class PrMonitorService {
         repairFailures: entry.repairFailures,
         restored,
         quiet: this.isQuiet(entry),
+        terminalAgeMs,
         random: this.sample(),
       },
       this.policy,
     );
+    const terminalGroup =
+      policy === "terminal-discovery" && entry.consecutiveErrors === 0
+        ? this.terminalGroup?.(entry.target)
+        : null;
+    if (terminalGroup) {
+      // One grid per host credential, so one batched query answers them all.
+      const interval = terminalDiscoveryInterval(terminalAgeMs, this.policy);
+      const phase = groupPhase(terminalGroup, this.policy.terminalDiscoveryIntervalMs);
+      delay = alignedDelay(now, interval, phase);
+    }
     if (policy === "open" && !this.isQuiet(entry) && entry.consecutiveErrors === 0) {
       const group = this.batchScheduleGroup?.(entry.target);
       if (group) {
         // All healthy normal polls in this credential group use the same
         // phase. Different containers still spread their load across the period.
         const interval = PR_MONITOR_INTERVALS_MS.normal;
-        const phase = createHash("sha256").update(group).digest().readUInt32BE() % interval;
-        const relative = this.options.monotonicNow() - phase;
-        delay = (Math.floor(relative / interval) + 1) * interval - relative;
+        delay = alignedDelay(now, interval, groupPhase(group, interval));
       }
     }
     if (policy === "open" || policy === "provisional" || policy === "terminal-discovery") {
       // A background detection never runs inside a rate-limit cooldown or a
       // network hold, and the entries one held do not all resume in the same
       // instant.
-      const now = this.options.monotonicNow();
       const remaining = this.cooldownRemaining(entry, now);
       if (remaining > delay) {
         entry.cooldownHold = "postponed";

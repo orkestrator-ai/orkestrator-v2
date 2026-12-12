@@ -46,6 +46,9 @@ import {
   type PrBatchReading,
   type PrMonitorBatchReader,
 } from "./pr-monitor-batch.js";
+import type { PrBranchDiscoveryBatchReader } from "./pr-branch-discovery-batch.js";
+
+export { PrBranchDiscoveryBatchReader } from "./pr-branch-discovery-batch.js";
 
 export type StoredKanbanTask = Awaited<ReturnType<KanbanStorage["getKanbanTasks"]>>[number];
 
@@ -446,6 +449,33 @@ async function containerPrBatchReading(
   return reading ?? host;
 }
 
+/**
+ * A finished local environment's branch listing from its host's shared query,
+ * or null to run `gh pr list` as before: not a background discovery of a
+ * merged or closed pull request, a fresh read, or anything the batch cannot
+ * answer. The repository is the finished pull request's own.
+ */
+async function terminalBranchListing(
+  target: PrMonitorTarget,
+  request: PrMonitorDetectionRequest,
+  options: {
+    branchBatch?: PrBranchDiscoveryBatchReader;
+    storage?: StorageService;
+    fresh?: boolean;
+  },
+): Promise<unknown[] | null> {
+  if (!options.branchBatch || options.fresh || request.knownPrUrl || !target.prUrl) return null;
+  if (target.prState !== "merged" && target.prState !== "closed") return null;
+  const group = await localPrBatchGroup(target.prUrl, options.storage);
+  const member = prBatchMember(target.prUrl);
+  if (!group || !member) return null;
+  return options.branchBatch.read(group, {
+    owner: member.owner,
+    repo: member.repo,
+    branch: request.branch,
+  });
+}
+
 export function parsePrMonitorDetectionResponse(
   request: PrMonitorDetectionRequest,
   stdout: string,
@@ -586,6 +616,13 @@ export async function detectEnvironmentPullRequest(
      * it, else by a group of its own container.
      */
     batch?: PrMonitorBatchReader;
+    /**
+     * Answers a finished local environment's background branch discovery
+     * together with the others of its host and credential
+     * (`pr-branch-discovery-batch.ts`); omitted, each runs its own
+     * `gh pr list`. Never used for a fresh read.
+     */
+    branchBatch?: PrBranchDiscoveryBatchReader;
     /** Skip a shared reading: someone is waiting on GitHub's current answer. */
     fresh?: boolean;
   } = {},
@@ -633,11 +670,14 @@ export async function detectEnvironmentPullRequest(
           env: await gitHubCliEnv(options.storage),
         })
       ).stdout;
+    const listing = reading ? null : await terminalBranchListing(target, request, options);
     const stdout = reading
       ? JSON.stringify(reading.pullRequest)
-      : batch && options.batch
-        ? await options.batch.readUnbatched(batch, read)
-        : await read();
+      : listing
+        ? JSON.stringify(listing)
+        : batch && options.batch
+          ? await options.batch.readUnbatched(batch, read)
+          : await read();
     const parsed = parseMonitorDetection(request, stdout);
     if (!parsed) return null;
     const detection = await withViewerPermission(

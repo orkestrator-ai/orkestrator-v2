@@ -12,7 +12,7 @@ import {
   buildCoordinatorRules,
   type CoordinatorContextInput,
 } from "@orkestrator/protocol/coordinator-context";
-import { claudeConnection, httpProvider } from "../agent-provider-test-support.js";
+import { claudeConnection, codexConnection, httpProvider } from "../agent-provider-test-support.js";
 
 const delegation = {
   kind: "main" as const,
@@ -187,4 +187,17 @@ describe("coordinator rules through the Claude bridge", () => {
     expect(second).toContain("Waiting on 2 workers:");
     expect(second).not.toContain("Role: read-only coordinator.");
   });
+});
+
+test("a Codex coordinator sends the inline rules without probing or accepting a system confirmation", async () => {
+  const { provider, requests } = httpProvider(
+    () => Response.json({ coordinatorInstructions: "system" }, { status: 202 }),
+    codexConnection,
+  );
+  const inline = buildCoordinatorContext(input) + "What is open?";
+  await provider.send("session-1", inline, { requestId: "turn-1", coordinatorInstructions: rules });
+  expect(await provider.holdsCoordinatorInstructions!("session-1", rules)).toBe(false);
+  expect(requests.map(({ url }) => new URL(url).pathname)).toEqual(["/session/session-1/prompt"]);
+  expect(sentBody(requests[0]!.init).prompt).toBe(inline);
+  expect(sentBody(requests[0]!.init)).not.toHaveProperty("coordinatorInstructions");
 });

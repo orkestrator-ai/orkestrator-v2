@@ -70,7 +70,12 @@ import {
 } from "../agent-provider-runtime.js";
 import { HttpBridgeInteractionAdapter } from "./interactions.js";
 import { HttpBridgeCatalogAdapter, type HttpBridgeAgent } from "./catalog.js";
-import { assertPromptAccepted, bridgeAgentMcp, bridgePromptBody } from "./prompt-body.js";
+import {
+  assertPromptAccepted,
+  bridgeAgentMcp,
+  bridgePromptBody,
+  supportsCoordinatorInstructions,
+} from "./prompt-body.js";
 import { CoordinatorInstructionsRecord } from "./coordinator-instructions.js";
 import { cancelPromptDispatchHold, promptDispatchHold } from "../agent-test-dispatch-hold.js";
 import { withoutRetiredParameterValues } from "../native-agent/index.js";
@@ -396,10 +401,10 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
     const holdDetail = { agent: this.agent, sessionId, requestId: options.requestId };
     const heldBeforeSend = promptDispatchHold("before-send", holdDetail);
     if (heldBeforeSend) await heldBeforeSend;
-    const rulesGeneration = await this.coordinatorRules.generationBeforeSend(
-      sessionId,
-      options.coordinatorInstructions,
-    );
+    const supportsRules = supportsCoordinatorInstructions(this.agent);
+    const rulesGeneration = supportsRules
+      ? await this.coordinatorRules.generationBeforeSend(sessionId, options.coordinatorInstructions)
+      : undefined;
     let response: Response;
     try {
       response = await bridgeFetch(
@@ -427,12 +432,14 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
       throw error;
     }
     await assertPromptAccepted(this.agent, response);
-    await this.coordinatorRules.note(
-      sessionId,
-      options.coordinatorInstructions,
-      response,
-      rulesGeneration,
-    );
+    if (supportsRules) {
+      await this.coordinatorRules.note(
+        sessionId,
+        options.coordinatorInstructions,
+        response,
+        rulesGeneration,
+      );
+    }
     // The bridge accepted; the caller has not recorded it yet. Same seam.
     const heldAfterResponse = promptDispatchHold("after-response", holdDetail);
     if (heldAfterResponse) await heldAfterResponse;

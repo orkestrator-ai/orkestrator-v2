@@ -2401,9 +2401,9 @@ Most of the block is fixed rules: role, scope, tools and delegation
 (`buildCoordinatorRules`), about 8.7 KB of a 9.1 KB block. Only the rest
 changes from turn to turn: the project, the coordinator id, the research and
 node lines, the repository revision, branch and commit, the checkout update
-and "Waiting on". Since network-bytes 3007 the rules go to the provider beside
-every coordinator prompt (`coordinatorInstructions`), and a provider that can
-hold them in its system channel says so. A turn's message then carries only
+and "Waiting on". Since network-bytes 3007 the rules go to the Claude bridge
+beside each coordinator prompt (`coordinatorInstructions`). The bridge confirms when its
+system prompt holds the rules. A turn's message then carries only
 the changing lines and a pointer to the rules
 (`buildCoordinatorContext(input, { rules: "system" })`), about 0.7 KB instead
 of 9.1 KB, and the history no longer accumulates a copy of the rules per turn.

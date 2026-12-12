@@ -44,6 +44,10 @@ function workflowResultTurnFields(options: ProviderSendOptions): Record<string, 
   };
 }
 
+export function supportsCoordinatorInstructions(agent: HttpBridgeAgent): boolean {
+  return agent === "claude";
+}
+
 /**
  * The JSON body of `POST /session/:id/prompt` for an HTTP bridge.
  *
@@ -64,6 +68,9 @@ export function bridgePromptBody(
   return {
     prompt,
     requestId: options.requestId,
+    ...(supportsCoordinatorInstructions(agent) && options.coordinatorInstructions
+      ? { coordinatorInstructions: options.coordinatorInstructions }
+      : {}),
     attachments,
     outputSchema: options.schema,
     readOnly: options.readOnly ?? (options.mode === "build" ? false : undefined),
@@ -94,11 +101,6 @@ export function bridgePromptBody(
           // plan is accepted.
           ...(options.approvalMode ? { approvalMode: options.approvalMode } : {}),
           ...workflowResultTurnFields(options),
-          // The bridge appends them to a coordinator's system prompt and says
-          // so in its answer; an older bridge ignores the field.
-          ...(options.coordinatorInstructions
-            ? { coordinatorInstructions: options.coordinatorInstructions }
-            : {}),
         }
       : agent === "codex"
         ? {

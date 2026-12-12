@@ -84,7 +84,7 @@ complete (`promptJournalComplete`): set on a session `session/new` created,
 never on one adopted with `session/load`, restored only from a record that
 carries it and whose journal loaded without a dropped entry, and cleared for
 good when an entry is evicted at `MAX_PROMPT_JOURNAL` or left off disk by the
-byte budget (`persistedSnapshot` clears it in the write that drops the
+byte budget (`collectSnapshot` clears it in the write that drops the
 entry). It also holds because the prompt route journals the id in the same
 synchronous step as its duplicate check and awaits the state-file write before
 handing the prompt over; a new path that hands a prompt over must do both, or

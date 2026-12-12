@@ -377,6 +377,10 @@ outlines are the same in both weights.
 an icon glyph is first drawn; put `local("FiraCode Nerd Font")` first. **Not
 verified:** xterm's cell measurement when an icon face arrives late.
 
+**Status 2026-12-12: done** in [2020](../../plans/network-bytes/2020-split-terminal-font-text-and-icons.md):
+text faces of 91,216 and 95,956 B load at idle, the 980,988 B icon file on
+first use; xterm's grid is unchanged when it arrives.
+
 ### A-3 to A-8
 
 | ID | Finding | Where | Size | Change | Evidence |

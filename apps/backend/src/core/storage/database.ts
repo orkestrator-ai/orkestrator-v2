@@ -750,6 +750,39 @@ export class StorageDatabase {
   }
 
   /**
+   * Keep stored keys and positions for record validation and stable sorting.
+   * An older writer can still leave unowned rows. Read both sets in one
+   * snapshot so a concurrent backfill cannot move a row past the reader.
+   * The caller checks ownership on the resulting candidates.
+   */
+  readRecordCandidatesByOwner(store: string, owner: string): unknown {
+    this.timing.store = store;
+    const snapshot = this.readSnapshot(() => {
+      const header = this.readStoreHeader(store);
+      if (!header) return { header, rows: [] };
+      this.observe?.("read");
+      if (header.mode === "document") {
+        this.fetched(header.document?.length ?? 0);
+        return { header, rows: [] };
+      }
+      const rows = this.db
+        .query(
+          "SELECT collection, key, position, value FROM store_rows INDEXED BY store_rows_owner WHERE store = ? AND owner = ?",
+        )
+        .all(store, owner) as StoredRow[];
+      this.fetched(rows.reduce((length, row) => length + row.value.length, 0));
+      for (const row of this.listUnownedRows(store)) rows.push({ ...row, collection: "" });
+      return { header, rows };
+    });
+    try {
+      return snapshot.header ? assembleStoredValue(snapshot.header, snapshot.rows) : {};
+    } catch (error) {
+      if (error instanceof SyntaxError) throw new StoreCorruptError(store);
+      throw error;
+    }
+  }
+
+  /**
    * Discovers owned keys and unowned candidates in one read snapshot. An
    * owner backfill on another connection must not move a row between the two
    * result sets. The header shares that snapshot for representation changes.

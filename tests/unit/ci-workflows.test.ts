@@ -167,7 +167,42 @@ describe("CI workflow contracts", () => {
     expect(browserSave.if).toBe("${{ steps.browser-cache.outputs.cache-hit != 'true' }}");
     expect(aptSave.if).toBe("${{ steps.apt-cache.outputs.cache-hit != 'true' }}");
     const smoke = steps.find((step) => step.name === "Test mobile shell input")!;
-    expect(steps.indexOf(browserSave)).toBeGreaterThan(steps.indexOf(smoke));
+    expect(smoke).toBeDefined();
+    expect(steps.indexOf(browserSave)).toBe(steps.indexOf(smoke) + 1);
+  });
+
+  test("each browser job shares one fixture across the three original selections", () => {
+    const job = workflow("ci").jobs["mobile-shell-browser"]!;
+    expect(job.strategy?.matrix.browser).toEqual(["chromium", "webkit"]);
+    const steps = job.steps!;
+    const builds = steps.filter((step) => step.run?.includes("vite build"));
+    expect(builds).toHaveLength(1);
+    expect(builds[0]?.id).toBe("fixture");
+    expect(builds[0]?.["continue-on-error"]).toBeFalsy();
+    const components = steps.filter((step) =>
+      step.run?.includes("--config e2e/playwright.config.ts"),
+    );
+    expect(steps.indexOf(builds[0]!)).toBeLessThan(steps.indexOf(components[0]!));
+    expect(
+      components.map((step) => step.run!.split("--config e2e/playwright.config.ts ")[1]),
+    ).toEqual([
+      "e2e/MobileAppShellLayout.spec.ts --workers=1",
+      "e2e/PipelineFlow.spec.ts e2e/GraphRunFlow.spec.ts --grep 'overview.*scroll position' --workers=1",
+      "e2e/InspectorTranscriptHide.spec.ts --workers=1",
+    ]);
+    for (const step of components) {
+      expect(step.env).toEqual({
+        ORKESTRATOR_E2E_BROWSER: "${{ matrix.browser }}",
+        ORKESTRATOR_E2E_FIXTURE_SERVER: "prebuilt",
+        ORKESTRATOR_E2E_FIXTURE_OUT_DIR: "${{ steps.fixture.outputs.directory }}",
+        ORKESTRATOR_E2E_FIXTURE_DIGEST: "${{ steps.fixture.outputs.digest }}",
+      });
+      expect(step["continue-on-error"]).toBeFalsy();
+    }
+    const probe = steps.find((step) =>
+      step.run?.includes("playwright.interaction-probe.config.ts"),
+    );
+    expect(probe?.if).toBe("${{ matrix.browser == 'chromium' }}");
   });
 
   test("ci supersedes older runs of the same pull request or of main", () => {

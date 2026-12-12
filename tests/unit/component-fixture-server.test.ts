@@ -90,6 +90,24 @@ describe("the component suite's fixture server", () => {
     expect(path.basename(path.dirname(outDir))).toStartWith("ork-test-tmp-");
   });
 
+  test("a prebuilt run only previews the job directory and keeps its own listener identity", () => {
+    const env = {
+      [FIXTURE_SERVER_ENV]: "prebuilt",
+      [FIXTURE_OUT_DIR_ENV]: path.join(root, "job build"),
+      ORKESTRATOR_E2E_PORT: "23456",
+      CI: "1",
+    };
+    const server = webServerFor(env);
+    expect(server.command).toStartWith("bunx vite preview ");
+    expect(server.command).toContain("--port 23456 --strictPort");
+    expect(server.command).not.toContain(env[FIXTURE_OUT_DIR_ENV]);
+    expect(server.env?.[FIXTURE_OUT_DIR_ENV]).toBe(env[FIXTURE_OUT_DIR_ENV]);
+    expect(server.reuseExistingServer).toBe(false);
+    const identity = server.env?.[FIXTURE_PREVIEW_IDENTITY_ENV];
+    expect(identity).toStartWith("build-");
+    expect(webServerFor(env).env?.[FIXTURE_PREVIEW_IDENTITY_ENV]).not.toBe(identity);
+  });
+
   test("the dev server mode is reused outside CI, as before", () => {
     const server = webServerFor({ [FIXTURE_SERVER_ENV]: "dev", CI: "" });
     expect(server.command).toStartWith(

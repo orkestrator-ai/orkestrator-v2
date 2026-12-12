@@ -222,7 +222,7 @@ feature validation still follow the normal requirements.
 ### The fixture server
 
 The component suite's specs open routes of one fixture page, `e2e/fixture`.
-Each run builds that page once (`apps/web/vite.fixture.config.ts`, a few
+By default each run builds that page once (`apps/web/vite.fixture.config.ts`, a few
 seconds) into the runner's private `TMPDIR` and serves the build with
 `vite preview`. Until 2026-11-23 the suite served the page through Vite's dev
 server, unbundled. Every test opens a fresh browser context, so every page load
@@ -235,7 +235,8 @@ worktrees.
 
 The build keeps the dev server's semantics, because those are what the specs
 assert: React's development build (`NODE_ENV=development`, set by the config
-whatever the shell says), no `rendererSecurityPlugin` (no production
+for ordinary builds and by the workflow for CI prebuilds), no
+`rendererSecurityPlugin` (no production
 Content-Security-Policy, and the design and static HTML frames keep their
 `srcdoc` bootstrap; `e2e/public-site` tests the production policy), and
 Tailwind's CSS unoptimized and nothing minified.
@@ -250,7 +251,15 @@ Tailwind's CSS unoptimized and nothing minified.
 - Fixture entry points mount through `e2e/fixture/render-fixture-root.ts`,
   which starts the renderer's log vocabulary. The same unit test guards
   against a fixture entry mounting a React root directly.
-- The build is never reused. Playwright refuses an occupied port at launch.
+- Mobile shell CI builds once per browser job in a fresh directory under
+  `RUNNER_TEMP` and makes the files read-only. Mobile input, overview scroll
+  and inspector preservation run separately with
+  `ORKESTRATOR_E2E_FIXTURE_SERVER=prebuilt`. Each starts a fresh preview of
+  `ORKESTRATOR_E2E_FIXTURE_OUT_DIR` and checks the served entry page, including
+  a job-specific marker and hashed asset URLs, against the build step's SHA-256
+  (`ORKESTRATOR_E2E_FIXTURE_DIGEST`). Each job owns its build. The
+  Chromium interaction timing probe keeps its own config and synthetic pages.
+- Playwright refuses an occupied preview port at launch.
   Before any spec runs, global setup also checks the preview's per-run
   identity in case another listener took the port during the build. The
   loopback wrapper retries these collisions on fresh ports in review

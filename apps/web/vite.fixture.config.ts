@@ -34,7 +34,8 @@ function fixtureServerIdentity(): Plugin {
 
 /**
  * The component suite's fixture page (`e2e/fixture`), which the suite builds
- * once per run and serves statically (`e2e/playwright.config.ts`). Served
+ * once per run (once per mobile shell CI job) and serves statically
+ * (`e2e/playwright.config.ts`). Served
  * unbundled by a dev server, every page load fetched about 1,900 modules and
  * took about 2 s, half the suite's time (docs/development/testing-guide.md,
  * "The fixture server").

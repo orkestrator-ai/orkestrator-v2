@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -65,13 +66,15 @@ async function runPlaywright({
   root,
   port,
   mode = "build",
+  prebuilt,
   temp = root,
   webServer = "actual.webServer",
   spec = "",
 }: {
   root: string;
   port: number;
-  mode?: "build" | "dev";
+  mode?: "build" | "dev" | "prebuilt";
+  prebuilt?: { directory: string; digest: string };
   temp?: string;
   webServer?: string;
   spec?: string;
@@ -104,6 +107,8 @@ async function runPlaywright({
     ORKESTRATOR_E2E_PORT: String(port),
     ORKESTRATOR_FIXTURE_TEST_DOLLAR: "expanded-by-shell",
     [FIXTURE_SERVER_ENV]: mode,
+    [FIXTURE_OUT_DIR_ENV]: prebuilt?.directory,
+    ORKESTRATOR_E2E_FIXTURE_DIGEST: prebuilt?.digest,
   };
   for (const key of [
     PRIVATE_TMPDIR_ENV,
@@ -132,6 +137,33 @@ async function runPlaywright({
 }
 
 describe.skipIf(process.platform === "win32")("component fixture startup", () => {
+  test("fresh previews share a job build and reject a changed entry before specs run", async () => {
+    const root = tempRoot();
+    const directory = path.join(root, "job build");
+    mkdirSync(directory);
+    const page = "<!doctype html><title>Job fixture</title>";
+    const entry = path.join(directory, "index.html");
+    writeFileSync(entry, page);
+    const prebuilt = { directory, digest: createHash("sha256").update(page).digest("hex") };
+    const preview = async () =>
+      runPlaywright({
+        root,
+        port: await freeLoopbackPort(),
+        mode: "prebuilt",
+        prebuilt,
+      });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = await preview();
+      expect(result.exitCode, result.output).toBe(0);
+      expect(result.output).toContain("1 passed");
+    }
+    writeFileSync(entry, "<!doctype html><title>Another build</title>");
+    const changed = await preview();
+    expect(changed.exitCode, changed.output).toBe(1);
+    expect(changed.output).toContain("does not match this job's component build");
+    expect(changed.output).not.toContain(specMarker);
+  }, 120_000);
+
   test("dev mode refuses to reuse a Vite preview that serves the SPA fallback", async () => {
     const root = tempRoot();
     const dist = path.join(root, "dist");

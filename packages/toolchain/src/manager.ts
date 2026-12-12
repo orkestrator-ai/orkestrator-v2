@@ -541,13 +541,7 @@ async function bundleTreeEntries(
         await visit(filePath, relativePath);
       } else if (entry.isFile() && !entry.isSymbolicLink()) {
         if (excludedExecutablePaths.has(relativePath)) continue;
-        const info = await lstat(filePath);
-        entries.push({
-          path: relativePath,
-          size: info.size,
-          executable: (info.mode & 0o111) !== 0,
-          sha256: await digests.sha256(filePath),
-        });
+        entries.push({ path: relativePath, ...(await digests.bundleFile(filePath)) });
       } else {
         throw new Error(`Bundle contains unsupported entry: ${relativePath}`);
       }

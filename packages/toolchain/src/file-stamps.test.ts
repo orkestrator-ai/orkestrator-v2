@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
   STAMP_FILE,
+  directFileDigests,
   openFileStampStore,
   sha256File,
   type StampStoreOptions,
@@ -115,6 +116,37 @@ describe("verified file stamps", () => {
     });
   }
 
+  test("bundle reads reject a symlink even after a regular directory entry was seen", async () => {
+    const { rootDir, versionDir } = await createRoot();
+    const file = path.join(versionDir, "helper");
+    await writeFile(file, "bytes");
+    const { store, hashed } = await openCounted(rootDir);
+    await store.bundleFile(file);
+    await rename(file, file + ".old");
+    await symlink(file + ".old", file);
+    for (const reader of [store, directFileDigests]) {
+      await expect(reader.bundleFile(file)).rejects.toThrow("not a regular file");
+    }
+    expect(hashed).toEqual([file]);
+  });
+
+  test("a replacement during hashing cannot supply a bundle entry or a stamp", async () => {
+    const { rootDir, versionDir } = await createRoot();
+    const file = path.join(versionDir, "helper");
+    await writeFile(file, "bytes");
+    const store = await openFileStampStore(rootDir, {
+      hashFileForTests: async (target) => {
+        const digest = await sha256File(target);
+        await writeFile(target + ".new", "other");
+        await rename(target + ".new", target);
+        return digest;
+      },
+    });
+    await expect(store.bundleFile(file)).rejects.toThrow("changed during verification");
+    await store.save([versionDir]);
+    expect((await readStampFile(rootDir)).files).toEqual({});
+  });
+
   test("a stamp taken while the file was fresh is never trusted on metadata alone", async () => {
     const { rootDir, versionDir } = await createRoot();
     const filePath = path.join(versionDir, "codex");
@@ -122,7 +154,7 @@ describe("verified file stamps", () => {
 
     const first = await openCounted(rootDir, { racyWindowMs: 60_000 });
     await first.store.sha256(filePath);
-    await first.store.sha256(filePath);
+    await first.store.bundleFile(filePath);
     expect(first.hashed).toEqual([filePath, filePath]);
     await first.store.save([versionDir]);
 

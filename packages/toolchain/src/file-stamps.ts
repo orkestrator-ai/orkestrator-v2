@@ -50,10 +50,14 @@ export async function sha256File(filePath: string, signal?: AbortSignal): Promis
 /** Anything that can report a file's SHA-256. */
 export type FileDigests = {
   sha256(filePath: string): Promise<string>;
+  bundleFile(filePath: string): Promise<{ size: number; executable: boolean; sha256: string }>;
 };
 
 /** Hashes every time; used for staging files that never become stamps. */
-export const directFileDigests: FileDigests = { sha256: sha256File };
+export const directFileDigests: FileDigests = {
+  sha256: sha256File,
+  bundleFile: (filePath) => readBundleFile(filePath, (file) => sha256File(file)),
+};
 
 export type FileStamp = {
   dev: string;
@@ -131,6 +135,21 @@ function lstatBig(filePath: string) {
   return lstat(filePath, { bigint: true });
 }
 
+// Keep the observation local to this visit. Even the final walk in the same
+// launch must re-check the path, including its type since readdir.
+async function readBundleFile(
+  filePath: string,
+  digest: (filePath: string, info: BigStats) => Promise<string>,
+) {
+  const info = await lstatBig(filePath);
+  if (!info.isFile()) throw new Error("Bundle entry is not a regular file");
+  return {
+    size: Number(info.size),
+    executable: (info.mode & 0o111n) !== 0n,
+    sha256: await digest(filePath, info),
+  };
+}
+
 function metadataMatches(stamp: FileStamp, info: BigStats): boolean {
   return (
     info.isFile() &&
@@ -146,6 +165,7 @@ function sameMetadata(left: BigStats, right: BigStats): boolean {
   return (
     left.dev === right.dev &&
     left.ino === right.ino &&
+    left.mode === right.mode &&
     left.size === right.size &&
     left.mtimeNs === right.mtimeNs &&
     left.ctimeNs === right.ctimeNs
@@ -265,8 +285,7 @@ export async function openFileStampStore(
     return digest;
   };
 
-  const sha256 = async (filePath: string): Promise<string> => {
-    const info = await lstatBig(filePath);
+  const digestWithMetadata = async (filePath: string, info: BigStats): Promise<string> => {
     const stamp = lookup(filePath);
     if (stamp && metadataMatches(stamp, info) && !isRacy(stamp)) {
       runFiles.set(filePath, stamp);
@@ -275,10 +294,19 @@ export async function openFileStampStore(
     return hashAndStamp(filePath, info);
   };
 
+  const sha256 = async (filePath: string) => digestWithMetadata(filePath, await lstatBig(filePath));
+
   return {
     fullCheck,
     periodicFullCheckDeferred: periodicFullCheckDeferred && !fullCheck,
     sha256,
+    async bundleFile(filePath) {
+      const entry = await readBundleFile(filePath, digestWithMetadata);
+      // A failed post-hash comparison discarded the stamp. Do not combine
+      // the initial mode and size with a digest of an unstable file.
+      if (!runFiles.has(filePath)) throw new Error("Bundle entry changed during verification");
+      return entry;
+    },
     async isUnchanged(filePath) {
       const stamp = lookup(filePath);
       if (!stamp) return false;

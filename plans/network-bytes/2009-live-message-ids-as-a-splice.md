@@ -3,13 +3,13 @@ id: 2009
 title: "Transcripts: the live id list changes by a splice"
 phase: 2
 plan: "T-7"
-status: not-started
+status: done
 depends_on: [2006]
 blocked_by: ""
-owner: ""
-branch: ""
-pr: ""
-updated: 2026-12-11
+owner: "build pipeline f1bdd9fd"
+branch: "20261212-014008-f16c55af31fc"
+pr: "the transcript and session reads batch pull request"
+updated: 2026-12-12
 ---
 
 # 2009 · Transcripts: the live id list changes by a splice
@@ -34,15 +34,15 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] In the negotiated delta version of [2006](2006-lean-live-update-envelope.md), send ids appended at the tail and a count dropped from the head, checked against the base length.
-- [ ] Fall back to the full list on any other change.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] In the negotiated delta version of [2006](2006-lean-live-update-envelope.md), send ids appended at the tail and a count dropped from the head, checked against the base length.
+- [x] Fall back to the full list on any other change.
 
 ## Tests
 
-- [ ] A splice applied to the base list equals the full list.
-- [ ] A length mismatch is refused and a snapshot is read.
-- [ ] A reorder or a removal in the middle sends the full list.
+- [x] A splice applied to the base list equals the full list.
+- [x] A length mismatch is refused and a snapshot is read.
+- [x] A reorder or a removal in the middle sends the full list.
 
 ## Invariants to keep
 
@@ -55,7 +55,7 @@ No material decisions: the change has one sensible form.
 
 ## Done when
 
-- [ ] A row joining a full window adds under 200 B of id data.
+- [x] A row joining a full window adds under 200 B of id data.
 
 ## Validation
 
@@ -67,4 +67,22 @@ No material decisions: the change has one sensible form.
 
 ## Notes
 
-None yet.
+2026-12-12, build pipeline f1bdd9fd.
+
+**Drift.** `liveMessageIds: currentIds` is now `progressive-transcript.ts:264-267`
+(unchanged); the apply's order fallback is `native-agent.ts:3374-3375`.
+
+**What was built.** The splice is one field of the lean delta, so its code landed in the 2006 commit; this commit records the ticket. In the lean form of [2006](2006-lean-live-update-envelope.md),
+`liveMessageIds` becomes `liveMessageSplice: { baseLength, drop, append }`
+whenever the new list is the base less a head plus appended ids
+(`nativeAgentLiveIdSplice`). Any other change (a reorder, a removal in the
+middle) sends the whole list. The client rebuilds the list from its held view
+and refuses a splice whose `baseLength` differs from the view it holds; the
+lean delta is then refused and a snapshot is read.
+
+**Result.** A row joining a full 100-row window sends the splice (two dropped,
+two appended in the service test; one in the protocol test) in under 200 B,
+against more than 3 KB for the whole list of 100 ids of the fixture's length.
+Tests: `native-agent-lean-update.test.ts` ("live id splices (2009)"),
+`lean-live-update.test.ts` ("one more row joins a full window"), and the hook
+test's mismatched-splice case.

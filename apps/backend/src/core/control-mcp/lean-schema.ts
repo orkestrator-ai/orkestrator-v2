@@ -7,7 +7,8 @@ import { fromJsonSchema, type JsonSchemaType } from "@modelcontextprotocol/serve
  * schema publishes `$schema` plus every bound. These tools only shape a call
  * into a public action, whose handler validates every value authoritatively,
  * so their schemas name the fields, types, enums and required set and leave
- * length limits to the handler. Built once per process, because the MCP
+ * length limits to the handler. Every other tool list leaves out the same
+ * keywords through `leanToolJsonSchema` (`tool-schema.ts`). Built once per process, because the MCP
  * server is rebuilt for every request.
  */
 

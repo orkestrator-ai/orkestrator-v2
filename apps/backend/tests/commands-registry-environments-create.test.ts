@@ -1114,13 +1114,16 @@ printf '%s\\n' '{"slug":"Review OAuth Flow"}' > "$out"
         });
 
         const codexLog = await fs.readFile(logPath, "utf8");
-        expect(codexLog).toContain(
-          '--model gpt-5.6-luna --config model_reasoning_effort="medium" --sandbox read-only',
-        );
+        // The lean one-shot run (plans/network-bytes 1008): no web search,
+        // no tools, the prompt on stdin.
+        expect(codexLog).toContain('--model gpt-5.6-luna --config model_reasoning_effort="medium"');
+        expect(codexLog).toContain('--config web_search="disabled"');
+        expect(codexLog).toContain("--sandbox read-only");
+        expect(codexLog).toContain("--disable shell_tool");
         expect(codexLog).toContain(
           "exec --skip-git-repo-check --ephemeral --ignore-user-config --ignore-rules",
         );
-        expect(codexLog).toContain("--output-last-message");
+        expect(codexLog).toMatch(/--output-last-message \S+ -\n$/);
         expect(codexLog).not.toContain("claude");
       },
     );

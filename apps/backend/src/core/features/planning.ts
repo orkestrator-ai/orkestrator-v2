@@ -1314,6 +1314,7 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
       agent: "codex" as const,
       baseUrl: `http://127.0.0.1:${result.port}`,
       authToken: result.authToken,
+      placement: "host" as const,
       directory: environment.worktreePath,
     };
   }

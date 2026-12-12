@@ -96,7 +96,9 @@ export const MAX_OBSERVATION_DISPATCH_FENCES = 4_096;
  * the evidence). Only two columns drive policy today:
  *
  * - `idleBackoffWakeup`: a stably idle group may back off only when the
- *   backend holds a push path that reports work started by anyone else.
+ *   backend holds a push path that reports work started by anyone else. Every
+ *   managed bridge's observe stream is one (qualified per bridge in 2034 for
+ *   Cursor, Pi, Grok and Antigravity), and only while it is live.
  * - `quietClientBackoff`: derived from the protocol's
  *   `NATIVE_QUIET_BACKOFF_QUALIFIED_PLATFORMS`, which the renderer also reads;
  *   an idle view of this provider cannot change without an activity
@@ -186,7 +188,10 @@ export const NATIVE_AGENT_OBSERVATION_CAPABILITIES: Readonly<
     backgroundChildren: "working-while-live",
     generationIdentity: "bridge-connection",
     noTouchActivity: true,
-    idleBackoffWakeup: null,
+    // `GET /event/subscribe?observe=1`: every change of the activity answer
+    // moves the session's state revision and is announced (2034; the
+    // bridge's state-revision suite holds the activity read to it).
+    idleBackoffWakeup: "provider-event-stream",
     quietClientBackoff: quietClientBackoff("cursor"),
   },
   pi: {
@@ -201,7 +206,10 @@ export const NATIVE_AGENT_OBSERVATION_CAPABILITIES: Readonly<
     backgroundChildren: "not-modelled",
     generationIdentity: "bridge-connection",
     noTouchActivity: true,
-    idleBackoffWakeup: null,
+    // `GET /event/subscribe?observe=1`: every change of the activity answer
+    // moves the session's state revision and is announced (2034; the
+    // bridge's state-revision suite holds the activity read to it).
+    idleBackoffWakeup: "provider-event-stream",
     quietClientBackoff: quietClientBackoff("pi"),
   },
   grok: {
@@ -216,7 +224,10 @@ export const NATIVE_AGENT_OBSERVATION_CAPABILITIES: Readonly<
     backgroundChildren: "working-while-live",
     generationIdentity: "bridge-connection",
     noTouchActivity: true,
-    idleBackoffWakeup: null,
+    // `GET /event/subscribe?observe=1`: every change of the activity answer
+    // moves the session's state revision and is announced (2034; the
+    // bridge's state-revision suite holds the activity read to it).
+    idleBackoffWakeup: "provider-event-stream",
     quietClientBackoff: quietClientBackoff("grok"),
   },
   // The same ACP bridge as Grok. Its activity route carries no content
@@ -233,7 +244,10 @@ export const NATIVE_AGENT_OBSERVATION_CAPABILITIES: Readonly<
     backgroundChildren: "working-while-live",
     generationIdentity: "bridge-connection",
     noTouchActivity: true,
-    idleBackoffWakeup: null,
+    // `GET /event/subscribe?observe=1`: every change of the activity answer
+    // moves the session's state revision and is announced (2034; the
+    // bridge's state-revision suite holds the activity read to it).
+    idleBackoffWakeup: "provider-event-stream",
     quietClientBackoff: quietClientBackoff("antigravity"),
   },
   opencode: {

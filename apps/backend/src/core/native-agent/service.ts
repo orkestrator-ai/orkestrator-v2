@@ -1112,6 +1112,7 @@ export class NativeAgentService {
         agent,
         baseUrl: `http://127.0.0.1:${result.port}`,
         authToken: result.authToken,
+        placement: "host",
         ...(agent === "claude" || agent === "codex"
           ? {
               accountId:
@@ -1175,6 +1176,7 @@ export class NativeAgentService {
         agent,
         baseUrl: `http://127.0.0.1:${result.port}`,
         authToken: result.authToken,
+        placement: "host",
         ...(agent === "claude" || agent === "codex"
           ? {
               accountId:

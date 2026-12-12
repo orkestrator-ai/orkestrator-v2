@@ -160,14 +160,18 @@ function seedSession(): State {
 /** Exactly what the backend's state read gets, minus the revision itself. */
 async function readState(state: State): Promise<unknown> {
   const id = encodeURIComponent(state.id);
-  const [status, queue, approvals, interactions] = await Promise.all(
-    ["status", "queue", "approvals", "interactions"].map(async (route) => {
+  const [status, queue, approvals, interactions, activity] = await Promise.all(
+    ["status", "queue", "approvals", "interactions", "activity"].map(async (route) => {
       const response = await call(`/session/${id}/${route}`);
       return response.status === 200 ? await response.json() : { httpStatus: response.status };
     }),
   );
   const { stateRevision: _revision, ...statusBody } = status as Record<string, unknown>;
-  return { status: statusBody, queue, approvals, interactions };
+  // The activity answer too (2034): the backend backs an idle Pi group off
+  // only because this stream announces every activity change. The spool
+  // position is the bridge's, not the session's.
+  const { changeEvidence: _position, ...activityBody } = activity as Record<string, unknown>;
+  return { status: statusBody, queue, approvals, interactions, activity: activityBody };
 }
 
 /** Run one mutation through the harness; it must change the state read. */

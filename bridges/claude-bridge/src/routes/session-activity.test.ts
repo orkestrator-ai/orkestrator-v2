@@ -22,6 +22,7 @@ import { Hono } from "hono";
 import session from "./session.js";
 import { sessionActivityBatch } from "./session-activity.js";
 import { eventEmitter } from "../services/event-emitter.js";
+import { claudeChangeEvidence } from "../services/change-evidence.js";
 import { createPromptStreamState } from "../services/session-manager-prompt-stream.js";
 
 const app = new Hono();
@@ -48,13 +49,31 @@ async function batch(sessionIds: string[]): Promise<Record<string, unknown>> {
   };
   expect(body.version).toBe(1);
   expect(Object.keys(body.observations).sort()).toEqual([...sessionIds].sort());
-  return body.observations;
+  return Object.fromEntries(
+    Object.entries(body.observations).map(([id, observation]) => [
+      id,
+      withoutSpoolPosition(observation),
+    ]),
+  );
 }
 
 async function single(sessionId: string): Promise<unknown> {
   const response = await app.request(`/session/${encodeURIComponent(sessionId)}/activity`);
   expect(response.status).toBe(200);
-  return response.json();
+  return withoutSpoolPosition(await response.json());
+}
+
+/**
+ * Every answer carries this process's change-evidence spool position (2033).
+ * Checked here once per answer, then removed so the activity assertions below
+ * compare only what each test is about.
+ */
+function withoutSpoolPosition(observation: unknown): unknown {
+  const { changeEvidence, ...rest } = observation as Record<string, unknown>;
+  if ((rest as { activity?: unknown }).activity !== "unavailable") {
+    expect(changeEvidence).toEqual(claudeChangeEvidence().spool.position());
+  }
+  return rest;
 }
 
 describe("POST /sessions/activity", () => {

@@ -10,6 +10,8 @@ import {
   peekSession,
   type SessionActivity,
 } from "../services/session-manager.js";
+import { changeEvidencePositionField } from "@orkestrator/protocol/node/change-tracking/evidence-spool";
+import { claudeChangeEvidence } from "../services/change-evidence.js";
 import { eventEmitter } from "../services/event-emitter.js";
 import { readTranscriptVersion } from "../services/transcript-revision.js";
 
@@ -33,6 +35,7 @@ export async function readSessionActivityObservation(sessionId: string): Promise
   completionPending?: boolean;
   contentRevision?: string;
   turnFailed?: true;
+  changeEvidence?: { epoch: string; cursor: number; gap?: true };
 }> {
   const activity = await getSessionActivity(sessionId);
   const resident = peekSession(sessionId);
@@ -49,6 +52,9 @@ export async function readSessionActivityObservation(sessionId: string): Promise
     // settles to idle, so it never sets this.
     ...(resident?.status === "error" ? { turnFailed: true as const } : {}),
     ...(activity === "missing" ? {} : contentRevisionField(resident)),
+    // One spool per process: the backend pulls `/change-evidence` only when
+    // this moved.
+    ...changeEvidencePositionField(() => claudeChangeEvidence().spool),
   };
 }
 

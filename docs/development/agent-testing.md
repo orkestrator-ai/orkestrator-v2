@@ -1930,8 +1930,10 @@ Info.plist records `ElectronAsarIntegrity`. Then, with `ELECTRON_DEV=1`, a
 recording dev-server URL, `NODE_OPTIONS=--require=<marker script>` and a Node
 `--inspect` port, it asserts the bundled `file://` renderer, zero dev-server
 requests, no marker execution, the ignored-dev warning and a closed Node
-inspector port. A missing shipping package fails; it never silently skips on
-macOS. It defaults to
+inspector port. The same shipping window checks that the highlight worker
+tokenizes Python and Rust and that all five emitted Monaco worker
+constructors complete their initialization handshake under the renderer CSP.
+A missing shipping package fails; it never silently skips on macOS. It defaults to
 `release/mac-arm64/OrkestratorV2.app/Contents/MacOS/OrkestratorV2` on Apple
 Silicon, `release/mac/...` on Intel, or `release/linux[-<arch>]-unpacked/orkestrator-v2`.
 Override with `ORKESTRATOR_SHIPPED_APP_EXECUTABLE` for another shipping package.

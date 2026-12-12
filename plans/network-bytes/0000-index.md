@@ -123,10 +123,10 @@ The gateway already records per-command request and response bytes in `/__orkest
 | 2017 | [Gateway: large uploads stop travelling as uncompressed base64](2017-compressed-or-binary-request-bodies.md) | not-started | — | W-4, T-9 | M | gateway transport and compression |
 | 2018 | [Previews: the private-origin proxy compresses identity text responses](2018-compress-private-origin-preview-responses.md) | not-started | — | V-2 | M | previews |
 | 2019 | [Proxy and relay: compress compressible responses that declare no length](2019-compress-responses-without-a-length.md) | not-started | — | V-3 | M | gateway transport and compression |
-| 2020 | [Renderer: split the terminal font into text and icon files](2020-split-terminal-font-text-and-icons.md) | not-started | — | A-2 | M | renderer build |
-| 2021 | [Renderer: split the Settings chunk by section](2021-settings-page-split-by-section.md) | not-started | — | A-3 | M | renderer build |
-| 2022 | [Renderer: merge chunks too small to be worth a request](2022-merge-micro-chunks.md) | not-started | — | A-6 | M | renderer build |
-| 2023 | [Renderer: the highlight worker loads grammars on demand](2023-highlight-worker-es-format.md) | not-started | — | A-7 | S | renderer build |
+| 2020 | [Renderer: split the terminal font into text and icon files](2020-split-terminal-font-text-and-icons.md) | done | — | A-2 | M | renderer build |
+| 2021 | [Renderer: split the Settings chunk by section](2021-settings-page-split-by-section.md) | done | — | A-3 | M | renderer build |
+| 2022 | [Renderer: merge chunks too small to be worth a request](2022-merge-micro-chunks.md) | done | — | A-6 | M | renderer build |
+| 2023 | [Renderer: the highlight worker loads grammars on demand](2023-highlight-worker-es-format.md) | done | — | A-7 | S | renderer build |
 | 2024 | [CLI: `session transcript --follow` reads only what is new](2024-cli-transcript-follow-after-cursor.md) | not-started | — | A-8 | M | CLI follow |
 | 2025 | [Hosted site: a right-sized logo and its own stylesheet](2025-hosted-landing-page-assets.md) | not-started | — | A-9 | S | small client and package fixes |
 | 2026 | [Container image: order layers so a CLI bump does not re-pull Chromium](2026-container-image-layer-order.md) | not-started | — | R-3 | M | host downloads |
@@ -151,13 +151,13 @@ The gateway already records per-command request and response bytes in `/__orkest
 | 3003 | [Gateway: the busiest streams get the compressors](3003-streaming-compressor-pool.md) | not-started | — | W-2 | M | gateway transport and compression |
 | 3004 | [Data saving: floor transcript-only reads at one a second](3004-push-read-floor-under-data-saving.md) | not-started | — | P-3 | S | transcript and session reads |
 | 3005 | [iOS: keep static assets between launches](3005-ios-persistent-asset-cache.md) | not-started | — | A-1 | M | iOS asset cache |
-| 3006 | [Renderer: a release does not rename chunks whose bytes did not change](3006-stable-chunk-names-across-releases.md) | not-started | — | R-2 | M | renderer build |
+| 3006 | [Renderer: a release does not rename chunks whose bytes did not change](3006-stable-chunk-names-across-releases.md) | done | — | R-2 | M | renderer build |
 | 3007 | [Coordinator: fixed rules go out once, not in every turn's message](3007-coordinator-rules-sent-once.md) | not-started | — | M-1 | L | model requests |
 | 3008 | [Tool lists: rarely used groups behind find, describe and run](3008-deferred-tool-groups-for-up-front-providers.md) | not-started | [1007](1007-lean-tool-schemas.md) | M-2 (provider half) | M | model requests |
 | 3009 | [Cursor: general instructions once per agent, not on every prompt](3009-cursor-instructions-once-per-agent.md) | not-started | — | M-3 | M | model requests |
 | 3010 | [Previews: compress tunnel frames for a remote desktop](3010-preview-tunnel-frame-compression.md) | not-started | — | V-1 | L | previews |
 | 3011 | [Previews: macOS tries the last port first](3011-macos-preview-port-reuse.md) | not-started | — | V-4 | S | previews |
-| 3012 | [Editor: decide whether TypeScript files need Monaco's TypeScript worker](3012-monaco-typescript-worker-on-demand.md) | not-started | — | A-4 | S | renderer build |
+| 3012 | [Editor: decide whether TypeScript files need Monaco's TypeScript worker](3012-monaco-typescript-worker-on-demand.md) | blocked | — | A-4 | S | renderer build |
 
 Size is the work, not the saving: S is a few files, M is a new small mechanism with its tests, L crosses a transport or several packages.
 

@@ -1,0 +1,176 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import type { Manifest } from "vite";
+import {
+  buildRenderer,
+  chunkCounts,
+  lazyClosureFigures,
+  readManifest,
+  releaseComparison,
+  startupKeys,
+  staticClosure,
+  workerFigures,
+} from "../../scripts/build-size-report";
+import { STARTUP_CHUNK_LIMIT } from "../../vite-plugin-startup-chunks";
+
+/**
+ * What a production build of the renderer ships (network-bytes plan, renderer
+ * build batch). One build serves every check; the figures each ticket records
+ * come from `scripts/build-size-report.ts`, which this test shares.
+ */
+
+let out = "";
+let build = "";
+let manifest: Manifest;
+
+beforeAll(async () => {
+  out = await mkdtemp(join(tmpdir(), "ork-renderer-build-"));
+  build = join(out, "build");
+  const built = await buildRenderer(build);
+  if (built.exit !== 0) throw new Error(built.output);
+  manifest = await readManifest(build);
+}, 180_000);
+
+afterAll(async () => {
+  if (out) await rm(out, { recursive: true, force: true });
+});
+
+const web = resolve(import.meta.dir, "../..");
+const SETTINGS_PAGE = "src/components/settings/SettingsPage.tsx";
+
+/** The modules `lazy-settings-sections.tsx` imports on demand, as manifest keys. */
+async function lazySettingsSectionModules(): Promise<string[]> {
+  const source = await readFile(
+    join(web, "src/components/settings/lazy-settings-sections.tsx"),
+    "utf8",
+  );
+  const modules = [...source.matchAll(/import\("([^"]+)"\)/g)].map(([, path]) =>
+    path!.startsWith("@/")
+      ? `src/${path!.slice(2)}.tsx`
+      : `src/components/settings/${path!.replace(/^\.\//, "")}.tsx`,
+  );
+  expect(modules.length).toBeGreaterThan(10);
+  return modules;
+}
+
+describe("Settings (ticket 2021)", () => {
+  /**
+   * 498,633 B brotli in 81 requests before the split; 177,662 B in 43 after
+   * it; 216,639 B in 10 once ticket 2022 merged the small on-demand chunks,
+   * because the merged chunks carry modules other views share.
+   */
+  const SETTINGS_PRELOAD_BROTLI_BUDGET = 235_000;
+
+  test("the idle Settings preload is the shell and the default section only", async () => {
+    const preload = await lazyClosureFigures(build, manifest, SETTINGS_PAGE);
+    expect(preload.brotli).toBeLessThan(SETTINGS_PRELOAD_BROTLI_BUDGET);
+    const shell = staticClosure(manifest, [SETTINGS_PAGE]);
+    for (const section of await lazySettingsSectionModules()) {
+      expect(manifest[section]?.isDynamicEntry, section).toBe(true);
+      expect(shell.has(section), section).toBe(false);
+    }
+  });
+});
+
+describe("on-demand chunks (ticket 2022)", () => {
+  /** 318 chunks, 232 under 10 KB, before the merge; 141 and 48 after it. */
+  const CHUNK_BUDGET = 170;
+  const SMALL_CHUNK_BUDGET = 60;
+  /** The largest lazy closure took 135 requests before the merge and 44 after it. */
+  const LAZY_REQUEST_BUDGET = 55;
+
+  test("few on-demand chunks are under 10 KB and no lazy view loads in over fifty requests", async () => {
+    const counts = await chunkCounts(build, manifest);
+    expect(counts.chunks).toBeLessThan(CHUNK_BUDGET);
+    expect(counts.under10k).toBeLessThan(SMALL_CHUNK_BUDGET);
+    const names = Object.values(manifest).map((chunk) => chunk.name);
+    for (const group of ["monaco-languages", "lazy-small-vendor", "lazy-small-app"]) {
+      expect(names).toContain(group);
+    }
+    for (const key of Object.keys(manifest).filter((k) => manifest[k]?.isDynamicEntry)) {
+      const closure = await lazyClosureFigures(build, manifest, key);
+      expect(closure.requests, key).toBeLessThan(LAZY_REQUEST_BUDGET);
+    }
+  });
+});
+
+describe("the transcript highlight worker (ticket 2023)", () => {
+  /**
+   * One 1,479,656 B file (265,017 B brotli) with every grammar inlined
+   * before; 115,336 B (32,477 B brotli) once it became an ES worker.
+   */
+  const WORKER_BYTES_BUDGET = 150_000;
+  const WORKER_BROTLI_BUDGET = 45_000;
+
+  test("the worker entry is small and fetches each grammar, theme and the engine on demand", async () => {
+    const [worker, ...others] = await workerFigures(build, /^highlight\.worker-[\w-]+\.js$/);
+    expect(others).toEqual([]);
+    expect(worker!.firstDownload.requests).toBe(1);
+    expect(worker!.firstDownload.bytes).toBeLessThan(WORKER_BYTES_BUDGET);
+    expect(worker!.firstDownload.brotli).toBeLessThan(WORKER_BROTLI_BUDGET);
+    const onDemand = worker!.onDemand.map(({ file }) =>
+      file.replace(/^assets\/|-[\w-]{8}\.js$/g, ""),
+    );
+    for (const name of [
+      "typescript",
+      "python",
+      "rust",
+      "diff",
+      "github-dark",
+      "github-light",
+      "wasm",
+    ]) {
+      expect(onDemand).toContain(name);
+    }
+    // Eighteen grammars, two themes and the Oniguruma engine.
+    expect(worker!.onDemandChunks).toBeGreaterThanOrEqual(21);
+  });
+});
+
+describe("a release renames only what it changed (ticket 3006)", () => {
+  let versionOnly = "";
+  let startupEdit = "";
+
+  beforeAll(async () => {
+    versionOnly = join(out, "version-only");
+    const version = await buildRenderer(versionOnly, { version: "99.0.0-release-test" });
+    if (version.exit !== 0) throw new Error(version.output);
+    startupEdit = join(out, "startup-edit");
+    const edit = await buildRenderer(startupEdit, { edit: "release-test-edit" });
+    if (edit.exit !== 0) throw new Error(edit.output);
+  }, 400_000);
+
+  test("the startup closure is at most seven script chunks", () => {
+    const scripts = [...startupKeys(manifest)].filter((key) => manifest[key]?.file.endsWith(".js"));
+    expect(STARTUP_CHUNK_LIMIT).toBe(7);
+    expect(scripts.length).toBeLessThanOrEqual(STARTUP_CHUNK_LIMIT);
+  });
+
+  test("a version-only release renames no chunk; the version is in index.html", async () => {
+    // 133 chunks renamed for 2,810,210 B brotli before (the version lived in startup-app).
+    const comparison = await releaseComparison(build, versionOnly);
+    expect(comparison.renamedButEqual).toEqual([]);
+    expect(comparison.changed).toEqual([]);
+    const html = await readFile(join(versionOnly, "index.html"), "utf8");
+    expect(html).toContain('<meta name="orkestrator-version" content="99.0.0-release-test">');
+    // `app-version.ts` keeps `package.json` out of a production build.
+    const assets = join(versionOnly, "assets");
+    for (const name of await readdir(assets)) {
+      if (!name.endsWith(".js")) continue;
+      expect(await readFile(join(assets, name), "utf8"), name).not.toContain("99.0.0-release-test");
+    }
+  });
+
+  test("a first-party startup change renames no third-party chunk", async () => {
+    const comparison = await releaseComparison(build, startupEdit);
+    expect(comparison.changed.map(({ key }) => key)).toEqual(["_startup-app.js"]);
+    const thirdParty = (chunk: { key: string; after: string }) =>
+      chunk.key.includes("node_modules") ||
+      /(?:^|\/)(?:[\w.-]+-vendor|monaco-languages|editor\.api)-[\w-]{8}\.js$/.test(chunk.after);
+    expect(comparison.renamedButEqual.filter(thirdParty)).toEqual([]);
+    // The rest is first-party code that imports startup-app.
+    expect(comparison.renamedButEqual.length).toBeGreaterThan(0);
+  });
+});

@@ -60,6 +60,7 @@ import {
 } from "../coordinator/worker-mail.js";
 import { registerCoordinatorWorkerTurnActions } from "../coordinator/worker-turn-actions.js";
 import type { CommandRegistrar, RegistryDependencies } from "./registry-types.js";
+import { observedCoordinatorActivity } from "./coordinator-activity.js";
 import type { CommandContext } from "./context.js";
 import type { Environment } from "../models.js";
 import { ASYNC_HANDLER } from "./registry-async-decode.js";
@@ -70,7 +71,6 @@ import { localServerStopCommandName } from "../local-server-runtime.js";
 import { isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import {
-  coordinatorActivityByProject,
   coordinatorLastUserPromptByProject,
   type CoordinatorActivitySnapshot,
   type CoordinatorCheckoutTurn,
@@ -235,13 +235,7 @@ export function registerCoordinatorCommands(
       if (!nativeAgents) return { projects: {} };
       const workspaces = await context.storage.coordinators.listCoordinatorWorkspaces();
       return {
-        projects: coordinatorActivityByProject(workspaces, (workspace, session) =>
-          nativeAgents.sessionActivitySnapshot(
-            coordinatorRuntimeId(workspace.id, session.conversationId),
-            session.agent,
-            session.logicalSessionKey,
-          ),
-        ),
+        projects: observedCoordinatorActivity(workspaces, nativeAgents),
         lastUserPromptAt: coordinatorLastUserPromptByProject(workspaces),
       };
     },

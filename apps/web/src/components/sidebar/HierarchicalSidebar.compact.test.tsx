@@ -51,33 +51,41 @@ const localHome = {
   worktreePath: "/local",
 } as Environment;
 
-function installTwoMachines() {
+function installTwoMachines(coordinatorOnly = false) {
   installDesktopFake({
     list: connectionList([remoteConnection("leaf", "leaf", "teal")]),
     datasets: {
       leaf: {
         projects: [
           { id: "leaf-app", name: "app", gitUrl: SHARED_URL, order: 0 },
-          { id: "leaf-tools", name: "tools", gitUrl: "git@github.com:acme/tools.git", order: 1 },
+          {
+            id: "leaf-tools",
+            name: "tools",
+            gitUrl: "git@github.com:acme/tools.git",
+            order: 1,
+            ...(coordinatorOnly ? { coordinatorActivity: "working" } : {}),
+          },
         ],
         environments: {
-          "leaf-tools": [
-            {
-              id: "tools-home",
-              projectId: "leaf-tools",
-              name: "Home",
-              status: "running",
-              projectHome: true,
-              agentActivityState: "working",
-            },
-            {
-              id: "tools-feature",
-              projectId: "leaf-tools",
-              name: "feature",
-              status: "running",
-              hasUnreadWork: true,
-            },
-          ],
+          "leaf-tools": coordinatorOnly
+            ? []
+            : [
+                {
+                  id: "tools-home",
+                  projectId: "leaf-tools",
+                  name: "Home",
+                  status: "running",
+                  projectHome: true,
+                  agentActivityState: "working",
+                },
+                {
+                  id: "tools-feature",
+                  projectId: "leaf-tools",
+                  name: "feature",
+                  status: "running",
+                  hasUnreadWork: true,
+                },
+              ],
         },
       },
     },
@@ -313,6 +321,14 @@ describe("status on an icon", () => {
       expect(within(icon!).getByTestId("coordinator-activity-icon").dataset.state).toBe(activity);
     });
   }
+
+  test("a remote default coordinator rings its icon without any environments", async () => {
+    installTwoMachines(true);
+    renderSidebar();
+    const [, tools] = await findCompactIcons(2);
+    expect(tools!.getAttribute("aria-label")).toBe("acme/tools, Working");
+    expect(within(tools!).getByTestId("coordinator-activity-icon").dataset.state).toBe("working");
+  });
 
   test("another machine's working home and unread work", async () => {
     installTwoMachines();

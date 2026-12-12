@@ -26,6 +26,15 @@ import {
   type SelfNodeSummary,
   type SummaryFreshness,
 } from "@orkestrator/protocol/node-summaries";
+import { coordinatorIdFromRuntimeId } from "@orkestrator/protocol/coordinator";
+import {
+  COORDINATOR_ACTIVITY_COMMAND,
+  parseCoordinatorActivitySnapshot,
+} from "@orkestrator/protocol/coordinator-activity";
+import {
+  NATIVE_AGENT_ACTIVITY_EVENT,
+  parseNativeAgentActivityAnnouncement,
+} from "@orkestrator/protocol/native-agent-observation";
 import { RESOURCE_CHANGED_EVENT } from "@orkestrator/protocol/resource-events";
 import { TICKET_SYNC_OUTBOX_READY_EVENT } from "@orkestrator/protocol/ticket-sync";
 import type { NegotiatedDomains } from "@orkestrator/protocol/node-client";
@@ -111,6 +120,7 @@ export interface ReadModelPersistence {
 export const NODE_SUMMARY_EVENT_PREFIXES = [
   AGENT_USAGE_READINGS_CHANGED_EVENT,
   RESOURCE_CHANGED_EVENT,
+  NATIVE_AGENT_ACTIVITY_EVENT,
   BACKEND_PROFILE_CHANGED_EVENT,
   TICKET_SYNC_OUTBOX_READY_EVENT,
   "node-",
@@ -165,7 +175,7 @@ interface NodeState {
    */
   streamBreaks: number;
   hydrating: Promise<void> | null;
-  dirty: boolean;
+  pendingRead: "full" | "activity" | null;
   dirtyProjects: Set<string>;
   refreshTimer: ReturnType<typeof setTimeout> | null;
   lastRevision: number | null;
@@ -470,6 +480,7 @@ export class NodeReadModel {
       if (
         resource !== "project" &&
         resource !== "coordinator-prompt" &&
+        resource !== "coordinator" &&
         resource !== "environment" &&
         resource !== "environment-pr-health" &&
         resource !== "build-pipeline" &&
@@ -481,6 +492,10 @@ export class NodeReadModel {
     } else if (event !== BACKEND_PROFILE_CHANGED_EVENT) {
       return;
     }
+    this.invalidateSelf();
+  }
+
+  invalidateSelf(): void {
     this.self.stale = true;
     if (this.self.id) this.noteChanged(this.self.id);
   }
@@ -632,7 +647,7 @@ export class NodeReadModel {
         streamOpen: false,
         streamBreaks: 0,
         hydrating: null,
-        dirty: false,
+        pendingRead: null,
         dirtyProjects: new Set(),
         refreshTimer: null,
         lastRevision: null,
@@ -682,6 +697,13 @@ export class NodeReadModel {
       }
       return;
     }
+    if (event === NATIVE_AGENT_ACTIVITY_EVENT) {
+      const hint = parseNativeAgentActivityAnnouncement(payload);
+      if (hint && hint.reason !== "content" && coordinatorIdFromRuntimeId(hint.environmentId)) {
+        void this.requestHydrate(nodeId, "activity");
+      }
+      return;
+    }
     if (event !== RESOURCE_CHANGED_EVENT || !payload || typeof payload !== "object") return;
     const change = payload as {
       resource?: unknown;
@@ -707,6 +729,8 @@ export class NodeReadModel {
       change.resource === "coordinator-prompt"
     ) {
       void this.requestHydrate(nodeId);
+    } else if (change.resource === "coordinator") {
+      void this.requestHydrate(nodeId, "activity");
     } else if (
       change.resource === "environment" ||
       change.resource === "environment-pr-health" ||
@@ -798,22 +822,54 @@ export class NodeReadModel {
   }
 
   /** Re-read one node's summaries; coalesces concurrent requests. */
-  requestHydrate(nodeId: BackendId): Promise<void> {
+  requestHydrate(nodeId: BackendId, kind: "full" | "activity" = "full"): Promise<void> {
     const state = this.states.get(nodeId);
     if (!state) return Promise.resolve();
     if (state.hydrating) {
-      state.dirty = true;
+      if (state.pendingRead !== "full") state.pendingRead = kind;
       return state.hydrating;
     }
-    const run = this.hydrate(state).finally(() => {
+    // Serialize both paths so a slower full read cannot overwrite a newer transition.
+    const read = kind === "activity" ? this.refreshCoordinatorActivity(state) : this.hydrate(state);
+    const run = read.finally(() => {
       state.hydrating = null;
-      if (state.dirty && this.states.get(nodeId) === state) {
-        state.dirty = false;
-        void this.requestHydrate(nodeId);
+      const pending = state.pendingRead;
+      if (pending && this.states.get(nodeId) === state) {
+        state.pendingRead = null;
+        void this.requestHydrate(nodeId, pending);
       }
     });
     state.hydrating = run;
     return run;
+  }
+
+  /** A turn edge needs no icon bytes or environment reads. */
+  private async refreshCoordinatorActivity(state: NodeState): Promise<void> {
+    const link = this.options.nodes.link(state.nodeId);
+    if (!link?.connected) return;
+    const epoch = state.epoch;
+    try {
+      const raw = await link.invoke(COORDINATOR_ACTIVITY_COMMAND, {});
+      // A link that dropped or reconnected meanwhile answered for a connection
+      // that is gone; the next connection's own hydrate reads it again.
+      if (this.states.get(state.nodeId) !== state || state.epoch !== epoch) return;
+      const current = this.options.nodes.link(state.nodeId);
+      if (!current?.connected || current.view.epoch !== epoch) return;
+      const { projects } = parseCoordinatorActivitySnapshot(raw);
+      const changed = new Set<string>();
+      state.projects = state.projects.map((project) => {
+        const activity = projects[project.ref.projectId];
+        if (activity === project.coordinatorActivity) return project;
+        changed.add(project.ref.projectId);
+        const updated = { ...project };
+        if (activity) updated.coordinatorActivity = activity;
+        else delete updated.coordinatorActivity;
+        return updated;
+      });
+      if (changed.size) this.noteChanged(state.nodeId, changed);
+    } catch {
+      // Keep the last observation until a later hint or the periodic full read.
+    }
   }
 
   private async hydrate(state: NodeState): Promise<void> {
@@ -823,11 +879,9 @@ export class NodeReadModel {
     state.hydrateStartedSeq = state.openSeq;
     try {
       const invoke: SummaryInvoke = (command, args) => link.invoke(command, args);
-      const { projects, truncated: projectsTruncated } = await readProjects(
-        state.nodeId,
-        invoke,
-        heldIcons(state.projects),
-      );
+      const read = await readProjects(state.nodeId, invoke, heldIcons(state.projects));
+      const projectsTruncated = read.truncated;
+      const projects = await withSnapshotCoordinatorActivity(read.projects, invoke);
       const environments = await this.readEnvironments(
         state.nodeId,
         invoke,
@@ -1151,6 +1205,34 @@ async function readProjects(
     })
     .sort((a, b) => a.order - b.order);
   return { projects: boundSummaryIcons(projects), truncated: list.length > MAX_SUMMARY_PROJECTS };
+}
+
+/**
+ * A node older than summary coordinator activity sends project rows without
+ * it, but can still answer `list_coordinator_activity`. A row without activity
+ * also means idle, so the rows alone cannot tell the two apart: when no row
+ * carries any, the snapshot decides, and an empty snapshot clears a finished
+ * turn. A node that answers neither keeps the rows as read (idle).
+ */
+async function withSnapshotCoordinatorActivity(
+  projects: NodeProjectSummary[],
+  invoke: SummaryInvoke,
+): Promise<NodeProjectSummary[]> {
+  if (projects.length === 0 || projects.some((project) => project.coordinatorActivity)) {
+    return projects;
+  }
+  let snapshot: Record<string, NodeProjectSummary["coordinatorActivity"]>;
+  try {
+    snapshot = parseCoordinatorActivitySnapshot(
+      await invoke<unknown>(COORDINATOR_ACTIVITY_COMMAND, {}),
+    ).projects;
+  } catch {
+    return projects;
+  }
+  return projects.map((project) => {
+    const activity = snapshot[project.ref.projectId];
+    return activity ? { ...project, coordinatorActivity: activity } : project;
+  });
 }
 
 /** The icons a node's held projects carry, by hash: what its next read need not resend. */

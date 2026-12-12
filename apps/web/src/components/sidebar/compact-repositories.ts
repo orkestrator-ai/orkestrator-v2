@@ -105,7 +105,6 @@ export function compactLocalRepositories(
 
 /** One member's facts, gathered from this window's stores or another machine's summary. */
 export interface CompactMemberFacts {
-  coordinator: CoordinatorActivityState | null;
   home: {
     deleting: boolean;
     buildActive: boolean;
@@ -133,7 +132,6 @@ export function remoteMemberFacts(
     (environment) => environment.isProjectHome && !environment.deleting,
   );
   return {
-    coordinator: null,
     working: environments.some(
       (environment) =>
         !environment.isProjectHome &&
@@ -166,17 +164,16 @@ export function remoteMemberFacts(
  */
 export function compactRepositoryStatus(
   members: readonly CompactMemberFacts[],
+  coordinator: CoordinatorActivityState | null = null,
 ): CompactRepositoryStatus {
-  let working = false;
-  let waiting = false;
+  let working = coordinator === "working";
+  let waiting = coordinator === "waiting";
   let unreadWork = false;
   for (const member of members) {
     const home = member.home ? projectHomeStatus(member.home) : null;
-    working ||=
-      member.working === true || member.coordinator === "working" || home?.working === true;
+    working ||= member.working === true || home?.working === true;
     waiting ||=
       member.waiting === true ||
-      member.coordinator === "waiting" ||
       (member.home !== null && !member.home.deleting && member.home.activity === "waiting");
     unreadWork ||= member.unreadWork || (home !== null && member.home?.hasUnreadWork === true);
   }

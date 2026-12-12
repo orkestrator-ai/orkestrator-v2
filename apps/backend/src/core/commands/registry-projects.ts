@@ -3,6 +3,7 @@ import { boundSummaryIcons, parseKnownIconHashes, withIconHashes } from "../node
 import { randomBytes } from "node:crypto";
 import nodePath from "node:path";
 import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
+import { observedCoordinatorActivity } from "./coordinator-activity.js";
 import { coordinatorLastUserPromptByProject } from "@orkestrator/protocol/coordinator-activity";
 import { isGitRemoteUrl } from "@orkestrator/protocol/git-remote-url";
 import { parseProjectArrangementIntent } from "@orkestrator/protocol/project-arrangement";
@@ -534,7 +535,7 @@ export function registerProjectCommands(
     return { key: listCacheKey };
   });
 
-  register(getProjectsCommand, async (args, { storage }) => {
+  register(getProjectsCommand, async (args, { storage, nativeAgents }) => {
     // Periodic node-summary reads have a shared icon budget; ordinary project reads stay full.
     const summaryIcons = args.summaryIcons ?? false;
     const includeDefaultBranch = args.includeDefaultBranch ?? false;
@@ -564,12 +565,19 @@ export function registerProjectCommands(
       }
     }
     if (!includeCoordinatorPromptTime) return projects;
-    const promptTimes = coordinatorLastUserPromptByProject(
-      await storage.coordinators.listCoordinatorWorkspaces(),
-    );
+    const workspaces = await storage.coordinators.listCoordinatorWorkspaces();
+    const promptTimes = coordinatorLastUserPromptByProject(workspaces);
+    const activity = nativeAgents
+      ? observedCoordinatorActivity(workspaces, nativeAgents)
+      : undefined;
     return projects.map((project) => {
       const lastCoordinatorPromptAt = promptTimes[project.id];
-      return lastCoordinatorPromptAt ? { ...project, lastCoordinatorPromptAt } : project;
+      const coordinatorActivity = activity?.[project.id];
+      return {
+        ...project,
+        ...(lastCoordinatorPromptAt ? { lastCoordinatorPromptAt } : {}),
+        ...(coordinatorActivity ? { coordinatorActivity } : {}),
+      };
     });
   });
   register(addProjectCommand, async ({ gitUrl, localPath, cloneOnly }, { storage }) => {

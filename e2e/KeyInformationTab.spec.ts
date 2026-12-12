@@ -165,6 +165,10 @@ test("Notes hides the ticket button when a saved GitHub URL is empty", async ({
 
 for (const state of ["loading", "error", "missing"] as const) {
   test(`hydration ${state} is visible and recoverable`, async ({ page }, testInfo) => {
+    let readsAvailable = false;
+    await page.route("**/key-information-read-fixture", (route) =>
+      route.fulfill({ status: readsAvailable ? 200 : 503 }),
+    );
     await page.goto(`/key-information-tab?view=tab&hydration=${state}`);
     const message =
       state === "error"
@@ -177,11 +181,13 @@ for (const state of ["loading", "error", "missing"] as const) {
       path: `output/visual-previews/key-info-${state}-${testInfo.project.name}.png`,
     });
     if (state === "error") {
+      readsAvailable = true;
       await page.getByRole("button", { name: "Retry" }).click();
       await expect(page.getByTestId("pipeline-key-information-tab")).toBeVisible();
       await page.screenshot({
         path: `output/visual-previews/key-info-recovered-${testInfo.project.name}.png`,
       });
+      readsAvailable = false;
       await page.reload();
       await expect(page.getByRole("alert")).toHaveText(message);
     }

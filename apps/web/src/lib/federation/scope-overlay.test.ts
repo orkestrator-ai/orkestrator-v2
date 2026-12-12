@@ -81,7 +81,9 @@ function summaryOf(
   const summaryProjects = projectRecords
     .map((raw, index) => ({
       ...toNodeProjectSummary(NODE, raw as unknown as Record<string, unknown>, index)!,
-      ...(raw.id === "p-1" ? { defaultBranch: "develop" } : {}),
+      ...(raw.id === "p-1"
+        ? { defaultBranch: "develop", coordinatorActivity: "working" as const }
+        : {}),
     }))
     .sort((a, b) => a.order - b.order);
   const summaryEnvironments = summaryProjects.flatMap((project) =>
@@ -127,7 +129,11 @@ test("a node's rows from its scope's records are the rows its summary gives", ()
   const first = fromScope.environmentsByProject.get("p-1")!;
   expect(first.map((row) => row.ref.environmentId)).toEqual(["e-a", "e-b"]);
   expect(first[1]).toMatchObject({ agentMailUnread: 2, buildActive: true, activity: "waiting" });
-  expect(fromScope.projects[0]).toMatchObject({ defaultBranch: "develop", icon: ICON });
+  expect(fromScope.projects[0]).toMatchObject({
+    defaultBranch: "develop",
+    icon: ICON,
+    coordinatorActivity: "working",
+  });
 });
 
 test("the scope's fresher records win over the summary's, the summary-only fields stay", () => {
@@ -152,6 +158,30 @@ test("the scope's fresher records win over the summary's, the summary-only field
   const created = view.environmentsByProject.get("p-2")!.find((row) => row.name === "e-new")!;
   expect(created.dockerAvailable).toBe(true);
   expect(created.agentMailUnread === undefined).toBe(true);
+});
+
+test("coordinator activity follows the summary, so an idle coordinator clears a shown ring", () => {
+  const working = summaryOf();
+  const shown = machineViewWithScopeRows(viewFromNodeSummary(working), working, {
+    projects,
+    environments,
+  });
+  expect(shown.projects[0]!.coordinatorActivity).toBe("working");
+
+  // The coordinator went idle: the next summary drops the field. A scope
+  // record that still carries an older value does not keep the ring.
+  const idle = summaryOf();
+  delete idle.projects[0]!.coordinatorActivity;
+  const staleRecords = projects.map((record) =>
+    record.id === "p-1" ? ({ ...record, coordinatorActivity: "working" } as Project) : record,
+  );
+  const cleared = machineViewWithScopeRows(viewFromNodeSummary(idle), idle, {
+    projects: staleRecords,
+    environments,
+  });
+  expect(cleared.projects[0]!.ref.projectId).toBe("p-1");
+  expect(cleared.projects[0]!.coordinatorActivity).toBeUndefined();
+  expect(cleared.projects[0]).toMatchObject({ defaultBranch: "develop", icon: ICON });
 });
 
 test("the scope's rows keep the summary's bounds and skip unlisted projects' environments", () => {

@@ -1,3 +1,5 @@
+import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
+import { NATIVE_AGENT_ACTIVITY_EVENT } from "@orkestrator/protocol/native-agent-observation";
 import { eventSink } from "../backend-emit.js";
 import { afterEach, expect, test } from "bun:test";
 import type { NodeProjectSummary } from "@orkestrator/protocol/node-summaries";
@@ -227,6 +229,25 @@ test("a node that predates includeDefaultBranch still summarizes without it", as
     expect(self.projects[0]!.name).toBe("telegram-scraper");
     expect(self.projects[0]!.defaultBranch).toBeUndefined();
     expect(self.projects[0]!.pathName).toBeUndefined();
+  } finally {
+    model.stop();
+  }
+});
+
+test("a command coordinator transition invalidates the self summary for a window on a leaf", async () => {
+  let coordinatorActivity = "waiting";
+  const { model } = searchFieldModel(() => [{ id: "p1", name: "One", coordinatorActivity }]);
+  const read = async () =>
+    (await model.summaries(undefined, { includeSelf: true })).self!.projects[0]!
+      .coordinatorActivity;
+  try {
+    expect(await read()).toBe("waiting");
+    coordinatorActivity = "working";
+    model.invalidateSelf();
+    expect(await read()).toBe("working");
+    coordinatorActivity = "idle";
+    model.noteLocalEvent("resource-changed", { resource: "coordinator", id: "p1" });
+    expect(await read()).toBeUndefined();
   } finally {
     model.stop();
   }
@@ -524,6 +545,58 @@ test("a leaf's PR monitor health hint re-reads that project's summaries with the
     expect((await model.summaries()).nodes[0]!.environments[0]!.prMonitorConfirmed).toBe(true);
     // The URL stays on the leaf.
     expect(JSON.stringify((await model.summaries()).nodes[0])).not.toContain("github.com");
+  } finally {
+    model.stop();
+  }
+});
+
+test("a background leaf coordinator updates its project without reading environments again", async () => {
+  const { TestNodeNetwork, settle } = await import("./node-network-test-support.js");
+  const network = new TestNodeNetwork();
+  const command = await network.add("command", { forceRegistration: true });
+  const leaf = await network.add("leaf");
+  let activity: string | undefined = "working";
+  let environmentReads = 0;
+  leaf.commands.set("get_projects", () => [
+    { id: "p1", name: "One", coordinatorActivity: activity },
+  ]);
+  leaf.commands.set("list_coordinator_activity", () => ({
+    projects: activity ? { p1: activity } : {},
+  }));
+  leaf.commands.set("get_environment_snapshots", () => {
+    environmentReads++;
+    return [];
+  });
+  await command.service.addNode({
+    routes: [{ id: "primary" as never, kind: "https", enabled: true, origin: leaf.origin }],
+    token: leaf.token,
+  });
+  const model = new NodeReadModel({
+    nodes: command.service,
+    emit: () => undefined,
+    fetchImpl: network.fetch,
+    reconcileMs: 60_000,
+  });
+  const observed = async () => (await model.summaries()).nodes[0]!.projects[0]!.coordinatorActivity;
+  try {
+    await model.start();
+    await settle(40);
+    expect(await observed()).toBe("working");
+    const initial = environmentReads;
+    const environment_id = coordinatorRuntimeId("coord", "chat");
+    activity = "waiting";
+    leaf.emit(NATIVE_AGENT_ACTIVITY_EVENT, { environment_id, state: "waiting" });
+    await settle(40);
+    expect(await observed()).toBe("waiting");
+    activity = undefined;
+    leaf.emit(NATIVE_AGENT_ACTIVITY_EVENT, { environment_id, state: "idle" });
+    await settle(40);
+    expect(await observed()).toBeUndefined();
+    activity = "working";
+    leaf.emit("resource-changed", { resource: "coordinator", id: "p1", revision: 1 });
+    await settle(40);
+    expect(await observed()).toBe("working");
+    expect(environmentReads).toBe(initial);
   } finally {
     model.stop();
   }

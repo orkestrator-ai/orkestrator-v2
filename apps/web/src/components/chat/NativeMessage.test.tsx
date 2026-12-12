@@ -882,11 +882,20 @@ describe("NativeMessage Claude authentication recovery", () => {
 });
 
 describe("NativeMessage task list rendering", () => {
+  const invokeMock = invoke as unknown as ReturnType<typeof mock>;
+  let previousInvoke: ReturnType<typeof invokeMock.getMockImplementation>;
   beforeEach(() => {
     setMessageShellLongPressDelayForTests(15);
+    previousInvoke = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation((command, ...args) =>
+      command === "read_file_base64" || command === "read_container_file_base64"
+        ? Promise.resolve("iVBORw0KGgo=")
+        : previousInvoke?.(command, ...args),
+    );
   });
 
   afterEach(() => {
+    if (previousInvoke) invokeMock.mockImplementation(previousInvoke);
     restoreMessageShellLongPressDelayForTests();
     cleanup();
     // Thinking expansion outlives unmount by design, so clear it between tests.
@@ -1798,6 +1807,7 @@ describe("NativeMessage task list rendering", () => {
      * a read tool and silently loses its file name.
      */
     const invokeMock = invoke as unknown as ReturnType<typeof mock>;
+    const initialInvoke = invokeMock.getMockImplementation()!;
     invokeMock.mockClear();
     invokeMock.mockImplementation(async (command: string) =>
       command === "changes_measure_legacy_payload"
@@ -1886,7 +1896,7 @@ describe("NativeMessage task list rendering", () => {
       });
       expect(screen.getByTestId("legacy-change-badge").textContent).toBe("+1-1");
     } finally {
-      invokeMock.mockImplementation(() => Promise.resolve());
+      invokeMock.mockImplementation(initialInvoke);
     }
   });
 

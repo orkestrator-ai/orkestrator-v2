@@ -32,3 +32,20 @@ under review validation `f7db6d11-c116-4395-aeb2-b5a392d70093`.
 The failures occurred before the fixtures showed they were ready.
 The isolated results establish intermittency. A common root cause
 remains unconfirmed.
+
+## Recurrence on 2026-12-12
+
+The federation network-bytes Address Findings rerun of
+`mise run test:logged -- --name review-default-tests -- mise run test`
+ran above reviewed commit `6fc9f491c86df42ffb92fb9ffe825e2d2bde3904`
+on merge base `ba5c2c8e33d0ecc2ef2c37db644f0805bd488469`.
+The root Node group used one Bun worker alongside the other validation
+groups and reported 2,738 passes, one failure and one skip across 220 files.
+
+`tests/unit/tmux-mail-benchmark.test.ts:167`, “SIGTERM unwinds configured
+fixtures and awaits cleanup before exit”, failed after 3,236 ms with
+`ENOENT` opening the fixture's `events` file. The owning file passed on
+its own with `mise run test:files -- tests/unit/tmux-mail-benchmark.test.ts`
+(20 passed, one Bun worker, 8.94 s). The failure again occurred before
+the fixture recorded its ready event. The recurrence check against
+`origin/main` reported the case open.

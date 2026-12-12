@@ -1,0 +1,55 @@
+import {
+  leanNativeAgentLiveUpdate,
+  type NativeAgentLeanLiveUpdate,
+} from "@orkestrator/protocol/native-agent-lean-update";
+import type {
+  NativeAgentLiveUpdate,
+  NativeAgentSessionStateUpdate,
+  NativeAgentSessionStateView,
+  NativeAgentTranscriptDelta,
+  NativeAgentTranscriptView,
+} from "@orkestrator/protocol/native-agent";
+
+/**
+ * The view each transcript delta was computed against, so the live-update
+ * command can answer a lean client (network-bytes 2006) without the read
+ * path's return type changing. Keyed by the delta object, which is built per
+ * request, so an entry lives exactly as long as its answer.
+ */
+const transcriptDeltaBases = new WeakMap<NativeAgentTranscriptDelta, NativeAgentTranscriptView>();
+
+export function recordTranscriptDeltaBase(
+  delta: NativeAgentTranscriptDelta,
+  base: NativeAgentTranscriptView,
+): void {
+  transcriptDeltaBases.set(delta, base);
+}
+
+/**
+ * The state view a snapshot replaced, when the request named it with its
+ * token (network-bytes 2010). Keyed by the answer object, like the deltas.
+ */
+const stateSnapshotBases = new WeakMap<
+  NativeAgentSessionStateUpdate,
+  NativeAgentSessionStateView
+>();
+
+export function recordStateSnapshotBase(
+  snapshot: NativeAgentSessionStateUpdate,
+  base: NativeAgentSessionStateView,
+): void {
+  stateSnapshotBases.set(snapshot, base);
+}
+
+/** The lean form of `update` for a request that sent these tokens. */
+export function leanLiveUpdate(
+  update: NativeAgentLiveUpdate,
+  sent: { transcriptToken?: string; stateToken?: string },
+): NativeAgentLeanLiveUpdate {
+  return leanNativeAgentLiveUpdate(
+    update,
+    sent,
+    (delta) => transcriptDeltaBases.get(delta),
+    (snapshot) => stateSnapshotBases.get(snapshot),
+  );
+}

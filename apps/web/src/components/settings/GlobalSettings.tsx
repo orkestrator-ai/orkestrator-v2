@@ -19,7 +19,7 @@ import {
   type CoordinatorResearchMcpServer,
   type CoordinatorWebResearch,
 } from "@orkestrator/protocol/coordinator-web-research";
-import { useTimedCopyFeedback } from "@/hooks";
+import { useTimedCopyFeedback } from "@/hooks/useTimedCopyFeedback";
 import { DEFAULT_REVIEW_INSTRUCTION } from "@/prompts";
 import type {
   DomainTestResult,

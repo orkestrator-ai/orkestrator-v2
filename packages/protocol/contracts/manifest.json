@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1110,
-    "defined": 1110,
+    "commands": 1114,
+    "defined": 1114,
     "untyped": 0,
     "events": 48
   },
@@ -232,7 +232,7 @@
       "read": false,
       "critical": ["projectId", "requestId"],
       "argsDigest": "sha256:aa6500da69e206cd2a4f921e47488fe220409a6cef7dc29466541d78c71fb390",
-      "resultDigest": "sha256:5567a5a6b01e4d64766c5b36b0cadc0753acd6f9eeaeb0704e3a2218ce2bfbc7"
+      "resultDigest": "sha256:6563cc04071b694b07580e5af5bd8a62de357d16d3e5fca2031a33f25ab4402d"
     },
     "add_kanban_image": {
       "domain": "kanban",
@@ -241,7 +241,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:d0a5e5643edd37485fe72fdd07b47842fc2efb35cc06894d063aa7496f0db4af",
-      "resultDigest": "sha256:5567a5a6b01e4d64766c5b36b0cadc0753acd6f9eeaeb0704e3a2218ce2bfbc7"
+      "resultDigest": "sha256:6563cc04071b694b07580e5af5bd8a62de357d16d3e5fca2031a33f25ab4402d"
     },
     "add_kanban_task": {
       "domain": "kanban",
@@ -250,7 +250,7 @@
       "read": false,
       "critical": ["labels", "markdown", "requestId", "sections"],
       "argsDigest": "sha256:58334ab753093a843de5b71e043b3146e560fdd75338be8a6bc356405b69f6c0",
-      "resultDigest": "sha256:5567a5a6b01e4d64766c5b36b0cadc0753acd6f9eeaeb0704e3a2218ce2bfbc7"
+      "resultDigest": "sha256:6563cc04071b694b07580e5af5bd8a62de357d16d3e5fca2031a33f25ab4402d"
     },
     "add_node": {
       "domain": "nodes",
@@ -476,6 +476,15 @@
       "critical": [],
       "argsDigest": "sha256:89ce96b4e4ffe73981c7f178145289e2e2d13d01a9fb86a1651f93841337f1b0",
       "resultDigest": "sha256:10c69932a382bb1e3165945a6516e9f07d4a319c495dd6a2551ca42b584133b0"
+    },
+    "apply_pane_layout_selection": {
+      "domain": "native-sessions",
+      "since": 6,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:79ec4d0ae15e9e161fef2394ba4bd56399e655a81fca767a56439aceac4c541c",
+      "resultDigest": "sha256:d4a3171eb03b96a3fe98939492d24d5473cfd6eb3766dbab376b337732b5d9c4"
     },
     "apply_project_root_changes": {
       "domain": "coordinator",
@@ -1384,7 +1393,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:45f27a7d41751decdc3b3369d1de47f632e9e0ecd1d202b69af48ee3b556ce67",
-      "resultDigest": "sha256:657ff235c563238dfbcddea4ad4b77819c7d928d0324c0554ab0636df02aa5f2"
+      "resultDigest": "sha256:8b77793a9c836b2d708ec71938f8962b1b336c726a48d7d8acf69082b20dc8f8"
     },
     "close_container_logs": {
       "domain": "docker",
@@ -1519,7 +1528,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:361e49d08c3460749ef0285c0f751900846fcd8e852c5e83640649b739b01ae6",
-      "resultDigest": "sha256:8badf6701740efc0e72be85c92f8db0a1b3fc0c9eb2f9be8d8cc042193633bcd"
+      "resultDigest": "sha256:346f9adba6d211619205d157d1af08fd6f061a307c440d4838eda7c4acac034d"
     },
     "connect_linear": {
       "domain": "kanban",
@@ -1555,7 +1564,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:c3b58ad40364e0acbbb0e4b1b585ad53c31bf0199064aee9e06035d6b68c574e",
-      "resultDigest": "sha256:2ac14e40a8bd27133653b605404b2e3457fd4c88dcc7af4ff081948de2843fee"
+      "resultDigest": "sha256:2c370f3e34ec93d81a673f77a252cd0bfc8bb3e249a07b3f16b454078dbd788a"
     },
     "copy_external_file": {
       "domain": "files",
@@ -1984,7 +1993,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:bf2baaf448f09268a1df8835935bbf8f647ea2b446700c7b9501af1d5893b9e1",
-      "resultDigest": "sha256:5567a5a6b01e4d64766c5b36b0cadc0753acd6f9eeaeb0704e3a2218ce2bfbc7"
+      "resultDigest": "sha256:6563cc04071b694b07580e5af5bd8a62de357d16d3e5fca2031a33f25ab4402d"
     },
     "delete_kanban_image": {
       "domain": "kanban",
@@ -1993,7 +2002,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:c8cd85dc813d3d186cba4469d12e12b75fe75177f1774f2a27b66e426f082e02",
-      "resultDigest": "sha256:5567a5a6b01e4d64766c5b36b0cadc0753acd6f9eeaeb0704e3a2218ce2bfbc7"
+      "resultDigest": "sha256:6563cc04071b694b07580e5af5bd8a62de357d16d3e5fca2031a33f25ab4402d"
     },
     "delete_kanban_task": {
       "domain": "kanban",
@@ -3038,8 +3047,8 @@
       "access": "workspace",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:c40331301108a42b51daac3b481486e164804709839cfe4af12ec433a4062254",
-      "resultDigest": "sha256:8badf6701740efc0e72be85c92f8db0a1b3fc0c9eb2f9be8d8cc042193633bcd"
+      "argsDigest": "sha256:8ca24d3fcfe82d106f4497b45dd70252923d52306f3b6e76b098875779b070c4",
+      "resultDigest": "sha256:346f9adba6d211619205d157d1af08fd6f061a307c440d4838eda7c4acac034d"
     },
     "get_build_pipeline_session_projection": {
       "domain": "pipelines",
@@ -3047,7 +3056,7 @@
       "access": "workspace",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:0cf60f1d07e47cad9f45fac7ce453fac6d0bde07eb165ba28474efd89b03676f",
+      "argsDigest": "sha256:249abc02dc153a162e91c1842103c58dc082ed338f8e1bd1f459975919ed8269",
       "resultDigest": "sha256:70f2e9d952297c291ff59c6839cf625619758735649cf42b906c58f6dc1b76fd"
     },
     "get_build_pipeline_worker_transcript": {
@@ -3632,8 +3641,8 @@
       "access": "workspace",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:9dfedaed3f1e1c63a11ae99cb6443536b9383888be8bbb070c38fdc0f06b45fa",
-      "resultDigest": "sha256:e7c2a96bb518718f792277dccdae75e28504c5c838b679298f40931f35a34aed"
+      "argsDigest": "sha256:051fba0f0f01e9e87274e678c76c73fa59dbba59fa39a47df21dd6d444cbd511",
+      "resultDigest": "sha256:6e623bdf103cd97cfb109c3f081b265c4054dcfd71e63d20455c5e23c0dd746e"
     },
     "get_environment_status": {
       "domain": "environments",
@@ -3706,6 +3715,15 @@
       "critical": [],
       "argsDigest": "sha256:45bff09f3d5cd8e7813458fe4c552930f769674c26804bf30d8cbdca21e9bf33",
       "resultDigest": "sha256:970c3d5fa187aa229de1eaf65466a36c8a188d9c1caab6e0e7940249745a6672"
+    },
+    "get_files_panel_snapshot": {
+      "domain": "files",
+      "since": 1,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:4cd0f6b9fe77b8e27f311c6e8f8f7188b566d003052d0c9761bcbafd98a2f19e",
+      "resultDigest": "sha256:6b2bab2cd4cf7da174bc2ee0d7b267b5fe3ea8689b4e890b4d3771d4aa4bf15e"
     },
     "get_fleet_update_policy": {
       "domain": "system",
@@ -3903,7 +3921,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:54984c287e8b47b964306049e2000cf5c3d0367e81c58dfe109b5806c981669d",
-      "resultDigest": "sha256:d4a5e83f5707fb6f5281b83a667b5cec4ed6c2692aee62069465deae759325a2"
+      "resultDigest": "sha256:b896f5d98668a96a34509910b7771adee54c1c636b75cbe19951083436abc914"
     },
     "get_kanban_tasks": {
       "domain": "kanban",
@@ -3911,8 +3929,8 @@
       "access": "workspace",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:4fd04a3dce747fd27f884500f729c3c92a4ee1c37b4864f86c9bc4db9c1d2b4d",
-      "resultDigest": "sha256:bf915284974c65bc78e6bead827c4a6a3e8ad3f89677b700844bcba5ffe0d0e5"
+      "argsDigest": "sha256:d99ac44553dbda39117e5e6d8d9674f66155d4354c0d5ca8618c9c56c73e89b3",
+      "resultDigest": "sha256:2efd30b7a576ad7d3efaa6b75692e01e06574b76767a9d1832a5b60798cc838f"
     },
     "get_linear_board_link": {
       "domain": "kanban",
@@ -4181,7 +4199,7 @@
       "access": "workspace",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:342bade8795c18351d1c721ba4c62a0fb3be6d8cfcf7255038da2d9fd8f5a78b",
+      "argsDigest": "sha256:d198a2bd74f031b15c3b1e016524fab5f80eb771217b2f86a2777246968af3af",
       "resultDigest": "sha256:70f2e9d952297c291ff59c6839cf625619758735649cf42b906c58f6dc1b76fd"
     },
     "get_multi_review_reviewer_tool_details": {
@@ -4226,8 +4244,8 @@
       "access": "workspace",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:c6edb98fee93fb66f00cfa601bb7857c3d658d750bacf635a378f8d7b0f389ab",
-      "resultDigest": "sha256:48d841ff390a851e8d3cc004bfab2bcb5f17de5b4a5a4f7907a01b3a715a97b4"
+      "argsDigest": "sha256:4dd82d9f83b022290bda8b09fabfacec538bae963eca48ba8207f910b9187d71",
+      "resultDigest": "sha256:aac80fa22b6530b080ed6f70c0e9a9fd7e15b9f3e48203ea24c2e198c25db939"
     },
     "get_native_agent_auth_status": {
       "domain": "native-sessions",
@@ -4244,7 +4262,7 @@
       "access": "workspace",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:e5fe8b582f6f2227a8eadb1e142e824c812ec41cd60b4fbc60ddf9b2509373d0",
+      "argsDigest": "sha256:c2787c5b9692275e79b1d163c959fa4bbacd3b35074a872b5509927fdc5121d4",
       "resultDigest": "sha256:c77141b5221ccedacfd7df5c4938853e6eeff7ab74e9b0a984b0611cffe1d1c8"
     },
     "get_native_agent_goal": {
@@ -4262,7 +4280,7 @@
       "access": "workspace",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:eb95ffe470bde8f17f3c0f3681a9ca5fab923100739d76f8a765807a4fac3efe",
+      "argsDigest": "sha256:736a83eb4beecd71f0d76953a01141c73fb4f22facccf8b979ec41c0835cf6c6",
       "resultDigest": "sha256:0992d68039e2fadcfbc7c6639903360e7882edfe964fa5fea7697a88e839aa5a"
     },
     "get_native_agent_message_page": {
@@ -4289,7 +4307,7 @@
       "access": "workspace",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:3d1b8eaa7adcfea0e9d059cb65da92bf064a9b6046692e84da86a009b6618b16",
+      "argsDigest": "sha256:fa9250a645e039fb74f8f68d64afb9ef3d4a46a2736a12bd043063948fd1e17f",
       "resultDigest": "sha256:70f2e9d952297c291ff59c6839cf625619758735649cf42b906c58f6dc1b76fd"
     },
     "get_native_agent_session": {
@@ -4379,8 +4397,17 @@
       "access": "admin",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:5aa8cf0a7c7134cce2ba9812b5320c8263a567565518e406acbc0e845df3b406",
+      "argsDigest": "sha256:e9816c6def4062c36c8a6e112f9ed1a847b0b3e3f88789cb603aa66537bc1805",
       "resultDigest": "sha256:82b6da48dc3bc07884869b4cf4df74377ba7112e2a4ee21d443921ff815ad859"
+    },
+    "get_nodes_system_usage": {
+      "domain": "nodes",
+      "since": 1,
+      "access": "admin",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:3f55ae1c4a7d5e733ec9bfb5428c4a418b880b8e09cb89a9619bb0b2a68aa903",
+      "resultDigest": "sha256:f4bd521734a4d72b602250b35c12030326476d190dce897dad55c7cdfb446b85"
     },
     "get_opencode_model_catalog_cache": {
       "domain": "agent-servers",
@@ -4649,8 +4676,8 @@
       "access": "workspace",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:aaabddbffe0840b69532a3d60c6b2769a5a912e9a9be7ef7435c2c415cceb82d",
-      "resultDigest": "sha256:343fb51a08b829dcc3bd5f585ec59025e05118a2977d387adfc7c1314bc0e9c8"
+      "argsDigest": "sha256:40218e4ca1571329767d5fcd6aac44f34eb107f56f784d2de088d16b16054841",
+      "resultDigest": "sha256:8ed30b1ec0583cdb5c81ab702f1fe68a11fd12e549aa83d5786b0177b4d2242d"
     },
     "get_prompt_queue": {
       "domain": "native-sessions",
@@ -5819,7 +5846,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:0b2e499f47df3647e7e2ef688807367c7d3560a9fb0a0d23d61ba6af89c6bd38",
-      "resultDigest": "sha256:394da231c439191ff60f65368c6f16bf67d4c72e8199c87f18aa033230f0bd0d"
+      "resultDigest": "sha256:ae538d5db49fe5cf7a91e16eafc7b33c15de307aa82b75533e524d9f52199b28"
     },
     "list_native_agent_branches": {
       "domain": "native-sessions",
@@ -6943,7 +6970,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:4976e34109e9db313148117d3869b53059368eec8542513f2654e008757e3125",
-      "resultDigest": "sha256:d4a5e83f5707fb6f5281b83a667b5cec4ed6c2692aee62069465deae759325a2"
+      "resultDigest": "sha256:b896f5d98668a96a34509910b7771adee54c1c636b75cbe19951083436abc914"
     },
     "record_node_environment_origin": {
       "domain": "node-mail",
@@ -7187,6 +7214,15 @@
       "critical": [],
       "argsDigest": "sha256:bd065b3e0d5cddd967d75d528e13786b2d6b78ac6d6f07397ce7cac002494ac3",
       "resultDigest": "sha256:e14d9798f72fd6e9a220eba5cdb108175bd8c26cce44a332704e6817ec9e9459"
+    },
+    "renew_node_event_watches": {
+      "domain": "nodes",
+      "since": 1,
+      "access": "admin",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:3e810bbac6196324b4e4d1d9a1272c5088535173434290657c9f820b39152c97",
+      "resultDigest": "sha256:559d8f7d67367cd567fb7bb9d33beb1b163a3826bfde3dd4168ef249de7957c7"
     },
     "renew_node_workspace": {
       "domain": "nodes",
@@ -7968,8 +8004,8 @@
       "access": "workspace",
       "read": false,
       "critical": ["expectedRevision"],
-      "argsDigest": "sha256:efe098b4830a6fac973e4a45cf3b5e209f15464d8338973a27dfeca36a95a8e2",
-      "resultDigest": "sha256:96555bf1050f3bcf5addf8bbcd39f8956db86a7f1f2df5af304878d36aa45d8f"
+      "argsDigest": "sha256:52622cb91dea45acd9d7584d01730c169a1ff22f9e8c70564bf426c89a29663e",
+      "resultDigest": "sha256:726900abffddd00ce8bc5607d66229d9cda31271e19af558a761c9983bcdb295"
     },
     "save_coordinator_pane_layout": {
       "domain": "config",
@@ -8374,7 +8410,7 @@
       "read": false,
       "critical": ["projectId"],
       "argsDigest": "sha256:72977ee14dfdccaca0e10345929cae424ca309bad31f6850a37a3edece6eda6f",
-      "resultDigest": "sha256:5567a5a6b01e4d64766c5b36b0cadc0753acd6f9eeaeb0704e3a2218ce2bfbc7"
+      "resultDigest": "sha256:6563cc04071b694b07580e5af5bd8a62de357d16d3e5fca2031a33f25ab4402d"
     },
     "set_linear_board_link": {
       "domain": "kanban",
@@ -9553,7 +9589,7 @@
       "read": false,
       "critical": ["labels", "markdown", "preserveDoneStatus", "sections"],
       "argsDigest": "sha256:b31457c6de75194ede48ac2a8bf27d37dd820fc9f7dc9d96341700fd6c412bd6",
-      "resultDigest": "sha256:5567a5a6b01e4d64766c5b36b0cadc0753acd6f9eeaeb0704e3a2218ce2bfbc7"
+      "resultDigest": "sha256:6563cc04071b694b07580e5af5bd8a62de357d16d3e5fca2031a33f25ab4402d"
     },
     "update_linear_issue": {
       "domain": "kanban",
@@ -10302,7 +10338,7 @@
     },
     "node-summary-changed": {
       "domain": "nodes",
-      "payloadDigest": "sha256:82403c9033a3bd6e12c8d6637d368f5657021aec8f9dd5070a0e2436b1838498"
+      "payloadDigest": "sha256:1e9595b1ff6dd9e27fc9d4e24cbebce7bb1273b377c3192a115206b1582678f0"
     },
     "nodes-changed": {
       "domain": "nodes",
@@ -10333,7 +10369,7 @@
     },
     "resource-changed": {
       "domain": "system",
-      "payloadDigest": "sha256:fe56e43ec4271ba92a4a13491e09eb6bc14ed2f54dd0bc7240503856d5fa1c1c"
+      "payloadDigest": "sha256:44281eed1ee94eaac8b76dbf0e70c491bfc645e458bb8d7f01f12cff6f776f26"
     },
     "terminal-output-*": {
       "domain": "terminals",

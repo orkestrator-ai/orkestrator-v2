@@ -181,7 +181,11 @@ offers no control for it (a click that finds no cursor retires the control).
 (`useAutoLoadEarlier`): once when it opens on a transcript with earlier
 history, so it shows the live window plus one page (up to 200 rows and
 1 MiB), and again whenever the transcript's head comes within 800 px of the
-viewport. It pages from the cursor the tab holds
+viewport. The opening page is owed once per session, not once per mount: a
+remount over history the session still retains (`hasRetainedHistory`) loads
+no opening page, because the retained head is not a new opening head and
+treating it as one paged a step deeper on every return to the tab
+(network-bytes 2007). It pages from the cursor the tab holds
 (`canLoadEarlierAutomatically`), which is always a direct one. A page has its
 own request identity (`native-history-page-fence.ts`), separate from the
 live-tail reads: requesting one does not cancel a tail read already in flight,
@@ -276,6 +280,19 @@ smaller than the message it replaces. A patch keeps, appends to, or replaces
 each part; anything that does not line up (a missing message, an index out of
 range, a part digest or length that differs) rejects the whole delta and the
 client falls back to a snapshot. Other clients keep whole-message deltas.
+
+**Acknowledging unread results.** A turn end, a failure, a goal stop or a
+question marks the session unread, and the badge clears only on evidence that
+the client saw the provider's current transcript. A view that already holds a
+token confirms with that token and `freshSource` (network-bytes 2004). Such a
+read waits for a provider read made for it: neither the persisted tail nor the
+cached view may answer it. A fresh `unchanged` says so with its `freshness`,
+which an ordinary conditional `unchanged` never carries, and a delta carries
+its own. Either acknowledges when it is not `cached`, so a turn end costs a
+viewer the turn's rows, not the whole live window. Any other answer (an older
+backend's unmarked `unchanged`, a cached delta) falls back to the forced
+snapshot read with `freshSource`, which is also what a view with no token
+sends. The state half of the confirmation is still a forced state snapshot.
 
 ### Response encoding
 
@@ -486,6 +503,48 @@ slow transcript could not hold back state, which carries pending approvals and
 the turn phase. The combined read keeps that: a part still running after 250 ms
 answers `pending` and the client reads it on its own, joining the read already in
 flight. A part that throws answers `unavailable`, as its own command would.
+
+**Lean parts (network-bytes 2006, 2009).** A round whose view holds the
+transcript view and the state identity for the tokens it sends also sends
+`leanVersion: 1` (`native-agent-lean-update.ts`). The backend then answers an
+`unchanged` part as `{ viewVersion, status, lean }`, without the token and
+identity the request already names, and a delta as `{ status: "delta", lean,
+token, delta }` applying to the view of the token the request sent. A lean delta
+leaves out every empty list and every field equal to that base (freshness,
+history epoch and completeness, cursor, title, window, provider revision,
+reconciliation token). The cursor and the reconciliation token, whose
+omission is authoritative in the whole form, say "cleared" with `null`. The
+live id list is a splice (`liveMessageSplice`: the base length, the ids
+dropped from its head and the ids appended at its tail) whenever it is one, and
+the whole list otherwise (a reorder, a removal in the middle). The client
+expands each lean part against what it held when it sent the request, before
+the usual apply: a splice whose base length differs, or a lean part with no
+held view, is refused like any delta whose base moved, and a snapshot is read.
+The backend finds a delta's base through the view it computed the delta
+against (`lean-live-update.ts`), so a delta it cannot name stays whole.
+A message whose `content` is exactly its text parts joined (an upsert, or the
+result of a patch) carries `contentFromParts: 1` instead of the text a second
+time, and a patch leaves out `fields` equal to the held message's
+(network-bytes 2008). The check runs on the exact message at send time:
+bridges do not all build `content` the same way (Claude and Cursor join their
+text parts, ACP joins every part with a newline), and a message that does not
+match keeps its `content`. The client derives `content` before the delta is
+applied, so everything that reads `message.content` (search, fork, auth
+checks, the renderer's fallback) sees the same string as before.
+A state snapshot whose base the backend still holds (it keeps the last few
+state views per session) becomes `{ status: "delta", lean, token, set, unset }`:
+the top-level fields that changed and those that went away (network-bytes
+2010). The client rebuilds the snapshot from the state view it last applied
+whole and applies it as one; a remount holds none, so its first state read is
+whole as before.
+Snapshots, `missing`, `unavailable` and `pending` are unchanged. A request
+without `leanVersion` (an older client) gets the whole form, and a backend
+that does not know the argument ignores it and answers whole, which the
+client still reads. An all-unchanged answer is 145 B instead of about
+900 B; on the push acceptance fixture a streaming read fell from 2,384 B to
+1,312 B, an announced one-field state change from 3,903 B to 974 B, and in
+harness workload `j` (growing prose) a delta answer from 1,347 B to 540 B,
+of which the message patch fell from 737 B to 395 B per 256 B append.
 
 Discovery is not in the round (`NativeDiscoveryReadSchedule`,
 `native-session-read-policy.ts`). A section refreshes only when a read finds it

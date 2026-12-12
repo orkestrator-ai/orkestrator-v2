@@ -213,7 +213,9 @@ Commands:
   on the leaf itself: it is recorded in `detachedControllers` and its
   re-attach is refused with `detached-on-node` until the user calls
   `allow_controller {controllerId}`. The command node notices within one
-  heartbeat (it checks `list_controllers`).
+  heartbeat: its hello names it (`x-orkestrator-controller`) and the leaf's
+  hello answers `controllerAttached`; a leaf from before that answer is asked
+  `list_controllers` (network-bytes 2015).
 - `list_controllers`.
 
 Other behaviour:

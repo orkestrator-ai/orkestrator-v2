@@ -55,13 +55,13 @@ mock.module("@/components/chat/VirtualizedMessageList", () => ({
 }));
 
 const getBuildPipelineConditionalMock = mock(async (..._args: unknown[]): Promise<unknown> => null);
-const getBuildPipelineControlMock = mock(async (..._args: unknown[]): Promise<unknown> => null);
+const getBuildPipelineLiveMock = mock(async (..._args: unknown[]): Promise<unknown> => null);
 const pauseBuildPipelineMock = mock(async (..._args: unknown[]): Promise<unknown> => null);
 
 mock.module("@/lib/backend", () => ({
   ...realBackendSnapshot,
   getBuildPipelineConditional: getBuildPipelineConditionalMock,
-  getBuildPipelineControl: getBuildPipelineControlMock,
+  getBuildPipelineLive: getBuildPipelineLiveMock,
   pauseBuildPipeline: pauseBuildPipelineMock,
 }));
 
@@ -171,7 +171,7 @@ describe("BuildChatTab referenced transcripts", () => {
   beforeEach(() => {
     cleanup();
     getBuildPipelineConditionalMock.mockClear();
-    getBuildPipelineControlMock.mockClear();
+    getBuildPipelineLiveMock.mockClear();
     pauseBuildPipelineMock.mockClear();
     appCommandStore(buildPipelineStore).setState({
       pipelines: new Map([[pipeline.id, pipeline]]),
@@ -335,9 +335,9 @@ describe("BuildChatTab referenced transcripts", () => {
 
     view.rerender(element(false, true));
     expect(buildPipelineChangeReadOptions(pipeline.id)).toEqual({});
-    getBuildPipelineControlMock.mockResolvedValueOnce({ unchanged: true, revision: 8 });
+    getBuildPipelineLiveMock.mockResolvedValueOnce({ unchanged: true, revision: 8 });
     await hydrateBuildPipeline(pipeline.id, undefined, buildPipelineChangeReadOptions(pipeline.id));
-    expect(getBuildPipelineControlMock).toHaveBeenCalledTimes(1);
+    expect(getBuildPipelineLiveMock).toHaveBeenCalledTimes(1);
     expect(getBuildPipelineConditionalMock).toHaveBeenCalledTimes(1);
 
     view.rerender(element(true, true, 1));
@@ -360,9 +360,9 @@ describe("BuildChatTab referenced transcripts", () => {
     // still ask for message bodies after its last view was released.
     expect(buildPipelineChangeReadOptions(pipeline.id)).toEqual({});
     expect(buildPipelineChangeReadOptions(other.id)).toEqual({});
-    getBuildPipelineControlMock.mockResolvedValueOnce({ unchanged: true, revision: 8 });
+    getBuildPipelineLiveMock.mockResolvedValueOnce({ unchanged: true, revision: 8 });
     await hydrateBuildPipeline(other.id, undefined, buildPipelineChangeReadOptions(other.id));
-    expect(getBuildPipelineControlMock).toHaveBeenCalledTimes(2);
+    expect(getBuildPipelineLiveMock).toHaveBeenCalledTimes(2);
     expect(getBuildPipelineConditionalMock).toHaveBeenCalledTimes(1);
   });
 

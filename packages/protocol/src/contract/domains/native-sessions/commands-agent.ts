@@ -222,6 +222,8 @@ export const getNativeAgentProjectionCommand = defineCommand({
     ...sessionKey,
     messageLimit: optionalUnknown,
     refreshUsage: optionalUnknown,
+    /** Status only: answer with no transcript messages (network-bytes 1012). */
+    omitMessages: Schema.optionalKey(Schema.Boolean),
   }),
   result: NullableProjectionSchema,
   critical: [],
@@ -323,6 +325,7 @@ export const getNativeAgentLiveUpdateCommand = defineCommand({
     transcriptToken: optionalUnknown,
     stateToken: optionalUnknown,
     patchVersion: optionalUnknown,
+    leanVersion: optionalUnknown,
   }),
   result: LiveUpdateSchema,
   critical: [],
@@ -336,7 +339,13 @@ export const getNativeAgentDiscoveryUpdateCommand = defineCommand({
   since: 1,
   access: "workspace",
   read: true,
-  args: Schema.Struct({ ...sessionKey, ...progressive, sections: optionalUnknown }),
+  args: Schema.Struct({
+    ...sessionKey,
+    ...progressive,
+    sections: optionalUnknown,
+    /** A token per section (network-bytes 2011); older backends ignore it. */
+    sectionTokens: optionalUnknown,
+  }),
   result: ViewUpdateSchema,
   critical: [],
 });

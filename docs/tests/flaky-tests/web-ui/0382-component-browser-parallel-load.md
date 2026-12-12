@@ -939,3 +939,20 @@ mise run test:logged -- --name address-transcript-arrival-mobile-owner -- env -u
 
 The original diagnostics are in `validation-06.stdout.txt` in review package
 directory `review-validation-cef267bd-fb83-444b-8c32-f94f17f49ec3`.
+
+## Mobile Machine switcher focus (2026-12-12)
+
+The federation network-bytes Address Findings browser run on reviewed commit
+`6fc9f491c86df42ffb92fb9ffe825e2d2bde3904` plus fixes, based on
+`ba5c2c8e33d0ecc2ef2c37db644f0805bd488469`, ran with five workers and no
+retries. Mobile `e2e/ProjectMachineSwitcher.spec.ts:25`, “touch opens the
+Machine list inside Tools and returns focus on dismissal”, timed out after
+30 s at the focus assertion on line 58. The Machine combobox stayed inactive
+after dismissal. The complete owner passed with one worker in 29.1 s
+(four passed and four skipped across the two viewport projects):
+
+```sh
+mise run test:logged -- --name address-machine-switcher-isolated --show-output -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --output output/playwright/address-machine-switcher --workers=1 e2e/ProjectMachineSwitcher.spec.ts
+```
+
+The recurrence check against `origin/main` classified it as an open recurrence.

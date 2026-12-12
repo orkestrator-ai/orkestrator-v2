@@ -59,11 +59,18 @@ const optionalUnknown = Schema.optionalKey(Schema.Unknown);
 
 /**
  * `get_environment_snapshots`: the list, a node summary's rows
- * (`includePrMonitorHealth`), or with a known manifest generation and
- * revision a `ConditionalResourceSnapshot` (`resource-events.ts`).
+ * (`includePrMonitorHealth`), with a known manifest generation and
+ * revision a `ConditionalResourceSnapshot` (`resource-events.ts`), or for a
+ * node summary read with `knownDigest` the rows' digest and the rows only
+ * when they changed (network-bytes 2003).
  */
 export const EnvironmentSnapshotsResultSchema = Schema.Union([
   mutableArray(EnvironmentSnapshotRowSchema),
+  Schema.Struct({
+    unchanged: Schema.Boolean,
+    digest: Schema.String,
+    value: Schema.optionalKey(mutableArray(EnvironmentSnapshotRowSchema)),
+  }),
   Schema.Struct({
     status: Schema.Literal("unchanged"),
     generation: Schema.String,
@@ -166,6 +173,13 @@ export const getEnvironmentSnapshotsCommand = defineCommand({
   args: Schema.Struct({
     projectId: Schema.String,
     includePrMonitorHealth: optionalUnknown,
+    /**
+     * With `includePrMonitorHealth`: the digest of the summary rows the
+     * reader holds. The answer is then `{ unchanged, digest, value? }`, with
+     * the rows only when their digest differs (network-bytes 2003). Older
+     * nodes ignore it and answer the rows.
+     */
+    knownDigest: optionalUnknown,
     knownManifestGeneration: optionalUnknown,
     knownResourceRevision: optionalUnknown,
     /**

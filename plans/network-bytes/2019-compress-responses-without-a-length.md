@@ -3,13 +3,13 @@ id: 2019
 title: "Proxy and relay: compress compressible responses that declare no length"
 phase: 2
 plan: "V-3"
-status: not-started
+status: done
 depends_on: []
 blocked_by: ""
 owner: ""
-branch: ""
-pr: ""
-updated: 2026-12-11
+branch: "20261212-013955-fb7f76b14144"
+pr: "pending: opened by this batch's pipeline (gateway transport and compression, with previews)"
+updated: 2026-12-12
 ---
 
 # 2019 · Proxy and relay: compress compressible responses that declare no length
@@ -34,15 +34,15 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] Count, on the preview fixture and a relayed leaf, how many compressible responses arrive without a length. Stop if it is negligible.
-- [ ] Otherwise use streaming gzip with a sync flush per chunk, inside the existing streaming slots, identity when none is free.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] Count, on the preview fixture and a relayed leaf, how many compressible responses arrive without a length. Stop if it is negligible.
+- [x] Otherwise use streaming gzip with a sync flush per chunk, inside the existing streaming slots, identity when none is free.
 
 ## Tests
 
-- [ ] A chunked text response is delivered incrementally and compressed.
-- [ ] With no free slot it is identity.
-- [ ] An event stream's behaviour is unchanged.
+- [x] A chunked text response is delivered incrementally and compressed.
+- [x] With no free slot it is identity.
+- [x] An event stream's behaviour is unchanged.
 
 ## Invariants to keep
 
@@ -58,7 +58,7 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Done when
 
-- [ ] The count is in Notes, and either streaming compression exists with a test or the ticket is dropped with the figure.
+- [x] The count is in Notes, and either streaming compression exists with a test or the ticket is dropped with the figure.
 
 ## Validation
 
@@ -70,4 +70,57 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Notes
 
-None yet.
+**2026-12-12, sites re-opened.** `gateway-proxy.ts:311-316` still buffered
+and compressed only a body with a declared length (`shouldBufferBody`), and
+`node-relay.ts:654-657` still returned to plain streaming when the leaf
+declared none (`relayEncoded`). The behaviour was as the report described;
+the gateway doc called it intended ("A response without a declared length
+streams immediately").
+
+**Count (2026-12-12).** Each response was requested with
+`accept-encoding: identity` and its headers read.
+
+- The preview fixture (`test-fixtures/preview-app/server.ts`, run under Bun
+  1.4.4), 16 paths: all 14 compressible responses (HTML, CSS, JavaScript,
+  JSON, source maps, plain text) arrived chunked with no length, because the
+  fixture writes the head and then ends the body, as many plain Node servers
+  do.
+- A Vite 8.3.8 dev server with an HTML page, two modules and a stylesheet,
+  6 requests including `/@vite/client` (223,449 B): every one had a
+  `Content-Length`.
+- A relayed leaf passes on what its own path proxy got from the application,
+  so it has the same split; the leaf gateway's own invoke and hello answers
+  carry a length.
+
+Not negligible for servers that answer like the fixture, so the ticket went
+ahead.
+
+**Decision applied: share the streaming pool and count first (the
+recommended option).** A chunked compressible body takes a streaming slot of
+its own kind, `unsized-body`, counted in `compression.streamingByKind`. The
+pool is the larger one from [3003](3003-streaming-compressor-pool.md)
+(twelve slots in the memory eight held), so no new bound was added. Only the
+`on` mode does this; `body` mode keeps such bodies identity, since `on` is the
+mode that runs streaming compressors.
+
+**What changed.** The path proxy (`gateway-proxy.ts`) codes a compressible,
+transformable body with no length as gzip with a sync flush per chunk when the
+client asked for gzip and a slot is free. It keeps a weak tag derived from the
+application's (`W/"<tag>|ork:<w|s>:gzip"`). Otherwise the body is identity,
+as before. The relay (`node-relay.ts`, `gateway-relay-encoding.ts`
+`openBodyStream`) does the same on the client hop, with the `ork-relay` tag
+for a loopback preview. `no-transform`, binary types, ranges, `HEAD` and
+bodyless statuses are untouched. A body under 1 KiB gains about 20 bytes of
+gzip framing, because the coding is chosen from the headers, before any of
+the body is seen.
+
+**Tests.** `apps/backend/tests/gateway-proxy-unsized-compression.test.ts`
+(chunks delivered one by one and compressed, the derived tag, slot release on
+end; identity with no free slot, for a client that did not ask, for binary
+and `no-transform` responses, and in `body` mode) and
+`apps/backend/tests/gateway-relay-compression.test.ts` (a relayed chunked
+text body gzip per chunk and identity with no free slot; an unknown-length
+pre-coded body now re-coded by the command node and still delivered before
+its end). The existing proxied and relayed event stream tests pass unchanged.
+
+**Doc.** `docs/architecture/remote-gateway.md` (compression section).

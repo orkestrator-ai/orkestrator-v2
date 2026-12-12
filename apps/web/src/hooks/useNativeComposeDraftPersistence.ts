@@ -32,9 +32,13 @@ import {
   savedMigrationReferences,
 } from "@/lib/web-annotations/compose-migration";
 import {
+  persistableDraftAttachments,
   restorableDraftAttachments,
   type NativeDraftNamespace,
+  type PersistedDraftAttachment,
 } from "@/lib/native-draft-attachments";
+import { resolveMediaUrl } from "@/lib/chat/rich-markdown/media-resolver";
+import { environmentStore } from "@/stores/environmentStore";
 
 const log = createLogger("web.native-agent");
 
@@ -95,7 +99,9 @@ function readDraft<TMention, TAttachment>(
   return {
     text: state.draftText.get(sessionKey) ?? "",
     mentions: state.draftMentions.get(sessionKey) ?? [],
-    attachments: state.attachments.get(sessionKey) ?? [],
+    // Inline image previews stay in memory; the file at `path` is the copy
+    // hydration rebuilds them from (network-bytes 1001).
+    attachments: persistableDraftAttachments(state.attachments.get(sessionKey) ?? []),
     ...(state.annotations?.has(sessionKey)
       ? { annotations: state.annotations.get(sessionKey) ?? [] }
       : {}),
@@ -321,6 +327,62 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
       }
     };
 
+    /**
+     * A saved draft holds no inline image preview, so a restored image is
+     * shown from its file, read through the same environment media resolver
+     * the transcript uses. A file that has gone leaves the attachment as it is:
+     * the composer shows its name, and dispatch still sends its path.
+     */
+    const rebuildImagePreviews = async (restoredAttachments: PersistedDraftAttachment[]) => {
+      const missing = restoredAttachments.filter(
+        (attachment) => attachment.type === "image" && !attachment.previewUrl,
+      );
+      if (missing.length === 0) return;
+      const containerId =
+        node
+          .store(environmentStore)
+          .getState()
+          .environments.find((environment) => environment.id === environmentId)?.containerId ??
+        undefined;
+      const previews = new Map<string, string>();
+      await Promise.all(
+        missing.map(async (attachment) => {
+          try {
+            const url = await resolveMediaUrl(
+              { path: attachment.path, ...(containerId ? { containerId } : {}) },
+              { scope: node, cacheImage: true },
+            );
+            previews.set(attachment.id, url);
+          } catch {
+            // The file is gone or unreadable: keep the named attachment row.
+          }
+        }),
+      );
+      if (disposed || previews.size === 0) return;
+      const state = store.getState();
+      const current = (state.attachments.get(sessionKey) ?? []) as Array<
+        TAttachment & { id?: string; previewUrl?: string }
+      >;
+      const needsPreview = (attachment: { id?: string; previewUrl?: string }) =>
+        attachment.id !== undefined && previews.has(attachment.id) && !attachment.previewUrl;
+      if (!current.some(needsPreview)) return;
+      // A preview is display state, not an edit: it must not schedule a save.
+      applyingHydration = true;
+      try {
+        state.clearAttachments(sessionKey);
+        for (const attachment of current) {
+          state.addAttachment(
+            sessionKey,
+            needsPreview(attachment)
+              ? { ...attachment, previewUrl: previews.get(attachment.id!) }
+              : attachment,
+          );
+        }
+      } finally {
+        applyingHydration = false;
+      }
+    };
+
     const schedule = (state: NativeComposeDraftState<TMention, TAttachment>) => {
       if (!hydrated || disposed) return;
       if (timer) clearTimeout(timer);
@@ -414,6 +476,7 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
         } finally {
           applyingHydration = false;
         }
+        void rebuildImagePreviews(attachments).catch(() => undefined);
       })
       .catch((error) => {
         log.warn("compose-draft.restore-failed", {

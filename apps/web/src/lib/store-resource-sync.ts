@@ -4,6 +4,7 @@ import {
   getEnvironmentSnapshots,
   getPaneLayout,
   getProjects,
+  getPromptQueue,
   listPromptQueues,
 } from "@/lib/backend";
 import {
@@ -24,7 +25,11 @@ import { backendApiForScope, scopeBackendClient } from "@/lib/backend/client";
 import { createFilesSessionsApi } from "@/lib/backend/files-sessions";
 import { createWorkflowsApi } from "@/lib/backend/workflows";
 import { runConfigCommand } from "@/lib/portal/command-node-config";
-import { adoptPersistedPaneLayout, onPaneLayoutWriteSettled } from "@/lib/pane-layout-persistence";
+import {
+  adoptPersistedPaneLayout,
+  heldPaneLayoutRevision,
+  onPaneLayoutWriteSettled,
+} from "@/lib/pane-layout-persistence";
 import {
   clearPrefetchedPaneLayouts,
   invalidatePrefetchedPaneLayout,
@@ -37,8 +42,11 @@ import {
   reconcileAuthoritativePaneLayout,
 } from "@/lib/pane-layout-authoritative";
 import {
+  hydratePromptQueue,
   hydratePromptQueuesForEnvironment,
+  parsePromptQueueKey,
   type PromptQueueListLoader,
+  type PromptQueueLoader,
 } from "@/lib/prompt-queue-persistence";
 import { createPromptQueueSources } from "@/lib/prompt-queue-sources";
 import { configStore } from "@/stores/configStore";
@@ -116,6 +124,7 @@ export interface StoreResourceSyncOptions {
   getPaneLayout?: typeof getPaneLayout;
   getAgentMailSummary?: typeof getAgentMailSummary;
   adoptPaneLayout?: typeof adoptPersistedPaneLayout;
+  heldPaneLayoutRevision?: typeof heldPaneLayoutRevision;
   onPaneLayoutWriteSettled?: typeof onPaneLayoutWriteSettled;
   listen?: typeof listen;
 }
@@ -205,6 +214,9 @@ interface DeferredPaneLayoutRefresh {
   reject: (error: unknown) => void;
 }
 
+/** How long a config read may hold later triggers back (network-bytes 1012). */
+const CONFIG_READ_STALL_MS = 10_000;
+
 /**
  * The scope's config store (plan item 3005), and clearing agent mail when
  * messaging is turned off.
@@ -226,8 +238,7 @@ const configHandlers = defineStoreResourceHandlers("config", "every-scope", (con
     );
   };
   let configRequestGeneration = 0;
-  const refreshConfig = async (): Promise<void> => {
-    const generation = ++configRequestGeneration;
+  const readAndInstall = async (generation: number): Promise<void> => {
     try {
       const config = await readConfig();
       if (!context.disposed() && generation === configRequestGeneration) {
@@ -243,6 +254,52 @@ const configHandlers = defineStoreResourceHandlers("config", "every-scope", (con
       throw error;
     }
   };
+  /*
+   * One read at a time (network-bytes 1012). A trigger that arrives while a
+   * read is on its way may postdate what that read sees, so it queues one
+   * trailing read; every further trigger before that starts shares it. A
+   * burst of changes and resync passes therefore costs two reads, not one per
+   * trigger. A read that has not answered within CONFIG_READ_STALL_MS no
+   * longer holds triggers back: a queued trigger starts a fresh read at the
+   * deadline, and the generation guard installs only the newest answer.
+   */
+  let inFlight: { promise: Promise<void>; startedAt: number } | null = null;
+  let trailing: { promise: Promise<void>; cancel: () => void } | null = null;
+  const startRead = (): Promise<void> => {
+    const promise: Promise<void> = readAndInstall(++configRequestGeneration).finally(() => {
+      if (inFlight?.promise === promise) inFlight = null;
+    });
+    inFlight = { promise, startedAt: Date.now() };
+    return promise;
+  };
+  const refreshConfig = (): Promise<void> => {
+    if (trailing) return trailing.promise;
+    const active = inFlight;
+    if (!active) return startRead();
+    const remaining = CONFIG_READ_STALL_MS - (Date.now() - active.startedAt);
+    if (remaining <= 0) return startRead();
+
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    const release = () => {
+      if (trailing?.promise !== promise) return false;
+      trailing = null;
+      clearTimeout(timer);
+      return true;
+    };
+    const advance = () => {
+      if (release()) void startRead().then(resolve, reject);
+    };
+    const timer = setTimeout(advance, remaining);
+    trailing = {
+      promise,
+      cancel: () => {
+        if (release()) resolve();
+      },
+    };
+    void active.promise.then(advance, advance);
+    return promise;
+  };
+  context.onStop(() => trailing?.cancel());
 
   context.onResync("dependents", (pass) => (pass.includes("config") ? refreshConfig() : undefined));
   context.onResourceChanged("config", () => refreshConfig());
@@ -322,17 +379,24 @@ const promptQueueHandlers = defineStoreResourceHandlers(
             )
         : undefined,
     );
-    context.onResourceChanged("prompt-queue", ({ id: environmentId }) => {
-      // Queues announce against their environment rather than their tab, so this
-      // refetches every queue the environment owns. That is deliberate: a client
-      // that has never opened a tab still needs its queue if it opens one next.
+    const readPromptQueue: PromptQueueLoader = (queueKey) =>
+      backendApiForScope(context.scope, createWorkflowsApi, { getPromptQueue }).getPromptQueue(
+        queueKey,
+      );
+    context.onResourceChanged("prompt-queue", ({ id: environmentId, recordId: queueKey }) => {
+      // Queues announce against their environment, so a client that has never
+      // opened a tab still installs the queue in case it opens one next. A
+      // change that names one queue re-reads that queue alone (network-bytes
+      // 1012); a bulk change, or two queues coalesced into one change, re-reads
+      // every queue the environment owns. A missed change is a revision gap,
+      // whose resync re-reads every environment's queues.
       if (!context.scope.store(environmentStore).getState().getEnvironmentById(environmentId))
         return;
-      return hydratePromptQueuesForEnvironment(
-        environmentId,
-        promptQueueSources,
-        readPromptQueues,
-      ).catch((error) => {
+      const read =
+        queueKey && parsePromptQueueKey(queueKey)
+          ? hydratePromptQueue(queueKey, promptQueueSources, readPromptQueue)
+          : hydratePromptQueuesForEnvironment(environmentId, promptQueueSources, readPromptQueues);
+      return read.catch((error) => {
         log.warn("prompt-queues.refresh-failed", {
           environmentId,
           error: formatLogError(error),
@@ -374,6 +438,16 @@ const paneLayoutHandlers = defineStoreResourceHandlers("pane-layout", "every-sco
   const paneLayoutRequestGenerations = new Map<string, number>();
   const deferredPaneLayoutRefreshes = new Map<string, DeferredPaneLayoutRefresh>();
   const declinedPaneLayoutRefreshes = new Set<string>();
+  const heldRevision = options.heldPaneLayoutRevision ?? heldPaneLayoutRevision;
+  // Network-bytes 2013. A change that names the layout revision this client
+  // already holds (its own save's echo) is not re-read. Two cases still read:
+  // an environment whose layout changed through a write that announced no
+  // revision (a deletion, a bulk write) since the last read installed one here,
+  // because a recreated row starts its revisions again; and an echo that
+  // arrived while this client's own write was queued or in flight, which is
+  // compared once that write settles (the newest such revision is kept).
+  const unrevisionedLayoutChanges = new Set<string>();
+  const echoesAwaitingSettle = new Map<string, number>();
 
   const refreshPaneLayout = async (environmentId: string): Promise<void> => {
     const paneStore = panes.getState();
@@ -465,6 +539,7 @@ const paneLayoutHandlers = defineStoreResourceHandlers("pane-layout", "every-sco
       return;
     }
     declinedPaneLayoutRefreshes.delete(environmentId);
+    unrevisionedLayoutChanges.delete(environmentId);
     latestPaneStore.applyAuthoritativeLayout(environmentId, selected);
     flushPaneTabActivation(environmentId, scope);
     commitBuildPipelineSetupHandoff(environmentId, selected, scope);
@@ -479,8 +554,16 @@ const paneLayoutHandlers = defineStoreResourceHandlers("pane-layout", "every-sco
 
   const stopWriteSettled = (options.onPaneLayoutWriteSettled ?? onPaneLayoutWriteSettled)(
     (environmentId) => {
-      if (context.disposed() || !declinedPaneLayoutRefreshes.has(environmentId)) return;
-      declinedPaneLayoutRefreshes.delete(environmentId);
+      if (context.disposed()) return;
+      const awaitedRevision = echoesAwaitingSettle.get(environmentId);
+      echoesAwaitingSettle.delete(environmentId);
+      const declined = declinedPaneLayoutRefreshes.delete(environmentId);
+      if (!declined && awaitedRevision === undefined) return;
+      if (!declined && !unrevisionedLayoutChanges.has(environmentId)) {
+        const held = heldRevision(environmentId, context.scope);
+        // The write that just settled saved the newest announced revision.
+        if (held.idle && held.revision === awaitedRevision) return;
+      }
       requestPaneLayoutRefresh(environmentId);
     },
     context.scope,
@@ -539,6 +622,12 @@ const paneLayoutHandlers = defineStoreResourceHandlers("pane-layout", "every-sco
         paneLayoutRequestGenerations.delete(environmentId);
       }
     }
+    for (const environmentId of Array.from(echoesAwaitingSettle.keys())) {
+      if (!state.environments.has(environmentId)) echoesAwaitingSettle.delete(environmentId);
+    }
+    for (const environmentId of Array.from(unrevisionedLayoutChanges)) {
+      if (!state.hydration.has(environmentId)) unrevisionedLayoutChanges.delete(environmentId);
+    }
   });
 
   // The layouts phase reads the environments as the dependents phase saw
@@ -561,11 +650,29 @@ const paneLayoutHandlers = defineStoreResourceHandlers("pane-layout", "every-sco
     return ids.map(refreshPaneLayout);
   });
 
-  context.onResourceChanged("pane-layout", ({ id: environmentId }) => {
+  context.onResourceChanged("pane-layout", ({ id: environmentId, recordRevision }) => {
     // A layout read ahead of the first open may predate this change, and an
     // environment that is not hydrated ignores it below.
     invalidatePrefetchedPaneLayout(environmentId, scope);
     if (!context.scope.store(environmentStore).getState().getEnvironmentById(environmentId)) return;
+    if (recordRevision === undefined) {
+      unrevisionedLayoutChanges.add(environmentId);
+    } else if (
+      !unrevisionedLayoutChanges.has(environmentId) &&
+      panes.getState().hydration.get(environmentId) === "done"
+    ) {
+      const held = heldRevision(environmentId, context.scope);
+      // Already held: this client's own save, or a revision it read. Resolving
+      // true lets the manifest check skip its replay too (network-bytes 2012).
+      if (held.idle && held.revision === recordRevision) return true;
+      if (!held.idle) {
+        echoesAwaitingSettle.set(
+          environmentId,
+          Math.max(echoesAwaitingSettle.get(environmentId) ?? 0, recordRevision),
+        );
+        return;
+      }
+    }
     return refreshPaneLayout(environmentId).catch((error) => {
       log.warn("pane-layout.refresh-failed", { environmentId, error: formatLogError(error) });
       throw error;
@@ -578,6 +685,8 @@ const paneLayoutHandlers = defineStoreResourceHandlers("pane-layout", "every-sco
     }
     deferredPaneLayoutRefreshes.clear();
     declinedPaneLayoutRefreshes.clear();
+    echoesAwaitingSettle.clear();
+    unrevisionedLayoutChanges.clear();
     paneLayoutRequestGenerations.clear();
     stopWriteSettled();
     stopPaneStore();

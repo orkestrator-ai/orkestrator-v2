@@ -7,7 +7,8 @@ import {
   seedPending,
 } from "@/test/web-annotation-fakes";
 import type { WebAnnotationSourceHint } from "@orkestrator/protocol/web-annotations";
-import { webAnnotationStore } from "@/stores/webAnnotationStore";
+import { getWebAnnotationCache, webAnnotationStore } from "@/stores/webAnnotationStore";
+import { loadWebAnnotationAsset, resetWebAnnotationAssetsForTests } from "./assets";
 import {
   commitPendingCapture,
   resultCaptureMetadata,
@@ -535,5 +536,112 @@ describe("capture commit branches on another machine's environment", () => {
       annotationId: "annotation-remote",
     });
     expect(local.calls).toEqual([]);
+  });
+});
+
+describe("a committed capture's own image (network-bytes 1010)", () => {
+  beforeEach(() => {
+    appCommandStore(webAnnotationStore).getState().reset();
+    resetWebAnnotationAssetsForTests();
+    backend = new FakeWebAnnotationBackend("env-1").install();
+  });
+  afterEach(() => {
+    invokeMock.mockImplementation(() => Promise.resolve());
+    appCommandStore(webAnnotationStore).getState().reset();
+    resetWebAnnotationAssetsForTests();
+  });
+
+  test("is shown from the uploaded bytes with no asset read", async () => {
+    const fake = createFakeCaptureApi();
+    const record = seedPending(fake.spool, { captureId: "cap-seeded" });
+    await commitPendingCapture({
+      api: fake.api,
+      environmentId: "env-1",
+      captureId: "cap-seeded",
+      record,
+      input: { body: "Seeded." },
+    });
+    const staged = backend.callsOf("web_annotation_asset_stage");
+    expect(staged).toHaveLength(1);
+    const created = backend.callsOf("web_annotation_create")[0]!.args as {
+      capture: { assetIds: string[] };
+    };
+    const [assetId] = created.capture.assetIds;
+    // Keyed by the id the backend returned for the staged asset.
+    const cached = getWebAnnotationCache("env-1").assets.get(assetId!);
+    expect(cached).toMatchObject({ status: "ready", error: null });
+    expect(cached?.url).toBeTruthy();
+
+    await loadWebAnnotationAsset("env-1", assetId!);
+    expect(backend.callsOf("web_annotation_asset_get")).toHaveLength(0);
+  });
+
+  test("a region seeds both the screenshot and its crop", async () => {
+    const fake = createFakeCaptureApi();
+    const record = seedPending(fake.spool, { captureId: "cap-region" });
+    record.capture = {
+      ...record.capture,
+      target: { ...record.capture.target, kind: "region" } as typeof record.capture.target,
+    };
+    record.regionCrop = {
+      imageDataUrl: "data:image/png;base64,Q1JPUA==",
+      sourceRect: { x: 0, y: 0, width: 5, height: 5 },
+    } as typeof record.regionCrop;
+    await commitPendingCapture({
+      api: fake.api,
+      environmentId: "env-1",
+      captureId: "cap-region",
+      record,
+      input: { body: "Region." },
+    });
+    const created = backend.callsOf("web_annotation_create")[0]!.args as {
+      capture: { assetIds: string[] };
+    };
+    expect(created.capture.assetIds).toHaveLength(2);
+    for (const assetId of created.capture.assetIds) {
+      expect(getWebAnnotationCache("env-1").assets.get(assetId)?.status).toBe("ready");
+    }
+  });
+
+  test("a failed commit seeds nothing", async () => {
+    const fake = createFakeCaptureApi();
+    const record = seedPending(fake.spool, { captureId: "cap-failed" });
+    const original = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation(((command: string, args: unknown) =>
+      command === "web_annotation_create"
+        ? Promise.reject(new Error("refused"))
+        : original!(command, args)) as typeof original & {});
+    await expect(
+      commitPendingCapture({
+        api: fake.api,
+        environmentId: "env-1",
+        captureId: "cap-failed",
+        record,
+        input: { body: "Refused." },
+      }),
+    ).rejects.toThrow("refused");
+    expect(getWebAnnotationCache("env-1").assets.size).toBe(0);
+  });
+
+  test("another window, with an empty cache, still reads the asset", async () => {
+    const fake = createFakeCaptureApi();
+    const record = seedPending(fake.spool, { captureId: "cap-elsewhere" });
+    await commitPendingCapture({
+      api: fake.api,
+      environmentId: "env-1",
+      captureId: "cap-elsewhere",
+      record,
+      input: { body: "Elsewhere." },
+    });
+    const created = backend.callsOf("web_annotation_create")[0]!.args as {
+      capture: { assetIds: string[] };
+    };
+    // The other window: same backend, nothing seeded.
+    appCommandStore(webAnnotationStore).getState().reset();
+    await loadWebAnnotationAsset("env-1", created.capture.assetIds[0]!);
+    expect(backend.callsOf("web_annotation_asset_get")).toHaveLength(1);
+    expect(getWebAnnotationCache("env-1").assets.get(created.capture.assetIds[0]!)?.status).toBe(
+      "ready",
+    );
   });
 });

@@ -3,13 +3,13 @@ id: 2008
 title: "Transcripts: assistant prose is sent once"
 phase: 2
 plan: "T-6"
-status: not-started
+status: done
 depends_on: [2006]
 blocked_by: ""
-owner: ""
-branch: ""
-pr: ""
-updated: 2026-12-11
+owner: "build pipeline f1bdd9fd"
+branch: "20261212-014008-f16c55af31fc"
+pr: "the transcript and session reads batch pull request"
+updated: 2026-12-12
 ---
 
 # 2008 · Transcripts: assistant prose is sent once
@@ -34,16 +34,16 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] Check per bridge whether `content` is exactly the concatenation of the text parts, and list the cases where it is not.
-- [ ] In the negotiated delta version of [2006](2006-lean-live-update-envelope.md), send a marker where it is, and derive `content` in the client.
-- [ ] Keep search, fork and auth checks that read `message.content` working on the derived value.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] Check per bridge whether `content` is exactly the concatenation of the text parts, and list the cases where it is not.
+- [x] In the negotiated delta version of [2006](2006-lean-live-update-envelope.md), send a marker where it is, and derive `content` in the client.
+- [x] Keep search, fork and auth checks that read `message.content` working on the derived value.
 
 ## Tests
 
-- [ ] A derived `content` equals the sent one over the existing transcript fixtures.
-- [ ] A message whose `content` differs from its parts is sent in full.
-- [ ] Workload `j` shows the append size fall.
+- [x] A derived `content` equals the sent one over the existing transcript fixtures.
+- [x] A message whose `content` differs from its parts is sent in full.
+- [x] Workload `j` shows the append size fall.
 
 ## Invariants to keep
 
@@ -58,7 +58,7 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Done when
 
-- [ ] Workload `j` growing-prose bytes per append fall by about half, with figures in Notes.
+- [x] Workload `j` growing-prose bytes per append fall by about half, with figures in Notes.
 
 ## Validation
 
@@ -70,4 +70,62 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Notes
 
-None yet.
+2026-12-12, build pipeline f1bdd9fd.
+
+**Drift.** The cited sites hold: Claude still builds `content` by appending
+each text block (`session-manager-messages.ts:988`, returned at `:1136`), Cursor
+appends each step's text to `row.content` (`agent-session.ts:1418`), the
+projection passes `content` through, and patches carry a `content` append
+beside each text part's append (`native-agent-transcript-patch.ts:227-238`,
+`:300-302`). `NativeMessage.tsx:517` still draws `content` only when there are
+no text parts.
+
+**Per bridge (read, not run against live providers).** Where `content` is the
+text parts joined with "": Claude (text blocks appended in order), Cursor
+(one text part per assistant step, appended), OpenCode and Pi user rows (one
+text part equal to `content`). Where it is not: ACP/Grok joins every part,
+not only text, with "
+" (`acp-session.ts:2037`), so it matches only for a
+single text part; any row with `content` but no text parts. Codex rows were
+not traced to the end (their `content` is published separately in
+`app-server-runtime-rows.ts`). Because of this spread the marker is decided by
+an exact check on each message at send time, never assumed per bridge: a
+message that does not match keeps its `content` in full.
+
+**What was built.** In the lean form of [2006](2006-lean-live-update-envelope.md)
+an upsert, or a patch whose result, has `content` equal to its text parts
+joined carries `contentFromParts: 1` instead (`contentDerivable`,
+`native-agent-lean-update.ts`), and a patch also leaves out `fields` equal to
+the held message's own (the same rule as the envelope, applied inside the
+patch). The client derives `content` (and `fields`) while expanding the lean
+delta, before the apply, so every reader of `message.content` sees the same
+string; a marker it cannot rebuild refuses the delta and a snapshot is read.
+
+**Workload `j`** (`bun scripts/efficiency/run.ts --workloads j --repetitions 1`,
+counters `patchedDecodedBytes` / `leanDecodedBytes`, message bytes only, 40
+observations):
+
+| Case | Patched (before) | Lean | Per append |
+| --- | --- | --- | --- |
+| growing prose | 29,471 B | 15,793 B (54 %) | 737 B to 395 B |
+| completed tools plus growing | 43,557 B | 29,879 B (69 %) | |
+| tool stream | 35,032 B | 32,272 B (92 %) | |
+| nested agent | 37,141 B | 34,381 B (93 %) | |
+
+Growing prose falls by 46 %, "about half"; the rest of each append is the
+patch's own addressing (id, base count and digest, part index and length).
+`leanMatchesWhole` is true in all four cases. Whole answers for growing prose:
+53,863 B whole, 35,263 B with 2006 alone, 21,585 B with 2008. On the push
+fixture a streaming read is now 1,312 B (2,384 B whole, 1,566 B with 2006
+alone). Gzip already removed most of the second copy, so the wire saving
+under compression is smaller than these uncompressed figures.
+
+**Tests.** `native-agent-lean-update.test.ts` ("content derived from text
+parts (2008)": a derived content equals the sent one for an upsert and a
+growing patch; a newline-joined or part-less message is sent in full; a marker
+that cannot be rebuilt is refused) and `lean-live-update.test.ts` (real
+service deltas, where the fixture's rows match and are carried once, applied
+equal to the whole form).
+
+**Not run here:** `mise run test:browser` (the validation section's scenario
+suite); review preparation schedules it.

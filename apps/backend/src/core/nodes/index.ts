@@ -54,4 +54,8 @@ export { readStoredNodeAttachments, readStoredNodeRegistry } from "./node-store-
 export { errorCode, NodeService, type NodeServiceOptions } from "./node-service.js";
 export { createNodeSshFactory } from "./node-ssh.js";
 export { environmentMailMarkers, isWorkingPipelineRecord } from "./node-summary-markers.js";
-export { boundSummaryIcons } from "./project-summary-icons.js";
+export {
+  boundSummaryIcons,
+  parseKnownIconHashes,
+  withIconHashes,
+} from "./project-summary-icons.js";

@@ -8,6 +8,7 @@ import {
   STARTUP_CHUNK_LIMIT,
   STARTUP_GROUPS,
 } from "../../vite-plugin-startup-chunks";
+import { MONACO_LANGUAGES } from "../../vite-plugin-lazy-chunks";
 
 const web = resolve(import.meta.dir, "../..");
 
@@ -103,8 +104,15 @@ test("the production build ships the startup closure as a few groups and keeps e
     for (const group of STARTUP_GROUPS) expect(groupNames).toContain(group);
 
     // Grouping moves only startup modules: every lazy boundary of the default
-    // split is still a chunk of its own, and none loads at startup.
-    expect(dynamicEntries(manifest)).toEqual(dynamicEntries(defaultManifest));
+    // split is still a chunk of its own, and none loads at startup. The one
+    // exception is Monaco's tokenizer grammars, which the lazy groups
+    // (`vite-plugin-lazy-chunks.ts`, ticket 2022) merge into one chunk.
+    const grammars = dynamicEntries(defaultManifest).filter((key) => MONACO_LANGUAGES.test(key));
+    expect(grammars.length).toBeGreaterThan(50);
+    expect(dynamicEntries(manifest)).toEqual(
+      dynamicEntries(defaultManifest).filter((key) => !MONACO_LANGUAGES.test(key)),
+    );
+    expect(Object.values(manifest).some((chunk) => chunk.name === "monaco-languages")).toBe(true);
     expect(dynamicEntries(manifest).length).toBeGreaterThan(50);
     for (const key of dynamicEntries(manifest)) {
       if (key === "src/renderer-entry.tsx") continue;

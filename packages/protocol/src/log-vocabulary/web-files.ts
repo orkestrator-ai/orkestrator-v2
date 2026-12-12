@@ -11,6 +11,8 @@ export const WEB_FILES_LOG_AREAS = defineLogAreas({
       "file-tree.load-failed": "The file tree could not be loaded.",
       "changes.refresh-failed": "Refreshing the files panel's changes failed.",
       "folder.load-failed": "An expanded folder's contents could not be loaded.",
+      "files-panel.poll-failed":
+        "The files panel's combined poll (tree, changes and folders in one request) failed.",
       "path.copy-failed": "A file's path could not be copied to the clipboard.",
       "draft.persist-failed": "A file viewer tab's draft could not be saved.",
       "draft.restore-failed": "A file viewer tab's saved draft could not be restored.",

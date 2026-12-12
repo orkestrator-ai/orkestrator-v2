@@ -3,9 +3,11 @@ import {
   mergeBuildPipelineDetail,
   type BuildPipelineDetail,
 } from "@orkestrator/protocol/build-pipeline-detail";
+import { applyBuildPipelineLive } from "@orkestrator/protocol/build-pipeline-live";
 import { backfillLegacyTestResults } from "@orkestrator/protocol/structured-review";
 import type { StoreApi } from "zustand/vanilla";
 import * as backend from "@/lib/backend";
+import { isBuildPipelineLiveAnswer } from "@/lib/backend/build-pipelines";
 import { backendApiForScope } from "@/lib/backend/client";
 import { createWorkflowsApi } from "@/lib/backend/workflows";
 import { hydrationActivity } from "@/lib/hydration-activity";
@@ -49,6 +51,7 @@ function pipelineReadsApi(scope: NodeScope) {
     getBuildPipeline: backend.getBuildPipeline,
     getBuildPipelineConditional: backend.getBuildPipelineConditional,
     getBuildPipelineControl: backend.getBuildPipelineControl,
+    getBuildPipelineLive: backend.getBuildPipelineLive,
     listBuildPipelinesConditional: backend.listBuildPipelinesConditional,
   });
 }
@@ -100,6 +103,19 @@ interface BuildPipelinePersistenceState {
    * without it (`@orkestrator/protocol/build-pipeline-detail`).
    */
   readonly heldDetails: Map<string, HeldDetail>;
+  /**
+   * The control fingerprint of the record each pipeline's control reads last
+   * installed, and that record's revision. A read names it only while the
+   * store still holds that revision, so a live answer is laid over the record
+   * it describes (`@orkestrator/protocol/build-pipeline-live`, network-bytes
+   * 2001).
+   */
+  readonly heldControls: Map<string, HeldControl>;
+}
+
+interface HeldControl {
+  fingerprint: string;
+  revision: number;
 }
 
 const persistenceState = defineScopedSlot<BuildPipelinePersistenceState>(
@@ -113,6 +129,7 @@ const persistenceState = defineScopedSlot<BuildPipelinePersistenceState>(
     watchedTranscripts: new Map(),
     pipelineReads: new Map(),
     heldDetails: new Map(),
+    heldControls: new Map(),
   }),
 );
 
@@ -397,6 +414,25 @@ function withHeldDetail(
   return loaded;
 }
 
+function holdControl(state: BuildPipelinePersistenceState, pipelineId: string, held: HeldControl) {
+  const { heldControls } = state;
+  heldControls.delete(pipelineId);
+  heldControls.set(pipelineId, held);
+  while (heldControls.size > MAX_HELD_DETAILS) {
+    const oldest = heldControls.keys().next().value;
+    if (oldest === undefined) break;
+    heldControls.delete(oldest);
+  }
+}
+
+/** Test seam: the control fingerprint `scope`'s control reads hold for `pipelineId`. */
+export function heldBuildPipelineControlFingerprintForTests(
+  pipelineId: string,
+  scope: NodeScope = appCommandScope(),
+): string | undefined {
+  return persistenceState(scope).heldControls.get(pipelineId)?.fingerprint;
+}
+
 /** Test seam: the detail fingerprint `scope`'s point reads hold for `pipelineId`. */
 export function heldBuildPipelineDetailFingerprintForTests(
   pipelineId: string,
@@ -561,12 +597,28 @@ async function hydrateBuildPipelineOnce(
   const knownRevision = isBuildPipelineDetailOmitted(localBefore)
     ? undefined
     : localBefore?.backendRevision;
-  const pointRead = (held: HeldDetail | undefined): Promise<PointRead> =>
+  // A control read names the control fingerprint it holds while the store
+  // still holds the record that fingerprint describes (network-bytes 2001).
+  const heldControl = state.heldControls.get(pipelineId);
+  const sentControl =
+    !options.transcripts &&
+    heldControl &&
+    knownRevision !== undefined &&
+    knownRevision === heldControl.revision
+      ? heldControl
+      : undefined;
+  /** The control fingerprint the installed answer carries, when it carries one. */
+  let answeredControl: string | undefined;
+  const pointRead = (
+    held: HeldDetail | undefined,
+    control: HeldControl | undefined,
+  ): Promise<PointRead | backend.BuildPipelineLiveAnswer> =>
     !options.transcripts
-      ? reads.getBuildPipelineControl<BuildPipeline>(
+      ? reads.getBuildPipelineLive<BuildPipeline>(
           pipelineId,
           knownRevision,
           held?.fingerprint ?? "",
+          control?.fingerprint ?? "",
         )
       : reads.getBuildPipelineConditional<BuildPipeline>(
           pipelineId,
@@ -580,12 +632,65 @@ async function hydrateBuildPipelineOnce(
           options.prioritySessionKey,
           held?.fingerprint ?? "",
         );
+  /**
+   * A live answer laid over the record the store holds, as the record the
+   * backend would have sent; `null` when the store no longer holds the record
+   * the fingerprint describes, which asks again for the whole control record.
+   */
+  const withLiveFields = (answer: backend.BuildPipelineLiveAnswer): PointRead => {
+    const local = store.getState().pipelines.get(pipelineId);
+    if (
+      !local ||
+      !sentControl ||
+      answer.controlFingerprint !== sentControl.fingerprint ||
+      local.backendRevision !== sentControl.revision ||
+      isBuildPipelineDetailOmitted(local)
+    ) {
+      return null;
+    }
+    const snapshot = applyBuildPipelineLive(local, answer.live);
+    if (!snapshot) return null;
+    answeredControl = answer.controlFingerprint;
+    return {
+      unchanged: false,
+      record: {
+        version: BUILD_PIPELINE_VERSION,
+        id: local.id,
+        projectId: local.projectId,
+        environmentId: local.environmentId,
+        // Not kept by the store (`toSnapshot` checks only that it parses).
+        updatedAt: new Date(0).toISOString(),
+        revision: answer.revision,
+        snapshot: { ...snapshot, backendRevision: answer.revision },
+      },
+      messagePatches: [],
+    };
+  };
   const readWithDetail = async (): Promise<PointRead> => {
     const held = state.heldDetails.get(pipelineId);
-    const first = withHeldDetail(state, pipelineId, await pointRead(held), held);
-    if (first !== "refetch") return first;
-    const whole = withHeldDetail(state, pipelineId, await pointRead(undefined), undefined);
+    const answer = await pointRead(held, sentControl);
+    if (isBuildPipelineLiveAnswer(answer)) {
+      const laid = withLiveFields(answer);
+      if (laid) return laid;
+    }
+    const firstAnswer = isBuildPipelineLiveAnswer(answer)
+      ? await pointRead(held, undefined)
+      : answer;
+    if (isBuildPipelineLiveAnswer(firstAnswer)) {
+      throw new Error("Invalid get_build_pipeline response");
+    }
+    const first = withHeldDetail(state, pipelineId, firstAnswer, held);
+    if (first !== "refetch") {
+      answeredControl = controlFingerprintOf(firstAnswer);
+      return first;
+    }
+    const wholeAnswer = await pointRead(undefined, undefined);
+    if (isBuildPipelineLiveAnswer(wholeAnswer)) {
+      throw new Error("Invalid get_build_pipeline response");
+    }
+    const whole = withHeldDetail(state, pipelineId, wholeAnswer, undefined);
     if (whole === "refetch") throw new Error("Invalid get_build_pipeline response");
+    answeredControl = controlFingerprintOf(wholeAnswer);
     return whole;
   };
   const loaded = load ? await load(pipelineId) : await readWithDetail();
@@ -662,7 +767,21 @@ async function hydrateBuildPipelineOnce(
   unavailablePipelines.delete(pipelineId);
   if (local && local.backendRevision > snapshot.backendRevision) return local;
   store.getState().replacePipeline(snapshot);
+  if (answeredControl) {
+    holdControl(state, pipelineId, {
+      fingerprint: answeredControl,
+      revision: snapshot.backendRevision,
+    });
+  } else {
+    state.heldControls.delete(pipelineId);
+  }
   return snapshot;
+}
+
+function controlFingerprintOf(answer: PointRead): string | undefined {
+  return answer && "unchanged" in answer && answer.unchanged === false
+    ? answer.controlFingerprint
+    : undefined;
 }
 
 /**

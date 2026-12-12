@@ -37,7 +37,8 @@ import {
   SquareTerminal,
   Workflow,
 } from "lucide-react";
-import orkLogo from "../../../logos/ork-logo2.png";
+// 176 px: twice the largest size the logo is shown at (network-bytes 2025).
+import orkLogo from "./assets/ork-logo-176.webp";
 import {
   ChatScreen,
   CoordinatorScreen,

@@ -954,6 +954,12 @@ export class StorageService {
     return this.repos.sessions.applyPaneLayoutIntent(environmentId, base, desired, selectionIntent);
   }
 
+  applyPaneLayoutSelection(
+    ...args: Parameters<StorageRepositories["sessions"]["applyPaneLayoutSelection"]>
+  ): ReturnType<StorageRepositories["sessions"]["applyPaneLayoutSelection"]> {
+    return this.repos.sessions.applyPaneLayoutSelection(...args);
+  }
+
   markTabAgentHandoffConsumed(environmentId: string, tabId: string, handoffId: string) {
     return this.repos.sessions.markTabAgentHandoffConsumed(environmentId, tabId, handoffId);
   }

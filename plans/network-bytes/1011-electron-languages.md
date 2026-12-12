@@ -3,13 +3,13 @@ id: 1011
 title: "Release: ship only the Electron locales the app uses"
 phase: 1
 plan: "R-6"
-status: not-started
+status: done
 depends_on: []
 blocked_by: ""
-owner: ""
-branch: ""
-pr: ""
-updated: 2026-12-11
+owner: "build pipeline"
+branch: "network-bytes-fixes-0ab6bb9ae73e-r1"
+pr: "pending: the pull request this branch opens"
+updated: 2026-12-12
 ---
 
 # 1011 · Release: ship only the Electron locales the app uses
@@ -34,13 +34,13 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] Set `electronLanguages` in the release configurations per the decision.
-- [ ] Record the installer size before and after from a packaged-test build.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] Set `electronLanguages` in the release configurations per the decision.
+- [x] Record the installer size before and after from a packaged-test build.
 
 ## Tests
 
-- [ ] The packaged-test build contains only the chosen locale directories and still starts.
+- [x] The packaged-test build contains only the chosen locale directories and still starts.
 
 ## Invariants to keep
 
@@ -55,7 +55,7 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Done when
 
-- [ ] The packaged-test build holds the chosen locales only.
+- [x] The packaged-test build holds the chosen locales only.
 
 ## Validation
 
@@ -67,4 +67,8 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Notes
 
-None yet.
+- **2026-12-12, drift.** `electronLanguages` was unset in `package.json`'s `build` and in all three electron-builder configurations, each of which spreads that `build` (`electron-builder.release.config.ts`, `electron-builder.release.linux.config.ts`, `electron-builder.packaged-test.config.ts`). The finding holds.
+- **2026-12-12, decision.** English only (the recommended option), set once as `build.electronLanguages: ["en"]` in `package.json` so the macOS and Linux releases and the packaged-test build all get it. electron-builder keeps every locale that starts with `en-` (`en-GB` and `en-US` on Linux, `en.lproj` and `en_GB.lproj` on macOS). The maintainer may still widen the list (*Needs live evidence*): Chromium's own strings (context menu, spell-check labels) fall back to English elsewhere.
+- **2026-12-12, sizes (Linux packaged-test build, back to back, same inputs).** Without the setting: 55 locale files, 8,007,881 B, and 717,515,684 B for the whole unpacked app. With it: `en-GB.pak` and `en-US.pak`, 189,808 B, and 709,697,611 B. Saved: 7,818,073 B raw on Linux; the macOS `.lproj` saving (the report's 8.9 MB) was not measured here. An installer was not built (the packaged-test build is unpacked).
+- **2026-12-12, still starts.** `exit-marker-packaged-electron.spec.ts` (`playwright.packaged-electron.config.ts`, headless, disposable profile) passed against the English-only build: three launches, a clean quit and a killed start.
+

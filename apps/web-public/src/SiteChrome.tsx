@@ -1,5 +1,6 @@
 import { Download, LogIn } from "lucide-react";
-import orkLogo from "../../../logos/ork-logo2.png";
+// 176 px: twice the largest size the logo is shown at (network-bytes 2025).
+import orkLogo from "./assets/ork-logo-176.webp";
 import { CONNECT_PATH, RELEASES_PATH } from "./routes";
 
 export const GITHUB_URL = "https://github.com/orkestrator-ai/orkestrator-v2";

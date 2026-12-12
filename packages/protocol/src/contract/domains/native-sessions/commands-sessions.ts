@@ -291,6 +291,38 @@ export const applyPaneLayoutIntentCommand = defineCommand({
   critical: [],
 });
 
+/**
+ * Sets the selection (the focused pane, and the active tab of each pane it
+ * names) of the layout at `baseRevision`, and nothing else (network-bytes
+ * 2013). A tab click
+ * sends this instead of two whole layouts. The answer is the revision alone:
+ * `applied: false` when the stored layout is no longer at `baseRevision`, is of
+ * another container generation, or does not hold a named pane or tab; the
+ * caller then takes the three-way merge (`apply_pane_layout_intent`). An
+ * unchanged selection is answered applied at the current revision without a
+ * write.
+ */
+export const applyPaneLayoutSelectionCommand = defineCommand({
+  domain: nativeSessionsDomain,
+  name: "apply_pane_layout_selection",
+  since: 6,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    environmentId: Schema.String,
+    baseRevision: Schema.Finite,
+    containerId: Schema.NullOr(Schema.String),
+    activePaneId: Schema.optionalKey(Schema.String),
+    activeTabIds: Schema.optionalKey(Schema.Record(Schema.String, Schema.NullOr(Schema.String))),
+  }),
+  result: Schema.Struct({
+    applied: Schema.Boolean,
+    revision: Schema.Finite,
+    updatedAt: Schema.optionalKey(Schema.String),
+  }),
+  critical: [],
+});
+
 /** Deletes the pane layout, at a revision when one is given. */
 export const deletePaneLayoutCommand = defineCommand({
   domain: nativeSessionsDomain,
@@ -366,6 +398,7 @@ export const SESSION_COMMANDS = [
   getPaneLayoutCommand,
   savePaneLayoutCommand,
   applyPaneLayoutIntentCommand,
+  applyPaneLayoutSelectionCommand,
   deletePaneLayoutCommand,
   openEnvironmentCommand,
 ] as const;

@@ -257,6 +257,14 @@ export interface ResourceChange {
    */
   recordId?: string;
   /**
+   * The named record's own revision after this change, when the writer has
+   * one: a pane layout's row revision. A client that already holds exactly
+   * that revision (it wrote it) may skip the re-read; any other value, or
+   * none, reads as before (network-bytes 2013). Coalescing keeps the newer
+   * change's value, which is the newest revision of the same row.
+   */
+  recordRevision?: number;
+  /**
    * Monotonic per-backend sequence number. Strictly increasing across every
    * resource kind, so a client can order changes and detect that it missed a
    * window without needing per-resource bookkeeping.
@@ -401,6 +409,10 @@ export function isResourceChange(value: unknown): value is ResourceChange {
       (typeof candidate.recordId === "string" &&
         candidate.recordId.length > 0 &&
         candidate.recordId.length <= 4_096)) &&
+    (candidate.recordRevision === undefined ||
+      (typeof candidate.recordRevision === "number" &&
+        Number.isSafeInteger(candidate.recordRevision) &&
+        candidate.recordRevision > 0)) &&
     typeof candidate.revision === "number" &&
     Number.isSafeInteger(candidate.revision) &&
     candidate.revision > 0

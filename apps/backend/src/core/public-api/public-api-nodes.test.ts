@@ -1,9 +1,16 @@
+import {
+  createSandbox,
+  envelope,
+  startFakeGateway,
+} from "../../../../../packages/cli/tests/support/client-harness.js";
 import type { AgentInteractionRequest } from "@orkestrator/protocol/agent-interactions";
 import { setActivity } from "./test-provider.js";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync } from "node:fs";
 import {
   PUBLIC_API_SCHEMA_VERSION,
+  publicErrorEnvelope,
+  publicSuccessEnvelope,
   type PublicActionResponse,
 } from "@orkestrator/protocol/public-api";
 import type {
@@ -122,6 +129,87 @@ describe("request.node routes a public action to a leaf", () => {
     // The command node's own projects are untouched.
     const local = await call<{ items: unknown[] }>(command, "project.list", {});
     expect(local.ok && local.result.items).toEqual([]);
+  });
+
+  test("CLI follow retries a leaf's invalid-input refusal through node routing", async () => {
+    const { command, leafNode, leafId } = await topology();
+    const inputs: Array<{ after?: string; knownToken?: string }> = [];
+    const invokeLeaf = leafNode.commands.get("public_action")!;
+    leafNode.commands.set("public_action", (args) => {
+      if (args?.action !== "session.transcript") return invokeLeaf(args);
+      const input = args.input as (typeof inputs)[number];
+      inputs.push(input);
+      if (input.after !== undefined) {
+        return publicErrorEnvelope("session.transcript", {
+          code: "invalid-input",
+          message: "unknown key after",
+        });
+      }
+
+      // Model a leaf that loses after support once the client holds a cursor.
+      const initial = inputs.length === 1;
+      return publicSuccessEnvelope("session.transcript", {
+        sessionId: "ses_eA",
+        order: "oldest-first",
+        complete: true,
+        truncated: false,
+        historyEpoch: "epoch",
+        freshness: "current",
+        token: initial ? "first" : "second",
+        ...(initial ? { afterCursor: "held-cursor" } : {}),
+        messages: (initial ? ["first"] : ["first", "second"]).map((text) => ({
+          id: text,
+          role: "assistant",
+          createdAt: null,
+          text,
+          textTruncated: false,
+          parts: [],
+        })),
+      });
+    });
+
+    const box = await createSandbox({ virtualClock: true });
+    try {
+      const gateway = await startFakeGateway(async ({ body }) => {
+        const result = await command.commands.get("public_action")!(body.args, command.context);
+        return envelope(result as PublicActionResponse);
+      });
+      try {
+        const dataDir = await box.publishDescriptor(gateway);
+        const added = await box.run([
+          "connection",
+          "add",
+          "local",
+          "--data-dir",
+          dataDir,
+          "--default",
+          "--no-check",
+        ]);
+        expect(added.code).toBe(0);
+        const result = await box.run([
+          "--node",
+          leafId,
+          "session",
+          "transcript",
+          "ses_eA",
+          "--follow",
+          "--timeout",
+          "3s",
+        ]);
+        expect(result.err).toBe("");
+        expect(result.code).toBe(0);
+        expect(result.out).toBe("[assistant] first\n[assistant] second\n");
+        expect(inputs[1]).toMatchObject({ knownToken: "first", after: "held-cursor" });
+        expect(inputs[2]).toMatchObject({ knownToken: "first" });
+        expect(inputs.slice(2).map((input) => input.after)).toEqual(
+          Array(inputs.length - 2).fill(undefined),
+        );
+      } finally {
+        await gateway.stop();
+      }
+    } finally {
+      await box.cleanup();
+    }
   });
 
   test("this node's own ID runs locally", async () => {

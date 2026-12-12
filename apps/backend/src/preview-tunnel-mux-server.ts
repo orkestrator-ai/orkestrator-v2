@@ -11,8 +11,10 @@ import {
   parsePreviewTunnelMuxClientFrame,
   PREVIEW_TUNNEL_MUX,
   PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES,
+  PREVIEW_TUNNEL_MUX_DEFLATED,
   type PreviewTunnelMuxServerFrame,
 } from "@orkestrator/protocol/preview-tunnel-mux";
+import { PreviewTunnelDeflateGate } from "@orkestrator/protocol/node/preview-tunnel-deflate";
 import {
   previewError,
   previewErrorFromUnknown,
@@ -65,6 +67,8 @@ interface MuxStream {
   clientEnded: boolean;
   /** Paused waiting for credit, the WebSocket's drain or the aggregate bound. */
   blocked: boolean;
+  /** Present once the client agreed to deflate (network-bytes 3010). */
+  deflate: PreviewTunnelDeflateGate | null;
 }
 
 /**
@@ -91,6 +95,8 @@ export function acceptPreviewTunnelMux(
   let recheckTimer: ReturnType<typeof setTimeout> | undefined;
   let lastStreamId = 0;
   let alive = true;
+  /** The client answered DEFLATE: data frames to it may be deflated. */
+  let deflateAgreed = false;
 
   const send = (frame: PreviewTunnelMuxServerFrame) => {
     ws.send(encodePreviewTunnelMuxFrame(frame), false);
@@ -211,7 +217,15 @@ export function acceptPreviewTunnelMux(
         stream.sendCredit,
         chunk.length - offset,
       );
-      ws.send(encodePreviewTunnelMuxData(stream.id, chunk.subarray(offset, offset + size)), true);
+      const payload = chunk.subarray(offset, offset + size);
+      const coded = stream.deflate?.code(payload) ?? null;
+      if (coded) {
+        metrics.increment("tunnel.deflated_frames");
+        metrics.increment("tunnel.deflate_source_bytes", undefined, size);
+        metrics.increment("tunnel.deflate_wire_bytes", undefined, coded.length);
+      }
+      ws.send(encodePreviewTunnelMuxData(stream.id, coded ?? payload, coded !== null), true);
+      // Credit counts decoded bytes on both ends.
       stream.sendCredit -= size;
       offset += size;
     }
@@ -301,11 +315,14 @@ export function acceptPreviewTunnelMux(
       serviceId: access.serviceId,
       endpointGeneration: access.generation,
       expiresAt: new Date(access.expiresAt).toISOString(),
+      deflate: true,
     });
   };
 
   const openStream = (id: number) => {
     if (id <= lastStreamId || streams.size >= PREVIEW_TUNNEL_MUX.maxStreams) return violation();
+    // With deflate agreed the top bit of a data message's id is the flag.
+    if (deflateAgreed && id >= PREVIEW_TUNNEL_MUX_DEFLATED) return violation();
     lastStreamId = id;
     const slot = context.streams.tryAcquire(access!.serviceId);
     if (!slot) {
@@ -324,6 +341,7 @@ export function acceptPreviewTunnelMux(
       flushed: 0,
       clientEnded: false,
       blocked: false,
+      deflate: deflateAgreed ? new PreviewTunnelDeflateGate() : null,
     };
     streams.set(id, stream);
     void open(stream);
@@ -373,6 +391,14 @@ export function acceptPreviewTunnelMux(
       return;
     }
     if (state !== "ready") return violation();
+    if (frame.type === "deflate") {
+      // Only before the first OPEN, and once: every stream of the session
+      // then uses the same framing.
+      if (deflateAgreed || lastStreamId !== 0) return violation();
+      deflateAgreed = true;
+      metrics.increment("tunnel.deflate_sessions");
+      return;
+    }
     if (frame.type === "open") return openStream(frame.stream);
     const stream = streams.get(frame.stream);
     if (!stream) {

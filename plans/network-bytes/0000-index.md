@@ -2,7 +2,7 @@
 
 This board turns [`docs/reports/2026-12-11-network-bytes-review.md`](../../docs/reports/2026-12-11-network-bytes-review.md) into tickets. The report holds the analysis, the sizes and the evidence for each finding. Each file here is one change: its goal, the finding it covers, a checklist, tests, the invariants it must keep, its decisions and a record of the work.
 
-- **Status:** not started. Written 2026-12-11.
+- **Status:** in progress. Written 2026-12-11. On 2026-12-12 batches 7 and 8 (without 2037) set five tickets `done` and three `blocked` on the user's decision (3001, 3002, 3011); every other ticket is not started.
 - **Written against:** `main` at `69d101351`. File and line citations are the report's. Findings marked *reported* were read by one sub-review only, so every ticket's first box is to re-open its sites.
 - **Ticket count:** 63 tickets in 3 phases. Each of the report's 63 findings has a ticket: see [Finding to ticket](#finding-to-ticket). Two pairs of findings share a ticket because they are one change (T-4 with W-5 in [2006](2006-lean-live-update-envelope.md), W-4 with T-9 in [2017](2017-compressed-or-binary-request-bodies.md)), and two findings are split because half is plain and half is not (F-2 into [1002](1002-node-summary-rows-without-opening-prompts.md) and [2003](2003-conditional-node-summaries.md), M-2 into [1007](1007-lean-tool-schemas.md) and [3008](3008-deferred-tool-groups-for-up-front-providers.md)). The hosted landing page note is A-9 ([2025](2025-hosted-landing-page-assets.md)).
 - **No saving is promised.** Sizes are the report's and carry its labels (*measured*, *computed*, *estimate*). Nothing was measured between two real machines.
@@ -40,12 +40,12 @@ A batch is one pipeline and one pull request. The 63 tickets make 13 batches. Or
 
 | # | Batch | Tickets | Sizes | Why together |
 | --- | --- | --- | --- | --- |
-| 1 | small backend fixes | [1002](1002-node-summary-rows-without-opening-prompts.md), [1005](1005-pr-batch-contexts-only-when-due.md), [1006](1006-background-fetch-without-tags.md), [1007](1007-lean-tool-schemas.md), [1008](1008-lean-environment-naming-run.md), [1009](1009-conditional-small-outbound-reads.md), [1013](1013-identity-for-host-bridges.md), [1014](1014-watched-pr-sweep-only-when-notifying.md) | 8 S | Eight small, separate backend changes with no new wire form: outbound GitHub, git and npm traffic, one summary option, published tool schemas, the naming run and bridge fetch headers. |
-| 2 | small client and package fixes | [1001](1001-draft-saves-without-image-previews.md), [1003](1003-desktop-package-without-maps-and-declarations.md), [1004](1004-compress-ttf-static-files.md), [1010](1010-seed-annotation-asset-cache.md), [1011](1011-electron-languages.md), [1012](1012-narrower-small-reads.md), [2025](2025-hosted-landing-page-assets.md) | 7 S | Seven small changes to what a client sends or downloads and to what the desktop package holds. None changes a protocol. |
+| 1 | small backend fixes | [1005](1005-pr-batch-contexts-only-when-due.md), [1006](1006-background-fetch-without-tags.md), [1007](1007-lean-tool-schemas.md), [1008](1008-lean-environment-naming-run.md), [1009](1009-conditional-small-outbound-reads.md), [1013](1013-identity-for-host-bridges.md), [1014](1014-watched-pr-sweep-only-when-notifying.md) | 7 S | Seven small, separate backend changes with no new wire form: outbound GitHub, git and npm traffic, published tool schemas, the naming run and bridge fetch headers. |
+| 2 | small client and package fixes | [1001](1001-draft-saves-without-image-previews.md), [1003](1003-desktop-package-without-maps-and-declarations.md), [1004](1004-compress-ttf-static-files.md), [1010](1010-seed-annotation-asset-cache.md), [1011](1011-electron-languages.md), [1012](1012-narrower-small-reads.md), [2025](2025-hosted-landing-page-assets.md) | 7 S | Seven small changes to what a client sends or downloads and to what the desktop package holds. The new command arguments are optional and require no protocol domain bump. |
 | 3 | backend polls and caches | [2029](2029-terminal-pr-discovery-batched.md), [2033](2033-change-evidence-pulled-when-it-moves.md), [2034](2034-idle-backoff-for-every-observed-bridge.md), [2035](2035-discovery-reads-follow-command-revision.md), [2036](2036-tools-list-cached-per-scope.md) | 4 S, 1 M | Requests the backend repeats on a timer to its bridges and to GitHub, each given a revision, a cache or a back-off. Mostly loopback request counts. |
 | 4 | transcript and session reads | [2004](2004-unread-acknowledged-without-forced-snapshot.md), [2005](2005-history-reconciliation-names-rows.md), [2006](2006-lean-live-update-envelope.md), [2007](2007-opening-history-page-once.md), [2008](2008-derive-message-content-from-text-parts.md), [2009](2009-live-message-ids-as-a-splice.md), [2010](2010-session-state-delta.md), [2011](2011-discovery-per-section-tokens.md), [3004](3004-push-read-floor-under-data-saving.md) | 3 S, 6 M | All edit `useNativeAgentSession.ts` and the backend's progressive answers, so they cannot run side by side anyway. The read-trigger tickets (2004, 2005, 2007, 2011) come first, then the negotiated delta version: 2006 defines it and 2008 to 2010 add to it. 3004 joins only once the user has decided it; otherwise it is dropped from the pull request. |
 | 5 | renderer recurring reads | [2001](2001-workflow-record-reads-follow-what-changed.md), [2002](2002-kanban-board-conditional-and-lighter.md), [2012](2012-manifest-check-without-wasted-snapshots.md), [2013](2013-pane-layout-selection-intent.md), [2014](2014-files-panel-one-request-per-tick.md) | 1 S, 4 M | The same pattern in the renderer's resource handlers: a conditional or narrower answer for something the client already holds. |
-| 6 | federation summaries and polls | [2003](2003-conditional-node-summaries.md), [2015](2015-fewer-idle-requests-per-leaf.md), [2016](2016-batched-node-timers-per-window.md) | 1 S, 2 M | The command node's read model and its timers per leaf. 1002 lands first, in small backend fixes. |
+| 6 | federation summaries and polls | [1002](1002-node-summary-rows-without-opening-prompts.md), [2003](2003-conditional-node-summaries.md), [2015](2015-fewer-idle-requests-per-leaf.md), [2016](2016-batched-node-timers-per-window.md) | 2 S, 2 M | The command node's read model and its timers per leaf. 1002 moved here from small backend fixes on 2026-12-12 and lands first, so 2003, which depends on it, follows in the same branch. |
 | 7 | gateway transport and compression | [2017](2017-compressed-or-binary-request-bodies.md), [2019](2019-compress-responses-without-a-length.md), [2037](2037-batch-invoke-for-bursts.md), [3001](3001-terminal-websocket-compression.md), [3002](3002-tailnet-leaf-hop-compression.md), [3003](3003-streaming-compressor-pool.md) | 4 M, 2 L | All change the gateway's request, response and stream compression. 3003's heap figure comes first, because 2019 and 3002 spend the same memory. 3001 and 3002 reopen a decision on record and need their figures before code; if either is declined it is dropped from the pull request. 2037 goes last, after the reads it is meant to batch have been narrowed. |
 | 8 | previews | [2018](2018-compress-private-origin-preview-responses.md), [3010](3010-preview-tunnel-frame-compression.md), [3011](3011-macos-preview-port-reuse.md) | 1 S, 1 M, 1 L | Service previews: the private-origin proxy, the tunnel and the external forward. |
 | 9 | renderer build | [2020](2020-split-terminal-font-text-and-icons.md), [2021](2021-settings-page-split-by-section.md), [2022](2022-merge-micro-chunks.md), [2023](2023-highlight-worker-es-format.md), [3006](3006-stable-chunk-names-across-releases.md), [3012](3012-monaco-typescript-worker-on-demand.md) | 2 S, 4 M | All change `vite.config.ts` or the build output, so one build baseline serves them. 3012 joins only with the user's decision. |
@@ -72,7 +72,7 @@ To keep one ticket from holding back the rest, land each ticket as its own commi
 
 ## Suggested order
 
-1. **small backend fixes** and **small client and package fixes.** They hold all of phase 1, including the report's "small and plain" list, and need no decision beyond each ticket's own.
+1. **small backend fixes** and **small client and package fixes.** They hold all of phase 1 except [1002](1002-node-summary-rows-without-opening-prompts.md), which moved to **federation summaries and polls** on 2026-12-12, including the report's "small and plain" list, and need no decision beyond each ticket's own.
 2. **gateway transport and compression.** [3003](3003-streaming-compressor-pool.md)'s heap figure first, then the two compression decisions ([3001](3001-terminal-websocket-compression.md) and [3002](3002-tailnet-leaf-hop-compression.md)), which reopen a choice made before a real link between two machines was weighed.
 3. **Conditional and narrower reads.** **renderer recurring reads**, **federation summaries and polls** and **transcript and session reads**.
 4. **Downloads.** **renderer build**, **host downloads**, then **iOS asset cache** once approved.
@@ -85,18 +85,18 @@ The gateway already records per-command request and response bytes in `/__orkest
 
 | ID | Ticket | Status | Depends on | Findings | Size | Batch |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1001 | [Composer: stop uploading image previews with every draft save](1001-draft-saves-without-image-previews.md) | not-started | — | T-1 | S | small client and package fixes |
-| 1002 | [Federation: node summary reads omit settled opening prompts](1002-node-summary-rows-without-opening-prompts.md) | not-started | — | F-2 (opening prompts) | S | small backend fixes |
-| 1003 | [Release: leave source maps and type declarations out of the desktop package](1003-desktop-package-without-maps-and-declarations.md) | not-started | — | R-1 | S | small client and package fixes |
-| 1004 | [Static files: compress TrueType fonts](1004-compress-ttf-static-files.md) | not-started | — | A-5 | S | small client and package fixes |
+| 1001 | [Composer: stop uploading image previews with every draft save](1001-draft-saves-without-image-previews.md) | done | — | T-1 | S | small client and package fixes |
+| 1002 | [Federation: node summary reads omit settled opening prompts](1002-node-summary-rows-without-opening-prompts.md) | done | — | F-2 (opening prompts) | S | federation summaries and polls (moved from small backend fixes on 2026-12-12) |
+| 1003 | [Release: leave source maps and type declarations out of the desktop package](1003-desktop-package-without-maps-and-declarations.md) | done | — | R-1 | S | small client and package fixes |
+| 1004 | [Static files: compress TrueType fonts](1004-compress-ttf-static-files.md) | done | — | A-5 | S | small client and package fixes |
 | 1005 | [GitHub: the pull request batch asks for check contexts only when a rollup is due](1005-pr-batch-contexts-only-when-due.md) | done | — | X-1 | S | small backend fixes |
 | 1006 | [Git: background fetches skip tags](1006-background-fetch-without-tags.md) | done | — | X-2 | S | small backend fixes |
 | 1007 | [Agent tools: publish lean schemas in the tool lists](1007-lean-tool-schemas.md) | done | — | M-2 (schema bounds) | S | small backend fixes |
 | 1008 | [Environment naming uses the lean one-shot run](1008-lean-environment-naming-run.md) | done | — | X-5 | S | small backend fixes |
 | 1009 | [Outbound: conditional update, range and dependency reads](1009-conditional-small-outbound-reads.md) | done | — | X-6 | S | small backend fixes |
-| 1010 | [Annotations: the window that uploads a capture does not download it again](1010-seed-annotation-asset-cache.md) | not-started | — | V-5 | S | small client and package fixes |
-| 1011 | [Release: ship only the Electron locales the app uses](1011-electron-languages.md) | not-started | — | R-6 | S | small client and package fixes |
-| 1012 | [Renderer: three reads ask for less](1012-narrower-small-reads.md) | not-started | — | P-8 | S | small client and package fixes |
+| 1010 | [Annotations: the window that uploads a capture does not download it again](1010-seed-annotation-asset-cache.md) | done | — | V-5 | S | small client and package fixes |
+| 1011 | [Release: ship only the Electron locales the app uses](1011-electron-languages.md) | done | — | R-6 | S | small client and package fixes |
+| 1012 | [Renderer: three reads ask for less](1012-narrower-small-reads.md) | done | — | P-8 | S | small client and package fixes |
 | 1013 | [Bridges: do not ask host bridges for gzip on loopback](1013-identity-for-host-bridges.md) | done | — | B-4 | S | small backend fixes |
 | 1014 | [GitHub: the watched pull request sweep reads only when someone is notified](1014-watched-pr-sweep-only-when-notifying.md) | done | — | X-3 | S | small backend fixes |
 
@@ -104,34 +104,34 @@ The gateway already records per-command request and response bytes in `/__orkest
 
 | ID | Ticket | Status | Depends on | Findings | Size | Batch |
 | --- | --- | --- | --- | --- | --- | --- |
-| 2001 | [Workflows: a transcript checkpoint does not make every client re-read the control record](2001-workflow-record-reads-follow-what-changed.md) | not-started | — | P-1 | M | renderer recurring reads |
-| 2002 | [Kanban: a conditional board read with body-free rows](2002-kanban-board-conditional-and-lighter.md) | not-started | — | P-2 | M | renderer recurring reads |
-| 2003 | [Federation: node summaries answer unchanged, send icons by hash and re-read one project](2003-conditional-node-summaries.md) | not-started | [1002](1002-node-summary-rows-without-opening-prompts.md) | F-2 (conditional reads, icons, per-project) | M | federation summaries and polls |
-| 2004 | [Transcripts: acknowledge unread results without a forced snapshot](2004-unread-acknowledged-without-forced-snapshot.md) | not-started | — | T-2 | M | transcript and session reads |
-| 2005 | [Transcripts: a history reconciliation re-reads the rows that changed](2005-history-reconciliation-names-rows.md) | not-started | — | T-3 | M | transcript and session reads |
-| 2006 | [Transcripts: live-update answers omit what the base already says](2006-lean-live-update-envelope.md) | not-started | — | T-4, W-5 | M | transcript and session reads |
-| 2007 | [Transcripts: the automatic opening history page loads once per session](2007-opening-history-page-once.md) | not-started | — | T-5 | S | transcript and session reads |
-| 2008 | [Transcripts: assistant prose is sent once](2008-derive-message-content-from-text-parts.md) | not-started | [2006](2006-lean-live-update-envelope.md) | T-6 | M | transcript and session reads |
-| 2009 | [Transcripts: the live id list changes by a splice](2009-live-message-ids-as-a-splice.md) | not-started | [2006](2006-lean-live-update-envelope.md) | T-7 | S | transcript and session reads |
-| 2010 | [Transcripts: session state changes by field](2010-session-state-delta.md) | not-started | [2006](2006-lean-live-update-envelope.md) | T-8 | M | transcript and session reads |
-| 2011 | [Discovery: a token per section, and one read at a time](2011-discovery-per-section-tokens.md) | not-started | — | P-4 | M | transcript and session reads |
-| 2012 | [Resource sync: the five-minute check stops replaying applied changes](2012-manifest-check-without-wasted-snapshots.md) | not-started | — | P-5 | M | renderer recurring reads |
-| 2013 | [Pane layout: a tab click sends a selection, not four layouts](2013-pane-layout-selection-intent.md) | not-started | — | P-6 | S | renderer recurring reads |
-| 2014 | [Files panel: one conditional request per poll](2014-files-panel-one-request-per-tick.md) | not-started | — | P-7 | M | renderer recurring reads |
-| 2015 | [Federation: fewer idle requests from a command node to each leaf](2015-fewer-idle-requests-per-leaf.md) | not-started | — | F-3 | M | federation summaries and polls |
-| 2016 | [Federation: one lease renewal and one usage read per window](2016-batched-node-timers-per-window.md) | not-started | — | F-4 | S | federation summaries and polls |
-| 2017 | [Gateway: large uploads stop travelling as uncompressed base64](2017-compressed-or-binary-request-bodies.md) | not-started | — | W-4, T-9 | M | gateway transport and compression |
-| 2018 | [Previews: the private-origin proxy compresses identity text responses](2018-compress-private-origin-preview-responses.md) | not-started | — | V-2 | M | previews |
-| 2019 | [Proxy and relay: compress compressible responses that declare no length](2019-compress-responses-without-a-length.md) | not-started | — | V-3 | M | gateway transport and compression |
-| 2020 | [Renderer: split the terminal font into text and icon files](2020-split-terminal-font-text-and-icons.md) | not-started | — | A-2 | M | renderer build |
-| 2021 | [Renderer: split the Settings chunk by section](2021-settings-page-split-by-section.md) | not-started | — | A-3 | M | renderer build |
-| 2022 | [Renderer: merge chunks too small to be worth a request](2022-merge-micro-chunks.md) | not-started | — | A-6 | M | renderer build |
-| 2023 | [Renderer: the highlight worker loads grammars on demand](2023-highlight-worker-es-format.md) | not-started | — | A-7 | S | renderer build |
-| 2024 | [CLI: `session transcript --follow` reads only what is new](2024-cli-transcript-follow-after-cursor.md) | not-started | — | A-8 | M | CLI follow |
-| 2025 | [Hosted site: a right-sized logo and its own stylesheet](2025-hosted-landing-page-assets.md) | not-started | — | A-9 | S | small client and package fixes |
-| 2026 | [Container image: order layers so a CLI bump does not re-pull Chromium](2026-container-image-layer-order.md) | not-started | — | R-3 | M | host downloads |
-| 2027 | [Toolchain: download Grok compressed if the vendor publishes it so](2027-compressed-grok-download.md) | not-started | — | R-4 | S | host downloads |
-| 2028 | [Desktop package: generate the web client's compressed siblings on the host](2028-generate-precompressed-siblings-on-host.md) | not-started | — | R-5 | M | host downloads |
+| 2001 | [Workflows: a transcript checkpoint does not make every client re-read the control record](2001-workflow-record-reads-follow-what-changed.md) | done | — | P-1 | M | renderer recurring reads |
+| 2002 | [Kanban: a conditional board read with body-free rows](2002-kanban-board-conditional-and-lighter.md) | done | — | P-2 | M | renderer recurring reads |
+| 2003 | [Federation: node summaries answer unchanged, send icons by hash and re-read one project](2003-conditional-node-summaries.md) | done | [1002](1002-node-summary-rows-without-opening-prompts.md) | F-2 (conditional reads, icons, per-project) | M | federation summaries and polls |
+| 2004 | [Transcripts: acknowledge unread results without a forced snapshot](2004-unread-acknowledged-without-forced-snapshot.md) | done | — | T-2 | M | transcript and session reads |
+| 2005 | [Transcripts: a history reconciliation re-reads the rows that changed](2005-history-reconciliation-names-rows.md) | blocked | — | T-3 | M | transcript and session reads |
+| 2006 | [Transcripts: live-update answers omit what the base already says](2006-lean-live-update-envelope.md) | done | — | T-4, W-5 | M | transcript and session reads |
+| 2007 | [Transcripts: the automatic opening history page loads once per session](2007-opening-history-page-once.md) | done | — | T-5 | S | transcript and session reads |
+| 2008 | [Transcripts: assistant prose is sent once](2008-derive-message-content-from-text-parts.md) | done | [2006](2006-lean-live-update-envelope.md) | T-6 | M | transcript and session reads |
+| 2009 | [Transcripts: the live id list changes by a splice](2009-live-message-ids-as-a-splice.md) | done | [2006](2006-lean-live-update-envelope.md) | T-7 | S | transcript and session reads |
+| 2010 | [Transcripts: session state changes by field](2010-session-state-delta.md) | done | [2006](2006-lean-live-update-envelope.md) | T-8 | M | transcript and session reads |
+| 2011 | [Discovery: a token per section, and one read at a time](2011-discovery-per-section-tokens.md) | blocked | — | P-4 | M | transcript and session reads |
+| 2012 | [Resource sync: the five-minute check stops replaying applied changes](2012-manifest-check-without-wasted-snapshots.md) | done | — | P-5 | M | renderer recurring reads |
+| 2013 | [Pane layout: a tab click sends a selection, not four layouts](2013-pane-layout-selection-intent.md) | done | — | P-6 | S | renderer recurring reads |
+| 2014 | [Files panel: one conditional request per poll](2014-files-panel-one-request-per-tick.md) | done | — | P-7 | M | renderer recurring reads |
+| 2015 | [Federation: fewer idle requests from a command node to each leaf](2015-fewer-idle-requests-per-leaf.md) | done | — | F-3 | M | federation summaries and polls |
+| 2016 | [Federation: one lease renewal and one usage read per window](2016-batched-node-timers-per-window.md) | done | — | F-4 | S | federation summaries and polls |
+| 2017 | [Gateway: large uploads stop travelling as uncompressed base64](2017-compressed-or-binary-request-bodies.md) | done | — | W-4, T-9 | M | gateway transport and compression |
+| 2018 | [Previews: the private-origin proxy compresses identity text responses](2018-compress-private-origin-preview-responses.md) | done | — | V-2 | M | previews |
+| 2019 | [Proxy and relay: compress compressible responses that declare no length](2019-compress-responses-without-a-length.md) | done | — | V-3 | M | gateway transport and compression |
+| 2020 | [Renderer: split the terminal font into text and icon files](2020-split-terminal-font-text-and-icons.md) | done | — | A-2 | M | renderer build |
+| 2021 | [Renderer: split the Settings chunk by section](2021-settings-page-split-by-section.md) | done | — | A-3 | M | renderer build |
+| 2022 | [Renderer: merge chunks too small to be worth a request](2022-merge-micro-chunks.md) | done | — | A-6 | M | renderer build |
+| 2023 | [Renderer: the highlight worker loads grammars on demand](2023-highlight-worker-es-format.md) | done | — | A-7 | S | renderer build |
+| 2024 | [CLI: `session transcript --follow` reads only what is new](2024-cli-transcript-follow-after-cursor.md) | done | — | A-8 | M | CLI follow |
+| 2025 | [Hosted site: a right-sized logo and its own stylesheet](2025-hosted-landing-page-assets.md) | done | — | A-9 | S | small client and package fixes |
+| 2026 | [Container image: order layers so a CLI bump does not re-pull Chromium](2026-container-image-layer-order.md) | done | — | R-3 | M | host downloads |
+| 2027 | [Toolchain: download Grok compressed if the vendor publishes it so](2027-compressed-grok-download.md) | done | — | R-4 | S | host downloads |
+| 2028 | [Desktop package: generate the web client's compressed siblings on the host](2028-generate-precompressed-siblings-on-host.md) | blocked | — | R-5 | M | host downloads |
 | 2029 | [Pull requests: finished environments stop costing one `gh` call each](2029-terminal-pr-discovery-batched.md) | done | — | X-4 | M | backend polls and caches |
 | 2030 | [Model requests: artifact guidance is sent once](2030-artifact-guidance-in-one-place.md) | done | — | M-4 | S | model requests |
 | 2031 | [Model requests: update tools take a patch, not a second copy of the schema](2031-shared-sub-schemas-published-once.md) | done | — | M-5 | S | model requests |
@@ -146,18 +146,18 @@ The gateway already records per-command request and response bytes in `/__orkest
 
 | ID | Ticket | Status | Depends on | Findings | Size | Batch |
 | --- | --- | --- | --- | --- | --- | --- |
-| 3001 | [Terminal WebSocket: compress messages for leaf terminals](3001-terminal-websocket-compression.md) | not-started | — | W-1 | L | gateway transport and compression |
-| 3002 | [Federation: stop treating a tailnet leaf as a LAN for compression](3002-tailnet-leaf-hop-compression.md) | not-started | — | F-1 | L | gateway transport and compression |
-| 3003 | [Gateway: the busiest streams get the compressors](3003-streaming-compressor-pool.md) | not-started | — | W-2 | M | gateway transport and compression |
-| 3004 | [Data saving: floor transcript-only reads at one a second](3004-push-read-floor-under-data-saving.md) | not-started | — | P-3 | S | transcript and session reads |
+| 3001 | [Terminal WebSocket: compress messages for leaf terminals](3001-terminal-websocket-compression.md) | blocked | — | W-1 | L | gateway transport and compression |
+| 3002 | [Federation: stop treating a tailnet leaf as a LAN for compression](3002-tailnet-leaf-hop-compression.md) | blocked | — | F-1 | L | gateway transport and compression |
+| 3003 | [Gateway: the busiest streams get the compressors](3003-streaming-compressor-pool.md) | done | — | W-2 | M | gateway transport and compression |
+| 3004 | [Data saving: floor transcript-only reads at one a second](3004-push-read-floor-under-data-saving.md) | blocked | — | P-3 | S | transcript and session reads |
 | 3005 | [iOS: keep static assets between launches](3005-ios-persistent-asset-cache.md) | not-started | — | A-1 | M | iOS asset cache |
-| 3006 | [Renderer: a release does not rename chunks whose bytes did not change](3006-stable-chunk-names-across-releases.md) | not-started | — | R-2 | M | renderer build |
+| 3006 | [Renderer: a release does not rename chunks whose bytes did not change](3006-stable-chunk-names-across-releases.md) | done | — | R-2 | M | renderer build |
 | 3007 | [Coordinator: fixed rules go out once, not in every turn's message](3007-coordinator-rules-sent-once.md) | done | — | M-1 | L | model requests |
 | 3008 | [Tool lists: rarely used groups behind find, describe and run](3008-deferred-tool-groups-for-up-front-providers.md) | blocked | [1007](1007-lean-tool-schemas.md) | M-2 (provider half) | M | model requests |
 | 3009 | [Cursor: general instructions once per agent, not on every prompt](3009-cursor-instructions-once-per-agent.md) | done | — | M-3 | M | model requests |
-| 3010 | [Previews: compress tunnel frames for a remote desktop](3010-preview-tunnel-frame-compression.md) | not-started | — | V-1 | L | previews |
-| 3011 | [Previews: macOS tries the last port first](3011-macos-preview-port-reuse.md) | not-started | — | V-4 | S | previews |
-| 3012 | [Editor: decide whether TypeScript files need Monaco's TypeScript worker](3012-monaco-typescript-worker-on-demand.md) | not-started | — | A-4 | S | renderer build |
+| 3010 | [Previews: compress tunnel frames for a remote desktop](3010-preview-tunnel-frame-compression.md) | done | — | V-1 | L | previews |
+| 3011 | [Previews: macOS tries the last port first](3011-macos-preview-port-reuse.md) | blocked | — | V-4 | S | previews |
+| 3012 | [Editor: decide whether TypeScript files need Monaco's TypeScript worker](3012-monaco-typescript-worker-on-demand.md) | blocked | — | A-4 | S | renderer build |
 
 Size is the work, not the saving: S is a few files, M is a new small mechanism with its tests, L crosses a transport or several packages.
 

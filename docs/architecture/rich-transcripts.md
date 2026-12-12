@@ -393,10 +393,13 @@ and no interactive links. `TextPart` passes a stable `richPartId`
   dialog; file hints never write files. Run in terminal is offered only for a
   complete, single-line, non-streaming shell fence without control or bidi
   characters, and opens a new plain terminal through the existing terminal
-  capability after the click. Deviation: Vite's default worker format bundles
-  all grammars into one worker chunk loaded on first highlight; per-language
-  chunks would need ES module workers, which the packaged `file://` renderer
-  cannot load.
+  capability after the click. The renderer builds its workers as ES modules
+  (`worker: { format: "es" }` in `apps/web/vite.config.ts`, network-bytes
+  ticket 2023), so each grammar, each theme and the Oniguruma engine is a
+  chunk the worker fetches on first use; the worker entry itself is about
+  32 KB brotli. The packaged renderer, loaded from `file://` under
+  `resources/web`, runs it under its `<meta>` policy (`worker-src 'self'
+  blob:`); worker scripts carry no policy of their own.
 - **MermaidBlock**: rendered by the backend's supervised Chromium job
   (`transcript_artifact_render_mermaid`, strict security, no HTML labels,
   limits re-checked), sanitized again in the renderer (`svg-sanitize.ts`,

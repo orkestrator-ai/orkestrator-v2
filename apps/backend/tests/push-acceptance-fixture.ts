@@ -44,6 +44,7 @@ import {
   NATIVE_AGENT_LIVE_UPDATE_VERSION,
 } from "@orkestrator/protocol/native-agent";
 import { NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION } from "@orkestrator/protocol/native-agent-transcript-patch";
+import { NATIVE_AGENT_LEAN_UPDATE_VERSION } from "@orkestrator/protocol/native-agent-lean-update";
 import {
   NATIVE_AGENT_ACTIVITY_EVENT,
   parseNativeAgentActivityAnnouncement,
@@ -564,6 +565,12 @@ export interface ViewerFaults {
   ignoreActivity?: boolean;
   /** Take push through a command gateway while reads still go to this leaf. */
   pushRoute?: { command: AcceptanceStack; nodeId: string };
+  /**
+   * Not a fault: ask for lean live-update parts once both tokens are held, as
+   * the renderer does (network-bytes 2006). A lean `unchanged` carries no
+   * token, so the viewer keeps the one it sent.
+   */
+  lean?: boolean;
 }
 
 export interface ViewerCounters {
@@ -888,6 +895,9 @@ export class Viewer {
         patchVersion: NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION,
         ...(this.transcriptToken ? { transcriptToken: this.transcriptToken } : {}),
         ...(this.stateToken ? { stateToken: this.stateToken } : {}),
+        ...(this.faults.lean && this.transcriptToken && this.stateToken
+          ? { leanVersion: NATIVE_AGENT_LEAN_UPDATE_VERSION }
+          : {}),
       };
       const answer = await httpCall(this.stack.info.url, "__orkestrator/invoke", {
         method: "POST",
@@ -929,6 +939,11 @@ export class Viewer {
               turn?: { phase?: string; quietObservation?: boolean };
               contextUsage?: { usedTokens?: number };
             };
+            /** A lean state delta's changed fields (network-bytes 2010). */
+            set?: {
+              turn?: { phase?: string; quietObservation?: boolean };
+              contextUsage?: { usedTokens?: number };
+            };
           };
         };
       }
@@ -944,6 +959,13 @@ export class Viewer {
       this.phase = state.value.turn?.phase;
       this.quietObservation = state.value.turn?.quietObservation === true;
       this.stateMarker = state.value.contextUsage?.usedTokens;
+    } else if (state.status === "delta" && state.set) {
+      // Fields a lean delta leaves out are the ones this viewer already has.
+      if (state.set.turn) {
+        this.phase = state.set.turn.phase;
+        this.quietObservation = state.set.turn.quietObservation === true;
+      }
+      if (state.set.contextUsage) this.stateMarker = state.set.contextUsage.usedTokens;
     }
     this.quietIndex = moved ? 0 : this.quietIndex + 1;
     if (recovery && moved) this.client.noteRecoveryReadFoundChange(NATIVE_SESSION_PUSH_TOPIC);
@@ -1279,6 +1301,8 @@ export interface ScenarioInput {
   pushOnly?: boolean;
   /** How the bridge signals changes (default `cadence`). */
   bridge?: BridgeSignalMode;
+  /** Viewers ask for lean live-update parts (see {@link ViewerFaults.lean}). */
+  lean?: boolean;
 }
 
 export const percentile = (values: readonly number[], p: number): number => {
@@ -1374,6 +1398,7 @@ export async function runScenario(input: ScenarioInput): Promise<ScenarioResult>
     for (let index = 0; index < input.viewers; index += 1) {
       await stack.addViewer(String.fromCharCode(97 + index), {
         ignoreActivity: input.pushOnly === true,
+        ...(input.lean ? { lean: true } : {}),
       });
       // Viewers mount 250 ms apart, as two windows would, not in lockstep.
       await stack.advance(250);

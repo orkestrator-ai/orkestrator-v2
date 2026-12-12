@@ -46,6 +46,7 @@ import {
 import { executeAgentAccountSwitch } from "./node-account-switch.js";
 import { NodeOutcomeUnknownError, NodeUnavailableError } from "./node-link.js";
 import { NodeMailCollector } from "./node-mail-collector.js";
+import { NodePollSchedule } from "./node-poll-schedule.js";
 import { LeafTicketImageWants } from "./node-ticket-images.js";
 import { NodeTicketSync } from "./node-ticket-sync.js";
 import { NodeLinearSync } from "./node-linear-sync.js";
@@ -215,6 +216,7 @@ export class NodeCoordination {
   private unsubscribeKanban: (() => void) | undefined;
   private unsubscribeProjects: (() => void) | undefined;
   private ticketSyncTimer: ReturnType<typeof setInterval> | undefined;
+  private readonly pollSchedule: NodePollSchedule;
   private coordinatorNotices: NodeCoordinatorNotices | null = null;
   private takingBack: Promise<void> | null = null;
   private readonly connectListeners = new Set<(nodeId: string) => void>();
@@ -295,24 +297,48 @@ export class NodeCoordination {
     // A last resort for anything an event did not trigger; a node with nothing
     // new costs a cursor read and an empty collect.
     this.ticketSyncTimer = setInterval(() => {
-      if (this.options.nodes.mode() === "command") {
-        void this.ticketSync.syncAll().catch(() => undefined);
-        void this.linearSync.syncAll().catch(() => undefined);
-        // A collect also tells each leaf which repositories this node has now.
-        void this.options.nodes
-          .listNodes()
-          .then((list) => {
-            for (const node of list.nodes) {
-              if (node.connection.state === "connected") void this.collector.collect(node.nodeId);
-            }
-          })
-          .catch(() => undefined);
-      }
+      if (this.options.nodes.mode() === "command") void this.pollNodes().catch(() => undefined);
       void this.takeBackNotices();
     }, 60_000);
     this.ticketSyncTimer.unref?.();
     // What a previous run queued or was handed back is still in the outbox.
     void this.takeBackNotices();
+  }
+
+  /**
+   * The minute pass over the leaves' outboxes. A node whose event stream has
+   * stayed continuous since its last poll is polled only every few minutes
+   * (`NodePollSchedule`, network-bytes 2015); Linear keeps the minute while
+   * it is in use, since a leaf announces no Linear change.
+   */
+  async pollNodes(): Promise<void> {
+    const list = await this.options.nodes.listNodes();
+    const connected = new Set(
+      list.nodes.filter((node) => node.connection.state === "connected").map((node) => node.nodeId),
+    );
+    this.pollSchedule.retain(connected);
+    // A collect also tells each leaf which repositories this node has now.
+    const hints = JSON.stringify(await this.repositoryHints().catch(() => null));
+    for (const nodeId of connected) {
+      if (this.pollSchedule.due(nodeId, hints)) {
+        void this.ticketSync.sync(nodeId).catch(() => undefined);
+        void this.linearSync.sync(nodeId).catch(() => undefined);
+        void this.collector.collect(nodeId);
+      } else if (await this.linearSync.inUseWith(nodeId).catch(() => true)) {
+        void this.linearSync.sync(nodeId).catch(() => undefined);
+      }
+    }
+  }
+
+  /** The repositories whose coordinator here can take a leaf's notice. */
+  private async repositoryHints(): Promise<string[]> {
+    const storage = this.options.storage;
+    return !normalizeAgentMessagingSettings((await storage.loadConfig()).global.agentMessaging)
+      .enabled
+      ? []
+      : (await storage.loadProjects())
+          .map((project) => repositoryHint(project.gitUrl))
+          .filter((hint): hint is string => Boolean(hint));
   }
 
   private resumeActions(): void {
@@ -357,6 +383,11 @@ export class NodeCoordination {
     },
   ) {
     const { storage, nodes, portal } = options;
+    // Fixtures may hand in a partial read model; without a continuity token
+    // every pass polls, as before network-bytes 2015.
+    this.pollSchedule = new NodePollSchedule({
+      continuity: (nodeId) => portal.readModel.streamContinuity?.(nodeId) ?? null,
+    });
     const mailStore: NodeMailStore = {
       load: async () => parseMailState(await storage.nodes.loadNodeMail()),
       mutate: (mutate) =>
@@ -425,14 +456,7 @@ export class NodeCoordination {
         (await nodes.getNode(nodeId).catch(() => null))?.displayName ?? nodeId,
       deliver: (input) => this.deliverToCoordinator(input),
       notices: {
-        // The repositories whose coordinator here can take a leaf's notice.
-        repositoryHints: async () =>
-          !normalizeAgentMessagingSettings((await storage.loadConfig()).global.agentMessaging)
-            .enabled
-            ? []
-            : (await storage.loadProjects())
-                .map((project) => repositoryHint(project.gitUrl))
-                .filter((hint): hint is string => Boolean(hint)),
+        repositoryHints: () => this.repositoryHints(),
         deliver: (item, node) => {
           if (!this.coordinatorNotices) throw new Error("Coordinator notices are not ready.");
           return this.coordinatorNotices.deliverFromLeaf(item, node);

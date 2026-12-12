@@ -43,14 +43,21 @@ import {
   updateNativeAgentControlsCommand,
 } from "@orkestrator/protocol/contract/domains/native-sessions";
 import {
+  isNativeAgentDiscoverySectionTokens,
   NATIVE_AGENT_DISCOVERY_SECTIONS,
   NATIVE_AGENT_LIVE_UPDATE_VERSION,
+  type NativeAgentDiscoverySectionTokens,
 } from "@orkestrator/protocol/native-agent";
 import { NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION } from "@orkestrator/protocol/native-agent-transcript-patch";
+import { NATIVE_AGENT_LEAN_UPDATE_VERSION } from "@orkestrator/protocol/native-agent-lean-update";
 import { BUILD_PIPELINE_AGENTS } from "@orkestrator/protocol/build-pipeline";
 import { nativeAgentSessionStorageKey } from "../native-agent/service.js";
 import { resetAgentMailBudget } from "./registry-mail.js";
-import { markSpliceableResult } from "../native-agent/index.js";
+import {
+  markSpliceableResult,
+  projectionWithoutMessages,
+  readOmitMessages,
+} from "../native-agent/index.js";
 import {
   asString,
   asRecord,
@@ -77,6 +84,14 @@ function assertNativeAgentLiveWindow(liveWindow: unknown): void {
   ) {
     throw new Error("Native agent live window is unsupported");
   }
+}
+
+/** A discovery read's per-section tokens (network-bytes 2011); bounded per section. */
+function discoverySectionTokens(value: unknown): NativeAgentDiscoverySectionTokens {
+  if (!isNativeAgentDiscoverySectionTokens(value)) {
+    throw new Error("Native agent discovery section tokens are invalid");
+  }
+  return value;
 }
 
 export function registerNativeAgentCommands(
@@ -234,6 +249,7 @@ export function registerNativeAgentCommands(
     if (!context.nativeAgents) {
       throw new Error("Native agent service is unavailable");
     }
+    const omitMessages = readOmitMessages(args.omitMessages);
     const projection = await context.nativeAgents.getProjection({
       environmentId: asNonBlankString(args.environmentId, "environmentId"),
       agent: asString(args.agent, "agent") as import("../models.js").NativeAgentProvider,
@@ -247,6 +263,8 @@ export function registerNativeAgentCommands(
           ? undefined
           : asRequiredBoolean(args.refreshUsage, "refreshUsage"),
     });
+    // A status-only read sends no transcript; there are no rows to splice.
+    if (omitMessages) return projectionWithoutMessages(projection);
     return markSpliceableResult(projection);
   });
 
@@ -337,26 +355,37 @@ export function registerNativeAgentCommands(
       throw new Error("Native agent live update is unsupported");
     }
     assertNativeAgentLiveWindow(args.liveWindow);
+    const transcriptToken =
+      args.transcriptToken === undefined
+        ? undefined
+        : asBoundedNonBlankString(args.transcriptToken, "transcriptToken", 1024);
+    const stateToken =
+      args.stateToken === undefined
+        ? undefined
+        : asBoundedNonBlankString(args.stateToken, "stateToken", 1024);
+    const input = {
+      environmentId: asNonBlankString(args.environmentId, "environmentId"),
+      agent: asString(args.agent, "agent") as import("../models.js").NativeAgentProvider,
+      logicalSessionKey: asNonBlankString(args.logicalSessionKey, "logicalSessionKey"),
+      viewVersion: NATIVE_AGENT_LIVE_UPDATE_VERSION,
+      liveWindow: { messages: 100, targetBytes: 512 * 1024 },
+      transcriptToken,
+      stateToken,
+      // As on the transcript command: any other value keeps whole-message deltas.
+      ...(args.patchVersion === NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION
+        ? { patchVersion: NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION }
+        : {}),
+    };
+    // A client that asked for the lean form (network-bytes 2006) gets parts
+    // that leave out what its held view already says; any other value, or none,
+    // keeps the whole form an older client reads.
     return markSpliceableResult(
-      await context.nativeAgents.getLiveUpdate({
-        environmentId: asNonBlankString(args.environmentId, "environmentId"),
-        agent: asString(args.agent, "agent") as import("../models.js").NativeAgentProvider,
-        logicalSessionKey: asNonBlankString(args.logicalSessionKey, "logicalSessionKey"),
-        viewVersion: NATIVE_AGENT_LIVE_UPDATE_VERSION,
-        liveWindow: { messages: 100, targetBytes: 512 * 1024 },
-        transcriptToken:
-          args.transcriptToken === undefined
-            ? undefined
-            : asBoundedNonBlankString(args.transcriptToken, "transcriptToken", 1024),
-        stateToken:
-          args.stateToken === undefined
-            ? undefined
-            : asBoundedNonBlankString(args.stateToken, "stateToken", 1024),
-        // As on the transcript command: any other value keeps whole-message deltas.
-        ...(args.patchVersion === NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION
-          ? { patchVersion: NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION }
-          : {}),
-      }),
+      args.leanVersion === NATIVE_AGENT_LEAN_UPDATE_VERSION
+        ? await context.nativeAgents.getLiveUpdate({
+            ...input,
+            leanVersion: NATIVE_AGENT_LEAN_UPDATE_VERSION,
+          })
+        : await context.nativeAgents.getLiveUpdate(input),
     );
   });
 
@@ -393,6 +422,9 @@ export function registerNativeAgentCommands(
         args.forceSnapshot === undefined
           ? undefined
           : asRequiredBoolean(args.forceSnapshot, "forceSnapshot"),
+      ...(args.sectionTokens === undefined
+        ? {}
+        : { sectionTokens: discoverySectionTokens(args.sectionTokens) }),
     });
   });
 

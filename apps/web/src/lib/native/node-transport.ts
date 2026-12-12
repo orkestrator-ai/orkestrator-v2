@@ -20,7 +20,12 @@ import { GatewayHttpError } from "@/lib/native/gateway-http-error";
 import { terminalSizeClientId } from "@/lib/terminal-size-client";
 import {
   BACKEND_HELLO_PATH,
+  RELAY_CODED_INVOKE_HEADER,
   parseBackendHello,
+  BACKEND_CAPABILITIES,
+  CODED_INVOKE_BODY_MIN_BYTES,
+  codedInvokeBodyWorthSending,
+  hasBackendCapability,
   type BackendHello,
 } from "@orkestrator/protocol/backend-profile";
 import {
@@ -113,6 +118,23 @@ export interface NodeTransportInvokeOptions {
    * read; the arguments always come from the call.
    */
   envelope?: NodeTransportEnvelope;
+}
+
+/**
+ * The gzip form of an invoke body for a gateway that advertises
+ * `coded-invoke-bodies`, or null when the body is small, the runtime has no
+ * `CompressionStream`, or coding does not shrink it enough (a pasted image is
+ * mostly base64, which gzip brings back to about the image's own size).
+ */
+export async function gzipInvokeBody(body: string): Promise<ArrayBuffer | null> {
+  // A UTF-16 unit is at most three UTF-8 bytes.
+  if (body.length * 3 < CODED_INVOKE_BODY_MIN_BYTES) return null;
+  if (typeof CompressionStream !== "function") return null;
+  const source = new TextEncoder().encode(body);
+  if (source.byteLength < CODED_INVOKE_BODY_MIN_BYTES) return null;
+  const stream = new Blob([source]).stream().pipeThrough(new CompressionStream("gzip"));
+  const coded = await new Response(stream).arrayBuffer();
+  return codedInvokeBodyWorthSending(source.byteLength, coded.byteLength) ? coded : null;
 }
 
 function envelopeBodyFields(envelope: NodeTransportEnvelope | undefined): Record<string, unknown> {
@@ -1553,6 +1575,13 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
     );
   }
 
+  /**
+   * The last hello advertised `coded-invoke-bodies`: a large invoke body then
+   * goes gzip-coded. False until a hello says so, and again after one that
+   * does not, so a node that was replaced by an older build gets identity.
+   */
+  let acceptsCodedInvokeBodies = false;
+
   const invokeImmediately = async <T = unknown>(
     command: string,
     args?: Record<string, unknown>,
@@ -1560,11 +1589,17 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
     envelope?: NodeTransportEnvelope,
   ): Promise<T> => {
     const body = JSON.stringify({ command, args: args ?? {}, ...envelopeBodyFields(envelope) });
+    // A body sent as the page hides stays identity: it rides `keepalive`.
+    const coded =
+      acceptsCodedInvokeBodies && !pageHiding ? await gzipInvokeBody(body).catch(() => null) : null;
     const response = await fetch(apiUrl(`${GATEWAY_PREFIX}/invoke`), {
       method: "POST",
       credentials,
-      headers: requestHeaders({ "content-type": "application/json" }),
-      body,
+      headers: requestHeaders({
+        "content-type": "application/json",
+        ...(coded ? { "content-encoding": "gzip" } : {}),
+      }),
+      body: coded ?? body,
       signal,
       // A UTF-16 unit is at most three UTF-8 bytes. A larger body goes as usual,
       // and ends with the page like any other request.
@@ -1622,22 +1657,33 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), HELLO_TIMEOUT_MS);
     try {
-      const response = await fetch(apiUrl(BACKEND_HELLO_PATH), {
+      const helloUrl = apiUrl(BACKEND_HELLO_PATH);
+      const response = await fetch(helloUrl, {
         credentials,
         headers: requestHeaders({ accept: "application/json" }),
         redirect: "manual",
         cache: "no-store",
         signal: controller.signal,
       });
-      if (response.status === 404) return null;
+      if (response.status === 404) {
+        acceptsCodedInvokeBodies = false;
+        return null;
+      }
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);
         throw new Error(`The node hello failed with HTTP ${response.status}.`);
       }
       const text = await response.text();
+      // Only a hello that advertises it turns coding on; anything else is older.
+      acceptsCodedInvokeBodies = false;
       if (text.length > MAX_HELLO_BYTES) return null;
       try {
-        return parseBackendHello(JSON.parse(text) as unknown);
+        const parsed = parseBackendHello(JSON.parse(text) as unknown);
+        const relayed = /\/__orkestrator\/nodes\/[^/]+\/__orkestrator\/hello$/.test(helloUrl);
+        acceptsCodedInvokeBodies =
+          hasBackendCapability(parsed, BACKEND_CAPABILITIES.codedInvokeBodies) &&
+          (!relayed || response.headers.get(RELAY_CODED_INVOKE_HEADER) === "gzip");
+        return parsed;
       } catch {
         // A 200 that is not a hello is an older backend serving its page.
         return null;

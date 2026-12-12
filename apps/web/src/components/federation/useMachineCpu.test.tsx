@@ -31,8 +31,27 @@ import {
   useMachineScopeLookup,
 } from "./useMachineCpu";
 import { useMachineViews } from "./useMachineViews";
+import { resetNodeSystemUsageForTests } from "@/lib/federation/node-system-usage";
 
 const invokeMock = nativeInvoke as ReturnType<typeof mock>;
+
+/**
+ * `get_nodes_system_usage` as a command node answers it: each machine's own
+ * routed `get_system_usage`, settled on its own (network-bytes 2016).
+ */
+async function batchedUsage(args: Record<string, unknown>) {
+  return {
+    nodes: await Promise.all(
+      (args.nodeIds as BackendId[]).map(async (nodeId) => {
+        try {
+          return { nodeId, usage: await portalStore.invokeOnNode(nodeId, "get_system_usage") };
+        } catch (error) {
+          return { nodeId, error: error instanceof Error ? error.message : String(error) };
+        }
+      }),
+    ),
+  };
+}
 
 function summary(id: string, colorToken: string, state = "connected") {
   return {
@@ -93,6 +112,8 @@ beforeEach(() => {
       case "get_system_usage":
         usageCalls.push("bk_self");
         return sample(41.6);
+      case "get_nodes_system_usage":
+        return batchedUsage(args);
       case "invoke_on_node": {
         const nodeId = String(args.nodeId);
         usageCalls.push(nodeId);
@@ -110,6 +131,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetNodeSystemUsageForTests();
   for (const scope of leafScopes) scope.dispose();
   resetReadCoordinatorForTests();
   portalStore.store.setState({ selfId: null, status: null, nodes: [], loaded: false });
@@ -356,4 +378,25 @@ test("idle tiles read the shared host sample no faster than the closed title-bar
     await reads.clock.advance(1);
   });
   expect(usageCalls.length).toBeGreaterThan(before);
+});
+
+test("six machine tiles read usage with one request per cadence (network-bytes 2016)", async () => {
+  nodes = ["a", "b", "c", "d", "e", "f"].map((id) => summary(`bk_${id}`, "blue"));
+  const batches = () =>
+    invokeMock.mock.calls.filter(([command]) => command === "get_nodes_system_usage");
+  renderReadings();
+  await waitFor(() => expect(labels()).toHaveLength(7));
+  await waitFor(() => expect(labels()).toContain("bk_f CPU usage: 93%"));
+  const first = batches();
+  expect(first).toHaveLength(1);
+  expect(((first[0]![1] as { nodeIds: string[] }).nodeIds ?? []).toSorted()).toEqual(
+    nodes.map((node) => node.nodeId),
+  );
+  // The fake command node answers the batch with each machine's routed read:
+  // six, all inside that one request from the window.
+  expect(invokeMock.mock.calls.filter(([command]) => command === "invoke_on_node")).toHaveLength(6);
+  await act(async () => {
+    await reads.clock.advance(MACHINE_CPU_POLL_INTERVAL_MS);
+  });
+  expect(batches()).toHaveLength(2);
 });

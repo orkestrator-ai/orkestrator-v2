@@ -141,6 +141,39 @@ export const NodeEventWatchResultSchema = modelRecord<NodeEventWatchResult>()({
   renewed: Schema.Boolean,
 });
 
+/**
+ * `renew_node_event_watches` (network-bytes 2016): each lease named, renewed
+ * or not. A lease the command node does not hold (expired, or lost with a
+ * restart) answers `renewed: false`; the window leases it again.
+ */
+export const NodeEventWatchRenewalsSchema = openRecord({
+  watches: Schema.mutable(
+    Schema.Array(
+      openRecord({
+        watchId: Schema.String,
+        renewed: Schema.Boolean,
+        expiresAt: Schema.optionalKey(Schema.Finite),
+      }),
+    ),
+  ),
+});
+
+/**
+ * `get_nodes_system_usage` (network-bytes 2016): each named machine's host
+ * sample as its own `get_system_usage` answered it, or why there is none.
+ */
+export const NodesSystemUsageSchema = openRecord({
+  nodes: Schema.mutable(
+    Schema.Array(
+      openRecord({
+        nodeId: Schema.String,
+        usage: Schema.optionalKey(Schema.Unknown),
+        error: Schema.optionalKey(Schema.String),
+      }),
+    ),
+  ),
+});
+
 export const NodeOutcomeRecordSchema = openRecord({
   outcomeId: Schema.String,
   nodeId: Schema.String,

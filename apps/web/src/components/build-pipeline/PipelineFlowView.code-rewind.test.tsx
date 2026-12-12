@@ -46,17 +46,19 @@ const completed = () =>
 const button = (name: string) => within(inspector()).queryByRole("button", { name });
 
 describe("package-only restart", () => {
-  test("a build that wrote the package plan prepares it again on its own", () => {
+  test("a build that wrote the package plan prepares it again on its own", async () => {
     renderPipelineTab(completed());
     selectNode("Build");
     fireEvent.click(button("Prepare package again")!);
-    expect(restartStepMock).toHaveBeenCalledWith("pipeline-1", "review-package:build");
+    await waitFor(() =>
+      expect(restartStepMock).toHaveBeenCalledWith("pipeline-1", "review-package:build"),
+    );
     // A step that did not write the plan has no such action.
     selectNode("Review");
     expect(button("Prepare package again")).toBeNull();
   });
 
-  test("the Prepare node of a package written by the build names that build", () => {
+  test("the Prepare node of a package written by the build names that build", async () => {
     renderPipelineTab(
       build({
         phase: "building",
@@ -66,7 +68,9 @@ describe("package-only restart", () => {
     );
     selectNode("Prepare");
     fireEvent.click(button("Prepare package again")!);
-    expect(restartStepMock).toHaveBeenCalledWith("pipeline-1", "review-package:build");
+    await waitFor(() =>
+      expect(restartStepMock).toHaveBeenCalledWith("pipeline-1", "review-package:build"),
+    );
   });
 
   test("a dedicated preparation session restarts through Restart from here instead", () => {

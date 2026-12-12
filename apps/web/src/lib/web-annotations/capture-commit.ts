@@ -23,7 +23,9 @@ import {
   type WebAnnotationResultCaptureMetadata,
 } from "@orkestrator/protocol/web-annotations";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
+import { appCommandScope } from "@/lib/node-scope-slots";
 import { getWebAnnotationCache } from "@/stores/webAnnotationStore";
+import { seedWebAnnotationAsset } from "./assets";
 import { captureIntent, type CaptureIntent } from "./capture-intents";
 import { captureOperationIds, pngBase64FromDataUrl, webAnnotationCommand } from "./client";
 
@@ -248,26 +250,38 @@ export async function commitPendingCapture({
     backendCaptureId = existing.captureId ?? "";
   } else {
     const assetIds: string[] = [];
+    // What this window uploaded, shown from its own bytes once the commit
+    // succeeds rather than read back from the backend (network-bytes 1010).
+    const uploaded: Array<{
+      asset: { id: string; mediaType?: string; bytes?: number };
+      data: string;
+    }> = [];
     if (record.imageDataUrl) {
+      const data = pngBase64FromDataUrl(record.imageDataUrl);
       const staged = await command(WEB_ANNOTATION_COMMANDS.assetStage, {
         environmentId,
         operationId: ops.asset,
         mediaType: "image/png",
-        data: pngBase64FromDataUrl(record.imageDataUrl),
+        data,
       });
       assetIds.push(staged.asset.id);
+      uploaded.push({ asset: staged.asset, data });
       // A region keeps its source screenshot as context (asset 0, which
       // `target.imageRect` addresses) and adds the crop derived from the
       // already-redacted spool image.
       const crop = record.regionCrop;
       if (crop?.imageDataUrl && record.capture.target.kind === "region") {
+        const cropData = pngBase64FromDataUrl(crop.imageDataUrl);
         const cropped = await command(WEB_ANNOTATION_COMMANDS.assetStage, {
           environmentId,
           operationId: ops.cropAsset,
           mediaType: "image/png",
-          data: pngBase64FromDataUrl(crop.imageDataUrl),
+          data: cropData,
         });
-        if (!assetIds.includes(cropped.asset.id)) assetIds.push(cropped.asset.id);
+        if (!assetIds.includes(cropped.asset.id)) {
+          assetIds.push(cropped.asset.id);
+          uploaded.push({ asset: cropped.asset, data: cropData });
+        }
       }
     }
     const advertised = withAdvertisedFrameScope(
@@ -334,6 +348,9 @@ export async function commitPendingCapture({
       }
       annotationId = receipt.annotationId;
       backendCaptureId = receipt.captureId ?? "";
+    }
+    for (const { asset, data } of uploaded) {
+      seedWebAnnotationAsset(environmentId, asset, data, scope ?? appCommandScope());
     }
   }
   const acknowledged = await acknowledgeCommittedCapture(api, {

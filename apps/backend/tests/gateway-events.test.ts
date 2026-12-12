@@ -2331,6 +2331,56 @@ describe("remote gateway", () => {
     );
   });
 
+  test("compresses a terminal stream behind eight quiet streams and counts one refused at the ceiling", async () => {
+    // Ticket 3003: eight quiet main streams (four browsers) filled the old pool.
+    const { gateway, info } = await startGateway({ compression: "on" });
+    const terminalSearch = "?excludeEvents=terminal-output-&includeEvents=terminal-output-one";
+    const quiet = [];
+    for (let index = 0; index < 8; index += 1) {
+      quiet.push(await openCompressedEventStream(gateway, info));
+    }
+    const terminal = await openCompressedEventStream(gateway, info, terminalSearch);
+    expect(terminal.headers()["content-encoding"]).toBe("gzip");
+    expect((terminal.response as unknown as { compressor?: unknown }).compressor).toBeDefined();
+
+    const filler = [];
+    while (quiet.length + filler.length + 1 < MAX_CONCURRENT_STREAMING_COMPRESSIONS) {
+      filler.push(await openCompressedEventStream(gateway, info));
+    }
+    const refused = await openEventStream(gateway, info, terminalSearch, {
+      "accept-encoding": "gzip",
+    });
+    // Past the ceiling the stream is identity for its whole life, and says so.
+    const refusedWriter = refused.response as unknown as {
+      compressor?: unknown;
+      response: ServerResponse;
+    };
+    expect(refusedWriter.compressor).toBeUndefined();
+    expect(refusedWriter.response.getHeader("content-encoding")).toBeUndefined();
+    expect(refused.received()).toContain(": connected");
+    expect((await readGatewayMetrics(info)).compression).toMatchObject({
+      streamingActive: MAX_CONCURRENT_STREAMING_COMPRESSIONS,
+      streamingDeclined: 1,
+      streamingByKind: {
+        events: { started: MAX_CONCURRENT_STREAMING_COMPRESSIONS - 1, declined: 0 },
+        terminal: { started: 1, declined: 1 },
+      },
+    });
+
+    refused.close();
+    terminal.close();
+    for (const stream of [...quiet, ...filler]) stream.close();
+    await waitUntil(
+      () =>
+        (
+          gateway as unknown as {
+            metrics: { snapshot(): { compression: { streamingActive: number } } };
+          }
+        ).metrics.snapshot().compression.streamingActive === 0,
+      "Streaming compression leases were not released",
+    );
+  });
+
   test("keeps SSE identity in off and body modes", async () => {
     for (const compression of ["off", "body"] as const) {
       const { gateway, info } = await startGateway({ compression });

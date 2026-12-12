@@ -173,6 +173,52 @@ describe("bridge packaging", () => {
     expect(taskCommands("build:all")).toContain("bunx turbo --cwd . run build");
   });
 
+  test("third-party source maps and type declarations stay out of the package (network-bytes 1003)", () => {
+    // Nothing loads them at run time. Checked against a packaged-test build on
+    // 2026-12-12: 4,932 maps (36.4 MB) and 6,481 declarations (30.0 MB) left,
+    // every bridge still started. The backend's own `main.js.map` stays: Bun
+    // reads it to put source positions in stack traces.
+    const manifest = JSON.parse(read("package.json")) as {
+      build?: { extraResources?: Array<{ from?: string; filter?: string[] }> };
+    };
+    const resources = manifest.build?.extraResources ?? [];
+    /** electron-builder's rule: the last pattern that matches decides. */
+    const packs = (filter: string[], file: string) => {
+      let included = false;
+      for (const pattern of filter) {
+        const negated = pattern.startsWith("!");
+        if (new Bun.Glob(negated ? pattern.slice(1) : pattern).match(file)) included = !negated;
+      }
+      return included;
+    };
+    const vendored = [
+      "dist/node_modules/.bun/pkg@1.0.0/node_modules/pkg/index.js",
+      "node_modules/pkg/dist/index.js",
+    ];
+    for (const bridge of buildableBridges) {
+      const filter = resources.find((entry) => entry.from === `bridges/${bridge}`)?.filter ?? [];
+      for (const file of vendored) {
+        expect(packs(filter, file), `${bridge} ${file}`).toBe(true);
+        for (const suffix of [".map", ".d.ts", ".d.mts", ".d.cts"]) {
+          const excluded = file.replace(/\.js$/, suffix === ".map" ? ".js.map" : suffix);
+          expect(packs(filter, excluded), `${bridge} ${excluded}`).toBe(false);
+        }
+      }
+      expect(packs(filter, "dist/index.js"), bridge).toBe(true);
+      expect(packs(filter, "package.json"), bridge).toBe(true);
+    }
+    const backend = resources.find((entry) => entry.from === "apps/backend/dist")?.filter ?? [];
+    expect(packs(backend, "main.js")).toBe(true);
+    expect(packs(backend, "main.js.map")).toBe(true);
+    expect(packs(backend, "node_modules/sharp/lib/index.js")).toBe(true);
+    expect(packs(backend, "node_modules/sharp/lib/index.d.ts")).toBe(false);
+    const backendModules =
+      resources.find((entry) => entry.from === "apps/backend/dist/node_modules")?.filter ?? [];
+    expect(packs(backendModules, "sharp/lib/index.js")).toBe(true);
+    expect(packs(backendModules, "sharp/lib/index.d.ts")).toBe(false);
+    expect(packs(backendModules, "semver/index.js.map")).toBe(false);
+  });
+
   test("ignores hidden agent directories and folders without a package manifest", async () => {
     const fixture = await realpath(await mkdtemp(path.join(tmpdir(), "ork-bridge-enum-")));
     try {

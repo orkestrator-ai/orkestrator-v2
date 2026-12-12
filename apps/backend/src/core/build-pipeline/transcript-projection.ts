@@ -11,7 +11,13 @@ import {
   snapshotWithoutInlineTranscripts,
 } from "./transcripts.js";
 import { normalizeOpenCodeDisplayEntry } from "../opencode2/index.js";
+import { createHash } from "node:crypto";
 import { omitBuildPipelineDetail } from "@orkestrator/protocol/build-pipeline-detail";
+import {
+  extractBuildPipelineLive,
+  omitBuildPipelineLive,
+  type BuildPipelineLive,
+} from "@orkestrator/protocol/build-pipeline-live";
 
 /**
  * Transcript-aware projections for the build-pipeline read commands.
@@ -88,6 +94,27 @@ export function withoutTranscriptBodies(record: PersistedBuildPipeline): Persist
 export interface DetailReadInput {
   fingerprint: string | null;
   known: string;
+}
+
+/**
+ * The fingerprint of what a renderer's control read carries apart from the
+ * detail and the live fields (`@orkestrator/protocol/build-pipeline-live`):
+ * equal fingerprints mean only live fields (or detail) differ. `null` when
+ * the record cannot be split, which is never answered live (network-bytes
+ * 2001).
+ */
+export function buildPipelineControlFingerprint(record: PersistedBuildPipeline): string | null {
+  const projected = withoutTranscriptBodies(record);
+  if (!extractBuildPipelineLive(projected.snapshot)) return null;
+  const { revision: _revision, updatedAt: _updatedAt, snapshot, ...envelope } = projected;
+  const control = omitBuildPipelineLive(omitBuildPipelineDetail(snapshot));
+  const digest = createHash("sha256").update(JSON.stringify({ envelope, control }));
+  return `cf1:${digest.digest("hex").slice(0, 32)}`;
+}
+
+/** The live fields of `record` as a renderer read carries them, or `null`. */
+export function buildPipelineLiveFields(record: PersistedBuildPipeline): BuildPipelineLive | null {
+  return extractBuildPipelineLive(withoutTranscriptBodies(record).snapshot);
 }
 
 /** Whether a read that named `detail` may leave the record's detail out. */

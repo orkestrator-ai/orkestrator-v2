@@ -603,7 +603,7 @@ export class NativeAgentDeliveries {
           pendingSteer: pending,
           updatedAt: nowIso(),
         });
-        this.context.changes.announce("prompt-queue", session.environmentId);
+        this.context.changes.announceRecord("prompt-queue", session.environmentId, queueKey);
         return pending;
       });
     });

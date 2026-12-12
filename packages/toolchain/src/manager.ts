@@ -19,6 +19,7 @@ import {
   utimes,
 } from "node:fs/promises";
 import path from "node:path";
+import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
 import * as tar from "tar-stream";
@@ -238,7 +239,7 @@ type InstalledExecutableState = {
 };
 
 function assertValidArtifactMetadata(artifact: ToolchainArtifact): void {
-  if (!["zip", "tar.gz", "raw"].includes(artifact.archive.format)) {
+  if (!["zip", "tar.gz", "gz", "raw"].includes(artifact.archive.format)) {
     throw new Error(`${artifact.name} manifest has unsupported archive format`);
   }
   if (
@@ -353,7 +354,20 @@ function assertValidArtifactMetadata(artifact: ToolchainArtifact): void {
 }
 
 function archiveExtension(archive: ToolchainArchive): string {
-  return archive.format === "zip" ? "zip" : archive.format === "raw" ? "bin" : "tar.gz";
+  switch (archive.format) {
+    case "zip":
+      return "zip";
+    case "raw":
+      return "bin";
+    case "gz":
+      return "gz";
+    case "tar.gz":
+      return "tar.gz";
+    default: {
+      const unreachable: never = archive.format;
+      throw new Error(`Unsupported archive format: ${String(unreachable)}`);
+    }
+  }
 }
 
 /**
@@ -785,6 +799,37 @@ async function acquireInstallLock(
     await abortableDelay(timings.lockPollMs, signal);
   }
   throw new Error("Timed out waiting for the Orkestrator toolchain installation lock");
+}
+
+/**
+ * A `gz` artifact is the executable itself, gzip-compressed as one member.
+ * The archive digest was checked on download; the output is bounded by the
+ * pinned executable size so a hostile stream cannot fill the disk, and the
+ * caller still checks the extracted executable's size and digest.
+ */
+async function extractGzipExecutable(
+  archivePath: string,
+  destinationPath: string,
+  label: string,
+  executableSize: number,
+): Promise<void> {
+  let written = 0;
+  const bound = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      written += chunk.byteLength;
+      if (written > executableSize) {
+        callback(new Error(`${label} executable did not match the pinned manifest`));
+        return;
+      }
+      callback(null, chunk);
+    },
+  });
+  await pipeline(
+    createReadStream(archivePath),
+    createGunzip(),
+    bound,
+    createWriteStream(destinationPath, { flags: "wx", mode: 0o500 }),
+  );
 }
 
 async function extractTarGzipEntry(
@@ -1282,6 +1327,13 @@ async function installArtifact(
         extractedPath,
         artifact.name,
         artifact.archive,
+        artifact.executable.size,
+      );
+    } else if (artifact.archive.format === "gz") {
+      await extractGzipExecutable(
+        archivePath,
+        extractedPath,
+        artifact.name,
         artifact.executable.size,
       );
     } else if (artifact.archive.format === "raw") {

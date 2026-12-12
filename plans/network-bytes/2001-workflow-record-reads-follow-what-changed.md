@@ -3,13 +3,13 @@ id: 2001
 title: "Workflows: a transcript checkpoint does not make every client re-read the control record"
 phase: 2
 plan: "P-1"
-status: not-started
+status: done
 depends_on: []
 blocked_by: ""
-owner: ""
-branch: ""
-pr: ""
-updated: 2026-12-11
+owner: "build pipeline"
+branch: "network-bytes-fixes-0ab6bb9ae73e-r1"
+pr: "pending: the pull request this branch opens"
+updated: 2026-12-12
 ---
 
 # 2001 · Workflows: a transcript checkpoint does not make every client re-read the control record
@@ -34,18 +34,18 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] Count, on a fixture pipeline, how many saves in a running stage change anything outside transcript detail. This is the baseline.
-- [ ] Apply the decision below so a checkpoint-only save costs a client at most a small answer.
-- [ ] Give `get_multi_review_workflow` the same treatment.
-- [ ] Keep a client that is showing the stage transcript reading its detail as today.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] Count, on a fixture pipeline, how many saves in a running stage change anything outside transcript detail. This is the baseline.
+- [x] Apply the decision below so a checkpoint-only save costs a client at most a small answer.
+- [x] Give `get_multi_review_workflow` the same treatment.
+- [x] Keep a client that is showing the stage transcript reading its detail as today.
 
 ## Tests
 
-- [ ] A checkpoint-only save makes a client not showing that transcript issue no control read, or receive an `unchanged`-sized answer.
-- [ ] A status or phase change still reaches every client at once.
-- [ ] A client that missed the events picks up the new revision from the manifest check.
-- [ ] The same three cases for a Multi Review workflow.
+- [x] A checkpoint-only save makes a client not showing that transcript issue no control read, or receive an `unchanged`-sized answer.
+- [x] A status or phase change still reaches every client at once.
+- [x] A client that missed the events picks up the new revision from the manifest check.
+- [x] The same three cases for a Multi Review workflow.
 
 ## Invariants to keep
 
@@ -63,7 +63,7 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Done when
 
-- [ ] With one running stage and one idle client, the client's pipeline read bytes per minute fall by at least 90 %, with the before and after counts in Notes.
+- [x] With one running stage and one idle client, the client's pipeline read bytes per minute fall by at least 90 %, with the before and after counts in Notes.
 
 ## Validation
 
@@ -75,4 +75,57 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Notes
 
-None yet.
+**2026-12-12, drift.** The cited sites hold on `main` at `ba5c2c8e3`: the
+announce is at `apps/backend/src/core/storage/build-pipelines.ts:797`, the
+5 s interval at `service-helpers.ts:659`, the handler at
+`workflow-resource-handlers.ts:137-140`, the control answer at
+`registry-build.ts:331-343`, and `get_multi_review_workflow` at
+`registry-reviews.ts:134-147`. Since the report, a control read already
+leaves out the detail it holds (`knownDetailFingerprint`), so a "before" read
+was about 26 KB here rather than the whole record.
+
+**2026-12-12, baseline and result.** `apps/backend/scripts/control-read-bytes.ts`
+drives the real store and the real read handlers over a fixture pipeline of
+145 KB (80 % detail) whose running stage saves every 5 s, and a review whose
+two running reviewers report progress on the same cadence. A checkpoint
+moves the session's transcript cursor, usage and activity; a progress
+observation moves the reviewer's progress clock, digest and usage.
+
+| Record | Saves a minute | Saves that changed anything else | Read bytes a minute, before | After |
+| --- | --- | --- | --- | --- |
+| Build pipeline | 12 | 0 | 315,134 | 8,846 (97.2 % less) |
+| Multi Review | 12 | 0 | 397,870 | 8,158 (97.9 % less) |
+
+The fixture's checkpoint fields are the ones the checkpoint save path writes;
+a real stage that also changed something else (an interaction, a status, a
+stage result) would answer that read whole, as it should.
+
+**Decision 1: a control fingerprint (as recommended), carrying the live
+fields.** A fingerprint of the control section alone would rarely match,
+because each checkpoint also moves usage and activity, which the view shows.
+So the fingerprint covers the control record without its detail and without
+a short list of live fields (`@orkestrator/protocol/build-pipeline-live`,
+`@orkestrator/protocol/multi-review-live`), and a matching read is answered
+with just those fields (`controlOmitted`, `live`), which the renderer lays
+over the record it holds. Correctness does not rest on the list: a live field
+left off it only changes the fingerprint and costs a whole read. The cause on
+the announcement (option 2) was not added: each client still issues one
+small request per checkpoint, but no event field changes and every missed
+event is still caught by the revision.
+
+**Compatibility.** Both arguments are optional; an older backend ignores
+them and answers the record, and an older client never sends them and gets
+the record. No domain bump. A transcript read (`transcripts: true`, the
+shown stage) does not send the argument and reads as before.
+
+**Tests.** `apps/backend/src/core/build-pipeline/live-read.test.ts` (both
+commands: a checkpoint- or progress-only save answers the live fields, which
+laid over the held record equal a full read; a phase or status change answers
+the record; a stale fingerprint, a changed detail and callers that name none
+get the record). `apps/web/src/lib/build-pipeline-persistence-detail.test.ts`
+and `multi-review-persistence.test.ts` (the live answer is laid over the
+held record; a phase change replaces the fingerprint; a live answer that
+does not fit reads the record; a record installed some other way, as a
+resync after a missed event does, is not named, so the change arrives whole).
+`packages/protocol/src/build-pipeline-live.test.ts` and
+`multi-review-live.test.ts` for the split itself.

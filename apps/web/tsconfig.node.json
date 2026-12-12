@@ -13,6 +13,8 @@
     "vite-plugin-renderer-security.ts",
     "vite-plugin-renderer-preload.ts",
     "vite-plugin-startup-chunks.ts",
+    "vite-plugin-lazy-chunks.ts",
+    "vite-plugin-bundled-version.ts",
     "react-compiler-experiment.ts",
     "scripts/react-compiler-experiment/dev-costs.ts",
     "scripts/react-compiler-experiment/run.ts",

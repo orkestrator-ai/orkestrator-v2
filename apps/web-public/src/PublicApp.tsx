@@ -1,7 +1,10 @@
 import { type FormEvent, lazy, Suspense, useEffect, useRef, useState } from "react";
 import { ArrowRight, Eye, EyeOff, Loader2, LockKeyhole, Network, RadioTower } from "lucide-react";
 import { installBrowserGatewayApi } from "@/lib/native/web-gateway";
-import orkLogo from "../../../logos/ork-logo2.png";
+import "@/index.css";
+import "./public.css";
+// 176 px: twice the largest size the logo is shown at (network-bytes 2025).
+import orkLogo from "./assets/ork-logo-176.webp";
 import {
   checkBackendConnection,
   forgetConnection,

@@ -16,7 +16,7 @@ import type { BackendId } from "@orkestrator/protocol/federation";
 import { RESOURCE_CHANGED_EVENT, isResourceChange } from "@orkestrator/protocol/resource-events";
 import { onResourceChanged, onResourceResync, onViewSafetyCheck } from "@/lib/resource-sync";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
-import { configStore, useConfigStore } from "@/stores";
+import { configStore, useConfigStore } from "@/stores/configStore";
 import type { AppConfig } from "@/types";
 import { Button } from "@/components/ui/button";
 import { isWindowMachine } from "./account-machine";

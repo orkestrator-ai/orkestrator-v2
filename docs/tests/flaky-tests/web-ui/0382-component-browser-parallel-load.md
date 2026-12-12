@@ -956,3 +956,19 @@ mise run test:logged -- --name address-machine-switcher-isolated --show-output -
 ```
 
 The recurrence check against `origin/main` classified it as an open recurrence.
+
+## Mobile Machine switcher focus, default build model review (2026-12-12)
+
+The default-build-model Multi Review ran `mise run test:browser` on reviewed
+commit `69a5327ee916ef113d0b4b63e83ab7ebd74d0480`, based on
+`625172b47e918257ee6e20e9a3b298fdb9ace9be`. Mobile
+`e2e/ProjectMachineSwitcher.spec.ts:25`, “touch opens the Machine list inside
+Tools and returns focus on dismissal”, failed after 34.8 s at the focus
+assertion on line 58: the Machine combobox stayed `inactive` after dismissal.
+Its runner retry passed in 5.7 s. The run reported 2159 passed, 1 flaky,
+2 failed (unrelated `KeyInformationTab` hydration) and 168 skipped in 24.2 min.
+The branch changes agent settings only; it touches no Machine switcher,
+Tools dialog or focus code. `mise run flaky:recurrence -- 0382 --base
+625172b47e918257ee6e20e9a3b298fdb9ace9be` reported the case open. The original
+diagnostics are in `validation-06.stdout.txt` in review package directory
+`review-validation-1e09e480-7007-4f01-8c05-cb3d9f1cc130`.

@@ -86,3 +86,39 @@ test("leaving the animated order still slides the items back, then stops animati
   view.rerender(<List order={["b", "a"]} animated={false} />);
   expect(animate).not.toHaveBeenCalled();
 });
+
+test("a mid-flight reorder cancels the old movement and starts at its visual position", () => {
+  const view = render(<List order={["a", "b"]} animated />);
+  const cancel = mock(() => {});
+  animate.mockReturnValueOnce({ playState: "running", cancel } as unknown as Animation);
+  view.rerender(<List order={["b", "a"]} animated />);
+  const moving = animate.mock.contexts[0] as HTMLElement;
+  const rect = moving.getBoundingClientRect();
+  moving.getBoundingClientRect = () => ({
+    ...rect,
+    top: moving.offsetTop + (cancel.mock.calls.length === 0 ? -15 : 0),
+  });
+
+  animate.mockClear();
+  view.rerender(<List order={["a", "b"]} animated />);
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(movements().sort()).toEqual([
+    ["a", "translateY(40px)"],
+    ["b", "translateY(-55px)"],
+  ]);
+});
+
+test("reduced motion suppresses movement when an enabled list reorders", () => {
+  const matchMedia = window.matchMedia;
+  const preference = matchMedia.call(window, "(prefers-reduced-motion: reduce)");
+  Object.defineProperty(preference, "matches", { value: true });
+  window.matchMedia = mock(() => preference);
+  try {
+    const view = render(<List order={["a", "b"]} animated />);
+    view.rerender(<List order={["b", "a"]} animated />);
+    expect(view.getAllByText(/^[ab]$/).map((item) => item.textContent)).toEqual(["b", "a"]);
+    expect(animate).not.toHaveBeenCalled();
+  } finally {
+    window.matchMedia = matchMedia;
+  }
+});

@@ -135,6 +135,7 @@ function install() {
   // differs from their manual one (p, q, s): q has the newest environment
   // activity, and s the newest coordinator prompt, later still.
   const projectRecency = params.has("project-recency");
+  const reorderAnimation = params.has("reorder-animation");
   const compactPopover = params.has("compact-popover");
   const scrollRail = compactPopover && params.has("scroll");
   // `?merge-ready`: `p-env-1` and `q-env-1` have a PR ready to merge, while
@@ -247,7 +248,11 @@ function install() {
                 lastUserInteractionAt:
                   project.id === "q" && index === 2
                     ? "2026-10-28T10:00:00.000Z"
-                    : "2026-10-27T10:00:00.000Z",
+                    : project.id === "q2" && reorderAnimation
+                      ? "2026-10-28T11:00:00.000Z"
+                      : project.id === "p2" && reorderAnimation
+                        ? "2026-10-27T11:00:00.000Z"
+                        : "2026-10-27T10:00:00.000Z",
               }
             : {}),
         })),

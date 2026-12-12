@@ -34,6 +34,11 @@ import { randomUUID } from "node:crypto";
 import { trackTurnEvidence, type TurnEvidence } from "./change-evidence.js";
 import { trackCommandChanges } from "./command-changes.js";
 import { cursorAppliedPolicy } from "./execution-policy.js";
+import {
+  instructionsDelivered,
+  instructionsDigest,
+  noteAgentContextDropped,
+} from "./instructions-delivery.js";
 import { modelSelection } from "./models.js";
 import { schedulePersist } from "./persistence.js";
 import { setStructuredResult } from "./structured-results.js";
@@ -99,28 +104,43 @@ export interface DispatchHandle {
 }
 
 /**
+ * The general instructions this prompt must carry, or undefined when the agent
+ * it goes to already holds them (`instructions-delivery.ts`). A read-only
+ * coordinator session never gets them: it delegates every file it would write.
+ */
+export function generalInstructionsFor(
+  state: Pick<SessionState, "policy" | "readOnly" | "generalInstructions">,
+  agentId: string | undefined,
+): string | undefined {
+  if (cursorAppliedPolicy(state).id === "coordinator-read-only") return undefined;
+  const text = agentSystemInstructions();
+  return instructionsDelivered(state, agentId, text) ? undefined : text;
+}
+
+/**
  * The text a turn sends: the user's prompt, then Orkestrator's instructions in
  * a system-instructions frame, then a structured turn's schema contract.
  *
  * Cursor's SDK has nothing that adds to its system prompt: `systemPrompt`
  * replaces Cursor's whole harness prompt and is enabled per account. So the
- * frame carries the instructions every provider receives on every prompt
- * (not for a read-only session, which delegates every file it would write),
- * because a failed resume quietly creates a new agent and a compaction may
- * summarise the first prompt away. `repositoryInstructions` is the checkout's
- * AGENTS.md for an agent that does not load it itself; it is large, so the
- * caller sends it once per agent (`repositoryInstructionsFor`). The frame
- * follows the user's words so they still lead the message. The live row
- * stores the prompt alone, and a history reload strips the frame
- * (`historicUserTexts`).
+ * frame carries the instructions every other provider receives as system
+ * text, once per agent (`generalInstructionsFor`): again for a new agent (a
+ * failed resume falls back to one) and after any compaction the bridge sees.
+ * `repositoryInstructions` is the checkout's AGENTS.md for an agent that does
+ * not load it itself; it is large, so the caller sends it once per agent
+ * (`repositoryInstructionsFor`). The frame follows the user's words so they
+ * still lead the message. The live row stores the prompt alone, and a history
+ * reload strips the frame (`historicUserTexts`).
  */
 export function cursorPromptText(
   state: Pick<SessionState, "policy" | "readOnly">,
   input: Pick<DispatchInput, "prompt" | "schema">,
   repositoryInstructions?: string,
+  // `null`: the agent already holds them. Omitted: send them.
+  generalInstructions: string | null = agentSystemInstructions(),
 ): string {
   const parts = [
-    cursorAppliedPolicy(state).id === "coordinator-read-only" ? "" : agentSystemInstructions(),
+    cursorAppliedPolicy(state).id === "coordinator-read-only" ? "" : (generalInstructions ?? ""),
     cursorAppliedPolicy(state).id === "coordinator-read-only" ? "" : (repositoryInstructions ?? ""),
   ].filter((part) => part.length > 0);
   return [
@@ -169,7 +189,18 @@ export async function dispatchPrompt(
   input: DispatchInput,
 ): Promise<DispatchHandle> {
   const repositoryInstructions = await repositoryInstructionsFor(state);
-  const text = cursorPromptText(state, input, repositoryInstructions);
+  // The agent this send reaches. When the live handle names a different
+  // agent than the session records, neither can vouch for the other: send the
+  // instructions and record nothing.
+  const targetAgentId =
+    state.agentId && (agent.agentId === undefined || agent.agentId === state.agentId)
+      ? state.agentId
+      : undefined;
+  const generalInstructions = generalInstructionsFor(state, targetAgentId);
+  const text = cursorPromptText(state, input, repositoryInstructions, generalInstructions ?? null);
+  // A compaction reported while `send` is in flight may already have dropped
+  // what this text carries.
+  const dropsBeforeSend = state.contextDrops ?? 0;
   const images: SDKImage[] = input.images.map((image) => ({
     data: image.data,
     mimeType: image.mimeType,
@@ -209,11 +240,16 @@ export async function dispatchPrompt(
           // run nor stop the frame from reaching the transcript.
           evidence.observe(update);
           commandChanges.observe(update);
+          const drops = state.contextDrops;
           try {
             applyInteractionUpdate(state, update);
           } catch (error) {
             diagnostics?.translationFailed();
             throw error;
+          } finally {
+            // A compaction cleared the instructions marker: publish that now
+            // (not awaited), so a restart cannot restore the stale one.
+            if (state.contextDrops !== drops) schedulePersist();
           }
         },
         // Cursor's local executor owns custom-tool callbacks per run. Repeat
@@ -239,9 +275,21 @@ export async function dispatchPrompt(
     throw error;
   });
   diagnostics?.sent(run.id);
-  // Sent (or there was none to send): this agent has the repository's
-  // AGENTS.md until it is replaced or compacted.
-  if (!state.loadsProjectRules) state.repositoryInstructionsAgentId = state.agentId;
+  if ((state.contextDrops ?? 0) === dropsBeforeSend) {
+    // Sent (or there was none to send): this agent has the repository's
+    // AGENTS.md until it is replaced or compacted.
+    if (!state.loadsProjectRules) state.repositoryInstructionsAgentId = state.agentId;
+    // Recorded only for a frame that carried them; persisted by the next
+    // publication, and every prompt's `persistBarrier()` publishes the
+    // current value (set or cleared) before it sends.
+    if (generalInstructions !== undefined && targetAgentId) {
+      state.generalInstructions = {
+        agentId: targetAgentId,
+        digest: instructionsDigest(generalInstructions),
+      };
+      schedulePersist();
+    }
+  }
 
   if (input.userMessageId) {
     const userMessage = state.messages.find((message) => message.id === input.userMessageId);
@@ -273,8 +321,10 @@ export async function dispatchCompaction(
 ): Promise<DispatchHandle> {
   const promptSequence = state.promptSequence;
   const diagnostics = createRunDiagnostics(state);
-  // A summary may drop the AGENTS.md the first prompt carried; send it again.
-  state.repositoryInstructionsAgentId = undefined;
+  // A summary may drop the instructions and the AGENTS.md earlier prompts
+  // carried; send them again.
+  noteAgentContextDropped(state);
+  schedulePersist();
   const start = () => agent.summarize();
   const run = await (diagnostics ? diagnostics.follow(start) : start()).catch((error) => {
     diagnostics?.close("send-failed");

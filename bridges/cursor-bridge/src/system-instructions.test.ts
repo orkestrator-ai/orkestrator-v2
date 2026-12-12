@@ -8,7 +8,14 @@ import {
   wrapSystemInstructions,
 } from "@orkestrator/protocol/review-evidence-frames";
 import { newSessionState } from "./agent-session.js";
-import { cursorPromptText, repositoryInstructionsFor } from "./prompt.js";
+import {
+  cursorPromptText,
+  dispatchCompaction,
+  dispatchPrompt,
+  repositoryInstructionsFor,
+} from "./prompt.js";
+import { fakeAgent, type FakeAgent } from "./testing/fake-agent.js";
+import { applyInteractionUpdate } from "./translate.js";
 
 /**
  * Cursor has no channel that adds to its system prompt, so the instructions
@@ -86,5 +93,134 @@ describe("repositoryInstructionsFor", () => {
     expect(
       await repositoryInstructionsFor({ agentId: "agent-1", loadsProjectRules: true }, workspace),
     ).toBeUndefined();
+  });
+});
+
+/**
+ * The general instructions go to each agent once (network-bytes 3009): the
+ * recorded `send` frames below are what Cursor receives.
+ */
+describe("general instructions once per agent", () => {
+  const FRAME = "<orkestrator-system-instructions>";
+  const sent = (agent: FakeAgent, index: number) =>
+    String((agent.sends[index]?.message as { text?: string } | undefined)?.text ?? "");
+
+  function session(agentId = "fake-agent") {
+    const state = newSessionState();
+    state.agentId = agentId;
+    // AGENTS.md has its own once-per-agent rule; keep it out of these frames.
+    state.loadsProjectRules = true;
+    return state;
+  }
+
+  async function prompt(
+    state: ReturnType<typeof newSessionState>,
+    agent: FakeAgent,
+    text: string,
+  ): Promise<void> {
+    const handle = await dispatchPrompt(state, agent, { prompt: text, images: [] });
+    await handle.completion;
+  }
+
+  test("a second prompt to the same agent carries no instructions", async () => {
+    const state = session();
+    const agent = fakeAgent();
+    await prompt(state, agent, "first");
+    await prompt(state, agent, "second");
+    expect(sent(agent, 0)).toContain(FRAME);
+    expect(sent(agent, 0)).toContain(agentSystemInstructions());
+    expect(sent(agent, 1)).toBe("second");
+    expect(state.generalInstructions?.agentId).toBe("fake-agent");
+  });
+
+  test("a new agent after a failed resume gets them", async () => {
+    const state = session();
+    const agent = fakeAgent();
+    await prompt(state, agent, "first");
+    // `ensureAgent` fell back to creating an agent: a new id on both sides.
+    (agent as unknown as { agentId: string }).agentId = "replacement-agent";
+    state.agentId = "replacement-agent";
+    await prompt(state, agent, "after fallback");
+    expect(sent(agent, 1)).toContain(agentSystemInstructions());
+    expect(state.generalInstructions?.agentId).toBe("replacement-agent");
+  });
+
+  test("a handle that names another agent than the session always gets them", async () => {
+    const state = session("recorded-agent");
+    const agent = fakeAgent();
+    await prompt(state, agent, "first");
+    await prompt(state, agent, "second");
+    expect(sent(agent, 1)).toContain(agentSystemInstructions());
+    expect(state.generalInstructions).toBeUndefined();
+  });
+
+  test("our compaction and Cursor's own both bring them back", async () => {
+    const state = session();
+    const agent = fakeAgent();
+    await prompt(state, agent, "first");
+    const summary = await dispatchCompaction(state, agent);
+    await summary.completion;
+    await prompt(state, agent, "after compact");
+    expect(sent(agent, 1)).toContain(agentSystemInstructions());
+
+    // Cursor's automatic compaction, reported inside a turn.
+    applyInteractionUpdate(state, { type: "summary-started" });
+    await prompt(state, agent, "after auto compaction");
+    expect(sent(agent, 2)).toContain(agentSystemInstructions());
+
+    // An automatic start invalidates delivery even when completion fails.
+    applyInteractionUpdate(state, { type: "summary-started" });
+    applyInteractionUpdate(state, { type: "summary-completed", failed: true });
+    await prompt(state, agent, "after failed auto compaction");
+    expect(sent(agent, 3)).toContain(agentSystemInstructions());
+
+    // A failed completion alone and a sub-agent's own summary leave them in place.
+    applyInteractionUpdate(state, { type: "summary-completed", failed: true });
+    applyInteractionUpdate(state, {
+      type: "tool-call-delta",
+      callId: "task-1",
+      taskUpdate: { type: "summary-started" },
+    });
+    await prompt(state, agent, "unchanged");
+    expect(sent(agent, 4)).toBe("unchanged");
+  });
+
+  test("a compaction during the send itself is not mistaken for delivery", async () => {
+    const state = session();
+    // As the prompt route leaves it: the turn is claimed and running.
+    state.status = "running";
+    const agent = fakeAgent({ updates: [{ type: "summary-started" }] });
+    await prompt(state, agent, "first");
+    expect(state.contextDrops).toBe(1);
+    expect(state.generalInstructions).toBeUndefined();
+  });
+
+  test("changed instruction text is sent again", async () => {
+    const state = session();
+    const agent = fakeAgent();
+    await prompt(state, agent, "first");
+    state.generalInstructions = { agentId: "fake-agent", digest: "0".repeat(32) };
+    await prompt(state, agent, "second");
+    expect(sent(agent, 1)).toContain(agentSystemInstructions());
+  });
+
+  test("a read-only session neither sends nor records them", async () => {
+    const state = session();
+    state.readOnly = true;
+    const agent = fakeAgent();
+    await prompt(state, agent, "inspect");
+    expect(sent(agent, 0)).toBe("inspect");
+    expect(state.generalInstructions).toBeUndefined();
+  });
+
+  test("the frame is the whole saving: 6 KB down to the prompt alone", async () => {
+    const state = session();
+    const agent = fakeAgent();
+    await prompt(state, agent, "first");
+    await prompt(state, agent, "second");
+    const bytes = (text: string) => new TextEncoder().encode(text).length;
+    // Measured 2026-12-12: 5,240 B first (the frame is 5,234 B), 6 B second.
+    expect(bytes(sent(agent, 0))).toBeGreaterThan(5_000);
+    expect(bytes(sent(agent, 1))).toBe(6);
   });
 });

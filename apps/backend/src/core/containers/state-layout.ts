@@ -41,7 +41,7 @@ export const PROVIDER_STATE_TRACED_VERSIONS: Record<AgentPlatform, string> = {
   codex: "0.177.1",
   opencode: "2.4.4",
   pi: "1.8.0",
-  cursor: "1.5.3",
+  cursor: "1.5.7",
   grok: "1.0.106",
   // Nothing of Antigravity's is preserved (it has no container bridge yet,
   // `acp-provider-launch.ts`), so there is no layout to re-trace; the pin is

@@ -429,9 +429,12 @@ be resolved without them, and an ambiguous dispatch survives reconstruction
 as unknown rather than unsent.
 
 Traced against the versions in `PROVIDER_STATE_TRACED_VERSIONS` (Claude CLI
-2.1.335, Codex 0.177.1, OpenCode 2.4.4, Pi 1.8.0, `@cursor/sdk` 1.5.3, Grok
+2.1.335, Codex 0.177.1, OpenCode 2.4.4, Pi 1.8.0, `@cursor/sdk` 1.5.7, Grok
 1.0.106; re-traced 2026-12-03, nothing moved: the new files those versions
 write are preferences, caches, logs or notices, which a rebuild may drop), by reading the pinned binaries' strings and bundled docs.
+Cursor was again re-traced at 1.5.7 on 2026-12-11, and nothing moved: the new
+files it writes are preferences, caches, logs, notices or Git locks in the
+SDK's own plugin clones, which a rebuild may drop.
 Codex 0.177.1 was re-traced on 2026-12-11 by a loopback turn with
 `CODEX_SQLITE_HOME` set: its one new database, `turn_metadata_1.sqlite`, is
 written there with the others (`goals_1`, `logs_2`, `memories_1`, `queue_1`,

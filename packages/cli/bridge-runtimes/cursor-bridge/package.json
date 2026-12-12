@@ -3,9 +3,9 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@cursor/sdk": "1.5.3"
+    "@cursor/sdk": "1.5.7"
   },
   "patchedDependencies": {
-    "@cursor/sdk@1.5.3": "patches/@cursor%2Fsdk@1.5.3.patch"
+    "@cursor/sdk@1.5.7": "patches/@cursor%2Fsdk@1.5.7.patch"
   }
 }

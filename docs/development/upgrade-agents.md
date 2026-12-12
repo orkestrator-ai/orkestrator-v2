@@ -10,7 +10,7 @@ used by Orkestrator. These integrations do not share one upgrade mechanism:
 | Claude | `@anthropic-ai/claude-agent-sdk` drives native sessions; `@anthropic-ai/sdk` supplies message content types | The Agent SDK is pointed at Orkestrator's separately managed `claude` executable | Agent SDK `0.3.335`, Anthropic SDK `1.16.0`, CLI `2.1.335` (npm `latest`, not `stable`; verified 2026-12-03) |
 | Codex | No runtime `@openai/codex-sdk` dependency. The bridge speaks JSON-RPC to `codex app-server` using generated types | The pinned `codex` executable is the app-server and is also used by isolated `codex exec` helpers | CLI and generated protocol `0.177.1` (latest stable, verified 2026-12-11; 0.175.0, 0.176.0 and 0.177.0 skipped, see [Codex 0.177.1](#how-to-upgrade-codex)) |
 | OpenCode | No SDK: the backend's own 2.x client (`apps/backend/src/core/opencode2/`) | The pinned `opencode2` executable (OpenCode 2.x) runs `opencode serve` | CLI `2.4.4` (`opencode2`, npm `@opencode/cli` `latest`; verified 2026-12-03; OpenCode 1.x is retired) |
-| Cursor | `cursor-bridge` drives `@cursor/sdk` in process | No CLI; Cursor is SDK-only | SDK `1.5.3` (npm `latest`, verified 2026-12-03) |
+| Cursor | `cursor-bridge` drives `@cursor/sdk` in process | No CLI; Cursor is SDK-only | SDK `1.5.7` (npm `latest`, verified 2026-12-11) |
 | Grok | The ACP bridge spawns the CLI and speaks ACP over its stdio; `@agentclientprotocol/sdk` supplies the protocol types | The pinned `grok` executable runs `grok … agent stdio` | CLI `1.0.106` (`cli/stable` channel; verified 2026-12-11; 1.0.101–1.0.105 skipped), ACP SDK `2.15.0` |
 | Antigravity | The same ACP bridge spawns the CLI and speaks standard ACP; `@agentclientprotocol/sdk` supplies the protocol types | The pinned `antigravity` executable (alias `agy`) | CLI `1.5.29` (latest GitHub release; verified 2026-12-11; 1.5.24–1.5.28 skipped), ACP SDK `2.15.0` |
 | Pi | `@earendil-works/pi-coding-agent` drives sessions in process; `@earendil-works/pi-ai` and `@earendil-works/pi-agent-core` supply types (upstream removed `@earendil-works/pi-server` in 1.2.0) | The pinned `pi` bundle is the same program published a second way, and is what a Pi terminal tab runs | SDK and CLI `1.8.0` (npm `latest`, verified 2026-12-03) |
@@ -69,7 +69,7 @@ Still not enforced anywhere, by nature:
 Cursor's only agent pin is `@cursor/sdk`; see
 [Cursor (SDK bridge)](#cursor-sdk-bridge).
 
-Cursor 1.5.3 also has a Bun-export diagnostic seam patch registered in root
+Cursor 1.5.7 also has a Bun-export diagnostic seam patch registered in root
 `patchedDependencies`. Keep the pin, patch filename, registration, and lockfile
 aligned. The appended export references the SDK's minified stall-detector and
 execution-controller bindings: simply renaming the patch on upgrade is not
@@ -79,18 +79,47 @@ are found by their field lists: the stall detector opens with
 `timer;advisoryTimer;heartbeatOnlyTimer` and is assigned inside the lazy
 initializer that names `@anysphere/agent-client:stall-detector` (which the
 export must call first); the controller is the class opening with
-`serverStream;clientStream;controlledExecManager`. In 1.5.3 those are `D_t`,
-`Pje` and `N_t` (1.4.1: `XQ1`, `YQ1`, `$Q1`; 1.3.1: `rg0`, `HZ1`, `cg0`; 1.3.0: `Pg0`, `m91`, `Dg0`;
+`serverStream;clientStream;controlledExecManager` (1.5.7 adds
+`checkpointStoreWaits;ranToolCalls` and a five-argument constructor). In 1.5.7
+those are `H6t`, `EQe` and `F6t` (1.5.3: `D_t`, `Pje`, `N_t`; 1.4.1: `XQ1`,
+`YQ1`, `$Q1`; 1.3.1: `rg0`, `HZ1`, `cg0`; 1.3.0: `Pg0`, `m91`, `Dg0`;
 1.2.0: `Vm0`, `N71`, `Qm0`; 1.0.40: `W_0`, `x01`, `Z_0`; 1.0.37: `eR0`,
 `Er0`, `aR0`; 1.0.36: `aE0`, `Xn0`, `dE0`). All three live in
-`dist/bundled/index.js`. The controller loop is still
+`dist/bundled/index.js`.
+
+The loop's shape moved twice. Up to 1.5.3 it was one
 `for await (let q of Q) await this.clientStream.write(q)` (1.5.3:
-`for await(let a of o)await this.clientStream.write(a)`), but since 1.4.1 it
-sits in the controller's `execute` method, which `run` starts once per exec and
-awaits together before it returns, rather than inline in `run`. The hook wraps `run` only; it still
-covers every exec because `execute` reads `controlledExecManager` when `run`
-calls it. The seam test in `sdk-diagnostics.test.ts` accepts the loop in
-either place and fails if neither holds it. Run the Cursor
+`for await(let a of o)await this.clientStream.write(a)`), inline in `run`
+before 1.4.1 and in the controller's `execute` method since. Since 1.5.4
+(read from the 1.5.7 bundle) `run` still starts `execute` once per exec and
+awaits them all before it returns, but `execute` dispatches four ways, after
+asking the run's ran-tool-call records (`this.ranToolCalls`, set when a local
+run has `replayRanToolCallsOnRetry`, which local runs set by default) about
+the call:
+
+- **Replay:** a resume re-issued a call an earlier attempt finished; its
+  recorded messages are written one at a time, each awaited.
+- **Follow:** a resume re-issued a call an earlier attempt is still running;
+  the earlier run's messages are forwarded through a writer that returns the
+  write's promise, and the SDK's follower awaits each one before the next.
+- **Recorded** (`runRecorded`, the normal local path): a detached
+  `for(;;)` loop awaits each response, records it, and awaits its write
+  before pulling the next; after an abort or a failed write it keeps pulling
+  and recording without writing.
+- **Unrecorded** (`runUnrecorded`): a `while (!aborted)` loop races each
+  response against the abort and awaits its write before pulling the next.
+
+Only the recorded and unrecorded paths call `controlledExecManager.handle`,
+so replayed and followed calls are not observed by the diagnostics, and
+"executing" after an abort no longer means the previous response was written.
+`run` also aborts its pending execs once the server stream ends. The hook
+wraps `run` only; it still covers every exec because `execute` reads
+`controlledExecManager` when `run` calls it (including execs queued behind a
+checkpoint's store, which `run` also awaits). The seam test in
+`sdk-diagnostics.test.ts` checks this dispatch in the source and drives each
+of the four paths against the real prototype with a blocked write, failing if
+any of them advances before its write settles; the follower is module-private,
+so its awaited write is checked in the bundle text. Run the Cursor
 SDK diagnostics tests and version-drift test, then build/vendor the bridge and
 verify the packaged Bun import exposes `__orkestratorDiagnosticsV1`. Do not
 enable raw SDK logs as a substitute for the bounded observer.
@@ -3088,6 +3117,51 @@ trusting a green result.
    - No change to `ModelListItem`/`ModelSelection`, the credential store or
      login typings (`FileCredentialStore` now saves atomically), or the
      Max-mode rule. Still no approval or tool-call callback (D6 unchanged).
+
+   1.5.7 (checked 2026-12-11 by diffing the 1.5.3 and 1.5.7 typings and
+   bundles; the vendor changelog's newest entry is 1.5.4, and 1.5.5 to 1.5.7
+   have no published notes, so the rest comes from the bundle diff):
+   - The diagnostic seam bindings are now `H6t`, `EQe` and `F6t`, and the
+     controller's `execute` dispatches four ways (replay, follow, recorded,
+     unrecorded); see [What is enforced, and what is not](#what-is-enforced-and-what-is-not).
+     Each path still awaits every response write before advancing. The patch
+     is `patches/@cursor%2Fsdk@1.5.7.patch`.
+   - `run` now aborts the execs it started once the server stream ends, and
+     its context must carry `canceled` and `signal`; the seam test's vendor
+     context was extended accordingly.
+   - Unchanged: `messages.d.ts`, `tool-call-types.d.ts`, the
+     `InteractionUpdate` union, `SteerAckOutcome`, `ModelListItem`,
+     `ModelSelection` and the 75 `case"...ToolCall"` labels.
+     `RunResult`/`Run` gain an optional `structuredOutput` (only for a send
+     with `outputSchema`, which the bridge does not pass yet).
+   - `apiKey` widens to `string | CursorCredentialProvider`; the bridge still
+     passes its own resolved string, so `GROK_BUILD_API_KEY` and the other
+     ambient variables are still never used behind its back.
+   - Goal continuation is no longer server-gated: `agent_goal_continuation`
+     is gone from the bundle and the local goal continuation dropped its
+     `isEnabled` check, so a local run whose own Cursor goal is still ACTIVE
+     at the end of its turn always continues. `ToolName` is unchanged and
+     still names no goal tool; see the Goals note in
+     `bridges/cursor-bridge/AGENTS.md`.
+   - `runEvents.append` still rewrites the whole `run_events.ndjson`, so
+     `src/run-event-log.ts` stays (`run-event-log.test.ts` passes against
+     1.5.7).
+   - The Max-mode rule is unchanged: the function deciding it is the same
+     code as in 1.5.3 apart from its minified names.
+   - **Coordinator (D6):** `LocalAgentOptions` gains `loadParentRules` and
+     `onMcpElicitation` (URL-mode MCP elicitation, also per send). Neither is
+     an approval or tool-call callback, so the Cursor coordinator tier is
+     unchanged.
+   - **Capacity:** still no error or code names model capacity or overload.
+     The one new exported error is `RunLimitReachedError` (a `send({ limits })`
+     cap). Capacity task 4 of to-do 1010 still waits.
+   - Not adopted here (a later capability change): `agent.resumeTurn`,
+     native `send({ outputSchema })`, `onMcpElicitation`, `send({ limits })`,
+     `mcpServers[].skills` and `CursorCredentialProvider`.
+   - The flat build's static-import scan in `build-output.test.ts` now only
+     accepts package-shaped specifiers: the 1.5.7 bundle has a string literal
+     ending in `from` followed by another literal, which the old pattern read
+     as an import.
 3. Rebuild and prove the distributable shape, which a typecheck alone does not:
 
    ```bash
@@ -3139,7 +3213,10 @@ trusting a green result.
    `cursorSdkStateDirectoryPath()` hands it. (1.0.40 added an OS-temp
    `cursor-transcripts-*` fallback for agent transcripts when the home
    directory is not writable; those are not resume state.) Re-traced at
-   1.4.1 and again at 1.5.3: `getDefaultSdkStateRoot` is unchanged, and
+   1.4.1, at 1.5.3 and again at 1.5.7: `getDefaultSdkStateRoot` is unchanged
+   (1.5.7 refactors it to take injectable `homedir`, `createHash` and
+   `renameSync`, but still resolves `<home>/.cursor/projects/<slug>/sdk-agent-store/<sha256>`,
+   renaming a legacy md5-named directory into place), and
    `JsonlLocalAgentStore` still writes only `agents.ndjson`, `runs.ndjson`,
    `run_events.ndjson` and `checkpoints.ndjson`, each joined onto the root it
    is given (1.5.3 writes each through a `<file>.<random>` temporary beside
@@ -3149,6 +3226,11 @@ trusting a green result.
    block-list cache that expires after seven days): both drop. Its new path list
    (`byok.json`, `self-hosted-worker.json`, `agent-serve/credentials.json` and
    the like) names credential files it protects, not files it writes.
+   1.5.7 writes no new store or resume file. The file names it adds extend
+   that protected-credential list (Grok Build and plugin MCP credential
+   files, `github-connect-flow.json`, `local-plugin-variables.json`), and
+   its new `index.lock`/`sparse-checkout.lock` names are Git locks inside its
+   own plugin clones, not session state.
 8. Check how the SDK decides Max mode. Since 1.0.40 a send runs in Max mode
    (premium billing) when every catalogue variant consistent with its
    parameters is `isMaxMode`. `selectionIsMaxMode` in `src/models.ts` mirrors

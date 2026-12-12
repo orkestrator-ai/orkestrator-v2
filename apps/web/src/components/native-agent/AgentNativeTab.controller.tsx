@@ -3548,10 +3548,13 @@ export function SharedNativeAgentController({
     },
     [forkEnabled, forkPlan, joinMessageActions, renderForkAction, renderRewindAction],
   );
+  // Cursor rows without the marker (older transcripts) fall back to their plan
+  // call. An explicit `false` is a read-only workflow turn: never a plan to approve.
   const latestIsPlanReview =
     latestAssistantMessage?.planReview === true ||
     (platform === "cursor" &&
       latestAssistantMessage !== undefined &&
+      latestAssistantMessage.planReview !== false &&
       nativeMessageHasPlanTool(latestAssistantMessage));
   const showPlanReview =
     !isPipelineReview &&

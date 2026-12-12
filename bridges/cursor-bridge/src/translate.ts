@@ -1141,7 +1141,11 @@ export function currentAssistantMessage(state: SessionState): BridgeMessage {
     parts: [],
     createdAt: new Date().toISOString(),
     ...(state.composer.selectedModelId ? { modelId: state.composer.selectedModelId } : {}),
-    ...(state.composer.selectedModeId === "plan" ? { planReview: true } : {}),
+    // A workflow keeps a plan-mode session read-only for its sandbox (a
+    // pipeline or graph reviewer). Its read-only turns carry their own task,
+    // so their rows say explicitly that there is no plan to approve, which
+    // also stops a client inferring one from a `createPlan` call.
+    ...(state.composer.selectedModeId === "plan" ? { planReview: state.readOnly !== true } : {}),
   };
   state.messages.push(message);
   claimTurnRow(state, message);

@@ -2450,6 +2450,60 @@ describe("resumeSession", () => {
     expect(assistant?.parts[0]).not.toMatchObject({ toolArgs: { plan: expect.anything() } });
   });
 
+  test("a read-only session's rebuilt createPlan turn offers no plan to approve", async () => {
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const run = {
+      id: "run-read-only-plan",
+      status: "running",
+      createdAt: Date.now(),
+      supports: () => true,
+      async *stream() {
+        await hold;
+        yield* [];
+      },
+      wait: async () => {
+        run.status = "finished";
+        return { status: "finished" };
+      },
+      conversation: async () => [
+        {
+          type: "conversationTurn",
+          turn: {
+            userMessage: { text: "review it" },
+            steps: [
+              {
+                type: "toolCall",
+                message: {
+                  type: "createPlan",
+                  args: { plan: "# Findings\n\nNone." },
+                  result: { status: "success", value: {} },
+                },
+              },
+              { type: "assistantMessage", message: { text: "Review done." } },
+            ],
+          },
+        },
+      ],
+      cancel: async () => undefined,
+      onDidChangeStatus: () => () => undefined,
+    };
+    runs = { items: [run] };
+
+    const state = await resumeSession("agent-read-only-plan", undefined);
+    // The workflow's read-only boundary, as its prompt sets it.
+    state.readOnly = true;
+    release();
+    await state.recoveringRun;
+
+    const assistants = state.messages.filter((message) => message.role === "assistant");
+    expect(assistants.map((message) => message.content)).toEqual(["", "Review done."]);
+    expect(assistants.map((message) => message.planReview)).toEqual([false, false]);
+    expect(assistants[0]?.parts[0]).toMatchObject({ toolName: "createPlan" });
+  });
+
   test("historic createPlan variants are marked consistently with the renderer", async () => {
     runs = {
       items: [

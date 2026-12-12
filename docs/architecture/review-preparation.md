@@ -623,9 +623,16 @@ fan-out host's `reviewerMode: "plan"`; for a single pipeline reviewer,
 `startStage` and every redispatch of its session, including repairs, reminders
 and user messages). OpenCode reviewers also get the constrained reviewer shell.
 Codex skips its implementation-plan instructions and plan approval marker on
-explicitly read-only turns. A pipeline review opened in a native tab also
-omits the mode picker, Shift+Tab mode cycling, plan approval and Address all,
-including for earlier transcripts. The pipeline dispatches fixes separately.
+explicitly read-only turns, and Cursor marks a read-only session's rows
+`planReview: false`, so neither offers a plan to approve in any tab. A
+pipeline review opened in a native tab also omits the mode picker, Shift+Tab
+mode cycling, plan approval and Address all, including for earlier
+transcripts. A message typed into that tab is sent read-only in plan mode too:
+native dispatch checks the tab's `build-pipeline-session:` key against the
+pipeline record (same environment, session key and provider session, and a
+packaged review) before adding the boundary
+(`native-agent/pipeline-review-turn.ts`). The pipeline dispatches fixes
+separately.
 Consolidation is a report-only turn and is read-only too. How strongly
 read-only is enforced depends on the provider: Claude (with its OS sandbox)
 and Codex enforce it, OpenCode and Cursor configure it, Grok treats it as

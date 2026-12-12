@@ -70,4 +70,30 @@ test("Graph Run keeps its overview scroll position behind another pane", async (
   await page.getByRole("button", { name: "Activate graph pane" }).click();
   await expect(overview).toBeVisible();
   await expect.poll(() => overview.evaluate((element) => element.scrollTop)).toBe(offset);
+  // Avoid scrolling the toggle into view before collapse.
+  const toggle = page.getByRole("button", { name: "Graph", exact: true });
+  await toggle.evaluate((button: HTMLButtonElement) => button.click());
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  await expect.poll(() => overview.evaluate((element) => element.scrollTop)).toBe(offset);
+});
+
+test("Graph Run follows a newer snapshot while collapsed and restores keyboard actions", async ({
+  page,
+}) => {
+  await page.goto("/graph-run-flow");
+  const toggle = page.getByRole("button", { name: "Graph", exact: true });
+  await toggle.press("Enter");
+  await expect(page.getByRole("tabpanel", { name: "plan", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Activate other pane" }).click();
+  await page.getByRole("button", { name: "Advance graph run" }).click();
+  await page.getByRole("button", { name: "Activate graph pane" }).click();
+  await expect(page.getByRole("tabpanel", { name: "consolidate", exact: true })).toBeVisible();
+  await toggle.press("Enter");
+  const selected = page.getByRole("tab", { name: /^consolidate,/ });
+  await expect(selected).toHaveAttribute("aria-selected", "true");
+  await selected.press("Shift+F10");
+  await expect(page.getByRole("menuitem", { name: "Restart from here" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
 });

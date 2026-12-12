@@ -1,4 +1,4 @@
-import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { act } from "react";
 import { buildPipelineFixture } from "@/test/build-pipeline-fixture";
@@ -41,6 +41,9 @@ import {
   pipelineStore,
   renderInBuildChat,
 } from "./build-chat-tab-test-support";
+
+import * as eligibility from "./pipeline-flow";
+import * as faces from "./PipelineFlowGraph";
 
 afterAll(restoreBuildChatTabMocks);
 afterEach(cleanupBuildChatScope);
@@ -108,6 +111,8 @@ test.each(["chat", "review", "key information"])(
       renderInBuildChat(<PipelineKeyInformationTab data={data} />);
     }
     expect(screen.getByRole("status").textContent).toContain("Loading");
+    // The workflow domain loads lazily. Wait until the request owns the rejection.
+    await waitFor(() => expect(getBuildPipelineControlMock).toHaveBeenCalledTimes(1));
     await act(async () => read.reject(new Error("offline")));
     expect(screen.getByRole("alert").textContent).toContain("Could not load");
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -892,6 +897,47 @@ describe("node face rows", () => {
         }),
       ],
     });
+
+  test("ticks live durations without rebuilding actions or hidden faces", () => {
+    let now = Date.parse(CREATED) + 5000;
+    const date = spyOn(Date, "now").mockImplementation(() => now);
+    const interval = spyOn(window, "setInterval");
+    const actions = spyOn(eligibility, "pipelineSkipAction");
+    const views = spyOn(faces, "pipelineNodeView");
+    try {
+      renderPipelineTab(running(), { isActive: true });
+      const tick = interval.mock.calls.find(([, ms]) => ms === 1000)?.[0];
+      if (typeof tick !== "function") throw new Error("Missing flow clock");
+      const advance = () => {
+        actions.mockClear();
+        views.mockClear();
+        const progress = screen.getByTestId("pipeline-progress");
+        const before = progress.textContent;
+        now += 1000;
+        act(() => {
+          tick();
+        });
+        expect(progress.textContent).not.toBe(before);
+        expect(actions).not.toHaveBeenCalled();
+        expect(views).not.toHaveBeenCalled();
+      };
+      advance();
+      expect(graphNode("Build").textContent).toContain("6s");
+      const toggle = screen.getByRole("button", { name: "Pipeline" });
+      fireEvent.click(toggle);
+      expect(views.mock.calls.map(([props]) => props.node.title)).toEqual(["Build"]);
+      expect(actions).toHaveBeenCalledTimes(1);
+      advance();
+      fireEvent.click(toggle);
+      expect(views.mock.calls.length).toBeGreaterThan(1);
+      expect(graphNode("Build").textContent).toContain("7s");
+    } finally {
+      views.mockRestore();
+      actions.mockRestore();
+      interval.mockRestore();
+      date.mockRestore();
+    }
+  });
 
   test("a running node puts its title, model and clock on three rows", () => {
     const now = Date.parse("2026-07-29T00:02:35.000Z");

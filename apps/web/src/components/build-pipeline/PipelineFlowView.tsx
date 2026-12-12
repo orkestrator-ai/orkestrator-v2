@@ -1,15 +1,5 @@
 import { AutoPipelineBuildNotes } from "../review/AutoPipelineBuildNotes";
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   ChevronDown,
@@ -50,7 +40,12 @@ import {
 } from "@/stores/flowGraphViewStore";
 import { useOptionalTerminalContext, type CreateTabOptions } from "@/contexts/TerminalContext";
 import { useReviewModelCatalog } from "@/hooks/useBuildLaunchOptions";
-import { useScrollOffsetAcrossHide } from "@/hooks/useScrollOffsetAcrossHide";
+import {
+  FlowOverviewScroll,
+  useFlowClock,
+  useFlowExpansionScroll,
+} from "@/components/flow-graph/FlowOverview";
+import { useRuntimeClockNow, type RuntimeClock } from "@/lib/review/runtime-clock";
 import { usePullRequest } from "@/hooks/usePullRequest";
 import { resolveCatalogModelLabel } from "@/lib/chat/model-label";
 import { modelsForAgent } from "@/lib/agent-launch";
@@ -91,29 +86,6 @@ import { PipelineAddressFindingsReport } from "./PipelineAddressFindingsReport";
 import { usePipelineCodeRewind } from "./PipelineCodeRewindDialog";
 import { usePipelineRestartIn } from "./PipelineRestartInDialog";
 import type { PipelineControls } from "./usePipelineControls";
-
-const NO_CLOCK_SUBSCRIPTION = () => {};
-
-/**
- * The wall clock behind the graph's live durations, as an external store: it
- * is re-read when a subscription starts and on every one-second tick, and
- * holds still in between so the snapshot is stable.
- */
-function createDisplayClock() {
-  let now = Date.now();
-  return {
-    getSnapshot: () => now,
-    subscribe: (onChange: () => void) => {
-      const tick = () => {
-        now = Date.now();
-        onChange();
-      };
-      tick();
-      const interval = window.setInterval(tick, 1_000);
-      return () => window.clearInterval(interval);
-    },
-  };
-}
 
 /** One thing a node lets the user do, in its context menu and its inspector. */
 export interface PipelineNodeAction {
@@ -255,14 +227,8 @@ export function PipelineFlowView({
     [fullModel, passKey],
   );
 
-  const [displayClock] = useState(createDisplayClock);
-  const live = model.nodes.some((node) => node.state === "running");
-  const subscribeDisplayClock = useCallback(
-    (onChange: () => void) =>
-      !isActive || !live ? NO_CLOCK_SUBSCRIPTION : displayClock.subscribe(onChange),
-    [displayClock, isActive, live],
-  );
-  const now = useSyncExternalStore(subscribeDisplayClock, displayClock.getSnapshot);
+  const clock = useFlowClock(isActive && model.nodes.some((node) => node.state === "running"));
+  const now = clock.getNow();
 
   // The running step, else the last step reached; a node the user picked
   // wins while it exists. Notes counts as reached only once the run completes,
@@ -298,27 +264,7 @@ export function PipelineFlowView({
   if (landedViewKey !== null && (!followsNotes || landedViewKey !== viewKey)) {
     setLandedViewKey(null);
   }
-  const graphContainerRef = useRef<HTMLDivElement>(null);
-  const expandedScrollTop = useRef<number | null>(null);
-  useLayoutEffect(() => {
-    if (collapsed || expandedScrollTop.current === null) return;
-    const graph = graphContainerRef.current;
-    const scroller = graph?.closest<HTMLElement>('[data-testid="pipeline-flow-scroll"]');
-    if (!graph || !scroller) return;
-    const restore = () => {
-      const top = expandedScrollTop.current;
-      if (top === null || scroller.scrollHeight - scroller.clientHeight < top) return;
-      scroller.scrollTop = top;
-      expandedScrollTop.current = null;
-      observer.disconnect();
-    };
-    // Expansion mounts an unmeasured graph first. Wait for its real height
-    // before restoring an offset the collapsed inspector may have clamped.
-    const observer = new ResizeObserver(restore);
-    observer.observe(graph);
-    restore();
-    return () => observer.disconnect();
-  }, [collapsed]);
+  const { graphContainerRef, rememberScroll } = useFlowExpansionScroll(collapsed);
   const selectedSessionId = selected?.session?.sdkSessionId ?? null;
   // The shell's info pane reads which stage session is on screen.
   useEffect(() => {
@@ -606,11 +552,12 @@ export function PipelineFlowView({
     );
   };
 
-  const nodeActions = new Map<string, PipelineNodeAction[]>();
+  if (!selected) return null;
+  let selectedActions: PipelineNodeAction[] = [];
   const views = new Map<string, FlowNodeModel>();
-  for (const node of model.nodes) {
+  for (const node of collapsed ? [selected] : model.nodes) {
     const actions = actionsFor(node);
-    nodeActions.set(node.id, actions);
+    if (node === selected) selectedActions = actions;
     const canOpen =
       Boolean(node.session && createTab) ||
       (node.kind === "pr" && Boolean(pullRequest && shipped)) ||
@@ -627,7 +574,7 @@ export function PipelineFlowView({
         else if (node.kind === "notes") openNotes();
         else openSession(node);
       },
-      contextMenu: contextMenuFor(actions),
+      contextMenu: collapsed ? null : contextMenuFor(actions),
     });
     if (
       active &&
@@ -653,18 +600,7 @@ export function PipelineFlowView({
         : [],
     ),
   );
-  const elapsed = Number.isFinite(startMs)
-    ? formatElapsedWithHours(
-        Math.max(
-          0,
-          Math.floor(((active ? now : Number.isFinite(endMs) ? endMs : now) - startMs) / 1_000),
-        ),
-      )
-    : null;
-
-  if (!selected) return null;
   const selectedView = views.get(selected.id)!;
-  const selectedActions = nodeActions.get(selected.id) ?? [];
   // The Tests view's own "Stop tests and continue" is the same skip.
   const skipValidation = selectedActions.find(
     (action) => action.key === "skip" && selected.hasValidation,
@@ -683,7 +619,7 @@ export function PipelineFlowView({
   const showTranscript = selected.session !== undefined && !selected.placeholder;
   // A step that failed for want of a login is retried from its sign-in card,
   // with the same control its context menu offers.
-  const selectedRetry = (nodeActions.get(selected.id) ?? actionsFor(selected)).find(
+  const selectedRetry = selectedActions.find(
     (action) => action.key === "retry-stage" || action.key === "retry-reviewer",
   );
   const retryAfterSignIn = selectedRetry?.retry
@@ -694,11 +630,7 @@ export function PipelineFlowView({
     "aria-expanded": !collapsed,
     "aria-controls": graphId,
     onClick: () => {
-      if (!collapsed) {
-        expandedScrollTop.current =
-          graphContainerRef.current?.closest<HTMLElement>('[data-testid="pipeline-flow-scroll"]')
-            ?.scrollTop ?? null;
-      }
+      rememberScroll();
       setCollapsed(collapsedKey, !collapsed);
     },
   } as const;
@@ -708,7 +640,7 @@ export function PipelineFlowView({
       className="truncate text-[11px] text-muted-foreground tabular-nums"
     >
       {summary}
-      {elapsed ? ` · ${elapsed}` : ""}
+      <PipelineElapsed clock={clock} startMs={startMs} endMs={endMs} active={active} />
     </span>
   );
 
@@ -716,7 +648,7 @@ export function PipelineFlowView({
     <div ref={setTabRoot} className="relative flex min-h-0 flex-1 flex-col">
       {/* Below the overview's own header row when it has one, so its controls stay reachable. */}
       <FloatingNoticeLayer anchorClassName={headerSlots ? "top-3 right-3" : "top-12 right-3"}>
-        <OverviewScroll>
+        <FlowOverviewScroll clock={clock} testId="pipeline-flow-scroll">
           <div className="@container flex min-h-full flex-col">
             {notices}
             {pipelineReviewWorktreeChanged(pipeline) ? (
@@ -832,7 +764,6 @@ export function PipelineFlowView({
                     node={selected}
                     pipeline={pipeline}
                     environmentId={environmentId}
-                    now={now}
                     pullRequest={pullRequest}
                     shipped={shipped}
                     validationStop={validationStop}
@@ -860,7 +791,6 @@ export function PipelineFlowView({
                       environmentId={environmentId}
                       run={selected.validationRun ?? pipeline.validationRun!}
                       reviewPackage={pipeline.reviewPackage}
-                      now={now}
                       {...validationStop}
                     />
                   </TabsContent>
@@ -887,7 +817,7 @@ export function PipelineFlowView({
               />
             </FlowInspectorPanel>
           </div>
-        </OverviewScroll>
+        </FlowOverviewScroll>
       </FloatingNoticeLayer>
       {codeRewind.dialog}
       {restartIn.dialog}
@@ -911,25 +841,6 @@ export function PipelineFlowView({
             headerSlots.graphToggle,
           )
         : null}
-    </div>
-  );
-}
-
-/**
- * The graph and inspector's shared scroll area. A stable gutter keeps the
- * graph's width, and so its zoom, from changing when the inspector grows enough
- * to need a scrollbar. The reader's place survives another tab taking over.
- */
-function OverviewScroll({ children }: { children: ReactNode }) {
-  const scrollRef = useRef<HTMLDivElement>(null);
-  useScrollOffsetAcrossHide(scrollRef);
-  return (
-    <div
-      ref={scrollRef}
-      data-testid="pipeline-flow-scroll"
-      className="flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable]"
-    >
-      {children}
     </div>
   );
 }
@@ -1048,7 +959,6 @@ function InspectorBody({
   node,
   pipeline,
   environmentId,
-  now,
   pullRequest,
   shipped,
   validationStop,
@@ -1057,7 +967,6 @@ function InspectorBody({
   node: PipelineFlowNode;
   pipeline: BuildPipeline;
   environmentId: string;
-  now: number;
   pullRequest: ReturnType<typeof usePipelinePullRequest>;
   shipped: boolean;
   validationStop: { onStop?: () => void; stopping?: boolean };
@@ -1104,7 +1013,6 @@ function InspectorBody({
         reviewPackage={pipeline.reviewPackage}
         stopCommand={node.superseded ? null : undefined}
         runNowCommand={node.superseded ? null : undefined}
-        now={now}
         {...validationStop}
       />
     );
@@ -1227,4 +1135,28 @@ function PreviousAttempt({
       </ul>
     </div>
   );
+}
+
+function PipelineElapsed({
+  clock,
+  startMs,
+  endMs,
+  active,
+}: {
+  clock: RuntimeClock;
+  startMs: number;
+  endMs: number;
+  active: boolean;
+}) {
+  const now = useRuntimeClockNow(clock);
+  const elapsed = Number.isFinite(startMs)
+    ? formatElapsedWithHours(
+        Math.max(
+          0,
+          Math.floor(((active ? now : Number.isFinite(endMs) ? endMs : now) - startMs) / 1_000),
+        ),
+      )
+    : null;
+
+  return elapsed ? ` · ${elapsed}` : null;
 }

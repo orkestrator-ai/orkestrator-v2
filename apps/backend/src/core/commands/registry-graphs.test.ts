@@ -17,6 +17,7 @@ import {
   sampleGraphTemplate,
   type GraphTemplateFixture,
 } from "../graph/template-test-support.js";
+import { graphEnvironmentFixture } from "../graph/run-test-support.js";
 
 let fixture: GraphTemplateFixture;
 let context: CommandContext;
@@ -86,6 +87,92 @@ describe("graph template commands", () => {
       }),
     ).toBe("invalid-request");
   });
+  test("recovery drafts are owned by an environment and removed with it", async () => {
+    const { projectId, storage } = fixture;
+    await storage.addEnvironment(graphEnvironmentFixture({ id: "env-a", projectId }));
+    await storage.addEnvironment(graphEnvironmentFixture({ id: "env-b", projectId, order: 1 }));
+    const a = { scope: "draft", owner: "env-a" };
+    const b = { scope: "draft", owner: "env-b" };
+    const library = { scope: "project", owner: projectId };
+    const draft = JSON.stringify({ id: "half", prompt: "unsaved prompt text" });
+    // A recovery copy may be incomplete, but it must be an object.
+    expect(await refused("graph_editor_save", { ...a, text: "[]", expectedRevision: 0 })).toBe(
+      "invalid-request",
+    );
+    expect(await run("graph_editor_save", { ...a, text: draft, expectedRevision: 0 })).toEqual({
+      revision: 1,
+    });
+    await run("graph_editor_save", { ...b, text: draft, expectedRevision: 0 });
+    await run("graph_editor_save", { ...library, text: "[]", expectedRevision: 0 });
+    // Clearing keeps the revision, so a stale writer cannot bring the text back.
+    expect(await run("graph_editor_save", { ...b, text: null, expectedRevision: 1 })).toEqual({
+      revision: 2,
+    });
+    expect(await refused("graph_editor_save", { ...b, text: draft, expectedRevision: 1 })).toBe(
+      "revision-conflict",
+    );
+    expect(await run("graph_editor_get", b)).toEqual({ revision: 2, text: null });
+    expect(
+      await refused("graph_editor_save", {
+        scope: "draft",
+        owner: "missing",
+        text: draft,
+        expectedRevision: 0,
+      }),
+    ).toBe("invalid-request");
+
+    await storage.removeEnvironment("env-a");
+    expect(storage.graphTemplates.getGraphEditorRecord("draft:env-a")).toEqual({
+      revision: 0,
+      text: null,
+    });
+    // A late backup for the removed environment is refused and leaves nothing.
+    expect(await refused("graph_editor_save", { ...a, text: draft, expectedRevision: 0 })).toBe(
+      "invalid-request",
+    );
+    expect(storage.graphTemplates.getGraphEditorRecord("draft:env-a").text).toBeNull();
+    // The other environment's draft and the project library stay.
+    expect(storage.graphTemplates.getGraphEditorRecord("draft:env-b").revision).toBe(2);
+    expect(storage.graphTemplates.getGraphEditorRecord(`project:${projectId}`).text).toBe("[]");
+  });
+
+  test("a backup racing the environment's removal does not outlive it", async () => {
+    const { projectId, storage } = fixture;
+    await storage.addEnvironment(graphEnvironmentFixture({ id: "env-a", projectId }));
+    const draft = JSON.stringify({ id: "half" });
+    // The owner check passes, then the environment goes before the write lands.
+    const getEnvironment = storage.getEnvironment.bind(storage);
+    let first = true;
+    context = {
+      ...context,
+      storage: new Proxy(storage, {
+        get(target, key, receiver) {
+          if (key !== "getEnvironment") return Reflect.get(target, key, receiver);
+          return async (id: string) => {
+            const found = await getEnvironment(id);
+            if (first) {
+              first = false;
+              await storage.removeEnvironment(id);
+            }
+            return found;
+          };
+        },
+      }),
+    } as unknown as CommandContext;
+    expect(
+      await refused("graph_editor_save", {
+        scope: "draft",
+        owner: "env-a",
+        text: draft,
+        expectedRevision: 0,
+      }),
+    ).toBe("invalid-request");
+    expect(storage.graphTemplates.getGraphEditorRecord("draft:env-a")).toEqual({
+      revision: 0,
+      text: null,
+    });
+  });
+
   test("are registered through createCommandRegistry", () => {
     for (const name of [
       "graph_templates_list",

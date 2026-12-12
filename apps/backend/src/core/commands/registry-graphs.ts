@@ -145,12 +145,19 @@ export function registerGraphTemplateCommands(register: CommandRegistrar): void 
     if (args.text !== null) validateEditorText(args.text, args.scope === "draft");
     const revision = revisionArg(args.expectedRevision, "expectedRevision");
     if (revision === undefined) invalid("A revision is required");
-    return context.storage.graphTemplates.saveGraphEditorRecord(
+    const saved = context.storage.graphTemplates.saveGraphEditorRecord(
       key,
       revision,
       args.text,
       args.scope === "draft" ? args.owner : undefined,
     );
+    // The environment may have been removed while this write waited: its
+    // removal already swept the draft, so a late backup must not recreate it.
+    if (args.scope === "draft" && !(await context.storage.getEnvironment(args.owner))) {
+      context.storage.graphTemplates.deleteGraphEditorDraft(args.owner);
+      invalid("Unknown editor owner");
+    }
+    return saved;
   });
   register(graphTemplatesListCommand, async (args, context) => {
     const projectId = projectIdArg(args.projectId);

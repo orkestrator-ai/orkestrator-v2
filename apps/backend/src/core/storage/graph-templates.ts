@@ -638,6 +638,18 @@ export class GraphTemplatesRepository {
     });
   }
 
+  /**
+   * Environment removal: its recovery draft holds unsaved prompt text and
+   * examples, so it goes with the environment. Whether a row was removed.
+   */
+  deleteGraphEditorDraft(environmentId: string): boolean {
+    return this.context.updateStoreRow<boolean>(
+      this.graphEditorFile(),
+      "draft:" + environmentId,
+      (current) => (current === undefined ? { result: false } : { result: true, delete: true }),
+    );
+  }
+
   /** Project removal: its trust records and ceiling have nothing left to answer for. */
   deleteGraphProjectSettings(projectId: string): void {
     this.context.updateStoreRow(this.graphEditorFile(), "project:" + projectId, () => ({
@@ -684,6 +696,7 @@ export type GraphTemplatesStorage = Pick<
   GraphTemplatesRepository,
   | "getGraphEditorRecord"
   | "saveGraphEditorRecord"
+  | "deleteGraphEditorDraft"
   | "listGraphTemplateRecords"
   | "getGraphTemplateRecord"
   | "saveGraphTemplateRecord"

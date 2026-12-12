@@ -655,9 +655,15 @@ export class GraphRunLaunchService {
         bindingList(kept).every(
           (member) => isAgentPlatform(member.platform) && enabled.includes(member.platform),
         );
-      result[role.key] = structuredClone(
-        role.defaultModel ?? (fits ? kept! : fromSettings[role.key]!),
-      );
+      // The designer's model stands only when this host can run its provider;
+      // otherwise the saved or settings default takes its place, as above.
+      const designed =
+        role.defaultModel &&
+        isAgentPlatform(role.defaultModel.platform) &&
+        enabled.includes(role.defaultModel.platform)
+          ? role.defaultModel
+          : undefined;
+      result[role.key] = structuredClone(designed ?? (fits ? kept! : fromSettings[role.key]!));
     }
     return result;
   }

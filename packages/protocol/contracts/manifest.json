@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1111,
-    "defined": 1111,
+    "commands": 1112,
+    "defined": 1112,
     "untyped": 0,
     "events": 48
   },
@@ -3715,6 +3715,15 @@
       "critical": [],
       "argsDigest": "sha256:45bff09f3d5cd8e7813458fe4c552930f769674c26804bf30d8cbdca21e9bf33",
       "resultDigest": "sha256:970c3d5fa187aa229de1eaf65466a36c8a188d9c1caab6e0e7940249745a6672"
+    },
+    "get_files_panel_snapshot": {
+      "domain": "files",
+      "since": 1,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:4cd0f6b9fe77b8e27f311c6e8f8f7188b566d003052d0c9761bcbafd98a2f19e",
+      "resultDigest": "sha256:6b2bab2cd4cf7da174bc2ee0d7b267b5fe3ea8689b4e890b4d3771d4aa4bf15e"
     },
     "get_fleet_update_policy": {
       "domain": "system",

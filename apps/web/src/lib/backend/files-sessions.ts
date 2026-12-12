@@ -4,7 +4,11 @@ import { asWebModel, nativeSessions } from "@/lib/node-scope/domains/native-sess
 import { files, type FilesApi } from "@/lib/node-scope/domains/files";
 import { git } from "@/lib/node-scope/domains/git";
 import { pullRequests } from "@/lib/node-scope/domains/pull-requests";
-import type { FileContentSchema } from "@orkestrator/protocol/contract/domains/files";
+import type {
+  FileContentSchema,
+  getFilesPanelSnapshotCommand,
+} from "@orkestrator/protocol/contract/domains/files";
+import type { ArgsOf, ResultOf } from "@orkestrator/protocol/contract/command";
 import type * as Schema from "effect/Schema";
 import type { AgentSettingsTier } from "@orkestrator/protocol/agent-settings";
 import type { FileWritePrecondition } from "@orkestrator/protocol/file-write-precondition";
@@ -299,6 +303,24 @@ export function createFilesSessionsApi(client: BackendClient) {
       ...(directChildren ? { directChildren } : {}),
     });
     return normalizeFileSubtreeSnapshot(response, "get_file_subtree");
+  }
+
+  /**
+   * The Files panel's All files poll in one request (network-bytes 2014). A
+   * backend without the command answers "unsupported"; the panel then reads
+   * the tree, the status and each directory separately, as before.
+   */
+  async function getFilesPanelSnapshot(
+    request: ArgsOf<typeof getFilesPanelSnapshotCommand>,
+  ): Promise<ResultOf<typeof getFilesPanelSnapshotCommand> | "unsupported"> {
+    try {
+      return await filesDomain().get_files_panel_snapshot(request);
+    } catch (error) {
+      if (incompatibility(error, "get_files_panel_snapshot")?.code === "unknown-command") {
+        return "unsupported";
+      }
+      throw error;
+    }
   }
 
   /** Read a file from inside a container */
@@ -979,6 +1001,7 @@ export function createFilesSessionsApi(client: BackendClient) {
     getFileTree,
     getFileTreeSnapshot,
     getFileSubtreeSnapshot,
+    getFilesPanelSnapshot,
     readContainerFile,
     readContainerFileBase64,
     writeContainerFile,
@@ -1049,6 +1072,7 @@ export const {
   getFileTree,
   getFileTreeSnapshot,
   getFileSubtreeSnapshot,
+  getFilesPanelSnapshot,
   readContainerFile,
   readContainerFileBase64,
   writeContainerFile,

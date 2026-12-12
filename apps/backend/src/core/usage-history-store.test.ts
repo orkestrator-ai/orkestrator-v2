@@ -819,6 +819,56 @@ describe("the finished report cache", () => {
     expect(store.report({ days: 7 }).sessions).toBe(1);
   });
 
+  test("one snapshot survives a concurrent purge and write, then the next query refreshes", async () => {
+    const clock = { value: new Date(2026, 9, 20, 9) };
+    const { directory, database, store, rows } = await seeded(clock);
+    const other = await storeWithClock(clock, directory);
+    const before = store.report();
+    store.clearReportCache();
+    const snapshot = database.rows(USAGE_HISTORY_STORE);
+    const list = snapshot.list.bind(snapshot);
+    rows.mockImplementationOnce(() => ({
+      ...snapshot,
+      list(options) {
+        const entries = list(options);
+        expect(other.store.deleteByEnvironment("env-1")).toBe(1);
+        other.store.recordTurns({
+          sessionKey: "env-2:codex:tab",
+          environmentId: "env-2",
+          platform: "codex",
+          turns: [turn("replacement", { outputTokens: 999 })],
+        });
+        return entries;
+      },
+    }));
+    expect(store.report()).toEqual(before);
+    const after = store.report();
+    expect(after.recordedPlatforms).toEqual(["codex"]);
+    expect(after.totals.outputTokens).toBe(999);
+    expect(after).toEqual(other.store.report());
+  });
+
+  test("replacing the database at the same revision discards cached results", async () => {
+    const clock = { value: new Date(2026, 9, 20, 9) };
+    const first = await seeded(clock);
+    const second = connect(await dataDirectory());
+    const replacement = new UsageHistoryStore({ database: () => second, now: () => clock.value });
+    replacement.recordTurns({
+      sessionKey: "env-2:codex:tab",
+      environmentId: "env-2",
+      platform: "codex",
+      turns: [turn("replacement")],
+    });
+    let current = first.database;
+    const store = new UsageHistoryStore({ database: () => current, now: () => clock.value });
+    expect(store.report().recordedPlatforms).toEqual(["claude"]);
+    expect(current.storeRevision(USAGE_HISTORY_STORE)).toBe(
+      second.storeRevision(USAGE_HISTORY_STORE),
+    );
+    current = second;
+    expect(store.report()).toEqual(replacement.report());
+  });
+
   test("a day rollover invalidates it with no write", async () => {
     const clock: Clock = { value: new Date(2026, 9, 20, 23, 59, 0) };
     const { store, rows } = await seeded(clock);

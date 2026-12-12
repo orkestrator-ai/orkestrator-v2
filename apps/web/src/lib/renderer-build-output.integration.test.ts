@@ -9,6 +9,7 @@ import {
   lazyClosureFigures,
   readManifest,
   staticClosure,
+  workerFigures,
 } from "../../scripts/build-size-report";
 
 /**
@@ -89,5 +90,38 @@ describe("on-demand chunks (ticket 2022)", () => {
       const closure = await lazyClosureFigures(build, manifest, key);
       expect(closure.requests, key).toBeLessThan(LAZY_REQUEST_BUDGET);
     }
+  });
+});
+
+describe("the transcript highlight worker (ticket 2023)", () => {
+  /**
+   * One 1,479,656 B file (265,017 B brotli) with every grammar inlined
+   * before; 115,336 B (32,477 B brotli) once it became an ES worker.
+   */
+  const WORKER_BYTES_BUDGET = 150_000;
+  const WORKER_BROTLI_BUDGET = 45_000;
+
+  test("the worker entry is small and fetches each grammar, theme and the engine on demand", async () => {
+    const [worker, ...others] = await workerFigures(build, /^highlight\.worker-[\w-]+\.js$/);
+    expect(others).toEqual([]);
+    expect(worker!.firstDownload.requests).toBe(1);
+    expect(worker!.firstDownload.bytes).toBeLessThan(WORKER_BYTES_BUDGET);
+    expect(worker!.firstDownload.brotli).toBeLessThan(WORKER_BROTLI_BUDGET);
+    const onDemand = worker!.onDemand.map(({ file }) =>
+      file.replace(/^assets\/|-[\w-]{8}\.js$/g, ""),
+    );
+    for (const name of [
+      "typescript",
+      "python",
+      "rust",
+      "diff",
+      "github-dark",
+      "github-light",
+      "wasm",
+    ]) {
+      expect(onDemand).toContain(name);
+    }
+    // Eighteen grammars, two themes and the Oniguruma engine.
+    expect(worker!.onDemandChunks).toBeGreaterThanOrEqual(21);
   });
 });

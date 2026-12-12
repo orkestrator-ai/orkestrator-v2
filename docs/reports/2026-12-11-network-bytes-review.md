@@ -398,6 +398,9 @@ idle Settings preload is 177,662 B brotli, from 498,633 B.
 A-6 is done in [2022](../../plans/network-bytes/2022-merge-micro-chunks.md):
 48 of 141 chunks are under 10 KB, from 232 of 318, and the project screen
 loads in 44 requests, from 124.
+A-7 is done in [2023](../../plans/network-bytes/2023-highlight-worker-es-format.md):
+the worker entry is 32,477 B brotli and fetches the engine and each grammar
+on demand (190,389 B for entry and engine, from 265,017 B).
 
 **A-9.** The hosted landing page (`apps/web-public`) shows a 512 px logo at
 88 px and imports the renderer's whole stylesheet; it was not built, so no

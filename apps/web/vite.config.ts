@@ -78,5 +78,14 @@ export default defineConfig(async () => {
     preview: {
       port,
     },
+    // Network-bytes ticket 2023: an ES worker keeps its `import()` calls, so
+    // the transcript highlighter fetches the grammars a transcript uses
+    // rather than all eighteen inlined into one file. Every worker here is
+    // already constructed with `type: "module"` (Vite's `?worker` follows
+    // this format), and worker scripts carry no policy of their own
+    // (docs/architecture/renderer-security.md).
+    worker: {
+      format: "es" as const,
+    },
   };
 });

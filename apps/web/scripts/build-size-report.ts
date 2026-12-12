@@ -213,11 +213,19 @@ export async function workerFigures(outDir: string, worker: RegExp) {
       if (file) statics.add(`assets/${file}`);
     }
     const dynamic = new Set<string>();
-    for (const [, file] of code.matchAll(/import\(\s*["']\.\/([^"']+\.js)["']\s*\)/g)) {
+    for (const [, file] of code.matchAll(/import\(\s*["'`]\.\/([^"'`]+\.js)["'`]\s*\)/g)) {
       if (file) dynamic.add(`assets/${file}`);
     }
     const first = await filesFigures(outDir, [`assets/${name}`, ...statics]);
-    results.push({ file: `assets/${name}`, firstDownload: first, onDemandChunks: dynamic.size });
+    const onDemand = await Promise.all(
+      [...dynamic].sort().map(async (file) => ({ file, ...(await filesFigures(outDir, [file])) })),
+    );
+    results.push({
+      file: `assets/${name}`,
+      firstDownload: first,
+      onDemandChunks: dynamic.size,
+      onDemand: onDemand.map(({ file, bytes, brotli }) => ({ file, bytes, brotli })),
+    });
   }
   return results;
 }

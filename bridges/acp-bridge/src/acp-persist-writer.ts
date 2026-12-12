@@ -36,9 +36,38 @@ const log = createLogger("bridge.acp");
  * Nothing here may import `acp-persistence`, `acp-tools` or `acp-transcript`.
  */
 
-// Keep the original property order, including messages in the middle of each
-// session. Subtracting the empty session size charges exactly the contents of
-// its message array (the brackets are already in metadata).
+// The transcript sits in the middle of each session record. A per-process
+// marker in its place splits the record into the encoded metadata around it,
+// so the messages can be encoded one row at a time without changing property
+// order. JSON string escaping keeps the marker out of every other field unless
+// a field already contains this process's random value.
+const MESSAGES_MARKER = `\u0000acp-messages-${randomBytes(16).toString("hex")}`;
+const ENCODED_MESSAGES_MARKER = JSON.stringify(MESSAGES_MARKER);
+
+function splitSessionRecord(session: PersistedState["sessions"][number]) {
+  const record = JSON.stringify({ ...session, messages: MESSAGES_MARKER });
+  const at = record.indexOf(ENCODED_MESSAGES_MARKER);
+  if (at < 0) throw new Error("ACP persisted session record has no transcript field");
+  const head = record.slice(0, at);
+  const tail = record.slice(at + ENCODED_MESSAGES_MARKER.length);
+  const recordBytes = Buffer.byteLength(record);
+  // The empty record `head + "[]" + tail`.
+  const emptyBytes = recordBytes - ENCODED_MESSAGES_MARKER.length + 2;
+  return { head, tail, recordBytes, emptyBytes };
+}
+
+/** One array element exactly as `JSON.stringify(messages)` writes it. */
+function encodeRow(row: unknown): string {
+  return (JSON.stringify(row) as string | undefined) ?? "null";
+}
+
+// Encoded scratch is bounded independently of the transcript trims: retained
+// encodings never exceed MAX_STATE_FILE_BYTES (the metadata check and the
+// reserve-adjusted message budget enforce it), and only one more encoding is
+// live beside them — one session's metadata record during the metadata pass,
+// or one transcript row afterwards. `peakScratchBytes` measures exactly that
+// (UTF-8 bytes, excluding the final joined payload and runtime-specific string
+// storage or object overhead).
 function prepareSnapshot(snapshot: PersistedState, encode: boolean) {
   const bounded: PersistedState = {
     ...snapshot,
@@ -52,51 +81,70 @@ function prepareSnapshot(snapshot: PersistedState, encode: boolean) {
   const suffix = "]}\n";
   const framingBytes =
     Buffer.byteLength(prefix + suffix) + Math.max(0, bounded.sessions.length - 1);
+  // Encodings are reused only when the whole file could be assembled from them.
+  const retain = encode && bounded.sessions.length <= MAX_SESSIONS;
   let metadataBytes = framingBytes;
+  let scratchBytes = framingBytes;
+  let peakScratchBytes = framingBytes;
   const candidates = bounded.sessions.map((session, index) => {
-    const emptyBytes = Buffer.byteLength(JSON.stringify({ ...session, messages: [] }));
+    const { head, tail, recordBytes, emptyBytes } = splitSessionRecord(session);
+    peakScratchBytes = Math.max(peakScratchBytes, scratchBytes + recordBytes);
     metadataBytes += emptyBytes;
-    return { index, emptyBytes, extraBytes: 0 };
+    if (metadataBytes > MAX_STATE_FILE_BYTES) {
+      throw new Error("ACP persisted session metadata exceeds its byte limit");
+    }
+    if (retain) scratchBytes += emptyBytes;
+    return {
+      index,
+      extraBytes: 0,
+      head: retain ? head : undefined,
+      tail: retain ? tail : undefined,
+    };
   });
 
-  if (metadataBytes > MAX_STATE_FILE_BYTES) {
-    throw new Error("ACP persisted session metadata exceeds its byte limit");
-  }
   let remaining = Math.max(
     0,
     MAX_STATE_FILE_BYTES - metadataBytes - PERSISTED_WINDOW_METADATA_RESERVE_BYTES,
   );
-  // At most MAX_SESSIONS records and MAX_STATE_FILE_BYTES of retained UTF-8
-  // scratch. One incoming session can temporarily coexist with them (its
-  // transcript is separately bounded by MAX_TRANSCRIPT_BYTES). Release all
-  // pieces on overflow before windowing, and only join a known-fitting file.
-  let pieces: string[] | undefined =
-    encode && candidates.length <= MAX_SESSIONS ? [prefix] : undefined;
+  // Every allocation below is at most `remaining`, so a transcript known to
+  // exceed it is windowed whatever its exact size: measuring stops there.
+  const messageBudget = remaining;
+  let pieces: string[] | undefined = retain ? [prefix] : undefined;
+  const release = () => {
+    pieces = undefined;
+    for (const candidate of candidates) {
+      candidate.head = undefined;
+      candidate.tail = undefined;
+    }
+    scratchBytes = framingBytes;
+  };
   let extraBytes = 0;
-  // Charge all framing up front. This measures encoded bytes, excluding the
-  // final payload and runtime-specific string storage or object overhead.
-  let scratchBytes = framingBytes;
-  let peakScratchBytes = framingBytes;
   for (const candidate of candidates) {
-    const session = bounded.sessions[candidate.index]!;
-    if (!pieces) {
-      const bytes = Buffer.byteLength(JSON.stringify(session.messages));
-      peakScratchBytes = Math.max(peakScratchBytes, bytes);
-      candidate.extraBytes = bytes - 2;
-      continue;
+    const messages = bounded.sessions[candidate.index]!.messages;
+    if (pieces) {
+      if (candidate.index > 0) pieces.push(",");
+      pieces.push(candidate.head!, "[");
     }
-    const record = JSON.stringify(session);
-    const bytes = Buffer.byteLength(record);
-    candidate.extraBytes = bytes - candidate.emptyBytes;
-    extraBytes += candidate.extraBytes;
-    peakScratchBytes = Math.max(peakScratchBytes, scratchBytes + bytes);
-    if (extraBytes > remaining || scratchBytes + bytes > MAX_STATE_FILE_BYTES) {
-      pieces = undefined;
-      continue;
+    let sessionBytes = 0;
+    for (let row = 0; row < messages.length; row++) {
+      const encoded = encodeRow(messages[row]);
+      const bytes = Buffer.byteLength(encoded) + (row > 0 ? 1 : 0);
+      peakScratchBytes = Math.max(peakScratchBytes, scratchBytes + bytes);
+      sessionBytes += bytes;
+      if (pieces) {
+        if (extraBytes + sessionBytes > messageBudget) {
+          release();
+        } else {
+          if (row > 0) pieces.push(",");
+          pieces.push(encoded);
+          scratchBytes += bytes;
+        }
+      }
+      if (!pieces && sessionBytes > messageBudget) break;
     }
-    scratchBytes += bytes;
-    if (candidate.index > 0) pieces.push(",");
-    pieces.push(record);
+    candidate.extraBytes = sessionBytes;
+    extraBytes += sessionBytes;
+    if (pieces) pieces.push("]", candidate.tail!);
   }
   if (pieces) {
     pieces.push(suffix);

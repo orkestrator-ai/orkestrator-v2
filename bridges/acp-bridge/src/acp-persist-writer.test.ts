@@ -349,6 +349,54 @@ test("overflow releases pieces and shares space across both measured and later s
   }
 });
 
+test("escape-heavy streamed rows after a nearly full prefix hold scratch to the file plus one row", () => {
+  sessions.clear();
+  runningState("prefix");
+  runningState("stream");
+  const snapshot = writer.persistedSnapshot();
+  const [prefix, stream] = snapshot.sessions;
+  prefix!.messages[0]!.content = "x".repeat(4 * 1024 * 1024);
+  // Each NUL counts as one byte of text but encodes as six (`\u0000`), so the
+  // whole session encodes far larger than the file it must be windowed into.
+  stream!.messages = Array.from({ length: 40 }, (_, i) => ({
+    ...stream!.messages[0]!,
+    id: `stream-${i}`,
+    content: "\u0000".repeat(40 * 1024),
+  }));
+  const streamRecordBytes = Buffer.byteLength(JSON.stringify(stream));
+  const largestRowBytes = Math.max(
+    ...stream!.messages.map((message) => Buffer.byteLength(JSON.stringify(message)) + 1),
+  );
+  expect(streamRecordBytes).toBeGreaterThan(context.MAX_STATE_FILE_BYTES);
+  const { payload, peakScratchBytes } = writer.encodePersistedSnapshot(snapshot);
+  expect(peakScratchBytes).toBeLessThanOrEqual(context.MAX_STATE_FILE_BYTES + largestRowBytes);
+  expect(peakScratchBytes).toBeLessThan(streamRecordBytes);
+  const reference = writer.boundPersistedSnapshot(snapshot);
+  expect(payload).toBe(`${JSON.stringify(reference)}\n`);
+  expect(Buffer.byteLength(payload)).toBeLessThanOrEqual(context.MAX_STATE_FILE_BYTES);
+  expect(reference.sessions[1]!.transcriptTruncated).toBe(true);
+  expect(reference.sessions[1]!.messages.length).toBeLessThan(40);
+});
+
+test("early overflow still counts a later session's large metadata in the peak", () => {
+  sessions.clear();
+  runningState("first");
+  runningState("titled");
+  const snapshot = writer.persistedSnapshot();
+  snapshot.sessions[0]!.messages[0]!.content = "x".repeat(600 * 1024);
+  snapshot.sessions[1]!.title = "t".repeat(4.5 * 1024 * 1024);
+  const titledMetadataBytes = Buffer.byteLength(
+    JSON.stringify({ ...snapshot.sessions[1]!, messages: [] }),
+  );
+  const { payload, peakScratchBytes } = writer.encodePersistedSnapshot(snapshot);
+  expect(peakScratchBytes).toBeGreaterThanOrEqual(titledMetadataBytes);
+  const reference = writer.boundPersistedSnapshot(snapshot);
+  expect(reference.sessions[0]!.transcriptTruncated).toBe(true);
+  expect(reference.sessions[1]!.title).toBe(snapshot.sessions[1]!.title);
+  expect(payload).toBe(`${JSON.stringify(reference)}\n`);
+  expect(Buffer.byteLength(payload)).toBeLessThanOrEqual(context.MAX_STATE_FILE_BYTES);
+});
+
 test("mandatory saves collect in queue order, including a mutation while publication waits", async () => {
   sessions.clear();
   const state = runningState("ordered");

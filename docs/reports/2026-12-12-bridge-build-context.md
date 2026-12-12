@@ -204,15 +204,29 @@ cat > "$bench/smoke" <<'SH'
   bash "$bench/base/docker/tests/final-image-smoke.sh" "$1"
 SH
 export bench
+status=0
 for v in small base; do
   tag="ork-bench-$session_id:$v-$arch"
-  mise run test:logged -- --name "image-$v-$arch" -- docker buildx build \
-    --platform "linux/$arch" --load -t "$tag" -f "$bench/$v/docker/Dockerfile" "$bench/$v"
-  docker image inspect "$tag" --format '{{.Size}} {{json .RootFS.Layers}}'
-  mise run test:logged -- --name "smoke-$v-$arch" -- bash "$bench/smoke" "$tag"
-  docker image rm "$tag"
+  result=passed
+  if mise run test:logged -- --name "image-$v-$arch" -- docker buildx build \
+      --platform "linux/$arch" --load -t "$tag" -f "$bench/$v/docker/Dockerfile" "$bench/$v"; then
+    docker image inspect "$tag" --format '{{.Size}} {{json .RootFS.Layers}}' || result=inspect-failed
+    if [ "$result" = passed ]; then
+      mise run test:logged -- --name "smoke-$v-$arch" -- bash "$bench/smoke" "$tag" || result=smoke-failed
+    fi
+  else
+    result=build-failed
+  fi
+  if docker image inspect "$tag" >/dev/null 2>&1; then
+    docker image rm "$tag" || result="$result,tag-not-removed"
+  fi
+  echo "$v-$arch: $result"
+  [ "$result" = passed ] || status=1
 done
 docker ps -aq --filter "label=orkestrator.agent-session=$session_id"
 docker volume ls -q --filter "label=orkestrator.agent-session=$session_id"
 docker network ls -q --filter "label=orkestrator.agent-session=$session_id"
+test "$status" -eq 0
 ```
+
+The loop records each variant's outcome instead of stopping at the first failure, so a failing `small` build still lets `base` run and shows whether both stop at the same step. Each variant's tag is removed if it was created, and the survivor checks run before the final `test` returns a non-zero status when any variant failed.

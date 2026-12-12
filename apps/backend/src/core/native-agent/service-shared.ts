@@ -228,6 +228,12 @@ export interface DispatchNativeAgentPromptInput extends EnsureNativeAgentSession
   /** Retry must still be targeting this provider session at admission. */
   failureSessionId?: string;
   prompt: string;
+  /**
+   * The fixed coordinator rules for the provider's system channel
+   * (network-bytes 3007). Backend-computed: caller values are dropped at the
+   * trust boundary.
+   */
+  coordinatorInstructions?: string;
   requestId: string;
   /** Base64 images that still need staging into the workspace. */
   images?: TaskSnapshotImage[];

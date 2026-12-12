@@ -1474,6 +1474,10 @@ export class NativeAgentPromptDispatch {
               );
               await provider.send(durable.providerSessionId, providerPrompt, {
                 requestId: input.requestId,
+                // Set only by the coordinator trust boundary (network-bytes 3007).
+                ...(input.owner?.kind === "coordinator" && input.coordinatorInstructions
+                  ? { coordinatorInstructions: input.coordinatorInstructions }
+                  : {}),
                 // Only a person typing into the composer can mean "run this
                 // command"; workflow-authored prompts are literal text. The plan
                 // above already applied that default and resolved any command.

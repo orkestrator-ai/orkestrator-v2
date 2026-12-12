@@ -3,6 +3,7 @@ import {
   dispatchOutcomeLostMessage,
 } from "@orkestrator/protocol/native-agent";
 import {
+  AmbiguousPromptDispatchError,
   PromptRejectedError,
   type BridgeConnection,
   type ProviderSendOptions,
@@ -10,6 +11,8 @@ import {
 import type { HttpBridgeAgent } from "./catalog.js";
 import { withoutRetiredParameterValues } from "../native-agent/index.js";
 import { servesSharedBridgeSurface } from "./bridge-agents.js";
+import { asRecord, isTransientHttpStatus, nonEmptyString } from "../agent-provider-runtime.js";
+import { promptDispatchUnavailableError } from "./transport.js";
 
 /** Choose the restricted tab identity before serializing any bridge request. */
 export function bridgeAgentMcp(
@@ -91,6 +94,11 @@ export function bridgePromptBody(
           // plan is accepted.
           ...(options.approvalMode ? { approvalMode: options.approvalMode } : {}),
           ...workflowResultTurnFields(options),
+          // The bridge appends them to a coordinator's system prompt and says
+          // so in its answer; an older bridge ignores the field.
+          ...(options.coordinatorInstructions
+            ? { coordinatorInstructions: options.coordinatorInstructions }
+            : {}),
         }
       : agent === "codex"
         ? {
@@ -145,4 +153,67 @@ export function assertPromptOutcomeKnown(
 ): void {
   if (status !== 410 || detail?.kind !== DISPATCH_OUTCOME_LOST_KIND) return;
   throw new PromptRejectedError(dispatchOutcomeLostMessage(agent), { requestIdRetired: true });
+}
+
+/**
+ * Map a prompt route's answer onto the provider errors; returns only when the
+ * bridge accepted the prompt.
+ */
+export async function assertPromptAccepted(
+  agent: HttpBridgeAgent,
+  response: Response,
+): Promise<void> {
+  // A 500 or 502 is not evidence that the turn never started: a handler can
+  // fail after its provider call (a crash, a failed send, a proxy error), and
+  // Cursor's explicit `dispatch-outcome-unknown` says exactly that. Retrying
+  // it as a fresh dispatch — or letting the user resend under a new id — can
+  // run the same turn twice, so both park as ambiguous with the existing
+  // retry-under-the-same-id and discard controls. Statuses that mean "not
+  // processed" (503 unavailable, including a failed mandatory publication,
+  // 408/425/429, 404/409) keep the retryable mapping below.
+  if (response.status === 500 || response.status === 502) {
+    throw new AmbiguousPromptDispatchError(
+      `${agent} prompt dispatch outcome is unknown (HTTP ${response.status})`,
+    );
+  }
+  // Missing sessions after restart and raced turns are retryable refusals.
+  // Preserve the bridge's reason: changing a launch-only setting can require
+  // the user to wait for background work to finish or stop it first.
+  if (
+    response.status === 404 ||
+    response.status === 409 ||
+    isTransientHttpStatus(response.status)
+  ) {
+    throw await promptDispatchUnavailableError(agent, response);
+  }
+  if (!response.ok) {
+    // Bridges answer terminal rejections with an actionable message. Surface it
+    // so a failure says what to do instead of a bare status.
+    const detail = asRecord(await response.json().catch(() => null));
+    assertPromptOutcomeKnown(agent, response.status, detail);
+    const detailText = nonEmptyString(detail?.error)?.trim() ?? "";
+    // A bridge answers 401 both for a missing provider login and for its own
+    // transport token. Only the former carries `kind`, and it is an expected,
+    // user-actionable admission failure: keep the bridge's instruction and
+    // leave the provider key and HTTP plumbing out of the chat. Background
+    // work never shows the readiness banner, so this is its only notice.
+    if (response.status === 401 && detailText && detail?.kind === "authentication-required") {
+      throw new PromptRejectedError(detailText);
+    }
+    // A selected command the bridge could no longer run was refused before
+    // anything was sent. Its message is already user-facing and specific.
+    if (response.status === 422 && detailText && detail?.kind === "command-unavailable") {
+      throw new PromptRejectedError(detailText);
+    }
+    // A turn that requires a provider sandbox the bridge's host cannot run
+    // commands in (Claude under Ubuntu's AppArmor bwrap profile). The reason
+    // says what blocks it and how to allow it.
+    if (response.status === 422 && detailText && detail?.kind === "sandbox-unavailable") {
+      throw new PromptRejectedError(detailText);
+    }
+    const detailMessage = detailText ? `: ${detailText}` : "";
+    throw new PromptRejectedError(
+      `${agent} rejected the prompt (HTTP ${response.status})${detailMessage}`,
+    );
+  }
 }

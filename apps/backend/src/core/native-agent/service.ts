@@ -90,6 +90,7 @@ import {
 } from "../coordinator/index.js";
 import {
   buildCoordinatorContext,
+  buildCoordinatorRules,
   type CoordinatorContextDelegation,
 } from "@orkestrator/protocol/coordinator-context";
 import {
@@ -1278,6 +1279,13 @@ export class NativeAgentService {
 
   /** Resolve coordinator authority from persisted ownership, never caller metadata. */
   private async trustedSessionInput<T extends EnsureNativeAgentSessionInput>(input: T): Promise<T> {
+    // Only the coordinator branch below sets the rules for a system channel;
+    // a caller's own value never reaches a provider.
+    if (!(COORDINATOR_CONTEXT_APPLIED in input) && "coordinatorInstructions" in input) {
+      const stripped: T & { coordinatorInstructions?: unknown } = { ...input };
+      delete stripped.coordinatorInstructions;
+      input = stripped;
+    }
     const bugReport = await resolveBugReportRuntime(this.storage, input.environmentId);
     if (bugReport.status === "unavailable") {
       throw new Error(bugReportRuntimeUnavailableMessage(bugReport));
@@ -1435,27 +1443,46 @@ export class NativeAgentService {
               messagingEnabled: await agentMessagingEnabled(this.storage),
             };
       const project = await this.storage.getProject(workspace.projectId).catch(() => null);
-      const context = buildCoordinatorContext({
-        project: {
-          id: workspace.projectId,
-          name: project?.name,
-          checkoutPath: project?.localPath ?? status?.repositoryRoot,
+      // The fixed rules go to the provider on every turn. The message leaves
+      // them out only once the provider has confirmed that this provider
+      // session holds exactly these rules in its system channel
+      // (network-bytes 3007); a new session, a restarted bridge or backend,
+      // changed rules, a compacted context or a provider without the channel
+      // get them inline.
+      const rules = buildCoordinatorRules(delegation);
+      const providerSessionId = existing?.providerSessionId;
+      // A compaction since the confirmation also brings them back inline.
+      const rulesHeld =
+        providerSessionId !== undefined &&
+        (await this.providerRegistry
+          .cached(providerCacheKey(input.environmentId, input.agent))
+          ?.holdsCoordinatorInstructions?.(providerSessionId, rules)
+          .catch(() => false)) === true;
+      const context = buildCoordinatorContext(
+        {
+          project: {
+            id: workspace.projectId,
+            name: project?.name,
+            checkoutPath: project?.localPath ?? status?.repositoryRoot,
+          },
+          coordinatorId,
+          repository: {
+            contextRevision: workspace.repositoryContextRevision,
+            branch: status?.branch,
+            headCommit: status?.headCommit,
+          },
+          researchLine: coordinatorResearchLine(research),
+          nodeLine,
+          checkoutUpdate,
+          delegation,
         },
-        coordinatorId,
-        repository: {
-          contextRevision: workspace.repositoryContextRevision,
-          branch: status?.branch,
-          headCommit: status?.headCommit,
-        },
-        researchLine: coordinatorResearchLine(research),
-        nodeLine,
-        checkoutUpdate,
-        delegation,
-      });
+        { rules: rulesHeld ? "system" : "inline" },
+      );
       return {
         ...trusted,
         [COORDINATOR_CONTEXT_APPLIED]: true,
         prompt: `${context}\n\n${input.prompt}`,
+        coordinatorInstructions: rules,
       } as T;
     }
     return trusted;

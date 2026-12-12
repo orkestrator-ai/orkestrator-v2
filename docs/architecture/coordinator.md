@@ -1000,6 +1000,9 @@ The decisions behind each platform's tier, with the options weighed, are in
 [`coordinator-read-only-decisions.md`](coordinator-read-only-decisions.md);
 the facts they rest on are re-checked on every pin bump
 ([Re-check coordinator tier decisions](../development/upgrade-agents.md#re-check-coordinator-tier-decisions)).
+Which platforms hold the coordinator rules in their system channel, and which
+still repeat them in every turn's message, is in the table under
+[The context block](#the-context-block).
 
 **Settings → Coordinator → Coordinator safety level** chooses the weakest
 tier this installation will offer. It defaults to `provider-configured`:
@@ -2390,10 +2393,43 @@ by the pure `buildCoordinatorContext`
 (`packages/protocol/src/coordinator-context.ts`). The service does the reads
 (`coordinator/context-reads.ts` and the existing helpers) and passes the answers
 in, so a test can check the block's content and size without a service. A test
-holds a main coordinator's block, before the research, node and checkout lines,
-under 9,300 characters (including a 300-character increase for pattern-spotting
-AGENTS.md guidance): it is paid on every turn, so raising that limit is a
-decision about cost.
+holds a main coordinator's whole block, before the research, node and checkout
+lines, under 9,600 characters: where it is sent inline it is paid on every
+turn, so raising that limit is a decision about cost.
+
+Most of the block is fixed rules: role, scope, tools and delegation
+(`buildCoordinatorRules`), about 8.7 KB of a 9.1 KB block. Only the rest
+changes from turn to turn: the project, the coordinator id, the research and
+node lines, the repository revision, branch and commit, the checkout update
+and "Waiting on". Since network-bytes 3007 the rules go to the provider beside
+every coordinator prompt (`coordinatorInstructions`), and a provider that can
+hold them in its system channel says so. A turn's message then carries only
+the changing lines and a pointer to the rules
+(`buildCoordinatorContext(input, { rules: "system" })`), about 0.7 KB instead
+of 9.1 KB, and the history no longer accumulates a copy of the rules per turn.
+The message falls back to the whole block whenever the provider has not
+confirmed that this provider session holds exactly these rules: the first turn
+of a provider session, the first turn after the backend or the bridge
+restarted (the confirmation is kept in memory only), the first turn after the
+rules changed (a new base branch, scheduling or messaging switched), the first
+turn after a compaction, and every turn on a platform without the channel. A
+confirmation is tied to the context generation the bridge reported on its
+no-touch activity read just before the confirming prompt left (network-bytes
+2032); a compaction, rewind, conversation reset or re-hydrated session moves
+it, so the next turn carries the rules in its message again, and a bridge that
+reports no generation never has its rules held. A caller cannot supply rules of its
+own: the trust boundary drops them, and the bridge accepts them only for a
+session created under the coordinator policy. The rules are guidance; the
+read-only boundary is still the policy and the shell allowlist below.
+
+| Platform | Where the rules travel | Survives compaction and resume? |
+| --- | --- | --- |
+| Claude | System channel: appended to the `claude_code` preset after the read-only line. The bridge answers `coordinatorInstructions: "system"` on the prompt it accepted, which is the only thing that lets the backend shorten the next turn. A CLI's system prompt is fixed at launch, so changed rules relaunch an idle CLI and refuse a turn while the CLI still owes background work (409, like changed repository instructions) | Yes by construction: the system prompt is sent with every model request and is not part of the history a compaction summarises. The first turn after a compaction still carries them in its message as well, because the context generation moved. A resume launches a CLI with the rules from that turn's prompt. Live check pending (manual-test checklist) |
+| Codex | Whole block in the message. `developerInstructions` is set per thread start, resume or fork, `turn/start` has no instructions field, and a loaded thread ignores a resume's changed instructions | Not verified how compaction treats developer instructions |
+| OpenCode | Whole block in the message. A durable instruction entry exists, but coordinators get none today | Not verified across compaction |
+| Pi | Whole block in the message. `appendSystemPromptOverride` is rebuilt only on attach or reload | Not verified across compaction |
+| Grok | Whole block in the message. `_meta.rules` is fixed at `session/new`; changed rules need a new session | Not verified across compaction |
+| Cursor | Whole block in the message. Cursor has no system channel a bridge can use (the SDK's `systemPrompt` replaces Cursor's whole prompt and is enabled per account) | — |
 
 The block names the project (`Project: <name> at <checkout> (id <id>)`), falling
 back to the id when the project cannot be read. A main coordinator that can

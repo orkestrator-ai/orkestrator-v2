@@ -61,7 +61,6 @@ import {
   asRecord,
   INTERACTIVE_RUNTIME_METADATA_RETRY_MS,
   INTERACTIVE_RUNTIME_METADATA_TTL_MS,
-  isTransientHttpStatus,
   MAX_TRACKED_INTERACTION_SESSIONS,
   commandCatalogueRevisionField,
   nonEmptyString,
@@ -71,7 +70,8 @@ import {
 } from "../agent-provider-runtime.js";
 import { HttpBridgeInteractionAdapter } from "./interactions.js";
 import { HttpBridgeCatalogAdapter, type HttpBridgeAgent } from "./catalog.js";
-import { assertPromptOutcomeKnown, bridgeAgentMcp, bridgePromptBody } from "./prompt-body.js";
+import { assertPromptAccepted, bridgeAgentMcp, bridgePromptBody } from "./prompt-body.js";
+import { CoordinatorInstructionsRecord } from "./coordinator-instructions.js";
 import { cancelPromptDispatchHold, promptDispatchHold } from "../agent-test-dispatch-hold.js";
 import { withoutRetiredParameterValues } from "../native-agent/index.js";
 import { contextUsageWithPlanUsage, type PlanUsageState } from "../plan-usage/cache.js";
@@ -81,7 +81,6 @@ import {
   assertOk,
   assertOkWithErrorDetail,
   boundedJson,
-  promptDispatchUnavailableError,
   bridgeFetch,
   normalizeProviderAuthNotice,
   normalizeProviderReadiness,
@@ -128,6 +127,9 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
    * do have to be reconciled against the bridge.
    */
   private readonly codexModes = new Map<string, ProviderExecutionMode>();
+  private readonly coordinatorRules = new CoordinatorInstructionsRecord(
+    async (id) => (await this.observeActivity(id)).contextGeneration,
+  ); // network-bytes 3007
   private readonly interactiveMetadata = new Map<string, HttpBridgeRuntimeMetadata>();
   /** Runtime inventory is optional UI metadata and must not delay transcripts. */
   private readonly runtimeMetadataRefreshes = new Map<string, Promise<void>>();
@@ -394,6 +396,10 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
     const holdDetail = { agent: this.agent, sessionId, requestId: options.requestId };
     const heldBeforeSend = promptDispatchHold("before-send", holdDetail);
     if (heldBeforeSend) await heldBeforeSend;
+    const rulesGeneration = await this.coordinatorRules.generationBeforeSend(
+      sessionId,
+      options.coordinatorInstructions,
+    );
     let response: Response;
     try {
       response = await bridgeFetch(
@@ -420,63 +426,20 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
       }
       throw error;
     }
-    // A 500 or 502 is not evidence that the turn never started: a handler can
-    // fail after its provider call (a crash, a failed send, a proxy error), and
-    // Cursor's explicit `dispatch-outcome-unknown` says exactly that. Retrying
-    // it as a fresh dispatch — or letting the user resend under a new id — can
-    // run the same turn twice, so both park as ambiguous with the existing
-    // retry-under-the-same-id and discard controls. Statuses that mean "not
-    // processed" (503 unavailable, including a failed mandatory publication,
-    // 408/425/429, 404/409) keep the retryable mapping below.
-    if (response.status === 500 || response.status === 502) {
-      throw new AmbiguousPromptDispatchError(
-        `${this.agent} prompt dispatch outcome is unknown (HTTP ${response.status})`,
-      );
-    }
-    // Missing sessions after restart and raced turns are retryable refusals.
-    // Preserve the bridge's reason: changing a launch-only setting can require
-    // the user to wait for background work to finish or stop it first.
-    if (
-      response.status === 404 ||
-      response.status === 409 ||
-      isTransientHttpStatus(response.status)
-    ) {
-      throw await promptDispatchUnavailableError(this.agent, response);
-    }
-    if (!response.ok) {
-      // Bridges answer terminal rejections with an actionable message. Surface it
-      // so a failure says what to do instead of a bare status.
-      const detail = asRecord(await response.json().catch(() => null));
-      assertPromptOutcomeKnown(this.agent, response.status, detail);
-      const detailText = nonEmptyString(detail?.error)?.trim() ?? "";
-      // A bridge answers 401 both for a missing provider login and for its own
-      // transport token. Only the former carries `kind`, and it is an expected,
-      // user-actionable admission failure: keep the bridge's instruction and
-      // leave the provider key and HTTP plumbing out of the chat. Background
-      // work never shows the readiness banner, so this is its only notice.
-      if (response.status === 401 && detailText && detail?.kind === "authentication-required") {
-        throw new PromptRejectedError(detailText);
-      }
-      // A selected command the bridge could no longer run was refused before
-      // anything was sent. Its message is already user-facing and specific.
-      if (response.status === 422 && detailText && detail?.kind === "command-unavailable") {
-        throw new PromptRejectedError(detailText);
-      }
-      // A turn that requires a provider sandbox the bridge's host cannot run
-      // commands in (Claude under Ubuntu's AppArmor bwrap profile). The reason
-      // says what blocks it and how to allow it.
-      if (response.status === 422 && detailText && detail?.kind === "sandbox-unavailable") {
-        throw new PromptRejectedError(detailText);
-      }
-      const detailMessage = detailText ? `: ${detailText}` : "";
-      throw new PromptRejectedError(
-        `${this.agent} rejected the prompt (HTTP ${response.status})${detailMessage}`,
-      );
-    }
+    await assertPromptAccepted(this.agent, response);
+    await this.coordinatorRules.note(
+      sessionId,
+      options.coordinatorInstructions,
+      response,
+      rulesGeneration,
+    );
     // The bridge accepted; the caller has not recorded it yet. Same seam.
     const heldAfterResponse = promptDispatchHold("after-response", holdDetail);
     if (heldAfterResponse) await heldAfterResponse;
   }
+
+  holdsCoordinatorInstructions = (id: string, text: string): Promise<boolean> =>
+    this.coordinatorRules.holds(id, text);
 
   /**
    * Read the session's lifecycle state.
@@ -1494,6 +1457,7 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
 
   releaseSession(sessionId: string): void {
     this.codexModes.delete(sessionId);
+    this.coordinatorRules.forget(sessionId);
     this.steerQualification.forget(sessionId);
     this.stateReads.forget(sessionId);
   }

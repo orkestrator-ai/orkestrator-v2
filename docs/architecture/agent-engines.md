@@ -496,6 +496,9 @@ it on any provider: its rules ask the agent to write a file, publish a visual
 or start containers, which a coordinator delegates. Cursor and Grok run every
 read-only session under the coordinator policy, so a read-only review there
 gets none either.
+A Claude coordinator's system prompt carries the coordinator rules instead,
+which the backend sends beside each prompt; the other platforms keep them in
+the turn's message ([The context block](coordinator.md#the-context-block)).
 
 | Provider | Channel | Where |
 | --- | --- | --- |

@@ -545,6 +545,13 @@ export interface ProviderSendOptions {
   /** Per-turn mutation boundary; independent of plan/build response semantics. */
   readOnly?: boolean;
   /**
+   * The fixed coordinator rules, for a provider that can hold them in its
+   * system channel (network-bytes 3007). Sent on every coordinator turn; a
+   * provider that holds them says so through
+   * {@link NativeAgentRuntimeProvider.holdsCoordinatorInstructions}.
+   */
+  coordinatorInstructions?: string;
+  /**
    * OpenCode reviewer exception: allow a constrained set of read-only shell
    * commands under this backend policy while readOnly disables mutation tools.
    * Resupplied on dispatch, but applied only to a durably marked reviewer.
@@ -899,6 +906,14 @@ export interface AgentSessionProvider {
     options?: ProviderCreateSessionOptions,
   ): Promise<string>;
   send(sessionId: string, prompt: string, options: ProviderSendOptions): Promise<void>;
+  /**
+   * Whether the provider session's last accepted prompt put exactly these
+   * coordinator rules in its system channel (network-bytes 3007), and its
+   * context has not been rewritten (compacted, rewound, reset) since. Only
+   * then may a coordinator turn leave them out of its message. Absent, false
+   * or a rejection: keep them in the message.
+   */
+  holdsCoordinatorInstructions?(sessionId: string, instructions: string): Promise<boolean>;
   /**
    * Do the provider's cold-start work *before* the at-most-once dispatch window
    * opens.

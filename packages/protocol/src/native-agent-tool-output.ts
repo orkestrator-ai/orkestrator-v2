@@ -116,31 +116,31 @@ function backwardToBoundary(bytes: Uint8Array, offset: number): number {
 }
 
 /** FNV-1a 32, hex: anchors only need to notice a rewrite, not resist one. */
-function fnv1a(bytes: Uint8Array, from: number, to: number): string {
-  let hash = 0x811c9dc5;
+function fnv1a(bytes: Uint8Array, from: number, to: number, hash = 0x811c9dc5): number {
   for (let index = from; index < to; index += 1) {
     hash ^= bytes[index]!;
     hash = Math.imul(hash, 0x01000193) >>> 0;
   }
-  return hash.toString(16).padStart(8, "0");
+  return hash;
 }
 
 /** Bind the entire prefix through the range end, so appends preserve it. */
-function prefixAnchor(bytes: Uint8Array, end: number): string {
-  return `p${end}.${fnv1a(bytes, 0, end)}`;
+function prefixAnchor(end: number, hash: number): string {
+  return `p${end}.${hash.toString(16).padStart(8, "0")}`;
 }
 
-function anchorMatches(
+function verifiedPrefixHash(
   bytes: Uint8Array,
   cursor: number,
   anchor: string,
   mode: ToolOutputReadMode,
-): boolean {
+): number | undefined {
   const match = /^p(\d{1,10})\.[0-9a-f]{8}$/u.exec(anchor);
-  if (!match) return false;
+  if (!match) return undefined;
   const end = Number(match[1]);
-  if (end < cursor || end > bytes.length || (mode === "range" && end !== cursor)) return false;
-  return anchor === prefixAnchor(bytes, end);
+  if (end < cursor || end > bytes.length || (mode === "range" && end !== cursor)) return undefined;
+  const hash = fnv1a(bytes, 0, end);
+  return anchor === prefixAnchor(end, hash) ? hash : undefined;
 }
 
 /** Clamp a requested limit into the read's bound. */
@@ -158,8 +158,11 @@ export function sliceToolOutput(output: string, request: ToolOutputReadRequest):
   const bytes = encoder.encode(output);
   const total = bytes.length;
   const limit = clampToolOutputLimit(request.limit);
-  const make = (start: number, end: number, reset: boolean): ToolOutputSlice => {
-    const anchor = prefixAnchor(bytes, end);
+  const make = (start: number, end: number, reset: boolean, verified?: number): ToolOutputSlice => {
+    const anchor = prefixAnchor(
+      end,
+      fnv1a(bytes, verified === undefined ? 0 : start, end, verified),
+    );
     return {
       text: decoder.decode(bytes.subarray(start, end)),
       start,
@@ -177,17 +180,18 @@ export function sliceToolOutput(output: string, request: ToolOutputReadRequest):
   };
   if (request.mode === "tail") return tail(false);
   const cursor = request.cursor;
-  if (
-    cursor === undefined ||
-    cursor > total ||
-    isContinuationByte(bytes[cursor]) ||
-    (request.anchor !== undefined && !anchorMatches(bytes, cursor, request.anchor, request.mode))
-  ) {
+  if (cursor === undefined || cursor > total || isContinuationByte(bytes[cursor]))
     return tail(true);
+  let verified: number | undefined;
+  if (request.anchor !== undefined) {
+    verified = verifiedPrefixHash(bytes, cursor, request.anchor, request.mode);
+    if (verified === undefined) return tail(true);
   }
+  // Only a forward anchor is guaranteed to end exactly at the cursor.
+  // History can validate a later end and must mint its own shorter prefix.
   if (request.mode === "range") {
     const end = backwardToBoundary(bytes, Math.min(total, cursor + limit));
-    return make(cursor, Math.max(cursor, end), false);
+    return make(cursor, Math.max(cursor, end), false, verified);
   }
   const start = forwardToBoundary(bytes, Math.max(0, cursor - limit));
   return make(Math.min(start, cursor), cursor, false);

@@ -84,7 +84,7 @@ const STORE_LAYOUTS: Record<string, StoreLayout> = {
   "opencode-model-catalog": { kind: "envelope", collections: ["catalogs"] },
   sessions: { kind: "array", owner: ownerField("environmentId") },
   "pane-layouts": { kind: "record" },
-  "multi-reviews": { kind: "record" },
+  "multi-reviews": { kind: "record", owner: ownerField("environmentId") },
   "build-pipelines": { kind: "record" },
   // Owned by environment so a delete finds its sessions without parsing the
   // store; rows written before the owner existed are backfilled at open
@@ -783,7 +783,7 @@ export function openBackendDatabase(
     backgroundCheckpoint: backgroundCheckpointsByDefault(),
     layoutFor: storeLayout,
     migrations: STORAGE_MIGRATIONS,
-    unownedRowIndexes: [NATIVE_AGENT_SESSIONS_STORE],
+    unownedRowIndexes: [NATIVE_AGENT_SESSIONS_STORE, "multi-reviews"],
     beforeMigrate: (opened, from) => snapshotBeforeMigration(opened, dataDir, from),
     ...RECURRING_STORAGE_OBSERVERS,
     cacheGaugeRegistry: recurringDiagnosticsRegistry,
@@ -821,13 +821,22 @@ export function openBackendDatabase(
     // also reads the rows that have no owner.
     log.warn("native-session-owners.backfill-failed", { error: formatLogError(error) });
   }
+  try {
+    backfillEnvironmentOwners(database, "multi-reviews");
+  } catch (error) {
+    log.warn("multi-review-owners.backfill-failed", { error: formatLogError(error) });
+  }
   return database;
 }
 
 export const NATIVE_AGENT_SESSIONS_STORE = "native-agent-sessions";
 
+export function backfillNativeAgentSessionOwners(database: StorageDatabase): number {
+  return backfillEnvironmentOwners(database, NATIVE_AGENT_SESSIONS_STORE);
+}
+
 /**
- * Gives native-session rows that have no indexed owner their environment:
+ * Gives record rows that have no indexed owner their environment:
  * rows written before the store had an owner, and rows an older build sharing
  * the directory wrote since. Like `store_rows_position` it changes no value
  * and no schema version, so an older build still opens the database. Runs at
@@ -838,8 +847,7 @@ export const NATIVE_AGENT_SESSIONS_STORE = "native-agent-sessions";
  * changed in between is never overwritten. Returns the number of rows given an
  * owner.
  */
-export function backfillNativeAgentSessionOwners(database: StorageDatabase): number {
-  const store = NATIVE_AGENT_SESSIONS_STORE;
+function backfillEnvironmentOwners(database: StorageDatabase, store: string): number {
   const layout = storeLayout(store);
   const ownerOf = layout.kind === "record" ? layout.owner : undefined;
   if (!ownerOf) return 0;

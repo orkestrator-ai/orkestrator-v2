@@ -11,7 +11,7 @@ namespace), their per-file lock files and five-deep backup ladders.
 | --- | --- |
 | `apps/backend/src/core/storage/database.ts` | `StorageDatabase`: connection, migrations, stores, leases |
 | `apps/backend/src/core/storage/database-rows.ts` | How a value splits into rows under its layout, row ids and positions; no SQLite |
-| `apps/backend/src/core/storage/stores.ts` | Store registry and layouts, migrations, the legacy JSON import, archive retention and scrubbing, the native-session owner backfill |
+| `apps/backend/src/core/storage/stores.ts` | Store registry and layouts, migrations, the legacy JSON import, archive retention and scrubbing, owner backfills for native sessions and Multi Review |
 | `apps/backend/src/core/storage/record-upgrades.ts` | One-shot record upgrades, including moving the Multi Review Address Findings opt-in to backend metadata (version 15) |
 | `apps/backend/src/core/storage/workflow-vocabulary-upgrade.ts` | The one-shot rename of stored build pipeline and Multi Review names to Rework and Address Findings (version 11) |
 | `apps/backend/src/core/storage/package-preparation-phase-upgrade.ts` | The one-shot move of stored build pipeline package preparation from Rework to its own phase (version 12) |
@@ -328,20 +328,34 @@ and checked the returned row counts. Timings cover repository reads.
 
 ### Row indexes
 
-Native agent sessions gained their owner after rows existed, and an older build
-sharing the directory writes rows without one. At every open
-`backfillNativeAgentSessionOwners` gives those rows their environment in one
-transaction, changing no value and no schema version. Rows with no owner have a
-partial index of their own (`store_rows_unowned_native_agent_sessions`, from
-`unownedRowIndexes`), so finding them reads only them; the backfill keeps it
-empty apart from unreadable records.
+Native agent sessions and Multi Review workflows gained their environment
+owner after rows existed. An older build sharing the directory can still write
+rows without one. On each open, `backfillEnvironmentOwners` uses each store's
+partial index of unowned rows to find candidates, then rechecks and sets
+ownership in one transaction per store. Values, positions and schema version
+stay intact. Unreadable rows remain unowned.
+
+Multi Review listings and reviewer mailbox checks for one environment read
+the owner's indexed rows and any unowned candidates in one snapshot. They
+assemble records in stored order with their original keys, then check the
+environment on each value. Whole documents and buffered writes still use the
+full record. Global discovery reads every workflow.
+
+A row that is not valid JSON makes a full read of the store unreadable, so it
+reads as empty. The scoped read must agree, whichever environment owns that
+row: otherwise the reviewer mailbox check for one environment sees workers that
+the global sync never publishes, and it resyncs on every check. Each store with
+an unowned-row index therefore also has a partial index of rows that SQLite's
+`json_valid` rejects (`store_rows_malformed_<store>`). The scoped read checks it
+in the same snapshot and reports the store unreadable without parsing the
+other environments' rows.
 
 `store_rows_position` indexes `(store, collection, position)`, so an insert's
 next position (`max(position) + 1` of its collection) is one index lookup
 rather than a scan of the collection. It changes no stored value, so
 `StorageDatabase` creates it on open instead of through a numbered migration:
 the schema version does not move and an older build still opens the database.
-The unowned-row partial indexes are created the same way.
+The unowned-row and malformed-row partial indexes are created the same way.
 
 Each store row records its layout, so `assembleStoredValue` rebuilds the value
 without the registry. Scripts use `readStorageDatabaseStore`, which opens the
@@ -499,7 +513,7 @@ from that.
   a save awaits its environment check, and launch and the environment sweep
   scan every workflow. Each write is still a single-row `updateStoreRow` that
   re-checks the controller fence and revision inside its own transaction.
-  Reads, including the controller fence check a supervisor runs around
+  Single-workflow reads, including the controller fence check a supervisor runs around
   nearly every provider call, read one row with `loadStoreRow` and take no
   lease. A lease held for a read is released before the caller acts on the
   answer, so it would cost two write transactions per check and protect

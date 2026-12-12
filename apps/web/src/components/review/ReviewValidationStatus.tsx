@@ -1,7 +1,5 @@
 import {
   REVIEW_VALIDATION_OUTPUT_MAX_BYTES,
-  type ReviewValidationOutput,
-  type ReviewValidationOutputStream,
   type ReviewValidationResult,
   type ReviewValidationRun,
 } from "@orkestrator/protocol/review-workflow";
@@ -18,7 +16,12 @@ import {
 } from "react";
 import { useCoordinatedRead } from "@/hooks/useCoordinatedRead";
 import { RuntimeClockContext, useRuntimeClockNow } from "@/lib/review/runtime-clock";
-import { knownValidationOutput, mergeValidationOutput } from "./validation-output-merge";
+import {
+  type HeldStream,
+  type HeldValidationOutput,
+  knownValidationOutput,
+  mergeValidationOutput,
+} from "./validation-output-merge";
 import { ChevronRight, Copy, Loader2, Play, RefreshCw, Square, SquareTerminal } from "lucide-react";
 import { toast } from "sonner";
 import type {
@@ -42,6 +45,9 @@ import { ValidationTestTree } from "./ValidationTestTree";
 
 /** Live output cadence while the modal is open on a queued or running command. */
 export const VALIDATION_OUTPUT_POLL_INTERVAL_MS = 2_000;
+/** Shown when an authoritative re-read is still inconsistent with its own offsets. */
+export const VALIDATION_OUTPUT_RESYNC_FAILED =
+  "The terminal output changed while it was being read. Refresh to try again.";
 
 function elapsedMs(startedAt: string, completedAt: string | undefined, now: number): number | null {
   const start = Date.parse(startedAt);
@@ -72,13 +78,6 @@ export function reviewValidationResultElapsedMs(
   return live === null ? result.durationMs : Math.max(result.durationMs, live);
 }
 
-function decodeOutput(stream: ReviewValidationOutputStream | null): string {
-  if (!stream?.contentBase64) return "";
-  const binary = atob(stream.contentBase64);
-  const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
-  return stripAnsi(new TextDecoder().decode(bytes));
-}
-
 function formatSeconds(ms: number): string {
   return `${(ms / 1000).toFixed(1)}s`;
 }
@@ -89,14 +88,11 @@ function byteCount(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 }
 
-function streamOutput(
-  label: "stdout" | "stderr",
-  stream: ReviewValidationOutputStream | null,
-): string {
-  const content = decodeOutput(stream);
-  if (!stream || (!content && stream.totalBytes === 0)) return "";
+function streamOutput(label: "stdout" | "stderr", stream: HeldStream | null): string {
+  if (!stream || stream.totalBytes === 0) return "";
+  const content = stripAnsi(new TextDecoder().decode(stream.bytes));
   const omitted = stream.startOffset > 0 ? `… earlier ${label} omitted …\n` : "";
-  return `${omitted}${content}`;
+  return content || omitted ? `${label}\n${omitted}${content}` : "";
 }
 
 function ValidationOutputModal({
@@ -114,14 +110,14 @@ function ValidationOutputModal({
   onOpenChange: (open: boolean) => void;
   loadOutput: typeof getReviewValidationOutput;
 }) {
-  const [output, setOutput] = useState<ReviewValidationOutput | null>(null);
+  const [output, setOutput] = useState<HeldValidationOutput | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const requestIdRef = useRef(0);
   const inFlightRequestRef = useRef<Promise<void> | null>(null);
   const rerunRef = useRef(false);
   /** The merged output this modal shows; its stream positions are echoed back. */
-  const outputRef = useRef<ReviewValidationOutput | null>(null);
+  const outputRef = useRef<HeldValidationOutput | null>(null);
   const hasArtifacts = Boolean(result?.stdoutPath || result?.stderrPath);
   const resultId = result?.id;
   const live = result?.status === "running" || result?.status === "queued";
@@ -154,12 +150,23 @@ function ValidationOutputModal({
               ? await loadOutput(environmentId, run.id, resultId, known)
               : await loadOutput(environmentId, run.id, resultId);
             if (requestId !== requestIdRef.current) return;
-            const merged = mergeValidationOutput(outputRef.current, next);
+            const merged =
+              next.resultId === resultId
+                ? mergeValidationOutput(outputRef.current, next)
+                : { resync: true as const };
             if (merged.resync) {
               // The answer extends a tail this modal no longer holds: read an
               // authoritative tail instead (bounded to one retry per request).
               outputRef.current = null;
-              if (resyncs++ < 1) rerunRef.current = true;
+              if (resyncs++ < 1) {
+                rerunRef.current = true;
+                continue;
+              }
+              // The authoritative retry was inconsistent too. Never leave the
+              // previous bytes on screen (or copyable) as if they were current:
+              // drop them and say so. A manual refresh starts a fresh read.
+              setOutput(null);
+              setError(VALIDATION_OUTPUT_RESYNC_FAILED);
               continue;
             }
             if (merged.output !== outputRef.current) {
@@ -224,25 +231,19 @@ function ValidationOutputModal({
     read: () => refresh({ trailing: false }),
   });
 
-  const stdout = useMemo(() => streamOutput("stdout", output?.stdout ?? null), [output]);
-  const stderr = useMemo(() => streamOutput("stderr", output?.stderr ?? null), [output]);
-  const combinedOutput = useMemo(
-    () =>
-      [stdout ? `stdout\n${stdout}` : "", stderr ? `stderr\n${stderr}` : ""]
-        .filter(Boolean)
-        .join("\n\n"),
-    [stderr, stdout],
-  );
+  const stdout = useMemo(() => streamOutput("stdout", output?.stdout ?? null), [output?.stdout]);
+  const stderr = useMemo(() => streamOutput("stderr", output?.stderr ?? null), [output?.stderr]);
+  const separator = stdout && stderr ? "\n\n" : "";
 
   const copyOutput = useCallback(async () => {
-    if (!combinedOutput) return;
+    if (!stdout && !stderr) return;
     try {
-      await navigator.clipboard.writeText(combinedOutput);
+      await navigator.clipboard.writeText(stdout + separator + stderr);
       toast.success("Validation output copied");
     } catch {
       toast.error("Failed to copy validation output");
     }
-  }, [combinedOutput]);
+  }, [stdout, separator, stderr]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -276,7 +277,7 @@ function ValidationOutputModal({
               size="icon"
               className="size-8"
               aria-label="Copy terminal output"
-              disabled={!combinedOutput}
+              disabled={!stdout && !stderr}
               onClick={() => void copyOutput()}
             >
               <Copy />
@@ -293,8 +294,12 @@ function ValidationOutputModal({
             <div role="alert" className="whitespace-pre-wrap text-failure">
               {error}
             </div>
-          ) : combinedOutput ? (
-            <pre className="whitespace-pre-wrap break-words font-mono">{combinedOutput}</pre>
+          ) : stdout || stderr ? (
+            <pre className="whitespace-pre-wrap break-words font-mono">
+              {stdout}
+              {separator}
+              {stderr}
+            </pre>
           ) : (
             <div className="flex h-full items-center justify-center text-center text-zinc-500">
               {result?.status === "pending"
@@ -883,7 +888,7 @@ export function ReviewValidationStatus({
         resource requirements allow it.
       </p>
       <ValidationOutputModal
-        key={selectedResultId ?? "closed"}
+        key={JSON.stringify([environmentId, run.id, selectedResultId])}
         environmentId={environmentId}
         run={run}
         result={selectedResult}

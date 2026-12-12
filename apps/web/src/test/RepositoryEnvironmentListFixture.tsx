@@ -40,6 +40,7 @@ import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
  * `bk_self` has no projects), so every row is a remote row.
  *
  * - `?ordering=manual`: environments ordered by hand (`environmentOrder`).
+ * - `?coordinators`: mini is working on ork and waiting on web.
  * - `?offline=<machine>`: that machine is unavailable (its tile dims, its rows go).
  * - `?machine-updates`: older releases across the full machine tile palette.
  * - `?delete-failed`: release-notes has a failed delete and still shows counts.
@@ -343,6 +344,11 @@ function install() {
       !offline.has(machine.name),
       params.has("delete-failed"),
     );
+    if (params.has("coordinators") && machine.name === "mini") {
+      for (const project of node.projects) {
+        project.coordinatorActivity = project.ref.projectId === "ork" ? "working" : "waiting";
+      }
+    }
     return machineUpdates ? { ...node, version: "2.38.0" } : node;
   });
   const cpuByNode = new Map(machines.map((machine) => [machine.nodeId, machine.cpu]));

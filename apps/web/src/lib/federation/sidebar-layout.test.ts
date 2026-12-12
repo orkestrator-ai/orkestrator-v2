@@ -13,6 +13,7 @@ import {
   placeShown,
   registryOrder,
   repositoryArrangementUpdate,
+  repositoryCoordinatorActivity,
   repositoryLabel,
   repositoryOpenTarget,
   repositoryProjectList,
@@ -264,4 +265,58 @@ test("repository labels preserve namespaces with shared trailing segments", () =
   expect(repositoryLabel("github.com/acme/app")).toBe("acme/app");
   expect(repositoryLabel("acme/app")).toBe("acme/app");
   expect(repositoryLabel("app")).toBe("app");
+});
+
+describe("the coordinator a repository heading shows", () => {
+  const opens = (machineView: MachineView) => ({
+    id: machineView.projects[0]!.key,
+    name: "repo",
+    folder: null,
+    machine: machineView,
+    project: machineView.projects[0]!,
+  });
+  const remote = (extra: Partial<MachineView> = {}) =>
+    opens(
+      machine("bk_leaf", [project("bk_leaf", "p1", 0, { coordinatorActivity: "working" })], extra),
+    );
+
+  test("the bound machine reads its own store by project id, not the summary", () => {
+    const bound = opens(
+      machine("bk_self", [project("bk_self", "p1", 0, { coordinatorActivity: "working" })], {
+        bound: true,
+      }),
+    );
+    expect(repositoryCoordinatorActivity(bound, new Map([["p1", "waiting"]]))).toBe("waiting");
+    expect(repositoryCoordinatorActivity(bound, new Map())).toBeNull();
+  });
+
+  test("a connected, current remote machine shows its summary's activity", () => {
+    expect(repositoryCoordinatorActivity(remote(), new Map())).toBe("working");
+    expect(repositoryCoordinatorActivity(remote({ freshness: "degraded" }), new Map())).toBe(
+      "working",
+    );
+    const idle = opens(machine("bk_leaf", [project("bk_leaf", "p1", 0)]));
+    expect(repositoryCoordinatorActivity(idle, new Map([["p1", "working"]]))).toBeNull();
+  });
+
+  test("a remote machine that is not connected or not caught up shows nothing", () => {
+    for (const transport of [
+      "reconnecting",
+      "connecting",
+      "unreachable",
+      "authentication-required",
+      "disabled",
+    ] as const) {
+      expect({
+        transport,
+        activity: repositoryCoordinatorActivity(remote({ transport }), new Map()),
+      }).toEqual({ transport, activity: null });
+    }
+    for (const freshness of ["stale", "catching-up"] as const) {
+      expect({
+        freshness,
+        activity: repositoryCoordinatorActivity(remote({ freshness }), new Map()),
+      }).toEqual({ freshness, activity: null });
+    }
+  });
 });

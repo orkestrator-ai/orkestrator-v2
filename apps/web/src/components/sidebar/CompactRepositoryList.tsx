@@ -15,6 +15,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useHoverPopoverGroup, type HoverPopoverGroup } from "@/components/ui/hover-popover";
 import type { MachineView } from "@/lib/federation/aggregate";
 import { openMachineWorkspace, openRepository } from "@/lib/federation/open-workspace";
+import { repositoryCoordinatorActivity } from "@/lib/federation/sidebar-layout";
 import { projectLandingBoardTab } from "@/lib/federation/window-grouping";
 import { resolveEnvironmentAgentActivity } from "@/lib/environment-agent-activity";
 import { usePortalLayout } from "@/lib/portal/portal-layout";
@@ -68,7 +69,6 @@ function useCompactStatuses(
       const own = environments.filter((environment) => environment.projectId === projectId);
       const home = own.find((environment) => environment.projectHome && !gone(environment));
       return {
-        coordinator: coordinators.get(projectId) ?? null,
         working: own.some(
           (environment) =>
             !environment.projectHome &&
@@ -118,6 +118,9 @@ function useCompactStatuses(
               ? remoteMemberFacts(machine.environmentsByProject.get(projectId) ?? [])
               : boundFacts(projectId),
           ),
+          "project" in repository.opens
+            ? repositoryCoordinatorActivity(repository.opens, coordinators)
+            : (coordinators.get(repository.opens.projectId) ?? null),
         ),
       ]),
     );

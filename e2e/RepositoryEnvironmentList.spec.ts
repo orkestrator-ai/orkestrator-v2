@@ -65,6 +65,30 @@ async function drag(page: Page, handle: Locator, target: Locator) {
   await page.waitForTimeout(60);
 }
 
+test("the remote coordinator ring follows the machine the heading opens", async ({ page }) => {
+  await page.goto("/repository-environment-list?coordinators");
+  const project = heading(page, "acme/orkestrator-v2");
+  const icon = project.getByTestId("coordinator-activity-icon");
+  await expect(project).toHaveAccessibleName(/on mini, Coordinator working$/);
+  await expect(icon).toHaveAttribute("data-state", "working");
+  await expect
+    .poll(() =>
+      icon.evaluate((element) =>
+        element
+          .getAnimations({ subtree: true })
+          .some((animation) => animation.playState === "running"),
+      ),
+    )
+    .toBe(true);
+  await expect(heading(page, "acme/website")).toHaveAccessibleName(/Coordinator waiting for you$/);
+  await tile(page, "mbp3").click();
+  await expect(icon).toHaveAttribute("data-state", "idle");
+  await tile(page, "mbp3").click();
+  await expect(icon).toHaveAttribute("data-state", "working");
+  await page.reload();
+  await expect(icon).toHaveAttribute("data-state", "working");
+});
+
 test("each repository is one heading over its environments, flat across machines", async ({
   page,
 }) => {

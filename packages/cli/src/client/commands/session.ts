@@ -1,6 +1,5 @@
 import { PUBLIC_API_LIMITS, type PublicReceipt } from "@orkestrator/protocol/public-api";
 import {
-  isPublicTranscriptUnchanged,
   type PublicAgentOptions,
   type PublicInteraction,
   type PublicInteractionAnswerInput,
@@ -8,14 +7,13 @@ import {
   type PublicSessionCommandList,
   type PublicSessionSummary,
   type PublicTranscriptPage,
-  type PublicTranscriptUnchanged,
 } from "@orkestrator/protocol/public-api-resources";
 import path from "node:path";
 import { CliError } from "../errors.js";
 import { keyValues, receiptLines, sessionLines, sessionRows, table } from "../format.js";
 import { readBinaryFile, readPrompt, readTextSource } from "../inputs.js";
 import type { CommandContext, CommandOutcome, CommandSpec, ParsedCommand } from "../spec.js";
-import { observe, ObservationStopped, observationClock } from "../wait.js";
+import { followTranscript } from "./transcript-follow.js";
 import {
   DEFAULT_WAIT_MS,
   isTerminalReceipt,
@@ -1168,7 +1166,7 @@ export const sessionCommands: CommandSpec[] = [
     action: "session.transcript",
     summary: "Read a bounded transcript page; --follow polls for new messages.",
     description:
-      "Pages are oldest-first and hold at most --limit messages (max 100). Pass the returned olderCursor as --before for earlier history. --follow --jsonl streams one record per new message by polling snapshots (a backend that supports it answers an unchanged transcript without resending it); it stops at --timeout or Ctrl+C and never affects the session.",
+      "Pages are oldest-first and hold at most --limit messages (max 100). Pass the returned olderCursor as --before for earlier history. --follow --jsonl streams one record per new message, and again with revised: true when a message changes, by polling (a backend that supports it answers an unchanged transcript without resending it, and a changed one with only its new and revised messages); it stops at --timeout or Ctrl+C and never affects the session.",
     positionals: [{ name: "session", required: true }],
     options: [
       {
@@ -1221,61 +1219,12 @@ export const sessionCommands: CommandSpec[] = [
       if (parsed.options.before !== undefined) {
         throw new CliError("invalid-input", "--follow reads the newest messages; drop --before");
       }
-      const seen = new Set<string>();
-      let lastToken: string | null = null;
-      let emitted = 0;
-      const emit = (record: Record<string, unknown>) => {
-        if (context.global.output === "jsonl") context.io.stdout(`${JSON.stringify(record)}\n`);
-        else if (context.global.output === "human" && record.type === "message") {
-          const message = record.message as PublicTranscriptPage["messages"][number];
-          context.io.stdout(`[${message.role}] ${message.text}\n`);
-        }
-      };
-      try {
-        await observe<never>(
-          async () => {
-            const answer = await session.read<PublicTranscriptPage | PublicTranscriptUnchanged>(
-              "session.transcript",
-              {
-                ...input,
-                limit: PUBLIC_API_LIMITS.transcriptMaxMessages,
-                ...(lastToken !== null ? { knownToken: lastToken } : {}),
-              },
-            );
-            if (isPublicTranscriptUnchanged(answer)) return { done: false };
-            const page = answer;
-            if (page.token !== null && page.token === lastToken) return { done: false };
-            if (
-              lastToken !== null &&
-              page.messages.length > 0 &&
-              !page.messages.some((m) => seen.has(m.id))
-            ) {
-              // Everything in the window is new: messages between polls may be
-              // beyond the window. Say so instead of silently skipping them.
-              emit({
-                type: "gap",
-                reason: "more new messages than one page; read history with --before",
-              });
-            }
-            lastToken = page.token;
-            for (const message of page.messages) {
-              if (seen.has(message.id)) continue;
-              seen.add(message.id);
-              emitted += 1;
-              emit({ type: "message", sessionId: page.sessionId, message });
-            }
-            if (seen.size > 10_000) seen.clear();
-            return { done: false };
-          },
-          {
-            timeoutMs: (parsed.options.timeout as number | undefined) ?? DEFAULT_WAIT_MS,
-            signal: context.signal,
-            ...observationClock(context.io),
-          },
-        );
-      } catch (error) {
-        if (!(error instanceof ObservationStopped)) throw error;
-      }
+      const emitted = await followTranscript(
+        context,
+        session,
+        input,
+        (parsed.options.timeout as number | undefined) ?? DEFAULT_WAIT_MS,
+      );
       return {
         action: "session.transcript",
         result: { followed: true, emitted },

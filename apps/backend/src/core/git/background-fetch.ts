@@ -16,6 +16,10 @@
  *    single-branch clone or a narrowed refspec then fetches the objects and
  *    updates nothing the caller reads. An explicit force refspec names the one
  *    remote-tracking ref the caller resolves afterwards.
+ *  - It follows tags: git asks the remote for its `refs/tags/` advertisement
+ *    and fetches every tag that points into the fetched history. No
+ *    background consumer reads a tag, so `--no-tags` skips both
+ *    (network-bytes 1006). A fetch the user asks for still brings tags.
  *
  * Fetches a user asks for, and any whose consumer reads `FETCH_HEAD`
  * (`agents-md-pr.ts`), keep git's default behaviour and do not use this.
@@ -23,6 +27,9 @@
 
 /** Suppresses git's write of fetched refs to the worktree's `FETCH_HEAD`. */
 export const NO_WRITE_FETCH_HEAD = "--no-write-fetch-head";
+
+/** Skips tag following: no tag advertisement and no tag objects. */
+export const NO_TAGS = "--no-tags";
 
 /** A full SHA-1 or SHA-256 object name rather than a branch. */
 const FULL_OBJECT_NAME = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
@@ -47,8 +54,9 @@ export function backgroundFetchRefspec(ref: string): string {
 
 /**
  * Arguments after `git fetch` that update exactly `refs/remotes/origin/<ref>`
- * (or fetch one commit's objects) and leave `FETCH_HEAD` untouched.
+ * (or fetch one commit's objects), fetch no tags and leave `FETCH_HEAD`
+ * untouched.
  */
 export function backgroundFetchArgs(ref: string): string[] {
-  return [NO_WRITE_FETCH_HEAD, "origin", backgroundFetchRefspec(ref)];
+  return [NO_TAGS, NO_WRITE_FETCH_HEAD, "origin", backgroundFetchRefspec(ref)];
 }

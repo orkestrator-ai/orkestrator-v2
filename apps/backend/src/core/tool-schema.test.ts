@@ -9,6 +9,8 @@ import {
   describe,
   int,
   jsonSchemaField,
+  leanJsonSchema,
+  leanToolJsonSchema,
   list,
   looseObject,
   num,
@@ -298,9 +300,14 @@ group("toolInput", () => {
     );
   });
 
-  test("the Standard Schema publishes the same JSON Schema for input and output", () => {
+  test("the Standard Schema publishes the same lean JSON Schema for input and output", () => {
     const standard = toolInput(input)["~standard"];
-    expect(standard.jsonSchema.input({ target: "draft-2020-12" })).toEqual(toolJsonSchema(input));
+    expect(standard.jsonSchema.input({ target: "draft-2020-12" })).toEqual(
+      leanToolJsonSchema(input),
+    );
+    expect(standard.jsonSchema.output({ target: "draft-2020-12" })).toEqual(
+      leanToolJsonSchema(input),
+    );
     expect(standard.validate({ id: "x" })).toEqual({ value: { id: "x", limit: 20 } });
   });
 
@@ -347,5 +354,56 @@ group("design failures", () => {
       retry: "never",
       details: { fields: ["frame.name"] },
     });
+  });
+});
+
+group("lean published schemas (network-bytes 1007)", () => {
+  test("drop the dialect URI and length and count bounds at every depth, nothing else", () => {
+    const lean = leanJsonSchema({
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      type: "object",
+      properties: {
+        // A property may be named like a keyword: its name stays.
+        maxLength: { type: "integer", minimum: 1, maximum: 9 },
+        tags: {
+          type: "array",
+          minItems: 1,
+          maxItems: 4,
+          items: { type: "string", minLength: 1, maxLength: 20, pattern: "^[a-z]+$" },
+        },
+        mode: { anyOf: [{ type: "string", maxLength: 3 }, { type: "null" }] },
+        // Data keywords are copied as they are.
+        shape: { enum: [{ maxLength: 1 }], default: { minItems: 2 } },
+      },
+      required: ["maxLength"],
+      additionalProperties: false,
+    });
+    expect(lean).toEqual({
+      type: "object",
+      properties: {
+        maxLength: { type: "integer", minimum: 1, maximum: 9 },
+        tags: { type: "array", items: { type: "string", pattern: "^[a-z]+$" } },
+        mode: { anyOf: [{ type: "string" }, { type: "null" }] },
+        shape: { enum: [{ maxLength: 1 }], default: { minItems: 2 } },
+      },
+      required: ["maxLength"],
+      additionalProperties: false,
+    });
+  });
+
+  test("the published schema is lean while validation keeps every bound", () => {
+    const bounded = Schema.Struct({
+      name: str({ min: 2, max: 4 }),
+      ids: list(str(), { min: 1, max: 2 }),
+    });
+    const published = leanToolJsonSchema(bounded);
+    expect(JSON.stringify(published)).not.toMatch(
+      /"(\$schema|minLength|maxLength|minItems|maxItems)":/,
+    );
+    expect(toolJsonSchema(bounded)).toHaveProperty("properties.name.maxLength", 4);
+    const validate = toolInput(bounded)["~standard"].validate;
+    expect(validate({ name: "abcde", ids: ["a"] })).toHaveProperty("issues");
+    expect(validate({ name: "ab", ids: [] })).toHaveProperty("issues");
+    expect(validate({ name: "ab", ids: ["a"] })).toEqual({ value: { name: "ab", ids: ["a"] } });
   });
 });

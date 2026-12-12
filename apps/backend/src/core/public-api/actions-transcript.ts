@@ -1,4 +1,9 @@
 import { createHash } from "node:crypto";
+import {
+  decodeTranscriptAfterCursor,
+  encodeTranscriptAfterCursor,
+  transcriptAfterDelta,
+} from "@orkestrator/protocol/node/public-transcript-after";
 import { PUBLIC_API_LIMITS } from "@orkestrator/protocol/public-api";
 import type {
   PublicTranscriptMessage,
@@ -33,6 +38,14 @@ import type { PublicActionContext, PublicActionHandler, ReadActionHandler } from
  * is `unchanged` with no messages, so a follower polling every two seconds
  * downloads a page only when something moved. The window is still read fresh
  * (`forceSnapshot`): the token is only compared, never trusted as a cache key.
+ *
+ * Every newest page also carries an `afterCursor`. A follower that passes it
+ * back as `after` gets only the messages that are new or revised since that
+ * page (`delta: "after"`), so a busy session costs about its new content per
+ * read instead of the whole window. The cursor holds digests, not content, and
+ * the backend keeps nothing per follower (`public-transcript-after.ts`). When
+ * it no longer lines up the answer is the whole newest page (`delta: "reset"`):
+ * in band, so the follower needs no second read.
  */
 
 const LIVE_WINDOW = { messages: 100, targetBytes: 512 * 1024 };
@@ -141,6 +154,7 @@ export const sessionTranscript: ReadActionHandler<{
   limit: number;
   before?: string;
   knownToken?: string;
+  after?: string;
 }> = {
   kind: "read",
   action: "session.transcript",
@@ -152,13 +166,19 @@ export const sessionTranscript: ReadActionHandler<{
       PUBLIC_API_LIMITS.transcriptDefaultMessages;
     const before = optionalString(input, "before", 2048);
     const knownToken = optionalString(input, "knownToken", 256);
+    const after = optionalString(input, "after", 512);
     // An older page has no token to compare; only the newest page changes.
     if (before && knownToken) throw invalid("knownToken reads the newest page; drop before");
+    if (before && after) throw invalid("after reads the newest page; drop before");
+    if (after !== undefined && !decodeTranscriptAfterCursor(after)) {
+      throw invalid("after is not a transcript afterCursor");
+    }
     return {
       ...target,
       limit,
       ...(before ? { before } : {}),
       ...(knownToken ? { knownToken } : {}),
+      ...(after ? { after } : {}),
     };
   },
   async run(input, context) {
@@ -288,6 +308,36 @@ export const sessionTranscript: ReadActionHandler<{
     let messages = view.messages
       .map(publicTranscriptMessage)
       .filter((m): m is PublicTranscriptMessage => m !== null);
+    const afterCursor = input.after ? decodeTranscriptAfterCursor(input.after) : undefined;
+    const delta = afterCursor
+      ? transcriptAfterDelta(afterCursor, session.sessionId, view.historyEpoch, messages)
+      : undefined;
+    if (delta?.kind === "after") {
+      const fitted = fitPage(delta.messages, input.limit);
+      const dropped = delta.messages.length - fitted.kept.length;
+      const result: PublicTranscriptPage = {
+        sessionId: session.sessionId,
+        order: "oldest-first",
+        messages: fitted.kept,
+        // A delta is never the whole transcript; page back from the window.
+        complete: false,
+        truncated: dropped > 0,
+        ...(dropped > 0
+          ? {
+              truncation: {
+                reason: fitted.truncated ? "bytes" : "count",
+                omittedMessages: dropped,
+              },
+            }
+          : {}),
+        token,
+        historyEpoch: view.historyEpoch,
+        freshness: view.freshness,
+        ...afterCursorField(session.sessionId, view.historyEpoch, messages),
+        delta: "after",
+      };
+      return { result };
+    }
     if (cursor?.m === "w") {
       if (cursor.epoch !== view.historyEpoch) {
         throw new PublicActionError(
@@ -339,10 +389,22 @@ export const sessionTranscript: ReadActionHandler<{
       token,
       historyEpoch: view.historyEpoch,
       freshness: view.freshness,
+      // Only the newest page anchors a follower; an older window page does not.
+      ...(cursor ? {} : afterCursorField(session.sessionId, view.historyEpoch, fitted.kept)),
+      ...(delta ? { delta: "reset" as const } : {}),
     };
     return { result };
   },
 };
+
+function afterCursorField(
+  sessionId: string,
+  historyEpoch: string,
+  held: readonly PublicTranscriptMessage[],
+): { afterCursor?: string } {
+  const afterCursor = encodeTranscriptAfterCursor(sessionId, historyEpoch, held);
+  return afterCursor ? { afterCursor } : {};
+}
 
 export const TRANSCRIPT_HANDLERS: PublicActionHandler[] = [sessionTranscript];
 

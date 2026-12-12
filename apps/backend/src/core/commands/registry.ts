@@ -105,6 +105,7 @@ import { registerHostMaintenanceCommands } from "./registry-host.js";
 import { registerTeardownCommands } from "./registry-teardown.js";
 import { registerPublicApiCommands } from "../public-api/index.js";
 import { registerTerminalCommands } from "./registry-terminal.js";
+import { registerFilesPanelPoll } from "./files-panel-poll.js";
 import { registerUserCommandCommands } from "./registry-user-commands.js";
 import { registerToolingCommands } from "./registry-tools.js";
 import { registerBugReportCommands } from "./registry-bug-reports.js";
@@ -397,6 +398,7 @@ export function createCommandRegistry(options: CommandRegistryOptions = {}): Com
   registerBuildPipelineCommands(register, dependencies);
   registerPromptCommands(register, dependencies);
   registerTerminalCommands(register, dependencies);
+  registerFilesPanelPoll(register);
   registerUserCommandCommands(register);
   registerChangeCommands(register);
   registerDiffBaseCommands(register);

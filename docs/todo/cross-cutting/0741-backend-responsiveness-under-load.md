@@ -24,10 +24,10 @@ for one environment, and from 09:13Z Codex turns failed because the agent MCP
 
 1. **Keep the backend serving when its stdout reader stalls**: Bun's console blocks the whole backend once the desktop stops reading its output. Status: done (2026-10-28).
 2. **Record event-loop stalls**: nothing in the logs measured the backend's own event loop. Status: done (2026-10-28).
-3. **Cut per-request work on the agent MCP endpoint**: every request rebuilt the tool server and parsed the whole mail store. Status: done (2026-10-29). No request parses the mail store any more; building the tool server per request stays, by decision, until task 6 shows it matters.
+3. **Cut per-request work on the agent MCP endpoint**: every request rebuilt the tool server and parsed the whole mail store. Status: done (2026-10-29). No request parses the mail store any more. Since 2026-12-12 a lone `tools/list` is answered from a per-scope cache without building the tool server ([network-bytes 2036](../../../plans/network-bytes/2036-tools-list-cached-per-scope.md)); every other request still builds it.
 4. **Find what held the desktop main thread from 02:22:55Z to 09:08:17Z**: Status: done as an investigation (2026-10-29). It was most likely a modal alert opened behind other windows; which dialog is not recorded anywhere. The fixes were made under 0880 (deleted 2026-11-06); its live check moved to 7568 (0741 task 7).
 5. **Stop parsing the whole mail store per mail call**: Status: done (2026-10-29). Reads use a shared read model that re-parses only changed rows; task 8 extends it to writes.
-6. **Qualify under load with the new stall log**: Part A, the ledger at production scale, ran 2026-11-06. Four statements that read whole tables for about 1 to 24 s with a cold cache are fixed, and on a quiet disk a run at mini's size had no stall over 1 s. The 2026-11-06 FULL-mode run stalled for 10 to 15 s under disk contention. Ledger-only `synchronous = NORMAL` and 30-day retention were agreed and implemented on 2026-11-09 ([5821 task 3](5821-ledger-retention-live-evidence.md#task-3-ledger-durability-and-archive-window)); the earlier measurements and decision options below are historical. Part B, the live heavy run on the production install, moved to the manual-test checklist; what is left here is reading its evidence (steps 5 and 6 below) and choosing whether the design note or a `tools/list` cache is needed. Status: blocked (waits on 7568: 0741 task 6).
+6. **Qualify under load with the new stall log**: Part A, the ledger at production scale, ran 2026-11-06. Four statements that read whole tables for about 1 to 24 s with a cold cache are fixed, and on a quiet disk a run at mini's size had no stall over 1 s. The 2026-11-06 FULL-mode run stalled for 10 to 15 s under disk contention. Ledger-only `synchronous = NORMAL` and 30-day retention were agreed and implemented on 2026-11-09 ([5821 task 3](5821-ledger-retention-live-evidence.md#task-3-ledger-durability-and-archive-window)); the earlier measurements and decision options below are historical. Part B, the live heavy run on the production install, moved to the manual-test checklist; what is left here is reading its evidence (steps 5 and 6 below) and choosing whether the design note is needed (the `tools/list` cache was added on 2026-12-12 by network-bytes 2036, see task 3). Status: blocked (waits on 7568: 0741 task 6).
 8. **Reuse revision-validated mail rows in writes**: send, acknowledge, seen and deletion no longer parse unchanged store rows. Status: done (2026-11-09); before/after measurements below.
 
 Evidence is labelled **measured** (read from logs, the power log, the unified
@@ -182,11 +182,20 @@ messages, only to write the caller's mailbox address into the server's
   `server/discover`. Any other body skips the lookup, and an unrecognised
   shape keeps the old behaviour. Tested over both protocol eras in
   `agent-tools.test.ts`.
-- **Cache the tool server or its `tools/list` result per scope (not done).**
-  Hoisting the Zod schemas to module level, or caching the server per
-  credential, would remove most of the remaining cost. It touches every tool
-  registration module, and the measured remaining cost (about 2 ms warm) does
-  not justify it before task 6 shows the handshake is still slow.
+- **Cache the tool server or its `tools/list` result per scope (done for a
+  lone `tools/list`, 2026-12-12).** Hoisting the Zod schemas to module level,
+  or caching the server per credential, would remove most of the remaining
+  cost. It touches every tool registration module, and the measured remaining
+  cost (about 2 ms warm) did not justify it before task 6. The network-bytes
+  review (finding B-5) took the narrower step on its own: a request that is
+  one `tools/list` against the general server is answered from a bounded
+  per-scope cache of the serialized list
+  (`apps/backend/src/core/agent-tool-list-cache.ts`), keyed by the scope and
+  every decision that changes the list. *Measured* in a test process (client
+  and server together, minimal hosts, 13,920 B list): 2.6 ms of CPU per
+  uncached list, 0.9 ms cached. `initialize`, `tools/call` and the
+  workflow-result servers still build the server per request. See
+  **Assumptions and decisions**.
 - **Move agent MCP to its own worker or process (not done).** See the design
   note below. Not justified by these measurements: the freeze in task 1 was
   not CPU work, and the handshake's own cost is a few milliseconds.
@@ -210,9 +219,10 @@ lookup `initialize` still makes.
   Schema for `tools/list` (`convertListedInputSchema`) about 11.5 %. Neither
   touches storage.
 
-The decision above stands (see **Assumptions and decisions**): caching the
-`tools/list` result is the next step if task 6 shows the backend itself is
-slow.
+The decision above stood (see **Assumptions and decisions**): caching the
+`tools/list` result was the next step if task 6 showed the backend itself is
+slow. It was taken on 2026-12-12 for the network-bytes review instead, without
+waiting for task 6; task 6's status is unchanged.
 
 ### 4. Find what held the desktop main thread from 02:22:55Z to 09:08:17Z
 
@@ -813,13 +823,35 @@ interleaved benchmark above measures the resulting end-to-end calls.
 ### Task 3: keep the `initialize`-only lookup and do not cache the tool server
 
 - **Chose:** keep `agentMcpAnnounces` and leave the per-request tool server
-  as it is. This follows the decision already recorded in task 3.
+  as it is. This follows the decision already recorded in task 3. (Superseded
+  for a lone `tools/list` on 2026-12-12; see the next subsection.)
 - **Why:** the mailbox lookup now costs about 0.1 ms, and a whole handshake
   about 2.5 ms of CPU. The rest is building the tool server and the SDK's
   JSON Schema conversion. Caching `tools/list` per scope means checking that
   every tool registration module describes its tools the same way for every
   caller, and nothing measured yet shows the handshake's own cost causing a
   timeout. Task 6 decides.
+
+### Task 3: cache a lone `tools/list` per scope (network-bytes 2036, 2026-12-12)
+
+- **Chose:** answer a request whose body is one `tools/list` from a bounded
+  LRU (128 lists, 8 MiB) of serialized results, only on the general server.
+  The key is the whole scope plus every decision the general server takes
+  while building (agent mail and scheduling settings, which optional hosts
+  are installed, whether the result diff is advertised, the auto-pipeline
+  offer, and whether a pipeline owns the environment or a Linear board is
+  linked). A settings or capability change therefore selects a different key
+  at once; the decisions taken inside a registration helper are probed before
+  the lookup and the built list is kept only when the helper did the same.
+- **Why:** the request still runs the same cheap probes, so nothing a scope
+  may not call can be listed from a stale or foreign entry, while the two
+  expensive steps (registering every tool with fresh schemas and converting
+  them to JSON Schema) are skipped. Hoisting schemas or caching whole servers
+  would touch every registration module. The workflow-result servers are left
+  out: their lists depend on per-attempt bindings and they are listed a few
+  times per attempt, not on every turn.
+- **Not done:** the response is the same size (finding B-5's 53,448 B on a
+  production install); only the backend's work per list is saved.
 
 ### Task 4: investigation only, fixes in a new todo
 

@@ -75,6 +75,48 @@ export interface SessionActivityObservation {
    * Absent from bridges that do not report one.
    */
   contentRevision?: string;
+  /**
+   * Where the bridge's change-evidence spool stands (one spool per bridge, so
+   * every session of a bridge reports the same value). The backend pulls
+   * `/change-evidence` only when this differs from the cursor it holds.
+   * Absent from bridges that predate it; a malformed value is dropped (never
+   * failing the observation), which makes the backend pull as before.
+   */
+  changeEvidence?: ChangeEvidencePosition;
+}
+
+/**
+ * A change-evidence spool's position: its runtime epoch, the sequence number
+ * of the last entry it assigned (0 before the first), and whether dropped
+ * entries are waiting to be reported as a gap frame on the next read.
+ */
+export interface ChangeEvidencePosition {
+  epoch: string;
+  cursor: number;
+  gap?: true;
+}
+
+/** Characters in a spool epoch carried by an activity answer. */
+const MAX_CHANGE_EVIDENCE_EPOCH_LENGTH = 256;
+
+/**
+ * Leniently read {@link SessionActivityObservation.changeEvidence}: anything
+ * malformed is `undefined`, which a reader treats as "pull as before".
+ */
+export function parseChangeEvidencePosition(value: unknown): ChangeEvidencePosition | undefined {
+  if (!isRecord(value)) return undefined;
+  const { epoch, cursor, gap } = value;
+  if (
+    typeof epoch !== "string" ||
+    epoch.length === 0 ||
+    epoch.length > MAX_CHANGE_EVIDENCE_EPOCH_LENGTH ||
+    !Number.isSafeInteger(cursor) ||
+    (cursor as number) < 0 ||
+    (gap !== undefined && typeof gap !== "boolean")
+  ) {
+    return undefined;
+  }
+  return { epoch, cursor: cursor as number, ...(gap === true ? { gap: true as const } : {}) };
 }
 
 /**
@@ -122,6 +164,7 @@ export function parseSessionActivityObservation(
   if (!isRecord(value)) return undefined;
   const { activity, readyForInput, completionPending, asyncQuestionItemIds, closing } = value;
   const { contentRevision, turnFailed } = value;
+  const changeEvidence = parseChangeEvidencePosition(value.changeEvidence);
   if (typeof activity !== "string" || !SESSION_ACTIVITY_STATES.has(activity)) return undefined;
   if (readyForInput !== undefined && typeof readyForInput !== "boolean") return undefined;
   if (completionPending !== undefined && typeof completionPending !== "boolean") return undefined;
@@ -152,6 +195,7 @@ export function parseSessionActivityObservation(
     ...(closing !== undefined ? { closing } : {}),
     ...(turnFailed === true ? { turnFailed } : {}),
     ...(contentRevision !== undefined ? { contentRevision: contentRevision as string } : {}),
+    ...(changeEvidence !== undefined ? { changeEvidence } : {}),
   };
 }
 

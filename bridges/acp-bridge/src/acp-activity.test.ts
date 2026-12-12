@@ -2,6 +2,7 @@ import "./testing/unit-test-env.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
 import { authToken, sessions, type SessionState } from "./acp-context.js";
+import { changeEvidenceSpool } from "./change-evidence.js";
 import { route } from "./acp-http.js";
 import { nativeFetch } from "./acp-test-harness.js";
 
@@ -104,16 +105,19 @@ describe("POST /sessions/activity", () => {
       });
       expect(response.status).toBe(200);
       const body = (await response.json()) as { observations: Record<string, unknown> };
+      // Every answer reports where this process's evidence spool stands, so
+      // the backend reads `/change-evidence` only when it moved (2033).
+      const changeEvidence = changeEvidenceSpool().position();
       expect(body).toEqual({
         version: 1,
         observations: {
-          "acp-idle": { activity: "idle" },
-          "acp-running": { activity: "working" },
-          "acp-subagent": { activity: "working" },
-          "acp-permission": { activity: "waiting" },
-          "acp-question": { activity: "waiting" },
-          "acp-settled": { activity: "idle" },
-          "acp-unknown": { activity: "missing" },
+          "acp-idle": { activity: "idle", changeEvidence },
+          "acp-running": { activity: "working", changeEvidence },
+          "acp-subagent": { activity: "working", changeEvidence },
+          "acp-permission": { activity: "waiting", changeEvidence },
+          "acp-question": { activity: "waiting", changeEvidence },
+          "acp-settled": { activity: "idle", changeEvidence },
+          "acp-unknown": { activity: "missing", changeEvidence },
         },
       });
       for (const id of Object.keys(body.observations)) {

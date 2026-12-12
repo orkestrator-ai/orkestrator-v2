@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:40218e4ca1571329767d5fcd6aac44f34eb107f56f784d2de088d16b16054841",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "includeCoordinatorPromptTime": {
+          "type": "boolean"
+        },
+        "includeDefaultBranch": {
+          "type": "boolean"
+        },
+        "knownIconHashes": {},
+        "knownManifestGeneration": {},
+        "knownResourceRevision": {},
+        "summaryIcons": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    }
+  }
+}

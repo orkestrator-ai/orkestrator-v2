@@ -17,6 +17,7 @@ import {
 } from "@orkestrator/protocol/preview-tunnel-mux";
 import { PREVIEW_LIMITS, previewFailure } from "@orkestrator/protocol/preview-services";
 import type { PreviewWebSocket } from "@orkestrator/protocol/node/preview-websocket";
+import { inflatePreviewTunnelPayload } from "@orkestrator/protocol/node/preview-tunnel-deflate";
 
 import {
   CATEGORY_FOR_CLOSE,
@@ -197,6 +198,11 @@ export interface PreviewTunnelSessionOptions {
   pingIntervalMs?: number;
   /** Close the session this long after its last stream ends. */
   idleMs: number;
+  /**
+   * Ask the backend to deflate its data frames when it offers to. Only for a
+   * backend on another host: a local desktop pays no compression CPU.
+   */
+  deflate?: boolean;
   onClosed(session: PreviewTunnelSession): void;
 }
 
@@ -211,6 +217,8 @@ export class PreviewTunnelSession {
   private readonly opening = new Map<number, PendingOpen>();
   private nextId = 1;
   private authenticated = false;
+  /** DEFLATE was sent: the backend's data frames carry the deflated flag. */
+  private deflateAgreed = false;
   private retiring = false;
   private failure: Error | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -430,11 +438,33 @@ export class PreviewTunnelSession {
   private onMessage(data: Buffer, binary: boolean): void {
     if (this.failure) return;
     if (binary) {
-      const decoded = this.authenticated ? decodePreviewTunnelMuxData(data) : null;
+      const decoded = this.authenticated
+        ? decodePreviewTunnelMuxData(data, this.deflateAgreed)
+        : null;
       if (!decoded) return this.violation();
       const stream = this.streams.get(decoded.stream);
-      if (stream) stream.receive(decoded.data);
-      else if (decoded.stream >= this.nextId) this.violation();
+      if (!stream) {
+        if (decoded.stream >= this.nextId) this.violation();
+        return;
+      }
+      if (!decoded.deflated) {
+        stream.receive(decoded.data);
+        return;
+      }
+      let inflated: Buffer;
+      try {
+        inflated = inflatePreviewTunnelPayload(decoded.data);
+      } catch {
+        // Corrupt, or larger than one frame may carry: end this stream only.
+        stream.destroy(
+          previewFailure("invalid-request", {
+            message: "A preview tunnel frame did not inflate within its bound.",
+          }),
+        );
+        return;
+      }
+      // Credit is counted on the decoded bytes, as the backend counted them.
+      stream.receive(inflated);
       return;
     }
     const frame = parsePreviewTunnelMuxServerFrame(data.toString("utf8"));
@@ -442,6 +472,11 @@ export class PreviewTunnelSession {
     if (frame.type === "ready") {
       if (this.authenticated) return this.violation();
       this.authenticated = true;
+      // Agreed before any OPEN, so every stream of the session shares the framing.
+      if (frame.deflate && this.options.deflate) {
+        this.sendFrame({ type: "deflate" });
+        this.deflateAgreed = true;
+      }
       this.onReady?.(null);
       this.becameIdle();
       return;
@@ -510,6 +545,23 @@ export class PreviewTunnelSession {
     }
     this.options.onClosed(this);
   }
+}
+
+/** A tunnel URL whose host is not this machine's loopback: worth deflating for. */
+export function previewTunnelPeerIsRemote(url: string): boolean {
+  let hostname: string;
+  try {
+    hostname = new URL(url).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (hostname.startsWith("[") && hostname.endsWith("]")) hostname = hostname.slice(1, -1);
+  return !(
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    hostname === "::1" ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname)
+  );
 }
 
 function cancelled(): Error {
@@ -616,6 +668,7 @@ export class PreviewTunnelConnector {
         handshakeTimeoutMs: options.handshakeTimeoutMs,
         pingIntervalMs: options.pingIntervalMs ?? this.options.pingIntervalMs,
         idleMs: this.options.sessionIdleMs ?? 30_000,
+        deflate: previewTunnelPeerIsRemote(options.url),
         onClosed: (closed) => this.remove(key, closed),
       });
       const list = this.sessions.get(key) ?? [];

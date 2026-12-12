@@ -160,9 +160,16 @@ better served by a `voice` or `custom` credential.
 The other tools' inputs (projects, environments, tickets, mail, the
 coordinator's tools, and the agent tools server's) are Effect Schemas,
 registered with `toolInput(schema)` from `tool-schema.ts`: `tools/list`
-publishes the schema's JSON Schema and `tools/call` decodes the arguments
-with it, so the handler gets the decoded value (trimmed strings, defaults
-filled in). `strictObject` refuses unknown keys and publishes
+publishes the schema's JSON Schema in a lean form and `tools/call` decodes
+the arguments with the whole schema, so the handler gets the decoded value
+(trimmed strings, defaults filled in). The lean form leaves out `$schema`,
+`minLength`, `maxLength`, `minItems` and `maxItems`, as the voice tools'
+hand-written schemas do: a provider that loads tools up front resends the
+list with every request, and an argument outside a bound is still refused
+with the same error (network-bytes 1007; the size pins are
+`control-mcp/coordinator-schema-size.test.ts` and
+`agent-tools-schema-size.test.ts`). Numeric bounds, enums, patterns and
+required sets stay. `strictObject` refuses unknown keys and publishes
 `additionalProperties: false`; a plain `Schema.Struct` drops them. The
 backend has no Zod (`no-zod.test.ts`).
 

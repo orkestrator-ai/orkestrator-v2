@@ -174,7 +174,21 @@ async function stateRead(state: SessionState): Promise<unknown> {
   const interactions = (await get(`/session/${state.id}/interactions`).then((r) => r.json())) as {
     interactions: unknown[];
   };
-  return { body, approvals: approvals.approvals, interactions: interactions.interactions };
+  // The activity answer too (2034): the backend backs an idle Grok or
+  // Antigravity group off only because this stream announces every activity
+  // change. The spool position is the bridge's, and Grok's content revision
+  // follows the transcript, which the transcript revision covers.
+  const {
+    changeEvidence: _position,
+    contentRevision: _content,
+    ...activity
+  } = (await get(`/session/${state.id}/activity`).then((r) => r.json())) as JsonObject;
+  return {
+    body,
+    approvals: approvals.approvals,
+    interactions: interactions.interactions,
+    activity,
+  };
 }
 
 async function transcriptRead(state: SessionState): Promise<unknown> {

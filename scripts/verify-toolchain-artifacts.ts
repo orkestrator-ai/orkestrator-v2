@@ -129,6 +129,22 @@ async function hashFile(filePath: string): Promise<Digest> {
   return { size: fileStat.size, sha256: hash.digest("hex") };
 }
 
+async function hashGunzippedFile(filePath: string): Promise<Digest> {
+  const hash = createHash("sha256");
+  let size = 0;
+  await pipeline(
+    createReadStream(filePath),
+    createGunzip(),
+    async (source: AsyncIterable<Buffer>) => {
+      for await (const chunk of source) {
+        size += chunk.byteLength;
+        hash.update(chunk);
+      }
+    },
+  );
+  return { size, sha256: hash.digest("hex") };
+}
+
 async function hashStream(stream: ReadableStream<Uint8Array>): Promise<Digest> {
   const hash = createHash("sha256");
   const reader = stream.getReader();
@@ -168,6 +184,9 @@ export async function hashArchiveEntry(
     // is nothing to extract, so the file's own digest is the entry's digest.
     case "raw":
       return hashFile(archivePath);
+    // A `gz` artifact is the executable as one gzip member.
+    case "gz":
+      return hashGunzippedFile(archivePath);
     case "zip":
       command = ["unzip", "-p", archivePath, archive.entryPath];
       break;

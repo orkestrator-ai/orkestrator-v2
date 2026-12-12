@@ -324,7 +324,7 @@ async function resolveUncached(
     const pinned = await readPinned(node, options.pin, { path: relativePath, containerId }, mime);
     if (pinned) return pinned;
     const base64 = await node.readContainerFileBase64(containerId, relativePath);
-    return { url: `data:${mime};base64,${base64}`, cacheable: false };
+    return directMediaResolution(mime, base64);
   }
 
   const filePath = localFilePath ?? (isAbsoluteHostPath(path) ? path : null);
@@ -333,6 +333,11 @@ async function resolveUncached(
   const pinned = await readPinned(node, options.pin, { path: filePath }, mime);
   if (pinned) return pinned;
   const base64 = await node.readFileBase64(filePath);
+  return directMediaResolution(mime, base64);
+}
+
+function directMediaResolution(mime: string, base64: unknown): Resolution {
+  if (typeof base64 !== "string") throw new Error("Invalid file media response");
   return { url: `data:${mime};base64,${base64}`, cacheable: false };
 }
 

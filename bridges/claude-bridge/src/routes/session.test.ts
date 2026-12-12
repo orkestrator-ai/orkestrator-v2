@@ -2661,6 +2661,7 @@ describe("session routes", () => {
       const res = await app.request("/session/s-1/activity");
       expect(res.status).toBe(200);
       expect(await jsonBody(res)).toEqual({
+        changeEvidence: expect.any(Object),
         activity: "working",
         contentRevision: expect.any(String),
       });
@@ -2674,6 +2675,7 @@ describe("session routes", () => {
       const res = await app.request("/session/s-1/activity");
 
       expect(await jsonBody(res)).toEqual({
+        changeEvidence: expect.any(Object),
         activity: "working",
         readyForInput: true,
         completionPending: false,
@@ -2689,6 +2691,7 @@ describe("session routes", () => {
         const res = await app.request("/session/s-1/activity");
 
         expect(await jsonBody(res)).toEqual({
+          changeEvidence: expect.any(Object),
           activity: "working",
           contentRevision: expect.any(String),
         });
@@ -2700,6 +2703,7 @@ describe("session routes", () => {
       const res = await app.request("/session/s-1/activity");
 
       expect(await jsonBody(res)).toEqual({
+        changeEvidence: expect.any(Object),
         activity: "working",
         contentRevision: expect.any(String),
       });
@@ -2712,7 +2716,10 @@ describe("session routes", () => {
       // bridge is too old to have this route" and fails the environment, while
       // an in-band "missing" only unmaps this one session.
       expect(res.status).toBe(200);
-      expect(await jsonBody(res)).toEqual({ activity: "missing" });
+      expect(await jsonBody(res)).toEqual({
+        changeEvidence: expect.any(Object),
+        activity: "missing",
+      });
     });
 
     test("does not resolve, materialize or hydrate the session", async () => {
@@ -2730,6 +2737,7 @@ describe("session routes", () => {
 
       const res = await app.request("/session/s-1/activity");
       expect(await jsonBody(res)).toEqual({
+        changeEvidence: expect.any(Object),
         activity: "waiting",
         contentRevision: expect.any(String),
       });

@@ -103,6 +103,10 @@ mock.module("@/lib/backend", () => ({
   }),
   getLocalGitStatusSnapshot: getLocalGitStatusSnapshotMock,
   refreshChanges: refreshChangesMock,
+  // These cases pin the separate reads, which a node without the combined
+  // poll still gets (network-bytes 2014; its own cases are in
+  // `lib/files-panel-poll.test.ts`).
+  getFilesPanelSnapshot: async () => "unsupported" as const,
 }));
 
 const { MAX_EXTERNAL_FILE_DROP_BYTES, MAX_EXTERNAL_FILE_DROP_COUNT, useFilesPanel } =

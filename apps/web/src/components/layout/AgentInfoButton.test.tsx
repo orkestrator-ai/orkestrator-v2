@@ -937,6 +937,8 @@ describe("AgentInfoButton provider resolution", () => {
         pipelineId: "pipeline-1",
         sessionKey: "pipeline-build-key",
         refreshUsage: true,
+        // The build tab holds the stage's transcript already (network-bytes 1012).
+        omitMessages: true,
       }),
     );
     expect(screen.queryByRole("button", { name: "Messages…" }) === null).toBe(true);
@@ -2753,21 +2755,22 @@ describe("AgentInfoButton usage panel", () => {
 
   test("formats a reset timestamp in a given time zone", () => {
     const resetValue = "2026-07-27T09:00:00.000Z";
-    // ICU versions can use different punctuation for the same date and time.
-    const resetDate = new Date(resetValue);
-    for (const timeZone of ["UTC", "America/Los_Angeles"]) {
-      expect(formatResetDateTime(resetValue, "en-GB", timeZone)).toBe(
-        new Intl.DateTimeFormat("en-GB", {
-          weekday: "short",
-          year: "numeric",
-          month: "short",
-          day: "numeric",
-          hour: "numeric",
-          minute: "numeric",
-          timeZone,
-        }).format(resetDate),
-      );
-    }
+    // The wall times are fixed; punctuation comes from the runtime's locale data.
+    const wallTime = new Intl.DateTimeFormat("en-GB", {
+      weekday: "short",
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "numeric",
+      timeZone: "UTC",
+    });
+    expect(formatResetDateTime(resetValue, "en-GB", "UTC")).toBe(
+      wallTime.format(new Date("2026-07-27T09:00:00Z")),
+    );
+    expect(formatResetDateTime(resetValue, "en-GB", "America/Los_Angeles")).toBe(
+      wallTime.format(new Date("2026-07-27T02:00:00Z")),
+    );
   });
 
   test("omits an invalid reset timestamp instead of rendering Invalid Date", () => {

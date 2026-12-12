@@ -20,8 +20,14 @@ import type {
   PreviewRuntime,
   ResolvedPreviewTarget,
 } from "./core/previews/index.js";
+import {
+  resolveGatewayCompressionMode,
+  type GatewayCompressionMode,
+  type StreamingCompressionKind,
+} from "./gateway-internals.js";
 import { PreviewAdmission } from "./preview-admission.js";
 import type { PreviewMetrics } from "./preview-metrics.js";
+import { previewCompressionHooks } from "./preview-response-compression.js";
 import { connectPreviewUpstream, type PreviewUpstreamOptions } from "./preview-upstream.js";
 import {
   DEFAULT_PREVIEW_UPSTREAM_POOL_LIMITS,
@@ -43,6 +49,13 @@ export interface PreviewHttpProxyOptions {
   limits?: Partial<PreviewForwardLimits>;
   /** Idle upstream connection bounds; `perAccess: 0` turns reuse off. */
   pool?: Partial<PreviewUpstreamPoolLimits>;
+  /**
+   * The gateway's compression mode, read per request. Absent, it resolves as
+   * the gateway's does (`ORKESTRATOR_GATEWAY_COMPRESSION`, else `on`).
+   */
+  compression?: () => GatewayCompressionMode;
+  /** A slot in the gateway's streaming compressor pool, or null when it is full. */
+  streamingCompression?: (kind: StreamingCompressionKind) => (() => void) | null;
 }
 
 export function previewHeaderPolicy(
@@ -143,6 +156,24 @@ export class PreviewHttpProxy {
     );
   }
 
+  private compressionHooks(request: IncomingMessage) {
+    const { metrics } = this.options;
+    const mode = this.options.compression?.() ?? resolveGatewayCompressionMode(undefined);
+    const streamingSlot = this.options.streamingCompression;
+    return previewCompressionHooks(request, mode, {
+      counters: {
+        compressed: (_encoding, sourceBytes, codedBytes) => {
+          metrics.increment("http.compressed");
+          metrics.increment("http.compressed_source_bytes", undefined, sourceBytes);
+          metrics.increment("http.compressed_coded_bytes", undefined, codedBytes);
+        },
+        streamed: () => metrics.increment("http.compressed_streams"),
+        refused: () => metrics.increment("http.compression_refused"),
+      },
+      ...(streamingSlot ? { streamingSlot: () => streamingSlot("unsized-body") } : {}),
+    });
+  }
+
   private hooks(context: PreviewProxyContext, reusable: boolean) {
     const { runtime, metrics } = this.options;
     // The target this exchange's connection was opened for or taken under.
@@ -199,7 +230,7 @@ export class PreviewHttpProxy {
         response,
         previewHeaderPolicy(definition, context.publicOrigin, context.forwardedFor),
         this.limits,
-        this.hooks(context, true),
+        { ...this.hooks(context, true), ...this.compressionHooks(request) },
       );
       if (result.firstByteMs !== undefined)
         this.options.metrics.observe("http.first_byte_ms", result.firstByteMs);

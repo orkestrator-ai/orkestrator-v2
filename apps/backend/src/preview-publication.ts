@@ -56,6 +56,9 @@ export interface PreviewPublicationOptions {
   now?: () => number;
   /** Test seam for the proxy's idle upstream connection bounds. */
   upstreamPool?: PreviewHttpProxyOptions["pool"];
+  /** The gateway's compression mode; see `PreviewHttpProxyOptions.compression`. */
+  compression?: PreviewHttpProxyOptions["compression"];
+  streamingCompression?: PreviewHttpProxyOptions["streamingCompression"];
 }
 
 const log = createLogger("preview");
@@ -157,6 +160,10 @@ export class PreviewPublicationManager implements PreviewPublicationPort {
       metrics: options.runtime.metrics,
       upstream: { ca: () => options.runtime.upstreamCa() },
       ...(options.upstreamPool ? { pool: options.upstreamPool } : {}),
+      ...(options.compression ? { compression: options.compression } : {}),
+      ...(options.streamingCompression
+        ? { streamingCompression: options.streamingCompression }
+        : {}),
     });
     options.runtime.publicationStatus = () => this.capability();
     options.runtime.publicationDetail = () => this.status();

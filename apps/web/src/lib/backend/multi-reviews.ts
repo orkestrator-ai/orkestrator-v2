@@ -12,6 +12,7 @@
  * whose named exports still include these functions.
  */
 import { hydrationRequests } from "@/lib/hydration-request-limiter";
+import type { MultiReviewLive } from "@orkestrator/protocol/multi-review-live";
 import { multiReview } from "@/lib/node-scope/domains/multi-review";
 import { asWebModel } from "@/lib/node-scope/domains/native-sessions";
 import type { BuildPipelineCodeRewindPreview } from "@orkestrator/protocol/build-pipeline";
@@ -43,9 +44,23 @@ import { isRecord } from "./shared";
 import { commandBackendClient, type BackendClient } from "./client";
 
 /**
+ * `getMultiReviewWorkflowConditional`'s answer when the caller's control
+ * fingerprint still matches: only the live fields, to lay over the workflow it
+ * holds (`@orkestrator/protocol/multi-review-live`, network-bytes 2001).
+ */
+export interface MultiReviewWorkflowLiveAnswer {
+  unchanged: false;
+  controlOmitted: true;
+  revision: number;
+  live: MultiReviewLive;
+  controlFingerprint: string;
+}
+
+/**
  * This file's commands on `client`'s node (plan item 3002). `createWorkflowsApi`
  * includes them, so its scoped callers keep one factory.
  */
+
 export function createMultiReviewsApi(client: BackendClient) {
   const domain = () => multiReview(client);
 
@@ -243,14 +258,26 @@ export function createMultiReviewsApi(client: BackendClient) {
    * `unchanged` when the record is still at `knownRevision`, otherwise the
    * record. A backend that predates the conditional read ignores the revision
    * and always answers with the record.
+   *
+   * With `knownControlFingerprint` (`""` for none) the record carries its
+   * `controlFingerprint`, and while the caller's still matches the answer is
+   * only the live fields (`MultiReviewWorkflowLiveAnswer`,
+   * network-bytes 2001). An older backend ignores it.
    */
   async function getMultiReviewWorkflowConditional<T = unknown>(
     workflowId: string,
     knownRevision?: number,
-  ): Promise<{ unchanged: true; revision: number } | PersistedWorkflowRecord<T> | null> {
+    knownControlFingerprint?: string,
+  ): Promise<
+    | { unchanged: true; revision: number }
+    | MultiReviewWorkflowLiveAnswer
+    | (PersistedWorkflowRecord<T> & { controlFingerprint?: string })
+    | null
+  > {
     const response: unknown = await domain().get_multi_review_workflow({
       workflowId,
       ...(knownRevision === undefined ? {} : { knownRevision }),
+      ...(knownControlFingerprint === undefined ? {} : { knownControlFingerprint }),
     });
     if (response === null || response === undefined) return null;
     if (
@@ -261,10 +288,31 @@ export function createMultiReviewsApi(client: BackendClient) {
     ) {
       return response as { unchanged: true; revision: number };
     }
-    if (!isRecord(response) || "unchanged" in response || typeof response.id !== "string") {
+    if (isRecord(response) && response.controlOmitted === true) {
+      const live = response.live;
+      if (
+        response.unchanged !== false ||
+        !Number.isSafeInteger(response.revision) ||
+        typeof response.controlFingerprint !== "string" ||
+        !isRecord(live) ||
+        !isRecord(live.fields) ||
+        !Array.isArray(live.reviewers) ||
+        !isRecord(live.objects)
+      ) {
+        throw new Error("Invalid get_multi_review_workflow response");
+      }
+      return response as unknown as MultiReviewWorkflowLiveAnswer;
+    }
+    if (
+      !isRecord(response) ||
+      "unchanged" in response ||
+      typeof response.id !== "string" ||
+      (response.controlFingerprint !== undefined &&
+        (typeof response.controlFingerprint !== "string" || response.controlFingerprint === ""))
+    ) {
       throw new Error("Invalid get_multi_review_workflow response");
     }
-    return response as unknown as PersistedWorkflowRecord<T>;
+    return response as unknown as PersistedWorkflowRecord<T> & { controlFingerprint?: string };
   }
 
   /**
@@ -377,6 +425,8 @@ export function createMultiReviewsApi(client: BackendClient) {
     workflowId: string;
     reviewerId: string;
     refreshUsage?: boolean;
+    /** Status only: answer with no transcript messages (network-bytes 1012). */
+    omitMessages?: boolean;
   }): Promise<NativeAgentSessionProjection<TMessage> | null> {
     return asWebModel<NativeAgentSessionProjection<TMessage> | null>(
       domain().get_multi_review_reviewer_projection(input),

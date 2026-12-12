@@ -1315,6 +1315,13 @@ export const PUBLIC_ACTION_INPUTS: Readonly<Record<PublicActionName, PublicActio
             description:
               'Token of the newest page already held. While it is still current the answer is {status: "unchanged"} with no messages. Not with before; advertised by features.transcriptKnownToken.',
           },
+          after: {
+            type: "string",
+            minLength: 1,
+            maxLength: 512,
+            description:
+              'afterCursor of the newest page already held. The answer holds only messages that are new or revised since then (delta: "after"), or the whole newest page when the cursor no longer lines up (delta: "reset"). Not with before; advertised by features.transcriptAfterCursor.',
+          },
         },
         ["sessionId"],
       ),

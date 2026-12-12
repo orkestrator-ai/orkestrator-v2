@@ -90,6 +90,7 @@ export function createProviderStub(
     steerSupported?: NativeAgentRuntimeProvider["steerSupported"];
     authStatus?: NativeAgentRuntimeProvider["authStatus"];
     setSessionTitle?: NativeAgentRuntimeProvider["setSessionTitle"];
+    observationStreamLive?: () => boolean;
   } = {},
 ) {
   const createSession = mock(
@@ -168,6 +169,9 @@ export function createProviderStub(
     steerSupported,
     authStatus,
     setSessionTitle,
+    ...(behaviour.observationStreamLive
+      ? { observationStreamLive: behaviour.observationStreamLive }
+      : {}),
     dispose,
   } as unknown as NativeAgentRuntimeProvider;
   return {

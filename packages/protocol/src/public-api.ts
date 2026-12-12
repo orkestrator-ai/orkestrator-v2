@@ -1701,6 +1701,8 @@ export interface PublicCapabilities {
     nodeRouting?: boolean;
     /** `session.transcript` takes `knownToken` and may answer `unchanged`. */
     transcriptKnownToken?: boolean;
+    /** `session.transcript` issues `afterCursor` and takes it back as `after`. */
+    transcriptAfterCursor?: boolean;
   };
 }
 

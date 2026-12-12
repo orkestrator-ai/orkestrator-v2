@@ -77,10 +77,17 @@ export const DEFAULT_CONDITIONAL_CACHE_LIMITS: GitHubConditionalCacheLimits = {
   maxEntryBytes: 1024 * 1024,
 };
 
+/** A conditional cache whose entry bound its owner can move with its workload. */
+export type ResizableGitHubConditionalCache = GitHubConditionalCache & {
+  /** Sets the entry bound (at least 1), evicting the least recently used at once. */
+  setMaxEntries(maxEntries: number): void;
+  readonly maxEntries: number;
+};
+
 /** LRU map of ETag + parsed body, bounded by entry count and bytes. */
 export function createGitHubConditionalCache(
   limits: Partial<GitHubConditionalCacheLimits> = {},
-): GitHubConditionalCache {
+): ResizableGitHubConditionalCache {
   const bounds = { ...DEFAULT_CONDITIONAL_CACHE_LIMITS, ...limits };
   const entries = new Map<string, GitHubConditionalCacheEntry>();
   let bytes = 0;
@@ -90,7 +97,20 @@ export function createGitHubConditionalCache(
     bytes -= existing.size;
     entries.delete(key);
   };
+  const evict = () => {
+    for (const oldest of Array.from(entries.keys())) {
+      if (entries.size <= bounds.maxEntries && bytes <= bounds.maxBytes) break;
+      remove(oldest);
+    }
+  };
   return {
+    setMaxEntries(maxEntries) {
+      bounds.maxEntries = Math.max(1, Math.floor(maxEntries));
+      evict();
+    },
+    get maxEntries() {
+      return bounds.maxEntries;
+    },
     get(key) {
       const entry = entries.get(key);
       if (!entry) return undefined;
@@ -103,10 +123,7 @@ export function createGitHubConditionalCache(
       if (entry.size > bounds.maxEntryBytes) return;
       entries.set(key, entry);
       bytes += entry.size;
-      for (const oldest of Array.from(entries.keys())) {
-        if (entries.size <= bounds.maxEntries && bytes <= bounds.maxBytes) break;
-        remove(oldest);
-      }
+      evict();
     },
     clear() {
       entries.clear();

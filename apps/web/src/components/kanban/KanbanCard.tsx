@@ -12,7 +12,12 @@ import {
   SquareArrowOutUpRight,
 } from "lucide-react";
 import { acceptanceCriteriaTally } from "@orkestrator/protocol/ticket-sections";
-import { useKanbanStore, type KanbanStatus, type KanbanTask } from "@/stores/kanbanStore";
+import {
+  kanbanCommentCount,
+  useKanbanStore,
+  type KanbanStatus,
+  type KanbanTask,
+} from "@/stores/kanbanStore";
 import {
   isActiveBuildPhase,
   useBuildPipelineStore,
@@ -316,7 +321,7 @@ export const KanbanCard = memo(function KanbanCard({
       : getBuildPhaseDisplay(buildPhase)
     : null;
   const isActivelyBuilding = buildPhase ? isActiveBuildPhase(buildPhase) : false;
-  const commentCount = task.comments.length;
+  const commentCount = kanbanCommentCount(task);
   const labels = task.labels ?? [];
   const { sections } = task;
   // The first prose section, not the description mirror, which for a

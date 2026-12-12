@@ -182,6 +182,46 @@ The resource manifest itself is not extended: PR/diff revisions are owned by
 in-memory services with process-lifetime generations, which do not match the
 manifest's persistent-resource digests.
 
+The five-minute manifest check replays the journal since the client's cursor,
+so for a healthy client it re-announces changes the live stream already
+delivered. Three things keep that replay cheap (network-bytes 2012):
+
+- The backend folds repeated entries: of several entries naming exactly the
+  same thing (resource, id, agent, logical session, record) a page sends only
+  the newest (`foldRepeatedChanges`, `storage/changes.ts`); native session
+  changes are kept whole because their cause decides the read. The cursor and
+  `resetResources` still account for every entry.
+- The client remembers, per change key and record, the newest live change a
+  handler confirmed it read (the handler resolved `true`: a Kanban ticket
+  read, a build pipeline or Multi Review read), and skips a replayed change at
+  or below it. A handler that deferred (a hidden window) or did not read
+  confirms nothing, so the manifest still delivers that change. The memory is
+  bounded (1,024 keys) and cleared on every reset or reconnect.
+- Snapshots are not prefetched for kinds whose handlers always read with
+  their own conditional arguments (`RESOURCES_READ_CONDITIONALLY` in
+  `resource-sync.ts`: build pipelines and the Kanban board), because a batch
+  snapshot could never answer those reads and was discarded; a build
+  pipeline's was the whole record. Their handlers' own reads answer a held
+  record with `unchanged` or its live fields.
+
+A pane layout change carries the row's own revision (`recordRevision` on the
+change, network-bytes 2013), so the window that saved it does not read its own
+write back. The pane-layout handler skips a change whose revision the
+persistence mirror already holds while no write is queued or in flight, and
+confirms it (so the manifest skips its replay too). An echo that arrives while
+this window's write is still in flight is compared when that write settles,
+against the newest revision announced meanwhile; another window's later save
+then reads as before. A revision is comparable only when every change it
+stands for carried one: a deletion (no revision) can restart a row's
+revisions, so client coalescing and the backend's fold drop the revision of a
+change merged with one that named none, and the handler reads every later
+change for that environment until a read has installed a layout. A tab click
+itself is `apply_pane_layout_selection`: the selection against the held
+revision, answered with the revision alone, or refused when the row moved on,
+in which case the window takes the three-way `apply_pane_layout_intent` as
+before. A node without the command answers `unknown-command` once, and that
+window uses the intent from then on.
+
 ## Notifications versus state
 
 State convergence and notifications are separate contracts.

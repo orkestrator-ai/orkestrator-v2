@@ -420,7 +420,9 @@ describe("container status and fetch scripts against a local remote", () => {
     expect(script).not.toContain("git fetch");
     const fetchScript = buildContainerFetchScript("main", 30_000);
     expect(
-      fetchScript.match(/git fetch --no-recurse-submodules --no-write-fetch-head origin/g),
+      fetchScript.match(
+        /git fetch --no-recurse-submodules --no-tags --no-write-fetch-head origin/g,
+      ),
     ).toHaveLength(2);
   }, 30_000);
 

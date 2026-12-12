@@ -99,18 +99,18 @@ describe("usage reading age", () => {
   });
 });
 
-// Match the platform's locale data while checking the complete rendered string.
-function expectedResetExpiry(expiresAt: string, timeZone: string): string {
-  const dateTime = new Intl.DateTimeFormat("en-GB", {
-    weekday: "short",
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "numeric",
-    timeZone,
-  }).format(new Date(expiresAt));
-  return `Weekly limit reset ×2 · use by ${dateTime}`;
+// Compare exact labels using the runtime's punctuation and independently known wall times.
+const expiryWallTime = new Intl.DateTimeFormat("en-GB", {
+  weekday: "short",
+  year: "numeric",
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "numeric",
+  timeZone: "UTC",
+});
+function expectedExpiry(wallTime: string): string {
+  return `Weekly limit reset ×2 · use by ${expiryWallTime.format(new Date(wallTime))}`;
 }
 
 describe("limit resets", () => {
@@ -147,23 +147,20 @@ describe("limit resets", () => {
     }
     expect(screen.getByTestId("usage-resets").textContent).toContain("3 limit resets available");
     const rows = screen.getAllByTestId("usage-reset-item").map((row) => row.textContent);
-    expect(rows).toEqual([
-      expectedResetExpiry("2026-12-03T00:00:00.000Z", "America/New_York"),
-      "Fable reset",
-    ]);
+    expect(rows).toEqual([expectedExpiry("2026-12-02T19:00:00Z"), "Fable reset"]);
   });
 
   test("an expiry reads as a date and time in the reader's time zone", () => {
     const reset = { count: 2, scope: "weekly", expiresAt: "2026-12-03T00:00:00.000Z" } as const;
     expect(describePlanUsageReset(reset, "en-GB", "UTC")).toBe(
-      expectedResetExpiry(reset.expiresAt, "UTC"),
+      expectedExpiry("2026-12-03T00:00:00Z"),
     );
     // The same instant is the previous evening in New York and mid-morning in Tokyo.
     expect(describePlanUsageReset(reset, "en-GB", "America/New_York")).toBe(
-      expectedResetExpiry(reset.expiresAt, "America/New_York"),
+      expectedExpiry("2026-12-02T19:00:00Z"),
     );
     expect(describePlanUsageReset(reset, "en-GB", "Asia/Tokyo")).toBe(
-      expectedResetExpiry(reset.expiresAt, "Asia/Tokyo"),
+      expectedExpiry("2026-12-03T09:00:00Z"),
     );
   });
 

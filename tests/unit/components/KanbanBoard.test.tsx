@@ -545,8 +545,16 @@ describe("KanbanBoard first load", () => {
     expect(screen.getByRole("alert").textContent).toContain("from your last visit");
   });
 
+  // The store's board read (network-bytes 2002), answered as a backend that
+  // returns the rows without a revision.
+  const boardAnswer = (rows: KanbanTask[]) => ({
+    status: "changed" as const,
+    rows,
+    knowledge: null,
+  });
+
   test("returning to a board shows its cached cards before the read answers", async () => {
-    const read = spyOn(backend, "getKanbanTasks");
+    const read = spyOn(backend, "getKanbanBoard");
     appCommandStore(kanbanStore).setState({
       loadTasks: realLoadTasks,
       currentProjectId: null,
@@ -554,13 +562,16 @@ describe("KanbanBoard first load", () => {
       taskLoadResult: null,
     });
     const board = appCommandStore(kanbanStore).getState();
-    read.mockResolvedValueOnce([makeTask({ title: "Cached card" })]);
+    read.mockResolvedValueOnce(boardAnswer([makeTask({ title: "Cached card" })]));
     await board.loadTasks("project-1");
-    read.mockResolvedValueOnce([]);
+    read.mockResolvedValueOnce(boardAnswer([]));
     await board.loadTasks("project-2");
 
     let answer!: (tasks: KanbanTask[]) => void;
-    read.mockImplementationOnce(() => new Promise<KanbanTask[]>((resolve) => (answer = resolve)));
+    read.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => (answer = (tasks: KanbanTask[]) => resolve(boardAnswer(tasks)))),
+    );
     renderInAppCommandScope(<KanbanBoard projectId="project-1" />);
     expect(screen.getByText("Cached card")).toBeTruthy();
     expect(screen.queryByRole("status", { name: "Loading tickets" }) === null).toBe(true);
@@ -572,14 +583,17 @@ describe("KanbanBoard first load", () => {
   });
 
   test("shows a background answer on remount before revalidation replies", async () => {
-    const read = spyOn(backend, "getKanbanTasks");
+    const read = spyOn(backend, "getKanbanBoard");
     let finish!: (tasks: KanbanTask[]) => void;
-    read.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    read.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => (finish = (tasks: KanbanTask[]) => resolve(boardAnswer(tasks)))),
+    );
     appCommandStore(kanbanStore).setState({ loadTasks: realLoadTasks });
     const view = renderInAppCommandScope(<KanbanBoard projectId="project-1" />);
     view.unmount();
     await act(async () => finish([makeTask({ title: "Arrived while away" })]));
-    read.mockResolvedValueOnce([makeTask({ title: "Refreshed on return" })]);
+    read.mockResolvedValueOnce(boardAnswer([makeTask({ title: "Refreshed on return" })]));
     renderInAppCommandScope(<KanbanBoard projectId="project-1" />);
     expect(screen.getByText("Arrived while away")).toBeTruthy();
     expect(await screen.findByText("Refreshed on return")).toBeTruthy();

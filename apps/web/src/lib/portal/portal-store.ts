@@ -30,6 +30,8 @@ import {
   type BackendProfile,
 } from "@orkestrator/protocol/backend-profile";
 import {
+  isSummaryIconHash,
+  MAX_SUMMARY_CHANGED_PROJECTS,
   NODE_SUMMARY_CHANGED_EVENT,
   NODE_OUTCOMES_CHANGED_EVENT,
   type NodeSummary,
@@ -107,6 +109,73 @@ function normalizeNodeEnvironments(node: NodeSummary): NodeSummary {
   };
 }
 
+/**
+ * The icon bytes the window holds, by hash: a read lists these hashes so the
+ * command node sends their names alone (network-bytes 2003).
+ */
+function heldIcons(nodes: readonly NodeSummary[]): Map<string, string> {
+  const held = new Map<string, string>();
+  for (const node of nodes) {
+    for (const project of node.projects ?? []) {
+      if (project.icon && isSummaryIconHash(project.iconHash))
+        held.set(project.iconHash, project.icon);
+    }
+  }
+  return held;
+}
+
+/** The read arguments that name held icons, or none when the window holds no named icon. */
+function iconArgs(held: ReadonlyMap<string, string>): { knownIconHashes?: string[] } {
+  return held.size > 0 ? { knownIconHashes: Array.from(held.keys()).slice(0, 500) } : {};
+}
+
+/**
+ * `node` with each icon the command node sent by name alone filled in from
+ * `held`. A name the window does not hold leaves the project without an
+ * icon; the next whole read brings it.
+ */
+function withHeldIcons(node: NodeSummary, held: ReadonlyMap<string, string>): NodeSummary {
+  if (
+    !Array.isArray(node.projects) ||
+    !node.projects.some((project) => !project.icon && project.iconHash)
+  ) {
+    return node;
+  }
+  return {
+    ...node,
+    projects: node.projects.map((project) => {
+      if (project.icon || !project.iconHash) return project;
+      const icon = held.get(project.iconHash);
+      return icon ? { ...project, icon } : project;
+    }),
+  };
+}
+
+/**
+ * A node read for some projects only (`fresh.projectIds`) merged over the
+ * held node: those projects' rows are replaced, every other project keeps
+ * the rows held for it, in the fresh project order. A whole read replaces.
+ */
+function mergeProjectRead(held: NodeSummary | undefined, fresh: NodeSummary): NodeSummary {
+  const { projectIds, ...node } = fresh;
+  if (!Array.isArray(projectIds)) return fresh;
+  if (!held) return node;
+  const read = new Set(projectIds);
+  const rows = new Map<string, NodeSummary["environments"]>();
+  for (const environment of [
+    ...held.environments.filter((row) => !read.has(row.projectId)),
+    ...node.environments,
+  ]) {
+    const list = rows.get(environment.projectId) ?? [];
+    list.push(environment);
+    rows.set(environment.projectId, list);
+  }
+  return {
+    ...node,
+    environments: node.projects.flatMap((project) => rows.get(project.ref.projectId) ?? []),
+  };
+}
+
 /** A routed write's answer was lost; the command node recorded it against the node. */
 export class OutcomeUnknownError extends Error {
   constructor(
@@ -135,8 +204,12 @@ export class PortalStore {
   private refreshing: Promise<void> | null = null;
   /** A whole read is owed: the registry, the status or the stream changed. */
   private fullPending = false;
-  /** Nodes whose summary changed since the last read, read on their own. */
-  private readonly pendingNodes = new Set<BackendId>();
+  /**
+   * Nodes whose summary changed since the last read, read on their own: only
+   * the named projects' rows when the event named them, else the whole node
+   * (`null`).
+   */
+  private readonly pendingNodes = new Map<BackendId, Set<string> | null>();
   private unlisteners: Array<() => void> = [];
   private started = 0;
 
@@ -154,12 +227,22 @@ export class PortalStore {
       // A summary change names its node: only that node is read again. The
       // command node's own summary (announced on every local change once a
       // reader asked for it) is not held here, so it reads nothing.
+      // An event that names projects reads only their rows (network-bytes
+      // 2003); a missed one is still found by the full read on reconnect.
       listenFor(NODE_SUMMARY_CHANGED_EVENT, (payload) => {
-        const nodeId = (payload as { nodeId?: unknown } | null)?.nodeId;
+        const change = payload as { nodeId?: unknown; projectIds?: unknown } | null;
+        const nodeId = change?.nodeId;
         if (typeof nodeId !== "string") return this.scheduleRefresh();
         const { selfId, nodes } = this.store.getState();
         if (nodeId !== selfId || nodes.some((node) => node.nodeId === nodeId)) {
-          this.scheduleRefresh(nodeId as BackendId);
+          const projectIds =
+            Array.isArray(change?.projectIds) &&
+            change.projectIds.length > 0 &&
+            change.projectIds.length <= MAX_SUMMARY_CHANGED_PROJECTS &&
+            change.projectIds.every((id) => typeof id === "string")
+              ? (change.projectIds as string[])
+              : undefined;
+          this.scheduleRefresh(nodeId as BackendId, projectIds);
         }
       });
       // The registry, the status, or a stream that may have missed events:
@@ -194,10 +277,18 @@ export class PortalStore {
     return this.store.getState().nodes.find((node) => node.nodeId === nodeId) ?? null;
   }
 
-  /** Read again soon: only `nodeId` when one is named, else everything. */
-  scheduleRefresh(nodeId?: BackendId): void {
+  /**
+   * Read again soon: only `nodeId` when one is named, else everything; only
+   * `projectIds`' rows of that node when they are named.
+   */
+  scheduleRefresh(nodeId?: BackendId, projectIds?: readonly string[]): void {
     if (nodeId === undefined) this.fullPending = true;
-    else this.pendingNodes.add(nodeId);
+    else {
+      const pending = this.pendingNodes.get(nodeId);
+      if (!projectIds) this.pendingNodes.set(nodeId, null);
+      else if (pending === undefined) this.pendingNodes.set(nodeId, new Set(projectIds));
+      else if (pending !== null) for (const projectId of projectIds) pending.add(projectId);
+    }
     if (this.refreshTimer) return;
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = null;
@@ -215,11 +306,11 @@ export class PortalStore {
   private flush(): Promise<void> {
     if (this.refreshing) return this.refreshing;
     const full = this.fullPending || !this.store.getState().loaded;
-    const nodeIds = full ? [] : Array.from(this.pendingNodes);
+    const pending = full ? [] : Array.from(this.pendingNodes);
     this.fullPending = false;
     this.pendingNodes.clear();
-    if (!full && nodeIds.length === 0) return Promise.resolve();
-    const run = (full ? this.read() : this.readNodes(nodeIds)).finally(() => {
+    if (!full && pending.length === 0) return Promise.resolve();
+    const run = (full ? this.read() : this.readPending(pending)).finally(() => {
       this.refreshing = null;
       if (this.fullPending || this.pendingNodes.size > 0) void this.flush();
     });
@@ -228,14 +319,42 @@ export class PortalStore {
   }
 
   /**
+   * The owed node reads: whole nodes in one read, and the nodes owed only
+   * some projects' rows in another, naming the union of those projects (ids
+   * are unique, so another node's id selects nothing there).
+   */
+  private async readPending(pending: Array<[BackendId, Set<string> | null]>): Promise<void> {
+    const whole = pending.filter(([, projects]) => projects === null).map(([nodeId]) => nodeId);
+    const scoped = pending.filter((entry): entry is [BackendId, Set<string>] => entry[1] !== null);
+    const projectIds = Array.from(new Set(scoped.flatMap(([, projects]) => Array.from(projects))));
+    if (whole.length > 0) await this.readNodes(whole);
+    if (scoped.length === 0) return;
+    if (projectIds.length > MAX_SUMMARY_CHANGED_PROJECTS) {
+      await this.readNodes(scoped.map(([nodeId]) => nodeId));
+      return;
+    }
+    await this.readNodes(
+      scoped.map(([nodeId]) => nodeId),
+      projectIds,
+    );
+  }
+
+  /**
    * Re-read the named nodes alone and merge them in. A node the window does
    * not hold yet, or one the command node no longer lists, changes the
-   * registry's shape, so that is read whole instead.
+   * registry's shape, so that is read whole instead. With `projectIds`, only
+   * those projects' rows are read; a command node that predates that answers
+   * whole nodes, which replace the held ones as before.
    */
-  private async readNodes(nodeIds: BackendId[]): Promise<void> {
+  private async readNodes(nodeIds: BackendId[], projectIds?: string[]): Promise<void> {
+    const icons = heldIcons(this.store.getState().nodes);
     let value: Awaited<ReturnType<ReturnType<typeof portalNodesApi>["get_node_summaries"]>>;
     try {
-      value = await portalNodesApi().get_node_summaries({ nodeIds });
+      value = await portalNodesApi().get_node_summaries({
+        nodeIds,
+        ...(projectIds ? { projectIds } : {}),
+        ...iconArgs(icons),
+      });
     } catch {
       // Reconcile once through the full read. A failed full read keeps the
       // last snapshot and waits for the next notification or reconnect.
@@ -269,7 +388,9 @@ export class PortalStore {
     }
     const next = held.map((node) => {
       const fresh = read.get(node.nodeId);
-      return fresh ? normalizeNodeEnvironments(fresh) : node;
+      return fresh
+        ? normalizeNodeEnvironments(mergeProjectRead(node, withHeldIcons(fresh, icons)))
+        : node;
     });
     const nodes = keepEqualNodes(held, next);
     if (nodes !== held) this.store.setState({ nodes });
@@ -278,9 +399,10 @@ export class PortalStore {
   private async read(): Promise<void> {
     // Status and summaries are read independently, so a non-command
     // backend still reports its status.
+    const icons = heldIcons(this.store.getState().nodes);
     const [status, summaries] = await Promise.allSettled([
       portalNodesApi().get_node_status(NO_ARGS),
-      portalNodesApi().get_node_summaries({}),
+      portalNodesApi().get_node_summaries(iconArgs(icons)),
     ]);
     const statusValue = status.status === "fulfilled" ? status.value : null;
     const summariesValue =
@@ -302,7 +424,12 @@ export class PortalStore {
         // Equal values keep their held objects, so selectors see no change.
         status: sameData(status, state.status) ? state.status : status,
         nodes: summariesValue
-          ? keepEqualNodes(state.nodes, summariesValue.nodes.map(normalizeNodeEnvironments))
+          ? keepEqualNodes(
+              state.nodes,
+              summariesValue.nodes.map((node) =>
+                normalizeNodeEnvironments(withHeldIcons(node, icons)),
+              ),
+            )
           : state.nodes,
         commandRelease: sameData(commandRelease, state.commandRelease)
           ? state.commandRelease

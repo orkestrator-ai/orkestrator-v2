@@ -42,6 +42,37 @@ export interface PersistedDraftAttachment {
 }
 
 /**
+ * Whether a preview URL holds page-local or inline bytes: a `data:` URL carries
+ * the whole image, and a `blob:` URL dies with the page that made it.
+ */
+export function isInlinePreviewUrl(previewUrl: unknown): boolean {
+  return (
+    typeof previewUrl === "string" &&
+    (previewUrl.startsWith("data:") || previewUrl.startsWith("blob:"))
+  );
+}
+
+/**
+ * The attachment list as a draft save sends it (network-bytes 1001).
+ *
+ * A pasted image's preview is the whole image as a `data:` URL, and a draft
+ * save runs after every typing pause, so keeping it would upload the image
+ * again each time. The file is already on disk at `path`, which is what
+ * dispatch sends; hydration rebuilds the preview from there. Everything else
+ * on the record (ids, names, paths, annotation references, remote preview
+ * URLs) is kept as it is. Entries that are not attachment records pass
+ * through untouched.
+ */
+export function persistableDraftAttachments<T>(attachments: readonly T[]): T[] {
+  return attachments.map((attachment) => {
+    if (!isRecord(attachment) || !isInlinePreviewUrl(attachment.previewUrl)) return attachment;
+    const rest: Record<string, unknown> = { ...attachment };
+    delete rest.previewUrl;
+    return rest as T;
+  });
+}
+
+/**
  * The legacy Claude tmux composer's own contract, outside the native table.
  *
  * Terminal delivery hands the agent paths inside the typed prompt rather than a

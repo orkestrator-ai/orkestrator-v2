@@ -114,6 +114,9 @@ export const CROSS_PACKAGE_CONTRACTS: ReadonlySet<string> = new Set([
   // The mail benchmark script reads the agent-accounts store the backend writes.
   "tests/unit/tmux-mail-benchmark.test.ts",
   "tests/unit/user-prompt-display-contract.test.ts",
+  // The gateway's host-generated web client siblings must equal what the
+  // renderer build's precompressor makes, and the package must drop those.
+  "tests/unit/web-client-precompress-on-host.test.ts",
   "tests/unit/workspace-setup-preserve.test.ts",
 ]);
 

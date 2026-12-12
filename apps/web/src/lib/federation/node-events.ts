@@ -12,7 +12,14 @@
  * - `onEvent` delivers each named event afterwards.
  *
  * One lease per node covers every view's events; it is renewed while any view
- * still subscribes and dropped with the last one. The command node's own
+ * still subscribes and dropped with the last one. Every lease the window holds
+ * is renewed in one call every 30 s (`renew_node_event_watches`,
+ * network-bytes 2016); a command node from before that call renews each
+ * lease with `watch_node_events`. The renewal keeps running in a hidden
+ * window, whose remote prompts and attention still arrive on these leases;
+ * a lease that lapsed anyway (a suspended or throttled tab) is renewed at once
+ * when the window is shown again, and comes back unrenewed, so it is leased
+ * again and its views resync. The command node's own
  * resources (shown from its self summary) need no relay and are subscribed
  * on the command scope directly.
  *
@@ -31,6 +38,7 @@ import {
   RELAYED_NODE_EVENT,
   relayedNodeEventName,
 } from "@orkestrator/protocol/node-events";
+import { incompatibility } from "@orkestrator/protocol/contract/errors";
 import { portalNodesApi } from "@/lib/node-scope/domains/nodes";
 import { portalStore } from "@/lib/portal/portal-store";
 import { commandScopeListen, commandScopeListenAuthoritative } from "@/lib/portal/command-scope";
@@ -58,13 +66,19 @@ interface NodeWatch {
   /** Invalidates a pending confirmation after renewal or command reconnect. */
   revision: number;
   dirty: boolean;
-  renewTimer: ReturnType<typeof setInterval> | null;
   /** Stops the listener on this node's own event name, once one is in place. */
   stopPerNodeListener: (() => void) | null;
 }
 
 const watches = new Map<BackendId, NodeWatch>();
 let listening: Promise<void> | null = null;
+/** The window's one renewal timer, while it holds any lease. */
+let renewTimer: ReturnType<typeof setInterval> | null = null;
+let stopVisibilityListener: (() => void) | null = null;
+/** Until when the command node is taken to lack `renew_node_event_watches`. */
+let batchedRenewalUnsupportedUntil = 0;
+/** An older command node is asked again after this long (it may have been updated). */
+const BATCHED_RENEWAL_RECHECK_MS = 10 * 60_000;
 
 function resync(subscribers: Iterable<NodeEventSubscriber>): void {
   for (const subscriber of subscribers) {
@@ -105,6 +119,7 @@ function ensureListening(): Promise<void> {
       // The command node's own stream reconnected: it may have restarted and
       // lost every lease, and relayed events may have been missed.
       onResync: () => {
+        batchedRenewalUnsupportedUntil = 0;
         for (const watch of watches.values()) {
           watch.revision++;
           watch.confirmedKey = null;
@@ -208,13 +223,64 @@ async function syncWatch(watch: NodeWatch): Promise<void> {
   }
 }
 
-function startRenewing(watch: NodeWatch): void {
-  watch.renewTimer = setInterval(() => {
-    // Renewal resends the same lease; an expired one comes back unrenewed.
-    watch.revision++;
-    watch.confirmedKey = null;
-    void syncWatch(watch);
-  }, NODE_EVENT_WATCH_RENEW_MS);
+/** Resend the lease itself; an expired one comes back unrenewed and resyncs its views. */
+function releaseWatch(watch: NodeWatch): void {
+  if (watches.get(watch.nodeId) !== watch) return;
+  watch.revision++;
+  watch.confirmedKey = null;
+  void syncWatch(watch);
+}
+
+/**
+ * Renew every lease this window holds (network-bytes 2016): the confirmed
+ * ones in one `renew_node_event_watches`, any other through its own sync.
+ */
+async function renewAll(): Promise<void> {
+  const settled: NodeWatch[] = [];
+  for (const watch of watches.values()) {
+    if (watch.confirmedKey !== null && !watch.syncing && !watch.dirty) settled.push(watch);
+    else releaseWatch(watch);
+  }
+  if (settled.length === 0) return;
+  if (Date.now() >= batchedRenewalUnsupportedUntil) {
+    try {
+      const answer = await portalNodesApi().renew_node_event_watches({
+        watchIds: settled.map((watch) => watch.watchId),
+      });
+      // A malformed answer renews nothing here; each lease is sent again.
+      const renewed = new Set(
+        (Array.isArray(answer?.watches) ? answer.watches : [])
+          .filter((entry) => entry?.renewed === true)
+          .map((entry) => entry.watchId),
+      );
+      for (const watch of settled) if (!renewed.has(watch.watchId)) releaseWatch(watch);
+      return;
+    } catch (error) {
+      if (incompatibility(error, "renew_node_event_watches")?.code === "unknown-command") {
+        batchedRenewalUnsupportedUntil = Date.now() + BATCHED_RENEWAL_RECHECK_MS;
+      }
+      // Otherwise each lease retries on its own, as before; a command node that
+      // cannot be reached fails those too, and the views still read.
+    }
+  }
+  for (const watch of settled) releaseWatch(watch);
+}
+
+function ensureRenewing(): void {
+  renewTimer ??= setInterval(() => void renewAll(), NODE_EVENT_WATCH_RENEW_MS);
+  if (stopVisibilityListener || typeof document === "undefined") return;
+  const onVisibility = () => {
+    if (document.visibilityState === "visible" && watches.size > 0) void renewAll();
+  };
+  document.addEventListener("visibilitychange", onVisibility);
+  stopVisibilityListener = () => document.removeEventListener("visibilitychange", onVisibility);
+}
+
+function stopRenewing(): void {
+  if (renewTimer) clearInterval(renewTimer);
+  renewTimer = null;
+  stopVisibilityListener?.();
+  stopVisibilityListener = null;
 }
 
 function subscribeSelf(subscriber: NodeEventSubscriber): () => void {
@@ -269,11 +335,10 @@ export function subscribeNodeEvents(
       syncing: false,
       revision: 0,
       dirty: false,
-      renewTimer: null,
       stopPerNodeListener: null,
     };
     watches.set(nodeId, watch);
-    startRenewing(watch);
+    ensureRenewing();
   }
   const current = watch;
   current.subscribers.add(subscriber);
@@ -289,9 +354,9 @@ export function subscribeNodeEvents(
       void syncWatch(current);
       return;
     }
-    if (current.renewTimer) clearInterval(current.renewTimer);
     stopListeningPerNode(current);
     watches.delete(nodeId);
+    if (watches.size === 0) stopRenewing();
     // The lease expires on its own if this is lost.
     void Promise.resolve()
       .then(() => portalNodesApi().unwatch_node_events({ watchId: current.watchId }))
@@ -301,10 +366,9 @@ export function subscribeNodeEvents(
 
 /** Test seam. */
 export function resetNodeEventsForTests(): void {
-  for (const watch of watches.values()) {
-    if (watch.renewTimer) clearInterval(watch.renewTimer);
-    stopListeningPerNode(watch);
-  }
+  for (const watch of watches.values()) stopListeningPerNode(watch);
   watches.clear();
+  stopRenewing();
   listening = null;
+  batchedRenewalUnsupportedUntil = 0;
 }

@@ -1,9 +1,12 @@
 /**
  * The terminal's bundled font (ui-performance plan item 3003, LA-8b).
  *
- * FiraCode Nerd Font is two ~1 MB `woff2` faces declared with
- * `font-display: swap` in `index.css`. A browser fetches a face only once
- * text asks for it, so before this module the first terminal to open started
+ * FiraCode Nerd Font is declared with `font-display: swap` in `index.css` as
+ * a ~90 KB text face per weight and one ~1 MB icon face shared by both weights
+ * (network-bytes ticket 2020). The faces carry `unicode-range`s, so the icon
+ * face is fetched only when a Nerd Font glyph is first drawn; the requests
+ * below name no text and so ask only for the text faces. A browser fetches a
+ * face only once text asks for it, so before this module the first terminal to open started
  * the fetch, drew with a fallback font and then had to refit once the face
  * arrived. Two pieces fix that:
  *

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   PR_MONITOR_INTERVALS_MS,
   getEffectivePrMonitorInterval,
@@ -24,7 +25,14 @@ import { classifyCommandFailure } from "@orkestrator/protocol/node/command-failu
  * | `provisional`        | one-shot discovery after an agent completion edge           | detection             | immediate, then retired        |
  * | `open`               | an open PR (or one whose persistence is still pending)      | detection             | 20 s; 2 min once quiet (below) |
  * | `terminal-repair`    | merged/closed, local obligations not yet confirmed settled  | local repair (no gh)  | 20 s, own backoff              |
- * | `terminal-discovery` | merged/closed and every obligation settled                  | branch discovery      | 5 min (+ bounded jitter)       |
+ * | `terminal-discovery` | merged/closed and every obligation settled                  | branch discovery      | 5 min, doubling hourly to 40 min |
+ *
+ * Terminal discovery slows as the finished pull request ages: its period
+ * doubles for every `terminalDiscoveryBackoffStepMs` since the monitor first
+ * settled it, up to `terminalDiscoveryMaxIntervalMs`. Entries whose `gh` calls
+ * share one host credential (`terminalDiscoveryScheduleGroup`) fall due on one
+ * grid per host, so one batched query (`pr-branch-discovery-batch.ts`) answers
+ * them all; others keep a bounded per-entry jitter.
  *
  * An open PR is *quiet* when its reading has not moved for `quietAfterMs`, its
  * last rollup succeeded with nothing pending, its mergeability is known and no
@@ -55,8 +63,12 @@ export type PrMonitorWakeReason =
 export interface PrMonitorPolicyConfig {
   /** Branch discovery period for a settled terminal entry. Trial value. */
   terminalDiscoveryIntervalMs: number;
-  /** Bounded jitter added to every terminal discovery so periods never re-align. */
+  /** Bounded jitter added to every ungrouped terminal discovery so periods never re-align. */
   terminalDiscoveryJitterMs: number;
+  /** Longest branch discovery period of a settled terminal entry, however old. */
+  terminalDiscoveryMaxIntervalMs: number;
+  /** The discovery period doubles once per this much time since the entry settled; 0 never. */
+  terminalDiscoveryBackoffStepMs: number;
   /** Ordinary entries restored by reconciliation spread over this window. */
   startupJitterMs: number;
   /** Error backoff jitter: a fraction of the backed-off delay, capped. */
@@ -105,6 +117,8 @@ export interface PrMonitorPolicyConfig {
 export const DEFAULT_PR_MONITOR_POLICY: Readonly<PrMonitorPolicyConfig> = {
   terminalDiscoveryIntervalMs: 5 * 60_000,
   terminalDiscoveryJitterMs: 30_000,
+  terminalDiscoveryMaxIntervalMs: 40 * 60_000,
+  terminalDiscoveryBackoffStepMs: 60 * 60_000,
   startupJitterMs: PR_MONITOR_INTERVALS_MS.normal,
   errorJitterRatio: 0.1,
   errorJitterMaxMs: 30_000,
@@ -133,14 +147,23 @@ export function resolvePrMonitorPolicy(
   const defaults = DEFAULT_PR_MONITOR_POLICY;
   const rateLimitCooldownMs = nonNegative(merged.rateLimitCooldownMs, defaults.rateLimitCooldownMs);
   const networkHoldMs = nonNegative(merged.networkHoldMs, defaults.networkHoldMs);
+  const terminalDiscoveryIntervalMs = Math.max(
+    PR_MONITOR_INTERVALS_MS.normal,
+    nonNegative(merged.terminalDiscoveryIntervalMs, defaults.terminalDiscoveryIntervalMs),
+  );
   return {
-    terminalDiscoveryIntervalMs: Math.max(
-      PR_MONITOR_INTERVALS_MS.normal,
-      nonNegative(merged.terminalDiscoveryIntervalMs, defaults.terminalDiscoveryIntervalMs),
-    ),
+    terminalDiscoveryIntervalMs,
     terminalDiscoveryJitterMs: nonNegative(
       merged.terminalDiscoveryJitterMs,
       defaults.terminalDiscoveryJitterMs,
+    ),
+    terminalDiscoveryMaxIntervalMs: Math.max(
+      terminalDiscoveryIntervalMs,
+      nonNegative(merged.terminalDiscoveryMaxIntervalMs, defaults.terminalDiscoveryMaxIntervalMs),
+    ),
+    terminalDiscoveryBackoffStepMs: nonNegative(
+      merged.terminalDiscoveryBackoffStepMs,
+      defaults.terminalDiscoveryBackoffStepMs,
     ),
     startupJitterMs: nonNegative(merged.startupJitterMs, defaults.startupJitterMs),
     errorJitterRatio: Math.min(1, nonNegative(merged.errorJitterRatio, defaults.errorJitterRatio)),
@@ -201,6 +224,8 @@ export interface DelayInput {
   restored: boolean;
   /** An open PR nobody is acting on (see the table above); only `open` reads it. */
   quiet?: boolean;
+  /** Time since a `terminal-discovery` entry settled; lengthens its period. */
+  terminalAgeMs?: number;
   /** A uniform sample in [0, 1). */
   random: number;
 }
@@ -209,6 +234,34 @@ export interface DelayInput {
  * Background due delay for a policy. Explicit wakes schedule `0` directly and
  * never pass through here, so user feedback never inherits background jitter.
  */
+/**
+ * Branch discovery period of a settled terminal entry this old: the base
+ * period, doubled once per backoff step, capped.
+ */
+export function terminalDiscoveryInterval(ageMs: number, config: PrMonitorPolicyConfig): number {
+  const base = config.terminalDiscoveryIntervalMs;
+  if (config.terminalDiscoveryBackoffStepMs <= 0 || !(ageMs > 0)) return base;
+  const doublings = Math.min(Math.floor(ageMs / config.terminalDiscoveryBackoffStepMs), 16);
+  return Math.min(base * 2 ** doublings, config.terminalDiscoveryMaxIntervalMs);
+}
+
+/**
+ * Time until the next point of a grid of `intervalMs` offset by `phaseMs`.
+ * Entries of one group share a phase, so their checks fall due together; a
+ * longer interval that is a whole multiple of a shorter one lands on a subset
+ * of its points.
+ */
+export function alignedDelay(nowMs: number, intervalMs: number, phaseMs: number): number {
+  const interval = Math.max(1, intervalMs);
+  const relative = nowMs - phaseMs;
+  return (Math.floor(relative / interval) + 1) * interval - relative;
+}
+
+/** A group's fixed offset on a grid of `intervalMs`, derived from its name. */
+export function groupPhase(group: string, intervalMs: number): number {
+  return createHash("sha256").update(group).digest().readUInt32BE() % Math.max(1, intervalMs);
+}
+
 export function backgroundDelay(input: DelayInput, config: PrMonitorPolicyConfig): number {
   const sample = Math.min(Math.max(input.random, 0), 0.999_999);
   if (input.policy === "open" && input.quiet && input.consecutiveErrors <= 0) {
@@ -227,7 +280,7 @@ export function backgroundDelay(input: DelayInput, config: PrMonitorPolicyConfig
         );
       }
       return (
-        Math.max(config.terminalDiscoveryIntervalMs, backedOff) +
+        Math.max(terminalDiscoveryInterval(input.terminalAgeMs ?? 0, config), backedOff) +
         Math.floor(sample * config.terminalDiscoveryJitterMs)
       );
     }

@@ -24,6 +24,15 @@
  *    frames for a stream it has already released.
  * 7. Revocation, lease expiry and shutdown close the WebSocket, and with it
  *    every stream, with the `PREVIEW_TUNNEL_CLOSE` codes. Nothing is replayed.
+ * 8. Per-frame deflate (network-bytes ticket 3010). A server that can send it
+ *    says `deflate: true` in READY; an older client ignores the field. A
+ *    client that wants it (a desktop on another host) answers DEFLATE before
+ *    its first OPEN; an older server never advertises it, so never receives
+ *    one. From then on the top bit of a server binary message's stream id
+ *    marks a payload that is one raw DEFLATE block sequence with no shared
+ *    context (`PREVIEW_TUNNEL_MUX_DEFLATED`), and stream ids stay below it.
+ *    Credit always counts decoded bytes, and one payload never inflates past
+ *    `PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES`. Client data is never deflated.
  *
  * Any malformed frame, a reused or out-of-order stream id, data beyond the
  * granted credit, or more than `maxStreams` open streams closes the session
@@ -57,6 +66,7 @@ export const PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES =
 const MAX_STREAM_ID = 0xffff_ffff;
 
 export type PreviewTunnelMuxClientFrame =
+  | { type: "deflate" }
   | {
       type: "hello";
       version: typeof PREVIEW_TUNNEL_MUX_VERSION;
@@ -69,7 +79,14 @@ export type PreviewTunnelMuxClientFrame =
   | { type: "credit"; stream: number; bytes: number };
 
 export type PreviewTunnelMuxServerFrame =
-  | { type: "ready"; serviceId: string; endpointGeneration: number; expiresAt: string }
+  | {
+      type: "ready";
+      serviceId: string;
+      endpointGeneration: number;
+      expiresAt: string;
+      /** The server may deflate its data frames once the client sends DEFLATE. */
+      deflate?: true;
+    }
   | { type: "open-ok"; stream: number }
   | { type: "open-failed"; stream: number; error: PreviewError }
   | { type: "eof"; stream: number }
@@ -126,6 +143,8 @@ export function parsePreviewTunnelMuxClientFrame(text: string): PreviewTunnelMux
   const frame = parseControl(text);
   if (!frame) return null;
   switch (frame.type) {
+    case "deflate":
+      return exactKeys(frame, ["type"]) ? { type: "deflate" } : null;
     case "hello":
       return exactKeys(frame, ["type", "version", "attachmentId", "credential"]) &&
         frame.version === PREVIEW_TUNNEL_MUX_VERSION &&
@@ -169,6 +188,7 @@ export function parsePreviewTunnelMuxServerFrame(text: string): PreviewTunnelMux
             serviceId: frame.serviceId,
             endpointGeneration: frame.endpointGeneration as number,
             expiresAt: frame.expiresAt,
+            ...(frame.deflate === true ? { deflate: true as const } : {}),
           }
         : null;
     case "open-ok":
@@ -208,20 +228,36 @@ export function encodePreviewTunnelMuxFrame(
   return JSON.stringify(frame);
 }
 
-/** One binary message: the stream id, then at most `PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES` of data. */
-export function encodePreviewTunnelMuxData(stream: number, data: Uint8Array): Buffer {
+/** Top bit of a server data message's stream id once DEFLATE was agreed: the payload is deflated. */
+export const PREVIEW_TUNNEL_MUX_DEFLATED = 0x8000_0000;
+
+/**
+ * One binary message: the stream id, then at most
+ * `PREVIEW_TUNNEL_MUX_DATA_MAX_BYTES` of data (decoded, when `deflated`).
+ */
+export function encodePreviewTunnelMuxData(
+  stream: number,
+  data: Uint8Array,
+  deflated = false,
+): Buffer {
   const message = Buffer.allocUnsafe(PREVIEW_TUNNEL_MUX.headerBytes + data.length);
-  message.writeUInt32BE(stream, 0);
+  message.writeUInt32BE(deflated ? (stream | PREVIEW_TUNNEL_MUX_DEFLATED) >>> 0 : stream, 0);
   message.set(data, PREVIEW_TUNNEL_MUX.headerBytes);
   return message;
 }
 
-/** Null for a message too short to name a stream, naming stream 0, or carrying no data. */
+/**
+ * Null for a message too short to name a stream, naming stream 0, or carrying
+ * no data. With `deflateAgreed`, the top bit is the deflated flag.
+ */
 export function decodePreviewTunnelMuxData(
   message: Buffer,
-): { stream: number; data: Buffer } | null {
+  deflateAgreed = false,
+): { stream: number; data: Buffer; deflated: boolean } | null {
   if (message.length <= PREVIEW_TUNNEL_MUX.headerBytes) return null;
-  const stream = message.readUInt32BE(0);
+  const word = message.readUInt32BE(0);
+  const deflated = deflateAgreed && (word & PREVIEW_TUNNEL_MUX_DEFLATED) !== 0;
+  const stream = deflateAgreed ? word & ~PREVIEW_TUNNEL_MUX_DEFLATED : word;
   if (stream === 0) return null;
-  return { stream, data: message.subarray(PREVIEW_TUNNEL_MUX.headerBytes) };
+  return { stream, data: message.subarray(PREVIEW_TUNNEL_MUX.headerBytes), deflated };
 }

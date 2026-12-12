@@ -434,3 +434,101 @@ test("a coordinator can select and address the matching worker on an attached no
     "Ask @Build (Orkestrator environment in this project; environment id: worker; node id: bk_a; branch: fix/api)",
   );
 });
+
+test("a change naming one project reads that project alone, keeps the other rows, and a reconnect reads the node (network-bytes 2003)", async () => {
+  let scopedAnswer: NodeSummary | undefined;
+  const { fake } = install((command, args) => {
+    if (command === "get_node_summaries" && args.projectIds && scopedAnswer) {
+      return { selfId: "bk_self", nodes: [scopedAnswer] };
+    }
+  });
+  renderInAppCommandScope(
+    <FederationProvider>
+      <span />
+    </FederationProvider>,
+  );
+  await loaded(fake);
+  const held = portalStore.node(A)!;
+  const projectId = held.environments[0]!.projectId;
+  const others = held.environments.filter((row) => row.projectId !== projectId);
+  // The command node answers only the named project's rows, and says so.
+  scopedAnswer = {
+    ...held,
+    projectIds: [projectId],
+    environments: held.environments
+      .filter((row) => row.projectId === projectId)
+      .map((row) => ({ ...row, name: "renamed" })),
+  };
+  const from = summaryReads(fake).length;
+  act(() => emit(NODE_SUMMARY_CHANGED_EVENT, { nodeId: A, epoch: 1, projectIds: [projectId] }));
+  await readsSettle(fake, from, [{ nodeIds: [A], projectIds: [projectId] }]);
+  const merged = portalStore.node(A)!;
+  expect(merged).not.toHaveProperty("projectIds");
+  expect(
+    merged.environments.filter((row) => row.projectId === projectId).map((row) => row.name),
+  ).toEqual(held.environments.filter((row) => row.projectId === projectId).map(() => "renamed"));
+  expect(merged.environments.filter((row) => row.projectId !== projectId)).toEqual(others);
+
+  // A reconnect may have missed any change, so the whole portal is read.
+  const reconnect = summaryReads(fake).length;
+  act(() => emit(NATIVE_EVENT_STREAM_CONNECTED_EVENT, {}));
+  await readsSettle(fake, reconnect, [{}]);
+});
+
+test("a command node that ignores projectIds answers the whole node, which replaces the held one", async () => {
+  const { fake, datasets } = install();
+  renderInAppCommandScope(
+    <FederationProvider>
+      <span />
+    </FederationProvider>,
+  );
+  await loaded(fake);
+  const projectId = portalStore.node(A)!.environments[0]!.projectId;
+  datasets.a = sharedIdDataset("working");
+  const from = summaryReads(fake).length;
+  act(() => emit(NODE_SUMMARY_CHANGED_EVENT, { nodeId: A, epoch: 1, projectIds: [projectId] }));
+  await readsSettle(fake, from, [{ nodeIds: [A], projectIds: [projectId] }]);
+  expect(portalStore.node(A)?.environments.every((row) => row.activity === "working")).toBe(true);
+});
+
+test("held icons are named by hash and their bytes kept from the held node", async () => {
+  const icon = "data:image/png;base64,AAAA";
+  const iconHash = "0123456789abcdef0123456789abcdef";
+  let answer: ((nodes: NodeSummary[]) => NodeSummary[]) | undefined;
+  let held: NodeSummary[] = [];
+  const { fake } = install((command) => {
+    if (command === "get_node_summaries" && answer)
+      return { selfId: "bk_self", nodes: answer(held) };
+  });
+  renderInAppCommandScope(
+    <FederationProvider>
+      <span />
+    </FederationProvider>,
+  );
+  await loaded(fake);
+  held = portalStore.getState().nodes;
+  const named = (nodes: NodeSummary[], bytes: boolean) =>
+    nodes.map((node) =>
+      node.nodeId === A
+        ? {
+            ...node,
+            projects: node.projects.map((project, index) =>
+              index === 0 ? { ...project, iconHash, ...(bytes ? { icon } : {}) } : project,
+            ),
+          }
+        : node,
+    );
+  // A read carries the icon with its name.
+  answer = (nodes) => named(nodes, true);
+  const from = summaryReads(fake).length;
+  act(() => emit(NODE_SUMMARY_CHANGED_EVENT, { nodeId: A, epoch: 1 }));
+  await readsSettle(fake, from, [{ nodeIds: [A] }]);
+  expect(portalStore.node(A)!.projects[0]!.icon).toBe(icon);
+  // The next names the held icon, and the name alone keeps it.
+  answer = (nodes) => named(nodes, false);
+  const next = summaryReads(fake).length;
+  act(() => emit(NODE_SUMMARY_CHANGED_EVENT, { nodeId: A, epoch: 1 }));
+  await readsSettle(fake, next, [{ nodeIds: [A], knownIconHashes: [iconHash] }]);
+  expect(portalStore.node(A)!.projects[0]!.icon).toBe(icon);
+  expect(portalStore.node(A)!.projects[0]!.iconHash).toBe(iconHash);
+});

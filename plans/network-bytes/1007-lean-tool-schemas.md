@@ -3,13 +3,13 @@ id: 1007
 title: "Agent tools: publish lean schemas in the tool lists"
 phase: 1
 plan: "M-2 (schema bounds)"
-status: not-started
+status: done
 depends_on: []
 blocked_by: ""
 owner: ""
-branch: ""
-pr: ""
-updated: 2026-12-11
+branch: "network-bytes-fixes-fef058474588-r1"
+pr: "pull request from branch network-bytes-fixes-fef058474588-r1 (opened by the build pipeline)"
+updated: 2026-12-12
 ---
 
 # 1007 · Agent tools: publish lean schemas in the tool lists
@@ -34,15 +34,15 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] Publish worker and coordinator tool schemas through the lean form.
-- [ ] Keep full schemas for validation on the backend.
-- [ ] Lower the pinned size in `coordinator-schema-size.test.ts` and add the same pin for the worker list.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] Publish worker and coordinator tool schemas through the lean form.
+- [x] Keep full schemas for validation on the backend.
+- [x] Lower the pinned size in `coordinator-schema-size.test.ts` and add the same pin for the worker list.
 
 ## Tests
 
-- [ ] An out-of-bounds argument is still refused by the backend with the same error.
-- [ ] The published lists carry none of the stripped keywords, and the size pins hold.
+- [x] An out-of-bounds argument is still refused by the backend with the same error.
+- [x] The published lists carry none of the stripped keywords, and the size pins hold.
 
 ## Invariants to keep
 
@@ -57,7 +57,7 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Done when
 
-- [ ] Both lists are smaller by about the measured amounts, pinned by tests.
+- [x] Both lists are smaller by about the measured amounts, pinned by tests.
 
 ## Validation
 
@@ -69,4 +69,8 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Notes
 
-None yet.
+- **2026-12-12, drift.** The sites moved: the general server is built at `agent-tools.ts:1028` and the coordinator server at `control-mcp/tools.ts:296`, but neither builds a schema itself. Every worker, coordinator and workflow-result tool registers its input through `toolInput(schema)` (`apps/backend/src/core/tool-schema.ts`), whose `~standard.jsonSchema` is what the SDK publishes in `tools/list` (`toolJsonSchema`, which added `$schema` and kept every Effect bound). So the change is made once there rather than per server. The coordinator pin measured 129,269 B on this tree (the report's 131,898 B is older).
+- **What changed.** `toolInput` publishes `leanToolJsonSchema(schema)`: `toolJsonSchema` without `$schema`, `minLength`, `maxLength`, `minItems` and `maxItems` at any depth (`leanJsonSchema`; property names and data keywords such as `enum`, `const`, `default` are left alone). `tools/call` still validates with the whole Effect schema through the unchanged `~standard.validate`, so a refusal reads exactly as before. Numeric bounds, patterns, enums and required sets are still published. Capability filtering (`filteredToolServer`) is untouched: it decides which tools register, not their schemas.
+- **Measured** with the size tests: coordinator (main, messaging and scheduling on) 129,269 → 110,286 B (−18,983 B, matching the report); worker general server (messaging, scheduling, goals, artifacts, credentials, interactions, suborks, annotations; 41 tools) 43,569 → 37,143 B (−6,426 B; the report's 48,093/−7,034 B fixture carried more groups).
+- **Tests.** `control-mcp/coordinator-schema-size.test.ts` pin lowered to 110,300 B and asserts no stripped keyword is published; new `agent-tools-schema-size.test.ts` pins the worker list at 37,200 B, asserts no stripped keyword, and shows `create_ticket` with a 1,000-character title is refused with "title: Expected a string of at most 500 characters" though `maxLength` is no longer published. `tool-schema.test.ts` covers `leanJsonSchema` (nested bounds, a property named `maxLength`, data keywords) and that validation keeps the bounds. `control-mcp/coordinator-goals.test.ts` now expects `objective` to publish no `maxLength` (its `maximum` check stays).
+- **Doc.** `docs/architecture/control-mcp.md` (tool inputs) and the comment in `control-mcp/lean-schema.ts`.

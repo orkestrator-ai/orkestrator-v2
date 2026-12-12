@@ -209,16 +209,17 @@ describe("SettingsPage", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Capabilities" }));
 
-    expect(screen.getByTestId("capabilities-settings")).toBeTruthy();
+    // The section's code loads on demand (network-bytes ticket 2021).
+    expect(await screen.findByTestId("capabilities-settings")).toBeTruthy();
     expect(screen.queryByTestId("active-settings-section") === null).toBe(true);
     expect(container.querySelector(".animate-spin") === null).toBe(true);
   });
 
-  test("opens the Installed tab from a legacy Skills deep link", () => {
+  test("opens the Installed tab from a legacy Skills deep link", async () => {
     renderInAppCommandScope(
       <SettingsPage open defaultSection="skills" onOpenChange={() => undefined} />,
     );
-    expect(screen.getByTestId("capabilities-settings").textContent).toBe("installed");
+    expect((await screen.findByTestId("capabilities-settings")).textContent).toBe("installed");
   });
 
   test("returns to GlobalSettings after leaving Capabilities once config resolves", async () => {
@@ -233,7 +234,7 @@ describe("SettingsPage", () => {
 
     renderInAppCommandScope(<SettingsPage open onOpenChange={() => undefined} />);
     fireEvent.click(screen.getByRole("button", { name: "Capabilities" }));
-    expect(screen.getByTestId("capabilities-settings")).toBeTruthy();
+    expect(await screen.findByTestId("capabilities-settings")).toBeTruthy();
 
     resolveConfig(defaultConfig());
     fireEvent.click(screen.getByRole("button", { name: "General" }));

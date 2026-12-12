@@ -46,11 +46,20 @@ export const nodeSshPromptEvent = defineEvent({
   }),
 });
 
-/** A node's summary changed; `epoch` orders announcements per node. */
+/**
+ * A node's summary changed; `epoch` orders announcements per node.
+ * `projectIds`, when present, names the only projects whose environments
+ * changed, so a reader can re-read those alone (network-bytes 2003); absent
+ * means anything may have changed, and from command nodes that predate it.
+ */
 export const nodeSummaryChangedEvent = defineEvent({
   domain: nodesDomain,
   name: NODE_SUMMARY_CHANGED_EVENT,
-  payload: Schema.Struct({ nodeId: Schema.String, epoch: Schema.Finite }),
+  payload: Schema.Struct({
+    nodeId: Schema.String,
+    epoch: Schema.Finite,
+    projectIds: Schema.optional(Schema.Array(Schema.String)),
+  }),
 });
 
 /** A node's recorded outcomes changed. */

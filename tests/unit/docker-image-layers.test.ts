@@ -19,6 +19,32 @@ describe("docker-image-layers", () => {
     ]);
   });
 
+  test("counts zero-size RUN, COPY and WORKDIR rows when the sized rows fall short", () => {
+    // The containerd image store reports 0 for a RUN or COPY whose layer is
+    // empty or tiny, though the layer is in RootFS.Layers all the same.
+    const withEmpty = [
+      { size: 0, createdBy: "ENV A=1" },
+      { size: 0, createdBy: "RUN test -s /x" },
+      { size: 300, createdBy: "COPY bundle" },
+      { size: 0, createdBy: "WORKDIR /workspace" },
+      { size: 0, createdBy: "USER node" },
+      { size: 2000, createdBy: "RUN npm install -g x" },
+      { size: 100, createdBy: "debian.sh" },
+    ];
+    expect(
+      pairLayers(
+        ["sha256:base", "sha256:npm", "sha256:workdir", "sha256:bundle", "sha256:empty"],
+        withEmpty,
+      ).map((layer) => [layer.diffId, layer.createdBy]),
+    ).toEqual([
+      ["sha256:base", "debian.sh"],
+      ["sha256:npm", "RUN npm install -g x"],
+      ["sha256:workdir", "WORKDIR /workspace"],
+      ["sha256:bundle", "COPY bundle"],
+      ["sha256:empty", "RUN test -s /x"],
+    ]);
+  });
+
   test("refuses to guess when the counts disagree", () => {
     expect(() => pairLayers(["sha256:base", "sha256:npm"], history)).toThrow(/cannot pair/);
   });

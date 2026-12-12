@@ -3,13 +3,13 @@ id: 1001
 title: "Composer: stop uploading image previews with every draft save"
 phase: 1
 plan: "T-1"
-status: not-started
+status: done
 depends_on: []
 blocked_by: ""
-owner: ""
-branch: ""
-pr: ""
-updated: 2026-12-11
+owner: "build pipeline"
+branch: "network-bytes-fixes-0ab6bb9ae73e-r1"
+pr: "pending: the pull request this branch opens"
+updated: 2026-12-12
 ---
 
 # 1001 · Composer: stop uploading image previews with every draft save
@@ -34,19 +34,19 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] Leave `data:` preview URLs out of the value the draft persistence sends (text, mentions, paths and names stay).
-- [ ] On hydration, rebuild an image attachment's preview from its `path` through the existing environment image source, and show the file name when the file has gone.
-- [ ] Answer `save_compose_draft` with the revision, the time and any migration references only. Keep the command's result schema compatible with a client that still reads `value`.
-- [ ] Check what another window does on the `compose-draft` announcement and make sure it does not read the value back when it holds the revision.
-- [ ] Decide what happens to stored drafts that already hold previews (see Decisions).
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] Leave `data:` preview URLs out of the value the draft persistence sends (text, mentions, paths and names stay).
+- [x] On hydration, rebuild an image attachment's preview from its `path` through the existing environment image source, and show the file name when the file has gone.
+- [x] Answer `save_compose_draft` with the revision, the time and any migration references only. Keep the command's result schema compatible with a client that still reads `value`.
+- [x] Check what another window does on the `compose-draft` announcement and make sure it does not read the value back when it holds the revision.
+- [x] Decide what happens to stored drafts that already hold previews (see Decisions).
 
 ## Tests
 
-- [ ] A draft with a pasted image persists a value with no `data:` URL, and its encoded size does not grow with the image.
-- [ ] A hydrated draft shows the image preview from its path, and a draft whose file is gone still restores its text and attachment row.
-- [ ] The save answer carries no draft value; a revision conflict is still detected and reported.
-- [ ] Dispatching the prompt still sends the attachment path.
+- [x] A draft with a pasted image persists a value with no `data:` URL, and its encoded size does not grow with the image.
+- [x] A hydrated draft shows the image preview from its path, and a draft whose file is gone still restores its text and attachment row.
+- [x] The save answer carries no draft value; a revision conflict is still detected and reported.
+- [x] Dispatching the prompt still sends the attachment path.
 
 ## Invariants to keep
 
@@ -68,7 +68,7 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Done when
 
-- [ ] A draft save with an attached image is under 2 KB on the wire in both directions, shown by a test on encoded size.
+- [x] A draft save with an attached image is under 2 KB on the wire in both directions, shown by a test on encoded size.
 
 ## Validation
 
@@ -80,4 +80,10 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Notes
 
-None yet.
+- **2026-12-12, drift.** Re-read every cited site on `main` at `ba5c2c8e3`. The paste handler still attaches `previewUrl: dataUrl` (`useNativeComposeBarPaste.ts:330-336`); `readDraft` (now `useNativeComposeDraftPersistence.ts:91-106`) and `PersistedDraftAttachment` were unchanged; the save debounce is still 400 ms; `saveComposeDraft` (`storage/drafts.ts:299-325`) still returns the whole record. One more writer the report did not name, `nativeComposeDraftPersistValue` (`stores/nativeComposeStore.ts`), builds the same value for the first-send and provider-handoff saves; it strips previews too.
+- **2026-12-12, the `compose-draft` announcement.** No renderer handler listens for `compose-draft` (only the backend announces it; `resource-sync` and the workflow handlers have no entry), so another window never reads the value back. Nothing to change.
+- **2026-12-12, what was done.** `persistableDraftAttachments` (`lib/native-draft-attachments.ts`) drops `data:` and `blob:` previews (a `blob:` URL dies with its page, so it was never useful after a reload) from every persisted value. Hydration rebuilds a restored image's preview through the shared media resolver (`resolveMediaUrl`: a container read of the workspace-relative path, or a host read of the absolute path) and writes it into the store as display state, without scheduling a save. A file that has gone leaves the row as it was: the composer shows the file name (the native composer's existing non-preview row; the tmux composer now shows a file icon instead of a broken image) and dispatch still sends the path. `save_compose_draft` takes an optional `answer: "revision"`; with it the backend leaves `value` out of the answer. The web client always sends it. An older backend ignores it and echoes the record, which the client accepts; an older client does not send it and still gets `value`. The result schema (`SavedComposeDraftSchema`) makes `value` optional. No domain bump: a new optional field.
+- **2026-12-12, decisions.** 1: in the client before it sends. 2: revision, time and migration references, opt-in through `answer` so the result stays compatible. 3: stored drafts that already hold previews are left alone; the next save drops the preview.
+- **2026-12-12, sizes.** The test saves a draft with a 1 KB and a 1.5 MB pasted image: both encode to the same few hundred bytes (under 2 KB), and the backend answer with `answer: "revision"` is under 512 bytes for a 64 KB draft.
+- **Not done here.** The real-browser paste, reload and send on a `dev:test` profile (*Needs live evidence*) was not run in this build stage.
+

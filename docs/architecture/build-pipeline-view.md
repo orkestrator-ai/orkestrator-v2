@@ -1278,6 +1278,25 @@ session while the pipeline was `reworking`;
   whole record. Coordinator tools, node forwarding, scoped snapshots, list
   summaries and action responses do not send the argument and keep the whole
   record.
+- A control read (one that asks for no transcript) also names the control
+  fingerprint it holds (`knownControlFingerprint`, `""` for none): a
+  fingerprint of the renderer record without its detail and without its live
+  fields, listed in `@orkestrator/protocol/build-pipeline-live` (the
+  revision, the stall warning, and each session's usage, activity and
+  transcript cursor). A running stage checkpoints its transcript every 5 s,
+  and a checkpoint moves only live fields, so while the fingerprint matches
+  the answer is those fields alone (`controlOmitted`, `live`), which the
+  renderer lays over the record it holds. It names the fingerprint only while
+  its store holds the revision the fingerprint was learned at; a record
+  installed any other way (a list row, a resync) and a live answer that does
+  not fit the held record both lead to a full control read. Any other change
+  changes the fingerprint and arrives whole. Measured with
+  `apps/backend/scripts/control-read-bytes.ts` (network-bytes 2001), an idle
+  client's reads for one running stage fall from 315 KB to 9 KB a minute.
+  `get_multi_review_workflow` takes the same argument, with the reviewers'
+  and sessions' progress fields as its live fields
+  (`@orkestrator/protocol/multi-review-live`). An older backend ignores the
+  argument; a transcript read does not send it.
 - New record fields are additive and optional; the pipeline guard accepts
   records without them. Records written before rewinds existed load as before
   and are superseded by their first restart like any other. Sessions written

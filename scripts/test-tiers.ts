@@ -192,6 +192,8 @@ export const SLOW_TESTS: Readonly<Record<string, readonly string[]>> = {
     "src/components/chat/rich-transcript.long-fixture.test.tsx",
     "src/hooks/useArtifactPublications.test.ts",
     "src/lib/store-resource-sync.test.ts",
+    // Production builds of the renderer (network-bytes renderer build batch).
+    "src/lib/renderer-build-output.integration.test.ts",
     "src/lib/vite-plugin-renderer-preload.integration.test.ts",
     "src/lib/vite-plugin-startup-chunks.integration.test.ts",
   ],

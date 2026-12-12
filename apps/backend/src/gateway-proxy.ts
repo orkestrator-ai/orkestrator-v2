@@ -14,12 +14,11 @@ import http, {
 } from "node:http";
 import { pipeline, type Readable } from "node:stream";
 import path from "node:path";
-import { constants as zlibConstants, createGzip, type Gzip } from "node:zlib";
+import type { Gzip } from "node:zlib";
 import {
   IMMUTABLE_ASSET_CACHE_CONTROL,
   REVALIDATED_DOCUMENT_CACHE_CONTROL,
-  DYNAMIC_GZIP_LEVEL,
-  SSE_COMPRESSION_CHUNK_BYTES,
+  createStreamingGzip,
   MAX_STATIC_FALLBACK_SOURCE_BYTES,
   normalizeContentEncoding,
   headerValueToString,
@@ -107,11 +106,7 @@ export function createSseGzipCompressor(): Gzip {
   // No `finishFlush`: a proxied stream can end cleanly when its upstream does,
   // and it needs the gzip trailer then. Without one a strict decoder (`fetch`
   // outside a browser, for one) fails the whole response at the end of the body.
-  return createGzip({
-    level: DYNAMIC_GZIP_LEVEL,
-    flush: zlibConstants.Z_SYNC_FLUSH,
-    chunkSize: SSE_COMPRESSION_CHUNK_BYTES,
-  });
+  return createStreamingGzip();
 }
 
 export function startProxiedEventStreamGzip(options: {
@@ -126,11 +121,14 @@ export function startProxiedEventStreamGzip(options: {
   onError: (error: Error) => void;
   onFinish: () => void;
   compressor?: Gzip;
+  /** A weak tag derived for the coded stream (`derivedProxyEtag`), kept after stripping. */
+  etag?: string | null;
 }): Gzip {
   const compressor = options.compressor ?? createSseGzipCompressor();
   try {
     delete options.responseHeaders["content-length"];
     stripTransformedRepresentationHeaders(options.responseHeaders);
+    if (options.etag) options.responseHeaders.etag = options.etag;
     options.responseHeaders["content-encoding"] = "gzip";
     options.response.writeHead(options.responseStatus, options.responseHeaders);
     // The compressor emits nothing until the first upstream frame.
@@ -269,7 +267,8 @@ export class GatewayProxy {
             if (
               negotiateEncoding(compressionContext.acceptEncoding, ["gzip", "identity"]) === "gzip"
             ) {
-              const releaseStreamingCompression = this.ctx.metrics.tryStartStreamingCompression();
+              const releaseStreamingCompression =
+                this.ctx.metrics.tryStartStreamingCompression("proxied");
               if (!releaseStreamingCompression) {
                 // Compression is optional. Preserve a usable identity stream
                 // when every bounded zlib slot is occupied.
@@ -305,6 +304,53 @@ export class GatewayProxy {
                 }
                 return;
               }
+            }
+          }
+
+          // A compressible body with no declared length cannot be buffered
+          // against the budget, so it streams: gzip with a sync flush per
+          // chunk inside the streaming slots, identity when none is free
+          // (network-bytes ticket 2019). Each chunk is delivered as it arrives.
+          if (
+            canTransformBody &&
+            !isEventStream &&
+            compressionContext.mode === "on" &&
+            isCompressibleContentType(contentType) &&
+            contentLength === null &&
+            negotiateEncoding(compressionContext.acceptEncoding, ["gzip", "identity"]) === "gzip"
+          ) {
+            const releaseStreamingCompression =
+              this.ctx.metrics.tryStartStreamingCompression("unsized-body");
+            if (releaseStreamingCompression) {
+              appendHeadersVary(responseHeaders, "Accept-Encoding");
+              try {
+                startProxiedEventStreamGzip({
+                  proxyResponse,
+                  response,
+                  responseStatus,
+                  responseHeaders,
+                  etag: derivedProxyEtag(responseHeaders.etag, "gzip"),
+                  recordSourceBytes: (bytes) =>
+                    this.ctx.metrics.recordStreamingCompressionSourceBytes(bytes),
+                  recordEncodedBytes: (bytes) =>
+                    this.ctx.metrics.recordStreamingCompressionEncodedBytes(bytes),
+                  recordFailure: () => this.ctx.metrics.recordStreamingCompressionFailure(),
+                  releaseLease: releaseStreamingCompression,
+                  onError: (error) => {
+                    proxyRequest.destroy(error);
+                    fail(error);
+                  },
+                  onFinish: finish,
+                });
+              } catch (error) {
+                releaseStreamingCompression();
+                this.ctx.metrics.recordStreamingCompressionFailure();
+                const streamError =
+                  error instanceof Error ? error : new Error("Unable to start body compression");
+                proxyRequest.destroy(streamError);
+                fail(streamError);
+              }
+              return;
             }
           }
 
@@ -608,6 +654,30 @@ export class GatewayProxy {
         variantMtimeMs = siblingStat.mtimeMs;
         variantSize = siblingStat.size;
         break;
+      }
+    }
+
+    const generated = this.ctx.precompressedSiblings;
+    if (generated && selectedEncoding === "identity" && preferredEncodings.length > 0) {
+      // The installer ships no siblings: the host makes them once, and until
+      // that set is complete this falls through to on-the-fly compression.
+      generated.ensureStarted();
+      for (const encoding of preferredEncodings) {
+        const siblingPath = generated.siblingPath(filePath, fileStat, encoding);
+        if (!siblingPath) continue;
+        const siblingStat = await stat(siblingPath).catch(() => null);
+        if (
+          siblingStat?.isFile() &&
+          siblingStat.mtimeMs >= fileStat.mtimeMs &&
+          siblingStat.size < fileStat.size
+        ) {
+          selectedEncoding = encoding;
+          bodyPath = siblingPath;
+          bodyLength = siblingStat.size;
+          variantMtimeMs = siblingStat.mtimeMs;
+          variantSize = siblingStat.size;
+          break;
+        }
       }
     }
 

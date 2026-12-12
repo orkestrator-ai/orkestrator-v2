@@ -14,6 +14,7 @@ const { server, start, shutdown } = await import("./server.js");
 const { authToken: TOKEN } = await import("./config.js");
 const { newSessionState, setAgentSessionTestHooks } = await import("./agent-session.js");
 const { sessions } = await import("./state.js");
+const { changeEvidence: piChangeEvidence } = await import("./change-evidence.js");
 const { nativeFetch } = await import("./testing/native-fetch.js");
 
 let origin: string;
@@ -84,13 +85,16 @@ describe("POST /sessions/activity", () => {
       const response = await batch({ version: 1, sessionIds: ids });
       expect(response.status).toBe(200);
       const body = (await response.json()) as { observations: Record<string, unknown> };
+      // Every answer reports where this process's evidence spool stands, so
+      // the backend reads `/change-evidence` only when it moved (2033).
+      const changeEvidence = piChangeEvidence().spool.position();
       expect(body).toEqual({
         version: 1,
         observations: {
-          [idle.id]: { activity: "idle" },
-          [running.id]: { activity: "working" },
-          [waiting.id]: { activity: "waiting" },
-          "does-not-exist": { activity: "missing" },
+          [idle.id]: { activity: "idle", changeEvidence },
+          [running.id]: { activity: "working", changeEvidence },
+          [waiting.id]: { activity: "waiting", changeEvidence },
+          "does-not-exist": { activity: "missing", changeEvidence },
         },
       });
       for (const id of ids) expect(body.observations[id]).toEqual(await single(id));

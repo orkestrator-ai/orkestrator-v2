@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:79ec4d0ae15e9e161fef2394ba4bd56399e655a81fca767a56439aceac4c541c",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "activePaneId": {
+          "type": "string"
+        },
+        "activeTabIds": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "type": "object"
+        },
+        "baseRevision": {
+          "type": "number"
+        },
+        "containerId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "environmentId": {
+          "type": "string"
+        }
+      },
+      "required": ["baseRevision", "containerId", "environmentId"],
+      "type": "object"
+    }
+  }
+}

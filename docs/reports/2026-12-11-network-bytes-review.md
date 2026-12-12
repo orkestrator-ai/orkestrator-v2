@@ -390,6 +390,10 @@ verified:** xterm's cell measurement when an icon face arrives late.
 | A-7 | The highlight worker bundles all 18 grammars because no worker format is set | `apps/web/src/lib/chat/highlighter/highlight.worker.ts:22-39`; `apps/web/vite.config.ts` | 265,017 B brotli against 195,069 B without them (computed) | `worker: { format: "es" }`; check the content security policy | [reported] |
 | A-8 | `orkestrator session transcript --follow` resends the whole 100-message window on every changed poll | `packages/cli/src/client/commands/session.ts:1235-1245` | 658 KB in 18 reads for about 75 KiB of new content ([public-cli.md](../architecture/public-cli.md)) | An after-cursor read, as `attention --follow` has | [reported]; polling within budget is a recorded decision |
 
+**Status of the rows above:**
+
+- A-5: done 2026-12-12 in [1004](../../plans/network-bytes/1004-compress-ttf-static-files.md); `.ttf` and `.otf` are precompressed and compressible, so the codicon font is served as 67,162 B of brotli.
+
 **A-9.** The hosted landing page (`apps/web-public`) shows a 512 px logo at
 88 px and imports the renderer's whole stylesheet; it was not built, so no
 size is given. **[reported]**

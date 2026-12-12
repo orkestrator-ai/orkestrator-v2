@@ -261,10 +261,12 @@ describe("startKanbanBuildInBackground", () => {
       });
       const starts = appCommandStore(kanbanStore).getState;
       expect(starts().buildStarts.get(task.id)?.status).toBe("starting");
-      expect(route).toHaveBeenCalledWith("builder", "get_build_pipeline", {
-        pipelineId: remoteId,
-        knownDetailFingerprint: "",
-      });
+      await waitFor(() =>
+        expect(route).toHaveBeenCalledWith("builder", "get_build_pipeline", {
+          pipelineId: remoteId,
+          knownDetailFingerprint: "",
+        }),
+      );
       for (let attempt = 0; attempt < 3; attempt += 1) {
         await waitFor(() => expect(clock.pendingCount()).toBe(1));
         expect(mockToastError).not.toHaveBeenCalled();

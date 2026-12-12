@@ -15,7 +15,7 @@ import { goalStatusSummary } from "@orkestrator/protocol/native-agent-goal";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import { encodePublicSessionId } from "@orkestrator/protocol/public-api-resources";
 import { ManualClock } from "@orkestrator/protocol/testing/manual-clock";
-import { seedStore, seedUnreadableStore } from "./storage/test-support.js";
+import { seedStore, seedUnreadableStore, storageDatabase } from "./storage/test-support.js";
 import { AgentRegistry, type AgentRegistrySources } from "./agent-registry.js";
 import { StorageService } from "./storage/service.js";
 
@@ -123,6 +123,30 @@ async function expectScopedSnapshot(
   });
 }
 
+/**
+ * Makes one committed row unparsable, bumping the store's revision so no
+ * cached copy is served, and returns a function that puts the row back.
+ */
+function corruptRow(storage: StorageService, store: string, key: string): () => void {
+  const { db } = storageDatabase(storage);
+  const bump = () =>
+    db.query("UPDATE stores SET revision = revision + 1 WHERE name = ?").run(store);
+  const row = db
+    .query("SELECT value FROM store_rows WHERE store = ? AND key = ?")
+    .get(store, key) as { value: string } | null;
+  if (!row) throw new Error(`No ${store} row ${key}`);
+  db.query("UPDATE store_rows SET value = '{ torn' WHERE store = ? AND key = ?").run(store, key);
+  bump();
+  return () => {
+    db.query("UPDATE store_rows SET value = ? WHERE store = ? AND key = ?").run(
+      row.value,
+      store,
+      key,
+    );
+    bump();
+  };
+}
+
 describe("Scoped registry snapshots", () => {
   test.each([1, 20, 200])("decodes one environment and layout among %i", async (count) => {
     const { storage, dataDir } = await fixture(5);
@@ -193,6 +217,95 @@ describe("Scoped registry snapshots", () => {
         available: false,
         layouts: {},
       });
+    } finally {
+      storage.close();
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("an environment stored under a coordinator runtime ID is listed beside the conversation", async () => {
+    const { storage, dataDir } = await fixture();
+    try {
+      const template = await storage.getEnvironment("running-env");
+      const { version, containerId, activePaneId, root } =
+        (await storage.getPaneLayout("running-env"))!;
+      const shared = coordinatorRuntimeId("coordinator-1", "main");
+      for (const id of [shared, coordinatorRuntimeId("unknown")]) {
+        await storage.addEnvironment({ ...template!, id, name: id });
+        await storage.savePaneLayout(id, { version, containerId, activePaneId, root }, 0);
+      }
+      const registry = new AgentRegistry(storage);
+      const scoped = await registry.snapshot({ environmentId: shared });
+      expect(scoped.entries.map((entry) => entry.ownerKind).toSorted()).toEqual([
+        "coordinator",
+        "environment",
+        "environment",
+        "environment",
+      ]);
+      await expectScopedSnapshot(registry, shared);
+      await expectScopedSnapshot(registry, shared, "p1");
+      await expectScopedSnapshot(registry, shared, "other");
+      await expectScopedSnapshot(registry, coordinatorRuntimeId("unknown"));
+      expect(
+        (await registry.snapshot({ environmentId: coordinatorRuntimeId("unknown") })).entries,
+      ).toHaveLength(3);
+    } finally {
+      storage.close();
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("an unreadable row of another record leaves the scoped read intact", async () => {
+    const { storage, dataDir } = await fixture();
+    try {
+      await storage.addProject({
+        id: "p2",
+        name: "p2",
+        gitUrl: "https://example.invalid/p2.git",
+        localPath: null,
+        addedAt: new Date(0).toISOString(),
+        order: 1,
+      });
+      const registry = new AgentRegistry(storage);
+      const healthy = (await registry.snapshot({ environmentId: "running-env" })).entries;
+      expect(healthy).toHaveLength(3);
+      const environmentEntries = async () =>
+        (await registry.snapshot()).entries.filter((entry) => entry.ownerKind === "environment");
+      expect(await environmentEntries()).toHaveLength(6);
+
+      // A full listing reads each store whole, so one unreadable row empties it;
+      // the scoped read parses only the rows it names and keeps its answer.
+      for (const [store, key] of [
+        ["environments", "stopped-env"],
+        ["projects", "p2"],
+        ["pane-layouts", "stopped-env"],
+      ] as const) {
+        const restore = corruptRow(storage, store, key);
+        try {
+          expect(await environmentEntries()).toEqual([]);
+          expect((await registry.snapshot({ environmentId: "running-env" })).entries).toEqual(
+            healthy,
+          );
+        } finally {
+          restore();
+        }
+      }
+
+      // The target's own unreadable row reads as absent in both.
+      for (const [store, key] of [
+        ["environments", "running-env"],
+        ["projects", "p1"],
+        ["pane-layouts", "running-env"],
+      ] as const) {
+        const restore = corruptRow(storage, store, key);
+        try {
+          await expectScopedSnapshot(registry, "running-env");
+          expect((await registry.snapshot({ environmentId: "running-env" })).entries).toEqual([]);
+        } finally {
+          restore();
+        }
+      }
+      expect((await registry.snapshot({ environmentId: "running-env" })).entries).toEqual(healthy);
     } finally {
       storage.close();
       await fs.rm(dataDir, { recursive: true, force: true });

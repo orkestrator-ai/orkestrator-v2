@@ -119,13 +119,18 @@ export class AgentRegistry {
     const { environmentId, projectId } = filter;
     if (environmentId) {
       // Coordinator conversations have synthetic runtime IDs. Keep the exact
-      // conversation and project checks in the shared coordinator loop.
-      if (coordinatorIdFromRuntimeId(environmentId)) {
-        return {
-          members: [],
-          coordinators: await this.storage.coordinators.listCoordinatorWorkspaces(),
-        };
-      }
+      // conversation and project checks in the shared coordinator loop. The
+      // prefix does not reserve the ID, so an environment stored under it (an
+      // imported store) is still read and listed, as a full snapshot would.
+      const coordinators = coordinatorIdFromRuntimeId(environmentId)
+        ? await this.storage.coordinators.listCoordinatorWorkspaces()
+        : [];
+      // Point reads parse only the requested rows. An unreadable row of some
+      // other environment, project or layout therefore leaves this answer
+      // intact, while a full listing, which reads each store whole, falls back
+      // to empty. That difference is deliberate: a scoped read never reports
+      // less than the records it names, and the target's own unreadable row
+      // still reads as absent, exactly as it does in a full listing.
       const environment = await this.storage.getEnvironment(environmentId);
       if (
         !environment ||
@@ -133,10 +138,10 @@ export class AgentRegistry {
         (projectId && environment.projectId !== projectId) ||
         !(await this.storage.getProject(environment.projectId))
       ) {
-        return { members: [], coordinators: [] };
+        return { members: [], coordinators };
       }
       const layout = await this.storage.getPaneLayout(environmentId);
-      return { members: layout ? [{ environment, layout }] : [], coordinators: [] };
+      return { members: layout ? [{ environment, layout }] : [], coordinators };
     }
 
     const [projects, environments, layouts, coordinators] = await Promise.all([

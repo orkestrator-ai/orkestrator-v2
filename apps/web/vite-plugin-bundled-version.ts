@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Plugin } from "vite";
-import { BUNDLED_VERSION_META } from "./src/lib/bundled-version-meta";
+
+/** Also `BUNDLED_VERSION_META` in `src/lib/app-version.ts`, which a test compares. */
+export const BUNDLED_VERSION_META = "orkestrator-version";
 
 /**
  * Network-bytes ticket 3006 (finding R-2). The bundle's version used to live

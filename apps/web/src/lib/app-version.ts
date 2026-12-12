@@ -1,5 +1,10 @@
 import webPackage from "../../package.json";
-import { BUNDLED_VERSION_META } from "./bundled-version-meta";
+
+/**
+ * The `<meta>` name `vite-plugin-bundled-version.ts` writes the version under
+ * (it keeps its own copy; a test checks they match).
+ */
+export const BUNDLED_VERSION_META = "orkestrator-version";
 
 /**
  * A production build reads its version from `index.html`, where

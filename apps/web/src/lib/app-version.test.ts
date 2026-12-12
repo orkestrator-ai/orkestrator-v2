@@ -2,12 +2,12 @@ import { describe, expect, test } from "bun:test";
 import {
   appVersionSkew,
   BUNDLED_APP_VERSION,
+  BUNDLED_VERSION_META,
   bundledVersion,
   compareAppVersions,
   normalizeBackendVersion,
 } from "./app-version";
 import webPackage from "../../package.json";
-import { BUNDLED_VERSION_META } from "./bundled-version-meta";
 
 describe("app version", () => {
   test("reads the web package version", () => {

@@ -273,6 +273,30 @@ test("parseNameStatusZ keeps rename targets and deleted paths", () => {
 });
 
 describe("WorkspaceChangeProbe baseline mode", () => {
+  test("skips add on a clean index and updates only dirty tracked paths, including deletions", async () => {
+    const name = "a[1]\nfile.txt";
+    write(name, "first\n");
+    git("add", "--", ":(literal)" + name);
+    const adds: string[] = [];
+    const subject = probe({
+      git: (args, options) => {
+        if (args[0] === "add") adds.push(options.stdin ?? "full update");
+        return runGit(args, options);
+      },
+    });
+    try {
+      await subject.prime(repo);
+      expect(adds).toEqual([]);
+      await subject.begin(repo, "command", { baseline: true });
+      write(name, "first\nsecond\n");
+      rmSync(join(repo, "tracked.txt"));
+      expect(await subject.end("command")).toMatchObject({ additions: 1, deletions: 5 });
+      expect(adds).toEqual([`:(literal)${name}\0:(literal)tracked.txt\0`]);
+    } finally {
+      await subject.close();
+    }
+  });
+
   test("retains only the latest private baseline and removes it on close", async () => {
     const subject = probe();
     await subject.prime(repo);
@@ -286,39 +310,77 @@ describe("WorkspaceChangeProbe baseline mode", () => {
     await subject.close();
     expect(readdirSync(probeTemp)).toEqual([]);
   });
-  test("suppresses a command whose first prime has not read the worktree", async () => {
-    let release!: () => void;
-    let entered!: () => void;
-    const blocked = new Promise<void>((resolve) => (release = resolve));
-    const atAdd = new Promise<void>((resolve) => (entered = resolve));
-    let held = false;
-    const runner: GitRunner = async (args, options) => {
-      if (args[0] === "add" && !held) {
-        held = true;
-        entered();
-        await blocked;
+
+  test("suppresses commands racing either of two overlapping primes, then measures again", async () => {
+    const scans = [0, 1].map(() => ({
+      entered: Promise.withResolvers<void>(),
+      release: Promise.withResolvers<void>(),
+    }));
+    let index = 0;
+    const subject = probe({
+      git: async (args, options) => {
+        const scan = args[0] === "diff-files" && scans[index++];
+        if (scan) {
+          scan.entered.resolve();
+          await scan.release.promise;
+        }
+        return runGit(args, options);
+      },
+    });
+    try {
+      const first = subject.prime(repo);
+      await scans[0]!.entered.promise;
+      const second = subject.prime(repo);
+      void subject.begin(repo, "a", { baseline: true });
+      const endA = subject.endObservation("a");
+      scans[0]!.release.resolve();
+      await first;
+      await scans[1]!.entered.promise;
+      void subject.begin(repo, "b", { baseline: true });
+      const endB = subject.endObservation("b");
+      write("tracked.txt", lines(6));
+      scans[1]!.release.resolve();
+      await second;
+      for (const result of await Promise.all([endA, endB])) {
+        expect(result?.unavailableReason).toBe("baseline-priming");
       }
-      return runGit(args, options);
-    };
-    const subject = probe({ git: runner });
-    const prime = subject.prime(repo);
-    await atAdd;
-    write("tracked.txt", lines(6));
-    void subject.begin(repo, "racing-call", { baseline: true });
-    const ending = subject.end("racing-call");
-    release();
-    await prime;
-    expect(await ending).toBeUndefined();
+      await subject.begin(repo, "c", { baseline: true });
+      write("tracked.txt", lines(7));
+      expect((await subject.end("c"))?.additions).toBe(1);
+    } finally {
+      for (const scan of scans) scan.release.resolve();
+      await subject.close();
+    }
+  });
+
+  test("a failed prime cannot reuse the previous turn's baseline", async () => {
+    let scans = 0;
+    const subject = probe({
+      git: async (args, options) => {
+        if (args[0] === "diff-files" && ++scans === 2) throw new Error("scan failed");
+        return runGit(args, options);
+      },
+    });
+    try {
+      await subject.prime(repo);
+      write("tracked.txt", lines(9));
+      await subject.prime(repo);
+      await subject.begin(repo, "command", { baseline: true });
+      write("tracked.txt", lines(10));
+      expect(await subject.end("command")).toMatchObject({ additions: 1, approximate: true });
+    } finally {
+      await subject.close();
+    }
   });
 
   test("keeps an ending call in the overlap window through its after snapshot", async () => {
     let release!: () => void;
     let entered!: () => void;
     const blocked = new Promise<void>((resolve) => (release = resolve));
-    const atAdd = new Promise<void>((resolve) => (entered = resolve));
-    let additions = 0;
+    const atScan = new Promise<void>((resolve) => (entered = resolve));
+    let scans = 0;
     const runner: GitRunner = async (args, options) => {
-      if (args[0] === "add" && ++additions === 2) {
+      if (args[0] === "diff-files" && ++scans === 2) {
         entered();
         await blocked;
       }
@@ -329,7 +391,7 @@ describe("WorkspaceChangeProbe baseline mode", () => {
     await subject.begin(repo, "a", { baseline: true });
     write("a.txt", "a\n");
     const endA = subject.end("a");
-    await atAdd;
+    await atScan;
     void subject.begin(repo, "b", { baseline: true });
     write("b.txt", "b\n");
     const endB = subject.end("b");

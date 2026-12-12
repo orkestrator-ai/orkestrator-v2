@@ -63,6 +63,9 @@ export const DEFAULT_MAX_OPEN_CALLS = 256;
 export const DEFAULT_MAX_WINDOW_MS = 15 * 60_000;
 const GIT_TIMEOUT_MS = 20_000;
 const GIT_MAX_BUFFER = 16 * 1024 * 1024;
+// Git matches each pathspec against the index. Keep that work bounded for
+// mass rewrites, where a single repository-wide update is cheaper.
+const MAX_TRACKED_PATHSPECS = 256;
 const temporaryObjectDirectories = new Set<string>();
 process.once("exit", () => {
   for (const directory of temporaryObjectDirectories) {
@@ -140,7 +143,7 @@ interface RepoState {
    */
   keepsBaseline: boolean;
   snapshots: Set<Snapshot>;
-  priming: boolean;
+  pendingPrimes: number;
 }
 
 type OpenMode = "fresh" | "baseline" | "note";
@@ -273,11 +276,12 @@ export class WorkspaceChangeProbe {
     const repo = await this.repoFor(cwd);
     if (!repo) return;
     repo.keepsBaseline = true;
-    repo.priming = true;
+    repo.pendingPrimes++;
     try {
-      await this.snapshotShared(repo, "fresh");
+      // A failed refresh must not charge edits between turns to a later command.
+      if (!(await this.snapshotShared(repo, "fresh"))) repo.latest = undefined;
     } finally {
-      repo.priming = false;
+      repo.pendingPrimes--;
     }
   }
 
@@ -424,7 +428,7 @@ export class WorkspaceChangeProbe {
       repo.keepsBaseline = true;
       if (repo.running) {
         call.before = repo.running;
-        call.unavailable = repo.priming;
+        call.unavailable = repo.pendingPrimes > 0;
       } else if (repo.latest) {
         call.before = Promise.resolve(repo.latest);
       } else {
@@ -449,7 +453,7 @@ export class WorkspaceChangeProbe {
         open: new Set(),
         keepsBaseline: false,
         snapshots: new Set(),
-        priming: false,
+        pendingPrimes: 0,
       };
       this.repos.set(location.root, repo);
     }
@@ -556,7 +560,24 @@ export class WorkspaceChangeProbe {
         }
       }
 
-      await this.git(["add", "--update", "--", "."], { cwd: root, env });
+      // A full git add -u can take seconds even on a clean worktree. Compare
+      // against the copied index (not HEAD, which would include staged edits)
+      // and only ask add to refresh tracked paths that may have changed.
+      const { stdout } = await this.git(["diff-files", "--name-only", "--no-renames", "-z", "--"], {
+        cwd: root,
+        env,
+      });
+      const tracked = stdout.split("\0", MAX_TRACKED_PATHSPECS + 1).filter(Boolean);
+      if (tracked.length > MAX_TRACKED_PATHSPECS || stdout.includes("\uFFFD")) {
+        // Non-UTF-8 names also need Git to handle the paths directly.
+        await this.git(["add", "--update", "--", "."], { cwd: root, env });
+      } else if (tracked.length > 0) {
+        await this.git(["add", "--update", "--pathspec-from-file=-", "--pathspec-file-nul"], {
+          cwd: root,
+          env,
+          stdin: tracked.map((path) => `:(literal)${path}\0`).join(""),
+        });
+      }
       if (included.length > 0) {
         await this.git(["add", "--pathspec-from-file=-", "--pathspec-file-nul"], {
           cwd: root,

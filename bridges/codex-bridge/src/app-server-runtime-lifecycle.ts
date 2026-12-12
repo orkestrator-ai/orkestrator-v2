@@ -1,5 +1,6 @@
 import { BUG_REPORT_WORKSPACE_ENV } from "@orkestrator/protocol/bug-report";
 import { boundedWait } from "@orkestrator/protocol/node/bounded-wait";
+import { DEFAULT_SLOW_SNAPSHOT_MS } from "@orkestrator/protocol/node/workspace-change-probe";
 import { promptThreadConfig } from "./prompt-thread-config.js";
 import { codexCoordinatorPolicy, isCoordinatorReadOnlyEnvironment } from "./codex-config.js";
 import {
@@ -1502,12 +1503,15 @@ export class CodexRuntimeLifecycle {
    * on the repository's latest snapshot rather than one of its own; priming
    * here, before the turn is dispatched, keeps edits made between turns (by
    * the user, or another tool) from being charged to the turn's first command.
-   * Dispatch waits for this baseline so a fast first command cannot race it.
+   * Wait only up to the probe's slow threshold. A command observed during
+   * priming gets no measurement, and its after snapshot seeds the next one.
    */
   async primeCommandChanges(context: ThreadContext): Promise<void> {
     const probe = this.ctx.options.commandChangeProbe;
     if (!probe) return;
-    await probe.prime(context.cwd ?? this.ctx.options.cwd).catch(() => undefined);
+    const prime = probe.prime(context.cwd ?? this.ctx.options.cwd).catch(() => undefined);
+    this.trackCommandChangeWork(prime);
+    await boundedWait(prime, DEFAULT_SLOW_SNAPSHOT_MS);
   }
 
   /**

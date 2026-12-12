@@ -32,3 +32,18 @@ under review validation `f7db6d11-c116-4395-aeb2-b5a392d70093`.
 The failures occurred before the fixtures showed they were ready.
 The isolated results establish intermittency. A common root cause
 remains unconfirmed.
+
+## Recurrence (2026-12-12)
+
+On base `ba5c2c8e33d0ecc2ef2c37db644f0805bd488469`, `mise run test` ran
+the root Node group with one Bun worker alongside the workspace group.
+`SIGTERM unwinds configured fixtures and awaits cleanup before exit` in
+`tests/unit/tmux-mail-benchmark.test.ts:167` failed after 3958.63 ms with
+`ENOENT` opening the fixture's `events` file. The group reported 2691 passes,
+49 skips and one failure across 220 files.
+
+With the same local server access as the aggregate run,
+`mise run test:logged -- --name tmux-mail-isolated --show-output -- bun test ./tests/unit/tmux-mail-benchmark.test.ts --parallel=1 --only-failures`
+passed all 20 tests in 2.43 s. The parent polls 300 times at 10 ms intervals
+for the child to enter its first sleep. Under load the child may still be
+starting when the parent attempts the unconditional read.

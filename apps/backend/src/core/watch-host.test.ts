@@ -4,19 +4,31 @@ import { EventEmitter, once } from "node:events";
 import { mkdtemp, rm, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { PassThrough } from "node:stream";
+import { PassThrough, Transform } from "node:stream";
 import { WATCH_HOST_MAX_LINE_CHARS, WatchHost, watchDirectory } from "./watch-host.js";
 
-/** A helper process the test plays both ends of. */
+/**
+ * A helper process the test plays both ends of. Each request the host writes is
+ * in `sent` before its write returns, and `write` and `say` resolve once the
+ * host has read what the helper wrote, so no test waits on a timer.
+ */
 function fakeHelper() {
   const child = new EventEmitter() as EventEmitter & {
-    stdin: PassThrough;
+    stdin: Transform;
     stdout: PassThrough;
     kill: () => boolean;
     unref: () => void;
     killed: number;
   };
-  child.stdin = new PassThrough();
+  const sent: Array<Record<string, unknown>> = [];
+  // A transform that keeps nothing runs for every write as it is made.
+  child.stdin = new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      for (const line of chunk.toString("utf8").split("\n")) if (line) sent.push(JSON.parse(line));
+      done();
+    },
+  });
+  child.stdin.resume();
   child.stdout = new PassThrough();
   child.killed = 0;
   child.kill = () => {
@@ -24,16 +36,18 @@ function fakeHelper() {
     return true;
   };
   child.unref = () => undefined;
-  const sent: Array<Record<string, unknown>> = [];
-  child.stdin.setEncoding("utf8");
-  child.stdin.on("data", (chunk: string) => {
-    for (const line of chunk.split("\n")) if (line) sent.push(JSON.parse(line));
-  });
+  // The host listens from spawn on, so its listener has run when this one does.
+  const write = async (text: string) => {
+    const read = once(child.stdout, "data");
+    child.stdout.write(text);
+    await read;
+  };
   return {
     child: child as unknown as ChildProcess,
     raw: child,
     sent,
-    say: (message: unknown) => child.stdout.write(`${JSON.stringify(message)}\n`),
+    write,
+    say: (message: unknown) => write(`${JSON.stringify(message)}\n`),
   };
 }
 
@@ -46,8 +60,6 @@ function hostWith() {
   });
   return { host, helpers };
 }
-
-const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
 
 describe("WatchHost", () => {
   test("linked worktrees share a watch until its last independent handle closes", async () => {
@@ -66,13 +78,13 @@ describe("WatchHost", () => {
     first.close();
     await expect(first.established).rejects.toMatchObject({ code: "ECANCELED" });
     const helper = helpers[0]!;
-    helper.say({ type: "ready", id: 1 });
+    await helper.say({ type: "ready", id: 1 });
     await second.established;
     const late = listen("late");
     await late.established;
     expect(host.openWatches).toBe(3);
-    helper.say({ type: "events", batches: [[1, [["rename", "heads/main"]], true, true]] });
-    helper.say({ type: "ready", id: 2 });
+    await helper.say({ type: "events", batches: [[1, [["rename", "heads/main"]], true, true]] });
+    await helper.say({ type: "ready", id: 2 });
     await shallow.established;
     expect(helper.sent).toEqual([
       { op: "watch", id: 1, path: "/repo/.git/refs", recursive: true },
@@ -89,9 +101,6 @@ describe("WatchHost", () => {
     second.close();
     late.close();
     shallow.close();
-    const drained = once(helper.raw.stdin, "end");
-    helper.raw.stdin.end();
-    await drained;
     expect(helper.sent.slice(2)).toEqual([
       { op: "close", id: 1 },
       { op: "close", id: 2 },
@@ -110,14 +119,14 @@ describe("WatchHost", () => {
     const a = subscribe();
     const b = subscribe();
     const helper = helpers[0]!;
-    helper.say({ type: "error", id: 1, code: "ENOENT" });
+    await helper.say({ type: "error", id: 1, code: "ENOENT" });
     for (const handle of [a, b])
       await expect(handle.established).rejects.toMatchObject({ code: "ENOENT" });
     expect(errors).toHaveLength(2);
     expect(host.openWatches).toBe(0);
     const replacement = subscribe();
     a.close();
-    helper.say({ type: "ready", id: 2 });
+    await helper.say({ type: "ready", id: 2 });
     await replacement.established;
     expect(host.openWatches).toBe(1);
     replacement.close();
@@ -150,7 +159,7 @@ describe("WatchHost", () => {
     const sibling = listen("sibling");
     const self = listen("self", () => self.close());
     const kept = listen("kept");
-    helper.say({
+    await helper.say({
       type: "events",
       batches: [
         [
@@ -164,7 +173,6 @@ describe("WatchHost", () => {
         ],
       ],
     });
-    await tick();
     // A closed handle hears nothing more, and one subscribed during the batch
     // hears nothing of it.
     expect(seen).toEqual([
@@ -181,8 +189,7 @@ describe("WatchHost", () => {
     expect(host.openWatches).toBe(4);
     expect(helper.sent.filter((message) => message.path === "/repo")).toHaveLength(1);
     seen.length = 0;
-    helper.say({ type: "events", batches: [[2, [["rename", "z"]], false]] });
-    await tick();
+    await helper.say({ type: "events", batches: [[2, [["rename", "z"]], false]] });
     expect(seen).toEqual(["first z", "kept z", "replacement z"]);
     for (const handle of [first, kept, replacement!, unrelated]) handle.close();
   });
@@ -204,7 +211,7 @@ describe("WatchHost", () => {
     );
     only.onEventsLost?.(() => seen.push("only lost"));
     const helper = helpers[0]!;
-    helper.say({
+    await helper.say({
       type: "events",
       batches: [
         [
@@ -218,7 +225,6 @@ describe("WatchHost", () => {
         ],
       ],
     });
-    await tick();
     expect(seen).toEqual(["only x"]);
     expect(helper.sent).toEqual([
       { op: "watch", id: 1, path: "/repo", recursive: true },
@@ -226,9 +232,8 @@ describe("WatchHost", () => {
       { op: "watch", id: 2, path: "/repo", recursive: true },
     ]);
     // The old watch's late events reach nobody; the new one's reach its handle.
-    helper.say({ type: "events", batches: [[1, [["rename", "late"]], false]] });
-    helper.say({ type: "events", batches: [[2, [["rename", "fresh"]], false]] });
-    await tick();
+    await helper.say({ type: "events", batches: [[1, [["rename", "late"]], false]] });
+    await helper.say({ type: "events", batches: [[2, [["rename", "fresh"]], false]] });
     expect(seen).toEqual(["only x", "replacement fresh"]);
     expect(host.openWatches).toBe(1);
     replacement!.close();
@@ -262,10 +267,8 @@ describe("WatchHost", () => {
     });
     second.on("error", (error: NodeJS.ErrnoException) => errors.push(`second ${error.code}`));
     const helper = helpers[1]!;
-    await tick();
     const refusedId = helper.sent.at(-1)!.id;
-    helper.say({ type: "error", id: refusedId, code: "ENOENT" });
-    await tick();
+    await helper.say({ type: "error", id: refusedId, code: "ENOENT" });
     expect(errors).toEqual(["first ENOENT"]);
     await expect(second.established).rejects.toMatchObject({ code: "ECANCELED" });
     expect(helper.sent.at(-1)).toMatchObject({ op: "watch", path: "/repo" });
@@ -279,13 +282,14 @@ describe("WatchHost", () => {
     let established = false;
     const handle = host.watch("/wt", () => undefined, { recursive: true });
     void handle.established?.then(() => (established = true));
-    await tick();
     expect(helpers).toHaveLength(1);
     expect(helpers[0]!.sent).toEqual([{ op: "watch", id: 1, path: "/wt", recursive: true }]);
+    // Output the host has read that does not answer this watch leaves it waiting.
+    await helpers[0]!.say({ type: "events", batches: [] });
     expect(established).toBe(false);
 
-    helpers[0]!.say({ type: "ready", id: 1 });
-    await tick();
+    await helpers[0]!.say({ type: "ready", id: 1 });
+    await handle.established;
     expect(established).toBe(true);
   });
 
@@ -294,7 +298,7 @@ describe("WatchHost", () => {
     const seen: Array<[string, string, string | null]> = [];
     host.watch("/a", (type, name) => seen.push(["a", type, name]), { recursive: true });
     host.watch("/b", (type, name) => seen.push(["b", type, name]), { recursive: true });
-    helpers[0]!.say({
+    await helpers[0]!.say({
       type: "events",
       batches: [
         [
@@ -308,7 +312,6 @@ describe("WatchHost", () => {
         [2, [["rename", null]], false],
       ],
     });
-    await tick();
     expect(seen).toEqual([
       ["a", "rename", "x"],
       ["a", "change", "y"],
@@ -328,7 +331,7 @@ describe("WatchHost", () => {
     });
     a.onEventsLost?.(() => seen.push("a lost"));
     b.onEventsLost?.(() => seen.push("b lost"));
-    helpers[0]!.say({
+    await helpers[0]!.say({
       type: "events",
       batches: [
         [1, [["rename", "x"]], false, true],
@@ -337,7 +340,6 @@ describe("WatchHost", () => {
         [2, [["change", "z"]], false],
       ],
     });
-    await tick();
     expect(seen).toEqual(["a rename x", "a lost", "b change y", "b change z"]);
 
     // A watch closed by one of its own listeners hears nothing more.
@@ -351,8 +353,7 @@ describe("WatchHost", () => {
       { recursive: true },
     );
     c.onEventsLost?.(() => seen.push("c lost"));
-    helpers[0]!.say({ type: "events", batches: [[3, [["rename", "q"]], false, true]] });
-    await tick();
+    await helpers[0]!.say({ type: "events", batches: [[3, [["rename", "q"]], false, true]] });
     expect(seen).toEqual(["c event"]);
   });
 
@@ -365,13 +366,11 @@ describe("WatchHost", () => {
     handle.close();
     handle.close();
     await expect(handle.established).rejects.toMatchObject({ code: "ECANCELED" });
-    await tick();
     expect(helpers[0]!.sent.filter((message) => message.op === "close")).toEqual([
       { op: "close", id: 1 },
     ]);
-    helpers[0]!.say({ type: "events", batches: [[1, [["rename", "late"]], false]] });
-    helpers[0]!.say({ type: "ready", id: 1 });
-    await tick();
+    await helpers[0]!.say({ type: "events", batches: [[1, [["rename", "late"]], false]] });
+    await helpers[0]!.say({ type: "ready", id: 1 });
     expect(seen).toEqual([]);
     expect(errors).toEqual([]);
     expect(host.openWatches).toBe(0);
@@ -382,7 +381,7 @@ describe("WatchHost", () => {
     const errors: NodeJS.ErrnoException[] = [];
     const handle = host.watch("/gone", () => undefined, { recursive: true });
     handle.on("error", (error) => errors.push(error));
-    helpers[0]!.say({ type: "error", id: 1, code: "ENOENT" });
+    await helpers[0]!.say({ type: "error", id: 1, code: "ENOENT" });
     await expect(handle.established).rejects.toMatchObject({ code: "ENOENT" });
     expect(errors.map((error) => error.code)).toEqual(["ENOENT"]);
     expect(host.openWatches).toBe(0);
@@ -391,8 +390,7 @@ describe("WatchHost", () => {
   test("an error before anyone listens still reaches the first listener", async () => {
     const { host, helpers } = hostWith();
     const handle = host.watch("/gone", () => undefined, { recursive: true });
-    helpers[0]!.say({ type: "error", id: 1, code: "ENOENT" });
-    await tick();
+    await helpers[0]!.say({ type: "error", id: 1, code: "ENOENT" });
     const errors: unknown[] = [];
     handle.on("error", (error) => errors.push(error));
     expect(errors).toHaveLength(1);
@@ -408,7 +406,6 @@ describe("WatchHost", () => {
     expect(host.openWatches).toBe(0);
 
     host.watch("/c", () => undefined, { recursive: true });
-    await tick();
     expect(helpers).toHaveLength(2);
     expect(helpers[1]!.sent).toEqual([{ op: "watch", id: 3, path: "/c", recursive: true }]);
   });
@@ -424,15 +421,18 @@ describe("WatchHost", () => {
   test("garbage or an unbounded line from the helper ends it", async () => {
     const { host, helpers } = hostWith();
     const errors: unknown[] = [];
-    host.watch("/a", () => undefined, { recursive: true }).on("error", (e) => errors.push(e));
-    helpers[0]!.raw.stdout.write("not json\n");
-    await tick();
+    const garbled = host.watch("/a", () => undefined, { recursive: true });
+    garbled.on("error", (e) => errors.push(e));
+    await helpers[0]!.write("not json\n");
+    await expect(garbled.established).rejects.toMatchObject({ code: "EWATCHHOST" });
     expect(errors).toHaveLength(1);
     expect(helpers[0]!.raw.killed).toBe(1);
 
-    host.watch("/b", () => undefined, { recursive: true }).on("error", (e) => errors.push(e));
-    helpers[1]!.raw.stdout.write("x".repeat(WATCH_HOST_MAX_LINE_CHARS + 1));
-    await tick();
+    const flooded = host.watch("/b", () => undefined, { recursive: true });
+    flooded.on("error", (e) => errors.push(e));
+    // The host may read an unbounded line in pieces; it fails once the line passes the bound.
+    await helpers[1]!.write("x".repeat(WATCH_HOST_MAX_LINE_CHARS + 1));
+    await expect(flooded.established).rejects.toMatchObject({ code: "EWATCHHOST" });
     expect(errors).toHaveLength(2);
     expect(helpers[1]!.raw.killed).toBe(1);
   });

@@ -938,6 +938,31 @@ describe("RepositorySettings", () => {
       });
     }
 
+    test("a remote icon change releases Save while a local icon choice is kept", async () => {
+      const view = renderSettings({ section: "general" });
+      nextDialogResult = "/icons/logo.png";
+      fireEvent.click(screen.getByLabelText("Icon"));
+      await waitFor(() =>
+        expect(screen.getByTestId("project-icon").getAttribute("src")).toBe(PICKED_ICON),
+      );
+      const conversion = Promise.withResolvers<string>();
+      mockProjectIconFromFile.mockImplementationOnce(() => conversion.promise);
+      fireEvent.click(screen.getByRole("button", { name: "Icon" }));
+      await waitFor(() => expect(mockProjectIconFromFile).toHaveBeenCalledTimes(2));
+      expect(getSaveButton().hasAttribute("disabled")).toBe(true);
+      // Another client replaces the project icon while the conversion runs.
+      view.rerender(
+        <RepositorySettings
+          project={{ ...view.project, icon: "data:image/webp;base64,YQ==" }}
+          open
+          onOpenChange={view.onOpenChange}
+        />,
+      );
+      await act(async () => conversion.resolve("data:image/png;base64,Yg=="));
+      expect(getSaveButton().hasAttribute("disabled")).toBe(false);
+      expect(screen.getByTestId("project-icon").getAttribute("src")).toBe(PICKED_ICON);
+    });
+
     test("Save waits until conversion settles and then saves the converted icon", async () => {
       const conversion = Promise.withResolvers<string>();
       mockProjectIconFromFile.mockImplementationOnce(() => conversion.promise);
@@ -1202,6 +1227,25 @@ describe("RepositorySettings", () => {
       const savedConfig = getSavedConfig();
       expect(savedConfig.defaultBranch).toBe("develop");
       expect(savedConfig.prBaseBranch).toBe("release");
+    });
+
+    test("an invalid branch name is reported before any save and can be corrected", async () => {
+      renderSettings({ section: "branches" });
+      fireEvent.change(screen.getByLabelText("Default branch"), {
+        target: { value: "bad branch" },
+      });
+      fireEvent.click(getSaveButton());
+      await waitFor(() =>
+        expect(mockToastError).toHaveBeenCalledWith(
+          "Invalid default branch",
+          expect.objectContaining({ description: '"bad branch" is not a valid branch name.' }),
+        ),
+      );
+      expect(mockPatchRepositorySettings).not.toHaveBeenCalled();
+      fireEvent.change(screen.getByLabelText("Default branch"), { target: { value: "develop" } });
+      fireEvent.click(getSaveButton());
+      await waitFor(() => expect(mockPatchRepositorySettings).toHaveBeenCalledTimes(1));
+      expect(getSavedConfig().defaultBranch).toBe("develop");
     });
 
     test("uses the authoritative response to preserve backend-owned environment state", async () => {

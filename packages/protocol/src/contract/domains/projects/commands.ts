@@ -206,6 +206,8 @@ const SettingsSnapshot = Schema.Struct({
       network: Schema.optionalKey(Schema.String),
       branch: Schema.optionalKey(Schema.String),
       ports: Schema.optionalKey(Schema.String),
+      /** A fixed, content-free reason when the save failed or stopped. */
+      error: Schema.optionalKey(Schema.Struct({ code: Schema.String, message: Schema.String })),
     }),
   ),
 });

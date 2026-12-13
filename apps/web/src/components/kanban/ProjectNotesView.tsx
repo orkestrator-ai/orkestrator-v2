@@ -51,6 +51,19 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
   const base = typeof local === "string" ? -1 : (local?.base ?? revision);
   const isDirty = notesReady && draft !== notes;
   const conflict = isDirty && base !== revision;
+  // A loaded snapshot whose text equals the retained draft confirms it (a
+  // refresh after a lost acknowledgement, or a restored legacy draft): the
+  // draft's base becomes that revision and the unconfirmed alert goes.
+  const confirmed = notesReady && local !== null && draft === notes;
+  if (confirmed && failure === projectId) setFailure(null);
+  useEffect(() => {
+    if (!confirmed || base === revision) return;
+    // Guarded on the text, so an edit that lands first keeps its own base.
+    setDraft((v) => {
+      const text = typeof v === "string" ? v : v?.text;
+      return text === notes && text !== undefined ? { text, base: revision } : v;
+    });
+  }, [confirmed, base, revision, notes, setDraft]);
   const active = useRef(projectId);
   useLayoutEffect(() => {
     active.current = projectId;

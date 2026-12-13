@@ -129,3 +129,27 @@ polling and leaves the backend responsible for the admitted work.
   the original checkout binding and a confirmed source ref. Both retries
   require the latest operation and matching runtime. If a backend dies
   during a rename, inspect the checkout before making another change.
+- A request refused before admission (an invalid value, a busy or local
+  environment, a concurrent save, a stale retry) throws the typed
+  `settings-save-rejected` error and records nothing, so the dialog frees
+  the form for a corrected save under a new request ID. Only an uncertain
+  reply keeps the original request ID for a replay.
+- The save rechecks the admitted runtime inside the lifecycle queue, so a
+  rebuild queued ahead of it (including ahead of a network retry) refuses
+  the save as `runtime-changed` before any effect. The Git rename runs
+  there too, outside the shared environments lease; the record write then
+  rechecks the edited fields, runtime and rename identity, and marks the
+  branch for review if it cannot record a rename that already happened.
+- Outstanding outcomes (a failed network update, an unconfirmed or
+  interrupted rename) are carried from the predecessor read under the
+  admission lease, so a save that finished in between is never skipped.
+- Progress is tracked in memory as well as in the ledger. A ledger write
+  that fails after an effect reports a partial outcome at the stage reached,
+  never a rejection. A save whose first progress write fails is settled as
+  failed; if that fails too, the owning process settles the abandoned row on
+  its next read. Failed saves carry a fixed, content-free error code and
+  message; the cause of an unexpected one is logged.
+- A dialog advances its saved baseline only from a settled receipt of its
+  own submission, including one recovered after a lost reply, and only for
+  the fields the receipt proves were written. Environment names are compared
+  in their stored (slug) form.

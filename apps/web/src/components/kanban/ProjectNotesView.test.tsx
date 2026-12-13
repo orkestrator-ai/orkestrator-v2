@@ -454,4 +454,29 @@ describe("ProjectNotesView", () => {
     expect((editor as HTMLTextAreaElement).value).toBe("unsaved edit");
     expect(deleteComposeDraftMock).not.toHaveBeenCalled();
   });
+
+  test("a refresh that confirms a lost acknowledgement becomes the new edit base", async () => {
+    saveProjectNotesMock.mockRejectedValueOnce(new Error("connection lost"));
+    renderInAppCommandScope(<ProjectNotesView projectId="project-1" />);
+    const editor = (await screen.findByPlaceholderText(
+      /Write project notes here/,
+    )) as HTMLTextAreaElement;
+    await waitFor(() => expect(editor.value).toBe("saved notes"));
+    fireEvent.change(editor, { target: { value: "my edit" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText(/Save unconfirmed/);
+
+    // The write did land: the refreshed snapshot holds the submitted text.
+    getProjectNotesMock.mockResolvedValue({ content: "my edit", revision: 1 } as never);
+    fireEvent.click(screen.getByRole("button", { name: "Refresh notes" }));
+    await waitFor(() => expect(screen.queryByText(/Save unconfirmed/) === null).toBe(true));
+    expect(screen.queryByText(/Review saved revision/) === null).toBe(true);
+
+    fireEvent.change(editor, { target: { value: "my edit, continued" } });
+    expect(screen.queryByText(/Review saved revision/) === null).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(saveProjectNotesMock).toHaveBeenLastCalledWith("project-1", "my edit, continued", 1),
+    );
+  });
 });

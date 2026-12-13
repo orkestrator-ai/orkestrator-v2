@@ -87,6 +87,12 @@ const REMOVAL_CONFLICTS = new Set<PublicActionName>([
 export interface AdmitPublicOperationInput {
   /** A reviewed retry must still name the latest attempt under the admission lease. */
   expectedLatestOperationId?: string;
+  /**
+   * Return the latest earlier operation of this authority, action and scope,
+   * read under the admission lease, as `predecessor`. A caller that carries
+   * outcomes forward must not use a copy read before admission.
+   */
+  withPredecessor?: boolean;
   authority: PublicAuthority;
   action: PublicActionName;
   scope: string;
@@ -372,9 +378,11 @@ export class PublicOperationsRepository {
    * existing record for the same key. Nothing may run before this resolves;
    * if it throws, the caller must not execute.
    */
-  async admitPublicOperation(
-    input: AdmitPublicOperationInput,
-  ): Promise<{ record: PublicOperationRecord; replayed: boolean }> {
+  async admitPublicOperation(input: AdmitPublicOperationInput): Promise<{
+    record: PublicOperationRecord;
+    replayed: boolean;
+    predecessor?: PublicOperationRecord | null;
+  }> {
     const now = input.now ?? Date.now();
     return this.enqueuePublicOperationMutation(async () => {
       const index = await this.indexWithCurrent(now);
@@ -412,8 +420,11 @@ export class PublicOperationsRepository {
         }
         return { record: structuredClone(existing), replayed: true };
       }
+      const latest =
+        input.expectedLatestOperationId !== undefined || input.withPredecessor
+          ? await this.latestPublicOperation(input.authority, input.action, input.scope)
+          : null;
       if (input.expectedLatestOperationId !== undefined) {
-        const latest = await this.latestPublicOperation(input.authority, input.action, input.scope);
         if (latest?.operationId !== input.expectedLatestOperationId)
           throw new PublicActionError(
             "revision-conflict",
@@ -503,7 +514,7 @@ export class PublicOperationsRepository {
         updatedAt: timestamp,
       });
       this.saveNamespaceRecord(record);
-      return { record, replayed: false };
+      return { record, replayed: false, ...(input.withPredecessor ? { predecessor: latest } : {}) };
     });
   }
 

@@ -52,11 +52,14 @@ import type { Project, RepositoryConfig, PortMapping, PortProtocol } from "@/typ
 import { AGENT_PLATFORM_LABELS } from "@orkestrator/protocol/agent-platforms";
 import { SettingsPageLayout } from "./SettingsPageLayout";
 import { settingChange, useSettingsSave } from "./useSettingsSave";
+import { isSettingBranchName } from "@orkestrator/protocol/public-api-resources";
 import { repositorySettingsPatch } from "./repository-settings-patch";
 import { COORDINATOR_OTHER_ENVIRONMENTS_SETTING_LABEL } from "@orkestrator/protocol/coordinator";
 import { createLogger, formatLogError } from "@/lib/logger";
 
 const log = createLogger("web.settings");
+/** Fields saved on the project record; every other setting is repository configuration. */
+const PROJECT_FIELDS = new Set(["name", "gitUrl", "localPath", "icon"]);
 
 interface RepositorySettingsProps {
   project: Project;
@@ -153,6 +156,14 @@ export function RepositorySettings({
   ) {
     setBaselineProject({ ...baselineProject, icon: project.icon });
     setIcon(project.icon ?? null);
+    setIsConvertingIcon(false);
+  }
+  // Any remote icon change invalidates the conversion in flight (the layout
+  // effect below fences it), so it must also release the busy state, even
+  // when a local icon choice is kept.
+  const [seenIcon, setSeenIcon] = useState(project.icon);
+  if (seenIcon !== project.icon) {
+    setSeenIcon(project.icon);
     setIsConvertingIcon(false);
   }
   if (formFor !== formResetKey) {
@@ -456,6 +467,22 @@ export function RepositorySettings({
       agentSettings,
       coordinatorOtherEnvironments,
     ]),
+    // Advance only fields a settled receipt proves were written, whichever
+    // path observed it; a partial project save may prove only the settings.
+    (committed) => {
+      const project = committed.filter((c) => PROJECT_FIELDS.has(c.field));
+      const repository = committed.filter((c) => !PROJECT_FIELDS.has(c.field));
+      if (project.length)
+        setBaselineProject((current) => ({
+          ...current,
+          ...Object.fromEntries(project.map((c) => [c.field, c.after])),
+        }));
+      if (repository.length)
+        setBaselineConfig((current) => ({
+          ...current,
+          ...Object.fromEntries(repository.map((c) => [c.field, c.after ?? undefined])),
+        }));
+    },
   );
   const handleSave = async () => {
     if (isReadingRemote || isConvertingIcon) return;
@@ -476,6 +503,21 @@ export function RepositorySettings({
         description: portValidation.error,
       });
       return;
+    }
+
+    // The backend refuses these too; saying so here keeps the request local.
+    for (const [key, value, label] of [
+      ["defaultBranch", defaultBranch, "default branch"],
+      ["prBaseBranch", prBaseBranch, "PR base branch"],
+    ] as const) {
+      if (value !== baselineConfig[key] && !isSettingBranchName(value)) {
+        toast.error(`Invalid ${label}`, {
+          description: value.trim()
+            ? `"${value}" is not a valid branch name.`
+            : "The branch name cannot be empty.",
+        });
+        return;
+      }
     }
 
     // Validate files to copy
@@ -529,13 +571,7 @@ export function RepositorySettings({
         ...fields.map((key) => settingChange(key, baselineProject[key], metadata[key])),
         ...keys.map((key) => settingChange(key, baselineConfig[key], updates[key])),
       ]);
-      if (!ok || !ok.complete) return;
-      setBaselineProject({ ...baselineProject, ...metadata });
-      setBaselineConfig({
-        ...baselineConfig,
-        ...Object.fromEntries(keys.map((key) => [key, updates[key]])),
-      });
-      if (!ok.current()) return;
+      if (!ok || !ok.complete || !ok.current()) return;
       if (fields.length) await onUpdateProject?.({ ...baselineProject, ...metadata });
       if (!ok.current()) return;
       if (keys.length) {

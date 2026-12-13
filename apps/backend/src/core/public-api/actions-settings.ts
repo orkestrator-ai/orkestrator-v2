@@ -8,6 +8,7 @@ import {
 import { defaultPrTargetBranch } from "@orkestrator/protocol/git-workflow-prompts";
 import { PUBLIC_API_LIMITS } from "@orkestrator/protocol/public-api";
 import {
+  isSettingBranchName,
   publicSettingDescriptor,
   PUBLIC_ENVIRONMENT_SETTINGS,
   PUBLIC_PROJECT_SETTINGS,
@@ -48,7 +49,6 @@ function parsePlatformKey(key: string): { agent: AgentPlatform; field: PlatformF
   return { agent: match[1], field: match[2] as PlatformField };
 }
 
-const BRANCH = /^(?!-)(?!.*\.\.)(?!.*\/\/)[^\s~^:?*[\\\x00-\x1f\x7f]{1,200}(?<![./])$/;
 const DOMAIN =
   /^(\*\.)?(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
 
@@ -61,7 +61,7 @@ export function validateValue(descriptor: PublicSettingDescriptor, value: unknow
       }
       if (
         (descriptor.key === "defaultBranch" || descriptor.key === "prBaseBranch") &&
-        !BRANCH.test(value)
+        !isSettingBranchName(value)
       ) {
         throw fail("is not a valid branch name");
       }

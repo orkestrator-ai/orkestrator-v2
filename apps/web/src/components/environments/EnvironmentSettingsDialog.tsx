@@ -10,6 +10,7 @@ import {
 } from "@orkestrator/protocol/agent-settings";
 import { normalizeAgentPlatforms } from "@orkestrator/protocol/agent-platforms";
 import { settingChange, useSettingsSave } from "@/components/settings/useSettingsSave";
+import { sanitizeEnvironmentName } from "@orkestrator/protocol/environment-name";
 import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { toast } from "sonner";
 import { useDockerAvailability } from "@/contexts/DockerAvailabilityContext";
@@ -475,6 +476,13 @@ export function EnvironmentSettingsDialog({
     environment.id,
     open,
     JSON.stringify([name, useGlobalDefaults, customDomains, portMappings, agentSettings]),
+    // Advance only fields a settled receipt proves were written, whichever
+    // path observed it. Concurrent input and untouched fields keep their bases.
+    (committed) =>
+      setBaseline((current) => ({
+        ...current,
+        ...Object.fromEntries(committed.map((c) => [c.field, c.after])),
+      })),
   );
   const portMappingsChanged =
     JSON.stringify(portMappings) !== JSON.stringify(baseline.portMappings || []);
@@ -726,7 +734,9 @@ export function EnvironmentSettingsDialog({
     const saved = await settings.save([
       settingChange("portMappings", baseline.portMappings, portMappings),
     ]);
-    if (!saved || !saved.complete || !saved.current())
+    // The rebuild needs the ports durable, not every outstanding effect of
+    // earlier saves (a pending branch review stays reported separately).
+    if (!saved || !saved.current() || !saved.committed.some((c) => c.field === "portMappings"))
       throw new Error("Review port settings before rebuilding.");
   };
 
@@ -810,8 +820,11 @@ export function EnvironmentSettingsDialog({
     setIsSaving(true);
     try {
       const changes = [];
-      if (name.trim() !== baseline.name)
-        changes.push(settingChange("name", baseline.name, name.trim()));
+      // The backend stores the slug; compare and submit that form so the
+      // baseline always equals what storage holds.
+      const storedName = sanitizeEnvironmentName(name.trim());
+      if (storedName !== baseline.name)
+        changes.push(settingChange("name", baseline.name, storedName));
       const nextDomains = domains ?? [];
       if (!isFullAccess && !sameDomainList(nextDomains, baseline.allowedDomains ?? []))
         changes.push(settingChange("allowedDomains", baseline.allowedDomains, nextDomains));
@@ -826,11 +839,7 @@ export function EnvironmentSettingsDialog({
           ),
         );
       const saved = await settings.save(changes);
-      if (!saved) return;
-      // Advance only submitted fields. Preserve concurrent input and the
-      // original bases of fields this request did not touch.
-      setBaseline({ ...baseline, ...Object.fromEntries(changes.map((c) => [c.field, c.after])) });
-      if (!saved.current()) return;
+      if (!saved || !saved.current()) return;
       const updated = await nodeBackend.getEnvironment(environment.id);
       if (!saved.current()) return;
       if (updated) onUpdate(updated);

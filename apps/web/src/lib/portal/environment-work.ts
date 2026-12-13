@@ -298,6 +298,13 @@ function legacyRow(kind: LifecycleKind, environmentId: string, failure?: unknown
   };
 }
 
+/**
+ * Compatibility only: an owner on the previous release has no durable
+ * lifecycle command, so its own legacy commands are the only way to act on
+ * it. Restart there is stop then start, exactly as the previous release's
+ * clients did; every owner with `run_environment_lifecycle` holds both
+ * halves in one backend operation instead.
+ */
 async function legacyLifecycle(
   api: EnvironmentsApi,
   kind: LifecycleKind,

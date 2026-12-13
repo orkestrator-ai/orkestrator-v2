@@ -1,5 +1,5 @@
 import { DESIGN_MAX_DOCUMENT_BYTES, type DesignCanvas } from "@orkestrator/protocol/design-canvas";
-import { designAgentInstructions } from "@/lib/chat/design-opening-context";
+export { buildDesignAgentPrompt } from "@orkestrator/protocol/design-operations";
 import type {
   DesignCapabilities,
   DesignLibraryPage,
@@ -23,7 +23,6 @@ import {
   type TranscriptAnnotation,
 } from "@/lib/chat/transcript-annotations";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
-import type { DesignPlacement } from "./design-open";
 
 // ---------------------------------------------------------------------------
 // New design inputs
@@ -68,15 +67,6 @@ export const DESIGN_CONTENT_EXPLANATION =
   "Designs are static HTML/CSS with embedded resources (inline CSS, data-URL images and fonts). Authored scripts and remote resources are blocked.";
 
 /**
- * The canvas guidance is provider-only, so it travels in a system-instructions
- * frame: the agent receives it, while the transcript shows only the brief.
- */
-export function buildDesignAgentPrompt(canvasId: string, brief: string): string {
-  const guidance = designAgentInstructions(canvasId);
-  return `${guidance}\n\n${brief.trim()}`;
-}
-
-/**
  * The design workspace's identity as a removable composer annotation,
  * so the user's own first message carries it to the agent.
  */
@@ -97,191 +87,6 @@ export function buildDesignAgentContextAnnotation(input: {
     ),
     comment: "",
   };
-}
-
-/**
- * How a new design agent starts. A brief is sent as the opening prompt. With
- * no brief nothing is sent: the canvas identity waits in the composer as
- * design context until the user writes their first message.
- */
-export type DesignAgentOpening =
-  { kind: "prompt"; prompt: string } | { kind: "context"; annotation: TranscriptAnnotation };
-
-export function designAgentOpening(
-  canvas: Pick<DesignCanvas, "id" | "name">,
-  brief: string,
-  annotationId: string,
-): DesignAgentOpening {
-  if (brief.trim()) return { kind: "prompt", prompt: buildDesignAgentPrompt(canvas.id, brief) };
-  return {
-    kind: "context",
-    annotation: buildDesignAgentContextAnnotation({
-      id: annotationId,
-      canvasId: canvas.id,
-      canvasName: canvas.name,
-    }),
-  };
-}
-
-function initialFrameHtml(): string {
-  return '<main style="min-height:100vh;margin:0;background:#ffffff"></main>';
-}
-
-// ---------------------------------------------------------------------------
-// Create transaction
-// ---------------------------------------------------------------------------
-
-export type DesignLaunchStage =
-  | "create-document"
-  | "initial-frame"
-  | "allocate-layout"
-  | "create-agent"
-  | "link-session"
-  | "done";
-
-export class DesignLaunchError extends Error {
-  constructor(
-    message: string,
-    readonly stage: DesignLaunchStage,
-    /** The canvas this attempt created, if it still exists. */
-    readonly canvas: DesignCanvas | null,
-    /**
-     * True when an agent may already be working on the canvas: the canvas is
-     * kept and the user is offered recovery instead of a rollback.
-     */
-    readonly recoverable: boolean,
-  ) {
-    super(message);
-    this.name = "DesignLaunchError";
-  }
-}
-
-export interface DesignLaunchOptions {
-  name: string;
-  /** null creates a blank canvas without reserving a conversation. */
-  agent: DesignAgent | null;
-  brief: string;
-  framePreset: DesignFramePresetId;
-  placement: DesignPlacement;
-  canvasTabId: string;
-  agentTabId: string;
-  createCanvas: (name: string) => Promise<DesignCanvas>;
-  createFrame: (
-    canvas: DesignCanvas,
-    frame: { name: string; width: number; height: number; html: string },
-  ) => Promise<{ canvasRevision: number }>;
-  openCanvas: (canvasId: string, tabId: string, placement: DesignPlacement) => boolean;
-  /**
-   * Opens the agent tab. A `prompt` opening is dispatched by the tab; a
-   * `context` opening is only placed in its composer, so nothing is sent.
-   */
-  createAgentTab: (agent: DesignAgent, tabId: string, opening: DesignAgentOpening) => boolean;
-  hasTab: (tabId: string) => boolean;
-  removeTab: (tabId: string) => void;
-  deleteCanvas: (canvasId: string, revision: number) => Promise<unknown>;
-  /** Best-effort v2 association; omitted on old backends. */
-  linkSession?: (canvasId: string, agentTabId: string, platform: DesignAgent) => Promise<unknown>;
-  onStage?: (stage: DesignLaunchStage) => void;
-}
-
-export interface DesignLaunchResult {
-  canvas: DesignCanvas;
-  /** Set when the best-effort session link failed; the workspace still works. */
-  linkWarning?: string;
-}
-
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
-/**
- * Create → allocate layout → create agent tab → link session. The agent tab
- * dispatches the initial prompt itself once mounted, so no prompt is sent
- * before the canvas and its tab exist. Without a brief no prompt is sent at
- * all (see `designAgentOpening`).
- *
- * Before the agent tab exists, a failure removes exactly what this attempt
- * created (its canvas tab and canvas). Once the agent tab exists the prompt
- * may already be running, so the canvas is kept and the error is recoverable.
- */
-export async function launchDesignWorkspace(
-  options: DesignLaunchOptions,
-): Promise<DesignLaunchResult> {
-  let stage: DesignLaunchStage = "create-document";
-  const enter = (next: DesignLaunchStage) => {
-    stage = next;
-    options.onStage?.(next);
-  };
-  enter("create-document");
-  let canvas: DesignCanvas;
-  try {
-    canvas = await options.createCanvas(options.name.trim());
-  } catch (error) {
-    throw new DesignLaunchError(message(error), stage, null, false);
-  }
-  let revision = canvas.revision;
-  let agentTabCreated = false;
-  try {
-    const preset = DESIGN_FRAME_PRESETS[options.framePreset];
-    if (preset.width && preset.height) {
-      enter("initial-frame");
-      const created = await options.createFrame(canvas, {
-        name: options.framePreset === "mobile" ? "Mobile" : "Desktop",
-        width: preset.width,
-        height: preset.height,
-        html: initialFrameHtml(),
-      });
-      revision = created.canvasRevision;
-    }
-    enter("allocate-layout");
-    if (!options.openCanvas(canvas.id, options.canvasTabId, options.placement))
-      throw new Error("Could not open a tab for the design canvas.");
-    if (options.agent) {
-      enter("create-agent");
-      let created = false;
-      try {
-        created = options.createAgentTab(
-          options.agent,
-          options.agentTabId,
-          designAgentOpening(canvas, options.brief, `${options.agentTabId}-design-context`),
-        );
-      } finally {
-        agentTabCreated = created || options.hasTab(options.agentTabId);
-      }
-      if (!agentTabCreated) throw new Error("Could not open the design agent tab.");
-    }
-  } catch (error) {
-    if (agentTabCreated)
-      throw new DesignLaunchError(
-        `Your design was created, but the workspace did not finish opening: ${message(error)}`,
-        stage,
-        canvas,
-        true,
-      );
-    // Roll back only what this attempt created.
-    if (options.hasTab(options.canvasTabId)) options.removeTab(options.canvasTabId);
-    const deleted = await options.deleteCanvas(canvas.id, revision).then(
-      () => true,
-      () => false,
-    );
-    throw new DesignLaunchError(
-      deleted
-        ? message(error)
-        : `${message(error)} The new design could not be removed and remains in Saved designs.`,
-      stage,
-      deleted ? null : canvas,
-      false,
-    );
-  }
-  let linkWarning: string | undefined;
-  if (options.agent && options.linkSession) {
-    enter("link-session");
-    try {
-      await options.linkSession(canvas.id, options.agentTabId, options.agent);
-    } catch (error) {
-      linkWarning = `The agent conversation could not be linked to the design: ${message(error)}`;
-    }
-  }
-  enter("done");
-  return { canvas, ...(linkWarning ? { linkWarning } : {}) };
 }
 
 // ---------------------------------------------------------------------------

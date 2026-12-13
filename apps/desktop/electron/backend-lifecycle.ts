@@ -44,7 +44,7 @@ export const BACKEND_EXIT_WAIT_MS = 20_000;
  */
 export function registerBackendShutdown(
   app: Pick<Electron.App, "on" | "quit">,
-  backendProcess: Pick<BackendProcess, "stop">,
+  backendProcess: Pick<BackendProcess, "stop"> & { readonly serviceManaged?: boolean },
   timeoutMs = BACKEND_EXIT_WAIT_MS,
   signalQuit?: SignalQuitDeadlines,
 ): { stopped(): Promise<void> } {
@@ -63,7 +63,7 @@ export function registerBackendShutdown(
   app.on("before-quit", () => {
     if (stopRequested) return;
     stopRequested = true;
-    log.info("quit.stopping-backend");
+    if (!backendProcess.serviceManaged) log.info("quit.stopping-backend");
     try {
       closed.resolve(backendProcess.stop());
     } catch (error) {

@@ -1,8 +1,5 @@
 import { AGENT_PLATFORM_LABELS, type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
-import { backendForScope } from "@/lib/backend/scope-backend";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
-import { promptQueueKey } from "@/lib/prompt-queue-persistence";
-import { createSessionKey } from "@/lib/utils";
 import {
   diffCommentsStore,
   environmentDiffComments,
@@ -14,11 +11,7 @@ import {
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import { readLiveCommentContent } from "./diff-comment-freshness";
 import { getNativeAgentData, type TabInfo } from "@/types/paneLayout";
-import {
-  buildDiffCommentRequest,
-  diffCommentRequestId,
-  MAX_DIFF_COMMENT_REQUEST_CHARACTERS,
-} from "./diff-comment-request";
+import { buildDiffCommentRequest, diffCommentRequestId } from "./diff-comment-request";
 
 /**
  * Sends the selected diff comments of one environment to one of its agent
@@ -28,10 +21,8 @@ import {
  * a composer send while the agent is busy uses: the backend sends it when the
  * session is free, whether or not the tab, or the environment, is on screen.
  *
- * Only comments at the revision the request carried are removed once the
- * queue accepts it (`diffCommentsStore.completeSend`). A failure keeps every
- * comment; retrying the same batch reuses its request id, which the queue
- * recognises while the first copy is still waiting.
+ * The owning backend checks freshness and destination and commits a
+ * receipt with the queued message. A lost reply is reconciled by read.
  */
 
 export interface DiffCommentDestination {
@@ -125,7 +116,6 @@ export async function sendDiffComments(
 ): Promise<DiffCommentDeliveryResult> {
   // Held before the await: the scope may be disposed by the time it answers.
   const store = scope.store(diffCommentsStore);
-  const backend = backendForScope(scope);
   const environment = environmentDiffComments(store.getState(), environmentId);
   if (environment.sending) return { kind: "busy" };
   // The snapshot: exactly these comments at exactly these revisions.
@@ -142,40 +132,52 @@ export async function sendDiffComments(
     return { kind: "busy" };
   }
   try {
-    const text = await freshRequest(scope, environmentId, selected);
-    if (text.length > MAX_DIFF_COMMENT_REQUEST_CHARACTERS) {
-      store.getState().failSend(environmentId, requestId, "Send fewer comments at a time.");
-      return { kind: "too-long" };
-    }
-    const current = diffCommentDestinations(
-      scope.store(paneLayoutStore).getState().getAllTabs(environmentId),
-    ).find((candidate) => candidate.tabId === destination.tabId);
-    if (
-      !current ||
-      current.platform !== destination.platform ||
-      current.sessionId !== destination.sessionId
-    ) {
+    const receipt = await store
+      .getState()
+      .review(environmentId)
+      .send(
+        {
+          requestId,
+          tabId: destination.tabId,
+          platform: destination.platform,
+          sessionId: destination.sessionId,
+          items,
+        },
+        () => {
+          const current = diffCommentDestinations(
+            scope.store(paneLayoutStore).getState().getAllTabs(environmentId),
+          ).find((candidate) => candidate.tabId === destination.tabId);
+          if (
+            !current ||
+            current.platform !== destination.platform ||
+            current.sessionId !== destination.sessionId
+          ) {
+            throw new Error(
+              "The destination conversation changed. Choose a started agent chat and try again.",
+            );
+          }
+        },
+        // Sent only if the owning node still holds the text the user chose.
+        new Map(selected.map((comment) => [comment.id, comment.body])),
+      );
+    if (receipt?.requestId !== requestId || receipt.state !== "succeeded") {
+      if (receipt?.state === "running") return { kind: "busy" };
+      if (receipt?.error === "Send fewer comments at a time.") {
+        store.getState().failSend(environmentId, requestId, receipt.error);
+        return { kind: "too-long" };
+      }
       throw new Error(
-        "The destination conversation changed. Choose a started agent chat and try again.",
+        receipt?.error ?? "Delivery is unconfirmed. Refresh the review before retrying.",
       );
     }
-    await backend.enqueuePromptQueueMessage(
-      promptQueueKey(destination.platform, createSessionKey(environmentId, destination.tabId)),
-      environmentId,
-      {
-        id: requestId,
-        requestId,
-        text,
-        // A correction keeps the session's own mode and model; the dispatcher
-        // must not switch a session the user put in Plan mode to Build.
-        preserveSessionMode: true,
-        requireProviderSessionId: destination.sessionId,
-      },
-    );
   } catch (error) {
     const message = errorMessage(error);
     store.getState().failSend(environmentId, requestId, message);
     return { kind: "failed", message };
   }
-  return { kind: "sent", ...store.getState().completeSend(environmentId, requestId) };
+  const kept = environmentDiffComments(store.getState(), environmentId).comments.filter((c) =>
+    items.some((i) => i.id === c.id && (i.revision !== c.revision || c.editDraft !== undefined)),
+  ).length;
+  store.getState().completeSend(environmentId, requestId);
+  return { kind: "sent", sent: items.length, kept };
 }

@@ -1,3 +1,4 @@
+import type { GitHubDeliveryRepository } from "./github-delivery.js";
 export * from "./shared.js";
 export type { AgentAccountsStorage } from "./agent-accounts.js";
 export type { CoordinatorsStorage } from "./coordinators.js";
@@ -184,7 +185,9 @@ export class StorageService {
   /** Completion comments owed to GitHub issues (docs/architecture/tickets.md, "Completion comments on GitHub issues"). */
   readonly githubComments: GitHubCommentsStorage;
   readonly coordinators: CoordinatorsStorage;
+  readonly githubDelivery: Pick<GitHubDeliveryRepository, "read" | "serialize">;
   readonly publicOperations: PublicOperationsStorage;
+  readonly diffReviews: StorageRepositories["diffReviews"];
   readonly nodes: NodesStorage;
   readonly coordinatorNotices: CoordinatorNoticesStorage;
   readonly previewServices: PreviewServicesStorage;
@@ -216,7 +219,9 @@ export class StorageService {
     this.linear = this.repos.linear;
     this.githubComments = this.repos.githubComments;
     this.coordinators = this.repos.coordinators;
+    this.githubDelivery = this.repos.githubDelivery;
     this.publicOperations = this.repos.publicOperations;
+    this.diffReviews = this.repos.diffReviews;
     this.nodes = this.repos.nodes;
     this.coordinatorNotices = this.repos.coordinatorNotices;
     this.previewServices = this.repos.previewServices;
@@ -723,6 +728,26 @@ export class StorageService {
   }
 
   // ConfigRepository
+
+  githubHostLoginCompleted() {
+    return this.repos.config.githubHostLoginCompleted();
+  }
+
+  githubIntent() {
+    return this.repos.config.githubIntent();
+  }
+
+  ensureGitHubIntent() {
+    return this.repos.config.ensureGitHubIntent();
+  }
+
+  wakeGitHubDelivery() {
+    this.repos.config.onGitHubIntent?.();
+  }
+
+  onGitHubIntent(wake: (() => void) | undefined) {
+    this.repos.config.onGitHubIntent = wake;
+  }
 
   loadConfig(): Promise<AppConfig> {
     return this.repos.config.loadConfig();
@@ -1611,7 +1636,8 @@ export class StorageService {
     return this.repos.prompts.retryPromptQueueDispatch(queueKey);
   }
 
-  deletePromptQueuesByEnvironment(environmentId: string): Promise<string[]> {
+  async deletePromptQueuesByEnvironment(environmentId: string): Promise<string[]> {
+    await this.diffReviews.delete(environmentId);
     return this.repos.prompts.deletePromptQueuesByEnvironment(environmentId);
   }
 
@@ -1778,6 +1804,11 @@ export class StorageService {
     return this.repos.drafts.getComposeDraft(draftKey);
   }
 
+  /** Environments owning at least one compose draft; their drafts are not read. */
+  composeDraftEnvironmentIds(): Promise<string[]> {
+    return this.repos.drafts.composeDraftEnvironmentIds();
+  }
+
   listComposeDrafts(
     ownerType: "environment" | "project",
     ownerId: string,
@@ -1791,6 +1822,7 @@ export class StorageService {
     ownerId: string,
     value: unknown,
     expectedRevision?: number,
+    expectedValue?: { value: unknown },
   ): Promise<PersistedComposeDraft> {
     return this.repos.drafts.saveComposeDraft(
       draftKey,
@@ -1798,6 +1830,7 @@ export class StorageService {
       ownerId,
       value,
       expectedRevision,
+      expectedValue,
     );
   }
 

@@ -94,6 +94,13 @@ export function memoryLifecycleContext(
   const writes: Array<{ environmentId: string; update: Record<string, unknown> }> = [];
   const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
   const storage = {
+    githubIntent: async () => undefined,
+    ensureGitHubIntent: async () => {},
+    wakeGitHubDelivery: () => {},
+    githubDelivery: {
+      read: async () => null,
+      serialize: async (work: () => Promise<void>) => work(),
+    },
     getDataDir: () => dataDir,
     getEnvironment: async (id: string) => {
       const environment = store.get(id);

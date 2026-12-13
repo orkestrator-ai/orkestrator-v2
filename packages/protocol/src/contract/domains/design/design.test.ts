@@ -23,6 +23,22 @@ import {
 
 /** The keys each handler reads (2026-11-07), from `apps/backend/src/core/design/commands.ts`. */
 const KEYS: Record<string, readonly string[]> = {
+  design_launch: [
+    "environmentId",
+    "installationId",
+    "requestId",
+    "namespace",
+    "name",
+    "preset",
+    "agent",
+    "brief",
+    "model",
+    "reasoningEffort",
+    "fastMode",
+    "attachments",
+  ],
+  design_get_launch: ["environmentId", "requestId", "before"],
+  design_retry_link: ["environmentId", "requestId", "operationId", "installationId"],
   design_action: ["environmentId", "action", "input"],
   design_import: ["environmentId", "document"],
   design_import_host_file: ["environmentId", "path"],
@@ -82,9 +98,9 @@ const CANVAS = "00000000-0000-4000-8000-00000000c001";
 const ALL: readonly AnyCommandDef[] = DESIGN_COMMANDS;
 
 describe("design definitions", () => {
-  it("define the 32 design commands once each, since version 1 of the domain", () => {
+  it("define the 35 design commands once each, since version 1 of the domain", () => {
     expect(ALL.map((def) => def.name).sort()).toEqual(Object.keys(KEYS).sort());
-    expect(new Set(ALL.map((def) => def.name)).size).toBe(32);
+    expect(new Set(ALL.map((def) => def.name)).size).toBe(35);
     for (const def of ALL) {
       expect([def.since, def.domain.version, def.domain.min, def.access]).toEqual([
         1,
@@ -103,23 +119,43 @@ describe("design definitions", () => {
     },
   );
 
-  it("marks only the session resume's tab compare-and-set critical", () => {
+  it("marks launch identity and the session resume tab compare-and-set critical", () => {
     const critical = Object.fromEntries(
       ALL.filter((def) => def.critical.length > 0).map((def) => [def.name, def.critical]),
     );
-    expect(critical).toEqual({ design_session_resume: ["expectedTabId"] });
+    expect(critical).toEqual({
+      design_session_resume: ["expectedTabId"],
+      design_launch: ["installationId", "requestId", "namespace"],
+      design_retry_link: ["installationId", "requestId", "operationId"],
+    });
   });
 
   it("decode tolerantly: an unknown key is dropped, never refused (§11.4)", () => {
     for (const def of ALL) {
       const args =
-        def.name === "design_action"
-          ? { environmentId: "e", action: "list_canvases", fromANewerPeer: true }
-          : def.name === "design_import"
-            ? { environmentId: "e", document: "{}", fromANewerPeer: true }
-            : def.name === "design_import_host_file"
-              ? { environmentId: "e", path: "/a.orkdes", fromANewerPeer: true }
-              : { fromANewerPeer: true };
+        def.name === "design_launch" ||
+        def.name === "design_retry_link" ||
+        def.name === "design_get_launch"
+          ? {
+              environmentId: "e",
+              requestId: CANVAS,
+              operationId: "op",
+              installationId: "node",
+              namespace: "ns",
+              agent: null,
+              brief: "",
+              name: "Design",
+              preset: "none",
+              attachments: [],
+              fromANewerPeer: true,
+            }
+          : def.name === "design_action"
+            ? { environmentId: "e", action: "list_canvases", fromANewerPeer: true }
+            : def.name === "design_import"
+              ? { environmentId: "e", document: "{}", fromANewerPeer: true }
+              : def.name === "design_import_host_file"
+                ? { environmentId: "e", path: "/a.orkdes", fromANewerPeer: true }
+                : { fromANewerPeer: true };
       const decoded = decodeCommandArgs(def, args);
       expect(decoded._tag).toBe("Success");
       if (decoded._tag === "Success" && Object.keys(def.args.fields).length > 0) {

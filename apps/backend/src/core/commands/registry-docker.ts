@@ -14,7 +14,11 @@ import {
   removeUnclaimedContainer,
 } from "../containers/cleanup-inventory.js";
 import { executeDockerCleanup, previewDockerCleanup } from "../containers/cleanup-preview.js";
-import { syncRuntimeGitHubCredential } from "../containers/github-credential.js";
+import {
+  reconcileGithubDelivery,
+  githubDeliverySnapshot,
+  retryGithubDelivery,
+} from "../github-delivery.js";
 import {
   advanceContainerOperation,
   nextRuntimeGeneration,
@@ -43,6 +47,8 @@ import {
   getDockerTopologyCommand,
   getOrkestratorContainersCommand,
   openContainerLogsCommand,
+  getGithubDeliveryCommand,
+  retryGithubDeliveryCommand,
   propagateGithubTokenToContainersCommand,
   provisionEnvironmentCommand,
   readContainerLogsCommand,
@@ -89,7 +95,6 @@ import {
   DOCKER_LABEL_ENVIRONMENT_NAME,
   DOCKER_LABEL_OWNER,
 } from "../constants.js";
-import { resolveContainerGitHubToken } from "../git/index.js";
 import { createEnvironment } from "../storage/index.js";
 import {
   asString,
@@ -272,12 +277,10 @@ export function registerDockerCommands(
     if (!assigned && labels?.projectFiles !== "none") await ensureContainerProjectFilesAccess(id);
     const config = await storage.loadConfig();
     if (context.runtimeFlavor !== "agent-test") {
-      await syncRuntimeGitHubCredential(
-        assigned ?? null,
-        id,
-        await resolveContainerGitHubToken(config.global, context.runtime.gitHubCli),
-        context,
-      );
+      await reconcileGithubDelivery(context, {
+        environmentId: assigned?.id,
+        containerId: assigned?.containerId ?? id,
+      });
     }
     await syncContainerAgentAccountsOnStart(
       context,
@@ -610,30 +613,11 @@ export function registerDockerCommands(
     };
     return toClientEnvironment(await storage.addEnvironment(env));
   });
-  register(propagateGithubTokenToContainersCommand, async (_args, context) => {
-    const { storage, runtime } = context;
-    const config = await storage.loadConfig();
-    const githubToken = await resolveContainerGitHubToken(config.global, runtime.gitHubCli);
-    const environments = await storage.loadEnvironments();
-    const updated: string[] = [];
-    const failed: [string, string][] = [];
-    for (const env of environments) {
-      if (
-        !env.containerId ||
-        (await getDockerStatus(env.containerId).catch(() => "stopped")) !== "running"
-      )
-        continue;
-      try {
-        const containerId = env.containerId;
-        await runtime.prMonitor.viewerPermissions.rotateScope(`container:${containerId}`, () =>
-          syncRuntimeGitHubCredential(env, containerId, githubToken, context),
-        );
-        updated.push(env.id);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        failed.push([env.id, message]);
-      }
-    }
-    return { updated, failed };
-  });
+  register(getGithubDeliveryCommand, ({ offset }, context) =>
+    githubDeliverySnapshot(context, offset),
+  );
+  register(retryGithubDeliveryCommand, (args, context) => retryGithubDelivery(context, args));
+  register(propagateGithubTokenToContainersCommand, (_args, context) =>
+    reconcileGithubDelivery(context, "legacy"),
+  );
 }

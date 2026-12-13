@@ -242,9 +242,41 @@ export class DraftsRepository {
     if (!isNonBlankString(ownerId)) {
       throw new Error("Compose draft owner ID must not be blank");
     }
-    return Object.values(await this.repos.prompts.loadComposeDrafts()).filter(
+    // Only this owner's rows (and any row without an indexed owner), never
+    // every draft in the store.
+    const candidates = this.context.loadRecordCandidatesByOwner<unknown>(
+      this.files.composeDraftsFile(),
+      `${ownerType}:${ownerId}`,
+    );
+    return Object.values(this.repos.prompts.validComposeDrafts(candidates)).filter(
       (draft) => draft.ownerType === ownerType && draft.ownerId === ownerId,
     );
+  }
+
+  /**
+   * Owners of environment drafts, read from the owner index without decoding
+   * an owned draft. Rows without an indexed owner are decoded to find theirs.
+   */
+  async composeDraftEnvironmentIds(): Promise<string[]> {
+    const listed = this.context.listStoreRowOwners(this.files.composeDraftsFile());
+    const ids = new Set<string>();
+    if (!listed) {
+      for (const draft of Object.values(await this.repos.prompts.loadComposeDrafts()))
+        if (draft.ownerType === "environment") ids.add(draft.ownerId);
+      return Array.from(ids);
+    }
+    for (const owner of listed.owners)
+      if (owner.startsWith("environment:")) ids.add(owner.slice("environment:".length));
+    for (const row of listed.unowned) {
+      try {
+        const draft = JSON.parse(row.value) as unknown;
+        if (isPersistedComposeDraft(draft, row.key) && draft.ownerType === "environment")
+          ids.add(draft.ownerId);
+      } catch {
+        /* An unreadable row has no owner to report. */
+      }
+    }
+    return Array.from(ids);
   }
 
   async saveComposeDraft(
@@ -253,6 +285,12 @@ export class DraftsRepository {
     ownerId: string,
     value: unknown,
     expectedRevision?: number,
+    /**
+     * When set, the save also requires the stored value to equal this one.
+     * A deleted and recreated draft restarts at revision 1, so a revision
+     * alone cannot tell the draft a caller read from its replacement.
+     */
+    expectedValue?: { value: unknown },
   ): Promise<PersistedComposeDraft> {
     if (!isNonBlankString(draftKey)) throw new Error("Compose draft key must not be blank");
     if (ownerType !== "environment" && ownerType !== "project") {
@@ -305,6 +343,12 @@ export class DraftsRepository {
             throw new Error("Compose draft belongs to another owner");
           }
           if (expectedRevision !== undefined && (previous?.revision ?? 0) !== expectedRevision) {
+            throw new Error("Compose draft revision conflict");
+          }
+          if (
+            expectedValue &&
+            (!previous || JSON.stringify(previous.value) !== JSON.stringify(expectedValue.value))
+          ) {
             throw new Error("Compose draft revision conflict");
           }
           const next: PersistedComposeDraft = {

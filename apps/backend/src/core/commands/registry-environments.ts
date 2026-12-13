@@ -401,6 +401,15 @@ export function registerEnvironmentCommands(
           return toClientEnvironment(existing);
         }
       }
+      // Launch intent is validated before any branch allocation or write.
+      if (promptLaunch) {
+        if (legacyLaunch !== undefined) throw new Error("Specify only one launch intent");
+        // The pipeline's own environment follows the pipeline interaction
+        // policy, as update_environment_agent_settings already enforces.
+        if (asOptionalString(buildPipelineId)) {
+          throw new Error("Pipeline environments use the pipeline interaction policy");
+        }
+      }
       const requestedEnvironmentType = asEnvironmentType(environmentType);
       if (requestedEnvironmentType === "local" && !project.localPath) {
         throw new Error("Project has no local path - cannot create a local worktree");
@@ -488,10 +497,7 @@ export function registerEnvironmentCommands(
         }
       }
       if (agentSettings !== undefined) env.agentSettings = normalizedTier(agentSettings);
-      if (promptLaunch) {
-        if (legacyLaunch !== undefined) throw new Error("Specify only one launch intent");
-        env.interactionMode = promptLaunch.interactionMode;
-      }
+      if (promptLaunch) env.interactionMode = promptLaunch.interactionMode;
       const pendingAgentLaunch = promptLaunch?.pendingAgentLaunch ?? legacyLaunch;
       if (pendingAgentLaunch === true) {
         env.pendingAgentLaunch = true;
@@ -525,6 +531,9 @@ export function registerEnvironmentCommands(
       const adding = performance.now();
       const created = await storage.addEnvironment(env);
       const finished = performance.now();
+      // A concurrent retry of the same control request returns the row the
+      // other call inserted: that is a replay, not a second insertion.
+      if (created.id !== env.id) return toClientEnvironment(created);
       log.info("create.persisted", {
         environmentId: created.id,
         environmentType: created.environmentType,

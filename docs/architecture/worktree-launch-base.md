@@ -39,7 +39,10 @@ still pending, so the dialog does not wait for the network.
    the first start joins the active refresh or uses its completed result.
    In both cases Create reserves a branch name against sibling environments.
    The local and remote Git ref checks run once at worktree creation, so the
-   final branch can gain a suffix if a ref already exists.
+   final branch can gain a suffix if a ref already exists. Until that first
+   start has created the worktree, the reserved name may belong to an
+   unrelated local branch, so `fork_environment` refuses such a source and
+   asks for it to be started first.
 5. `startEnvironmentOnce` persists the resolved pin before worktree creation.
    `createLocalWorktree` uses the commit directly and reports a missing object
    by SHA. If the base is unavailable, the unpinned start resolves the branch
@@ -57,6 +60,10 @@ The dialog sends the interaction mode and launch flag together in the optional
 leaves the launch disarmed and returns no mode. In that case, or when the
 launch has attachments, the dialog saves the settings on the new environment
 in a separate write before starting it. It never retries the create.
+`create_environment` refuses `promptLaunch` beside the legacy top-level
+`pendingAgentLaunch`, and for a pipeline's own environment (`buildPipelineId`),
+which follows the pipeline interaction policy. Both are checked before any
+write.
 
 - **Local worktrees only.** A container clones the repository inside itself,
   so a pin would not remove a fetch from its path; its base is still resolved
@@ -78,7 +85,9 @@ leaf by environment id. The client's `durationMs` covers the pending row
 through removal, including the create call (`createMs`) and any follow-up
 settings call (`setupMs`). The node's `durationMs` covers the create handler
 through insertion, with separate timings for preparation, branch allocation,
-the config write and insertion. A gap between `createMs` and the node's
+the config write and insertion. A retry that converges on an existing row
+(the same `controlRequestId`) logs nothing, so each event is one insertion.
+A gap between `createMs` and the node's
 `durationMs` includes client work and queueing as well as network time.
 
 Each local worktree creation writes `[environment] worktree.created` with

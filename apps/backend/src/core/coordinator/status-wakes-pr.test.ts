@@ -198,7 +198,9 @@ describe("pull request status wakes", () => {
       const current = await createWorld();
       const coordinator = await current.main();
       const worker = await current.addEnvironment("pr-env");
-      await follow(current, worker, "create-pr");
+      await follow(current, worker, "create-pr", {
+        publication: { tabId: "pr-tab", requestedAt: new Date(timers.now()).toISOString() },
+      });
       if (hidden)
         await current.storage.coordinators.updateCoordinatorWorkflowAssociations([
           {
@@ -278,6 +280,14 @@ describe("pull request status wakes", () => {
       expect(states(current, coordinator).at(-1)).toBe("pr-ready");
       expect(current.received(coordinator)[3]).toContain("never merges");
       await current.finishTurn(coordinator);
+
+      // The tab finished and the monitor temporarily lost confirmation.
+      // The persisted URL still proves publication across a restart.
+      timers.advance(COORDINATOR_RESOLVE_START_GRACE_MS + 1);
+      await current.restart();
+      await monitor(current, worker, { prMergeability: "unknown" });
+      await settle(current);
+      expect(current.wakes(coordinator)).toBe(4);
 
       await monitor(current, worker, { prState: "merged" }, { confirmed: true });
       await settle(current);

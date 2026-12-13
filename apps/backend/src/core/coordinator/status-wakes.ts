@@ -1311,23 +1311,27 @@ export class CoordinatorStatusWakes {
       return;
     }
     if (!pr) {
-      await observePublicationAttempt(
-        this.storage,
-        remote,
-        this.options.workerActivity,
-        association,
-        this.timers.now(),
-        COORDINATOR_RESOLVE_START_GRACE_MS,
-        async () => {
-          if (!settled) return true;
-          return this.deliver(
-            workspaces,
-            association,
-            resource,
-            onNode(publicationFailedStatus(environmentId, follow.publication!.tabId)),
-          );
-        },
-      );
+      // An unconfirmed reading can also yield no status. Once we have seen
+      // a URL, the PR tab succeeded and its idle state cannot end the follow.
+      if (!follow.prUrl) {
+        await observePublicationAttempt(
+          this.storage,
+          remote,
+          this.options.workerActivity,
+          association,
+          this.timers.now(),
+          COORDINATOR_RESOLVE_START_GRACE_MS,
+          async () => {
+            if (!settled) return true;
+            return this.deliver(
+              workspaces,
+              association,
+              resource,
+              onNode(publicationFailedStatus(environmentId, follow.publication!.tabId)),
+            );
+          },
+        );
+      }
       if (deleting) await this.endFollow(association);
       return;
     }

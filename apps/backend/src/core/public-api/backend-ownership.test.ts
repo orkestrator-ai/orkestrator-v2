@@ -7,6 +7,7 @@ import {
   checkColdReaders,
   checkLostAcknowledgement,
   operator,
+  type Operator,
 } from "./ownership-test-support.js";
 
 afterEach(cleanupSessionHarnesses);
@@ -24,39 +25,9 @@ async function start() {
   return { ...fixture, ...result.result, first, providerId: fixture.stub.sends[0]!.sessionId };
 }
 
-test("lost acknowledgement replays one dispatch and competing intent conflicts", async () => {
-  const { harness, stub } = await setup();
-  const replay = await checkLostAcknowledgement(
-    harness,
-    "session.start",
-    input,
-    "lost",
-    () => stub.sends.length,
-  );
-  expect(replay.state).toBe("running");
-  const conflict = await operator(harness).call(
-    "session.start",
-    { ...input, prompt: "different" },
-    { requestId: "lost" },
-  );
-  expect(!conflict.ok && conflict.error.code).toBe("request-conflict");
-  expect(stub.sends).toHaveLength(1);
-});
-
-test("inactive view misses a prompt, late operator and reloaded view recover controls", async () => {
-  const { first, harness, service, stub, providerId, tabId, sessionId, runId } = await start();
-  expect((await first.snapshot(runId)).state).toBe("running");
-  const environment = await harness.storage.getEnvironment("env-1");
-  if (!environment) throw new Error("Missing fixture environment");
-  await harness.storage.addEnvironment({
-    ...environment,
-    id: "env-2",
-    name: "other",
-    branch: "other",
-  });
-  expect(await first.command("get_environment", { environmentId: "env-2" })).toMatchObject({
-    id: "env-2",
-  });
+type Started = Awaited<ReturnType<typeof start>>;
+// A question the provider asks mid-turn, at a revision no client has seen.
+function askQuestion({ stub, service, providerId, tabId }: Started) {
   stub.pending.push({
     version: 1,
     id: "choice",
@@ -84,28 +55,72 @@ test("inactive view misses a prompt, late operator and reloaded view recover con
     updatedAt: 1,
   });
   setActivity(service, "claude", tabId, providerId, "waiting");
+}
+
+async function readControls(client: Operator, runId: string, sessionId: string) {
+  const receipt = await client.snapshot(runId);
+  const listed = await client.call("session.interactions", { sessionId });
+  return { execution: receipt.execution, controls: listed.ok && listed.result };
+}
+
+const rendererInput = (started: Started) => ({
+  environmentId: "env-1",
+  agent: "claude",
+  logicalSessionKey: nativeTabLogicalSessionKey("env-1", started.tabId),
+});
+
+test("lost acknowledgement replays one dispatch and competing intent conflicts", async () => {
+  const { harness, stub } = await setup();
+  const replay = await checkLostAcknowledgement(
+    harness,
+    "session.start",
+    input,
+    "lost",
+    () => stub.sends.length,
+  );
+  expect(replay.state).toBe("running");
+  const conflict = await operator(harness).call(
+    "session.start",
+    { ...input, prompt: "different" },
+    { requestId: "lost" },
+  );
+  expect(!conflict.ok && conflict.error.code).toBe("request-conflict");
+  expect(stub.sends).toHaveLength(1);
+});
+
+test("inactive view misses a prompt, late operator and reloaded view recover controls", async () => {
+  const started = await start();
+  const { first, harness, stub, sessionId, runId } = started;
+  expect((await first.snapshot(runId)).state).toBe("running");
+  const environment = await harness.storage.getEnvironment("env-1");
+  if (!environment) throw new Error("Missing fixture environment");
+  await harness.storage.addEnvironment({
+    ...environment,
+    id: "env-2",
+    name: "other",
+    branch: "other",
+  });
+  expect(await first.command("get_environment", { environmentId: "env-2" })).toMatchObject({
+    id: "env-2",
+  });
+  // The view rendered before the provider asked; it holds no prompt.
+  await first.render((client) => readControls(client, runId, sessionId));
+  askQuestion(started);
   expect((await first.snapshot(runId)).execution?.state).toBe("waiting-for-input");
   first.disconnect();
   await checkColdReaders(
     () => operator(harness),
-    async (client) => {
-      const receipt = await client.snapshot(runId);
-      const listed = await client.call("session.interactions", { sessionId });
-      return { execution: receipt.execution, controls: listed.ok && listed.result };
-    },
+    (client) => readControls(client, runId, sessionId),
     {
       execution: { state: "waiting-for-input", interactions: [{ id: "choice", revision: 3 }] },
       controls: {
         items: [{ id: "choice", revision: 3, actions: expect.arrayContaining(["answer"]) }],
       },
     },
+    first,
   );
   const rendererSnapshot = () =>
-    operator(harness).command("get_native_agent_projection", {
-      environmentId: "env-1",
-      agent: "claude",
-      logicalSessionKey: nativeTabLogicalSessionKey("env-1", tabId),
-    });
+    operator(harness).command("get_native_agent_projection", rendererInput(started));
   expect(await rendererSnapshot()).toMatchObject({
     interactions: [{ id: "choice", revision: 3, state: "pending" }],
   });
@@ -149,6 +164,7 @@ test("only an explicit stop targeting this run cancels it", async () => {
 
 test("missing outcome remains unknown on replay, never dispatched again", async () => {
   const { first, harness, service, stub, providerId, tabId, runId } = await start();
+  await first.render((client) => client.snapshot(runId));
   first.disconnect();
   stub.setStatus(async () => "missing");
   setActivity(service, "claude", tabId, providerId, "idle");
@@ -156,6 +172,7 @@ test("missing outcome remains unknown on replay, never dispatched again", async 
     () => operator(harness),
     (client) => client.snapshot(runId),
     { state: "unknown", execution: { state: "unknown", evidence: "none" } },
+    first,
   );
   const replay = await operator(harness).call("session.start", input, { requestId: "start" });
   expect(replay.receipt).toMatchObject({ operationId: runId, replayed: true, state: "unknown" });
@@ -303,4 +320,91 @@ test("concurrent draft editors recover the winning revision after missing every 
     (client) => client.command("get_compose_draft", { draftKey }),
     { revision: 1, value: { text: results[0].status === "fulfilled" ? "first" : "second" } },
   );
+});
+
+test("a run settles from the backend's own pass after every client is gone", async () => {
+  const { first, harness, service, stub, providerId, tabId, runId } = await start();
+  await first.render((client) => client.snapshot(runId));
+  first.disconnect();
+  // The provider finishes while no client issues any request.
+  stub.setStatus(async () => "idle");
+  setActivity(service, "claude", tabId, providerId, "idle");
+  const settled = await reconcileOffline(harness, runId);
+  expect(settled.state).toBe("succeeded");
+  expect(stub.provider.abort).not.toHaveBeenCalled();
+  expect(stub.sends).toHaveLength(1);
+  await checkColdReaders(
+    () => operator(harness),
+    (client) => client.snapshot(runId),
+    {
+      state: "succeeded",
+    },
+    first,
+  );
+});
+
+test("another authority can neither read, replay nor stop the operator's run", async () => {
+  const { harness, stub, sessionId, runId } = await start();
+  const other = operator(harness, { authority: "control-mcp:other-client" });
+  const read = await other.call("run.get", { operationId: runId });
+  expect(!read.ok && read.error.code).toBe("not-found");
+  const byKey = await other.call("run.get", { requestId: "start", action: "session.start" });
+  expect(byKey.ok).toBe(false);
+  const stop = await other.call(
+    "session.stop",
+    { sessionId, expectedOperationId: runId },
+    { requestId: "stop" },
+  );
+  expect(stop.ok).toBe(false);
+  expect(stub.provider.abort).not.toHaveBeenCalled();
+  // The operator, starting cold with only the ID, still sees and controls it.
+  expect((await operator(harness).snapshot(runId)).state).toBe("running");
+  expect(stub.sends).toHaveLength(1);
+});
+
+test("renderer and public entry points share the interaction's controls and answer once", async () => {
+  const started = await start();
+  const { first, harness, stub, sessionId, runId, providerId } = started;
+  askQuestion(started);
+  first.disconnect();
+  const publicView = await readControls(operator(harness), runId, sessionId);
+  const renderer = operator(harness);
+  const projection = (await renderer.command(
+    "get_native_agent_projection",
+    rendererInput(started),
+  )) as { interactions: Array<{ id: string; revision: number; state: string }> };
+  // Both entry points describe the same request at the same revision.
+  expect(projection.interactions).toMatchObject([{ id: "choice", revision: 3, state: "pending" }]);
+  expect(publicView.controls).toMatchObject({
+    items: [{ id: "choice", revision: 3, actions: expect.arrayContaining(["answer"]) }],
+  });
+  const answer = { version: 1, interactionId: "choice", sessionId: providerId };
+  const outcome = await renderer.command("resolve_native_agent_interaction", {
+    ...rendererInput(started),
+    interactionId: "choice",
+    resolution: {
+      ...answer,
+      action: "answer",
+      answer: { ...answer, answers: [{ questionId: "q", optionIds: ["a"] }] },
+      resolvedAt: 2,
+    },
+  });
+  expect(outcome).toMatchObject({ result: "applied" });
+  // A public caller still holding revision 3 is refused; nothing reaches the provider twice.
+  const late = await operator(harness).call(
+    "session.interaction.resolve",
+    {
+      sessionId,
+      interactionId: "choice",
+      expectedRevision: 3,
+      action: "answer",
+      answers: [{ questionId: "q", optionIds: ["a"] }],
+    },
+    { requestId: "late-answer" },
+  );
+  expect(late.ok).toBe(false);
+  expect(stub.applied).toHaveLength(1);
+  expect(
+    await operator(harness).command("get_native_agent_projection", rendererInput(started)),
+  ).toMatchObject({ interactions: [] });
 });

@@ -114,3 +114,22 @@ neither of which the mail benchmark imports. The Address Findings stage
 reran `mise run test:files -- ./tests/unit/tmux-mail-benchmark.test.ts`,
 which passed all 20 tests in 3.96 s. The recurrence check against this base
 found the case open.
+
+## 2026-12-13 Features verification
+
+Base `161227e2a578dbb900b40ab70fd2f133e394e96f`. The recurrence check against
+origin/main returned open. In `mise run test:logged -- --name features-suite -- mise run test`
+(four backend workers), “BuildPipelineService prompt dispatch > SIGKILL before
+provider acceptance retries the durable request id once on a fresh owner”
+failed after 8272 ms with “held-dispatch fixture timed out” at
+`apps/backend/src/core/build-pipeline/service-recovery.test.ts:326`.
+The outer runner received SIGTERM before final counts. The owner passed on
+its own in 23.4 s after rebasing onto `f7bfeb4b4`.
+
+```sh
+mise run test:logged -- --name recovery-owner -- bun --cwd=apps/backend test ./src/core/build-pipeline/service-recovery.test.ts --parallel=1 --only-failures
+```
+
+The root Node group (2746 pass, 1 skip, 2 fail) also saw missing events files
+in both mail benchmark signal tests. Both still failed in isolation (18 pass,
+2 fail), so this observation establishes only the dispatch recurrence.

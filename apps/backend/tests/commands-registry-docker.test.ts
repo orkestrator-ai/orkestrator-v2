@@ -755,7 +755,7 @@ exit 1
       async () => {
         await expect(
           commands.get("docker_start_container")?.({ containerId: "container-1" }, context),
-        ).rejects.toThrow("sync rejected [REDACTED]");
+        ).rejects.toThrow("GitHub credential update failed");
       },
     );
   });
@@ -799,7 +799,7 @@ exit 0
         expect(result.failed).toHaveLength(1);
         const [, message] = result.failed[0]!;
         expect(message).not.toContain("secret-token-123");
-        expect(message).toContain("[REDACTED]");
+        expect(message).toBe("GitHub credential update failed");
       },
     );
   });

@@ -1,0 +1,212 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:7e2b9d0f92c6b2aa8fd931d091f1cdc172c44cd9a141494de65f003a4e962e31",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "environmentId": {
+          "type": "string"
+        },
+        "expectedRevision": {
+          "type": "number"
+        },
+        "installationId": {
+          "type": "string"
+        },
+        "mutation": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "properties": {
+                "anchor": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "contentKey": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "diffIdentityId": {
+                      "type": "string"
+                    },
+                    "excerpt": {
+                      "items": {
+                        "additionalProperties": true,
+                        "properties": {
+                          "newLine": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "oldLine": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "text": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "enum": ["context", "add", "remove", "no-newline"],
+                            "type": "string"
+                          }
+                        },
+                        "required": ["newLine", "oldLine", "text", "type"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "excerptTruncated": {
+                      "type": "boolean"
+                    },
+                    "hunkHeader": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "enum": ["line", "hunk"],
+                      "type": "string"
+                    },
+                    "line": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "measurementId": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "pathId": {
+                      "type": "string"
+                    },
+                    "resourceKey": {
+                      "type": "string"
+                    },
+                    "scope": {
+                      "enum": [
+                        "environment-net",
+                        "uncommitted-net",
+                        "committed-net",
+                        "staged",
+                        "unstaged",
+                        "turn-net",
+                        "provider-turn-diff",
+                        "thread-net",
+                        "tool-effect",
+                        "observation-window",
+                        "tool-payload",
+                        "operation-volume",
+                        "commit",
+                        "pull-request"
+                      ],
+                      "type": "string"
+                    },
+                    "side": {
+                      "enum": ["old", "new"],
+                      "type": "string"
+                    },
+                    "source": {
+                      "enum": ["live", "historical"],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "contentKey",
+                    "diffIdentityId",
+                    "excerpt",
+                    "excerptTruncated",
+                    "hunkHeader",
+                    "kind",
+                    "line",
+                    "measurementId",
+                    "path",
+                    "pathId",
+                    "scope",
+                    "side",
+                    "source"
+                  ],
+                  "type": "object"
+                },
+                "body": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": ["add"],
+                  "type": "string"
+                }
+              },
+              "required": ["anchor", "body", "id", "kind"],
+              "type": "object"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "body": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": ["edit"],
+                  "type": "string"
+                },
+                "revision": {
+                  "type": "number"
+                }
+              },
+              "required": ["body", "id", "kind", "revision"],
+              "type": "object"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": ["remove"],
+                  "type": "string"
+                },
+                "revision": {
+                  "type": "number"
+                }
+              },
+              "required": ["id", "kind", "revision"],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "required": ["environmentId", "expectedRevision", "installationId", "mutation"],
+      "type": "object"
+    }
+  }
+}

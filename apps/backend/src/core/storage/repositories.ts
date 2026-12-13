@@ -1,3 +1,4 @@
+import { DiffReviews } from "./diff-reviews.js";
 import { AgentAccountsRepository } from "./agent-accounts.js";
 import { AgentMailBudgets } from "./agent-mail-budgets.js";
 import { AgentMailboxDirectory } from "./agent-mail-directory.js";
@@ -74,6 +75,7 @@ export class StorageRepositories {
   readonly promptQueues: PromptQueueStore;
   readonly promptQueueEdits: PromptQueueEditsRepository;
   readonly prompts: PromptsRepository;
+  readonly diffReviews: DiffReviews;
   readonly buildPipelines: BuildPipelinesRepository;
   readonly drafts: DraftsRepository;
   readonly agentMail: AgentMailRepository;
@@ -122,6 +124,7 @@ export class StorageRepositories {
     this.promptQueues = new PromptQueueStore(context, files, this);
     this.promptQueueEdits = new PromptQueueEditsRepository(this);
     this.prompts = new PromptsRepository(context, files, this);
+    this.diffReviews = new DiffReviews(context, files, this);
     this.buildPipelines = new BuildPipelinesRepository(context, files, this);
     this.drafts = new DraftsRepository(context, files, this);
     const mailStore = new AgentMailStore(context, files);

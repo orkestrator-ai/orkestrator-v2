@@ -415,7 +415,7 @@ export class FakeWebAnnotationBackend {
       }
       case "web_annotations_migrate":
       case "web_annotations_migration_status": {
-        const batch = command === "web_annotations_migrate" ? this.migrationBatches.shift() : {};
+        const batch = this.migrationBatches.shift();
         return {
           environmentId: this.environmentId,
           scannedDrafts: 0,

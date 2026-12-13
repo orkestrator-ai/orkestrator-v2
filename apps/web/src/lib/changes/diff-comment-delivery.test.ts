@@ -1,3 +1,4 @@
+import { reviewCommands } from "@/test/diff-review-fake";
 import { afterAll, beforeEach, describe, expect, test, type Mock } from "bun:test";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { invoke } from "@/lib/native/backend";
@@ -90,7 +91,12 @@ function seedTabs(tabs: TabInfo[]) {
   });
 }
 
+let onSend: (args: InvokeArgs) => unknown;
 beforeEach(() => {
+  store().getState().clearEnvironment(ENV);
+  const api = reviewCommands((args) => onSend(args));
+  invokeMock.mockImplementation(async (command, args) => api[command as keyof typeof api](args));
+  store().getState().review(ENV);
   store().setState({ environments: new Map() });
   seedTabs([agentTab(CLAUDE.tabId, CLAUDE.platform)]);
   invokeMock.mockClear();
@@ -124,11 +130,10 @@ describe("diffCommentDestinations", () => {
 describe("sendDiffComments", () => {
   test("queues the selected comments as one prompt on the chosen tab", async () => {
     const enqueued: InvokeArgs[] = [];
-    invokeMock.mockImplementation(async (command, args) => {
-      if (command !== "enqueue_prompt_queue_message") throw new Error(`Unexpected ${command}`);
+    onSend = async (args) => {
       enqueued.push(args);
-      return { queueKey: args?.queueKey, environmentId: ENV, messages: [] };
-    });
+      return {};
+    };
     for (const line of [1, 2, 3, 4, 5]) {
       store().getState().addComment(ENV, anchor(line), `fix ${line}`);
     }
@@ -141,22 +146,24 @@ describe("sendDiffComments", () => {
     expect(result).toEqual({ kind: "sent", sent: 4, kept: 0 });
     expect(enqueued).toHaveLength(1);
     const [args] = enqueued;
-    expect(args?.queueKey).toBe(`claude\u0000env-${ENV}:tab-1`);
-    expect(args?.environmentId).toBe(ENV);
-    const message = args?.message as Record<string, unknown>;
-    expect(message.id).toMatch(/^diff-comments:/);
-    expect(message.requestId).toBe(message.id);
-    expect(message.preserveSessionMode).toBe(true);
-    expect(message.text).toBe(expectedText);
-    expect(message.text as string).toContain("(4 comments)");
-    expect(message.text as string).not.toContain("fix 5");
+    expect(args).toMatchObject({
+      platform: "claude",
+      tabId: "tab-1",
+      sessionId: CLAUDE.sessionId,
+      environmentId: ENV,
+    });
+    expect(args?.requestId).toMatch(/^diff-comments:/);
+    expect(args?.items).toHaveLength(4);
+    expect(args?.message).toBeUndefined();
+    expect(expectedText).toContain("(4 comments)");
+    expect(expectedText).not.toContain("fix 5");
     // Only the unselected comment remains.
     expect(env().comments.map((comment) => comment.id)).toEqual([skipped]);
   });
 
   test("keeps comments added or edited while the send is in flight", async () => {
     const write = deferred<unknown>();
-    invokeMock.mockImplementation(() => write.promise);
+    onSend = () => write.promise;
     for (const line of [1, 2, 3, 4, 5]) {
       store().getState().addComment(ENV, anchor(line), `fix ${line}`);
     }
@@ -181,10 +188,10 @@ describe("sendDiffComments", () => {
 
   test("keeps every comment when the queue refuses the prompt, and retries under the same id", async () => {
     const ids: unknown[] = [];
-    invokeMock.mockImplementation(async (_command, args) => {
-      ids.push((args!.message as Record<string, unknown>).id);
+    onSend = async (args) => {
+      ids.push(args!.requestId);
       throw new Error("Environment is stopped");
-    });
+    };
     store().getState().addComment(ENV, anchor(1), "fix 1");
     store().getState().addComment(ENV, anchor(2), "fix 2");
 
@@ -195,10 +202,10 @@ describe("sendDiffComments", () => {
     expect(env().comments).toHaveLength(2);
     expect(env().lastError).toBe("Environment is stopped");
 
-    invokeMock.mockImplementation(async (_command, args) => {
-      ids.push((args!.message as Record<string, unknown>).id);
-      return { messages: [] };
-    });
+    onSend = async (args) => {
+      ids.push(args!.requestId);
+      return {};
+    };
     expect(await sendDiffComments(appCommandScope(), ENV, CLAUDE)).toEqual({
       kind: "sent",
       sent: 2,
@@ -225,7 +232,9 @@ describe("sendDiffComments", () => {
       kind: "failed",
       message: expect.stringContaining("conversation changed"),
     });
-    expect(invokeMock).not.toHaveBeenCalled();
+    expect(invokeMock.mock.calls.some(([command]) => command === "changes_send_review")).toBe(
+      false,
+    );
     expect(env().comments).toHaveLength(1);
   });
 
@@ -233,6 +242,32 @@ describe("sendDiffComments", () => {
     store().getState().addComment(ENV, anchor(1), "fix 1");
     store().getState().setAllSelected(ENV, false);
     expect(await sendDiffComments(appCommandScope(), ENV, CLAUDE)).toEqual({ kind: "empty" });
-    expect(invokeMock).not.toHaveBeenCalled();
+    expect(invokeMock.mock.calls.some(([command]) => command === "changes_send_review")).toBe(
+      false,
+    );
   });
+});
+
+test("lost queue acknowledgement reconciles by read, keeping unfinished text private", async () => {
+  const api = reviewCommands(() => {});
+  const calls: string[] = [];
+  invokeMock.mockImplementation(async (command, args) => {
+    calls.push(command);
+    expect(JSON.stringify(args)).not.toContain("private input");
+    const result = await api[command as keyof typeof api](args);
+    if (command === "changes_send_review") throw new Error("Connection lost");
+    return result;
+  });
+  const state = store().getState();
+  const id = state.addComment(ENV, anchor(2), "shared comment")!;
+  state.setEditDraft(ENV, id, "private input");
+  state.setNewDraft(ENV, "other", { anchor: anchor(3), body: "private input" });
+  expect(await sendDiffComments(appCommandScope(), ENV, CLAUDE)).toMatchObject({
+    kind: "sent",
+    sent: 1,
+  });
+  expect(calls.filter((command) => command === "changes_send_review")).toHaveLength(1);
+  expect(calls.at(-1)).toBe("changes_get_review");
+  expect(env().comments[0]).toMatchObject({ sentWhileEditing: true, editDraft: "private input" });
+  expect(env().newDrafts.get("other")?.body).toBe("private input");
 });

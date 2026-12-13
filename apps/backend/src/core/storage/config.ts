@@ -415,7 +415,7 @@ export class ConfigRepository {
       set?: readonly string[];
       unset?: readonly string[];
       migration?: boolean;
-      hostLogin?: boolean;
+      newGitHubIntent?: boolean;
     } = {},
   ): Promise<void> {
     const previous = await this.readStoredConfig();
@@ -455,7 +455,7 @@ export class ConfigRepository {
     // The intent and credential share the config lock and atomic rename.
     // Ignore any caller-supplied metadata, including whole-object saves.
     const changed =
-      intent.hostLogin ||
+      intent.newGitHubIntent ||
       old.githubToken !== next.githubToken ||
       old.containerGitHubCredential !== next.containerGitHubCredential;
     const githubIntent = changed
@@ -1387,11 +1387,33 @@ export class ConfigRepository {
     });
   }
 
+  /**
+   * Mint a delivery intent when none is stored (a config written before
+   * delivery existed), so every credential write carries a fence revision
+   * newer than any a container already holds.
+   */
+  async ensureGitHubIntent() {
+    if (await this.githubIntent()) return;
+    await this.enqueueConfigMutation(async () => {
+      if (await this.githubIntent()) return;
+      await this.persistConfig(await this.loadOwnConfig(), { newGitHubIntent: true });
+    });
+  }
+
+  /**
+   * Write a whole own config from a caller already inside
+   * `enqueueConfigMutation`. Routing through `persistConfig` carries the
+   * stored override metadata and GitHub delivery intent forward.
+   */
+  persistOwnConfigLocked(config: AppConfig): Promise<void> {
+    return this.persistConfig(config);
+  }
+
   async githubHostLoginCompleted() {
     await this.enqueueConfigMutation(async () => {
       const config = await this.loadOwnConfig();
       if (config.global.containerGitHubCredential === "host-cli") {
-        await this.persistConfig(config, { hostLogin: true });
+        await this.persistConfig(config, { newGitHubIntent: true });
       }
     });
   }

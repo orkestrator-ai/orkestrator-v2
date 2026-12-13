@@ -735,6 +735,10 @@ export class StorageService {
     return this.repos.config.githubIntent();
   }
 
+  ensureGitHubIntent() {
+    return this.repos.config.ensureGitHubIntent();
+  }
+
   wakeGitHubDelivery() {
     this.repos.config.onGitHubIntent?.();
   }

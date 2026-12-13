@@ -1,5 +1,5 @@
 import type { CommandContext } from "../commands/index.js";
-import { syncContainerGitHubCredential } from "../commands/files.js";
+import { type GitHubCredentialDelivery, syncContainerGitHubCredential } from "../commands/files.js";
 import { currentRuntimeIdentity } from "./lifecycle-service.js";
 import { readImageManifest } from "./image.js";
 import { withdrawAuthenticatedGitMirrors } from "../project-git-mirror.js";
@@ -16,7 +16,7 @@ export async function syncRuntimeGitHubCredential(
   token: string | undefined,
   context: Pick<CommandContext, "storage">,
   readManifest = readImageManifest,
-  delivery?: { sequence: number; resume: boolean; unavailable?: boolean },
+  delivery?: GitHubCredentialDelivery,
 ): Promise<void> {
   if (environment) {
     await withdrawAuthenticatedGitMirrors(context.storage.getDataDir(), environment.projectId);

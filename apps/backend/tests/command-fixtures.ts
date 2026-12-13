@@ -604,6 +604,8 @@ export async function createCommandFixtures() {
           listLinearMergedLabels: mock(async () => []),
         },
         githubIntent: async () => undefined,
+        ensureGitHubIntent: async () => {},
+        wakeGitHubDelivery: () => {},
         githubDelivery: {
           read: async () => null,
           serialize: async (work: () => Promise<void>) => work(),

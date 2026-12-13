@@ -829,7 +829,9 @@ export class PublicOperationsRepository {
       const current = structuredClone(stored ?? defaultRepositoryConfig());
       const updated = apply(current);
       config.repositories[projectId] = updated;
-      await this.context.saveSensitiveJson(this.files.configFile(), config);
+      // Through the config writer, which keeps the stored metadata
+      // (override tracking, the GitHub delivery intent) this load stripped.
+      await this.repos.config.persistOwnConfigLocked(config);
       return updated;
     });
     this.context.changes.announce("config", "app");

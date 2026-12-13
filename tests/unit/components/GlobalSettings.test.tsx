@@ -2907,6 +2907,55 @@ describe("GlobalSettings", () => {
     expect(mockPatchGlobalConfig).not.toHaveBeenCalled();
   });
 
+  test("an older backend gets one explicit container update after a source switch or a token clear", async () => {
+    mockGetGithubDelivery.mockRejectedValue(
+      new Error("Unknown backend command: get_github_delivery"),
+    );
+    appCommandStore(configStore).setState((state) => ({
+      config: {
+        ...state.config,
+        global: { ...state.config.global, githubTokenConfigured: true },
+      },
+    }));
+    renderInAppCommandScope(<GlobalSettings activeSection="version-control" />);
+    await screen.findByText(/Container update status unavailable/);
+    expect(mockPropagateGithubCredentialsToContainers).not.toHaveBeenCalled();
+
+    await chooseContainerCredential("Share host GitHub CLI token");
+    await flushAutoSave();
+    await waitFor(() =>
+      expect(mockPropagateGithubCredentialsToContainers).toHaveBeenCalledTimes(1),
+    );
+
+    fireEvent.click(screen.getByRole("switch", { name: "Use host GitHub CLI credentials" }));
+    await flushAutoSave();
+    expect(mockPropagateGithubCredentialsToContainers).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Clear stored token" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Clear" }));
+    await waitFor(() => expect(mockSetGitHubToken).toHaveBeenCalledWith(null, undefined));
+    await waitFor(() =>
+      expect(mockPropagateGithubCredentialsToContainers).toHaveBeenCalledTimes(2),
+    );
+  });
+
+  test("an uncertain propagation reply on an older backend is reported, never replayed", async () => {
+    mockGetGithubDelivery.mockRejectedValue(
+      new Error("Unknown backend command: get_github_delivery"),
+    );
+    mockPropagateGithubCredentialsToContainers.mockRejectedValue(new Error("reply lost"));
+    renderInAppCommandScope(<GlobalSettings activeSection="version-control" />);
+    await chooseContainerCredential("Share host GitHub CLI token");
+    await flushAutoSave();
+    await waitFor(() =>
+      expect(mockToastError).toHaveBeenCalledWith(
+        "Settings saved, but containers may not have been updated",
+        expect.anything(),
+      ),
+    );
+    await flushAutoSave();
+    expect(mockPropagateGithubCredentialsToContainers).toHaveBeenCalledTimes(1);
+  });
+
   test("shows an unavailable status without dispatching an old propagation command", async () => {
     mockGetGithubDelivery.mockRejectedValue(new Error("unsupported"));
     renderInAppCommandScope(<GlobalSettings activeSection="version-control" />);

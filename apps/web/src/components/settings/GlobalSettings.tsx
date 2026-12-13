@@ -82,6 +82,7 @@ import { SETTINGS_CATALOG } from "@/lib/settings-catalog/catalog";
 import { SETTING_TIMING_SHORT } from "@/lib/settings-catalog/scope";
 import { useSettingsDraftRegistry } from "./search/settings-explain";
 import { createLogger, formatLogError } from "@/lib/logger";
+import { incompatibility } from "@orkestrator/protocol/contract/errors";
 
 const log = createLogger("web.settings");
 
@@ -985,6 +986,12 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
         }
       }
 
+      if (
+        "containerGitHubCredential" in changes.patch ||
+        changes.unset.includes("containerGitHubCredential")
+      ) {
+        await deliverGithubCredentialOnOlderBackend();
+      }
       failedCoreSignatureRef.current = null;
       setSaveErrorMessage(null);
       setLastSavedKeys([...Object.keys(changes.patch), ...changes.unset]);
@@ -1002,6 +1009,37 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
     } finally {
       isSavingRef.current = false;
       setIsSaving(false);
+    }
+  };
+
+  /**
+   * A backend from before credential delivery saves a GitHub change but only
+   * updates running containers on an explicit request. Ask the owner whether
+   * it tracks deliveries; only an unknown-command answer sends that older
+   * request, once. Any other answer (a current owner, a lost connection)
+   * sends nothing, so an uncertain reply is never replayed.
+   */
+  const deliverGithubCredentialOnOlderBackend = async () => {
+    try {
+      await backend.getGithubDelivery(0, machine);
+      return;
+    } catch (err) {
+      if (incompatibility(err, "get_github_delivery")?.code !== "unknown-command") return;
+    }
+    try {
+      const result = await backend.propagateGithubCredentialsToContainers(machine);
+      if (result.failed.length > 0) {
+        toast.error("Settings saved, but some containers were not updated", {
+          description: `${result.failed.length} container(s) still hold the previous GitHub access. Upgrade this machine to retry automatically.`,
+        });
+      }
+    } catch (err) {
+      log.error("github-credentials.propagate-failed", {
+        error: formatLogError(err, { message: false }),
+      });
+      toast.error("Settings saved, but containers may not have been updated", {
+        description: "Upgrade this machine so it updates containers automatically.",
+      });
     }
   };
 
@@ -1045,6 +1083,7 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
     try {
       await writeCredential(field, value);
       clearCredentialField(field);
+      if (field === "github") await deliverGithubCredentialOnOlderBackend();
     } catch (err) {
       log.error("credential.save-failed", { error: formatLogError(err, { message: false }) });
       const message = err instanceof Error ? err.message : "Failed to save settings";
@@ -1060,6 +1099,7 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
     try {
       await writeCredential(field, null);
       clearCredentialField(field);
+      if (field === "github") await deliverGithubCredentialOnOlderBackend();
     } catch (err) {
       log.error("credential.clear-failed", { error: formatLogError(err, { message: false }) });
       const message = err instanceof Error ? err.message : "Failed to clear credential";

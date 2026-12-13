@@ -1,7 +1,7 @@
 # Git fsmonitor scans exceed the aggregate test deadline
 
 - **ID:** 1253
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-28
 - **File:** `apps/backend/src/core/git/fsmonitor.test.ts`
 - **Original command:** `mise run test` during review preparation at `05737aff0133f4d7a377ec30d1cfb37f514b71de`.
@@ -736,3 +736,26 @@ status returns. The earlier deadline timeouts were resolved on 2026-11-15.
 - **Failure:** `git fsmonitor > project-home status auto-starts and preserves the configured daemon` failed after 41,361.19 ms with the same signature: the first porcelain status read timed out at 10 s, the fsmonitor-off retry succeeded, and the daemon was not watching 30 s later. See `validation-05.stderr.txt` in review package `review-validation-96c7ddf7-f2fe-4e52-8e63-f56413bede6d`. The preparation's immediate single-file rerun also failed (47.3 s) while the host was still loaded.
 - **Isolated retry:** `mise run test:files -- ./apps/backend/src/core/git/fsmonitor.test.ts` on the same branch, after the review fixes, reported 26 passes and zero failures.
 - **Triage:** Labelled `related` only through a two-hop import of `review/validation-service.ts`, whose change is limited to how review validation's control program reaches Bun (stdin instead of arguments). No Git or fsmonitor code changed. No fsmonitor implementation, assertion, timeout or skip changed.
+
+## Resolution (2026-12-13)
+
+- **Root cause:** The test assumed that a timed-out porcelain read had already
+  launched a surviving daemon. The read can time out before Git starts one.
+  The successful fallback disables fsmonitor for that invocation, and passive
+  daemon probes cannot start it. The aggregate diagnostics establish the
+  timeout and fallback but do not identify the point at which Git stopped.
+- **Fix:** In `apps/backend/src/core/git/fsmonitor.test.ts`, only after the
+  first porcelain timeout, assert the successful fsmonitor-off retry and
+  request a fresh project status. Verify that it consults fsmonitor again
+  and sees a newly created file. The same 30 s window includes this refresh
+  and still requires Git to report watching. The toolbar test forces a
+  timeout on every run and checks that the next read restores the original
+  arguments. No service deadlines changed.
+- **Reproduced:** yes — on macOS arm64 with Git 2.56.0 and Bun 1.4.4, temporarily
+  run just the first porcelain read through `sh -c 'sleep 11 && exec git "$@"' sh`
+  with its original arguments and 10 s deadline. `mise run test:logged -- --name fsmonitor-lost-start -- bun test --cwd apps/backend ./src/core/git/fsmonitor.test.ts --parallel=1 -t 'project-home status auto-starts'`
+  failed before the fix at 40,355.53 ms with a timed-out read, a successful
+  fallback and no watching daemon. With the same delay it passed after the
+  fix (12.8 s logged run). Removed the delay before stress testing.
+- **Stress:** `mise run test:logged -- --name fsmonitor-1253-stress -- bun scripts/test-under-contention.ts --burners 6 -- bash -c 'for i in 1 2 3 4 5; do bun test --cwd apps/backend ./src/core/git/fsmonitor.test.ts --parallel=1 --only-failures || exit 1; done'` passed 5 of 5 fresh processes
+  (44.5 s, unpinned burners on macOS).

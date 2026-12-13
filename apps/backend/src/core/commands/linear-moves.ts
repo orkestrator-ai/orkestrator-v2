@@ -23,9 +23,21 @@ import { requireLinearApiKey } from "./validation.js";
 import { requireProjectLinearBoard } from "./registry-linear-boards.js";
 
 const store = "linear-moves";
-const limit = 100;
-function snapshot(row: Batch): MoveSnapshot {
+/** Issues one batch carries. A larger drop is sent as several batches in order. */
+export const LINEAR_MOVE_LIMIT = 100;
+/** Issues one batch may write, neighbours renumbered for the drop included. */
+const RENUMBER_LIMIT = 500;
+/**
+ * `binding` is the project's current board. A batch from another board, or
+ * one whose plan was never saved, offers review only: a retry would write to
+ * the wrong board, or adopt edits made since the drop as its baseline.
+ */
+function snapshot(row: Batch, binding: string = row.board): MoveSnapshot {
   const { installationId, requestId, issues } = row;
+  const retryable =
+    row.planned === true &&
+    binding === row.board &&
+    issues.some((i) => i.outcome === "failed" || i.outcome === "unknown");
   return {
     ...operationStatus(row),
     installationId,
@@ -41,7 +53,7 @@ function snapshot(row: Batch): MoveSnapshot {
         ? ["refresh"]
         : row.state === "succeeded"
           ? []
-          : issues.some((i) => i.outcome === "failed" || i.outcome === "unknown")
+          : retryable
             ? ["retry", "review"]
             : ["review"],
   };
@@ -67,13 +79,17 @@ function settle(row: Batch) {
           : "failed";
   row.stage = row.state;
 }
-function interrupt(row: Batch) {
-  if (row.state !== "running" || running(row)) return;
+/** A write that may have reached Linear is only ever reconciled, never resent. */
+function abandon(row: Batch) {
   for (const item of row.issues) {
     if (item.outcome === "writing") item.outcome = "unknown";
     if (item.outcome === "pending") item.outcome = "failed";
   }
   settle(row);
+}
+function interrupt(row: Batch) {
+  if (row.state !== "running" || running(row)) return;
+  abandon(row);
   row.revision++;
 }
 function update(context: CommandContext, row: Batch) {
@@ -104,14 +120,9 @@ async function run(context: CommandContext, row: Batch) {
   };
   try {
     const { token, board } = await check();
-    const options = await getLinearBoardOptions(token, board.teamId, timeout());
-    if (!options.states.some((s) => s.id === stateId)) throw new Error("Invalid destination");
     const list = await listLinearIssues(token, board, timeout());
     const byId = new Map(list.map((issue) => [issue.id, issue]));
     const lane = list.filter((issue) => issue.stateId === stateId);
-    const dropped = issueIds.flatMap((id) => byId.get(id) ?? []);
-    if (anchor && (!lane.some((i) => i.id === anchor.issueId) || issueIds.includes(anchor.issueId)))
-      throw new Error("Drop target changed");
     const neighbours = () =>
       intentFingerprint(
         "linear.move",
@@ -119,11 +130,21 @@ async function run(context: CommandContext, row: Batch) {
           .filter((issue) => !row.issues.some((item) => item.issueId === issue.id))
           .map((issue) => [issue.id, issue.sortOrder]),
       );
-    const shifted = row.neighbours !== undefined && row.neighbours !== neighbours();
-    if (!row.issues.some((i) => i.expected)) {
+    // Planning reads the drop's anchor once. A retry reconciles the saved plan
+    // even when the anchor has since left the lane; moved neighbours mark the
+    // unwritten issues changed below.
+    if (!row.planned) {
+      const options = await getLinearBoardOptions(token, board.teamId, timeout());
+      if (!options.states.some((s) => s.id === stateId)) throw new Error("Invalid destination");
+      const dropped = issueIds.flatMap((id) => byId.get(id) ?? []);
+      if (
+        anchor &&
+        (!lane.some((i) => i.id === anchor.issueId) || issueIds.includes(anchor.issueId))
+      )
+        throw new Error("Drop target changed");
       const orders =
         anchor === undefined ? null : planLinearDrop({ issues: lane }, dropped, anchor);
-      if (orders && new Set([...orders.keys(), ...issueIds]).size > limit)
+      if (orders && new Set([...orders.keys(), ...issueIds]).size > RENUMBER_LIMIT)
         throw new Error("Lane too large to renumber");
       for (const id of orders?.keys() ?? [])
         if (!issueIds.includes(id)) row.issues.push({ issueId: id, outcome: "pending" });
@@ -137,15 +158,20 @@ async function run(context: CommandContext, row: Batch) {
         item.sortOrder = orders?.get(item.issueId);
       }
       if (anchor !== undefined) row.neighbours = neighbours();
+      row.planned = true;
       row.stage = "moving";
       update(context, row);
     }
+    const shifted = row.neighbours !== undefined && row.neighbours !== neighbours();
     // One active batch per backend. Serial writes avoid racing a provider cooldown
     // and make the single in-flight issue unambiguous across process death.
     for (const item of row.issues) {
       if (item.outcome === "moved" || item.outcome === "changed") continue;
       if (row.retryAfter && row.retryAfter > Date.now()) break;
       const { issueId, sortOrder } = item;
+      const placed = (issue: { stateId?: string; sortOrder?: number }) =>
+        issue.stateId === stateId && (sortOrder === undefined || issue.sortOrder === sortOrder);
+      let wrote = false;
       try {
         await check();
         const current = await getLinearIssueWithIds(token, issueId, timeout());
@@ -153,10 +179,7 @@ async function run(context: CommandContext, row: Batch) {
           item.outcome = "changed";
           continue;
         }
-        if (
-          current.stateId === stateId &&
-          (sortOrder === undefined || current.sortOrder === sortOrder)
-        ) {
+        if (placed(current)) {
           item.outcome = "moved";
           item.updatedAt = current.updatedAt;
           continue;
@@ -166,11 +189,14 @@ async function run(context: CommandContext, row: Batch) {
           continue;
         }
         // An ambiguous request may still arrive. Only reconcile it, never send it again.
-        if (item.outcome === "unknown") continue;
+        if (item.outcome === "unknown" || item.outcome === "writing") {
+          item.outcome = "unknown";
+          continue;
+        }
         await check();
         item.outcome = "writing";
         update(context, row);
-        const updated = await updateLinearIssue(
+        let result = await updateLinearIssue(
           token,
           issueId,
           {
@@ -179,16 +205,23 @@ async function run(context: CommandContext, row: Batch) {
           },
           timeout(),
         );
-        if (updated.id !== issueId || updated.stateId !== stateId)
-          throw new Error("Unexpected issue");
+        wrote = true;
+        if (result.id !== issueId) throw new Error("Unexpected issue");
+        // A reorder is confirmed only by its position: read it back once when
+        // the answer omits or contradicts it.
+        if (!placed(result)) result = await getLinearIssueWithIds(token, issueId, timeout());
+        if (result.id !== issueId || !placed(result)) {
+          item.outcome = "unknown";
+          continue;
+        }
         item.outcome = "moved";
-        item.updatedAt = updated.updatedAt;
-        item.sortOrder = updated.sortOrder ?? sortOrder;
+        item.updatedAt = result.updatedAt;
+        item.sortOrder = result.sortOrder ?? sortOrder;
       } catch (error) {
         failed(error);
         if (item.outcome !== "unknown")
           item.outcome =
-            item.outcome === "writing" && !(error instanceof LinearRateLimit)
+            item.outcome === "writing" && (wrote || !(error instanceof LinearRateLimit))
               ? "unknown"
               : "failed";
       } finally {
@@ -198,33 +231,42 @@ async function run(context: CommandContext, row: Batch) {
   } catch (error) {
     failed(error);
   }
-  for (const item of row.issues) if (item.outcome === "pending") item.outcome = "failed";
-  settle(row);
+  abandon(row);
   update(context, row);
 }
+/**
+ * After a storage failure, close the batch from its last durable state:
+ * a write that may have been sent becomes unknown, an unsent one failed.
+ */
+function recoverStorageFailure(context: CommandContext, row: Batch) {
+  try {
+    context.storage.publicOperations.editTicketOperations(store, (rows) => {
+      const current = rows.find((x) => x.operationId === row.operationId);
+      const { pid, start } = executor();
+      if (current?.state !== "running" || current.pid !== pid || current.start !== start) return;
+      abandon(current);
+      current.stage = "storage-error";
+      current.revision++;
+    });
+  } catch {
+    /* Recovery reads the last durable revision after restart. */
+  }
+}
+// Batches queue per backend and run one at a time, in the order they started.
+const queues = new WeakMap<object, Promise<void>>();
 function launch(context: CommandContext, row: Batch) {
   const result = snapshot(row);
-  void run(context, row).catch(() => {
-    // A storage failure must not trigger more writes. Preserve the last durable fence.
-    try {
-      context.storage.publicOperations.editTicketOperations(store, (rows) => {
-        const current = rows.find((x) => x.operationId === row.operationId);
-        if (current?.revision === row.revision) {
-          current.state = "unknown";
-          current.stage = "storage-error";
-          current.revision++;
-        }
-      });
-    } catch {
-      /* Recovery reads the last durable revision after restart. */
-    }
-  });
+  const owner = context.storage;
+  const next = (queues.get(owner) ?? Promise.resolve())
+    .then(() => run(context, row))
+    .catch(() => recoverStorageFailure(context, row));
+  queues.set(owner, next);
   return result;
 }
 function validate({ issueIds, stateId, anchor }: MoveIntent) {
   if (
     !issueIds.length ||
-    issueIds.length > limit ||
+    issueIds.length > LINEAR_MOVE_LIMIT ||
     new Set(issueIds).size !== issueIds.length ||
     [...issueIds, stateId, ...(anchor ? [anchor.issueId] : [])].some(
       (id) => !id.trim() || id.length > 128,
@@ -268,8 +310,8 @@ export function registerLinearMoves(register: CommandRegistrar) {
       if (existing) return existing;
       rows.forEach(interrupt);
       checkLimit(rows);
-      if (rows.some((r) => running(r)))
-        throw new Error("A Linear move is already in progress. Refresh and try again.");
+      // Another batch may be running: this one waits behind it.
+      if (rows.some((r) => running(r))) candidate.stage = "queued";
       rows.push(candidate);
       return candidate;
     });
@@ -278,20 +320,27 @@ export function registerLinearMoves(register: CommandRegistrar) {
   register(getLinearMoveCommand, async ({ projectId, requestId }, context) => {
     const { instanceId } = await context.storage.previewServices.getPreviewBackendIdentity();
     const ledger = context.storage.publicOperations;
+    // The latest move is the current board's: a relinked project never shows
+    // another board's results. A request id names one move exactly.
+    const binding = await connection(context, projectId).then(
+      (current) => current.binding,
+      () => null,
+    );
+    if (requestId === undefined && binding === null) return null;
     const row = (await ledger.ticketOperations(store)).findLast(
       (r) =>
         r.installationId === instanceId &&
         r.projectId === projectId &&
-        (requestId === undefined || requestId === r.requestId),
+        (requestId === undefined ? r.board === binding : requestId === r.requestId),
     );
     if (!row) return null;
     if (row.state === "running" && !running(row))
       return ledger.editTicketOperations(store, (rows) => {
         const current = rows.find((r) => r.operationId === row.operationId)!;
         interrupt(current);
-        return snapshot(current);
+        return snapshot(current, binding ?? "");
       });
-    return snapshot(row);
+    return snapshot(row, binding ?? "");
   });
   register(retryLinearMoveCommand, async ({ projectId, operationId, revision }, context) => {
     const { instanceId } = await context.storage.previewServices.getPreviewBackendIdentity();
@@ -304,7 +353,8 @@ export function registerLinearMoves(register: CommandRegistrar) {
           r.operationId === operationId,
       );
       if (!target || target.board !== binding) throw new Error("Move not available");
-      if (target.revision !== revision || !snapshot(target).actions.includes("retry")) return null;
+      if (target.revision !== revision || !snapshot(target, binding).actions.includes("retry"))
+        return null;
       checkLimit(rows);
       rows.forEach(interrupt);
       if (
@@ -312,7 +362,6 @@ export function registerLinearMoves(register: CommandRegistrar) {
         target
       )
         throw new Error("A newer move exists. Refresh the board.");
-      if (rows.some((r) => running(r))) throw new Error("Linear is busy");
       Object.assign(target, executor());
       target.state = "running";
       target.stage = "reconciling";

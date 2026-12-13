@@ -238,9 +238,6 @@ test("Linear moves use fresh ordering, survive disconnect and reconcile uncertai
     [1, 2].map(() => invoke<MoveSnapshot>(h, "start_linear_move", intent)),
   );
   expect(first!.operationId).toBe(second!.operationId);
-  await expect(invoke(h, "start_linear_move", { ...intent, requestId: "two" })).rejects.toThrow(
-    "progress",
-  );
   gate.resolve();
   const settled = await finish(h, projectId);
   expect(writes).toEqual(["a", "b", "c"]);

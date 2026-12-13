@@ -3,6 +3,8 @@ import type { BuildPipeline, StartBuildPipelineInput } from "@orkestrator/protoc
 import { repositoryHint } from "@orkestrator/protocol/node-summaries";
 import { createPublicApiHarness, type PublicApiHarness } from "../public-api/test-support.js";
 import { createProject } from "../storage/service.js";
+import { linearBoardLinkKey } from "../storage/linear.js";
+import type { MoveSnapshot } from "@orkestrator/protocol/contract/domains/kanban";
 
 /** Isolated machines for ticket admission and Linear move tests. */
 export const REPOSITORY = "https://example.org/org/repository.git";
@@ -189,4 +191,84 @@ export async function fleet(count: number) {
       };
     },
   };
+}
+
+export interface FakeCard {
+  id: string;
+  identifier: string;
+  title: string;
+  team: { id: string };
+  state: { id: string; name: string };
+  sortOrder?: number;
+  updatedAt: string;
+}
+export const REVIEW = { id: "review", name: "Review" };
+export const TODO = { id: "todo", name: "Todo" };
+/**
+ * A fake Linear GraphQL service over `globalThis.fetch`. `write` may answer a
+ * write itself (a lost acknowledgement, a rate limit); by default it applies
+ * the update and confirms it. Restore `fetch` after each test.
+ */
+export function fakeLinear(ids: string[]) {
+  const cards: FakeCard[] = ids.map((id, n) => ({
+    id,
+    identifier: id,
+    title: id,
+    team: { id: "team" },
+    state: id === "anchor" ? REVIEW : TODO,
+    sortOrder: 100 + n,
+    updatedAt: "original",
+  }));
+  const fake = {
+    cards,
+    writes: [] as string[],
+    card: (id: string) => cards.find((card) => card.id === id)!,
+    list: undefined as (() => Response | undefined) | undefined,
+    write: undefined as
+      | ((
+          card: FakeCard,
+          input: { stateId?: string; sortOrder?: number },
+        ) => Promise<Response | undefined>)
+      | undefined,
+  };
+  const reply = (data: unknown) => Response.json({ data });
+  globalThis.fetch = (async (_url: unknown, init: RequestInit) => {
+    const { query, variables } = JSON.parse(String(init.body));
+    if (query.includes("BoardOptions"))
+      return reply({ team: { id: "team", states: { nodes: [REVIEW, TODO] } } });
+    if (query.includes("LinearIssues")) return fake.list?.() ?? reply({ issues: { nodes: cards } });
+    const card = fake.card(variables.id);
+    if (query.includes("WithIds")) return reply({ issue: card });
+    if (!query.includes("IssueUpdate")) throw new Error("Unexpected operation");
+    fake.writes.push(card.id);
+    const answered = await fake.write?.(card, variables.input);
+    if (answered) return answered;
+    Object.assign(card, {
+      ...(variables.input.stateId ? { state: REVIEW } : {}),
+      ...(variables.input.sortOrder !== undefined ? { sortOrder: variables.input.sortOrder } : {}),
+      updatedAt: `applied-${fake.writes.length}`,
+    });
+    return reply({ issueUpdate: { success: true, issue: card } });
+  }) as typeof fetch;
+  return fake;
+}
+
+/** A machine whose project is linked to a Linear board with a saved key. */
+export async function linearMachine(teamId = "team") {
+  const linked = await machine();
+  const key = linearBoardLinkKey(linked.project);
+  linked.h.storage.linear.saveLinearBoardLink({ key, teamId }, new Set([key]));
+  await linked.h.storage.kanban.saveLinearAuth("fixture", { id: "viewer", name: "Viewer" });
+  return { ...linked, key };
+}
+export async function settledMove(h: PublicApiHarness, projectId: string, requestId?: string) {
+  for (let n = 0; n < 200; n++) {
+    const row = await invoke<MoveSnapshot>(h, "get_linear_move", {
+      projectId,
+      ...(requestId ? { requestId } : {}),
+    });
+    if (row && row.state !== "running") return row;
+    await Bun.sleep(5);
+  }
+  throw new Error("Move did not settle");
 }

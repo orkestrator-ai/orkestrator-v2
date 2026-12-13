@@ -1031,12 +1031,13 @@ async function openBelowDirectory(
   }
 }
 
+export const SKILL_PERMISSION_DENIED = "Permission denied opening the skill path";
+
 function skillOpenError(errno: number): Error {
   if (errno === ERRNO_ENOENT) {
     return Object.assign(new Error("Skill file or directory no longer exists"), { code: "ENOENT" });
   }
-  if (errno === ERRNO_EACCES || errno === ERRNO_EPERM)
-    return new Error("Permission denied opening the skill path");
+  if (errno === ERRNO_EACCES || errno === ERRNO_EPERM) return new Error(SKILL_PERMISSION_DENIED);
   if (errno === ERRNO_ENOTDIR || isLoopOrNoFollowError(errno)) {
     return new Error("A skill directory changed while opening the skill path");
   }

@@ -345,6 +345,11 @@
     {
       "version": "2.41.2-beta",
       "channel": "beta",
+      "publishedAt": "2026-12-12T19:25:28Z"
+    },
+    {
+      "version": "2.41.3-beta",
+      "channel": "beta",
       "publishedAt": null
     }
   ]

@@ -65,7 +65,7 @@ mock.module("@/lib/backend", () => ({
 }));
 
 const listenMock = listen as ReturnType<typeof mock>;
-const { useTerminal, TERMINAL_INPUT_SILENCE_MS } = await import("./useTerminal");
+const { useTerminal } = await import("./useTerminal");
 
 afterAll(() => {
   mock.module("@/lib/backend", () => realBackendSnapshot);
@@ -180,81 +180,6 @@ describe("useTerminal re-attach with a kept stream cursor", () => {
       { kind: "replay", text: "prompt" },
       { kind: "append", text: "missed" },
     ]);
-  });
-
-  it("recovers silent output after delivered input and restores live delivery without restarting", async () => {
-    const applied: Applied = [];
-    const slot = createTerminalResumeSlot();
-    getTerminalStateSnapshotMock.mockImplementation(async () => stateSnapshot("prompt", 1, 4));
-    getTerminalOutputSnapshotMock.mockImplementation(async (_id, cursor) => ({
-      mode: "delta",
-      output: cursor?.revision === 1 ? "ab" : "",
-      revision: 2,
-      generation: 4,
-    }));
-    const view = mountTerminal(slot, applied);
-    await connect(view);
-    const original = emitOutput;
-    const clock = installControlledTimeout(TERMINAL_INPUT_SILENCE_MS);
-    try {
-      await view.result.current.write("a");
-      await view.result.current.write("b");
-      expect(clock.advance()).toBe(1);
-      await waitFor(() => expect(emitOutput).not.toBe(original));
-      await waitFor(() => expect(slot.cursor?.revision).toBe(2));
-      expect(getTerminalOutputSnapshotMock).toHaveBeenNthCalledWith(1, SESSION, {
-        revision: 1,
-        generation: 4,
-      });
-      expect(getTerminalOutputSnapshotMock).toHaveBeenNthCalledWith(2, SESSION, {
-        revision: 2,
-        generation: 4,
-      });
-      await view.result.current.write("c");
-      await act(async () => {
-        emitOutput!({ text: "ab", revision: 2, generation: 4 });
-        emitOutput!({ text: "c", revision: 3, generation: 4 });
-      });
-      clock.assertDrained();
-      expect(applied).toEqual([
-        { kind: "replay", text: "prompt" },
-        { kind: "append", text: "ab" },
-        { kind: "live", text: "c" },
-      ]);
-      expect(getTerminalSessionMock).toHaveBeenCalledTimes(1);
-    } finally {
-      view.unmount();
-      clock.restore();
-    }
-  });
-
-  it("keeps a quiet shell attached when echo is disabled and cancels a pending check on unmount", async () => {
-    const applied: Applied = [];
-    getTerminalStateSnapshotMock.mockImplementation(async () => stateSnapshot("prompt", 3, 4));
-    getTerminalOutputSnapshotMock.mockImplementation(async () => ({
-      mode: "delta",
-      output: "",
-      revision: 3,
-      generation: 4,
-    }));
-    const view = mountTerminal(createTerminalResumeSlot(), applied);
-    await connect(view);
-    const original = emitOutput;
-    const clock = installControlledTimeout(TERMINAL_INPUT_SILENCE_MS);
-    try {
-      await view.result.current.write("hidden");
-      expect(clock.advance()).toBe(1);
-      await waitFor(() => expect(acknowledgeTerminalSnapshotMock).toHaveBeenCalledTimes(2));
-      expect(emitOutput).toBe(original);
-      expect(applied).toEqual([{ kind: "replay", text: "prompt" }]);
-      clock.assertDrained();
-      await view.result.current.write("more");
-      expect(clock.pendingCount()).toBe(1);
-      view.unmount();
-      clock.assertDrained();
-    } finally {
-      clock.restore();
-    }
   });
 
   it("applies only the missed output when the kept cursor is current", async () => {

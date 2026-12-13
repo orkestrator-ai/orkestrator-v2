@@ -676,6 +676,16 @@ describe("deltas", () => {
     ]);
   });
 
+  test("never echoes inference-only values into the next turn's reasoning setting", () => {
+    expect(
+      reduce("rawResponseItem/completed", {
+        threadId: "t1",
+        turnId: "turn-1",
+        item: { type: "configuration_update", reasoning: { effort: "disabled" } },
+      }),
+    ).toEqual([]);
+  });
+
   test("projects provider reasoning changes from raw configuration updates", () => {
     expect(
       reduce("rawResponseItem/completed", {

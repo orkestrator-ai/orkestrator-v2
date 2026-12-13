@@ -4,7 +4,9 @@
  */
 import { describe, expect, test } from "bun:test";
 import type { CodexModelCatalogEntry } from "../models.js";
-import { codexReasoningChoices, normalizedCodexModels } from "./registry-projects.js";
+import { codexReasoningChoices } from "@orkestrator/protocol/codex-model-catalog";
+import { cachedLaunchModels } from "../control-shared-actions.js";
+import { normalizedCodexModels } from "./registry-projects.js";
 
 const astra = (
   reasoningOptions: CodexModelCatalogEntry["reasoningOptions"],
@@ -78,6 +80,28 @@ describe("Codex native reasoning choices", () => {
     const [model] = normalizedCodexModels([{ id: "nova", name: "Nova", reasoningOptions: [] }]);
     expect(model?.reasoning).toEqual([]);
     expect(model?.defaultReasoningId).toBeUndefined();
+  });
+
+  test("cached launches and native choices agree even with stale labels and defaults", async () => {
+    const models = [
+      astra([{ effort: "high", label: "High" }]),
+      {
+        id: "empty",
+        name: "Empty",
+        reasoningEfforts: [],
+        reasoningOptions: [{ effort: "persistent", label: "Persistent" }],
+        defaultReasoningEffort: "persistent",
+      },
+      { id: "empty-options", name: "Empty options", reasoningOptions: [] },
+    ] satisfies CodexModelCatalogEntry[];
+    const cached = await cachedLaunchModels(async <T>() => ({ codex: { models } }) as T, "project");
+    const native = normalizedCodexModels(models);
+    expect(cached).toEqual(native);
+    expect(cached[0]?.reasoning?.map(({ id }) => id)).toEqual(["high", "persistent"]);
+    for (const model of cached.slice(1)) {
+      expect(model.reasoning).toEqual([]);
+      expect(model.defaultReasoningId).toBeUndefined();
+    }
   });
 
   test("a model without Persistent never offers it", () => {

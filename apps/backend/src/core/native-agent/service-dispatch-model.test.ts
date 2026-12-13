@@ -88,6 +88,185 @@ describe("a dispatch naming a model", () => {
   const keyOf = (input: ReturnType<typeof identity>) =>
     nativeAgentSessionStorageKey(input.environmentId, input.agent, input.logicalSessionKey);
 
+  test.each([true, false])(
+    "checks Persistent after Codex substitutes the default (supported: %s)",
+    async (supported) => {
+      const stub = stubFor("codex", [], { offered: () => false });
+      const models = [
+        {
+          platform: "codex",
+          id: "gpt-offered",
+          label: "Offered",
+          reasoning: supported ? [{ id: "persistent", label: "Persistent" }] : [],
+        },
+      ];
+      await withService(
+        {
+          prefix: "codex-substitute-effort-",
+          provider: async () => stub.provider,
+          invoke: async <T>() => models as T,
+        },
+        async ({ service, storage }) => {
+          const input = identity("codex");
+          await service.dispatchPrompt({
+            ...input,
+            model: "gpt-old",
+            modelSource: "default",
+            reasoningEffort: "persistent",
+            prompt: "Run",
+            requestId: "substitute-effort",
+          });
+          const expected = supported ? "persistent" : undefined;
+          expect(stub.createSession.mock.calls[0]?.[2]?.model).toBe("gpt-offered");
+          // A rejected Persistent is stated as none, so the bridge cannot
+          // substitute a shared connection's effort for it.
+          expect(stub.createSession.mock.calls[0]?.[2]?.effort).toBe(expected ?? null);
+          expect((await storage.getNativeAgentSession(keyOf(input)))?.controls?.reasoningId).toBe(
+            expected,
+          );
+          expect(stub.send.mock.calls[0]?.[2]?.effort).toBe(expected);
+        },
+      );
+    },
+  );
+
+  test.each([
+    ["the host cache offers it, the login does not", true, false],
+    ["the login offers it, the host cache does not", false, true],
+  ])("checks Persistent against the provider's own login when %s", async (_, host, login) => {
+    const stub = stubFor("codex", []);
+    const row = (supported: boolean) => [
+      {
+        platform: "codex" as const,
+        id: "astra",
+        label: "Astra",
+        reasoning: supported ? [{ id: "persistent", label: "Persistent" }] : [],
+      },
+    ];
+    stub.provider.loginModelCatalog = mock(async () => row(login));
+    await withService(
+      {
+        prefix: "codex-login-effort-",
+        provider: async () => stub.provider,
+        invoke: async <T>() => row(host) as T,
+      },
+      async ({ service, storage }) => {
+        const input = identity("codex");
+        await service.ensureSession({ ...input, model: "astra", reasoningEffort: "persistent" });
+        expect(stub.createSession.mock.calls[0]?.[2]?.effort).toBe(login ? "persistent" : null);
+        expect((await storage.getNativeAgentSession(keyOf(input)))?.controls?.reasoningId).toBe(
+          login ? "persistent" : undefined,
+        );
+      },
+    );
+  });
+
+  test("an unset Codex effort never inherits the shared connection's", async () => {
+    const stub = stubFor("codex", []);
+    await withService(
+      { prefix: "codex-unset-effort-", provider: async () => stub.provider },
+      async ({ service }) => {
+        await service.ensureSession({ ...identity("codex"), model: "sol" });
+        expect(stub.createSession.mock.calls[0]?.[2]?.effort).toBeNull();
+      },
+    );
+  });
+
+  test("a same-model Persistent dispatch journals the effort the bridge restored", async () => {
+    let journaled: string | undefined | null = null;
+    let read: (() => Promise<string | undefined>) | undefined;
+    const stub = createProviderStub("codex", {
+      send: async () => {
+        journaled = await read?.();
+      },
+      interactiveSnapshot: async () => ({
+        status: "idle",
+        messages: [],
+        controls: { modelId: "astra", reasoningId: "persistent" },
+      }),
+    });
+    await withService(
+      { prefix: "codex-restored-effort-", provider: async () => stub.provider },
+      async ({ service, storage }) => {
+        const input = identity("codex");
+        // A resume names only the model; the thread restored Persistent.
+        await service.ensureSession({ ...input, model: "astra" });
+        read = async () =>
+          (await storage.getNativeAgentSession(keyOf(input)))?.pendingDispatch?.reasoningEffort;
+        // The composer's path journals the dispatch for ambiguous recovery.
+        await service.dispatchIntent({
+          ...input,
+          model: "astra",
+          reasoningEffort: "persistent",
+          prompt: "Run",
+          requestId: "restored",
+        });
+        expect(journaled).toBe("persistent");
+        expect(stub.send.mock.calls[0]?.[2]?.effort).toBe("persistent");
+      },
+    );
+  });
+
+  test("a same-model dispatch keeps the stored effort when the bridge has none", async () => {
+    const stub = createProviderStub("codex", {
+      interactiveSnapshot: async () => ({ status: "idle", messages: [], controls: {} }),
+    });
+    await withService(
+      { prefix: "codex-stored-effort-", provider: async () => stub.provider },
+      async ({ service }) => {
+        const input = identity("codex");
+        await service.ensureSession({ ...input, model: "astra", reasoningEffort: "high" });
+        await service.dispatchPrompt({
+          ...input,
+          model: "astra",
+          reasoningEffort: "persistent",
+          prompt: "Run",
+          requestId: "stored",
+        });
+        expect(stub.send.mock.calls[0]?.[2]?.effort).toBe("high");
+      },
+    );
+  });
+
+  test("a dispatch switching Codex models checks Persistent against the new model", async () => {
+    const stub = stubFor("codex", [], { offered: () => true });
+    const catalog = [
+      {
+        platform: "codex",
+        id: "astra",
+        label: "Astra",
+        reasoning: [{ id: "persistent", label: "Persistent" }],
+      },
+      { platform: "codex", id: "sol", label: "Sol", reasoning: [] },
+    ];
+    await withService(
+      {
+        prefix: "codex-switch-effort-",
+        provider: async () => stub.provider,
+        invoke: async <T>() => catalog as T,
+      },
+      async ({ service, storage }) => {
+        const input = identity("codex");
+        await service.ensureSession({ ...input, model: "sol", reasoningEffort: "high" });
+        for (const model of ["astra", "sol"]) {
+          await service.dispatchPrompt({
+            ...input,
+            model,
+            reasoningEffort: "persistent",
+            prompt: "Run",
+            requestId: model,
+          });
+          const stored = await storage.getNativeAgentSession(keyOf(input));
+          expect(stored?.controls?.reasoningId).toBe(model === "astra" ? "persistent" : undefined);
+        }
+        expect(stub.updateInteractiveControls!.mock.calls.map((call) => call[1])).toEqual([
+          { modelId: "astra", reasoningId: "persistent" },
+          { modelId: "sol" },
+        ]);
+      },
+    );
+  });
+
   test("is applied to an existing Codex session before the turn, as a model pick is", async () => {
     const order: string[] = [];
     const stub = stubFor("codex", order, { offered: () => true });

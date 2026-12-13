@@ -101,6 +101,8 @@ import {
   promptWithPendingAgentHandoff,
 } from "./handoffs.js";
 import { beginArtifactDispatchTurn } from "../workflows/index.js";
+import { loginScopedModelCatalog, resolveLaunchEffort } from "../codex-launch-effort.js";
+import { sessionHeldDispatchModelUpdate, sessionHeldReasoningEffort } from "./dispatch-model.js";
 import type { NativeAgentCatalogCache } from "./catalog-cache.js";
 import type {
   NativeAgentTranscriptProjection,
@@ -142,7 +144,7 @@ export interface NativeAgentPromptDispatchHost {
   options: NativeAgentServiceOptions;
   /** Admits each prompt against a replacement or move of its environment. */
   environmentFence: NonNullable<NativeAgentServiceOptions["environmentFence"]>;
-  catalogs: Pick<NativeAgentCatalogCache, "readCommandsForDispatch">;
+  catalogs: Pick<NativeAgentCatalogCache, "readCommandsForDispatch" | "refreshModels">;
   projections: Pick<
     NativeAgentTranscriptProjection,
     "invalidateProjection" | "refreshProjectionState"
@@ -1169,6 +1171,23 @@ export class NativeAgentPromptDispatch {
         input.requestId.startsWith(PROVIDER_FAILURE_RETRY_ID_PREFIX);
       if (failureRetry) input = { ...input, allowProviderCommands: false };
       const session: EnsuredNativeAgentSession = await this.host.ensureSession(input);
+      const provider = await this.host.provider(input);
+      // Codex holds effort on the session. Do not journal or replay a stale
+      // Persistent preference that the effective model did not accept.
+      if (input.agent === "codex" && input.reasoningEffort === "persistent") {
+        const switchTo = sessionHeldDispatchModelUpdate(input, session)?.modelId;
+        const reasoningEffort = switchTo
+          ? await resolveLaunchEffort(
+              input.agent,
+              input.reasoningEffort,
+              switchTo,
+              loginScopedModelCatalog(provider, () =>
+                this.host.catalogs.refreshModels(input.environmentId),
+              ),
+            )
+          : await sessionHeldReasoningEffort(provider, session);
+        input = { ...input, reasoningEffort };
+      }
       // Freeze the effective inherited choice before preparing and journaling
       // dispatch. Retries replay this concrete model, never a stale default.
       if (input.modelSource === "default" || !input.model) {
@@ -1182,7 +1201,6 @@ export class NativeAgentPromptDispatch {
         // new OpenCode session); send the model the session runs on.
         input = { ...input, model: session.modelSubstitution.modelId };
       }
-      const provider = await this.host.provider(input);
       provider.registerSession?.(session.providerSessionId, {
         origin: session.origin,
         interactionPolicy: session.interactionPolicy,

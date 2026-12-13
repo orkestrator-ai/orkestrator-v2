@@ -64,6 +64,122 @@ async function launchFromSavedDefaults(
 }
 
 describe("a Build started from saved Codex defaults on a login that does not offer them", () => {
+  test.each([true, false])(
+    "checks the replacement model for Persistent in every stage (supported: %s)",
+    async (supported) => {
+      await withService(
+        async (service, storage, provider) => {
+          provider.resolveDefaultModel = answerFromChatGptLogin;
+          await saveCodexDefaults(storage, {
+            platforms: {
+              codex: { mode: "native", model: "gpt-5.4", reasoningEffort: "persistent" },
+            },
+          });
+          const current = await launchFromSavedDefaults(service, storage);
+          expect(current.phase).toBe("complete");
+          for (const phase of ["build", "review", "verify", "pr"]) {
+            const created = provider.created.find((row) => row.phase === phase);
+            expect(created?.options?.model).toBe("gpt-6.1-sol");
+            expect(created?.options?.effort).toBe(supported ? "persistent" : undefined);
+          }
+          expect(
+            (await storage.loadConfig()).global.agentSettings?.platforms?.codex?.reasoningEffort,
+          ).toBe("persistent");
+        },
+        {
+          modelCatalog: [
+            {
+              platform: "codex",
+              id: "gpt-6.1-sol",
+              label: "Sol",
+              reasoning: supported
+                ? [{ id: "persistent", label: "Persistent" }]
+                : [{ id: "high", label: "High" }],
+            },
+          ],
+        },
+      );
+    },
+  );
+
+  test("sends Persistent with the model it was checked for after the default changes", async () => {
+    const persistentRow = (id: string) => ({
+      platform: "codex" as const,
+      id,
+      label: id,
+      reasoning: [{ id: "persistent", label: "Persistent" }],
+    });
+    await withService(
+      async (service, storage, provider) => {
+        provider.resolveDefaultModel = async (modelId) => ({ modelId });
+        await saveCodexDefaults(storage, {
+          platforms: { codex: { mode: "native", model: "astra", reasoningEffort: "persistent" } },
+        });
+        const { agentType: _omitted, ...request } = startInput();
+        const config = await storage.loadConfig();
+        const started = await service.start(
+          buildPipelineInputWithDefaults(
+            request,
+            savedLaunchSettings(config, request.projectId),
+          ) as unknown as StartBuildPipelineInput,
+        );
+        let current = await pipeline(storage, started.id);
+        for (let pass = 0; pass < 12 && !provider.created.some((row) => row.phase === "build");) {
+          await service.advanceNow(started.id);
+          pass++;
+        }
+        // The cached provider was set up while the default was Astra.
+        const changed = await storage.loadConfig();
+        changed.global.agentSettings!.platforms!.codex!.model = "sol";
+        await storage.saveConfig(changed);
+        for (let pass = 0; pass < 12 && current.phase !== "complete"; pass++) {
+          await service.advanceNow(started.id);
+          current = await pipeline(storage, started.id);
+        }
+        expect(current.phase).toBe("complete");
+        for (const phase of ["review", "verify", "pr"]) {
+          const created = provider.created.find((row) => row.phase === phase);
+          expect(created?.options?.effort).toBe("persistent");
+          expect(created?.options?.model).toBe("sol");
+        }
+      },
+      { modelCatalog: [persistentRow("astra"), persistentRow("sol")] },
+    );
+  });
+
+  test("checks Persistent against the harness's own login, not the host catalogue", async () => {
+    await withService(
+      async (service, storage, provider) => {
+        provider.resolveDefaultModel = async (modelId) => ({ modelId });
+        Object.assign(provider, {
+          loginModelCatalog: async () => [
+            { platform: "codex", id: "astra", label: "Astra", reasoning: [] },
+          ],
+        });
+        await saveCodexDefaults(storage, {
+          platforms: { codex: { mode: "native", model: "astra", reasoningEffort: "persistent" } },
+        });
+        const current = await launchFromSavedDefaults(service, storage);
+        expect(current.phase).toBe("complete");
+        for (const phase of ["build", "review", "verify", "pr"]) {
+          expect(provider.created.find((row) => row.phase === phase)?.options?.effort).toBe(
+            undefined,
+          );
+        }
+      },
+      {
+        modelCatalog: [
+          {
+            platform: "codex",
+            id: "astra",
+            label: "Astra",
+            reasoning: [{ id: "persistent", label: "Persistent" }],
+          },
+        ],
+      },
+    );
+  });
+
   test("runs its review stage on an offered model, as its build stage does", async () => {
     await withService(async (service, storage, provider) => {
       provider.resolveDefaultModel = answerFromChatGptLogin;

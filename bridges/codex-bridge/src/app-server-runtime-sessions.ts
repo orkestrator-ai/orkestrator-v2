@@ -241,6 +241,7 @@ export class CodexRuntimeSessions {
       throw error;
     }
 
+    this.lifecycle.adoptThreadEffort(session, thread);
     const modelsBeforeAttach = this.lifecycle.snapshotBoundModelOverrides(threadId);
     const context = this.ctx.registry.attach(sessionId, threadId, {
       engineHandle: thread.handle,

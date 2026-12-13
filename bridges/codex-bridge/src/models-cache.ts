@@ -21,7 +21,7 @@ export interface BridgeModel {
   description?: string;
   reasoningEfforts: BridgeReasoningEffort[];
   reasoningOptions: ModelReasoningOption[];
-  defaultReasoningEffort: BridgeReasoningEffort;
+  defaultReasoningEffort?: BridgeReasoningEffort;
 }
 
 interface ModelCacheReasoningLevel {
@@ -104,15 +104,6 @@ export function normalizeReasoningOptions(value: unknown): ModelReasoningOption[
     });
   }
 
-  if (options.length === 0) {
-    return [
-      {
-        effort: DEFAULT_REASONING_EFFORT,
-        label: REASONING_LABELS[DEFAULT_REASONING_EFFORT],
-        description: REASONING_DESCRIPTIONS[DEFAULT_REASONING_EFFORT],
-      },
-    ];
-  }
   return options;
 }
 
@@ -148,9 +139,8 @@ export function parseModelCatalog(raw: string): BridgeModel[] {
             : undefined,
         reasoningEfforts,
         reasoningOptions,
-        defaultReasoningEffort:
-          (fallbackReasoningId(reasoningEfforts) as BridgeReasoningEffort) ??
-          DEFAULT_REASONING_EFFORT,
+        defaultReasoningEffort: fallbackReasoningId(reasoningEfforts) as
+          BridgeReasoningEffort | undefined,
       } satisfies BridgeModel;
     });
 }

@@ -15,7 +15,10 @@ import {
   type OpenCodeEnvironmentDependencies,
   OPENCODE2_CONTAINER_DIRECTORY,
 } from "../opencode2/index.js";
-import { resolveCodexBridgeDefaultModel } from "../session-held-model.js";
+import {
+  readCodexBridgeLoginModels,
+  resolveCodexBridgeDefaultModel,
+} from "../session-held-model.js";
 import type { UsageLimitStops } from "./usage-limit-resend.js";
 import type { WorkflowResultReader } from "../workflows/index.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
@@ -330,6 +333,8 @@ export function createNativeAgentProvider(
   if (connection.agent === "codex") {
     provider.resolveDefaultModel = (modelId) =>
       resolveCodexBridgeDefaultModel(connection, dependencies.fetch ?? fetch, modelId);
+    provider.loginModelCatalog = () =>
+      readCodexBridgeLoginModels(connection, dependencies.fetch ?? fetch);
   }
   const signInGuidance = dependencies.environment?.signInGuidance;
   if (signInGuidance && (connection.agent === "codex" || connection.agent === "grok")) {

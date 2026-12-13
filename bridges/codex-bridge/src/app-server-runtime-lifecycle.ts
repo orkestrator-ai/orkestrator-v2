@@ -1,3 +1,4 @@
+import { isCodexReasoningEffort } from "@orkestrator/protocol/codex-model-catalog";
 import { BUG_REPORT_WORKSPACE_ENV } from "@orkestrator/protocol/bug-report";
 import { boundedWait } from "@orkestrator/protocol/node/bounded-wait";
 import { DEFAULT_SLOW_SNAPSHOT_MS } from "@orkestrator/protocol/node/workspace-change-probe";
@@ -26,6 +27,7 @@ import {
 import type { CodexRuntimeContext } from "./app-server-runtime-context.js";
 
 import type {
+  EngineThread,
   EngineEvent,
   EngineGeneration,
   EngineItem,
@@ -561,6 +563,34 @@ export class CodexRuntimeLifecycle {
     this.ctx.threadState.delete(threadId);
   }
 
+  /** Fill missing controls only. A loaded thread may report the previous
+   * model's settings even when the user has selected a new model or effort. */
+  adoptThreadEffort(
+    session: BridgeSession,
+    thread: Pick<EngineThread, "model" | "reasoningEffort">,
+  ): void {
+    const { model, reasoningEffort } = thread;
+    if (!reasoningEffort || !isCodexReasoningEffort(reasoningEffort)) return;
+    if (session.config.reasoningEffort || (session.config.model && session.config.model !== model))
+      return;
+    session.config = { ...session.config, model, reasoningEffort };
+  }
+
+  private restoreThreadEffort(
+    session: BridgeSession,
+    thread: Pick<EngineThread, "model" | "reasoningEffort">,
+  ): void {
+    const previous = session.config;
+    this.adoptThreadEffort(session, thread);
+    if (previous === session.config) return;
+    void this.ctx.callbacks.persistSession(session);
+    this.ctx.options.emit({
+      type: "session.updated",
+      sessionId: session.id,
+      data: { model: session.config.model, modelReasoningEffort: session.config.reasoningEffort },
+    });
+  }
+
   /**
    * Re-attaches a detached session before serving a request.
    *
@@ -628,6 +658,7 @@ export class CodexRuntimeLifecycle {
       });
       // A same-generation resume can rejoin a loaded thread and ignore config.
       // Preserve its known settings, or leave them unknown after a failed reload.
+      if (session.config === config) this.restoreThreadEffort(session, thread);
       context.promptThreadConfig = appliedConfig;
       context.cwd = thread.cwd ?? context.cwd;
       context.name = thread.name ?? context.name;
@@ -1015,6 +1046,11 @@ export class CodexRuntimeLifecycle {
         return;
       case "thread.model.updated":
         this.applyConfirmedModel(context, event.model);
+        if (event.reasoningEffort) {
+          for (const session of this.ctx.registry.boundSessionsForThread(threadId)) {
+            if (session.configurationRevision === 0) this.restoreThreadEffort(session, event);
+          }
+        }
         return;
       case "turn.model.updated":
         this.applyConfirmedModel(context, event.model, event.turnId);
@@ -1940,6 +1976,7 @@ export class CodexRuntimeLifecycle {
         // needs thread/resume after a controlled restart before its next turn.
         const config = session.config;
         const thread = await this.ctx.options.engine.resumeThread(context.threadId, { config });
+        if (session.config === config) this.restoreThreadEffort(session, thread);
         context.promptThreadConfig = promptThreadConfig(config);
         context.engineHandle = thread.handle;
         context.cwd = thread.cwd ?? context.cwd;

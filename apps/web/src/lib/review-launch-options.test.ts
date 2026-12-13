@@ -23,6 +23,19 @@ afterEach(() => {
 });
 
 describe("buildReviewModelCatalog", () => {
+  test("Codex options supply missing efforts without reviving empty lists", () => {
+    const persistent = { effort: "persistent", label: "Persistent" } as const;
+    const { codex } = buildReviewModelCatalog({
+      ...appCommandStore(agentModelCatalogStore).getState(),
+      codexModels: [
+        { id: "astra", name: "Astra", reasoningOptions: [persistent] },
+        { id: "empty", name: "Empty", reasoningOptions: [] },
+        { id: "stale", name: "Stale", reasoningEfforts: [], reasoningOptions: [persistent] },
+      ],
+    });
+    expect(codex?.map((model) => model.reasoningEfforts)).toEqual([["persistent"], [], []]);
+  });
+
   test("maps live models and effort metadata, with the unpinned OpenCode placeholder", () => {
     appCommandStore(agentModelCatalogStore).setState({
       claudeModels: [

@@ -366,12 +366,12 @@ export function registerCoordinatorWorkflowTools(
         Schema.Struct({
           requestId: str({ trim: true, min: 1, max: 256 }),
           expectedRevision: Schema.optionalKey(
-            describe(str({ min: 1, max: 100 }), "Require this updatedAt from get_ticket."),
+            describe(str({ min: 1, max: 100 }), "Must equal get_ticket's updatedAt."),
           ),
           includeComments: Schema.optionalKey(Schema.Boolean),
           taskId: describe(
             str({ trim: true, min: 1, max: 200 }),
-            "The id of a ticket in this project. The build is linked to it and records its criteria results, status and pull request there. Create the ticket with create_ticket first if there is none. With nodeId, a ticket of this board is synced to that node first and built there under the same id (no relay through that node's coordinator); a ticket made only on that node works too.",
+            "The id of a ticket in this project; the build records its criteria results, status and PR there. Create it with create_ticket first if none exists. With nodeId, a ticket of this board is synced to that node first and built there under the same id (no relay through that node's coordinator); a ticket made only there works too.",
           ),
           environmentType: withDefault(Schema.Literals(["local", "containerized"]), "local"),
           baseBranch: str({ trim: true, min: 1, max: 500 }),

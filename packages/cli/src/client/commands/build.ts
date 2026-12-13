@@ -372,6 +372,8 @@ export const buildCommands: CommandSpec[] = [
     ],
     inputFields: {
       ticket: "ticketId",
+      revision: "expectedRevision",
+      "omit-comments": "includeComments",
       step: "steps",
       instructions: "steps",
       "instructions-file": "steps",

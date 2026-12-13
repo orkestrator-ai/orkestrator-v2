@@ -1733,7 +1733,7 @@ describe("HierarchicalSidebar", () => {
         undefined,
         undefined,
         undefined,
-        expect.objectContaining({ pendingAgentLaunch: false }),
+        expect.objectContaining({ interactionMode: "task", pendingAgentLaunch: true }),
       );
       expect(startEnvironmentMock).toHaveBeenCalledWith(
         "env-created",
@@ -1795,7 +1795,7 @@ describe("HierarchicalSidebar", () => {
         undefined,
         undefined,
         undefined,
-        expect.objectContaining({ pendingAgentLaunch: false }),
+        expect.objectContaining({ interactionMode: "task", pendingAgentLaunch: true }),
       ),
     );
   });
@@ -1916,7 +1916,8 @@ describe("HierarchicalSidebar", () => {
               undefined,
               expect.objectContaining({
                 agentSettings: { defaultAgent: "codex", platforms: { codex: { mode: "native" } } },
-                pendingAgentLaunch: false,
+                interactionMode: "task",
+                pendingAgentLaunch: true,
               }),
             );
             expect(updateEnvironmentAgentSettingsMock).toHaveBeenCalledWith(
@@ -2121,7 +2122,7 @@ describe("HierarchicalSidebar", () => {
         undefined,
         undefined,
         undefined,
-        expect.objectContaining({ pendingAgentLaunch: false }),
+        expect.objectContaining({ interactionMode: "task", pendingAgentLaunch: true }),
       );
       expect(renameEnvironmentFromPromptMock).not.toHaveBeenCalled();
       expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe("env-created");

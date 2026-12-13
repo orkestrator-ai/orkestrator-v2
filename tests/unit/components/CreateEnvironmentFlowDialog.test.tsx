@@ -142,11 +142,8 @@ const baseOptions: ClaudeOptions = {
 afterEach(cleanup);
 
 /**
- * Drive the real create dialog to submission and return what the flow sent:
- * the launch half of the agent settings goes with the create (ui-performance
- * 2006, FB-6), and the interaction mode follows in one agent-settings call. So
- * the durable launch intent is asserted end to end rather than only through
- * the pure helpers.
+ * Drive the real dialog against an older node that returns no mode. Check
+ * both the requested launch and the fallback write that installs it there.
  */
 async function submitCreateFlow(
   options: { turnOffLaunchAgent?: boolean; intent?: "Task" | "Interactive" } = {},
@@ -176,7 +173,7 @@ async function submitCreateFlow(
   await waitFor(() => expect(updateEnvironmentAgentSettingsMock).toHaveBeenCalled());
   await waitFor(() => expect(startEnvironment).toHaveBeenCalled());
   const update = updateEnvironmentAgentSettingsMock.mock.calls[0]!;
-  // Agent defaults are saved with the create. Launch waits for the mode and attachments.
+  // The fallback installs the launch without replacing agent defaults.
   expect(update[1]).toBeUndefined();
   return {
     environmentId: update[0],
@@ -1215,7 +1212,8 @@ describe("CreateEnvironmentFlowDialog", () => {
     const call = await submitCreateFlow();
     expect(call.environmentId).toBe("env-created");
     expect(call.launch.agentSettings).toBeTruthy();
-    expect(call.launch.pendingAgentLaunch).toBe(false);
+    expect(call.launch.pendingAgentLaunch).toBe(true);
+    expect(call.launch.interactionMode).toBe("task");
     expect(call.pendingAgentLaunch).toBe(true);
     expect(call.initialAgentModel).toBe("sonnet");
     expect(call.initialReasoningEffort).toBeUndefined();
@@ -1487,7 +1485,12 @@ describe("CreateEnvironmentFlowDialog", () => {
 
     await waitFor(() => expect(updateEnvironmentAgentSettingsMock).toHaveBeenCalled());
     const launch = createEnvironment.mock.calls[0]![10] as CreateEnvironmentLaunch;
-    expect(launch.pendingAgentLaunch).toBe(false);
+    expect(launch).toMatchObject({
+      interactionMode: "task",
+      pendingAgentLaunch: true,
+      initialAgentModel: "gpt-6-luna",
+      initialReasoningEffort: "high",
+    });
     const launchWrite = updateEnvironmentAgentSettingsMock.mock.calls[0]!;
     expect(launchWrite.slice(2, 5)).toEqual([true, "gpt-6-luna", "high"]);
     expect(

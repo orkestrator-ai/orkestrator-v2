@@ -72,6 +72,15 @@ in a separate write before starting it. It never retries the create.
 
 ## Measuring it
 
+For either kind of environment, match `[web.environment] create.completed`
+on the client to `[environment] create.persisted` on the command node or
+leaf by environment id. The client's `durationMs` covers the pending row
+through removal, including the create call (`createMs`) and any follow-up
+settings call (`setupMs`). The node's `durationMs` covers the create handler
+through insertion, with separate timings for preparation, branch allocation,
+the config write and insertion. A gap between `createMs` and the node's
+`durationMs` includes client work and queueing as well as network time.
+
 Each local worktree creation writes `[environment] worktree.created` with
 `startPoint` (`pinned-commit`, `remote-fetch` or `local-branch`), `resolveMs`
 (time spent finding the start point, the fetch included) and `durationMs`

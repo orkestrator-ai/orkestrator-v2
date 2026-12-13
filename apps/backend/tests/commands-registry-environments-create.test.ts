@@ -151,6 +151,19 @@ describe("Electron backend command registry", () => {
         )) as Environment;
         expect(created.worktreeBaseBranch).toBe("main");
         expect(created.worktreeBaseCommit).toBeUndefined();
+        const persisted = logs
+          .records()
+          .find((record) => record.event === "create.persisted")?.fields;
+        expect(persisted).toEqual({
+          environmentId: created.id,
+          environmentType: "local",
+          prepareMs: expect.any(Number),
+          branchMs: expect.any(Number),
+          configMs: expect.any(Number),
+          persistMs: expect.any(Number),
+          durationMs: expect.any(Number),
+        });
+        expect(Number(persisted?.persistMs)).toBeGreaterThanOrEqual(persistenceDelayMs - 5);
         expect(run.mock.calls.filter(([command]) => command === "ls-remote")).toHaveLength(0);
         // A live remote collision still matters, even after the create reply.
         await runGit(checkout, ["push", remote, `HEAD:refs/heads/${created.branch}`]);

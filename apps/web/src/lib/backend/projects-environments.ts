@@ -441,8 +441,8 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     launchBase?: EnvironmentLaunchBase,
     /**
      * Agent settings and the startup launch the create command records with
-     * the environment (ui-performance 2006, FB-6), so no second write is
-     * needed for them. Every node accepts these arguments.
+     * the environment (ui-performance 2006, FB-6). A node that ignores
+     * promptLaunch returns no mode and the dialog finishes setup separately.
      */
     launch?: CreateEnvironmentLaunch,
   ): Promise<Environment> {

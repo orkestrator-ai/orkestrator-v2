@@ -9,6 +9,7 @@ import {
   type BackendId,
 } from "@orkestrator/protocol/federation";
 import { createDefaultAppConfig } from "@orkestrator/protocol/app-config-defaults";
+import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { toNodeProjectSummary, type NodeSummary } from "@orkestrator/protocol/node-summaries";
 import { configureInTreeScopes, inTreeScopeHolds } from "@/lib/federation/in-tree-scopes";
 import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout";
@@ -209,6 +210,8 @@ const targetIs = (name: string) =>
 for (const supportsPromptLaunch of [true, false]) {
   test(`a remote prompt create uses ${supportsPromptLaunch ? "one write" : "the older node's setup write"} before startup`, async () => {
     const { leaf } = setup();
+    const logs = captureLogs();
+    stops.push(logs.restore);
     if (supportsPromptLaunch) {
       leaf.respond("create_environment", {
         ...created,
@@ -228,6 +231,12 @@ for (const supportsPromptLaunch of [true, false]) {
     expect(args.pendingAgentLaunch).toBeUndefined();
     const updates = leaf.calls("update_environment_agent_settings");
     expect(updates).toHaveLength(supportsPromptLaunch ? 0 : 1);
+    expect(logs.records().find((record) => record.event === "create.completed")?.fields).toEqual({
+      environmentId: created.id,
+      createMs: expect.any(Number),
+      setupMs: supportsPromptLaunch ? 0 : expect.any(Number),
+      durationMs: expect.any(Number),
+    });
     if (!supportsPromptLaunch) {
       expect(updates[0]!.args).toMatchObject({
         environmentId: created.id,

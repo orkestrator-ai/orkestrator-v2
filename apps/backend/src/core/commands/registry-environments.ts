@@ -90,6 +90,7 @@ import {
   type AgentSettingsTier,
 } from "@orkestrator/protocol/agent-settings";
 import { isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
+import { createLogger } from "@orkestrator/protocol/logger";
 import { isEnvironmentInteractionMode } from "@orkestrator/protocol/environment-interaction";
 import { normalizeAgentMessagingSettings } from "@orkestrator/protocol/agent-mail";
 import { environmentMailMarkers, isWorkingPipelineRecord } from "../nodes/index.js";
@@ -150,6 +151,8 @@ import {
   readSetupLocalCommands,
   setupCommandsHash,
 } from "../setup-approval.js";
+
+const log = createLogger("environment");
 
 /**
  * A validated environment tier, or `undefined` when it expresses no opinion.
@@ -368,6 +371,7 @@ export function registerEnvironmentCommands(
       },
       context,
     ) => {
+      const started = performance.now();
       const { storage } = context;
       const project = await storage.getProject(asString(projectId, "projectId"));
       if (!project) throw new Error(`Project not found: ${projectId}`);
@@ -443,6 +447,7 @@ export function registerEnvironmentCommands(
       // remote refs immediately before worktree add and persists the final name.
       const dialogWorktree =
         requestedEnvironmentType === "local" && worktreeBaseBranch !== undefined;
+      const allocating = performance.now();
       env.branch = await allocateEnvironmentBranchName({
         name: env.name,
         environmentId: env.id,
@@ -451,6 +456,7 @@ export function registerEnvironmentCommands(
           requestedEnvironmentType === "local" && !dialogWorktree ? project.localPath : null,
         remoteUrl: dialogWorktree ? null : project.gitUrl,
       });
+      const allocated = performance.now();
       env.controlRequestId = externalRequestId || undefined;
       if (chosenWorktreeBaseDir) env.worktreeBaseDir = chosenWorktreeBaseDir;
       if (requestFingerprint) env.controlRequestFingerprint = requestFingerprint;
@@ -512,10 +518,23 @@ export function registerEnvironmentCommands(
       } else if (pendingAgentLaunch !== undefined && pendingAgentLaunch !== false) {
         throw new Error("pendingAgentLaunch must be a boolean");
       }
+      const savingConfig = performance.now();
       await storage.patchRepositoryConfig(project.id, {
         lastEnvironmentType: env.environmentType,
       });
-      return toClientEnvironment(await storage.addEnvironment(env));
+      const adding = performance.now();
+      const created = await storage.addEnvironment(env);
+      const finished = performance.now();
+      log.info("create.persisted", {
+        environmentId: created.id,
+        environmentType: created.environmentType,
+        prepareMs: Math.round(allocating - started),
+        branchMs: Math.round(allocated - allocating),
+        configMs: Math.round(adding - savingConfig),
+        persistMs: Math.round(finished - adding),
+        durationMs: Math.round(finished - started),
+      });
+      return toClientEnvironment(created);
     },
   );
   register(ensureProjectHomeEnvironmentCommand, async (args, context) => {

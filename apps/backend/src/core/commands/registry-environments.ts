@@ -351,7 +351,8 @@ export function registerEnvironmentCommands(
         namingPrompt,
         buildPipelineId,
         agentSettings,
-        pendingAgentLaunch,
+        promptLaunch,
+        pendingAgentLaunch: legacyLaunch,
         initialAgentPlatform,
         initialAgentModel,
         initialReasoningEffort,
@@ -437,12 +438,18 @@ export function registerEnvironmentCommands(
         entryPort: repoConfig.entryPort,
         pendingRenamePrompt,
       });
+      // For a dialog worktree (ready or pending base), reserve the namespaced
+      // name against siblings here. createLocalWorktree checks local and live
+      // remote refs immediately before worktree add and persists the final name.
+      const dialogWorktree =
+        requestedEnvironmentType === "local" && worktreeBaseBranch !== undefined;
       env.branch = await allocateEnvironmentBranchName({
         name: env.name,
         environmentId: env.id,
         siblingEnvironments: existingEnvironments,
-        projectPath: requestedEnvironmentType === "local" ? project.localPath : null,
-        remoteUrl: project.gitUrl,
+        projectPath:
+          requestedEnvironmentType === "local" && !dialogWorktree ? project.localPath : null,
+        remoteUrl: dialogWorktree ? null : project.gitUrl,
       });
       env.controlRequestId = externalRequestId || undefined;
       if (chosenWorktreeBaseDir) env.worktreeBaseDir = chosenWorktreeBaseDir;
@@ -475,6 +482,11 @@ export function registerEnvironmentCommands(
         }
       }
       if (agentSettings !== undefined) env.agentSettings = normalizedTier(agentSettings);
+      if (promptLaunch) {
+        if (legacyLaunch !== undefined) throw new Error("Specify only one launch intent");
+        env.interactionMode = promptLaunch.interactionMode;
+      }
+      const pendingAgentLaunch = promptLaunch?.pendingAgentLaunch ?? legacyLaunch;
       if (pendingAgentLaunch === true) {
         env.pendingAgentLaunch = true;
         if (initialAgentPlatform !== undefined) {

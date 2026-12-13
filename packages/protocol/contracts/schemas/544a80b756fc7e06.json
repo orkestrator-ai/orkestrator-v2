@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:544a80b756fc7e064e31417230f027181708657c49645e31917cb08e2463be4e",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "agentSettings": {},
+        "buildPipelineId": {},
+        "controlRequestFingerprint": {},
+        "controlRequestId": {},
+        "delegationBaseBranch": {},
+        "delegationBaseCommit": {},
+        "environmentType": {},
+        "initialAgentModel": {},
+        "initialAgentPlatform": {},
+        "initialConversationMode": {},
+        "initialFastMode": {},
+        "initialPrompt": {},
+        "initialReasoningEffort": {},
+        "name": {},
+        "namingPrompt": {},
+        "networkAccessMode": {},
+        "pendingAgentLaunch": {},
+        "portMappings": {},
+        "projectId": {
+          "type": "string"
+        },
+        "promptLaunch": {
+          "additionalProperties": true,
+          "properties": {
+            "interactionMode": {
+              "enum": ["task", "interactive"],
+              "type": "string"
+            },
+            "pendingAgentLaunch": {
+              "type": "boolean"
+            }
+          },
+          "required": ["interactionMode", "pendingAgentLaunch"],
+          "type": "object"
+        },
+        "worktreeBaseBranch": {},
+        "worktreeBaseCommit": {},
+        "worktreeBaseDir": {}
+      },
+      "required": ["projectId"],
+      "type": "object"
+    }
+  }
+}

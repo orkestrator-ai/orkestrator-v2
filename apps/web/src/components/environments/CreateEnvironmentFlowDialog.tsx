@@ -456,7 +456,7 @@ function CreateEnvironmentFlow({
     const agentSettings = resolveEnvironmentAgentSettings(options);
     const launchSettings = resolveEnvironmentAgentLaunchSettings(options);
     const attachments = launchSettings.initialPromptAttachments;
-    const needsSetup = Boolean(launchSettings.interactionMode || attachments?.length);
+    const hasAttachments = Boolean(attachments?.length);
     const placeholderId = addPendingEnvironmentCreate({
       nodeId: createScope.nodeId,
       projectId,
@@ -487,7 +487,8 @@ function CreateEnvironmentFlow({
         request.launchBase,
         {
           agentSettings,
-          pendingAgentLaunch: needsSetup ? false : launchSettings.pendingAgentLaunch,
+          interactionMode: hasAttachments ? undefined : launchSettings.interactionMode,
+          pendingAgentLaunch: hasAttachments ? false : launchSettings.pendingAgentLaunch,
           initialAgentModel: launchSettings.initialAgentModel,
           initialReasoningEffort: launchSettings.initialReasoningEffort,
           initialFastMode: launchSettings.initialFastMode,
@@ -518,7 +519,9 @@ function CreateEnvironmentFlow({
 
     try {
       let configuredEnvironment = environment;
-      if (needsSetup) {
+      // Older nodes ignore promptLaunch and return a stopped environment with
+      // no mode. Complete that same create, without ever resending it.
+      if (hasAttachments || (launchSettings.interactionMode && !environment.interactionMode)) {
         noteEnvironmentCreateConfiguring(placeholderId, environment.id);
         // Install the launch intent with its attachments and mode in one write.
         // A rejected setup write leaves the persisted launch disarmed.

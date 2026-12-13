@@ -37,6 +37,9 @@ still pending, so the dialog does not wait for the network.
    The repository's PR base remains the comparison target for ordinary worktrees.
    If the refresh is pending, Create records the configured default branch and
    the first start joins the active refresh or uses its completed result.
+   In both cases Create reserves a branch name against sibling environments.
+   The local and remote Git ref checks run once at worktree creation, so the
+   final branch can gain a suffix if a ref already exists.
 5. `startEnvironmentOnce` persists the resolved pin before worktree creation.
    `createLocalWorktree` uses the commit directly and reports a missing object
    by SHA. If the base is unavailable, the unpinned start resolves the branch
@@ -48,6 +51,12 @@ settings ("Started from", `EnvironmentStartingCommit`, from
 copied and reproduced.
 
 ## Scope
+
+The dialog sends the interaction mode and launch flag together in the optional
+`promptLaunch` argument to `create_environment`. A node that ignores the group
+leaves the launch disarmed and returns no mode. In that case, or when the
+launch has attachments, the dialog saves the settings on the new environment
+in a separate write before starting it. It never retries the create.
 
 - **Local worktrees only.** A container clones the repository inside itself,
   so a pin would not remove a fetch from its path; its base is still resolved

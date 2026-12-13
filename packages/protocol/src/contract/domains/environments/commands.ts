@@ -20,6 +20,7 @@
  * Browser-safe.
  */
 import * as Schema from "effect/Schema";
+import { ENVIRONMENT_INTERACTION_MODES } from "../../../environment-interaction.js";
 import { mutableArray } from "../../model-schema.js";
 import { defineCommand } from "../../command.js";
 import { environmentsDomain } from "./domain.js";
@@ -289,6 +290,14 @@ export const createEnvironmentCommand = defineCommand({
     namingPrompt: optionalUnknown,
     buildPipelineId: optionalUnknown,
     agentSettings: optionalUnknown,
+    // A peer that drops this optional group leaves the launch disarmed. The
+    // dialog can then install both values with update_environment_agent_settings.
+    promptLaunch: Schema.optionalKey(
+      Schema.Struct({
+        interactionMode: Schema.Literals(ENVIRONMENT_INTERACTION_MODES),
+        pendingAgentLaunch: Schema.Boolean,
+      }),
+    ),
     pendingAgentLaunch: optionalUnknown,
     initialAgentPlatform: optionalUnknown,
     initialAgentModel: optionalUnknown,

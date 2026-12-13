@@ -342,26 +342,33 @@ describe("git fsmonitor", () => {
       });
       try {
         await expect(git(project, ["fsmonitor--daemon", "status"])).rejects.toThrow();
-        const service = new ProjectGitService(storage);
-        const status = await service.status(record.id);
+        const status = await new ProjectGitService(storage).status(record.id);
         expect(status.branch).toBe("main");
         // The user's checkout keeps its daemon: the first read consults it.
         expect(statusReads[0]).toMatchObject({ fsmonitorDisabled: false });
         const deadline = performance.now() + 30_000;
+        let lostStart = "";
         if (porcelainTimeout) {
-          // The timeout can kill Git before the daemon detaches. Neither the
-          // fallback nor a daemon probe can start it (case 1253). Check that
-          // the next project refresh consults fsmonitor again within the same
-          // observation budget. A cached status must not satisfy this check.
+          // The service's 10 s deadline can kill Git before the daemon it is
+          // starting detaches, and on a loaded host every later enabled read
+          // can lose it the same way (case 1253). The service's part is the
+          // fallback (checked here) and restoring fsmonitor on the next read,
+          // which the toolbar test below checks deterministically, through
+          // two lost starts in a row. Whether Git itself starts the daemon
+          // the preserved setting names is then checked without the service
+          // deadline: one enabled read, bounded by this test's window.
           expect(statusReads[1]).toEqual({ fsmonitorDisabled: true, timedOut: false });
-          await fs.writeFile(path.join(project, "after-timeout.txt"), "new\n");
-          const refreshed = await service.status(record.id);
-          expect(refreshed).toMatchObject({ branch: "main", untrackedChanges: 1, lastError: null });
-          expect(statusReads[2]).toMatchObject({ fsmonitorDisabled: false });
+          lostStart = await runCommand("git", ["-C", project, "status", "--porcelain=v2"], {
+            timeoutMs: Math.max(1, Math.floor(deadline - performance.now())),
+          }).then(
+            () => "; an enabled read without the service deadline then completed",
+            (error: unknown) =>
+              `; an enabled read without the service deadline then failed (${error instanceof CommandFailedError && error.timedOut ? "timed out" : "error"})`,
+          );
         }
         if (!(await daemonWatchingWithin(project, deadline - performance.now()))) {
           throw new Error(
-            `fsmonitor daemon not watching 30 s after status; ${porcelainTimeout ?? "initial porcelain status read did not time out"}; status reads: ${JSON.stringify(statusReads)}`,
+            `fsmonitor daemon not watching 30 s after status; ${porcelainTimeout ?? "initial porcelain status read did not time out"}${lostStart}; status reads: ${JSON.stringify(statusReads)}`,
           );
         }
         await expect(
@@ -382,10 +389,15 @@ describe("git fsmonitor", () => {
     const record = await storage.addProject(createProject("remote", project));
     const original = shell.runCommand;
     const calls: string[][] = [];
+    // The first two reads that consult fsmonitor time out, as two lost daemon
+    // starts in a row on a loaded host would (case 1253); later ones succeed.
+    let enabledTimeouts = 2;
     spyOn(shell, "runCommand").mockImplementation(async (command, args = [], options) => {
       if (args.includes("status")) {
         calls.push(args);
-        if (calls.length === 1) throw new CommandFailedError("timeout", { timedOut: true });
+        if (!args.includes("core.fsmonitor=false") && enabledTimeouts-- > 0) {
+          throw new CommandFailedError("timeout", { timedOut: true });
+        }
       }
       return original(command, args, options);
     });
@@ -396,11 +408,22 @@ describe("git fsmonitor", () => {
     expect(calls[0]).not.toContain("core.fsmonitor=false");
     expect(calls[1]).toEqual([...GIT_FSMONITOR_DISABLED_ARGS, ...calls[0]!]);
 
-    // Disabling fsmonitor is scoped to the retry, even after a lost start.
+    // Disabling fsmonitor is scoped to the retry: the next refresh consults
+    // it again, and a second lost start falls back again with fresh results.
     await fs.writeFile(path.join(project, "after-timeout.txt"), "new\n");
-    const refreshed = await service.status(record.id);
-    expect(refreshed).toMatchObject({ branch: "main", untrackedChanges: 1, lastError: null });
+    const second = await service.status(record.id);
+    expect(second).toMatchObject({ branch: "main", untrackedChanges: 1, lastError: null });
+    expect(calls).toHaveLength(4);
     expect(calls[2]).toEqual(calls[0]);
+    expect(calls[3]).toEqual(calls[1]);
+
+    // After repeated lost starts the following refresh still consults
+    // fsmonitor, and now completes with it.
+    await fs.writeFile(path.join(project, "after-second-timeout.txt"), "new\n");
+    const third = await service.status(record.id);
+    expect(third).toMatchObject({ branch: "main", untrackedChanges: 2, lastError: null });
+    expect(calls).toHaveLength(5);
+    expect(calls[4]).toEqual(calls[0]);
   });
 
   test("a failed second read is returned without another retry", async () => {

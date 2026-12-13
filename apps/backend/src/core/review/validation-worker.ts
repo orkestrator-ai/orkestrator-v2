@@ -861,11 +861,25 @@ function confinedDirectory(target) {
     if (!fs.lstatSync(current).isDirectory() || fs.realpathSync(current) !== current) throw new Error("Validation artifact directory is not confined");
   }
 }
+// Opened without following a link and without blocking, then checked on the
+// open descriptor: a state file replaced by a FIFO, a link or something
+// oversized is refused before it is read, so no reader can hang on it.
+function readStateText() {
+  const fd = fs.openSync(statePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error("Invalid validation state file");
+    return fs.readFileSync(fd, "utf8");
+  } finally { fs.closeSync(fd); }
+}
+// The state of this run and plan, never another's.
+function readOwnState(text) {
+  const state = JSON.parse(text);
+  if (!state || !state.run || state.run.id !== input.run.id || JSON.stringify(state.run.plan) !== JSON.stringify(input.run.plan)) throw new Error("Validation identity changed");
+  return state;
+}
 function readRecord() {
-  const stat = fs.lstatSync(statePath);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024) throw new Error("Invalid validation state file");
-  const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
-  if (state.run.id !== input.run.id || JSON.stringify(state.run.plan) !== JSON.stringify(input.run.plan)) throw new Error("Validation identity changed");
+  const state = readOwnState(readStateText());
   if (["planned", "running"].includes(state.run.status) && Date.now() - state.heartbeat > 30000 && input.action !== "cancel") {
     throw new Error("Validation worker stopped reporting progress; execution is uncertain and will not be automatically repeated");
   }
@@ -879,16 +893,17 @@ const UNSETTLED = ["pending", "queued", "running"];
 // rejected settles the claim instead of leaving it planned until it goes stale.
 const WORKER_STARTUP_ACK_MS = 10000;
 const WORKER_NOT_STARTED = "Validation worker could not start; no command ran";
+// Startup probes use the guarded reader: an invalid or foreign state file
+// fails the control promptly instead of being waited on or rewritten.
 function workerStarted() {
-  try {
-    const record = JSON.parse(fs.readFileSync(statePath, "utf8"));
-    return record.pid !== undefined || record.run?.status !== "planned";
-  } catch { return false; }
+  const record = readOwnState(readStateText());
+  return record.pid !== undefined || record.run.status !== "planned";
 }
-function recordWorkerNotStarted() {
-  // Only the unchanged claim is replaced: anything else already settled it.
-  const record = JSON.parse(fs.readFileSync(statePath, "utf8"));
-  if (record.pid !== undefined || record.run?.status !== "planned") return;
+function recordWorkerNotStarted(claim) {
+  // Only the exact claim this control wrote is replaced: anything else (the
+  // worker's snapshot, a cancellation, another run) already settled it.
+  if (readStateText() !== claim) return;
+  const record = readOwnState(claim);
   const run = {
     ...record.run,
     status: "failed",
@@ -904,34 +919,43 @@ function recordWorkerNotStarted() {
   fs.writeFileSync(temp, JSON.stringify({ ...record, run }), { flag: "wx", mode: 0o600 });
   fs.renameSync(temp, statePath);
 }
-async function launchWorker(body) {
+async function launchWorker(body, claim) {
   const digest = require("node:crypto").createHash("sha256").update(body).digest("hex");
   let exited = false;
   let child;
+  // The request reaches the child as a private file on its stdin, never a
+  // pipe the control writes into: a pipe write to a child that stops reading
+  // a request larger than the pipe never finishes, and Bun keeps a pending
+  // write (and with it the control) alive until the child exits. The file is
+  // unlinked once the child holds it, so nothing is left behind.
+  const request = path.join(directory, "worker-request-" + require("node:crypto").randomUUID());
+  let fd;
   try {
+    fs.writeFileSync(request, body, { flag: "wx", mode: 0o600 });
+    fd = fs.openSync(request, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
     child = spawn(process.execPath, ["-e", ${JSON.stringify(VALIDATION_LAUNCHER)}, digest], {
-      cwd: "/", detached: true, stdio: ["pipe", "ignore", "ignore"], env: process.env,
+      cwd: "/", detached: true, stdio: [fd, "ignore", "ignore"], env: process.env,
     });
   } catch {
-    recordWorkerNotStarted();
+    // Nothing was spawned, so nothing ran.
+    recordWorkerNotStarted(claim);
     return;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+    fs.rmSync(request, { force: true });
   }
   child.once("exit", () => { exited = true; });
   // A spawn failure emits error and no exit: no process ran.
   child.once("error", () => { exited = true; });
   try {
-    // A failed write cannot have run anything: the launcher verifies the
-    // whole body's digest first. Its exit settles the claim below.
-    await new Promise(resolve => {
-      child.stdin.once("error", resolve);
-      try { child.stdin.end(body, resolve); } catch { resolve(); }
-    });
+    // A launcher that cannot read or verify the whole request runs nothing;
+    // its exit settles the claim below.
     const deadline = Date.now() + WORKER_STARTUP_ACK_MS;
-    while (!workerStarted() && !exited && Date.now() < deadline) {
+    while (!exited && Date.now() < deadline && !workerStarted()) {
       await new Promise(resolve => setTimeout(resolve, 25));
     }
     // Checked after the exit was seen: a worker persists before it can exit.
-    if (exited && !workerStarted()) recordWorkerNotStarted();
+    if (exited && !workerStarted()) recordWorkerNotStarted(claim);
     // Otherwise the worker started, or its launch is still uncertain and the
     // heartbeat check reports it later; it is never launched a second time.
   } finally { child.unref(); }
@@ -1007,8 +1031,12 @@ async function main() {
     fs.writeFileSync(path.join(directory, "cancel"), "", { mode: 0o600, flag: "a" });
     const deadline = Date.now() + 10000;
     while (fs.existsSync(statePath) && Date.now() < deadline) {
-      const run = read();
-      const record = JSON.parse(fs.readFileSync(statePath, "utf8"));
+      // One validated read. A settled run (a completed run, or a launch that
+      // was confirmed failed) is returned unchanged: stale recovery below is
+      // only for runs that may still be executing.
+      const record = readRecord();
+      const run = record.run;
+      if (!["planned", "running"].includes(run.status)) { process.stdout.write(JSON.stringify(run)); return; }
       let dead = false;
       if (record.pid) { try { process.kill(record.pid, 0); } catch (error) { dead = error.code === "ESRCH"; } }
       // The command's watchdog kills its process group when the worker dies.
@@ -1048,13 +1076,14 @@ async function main() {
     }));
     if (body.length > ${MAX_LAUNCH_BYTES}) throw new Error("Validation worker request is too large");
     // Exactly one control process can claim the job, even across backend restarts.
+    const claim = JSON.stringify({ run: input.run, heartbeat: Date.now() });
     let claimed = false;
     try {
-      fs.writeFileSync(statePath, JSON.stringify({ run: input.run, heartbeat: Date.now() }), { flag: "wx", mode: 0o600 });
+      fs.writeFileSync(statePath, claim, { flag: "wx", mode: 0o600 });
       claimed = true;
     } catch (error) { if (error.code !== "EEXIST") throw error; }
     // Waits for the worker's first snapshot, never for the validation to finish.
-    if (claimed) await launchWorker(body);
+    if (claimed) await launchWorker(body, claim);
   }
   process.stdout.write(JSON.stringify(read()));
 }

@@ -145,6 +145,7 @@ test("Saved designs recovers interrupted launches and retries only the associati
       canvasId: "cb1541ff",
       frameId: null,
       tabId: "agent",
+      linkId: null,
       agent: "claude",
       actions: ["open", "retry-link"],
     };
@@ -203,11 +204,45 @@ test("Saved designs recovers interrupted launches and retries only the associati
   await expect(retry).toBeVisible();
   await retry.focus();
   await dialog.screenshot({
-    path: `output/visual-previews/design-recovery-${info.project.name}.png`,
+    path: `output/visual-previews/design-recovery-expanded-${info.project.name}.png`,
   });
   await retry.press("Enter");
   await expect(retry).toHaveCount(0);
   await dialog.screenshot({
-    path: `output/visual-previews/design-repaired-${info.project.name}.png`,
+    path: `output/visual-previews/design-repaired-expanded-${info.project.name}.png`,
   });
+});
+
+test("an unconfirmed launch offers a read without another submission", async ({ page }, info) => {
+  await page.goto("/design-launch");
+  await page.evaluate(() => {
+    const original = window.orkestrator!.invoke;
+    let launches = 0;
+    window.orkestrator!.invoke = async <T>(name: string, args?: unknown) => {
+      if (name === "design_launch") {
+        launches++;
+        throw new Error("Lost reply");
+      }
+      if (
+        name === "design_get_launch" &&
+        launches === 1 &&
+        (args as { requestId?: string }).requestId
+      ) {
+        const count = Number(document.body.dataset.lookups ?? 0) + 1;
+        document.body.dataset.lookups = String(count);
+      }
+      return original<T>(name, args as Record<string, unknown>);
+    };
+  });
+  await page.getByRole("button", { name: "New design workspace" }).click();
+  const dialog = page.getByRole("dialog", { name: "Design workspace" });
+  await dialog.getByRole("button", { name: "Create design workspace" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("Launch not confirmed");
+  await dialog.getByRole("button", { name: "Check launch" }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-lookups", "2");
+  await dialog.screenshot({
+    path: `output/visual-previews/design-check-launch-${info.project.name}.png`,
+  });
+  await dialog.getByRole("button", { name: "Start a separate design" }).click();
+  await expect(dialog.getByRole("button", { name: "Create design workspace" })).toBeEnabled();
 });

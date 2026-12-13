@@ -30,8 +30,12 @@ export function DesignLaunchHistory({
     let timer: ReturnType<typeof setTimeout> | undefined;
     async function read() {
       try {
-        const next = await design(scope).command(designGetLaunchCommand, { environmentId, before });
+        const next = await design(scope).command(designGetLaunchCommand, {
+          environmentId,
+          ...(before ? { before } : {}),
+        });
         if (closed) return;
+        setError(null);
         setPage(next);
         if (next.operations.some((op) => op.actions.includes("refresh")))
           timer = setTimeout(read, 1000);
@@ -39,8 +43,13 @@ export function DesignLaunchHistory({
         if (!closed) setError("Launch history unavailable.");
       }
     }
+    const reconnect = () => setReload((n) => n + 1);
+    window.addEventListener("online", reconnect);
+    window.addEventListener("focus", reconnect);
     void read();
     return () => {
+      window.removeEventListener("online", reconnect);
+      window.removeEventListener("focus", reconnect);
       closed = true;
       clearTimeout(timer);
     };
@@ -64,7 +73,7 @@ export function DesignLaunchHistory({
     }
   }
   return (
-    <div className="grid max-h-40 gap-1 overflow-auto text-sm">
+    <div className="grid max-h-64 gap-1 mb-2 empty:mb-0 overflow-auto text-sm">
       {page?.operations
         .filter((op) => op.state !== "succeeded")
         .map((op) => (

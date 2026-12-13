@@ -836,3 +836,12 @@ export function designAgentInstructions(canvasId: string): string {
     ].join("\n"),
   );
 }
+
+/**
+ * The canvas guidance is provider-only, so it travels in a system-instructions
+ * frame: the agent receives it, while the transcript shows only the brief.
+ */
+export function buildDesignAgentPrompt(canvasId: string, brief: string): string {
+  const guidance = designAgentInstructions(canvasId);
+  return `${guidance}\n\n${brief.trim()}`;
+}

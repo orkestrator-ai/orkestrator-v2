@@ -2,7 +2,7 @@ import { nativeAgentSessionStorageKey } from "../native-agent/service-shared.js"
 import { randomUUID } from "node:crypto";
 import * as Schema from "effect/Schema";
 import { normalizeAgentPlatforms } from "@orkestrator/protocol/agent-platforms";
-import { designAgentInstructions } from "@orkestrator/protocol/design-operations";
+import { buildDesignAgentPrompt } from "@orkestrator/protocol/design-operations";
 import { nativeTabLogicalSessionKey } from "@orkestrator/protocol/public-api-resources";
 import {
   buildTabInitialPromptQueueMessage,
@@ -56,13 +56,13 @@ function progress(row: PublicOperationRecord): DesignLaunchProgress {
     frameId: typeof row.result?.frameId === "string" ? row.result.frameId : null,
     agent: agent === "codex" || agent === "claude" ? agent : null,
     tabId: row.resources.tabId ?? null,
+    linkId: typeof row.result?.linkId === "string" ? row.result.linkId : null,
     actions,
   };
 }
 
 // Import assigns fresh identities and commits the preset and canvas in one write.
 function initialDocument(input: DesignLaunchInput) {
-  if (input.preset === "none") return undefined;
   const mobile = input.preset === "mobile";
   return JSON.stringify({
     format: "orkdes",
@@ -100,15 +100,25 @@ async function checkTarget(command: CommandContext, input: DesignLaunchInput) {
   return command.design;
 }
 
+function launchLinkId(row: PublicOperationRecord) {
+  return row.operationId.slice(-18);
+}
+
 async function link(design: DesignService, row: PublicOperationRecord) {
   const { canvasId, tabId, agent } = progress(row);
   if (!canvasId || !tabId || !agent || !row.resources.environmentId)
     throw new Error("Missing design identity");
-  const linked = await design.linkSession(row.resources.environmentId, canvasId, {
-    tabId,
-    platform: agent,
-    role: "design",
-  });
+  const linked = await design.linkSession(
+    row.resources.environmentId,
+    canvasId,
+    {
+      tabId,
+      platform: agent,
+      role: "design",
+    },
+    undefined,
+    launchLinkId(row),
+  );
   return { ...row.result, linkId: linked.id };
 }
 
@@ -177,6 +187,16 @@ async function launch(
   } catch {
     // No queue hand-off has been attempted. Check ownership and revisions under the canvas lock.
     try {
+      const storage = context.command.storage;
+      const key = nativeTabLogicalSessionKey(environmentId, tabId);
+      if (
+        (await storage.getPromptQueue(queueKey(environmentId, tabId, agent))) ||
+        (await storage.getNativeAgentSessionAfterMutations(
+          nativeAgentSessionStorageKey(environmentId, agent, key),
+        ))
+      ) {
+        return { state: "partial", stage: "retained", error: failure, result };
+      }
       await design.runOnce(environmentId, "system", {
         canvasId,
         input: { kind: "delete_canvas" },
@@ -192,7 +212,7 @@ async function launch(
     const message = buildTabInitialPromptQueueMessage(
       agent,
       requestId,
-      designAgentInstructions(canvasId) + "\n\n" + brief,
+      buildDesignAgentPrompt(canvasId, brief),
       input,
     );
     await op.update({ stage: "queue-agent", resources: { dispatchRequestId: requestId } });
@@ -279,14 +299,18 @@ registerReconciler(action, async (row, context) => {
     frameId: creation?.result?.frames[0]?.frameId ?? row.result?.frameId ?? null,
   };
   if (!tabId) return creation ? { state: "succeeded", stage: "completed", result } : interrupted;
+  const existing = record.sessions.find((s) => s.id === launchLinkId(row));
   if (row.stage === "queue-agent" && !(await queued(row, context)))
-    return { ...interrupted, stage: "queue-uncertain", result };
+    return {
+      ...interrupted,
+      stage: "queue-uncertain",
+      result: { ...result, ...(existing ? { linkId: existing.id } : {}) },
+    };
   if (
     row.stage === "link-session" ||
     row.stage === "queue-agent" ||
     (!row.resolved?.brief && creation)
   ) {
-    const existing = record.sessions.find((s) => s.tabId === tabId);
     return existing
       ? { state: "succeeded", stage: "completed", result: { ...result, linkId: existing.id } }
       : { ...interrupted, stage: "link-session", result };

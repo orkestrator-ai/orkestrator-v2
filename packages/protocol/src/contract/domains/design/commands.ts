@@ -1068,6 +1068,7 @@ const launchProgress = Schema.Struct({
   canvasId: Schema.NullOr(Schema.String),
   frameId: Schema.NullOr(Schema.String),
   tabId: Schema.NullOr(Schema.String),
+  linkId: Schema.NullOr(Schema.String),
   actions: Schema.Array(Schema.Literals(["refresh", "open", "retry-link"])),
 });
 export type DesignLaunchProgress = typeof launchProgress.Type;

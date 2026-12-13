@@ -2200,7 +2200,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:bf9dd7895efbb45e81428dfb17293d55bdf8899789a6b72ce9fec5703e124a8a",
-      "resultDigest": "sha256:0467223887c7b4659629b78dee165bef558df69f6283a38790259395eb3453fc"
+      "resultDigest": "sha256:0bffaec852590108211ee2d40fe6c8201ade01629e6d461156eb7e6c51479849"
     },
     "design_hierarchy": {
       "domain": "design",
@@ -2299,7 +2299,7 @@
       "read": false,
       "critical": ["installationId", "namespace", "requestId"],
       "argsDigest": "sha256:8691e25d2f9bdb345270ed510d144be3427b4e4b3f2f6b50178b3de593a65e6c",
-      "resultDigest": "sha256:ba6381270b11767aa98899d373dca1abc08498f94247edef67124f909483e8f2"
+      "resultDigest": "sha256:749d82b0dc6ea53673efcf5b72bbfcf76fe17656aa0296661fe97e0e96ccb430"
     },
     "design_library": {
       "domain": "design",
@@ -2362,7 +2362,7 @@
       "read": false,
       "critical": ["installationId", "operationId", "requestId"],
       "argsDigest": "sha256:c1a6807d77da09a4b436c759d3c6fe4ba90b28824cb9744d71e0088950501151",
-      "resultDigest": "sha256:ba6381270b11767aa98899d373dca1abc08498f94247edef67124f909483e8f2"
+      "resultDigest": "sha256:749d82b0dc6ea53673efcf5b72bbfcf76fe17656aa0296661fe97e0e96ccb430"
     },
     "design_session_link": {
       "domain": "design",

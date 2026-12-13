@@ -3,6 +3,7 @@ import { createPublicApiHarness, type PublicApiHarness } from "../public-api/tes
 import { createProject } from "../storage/service.js";
 import { createDesignHarness, deferred, type DesignHarness } from "./test-support.js";
 import type { DesignLaunchProgress } from "@orkestrator/protocol/contract/domains/design";
+import { operator, reconcileOffline } from "../public-api/ownership-test-support.js";
 import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 
 let h: PublicApiHarness;
@@ -132,13 +133,16 @@ test("uncertain enqueue survives restart and never resends", async () => {
     update(id, (row) => {
       const next = mutate(row);
       return next?.stage === "queue-uncertain"
-        ? { ...row, generation: "old", resolved: { ...row.resolved, ownerPid: fakePid(1) } }
+        ? { ...row, resolved: { ...row.resolved, ownerPid: fakePid(1) } }
         : next;
     }),
   );
+  // Drop the final ledger write, then shut down without issuing any further reads.
   const crashed = await call("design_launch", { ...input, requestId: crypto.randomUUID() });
+  expect(crashed.state).toBe("running");
   h = await h.restart();
   h.context.design = await fixture.restart();
+  expect((await reconcileOffline(h, crashed.operationId)).stage).toBe("queue-uncertain");
   expect((await read()).operations.find((op) => op.requestId === crashed.requestId)).toMatchObject({
     stage: "queue-uncertain",
     state: "interrupted",
@@ -146,7 +150,7 @@ test("uncertain enqueue survives restart and never resends", async () => {
   });
   expect(await h.storage.listPromptQueues(environmentId)).toHaveLength(0);
 });
-for (const edited of [true, false]) {
+for (const edited of ["link", "document", null]) {
   test("pre-dispatch failure protects edited resources: " + edited, async () => {
     const load = h.storage.loadConfig.bind(h.storage);
     let count = 0;
@@ -154,11 +158,18 @@ for (const edited of [true, false]) {
       if (++count === 2) {
         if (edited) {
           const saved = (await read()).operations[0]!;
-          await fixture.service.linkSession(environmentId, saved.canvasId!, {
-            platform: "codex",
-            role: "design",
-            tabId: "other",
-          });
+          if (edited === "document")
+            await fixture.service.runOnce(environmentId, "user", {
+              canvasId: saved.canvasId!,
+              input: { kind: "rename_canvas", name: "Concurrent edit" },
+              preconditions: { canvasRevision: 1 },
+            });
+          else
+            await fixture.service.linkSession(environmentId, saved.canvasId!, {
+              platform: "codex",
+              role: "design",
+              tabId: "other",
+            });
         }
         throw new Error("config unavailable");
       }
@@ -166,7 +177,7 @@ for (const edited of [true, false]) {
     });
     const saved = await call("design_launch", { ...input, preset: "none" });
     expect(saved.stage).toBe(edited ? "retained" : "rolled-back");
-    expect(Boolean(saved.canvasId)).toBe(edited);
+    expect(Boolean(saved.canvasId)).toBe(Boolean(edited));
     expect(await h.storage.listPromptQueues(environmentId)).toHaveLength(0);
   });
 }
@@ -187,3 +198,59 @@ test("blank and context-only designs need no prompt", async () => {
   expect(await h.storage.listPromptQueues(environmentId)).toHaveLength(0);
   expect((await read()).operations).toHaveLength(2);
 });
+
+for (const stage of [
+  "reserve",
+  "create-document",
+  "prepare-agent",
+  "queue-agent",
+  "link-session",
+]) {
+  test(
+    "all clients can disconnect at " + stage + " and rediscover the completed workspace",
+    async () => {
+      const writer = operator(h),
+        observer = operator(h);
+      const ledger = h.storage.publicOperations;
+      const update = ledger.updatePublicOperation.bind(ledger);
+      const entered = deferred(),
+        release = deferred();
+      spyOn(ledger, "updatePublicOperation").mockImplementation(async (id, mutate) => {
+        const row = await update(id, mutate);
+        if (row?.stage === stage && row.state === "running") {
+          entered.resolve();
+          await release.promise;
+        }
+        return row;
+      });
+      const args = { ...input, environmentId, preset: "desktop", agent: "codex" };
+      const work = writer.command("design_launch", args);
+      try {
+        await Promise.race([work, entered.promise]);
+        writer.disconnect();
+        expect(
+          await observer.render((client) => client.command("design_get_launch", { environmentId })),
+        ).toMatchObject({ operations: [{ stage, actions: ["refresh"] }] });
+        expect(
+          await observer.command("design_get_launch", {
+            environmentId: "other",
+            requestId: input.requestId,
+          }),
+        ).toMatchObject({ operations: [] });
+        observer.disconnect();
+      } finally {
+        release.resolve();
+      }
+      await work;
+      observer.reload();
+      const snapshot = await observer.command("design_get_launch", { environmentId });
+      expect(snapshot).toMatchObject({
+        operations: [{ state: "succeeded", stage: "completed", linkId: expect.any(String) }],
+      });
+      expect(await observer.command("design_launch", args)).toEqual((await read()).operations[0]);
+      const queues = await h.storage.listPromptQueues(environmentId);
+      expect(queues).toHaveLength(1);
+      expect(queues[0]?.messages).toHaveLength(1);
+    },
+  );
+}

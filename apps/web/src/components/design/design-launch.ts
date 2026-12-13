@@ -1,5 +1,5 @@
 import { DESIGN_MAX_DOCUMENT_BYTES, type DesignCanvas } from "@orkestrator/protocol/design-canvas";
-import { designAgentInstructions } from "@orkestrator/protocol/design-operations";
+export { buildDesignAgentPrompt } from "@orkestrator/protocol/design-operations";
 import type {
   DesignCapabilities,
   DesignLibraryPage,
@@ -67,15 +67,6 @@ export const DESIGN_CONTENT_EXPLANATION =
   "Designs are static HTML/CSS with embedded resources (inline CSS, data-URL images and fonts). Authored scripts and remote resources are blocked.";
 
 /**
- * The canvas guidance is provider-only, so it travels in a system-instructions
- * frame: the agent receives it, while the transcript shows only the brief.
- */
-export function buildDesignAgentPrompt(canvasId: string, brief: string): string {
-  const guidance = designAgentInstructions(canvasId);
-  return `${guidance}\n\n${brief.trim()}`;
-}
-
-/**
  * The design workspace's identity as a removable composer annotation,
  * so the user's own first message carries it to the agent.
  */
@@ -95,30 +86,6 @@ export function buildDesignAgentContextAnnotation(input: {
       ].join("\n"),
     ),
     comment: "",
-  };
-}
-
-/**
- * How a new design agent starts. A brief is sent as the opening prompt. With
- * no brief nothing is sent: the canvas identity waits in the composer as
- * design context until the user writes their first message.
- */
-export type DesignAgentOpening =
-  { kind: "prompt"; prompt: string } | { kind: "context"; annotation: TranscriptAnnotation };
-
-export function designAgentOpening(
-  canvas: Pick<DesignCanvas, "id" | "name">,
-  brief: string,
-  annotationId: string,
-): DesignAgentOpening {
-  if (brief.trim()) return { kind: "prompt", prompt: buildDesignAgentPrompt(canvas.id, brief) };
-  return {
-    kind: "context",
-    annotation: buildDesignAgentContextAnnotation({
-      id: annotationId,
-      canvasId: canvas.id,
-      canvasName: canvas.name,
-    }),
   };
 }
 

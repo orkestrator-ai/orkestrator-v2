@@ -136,7 +136,6 @@ const errorText = (error: unknown) => failureOf(error).message;
 function designInitialPromptOptions(
   environment: Environment | undefined,
   platform: DesignAgent,
-  images: readonly DesignPromptImage[],
   models: ReviewCatalogModels,
   config: AppConfig,
 ): TabInitialPromptOptions {
@@ -150,16 +149,9 @@ function designInitialPromptOptions(
     ? configured.fastMode
     : undefined;
   return {
-    model: configured.model,
-    reasoningEffort: configured.reasoningEffort,
+    ...(configured.model ? { model: configured.model } : {}),
+    ...(configured.reasoningEffort ? { reasoningEffort: configured.reasoningEffort } : {}),
     ...(typeof fastMode === "boolean" ? { fastMode } : {}),
-    mode: "build",
-    attachments: images.map((image) => ({
-      id: image.id,
-      type: image.type,
-      path: image.path,
-      filename: image.name,
-    })),
   };
 }
 
@@ -189,7 +181,7 @@ export function DesignWorkspaceDialog({
   const nodeScope = useNodeScope();
   const paneLayouts = nodeScope.store(paneLayoutStore);
   // Every design call goes to this node, the one that holds the canvas (plan item 4007).
-  const nodeDesign = design(nodeScope);
+
   const loadReadiness = useMemo(
     () =>
       loadReadinessOverride ??
@@ -368,32 +360,43 @@ export function DesignWorkspaceDialog({
     [createTab, environmentId, onOpenChange, paneLayouts],
   );
 
-  const pendingLaunch = useRef<{ scope: string; requestId: string; installationId: string } | null>(
-    null,
+  const [pendingLaunch, setPendingLaunch] = useState<{
+    scope: string;
+    requestId: string;
+    installationId: string;
+  } | null>(null);
+  const previous = pendingLaunch?.scope === scope ? pendingLaunch : null;
+  const launchEpoch = useRef(0);
+  useLayoutEffect(
+    () => () => {
+      launchEpoch.current++;
+    },
+    [scope, open],
   );
   const create = async () => {
     setNameTouched(true);
     if (
       busy ||
-      nameProblem ||
-      createBlocker ||
+      (!previous && (nameProblem || createBlocker)) ||
       !createTab ||
       !plan.ok ||
       !imagePaste.tryBeginSubmission()
     )
       return;
-    const launchScope = scopeRef.current;
+    const epoch = ++launchEpoch.current;
+    const current = () => launchEpoch.current === epoch && scopeRef.current === scope;
     const images = withAgent ? briefImages : [];
     setBusy(true);
     setError(null);
     setRecovery(null);
     try {
-      const previous = pendingLaunch.current?.scope === scope ? pendingLaunch.current : null;
+      const nodeDesign = design(nodeScope);
+
       const snapshot = await nodeDesign.command(designGetLaunchCommand, {
         environmentId,
-        requestId: previous?.requestId,
+        ...(previous ? { requestId: previous.requestId } : {}),
       });
-      if (launchScope !== scopeRef.current) return;
+      if (!current()) return;
       const { installationId, namespace } = snapshot;
       if (previous && previous.installationId !== installationId)
         throw new Error("Reconnect to the original backend to check this launch.");
@@ -402,7 +405,6 @@ export function DesignWorkspaceDialog({
         ? designInitialPromptOptions(
             environments.getState().getEnvironmentById(environmentId),
             agent,
-            images,
             modelCatalog.getState(),
             configs.getState().config,
           )
@@ -410,7 +412,7 @@ export function DesignWorkspaceDialog({
       let result: DesignLaunchProgress | undefined;
       if (previous) result = snapshot.operations[0];
       else {
-        pendingLaunch.current = { scope, requestId, installationId };
+        setPendingLaunch({ scope, requestId, installationId });
         try {
           result = await nodeDesign.command(designLaunchCommand, {
             environmentId,
@@ -421,9 +423,7 @@ export function DesignWorkspaceDialog({
             agent: withAgent ? agent : null,
             preset,
             brief: withAgent ? brief.trim() : "",
-            model: promptOptions.model,
-            reasoningEffort: promptOptions.reasoningEffort,
-            fastMode: promptOptions.fastMode,
+            ...promptOptions,
             attachments: brief.trim()
               ? images.map((image) => ({
                   type: "image" as const,
@@ -433,7 +433,7 @@ export function DesignWorkspaceDialog({
               : [],
           });
         } catch {
-          if (launchScope !== scopeRef.current) return;
+          if (!current()) return;
           const recovered = await nodeDesign.command(designGetLaunchCommand, {
             environmentId,
             requestId,
@@ -441,12 +441,21 @@ export function DesignWorkspaceDialog({
           if (recovered.installationId === installationId) result = recovered.operations[0];
         }
       }
-      if (launchScope !== scopeRef.current) return;
-      if (!result || result.actions.includes("refresh"))
+      if (!current()) return;
+      if (!result || result.requestId !== requestId || result.actions.includes("refresh"))
         throw new Error("Launch not confirmed. Check Saved designs before trying again.");
-      pendingLaunch.current = null;
+      if (previous) {
+        setPendingLaunch(null);
+        // A fresh read may follow edits to the local form. Never seed those into an earlier launch.
+        if (result.canvasId) {
+          const problem = openDesign(result.canvasId, "current");
+          if (problem) throw new Error(problem);
+        } else throw new Error("The launch stopped before the workspace was saved.");
+        return;
+      }
       const { canvasId, tabId, agent: platform } = result;
       if (result.state !== "succeeded" || !canvasId) {
+        if (!canvasId) setPendingLaunch(null);
         if (canvasId) setRecovery({ canvasId, name });
         throw new Error(
           result.stage === "link-session"
@@ -506,6 +515,7 @@ export function DesignWorkspaceDialog({
             composeDrafts.getState().clearDraft(sessionKey);
         }
       }
+      setPendingLaunch(null);
       setRecovery(null);
       setBrief("");
       setBriefImages([]);
@@ -513,11 +523,11 @@ export function DesignWorkspaceDialog({
       setNameTouched(false);
       onOpenChange(false);
     } catch (reason) {
-      if (launchScope !== scopeRef.current) return;
+      if (!current()) return;
       setError(errorText(reason));
     } finally {
       imagePaste.endSubmission();
-      if (launchScope === scopeRef.current) setBusy(false);
+      if (scopeRef.current === scope || scopeRef.current === "") setBusy(false);
     }
   };
 
@@ -741,20 +751,22 @@ export function DesignWorkspaceDialog({
                       {imagePaste.isPasting ? "Attaching image…" : DESIGN_PROMPT_IMAGE_HINT}
                     </p>
                   </div>
-                  <div className="flex flex-wrap gap-1" aria-label="Brief examples">
-                    {DESIGN_BRIEF_EXAMPLES.map((example) => (
-                      <Button
-                        key={example}
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="h-auto whitespace-normal py-1 text-left text-xs"
-                        onClick={() => setBrief(example)}
-                      >
-                        {example}
-                      </Button>
-                    ))}
-                  </div>
+                  {(!previous || busy) && (
+                    <div className="flex flex-wrap gap-1" aria-label="Brief examples">
+                      {DESIGN_BRIEF_EXAMPLES.map((example) => (
+                        <Button
+                          key={example}
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-auto whitespace-normal py-1 text-left text-xs"
+                          onClick={() => setBrief(example)}
+                        >
+                          {example}
+                        </Button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
               <p className="text-xs text-muted-foreground">{DESIGN_CONTENT_EXPLANATION}</p>
@@ -779,8 +791,26 @@ export function DesignWorkspaceDialog({
                 disabled={createDisabled}
                 aria-describedby={createBlocker ? "design-create-blocker" : undefined}
               >
-                {busy ? "Opening…" : withAgent ? "Create design workspace" : "Create blank canvas"}
+                {busy
+                  ? "Opening…"
+                  : previous
+                    ? "Check launch"
+                    : withAgent
+                      ? "Create design workspace"
+                      : "Create blank canvas"}
               </Button>
+              {previous && !busy && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    setPendingLaunch(null);
+                    setError(null);
+                  }}
+                >
+                  Start a separate design
+                </Button>
+              )}
             </form>
           </TabsContent>
           <TabsContent value="saved">

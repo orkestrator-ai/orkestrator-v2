@@ -80,6 +80,7 @@ function launchReply(args: unknown) {
     agent,
     canvasId: canvas.id,
     frameId: null,
+    linkId: null,
     tabId: agent ? "agent-tab" : null,
     actions: ["open"],
   };

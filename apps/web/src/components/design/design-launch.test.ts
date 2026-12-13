@@ -12,7 +12,7 @@ import { DesignClientError, getCapabilities, resetCapabilities } from "@/lib/des
 import { invoke } from "@/lib/native/backend";
 import {
   buildDesignAgentPrompt,
-  designAgentOpening,
+  buildDesignAgentContextAnnotation,
   importAndOpenDesign,
   loadDesignReadiness,
   readDesignImport,
@@ -41,13 +41,12 @@ describe("design inputs", () => {
 
   test("the agent guidance recommends compact, conflict-safe tools and save_canvas", () => {
     const prompt = buildDesignAgentPrompt("canvas-1", "Mock it up");
-    const context = designAgentOpening(
-      { id: "canvas-1", name: "Design" },
-      "",
-      "tab-design-context",
-    );
-    if (context.kind !== "context") throw new Error("expected a context opening");
-    const firstMessage = buildNativeComposerPrompt("Mock it up", "tab", [context.annotation]);
+    const annotation = buildDesignAgentContextAnnotation({
+      id: "tab-design-context",
+      canvasId: "canvas-1",
+      canvasName: "Design",
+    });
+    const firstMessage = buildNativeComposerPrompt("Mock it up", "tab", [annotation]);
     for (const expected of [
       "Canvas ID: canvas-1",
       "get_canvas_summary",
@@ -69,13 +68,6 @@ describe("design inputs", () => {
     expect(prompt).toContain("Canvas ID: canvas-1");
     expect(prompt.endsWith("\n\nMock up the sidebar")).toBe(true);
     expect(userPromptDisplayText(prompt)).toBe("Mock up the sidebar");
-  });
-
-  test("only a brief produces an opening prompt; none is invented", () => {
-    expect(designAgentOpening({ id: "canvas-1", name: "Design" }, "  ", "c").kind).toBe("context");
-    const opening = designAgentOpening({ id: "canvas-1", name: "Design" }, " Go ", "c");
-    expect(opening.kind).toBe("prompt");
-    if (opening.kind === "prompt") expect(userPromptDisplayText(opening.prompt)).toBe("Go");
   });
 });
 

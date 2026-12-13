@@ -47,6 +47,8 @@ describe("NativeAsyncQuestionCard", () => {
 
     expect(screen.getAllByText("Which target?")).toHaveLength(1);
     expect(screen.getByRole("group", { name: "Which target?" })).toBeTruthy();
+    expect(screen.queryByLabelText("Custom answer for Which target?") === null).toBe(true);
+    fireEvent.click(screen.getByRole("radio", { name: "Write my own answer" }));
     expect(screen.getByLabelText("Custom answer for Which target?")).toBeTruthy();
   });
 
@@ -121,7 +123,7 @@ describe("NativeAsyncQuestionCard", () => {
     );
 
     expect(screen.getByText("Staging is currently broken.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Staging EU" })).toBeTruthy();
+    expect(screen.getByRole("radio", { name: "Staging EU" })).toBeTruthy();
   });
 
   test("suppresses accompanying text that only combines question titles", () => {
@@ -176,7 +178,7 @@ describe("NativeAsyncQuestionCard", () => {
     );
 
     expect(screen.getByText("I need this before deployment.")).toBeTruthy();
-    expect(screen.getByText("Codex has a question")).toBeTruthy();
+    expect(screen.getByText("Questions from Codex")).toBeTruthy();
     expect(screen.queryByText(/continuing to work/i) === null).toBe(true);
   });
 
@@ -188,10 +190,63 @@ describe("NativeAsyncQuestionCard", () => {
       </AsyncQuestionResponseContext.Provider>,
     );
 
-    expect(screen.getByRole("button", { name: "Staging" }).getAttribute("aria-pressed")).toBe(
-      "true",
-    );
+    expect((screen.getByRole("radio", { name: "Staging" }) as HTMLInputElement).checked).toBe(true);
     expect(respond).not.toHaveBeenCalled();
+  });
+
+  test("large batches show editable summaries and distinguish confirmed defaults", () => {
+    const questions = Array.from({ length: 4 }, (_, index) => ({
+      id: String(index),
+      title: `Question ${index}`,
+      options: ["First", "Second"],
+    }));
+    renderInAppCommandScope(
+      <AsyncQuestionResponseContext.Provider
+        value={{ responses: [], respond: mock(async () => {}) }}
+      >
+        <NativeAsyncQuestionCard
+          part={{ ...part, content: "", asyncQuestion: { ...part.asyncQuestion, questions } }}
+        />
+      </AsyncQuestionResponseContext.Provider>,
+    );
+    expect(screen.getAllByRole("radio")).toHaveLength(3);
+    expect(screen.getByText("4 defaults unreviewed")).toBeTruthy();
+    fireEvent.click(screen.getByRole("radio", { name: "First" }));
+    expect(screen.getByText("3 defaults unreviewed")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Edit Question 1" }));
+    expect(screen.getAllByRole("radio")).toHaveLength(6);
+    fireEvent.click(screen.getAllByRole("radio", { name: "Second" })[1]!);
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Question 1" }));
+    expect(screen.getByRole("group", { name: "Question 1" }).textContent).toContain("Second");
+    expect(screen.getByText("2 defaults unreviewed")).toBeTruthy();
+  });
+
+  test("retains a custom draft but sends only the active option", async () => {
+    const respond = mock(async () => {});
+    renderInAppCommandScope(
+      <AsyncQuestionResponseContext.Provider value={{ responses: [], respond }}>
+        <NativeAsyncQuestionCard part={part} />
+      </AsyncQuestionResponseContext.Provider>,
+    );
+    const custom = screen.getByRole("radio", { name: "Write my own answer" });
+    fireEvent.click(custom);
+    const field = () =>
+      screen.getByLabelText("Custom answer for Which target?") as HTMLTextAreaElement;
+    fireEvent.change(field(), { target: { value: "Draft" } });
+    fireEvent.click(screen.getByRole("radio", { name: "Production" }));
+    fireEvent.click(custom);
+    expect(field().value).toBe("Draft");
+    fireEvent.click(screen.getByRole("radio", { name: "Production" }));
+    fireEvent.change(constraintsField(), { target: { value: "None" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send answers" }));
+    });
+    expect(respond).toHaveBeenCalledWith(
+      "item-1",
+      "Answers to your questions:\n\n- Which target?: Production\n- Any constraints?: None",
+      [1, null],
+      expect.any(String),
+    );
   });
 
   test("queues one labelled ordinary user response", async () => {
@@ -204,7 +259,7 @@ describe("NativeAsyncQuestionCard", () => {
     fireEvent.change(screen.getByLabelText("Custom answer for Any constraints?"), {
       target: { value: "No downtime" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send answers" }));
 
     await waitFor(() => expect(respond).toHaveBeenCalledTimes(1));
     expect(respond).toHaveBeenCalledWith(
@@ -252,7 +307,7 @@ describe("NativeAsyncQuestionCard", () => {
         />
       </AsyncQuestionResponseContext.Provider>,
     );
-    const production = screen.getByRole("button", { name: "Production" });
+    const production = screen.getByRole("radio", { name: "Production" });
     fireEvent.click(production);
     fireEvent.keyDown(production, { key: "Enter", ctrlKey: true });
     fireEvent.keyDown(production, { key: "Enter", ctrlKey: true });
@@ -326,8 +381,8 @@ describe("NativeAsyncQuestionCard", () => {
       </AsyncQuestionResponseContext.Provider>
     );
   }
-  const pressed = (name: string) =>
-    screen.getByRole("button", { name }).getAttribute("aria-pressed");
+  const checked = (name: string) =>
+    (screen.getByRole("radio", { name }) as HTMLInputElement).checked;
   const targetDisabled = () =>
     (screen.getByRole("group", { name: "Which target?" }) as HTMLFieldSetElement).disabled;
   const constraintsField = () =>
@@ -342,13 +397,13 @@ describe("NativeAsyncQuestionCard", () => {
       attempt?: string,
     ) => questionCard({ respond, state, selections, attempt });
     const expectProduction = () => {
-      expect(pressed("Production")).toBe("true");
-      expect(pressed("Staging")).toBe("false");
+      expect(checked("Production")).toBe(true);
+      expect(checked("Staging")).toBe(false);
     };
     const view = renderInAppCommandScope(card());
-    fireEvent.click(screen.getByRole("button", { name: "Production" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Production" }));
     fireEvent.change(constraintsField(), { target: { value: "After 5pm" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send answers" }));
     expect(screen.getByRole("button", { name: "Sending…" })).toBeTruthy();
     const attempt = pending[0]!.attempt;
     // The hook's enqueue resolves only after the read that follows it, so the
@@ -366,10 +421,10 @@ describe("NativeAsyncQuestionCard", () => {
     }
     // A replacement typed in the queue no longer represents the original picks.
     view.rerender(card("queued", []));
-    expect(pressed("Production")).toBe("false");
+    expect(checked("Production")).toBe(false);
     expect(constraintsField().value).toBe("");
     view.rerender(card());
-    expect(pressed("Staging")).toBe("true");
+    expect(checked("Staging")).toBe(true);
     expect(targetDisabled()).toBe(false);
     view.unmount();
     renderInAppCommandScope(card("sent", [1, null], attempt));
@@ -381,37 +436,37 @@ describe("NativeAsyncQuestionCard", () => {
     const respond = mock<Respond>(async () => {});
     // A transcript that arrives before the first state read: nothing is known.
     const view = renderInAppCommandScope(questionCard({ respond, current: false }));
-    expect(pressed("Staging")).toBe("false");
-    expect(pressed("Production")).toBe("false");
+    expect(checked("Staging")).toBe(false);
+    expect(checked("Production")).toBe(false);
     expect(targetDisabled()).toBe(true);
     expect(
-      (screen.getByRole("button", { name: "Send answer" }) as HTMLButtonElement).disabled,
+      (screen.getByRole("button", { name: "Send answers" }) as HTMLButtonElement).disabled,
     ).toBe(true);
     fireEvent.keyDown(constraintsField(), { key: "Enter", metaKey: true });
 
     view.rerender(questionCard({ respond, state: "sent", selections: [1, null] }));
-    expect(pressed("Production")).toBe("true");
+    expect(checked("Production")).toBe(true);
     // The next state read fails and a transcript delta carries no responses.
     view.rerender(questionCard({ respond, current: false }));
-    expect(pressed("Production")).toBe("true");
-    expect(pressed("Staging")).toBe("false");
+    expect(checked("Production")).toBe(true);
+    expect(checked("Staging")).toBe(false);
     expect(targetDisabled()).toBe(true);
-    expect(screen.queryByRole("button", { name: "Send answer" }) === null).toBe(true);
+    expect(screen.queryByRole("button", { name: "Send answers" }) === null).toBe(true);
     expect(screen.getByRole("status").textContent).toBe("Your answer was sent to Codex.");
 
     // Only a current read without the response reopens the form.
     view.rerender(questionCard({ respond }));
     expect(targetDisabled()).toBe(false);
-    expect(pressed("Staging")).toBe("true");
+    expect(checked("Staging")).toBe(true);
     expect(respond).not.toHaveBeenCalled();
   });
 
   test("reopens when the answer is removed before this window ever saw it", async () => {
     const { respond, pending } = deferredRespond();
     const view = renderInAppCommandScope(questionCard({ respond }));
-    fireEvent.click(screen.getByRole("button", { name: "Production" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Production" }));
     fireEvent.change(constraintsField(), { target: { value: "After 5pm" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send answers" }));
     // Current snapshots without the answer, before the enqueue settles: the
     // enqueue may not have landed yet, so the card keeps waiting.
     view.rerender(questionCard({ respond }));
@@ -422,13 +477,13 @@ describe("NativeAsyncQuestionCard", () => {
     // removed the answer, so that read has none.
     await act(async () => pending[0]!.resolve());
     expect(
-      (screen.getByRole("button", { name: "Send answer" }) as HTMLButtonElement).disabled,
+      (screen.getByRole("button", { name: "Send answers" }) as HTMLButtonElement).disabled,
     ).toBe(false);
     expect(targetDisabled()).toBe(false);
     // Nothing was delivered, so the user's own answer is still there to resend.
-    expect(pressed("Production")).toBe("true");
+    expect(checked("Production")).toBe(true);
     expect(constraintsField().value).toBe("After 5pm");
-    fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send answers" }));
     expect(respond).toHaveBeenCalledTimes(2);
     expect(pending[1]!.attempt).not.toBe(pending[0]!.attempt);
   });
@@ -436,28 +491,28 @@ describe("NativeAsyncQuestionCard", () => {
   test("a late completion of a removed answer keeps the replacement draft", async () => {
     const { respond, pending } = deferredRespond();
     const view = renderInAppCommandScope(questionCard({ respond }));
-    fireEvent.click(screen.getByRole("button", { name: "Production" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Production" }));
     fireEvent.change(constraintsField(), { target: { value: "After 5pm" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send answers" }));
     const first = pending[0]!;
     view.rerender(questionCard({ respond, state: "queued", selections: [1, null] }));
     // Removed from the queue while the first enqueue is still pending.
     view.rerender(questionCard({ respond }));
     expect(targetDisabled()).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "Staging" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Staging" }));
     fireEvent.change(constraintsField(), { target: { value: "Weekends only" } });
 
     await act(async () => first.resolve());
-    expect(pressed("Staging")).toBe("true");
+    expect(checked("Staging")).toBe(true);
     expect(constraintsField().value).toBe("Weekends only");
     expect(drafts().size).toBe(1);
     expect(
-      (screen.getByRole("button", { name: "Send answer" }) as HTMLButtonElement).disabled,
+      (screen.getByRole("button", { name: "Send answers" }) as HTMLButtonElement).disabled,
     ).toBe(false);
 
     // A late failure of the old attempt must not show its error either.
     view.rerender(questionCard({ respond }));
-    fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send answers" }));
     view.rerender(questionCard({ respond, state: "queued", selections: [0, null] }));
     view.rerender(questionCard({ respond }));
     await act(async () => pending[1]!.reject(new Error("Stale failure")));
@@ -469,15 +524,15 @@ describe("NativeAsyncQuestionCard", () => {
     const { respond, pending } = deferredRespond();
     const view = renderInAppCommandScope(questionCard({ respond }));
     fireEvent.change(constraintsField(), { target: { value: "Mine, never sent" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send answers" }));
     // The enqueue deduplicated on the shared request id: the other window's
     // answer (Production, custom text) is the accepted one.
     for (const state of ["queued", "sent"] as const) {
       view.rerender(
         questionCard({ respond, state, selections: [1, null], attempt: "other-window" }),
       );
-      expect(pressed("Production")).toBe("true");
-      expect(pressed("Staging")).toBe("false");
+      expect(checked("Production")).toBe(true);
+      expect(checked("Staging")).toBe(false);
       expect(constraintsField().value).toBe("");
       expect(constraintsField().placeholder).toBe("Custom answer");
       expect(screen.getByRole("status").textContent).toMatch(/^The answer from another window /);
@@ -509,10 +564,10 @@ describe("NativeAsyncQuestionCard", () => {
 
     expect(screen.getByText("Your answer was sent to Codex.")).toBeTruthy();
     // Older delivery records carry no choice. Never imply the default was sent.
-    expect(screen.getByRole("button", { name: "Staging" }).getAttribute("aria-pressed")).toBe(
-      "false",
+    expect((screen.getByRole("radio", { name: "Staging" }) as HTMLInputElement).checked).toBe(
+      false,
     );
-    expect(screen.queryByRole("button", { name: "Send answer" }) === null).toBe(true);
+    expect(screen.queryByRole("button", { name: "Send answers" }) === null).toBe(true);
   });
 
   test("keeps unfinished answers across an unmount", () => {
@@ -525,15 +580,15 @@ describe("NativeAsyncQuestionCard", () => {
         </AsyncQuestionResponseContext.Provider>,
       );
     const first = renderCard();
-    fireEvent.click(screen.getByRole("button", { name: "Production" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Production" }));
     fireEvent.change(screen.getByLabelText("Custom answer for Any constraints?"), {
       target: { value: "After 5pm" },
     });
     first.unmount();
 
     renderCard();
-    expect(screen.getByRole("button", { name: "Production" }).getAttribute("aria-pressed")).toBe(
-      "true",
+    expect((screen.getByRole("radio", { name: "Production" }) as HTMLInputElement).checked).toBe(
+      true,
     );
     expect(
       (screen.getByLabelText("Custom answer for Any constraints?") as HTMLTextAreaElement).value,
@@ -552,11 +607,11 @@ describe("NativeAsyncQuestionCard", () => {
     fireEvent.change(screen.getByLabelText("Custom answer for Any constraints?"), {
       target: { value: "No downtime" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send answers" }));
 
     expect((await screen.findByRole("alert")).textContent).toContain("Bridge unavailable");
     expect(
-      (screen.getByRole("button", { name: "Send answer" }) as HTMLButtonElement).disabled,
+      (screen.getByRole("button", { name: "Send answers" }) as HTMLButtonElement).disabled,
     ).toBe(false);
   });
 

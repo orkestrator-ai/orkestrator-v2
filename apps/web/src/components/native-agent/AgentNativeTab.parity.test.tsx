@@ -3092,8 +3092,8 @@ describe("AgentNativeTab", () => {
         // Only the transcript has answered: whether this was answered is unknown.
         const target = await screen.findByRole("group", { name: "Which target?" });
         expect((target as HTMLFieldSetElement).disabled).toBe(true);
-        expect(screen.getByRole("button", { name: "Staging" }).getAttribute("aria-pressed")).toBe(
-          "false",
+        expect((screen.getByRole("radio", { name: "Staging" }) as HTMLInputElement).checked).toBe(
+          false,
         );
         expect(
           (screen.getByRole("button", { name: "Send answer" }) as HTMLButtonElement).disabled,
@@ -3102,11 +3102,11 @@ describe("AgentNativeTab", () => {
         await act(async () => releaseState());
         await waitFor(() =>
           expect(
-            screen.getByRole("button", { name: "Production" }).getAttribute("aria-pressed"),
-          ).toBe("true"),
+            (screen.getByRole("radio", { name: "Production" }) as HTMLInputElement).checked,
+          ).toBe(true),
         );
-        expect(screen.getByRole("button", { name: "Staging" }).getAttribute("aria-pressed")).toBe(
-          "false",
+        expect((screen.getByRole("radio", { name: "Staging" }) as HTMLInputElement).checked).toBe(
+          false,
         );
         expect(screen.queryByRole("button", { name: "Send answer" }) === null).toBe(true);
         expect(enqueuePromptQueueMessageMock).not.toHaveBeenCalled();
@@ -3123,6 +3123,9 @@ describe("AgentNativeTab", () => {
       renderInAppCommandScope(
         <AgentNativeTab tabId="tab-async-two-windows" data={identity("codex")} isActive />,
       );
+      const custom = await screen.findByRole("radio", { name: "Write my own answer" });
+      await waitFor(() => expect(custom.matches(":disabled")).toBe(false));
+      fireEvent.click(custom);
       const field = await screen.findByLabelText("Custom answer for Which target?");
       await waitFor(() => expect((field as HTMLTextAreaElement).disabled).toBe(false));
       fireEvent.change(field, { target: { value: "Canary first, never sent" } });

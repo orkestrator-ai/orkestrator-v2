@@ -26,6 +26,7 @@
  *
  * Browser-safe.
  */
+import { OperationStatusSchema } from "../../operation-status.js";
 import * as Schema from "effect/Schema";
 import type {
   DesignCanvas,
@@ -1037,5 +1038,83 @@ export const DESIGN_V2_COMMANDS = [
   designSessionUnlinkCommand,
 ] as const;
 
+const platform = Schema.Literals(["claude", "codex"]);
+const target = { environmentId: DesignEnvironmentIdSchema };
+const requestId = Schema.String.check(Schema.isUUID());
+const owner = { installationId: boundedString(1, 256) };
+export const DesignLaunchInputSchema = Schema.Struct({
+  ...target,
+  ...owner,
+  name: boundedString(1, 120),
+  preset: Schema.Literals(["none", "mobile", "desktop"]),
+  agent: Schema.NullOr(platform),
+  brief: boundedString(0, 20000),
+  model: Schema.optionalKey(boundedString(0, 512)),
+  reasoningEffort: Schema.optionalKey(boundedString(0, 100)),
+  fastMode: Schema.optionalKey(Schema.Boolean),
+  attachments: Schema.Array(
+    Schema.Struct({
+      type: Schema.Literal("image"),
+      path: boundedString(1, 4096),
+      filename: Schema.optionalKey(boundedString(1, 512)),
+    }),
+  ).check(Schema.isMaxLength(20)),
+});
+export type DesignLaunchInput = typeof DesignLaunchInputSchema.Type;
+const launchProgress = Schema.Struct({
+  ...OperationStatusSchema.fields,
+  requestId,
+  agent: Schema.NullOr(platform),
+  canvasId: Schema.NullOr(Schema.String),
+  frameId: Schema.NullOr(Schema.String),
+  tabId: Schema.NullOr(Schema.String),
+  actions: Schema.Array(Schema.Literals(["refresh", "open", "retry-link"])),
+});
+export type DesignLaunchProgress = typeof launchProgress.Type;
+export const designLaunchCommand = defineCommand({
+  ...common,
+  name: "design_launch",
+  args: Schema.Struct({
+    ...DesignLaunchInputSchema.fields,
+    requestId,
+    namespace: boundedString(1, 256),
+  }),
+  result: launchProgress,
+  critical: ["installationId", "requestId", "namespace"],
+});
+export const designGetLaunchCommand = defineCommand({
+  ...common,
+  name: "design_get_launch",
+  read: true,
+  args: Schema.Struct({
+    ...target,
+    requestId: Schema.optionalKey(requestId),
+    before: Schema.optionalKey(Schema.String),
+  }),
+  result: Schema.Struct({
+    ...owner,
+    namespace: Schema.String,
+    operations: Schema.Array(launchProgress),
+    more: Schema.Boolean,
+  }),
+  critical: [],
+});
+export const designRetryLinkCommand = defineCommand({
+  ...common,
+  name: "design_retry_link",
+  args: Schema.Struct({ ...target, ...owner, requestId, operationId: boundedString(1, 256) }),
+  result: launchProgress,
+  critical: ["installationId", "requestId", "operationId"],
+});
+export const DESIGN_LAUNCH_COMMANDS = [
+  designLaunchCommand,
+  designGetLaunchCommand,
+  designRetryLinkCommand,
+] as const;
+
 /** Every `design` command. */
-export const DESIGN_COMMANDS = [...DESIGN_LEGACY_COMMANDS, ...DESIGN_V2_COMMANDS] as const;
+export const DESIGN_COMMANDS = [
+  ...DESIGN_LEGACY_COMMANDS,
+  ...DESIGN_V2_COMMANDS,
+  ...DESIGN_LAUNCH_COMMANDS,
+] as const;

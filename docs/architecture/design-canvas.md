@@ -25,27 +25,25 @@ identifies the canvas and travels with the user's first message or attachment.
 While the chip is present, that message also carries the design tool guidance
 in a system-instructions frame.
 
-A brief is the new agent tab's opening prompt, and the backend owns sending
-it. `handTabInitialPromptToBackend` (`apps/web/src/lib/tab-initial-prompt.ts`)
-puts it on the tab's durable prompt queue under
-`initial-prompt:<environment>:<tab>` as soon as the tab exists. The backend
-queue dispatcher creates the session, waits until the environment is ready for
-agents and sends it, so switching environment, or never opening the tab, does
-not hold up the first turn. Until that queue write lands, the prompt also
-stays on the tab as a renderer fallback, sent under the same request id, which
-the backend dedupes. The fallback never joins a running turn's id-less queue
-(`noQueue` in the controller's `submit`). The review action's opening prompt
-uses the same helper. One window is accepted: the queue write is issued by the
-renderer that created the tab, so a renderer that dies between creating the
-tab and that write loses the brief. It lasts a few milliseconds of renderer
-work, every renderer-created tab has the same exposure, and closing it would
-need a backend command that creates the tab and queues the prompt together,
-while the pane layout deliberately never stores prompts.
+The workspace command `design_launch` records its request in the
+[backend operation ledger](backend-operations.md). The owner reserves a canvas
+ID, commits the document and optional preset together, queues any brief with
+the new native tab's initial prompt ID, then links the conversation. The
+queue dispatcher waits for environment readiness and owns delivery even
+when no window has opened the tab. The window only places and focuses tabs.
+If it cannot open them, the workspace remains in Saved designs.
+
+`design_get_launch` returns an exact request or a page of this environment's
+receipts, including interrupted launches. A replay returns the original
+operation. A failed association offers **Retry link** (`design_retry_link`),
+which never queues another prompt. A lost queue reply is checked against
+the queue and session dispatch journal. Missing evidence leaves the brief
+uncertain and preserves the canvas. Only a failure before queue hand-off
+can roll back a pristine canvas with the original creation receipt.
 
 Images pasted into the **New design** brief are written into the environment
 (`.orkestrator/clipboard/`, like a composer paste). They travel as attachments
-of the queued prompt, and are also seeded into the new agent tab's draft for
-the fallback until the queue write lands. The chat in the design tab's agent panel is an ordinary native conversation, so
+of the queued prompt. Without a brief they stay in the local composer draft. The chat in the design tab's agent panel is an ordinary native conversation, so
 pasting an image into its composer attaches it as usual. New design and Ask
 agent reserve attachment slots as paste events arrive and disable confirmation
 until decoding and file writes settle. Submission freezes further image pastes;

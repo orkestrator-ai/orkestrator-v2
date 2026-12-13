@@ -425,6 +425,8 @@ function installDesignLaunchFixture() {
       if (command === "write_local_file")
         return `/tmp/design-fixture/${(args as { filePath: string }).filePath}` as T;
       if (command === "design_action") return [] as T;
+      if (command === "design_get_launch")
+        return { installationId: "fixture", namespace: "ns", operations: [], more: false } as T;
       if (command === "design_capabilities") return ok<T>(capabilities);
       if (command === "design_readiness")
         return ok<T>({

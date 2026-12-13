@@ -326,6 +326,20 @@ async function executeDelete(service: DesignService, entry: DesignPendingOperati
       throw new DesignError("expired-operation", "This operation is no longer pending");
     if (record.state === "deleted")
       throw new DesignError("deleted", "This design was already deleted");
+    const owner = entry.descriptor.preconditions.launchOwner;
+    if (
+      owner &&
+      (record.statusVersion !== 0 ||
+        record.sessions.length ||
+        record.document.revision !== 1 ||
+        !record.receipts.some(
+          (receipt) =>
+            receipt.kind === "create_canvas" &&
+            receipt.state === "committed" &&
+            receipt.correlationId === owner,
+        ))
+    )
+      throw new DesignError("conflict", "The design changed during launch");
     const expected = entry.descriptor.preconditions.canvasRevision;
     if (expected === undefined)
       throw new DesignError("invalid-input", "Missing expected canvas revision");

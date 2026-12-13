@@ -126,3 +126,88 @@ test("old backends show upgrade guidance and recover with Check again", async ({
   await page.getByRole("button", { name: "New design workspace" }).click();
   await expect(create).toBeEnabled();
 });
+
+test("Saved designs recovers interrupted launches and retries only the association", async ({
+  page,
+}, info) => {
+  await page.goto("/design-launch");
+  await page.reload();
+  await page.evaluate(() => {
+    const original = window.orkestrator!.invoke;
+    let repaired = false;
+    const requestId = "00000000-0000-4000-8000-000000000001";
+    const op = {
+      requestId,
+      operationId: "op",
+      revision: 2,
+      state: "partial",
+      stage: "link-session",
+      canvasId: "cb1541ff",
+      frameId: null,
+      tabId: "agent",
+      agent: "claude",
+      actions: ["open", "retry-link"],
+    };
+    window.orkestrator!.invoke = async <T>(name: string, args?: unknown) => {
+      if (name === "design_get_launch")
+        return {
+          installationId: "node",
+          namespace: "ns",
+          more: false,
+          operations: repaired
+            ? []
+            : [
+                op,
+                {
+                  ...op,
+                  operationId: "op2",
+                  canvasId: "def456ab",
+                  stage: "queue-uncertain",
+                  actions: ["open"],
+                },
+                {
+                  ...op,
+                  operationId: "op3",
+                  canvasId: "ad123456",
+                  stage: "create-document",
+                  state: "running",
+                  actions: ["refresh"],
+                },
+                {
+                  ...op,
+                  operationId: "op4",
+                  canvasId: null,
+                  state: "interrupted",
+                  stage: "reserve",
+                  actions: [],
+                },
+              ],
+        } as T;
+      if (name === "design_retry_link" && (args as { requestId: string }).requestId === requestId) {
+        repaired = true;
+        return {
+          ...op,
+          revision: 3,
+          state: "succeeded",
+          stage: "completed",
+          actions: ["open"],
+        } as T;
+      }
+      return original<T>(name, args as Record<string, unknown>);
+    };
+  });
+  await page.getByRole("button", { name: "New design workspace" }).click();
+  await page.getByRole("tab", { name: "Saved designs" }).click();
+  const dialog = page.getByRole("dialog", { name: "Design workspace" });
+  const retry = dialog.getByRole("button", { name: "Retry link" });
+  await expect(retry).toBeVisible();
+  await retry.focus();
+  await dialog.screenshot({
+    path: `output/visual-previews/design-recovery-${info.project.name}.png`,
+  });
+  await retry.press("Enter");
+  await expect(retry).toHaveCount(0);
+  await dialog.screenshot({
+    path: `output/visual-previews/design-repaired-${info.project.name}.png`,
+  });
+});

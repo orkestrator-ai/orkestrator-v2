@@ -90,6 +90,20 @@ const ticketSetupWatches = defineScopedSlot<Map<string, TicketSetupWatch>>(
     return watched;
   },
 );
+function ticketSetupWatchKey(projectId: string, requestId: string): string {
+  return JSON.stringify([projectId, requestId]);
+}
+
+/**
+ * Whether a ticket's setup is still being observed on `scope`. A stopped
+ * watch holds no timer, so it reads nothing more.
+ */
+export function isObservingTicketSetup(
+  scope: NodeScope,
+  target: { projectId: string; requestId: string },
+): boolean {
+  return ticketSetupWatches(scope).has(ticketSetupWatchKey(target.projectId, target.requestId));
+}
 /** Poll delays: soon after the first answer, then every two seconds. */
 const TICKET_SETUP_POLL_MS = [500, 1_000, 2_000];
 /** About half an hour of setup before the board is left to report it. */
@@ -115,7 +129,7 @@ export function observeTicketSetup(
 ): void {
   if (scope.disposed) return;
   const watched = ticketSetupWatches(scope);
-  const key = JSON.stringify([target.projectId, target.requestId]);
+  const key = ticketSetupWatchKey(target.projectId, target.requestId);
   if (watched.has(key)) return;
   const watch: TicketSetupWatch = {};
   watched.set(key, watch);

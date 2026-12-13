@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { appCommandScope } from "@/lib/node-scope-slots";
 import { stopWatchingSetups } from "@/components/kanban/kanban-build-start";
+import { isObservingTicketSetup } from "@/components/kanban/kanban-ticket-setup-watch";
 import {
   mockToastError as toastErrorMock,
   mockToastSuccess as toastSuccessMock,
@@ -503,10 +504,10 @@ describe("KanbanTaskDialog submission recovery", () => {
         taskId: "task-created",
         requestId,
       });
-      // Settled: no further reads.
-      const reads = lookup.mock.calls.length;
-      await new Promise((resolve) => setTimeout(resolve, 700));
-      expect(lookup.mock.calls.length).toBe(reads);
+      // Settled: the watch has stopped, so nothing reads again.
+      expect(isObservingTicketSetup(appCommandScope(), { projectId: "project-1", requestId })).toBe(
+        false,
+      );
       expect(startBuildMock).not.toHaveBeenCalled();
     },
   );

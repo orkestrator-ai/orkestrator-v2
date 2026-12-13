@@ -5,6 +5,7 @@ import type {
 } from "@/components/review/ReviewLaunchDialog";
 import type { ClaudeModel } from "@/lib/claude-types";
 import { FALLBACK_CLAUDE_MODELS } from "@/lib/claude-fallback-models";
+import { codexReasoningChoices } from "@orkestrator/protocol/codex-model-catalog";
 import { CODEX_MODELS } from "@/lib/codex-models";
 import type { AgentModelCatalogState } from "@/stores/agentModelCatalogStore";
 import {
@@ -115,7 +116,7 @@ export function buildReviewModelCatalog(models: ReviewCatalogModels): ReviewMode
     id: model.id,
     name: model.name,
     description: model.description,
-    reasoningEfforts: [...(model.reasoningEfforts ?? ["medium", "high"])],
+    reasoningEfforts: codexReasoningChoices(model).map(({ id }) => id),
     supportsSpeed: true as const,
   }));
 

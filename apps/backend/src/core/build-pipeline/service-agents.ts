@@ -1,3 +1,4 @@
+import { resolveLaunchEffort } from "../codex-launch-effort.js";
 import { settlePipelineSessionActivity } from "./session-activity.js";
 import { buildPipelineDisputedCheckInput } from "./review-fanout.js";
 /**
@@ -336,6 +337,17 @@ export class BuildPipelineAgents {
     // semantics. The provider may still have a connection default, so use that
     // effective model for the speed capability check without pinning it here.
     const capabilityModel = model ?? defaults.model;
+    // Persistent cannot be inherited from the shared connection: its model
+    // may differ from the one selected or substituted for this step.
+    const effort = await resolveLaunchEffort(
+      selection.agent,
+      selection.effort ??
+        (selection.agent === "codex" && defaults.effort === "persistent"
+          ? defaults.effort
+          : undefined),
+      capabilityModel,
+      context.readCatalog,
+    );
     const fastMode = await resolveFastMode(
       selection.agent,
       selection.fastMode ?? defaults.fastMode,
@@ -346,7 +358,7 @@ export class BuildPipelineAgents {
     return {
       agent: selection.agent,
       ...(model ? { model } : {}),
-      ...(selection.effort ? { effort: selection.effort } : {}),
+      ...(effort ? { effort } : {}),
       ...(typeof fastMode === "boolean" ? { fastMode } : {}),
       ...(substitution && substitution.modelId === model
         ? { modelSubstitution: substitution }

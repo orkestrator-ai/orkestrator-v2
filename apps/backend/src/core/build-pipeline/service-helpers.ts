@@ -344,13 +344,13 @@ export interface BuildStepSelection {
 export type AgentModelCatalogReader = () => Promise<readonly AgentModel[]>;
 
 /**
- * Wrap a catalogue read so repeated speed resolutions share one fetch.
+ * Share one catalogue fetch across speed and reasoning checks.
  *
  * The underlying command can peek bridges and wait on live ACP catalogue
  * fetches, so a fan-out that resolves one selection per reviewer must not pay
  * for it once per reviewer. A failure resolves to an empty catalogue rather
- * than rejecting: the catalogue only ever narrows a Fast choice, so losing it
- * must leave the provider as the authority instead of failing the caller.
+ * than rejecting. Fast can defer to the provider without a catalogue.
+ * Persistent requires a model that advertises it.
  */
 export function createAgentModelCatalogReader(
   load: () => Promise<readonly AgentModel[]>,

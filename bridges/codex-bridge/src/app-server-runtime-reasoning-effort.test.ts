@@ -5,7 +5,7 @@
  */
 import { describe, expect, test } from "bun:test";
 
-import { harness, type Harness } from "./app-server-runtime-test-harness.js";
+import { harness, threadPayload, type Harness } from "./app-server-runtime-test-harness.js";
 
 function numberedTurns(): Record<string, () => unknown> {
   let turns = 0;
@@ -46,5 +46,60 @@ describe("reasoning effort across turns", () => {
     await h.drain();
 
     expect(turnStarts(h).map((request) => request.params.effort)).toEqual(["persistent", "high"]);
+  });
+});
+
+describe("resuming a Codex thread", () => {
+  test.each([
+    [{}, "persistent"],
+    [{ model: "astra", modelReasoningEffort: "high" }, "high"],
+    [{ model: "sol" }, undefined],
+  ] as const)("uses the resumed effort unless overridden by %j", async (overrides, expected) => {
+    const h = await harness({
+      ...numberedTurns(),
+      "thread/resume": () => ({
+        thread: threadPayload("thread-1"),
+        model: "astra",
+        reasoningEffort: "persistent",
+      }),
+    });
+    const resumed = await h.runtime.resumeSession({
+      threadId: "thread-1",
+      mode: "build",
+      ...overrides,
+    });
+    const sessionId = resumed!.sessionId;
+    const config = await h.runtime.getConfig(sessionId);
+    expect(config?.model).toBe("model" in overrides ? overrides.model : "astra");
+    expect(config?.modelReasoningEffort).toBe(expected);
+    await h.runtime.prompt(sessionId, { prompt: "continue", requestId: "req-1", attachments: [] });
+    await h.child().waitForRequest("turn/start", 1);
+    expect(turnStarts(h)[0]?.params.effort ?? undefined).toBe(expected);
+    complete(h, "turn-1");
+    await h.drain();
+  });
+
+  test("a settings notification can supply a missing effort but cannot undo a user edit", async () => {
+    const h = await harness();
+    const { sessionId } = (await h.runtime.resumeSession({ threadId: "thread-1", mode: "build" }))!;
+    const notify = () =>
+      h.child().notify("thread/settings/updated", {
+        threadId: "thread-1",
+        threadSettings: { model: "astra", effort: "persistent" },
+      });
+    notify();
+    await h.drain();
+    expect(await h.runtime.getConfig(sessionId)).toMatchObject({
+      model: "astra",
+      modelReasoningEffort: "persistent",
+    });
+    await h.runtime.updateConfig(sessionId, {
+      mode: "build",
+      model: "astra",
+      modelReasoningEffort: "high",
+    });
+    notify();
+    await h.drain();
+    expect((await h.runtime.getConfig(sessionId))?.modelReasoningEffort).toBe("high");
   });
 });

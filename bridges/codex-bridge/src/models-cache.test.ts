@@ -155,8 +155,19 @@ describe("normalizeReasoningOptions", () => {
     ]);
   });
 
-  test("falls back to high for non-array and wholly invalid inputs", () => {
-    for (const value of [null, {}, [{ effort: "unknown" }]]) {
+  test("preserves an explicit empty or fully filtered effort list", () => {
+    for (const levels of [[], [{ effort: "unknown" }]]) {
+      const [model] = parseModelCatalog(
+        JSON.stringify({ models: [{ slug: "empty", supported_reasoning_levels: levels }] }),
+      );
+      expect(model?.reasoningEfforts).toEqual([]);
+      expect(model?.reasoningOptions).toEqual([]);
+      expect(model?.defaultReasoningEffort).toBeUndefined();
+    }
+  });
+
+  test("falls back to high for non-array inputs", () => {
+    for (const value of [null, {}]) {
       expect(normalizeReasoningOptions(value).map((option) => option.effort)).toEqual(["high"]);
     }
   });

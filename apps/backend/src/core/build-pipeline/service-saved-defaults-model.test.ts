@@ -64,6 +64,44 @@ async function launchFromSavedDefaults(
 }
 
 describe("a Build started from saved Codex defaults on a login that does not offer them", () => {
+  test.each([true, false])(
+    "checks the replacement model for Persistent in every stage (supported: %s)",
+    async (supported) => {
+      await withService(
+        async (service, storage, provider) => {
+          provider.resolveDefaultModel = answerFromChatGptLogin;
+          await saveCodexDefaults(storage, {
+            platforms: {
+              codex: { mode: "native", model: "gpt-5.4", reasoningEffort: "persistent" },
+            },
+          });
+          const current = await launchFromSavedDefaults(service, storage);
+          expect(current.phase).toBe("complete");
+          for (const phase of ["build", "review", "verify", "pr"]) {
+            const created = provider.created.find((row) => row.phase === phase);
+            expect(created?.options?.model).toBe("gpt-6.1-sol");
+            expect(created?.options?.effort).toBe(supported ? "persistent" : undefined);
+          }
+          expect(
+            (await storage.loadConfig()).global.agentSettings?.platforms?.codex?.reasoningEffort,
+          ).toBe("persistent");
+        },
+        {
+          modelCatalog: [
+            {
+              platform: "codex",
+              id: "gpt-6.1-sol",
+              label: "Sol",
+              reasoning: supported
+                ? [{ id: "persistent", label: "Persistent" }]
+                : [{ id: "high", label: "High" }],
+            },
+          ],
+        },
+      );
+    },
+  );
+
   test("runs its review stage on an offered model, as its build stage does", async () => {
     await withService(async (service, storage, provider) => {
       provider.resolveDefaultModel = answerFromChatGptLogin;

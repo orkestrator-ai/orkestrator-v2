@@ -95,6 +95,7 @@ import type {
   OpenCodeModelCatalogEntry,
   Project,
 } from "../models.js";
+import { codexReasoning } from "@orkestrator/protocol/codex-model-catalog";
 import type { AgentModel, AgentReasoningOption } from "@orkestrator/protocol/native-agent";
 import { discoverHostPiModelCatalog } from "../host-model-catalog/index.js";
 import { removeProjectGitMirror } from "../project-git-mirror.js";
@@ -286,41 +287,14 @@ function catalogForClient(cache: AgentModelCatalogCache, version?: number): Agen
   };
 }
 
-/**
- * A Codex model's reasoning choices. `reasoningEfforts` is the complete list
- * of what the model advertises; `reasoningOptions` only carries labels and may
- * describe some of those efforts. Taking the options as the list would drop
- * every unlabelled effort (and could leave one the fallback default), so the
- * ids come from the efforts and the options supply labels where they exist.
- */
-export function codexReasoningChoices(
-  model: Pick<CodexModelCatalogEntry, "reasoningEfforts" | "reasoningOptions">,
-): AgentReasoningOption[] {
-  const labels = new Map<string, string>(
-    model.reasoningOptions?.map((option) => [option.effort, option.label]),
-  );
-  // Filtering unfamiliar efforts can leave an explicit empty list. Only
-  // catalogues missing both lists need the legacy defaults.
-  const ids = model.reasoningEfforts ??
-    model.reasoningOptions?.map((option) => option.effort) ?? ["medium", "high"];
-  return ids.map((effort) => ({
-    id: effort,
-    label: labels.get(effort) ?? reasoningOptionLabel(effort),
-  }));
-}
-
 export function normalizedCodexModels(models: readonly CodexModelCatalogEntry[]): AgentModel[] {
   return models.map((model): AgentModel => {
-    const reasoning = codexReasoningChoices(model);
     return {
       platform: "codex",
       id: model.id,
       label: model.name,
       providerLabel: "Codex",
-      reasoning,
-      defaultReasoningId:
-        fallbackReasoningId(reasoning, model.defaultReasoningEffort) ??
-        model.defaultReasoningEffort,
+      ...codexReasoning(model),
       // No `parameters`: the Codex bridge honours no provider-only axis.
       // `model/list` cannot say where a reasoning summary is supported, so
       // none is offered; adding one means a descriptor the bridge applies.

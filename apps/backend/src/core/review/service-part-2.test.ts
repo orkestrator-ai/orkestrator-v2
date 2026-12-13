@@ -1913,6 +1913,41 @@ test("MultiReviewService persists a resolved speed its own supervisor can still 
   );
 });
 
+test("Multi Review checks Persistent separately for each role against one catalogue", async () => {
+  const provider = new Provider();
+  provider.statusValue = "running";
+  let reads = 0;
+  await withService(
+    "env-persistent",
+    provider,
+    async ({ start }) => {
+      const astra = { agent: "codex" as const, model: "astra", reasoningEffort: "persistent" };
+      const workflow = await start([astra], { ...astra, model: "sol" });
+      expect(workflow.reviewers[0]?.reasoningEffort).toBe("persistent");
+      expect(workflow.addressFindingsModel.reasoningEffort).toBeUndefined();
+      expect(reads).toBe(1);
+    },
+    {
+      packageFlow: true,
+      invoke: async <T>(command: string, args?: Record<string, unknown>): Promise<T> => {
+        if (command === "get_native_agent_model_catalog") {
+          reads++;
+          return [
+            {
+              platform: "codex",
+              id: "astra",
+              label: "Astra",
+              reasoning: [{ id: "persistent", label: "Persistent" }],
+            },
+            { platform: "codex", id: "sol", label: "Sol", reasoning: [] },
+          ] as T;
+        }
+        return stableReviewInvoker<T>(command, args);
+      },
+    },
+  );
+});
+
 test("MultiReviewService leaves the model catalogue unread when no speed is configured", async () => {
   const provider = new Provider();
   provider.statusValue = "running";

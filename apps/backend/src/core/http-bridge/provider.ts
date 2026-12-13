@@ -243,7 +243,11 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
             ? {
                 title: label,
                 model: options.model ?? this.connection.model,
-                modelReasoningEffort: options.effort ?? this.connection.effort,
+                // A cached connection can serve sessions on different models.
+                // Persistent must be authorized for this session's model.
+                modelReasoningEffort:
+                  options.effort ??
+                  (this.connection.effort === "persistent" ? undefined : this.connection.effort),
                 mode,
                 clientSessionKey,
                 agentMcp,

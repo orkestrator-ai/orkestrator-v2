@@ -1,3 +1,4 @@
+import { resolveLaunchEffort } from "../codex-launch-effort.js";
 import { AGENT_PLATFORM_LABELS } from "@orkestrator/protocol/agent-platforms";
 import {
   addressFindingsPreExistingFailurePolicy,
@@ -1382,12 +1383,12 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     const config = await this.storage.loadConfig();
     const repository = config.repositories[input.projectId] ?? {};
     const readCatalog = this.catalogReaderFor(input.environmentId);
-    const withFastMode = (selection: MultiReviewModelSelection) =>
+    const configureSelection = (selection: MultiReviewModelSelection) =>
       this.configuredSelection(selection, environment, config, repository, readCatalog);
     const [reviewers, reviewModelSelection, addressFindingsModel] = await Promise.all([
-      Promise.all(input.reviewers.map(withFastMode)),
-      input.reviewModel ? withFastMode(input.reviewModel) : undefined,
-      withFastMode(input.addressFindingsModel),
+      Promise.all(input.reviewers.map(configureSelection)),
+      input.reviewModel ? configureSelection(input.reviewModel) : undefined,
+      configureSelection(input.addressFindingsModel),
     ]);
     // Coordinator and MCP starts bypass the launcher's duplicate warning, so
     // the count is measured here too. It is advisory: duplicates stay valid.
@@ -6038,9 +6039,8 @@ export class MultiReviewService implements KeyedWorkflowOwner {
   /**
    * A catalogue reader scoped to one environment, shared by every selection.
    *
-   * The read is lazy because most workflows configure no speed at all, and the
-   * command behind it can wait on live bridge catalogue fetches. Nothing on
-   * this path should pay for it unless a Fast choice actually needs narrowing.
+   * The command can wait on live bridges. Only read it when a Fast or
+   * Persistent selection needs a model capability check.
    */
   private catalogReaderFor(environmentId: string): AgentModelCatalogReader {
     return createAgentModelCatalogReader(() =>
@@ -6062,9 +6062,16 @@ export class MultiReviewService implements KeyedWorkflowOwner {
       selection.model === "default" ? undefined : selection.model,
       readCatalog,
     );
-    const { fastMode: _requestedFastMode, ...rest } = selection;
+    const { fastMode: _requestedFastMode, reasoningEffort: requestedEffort, ...rest } = selection;
+    const reasoningEffort = await resolveLaunchEffort(
+      selection.agent,
+      requestedEffort,
+      selection.model,
+      readCatalog,
+    );
     return {
       ...rest,
+      ...(reasoningEffort ? { reasoningEffort } : {}),
       ...(typeof fastMode === "boolean" ? { fastMode } : {}),
     };
   }

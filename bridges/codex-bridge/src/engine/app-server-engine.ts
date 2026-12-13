@@ -2129,6 +2129,7 @@ export class AppServerEngine implements CodexEngine {
     const response = await this.supervisor.requestOnGeneration<{
       thread: Record<string, unknown>;
       model?: unknown;
+      reasoningEffort?: unknown;
       activePermissionProfile?: { id?: unknown } | null;
     }>(generation, "thread/resume", {
       threadId,
@@ -2149,6 +2150,9 @@ export class AppServerEngine implements CodexEngine {
       response.model,
       projectSkillsKey,
     );
+    if (typeof response.reasoningEffort === "string" && response.reasoningEffort.trim()) {
+      thread.reasoningEffort = response.reasoningEffort.trim();
+    }
     await this.assertNoToolHistory(thread.id ?? threadId, options.config, true);
     return thread;
   }

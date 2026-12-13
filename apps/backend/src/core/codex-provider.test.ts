@@ -24,6 +24,18 @@ describe("HTTP bridge provider (codex)", () => {
     });
   });
 
+  test("Persistent belongs to a checked model, never to the shared connection", async () => {
+    const { provider, requests } = httpProvider(() => Response.json({ sessionId: "codex-1" }), {
+      ...codexConnection,
+      effort: "persistent",
+    });
+    await provider.createSession("build", "First", { model: "sol" });
+    await provider.createSession("review", "Second", { model: "astra", effort: "persistent" });
+    expect(
+      requests.map((request) => JSON.parse(String(request.init.body)).modelReasoningEffort),
+    ).toEqual([undefined, "persistent"]);
+  });
+
   test.each([
     ["build", "build"],
     ["review", "build"],

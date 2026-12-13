@@ -1,3 +1,4 @@
+import { resolveLaunchEffort } from "../codex-launch-effort.js";
 import { DEFAULT_AGENT_ACCOUNT_ID } from "@orkestrator/protocol/agent-accounts";
 import { recurringDiagnosticsRegistry } from "../recurring/index.js";
 import type { TurnFailureKind } from "@orkestrator/protocol/agent-usage-limits";
@@ -1716,6 +1717,13 @@ export class NativeAgentService {
         : undefined;
     const modelSubstitution = resolution?.substitution;
     if (resolution?.modelId) input = { ...input, model: resolution.modelId };
+    const reasoningEffort = await resolveLaunchEffort(
+      input.agent,
+      input.reasoningEffort,
+      input.model,
+      () => this.catalogs.refreshModels(input.environmentId),
+    );
+    if (reasoningEffort !== input.reasoningEffort) input = { ...input, reasoningEffort };
     if (reportSession && (input.agent === "claude" || input.agent === "codex")) {
       const approvalMode =
         input.approvalMode ??

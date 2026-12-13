@@ -45,6 +45,7 @@ const RESUME_ADVICE =
 const TERMINAL_RECONCILE_BUFFER_MAX_BYTES = 2 * 1024 * 1024;
 const TERMINAL_RECONCILE_BUFFER_MAX_FRAMES = 1_024;
 const TERMINAL_RECONCILE_RETRY_MS = 100;
+export const TERMINAL_INPUT_SILENCE_MS = 750;
 
 /**
  * Wire shape of a `terminal-output-<sessionId>` event.
@@ -329,6 +330,7 @@ export function useTerminal({
   const shouldListenOutput =
     outputVisible || !replayOutputBuffer || !scope.client.terminal.suspendOutputWhenHidden;
   const outputVisibleRef = useRef(shouldListenOutput);
+  const checkSilentOutputRef = useRef<(() => void) | null>(null);
   const syncOutputVisibilityRef = useRef<((visible: boolean) => void) | null>(null);
 
   useLayoutEffect(() => {
@@ -941,10 +943,110 @@ export function useTerminal({
         setIsConnecting(false);
       };
 
+      // Input and output travel independently. A writable PTY can outlive a
+      // silent output stream without a disconnect or a later frame to expose
+      // the revision gap. After a delivered write, a check reads the snapshot
+      // once no new output has arrived for the silence window. Writes share a
+      // pending check; one delivered after a check was armed has not had its
+      // full window, so it gets a trailing check of its own. Only output that
+      // advances the stream cancels a check: a duplicate frame is no sign of
+      // life, and output a write's acknowledgement wait overlapped may be an
+      // earlier keystroke's echo rather than this one's response.
+      let silenceTimer: ReturnType<typeof setTimeout> | null = null;
+      let silenceCheckRunning = false;
+      /** Output frames that advanced the stream, or triggered a reconciliation. */
+      let outputProgress = 0;
+      /** Delivered writes the silence check has to cover. */
+      let quietWrites = 0;
+      /** Writes a completed check, or later progress, has covered. */
+      let coveredWrites = 0;
+      /** Writes delivered before the pending timer was armed. */
+      let armedWrites = 0;
+      const clearSilenceTimer = () => {
+        if (silenceTimer !== null) clearTimeout(silenceTimer);
+        silenceTimer = null;
+      };
+      const noteOutputProgress = () => {
+        outputProgress += 1;
+        coveredWrites = quietWrites;
+        clearSilenceTimer();
+      };
+      const armSilenceCheck = () => {
+        if (
+          silenceTimer !== null ||
+          silenceCheckRunning ||
+          coveredWrites >= quietWrites ||
+          disposed ||
+          !isCurrentConnect() ||
+          !outputSnapshotStarted ||
+          !replayOutputBuffer
+        )
+          return;
+        armedWrites = quietWrites;
+        silenceTimer = setTimeout(runSilenceCheck, TERMINAL_INPUT_SILENCE_MS);
+      };
+      const recoverSilentOutput = () => {
+        // Listeners stay registered: removing the last one would tear down a
+        // WebSocket channel that still owes acknowledgements for input, and a
+        // shared stream stays shared. The transport replaces the carrier, and
+        // its reopen or resubscription reconciles the handoff.
+        let recovering = false;
+        try {
+          recovering = scope.client.terminal.recoverOutput?.(id) ?? false;
+        } catch (error) {
+          log.warn("output.recover-failed", { sessionId: id, error: formatLogError(error) });
+        }
+        if (!recovering) {
+          // Main owns the stream, or nothing holds one: snapshots keep
+          // catching this terminal up after each quiet write.
+          log.debug("output.recover-unavailable", () => ({ sessionId: id }));
+          return;
+        }
+        log.info("output.recovered-silent-stream", { sessionId: id });
+      };
+      const runSilenceCheck = (): void => {
+        silenceTimer = null;
+        if (disposed || !isCurrentConnect() || !outputSnapshotStarted) return;
+        const through = armedWrites;
+        const activity = outputProgress;
+        const generation = activeGeneration;
+        const revision = lastReceivedRevision;
+        silenceCheckRunning = true;
+        void reconcileSnapshot()
+          .then(() => {
+            // A password prompt or a program with echo off may have produced
+            // nothing. Only replace a carrier the snapshot proved missed output.
+            if (
+              disposed ||
+              !isCurrentConnect() ||
+              !outputSnapshotStarted ||
+              activity !== outputProgress ||
+              !cursorTrusted ||
+              (generation === activeGeneration && lastAppliedRevision <= revision)
+            )
+              return;
+            recoverSilentOutput();
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            silenceCheckRunning = false;
+            coveredWrites = Math.max(coveredWrites, through);
+            armSilenceCheck();
+          });
+      };
+      const checkSilentOutput = () => {
+        if (disposed || !isCurrentConnect() || !outputSnapshotStarted || !replayOutputBuffer)
+          return;
+        quietWrites += 1;
+        armSilenceCheck();
+      };
+
       const handleOutput = (payload: TerminalOutputPayload) => {
         if (disposed || !isCurrentConnect()) return;
         const data = decodeTerminalOutputPayload(payload);
         if (data === null) {
+          // A desync triggers its own reconciliation.
+          noteOutputProgress();
           void releaseIfSessionStopped();
           return reconcileSnapshot();
         }
@@ -954,6 +1056,16 @@ export function useTerminal({
           revision: cursor.revision,
           generation: cursor.generation,
         };
+        // A frame already covered (a replay overlapping a snapshot, or a
+        // repeat) says nothing about whether the stream still delivers.
+        if (
+          pending.revision === null ||
+          pending.generation === null ||
+          pending.generation !== activeGeneration ||
+          pending.revision > lastReceivedRevision
+        ) {
+          noteOutputProgress();
+        }
 
         if (snapshotPending) {
           bufferLiveOutput(pending);
@@ -993,6 +1105,8 @@ export function useTerminal({
         if (visible === Boolean(outputController)) return;
         outputSnapshotStarted = false;
         if (!visible) {
+          // A hidden pane listens to nothing; revealing it reads a snapshot.
+          noteOutputProgress();
           outputController?.abort();
           outputController = null;
           safelyUnlisten(stopOutput);
@@ -1043,10 +1157,12 @@ export function useTerminal({
         if (listenAbortControllerRef.current === listenAbortController) {
           listenAbortControllerRef.current = null;
         }
+        if (checkSilentOutputRef.current === checkSilentOutput) checkSilentOutputRef.current = null;
         if (syncOutputVisibilityRef.current === syncOutputVisibility) {
           syncOutputVisibilityRef.current = null;
         }
         syncOutputVisibility(false);
+        clearSilenceTimer();
         for (const unlisten of reconnectUnlisteners) safelyUnlisten(unlisten);
         if (reconciliationRetryTimer) clearTimeout(reconciliationRetryTimer);
         reconciliationRetryTimer = null;
@@ -1056,6 +1172,7 @@ export function useTerminal({
       // changes only output demand, leaving the terminal attached.
       unlistenRef.current = dispose;
       syncOutputVisibilityRef.current = syncOutputVisibility;
+      checkSilentOutputRef.current = checkSilentOutput;
       try {
         syncOutputVisibility(outputVisibleRef.current);
         await outputReady;
@@ -1360,6 +1477,8 @@ export function useTerminal({
       await disconnect();
     } else {
       connectGenerationRef.current += 1;
+      // connect() checks the refs synchronously, before React commits the reset.
+      isConnectedRef.current = false;
       isConnectingRef.current = false;
       cleanupEventListener();
       sessionIdRef.current = null;
@@ -1519,6 +1638,9 @@ export function useTerminal({
         // The backend refuses in band rather than throwing when the PTY is
         // gone, so a resolved promise is not proof the keystroke landed.
         if (delivered) {
+          // Even when output overlapped the acknowledgement wait: it may be an
+          // earlier keystroke's echo. The check is cancelled by later progress.
+          if (sessionIdRef.current === currentSessionId) checkSilentOutputRef.current?.();
           log.recovered("input.undelivered", inputLogScope);
         } else {
           log.throttled("warn", "input.undelivered", {

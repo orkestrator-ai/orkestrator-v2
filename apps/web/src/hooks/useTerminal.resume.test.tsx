@@ -103,11 +103,13 @@ function mountTerminal(
   slot: TerminalResumeSlot | undefined,
   applied: Applied,
   onData?: (data: Uint8Array) => unknown,
+  attachExistingOnly = false,
 ) {
   const rendered = renderHookInAppCommandScope(() =>
     useTerminal({
       containerId: "container-1",
       existingSessionId: SESSION,
+      attachExistingOnly,
       persistSession: true,
       replayOutputBuffer: true,
       resumeSlot: slot,
@@ -157,6 +159,27 @@ describe("useTerminal re-attach with a kept stream cursor", () => {
 
   afterEach(() => {
     cleanup();
+  });
+
+  it("reattaches a connected backend-owned shell on explicit reconnect", async () => {
+    const applied: Applied = [];
+    getTerminalStateSnapshotMock.mockImplementation(async () => stateSnapshot("prompt", 1, 4));
+    getTerminalOutputSnapshotMock.mockImplementation(async () => ({
+      mode: "delta",
+      output: "missed",
+      revision: 2,
+      generation: 4,
+    }));
+    const view = mountTerminal(createTerminalResumeSlot(), applied, undefined, true);
+    await connect(view);
+    const original = emitOutput;
+    await act(async () => view.result.current.reconnect());
+    expect(view.result.current.isConnected).toBe(true);
+    expect(emitOutput).not.toBe(original);
+    expect(applied).toEqual([
+      { kind: "replay", text: "prompt" },
+      { kind: "append", text: "missed" },
+    ]);
   });
 
   it("applies only the missed output when the kept cursor is current", async () => {

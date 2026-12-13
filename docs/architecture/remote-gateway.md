@@ -26,9 +26,9 @@ running Orkestrator.
   printed in the logs (normally `http://127.0.0.1:34121/` without Tailscale),
   not the internal Vite URL on port `1420`.
 
-Do not run a standalone backend alongside Electron against the same data
-directory. Do not use Tailscale Funnel; the backend is intended to stay
-private to the tailnet.
+Only one backend can own a data directory. Electron can attach to that
+owner in [service mode](#desktop-lifetime). Keep the backend private to
+the tailnet and avoid Tailscale Funnel.
 
 The published package runs the same service with `orkestrator serve` (the
 bare `orkestrator --host …` forms keep working). Its client commands
@@ -47,6 +47,68 @@ Serve, the tailnet address or SSH interactively. That
 uses launchd on macOS and systemd on Linux. The service runs versioned releases
 through a launcher, which goes back to the previous release when a new one
 fails to start. See [host-updates.md](host-updates.md#standalone-service).
+
+## Desktop lifetime
+
+**Desktop-managed** is the default. Electron starts a child and waits for its
+shutdown on quit. Closing the last main window quits on Linux. On macOS the
+app stays open until Quit. A first-run setup window can close between steps
+without quitting. Existing standalone installations require explicit opt-in.
+
+**Service-managed** keeps accepted work running across closing all windows,
+quitting Electron and disconnecting all clients. The machine must stay awake
+and the user service must keep running. A macOS LaunchAgent depends on a
+login session. On Linux, enable lingering for unattended work after logout.
+
+1. Let important work settle before changing owners. Quit Electron and stop
+   any foreground backend. Use the desktop's data directory on every command.
+   Check `orkestrator service status` for the directory, configured desktop
+   mode, unit and active backend owner. Check for an overriding
+   `ORKESTRATOR_DATA_DIR` or pass the exact path with `--data-dir DIR`.
+2. Run `orkestrator service install --desktop`. Choose the remote listener
+   during installation. Service arguments govern remote access in this mode.
+   The desktop web access switch applies only to desktop-managed publication.
+   The service also gets a private loopback control listener and command node
+   support. Reinstalling preserves the opt-in. A dry run makes no change.
+3. Once both mode and owner show `service`, open Electron normally. A browser
+   or mobile client can use its authorized service address independently.
+   A status of `unknown` or `unreported` cannot confirm a running owner.
+   If Local cannot connect, check the unit and service log, restart the unit
+   or reinstall a compatible release with the same options, then reopen the
+   app. An older release may lack ownership information. Electron never starts
+   a replacement or searches other directories in service mode.
+4. To pause without changing modes, stop the named user unit with the service
+   manager. To revert, quit the app, run `orkestrator service uninstall`,
+   verify shutdown, then reopen the app. Data and installed releases remain.
+   Explicit shutdown can interrupt work. After a restart, check the
+   [operation snapshot](backend-operations.md) for progress and available
+   actions before deciding whether to retry an uncertain result.
+
+The opt-in is the presence of `backend/desktop-service` in that directory.
+All backend entry points acquire the same process lock before storage opens
+and retain it through drain. Under the lock a backend refuses to start only
+when the instance descriptor names a process whose identity still matches;
+a descriptor left by a crash whose pid was reused does not block startup.
+The private version 1 descriptor adds `owner` (`desktop`, `service` or
+`foreground`). When a verified service or foreground backend owns an
+unenrolled directory, Electron leaves Local unavailable but still opens saved
+remote machines.
+
+`service install --desktop` publishes a new enrollment under that lock after
+rechecking the owner, writes it only after the unit, and removes it again when
+the install then fails. `service uninstall` stops the unit by name even when
+its file is gone, and keeps the enrollment, unit and releases unless the
+manager confirms the job is stopped or absent; a timed-out or failed probe is
+not proof.
+
+Electron verifies file permissions, process identity, the local control
+endpoint and a compatible authenticated hello matching installation and
+generation. On disconnect it suspends the route and retries discovery for the
+same installation with backoff. Only an open event stream resets the backoff;
+after about a minute of failures Local is reported unavailable, and discovery
+keeps retrying at the capped interval so the same session recovers when the
+service returns. A changed generation discards replay cursors. Discovery never
+resends a mutation. The launcher owns toolchains and service updates.
 
 ## Connecting `orkestrator.dev`
 
@@ -418,7 +480,8 @@ original deadline.
 A local desktop window on main's relay takes everything through Electron main:
 every backend event, terminal output included, is parsed in main and relayed to
 each window, and each command is cloned, stringified, fetched, parsed and cloned
-back. By default a new local window uses this gateway itself instead. The
+back. Service-managed windows use this relay so main can verify a new port
+after a restart. By default a desktop-managed window uses the gateway directly. The
 choice is `global.localWindowGatewayTransport` (Settings → Experimental, read
 once as each window is created): unset or `true` is the direct transport, and
 only an explicit `false` keeps the relay, so a user who turned it off before the
@@ -973,9 +1036,30 @@ reconnects on its own capped, jittered ladder (`ReconnectBackoff` from
   `gateway.keepalive` event, sent once at connect and then on each tick. A
   gateway that ignores the parameter sends none, and the client then does not
   watch that open stream, so an older backend is not taken for a dead link. The
-  terminal streams and the terminal WebSocket share the link and have no watchdog
-  of their own: the main stream's drops them too, and retries any of their
-  attempts still unanswered once it reopens.
+  main stream's watchdog also drops the terminal streams and terminal
+  WebSocket that share the link. When the main stream reopens, it retries
+  any terminal connection attempts that still have no answer.
+- A terminal can miss output even while the connection stays open. After a
+  successful write, if no new output arrives for 750 ms, `useTerminal` checks
+  the shell's output from its last applied revision. Only a frame that
+  advances the stream cancels the check: a duplicate does not, and output that
+  arrived while the write awaited its acknowledgement may be an earlier
+  keystroke's echo. Further keystrokes share the pending check, and a write
+  delivered after it was armed gets a trailing check of its own. If the
+  backend has advanced and nothing arrived meanwhile, the renderer applies the
+  missed output and asks the transport to replace the output's carrier
+  (`recoverTerminalOutput`, `NodeTerminalTransport.recoverOutput`); its
+  listeners stay registered. A shared terminal stream is closed and reopened
+  even though other terminals ride it, since an in-place filter change would
+  keep the stalled connection, and each terminal on it reconciles from the
+  reopen's desync. A WebSocket channel stops taking new input (the sequencer
+  sends it over HTTP behind the outstanding acknowledgements) and is
+  resubscribed from its applied cursor only once every operation on it has
+  settled, so no pending keystroke is rejected. A transport that cannot replace
+  the carrier (main owns the stream in an Electron IPC window) keeps the
+  terminal current through these snapshots. A program with echo disabled can
+  legitimately stay quiet; an unchanged revision replaces nothing. Recovery
+  never displays input locally or resends it.
 - A stream refused with `401` is no outage, because the link is up and no retry
   will help. The state goes back to `connecting` while retries continue, so reads
   run again and show the failure, and a tab signed in with a cookie session

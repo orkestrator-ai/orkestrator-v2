@@ -54,6 +54,8 @@ type DesiredChannel = {
   pendingOutputBytes: number;
   pendingAcknowledgement: { generation: number; revision: number } | null;
   acknowledgementTimer: ReturnType<typeof setTimeout> | null;
+  /** `refreshOutput` asked for a resubscription once pending operations settle. */
+  outputRefreshPending: boolean;
 };
 
 type PendingOperation = {
@@ -233,6 +235,7 @@ export class TerminalWebSocketClient {
         pendingOutputBytes: 0,
         pendingAcknowledgement: null,
         acknowledgementTimer: null,
+        outputRefreshPending: false,
       };
       this.desired.set(sessionId, channel);
       this.ensureSocket();
@@ -343,6 +346,59 @@ export class TerminalWebSocketClient {
     }
     await completion;
     return true;
+  }
+
+  /**
+   * Replaces one session's output subscription on the open socket. A consumer
+   * calls this once a snapshot proved output went missing while its input was
+   * still being acknowledged, so the socket itself is answering.
+   *
+   * Input already sent on the channel keeps its acknowledgements: tearing the
+   * channel down would reject them and fence the terminal's input queue. The
+   * channel stops taking new input at once (the input sequencer then sends it
+   * over HTTP, behind those acknowledgements), and only once every operation on
+   * it has settled is it unsubscribed and subscribed again from its applied
+   * cursor. The server answers with an exact replay, or asks for a snapshot,
+   * which reaches the consumer as a desync.
+   *
+   * Returns false when this client carries no channel for the session.
+   */
+  refreshOutput(sessionId: string): boolean {
+    const channel = this.desired.get(sessionId);
+    if (this.disposed || !channel) return false;
+    // A subscription or a snapshot recovery is already on its way.
+    if (channel.channelId === null || channel.awaitingSnapshot) return true;
+    channel.outputRefreshPending = true;
+    // Not `markUnavailable`: the socket is fine, so no compatibility stream is
+    // started and no other terminal pays for a rebuilt shared stream.
+    channel.usable = false;
+    this.refreshOutputWhenSettled(channel);
+    return true;
+  }
+
+  private refreshOutputWhenSettled(channel: DesiredChannel): void {
+    if (!channel.outputRefreshPending) return;
+    if (this.disposed || this.desired.get(channel.sessionId) !== channel) {
+      channel.outputRefreshPending = false;
+      return;
+    }
+    for (const pending of this.pendingOperations.values()) {
+      if (pending.channel === channel) return;
+    }
+    channel.outputRefreshPending = false;
+    // A reconnect or a recovery cleared the subscription and is renewing it.
+    if (channel.channelId === null) return;
+    this.flushAcknowledgement(channel);
+    try {
+      this.send({ type: "unsubscribe", channelId: channel.channelId });
+    } catch {
+      // Socket close reconciliation will finish cleanup.
+    }
+    this.channels.delete(channel.channelId);
+    channel.channelId = null;
+    // Frames the old subscription already queued still apply and advance the
+    // cursor the new subscription resumes from.
+    void channel.applicationTail.then(() => this.scheduleSubscribe(channel, 0));
   }
 
   observeSnapshot(sessionId: string, snapshot: Snapshot): void {
@@ -1043,6 +1099,7 @@ export class TerminalWebSocketClient {
   }
 
   private removeChannel(channel: DesiredChannel): void {
+    channel.outputRefreshPending = false;
     this.flushAcknowledgement(channel);
     this.desired.delete(channel.sessionId);
     if (channel.retryTimer) clearTimeout(channel.retryTimer);
@@ -1069,6 +1126,8 @@ export class TerminalWebSocketClient {
     this.pendingRequests.clear();
     this.rejectAllOperations(error);
     for (const channel of this.desired.values()) {
+      // The new socket subscribes every channel afresh.
+      channel.outputRefreshPending = false;
       this.clearAcknowledgement(channel);
       channel.applicationEpoch += 1;
       if (channel.retryTimer) clearTimeout(channel.retryTimer);
@@ -1240,6 +1299,12 @@ export class TerminalWebSocketClient {
     this.pendingOperations.delete(operationId);
     this.pendingOperationBytes -= pending.bytes;
     clearTimeout(pending.timeout);
+    if (pending.channel.outputRefreshPending) {
+      // After the caller has settled this operation and any others it is
+      // settling in the same pass.
+      const channel = pending.channel;
+      queueMicrotask(() => this.refreshOutputWhenSettled(channel));
+    }
     return pending;
   }
 

@@ -13,7 +13,7 @@ import {
   isTerminalPublicOperationState,
   PUBLIC_OPERATION_RETENTION,
   publicNamespaceCreatedAt,
-  type PublicActionName,
+  type OperationName,
   type PublicDispatchState,
   type PublicErrorCode,
   type PublicExecutionState,
@@ -83,7 +83,7 @@ export interface PublicOperationRecord {
   /** sha256(authority, action, scope, requestId); namespace-independent. */
   requestKey: string;
   authority: PublicAuthority;
-  action: PublicActionName;
+  action: OperationName;
   /** Canonical target scope, e.g. `project:<id>` or `environment:<id>`. */
   scope: string;
   /** sha256 of the canonical validated intent. */
@@ -173,7 +173,7 @@ export function namespaceStatus(index: PublicOperationIndex, namespace: string):
 
 export function requestKey(
   authority: PublicAuthority,
-  action: PublicActionName,
+  action: OperationName,
   scope: string,
   requestId: string,
 ): string {
@@ -188,7 +188,7 @@ export function requestKey(
     .digest("hex");
 }
 
-export function intentFingerprint(action: PublicActionName, intent: unknown): string {
+export function intentFingerprint(action: OperationName, intent: unknown): string {
   return createHash("sha256").update(canonicalJson({ action, intent })).digest("hex");
 }
 

@@ -148,7 +148,7 @@ const scopeDesign = defineScopedSlot("design-domain", (scope) => {
   return () => domainApi(client, designClient);
 });
 
-function design(scope?: NodeScope): DesignApi {
+export function design(scope?: NodeScope): DesignApi {
   return scopeDesign(scope)();
 }
 

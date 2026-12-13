@@ -13,7 +13,8 @@ import { WindowScope } from "@/lib/node-scope/window-scope";
 import { createBrowserNodeClient } from "@/lib/node-scope/browser-node-client";
 import { createNodeTransport } from "@/lib/native/node-transport";
 import { FakeNodeClient } from "@/test/render-in-node-scope";
-import { useTerminal } from "./useTerminal";
+import { installControlledTimeout } from "../../../../tests/helpers/controlled-timeout";
+import { TERMINAL_INPUT_SILENCE_MS, useTerminal } from "./useTerminal";
 
 const NODE_A = "bk_terminal-a" as BackendId;
 const NODE_B = "bk_terminal-b" as BackendId;
@@ -248,6 +249,125 @@ test("adding a terminal through the browser stream keeps the existing snapshot a
     expect(filters).toEqual([["terminal-output-pty-a", "terminal-output-pty-b"]]);
     expect(terminalStreamCount).toBe(1);
   } finally {
+    b.unmount();
+    a.unmount();
+    windowScope.dispose();
+    globalThis.fetch = originalFetch;
+    globalThis.EventSource = originalEventSource;
+  }
+});
+
+test("a silent shared browser stream is replaced for every terminal on it after a proven miss", async () => {
+  // Two terminals share one filtered stream that stops delivering while its
+  // commands still succeed. Removing and re-adding one terminal's listener
+  // would only change the filter in place, keeping both on the dead stream.
+  const originalFetch = globalThis.fetch;
+  const originalEventSource = globalThis.EventSource;
+  const encoder = new TextEncoder();
+  const streams: Array<ReadableStreamDefaultController<Uint8Array>> = [];
+  const send = (stream: number, event: string, payload: unknown) =>
+    streams[stream]!.enqueue(encoder.encode(`data: ${JSON.stringify({ event, payload })}\n\n`));
+  let backendRevision = 1;
+  globalThis.EventSource = undefined as unknown as typeof EventSource;
+  globalThis.fetch = (async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/hello")) return new Response(null, { status: 404 });
+    if (url.pathname.endsWith("/events")) {
+      const events = url.searchParams.get("includeEvents");
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            if (!events) return;
+            streams.push(controller);
+            send(streams.length - 1, "gateway.terminal-stream", {
+              streamId: `shared-${streams.length}`,
+            });
+          },
+        }),
+      );
+    }
+    if (!url.pathname.endsWith("/invoke")) throw new Error(`Unexpected request ${url.pathname}`);
+    const call = JSON.parse(String(init?.body)) as {
+      command: string;
+      args: Record<string, unknown>;
+    };
+    switch (call.command) {
+      case "get_terminal_session":
+        return Response.json({ result: { id: call.args.sessionId, running: true } });
+      case "get_terminal_output_snapshot": {
+        const since = call.args.sinceRevision as number | undefined;
+        if (since === undefined) {
+          return Response.json({
+            result: { output: "screen", revision: 1, generation: 1, truncated: false },
+          });
+        }
+        const missed = call.args.sessionId === "pty-a" && since < backendRevision ? "missed" : "";
+        return Response.json({
+          result: { mode: "delta", output: missed, revision: backendRevision, generation: 1 },
+        });
+      }
+      case "set_terminal_stream_events":
+        return Response.json({ result: { status: "applied" } });
+      default:
+        return Response.json({ result: null });
+    }
+  }) as typeof fetch;
+  windowScope = new WindowScope();
+  const options = { baseUrl: "https://terminal.example", credential: "test-token" };
+  const transport = createNodeTransport(options);
+  const client = createBrowserNodeClient({
+    nodeId: NODE_B,
+    transport: options,
+    createTransport: () => transport,
+  });
+  const scope = windowScope.open({ role: "leaf", client });
+  const received = { a: [] as string[], b: [] as string[] };
+  const decoder = new TextDecoder();
+  const mount = (existingSessionId: "pty-a" | "pty-b") =>
+    renderHook(
+      () =>
+        useTerminal({
+          containerId: null,
+          environmentId: "env-1",
+          isLocal: true,
+          existingSessionId,
+          attachExistingOnly: true,
+          persistSession: true,
+          replayOutputBuffer: true,
+          onReplay: (data) =>
+            void received[existingSessionId.slice(4) as "a" | "b"].push(decoder.decode(data)),
+          onData: (data) => {
+            received[existingSessionId.slice(4) as "a" | "b"].push(decoder.decode(data));
+          },
+        }),
+      { wrapper: inScope(scope) },
+    );
+  const a = mount("pty-a");
+  const b = mount("pty-b");
+  const clock = installControlledTimeout(TERMINAL_INPUT_SILENCE_MS);
+  try {
+    await act(() => a.result.current.connect());
+    await act(() => b.result.current.connect());
+    expect(streams).toHaveLength(1);
+
+    // The shell answered, but the stream delivered nothing.
+    backendRevision = 2;
+    await act(() => a.result.current.write("ls\r"));
+    expect(clock.advance()).toBe(1);
+    await waitFor(() => expect(received.a).toContain("missed"));
+    await waitFor(() => expect(streams).toHaveLength(2));
+
+    // Output nobody typed for arrives live on the fresh stream, for both.
+    await act(async () => {
+      send(1, "terminal-output-pty-a", { text: "later", revision: 3, generation: 1 });
+      send(1, "terminal-output-pty-b", { text: "other", revision: 3, generation: 1 });
+    });
+    await waitFor(() => expect(received.a.at(-1)).toBe("later"));
+    await waitFor(() => expect(received.b.at(-1)).toBe("other"));
+    expect(a.result.current.isConnected).toBe(true);
+    expect(b.result.current.isConnected).toBe(true);
+  } finally {
+    clock.restore();
     b.unmount();
     a.unmount();
     windowScope.dispose();

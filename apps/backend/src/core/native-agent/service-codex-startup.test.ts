@@ -284,8 +284,7 @@ test("callers waiting on a failed Codex create share one retry", async () => {
         // One waiter starts the retry, the other finds it in flight.
         await waitForCondition(() => resolveModel.mock.calls.length === 2);
         await waitForCondition(() => lookups.count >= before + 6);
-        // Every lookup after the first waits on `retryLookup`, so nothing can
-        // reach a create before it is released.
+        // The retry is parked on `retryLookup`, so nothing can have created yet.
         expect(creates).not.toHaveBeenCalled();
       } finally {
         failing.resolve();
@@ -295,8 +294,7 @@ test("callers waiting on a failed Codex create share one retry", async () => {
       for (const session of await Promise.all(waiters)) {
         expect(session).toMatchObject({ providerSessionId: "replacement" });
       }
-      // Both waiters have settled, so a second retry would already have
-      // asked for the model again.
+      // Every waiter has settled, so these counts are final: one retry, shared by both.
       expect(resolveModel).toHaveBeenCalledTimes(2);
       expect(creates).toHaveBeenCalledTimes(1);
       expect(attempts).toBe(2);

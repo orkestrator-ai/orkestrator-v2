@@ -194,6 +194,14 @@ Published desktop releases and the in-app updater are described in [`docs/develo
 
 `mise run release:desktop` creates and pushes the version tag that triggers container publishing; the tag must match the root `package.json` version.
 
+### Work while the desktop is closed
+
+By default, quitting Orkestrator stops its local backend. For unattended
+work, quit the app, run `orkestrator service install --desktop` for the same
+data directory and reopen the app. Check the configured mode and running
+owner with `orkestrator service status`. See [service mode and recovery](docs/architecture/remote-gateway.md#desktop-lifetime)
+before switching or reverting.
+
 ### Standalone backend and hosted client
 
 Open [`orkestrator.dev`](https://www.orkestrator.dev) and select **Log in**, or connect directly at [`orkestrator.dev/connect`](https://www.orkestrator.dev/connect).

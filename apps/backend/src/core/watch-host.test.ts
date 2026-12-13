@@ -25,33 +25,36 @@ function fakeHelper() {
   };
   child.unref = () => undefined;
   const sent: Array<Record<string, unknown>> = [];
+  const waiting: Array<{ count: number; resolve: () => void }> = [];
   child.stdin.setEncoding("utf8");
   child.stdin.on("data", (chunk: string) => {
     for (const line of chunk.split("\n")) if (line) sent.push(JSON.parse(line));
+    for (const waiter of waiting.splice(0))
+      if (sent.length >= waiter.count) waiter.resolve();
+      else waiting.push(waiter);
   });
+  /**
+   * Write to the host's side and resolve once that chunk was delivered. The host
+   * reads stdout synchronously, and its listener was registered first, so it has
+   * handled the chunk by then.
+   */
+  const emit = (text: string) => {
+    const delivered = once(child.stdout, "data");
+    child.stdout.write(text);
+    return delivered.then(() => undefined);
+  };
   return {
     child: child as unknown as ChildProcess,
     raw: child,
     sent,
-    /** Resolves once the host has read the message. */
-    say: (message: unknown) => deliver(child.stdout, `${JSON.stringify(message)}\n`),
+    emit,
+    say: (message: unknown) => emit(`${JSON.stringify(message)}\n`),
+    /** Resolves once the host has sent at least `count` messages to this helper. */
+    sentAt: (count: number) =>
+      sent.length >= count
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => waiting.push({ count, resolve })),
   };
-}
-
-/**
- * Writes to a fake helper's stdout and resolves after its `data` event. The
- * host's own listener was added first and handles a line synchronously, so
- * the message has been processed when this settles.
- */
-function deliver(stdout: PassThrough, text: string): Promise<void> {
-  const read = once(stdout, "data").then(() => undefined);
-  stdout.write(text);
-  return read;
-}
-
-/** Waits for the host's writes to a fake helper's stdin until `check` holds. */
-async function until(check: () => boolean, stdin: PassThrough): Promise<void> {
-  while (!check()) await once(stdin, "data");
 }
 
 function hostWith() {
@@ -231,8 +234,8 @@ describe("WatchHost", () => {
         ],
       ],
     });
+    await helper.sentAt(3);
     expect(seen).toEqual(["only x"]);
-    await until(() => helper.sent.length >= 3, helper.raw.stdin);
     expect(helper.sent).toEqual([
       { op: "watch", id: 1, path: "/repo", recursive: true },
       { op: "close", id: 1 },
@@ -274,12 +277,12 @@ describe("WatchHost", () => {
     });
     second.on("error", (error: NodeJS.ErrnoException) => errors.push(`second ${error.code}`));
     const helper = helpers[1]!;
-    await until(() => helper.sent.length >= 1, helper.raw.stdin);
+    await helper.sentAt(1);
     const refusedId = helper.sent.at(-1)!.id;
     await helper.say({ type: "error", id: refusedId, code: "ENOENT" });
     expect(errors).toEqual(["first ENOENT"]);
     await expect(second.established).rejects.toMatchObject({ code: "ECANCELED" });
-    await until(() => helper.sent.at(-1)!.id !== refusedId, helper.raw.stdin);
+    await helper.sentAt(2);
     expect(helper.sent.at(-1)).toMatchObject({ op: "watch", path: "/repo" });
     expect(helper.sent.at(-1)!.id).not.toBe(refusedId);
     expect(host.openWatches).toBe(1);
@@ -292,8 +295,9 @@ describe("WatchHost", () => {
     const handle = host.watch("/wt", () => undefined, { recursive: true });
     void handle.established?.then(() => (established = true));
     expect(helpers).toHaveLength(1);
-    await until(() => helpers[0]!.sent.length >= 1, helpers[0]!.raw.stdin);
+    await helpers[0]!.sentAt(1);
     expect(helpers[0]!.sent).toEqual([{ op: "watch", id: 1, path: "/wt", recursive: true }]);
+    // Only the helper's answer settles it.
     expect(established).toBe(false);
 
     await helpers[0]!.say({ type: "ready", id: 1 });
@@ -374,10 +378,7 @@ describe("WatchHost", () => {
     handle.close();
     handle.close();
     await expect(handle.established).rejects.toMatchObject({ code: "ECANCELED" });
-    await until(
-      () => helpers[0]!.sent.some((message) => message.op === "close"),
-      helpers[0]!.raw.stdin,
-    );
+    await helpers[0]!.sentAt(2);
     expect(helpers[0]!.sent.filter((message) => message.op === "close")).toEqual([
       { op: "close", id: 1 },
     ]);
@@ -419,7 +420,7 @@ describe("WatchHost", () => {
 
     host.watch("/c", () => undefined, { recursive: true });
     expect(helpers).toHaveLength(2);
-    await until(() => helpers[1]!.sent.length >= 1, helpers[1]!.raw.stdin);
+    await helpers[1]!.sentAt(1);
     expect(helpers[1]!.sent).toEqual([{ op: "watch", id: 3, path: "/c", recursive: true }]);
   });
 
@@ -435,12 +436,12 @@ describe("WatchHost", () => {
     const { host, helpers } = hostWith();
     const errors: unknown[] = [];
     host.watch("/a", () => undefined, { recursive: true }).on("error", (e) => errors.push(e));
-    await deliver(helpers[0]!.raw.stdout, "not json\n");
+    await helpers[0]!.emit("not json\n");
     expect(errors).toHaveLength(1);
     expect(helpers[0]!.raw.killed).toBe(1);
 
     host.watch("/b", () => undefined, { recursive: true }).on("error", (e) => errors.push(e));
-    await deliver(helpers[1]!.raw.stdout, "x".repeat(WATCH_HOST_MAX_LINE_CHARS + 1));
+    await helpers[1]!.emit("x".repeat(WATCH_HOST_MAX_LINE_CHARS + 1));
     expect(errors).toHaveLength(2);
     expect(helpers[1]!.raw.killed).toBe(1);
   });

@@ -1,22 +1,9 @@
-import { wrapSystemInstructions } from "@orkestrator/protocol/review-evidence-frames";
+import { designAgentInstructions } from "@orkestrator/protocol/design-operations";
 import {
   buildPromptWithTranscriptAnnotations,
   sendableTranscriptAnnotations,
   type TranscriptAnnotation,
 } from "./transcript-annotations";
-
-export function designAgentInstructions(canvasId: string): string {
-  return wrapSystemInstructions(
-    [
-      `Use the orkestrator-design MCP server for this design workspace. Canvas ID: ${canvasId}.`,
-      "Start with get_canvas_summary, then get_frame for the frames you need; avoid get_canvas on large designs because it returns every frame's HTML.",
-      "Review the current repository, then build HTML/CSS mockups in this canvas. Designs must be self-contained, with embedded CSS and data-URL images/fonts; authored scripts and remote resources are blocked.",
-      'Pass response:"compact" on mutations so they do not echo HTML. Edit with the frame revision you last read; on a revision conflict, re-read the frame and reapply your change rather than retrying blindly.',
-      "Use capture_frame to review your work visually.",
-      "To save the design into the repository, use save_canvas (not export_canvas plus file tools). Never overwrite an existing file unless you pass the replaceFingerprint reported for it; otherwise choose a new file path.",
-    ].join("\n"),
-  );
-}
 
 function isOpeningContext(tabId: string, annotation: TranscriptAnnotation): boolean {
   return annotation.source === "design" && annotation.id === `${tabId}-design-context`;

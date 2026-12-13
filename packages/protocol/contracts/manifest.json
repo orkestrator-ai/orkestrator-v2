@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1122,
-    "defined": 1122,
+    "commands": 1125,
+    "defined": 1125,
     "untyped": 0,
     "events": 48
   },
@@ -936,6 +936,15 @@
       "argsDigest": "sha256:1d2b4cd0de99fcc6d49c228bcaf6d1648979cffb5fbdd25da2f1272fe353cfe7",
       "resultDigest": "sha256:4c1283a201533ed8a65c01e8d77ec589d2f71c7304eeeed5744ad049fce081a4"
     },
+    "changes_get_review": {
+      "domain": "git",
+      "since": 2,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:78b7370ca741b47e022b3adfba206c75a137c968d0f918249010b22b914ff61a",
+      "resultDigest": "sha256:f6ad95ef2b6119e767adcaa63679cfad62accf601c0b1bb26167f43965f7de20"
+    },
     "changes_get_thread": {
       "domain": "git",
       "since": 1,
@@ -999,6 +1008,15 @@
       "argsDigest": "sha256:42eca411d60367f1875059e373d302ead708800c71e98014655c055b113e426d",
       "resultDigest": "sha256:ddd444abd724210485205b96bbcb165744a5dbd106267d3b67b82207a1d27c50"
     },
+    "changes_send_review": {
+      "domain": "git",
+      "since": 2,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:720fba8ac9fdaaa09a64108bc6b0390fb130065afe027458c984532fa8dabcd6",
+      "resultDigest": "sha256:62d6531ed94813aa15d49bae5ad24cb00b0c23353ec08865a9234fe97f72e4ba"
+    },
     "changes_stage_hunk": {
       "domain": "git",
       "since": 2,
@@ -1007,6 +1025,15 @@
       "critical": ["hunk"],
       "argsDigest": "sha256:3fc96b96ca611dff18dcd3f85868c9600c367435a55945bb14a4432443be22d1",
       "resultDigest": "sha256:bf9c55b3da20edbd8e6d0c9cba0b8ed08f4ba2bc92486ee739a2caf85c30aa79"
+    },
+    "changes_update_review": {
+      "domain": "git",
+      "since": 2,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:7e2b9d0f92c6b2aa8fd931d091f1cdc172c44cd9a141494de65f003a4e962e31",
+      "resultDigest": "sha256:62d6531ed94813aa15d49bae5ad24cb00b0c23353ec08865a9234fe97f72e4ba"
     },
     "check_any_ai_cli": {
       "domain": "agent-servers",
@@ -10183,7 +10210,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:0c601f615f2f2230a5cdd00f9dc32b0db76599e43ba6706e8834de57e140f29e",
-      "resultDigest": "sha256:2e52c734a4fbd3cbb2efae3836f89b1292de660fd0a3d6f37e59050d72c7a740"
+      "resultDigest": "sha256:81ab7a8459e9b3e2a920bd1b8c61fb96988d7e96355f20dc81672dcdada1366a"
     },
     "web_annotations_migration_status": {
       "domain": "web-annotations",
@@ -10192,7 +10219,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:0c601f615f2f2230a5cdd00f9dc32b0db76599e43ba6706e8834de57e140f29e",
-      "resultDigest": "sha256:2e52c734a4fbd3cbb2efae3836f89b1292de660fd0a3d6f37e59050d72c7a740"
+      "resultDigest": "sha256:81ab7a8459e9b3e2a920bd1b8c61fb96988d7e96355f20dc81672dcdada1366a"
     },
     "web_annotations_reconcile_draft": {
       "domain": "web-annotations",

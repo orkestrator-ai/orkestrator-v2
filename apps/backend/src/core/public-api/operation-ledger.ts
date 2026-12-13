@@ -207,7 +207,9 @@ export function isActiveRecord(record: PublicOperationRecord): boolean {
 }
 
 /** Minimal, authority-filtered by the caller. Never forward a domain's raw payload or error. */
-export function operationStatus(record: PublicOperationRecord) {
+export function operationStatus(
+  record: Pick<PublicOperationRecord, "operationId" | "revision" | "stage" | "state">,
+) {
   return {
     operationId: record.operationId,
     revision: record.revision ?? 0,

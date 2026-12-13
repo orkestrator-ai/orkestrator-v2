@@ -81,6 +81,10 @@ export class StorageFiles {
     return this.file("prompt-queues.json");
   }
 
+  diffReviewsFile(): string {
+    return this.file("diff-reviews.json");
+  }
+
   composeDraftsFile(): string {
     return this.file("compose-drafts.json");
   }

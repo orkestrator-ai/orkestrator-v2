@@ -376,14 +376,22 @@ describe("FeaturePlanningService keyed scheduling", () => {
     cleanups.unshift(() => service.shutdown());
     await service.init();
     await settleKeyedWork(time, [service]);
-    expect(starts).toEqual(["start_environment_background"]);
-    expect(provider.sends).toHaveLength(0);
-    await context.storage.updateEnvironment("env-1", { status: "running" });
+    // A legacy planning environment stays stopped. The provider runs independently.
+    expect(starts).not.toContain("start_environment_background");
+    expect(provider.sends).toHaveLength(1);
+    provider.reply(context.sessions.get(featureId!)!);
+    expect((await planningState(context.storage, featureId!)).planning?.phase).toBe("running");
     service.wakeEnvironment("env-1", "environment-change");
     await settleKeyedWork(time, [service]);
     expect(provider.sends).toHaveLength(1);
     expect(service.schedulingStatus()?.wakes["environment-change"]).toBe(1);
-    void featureId;
+    expect((await planningState(context.storage, featureId!)).planning?.phase).toBe("persisting");
+    service.wakeEnvironment("env-1", "environment-change");
+    await settleKeyedWork(time, [service]);
+    expect(await planningState(context.storage, featureId!)).toEqual({
+      status: "confirming",
+      planning: undefined,
+    });
   });
 
   test("a corrupt record and a failed enumeration never stall unrelated work", async () => {

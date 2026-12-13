@@ -409,7 +409,6 @@ export const appendFeatureStoryMessageCommand = defineCommand({
 
 // --- Backend-owned planning -------------------------------------------------------
 
-/** Hands the user's message to the planning supervisor; returns the attached record. */
 export const listFeatureAgentsCommand = defineCommand({
   domain: kanbanDomain,
   critical: [],
@@ -430,6 +429,7 @@ export const convertFeatureStoriesCommand = defineCommand({
   args: Schema.Struct({ featureId: Schema.String }),
   result: FeaturePlanSchema,
 });
+/** Hands the user message to the planning supervisor and returns the attached record. */
 export const startFeaturePlanningCommand = defineCommand({
   domain: kanbanDomain,
   name: "start_feature_planning",

@@ -283,6 +283,7 @@ describe("featurePlanStore", () => {
       "feature",
       "plan this",
       undefined,
+      undefined,
     );
     await waitForProjection(
       () => appCommandStore(featurePlanStore).getState().features[0]?.planning?.phase === "running",
@@ -295,13 +296,14 @@ describe("featurePlanStore", () => {
 
     await appCommandStore(featurePlanStore)
       .getState()
-      .startPlanning("feature-1", "story", "tighten the criteria", "story-7");
+      .startPlanning("feature-1", "story", "tighten the criteria", "story-7", "claude");
 
     expect(mockStartFeaturePlanning).toHaveBeenCalledWith(
       "feature-1",
       "story",
       "tighten the criteria",
       "story-7",
+      "claude",
     );
   });
 

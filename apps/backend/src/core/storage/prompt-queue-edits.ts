@@ -10,7 +10,11 @@ import {
 import { buildInitialPromptWithAttachmentReferences } from "@orkestrator/protocol/initial-prompt-attachments";
 import { transferTarget, transferDraftValue } from "./prompt-transfer.js";
 import type { StorageContext } from "./context.js";
-import { isPersistedComposeDraft } from "./shared.js";
+import {
+  composeDraftRevisionFloor,
+  isComposeDraftTombstone,
+  isPersistedComposeDraft,
+} from "./shared.js";
 import type { PersistedPromptQueue } from "../models.js";
 import { assertValidPromptAttachments, type PromptAttachment } from "../prompt-attachments.js";
 import { promptQueueMessageFingerprint } from "./record-upgrades.js";
@@ -196,19 +200,26 @@ export class PromptQueueEditsRepository {
                 this.repos.files.composeDraftsFile(),
                 draftKey,
                 (stored) => {
+                  const record =
+                    isPersistedComposeDraft(stored, draftKey) ||
+                    isComposeDraftTombstone(stored, draftKey)
+                      ? stored
+                      : undefined;
                   if (
                     stored !== undefined &&
-                    (!isPersistedComposeDraft(stored, draftKey) ||
-                      stored.ownerType !== "environment" ||
-                      stored.ownerId !== environmentId)
+                    (!record ||
+                      record.ownerType !== "environment" ||
+                      record.ownerId !== environmentId)
                   )
                     throw new Error("Invalid draft");
-                  if ((stored?.revision ?? 0) !== target.draftRevision)
+                  // A deleted draft's tombstone counts as no draft (revision 0).
+                  const current = isPersistedComposeDraft(record, draftKey) ? record : undefined;
+                  if ((current?.revision ?? 0) !== target.draftRevision)
                     throw new Error("Draft changed");
                   const value = transferDraftValue(
                     agent,
                     found.message,
-                    stored?.value,
+                    current?.value,
                     target.operationId,
                   );
                   if (!value) return { result: false };
@@ -219,7 +230,9 @@ export class PromptQueueEditsRepository {
                     value,
                     sourcePromptQueue: { queueKey, messageId },
                     updatedAt: nowIso(),
-                    revision: target.draftRevision + 1,
+                    // Above a deleted draft's revision too: a client still
+                    // holding that revision must not match this new draft.
+                    revision: composeDraftRevisionFloor(stored, draftKey) + 1,
                   };
                   if (
                     !isPersistedComposeDraft(draft, draftKey) ||

@@ -3,6 +3,7 @@ import type { OperationAction } from "@orkestrator/protocol/public-api";
 import type { Environment } from "../models.js";
 import { isSetupReady } from "./actions-environments.js";
 import type { PublicOperationRecord } from "./operation-ledger.js";
+import { abandonedPromptTransfer, isPromptTransferExecuting } from "./prompt-transfer-executors.js";
 import { PROJECT_REMOVE_EFFECTS, publicEnvironmentSummary } from "./summaries.js";
 import type { OperationPatch, PublicActionContext } from "./types.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
@@ -193,12 +194,12 @@ registerReconciler("environment.recreate", reconcileStart);
 registerReconciler("environment.stop", reconcileStop);
 registerReconciler("environment.delete", reconcileDelete);
 registerReconciler("environment.create", reconcileCreate);
+// A transfer from an earlier process, or one of this process whose executor
+// returned without settling it (a stage write failed after admission), is
+// settled for review. Neither repeats an interrupt.
 registerReconciler("prompt.transfer", async (record, context) =>
-  fromPreviousGeneration(record, context)
-    ? {
-        ...interrupted("Check the queue and draft before continuing."),
-        stage: record.stage === "interrupting" ? "interrupt-unconfirmed" : "review-draft",
-      }
+  fromPreviousGeneration(record, context) || !isPromptTransferExecuting(record.requestKey)
+    ? abandonedPromptTransfer(record.stage)
     : null,
 );
 registerReconciler("project.remove", reconcileProjectRemove);

@@ -184,7 +184,7 @@ import {
   queuedSettingsLockedError,
   webAnnotationQueueItemFrozenError,
 } from "@/lib/prompt-queue-errors";
-import { queuedPromptControlRestore } from "./queued-prompt-controls";
+import { queuedPromptControlRestore, transferredDraftControls } from "./queued-prompt-controls";
 import {
   autoSteerNotice,
   attachmentsSteerByPath,
@@ -731,7 +731,14 @@ export function SharedNativeAgentController({
   const consumeBrowserAnnotations = useNativeComposeStore(
     (state) => state.consumeBrowserAnnotations,
   );
-  useNativeComposeDraftPersistence(
+  /*
+   * The settings a queued prompt carried, when its transferred draft reached
+   * this composer through recovery rather than this tab's own edit (which
+   * applies them before the transfer). Applied once, below, when the session
+   * accepts settings changes; a later choice by the user is never overridden.
+   */
+  const recoveredTransferControlsRef = useRef<Record<string, unknown> | null>(null);
+  const draftRestoreGeneration = useNativeComposeDraftPersistence(
     platform,
     data.environmentId,
     sessionKey,
@@ -740,6 +747,10 @@ export function SharedNativeAgentController({
     composeScope,
     undefined,
     () => Boolean(paneLayouts.getState().findPaneWithTab(tabId, data.environmentId)),
+    (value) => {
+      const controls = transferredDraftControls(value.metadata);
+      recoveredTransferControlsRef.current = Object.keys(controls).length > 0 ? controls : null;
+    },
   );
   const addTranscriptAnnotation = useCallback(
     (selectedText: string): TranscriptAnnotation | null => {
@@ -2127,6 +2138,26 @@ export function SharedNativeAgentController({
       composeExecutionProfiles.find((profile) => profile.id === DEFAULT_EXECUTION_PROFILE_ID) ??
       composeExecutionProfiles[0]
     )?.id;
+  useEffect(() => {
+    const saved = recoveredTransferControlsRef.current;
+    if (!saved || !composer || settingsLocked) return;
+    recoveredTransferControlsRef.current = null;
+    const controls = queuedPromptControlRestore(saved, composer, effectiveComposeProfileId);
+    if (Object.keys(controls).length === 0) return;
+    void updateControls(controls).catch(() => {
+      toast.error("This prompt was queued with different settings", {
+        id: `queued-settings:${sessionKey}`,
+        description: "They could not be restored. Check the model and settings before sending.",
+      });
+    });
+  }, [
+    composer,
+    draftRestoreGeneration,
+    effectiveComposeProfileId,
+    sessionKey,
+    settingsLocked,
+    updateControls,
+  ]);
   // The profile the picker shows: a pending choice before the backend's own.
   const selectedComposeProfileId =
     ("selectedExecutionProfileId" in optimisticControls.pending

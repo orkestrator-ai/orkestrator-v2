@@ -4,6 +4,8 @@ import { toast } from "sonner";
 import {
   pendingDraftTransfers,
   adoptTransferredDraft,
+  adoptedDraftTransfer,
+  recordAdoptedDraftTransfer,
   composeDraftKey,
   discardComposeDraft,
   DraftRevisionConflictError,
@@ -75,7 +77,7 @@ interface NativeComposeDraftStore<TMention, TAttachment> {
   ) => () => void;
 }
 
-interface PersistedNativeComposeDraft {
+export interface PersistedNativeComposeDraft {
   operationId?: string;
   text: string;
   mentions: unknown[];
@@ -152,8 +154,18 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
   /** Seed launch choices after the saved draft has had a chance to restore. */
   applyDefaults?: () => void,
   isDraftOwner?: () => boolean,
+  /**
+   * A draft a queued-prompt transfer saved entered this composer through
+   * recovery (another client's transfer, or a reload). The client that
+   * started the transfer applies the prompt's settings itself; a recovering
+   * client gets the saved value here to reconcile them.
+   */
+  onTransferRestored?: (value: PersistedNativeComposeDraft) => void,
 ): number {
   const applyDefaultsAfterHydration = useEffectEvent(() => applyDefaults?.());
+  const transferRestored = useEffectEvent((value: PersistedNativeComposeDraft) =>
+    onTransferRestored?.(value),
+  );
   const ownsDraft = useEffectEvent(() => isDraftOwner?.() ?? true);
   const [restoreGeneration, setRestoreGeneration] = useState(0);
   useEffect(() => {
@@ -285,6 +297,10 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
     const persist = (state: NativeComposeDraftState<TMention, TAttachment>): Promise<void> => {
       if (closeOwnsDraft() || (transferred && !locallyChanged)) return Promise.resolve();
       const draft = readDraft(state, sessionKey);
+      // While the composer still holds the transferred text, the save keeps
+      // the transfer's identity: another client resumes and adopts by it.
+      const adopted = adoptedDraftTransfer(key, node);
+      if (adopted && adopted.text === draft.text) draft.operationId = adopted.operationId;
       return isEmptyDraft(draft)
         ? discardComposeDraft(key, undefined, node)
         : persistComposeDraft(key, "environment", environmentId, draft, undefined, node).then(
@@ -468,6 +484,10 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
       } finally {
         applyingHydration = false;
       }
+      if (typeof value.operationId === "string" && value.operationId) {
+        recordAdoptedDraftTransfer(key, node, value.operationId, value.text);
+        transferRestored(value);
+      }
       void rebuildImagePreviews(attachments).catch(() => undefined);
 
       return true;
@@ -502,6 +522,9 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
         }
         if (
           pendingDraftTransfers(node).has(key) ||
+          // Adopted here already: the composer shows it, or it was sent or
+          // cleared and its debounced delete has not landed yet.
+          adoptedDraftTransfer(key, node)?.operationId === operation.operationId ||
           !empty() ||
           (!operation.actions.includes("resume") && operation.stage !== "interrupt-unconfirmed")
         )

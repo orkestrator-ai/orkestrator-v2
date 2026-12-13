@@ -12,8 +12,13 @@ import {
   isActiveRecord,
 } from "./operation-ledger.js";
 import { reconcileOperation } from "./reconciler.js";
+import {
+  abandonedPromptTransfer,
+  claimPromptTransferExecution,
+} from "./prompt-transfer-executors.js";
+import type { OperationHandle, PublicActionContext } from "./types.js";
 import { processStartIdentity } from "../process-identity.js";
-import { transferTarget } from "../storage/index.js";
+import { isRecord, transferTarget } from "../storage/index.js";
 import type { CommandContext } from "../commands/index.js";
 import type { CommandRegistrar, RegistryDependencies } from "../commands/index.js";
 
@@ -94,59 +99,110 @@ export function registerPromptTransfers(
       (messageId !== null && !messageId.trim())
     )
       throw new Error("Invalid prompt transfer request");
-    const { record, replayed } = await ledger.admitPublicOperation({
-      authority: context.authority,
-      action,
-      scope,
-      requestId,
-      namespace,
-      requestKey: requestKey(context.authority, action, scope, requestId),
-      fingerprint: intentFingerprint(action, {
-        installationId,
-        interrupt,
-        messageId,
-        queueRevision,
-        draftRevision,
-      }),
-      generation: context.generation,
-      resolved: { ownerPid: process.pid, ownerStart: processStartIdentity(process.pid) },
-    });
-    if (replayed) return record.operationId;
-    const handle = operationHandle(record, context);
-    await handle.update({ state: "running", stage: "checking" });
-    let moved = false;
-    if (messageId) {
-      try {
-        moved = await command.storage.promptQueueEdits.transferToDraft({
-          queueKey,
-          environmentId,
+    const key = requestKey(context.authority, action, scope, requestId);
+    // Held from before admission until this request stops executing, so the
+    // reconciler never settles a row that is still being worked on.
+    const release = claimPromptTransferExecution(key);
+    try {
+      // A row this process abandoned (a stage write failed after admission)
+      // would hold the scope busy: settle it for review first.
+      const latest = await ledger.latestPublicOperation(context.authority, action, scope);
+      if (latest && isActiveRecord(latest)) await reconcileOperation(latest, context);
+      const { record, replayed } = await ledger.admitPublicOperation({
+        authority: context.authority,
+        action,
+        scope,
+        requestId,
+        namespace,
+        requestKey: key,
+        fingerprint: intentFingerprint(action, {
+          installationId,
+          interrupt,
           messageId,
           queueRevision,
           draftRevision,
-          interrupt,
-          operationId: record.operationId,
-        });
-      } catch {
-        // A different head may already be running. Never send Escape in
-        // response to a stale review or an unconfirmed storage write.
-        await handle.update({ state: "failed", stage: "transfer-refused" });
-        return record.operationId;
-      }
-      if (!moved && !interrupt) {
-        await handle.update({ state: "failed", stage: "draft-occupied" });
-        return record.operationId;
-      }
-    }
-    if (interrupt && target.tmux) {
-      await handle.update({ state: "running", stage: "interrupting", result: { moved } });
+        }),
+        generation: context.generation,
+        resolved: { ownerPid: process.pid, ownerStart: processStartIdentity(process.pid) },
+      });
+      if (replayed) return record.operationId;
+      const handle = operationHandle(record, context);
       try {
-        await context.invoke("claude_tmux_interrupt", target.tmux);
-      } catch {
-        await handle.update({ state: "failed", stage: "interrupt-unconfirmed" });
-        return record.operationId;
+        await executeTransfer(handle, command, context, target, args);
+      } catch (error) {
+        // A stage write failed. Record the review state now if storage
+        // allows; otherwise the reconciler does once this executor is gone.
+        await handle.update(abandonedPromptTransfer(handle.current().stage)).catch(() => undefined);
+        throw error;
+      }
+      return record.operationId;
+    } finally {
+      release();
+    }
+  });
+}
+
+type TransferArgs = {
+  queueKey: string;
+  environmentId: string;
+  interrupt: boolean;
+  messageId: string | null;
+  queueRevision: number;
+  draftRevision: number;
+};
+
+async function executeTransfer(
+  handle: OperationHandle,
+  command: CommandContext,
+  context: PublicActionContext,
+  target: ReturnType<typeof transferTarget>,
+  { queueKey, environmentId, interrupt, messageId, queueRevision, draftRevision }: TransferArgs,
+) {
+  await handle.update({ state: "running", stage: "checking" });
+  const queue = async () => {
+    const current = await command.storage.getPromptQueue(queueKey);
+    return current?.environmentId === environmentId ? current : null;
+  };
+  let moved = false;
+  if (messageId) {
+    try {
+      moved = await command.storage.promptQueueEdits.transferToDraft({
+        queueKey,
+        environmentId,
+        messageId,
+        queueRevision,
+        draftRevision,
+        interrupt,
+        operationId: handle.operationId,
+      });
+    } catch {
+      // The head stays queued. An interrupt is still the user's to send,
+      // but only while the reviewed head is still the queue's head: once it
+      // has been dispatched the running turn is no longer the one reviewed.
+      const head = interrupt ? (await queue())?.messages[0] : undefined;
+      if (!interrupt || !isRecord(head) || head.id !== messageId) {
+        await handle.update({ state: "failed", stage: "transfer-refused" });
+        return;
       }
     }
-    await handle.update({ state: "succeeded", stage: moved ? "draft-ready" : "interrupted" });
-    return record.operationId;
-  });
+    if (!moved && !interrupt) {
+      await handle.update({ state: "failed", stage: "draft-occupied" });
+      return;
+    }
+  } else if (((await queue())?.revision ?? 0) !== queueRevision) {
+    // Nothing anchors an interrupt-only request but the reviewed queue. If it
+    // changed, the queue may have started another turn since the review.
+    await handle.update({ state: "failed", stage: "stale-review" });
+    return;
+  }
+  if (interrupt && target.tmux) {
+    await handle.update({ state: "running", stage: "interrupting", result: { moved } });
+    try {
+      await context.invoke("claude_tmux_interrupt", target.tmux);
+    } catch {
+      await handle.update({ state: "failed", stage: "interrupt-unconfirmed" });
+      return;
+    }
+  }
+  await handle.update({ state: "succeeded", stage: moved ? "draft-ready" : "interrupted" });
 }

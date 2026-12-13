@@ -64,7 +64,7 @@ import { resolvedPlatformSettings } from "@/lib/agent-settings";
 import { usePaneLayoutStore } from "@/stores/paneLayoutStore";
 import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
 import { configStore, useConfigStore } from "@/stores/configStore";
-import { transferTmuxPrompt } from "@/lib/prompt-transfer";
+import { interruptTmuxTurn } from "@/lib/prompt-transfer";
 import { enqueueAgentPrompt } from "@/lib/prompt-queue-sources";
 import { submitClaudeTmuxAddressAll } from "@/lib/claude-tmux-address-all";
 import type { ClaudeTmuxData } from "@/types/paneLayout";
@@ -938,8 +938,7 @@ export function ClaudeTmuxChatTab({
     if (!running || settingsSwitching) return;
     setError(null);
     try {
-      const head = tmuxTabs.getState().getQueuedMessages(storeKey)[0];
-      await transferTmuxPrompt(tmuxScope, environmentId, storeKey, head?.id ?? null, true);
+      await interruptTmuxTurn(tmuxScope, environmentId, storeKey);
       setTabBusy(storeKey, false);
     } catch (e) {
       setError(String(e));

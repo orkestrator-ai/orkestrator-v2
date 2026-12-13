@@ -131,9 +131,51 @@ describe("StorageService drafts", () => {
       expect(await storage.getComposeDraft("mine")).toMatchObject({ revision: 4 });
 
       await storage.deleteComposeDraft("mine", 4);
-      expect(rows.has("mine")).toBe(false);
+      // The content is gone; a tombstone keeps only the key's revision.
+      expect(JSON.parse(rows.entry("mine")!.value ?? "null")).toEqual({
+        draftKey: "mine",
+        ownerType: "environment",
+        ownerId: "e1",
+        deleted: true,
+        updatedAt: expect.any(String),
+        revision: 5,
+      });
+      expect(await storage.getComposeDraft("mine")).toBeNull();
       expect(rows.entry("other")).toEqual(other);
       expect(rows.entry("opaque")).toEqual(opaque);
+    });
+  });
+
+  test("a recreated compose draft never reuses a deleted draft's revision", async () => {
+    await withStorage(async (storage) => {
+      const first = await storage.saveComposeDraft("k", "environment", "e1", { text: "A" }, 0);
+      expect(first.revision).toBe(1);
+      // Another client deletes A; a stale client still holds revision 1.
+      await storage.deleteComposeDraft("k", 1);
+      expect(await storage.getComposeDraft("k")).toBeNull();
+      // A stale client cannot write over the deleted draft as if it were current.
+      await expect(
+        storage.saveComposeDraft("k", "environment", "e1", { text: "stale" }, 1),
+      ).rejects.toThrow("revision conflict");
+      const second = await storage.saveComposeDraft("k", "environment", "e1", { text: "B" }, 0);
+      expect(second.revision).toBe(3);
+      await expect(
+        storage.saveComposeDraft("k", "environment", "e1", { text: "stale" }, 1),
+      ).rejects.toThrow("revision conflict");
+      await expect(storage.deleteComposeDraft("k", 1)).rejects.toThrow("revision conflict");
+      expect(await storage.getComposeDraft("k")).toMatchObject({
+        revision: 3,
+        value: { text: "B" },
+      });
+      // Deleting again keeps the tombstone; the owner sweep removes it.
+      await storage.deleteComposeDraft("k", 3);
+      await storage.deleteComposeDraft("k");
+      expect(
+        (await storage.saveComposeDraft("k", "environment", "e1", { text: "C" }, 0)).revision,
+      ).toBe(5);
+      await storage.deleteComposeDraft("k");
+      await storage.deleteComposeDraftsByEnvironment("e1");
+      expect(storageDatabase(storage).rows("compose-drafts").has("k")).toBe(false);
     });
   });
 

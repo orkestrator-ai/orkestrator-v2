@@ -10,6 +10,10 @@ import { promptQueueKey, applyPromptQueueSnapshot } from "./prompt-queue-persist
 import { createPromptQueueSources } from "./prompt-queue-sources";
 import { claudeTmuxStore, type TmuxQueuedMessage } from "@/stores/claudeTmuxStore";
 import { PromptQueueActionError, composerOccupiedError } from "./prompt-queue-errors";
+import { getPromptTransferCommand } from "@orkestrator/protocol/contract/domains/native-sessions";
+import { parseClaudeTmuxStateKey } from "@orkestrator/protocol/tmux-prompt";
+import { scopeBackendClient } from "@/lib/backend/client";
+import { claudeTmux } from "@/lib/node-scope/domains/claude-tmux";
 
 interface TransferredDraft<T> {
   operationId: string;
@@ -84,7 +88,9 @@ export async function transferPrompt<T>(
       throw new PromptQueueActionError(
         op.stage === "transfer-refused"
           ? "The queue or draft changed, or this prompt cannot be moved. Check both before editing."
-          : "Interrupt unconfirmed. Check the turn and saved draft before continuing.",
+          : op.stage === "stale-review"
+            ? "The queue changed before the interrupt was sent. Check the turn and interrupt again."
+            : "Interrupt unconfirmed. Check the turn and saved draft before continuing.",
       );
   } finally {
     pending.delete(key);
@@ -134,4 +140,35 @@ export async function transferTmuxPrompt(
       .catch(() => null);
     if (source && queue) applyPromptQueueSnapshot(source, queue);
   }
+}
+
+/**
+ * Whether the node negotiated the transfer commands. An unnegotiated client
+ * calls today's commands, so only a known older range answers no.
+ */
+export function supportsPromptTransfer(scope: NodeScope): boolean {
+  const range = scope.client.domains.get()?.["native-sessions"];
+  return !range || range.max >= getPromptTransferCommand.since;
+}
+
+/**
+ * Stops the running tmux turn. A node with the transfer commands moves the
+ * queue head into the composer in the same backend operation. A node that
+ * predates them (known before anything is sent) gets the plain scoped
+ * interrupt it always had, and its queue is left as it is.
+ */
+export async function interruptTmuxTurn(
+  scope: NodeScope,
+  environmentId: string,
+  sessionKey: string,
+) {
+  if (!supportsPromptTransfer(scope)) {
+    const tab = parseClaudeTmuxStateKey(sessionKey);
+    if (!tab || tab.environmentId !== environmentId)
+      throw new PromptQueueActionError("Cannot identify the tmux tab to interrupt.");
+    await claudeTmux(scopeBackendClient(scope)).claude_tmux_interrupt(tab);
+    return;
+  }
+  const head = scope.store(claudeTmuxStore).getState().getQueuedMessages(sessionKey)[0];
+  await transferTmuxPrompt(scope, environmentId, sessionKey, head?.id ?? null, true);
 }

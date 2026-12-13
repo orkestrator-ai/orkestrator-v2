@@ -3,7 +3,7 @@ import type { BackendId } from "@orkestrator/protocol/federation";
 import { WindowScope } from "@/lib/node-scope/window-scope";
 import { FakeNodeClient } from "@/test/render-in-node-scope";
 import { claudeTmuxStore } from "@/stores/claudeTmuxStore";
-import { transferTmuxPrompt } from "./prompt-transfer";
+import { interruptTmuxTurn, transferTmuxPrompt } from "./prompt-transfer";
 import {
   createPromptQueueSources,
   moveAgentPrompt,
@@ -61,7 +61,7 @@ function setup(version = 7) {
   const first = new FakeNodeClient({ nodeId: "bk_first" as BackendId });
   const second = new FakeNodeClient({
     nodeId: "bk_second" as BackendId,
-    domains: { "native-sessions": { min: 1, max: version } },
+    domains: { "native-sessions": { min: 1, max: version }, "claude-tmux": { min: 1, max: 1 } },
   });
   const other = windowScope.open({ role: "leaf", client: first });
   const scope = windowScope.open({ role: "leaf", client: second });
@@ -141,4 +141,69 @@ test("input arriving during a transfer keeps its local value", async () => {
     "draft changed",
   );
   expect(store.getDraftText(sessionKey)).toBe("new input");
+});
+
+test.each([
+  ["an occupied queue", [message]],
+  ["an empty queue", []],
+])("an older node still interrupts the tmux turn with %s, leaving it queued", async (_, items) => {
+  const { scope, second } = setup(6);
+  applyPromptQueueSnapshot(createPromptQueueSources(scope)[0]!, { ...queue, messages: items });
+  second.respond("claude_tmux_interrupt", undefined);
+  await interruptTmuxTurn(scope, environmentId, sessionKey);
+  expect(second.invocations.map((i) => i.command)).toEqual(["claude_tmux_interrupt"]);
+  expect(second.invocations[0]!.args).toEqual({ environmentId, tabId: "one" });
+  expect(scope.store(claudeTmuxStore).getState().getQueuedMessages(sessionKey)).toEqual(items);
+});
+
+test("a current node interrupts through the transfer, keeping typed input and the head", async () => {
+  const { scope, second } = setup();
+  const store = scope.store(claudeTmuxStore).getState();
+  store.setDraftText(sessionKey, "typing");
+  let requestId: unknown;
+  second.respond("get_prompt_transfer", (args: Readonly<Record<string, unknown>>) =>
+    args.requestId && args.requestId === requestId
+      ? {
+          ...review,
+          operation: { ...result.operation, stage: "interrupted", actions: [] },
+        }
+      : review,
+  );
+  second.respond("start_prompt_transfer", (args: Readonly<Record<string, unknown>>) => {
+    requestId = args.requestId;
+    return "op";
+  });
+  second.respond("get_prompt_queue", queue);
+  await interruptTmuxTurn(scope, environmentId, sessionKey);
+  expect(
+    second.invocations.filter((i) => i.command === "start_prompt_transfer").map((i) => i.args),
+  ).toEqual([expect.objectContaining({ messageId: null, interrupt: true })]);
+  expect(second.invocations.some((i) => i.command === "claude_tmux_interrupt")).toBe(false);
+  expect(store.getDraftText(sessionKey)).toBe("typing");
+  expect(store.getQueuedMessages(sessionKey)).toEqual([message]);
+});
+
+test("a stale interrupt review asks the user to interrupt again", async () => {
+  const { scope, second } = setup();
+  let requestId: unknown;
+  second.respond("get_prompt_transfer", (args: Readonly<Record<string, unknown>>) =>
+    args.requestId && args.requestId === requestId
+      ? {
+          ...review,
+          operation: {
+            ...result.operation,
+            state: "failed",
+            stage: "stale-review",
+            actions: ["review"],
+          },
+        }
+      : review,
+  );
+  second.respond("start_prompt_transfer", (args: Readonly<Record<string, unknown>>) => {
+    requestId = args.requestId;
+    return "op";
+  });
+  await expect(interruptTmuxTurn(scope, environmentId, sessionKey)).rejects.toThrow(
+    "interrupt again",
+  );
 });

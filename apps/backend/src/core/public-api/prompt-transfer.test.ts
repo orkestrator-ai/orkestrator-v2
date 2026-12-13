@@ -275,3 +275,145 @@ test("a restart at the interrupt boundary retains the draft and requires review"
   expect(calls).toBe(0);
   expect(await h.storage.getComposeDraft(draftKey)).toMatchObject({ value: messageValue() });
 });
+
+test("a stale client cannot overwrite or delete a transfer into a deleted draft's slot", async () => {
+  const native = "codex\0env-env-1:one";
+  const nativeDraft = "codex:env-1:env-env-1%3Aone";
+  // Draft A, read by a client that keeps revision 1, then deleted elsewhere.
+  const a = await h.storage.saveComposeDraft(nativeDraft, "environment", environmentId, {
+    text: "A",
+    mentions: [],
+    attachments: [],
+  });
+  expect(a.revision).toBe(1);
+  await h.storage.deleteComposeDraft(nativeDraft, a.revision);
+  await h.storage.savePromptQueue(native, environmentId, [{ ...message, text: "B" }]);
+  const review = await h.commands.get("get_prompt_transfer")!(
+    { queueKey: native, environmentId },
+    h.context,
+  );
+  const { operation: _operation, ...fresh } = review as Record<string, unknown>;
+  expect(fresh.draftRevision).toBe(0);
+  await start({
+    ...fresh,
+    queueKey: native,
+    environmentId,
+    requestId: "into-slot",
+    messageId: "m",
+    interrupt: false,
+  });
+  const b = await h.storage.getComposeDraft(nativeDraft);
+  expect(b).toMatchObject({ value: { text: "B" } });
+  expect(b!.revision).toBeGreaterThan(a.revision);
+  expect((await h.storage.getPromptQueue(native))?.messages).toEqual([]);
+  await expect(
+    h.storage.saveComposeDraft(nativeDraft, "environment", environmentId, { text: "A2" }, 1),
+  ).rejects.toThrow("revision conflict");
+  await expect(h.storage.deleteComposeDraft(nativeDraft, 1)).rejects.toThrow("revision conflict");
+  expect(await h.storage.getComposeDraft(nativeDraft)).toMatchObject({ value: { text: "B" } });
+});
+
+test("an interrupt-only request whose queue advanced after review sends nothing", async () => {
+  let calls = 0;
+  h.commands.set("claude_tmux_interrupt", () => {
+    calls++;
+  });
+  await h.storage.savePromptQueue(queueKey, environmentId, []);
+  const args = { ...(await intent(true)), messageId: null };
+  // A new prompt is queued and the drainer starts it as a new turn.
+  await h.storage.savePromptQueue(queueKey, environmentId, [message]);
+  expect((await h.storage.reservePromptQueueHeadForDispatch(queueKey))?.message).toEqual(message);
+  await start(args);
+  expect(calls).toBe(0);
+  expect((await read()).operation).toMatchObject({
+    state: "failed",
+    stage: "stale-review",
+    actions: ["review"],
+  });
+  // Reviewed afresh, the same stop goes through once.
+  await start({ ...(await intent(true)), messageId: null, requestId: "fresh" });
+  expect(calls).toBe(1);
+  expect((await read("fresh")).operation).toMatchObject({
+    state: "succeeded",
+    stage: "interrupted",
+  });
+});
+
+test("a refused head move still interrupts while the reviewed head is still queued", async () => {
+  let calls = 0;
+  h.commands.set("claude_tmux_interrupt", () => {
+    calls++;
+  });
+  const args = await intent(true);
+  // Another client queues behind the head: the revision is stale, the head is not.
+  const behind = { ...message, id: "behind", text: "later" };
+  await h.storage.savePromptQueue(queueKey, environmentId, [message, behind]);
+  await start(args);
+  expect(calls).toBe(1);
+  expect((await read()).operation).toMatchObject({ state: "succeeded", stage: "interrupted" });
+  expect((await h.storage.getPromptQueue(queueKey))?.messages).toEqual([message, behind]);
+  expect(await h.storage.getComposeDraft(draftKey)).toBeNull();
+});
+
+test("a refused head move sends no interrupt once the reviewed head was dispatched", async () => {
+  let calls = 0;
+  h.commands.set("claude_tmux_interrupt", () => {
+    calls++;
+  });
+  await h.storage.savePromptQueue(queueKey, environmentId, [message, { ...message, id: "next" }]);
+  const args = await intent(true);
+  await h.storage.reservePromptQueueHeadForDispatch(queueKey);
+  await start(args);
+  await start({ ...args, requestId: "unknown", messageId: "missing" });
+  expect(calls).toBe(0);
+  expect((await read()).operation).toMatchObject({ state: "failed", stage: "transfer-refused" });
+  expect((await h.storage.getPromptQueue(queueKey))?.messages).toEqual([
+    { ...message, id: "next" },
+  ]);
+});
+
+test("a stage write that fails once does not hold the queue busy in a live process", async () => {
+  let calls = 0;
+  h.commands.set("claude_tmux_interrupt", () => {
+    calls++;
+  });
+  const ledger = h.storage.publicOperations;
+  const update = ledger.updatePublicOperation.bind(ledger);
+  // The final write is lost, and storage stays down for the review write
+  // the executor attempts after it.
+  let down = false;
+  ledger.updatePublicOperation = async (id, mutate) => {
+    if (down) throw new Error("storage unavailable");
+    let finalWrite = false;
+    const result = await update(id, (row) => {
+      const next = mutate(row);
+      if (next?.state !== "succeeded") return next;
+      finalWrite = true;
+      return null;
+    });
+    if (finalWrite) {
+      down = true;
+      throw new Error("storage unavailable");
+    }
+    return result;
+  };
+  const args = await intent(true);
+  await expect(start(args)).rejects.toThrow("storage unavailable");
+  expect(calls).toBe(1);
+  // Storage recovers; the same process keeps running.
+  ledger.updatePublicOperation = update;
+  expect((await read()).operation).toMatchObject({
+    state: "interrupted",
+    stage: "interrupt-unconfirmed",
+    actions: ["review"],
+  });
+  expect(await start(args)).toBe((await read()).operation!.operationId);
+  expect(calls).toBe(1);
+  // The scope is free for a new request.
+  await start({ ...(await intent(true)), requestId: "next", messageId: null });
+  expect((await read("next")).operation).toMatchObject({
+    state: "succeeded",
+    stage: "interrupted",
+  });
+  expect(calls).toBe(2);
+});

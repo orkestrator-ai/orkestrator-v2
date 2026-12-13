@@ -8,6 +8,8 @@ import {
   exists,
   fs,
   isNonBlankString,
+  composeDraftRevisionFloor,
+  isComposeDraftTombstone,
   isNonNegativeInteger,
   isPersistedAgentHandoff,
   isPersistedComposeDraft,
@@ -28,6 +30,7 @@ type PaneLayoutMergeInput = shared.PaneLayoutMergeInput;
 type PaneLayoutSelectionIntent = shared.PaneLayoutSelectionIntent;
 type ConditionalResourceSnapshot<T> = shared.ConditionalResourceSnapshot<T>;
 type ResourceChange = shared.ResourceChange;
+type ComposeDraftTombstone = shared.ComposeDraftTombstone;
 type ResourceKind = shared.ResourceKind;
 type ResourceManifestKind = shared.ResourceManifestKind;
 type ResourceRevisionManifest = shared.ResourceRevisionManifest;
@@ -316,7 +319,9 @@ export class DraftsRepository {
               ? { sourcePromptQueue: previous.sourcePromptQueue }
               : {}),
             updatedAt: nowIso(),
-            revision: (previous?.revision ?? 0) + 1,
+            // Above any deleted draft's revision under this key, so a client
+            // still holding that draft's revision cannot write over this one.
+            revision: composeDraftRevisionFloor(stored, draftKey) + 1,
           };
           return { result: next, value: next };
         },
@@ -340,8 +345,21 @@ export class DraftsRepository {
           if (draft && expectedRevision !== undefined && draft.revision !== expectedRevision) {
             throw new Error("Compose draft revision conflict");
           }
-          // An unreadable record under the key is removed too.
-          return { result: draft, delete: true as const };
+          // Already deleted: keep the tombstone, which holds the key's revision.
+          if (isComposeDraftTombstone(stored, draftKey)) return { result: undefined };
+          // An unreadable record under the key is removed outright.
+          if (!draft) return { result: undefined, delete: true as const };
+          // A content-free tombstone keeps the revision, so the key's next
+          // draft (a later save or a queued-prompt transfer) starts above it.
+          const tombstone: ComposeDraftTombstone = {
+            draftKey,
+            ownerType: draft.ownerType,
+            ownerId: draft.ownerId,
+            deleted: true,
+            updatedAt: nowIso(),
+            revision: draft.revision + 1,
+          };
+          return { result: draft, value: tombstone };
         },
       );
       if (previous) {
@@ -400,9 +418,12 @@ export class DraftsRepository {
     ownerType: "environment" | "project",
     ownerId: string,
   ): Promise<number> {
-    const owned = Object.values(await this.repos.prompts.loadComposeDrafts()).some(
-      (draft) => draft.ownerType === ownerType && draft.ownerId === ownerId,
-    );
+    const stored = await this.context.loadJson<unknown>(this.files.composeDraftsFile(), () => ({}));
+    const ownedBy = (key: string, draft: unknown) =>
+      (isPersistedComposeDraft(draft, key) || isComposeDraftTombstone(draft, key)) &&
+      draft.ownerType === ownerType &&
+      draft.ownerId === ownerId;
+    const owned = isRecord(stored) && Object.entries(stored).some(([key, d]) => ownedBy(key, d));
     if (!owned) return 0;
     return this.context.updateStore<Record<string, unknown>, number>(
       this.files.composeDraftsFile(),
@@ -411,13 +432,10 @@ export class DraftsRepository {
         if (!isRecord(drafts)) return 0;
         let removed = 0;
         for (const [key, draft] of Object.entries(drafts)) {
-          if (
-            isPersistedComposeDraft(draft, key) &&
-            draft.ownerType === ownerType &&
-            draft.ownerId === ownerId
-          ) {
+          if (ownedBy(key, draft)) {
             delete drafts[key];
-            removed += 1;
+            // Tombstones are bookkeeping, not drafts the owner had.
+            if (isPersistedComposeDraft(draft, key)) removed += 1;
           }
         }
         return removed;

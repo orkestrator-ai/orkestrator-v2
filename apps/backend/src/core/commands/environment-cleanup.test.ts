@@ -1,3 +1,4 @@
+import { newReviewValidationRun } from "@orkestrator/protocol/review-workflow";
 import { emptyContainerLifecycle } from "@orkestrator/protocol/container-lifecycle";
 import { readStoredValue, seedStore } from "../storage/test-support.js";
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
@@ -28,6 +29,7 @@ import type { PtyProcess } from "../pty.js";
 import { runCommand } from "../shell.js";
 import { dockerOwnerNamespace } from "../containers/ownership.js";
 import { BackendRuntime } from "../backend-runtime.js";
+import { command as validationCommand } from "../review/validation-worker-test-support.js";
 import { deleteEnvironmentTask } from "../environments/delete.js";
 
 import { projectHomeMailAttachmentDir } from "../mail-attachments.js";
@@ -391,6 +393,79 @@ describe("delete_environment host cleanup", () => {
           process.env.PATH = oldPath;
         }
         expect(await fs.readFile(log, "utf8")).toContain("rm -f test-container");
+        expect(await environmentCleanupLedger(storage.getDataDir()).list()).toEqual([]);
+      },
+    );
+  });
+
+  test("retrying a container deletion cancels a large saved review before removal", async () => {
+    const validationRun = newReviewValidationRun("review-validation-delete", {
+      headRef: "a".repeat(40),
+      // Large enough to push the old combined Bash argument past 128 KiB.
+      commands: [validationCommand("check", "echo " + "x".repeat(6000))],
+      limitations: [],
+    });
+    await withDeleteCommand(
+      async (storage) => {
+        await storage.addEnvironment(
+          environment({
+            containerId: "test-container",
+            environmentType: "containerized",
+            status: "running",
+          }),
+        );
+        await storage.saveMultiReviewWorkflow("review", "e1", 1, { id: "review", validationRun });
+        // A previous backend failed during cancellation and left the deletion pending.
+        await storage.updateEnvironment("e1", {
+          deletionRequestedAt: new Date().toISOString(),
+          lifecycleOperation: "deleting",
+          deletionStep: "stopping-work",
+          deletionError: "exec /usr/bin/bash: argument list too long",
+        });
+      },
+      async (invokeDelete, storage) => {
+        const bin = path.join(storage.getDataDir(), "bin");
+        await fs.mkdir(bin);
+        const owner = dockerOwnerNamespace(storage.getDataDir());
+        const calls = path.join(bin, "calls");
+        // Enforce Linux's 128 KiB single-argument limit on macOS too. Only
+        // acknowledge cancellation of the saved run, sent on docker exec's stdin.
+        await fs.writeFile(
+          path.join(bin, "docker"),
+          `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const record = step => fs.appendFileSync(${JSON.stringify(calls)}, step + "\\n");
+if (args[0] === "inspect") console.log("${owner}\\trunning\\torkestrator-v2\\ttest-container");
+if (args.some(arg => Buffer.byteLength(arg) >= 128 * 1024)) {
+  console.error("exec /usr/bin/bash: argument list too long");
+  process.exit(1);
+}
+if (args[0] === "exec" && args.includes("-i") && args.includes("--workdir")) {
+  const { action, input, workerSource } = JSON.parse(fs.readFileSync(0, "utf8"));
+  if (action === "list-goal-checks") console.log("[]");
+  else {
+    if (input.action !== "cancel" || input.run.id !== "${validationRun.id}" || workerSource) {
+      throw new Error("Expected cancellation of the saved review");
+    }
+    record("cancel");
+    console.log(JSON.stringify({ ...input.run, status: "cancelled" }));
+  }
+}
+if (args[0] === "rm") record(args.join(" "));
+`,
+          { mode: 0o700 },
+        );
+        const oldPath = process.env.PATH;
+        process.env.PATH = `${bin}:${oldPath ?? ""}`;
+        try {
+          await invokeDelete();
+        } finally {
+          process.env.PATH = oldPath;
+        }
+        expect(await fs.readFile(calls, "utf8")).toBe("cancel\nrm -f test-container\n");
+        expect(await storage.getEnvironment("e1")).toBeNull();
+        expect(await storage.listMultiReviewWorkflows("e1")).toEqual([]);
         expect(await environmentCleanupLedger(storage.getDataDir()).list()).toEqual([]);
       },
     );

@@ -516,12 +516,12 @@ export class StorageService {
     return this.repos.projects.getEnvironment(environmentId, options);
   }
 
-  fenceEmptyProjectForRemoval(projectId: string): Promise<void> {
-    return this.repos.projects.fenceEmptyProjectForRemoval(projectId);
+  fenceEmptyProjectForRemoval(projectId: string, operationId?: string): Promise<void> {
+    return this.repos.projects.fenceEmptyProjectForRemoval(projectId, operationId);
   }
 
-  releaseProjectRemovalFence(projectId: string): Promise<void> {
-    return this.repos.projects.releaseProjectRemovalFence(projectId);
+  releaseProjectRemovalFence(projectId: string, operationId?: string): Promise<void> {
+    return this.repos.projects.releaseProjectRemovalFence(projectId, operationId);
   }
 
   addEnvironment(environment: Environment): Promise<Environment> {

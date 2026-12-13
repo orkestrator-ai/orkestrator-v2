@@ -614,6 +614,10 @@ export const PUBLIC_ACTION_INPUTS: Readonly<Record<PublicActionName, PublicActio
       input: schema(
         {
           projectId,
+          reviewToken: {
+            type: "string",
+            description: "Require the exact project membership reviewed on this installation.",
+          },
           cascade: {
             type: "boolean",
             description:

@@ -42,7 +42,6 @@ import {
   getProjectsCommand,
   listGitHubCloneAccountsCommand,
   listGitHubCloneRepositoriesCommand,
-  removeProjectCommand,
   reorderProjectsCommand,
   updateProjectCommand,
   useHttpsGitRemoteCommand,
@@ -589,10 +588,6 @@ export function registerProjectCommands(
       runProjectCreationCommand,
       args.cursor === undefined ? undefined : asNonBlankString(args.cursor, "cursor"),
     );
-  });
-  register(removeProjectCommand, async ({ projectId: id }, context) => {
-    await cleanupProjectForRemoval(id, context, commands);
-    return context.storage.removeProject(id);
   });
   register(getProjectCommand, ({ projectId }, { storage }) => storage.getProject(projectId));
   register(updateProjectCommand, async ({ projectId, updates }, { storage }) => {

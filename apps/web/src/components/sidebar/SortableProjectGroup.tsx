@@ -32,7 +32,6 @@ interface SortableProjectGroupProps {
     environmentId: string,
     modifiers?: { shiftKey?: boolean; metaKey?: boolean },
   ) => void;
-  onDeleteProject: (projectId: string) => void | Promise<void>;
   onOpenSettings: () => void;
   onDeleteEnvironment: (environmentId: string) => void;
   onStartEnvironment: (environmentId: string) => void;
@@ -80,7 +79,6 @@ export function SortableProjectGroup({
   onSelectProject,
   onOpenBoard,
   onSelectEnvironment,
-  onDeleteProject,
   onOpenSettings,
   onDeleteEnvironment,
   onStartEnvironment,
@@ -208,8 +206,7 @@ export function SortableProjectGroup({
         open={showDeleteDialog}
         onOpenChange={setShowDeleteDialog}
         projectName={project.name}
-        environmentCount={environments.length}
-        onConfirm={() => onDeleteProject(project.id)}
+        projectId={project.id}
       />
     </>
   );

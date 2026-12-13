@@ -984,13 +984,15 @@ export class ProjectsRepository {
    * refused itself. The fence outlives the removal, so a late create can never
    * attach an environment to a project that no longer exists.
    */
-  async fenceEmptyProjectForRemoval(projectId: string): Promise<void> {
+  async fenceEmptyProjectForRemoval(projectId: string, operationId?: string): Promise<void> {
     await this.enqueueEnvironmentMutation(async () => {
       const count = this.loadProjectEnvironments(projectId).length;
       if (count > 0) throw new ProjectHasEnvironmentsError(projectId, count);
       const fences = await this.loadProjectRemovalFences();
-      if (fences[projectId]) return;
-      fences[projectId] = new Date().toISOString();
+      // Keep the sortable timestamp prefix readable by earlier versions.
+      // A reconciler for an older attempt must never lift its successor's fence.
+      if (fences[projectId] && !operationId) return;
+      fences[projectId] = new Date().toISOString() + (operationId ? "|" + operationId : "");
       const entries = Object.entries(fences)
         .sort(([, a], [, b]) => a.localeCompare(b))
         .slice(-MAX_PROJECT_REMOVAL_FENCES);
@@ -999,10 +1001,13 @@ export class ProjectsRepository {
   }
 
   /** Undo a fence whose removal did not complete, so the project stays usable. */
-  async releaseProjectRemovalFence(projectId: string): Promise<void> {
+  async releaseProjectRemovalFence(projectId: string, operationId?: string): Promise<void> {
     await this.enqueueEnvironmentMutation(async () => {
       const fences = await this.loadProjectRemovalFences();
-      if (!fences[projectId]) return;
+      const fence = fences[projectId];
+      if (!fence) return;
+      const owner = fence.split("|")[1];
+      if (owner && owner !== operationId) return;
       delete fences[projectId];
       await this.context.saveJson(this.projectRemovalFencesFile(), fences);
     });

@@ -353,10 +353,14 @@ async function execute(cmd, index, readyAt) {
     // Create the per-command timing file just before eval. The EXIT trap
     // fills it and childCpuMs removes it. This keeps the signal out of both
     // output streams. The absolute deadline still covers a hung login script.
+    // Neither redirection targets a special builtin directly: in POSIX mode
+    // (POSIXLY_CORRECT) a redirection error on ':' or 'times' exits the shell
+    // with status 1, before "|| exit 75" runs or replacing that status in the
+    // trap, and a missing timing file would be reported as a failed command.
     const watchOutput = !cooperative && profile.noProgressTimeoutMs !== undefined;
-    const signalStart = watchOutput ? ': >> "$3" || exit 75; ' : "";
+    const signalStart = watchOutput ? "printf '' >> \"$3\" || exit 75; " : "";
     // Only the command is lowered: this supervisor's heartbeat must stay prompt.
-    const shell = "${LOW_PRIORITY_SHELL_PREFIX}( while kill -0 \"$2\" 2>/dev/null; do sleep 1; done; kill -KILL -- -$$ ) </dev/null >/dev/null 2>&1 & __orkestrator_validation_watchdog=$!; trap 'kill \"$__orkestrator_validation_watchdog\" 2>/dev/null || true; times >\"$3\" 2>/dev/null || true' EXIT; " + signalStart + "eval \"$1\"";
+    const shell = "${LOW_PRIORITY_SHELL_PREFIX}( while kill -0 \"$2\" 2>/dev/null; do sleep 1; done; kill -KILL -- -$$ ) </dev/null >/dev/null 2>&1 & __orkestrator_validation_watchdog=$!; trap 'kill \"$__orkestrator_validation_watchdog\" 2>/dev/null || true; { times; } 2>/dev/null >\"$3\" || true' EXIT; " + signalStart + "eval \"$1\"";
     // Do not leak an outer command's cooperative channel into unrelated nested
     // runners. A declared cooperative command owns this private channel only.
     const env = { ...process.env };

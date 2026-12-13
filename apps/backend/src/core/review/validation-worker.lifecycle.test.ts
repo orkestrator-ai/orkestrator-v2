@@ -294,7 +294,7 @@ test("timeout and output overflow become incomplete evidence, never assertion fa
 
 const watchdogEnv = { ORKESTRATOR_TEST_NO_PROGRESS_TIMEOUT_MS: "1000" };
 
-async function watchdogFixture(commands: Parameters<typeof fixture>[0], slowLogin = true) {
+async function watchdogFixture(commands: Parameters<typeof fixture>[0], loginDelaySeconds = 1.5) {
   const { root, run } = await fixture(commands);
   await writeFile(
     path.join(root, ".orkestrator-test-scheduler.json"),
@@ -306,12 +306,15 @@ async function watchdogFixture(commands: Parameters<typeof fixture>[0], slowLogi
       ),
     }),
   );
-  if (!slowLogin) return { root, run, env: watchdogEnv };
+  if (!loginDelaySeconds) return { root, run, env: watchdogEnv };
   // Reproduce a slow login shell without spending the command's silence
   // budget. Only delay the worker's shell, never Git or nested commands.
   await mkdir(path.join(root, ".orkestrator"), { recursive: true });
   const startup = path.join(root, ".orkestrator", "startup");
-  await writeFile(startup, "if [[ $0 == review-validation ]]; then sleep 1.5; fi\n");
+  await writeFile(
+    startup,
+    `if [[ $0 == review-validation ]]; then sleep ${loginDelaySeconds}; fi\n`,
+  );
   const env = { ...watchdogEnv, BASH_ENV: startup };
   return { root, run, env };
 }
@@ -355,7 +358,7 @@ test("stdout and stderr progress reset the ordinary command watchdog", async () 
 test("the watchdog drains pending progress after a busy worker misses a silence window", async () => {
   const { root, run, env } = await watchdogFixture(
     [command("busy", "for i in {1..10}; do printf progress >&2; sleep 0.3; done")],
-    false,
+    0,
   );
   // Stall the first eligible timer callback while the real child keeps
   // writing. Record the injection so a missing stall cannot pass the test.
@@ -375,6 +378,43 @@ test("the watchdog drains pending progress after a busy worker misses a silence 
   );
   expect(result.results[0]!.status).toBe("passed");
   expect(result.results[0]!.stderrBytes).toBe(80);
+});
+
+test("a login shell that never reaches the command is stopped by the absolute timeout, not the watchdog", async () => {
+  // The silence clock arms only once the shell reaches eval, so a hung login
+  // script outlasts the 1s silence window and is caught by the deadline.
+  const { root, run, env } = await watchdogFixture(
+    [command("hung-login", "touch .orkestrator/hung-login-ran", { timeoutMs: 3000 })],
+    30,
+  );
+  await control(root, run, "start", env);
+  const result = await completed(root, run);
+  expect(result.results[0]).toMatchObject({ status: "incomplete", exitCode: null });
+  expect(result.results[0]!.limitation).toContain("timed out");
+  expect(result.results[0]!.limitation).not.toContain("no output");
+  expect(result.results[0]!.durationMs).toBeGreaterThanOrEqual(3000);
+  expect(result.results[0]!.durationMs).toBeLessThan(15000);
+  expect(existsSync(path.join(root, ".orkestrator", "hung-login-ran"))).toBe(false);
+});
+
+test("a watched command whose timing file cannot be created is incomplete and never runs", async () => {
+  const { root, run, env } = await watchdogFixture(
+    [command("blocked", "touch .orkestrator/blocked-ran")],
+    0,
+  );
+  // A directory where the timing file belongs makes its creation fail.
+  const artifactDirectory = path.join(root, ".orkestrator", "review-artifacts", run.id);
+  await mkdir(path.join(artifactDirectory, "cpu-0.txt"), { recursive: true });
+  // POSIX mode is where a redirection error on ':' exits 1 before the fallback.
+  await control(root, run, "start", { ...env, POSIXLY_CORRECT: "1" });
+  const result = await completed(root, run);
+  expect(result.results[0]).toMatchObject({ status: "incomplete", exitCode: 75 });
+  expect(result.results[0]!.limitation).toContain("infrastructure unavailability (exit 75)");
+  expect(existsSync(path.join(root, ".orkestrator", "blocked-ran"))).toBe(false);
+  expect(
+    parseReviewPreparationValidation(validationPreparation(result).validation, result.id)[0]!
+      .status,
+  ).toBe("incomplete");
 });
 
 test("a healthy quiet command runs until its declared timeout without an opted-in watchdog", async () => {

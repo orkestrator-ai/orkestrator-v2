@@ -2238,6 +2238,8 @@ into a `noProgressTimeoutMs` watchdog (bounded from one second to two hours).
 that already opted in; it does not add a watchdog to arbitrary discovered
 commands. The silence clock starts when the worker observes that the login
 shell has reached the command. The absolute timeout still covers shell startup.
+If the shell cannot create that signal file, the command does not run and its
+result is incomplete with exit 75, also in POSIX mode (`POSIXLY_CORRECT`).
 Bytes on either stdout or stderr reset the clock. After the silence limit the
 worker checks again on the next tick (at most one second later under normal
 scheduling) so pending output can reach a busy worker. A declared stall produces

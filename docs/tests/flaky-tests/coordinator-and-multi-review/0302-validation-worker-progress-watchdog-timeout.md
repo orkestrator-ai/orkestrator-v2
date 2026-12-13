@@ -90,6 +90,12 @@ silence clock on observing that file and confirms expiry on the next tick,
 giving queued data a chance to reset it. The absolute timeout covers startup.
 The lifecycle tests retain the one-second limit, check each stream separately
 and distinguish a silent command from a service that printed readiness.
+The file is created with `printf`, and the EXIT trap redirects a `{ times; }`
+group, because a redirection error on the special builtins `:` and `times`
+exits a POSIX-mode shell with status 1. A file that cannot be created then
+ends the command incomplete with exit 75 before it runs, instead of failed.
+Tests cover that path and a hung login shell that only the absolute timeout
+stops.
 
 **Verification.** Both injected delays passed after the fix. Removing the
 resets in a temporary copy made both stream cases incomplete. The lifecycle

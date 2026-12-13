@@ -117,8 +117,18 @@ const reconcileDelete: ReconcileFunction = async (record, context) => {
   }
   if (!fromPreviousGeneration(record, context)) return null;
   // The backend re-admits recorded deletions at startup; keep observing while
-  // the environment still carries its deletion tombstone.
-  if (environment.lifecycleOperation === "deleting" || environment.deletionRequestedAt) return null;
+  // the environment still carries its deletion tombstone and that recovery
+  // may still be running. A recovery that stopped with a recorded error and
+  // is no longer in flight in this process has settled: leaving the record
+  // active would hold every project removal busy behind it forever.
+  if (environment.lifecycleOperation === "deleting" || environment.deletionRequestedAt) {
+    if (
+      environment.deletionError &&
+      !context.command.runtime.environments.isDeleting(environment.id)
+    )
+      return interrupted("Cleanup stopped with an error; delete the environment again");
+    return null;
+  }
   return interrupted("The backend restarted before cleanup finished; delete the environment again");
 };
 

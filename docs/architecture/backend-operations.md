@@ -63,6 +63,23 @@ Both deletion dialogs use the projects domain on the project's node.
   mappings and buffers without issuing any vendor history deletion.
   Progress includes aggregate totals, at most 50 completed details within
   3,500 bytes, an omitted count and the in-flight ID when applicable.
+- The reviewed registration is held. Workspace `update_project` refuses
+  an edit while a removal is active, and storage refuses every edit once the
+  removal fence is written. Execution compares the project's revision with
+  the reviewed one before each environment, again under the project lock
+  after fencing, and in the registration delete itself. An edit that landed
+  anyway (between preparation and admission, or from a writer that does not
+  consult the ledger) stops the removal with `revision-conflict` before its
+  next side effect; what was already deleted is reported.
+- Every cleanup step runs before the registration row is deleted, and each
+  is idempotent. A cleanup failure keeps the project, lifts the fence and
+  fails the operation; a new reviewed request finishes it. So a missing
+  registration means cleanup completed, which is what the restart
+  reconciler relies on.
+- The ledger and snapshots carry fixed text only. The cause of an
+  environment, fence or cleanup failure is logged on the owner under the
+  `public-api` area (`project-remove.*` events, with operation and
+  environment IDs).
 - A failure retains the project. A create that wins the environment lock
   leaves the project registered. A later create encounters the removal fence.
   Only an empty, fenced project reaches registration cleanup. A stale
@@ -74,3 +91,10 @@ Both deletion dialogs use the projects domain on the project's node.
   unknown. The `review` action means inspect the remaining set and explicitly
   confirm a new request. Replaying the old key only returns its outcome.
   Environment cleanup already journaled has its own recovery lifecycle.
+  A previous-generation `environment.delete` whose recovery stopped with a
+  recorded error, and which is not in flight in this process, is settled
+  `interrupted`, so it does not hold project removals busy indefinitely.
+- A node whose projects domain predates these commands (version 1) cannot
+  serve them. The dialog fails closed there: it explains that the node must
+  be updated and offers no deletion. It never falls back to deleting
+  environments from the window.

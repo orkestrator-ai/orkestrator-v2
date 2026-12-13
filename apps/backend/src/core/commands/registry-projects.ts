@@ -603,6 +603,12 @@ export function registerProjectCommands(
         throw new Error("Git URL must be an HTTPS, SSH, or git@ remote URL");
       }
     }
+    // A reviewed removal holds the project; an edit now would change the
+    // registration the user confirmed deleting. The storage write also refuses
+    // once the removal's final fence is in place.
+    if (await storage.publicOperations?.hasActiveProjectRemoval?.(projectId)) {
+      throw new Error("The project is being removed; wait for the removal to finish");
+    }
     return storage.updateProject(projectId, parsedUpdates);
   });
   register(reorderProjectsCommand, ({ projectIds }, { storage }) =>

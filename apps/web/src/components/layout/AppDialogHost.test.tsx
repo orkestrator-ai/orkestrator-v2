@@ -529,6 +529,66 @@ test("lost acknowledgement, inactive dialog and remount recover progress and par
   expect(appCommandStore(projectStore).getState().projects).toHaveLength(1);
 });
 
+test("a removal that finishes while its dialog is closed is applied when the dialog reopens", async () => {
+  const calls: string[] = [];
+  let finished = false;
+  nativeInvoke.mockImplementation(async (command: string, args: Record<string, string>) => {
+    if (command === "get_projects") return finished ? [] : [project];
+    if (command === "start_project_removal") {
+      calls.push(args.requestId!);
+      return "op";
+    }
+    if (command === "get_project_removal") {
+      if (!calls.length) return preview;
+      return {
+        ...preview,
+        review: null,
+        operation: {
+          operationId: "op",
+          state: finished ? "succeeded" : "running",
+          stage: finished ? "completed" : "deleting-environments",
+          revision: finished ? 5 : 2,
+          actions: finished ? [] : ["refresh"],
+          total: 2,
+          deleted: finished ? 2 : 1,
+          failed: 0,
+          results: [],
+          omitted: 0,
+        },
+      };
+    }
+  });
+  appCommandStore(projectStore).setState({ projects: [project], hasLoaded: true });
+  appCommandStore(uiStore).getState().selectProject(project.id);
+  render(<AppDialogHost />);
+  const open = () =>
+    act(() =>
+      useAppDialogStore
+        .getState()
+        .open({ nodeId: commandNodeId(), kind: "delete-project", projectId: project.id }),
+    );
+  open();
+  await screen.findByText(/2 environments/);
+  fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+  await screen.findByText(/1 of 2 environments removed/);
+  // Closing only stops observing: the owner finishes without this window.
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  expectDomAbsent(screen.queryByRole("alertdialog"));
+  finished = true;
+  // A fresh dialog discovers the latest operation without a request ID.
+  open();
+  await waitFor(() =>
+    expect(
+      appCommandStore(projectStore)
+        .getState()
+        .projects.some((p) => p.id === project.id),
+    ).toBe(false),
+  );
+  expect(appCommandStore(uiStore).getState().selectedProjectId).toBeNull();
+  await waitFor(() => expectDomAbsent(screen.queryByRole("alertdialog")));
+  expect(calls).toHaveLength(1);
+});
+
 test("repository settings waits for saved config, saves through the owner's project handler, and closes when removed", async () => {
   const initialConfig = appCommandStore(configStore).getState();
   const savedConfig = {

@@ -10,12 +10,14 @@ import {
 } from "@/components/ui/alert-dialog";
 import { useEffect, useEffectEvent, useState } from "react";
 import type { ProjectRemovalSnapshot } from "@orkestrator/protocol/contract/domains/projects";
+import { incompatibility } from "@orkestrator/protocol/contract/errors";
 import { Skeleton } from "@/components/ui/skeleton";
 import { backendForScope } from "@/lib/backend/scope-backend";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { drainProjectHomeEnsures } from "@/lib/project-home-ensures";
 import { projectStore } from "@/stores/projectStore";
 import { uiStore } from "@/stores/uiStore";
+import { createUuid } from "@/lib/uuid";
 
 interface Props {
   open: boolean;
@@ -33,6 +35,9 @@ function Removal({ onOpenChange, projectName, projectId }: Props) {
   const api = backendForScope(scope);
   const [snapshot, setSnapshot] = useState<ProjectRemovalSnapshot>();
   const [error, setError] = useState(false);
+  // The node predates backend-owned removal (projects domain v1). Removal
+  // fails closed there: the window never runs the deletion loop itself.
+  const [outdated, setOutdated] = useState(false);
   const [lookup, setLookup] = useState<{ requestId?: string; installationId?: string }>({});
   const [submitting, setSubmitting] = useState(false);
   const close = useEffectEvent(() => onOpenChange(false));
@@ -75,8 +80,10 @@ function Removal({ onOpenChange, projectName, projectId }: Props) {
           scope.store(projectStore).getState().removeProject(projectId);
           close();
         }
-      } catch {
-        if (!stopped) setError(true);
+      } catch (cause) {
+        if (stopped) return;
+        if (incompatibility(cause, "get_project_removal")) setOutdated(true);
+        else setError(true);
       }
     }
     void drainProjectHomeEnsures(projectId, scope).then(() => {
@@ -97,7 +104,8 @@ function Removal({ onOpenChange, projectName, projectId }: Props) {
       return;
     }
     if (!snapshot || !review || busy) return;
-    const requestId = crypto.randomUUID();
+    // randomUUID is missing outside secure contexts (plain-HTTP private networks).
+    const requestId = createUuid();
     setSubmitting(true);
     try {
       await api.startProjectRemoval(projectId, requestId, review.namespace, review.token);
@@ -128,7 +136,12 @@ function Removal({ onOpenChange, projectName, projectId }: Props) {
                   </span>
                 </>
               )}
-              {error ? (
+              {outdated ? (
+                <span role="alert" className="block mt-2 text-destructive">
+                  This machine runs an older version of Orkestrator that cannot remove projects from
+                  here. Update Orkestrator on that machine, then try again.
+                </span>
+              ) : error ? (
                 <span role="alert" className="block mt-2 text-destructive">
                   Could not confirm the removal status. Refresh to check for changes before trying
                   again.
@@ -178,7 +191,7 @@ function Removal({ onOpenChange, projectName, projectId }: Props) {
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>{busy ? "Close" : "Cancel"}</AlertDialogCancel>
-          {(!busy || error) && (
+          {!outdated && (!busy || error) && (
             <AlertDialogAction
               disabled={!error && !review}
               onClick={confirm}

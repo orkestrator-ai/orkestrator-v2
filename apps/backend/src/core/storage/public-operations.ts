@@ -654,6 +654,25 @@ export class PublicOperationsRepository {
     return structuredClone(latest);
   }
 
+  /**
+   * Whether any authority holds an active removal of the project. Workspace
+   * edits, which are not public admissions, consult it before writing.
+   */
+  async hasActiveProjectRemoval(projectId: string): Promise<boolean> {
+    const index = await this.loadPublicOperationIndex();
+    for (const entry of index.namespaces) {
+      for (const row of await this.loadNamespaceRecords(entry.id)) {
+        if (
+          row.action === "project.remove" &&
+          row.resources.projectId === projectId &&
+          isActiveRecord(row)
+        )
+          return true;
+      }
+    }
+    return false;
+  }
+
   async listActivePublicOperations(): Promise<PublicOperationRecord[]> {
     const index = await this.loadPublicOperationIndex();
     const active: PublicOperationRecord[] = [];
@@ -733,6 +752,11 @@ export class PublicOperationsRepository {
     const project = await this.repos.projects.enqueueProjectMutation(async () => {
       const current = await this.repos.projects.getProject(projectId);
       if (!current) throw new PublicActionError("not-found", `Project not found: ${projectId}`);
+      try {
+        await this.repos.projects.assertProjectEditable(projectId);
+      } catch {
+        throw new PublicActionError("busy", "The project is being removed");
+      }
       if (expectedRevision !== undefined && projectRevision(current) !== expectedRevision) {
         throw new PublicActionError(
           "revision-conflict",
@@ -891,6 +915,7 @@ export type PublicOperationsStorage = Pick<
   | "findPublicOperationsByRequest"
   | "listSettledPublicOperationsChangedSince"
   | "latestPublicOperation"
+  | "hasActiveProjectRemoval"
   | "listActivePublicOperations"
   | "collectPublicOperations"
   | "updateProjectAtRevision"

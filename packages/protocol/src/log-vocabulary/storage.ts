@@ -55,6 +55,8 @@ export const STORAGE_LOG_AREAS = defineLogAreas({
         "The stored machine profile was invalid and the default was restored.",
       "permission-rules.cleanup-failed":
         "A deleted project's permission rules could not be removed.",
+      "project.remove-announce-failed":
+        "A removed project's change announcement failed; clients pick up the removal on their next read.",
       "graph-editor.cleanup-failed":
         "The graph recovery drafts of a deleted project's environments could not be removed.",
       "retired.turn-cleanup-pending":

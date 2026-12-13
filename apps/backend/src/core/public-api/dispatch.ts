@@ -1,6 +1,6 @@
 import { unknownCommand } from "@orkestrator/protocol/contract/errors";
 import { publicActionCommand } from "@orkestrator/protocol/contract/domains/public-api";
-import { createLogger } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { relayController, withRelayController } from "./relay-context.js";
 import {
   isPublicActionName,
@@ -457,6 +457,14 @@ async function finishExecution(
     final = await applyOutcome(handle, outcome);
   } catch (error) {
     const code = isPublicActionError(error) ? error.code : "operation-failed";
+    if (handler.action === "project.remove") {
+      // The record keeps fixed text only; the cause is diagnosable from the log.
+      log.warn("project-remove.failed", {
+        operationId: handle.operationId,
+        code,
+        error: formatLogError(error),
+      });
+    }
     final = await handle.update({
       state: "failed",
       error: {

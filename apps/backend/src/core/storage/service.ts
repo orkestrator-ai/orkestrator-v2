@@ -447,8 +447,11 @@ export class StorageService {
     return this.repos.projects.addProject(project, validate);
   }
 
-  removeProject(projectId: string): Promise<void> {
-    return this.repos.projects.removeProject(projectId);
+  removeProject(
+    projectId: string,
+    options?: { expect?: (project: Project) => boolean },
+  ): Promise<void> {
+    return this.repos.projects.removeProject(projectId, options);
   }
 
   getProject(projectId: string): Promise<Project | null> {
@@ -518,6 +521,10 @@ export class StorageService {
 
   fenceEmptyProjectForRemoval(projectId: string, operationId?: string): Promise<void> {
     return this.repos.projects.fenceEmptyProjectForRemoval(projectId, operationId);
+  }
+
+  assertProjectUnchanged(projectId: string, expect: (project: Project) => boolean): Promise<void> {
+    return this.repos.projects.assertProjectUnchanged(projectId, expect);
   }
 
   releaseProjectRemovalFence(projectId: string, operationId?: string): Promise<void> {

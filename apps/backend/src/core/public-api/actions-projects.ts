@@ -12,7 +12,8 @@ import {
   readOriginUrl,
 } from "../commands/projects.js";
 import { cleanupProjectForRemoval } from "../commands/registry-projects.js";
-import { ProjectHasEnvironmentsError } from "../storage/index.js";
+import { ProjectChangedDuringRemovalError, ProjectHasEnvironmentsError } from "../storage/index.js";
+import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { projectRevision } from "./revisions.js";
 import type { Environment, Project } from "../models.js";
 import { requireProject } from "./actions-discovery.js";
@@ -35,6 +36,8 @@ import type {
   PublicActionContext,
   PublicActionHandler,
 } from "./types.js";
+
+const log = createLogger("public-api");
 
 async function environmentCount(
   context: Parameters<MutationActionHandler["prepare"]>[1],
@@ -274,6 +277,23 @@ interface CascadeEntry {
   error?: string;
 }
 
+/** The registration the removal reviewed; `undefined` when nothing was reviewed. */
+type ReviewedRevision = string | undefined;
+
+const PROJECT_CHANGED_MESSAGE =
+  "The project changed after it was reviewed; it was kept. Review it again before deleting.";
+
+/** Whether the stored project still matches the reviewed registration. */
+async function stillReviewed(
+  context: PublicActionContext,
+  projectId: string,
+  reviewed: ReviewedRevision,
+): Promise<boolean> {
+  if (reviewed === undefined) return true;
+  const current = await context.command.storage.getProject(projectId);
+  return !!current && projectRevision(current) === reviewed;
+}
+
 /**
  * Delete each environment through the normal lifecycle (`delete_environment`:
  * stop, cleanup ledger, worktree or container removal; a project home never
@@ -284,10 +304,20 @@ async function deleteEnvironments(
   context: PublicActionContext,
   operation: OperationHandle,
   environments: readonly Environment[],
-): Promise<CascadeEntry[]> {
+  reviewed: ReviewedRevision,
+): Promise<{ results: CascadeEntry[]; changed: boolean }> {
   const results: CascadeEntry[] = [];
   for (const environment of environments) {
     const environmentId = environment.id;
+    // A project edited since review (by any writer) stops the cascade before
+    // its next side effect; what was already deleted is reported.
+    if (!(await stillReviewed(context, environment.projectId, reviewed))) {
+      log.warn("project-remove.project-changed", {
+        operationId: operation.operationId,
+        projectId: environment.projectId,
+      });
+      return { results, changed: true };
+    }
     await operation.update({
       stage: "deleting-environments",
       result: { ...cascadeSummary(results, environments.length), current: environmentId },
@@ -302,7 +332,13 @@ async function deleteEnvironments(
       if (await context.command.storage.getEnvironment(environmentId, { unreadable: "throw" }))
         throw new Error("Deletion incomplete");
       results.push({ environmentId, state: "deleted" });
-    } catch {
+    } catch (error) {
+      // The ledger and snapshots stay content-free; the cause goes to the log.
+      log.warn("project-remove.environment-failed", {
+        operationId: operation.operationId,
+        environmentId,
+        error: formatLogError(error),
+      });
       results.push({ environmentId, state: "failed", error: "Environment deletion failed" });
     }
     await operation.update({
@@ -310,7 +346,7 @@ async function deleteEnvironments(
       result: cascadeSummary(results, environments.length),
     });
   }
-  return results;
+  return { results, changed: false };
 }
 
 export function cascadeSummary(
@@ -345,6 +381,7 @@ async function removeEmptyProject(
   operation: OperationHandle,
   projectId: string,
   extra: Record<string, unknown> = {},
+  reviewed: ReviewedRevision = undefined,
 ): Promise<ExecuteOutcome> {
   const storage = context.command.storage;
   await operation.update({ stage: "fencing" });
@@ -352,6 +389,15 @@ async function removeEmptyProject(
   if (!(await storage.getProject(projectId))) {
     throw new PublicActionError("not-found", "The project was already removed.");
   }
+  const changed = (): ExecuteOutcome => ({
+    state: extra.environments ? "partial" : "failed",
+    ...(extra.environments ? { result: extra } : {}),
+    error: { code: "revision-conflict", message: PROJECT_CHANGED_MESSAGE },
+  });
+  const expect =
+    reviewed === undefined
+      ? undefined
+      : (project: Project) => projectRevision(project) === reviewed;
   try {
     await storage.fenceEmptyProjectForRemoval(projectId, operation.operationId);
   } catch (error) {
@@ -365,15 +411,41 @@ async function removeEmptyProject(
         },
       };
     }
+    log.warn("project-remove.fence-failed", {
+      operationId: operation.operationId,
+      projectId,
+      error: formatLogError(error),
+    });
     throw new PublicActionError("operation-failed", "Could not fence the project for removal.");
   }
   try {
+    // The fence is written, so from here every project edit is refused. One
+    // that landed before it is caught here, under the lock edits take.
+    if (expect) await storage.assertProjectUnchanged(projectId, expect);
     await operation.update({ stage: "cleanup" });
     await cleanupProjectForRemoval(projectId, context.command, context.dependencies.commands);
-    await storage.removeProject(projectId);
-  } catch {
+    await (expect
+      ? storage.removeProject(projectId, { expect })
+      : storage.removeProject(projectId));
+  } catch (error) {
     // Check for a committed registration delete before lifting the fence.
+    // Every cleanup step runs before the registration row is deleted, so a
+    // missing row means the cleanup finished.
     const removed = !(await storage.getProject(projectId));
+    if (error instanceof ProjectChangedDuringRemovalError && !removed) {
+      await storage
+        .releaseProjectRemovalFence(projectId, operation.operationId)
+        .catch(() => undefined);
+      log.warn("project-remove.project-changed", { operationId: operation.operationId, projectId });
+      return changed();
+    }
+    if (!removed) {
+      log.warn("project-remove.cleanup-failed", {
+        operationId: operation.operationId,
+        projectId,
+        error: formatLogError(error),
+      });
+    }
     if (!removed)
       await storage
         .releaseProjectRemovalFence(projectId, operation.operationId)
@@ -470,6 +542,9 @@ const projectRemove: MutationActionHandler<{
       );
     }
     const reviewed = environments;
+    // Bound by the token: execution, which runs after the reservation is
+    // held, refuses to act if the registration changed since this read.
+    const reviewedRevision = input.reviewToken ? projectRevision(project) : undefined;
     return {
       background: !!input.reviewToken,
       resolved: { ...owner, environmentCount: reviewed.length },
@@ -480,8 +555,21 @@ const projectRemove: MutationActionHandler<{
           result: cascadeSummary([], reviewed.length),
         });
         const task = (async (): Promise<ExecuteOutcome> => {
-          const results = await deleteEnvironments(context, operation, reviewed);
+          const { results, changed } = await deleteEnvironments(
+            context,
+            operation,
+            reviewed,
+            reviewedRevision,
+          );
           const summary = cascadeSummary(results, reviewed.length);
+          if (changed) {
+            return {
+              state: results.length > 0 ? "partial" : "failed",
+              stage: "completed",
+              ...(results.length > 0 ? { result: summary } : {}),
+              error: { code: "revision-conflict", message: PROJECT_CHANGED_MESSAGE },
+            };
+          }
           if (results.some((entry) => entry.state === "failed")) {
             return {
               state: "partial",
@@ -494,7 +582,7 @@ const projectRemove: MutationActionHandler<{
               },
             };
           }
-          return removeEmptyProject(context, operation, input.projectId, summary);
+          return removeEmptyProject(context, operation, input.projectId, summary, reviewedRevision);
         })();
         if (input.reviewToken) return task;
         // Backend-owned: a dropped client never cancels the cascade.

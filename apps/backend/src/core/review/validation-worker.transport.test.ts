@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isReviewValidationRun } from "@orkestrator/protocol/review-workflow";
 import { parseReviewPreparationValidation } from "../commands/review.js";
@@ -128,4 +128,77 @@ test("damaged and oversized launches fail before claiming a run and never print 
     expect(existsSync(path.join(root, ".orkestrator", "review-artifacts", run.id))).toBe(false);
   }
   expect(() => validationControlRequest(input, "x".repeat(1024 * 1024))).toThrow("too large");
+}, 10000);
+
+test("a detached worker that exits before its first snapshot settles the claim as failed", async () => {
+  for (const worker of [
+    // Rejected by the second launcher when it compiles the program.
+    "this is not ( valid worker-sentinel",
+    // Compiles, then throws before persisting anything.
+    'throw new Error("worker-sentinel");',
+  ]) {
+    const { root, run } = await fixture([command("check", "printf ran >> .orkestrator/steps")]);
+    const startedAt = Date.now();
+    const failed = await control(root, run, "start", {}, undefined, worker);
+    expect(Date.now() - startedAt).toBeLessThan(8000);
+    expect(failed.status).toBe("failed");
+    expect(failed.error).toBe("Validation worker could not start; no command ran");
+    expect(JSON.stringify(failed)).not.toContain("worker-sentinel");
+    expect(failed.results.map((result) => result.status)).toEqual(["incomplete"]);
+    expect(() => validationPreparation(failed)).toThrow(failed.error);
+    // Status and a repeated start return the same failure and launch nothing.
+    expect(await control(root, run, "status")).toEqual(failed);
+    expect(await control(root, run, "start")).toEqual(failed);
+    expect(existsSync(path.join(root, ".orkestrator", "steps"))).toBe(false);
+  }
+}, 30000);
+
+test("a detached launch whose process dies before reading its request settles as failed", async () => {
+  const { root, run } = await fixture([command("check", "printf ran >> .orkestrator/steps")]);
+  // Bun preloads this into both processes: the control runs first and leaves
+  // the marker, the detached launcher exits before reading stdin, breaking the
+  // pipe under a request larger than any pipe buffer.
+  const preload = path.join(root, ".orkestrator", "exit-second.js");
+  await mkdir(path.dirname(preload), { recursive: true });
+  await writeFile(
+    preload,
+    `const fs = require("node:fs");
+     const marker = ${JSON.stringify(path.join(root, ".orkestrator", "first"))};
+     if (fs.existsSync(marker)) process.exit(3);
+     fs.writeFileSync(marker, "");`,
+  );
+  const worker = REVIEW_VALIDATION_WORKER + "\n/*" + "x".repeat(256 * 1024) + "*/";
+  const failed = await control(
+    root,
+    run,
+    "start",
+    { BUN_OPTIONS: `--preload ${preload}` },
+    undefined,
+    worker,
+  );
+  expect(failed.status).toBe("failed");
+  expect(failed.error).toBe("Validation worker could not start; no command ran");
+  expect(await control(root, run, "start", {}, undefined, worker)).toEqual(failed);
+  expect(existsSync(path.join(root, ".orkestrator", "steps"))).toBe(false);
+}, 30000);
+
+test("a healthy long worker still detaches as soon as it reports its first snapshot", async () => {
+  const { root, run } = await fixture([command("long", "sleep 60", { timeoutMs: 60000 })]);
+  const startedAt = Date.now();
+  const started = await control(root, run, "start");
+  expect(Date.now() - startedAt).toBeLessThan(8000);
+  expect(started.status).toBe("running");
+  expect((await control(root, run, "cancel")).status).toBe("cancelled");
+}, 30000);
+
+test("a missing workspace is reported as a control failure, not an invalid request", async () => {
+  const { root, run } = await fixture([command("check", "true")]);
+  const missing = path.join(root, "missing-worktree");
+  for (const action of ["start", "status"] as const) {
+    await expect(control(missing, run, action)).rejects.toThrow(
+      "Validation control failed; check that the workspace and runner are available",
+    );
+  }
+  expect(existsSync(path.join(root, ".orkestrator", "review-artifacts", run.id))).toBe(false);
+  expect(existsSync(missing)).toBe(false);
 }, 10000);

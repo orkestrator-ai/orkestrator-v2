@@ -271,6 +271,19 @@ control process uses the same transport to launch the detached worker. At both
 steps a small Bun launcher checks the 1 MiB limit and the parent's SHA-256
 digest before running the program. This keeps the scripts and plan out of
 Linux's per-argument size limit and leaves the plan limits above in force.
+A request that fails those checks is reported as an invalid launch request; an
+error the verified program raises (for example a missing workspace) gets the
+control's own failure message instead.
+
+After claiming a run, the control process waits up to ten seconds for the
+detached worker's first snapshot. If the worker exits before writing one, no
+command ran, so the control records the run as failed ("Validation worker could
+not start") and every later status or start returns that failure. A worker
+still starting when the wait ends is left alone and is never launched twice;
+the heartbeat check reports it if it never starts.
+`validation-worker.docker-live.test.ts` (slow tier, opt-in with
+`ORKESTRATOR_TEST_DOCKER_IMAGE`) drives these steps through the real
+`docker exec -i`.
 
 Discovery also plans provisioning: build artifacts a suite reads, a missing
 local environment file created from its committed example and throwaway

@@ -793,9 +793,17 @@ async function launch() {
   if (require("node:crypto").createHash("sha256").update(body).digest("hex") !== process.argv[1]) throw new Error();
   const { source, input, workerSource } = JSON.parse(body.toString("utf8"));
   if (typeof source !== "string" || !source || !input || typeof input !== "object") throw new Error();
-  return new Function("require", "input", "workerSource", source)(require, input, workerSource);
+  return { program: new Function("require", "input", "workerSource", source), input, workerSource };
 }
-launch().catch(() => { process.stderr.write("Invalid validation launch request"); process.exitCode = 1; });
+// Only a request that could not be read, verified or compiled is invalid. An
+// error the verified program throws is the program's own failure, not damage
+// in transit, so it gets a separate fixed message.
+launch().then(
+  ({ program, input, workerSource }) => Promise.resolve()
+    .then(() => program(require, input, workerSource))
+    .catch(() => { process.stderr.write("Validation program failed before it could report a result"); process.exitCode = 1; }),
+  () => { process.stderr.write("Invalid validation launch request"); process.exitCode = 1; },
+);
 `;
 
 export type ReviewValidationControlAction =
@@ -832,10 +840,18 @@ const REVIEW_VALIDATION_CONTROL = String.raw`
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
-if (input.action === "start" && (typeof workerSource !== "string" || !workerSource)) throw new Error();
-const root = fs.realpathSync(input.root);
-const directory = path.join(root, ".orkestrator", "review-artifacts", input.run.id);
-const statePath = path.join(directory, "state.json");
+// A start without a worker is a malformed request, reported like one before
+// anything touches the workspace.
+if (input.action === "start" && (typeof workerSource !== "string" || !workerSource)) {
+  process.stderr.write("Invalid validation launch request");
+  process.exitCode = 1;
+  return;
+}
+// Resolved in main() so a missing or unreadable workspace reaches the
+// control's own failure message rather than the launcher's.
+let root;
+let directory;
+let statePath;
 function confinedDirectory(target) {
   const relative = path.relative(root, target);
   let current = root;
@@ -858,7 +874,72 @@ function readRecord() {
 const read = () => readRecord().run;
 function refuseRunNow(message) { process.stderr.write(message); process.exitCode = 1; }
 const UNSETTLED = ["pending", "queued", "running"];
+// A detached worker that dies before its first snapshot never ran a command.
+// Wait (bounded) for that snapshot or the child's exit, so a launch that was
+// rejected settles the claim instead of leaving it planned until it goes stale.
+const WORKER_STARTUP_ACK_MS = 10000;
+const WORKER_NOT_STARTED = "Validation worker could not start; no command ran";
+function workerStarted() {
+  try {
+    const record = JSON.parse(fs.readFileSync(statePath, "utf8"));
+    return record.pid !== undefined || record.run?.status !== "planned";
+  } catch { return false; }
+}
+function recordWorkerNotStarted() {
+  // Only the unchanged claim is replaced: anything else already settled it.
+  const record = JSON.parse(fs.readFileSync(statePath, "utf8"));
+  if (record.pid !== undefined || record.run?.status !== "planned") return;
+  const run = {
+    ...record.run,
+    status: "failed",
+    error: WORKER_NOT_STARTED,
+    completedAt: new Date().toISOString(),
+    results: record.run.results.map(result => ({
+      ...result,
+      status: "incomplete",
+      limitation: "The validation worker did not start, so this command never ran",
+    })),
+  };
+  const temp = statePath + ".not-started-" + process.pid;
+  fs.writeFileSync(temp, JSON.stringify({ ...record, run }), { flag: "wx", mode: 0o600 });
+  fs.renameSync(temp, statePath);
+}
+async function launchWorker(body) {
+  const digest = require("node:crypto").createHash("sha256").update(body).digest("hex");
+  let exited = false;
+  let child;
+  try {
+    child = spawn(process.execPath, ["-e", ${JSON.stringify(VALIDATION_LAUNCHER)}, digest], {
+      cwd: "/", detached: true, stdio: ["pipe", "ignore", "ignore"], env: process.env,
+    });
+  } catch {
+    recordWorkerNotStarted();
+    return;
+  }
+  child.once("exit", () => { exited = true; });
+  // A spawn failure emits error and no exit: no process ran.
+  child.once("error", () => { exited = true; });
+  try {
+    // A failed write cannot have run anything: the launcher verifies the
+    // whole body's digest first. Its exit settles the claim below.
+    await new Promise(resolve => {
+      child.stdin.once("error", resolve);
+      try { child.stdin.end(body, resolve); } catch { resolve(); }
+    });
+    const deadline = Date.now() + WORKER_STARTUP_ACK_MS;
+    while (!workerStarted() && !exited && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    // Checked after the exit was seen: a worker persists before it can exit.
+    if (exited && !workerStarted()) recordWorkerNotStarted();
+    // Otherwise the worker started, or its launch is still uncertain and the
+    // heartbeat check reports it later; it is never launched a second time.
+  } finally { child.unref(); }
+}
 async function main() {
+  root = fs.realpathSync(input.root);
+  directory = path.join(root, ".orkestrator", "review-artifacts", input.run.id);
+  statePath = path.join(directory, "state.json");
   confinedDirectory(directory);
   if (input.action === "stop-command") {
     // Stops one command and lets the rest of the run continue. The tombstone is
@@ -959,31 +1040,21 @@ async function main() {
       return;
     }
     if (input.action !== "start") throw new Error("Validation state is missing; execution will not be automatically repeated");
+    // Built and bounded before the claim, so a request that cannot launch
+    // never leaves a claimed run behind.
+    const body = Buffer.from(JSON.stringify({
+      source: workerSource,
+      input: { root, directory, run: input.run, longCheck: input.longCheck === true, targetRef: input.targetRef },
+    }));
+    if (body.length > ${MAX_LAUNCH_BYTES}) throw new Error("Validation worker request is too large");
     // Exactly one control process can claim the job, even across backend restarts.
     let claimed = false;
     try {
       fs.writeFileSync(statePath, JSON.stringify({ run: input.run, heartbeat: Date.now() }), { flag: "wx", mode: 0o600 });
       claimed = true;
     } catch (error) { if (error.code !== "EEXIST") throw error; }
-    if (claimed) {
-      const body = Buffer.from(JSON.stringify({
-        source: workerSource,
-        input: { root, directory, run: input.run, longCheck: input.longCheck === true, targetRef: input.targetRef },
-      }));
-      if (body.length > ${MAX_LAUNCH_BYTES}) throw new Error();
-      const digest = require("node:crypto").createHash("sha256").update(body).digest("hex");
-      const child = spawn(process.execPath, ["-e", ${JSON.stringify(VALIDATION_LAUNCHER)}, digest], {
-        cwd: "/", detached: true, stdio: ["pipe", "ignore", "ignore"], env: process.env,
-      });
-      // Wait for the whole write, never for the detached validation to finish.
-      try {
-        await new Promise((resolve, reject) => {
-          child.once("error", reject);
-          child.stdin.once("error", reject);
-          child.stdin.end(body, error => error ? reject(error) : resolve());
-        });
-      } finally { child.unref(); }
-    }
+    // Waits for the worker's first snapshot, never for the validation to finish.
+    if (claimed) await launchWorker(body);
   }
   process.stdout.write(JSON.stringify(read()));
 }

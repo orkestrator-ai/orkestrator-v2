@@ -502,6 +502,21 @@ describe("scripts/test-all.ts", () => {
       );
     });
 
+    test("advisory warnings from a passing guard stage reach the report", async () => {
+      const { dependencies, logs } = withGuards(0);
+      const warning =
+        "WARN backend-ownership (advisory)\napps/web/src/a.ts:3 [lock] Ensure the backend arbitrates.\nReview it.";
+      dependencies.runGuards = async () => ({
+        status: 0,
+        output: `${warning}\nPASS dom-absence\n\nGuards completed with 1 advisory warning(s).`,
+      });
+
+      expect(await runAllTests(dependencies)).toBe(0);
+      const report = logs.join("\n");
+      expect(report).toContain(warning);
+      expect(report).toContain("Guards completed with 1 advisory warning(s).");
+    });
+
     test("a failure stops the run before any group is admitted and says how to skip it", async () => {
       const { dependencies, guardRuns, invocations, logs } = withGuards(1);
 

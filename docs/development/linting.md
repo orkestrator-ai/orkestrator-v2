@@ -66,6 +66,38 @@ aggregate timeout history remains open in flake case
 [0043](../tests/flaky-tests/aggregate-validation-runs/0043-root-suite-5000-ms-timeout-cluster.md);
 focused passes do not establish that the loaded-host flake is resolved.
 
+## Backend ownership warnings
+
+`mise run guards -- --only backend-ownership` prints advisory findings with a
+path, line, category and review question. The normal guard stage includes this
+scan. Warnings leave the exit status successful and need no baseline or waiver.
+`mise run test` prints the guard stage's output, warnings included, at the
+start of its detailed section even when the stage passes, and the CI lint job
+prints them in its `Repository guards` step. Apply the
+[review checklist](../architecture/backend-ownership.md#review-checklist)
+to decide whether a match needs a change.
+
+The scan parses production renderer modules and reports added lines since
+the merge base with the pull request's target branch (`origin/$GITHUB_BASE_REF`,
+when GitHub names one and it was fetched) or with `origin/main`, including
+staged and working changes and new files. Without that history it compares
+with the first parent: a pull request's CI checkout is its merge commit, whose
+first parent is the target branch, so the lint job checks out two commits.
+With no parent either, it reviews working changes alone and says so in a
+warning, so an empty result is never mistaken for a clean review.
+
+It looks for multiple writes in one function, callbacks that advance work on
+timers (reported where a new timer starts, or on the added line of a workflow
+call inside an existing timer), local operation locks, persistence of shared
+state and locally computed domain policy. A write beside an existing one can
+trigger a finding. A bare reducer or controller `dispatch` is presentation
+state; a `dispatch` on a target that names a backend domain is not. Names are
+clues only. Branches may be exclusive and indirect calls or renamed helpers may
+escape detection. Keep presentation-only logic local. The parser and runner
+cases are in `tests/unit/backend-ownership.test.ts`; the base selection and Git
+diff handling run against real repositories in the slow-tier
+`tests/unit/backend-ownership-git.test.ts`.
+
 ## Source guards
 
 The source guards (`tests/source-guards/`, checked by the guard stage; their

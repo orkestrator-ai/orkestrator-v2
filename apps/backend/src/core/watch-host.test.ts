@@ -49,6 +49,15 @@ function hostWith() {
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
 
+/** Waits until the fake helper's traffic has produced what a test expects. */
+async function until(condition: () => boolean, timeoutMs = 2_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error("condition not met in time");
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
 describe("WatchHost", () => {
   test("linked worktrees share a watch until its last independent handle closes", async () => {
     const { host, helpers } = hostWith();
@@ -164,7 +173,7 @@ describe("WatchHost", () => {
         ],
       ],
     });
-    await tick();
+    await until(() => seen.length >= 9);
     // A closed handle hears nothing more, and one subscribed during the batch
     // hears nothing of it.
     expect(seen).toEqual([
@@ -182,7 +191,7 @@ describe("WatchHost", () => {
     expect(helper.sent.filter((message) => message.path === "/repo")).toHaveLength(1);
     seen.length = 0;
     helper.say({ type: "events", batches: [[2, [["rename", "z"]], false]] });
-    await tick();
+    await until(() => seen.length >= 3);
     expect(seen).toEqual(["first z", "kept z", "replacement z"]);
     for (const handle of [first, kept, replacement!, unrelated]) handle.close();
   });
@@ -218,7 +227,7 @@ describe("WatchHost", () => {
         ],
       ],
     });
-    await tick();
+    await until(() => seen.length >= 1 && helper.sent.length >= 3);
     expect(seen).toEqual(["only x"]);
     expect(helper.sent).toEqual([
       { op: "watch", id: 1, path: "/repo", recursive: true },
@@ -228,7 +237,7 @@ describe("WatchHost", () => {
     // The old watch's late events reach nobody; the new one's reach its handle.
     helper.say({ type: "events", batches: [[1, [["rename", "late"]], false]] });
     helper.say({ type: "events", batches: [[2, [["rename", "fresh"]], false]] });
-    await tick();
+    await until(() => seen.length >= 2);
     expect(seen).toEqual(["only x", "replacement fresh"]);
     expect(host.openWatches).toBe(1);
     replacement!.close();
@@ -262,10 +271,10 @@ describe("WatchHost", () => {
     });
     second.on("error", (error: NodeJS.ErrnoException) => errors.push(`second ${error.code}`));
     const helper = helpers[1]!;
-    await tick();
+    await until(() => helper.sent.length >= 1);
     const refusedId = helper.sent.at(-1)!.id;
     helper.say({ type: "error", id: refusedId, code: "ENOENT" });
-    await tick();
+    await until(() => errors.length >= 1 && helper.sent.at(-1)!.id !== refusedId);
     expect(errors).toEqual(["first ENOENT"]);
     await expect(second.established).rejects.toMatchObject({ code: "ECANCELED" });
     expect(helper.sent.at(-1)).toMatchObject({ op: "watch", path: "/repo" });

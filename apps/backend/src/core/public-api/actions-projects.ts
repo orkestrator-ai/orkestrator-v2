@@ -389,8 +389,10 @@ async function removeEmptyProject(
   if (!(await storage.getProject(projectId))) {
     throw new PublicActionError("not-found", "The project was already removed.");
   }
+  // Partial only when this removal already deleted something.
+  const deletedAny = Number((extra.environments as { deleted?: number } | undefined)?.deleted) > 0;
   const changed = (): ExecuteOutcome => ({
-    state: extra.environments ? "partial" : "failed",
+    state: deletedAny ? "partial" : "failed",
     ...(extra.environments ? { result: extra } : {}),
     error: { code: "revision-conflict", message: PROJECT_CHANGED_MESSAGE },
   });

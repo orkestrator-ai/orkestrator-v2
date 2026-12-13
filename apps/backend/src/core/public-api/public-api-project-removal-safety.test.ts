@@ -221,6 +221,28 @@ describe("edits racing a reviewed removal", () => {
     expect(await h.storage.getProject(projectId)).not.toBeNull();
   });
 
+  test("an empty project edited after review is kept and unfenced by the check after fencing", async () => {
+    const h = await harness();
+    const { id: projectId } = await addProject(h, "edit-empty");
+    const ledger = h.storage.publicOperations;
+    const realAdmit = ledger.admitPublicOperation.bind(ledger);
+    ledger.admitPublicOperation = async (input) => {
+      if (input.action === "project.remove") {
+        await h.storage.updateProject(projectId, { name: "renamed empty" });
+      }
+      return realAdmit(input);
+    };
+    const flow = removal(h, projectId);
+    await flow.start("edit-empty");
+    ledger.admitPublicOperation = realAdmit;
+    const settled = await flow.settle("edit-empty");
+    // Nothing was deleted, so the outcome is a failure, not a partial removal.
+    expect(settled.operation).toMatchObject({ state: "failed", deleted: 0, actions: ["review"] });
+    expect((await h.storage.getProject(projectId))?.name).toBe("renamed empty");
+    // The fence was lifted: the kept project can still be edited.
+    expect((await h.storage.updateProject(projectId, { name: "usable" })).name).toBe("usable");
+  });
+
   test("the removal fence refuses every edit once it is written", async () => {
     const h = await harness();
     const { id: projectId } = await addProject(h, "fenced");

@@ -1023,3 +1023,24 @@ The observation matches the prior dismissal failure. Its cause remains unknown.
 ```sh
 mise run test:logged -- --name machine-switcher -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --output=output/agent-testing/decision-cb5d26/machine --workers=1 e2e/ProjectMachineSwitcher.spec.ts
 ```
+
+Review validation of the same branch (commit `da90f6d08`, merge base
+`ea7fb9c71`) ran `mise run test:logged -- --name browser -- mise run test:browser`
+for 18.8 minutes. Mobile Chromium failed both
+`e2e/NativeTranscriptAnnotations.spec.ts:42` cases, “Enter in an annotation
+comment returns to the draft and the next Enter sends” and its Escape variant,
+and both failed again on the runner retry. Each waited 30,000 ms at line 84 for
+the “Message Codex” composer to empty after Enter; it still held “Please revise
+this header”. Desktop Chromium passed both. This is the composer symptom
+recorded above for the coordinator-animation review. The branch changes only
+the Codex question card, its fixture and its own spec; nothing the annotation
+fixture renders.
+
+The complete annotation owner then passed on both projects, beside the question
+card and message-spacing specs, in 12.6 seconds:
+
+```sh
+mise run test:logged -- --name question-card-browser -- bash -c 'bun check -p e2e/tsconfig.json && bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/NativeAsyncQuestionCard.spec.ts e2e/NativeMessageSpacing.spec.ts e2e/NativeTranscriptAnnotations.spec.ts'
+```
+
+`mise run flaky:recurrence -- 0382 --base ea7fb9c71` reported the case open.

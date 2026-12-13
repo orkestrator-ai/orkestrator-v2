@@ -24,6 +24,26 @@
 - The observing branch does not change `apps/backend/src/core/git/`; it
   changes coordinator build pipeline launches.
 
+## Recurrence (2026-12-13)
+
+- **Run:** branch `verify-codex-persistence-e57421abb049`, base `b509c4a92`
+  (merge base with `origin/main`), macOS host. Multi Review preparation ran
+  `mise run test:logged -- --name review-default-tests -- mise run test`
+  against `fd42784b3` (912 tests reported).
+- **Test:** `git fsmonitor > migration stops the daemon and concurrent/later
+  scans migrate only once` (`fsmonitor.test.ts:235`), a different test in the
+  same file with the same assertion: after the migration's single
+  `fsmonitor--daemon stop`, `fsmonitor--daemon status` still resolved.
+  Failed after 6155.89 ms, again just past the 5 s stop timeout.
+- The backend's failure triage reran the file on the merge base and saw a
+  named pass. The owning file passed alone on the branch
+  (`mise run test:files -- ./apps/backend/src/core/git/fsmonitor.test.ts`,
+  14.4 s).
+- The observing branch does not change `apps/backend/src/core/git/`; it
+  changes Codex reasoning-effort checks.
+- `mise run flaky:recurrence -- 10257 --base b509c4a92` reported the case
+  open and asked for the recurrence to be recorded.
+
 ## Hypothesis
 
 The 5.7 s duration is just above `DAEMON_STOP_TIMEOUT_MS` (5 s).

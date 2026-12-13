@@ -118,7 +118,9 @@ describe("a dispatch naming a model", () => {
           });
           const expected = supported ? "persistent" : undefined;
           expect(stub.createSession.mock.calls[0]?.[2]?.model).toBe("gpt-offered");
-          expect(stub.createSession.mock.calls[0]?.[2]?.effort).toBe(expected);
+          // A rejected Persistent is stated as none, so the bridge cannot
+          // substitute a shared connection's effort for it.
+          expect(stub.createSession.mock.calls[0]?.[2]?.effort).toBe(expected ?? null);
           expect((await storage.getNativeAgentSession(keyOf(input)))?.controls?.reasoningId).toBe(
             expected,
           );
@@ -127,6 +129,104 @@ describe("a dispatch naming a model", () => {
       );
     },
   );
+
+  test.each([
+    ["the host cache offers it, the login does not", true, false],
+    ["the login offers it, the host cache does not", false, true],
+  ])("checks Persistent against the provider's own login when %s", async (_, host, login) => {
+    const stub = stubFor("codex", []);
+    const row = (supported: boolean) => [
+      {
+        platform: "codex" as const,
+        id: "astra",
+        label: "Astra",
+        reasoning: supported ? [{ id: "persistent", label: "Persistent" }] : [],
+      },
+    ];
+    stub.provider.loginModelCatalog = mock(async () => row(login));
+    await withService(
+      {
+        prefix: "codex-login-effort-",
+        provider: async () => stub.provider,
+        invoke: async <T>() => row(host) as T,
+      },
+      async ({ service, storage }) => {
+        const input = identity("codex");
+        await service.ensureSession({ ...input, model: "astra", reasoningEffort: "persistent" });
+        expect(stub.createSession.mock.calls[0]?.[2]?.effort).toBe(login ? "persistent" : null);
+        expect((await storage.getNativeAgentSession(keyOf(input)))?.controls?.reasoningId).toBe(
+          login ? "persistent" : undefined,
+        );
+      },
+    );
+  });
+
+  test("an unset Codex effort never inherits the shared connection's", async () => {
+    const stub = stubFor("codex", []);
+    await withService(
+      { prefix: "codex-unset-effort-", provider: async () => stub.provider },
+      async ({ service }) => {
+        await service.ensureSession({ ...identity("codex"), model: "sol" });
+        expect(stub.createSession.mock.calls[0]?.[2]?.effort).toBeNull();
+      },
+    );
+  });
+
+  test("a same-model Persistent dispatch journals the effort the bridge restored", async () => {
+    let journaled: string | undefined | null = null;
+    let read: (() => Promise<string | undefined>) | undefined;
+    const stub = createProviderStub("codex", {
+      send: async () => {
+        journaled = await read?.();
+      },
+      interactiveSnapshot: async () => ({
+        status: "idle",
+        messages: [],
+        controls: { modelId: "astra", reasoningId: "persistent" },
+      }),
+    });
+    await withService(
+      { prefix: "codex-restored-effort-", provider: async () => stub.provider },
+      async ({ service, storage }) => {
+        const input = identity("codex");
+        // A resume names only the model; the thread restored Persistent.
+        await service.ensureSession({ ...input, model: "astra" });
+        read = async () =>
+          (await storage.getNativeAgentSession(keyOf(input)))?.pendingDispatch?.reasoningEffort;
+        // The composer's path journals the dispatch for ambiguous recovery.
+        await service.dispatchIntent({
+          ...input,
+          model: "astra",
+          reasoningEffort: "persistent",
+          prompt: "Run",
+          requestId: "restored",
+        });
+        expect(journaled).toBe("persistent");
+        expect(stub.send.mock.calls[0]?.[2]?.effort).toBe("persistent");
+      },
+    );
+  });
+
+  test("a same-model dispatch keeps the stored effort when the bridge has none", async () => {
+    const stub = createProviderStub("codex", {
+      interactiveSnapshot: async () => ({ status: "idle", messages: [], controls: {} }),
+    });
+    await withService(
+      { prefix: "codex-stored-effort-", provider: async () => stub.provider },
+      async ({ service }) => {
+        const input = identity("codex");
+        await service.ensureSession({ ...input, model: "astra", reasoningEffort: "high" });
+        await service.dispatchPrompt({
+          ...input,
+          model: "astra",
+          reasoningEffort: "persistent",
+          prompt: "Run",
+          requestId: "stored",
+        });
+        expect(stub.send.mock.calls[0]?.[2]?.effort).toBe("high");
+      },
+    );
+  });
 
   test("a dispatch switching Codex models checks Persistent against the new model", async () => {
     const stub = stubFor("codex", [], { offered: () => true });

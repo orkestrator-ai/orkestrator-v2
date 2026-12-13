@@ -1,4 +1,4 @@
-import { resolveLaunchEffort } from "../codex-launch-effort.js";
+import { loginScopedModelCatalog, resolveLaunchEffort } from "../codex-launch-effort.js";
 import {
   STARTUP_AGENT_TAB_ID,
   tabInitialPromptRequestId,
@@ -1838,11 +1838,28 @@ export class NativeAgentLaunchActivityReconciler {
     const reasoningEffort =
       nativeProviderLaunch && hasInitialWork
         ? requestedEffort
-        : await resolveLaunchEffort(agent, requestedEffort, model, () =>
-            this.invoke<AgentModel[]>("get_native_agent_model_catalog", {
+        : await resolveLaunchEffort(agent, requestedEffort, model, async () => {
+            // Only Persistent on Codex reaches this read. The environment
+            // catalogue answers from the host login's cache, which a host
+            // bridge shares, so a local launch only asks a bridge already
+            // running. A container signs in separately: its bridge is started
+            // to answer, and one that cannot be reached leaves nothing to
+            // establish support with.
+            const target = {
               environmentId: environment.id,
-            }),
-          );
+              agent: "codex" as const,
+              logicalSessionKey,
+            };
+            const provider =
+              environment.environmentType === "local"
+                ? await this.host.observeProvider(target).catch(() => undefined)
+                : await this.providerRegistry.resolve(target, "read");
+            return loginScopedModelCatalog(provider, () =>
+              this.invoke<AgentModel[]>("get_native_agent_model_catalog", {
+                environmentId: environment.id,
+              }),
+            )();
+          });
 
     if (
       agent === "grok" &&

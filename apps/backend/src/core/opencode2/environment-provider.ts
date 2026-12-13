@@ -587,7 +587,7 @@ export class OpenCodeEnvironmentProvider implements NativeAgentRuntimeProvider {
   // ── internals ──────────────────────────────────────────────────────────────
 
   /** The connection's model and effort, for a request that names neither. */
-  private withDefaults<T extends { model?: string; effort?: string }>(options: T): T {
+  private withDefaults<T extends { model?: string; effort?: string | null }>(options: T): T {
     const defaults = this.deps.defaults;
     if (!defaults?.model || options.model) return options;
     return {

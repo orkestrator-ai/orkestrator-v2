@@ -150,7 +150,7 @@ export class OpenCode2SessionFeatures {
     try {
       return openCode2ModelSelection(
         options.model,
-        options.effort,
+        options.effort ?? undefined,
         await this.models.readOrUndefined(),
       );
     } catch {
@@ -162,10 +162,10 @@ export class OpenCode2SessionFeatures {
   noteCreated(
     sessionId: string,
     model: OpenCode2ModelRef | undefined,
-    options: { model?: string; effort?: string },
+    options: { model?: string; effort?: string | null },
   ): void {
     if (model && options.model)
-      this.appliedModel.set(sessionId, modelKey(options.model, options.effort));
+      this.appliedModel.set(sessionId, modelKey(options.model, options.effort ?? undefined));
   }
 
   /**

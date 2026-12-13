@@ -1,4 +1,4 @@
-import { resolveLaunchEffort } from "../codex-launch-effort.js";
+import { loginScopedModelCatalog, resolveLaunchEffort } from "../codex-launch-effort.js";
 import { DEFAULT_AGENT_ACCOUNT_ID } from "@orkestrator/protocol/agent-accounts";
 import { recurringDiagnosticsRegistry } from "../recurring/index.js";
 import type { TurnFailureKind } from "@orkestrator/protocol/agent-usage-limits";
@@ -1717,11 +1717,12 @@ export class NativeAgentService {
         : undefined;
     const modelSubstitution = resolution?.substitution;
     if (resolution?.modelId) input = { ...input, model: resolution.modelId };
+    // Checked against the login this provider runs, not a host cache.
     const reasoningEffort = await resolveLaunchEffort(
       input.agent,
       input.reasoningEffort,
       input.model,
-      () => this.catalogs.refreshModels(input.environmentId),
+      loginScopedModelCatalog(provider, () => this.catalogs.refreshModels(input.environmentId)),
     );
     if (reasoningEffort !== input.reasoningEffort) input = { ...input, reasoningEffort };
     if (reportSession && (input.agent === "claude" || input.agent === "codex")) {
@@ -3319,7 +3320,10 @@ export class NativeAgentService {
       clientSessionKey: input.logicalSessionKey,
       ...(capabilityPlugins?.length ? { capabilityPlugins } : {}),
       model: input.model,
-      effort: input.reasoningEffort,
+      // Codex holds effort on the session, and these controls are this tab's
+      // own: an unset or rejected effort must not inherit the effort of
+      // whichever tab first resolved the shared bridge connection.
+      effort: input.agent === "codex" ? (input.reasoningEffort ?? null) : input.reasoningEffort,
       mode: input.sessionMode,
       fastMode: input.fastMode,
       agentMcp,

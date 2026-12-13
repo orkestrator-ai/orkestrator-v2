@@ -225,6 +225,24 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
     this.interactionAdapter.registerSession(sessionId, interaction);
   }
 
+  /**
+   * The effort a new Codex session is created with.
+   *
+   * `null` means the caller decided this session has none, so a connection
+   * default (another tab's or another step's) is never substituted for it. A
+   * cached connection can serve sessions on several models, and Persistent is
+   * opt-in per model: an inherited Persistent is forwarded only when the
+   * session runs the connection's own model, whose owner checked it.
+   */
+  private codexCreateEffort(options: ProviderCreateSessionOptions): string | undefined {
+    if (options.effort === null) return undefined;
+    if (options.effort !== undefined) return options.effort;
+    const inherited = this.connection.effort;
+    if (inherited !== "persistent") return inherited;
+    const model = options.model ?? this.connection.model;
+    return model === this.connection.model ? inherited : undefined;
+  }
+
   async createSession(
     _phase: string,
     label: string,
@@ -243,11 +261,7 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
             ? {
                 title: label,
                 model: options.model ?? this.connection.model,
-                // A cached connection can serve sessions on different models.
-                // Persistent must be authorized for this session's model.
-                modelReasoningEffort:
-                  options.effort ??
-                  (this.connection.effort === "persistent" ? undefined : this.connection.effort),
+                modelReasoningEffort: this.codexCreateEffort(options),
                 mode,
                 clientSessionKey,
                 agentMcp,
@@ -262,7 +276,10 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
                     ? { capabilityPluginBindings: options.capabilityPlugins }
                     : {}),
                   model: options.model ?? this.connection.model,
-                  reasoningEffort: options.effort ?? this.connection.effort,
+                  reasoningEffort:
+                    options.effort === null
+                      ? undefined
+                      : (options.effort ?? this.connection.effort),
                   mode,
                   readOnly: options.readOnly ?? (options.mode === "build" ? false : undefined),
                   agentMcp,

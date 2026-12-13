@@ -1,4 +1,4 @@
-import { resolveLaunchEffort } from "../codex-launch-effort.js";
+import { loginScopedModelCatalog, resolveLaunchEffort } from "../codex-launch-effort.js";
 import { AGENT_PLATFORM_LABELS } from "@orkestrator/protocol/agent-platforms";
 import {
   addressFindingsPreExistingFailurePolicy,
@@ -4770,7 +4770,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
           clientSessionKey: sessionKey,
           ...(preparing ? multiReviewStepTurnOptions("prepare") : READ_ONLY_REPORT_TURN),
           model: selection.model === "default" ? undefined : selection.model,
-          effort: selection.reasoningEffort,
+          effort: await this.consolidationEffort(workflow, selection, provider),
           ...(typeof selection.fastMode === "boolean" ? { fastMode: selection.fastMode } : {}),
           policy: await this.executionPolicy(workflow),
           interaction: {
@@ -6048,6 +6048,25 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     );
   }
 
+  /**
+   * The effort a directly created review session starts with: Persistent only
+   * where the running login offers it for the selected model.
+   */
+  private async consolidationEffort(
+    workflow: MultiReviewWorkflow,
+    selection: MultiReviewModelSelection,
+    provider: Pick<BuildPipelineProvider, "loginModelCatalog">,
+  ): Promise<string | null | undefined> {
+    const effort = await resolveLaunchEffort(
+      selection.agent,
+      selection.reasoningEffort,
+      selection.model,
+      loginScopedModelCatalog(provider, this.catalogReaderFor(workflow.environmentId)),
+    );
+    // A rejected Persistent leaves the session on the model's own default.
+    return effort ?? (selection.reasoningEffort ? null : undefined);
+  }
+
   private async configuredSelection(
     selection: MultiReviewModelSelection,
     environment: Environment,
@@ -6062,16 +6081,13 @@ export class MultiReviewService implements KeyedWorkflowOwner {
       selection.model === "default" ? undefined : selection.model,
       readCatalog,
     );
-    const { fastMode: _requestedFastMode, reasoningEffort: requestedEffort, ...rest } = selection;
-    const reasoningEffort = await resolveLaunchEffort(
-      selection.agent,
-      requestedEffort,
-      selection.model,
-      readCatalog,
-    );
+    // The reasoning effort is kept as requested. A retry of the same launch
+    // compares against it, and Persistent can only be checked against the
+    // login that runs the session: each session is checked as it is created
+    // (`ensureSession`, `consolidationEffort`), once its bridge is running.
+    const { fastMode: _requestedFastMode, ...rest } = selection;
     return {
       ...rest,
-      ...(reasoningEffort ? { reasoningEffort } : {}),
       ...(typeof fastMode === "boolean" ? { fastMode } : {}),
     };
   }

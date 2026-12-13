@@ -56,6 +56,8 @@ export function environmentsResultFixture(command: string): unknown {
   switch (command) {
     case "get_environment_work":
       return { installationId: "owner", namespace: "test", operation: null };
+    case "list_environment_work":
+      return { installationId: "owner", operations: [] };
     case "arrange_environment":
     case "run_environment_lifecycle":
       return [];

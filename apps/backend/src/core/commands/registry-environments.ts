@@ -555,7 +555,8 @@ export function registerEnvironmentCommands(
     });
     return toClientEnvironment(created);
   }
-  register(createEnvironmentCommand, (args, context) => createRecord(args, context));
+  // `async` keeps argument failures rejections (withAsyncArgumentFailures).
+  register(createEnvironmentCommand, async (args, context) => createRecord(args, context));
   registerEnvironmentWork(register, dependencies, createRecord);
   register(ensureProjectHomeEnvironmentCommand, async (args, context) => {
     const projectId = asString(args.projectId, "projectId");

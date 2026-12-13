@@ -240,7 +240,8 @@ export async function reconcileOperation(
   context: PublicActionContext,
 ): Promise<PublicOperationRecord> {
   if (!["admitted", "running", "unknown"].includes(record.state)) return record;
-  if (record.action === "project.remove" && fromPreviousGeneration(record, context)) {
+  const ownerTracked = record.action === "project.remove" || record.scope.startsWith("settings:");
+  if (ownerTracked && fromPreviousGeneration(record, context)) {
     const { ownerPid, ownerStart } = record.resolved ?? {};
     if (
       typeof ownerPid === "number" &&
@@ -248,7 +249,7 @@ export async function reconcileOperation(
     )
       return record;
   }
-  if (record.state === "admitted" && record.action !== "project.remove") {
+  if (record.state === "admitted" && !ownerTracked) {
     // Nothing ran for an admitted record. A replay of its key in a later
     // generation runs it; one left unclaimed for a day is closed out so it
     // cannot pin its namespace forever.

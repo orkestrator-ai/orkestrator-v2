@@ -7,7 +7,11 @@ import { mockToastError } from "../../../../../tests/mocks/sonner";
 
 const realBackendSnapshot = { ...realBackend };
 const getProjectNotesMock = mock(async (_projectId: string) => ({ content: "saved notes" }));
-const saveProjectNotesMock = mock(async (_projectId: string, _content: string) => {});
+const savedNotes = async (_projectId: string, content: string, base: number) => ({
+  conflict: false,
+  note: { content, revision: base + 1 },
+});
+const saveProjectNotesMock = mock(savedNotes);
 const getComposeDraftMock = mock(
   async (..._args: unknown[]): Promise<Awaited<ReturnType<typeof realBackend.getComposeDraft>>> =>
     null,
@@ -55,7 +59,7 @@ describe("ProjectNotesView", () => {
     getProjectNotesMock.mockReset();
     getProjectNotesMock.mockResolvedValue({ content: "saved notes" });
     saveProjectNotesMock.mockReset();
-    saveProjectNotesMock.mockResolvedValue(undefined);
+    saveProjectNotesMock.mockImplementation(savedNotes);
     getComposeDraftMock.mockReset();
     getComposeDraftMock.mockResolvedValue(null);
     saveComposeDraftMock.mockReset();
@@ -63,6 +67,7 @@ describe("ProjectNotesView", () => {
     deleteComposeDraftMock.mockResolvedValue(undefined);
     appCommandStore(kanbanStore).setState({
       notes: "",
+      notesRevision: 0,
       notesLoading: false,
       notesLoaded: false,
       notesError: null,
@@ -100,7 +105,7 @@ describe("ProjectNotesView", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() =>
-      expect(saveProjectNotesMock).toHaveBeenCalledWith("project-1", "replacement"),
+      expect(saveProjectNotesMock).toHaveBeenCalledWith("project-1", "replacement", 0),
     );
     await waitFor(() => expect(deleteComposeDraftMock).toHaveBeenCalled());
     await waitFor(() => expect(screen.queryByText("Unsaved changes") === null).toBe(true));
@@ -109,7 +114,10 @@ describe("ProjectNotesView", () => {
 
   test("does not erase text typed while an older save is in flight", async () => {
     const pendingSave = deferred<void>();
-    saveProjectNotesMock.mockImplementationOnce(() => pendingSave.promise);
+    saveProjectNotesMock.mockImplementationOnce(async (...args) => {
+      await pendingSave.promise;
+      return savedNotes(...args);
+    });
     renderInAppCommandScope(<ProjectNotesView projectId="project-1" />);
     const editor = await screen.findByPlaceholderText(/Write project notes here/);
     await waitFor(() => expect((editor as HTMLTextAreaElement).value).toBe("saved notes"));
@@ -128,12 +136,14 @@ describe("ProjectNotesView", () => {
     const olderSave = deferred<void>();
     let backendContent = "saved notes";
     saveProjectNotesMock
-      .mockImplementationOnce(async (_projectId, content) => {
+      .mockImplementationOnce(async (_projectId, content, base) => {
         await olderSave.promise;
         backendContent = content;
+        return savedNotes(_projectId, content, base);
       })
-      .mockImplementationOnce(async (_projectId, content) => {
+      .mockImplementationOnce(async (_projectId, content, base) => {
         backendContent = content;
+        return savedNotes(_projectId, content, base);
       });
     renderInAppCommandScope(<ProjectNotesView projectId="project-1" />);
     const editor = await screen.findByPlaceholderText(/Write project notes here/);
@@ -205,7 +215,7 @@ describe("ProjectNotesView", () => {
     await act(async () => refresh.resolve({ content: "refreshed notes" }));
     expect((restoredEditor as HTMLTextAreaElement).value).toBe("recovered after remount");
     expect(screen.getByText("Unsaved changes")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(false);
+    expect(screen.getByRole("button", { name: "Keep my draft" })).toBeTruthy();
   });
 
   test("keeps a live draft editable throughout a same-project resource refresh", async () => {
@@ -230,7 +240,7 @@ describe("ProjectNotesView", () => {
     expect(editor.disabled).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
-      expect(saveProjectNotesMock).toHaveBeenCalledWith("project-1", "edited during refresh"),
+      expect(saveProjectNotesMock).toHaveBeenCalledWith("project-1", "edited during refresh", 0),
     );
   });
 
@@ -270,7 +280,7 @@ describe("ProjectNotesView", () => {
         "project-notes:project-1:editor",
         "project",
         "project-1",
-        "unmounted before saving",
+        { text: "unmounted before saving", base: 0 },
         0,
       ),
     );
@@ -298,7 +308,10 @@ describe("ProjectNotesView", () => {
 
   test("discards the draft of the project the save belonged to after a switch", async () => {
     const pendingSave = deferred<void>();
-    saveProjectNotesMock.mockImplementationOnce(() => pendingSave.promise);
+    saveProjectNotesMock.mockImplementationOnce(async (...args) => {
+      await pendingSave.promise;
+      return savedNotes(...args);
+    });
     const view = renderInAppCommandScope(<ProjectNotesView projectId="project-1" />);
     const editor = await screen.findByPlaceholderText(/Write project notes here/);
     await waitFor(() => expect((editor as HTMLTextAreaElement).value).toBe("saved notes"));
@@ -353,7 +366,7 @@ describe("ProjectNotesView", () => {
         "project-notes:project-1:editor",
         "project",
         "project-1",
-        "edited after the discard",
+        { text: "edited after the discard", base: 1 },
         0,
       ),
     );
@@ -389,6 +402,26 @@ describe("ProjectNotesView", () => {
         event: "notes.load-failed",
         fields: expect.objectContaining({ projectId: "project-1" }),
       }),
+    );
+  });
+
+  test("a stale save retains the draft and lets the user review the current revision", async () => {
+    saveProjectNotesMock.mockResolvedValueOnce({
+      conflict: true,
+      note: { content: "Another editor", revision: 3 },
+    });
+    renderInAppCommandScope(<ProjectNotesView projectId="project-1" />);
+    const editor = screen.getByRole("textbox") as HTMLTextAreaElement;
+    await waitFor(() => expect(editor.value).toBe("saved notes"));
+    fireEvent.change(editor, { target: { value: "My draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("Another editor");
+    expect(editor.value).toBe("My draft");
+    expect(saveProjectNotesMock).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Keep my draft" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(saveProjectNotesMock).toHaveBeenLastCalledWith("project-1", "My draft", 3),
     );
   });
 

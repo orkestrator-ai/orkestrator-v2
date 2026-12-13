@@ -831,10 +831,12 @@ export class ConfigRepository {
     projectId: string,
     updates: Partial<RepositoryConfig>,
     unset: readonly string[] = [],
+    check?: (current: RepositoryConfig) => void,
   ): Promise<AppConfig> {
     return this.enqueueConfigMutation(async () => {
       const config = await this.loadOwnConfig();
       const current = config.repositories[projectId] ?? defaultRepositoryConfig();
+      check?.(current);
       const userUpdates = { ...updates } as Record<string, unknown>;
       const backendOwned = new Set([
         "lastEnvironmentType",

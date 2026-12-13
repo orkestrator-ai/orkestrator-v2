@@ -255,6 +255,14 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     });
   }
 
+  function getSettingsSave(args: Parameters<ReturnType<typeof projects>["get_settings_save"]>[0]) {
+    return projects().get_settings_save(args);
+  }
+  function saveWorkspaceSettings(
+    args: Parameters<ReturnType<typeof projects>["save_workspace_settings"]>[0],
+  ) {
+    return projects().save_workspace_settings(args);
+  }
   function getProjectRemoval(projectId: string, requestId?: string) {
     return projects().get_project_removal({ projectId, ...(requestId ? { requestId } : {}) });
   }
@@ -697,6 +705,8 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     createProjectFromScratch,
     listGitHubCloneAccounts,
     listGitHubCloneRepositories,
+    getSettingsSave,
+    saveWorkspaceSettings,
     getProjectRemoval,
     startProjectRemoval,
     removeProject,
@@ -755,6 +765,8 @@ export const {
   createProjectFromScratch,
   listGitHubCloneAccounts,
   listGitHubCloneRepositories,
+  getSettingsSave,
+  saveWorkspaceSettings,
   getProjectRemoval,
   startProjectRemoval,
   removeProject,

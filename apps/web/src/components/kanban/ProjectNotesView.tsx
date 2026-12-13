@@ -1,4 +1,4 @@
-import { useEffect, useCallback, useRef } from "react";
+import { useState, useLayoutEffect, useEffect, useCallback, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Info } from "lucide-react";
@@ -26,17 +26,36 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
   // A refresh must not restart durable-draft hydration or hide local edits.
   // Initial loads and project switches still require a successful snapshot.
   const notesReady = currentNotesProjectId === projectId && notesLoaded;
-  const [draft, setDraft, , discardDurableDraft] = useDurableComposeDraft<string>({
+  const revision = useKanbanStore((s) => s.notesRevision);
+  const [failure, setFailure] = useState<string | null>(null);
+  type Draft = { text: string; base: number } | string | null;
+  const [local, setDraft, clear, discard] = useDurableComposeDraft<Draft>({
     ownerType: "project",
     ownerId: projectId,
     namespace: "project-notes",
     localKey: "editor",
-    initialValue: notes,
-    isEmpty: (value) => value.length === 0,
-    isValid: (value): value is string => typeof value === "string",
+    initialValue: null,
+    isEmpty: (v) => v === null,
+    isValid: (v): v is Draft =>
+      typeof v === "string" ||
+      (!!v &&
+        typeof v === "object" &&
+        "text" in v &&
+        typeof v.text === "string" &&
+        "base" in v &&
+        Number.isSafeInteger(v.base)),
     enabled: notesReady,
   });
+  const draft = typeof local === "string" ? local : (local?.text ?? notes);
+  // Legacy drafts have no evidence of which revision the writer saw.
+  const base = typeof local === "string" ? -1 : (local?.base ?? revision);
   const isDirty = notesReady && draft !== notes;
+  const conflict = isDirty && base !== revision;
+  const active = useRef(projectId);
+  useLayoutEffect(() => {
+    active.current = projectId;
+  }, [projectId]);
+  const lastSave = useRef<{ projectId: string; base: number; revision: number } | null>(null);
   const editRevisionRef = useRef(0);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
 
@@ -48,14 +67,29 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
     (value: string, editRevision: number) => {
       const queuedSave = saveQueueRef.current.then(async () => {
         try {
-          await saveNotes(projectId, value);
+          const prior = lastSave.current;
+          const expected =
+            prior?.projectId === projectId && prior.base === base ? prior.revision : base;
+          const saved = await saveNotes(projectId, value, expected);
+          if (saved === null) return;
+          if (active.current !== projectId) {
+            if (editRevisionRef.current === editRevision) await discard();
+            return;
+          }
+          lastSave.current = { projectId, base, revision: saved };
+          setFailure(null);
           // A newer edit may have landed while this request was in flight. Only
           // discard the recovery record when the completed save still represents
           // the live editor; otherwise the newer text must remain recoverable.
           if (editRevisionRef.current === editRevision) {
-            await discardDurableDraft();
+            await clear();
+          } else {
+            setDraft((v) =>
+              typeof v === "object" && v && v.base === expected ? { ...v, base: saved } : v,
+            );
           }
         } catch (error) {
+          setFailure(projectId);
           log.warn("notes.draft-retained", { projectId, error: formatLogError(error) });
         }
       });
@@ -64,7 +98,7 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
       saveQueueRef.current = queuedSave;
       return queuedSave;
     },
-    [discardDurableDraft, projectId, saveNotes],
+    [base, clear, discard, projectId, saveNotes, setDraft],
   );
 
   const handleChange = useCallback(
@@ -74,9 +108,9 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
       // notes.
       if (!notesReady) return;
       editRevisionRef.current += 1;
-      setDraft(value);
+      setDraft({ text: value, base });
     },
-    [notesReady, setDraft],
+    [base, notesReady, setDraft],
   );
 
   const handleSaveNow = () => {
@@ -92,7 +126,7 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
         </h2>
         {isDirty && <span className="text-xs text-muted-foreground italic">Unsaved changes</span>}
         <div className="ml-auto">
-          <Button size="sm" onClick={handleSaveNow} disabled={!isDirty}>
+          <Button size="sm" onClick={handleSaveNow} disabled={!isDirty || conflict}>
             Save
           </Button>
         </div>
@@ -134,6 +168,43 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
         </div>
       )}
 
+      {failure === projectId && (
+        <div role="alert" className="px-6 py-2 text-sm">
+          Save unconfirmed. Your draft is retained.{" "}
+          <Button variant="outline" size="sm" onClick={() => void loadNotes(projectId)}>
+            Refresh notes
+          </Button>
+        </div>
+      )}
+      {conflict && (
+        <div role="alert" className="border-b bg-muted/40 px-6 py-3 text-sm">
+          Review saved revision {revision} before saving your draft.
+          <pre className="my-2 max-h-32 overflow-auto whitespace-pre-wrap break-words">
+            {notes || "Empty notes"}
+          </pre>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                editRevisionRef.current++;
+                void clear().catch(() => setFailure(projectId));
+              }}
+            >
+              Use saved notes
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => {
+                editRevisionRef.current++;
+                setDraft({ text: draft, base: revision });
+              }}
+            >
+              Keep my draft
+            </Button>
+          </div>
+        </div>
+      )}
       {/* Notes Editor */}
       <div className="flex-1 p-6">
         <Textarea

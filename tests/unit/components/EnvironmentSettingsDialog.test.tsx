@@ -117,10 +117,41 @@ const mockReadEnvironmentAgentSkill = mock(
 const mockUpdateAllowedDomains = mock(async (_id: string, _domains: string[]) => makeEnvironment());
 const mockUpdatePortMappings = mock(async () => makeEnvironment());
 const mockSyncEnvironmentStatus = mock(async () => makeEnvironment());
+const receipt = {
+  installationId: "node",
+  namespace: "ns",
+  operation: {
+    operationId: "op",
+    revision: 2,
+    state: "succeeded" as const,
+    stage: "saved",
+    actions: [],
+  },
+};
+const readSettings = mock(
+  async (_target: {
+    targetId: string;
+    requestId?: string;
+  }): Promise<import("@orkestrator/protocol/contract/domains/projects").SettingsSaveSnapshot> =>
+    receipt,
+);
+const saveSettings = mock(
+  async ({ changes }: { changes: { field: string; before: unknown; after: unknown }[] }) => {
+    return { ...receipt, updated: Object.fromEntries(changes.map((c) => [c.field, c.after])) };
+  },
+);
 const actualBackend = await import("../../../apps/web/src/lib/backend");
 
 mock.module("@/lib/backend", () => ({
   ...actualBackend,
+  getSettingsSave: readSettings,
+  saveWorkspaceSettings: saveSettings,
+  getEnvironment: async () => ({
+    ...makeEnvironment(),
+    ...Object.fromEntries(
+      (saveSettings.mock.calls.at(-1)?.[0].changes ?? []).map((c) => [c.field, c.after]),
+    ),
+  }),
   getEnvironmentExtensions: mockGetEnvironmentExtensions,
   listEnvironmentAgentSkills: mockListEnvironmentAgentSkills,
   readEnvironmentAgentSkill: mockReadEnvironmentAgentSkill,
@@ -203,6 +234,9 @@ describe("EnvironmentSettingsDialog", () => {
   beforeEach(() => {
     cleanup();
     mockSection = "defaults";
+    readSettings.mockReset();
+    readSettings.mockResolvedValue(receipt);
+    saveSettings.mockClear();
     mockUpdateEnvironmentAgentSettings.mockClear();
     mockGetEnvironmentExtensions.mockClear();
     mockListEnvironmentAgentSkills.mockClear();
@@ -282,9 +316,11 @@ describe("EnvironmentSettingsDialog", () => {
     ).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() =>
-      expect(mockUpdateAllowedDomains).toHaveBeenCalledWith("env-1", [
-        "service.example:5432",
-        "service.example:443/udp",
+      expect(saveSettings.mock.calls[0]?.[0].changes).toEqual([
+        expect.objectContaining({
+          field: "allowedDomains",
+          after: ["service.example:5432", "service.example:443/udp"],
+        }),
       ]),
     );
   });
@@ -304,7 +340,108 @@ describe("EnvironmentSettingsDialog", () => {
     );
     fireEvent.click(screen.getByRole("switch"));
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    await waitFor(() => expect(mockUpdateAllowedDomains).toHaveBeenCalledWith("env-1", []));
+    await waitFor(() =>
+      expect(saveSettings.mock.calls[0]?.[0].changes).toEqual([
+        { field: "allowedDomains", before: ["initial.example"], after: [] },
+      ]),
+    );
+  });
+
+  test("lost reply discovers the exact request and does not issue a second write", async () => {
+    mockSection = "general";
+    const close = mock(() => {});
+    saveSettings.mockRejectedValueOnce(new Error("reply lost"));
+    renderInAppCommandScope(
+      <EnvironmentSettingsDialog
+        open
+        environment={makeEnvironment()}
+        onUpdate={() => {}}
+        onOpenChange={close}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "new-name" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(close).toHaveBeenCalledWith(false));
+    expect(saveSettings).toHaveBeenCalledTimes(1);
+    const request = saveSettings.mock.calls[0]![0] as { requestId?: string };
+    expect(request.requestId).toBeString();
+    expect(readSettings).toHaveBeenCalledWith({
+      kind: "environment",
+      targetId: "env-1",
+      requestId: request.requestId,
+    });
+  });
+
+  test("switching away during a save and reopening restores the partial outcome and its retry", async () => {
+    mockSection = "general";
+    const close = mock(() => {});
+    const view = (id: string) => (
+      <EnvironmentSettingsDialog
+        open
+        environment={makeEnvironment({ id })}
+        onUpdate={() => {}}
+        onOpenChange={close}
+      />
+    );
+    const pending = deferred<Awaited<ReturnType<typeof saveSettings>>>();
+    saveSettings.mockImplementationOnce(() => pending.promise);
+    const first = renderInAppCommandScope(view("env-1"));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "new-name" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+    first.rerender(view("env-2"));
+    await act(async () => pending.resolve({ ...receipt, updated: {} }));
+    expect(close).not.toHaveBeenCalled();
+    first.unmount();
+    readSettings.mockResolvedValue({
+      ...receipt,
+      operation: {
+        ...receipt.operation,
+        state: "partial",
+        network: "failed",
+        actions: ["retry-network", "review"],
+      },
+    });
+    renderInAppCommandScope(view("env-1"));
+    fireEvent.click(await screen.findByRole("button", { name: "Retry network update" }));
+    await waitFor(() =>
+      expect(saveSettings.mock.calls[1]?.[0]).toMatchObject({
+        targetId: "env-1",
+        changes: [],
+        retryNetwork: "op",
+      }),
+    );
+  });
+
+  test("a delayed save cannot close a newer edit or reset it on a resource refresh", async () => {
+    mockSection = "general";
+    const close = mock(() => {});
+    const view = (name: string) => (
+      <EnvironmentSettingsDialog
+        open
+        onOpenChange={close}
+        environment={makeEnvironment({ name })}
+        onUpdate={() => {}}
+      />
+    );
+    const pending = deferred<Awaited<ReturnType<typeof saveSettings>>>();
+    saveSettings.mockImplementationOnce(() => pending.promise);
+    const rendered = renderInAppCommandScope(view("old"));
+    const input = screen.getByLabelText("Name") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "submitted" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+    fireEvent.change(input, { target: { value: "newer" } });
+    rendered.rerender(view("submitted"));
+    await act(async () => pending.resolve({ ...receipt, updated: { name: "submitted" } }));
+    expect(input.value).toBe("newer");
+    expect(close).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() =>
+      expect(saveSettings.mock.calls[1]?.[0].changes).toEqual([
+        { field: "name", before: "submitted", after: "newer" },
+      ]),
+    );
   });
 
   test("a rename issues no allowed-domains write (ui-performance 2006, FB-10g)", async () => {
@@ -324,6 +461,9 @@ describe("EnvironmentSettingsDialog", () => {
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "renamed-env" } });
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(saveSettings.mock.calls[0]?.[0].changes).toEqual([
+      expect.objectContaining({ field: "name", after: "renamed-env" }),
+    ]);
     expect(mockUpdateAllowedDomains).not.toHaveBeenCalled();
   });
 
@@ -346,14 +486,14 @@ describe("EnvironmentSettingsDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
     await waitFor(() => {
-      expect(mockUpdateEnvironmentAgentSettings).toHaveBeenCalledWith("env-1", {
-        platforms: { codex: { mode: "terminal" } },
-      });
+      expect(saveSettings.mock.calls[0]?.[0].changes).toEqual([
+        expect.objectContaining({
+          field: "agentSettings",
+          after: { platforms: { codex: { mode: "terminal" } } },
+        }),
+      ]);
     });
-    // Editing settings must leave any pending launch intent alone: the argument
-    // is omitted rather than sent as `false`, which the backend would apply.
-    expect(mockUpdateEnvironmentAgentSettings.mock.calls[0]).toHaveLength(2);
-
+    expect(mockUpdateEnvironmentAgentSettings).not.toHaveBeenCalled();
     expect(onUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
         agentSettings: { platforms: { codex: { mode: "terminal" } } },
@@ -1070,7 +1210,11 @@ describe("EnvironmentSettingsDialog", () => {
     expect(screen.queryByText(/will be preserved/) === null).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
-    await waitFor(() => expect(mockUpdatePortMappings).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(saveSettings.mock.calls[0]?.[0].changes).toEqual([
+        expect.objectContaining({ field: "portMappings" }),
+      ]),
+    );
     // Saving is not a request to replace the container, implicitly or otherwise.
     expect(onRestart).not.toHaveBeenCalled();
     expect(onOpenChange).toHaveBeenCalledWith(false);
@@ -1108,7 +1252,11 @@ describe("EnvironmentSettingsDialog", () => {
     expect(reset.getAttribute("title")).toBe("Start Docker to reset this container");
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
-    await waitFor(() => expect(mockUpdatePortMappings).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(saveSettings.mock.calls[0]?.[0].changes).toEqual([
+        expect.objectContaining({ field: "portMappings" }),
+      ]),
+    );
     expect(onRestart).not.toHaveBeenCalled();
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
@@ -1159,7 +1307,10 @@ describe("EnvironmentSettingsDialog", () => {
     fireEvent.click(confirm);
 
     await waitFor(() => expect(onRestart).toHaveBeenCalledTimes(1));
-    expect(mockUpdatePortMappings).toHaveBeenCalledTimes(1);
+    expect(saveSettings.mock.calls[0]?.[0].changes).toEqual([
+      expect.objectContaining({ field: "portMappings" }),
+    ]);
+    expect(mockUpdatePortMappings).not.toHaveBeenCalled();
     expect(onRestart).toHaveBeenCalledWith("env-1", {
       intent: "discard",
       expectedContainerId: "container-reviewed",

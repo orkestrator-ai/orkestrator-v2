@@ -66,7 +66,40 @@ const mockOpenDialog = mock(async () => {
 });
 const realSelectSnapshot = { ...realSelect };
 
+const receipt = {
+  installationId: "node",
+  namespace: "ns",
+  operation: {
+    operationId: "op",
+    revision: 2,
+    state: "succeeded" as const,
+    stage: "saved",
+    actions: [],
+  },
+};
+let latest: unknown;
 mock.module("@/lib/backend", () => ({
+  getSettingsSave: async ({ requestId }: { requestId?: string }) =>
+    requestId ? { ...receipt, operation: null } : receipt,
+  saveWorkspaceSettings: async ({
+    targetId,
+    changes,
+  }: {
+    targetId: string;
+    changes: { field: string; after: unknown }[];
+  }) => {
+    const config = changes.filter(
+      (c) => !["name", "gitUrl", "localPath", "icon"].includes(c.field),
+    );
+    const result = await mockPatchRepositorySettings(
+      targetId,
+      Object.fromEntries(config.filter((c) => c.after !== null).map((c) => [c.field, c.after])),
+      config.filter((c) => c.after === null).map((c) => c.field),
+    );
+    latest = result.repositories["project-1"];
+    return receipt;
+  },
+  getRepositoryConfig: async () => latest,
   findProjectIcons: mockFindProjectIcons,
   readHostImageFile: mockReadHostImageFile,
   patchRepositorySettings: mockPatchRepositorySettings,
@@ -1280,7 +1313,7 @@ describe("RepositorySettings", () => {
       expect((getSaveButton() as HTMLButtonElement).disabled).toBe(true);
     });
 
-    test("omits an out-of-range entry port on save", async () => {
+    test("rejects an out-of-range entry port before saving", async () => {
       renderSettings({ section: "ports" });
 
       fireEvent.change(screen.getByLabelText("Container entry port"), {
@@ -1288,8 +1321,8 @@ describe("RepositorySettings", () => {
       });
       fireEvent.click(getSaveButton());
 
-      await waitFor(() => expect(mockPatchRepositorySettings).toHaveBeenCalledTimes(1));
-      expect(getSavedConfig().entryPort).toBeUndefined();
+      expect(mockToastError).toHaveBeenCalledWith("Entry port must be between 1 and 65535");
+      expect(mockPatchRepositorySettings).not.toHaveBeenCalled();
     });
   });
 
@@ -1533,7 +1566,8 @@ describe("RepositorySettings", () => {
         nodeId: LEAF_ID,
         invoke: {
           get_git_remote_url: "git@github.com:me/vulkanglass.git",
-          patch_repository_settings: () => makeConfig(),
+          get_settings_save: receipt,
+          save_workspace_settings: receipt,
           get_opencode_model_catalog_cache: null,
         },
       });
@@ -1546,9 +1580,17 @@ describe("RepositorySettings", () => {
       expect(mockGetGitRemoteUrl).not.toHaveBeenCalled();
 
       fireEvent.click(getSaveButton());
-      await waitFor(() => expect(client.calls("patch_repository_settings")).toHaveLength(1));
-      expect(client.calls("patch_repository_settings")[0]?.args).toEqual(
-        expect.objectContaining({ projectId: "project-1" }),
+      await waitFor(() => expect(client.calls("save_workspace_settings")).toHaveLength(1));
+      expect(client.calls("save_workspace_settings")[0]?.args).toEqual(
+        expect.objectContaining({
+          targetId: "project-1",
+          changes: [
+            expect.objectContaining({
+              field: "gitUrl",
+              after: "git@github.com:me/vulkanglass.git",
+            }),
+          ],
+        }),
       );
       expect(mockPatchRepositorySettings).not.toHaveBeenCalled();
     });

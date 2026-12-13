@@ -98,3 +98,34 @@ Both deletion dialogs use the projects domain on the project's node.
   serve them. The dialog fails closed there: it explains that the node must
   be updated and offers no deletion. It never falls back to deleting
   environments from the window.
+
+## Project notes and settings saves
+
+Project notes use a single SQLite compare and write. The editor sends the
+revision it edited to `commit_project_notes`. Missing notes start at zero and
+legacy notes at one. A stale write returns the current note and revision.
+Identical content acknowledges a lost reply without advancing the revision.
+The legacy command can create notes or acknowledge identical text. Replacing
+existing text requires the checked command. Only the editor reads recovery
+drafts. Agent prompts continue to read the saved note.
+
+The two settings dialogs use `save_workspace_settings` and discover progress
+with `get_settings_save` on the owning node. Reads select the latest operation
+for the operator and target or one request ID after a lost reply. A replay
+uses the original namespace, request ID and intent. Closing a dialog stops
+polling and leaves the backend responsible for the admitted work.
+
+- Each edited field carries its previous value. Lists and agent settings are
+  each compared as a unit. Under the project and configuration locks the
+  backend checks both groups before writing either. Repository configuration
+  lives in a file and project metadata in SQLite. A failure between writes
+  can leave only the repository settings saved. Review the recorded stage
+  and reopen to compare saved values before submitting another edit.
+- The environment lifecycle queue serializes a save with runtime changes.
+  One environment update records the name, branch result, domain list, ports
+  and agent settings. Ports wait for start or rebuild. The network service
+  checks effective policy and applies the latest saved configuration.
+  A failed live update can be retried separately. A branch retry requires
+  the original checkout binding and a confirmed source ref. Both retries
+  require the latest operation and matching runtime. If a backend dies
+  during a rename, inspect the checkout before making another change.

@@ -306,7 +306,6 @@ export function HierarchicalSidebar() {
     projects,
     addProject,
     createProjectFromScratch,
-    updateProject,
     arrangeProjectsByIntent,
     validateGitUrl,
     isLoading: projectsLoading,
@@ -907,7 +906,7 @@ export function HierarchicalSidebar() {
     setShowSettingsDialog(true);
   };
 
-  const handleUpdateProject = createProjectUpdateHandler(updateProject);
+  const handleUpdateProject = createProjectUpdateHandler(loadProjects);
 
   const folderDialogProject = folderDialogProjectId
     ? (projectsById.get(folderDialogProjectId) ?? null)

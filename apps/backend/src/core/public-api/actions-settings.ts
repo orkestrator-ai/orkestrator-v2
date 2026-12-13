@@ -52,7 +52,7 @@ const BRANCH = /^(?!-)(?!.*\.\.)(?!.*\/\/)[^\s~^:?*[\\\x00-\x1f\x7f]{1,200}(?<![
 const DOMAIN =
   /^(\*\.)?(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
 
-function validateValue(descriptor: PublicSettingDescriptor, value: unknown): unknown {
+export function validateValue(descriptor: PublicSettingDescriptor, value: unknown): unknown {
   const fail = (message: string) => invalid(`${descriptor.key}: ${message}`);
   switch (descriptor.type) {
     case "string":

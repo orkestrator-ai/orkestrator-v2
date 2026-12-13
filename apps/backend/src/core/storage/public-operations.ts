@@ -76,6 +76,8 @@ const MAX_CACHED_NAMESPACES = 32;
 const REMOVAL_CONFLICTS = new Set<PublicActionName>([
   "project.remove",
   "project.update",
+  "project.config.set",
+  "environment.config.set",
   "environment.delete",
   "environment.recreate",
   "environment.start",
@@ -83,6 +85,8 @@ const REMOVAL_CONFLICTS = new Set<PublicActionName>([
 ]);
 
 export interface AdmitPublicOperationInput {
+  /** A reviewed retry must still name the latest attempt under the admission lease. */
+  expectedLatestOperationId?: string;
   authority: PublicAuthority;
   action: PublicActionName;
   scope: string;
@@ -408,6 +412,14 @@ export class PublicOperationsRepository {
         }
         return { record: structuredClone(existing), replayed: true };
       }
+      if (input.expectedLatestOperationId !== undefined) {
+        const latest = await this.latestPublicOperation(input.authority, input.action, input.scope);
+        if (latest?.operationId !== input.expectedLatestOperationId)
+          throw new PublicActionError(
+            "revision-conflict",
+            "The operation has changed. Refresh before retrying.",
+          );
+      }
       // Check after replay, under the same cross-process lease as publication.
       // A different authority cannot bypass a conflicting resource reservation.
       const projectId = input.resources?.projectId;
@@ -419,7 +431,8 @@ export class PublicOperationsRepository {
               (row) =>
                 row.resources.projectId === projectId &&
                 isActiveRecord(row) &&
-                (row.action === "project.remove" ||
+                ((input.scope.startsWith("settings:environment:") && row.scope === input.scope) ||
+                  row.action === "project.remove" ||
                   (input.action === "project.remove" && REMOVAL_CONFLICTS.has(row.action))),
             )
           ) {

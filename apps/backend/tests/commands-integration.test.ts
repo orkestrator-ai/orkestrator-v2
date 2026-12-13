@@ -898,7 +898,7 @@ describe("storage-backed command delegation", () => {
     await expect(
       commands.get("save_project_notes")?.({ projectId: "project-1", content: "updated" }, context),
     ).resolves.toEqual({ projectId: "project-1", content: "updated" });
-    expect(storage.kanban.saveProjectNotes).toHaveBeenCalledWith("project-1", "updated");
+    expect(storage.kanban.saveProjectNotes).toHaveBeenCalledWith("project-1", "updated", 0);
 
     await expect(
       commands.get("get_feature_plans")?.({ projectId: "project-1" }, context),

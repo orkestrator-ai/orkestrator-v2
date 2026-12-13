@@ -244,6 +244,7 @@ export type KanbanLabelCatalogue = {
 };
 
 export type ProjectNotes = {
+  revision?: number;
   projectId: string;
   content: string;
   updatedAt: string;

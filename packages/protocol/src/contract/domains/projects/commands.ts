@@ -190,6 +190,56 @@ export const ProjectRemovalSnapshotSchema = Schema.Struct({
 });
 export type ProjectRemovalSnapshot = typeof ProjectRemovalSnapshotSchema.Type;
 
+const settingsTarget = {
+  kind: Schema.Literals(["project", "environment"]),
+  targetId: Schema.String,
+};
+const SettingsSnapshot = Schema.Struct({
+  installationId: Schema.String,
+  namespace: Schema.String,
+  operation: Schema.NullOr(
+    Schema.Struct({
+      ...OperationStatusSchema.fields,
+      actions: Schema.Array(
+        Schema.Literals(["refresh", "review", "retry-network", "retry-branch"]),
+      ),
+      network: Schema.optionalKey(Schema.String),
+      branch: Schema.optionalKey(Schema.String),
+      ports: Schema.optionalKey(Schema.String),
+    }),
+  ),
+});
+export type SettingsSaveSnapshot = typeof SettingsSnapshot.Type;
+export const getSettingsSaveCommand = defineCommand({
+  domain: projectsDomain,
+  name: "get_settings_save",
+  since: 2,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct({ ...settingsTarget, requestId: Schema.optionalKey(Schema.String) }),
+  result: SettingsSnapshot,
+  critical: [],
+});
+export const saveWorkspaceSettingsCommand = defineCommand({
+  domain: projectsDomain,
+  name: "save_workspace_settings",
+  since: 2,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    ...settingsTarget,
+    installationId: Schema.String,
+    namespace: Schema.String,
+    requestId: Schema.String,
+    changes: Schema.Array(
+      Schema.Struct({ field: Schema.String, before: Schema.Unknown, after: Schema.Unknown }),
+    ),
+    retryNetwork: Schema.optionalKey(Schema.String),
+    retryBranch: Schema.optionalKey(Schema.String),
+  }),
+  result: SettingsSnapshot,
+  critical: ["changes", "requestId", "namespace", "installationId", "retryNetwork", "retryBranch"],
+});
 export const getProjectRemovalCommand = defineCommand({
   domain: projectsDomain,
   name: "get_project_removal",
@@ -538,6 +588,8 @@ export const PROJECTS_COMMANDS = [
   createProjectFromScratchCommand,
   listGitHubCloneAccountsCommand,
   listGitHubCloneRepositoriesCommand,
+  getSettingsSaveCommand,
+  saveWorkspaceSettingsCommand,
   getProjectRemovalCommand,
   startProjectRemovalCommand,
   removeProjectCommand,

@@ -1100,22 +1100,47 @@ export class KanbanRepository {
       this.files.projectNotesFile(),
       () => [],
     );
-    return (
-      notes.find((note) => note.projectId === projectId) ?? {
-        projectId,
-        content: "",
-        updatedAt: nowIso(),
-      }
-    );
+    const stored = notes.find((note) => note.projectId === projectId);
+    // Revision zero is reserved for the absence of a row. Existing notes
+    // written before revisions were introduced are already a first commit.
+    return stored
+      ? { ...stored, revision: stored.revision ?? 1 }
+      : { projectId, content: "", revision: 0, updatedAt: nowIso() };
   }
 
-  async saveProjectNotes(projectId: string, content: string): Promise<ProjectNotes> {
+  async saveProjectNotes(
+    projectId: string,
+    content: string,
+    expectedRevision?: number,
+  ): Promise<ProjectNotes> {
+    const result = this.commitNotes(projectId, content, expectedRevision);
+    if (result.conflict)
+      throw new Error("Notes changed. Reload with an updated client to edit them.");
+    return result.note;
+  }
+
+  commitNotes(projectId: string, content: string, expectedRevision?: number) {
+    if (
+      expectedRevision !== undefined &&
+      (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0)
+    )
+      throw new Error("Invalid notes revision");
+    let changed = false;
     const note = this.context.updateStore(
       this.files.projectNotesFile(),
       (): ProjectNotes[] => [],
       (notes) => {
         this.board.removal.assertAcceptsContent(projectId);
         let existing = notes.find((candidate) => candidate.projectId === projectId);
+        const revision = existing ? (existing.revision ?? 1) : 0;
+        if (expectedRevision !== undefined && revision !== expectedRevision) {
+          return {
+            conflict: existing?.content !== content,
+            note: existing
+              ? { ...existing, revision }
+              : { projectId, content: "", updatedAt: nowIso(), revision },
+          };
+        }
         if (!existing) {
           existing = { projectId, content, updatedAt: nowIso() };
           notes.push(existing);
@@ -1123,10 +1148,12 @@ export class KanbanRepository {
           existing.content = content;
           existing.updatedAt = nowIso();
         }
-        return existing;
+        changed = true;
+        existing.revision = revision + 1;
+        return { conflict: false, note: existing };
       },
     );
-    this.context.changes.announce("project-notes", projectId);
+    if (changed) this.context.changes.announce("project-notes", projectId);
     return note;
   }
 
@@ -1678,6 +1705,7 @@ export type KanbanStorage = Pick<
   | "deleteKanbanImage"
   | "getKanbanImageData"
   | "getProjectNotes"
+  | "commitNotes"
   | "saveProjectNotes"
   | "getFeaturePlans"
   | "createFeaturePlan"

@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:22f0feeb7f45dd4b6a2a1e005ab892c149247fc3b3a25398986d9f0e9eec8052",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "kind": {
+          "enum": ["project", "environment"],
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "targetId": {
+          "type": "string"
+        }
+      },
+      "required": ["kind", "targetId"],
+      "type": "object"
+    }
+  }
+}

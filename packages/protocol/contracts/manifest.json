@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1119,
-    "defined": 1119,
+    "commands": 1122,
+    "defined": 1122,
     "untyped": 0,
     "events": 48
   },
@@ -1502,6 +1502,15 @@
       "critical": [],
       "argsDigest": "sha256:e64a47314eb18ea4bfcb9dd2867a4643a21b4d165e552c97e639faf1f0fd9a27",
       "resultDigest": "sha256:0b2ec8d0b1ea53167abe6b6d0c8f42c80629eae6eb42a8cc12ce775d16f12920"
+    },
+    "commit_project_notes": {
+      "domain": "kanban",
+      "since": 2,
+      "access": "workspace",
+      "read": false,
+      "critical": ["expectedRevision"],
+      "argsDigest": "sha256:1704be80e282605f0494902ac020d22827b4d48672104b23bcc68389f957cd83",
+      "resultDigest": "sha256:12bc3b704255545b185d422176f6a00bb434ebf3d0f8300cf361d1b33d9a94ba"
     },
     "compare_file_across_machines": {
       "domain": "nodes",
@@ -4814,6 +4823,15 @@
       "argsDigest": "sha256:0614f0bac598b8660383a0add6be976ec11c6b8f3f2287fd386e1e6d5afcd91f",
       "resultDigest": "sha256:1cbf52bc961141fd3bb5a927660b4f8f924c259ff2c35070d2cdf7028a047c67"
     },
+    "get_settings_save": {
+      "domain": "projects",
+      "since": 2,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:22f0feeb7f45dd4b6a2a1e005ab892c149247fc3b3a25398986d9f0e9eec8052",
+      "resultDigest": "sha256:27b51984563f093b950e7604346706c27fb34b36e04d1e2dd136aa9714176584"
+    },
     "get_system_usage": {
       "domain": "system",
       "since": 1,
@@ -8096,6 +8114,22 @@
       "critical": [],
       "argsDigest": "sha256:54ae0a8f7138e0d3505681262ae0a8f2c23049e8f0571167ba786c012bd1e366",
       "resultDigest": "sha256:350fe8623ba846fbdcac2990b3680deb44577b3abb0bcf4ed1e661c5a4ba8889"
+    },
+    "save_workspace_settings": {
+      "domain": "projects",
+      "since": 2,
+      "access": "workspace",
+      "read": false,
+      "critical": [
+        "changes",
+        "installationId",
+        "namespace",
+        "requestId",
+        "retryBranch",
+        "retryNetwork"
+      ],
+      "argsDigest": "sha256:268272bde11e8b50bf1bdcfe050d7be046ce5f4dca9f5684a694ed608bc6ad18",
+      "resultDigest": "sha256:27b51984563f093b950e7604346706c27fb34b36e04d1e2dd136aa9714176584"
     },
     "select_coordinator_conversation": {
       "domain": "coordinator",

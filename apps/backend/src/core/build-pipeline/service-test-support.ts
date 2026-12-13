@@ -225,6 +225,7 @@ export async function withService(
     },
   ) => Promise<void>,
   options: {
+    modelCatalog?: import("@orkestrator/protocol/native-agent").AgentModel[];
     beforeProvider?: () => void;
     realKanban?: boolean;
     toolMode?: boolean;
@@ -313,6 +314,8 @@ export async function withService(
   };
   const invoke = async <T>(command: string, args: Record<string, unknown> = {}): Promise<T> => {
     invocations.push({ command, args });
+    if (command === "get_native_agent_model_catalog" && options.modelCatalog)
+      return options.modelCatalog as T;
     if (controls.failCommands.has(command)) {
       throw new Error(`${command} failed`);
     }

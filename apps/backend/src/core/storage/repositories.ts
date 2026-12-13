@@ -5,6 +5,7 @@ import { AgentMailInjects } from "./agent-mail-injects.js";
 import { AgentMailStore } from "./agent-mail-store.js";
 import { AgentMailRepository } from "./agent-mail.js";
 import { BugReportsRepository } from "./bug-reports.js";
+import { AgentRegistryMembershipRepository } from "./agent-registry-membership.js";
 import { CapabilitiesRepository } from "./capabilities.js";
 import { BuildPipelinesRepository } from "./build-pipelines.js";
 import { ConfigRepository } from "./config.js";
@@ -100,6 +101,7 @@ export class StorageRepositories {
   readonly watchedPullRequests: WatchedPullRequestsRepository;
   readonly machineLoadHistory: MachineLoadHistoryRepository;
   readonly capabilities: CapabilitiesRepository;
+  readonly agentRegistryMembership: AgentRegistryMembershipRepository;
 
   constructor(context: StorageContext) {
     const files = new StorageFiles(context.dataDir);
@@ -136,6 +138,7 @@ export class StorageRepositories {
     this.previewServices = new PreviewServicesRepository(context);
     this.nodes = new NodesRepository(context);
     this.capabilities = new CapabilitiesRepository(context);
+    this.agentRegistryMembership = new AgentRegistryMembershipRepository(context, files);
     this.coordinatorNotices = new CoordinatorNoticesRepository(context);
     this.publicOperations = new PublicOperationsRepository(context, files, this);
     this.coordinators = new CoordinatorsRepository(context, files, this);

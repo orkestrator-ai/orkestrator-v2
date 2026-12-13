@@ -10,7 +10,11 @@ import {
   type ReviewValidationPlan,
   type ReviewValidationRun,
 } from "@orkestrator/protocol/review-workflow";
-import { REVIEW_VALIDATION_CONTROL, REVIEW_VALIDATION_WORKER } from "./validation-worker.js";
+import {
+  validationControlRequest,
+  REVIEW_VALIDATION_WORKER,
+  type ReviewValidationControlAction,
+} from "./validation-worker.js";
 
 // Shared fixtures for the review-validation-worker.*.test.ts files. Every test
 // there spawns a real validation worker plus a Bun control process per start,
@@ -71,34 +75,33 @@ export async function fixture(commands: ReviewValidationPlan["commands"] = []) {
 export async function control(
   root: string,
   run: ReviewValidationRun,
-  action = "start",
+  action: ReviewValidationControlAction = "start",
   extraEnv: Record<string, string | undefined> = {},
   resultId?: string,
   workerSource = REVIEW_VALIDATION_WORKER,
   targetRef?: string,
   longCheck = false,
 ) {
-  const payload = Buffer.from(
-    JSON.stringify({ root, run, action, resultId, targetRef, longCheck }),
-  ).toString("base64");
-  const child = Bun.spawn(
-    [process.execPath, "-e", REVIEW_VALIDATION_CONTROL, payload, workerSource],
-    {
-      cwd: "/",
-      stdout: "pipe",
-      stderr: "pipe",
-      env: {
-        ...process.env,
-        ORKESTRATOR_TEST_SCHEDULER_DIR: path.join(root, ".orkestrator", "scheduler"),
-        // The host budget defaults to the logical core count, and an unmeasured
-        // command asks for four slots. On a four-core CI runner the first
-        // command took every slot, so commands these tests expect to overlap
-        // ran one after another. Tests that need a smaller host say so.
-        ORKESTRATOR_TEST_HOST_WORKERS: "8",
-        ...extraEnv,
-      },
-    },
+  const { args, stdin } = validationControlRequest(
+    { root, run, action, resultId, targetRef, longCheck },
+    workerSource,
   );
+  const child = Bun.spawn([process.execPath, ...args], {
+    stdin: Buffer.from(stdin),
+    cwd: "/",
+    stdout: "pipe",
+    stderr: "pipe",
+    env: {
+      ...process.env,
+      ORKESTRATOR_TEST_SCHEDULER_DIR: path.join(root, ".orkestrator", "scheduler"),
+      // The host budget defaults to the logical core count, and an unmeasured
+      // command asks for four slots. On a four-core CI runner the first
+      // command took every slot, so commands these tests expect to overlap
+      // ran one after another. Tests that need a smaller host say so.
+      ORKESTRATOR_TEST_HOST_WORKERS: "8",
+      ...extraEnv,
+    },
+  });
   const [stdout, stderr, code] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),

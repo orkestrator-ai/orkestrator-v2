@@ -134,7 +134,7 @@ class RecordingProvider implements BuildPipelineProvider {
       agent: this.agent,
       phase,
       model: options.model,
-      effort: options.effort,
+      effort: options.effort ?? undefined,
     });
     return id;
   }

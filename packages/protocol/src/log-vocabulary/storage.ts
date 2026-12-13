@@ -55,6 +55,8 @@ export const STORAGE_LOG_AREAS = defineLogAreas({
         "The stored machine profile was invalid and the default was restored.",
       "permission-rules.cleanup-failed":
         "A deleted project's permission rules could not be removed.",
+      "project.remove-announce-failed":
+        "A removed project's change announcement failed; clients pick up the removal on their next read.",
       "graph-editor.cleanup-failed":
         "The graph recovery drafts of a deleted project's environments could not be removed.",
       "retired.turn-cleanup-pending":
@@ -68,6 +70,8 @@ export const STORAGE_LOG_AREAS = defineLogAreas({
       "legacy-json.moved":
         "JSON store files written after the SQLite migration were archived, not imported.",
       "legacy-json.archive-failed": "Imported JSON store files could not be archived.",
+      "multi-review-owners.backfill-failed":
+        "Multi Review ownership could not be indexed at open. Listings also read unowned rows until the next open retries.",
       "native-session-owners.backfill-failed":
         "Native-session rows could not be given their environment as owner at open; an environment delete then parses those rows instead, and the next open retries.",
       "lease.timed-out":

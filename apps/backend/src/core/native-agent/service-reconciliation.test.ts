@@ -2152,6 +2152,53 @@ describe("NativeAgentService", () => {
       },
     );
 
+    test.each(["supported", "unsupported", "offline"])(
+      "Codex terminal startup sends Persistent only when advertised (%s)",
+      async (catalog) => {
+        const { provider } = createProviderStub("codex");
+        const launches: string[] = [];
+        await withService(
+          {
+            prefix: "codex-terminal-effort-",
+            environment: {
+              pendingAgentLaunch: true,
+              defaultAgent: "codex",
+              codexMode: "terminal",
+              initialAgentModel: "astra",
+              initialReasoningEffort: "persistent",
+            },
+            provider: async () => provider,
+            invoke: async <T>(command: string, args?: Record<string, unknown>) => {
+              if (command === "get_native_agent_model_catalog") {
+                if (catalog === "offline") throw new Error("catalogue unavailable");
+                return [
+                  {
+                    platform: "codex",
+                    id: "astra",
+                    label: "Astra",
+                    reasoning:
+                      catalog === "supported" ? [{ id: "persistent", label: "Persistent" }] : [],
+                  },
+                ] as T;
+              }
+              if (command === "launch_terminal_job") launches.push(String(args?.data));
+              return { status: "started" } as T;
+            },
+          },
+          async ({ service }) => {
+            await service.reconcileInitialLaunch("env-1");
+            expect(launches).toHaveLength(1);
+            expect(launches[0]).toContain("astra");
+            if (catalog === "supported") {
+              expect(launches[0]).toContain(String.raw`model_reasoning_effort=\"persistent\"`);
+            } else {
+              expect(launches[0]).not.toContain("model_reasoning_effort");
+            }
+          },
+        );
+      },
+    );
+
     test("clears a previous terminal identity before retrying a startup launch", async () => {
       const { provider } = createProviderStub("codex");
       let storageAtLaunch: StorageService | undefined;
@@ -2631,6 +2678,36 @@ describe("NativeAgentService", () => {
             startupNativeTabFromLayout(await storage.getPaneLayout("env-1")).nativeAgentData
               ?.platform,
           ).toBeUndefined();
+        },
+      );
+    });
+
+    test("a prompt-less Codex launch checks inherited Persistent against the selected model", async () => {
+      const { provider, createSession } = createProviderStub("codex");
+      await withService(
+        {
+          prefix: "codex-preselect-effort-",
+          environment: { pendingAgentLaunch: true, initialAgentModel: "sol" },
+          provider: async () => provider,
+          invoke: async <T>() =>
+            [{ platform: "codex", id: "sol", label: "Sol", reasoning: [] }] as T,
+        },
+        async ({ storage, service }) => {
+          const config = await storage.loadConfig();
+          await storage.updateGlobalConfig({
+            ...config.global,
+            agentSettings: {
+              defaultAgent: "codex",
+              platforms: {
+                codex: { mode: "native", model: "astra", reasoningEffort: "persistent" },
+              },
+            },
+          });
+          await service.reconcileInitialLaunch("env-1");
+          expect(createSession).not.toHaveBeenCalled();
+          const tab = startupNativeTabFromLayout(await storage.getPaneLayout("env-1"));
+          expect(tab.initialAgentModel).toBe("sol");
+          expect(tab.initialReasoningEffort).toBeUndefined();
         },
       );
     });

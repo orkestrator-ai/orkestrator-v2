@@ -473,7 +473,15 @@ describe("environment deletion fences under a concurrent update", () => {
     const created = await updater.addEnvironment(createEnvironment("project-kept"));
     await expect(deleter.fenceEmptyProjectForRemoval("project-kept")).rejects.toThrow();
     await updater.removeEnvironment(created.id);
-    await deleter.fenceEmptyProjectForRemoval("project-kept");
+    await deleter.fenceEmptyProjectForRemoval("project-kept", "current");
+    await updater.releaseProjectRemovalFence("project-kept", "older");
+    await expect(updater.addEnvironment(createEnvironment("project-kept"))).rejects.toThrow(
+      "being removed",
+    );
+    await deleter.releaseProjectRemovalFence("project-kept", "current");
+    expect((await updater.addEnvironment(createEnvironment("project-kept"))).projectId).toBe(
+      "project-kept",
+    );
   });
 });
 

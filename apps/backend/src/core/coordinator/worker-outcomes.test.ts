@@ -328,6 +328,73 @@ describe("worker outcome wakes", () => {
     expect(states(current, coordinator)).toEqual(["pr-opened", "pr-merged"]);
   });
 
+  test("a remote PR stays followed when monitor confirmation lapses just before merge", async () => {
+    const current = await createWorld();
+    const main = await current.main();
+    const at = new Date(timers.now()).toISOString();
+    const worker = {
+      projectId: current.projectId,
+      coordinatorId: current.coordinatorId,
+      conversationId: main.conversationId!,
+      nodeId: "bk_leaf",
+      environmentId: "pipeline-worker",
+    };
+    await current.storage.coordinators.saveCoordinatorWorkflowAssociation({
+      id: "pipeline-owner",
+      projectId: worker.projectId,
+      coordinatorId: worker.coordinatorId,
+      nodeId: worker.nodeId,
+      kind: "build-pipeline",
+      resourceId: "pipeline",
+      requestId: "build",
+      createdAt: at,
+      terminalNotifiedAt: at,
+      workerOutcome: { environmentId: worker.environmentId },
+    });
+    await current.storage.coordinators.followCoordinatorPullRequest({
+      ...worker,
+      requestId: "publish",
+      source: "create-pr",
+      publication: { tabId: "pr-tab", requestedAt: at },
+    });
+
+    const environment = {
+      prUrl: PR_URL,
+      prState: "open",
+      prBaseBranch: "integration",
+      hasMergeConflicts: false,
+      prMergeability: "clean",
+    };
+    let confirmed = true;
+    current.coordinator.setRemoteAccess({
+      pullRequestReading: async () => {
+        const reading = prReadingFrom(environment, { prMonitorConfirmed: confirmed });
+        // The merge lands between the follow's read and the pipeline outcome
+        // watch's read. The latter relies on the live follow to send the notice.
+        if (!confirmed) environment.prState = "merged";
+        return { reading, name: "integration" };
+      },
+      workerState: async () => ({ environment: "running", tab: "idle" }),
+      nodeName: async () => "Build node",
+      workflow: async () => "unavailable",
+      environmentPr: async () => environment,
+      lastAssistantExcerpt: async () => undefined,
+    });
+    await settle(current);
+    expect(states(current, main)).toEqual(["pr-ready"]);
+    await current.finishTurn(main);
+    timers.advance(3 * 60 * 60 * 1000);
+    confirmed = false;
+    await settle(current);
+    await current.coordinator.statusWakes.observePullRequests(worker.environmentId, worker.nodeId);
+    await settle(current);
+    await settle(current);
+    expect(states(current, main)).toEqual(["pr-ready", "pr-merged"]);
+    expect(current.carriers(main).flat()[1]!.subject).toBe(
+      "Pull request integration on Build node was merged",
+    );
+  });
+
   test("an outcome on a day-old unobserved association is old news", async () => {
     const current = await createWorld();
     const coordinator = await current.main();

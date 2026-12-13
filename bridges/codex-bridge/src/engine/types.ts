@@ -157,6 +157,7 @@ export interface EngineThread {
   handle: string;
   cwd?: string;
   model?: string;
+  reasoningEffort?: string;
   name?: string | null;
   preview?: string;
   source?: string;
@@ -423,7 +424,7 @@ export interface EngineEventMeta {
 export type EngineEvent = EngineEventMeta &
   (
     | { kind: "thread.started"; threadId: string }
-    | { kind: "thread.model.updated"; threadId: string; model: string }
+    | { kind: "thread.model.updated"; threadId: string; model: string; reasoningEffort?: string }
     | { kind: "turn.model.updated"; threadId: string; turnId: string; model: string }
     | {
         /** `modelProvider/authRecovery{Started,Completed}`; thread-scoped. */

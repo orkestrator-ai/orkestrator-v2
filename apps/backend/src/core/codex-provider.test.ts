@@ -24,6 +24,71 @@ describe("HTTP bridge provider (codex)", () => {
     });
   });
 
+  test("an inherited Persistent stays with the connection's own model", async () => {
+    const { provider, requests } = httpProvider(() => Response.json({ sessionId: "codex-1" }), {
+      ...codexConnection,
+      model: "astra",
+      effort: "persistent",
+    });
+    await provider.createSession("build", "Other model", { model: "sol" });
+    await provider.createSession("review", "Explicit", { model: "sol", effort: "persistent" });
+    await provider.createSession("build", "Omitted model");
+    await provider.createSession("build", "Same model", { model: "astra" });
+    await provider.createSession("build", "Cleared", { model: "astra", effort: null });
+    expect(
+      requests.map((request) => JSON.parse(String(request.init.body)).modelReasoningEffort),
+    ).toEqual([undefined, "persistent", "persistent", "persistent", undefined]);
+  });
+
+  test("reads its own login's models, and defers to the host catalogue only on the host", async () => {
+    const live = {
+      source: "app-server",
+      models: [
+        { id: "astra", name: "Astra", reasoningEfforts: ["high", "persistent"] },
+        { id: "sol", name: "Sol", reasoningEfforts: [] },
+      ],
+    };
+    const answering = httpProvider(() => Response.json(live), codexConnection).provider;
+    const models = await answering.loginModelCatalog?.();
+    expect(models?.map((model) => [model.id, model.reasoning?.map((option) => option.id)])).toEqual(
+      [
+        ["astra", ["high", "persistent"]],
+        ["sol", []],
+      ],
+    );
+
+    // The bridge's own cached or bundled list describes no login.
+    const fallback = { ...live, source: "fallback" };
+    const host = httpProvider(() => Response.json(fallback), {
+      ...codexConnection,
+      placement: "host",
+    }).provider;
+    expect(await host.loginModelCatalog?.()).toBeUndefined();
+    const container = httpProvider(() => Response.json(fallback), codexConnection).provider;
+    await expect(container.loginModelCatalog!()).rejects.toThrow("has not reported its models");
+    const unreachable = httpProvider(
+      () => new Response("down", { status: 503 }),
+      codexConnection,
+    ).provider;
+    await expect(unreachable.loginModelCatalog!()).rejects.toThrow();
+  });
+
+  test("a session stated to have no effort never inherits another tab's", async () => {
+    // The first tab's xhigh resolved the shared connection; the second tab's
+    // Persistent was rejected for its model, leaving it on the model default.
+    const { provider, requests } = httpProvider(() => Response.json({ sessionId: "codex-1" }), {
+      ...codexConnection,
+      model: "astra",
+      effort: "xhigh",
+    });
+    await provider.createSession("build", "First tab", { model: "astra", effort: "xhigh" });
+    await provider.createSession("build", "Second tab", { model: "sol", effort: null });
+    await provider.createSession("build", "Unstated", { model: "sol" });
+    const bodies = requests.map((request) => JSON.parse(String(request.init.body)));
+    expect(bodies.map((body) => body.modelReasoningEffort)).toEqual(["xhigh", undefined, "xhigh"]);
+    expect("modelReasoningEffort" in bodies[1]).toBe(false);
+  });
+
   test.each([
     ["build", "build"],
     ["review", "build"],

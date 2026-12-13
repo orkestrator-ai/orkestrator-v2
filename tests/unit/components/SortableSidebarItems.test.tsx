@@ -52,9 +52,24 @@ mock.module("@/components/environments/EnvironmentItem", () => ({
   ),
 }));
 
+type RemovalSnapshot = Awaited<ReturnType<typeof realBackend.getProjectRemoval>>;
+const reviewSnapshot: RemovalSnapshot = {
+  installationId: "owner",
+  operation: null,
+  review: { token: "review", namespace: "ns", count: 1, home: false },
+};
+// What the owner answers once the dialog looks up its own request ID.
+let submittedSnapshot: RemovalSnapshot = reviewSnapshot;
+const getProjectRemoval = mock(async (_projectId: string, requestId?: string) =>
+  requestId ? submittedSnapshot : reviewSnapshot,
+);
+const startProjectRemoval = mock(async (..._args: string[]) => "op-1");
+
 mock.module("@/lib/backend", () => ({
   ...realBackend,
   openInBrowser,
+  getProjectRemoval,
+  startProjectRemoval,
 }));
 
 const { SortableEnvironmentItem } =
@@ -220,7 +235,6 @@ describe("sortable sidebar items", () => {
         onSelectProject={onSelectProject}
         onOpenBoard={() => {}}
         onSelectEnvironment={() => {}}
-        onDeleteProject={() => {}}
         onOpenSettings={() => {}}
         onDeleteEnvironment={() => {}}
         onStartEnvironment={() => {}}
@@ -263,7 +277,6 @@ describe("sortable sidebar items", () => {
       onSelectProject: () => {},
       onOpenBoard: () => {},
       onSelectEnvironment: () => {},
-      onDeleteProject: () => {},
       onOpenSettings: () => {},
       onDeleteEnvironment: () => {},
       onStartEnvironment: () => {},
@@ -345,7 +358,6 @@ describe("sortable sidebar items", () => {
         onSelectProject={() => {}}
         onOpenBoard={() => {}}
         onSelectEnvironment={() => {}}
-        onDeleteProject={() => {}}
         onOpenSettings={() => {}}
         onDeleteEnvironment={() => {}}
         onStartEnvironment={() => {}}
@@ -371,7 +383,6 @@ describe("sortable sidebar items", () => {
         onSelectProject={() => {}}
         onOpenBoard={() => {}}
         onSelectEnvironment={() => {}}
-        onDeleteProject={() => {}}
         onOpenSettings={() => {}}
         onDeleteEnvironment={() => {}}
         onStartEnvironment={() => {}}
@@ -398,7 +409,6 @@ describe("sortable sidebar items", () => {
         onSelectProject={() => {}}
         onOpenBoard={() => {}}
         onSelectEnvironment={() => {}}
-        onDeleteProject={() => {}}
         onOpenSettings={() => {}}
         onDeleteEnvironment={() => {}}
         onStartEnvironment={() => {}}
@@ -441,7 +451,6 @@ describe("sortable sidebar items", () => {
         onSelectProject={() => {}}
         onOpenBoard={() => {}}
         onSelectEnvironment={() => {}}
-        onDeleteProject={() => {}}
         onOpenSettings={() => {}}
         onDeleteEnvironment={() => {}}
         onStartEnvironment={() => {}}
@@ -605,7 +614,6 @@ describe("sortable sidebar items", () => {
         onSelectProject={() => {}}
         onOpenBoard={() => {}}
         onSelectEnvironment={() => {}}
-        onDeleteProject={() => {}}
         onOpenSettings={() => {}}
         onDeleteEnvironment={() => {}}
         onStartEnvironment={() => {}}
@@ -630,45 +638,81 @@ describe("sortable sidebar items", () => {
     expect(container.firstElementChild?.className).toContain("z-50");
   });
 
+  function removalOperation(
+    overrides: Partial<NonNullable<RemovalSnapshot["operation"]>>,
+  ): NonNullable<RemovalSnapshot["operation"]> {
+    return {
+      operationId: "op-1",
+      revision: 3,
+      stage: "completed",
+      state: "succeeded",
+      actions: [],
+      total: 1,
+      deleted: 1,
+      failed: 0,
+      results: [{ environmentId: "env-1", state: "deleted" }],
+      omitted: 0,
+      ...overrides,
+    };
+  }
+
   test("SortableProjectGroup confirms project deletion and closes the dialog", async () => {
-    const onDeleteProject = mock(() => {});
-    renderProjectGroup({ onDeleteProject });
+    getProjectRemoval.mockClear();
+    startProjectRemoval.mockClear();
+    // The owner removed the project: the lookup has no review left.
+    submittedSnapshot = { installationId: "owner", operation: removalOperation({}), review: null };
+    renderProjectGroup();
 
     fireEvent.contextMenu(screen.getByRole("button", { name: /^Project One/i }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Delete project" }));
 
     const dialog = await screen.findByRole("alertdialog");
     expect(dialog.textContent).toContain("Project One");
-    expect(dialog.textContent).toContain("1 environment");
+    // The count comes from the owner's review, not the window's list.
+    await waitFor(() => expect(dialog.textContent).toContain("1 environment"));
 
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     });
 
-    expect(onDeleteProject).toHaveBeenCalledTimes(1);
-    expect(onDeleteProject).toHaveBeenCalledWith("project-1");
-    // confirmDelete awaits the deletion callback, so flush that continuation
-    // with act. The controlled close state is owned by this component; Radix
-    // may keep the hidden portal mounted while exit-presence settles.
-    expect(dialog.getAttribute("data-state")).toBe("closed");
-    expect(screen.queryByRole("alertdialog") === null).toBe(true);
+    expect(startProjectRemoval).toHaveBeenCalledTimes(1);
+    const [projectId, requestId, namespace, token] = startProjectRemoval.mock.calls[0]!;
+    expect([projectId, namespace, token]).toEqual(["project-1", "ns", "review"]);
+    // The outcome is read back by the same request ID.
+    await waitFor(() => expect(getProjectRemoval).toHaveBeenCalledWith("project-1", requestId));
+    await waitFor(() => expect(screen.queryByRole("alertdialog") === null).toBe(true));
     // Radix transitions for a menu followed by a modal can exceed Bun's default
     // ceiling when all root UI suites are sharing a saturated runner.
   }, 15_000);
 
   test("SortableProjectGroup keeps the delete confirmation open after deletion fails", async () => {
-    const onDeleteProject = mock(async () => {
-      throw new Error("delete failed");
-    });
-    renderProjectGroup({ onDeleteProject });
+    startProjectRemoval.mockClear();
+    submittedSnapshot = {
+      ...reviewSnapshot,
+      operation: removalOperation({
+        state: "partial",
+        actions: ["review"],
+        deleted: 0,
+        failed: 1,
+        results: [{ environmentId: "env-1", state: "failed" }],
+      }),
+    };
+    renderProjectGroup();
 
     fireEvent.contextMenu(screen.getByRole("button", { name: /^Project One/i }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Delete project" }));
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    const deleteButton = await screen.findByRole("button", { name: "Delete" });
+    await waitFor(() => expect(deleteButton.hasAttribute("disabled")).toBe(false));
+    await act(async () => {
+      fireEvent.click(deleteButton);
+    });
 
-    await waitFor(() => expect(onDeleteProject).toHaveBeenCalledWith("project-1"));
-    expect(screen.getByRole("alertdialog")).toBeTruthy();
-  });
+    await waitFor(() =>
+      expect(screen.getByRole("alertdialog").textContent).toContain("Removal incomplete."),
+    );
+    expect(startProjectRemoval).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("alertdialog").textContent).toContain("env-1 (failed)");
+  }, 15_000);
 
   test("SortableProjectGroup add action does not also trigger project selection", () => {
     const onCreateEnvironment = mock(() => {});

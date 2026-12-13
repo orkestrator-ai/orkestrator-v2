@@ -340,6 +340,30 @@ describe("pages", () => {
     expect(page.nextCursor).toBeDefined();
   });
 
+  test("a late revision beyond the byte cutoff is visible both live and through the original cursor", () => {
+    const rows = [message("first"), message("second"), message("third"), message("last")];
+    const targetBytes = Buffer.byteLength(JSON.stringify(rows.slice(2)));
+    const original = bridgeTranscriptSummaryUpdate(rows, { ...options, targetBytes });
+    if (original.status !== "snapshot") throw new Error("expected a snapshot");
+    expect(original.value.messages).toEqual(rows.slice(2));
+    expect(original.value.startIndex).toBe(2);
+
+    rows[0] = message("first", [], "late update");
+    const revised = bridgeTranscriptSummaryUpdate(rows, {
+      ...options,
+      targetBytes,
+      revision: 2,
+      revisedMessageIds: ["first"],
+    });
+    if (revised.status !== "snapshot") throw new Error("expected a snapshot");
+    expect(revised.value.revisedMessages).toEqual([rows[0]]);
+    expect(revised.value.historyCursor).toBe(original.value.historyCursor);
+    const page = bridgeTranscriptPage(rows, { ...options, cursor: original.value.historyCursor! });
+    if (page.status !== "page") throw new Error("expected a page");
+    expect(page.messages).toEqual(rows.slice(0, 2));
+    expect(page.complete).toBe(true);
+  });
+
   test("a row larger than the page target is sent whole rather than cut", () => {
     const parts = Array.from({ length: 300 }, (_, index) => ({
       type: "text",

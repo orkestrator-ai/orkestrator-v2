@@ -19,6 +19,8 @@ export const GRAPH_LOG_AREAS = defineLogAreas({
       "history.prune-failed": "Pruning an environment's run history failed.",
       "worktree.cleanup-failed": "A run's branch worktree cleanup failed.",
       "run.unreadable": "A run is unreadable, so it is not scheduled.",
+      "discovery.store-unreadable":
+        "The graph-run store could not be read; discovery read it as empty and kept every known hold.",
       "run.pass-failed": "A pass over a run failed.",
       "transcript.capture-failed": "A run's transcript capture failed.",
       "ticket.link-failed": "A run's ticket could not be linked to its environment.",

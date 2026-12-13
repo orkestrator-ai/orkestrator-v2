@@ -104,7 +104,6 @@ export function CoordinatorActivityFixture() {
                 onSelectProject={noop}
                 onOpenBoard={noop}
                 onSelectEnvironment={noop}
-                onDeleteProject={noop}
                 onOpenSettings={noop}
                 onDeleteEnvironment={noop}
                 onStartEnvironment={noop}

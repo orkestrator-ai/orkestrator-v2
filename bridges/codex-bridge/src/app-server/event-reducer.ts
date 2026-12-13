@@ -10,6 +10,7 @@
  * bridge on an unrecognised notification would take down every Codex tab in the
  * environment for something purely additive.
  */
+import { isCodexReasoningEffort } from "@orkestrator/protocol/codex-model-catalog";
 import { adaptAppServerItem, planUpdateToTodoList } from "./item-adapter.js";
 import { codexErrorInfoHttpStatus, codexErrorInfoToCode } from "./errors.js";
 import { rateLimitReachedType, spendControlFromSnapshot } from "./spend-control.js";
@@ -230,6 +231,7 @@ export function reduceNotification(
       const settings =
         isRecord(params) && isRecord(params.threadSettings) ? params.threadSettings : undefined;
       const model = settings ? str(settings.model)?.trim() : undefined;
+      const reasoningEffort = settings ? str(settings.effort)?.trim() : undefined;
       if (!threadId || !model) return { events: [] };
       return {
         events: [
@@ -237,6 +239,7 @@ export function reduceNotification(
             kind: "thread.model.updated",
             threadId,
             model,
+            ...(reasoningEffort ? { reasoningEffort } : {}),
             ...base,
           },
         ],
@@ -590,7 +593,8 @@ export function reduceNotification(
       if (payloadType === "configuration_update") {
         const reasoning = isRecord(rawItem.reasoning) ? rawItem.reasoning : undefined;
         const reasoningEffort = reasoning ? str(reasoning.effort)?.trim() : undefined;
-        if (!reasoningEffort) return { events: [] };
+        // Raw inference values are not necessarily app-server effort ids.
+        if (!reasoningEffort || !isCodexReasoningEffort(reasoningEffort)) return { events: [] };
         return {
           events: [
             {

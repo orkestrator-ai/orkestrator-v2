@@ -409,6 +409,7 @@ test("stop-command uses Docker exec and accepts the matching container snapshot"
   const bin = path.join(root, "bin");
   await mkdir(bin);
   const argsPath = path.join(root, "docker-args");
+  const stdinPath = path.join(root, "docker-stdin");
   const snapshotPath = path.join(root, "snapshot.json");
   const initial = newReviewValidationRun("review-validation-docker-stop", {
     headRef: "a".repeat(40),
@@ -437,7 +438,7 @@ test("stop-command uses Docker exec and accepts the matching container snapshot"
   await writeFile(snapshotPath, JSON.stringify(stopped));
   await writeFile(
     path.join(bin, "docker"),
-    `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(argsPath)}\ncat ${JSON.stringify(snapshotPath)}\n`,
+    `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(argsPath)}\ncat > ${JSON.stringify(stdinPath)}\ncat ${JSON.stringify(snapshotPath)}\n`,
     { mode: 0o755 },
   );
   const context = {
@@ -460,24 +461,19 @@ test("stop-command uses Docker exec and accepts the matching container snapshot"
     expect(next.results[0]).toMatchObject({ status: "incomplete" });
     const dockerArgs = await readFile(argsPath, "utf8");
     const args = dockerArgs.trim().split("\n");
-    expect(args.slice(0, 6)).toEqual([
+    expect(args.slice(0, 7)).toEqual([
       "exec",
+      "-i",
       "--workdir",
       "/",
       "validation-container",
       "bash",
       "-lc",
     ]);
-    const payload = Array.from(dockerArgs.matchAll(/'([A-Za-z0-9+/=]{100,})'/g))
-      .map((match) => {
-        try {
-          return JSON.parse(Buffer.from(match[1]!, "base64").toString("utf8"));
-        } catch {
-          return null;
-        }
-      })
-      .find((value) => value?.action === "stop-command");
-    expect(payload).toMatchObject({
+    expect(dockerArgs).not.toContain(initial.id);
+    const request = JSON.parse(await readFile(stdinPath, "utf8"));
+    expect(request.workerSource).toBeUndefined();
+    expect(request.input).toMatchObject({
       action: "stop-command",
       resultId: "check",
       root: "/workspace",

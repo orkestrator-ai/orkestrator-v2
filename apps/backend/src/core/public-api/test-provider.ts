@@ -24,6 +24,8 @@ export function controlledProvider(agent: BuildPipelineAgent) {
   const pending: AgentInteractionRequest[] = [];
   const sends: Array<{ sessionId: string; prompt: string; requestId?: string }> = [];
   const resolutions: unknown[] = [];
+  /** Resolutions that answered a pending request: the provider's real effects. */
+  const applied: unknown[] = [];
   const provider = {
     agent,
     createSession: async () => `provider-session-${++counter}`,
@@ -47,6 +49,7 @@ export function controlledProvider(agent: BuildPipelineAgent) {
         const index = pending.findIndex((request) => request.id === interactionId);
         if (index < 0) return { result: "already-resolved", interactionId, sessionId, revision: 2 };
         pending.splice(index, 1);
+        applied.push(resolution);
         return { result: "applied", interactionId, sessionId, revision: 2 };
       },
     },
@@ -57,6 +60,7 @@ export function controlledProvider(agent: BuildPipelineAgent) {
     sends,
     pending,
     resolutions,
+    applied,
     setStatus(next: () => Promise<string>) {
       status = next;
     },

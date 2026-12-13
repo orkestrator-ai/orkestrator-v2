@@ -1,4 +1,6 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import * as eligibility from "./graph-run-actions";
+import * as faces from "./GraphRunFlowGraph";
+import { afterEach, beforeEach, describe, expect, spyOn, mock, test } from "bun:test";
 import { act as reactAct, useEffect } from "react";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
@@ -13,9 +15,11 @@ import { invoke as nativeInvoke } from "@/lib/native/backend";
 import type { GraphRunRewindBackend } from "@/lib/backend/graph-runs";
 import { dispatchResourceChange, resetResourceSync } from "@/lib/resource-sync";
 import { useFlowGraphViewStore } from "@/stores/flowGraphViewStore";
+import { useFlowReaderStore } from "@/stores/flowReaderStore";
+import { reloadFlowReaderStore } from "@/test/flow-reader-reload";
 import { graphRunStore } from "@/stores/graphRunStore";
 import { GraphRunTab } from "./GraphRunTab";
-import { POLICY, act, agentSession, runOf } from "./graph-run.test-fixtures";
+import { FIXTURE_AT, POLICY, act, agentSession, runOf } from "./graph-run.test-fixtures";
 import { appCommandStore } from "@/test/app-command-store";
 
 const invokeMock = nativeInvoke as unknown as ReturnType<typeof mock>;
@@ -91,8 +95,8 @@ function RegisterCreateTab() {
   return null;
 }
 
-function renderTab(props: { isActive?: boolean; rewindBackend?: GraphRunRewindBackend } = {}) {
-  return renderInAppCommandScope(
+function tabUi(props: { isActive?: boolean; rewindBackend?: GraphRunRewindBackend } = {}) {
+  return (
     <TerminalProvider>
       <RegisterCreateTab />
       <div style={{ width: 1400, height: 900, position: "relative" }}>
@@ -104,8 +108,12 @@ function renderTab(props: { isActive?: boolean; rewindBackend?: GraphRunRewindBa
           {...(props.rewindBackend ? { rewindBackend: props.rewindBackend } : {})}
         />
       </div>
-    </TerminalProvider>,
+    </TerminalProvider>
   );
+}
+
+function renderTab(props: { isActive?: boolean; rewindBackend?: GraphRunRewindBackend } = {}) {
+  return renderInAppCommandScope(tabUi(props));
 }
 
 function reviewRun(activations: NodeActivation[], overrides: Partial<GraphRun> = {}): GraphRun {
@@ -136,6 +144,79 @@ afterEach(() => {
 });
 
 describe("GraphRunTab faces", () => {
+  test("ticks live durations without rebuilding actions or hidden faces", async () => {
+    let now = Date.parse(FIXTURE_AT) + 5000;
+    const date = spyOn(Date, "now").mockImplementation(() => now);
+    const interval = spyOn(window, "setInterval");
+    const actions = spyOn(eligibility, "graphRunNodeActions");
+    const views = spyOn(faces, "graphRunNodeView");
+    try {
+      stored = reviewRun([act({ nodeId: "plan" }, { state: "running" })]);
+      renderTab();
+      await screen.findByTestId("graph-run-title");
+      const tick = interval.mock.calls.find(([, ms]) => ms === 1000)?.[0];
+      if (typeof tick !== "function") throw new Error("Missing flow clock");
+      const advance = () => {
+        actions.mockClear();
+        views.mockClear();
+        const progress = screen.getByText(/of \d+ nodes ·/);
+        const before = progress.textContent;
+        now += 1000;
+        reactAct(() => {
+          tick();
+        });
+        expect(progress.textContent).not.toBe(before);
+        expect(actions).not.toHaveBeenCalled();
+        expect(views).not.toHaveBeenCalled();
+      };
+      advance();
+      expect(faceOf("plan").textContent).toContain("6s");
+      const toggle = screen.getByRole("button", { name: "Graph" });
+      fireEvent.click(toggle);
+      expect(views.mock.calls.map(([props]) => props.node.title)).toEqual(["plan"]);
+      expect(actions).toHaveBeenCalledTimes(1);
+      advance();
+      fireEvent.click(toggle);
+      expect(views.mock.calls.length).toBeGreaterThan(1);
+      expect(faceOf("plan").textContent).toContain("7s");
+    } finally {
+      views.mockRestore();
+      actions.mockRestore();
+      interval.mockRestore();
+      date.mockRestore();
+    }
+  });
+
+  test("the clock stops while the tab is inactive and resumes at the current time", async () => {
+    let now = Date.parse(FIXTURE_AT) + 5000;
+    const date = spyOn(Date, "now").mockImplementation(() => now);
+    const interval = spyOn(window, "setInterval");
+    const clear = spyOn(window, "clearInterval");
+    try {
+      stored = reviewRun([act({ nodeId: "plan" }, { state: "running" })]);
+      const view = renderTab({ isActive: false });
+      await screen.findByTestId("graph-run-title");
+      const clockTimers = () => interval.mock.calls.filter(([, ms]) => ms === 1000);
+      expect(clockTimers()).toHaveLength(0);
+
+      // Time passes while another pane is shown; returning reads it at once.
+      now += 60_000;
+      view.rerender(tabUi({ isActive: true }));
+      expect(clockTimers()).toHaveLength(1);
+      expect(faceOf("plan").textContent).toContain("1m");
+      const timer = interval.mock.results.find(
+        (_, index) => interval.mock.calls[index]?.[1] === 1000,
+      )?.value;
+
+      view.rerender(tabUi({ isActive: false }));
+      expect(clear).toHaveBeenCalledWith(timer);
+    } finally {
+      clear.mockRestore();
+      interval.mockRestore();
+      date.mockRestore();
+    }
+  });
+
   test("draws the run from its snapshot: status, mock label, branches and faded positions", async () => {
     stored = reviewRun(
       [
@@ -518,6 +599,61 @@ describe("GraphRunTab actions", () => {
 });
 
 describe("GraphRunTab rehydration", () => {
+  test("a reload keeps the step the reader pinned; unpinned, the view follows the run", async () => {
+    stored = reviewRun([act({ nodeId: "plan" }), act({ nodeId: "package" }, { state: "running" })]);
+    const first = renderTab();
+    await screen.findByTestId("graph-run-title");
+    const selected = (title: string) => faceOf(title).getAttribute("aria-selected");
+    expect(selected("package")).toBe("true");
+    fireEvent.click(faceOf("plan"));
+    expect(selected("plan")).toBe("true");
+
+    // Reload: the view and its in-memory stores are gone.
+    first.unmount();
+    appCommandStore(graphRunStore).setState({ runs: new Map() });
+    useFlowGraphViewStore.setState({ views: new Map(), collapsed: new Set() });
+    await reloadFlowReaderStore();
+    const second = renderTab();
+    await screen.findByTestId("graph-run-title");
+    expect(selected("plan")).toBe("true");
+    expect(selected("package")).toBe("false");
+
+    // Unpinned (a control acting on the run unpins), the reload follows the run.
+    second.unmount();
+    useFlowReaderStore
+      .getState()
+      .setPinned(Object.keys(useFlowReaderStore.getState().entries)[0]!, null);
+    await reloadFlowReaderStore();
+    renderTab();
+    await screen.findByTestId("graph-run-title");
+    expect(selected("package")).toBe("true");
+  });
+
+  test("a collapsed inspector binds restart and rewind to the latest attempt", async () => {
+    const rewind = fakeRewind();
+    const first = act({ nodeId: "plan" }, { inputs: { code: "artifact-target" } });
+    stored = reviewRun([first]);
+    renderTab({ rewindBackend: rewind });
+    await screen.findByTestId("graph-run-title");
+    fireEvent.click(screen.getByRole("button", { name: "Graph" }));
+    const rewindButton = () =>
+      within(inspector()).getByRole("button", { name: "Rewind code to here…" });
+    expect(rewindButton().hasAttribute("disabled")).toBe(true);
+    expect(rewindButton().title).toContain("Pause the run first");
+    const second = act({ nodeId: "plan", attempt: 2 }, { inputs: first.inputs });
+    stored = reviewRun([{ ...first, state: "superseded" }, second], {
+      revision: 2,
+      status: "paused",
+    });
+    reactAct(() => {
+      appCommandStore(graphRunStore).getState().applyRun(stored);
+    });
+    expect(rewindButton().hasAttribute("disabled")).toBe(false);
+    expect(rewindButton().title).toBe("");
+    fireEvent.click(within(inspector()).getByRole("button", { name: "Restart from here" }));
+    await waitFor(() => expect(rewind.restart).toHaveBeenCalledWith(stored.id, second.key));
+  });
+
   test("re-reads the run when the backend announces a change, and shows the newer snapshot", async () => {
     stored = reviewRun([act({ nodeId: "plan" }, { state: "running" })]);
     renderTab();

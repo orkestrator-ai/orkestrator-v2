@@ -1004,3 +1004,63 @@ mise run test:logged -- --name browser-owners -- bun scripts/loopback-network.ts
 
 `mise run flaky:recurrence -- 0382 --base ae7e3209d` classified it as an open
 recurrence.
+
+### 2026-12-13 — multiline decision options
+
+On base `ea7fb9c71`, `mise run test:logged -- --name decision-test-browser -- mise run test:browser`
+ran five workers without retries. Mobile Chromium failed
+`e2e/ProjectMachineSwitcher.spec.ts:25`, “touch opens the Machine list inside Tools and returns focus on dismissal”.
+At line 58, after the outside tap dismissed the list, the Machine combobox
+remained inactive for the 30,000 ms focus assertion. The component run
+reported 2,171 passed, 168 skipped and one failure in 20.0 minutes.
+Evidence is in `/tmp/orkestrator-test-run.MUfFMH/decision-test-browser.log.gz`.
+Both decision wrapping cases passed. The public-site suite passed separately.
+
+The complete switcher file passed with one worker in 18.8 seconds.
+`mise run flaky:recurrence -- 0382 --base ea7fb9c71` reported the case open.
+The observation matches the prior dismissal failure. Its cause remains unknown.
+
+```sh
+mise run test:logged -- --name machine-switcher -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --output=output/agent-testing/decision-cb5d26/machine --workers=1 e2e/ProjectMachineSwitcher.spec.ts
+```
+
+Review validation of the same branch (commit `da90f6d08`, merge base
+`ea7fb9c71`) ran `mise run test:logged -- --name browser -- mise run test:browser`
+for 18.8 minutes. Mobile Chromium failed both
+`e2e/NativeTranscriptAnnotations.spec.ts:42` cases, “Enter in an annotation
+comment returns to the draft and the next Enter sends” and its Escape variant,
+and both failed again on the runner retry. Each waited 30,000 ms at line 84 for
+the “Message Codex” composer to empty after Enter; it still held “Please revise
+this header”. Desktop Chromium passed both. This is the composer symptom
+recorded above for the coordinator-animation review. The branch changes only
+the Codex question card, its fixture and its own spec; nothing the annotation
+fixture renders.
+
+The complete annotation owner then passed on both projects, beside the question
+card and message-spacing specs, in 12.6 seconds:
+
+```sh
+mise run test:logged -- --name question-card-browser -- bash -c 'bun check -p e2e/tsconfig.json && bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/NativeAsyncQuestionCard.spec.ts e2e/NativeMessageSpacing.spec.ts e2e/NativeTranscriptAnnotations.spec.ts'
+```
+
+`mise run flaky:recurrence -- 0382 --base ea7fb9c71` reported the case open.
+
+### Recurrence 2026-12-13: durable project removal review fixes
+
+Observed on branch `durable-project-removal-b6440f536fa3-r1` (base
+`132e3f1f8`) while rerunning `mise run test:browser` after the review fixes.
+The component suite ran 2,342 cases with the default workers: 2,173 passed,
+168 skipped and one failed, the mobile
+`e2e/ProjectMachineSwitcher.spec.ts:25` case ("touch opens the Machine list
+inside Tools and returns focus on dismissal"). It failed with
+`expect(locator).toBeFocused()` against the Tools dialog's Machine combobox
+(`inactive` after 30 s), as in the earlier recurrences. The branch changes
+project removal and its dialog; nothing the Machine switcher renders.
+
+The complete owner then passed with one worker (4 passed, 4 skipped, 10.7 s):
+
+```sh
+bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/ProjectMachineSwitcher.spec.ts --workers=1
+```
+
+`mise run flaky:recurrence -- 0382 --base 132e3f1f8` reported the case open.

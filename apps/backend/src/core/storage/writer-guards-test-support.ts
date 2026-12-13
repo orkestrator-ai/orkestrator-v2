@@ -1441,7 +1441,7 @@ const RAW_WRITER_EXEMPTIONS = new Map([
   ["test-support.ts", "seeds stores for tests, like another process"],
   [
     "stores.ts",
-    "the legacy import and migrations run in the migration transaction at open, before any writer; the open-time native-session owner backfill reads and writes in one transaction, as a row writer does",
+    "the legacy import and migrations run in the migration transaction at open, before any writer; the open-time environment owner backfill reads and writes in one transaction, as a row writer does",
   ],
   ["record-upgrades.ts", "a one-shot upgrade inside a migration at open"],
   ["retired-features.ts", "a one-shot retirement inside a migration at open"],
@@ -1865,4 +1865,5 @@ export const REPOSITORIES = [
   "ScheduledJobsRepository",
   "PermissionRulesRepository",
   "RichInteractionsRepository",
+  "AgentRegistryMembershipRepository",
 ];

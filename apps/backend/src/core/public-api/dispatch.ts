@@ -1,6 +1,6 @@
 import { unknownCommand } from "@orkestrator/protocol/contract/errors";
 import { publicActionCommand } from "@orkestrator/protocol/contract/domains/public-api";
-import { createLogger } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { relayController, withRelayController } from "./relay-context.js";
 import {
   isPublicActionName,
@@ -351,18 +351,27 @@ async function runMutation(
   const key = requestKey(context.authority, handler.action, parsed.scope, request.requestId);
   const fingerprint = intentFingerprint(handler.action, parsed.intent);
 
-  // Fast path: an earlier admission of this key answers without re-validating
-  // a target that may since have changed (e.g. a deleted environment).
-  const existing = await storage.publicOperations.findPublicOperationByKey(key);
-  if (existing) {
-    if (existing.fingerprint !== fingerprint) {
+  async function lookup() {
+    const existing = await storage.publicOperations.findPublicOperationByKey(key);
+    if (existing && existing.fingerprint !== fingerprint) {
       throw new PublicActionError(
         "request-conflict",
         "This request ID was already used for a different request",
         { details: { operationId: existing.operationId, namespace: existing.namespace } },
       );
     }
-    if (existing.state !== "admitted" || existing.generation === context.generation) {
+    return existing;
+  }
+
+  // Fast path: an earlier admission of this key answers without re-validating
+  // a target that may since have changed (e.g. a deleted environment).
+  const existing = await lookup();
+  if (existing) {
+    if (
+      existing.action === "project.remove" ||
+      existing.state !== "admitted" ||
+      existing.generation === context.generation
+    ) {
       return replayResponse(await reconcileOperation(existing, context));
     }
     // Prepare before changing ownership. A failed prepare leaves the old
@@ -379,7 +388,16 @@ async function runMutation(
     return execute(handler, prepared, claimed, context, false);
   }
 
-  const prepared = await handler.prepare(parsed.value, context);
+  let prepared;
+  try {
+    prepared = await handler.prepare(parsed.value, context);
+  } catch (error) {
+    // Another client may have admitted this key and changed the target
+    // during preparation. The receipt wins over a stale validation failure.
+    const raced = await lookup();
+    if (raced) return replayResponse(await reconcileOperation(raced, context));
+    throw error;
+  }
   const { record, replayed } = await storage.publicOperations.admitPublicOperation({
     authority: context.authority,
     action: handler.action,
@@ -439,9 +457,23 @@ async function finishExecution(
     final = await applyOutcome(handle, outcome);
   } catch (error) {
     const code = isPublicActionError(error) ? error.code : "operation-failed";
+    if (handler.action === "project.remove") {
+      // The record keeps fixed text only; the cause is diagnosable from the log.
+      log.warn("project-remove.failed", {
+        operationId: handle.operationId,
+        code,
+        error: formatLogError(error),
+      });
+    }
     final = await handle.update({
       state: "failed",
-      error: { code, message: boundedMessage(error) },
+      error: {
+        code,
+        message:
+          handler.action === "project.remove"
+            ? "Project removal failed. Review the remaining project."
+            : boundedMessage(error),
+      },
     });
   }
   const receipt = toReceipt(final, replayed);

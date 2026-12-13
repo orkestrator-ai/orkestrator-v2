@@ -523,7 +523,12 @@ export interface ProviderCreateSessionOptions {
   clientSessionKey?: string;
   mode?: ProviderExecutionMode;
   model?: string;
-  effort?: string;
+  /**
+   * The session's reasoning effort. Omitted, a provider may fill it from its
+   * connection defaults; `null` states that this session has none, so the
+   * runtime's own default applies and no connection default is inherited.
+   */
+  effort?: string | null;
   fastMode?: boolean;
   /** Tab-scoped Orkestrator MCP credential for bridges with per-session config. */
   agentMcp?: Pick<
@@ -1141,6 +1146,15 @@ export interface NativeAgentRuntimeProvider extends AgentSessionProvider {
    * be offered by launch dialogs before another bridge starts.
    */
   rawModelCatalog?(): Promise<AgentModel[]>;
+  /**
+   * The models this runtime's own login offers, with their reasoning choices,
+   * read live from its running bridge. For model capability checks that must
+   * not trust a catalogue cached for a different login (`codex-launch-effort.ts`).
+   * Resolves `undefined` when the bridge cannot answer live and its login is
+   * the host's, so the environment catalogue applies. Rejects when a
+   * container's login cannot answer.
+   */
+  loginModelCatalog?(): Promise<AgentModel[] | undefined>;
   /**
    * Providers the runtime reports as able to serve a prompt right now, or
    * undefined when it does not report connectivity. Backend-only: it is

@@ -430,6 +430,10 @@ export class StorageService {
     return this.repos.projects.withProjectCreationLock(canonicalProjectPath, operation, options);
   }
 
+  readAgentRegistryMembers(projectId?: string) {
+    return this.repos.agentRegistryMembership.readAgentRegistryMembers(projectId);
+  }
+
   // ProjectsRepository
 
   loadProjects(): Promise<Project[]> {
@@ -443,8 +447,11 @@ export class StorageService {
     return this.repos.projects.addProject(project, validate);
   }
 
-  removeProject(projectId: string): Promise<void> {
-    return this.repos.projects.removeProject(projectId);
+  removeProject(
+    projectId: string,
+    options?: { expect?: (project: Project) => boolean },
+  ): Promise<void> {
+    return this.repos.projects.removeProject(projectId, options);
   }
 
   getProject(projectId: string): Promise<Project | null> {
@@ -512,12 +519,16 @@ export class StorageService {
     return this.repos.projects.getEnvironment(environmentId, options);
   }
 
-  fenceEmptyProjectForRemoval(projectId: string): Promise<void> {
-    return this.repos.projects.fenceEmptyProjectForRemoval(projectId);
+  fenceEmptyProjectForRemoval(projectId: string, operationId?: string): Promise<void> {
+    return this.repos.projects.fenceEmptyProjectForRemoval(projectId, operationId);
   }
 
-  releaseProjectRemovalFence(projectId: string): Promise<void> {
-    return this.repos.projects.releaseProjectRemovalFence(projectId);
+  assertProjectUnchanged(projectId: string, expect: (project: Project) => boolean): Promise<void> {
+    return this.repos.projects.assertProjectUnchanged(projectId, expect);
+  }
+
+  releaseProjectRemovalFence(projectId: string, operationId?: string): Promise<void> {
+    return this.repos.projects.releaseProjectRemovalFence(projectId, operationId);
   }
 
   addEnvironment(environment: Environment): Promise<Environment> {

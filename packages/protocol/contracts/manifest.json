@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1117,
-    "defined": 1117,
+    "commands": 1119,
+    "defined": 1119,
     "untyped": 0,
     "events": 48
   },
@@ -1722,7 +1722,7 @@
         "delegationBaseCommit",
         "worktreeBaseCommit"
       ],
-      "argsDigest": "sha256:cdba18fab39d8b435ca0497fd4a7e13ac33de8ed4fc0a1ab99eb1bc4a6bce297",
+      "argsDigest": "sha256:544a80b756fc7e064e31417230f027181708657c49645e31917cb08e2463be4e",
       "resultDigest": "sha256:ea1915a7fb6fa8f5476c197030df17ed912376cb93cab5129f9fed9a331ed8eb"
     },
     "create_feature_build": {
@@ -4651,6 +4651,15 @@
       "critical": [],
       "argsDigest": "sha256:4fd04a3dce747fd27f884500f729c3c92a4ee1c37b4864f86c9bc4db9c1d2b4d",
       "resultDigest": "sha256:667cad1ee31e06f4396166be526b1c22c1136fd40a54b98e5db1c23dea323495"
+    },
+    "get_project_removal": {
+      "domain": "projects",
+      "since": 2,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:61c6dfe1febe177e1a65f49f1285210ee18c6223da9fec1ec740816e6485ecd5",
+      "resultDigest": "sha256:7145ca8f2841e0bd069b6a3f7602e8d20f223c6e38c9058cd27171073e1b83bc"
     },
     "get_project_seed_files": {
       "domain": "nodes",
@@ -8861,6 +8870,15 @@
       "critical": ["requestKey"],
       "argsDigest": "sha256:c6bb2caffc477ab278eaeb6994a8234469a018fc9dee7d89ae3ceec3e3f3732b",
       "resultDigest": "sha256:7973ab7951e948f42365bb758c5497b2e289018d2a45725d50461a7a8ae4a8d5"
+    },
+    "start_project_removal": {
+      "domain": "projects",
+      "since": 2,
+      "access": "workspace",
+      "read": false,
+      "critical": ["namespace", "requestId", "token"],
+      "argsDigest": "sha256:18cbaf6313998b179e34208e4cd828e06e31bc74ee60b6f70ac868ed4d3029b0",
+      "resultDigest": "sha256:dd2532aa083889f46af56d8f31c3d4cb39a0e37a5b60c02a4a4c19ecb256a426"
     },
     "start_review_validation": {
       "domain": "multi-review",

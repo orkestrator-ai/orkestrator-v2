@@ -507,7 +507,7 @@ full pass every 10 minutes; `run get` always observes it
 
 | Operation in flight | After a backend restart |
 | --- | --- |
-| `admitted` (nothing ran) | Runs once when its key is replayed; closed as interrupted after a day otherwise |
+| `admitted` (nothing ran) | [Project removal](backend-operations.md#project-removal) requires fresh review after interruption. Other work runs once when its key is replayed or closes as interrupted after a day |
 | create | Settled from the environment carrying its control request ID, else interrupted |
 | start / recreate in setup | Settled from setup state (ready → succeeded, failed → failed) |
 | start not yet running, stop, other in-flight | `interrupted` — the effect is not confirmed and nothing re-runs |

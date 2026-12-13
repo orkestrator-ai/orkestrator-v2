@@ -1,5 +1,6 @@
-import { useContext, useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useId, useMemo, useState } from "react";
 import { MessageCircleQuestion } from "lucide-react";
+import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import { isSubmitShortcut } from "@/lib/keyboard-shortcuts";
 import { cn } from "@/lib/utils";
@@ -16,6 +17,7 @@ import { TextPart } from "./NativeMessage.file-parts";
 interface Answer {
   optionIndex: number | null;
   freeText: string;
+  reviewed?: boolean;
 }
 
 export function serializeAsyncQuestionAnswers(
@@ -28,7 +30,7 @@ export function serializeAsyncQuestionAnswers(
     ...questions.map((question) => {
       const answer = answers[question.id];
       const option = answer?.optionIndex == null ? undefined : question.options[answer.optionIndex];
-      return `- ${question.title}: ${answer?.freeText.trim() || option || ""}`;
+      return `- ${question.title}: ${option ?? answer?.freeText.trim() ?? ""}`;
     }),
   ].join("\n");
 }
@@ -72,6 +74,23 @@ export function asyncQuestionContentRepeatsQuestions(
   return true;
 }
 
+const CUSTOM_ANSWER_LABELS = ["Write my own answer", "Write a different answer"];
+
+/**
+ * Label for the radio that opens the free-text editor. Provider options are
+ * arbitrary strings, so one of them can read "Write my own answer": the
+ * editor's control then takes a label no option uses, so the two stay
+ * distinguishable by sight and by accessible name.
+ */
+export function asyncQuestionCustomAnswerLabel(options: readonly string[]): string {
+  const taken = new Set(options.map((option) => normalizeWhitespace(option).toLowerCase()));
+  const free = CUSTOM_ANSWER_LABELS.find((label) => !taken.has(label.toLowerCase()));
+  if (free) return free;
+  let suffix = 2;
+  while (taken.has(`write my own answer (${suffix})`)) suffix += 1;
+  return `Write my own answer (${suffix})`;
+}
+
 export function NativeAsyncQuestionCard({ part }: { part: NativeAsyncQuestionPart }) {
   const { draftScope } = useContext(AsyncQuestionResponseContext);
   const draftKey = draftScope
@@ -111,6 +130,11 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
         ]),
       ),
   );
+  const formId = useId();
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const defaults = questions.filter(
+    ({ id }) => answers[id]?.optionIndex != null && !answers[id]?.reviewed,
+  ).length;
   const drafts = useNodeScope().store(promptDraftStore);
   const live = responses.find((candidate) => candidate.itemId === part.asyncQuestion.itemId);
   // Without a current state read (a transcript that arrived first, or a failed
@@ -192,7 +216,7 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
     // ⌘↵ / Ctrl+Enter anywhere in the card (the text field or a picked
     // option) sends the answer, as the button does.
     <div
-      className="my-2 rounded-lg border border-primary/25 bg-primary/[0.035] p-3"
+      className="my-2 min-w-0 [overflow-wrap:anywhere] rounded-lg border border-primary/25 bg-primary/[0.035] p-3"
       onKeyDown={(event) => {
         if (!isSubmitShortcut(event)) return;
         event.preventDefault();
@@ -202,7 +226,12 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
     >
       <div className="mb-3 flex items-center gap-2 text-sm font-medium">
         <MessageCircleQuestion className="size-4 text-primary" />
-        Codex has a question
+        {questions.length === 1 ? "Codex has a question" : "Questions from Codex"}
+        {questions.length > 1 && (
+          <span className="ml-auto text-xs text-muted-foreground">
+            {questions.length} decisions
+          </span>
+        )}
       </div>
       {showContent ? (
         <div className="mb-3">
@@ -213,7 +242,7 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
           />
         </div>
       ) : null}
-      <div className="space-y-4">
+      <div className="divide-y divide-border">
         {questions.map((question, index) => {
           const selection = response?.selections?.[index];
           let selectedIndex: number | null | undefined;
@@ -230,47 +259,138 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
             if (selection === null && owned)
               freeText = attempt?.answers[question.id]?.freeText ?? "";
           }
+          const id = `${formId}-${index}`;
+          const multiple = questions.length > 1;
+          const open =
+            !multiple || (expanded[question.id] ?? (questions.length <= 3 || index === 0));
+          const isDefault = !disabled && selectedIndex != null && !answers[question.id]?.reviewed;
+          const summary =
+            selectedIndex == null
+              ? freeText.trim() ||
+                (response && selection === null
+                  ? "Custom answer"
+                  : disabled
+                    ? "Answer unavailable"
+                    : "Answer needed")
+              : question.options[selectedIndex];
+          const choose = (optionIndex: number | null) => {
+            setAnswers((current) => ({
+              ...current,
+              [question.id]: {
+                optionIndex,
+                freeText: current[question.id]?.freeText ?? "",
+                reviewed: true,
+              },
+            }));
+          };
           return (
-            <fieldset key={question.id} disabled={disabled} className="space-y-2">
-              <legend className="text-sm text-foreground">{question.title}</legend>
-              {question.options.length > 0 ? (
-                <div className="flex flex-wrap gap-2">
-                  {question.options.map((option, optionIndex) => (
-                    <Button
-                      key={`${optionIndex}:${option}`}
-                      type="button"
-                      size="sm"
-                      aria-pressed={selectedIndex === optionIndex}
-                      variant={selectedIndex === optionIndex ? "default" : "outline"}
-                      onClick={() =>
-                        setAnswers((current) => ({
-                          ...current,
-                          [question.id]: { optionIndex, freeText: "" },
-                        }))
-                      }
-                    >
-                      {option}
-                    </Button>
-                  ))}
-                </div>
-              ) : null}
-              <textarea
-                aria-label={`Custom answer for ${question.title}`}
-                value={freeText}
-                placeholder={selection === null ? "Custom answer" : "Or type your own answer"}
-                rows={2}
-                maxLength={16_384}
-                className={cn(
-                  "flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm",
-                  "placeholder:text-muted-foreground focus-hairline",
+            <fieldset
+              key={question.id}
+              disabled={disabled}
+              aria-labelledby={id}
+              className="min-w-0 py-3"
+            >
+              <legend className="float-left flex w-full items-baseline gap-2 text-sm font-semibold">
+                {multiple && <span className="text-muted-foreground">{index + 1}.</span>}
+                <span id={id} className="min-w-0 flex-1">
+                  {question.title}
+                </span>
+                {multiple && (
+                  <button
+                    type="button"
+                    className="focus-hairline rounded px-1 py-0.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+                    aria-expanded={open}
+                    aria-controls={id + "-body"}
+                    aria-label={`${open ? "Collapse" : disabled ? "Expand" : "Edit"} ${question.title}`}
+                    onClick={() => setExpanded((current) => ({ ...current, [question.id]: !open }))}
+                  >
+                    {open ? "Collapse" : disabled ? "Expand" : "Edit"}
+                  </button>
                 )}
-                onChange={(event) =>
-                  setAnswers((current) => ({
-                    ...current,
-                    [question.id]: { optionIndex: null, freeText: event.target.value },
-                  }))
-                }
-              />
+              </legend>
+              <div className="clear-both pt-2" id={id + "-body"}>
+                {!open ? (
+                  <p className="whitespace-pre-wrap text-sm text-muted-foreground">
+                    {isDefault && (
+                      <span className="mr-2 text-xs font-medium text-foreground">Default</span>
+                    )}
+                    {summary}
+                  </p>
+                ) : (
+                  <>
+                    {question.options.length > 0 &&
+                      [...question.options, asyncQuestionCustomAnswerLabel(question.options)].map(
+                        (option, position) => {
+                          const optionIndex =
+                            position === question.options.length ? null : position;
+                          const selected = selectedIndex === optionIndex;
+                          return (
+                            <label
+                              key={position}
+                              className={cn(
+                                "flex min-h-10 items-start gap-3 rounded-md border px-3 py-2 text-sm has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
+                                !disabled && "cursor-pointer",
+                                selected
+                                  ? "border-primary/45 bg-primary/15"
+                                  : "border-transparent text-foreground/90",
+                                !disabled && !selected && "hover:bg-muted",
+                              )}
+                            >
+                              <input
+                                type="radio"
+                                name={id}
+                                checked={selected}
+                                className="mt-0.5 size-4 shrink-0 accent-primary"
+                                onChange={() => choose(optionIndex)}
+                                // Clicking the checked default confirms it. Chromium
+                                // sends no click for Space on a checked radio, so
+                                // Space confirms it explicitly.
+                                onClick={() => {
+                                  if (selected && isDefault) choose(optionIndex);
+                                }}
+                                onKeyUp={(event) => {
+                                  if (event.key === " " && selected && isDefault) {
+                                    choose(optionIndex);
+                                  }
+                                }}
+                                aria-describedby={
+                                  selected && isDefault ? id + "-default" : undefined
+                                }
+                              />
+                              <span className="min-w-0 whitespace-pre-wrap">{option}</span>
+                              {selected && isDefault && (
+                                <span
+                                  id={id + "-default"}
+                                  aria-hidden="true"
+                                  className="ml-auto shrink-0 text-xs leading-5 text-muted-foreground"
+                                >
+                                  Default
+                                </span>
+                              )}
+                            </label>
+                          );
+                        },
+                      )}
+                    {(!question.options.length || selectedIndex === null) && (
+                      <Textarea
+                        aria-label={`Custom answer for ${question.title}`}
+                        value={freeText}
+                        placeholder="Custom answer"
+                        rows={2}
+                        maxLength={16_384}
+                        className="mt-1 max-h-48 bg-background"
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          setAnswers((current) => ({
+                            ...current,
+                            [question.id]: { optionIndex: null, freeText: value, reviewed: true },
+                          }));
+                        }}
+                      />
+                    )}
+                  </>
+                )}
+              </div>
             </fieldset>
           );
         })}
@@ -286,7 +406,12 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
         </p>
       ) : null}
       {!response ? (
-        <div className="mt-3 flex justify-end">
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
+          {!disabled && defaults > 0 && (
+            <span className="mr-auto text-xs text-muted-foreground">
+              {defaults} {defaults === 1 ? "default" : "defaults"} unreviewed
+            </span>
+          )}
           <Button
             type="button"
             size="sm"
@@ -294,7 +419,7 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
             aria-keyshortcuts="Meta+Enter Control+Enter"
             onClick={submit}
           >
-            {attempt ? "Sending…" : "Send answer"}
+            {attempt ? "Sending…" : questions.length > 1 ? "Send answers" : "Send answer"}
           </Button>
         </div>
       ) : null}

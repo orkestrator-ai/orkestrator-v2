@@ -65,26 +65,35 @@ function fixtureWebServer() {
     // The build takes seconds alone, longer beside a busy validation plan.
     timeout: 120_000,
   };
-  if (fixtureServerMode() === "dev") {
+  const mode = fixtureServerMode();
+  if (mode === "dev") {
     return {
       ...common,
       command: `bunx vite ${fixture} --config ${config} --host 127.0.0.1 --port ${port} --strictPort`,
       reuseExistingServer: !process.env.CI,
     };
   }
-  // In the runner's private TMPDIR: two runs in one checkout never serve each
-  // other's build, and the build goes when the directory does.
+  // Only the job's explicit prebuilt mode reads a shared directory. Never
+  // point --emptyOutDir at a path supplied by the caller.
+  const outDir =
+    mode === "prebuilt"
+      ? process.env[FIXTURE_OUT_DIR_ENV]
+      : path.join(os.tmpdir(), "component-fixture");
+  if (!outDir || !path.isAbsolute(outDir)) {
+    throw new Error(`Expected an absolute ${FIXTURE_OUT_DIR_ENV} for the fixture preview`);
+  }
+  const preview = `bunx vite preview ${fixture} --config ${config} --host 127.0.0.1 --port ${port} --strictPort`;
   return {
     ...common,
     command:
-      `bunx vite build ${fixture} --config ${config} --emptyOutDir` +
-      ` && bunx vite preview ${fixture} --config ${config}` +
-      ` --host 127.0.0.1 --port ${port} --strictPort`,
+      mode === "prebuilt"
+        ? preview
+        : `bunx vite build ${fixture} --config ${config} --emptyOutDir && ${preview}`,
     // React's development build, which the fixtures' retry paths need, even
     // when the shell set `NODE_ENV=production`.
     env: {
       NODE_ENV: "development",
-      [FIXTURE_OUT_DIR_ENV]: path.join(os.tmpdir(), "component-fixture"),
+      [FIXTURE_OUT_DIR_ENV]: outDir,
       [FIXTURE_PREVIEW_IDENTITY_ENV]: fixturePreviewIdentity,
     },
     reuseExistingServer: false,

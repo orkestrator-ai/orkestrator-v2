@@ -476,6 +476,22 @@ export class ProjectHasEnvironmentsError extends Error {
   }
 }
 
+/** A project's removal fence is held, so its registration can no longer be edited. */
+export class ProjectRemovalInProgressError extends Error {
+  constructor(readonly projectId: string) {
+    super(`Project is being removed: ${projectId}`);
+    this.name = "ProjectRemovalInProgressError";
+  }
+}
+
+/** The project changed after its removal was reviewed; the registration is kept. */
+export class ProjectChangedDuringRemovalError extends Error {
+  constructor(readonly projectId: string) {
+    super(`Project changed after its removal was reviewed: ${projectId}`);
+    this.name = "ProjectChangedDuringRemovalError";
+  }
+}
+
 /** A control request ID was reused with a different creation intent. */
 export class ControlRequestConflictError extends Error {
   constructor(
@@ -598,7 +614,24 @@ export class ProjectsRepository {
     return added;
   }
 
-  async removeProject(projectId: string): Promise<void> {
+  /**
+   * Remove a project's registration and this machine's data for it.
+   *
+   * Every cleanup step runs before the registration row is deleted, so a
+   * failure keeps the project (and a retry finishes the steps, each of which
+   * is idempotent). Once the row is gone the removal is complete: callers and
+   * the restart reconciler read a missing registration as success. Only the
+   * change announcement follows, and it never throws.
+   *
+   * `expect` is checked against the stored row under the project lock that
+   * every project edit takes, so a reviewed removal never deletes a
+   * registration edited since its review.
+   */
+  async removeProject(
+    projectId: string,
+    options: { expect?: (project: Project) => boolean } = {},
+  ): Promise<void> {
+    if (options.expect) await this.assertProjectUnchanged(projectId, options.expect);
     // The fence first: from here no ticket, sync snapshot, label, note or
     // plan can be added for it, so nothing lands behind the deletes below.
     this.repos.kanban.fenceProjectContent(projectId);
@@ -617,9 +650,45 @@ export class ProjectsRepository {
       await this.repos.linear.deleteLinearPendingCommentsForProject(projectId);
       await this.repos.githubComments.deleteGitHubPendingCommentsForProject(projectId);
       this.repos.linear.deletePendingLinearMergedLabelsForProject(projectId);
+      await this.repos.drafts.deleteComposeDraftsByProject(projectId);
+      // A project's permission rules have nothing left to answer for (todo 0723 (retired)).
+      try {
+        this.repos.permissionRules.store().deleteForProject(projectId);
+      } catch (error) {
+        log.warn("permission-rules.cleanup-failed", {
+          projectId,
+          error: formatLogError(error, { message: false }),
+        });
+      }
+      // Its template trust records and capability ceiling (item 109) go with it,
+      // and the recovery drafts of any environment of it still listed.
+      this.repos.graphTemplates.deleteGraphProjectSettings(projectId);
+      try {
+        for (const environment of await this.loadEnvironments()) {
+          if (environment.projectId === projectId)
+            this.repos.graphTemplates.deleteGraphEditorDraft(environment.id);
+        }
+      } catch (error) {
+        log.warn("graph-editor.cleanup-failed", {
+          projectId,
+          error: formatLogError(error, { message: false }),
+        });
+      }
+      // Its coordinator tab groups, upstream-merge decline, auto-merge setting
+      // and coordinator action marks.
+      this.repos.clientState.deleteProjectClientState(projectId);
+      // So do the setup commands approved for it on this machine.
+      this.repos.setupApprovals.deleteSetupApprovalsForProject(projectId);
+      // And the pull requests its coordinator watched.
+      this.repos.watchedPullRequests.deleteWatchedPullRequestsForProject(projectId);
       await this.enqueueProjectMutation(async () => {
         this.context.updateStoreRow(this.files.projectsFile(), projectId, (current) => {
           if (current === undefined) throw new Error(`Project not found: ${projectId}`);
+          if (
+            options.expect &&
+            !(isRecord(current) && options.expect(current as unknown as Project))
+          )
+            throw new ProjectChangedDuringRemovalError(projectId);
           return { result: undefined, delete: true };
         });
       });
@@ -630,38 +699,41 @@ export class ProjectsRepository {
     } finally {
       this.repos.linear.releaseProjectWriteFence(projectId);
     }
-    await this.repos.drafts.deleteComposeDraftsByProject(projectId);
-    // A project's permission rules have nothing left to answer for (todo 0723 (retired)).
     try {
-      this.repos.permissionRules.store().deleteForProject(projectId);
+      this.context.changes.announce("project", projectId, undefined, undefined, true);
     } catch (error) {
-      log.warn("permission-rules.cleanup-failed", {
+      log.warn("project.remove-announce-failed", {
         projectId,
         error: formatLogError(error, { message: false }),
       });
     }
-    // Its template trust records and capability ceiling (item 109) go with it,
-    // and the recovery drafts of any environment of it still listed.
-    this.repos.graphTemplates.deleteGraphProjectSettings(projectId);
-    try {
-      for (const environment of await this.loadEnvironments()) {
-        if (environment.projectId === projectId)
-          this.repos.graphTemplates.deleteGraphEditorDraft(environment.id);
-      }
-    } catch (error) {
-      log.warn("graph-editor.cleanup-failed", {
-        projectId,
-        error: formatLogError(error, { message: false }),
-      });
+  }
+
+  /**
+   * Check a stored project under the project lock every edit takes. Throws
+   * {@link ProjectChangedDuringRemovalError} when `expect` refuses it.
+   */
+  async assertProjectUnchanged(
+    projectId: string,
+    expect: (project: Project) => boolean,
+  ): Promise<void> {
+    await this.enqueueProjectMutation(async () => {
+      const current = await this.getProject(projectId);
+      if (!current) throw new Error(`Project not found: ${projectId}`);
+      if (!expect(current)) throw new ProjectChangedDuringRemovalError(projectId);
+    });
+  }
+
+  /**
+   * Refuse an edit to a project whose removal fence is held. Called under the
+   * project lock: a removal writes its fence before it checks the project
+   * under that lock, so an edit either lands before that check (which then
+   * refuses the removal) or sees the fence here.
+   */
+  async assertProjectEditable(projectId: string): Promise<void> {
+    if ((await this.loadProjectRemovalFences())[projectId]) {
+      throw new ProjectRemovalInProgressError(projectId);
     }
-    // Its coordinator tab groups, upstream-merge decline, auto-merge setting
-    // and coordinator action marks.
-    this.repos.clientState.deleteProjectClientState(projectId);
-    // So do the setup commands approved for it on this machine.
-    this.repos.setupApprovals.deleteSetupApprovalsForProject(projectId);
-    // And the pull requests its coordinator watched.
-    this.repos.watchedPullRequests.deleteWatchedPullRequestsForProject(projectId);
-    this.context.changes.announce("project", projectId, undefined, undefined, true);
   }
 
   async getProject(projectId: string): Promise<Project | null> {
@@ -700,6 +772,7 @@ export class ProjectsRepository {
     const project = await this.enqueueProjectMutation(async () => {
       const project = await this.getProject(projectId);
       if (!project) throw new Error(`Project not found: ${projectId}`);
+      await this.assertProjectEditable(projectId);
       if (typeof updates.gitUrl === "string") {
         // A repository that moved keeps its project: settings, environments,
         // and history are keyed by project id, not by remote URL.
@@ -961,7 +1034,10 @@ export class ProjectsRepository {
     return this.context.file("project-removal-fences.json");
   }
 
-  /** Projects whose removal was admitted; read under the environment lock. */
+  /**
+   * Projects whose removal was admitted; read under the environment lock by
+   * creates, and under the project lock by edits.
+   */
   private async loadProjectRemovalFences(): Promise<Record<string, string>> {
     const value = await this.context.loadJsonCached<unknown>(
       this.projectRemovalFencesFile(),
@@ -984,13 +1060,15 @@ export class ProjectsRepository {
    * refused itself. The fence outlives the removal, so a late create can never
    * attach an environment to a project that no longer exists.
    */
-  async fenceEmptyProjectForRemoval(projectId: string): Promise<void> {
+  async fenceEmptyProjectForRemoval(projectId: string, operationId?: string): Promise<void> {
     await this.enqueueEnvironmentMutation(async () => {
       const count = this.loadProjectEnvironments(projectId).length;
       if (count > 0) throw new ProjectHasEnvironmentsError(projectId, count);
       const fences = await this.loadProjectRemovalFences();
-      if (fences[projectId]) return;
-      fences[projectId] = new Date().toISOString();
+      // Keep the sortable timestamp prefix readable by earlier versions.
+      // A reconciler for an older attempt must never lift its successor's fence.
+      if (fences[projectId] && !operationId) return;
+      fences[projectId] = new Date().toISOString() + (operationId ? "|" + operationId : "");
       const entries = Object.entries(fences)
         .sort(([, a], [, b]) => a.localeCompare(b))
         .slice(-MAX_PROJECT_REMOVAL_FENCES);
@@ -999,10 +1077,13 @@ export class ProjectsRepository {
   }
 
   /** Undo a fence whose removal did not complete, so the project stays usable. */
-  async releaseProjectRemovalFence(projectId: string): Promise<void> {
+  async releaseProjectRemovalFence(projectId: string, operationId?: string): Promise<void> {
     await this.enqueueEnvironmentMutation(async () => {
       const fences = await this.loadProjectRemovalFences();
-      if (!fences[projectId]) return;
+      const fence = fences[projectId];
+      if (!fence) return;
+      const owner = fence.split("|")[1];
+      if (owner && owner !== operationId) return;
       delete fences[projectId];
       await this.context.saveJson(this.projectRemovalFencesFile(), fences);
     });

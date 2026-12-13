@@ -1,3 +1,4 @@
+import { registerProjectRemovalCommands } from "./project-removal.js";
 import { PERMISSION_RULE_HANDLERS } from "./actions-permission-rules.js";
 import type { PublicActionName, PublicCapabilities } from "@orkestrator/protocol/public-api";
 import type { CommandRegistrar, RegistryDependencies } from "../commands/index.js";
@@ -114,5 +115,7 @@ export function registerPublicApiCommands(
   register: CommandRegistrar,
   dependencies: RegistryDependencies,
 ): void {
-  registerPublicActionCommand(register, dependencies, buildPublicHandlerTable());
+  const table = buildPublicHandlerTable();
+  registerPublicActionCommand(register, dependencies, table);
+  registerProjectRemovalCommands(register, dependencies, table);
 }

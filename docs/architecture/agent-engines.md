@@ -919,6 +919,17 @@ model of the same platform that advertises it, and drops it otherwise. The
 native menu takes its efforts from `reasoningEfforts`; `reasoningOptions` only
 labels them, so a partly labelled model still lists every advertised effort.
 
+A launch checks Persistent against the model the session actually runs, using
+the catalogue of the login that runs it (`codex-launch-effort.ts`). The
+environment catalogue answers from the host login's cache until a bridge
+reports, so a provider reads its own bridge's `/global/models`
+(`loginModelCatalog`); a container whose bridge cannot answer is not offered
+Persistent. A native tab whose effort is unset or rejected creates its session
+with no effort rather than inheriting the shared bridge connection's, and a
+build step that keeps Persistent pins the model it was checked for. Multi
+Review stores each requested selection unchanged, so a retried launch still
+matches it, and checks Persistent as each session is created.
+
 Codex's reasoning summary (`summary`) and `personality` are not offered.
 `model/list` reports no summary support, and upstream deprecated
 `personality` (`supportsPersonality` is always false). Codex's own

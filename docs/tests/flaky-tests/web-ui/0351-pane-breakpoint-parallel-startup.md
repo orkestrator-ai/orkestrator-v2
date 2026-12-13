@@ -353,3 +353,16 @@ Not reproduced; cause not established. Stays `open`. Needed: a failing trace
 that records the scroller's `scrollTop` and the first item's offset just
 before and after the crossing, to tell an offset restored short from a
 re-anchor that lands a frame late.
+
+## Recurrence on 2026-12-13
+
+On base `ea7fb9c71dc489e354d29b02449dc632933d2203`,
+`ORKESTRATOR_REVIEW_VALIDATION=1 mise run test:browser` (six workers,
+2,338 scheduled cases) failed the mobile Chromium case
+`split panes keep terminal output, scroll positions and the draft across the breakpoint (in the app shell, appendChild fallback)`
+at `e2e/PaneBreakpoint.spec.ts:103` after 8.8 s. The expected first message
+was 36 and the observed message was 35. The retry passed in 12.4 s.
+
+`ORKESTRATOR_REVIEW_VALIDATION=1 bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/PaneBreakpoint.spec.ts --project=mobile-chromium --workers=1 --output=output/agent-testing/create-lag-202b3a/PaneBreakpoint`
+passed the six mobile cases in 37.3 s through the logged runner. The
+one-row shift matches the earlier observations. Its cause remains unknown.

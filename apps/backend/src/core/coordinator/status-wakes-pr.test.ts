@@ -198,7 +198,9 @@ describe("pull request status wakes", () => {
       const current = await createWorld();
       const coordinator = await current.main();
       const worker = await current.addEnvironment("pr-env");
-      await follow(current, worker, "create-pr");
+      await follow(current, worker, "create-pr", {
+        publication: { tabId: "pr-tab", requestedAt: new Date(timers.now()).toISOString() },
+      });
       if (hidden)
         await current.storage.coordinators.updateCoordinatorWorkflowAssociations([
           {
@@ -278,6 +280,14 @@ describe("pull request status wakes", () => {
       expect(states(current, coordinator).at(-1)).toBe("pr-ready");
       expect(current.received(coordinator)[3]).toContain("never merges");
       await current.finishTurn(coordinator);
+
+      // The tab finished and the monitor temporarily lost confirmation.
+      // The persisted URL still proves publication across a restart.
+      timers.advance(COORDINATOR_RESOLVE_START_GRACE_MS + 1);
+      await current.restart();
+      await monitor(current, worker, { prMergeability: "unknown" });
+      await settle(current);
+      expect(current.wakes(coordinator)).toBe(4);
 
       await monitor(current, worker, { prState: "merged" }, { confirmed: true });
       await settle(current);
@@ -710,6 +720,132 @@ for (const ending of ["idle", "unknown"] as const) {
     expect((await followOf(current, worker))?.terminalNotifiedAt).toBeDefined();
   });
 }
+
+/** Every pull-request follow on the worker, oldest first. */
+async function followsOf(current: MailWorld, worker: MailActor) {
+  return (
+    await current.storage.coordinators.listCoordinatorWorkflowAssociations(current.projectId)
+  ).filter((item) => item.kind === "pull-request" && item.resourceId === worker.environmentId);
+}
+
+/** A create_pr follow whose PR opened, then a finished tab and an elapsed grace. */
+async function publishedFollow(current: MailWorld, worker: MailActor, tabId = "pr-tab") {
+  await follow(current, worker, "create-pr", {
+    publication: { tabId, requestedAt: new Date(timers.now()).toISOString() },
+  });
+  await monitor(current, worker, { prUrl: PR_URL, prState: "open", hasMergeConflicts: null });
+  await settle(current);
+  activity.set(`${worker.environmentId}:${tabId}`, "idle");
+  timers.advance(COORDINATOR_RESOLVE_START_GRACE_MS + 1);
+}
+
+test("a followed PR whose URL disappears from the worker ends its follow quietly, once", async () => {
+  const current = await createWorld();
+  const coordinator = await current.main();
+  const worker = await current.addEnvironment("vanished-pr");
+  await publishedFollow(current, worker);
+  expect(states(current, coordinator)).toEqual(["pr-opened"]);
+  await current.finishTurn(coordinator);
+
+  // The monitor stopped finding the PR and cleared the record (applyNotFound).
+  await monitor(current, worker, {
+    prUrl: undefined,
+    prState: undefined,
+    hasMergeConflicts: undefined,
+  });
+  await settle(current);
+  const ended = await followOf(current, worker);
+  expect(ended?.terminalNotifiedAt).toBeDefined();
+  // Not a failed publication: the tab did open a PR.
+  expect(states(current, coordinator)).toEqual(["pr-opened"]);
+
+  // Later sweeps, across a restart, neither re-end nor report it.
+  await current.restart();
+  await settle(current);
+  await settle(current);
+  expect(current.wakes(coordinator)).toBe(1);
+  expect((await followOf(current, worker))?.terminalNotifiedAt).toBe(ended?.terminalNotifiedAt);
+});
+
+test.each(["failed", "published"] as const)(
+  "a new create_pr after the followed URL cleared is followed on its own (%s)",
+  async (outcome) => {
+    const current = await createWorld();
+    const coordinator = await current.main();
+    const worker = await current.addEnvironment("reused-worker");
+    await publishedFollow(current, worker);
+    expect(states(current, coordinator)).toEqual(["pr-opened"]);
+    await current.finishTurn(coordinator);
+
+    // The URL clears and a new create_pr registers before any sweep sees it.
+    await monitor(current, worker, {
+      prUrl: undefined,
+      prState: undefined,
+      hasMergeConflicts: undefined,
+    });
+    const tabId = "pr-tab-2";
+    activity.set(`${worker.environmentId}:${tabId}`, "working");
+    const second = await follow(
+      current,
+      worker,
+      "create-pr",
+      { publication: { tabId, requestedAt: new Date(timers.now()).toISOString() } },
+      "pr-follow:second",
+    );
+    const [first, fresh] = await followsOf(current, worker);
+    expect(first?.terminalNotifiedAt).toBeDefined();
+    expect(fresh?.id).toBe(second.id);
+    expect(fresh?.pullRequest?.prUrl).toBeUndefined();
+    expect(fresh?.pullRequest?.publication?.tabId).toBe(tabId);
+    // A retry of the same request finds the new follow, not the old one.
+    expect((await follow(current, worker, "create-pr", {}, "pr-follow:second")).id).toBe(second.id);
+    await settle(current);
+    expect(current.wakes(coordinator)).toBe(1);
+
+    if (outcome === "failed") {
+      activity.set(`${worker.environmentId}:${tabId}`, "idle");
+      await settle(current);
+      await current.restart();
+      await settle(current);
+      expect(states(current, coordinator)).toEqual(["pr-opened", "pr-not-created"]);
+      expect(current.received(coordinator)[1]).toContain(`"tabId": "${tabId}"`);
+    } else {
+      const next = `${PR_URL}8`;
+      await monitor(current, worker, { prUrl: next, prState: "open", hasMergeConflicts: null });
+      await settle(current);
+      await current.finishTurn(coordinator);
+      activity.set(`${worker.environmentId}:${tabId}`, "idle");
+      await monitor(current, worker, { prState: "merged" }, { confirmed: true });
+      await settle(current);
+      await current.restart();
+      await settle(current);
+      expect(states(current, coordinator)).toEqual(["pr-opened", "pr-opened", "pr-merged"]);
+      expect(current.received(coordinator)[1]).toContain(`Pull request: ${next}`);
+      expect(current.received(coordinator)[2]).toContain(`Pull request: ${next}`);
+    }
+    expect((await followsOf(current, worker)).every((item) => item.terminalNotifiedAt)).toBe(true);
+  },
+);
+
+test("below settled mode a reading with no status keeps a published follow until its merge", async () => {
+  const current = await createWorld({ coordinatorStatusWakes: "off" });
+  const coordinator = await current.main();
+  const worker = await current.addEnvironment("quiet-pr");
+  await publishedFollow(current, worker);
+  expect((await followOf(current, worker))?.pullRequest?.prUrl).toBe(PR_URL);
+
+  // A reading that keeps the URL but has no state yields no status: with the
+  // tab idle past grace, the follow still stays live.
+  await current.restart();
+  await monitor(current, worker, { prState: undefined, prMergeability: "unknown" });
+  await settle(current);
+  expect((await followOf(current, worker))?.terminalNotifiedAt).toBeUndefined();
+
+  await monitor(current, worker, { prState: "merged" }, { confirmed: true });
+  await settle(current);
+  expect((await followOf(current, worker))?.terminalNotifiedAt).toBeDefined();
+  expect(current.wakes(coordinator)).toBe(0);
+});
 
 test("a queued Resolve remains pending beyond the start grace", async () => {
   const current = await createWorld();

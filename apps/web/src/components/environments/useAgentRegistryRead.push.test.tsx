@@ -111,7 +111,7 @@ function setup() {
     }, [value]);
     return null;
   }
-  renderInNodeScope(<Probe />, { client, windowScope });
+  const view = renderInNodeScope(<Probe />, { client, windowScope });
   const connect = async (offer: unknown = { versions: [1], streamId: STREAM }) => {
     await waitFor(() => expect(client.listenerCount(PUSH_STREAM_STATE_EVENT)).toBeGreaterThan(0));
     await act(async () => {
@@ -133,6 +133,8 @@ function setup() {
   const healthy = () => pushClientFor(scope).isHealthy(ENVIRONMENT_PUSH_TOPIC, "env-1");
   const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 350)));
   return {
+    hide: () => view.rerender(<></>),
+    show: () => view.rerender(<Probe />),
     client,
     scope,
     model,
@@ -149,6 +151,18 @@ function setup() {
 }
 
 describe("useAgentRegistryRead over push", () => {
+  test("remount reads the current prompt after missing a change while away", async () => {
+    const h = setup();
+    await h.connect();
+    await waitFor(() => expect(h.healthy()).toBe(true));
+    await waitFor(() => expect(h.latest.value?.entries[0]?.pending?.label).toBe("Needs approval"));
+    h.hide();
+    expect(h.events).toHaveLength(0);
+    h.model.label = "Needs input";
+    h.show();
+    await waitFor(() => expect(h.latest.value?.entries[0]?.pending?.label).toBe("Needs input"));
+  });
+
   test("while healthy it reads on frames, ignores raw events and re-reads on the recovery poll", async () => {
     const h = setup();
     await waitFor(() => expect(h.read).toHaveBeenCalledTimes(1));

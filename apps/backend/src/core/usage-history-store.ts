@@ -425,11 +425,11 @@ export class UsageHistoryStore {
     });
   }
 
-  private readRecords(): Array<{ key: string; record: UsageSessionRecord }> {
+  // Keep one serialized snapshot, but release each parsed record as the report advances.
+  private *readRecords(): Generator<{ key: string; record: UsageSessionRecord }> {
     const database = this.options.database();
-    if (!database.hasStore(USAGE_HISTORY_STORE)) return [];
+    if (!database.hasStore(USAGE_HISTORY_STORE)) return;
     const entries = database.rows(USAGE_HISTORY_STORE).list({ values: true });
-    const records: Array<{ key: string; record: UsageSessionRecord }> = [];
     for (const entry of entries) {
       if (!entry.value) continue;
       let parsed: unknown;
@@ -439,9 +439,8 @@ export class UsageHistoryStore {
         continue;
       }
       const record = parseUsageSessionRecord(parsed);
-      if (record) records.push({ key: entry.key, record });
+      if (record) yield { key: entry.key, record };
     }
-    return records;
   }
 }
 

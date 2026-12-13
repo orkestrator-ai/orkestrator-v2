@@ -1,3 +1,4 @@
+import { isRecordedProcessAlive } from "../process-identity.js";
 import type { PublicActionName } from "@orkestrator/protocol/public-api";
 import type { Environment } from "../models.js";
 import { isSetupReady } from "./actions-environments.js";
@@ -116,8 +117,18 @@ const reconcileDelete: ReconcileFunction = async (record, context) => {
   }
   if (!fromPreviousGeneration(record, context)) return null;
   // The backend re-admits recorded deletions at startup; keep observing while
-  // the environment still carries its deletion tombstone.
-  if (environment.lifecycleOperation === "deleting" || environment.deletionRequestedAt) return null;
+  // the environment still carries its deletion tombstone and that recovery
+  // may still be running. A recovery that stopped with a recorded error and
+  // is no longer in flight in this process has settled: leaving the record
+  // active would hold every project removal busy behind it forever.
+  if (environment.lifecycleOperation === "deleting" || environment.deletionRequestedAt) {
+    if (
+      environment.deletionError &&
+      !context.command.runtime.environments.isDeleting(environment.id)
+    )
+      return interrupted("Cleanup stopped with an error; delete the environment again");
+    return null;
+  }
   return interrupted("The backend restarted before cleanup finished; delete the environment again");
 };
 
@@ -158,6 +169,8 @@ const reconcileGenericInFlight: ReconcileFunction = async (record, context) => {
  */
 const reconcileProjectRemove: ReconcileFunction = async (record, context) => {
   if (!fromPreviousGeneration(record, context)) return null;
+  if (record.state === "admitted")
+    return interrupted("Removal never started. Review the project again.");
   const projectId = record.resources.projectId ?? "";
   if (!(await context.command.storage.getProject(projectId))) {
     return {
@@ -166,7 +179,7 @@ const reconcileProjectRemove: ReconcileFunction = async (record, context) => {
       result: { ...record.result, removed: projectId, effects: PROJECT_REMOVE_EFFECTS },
     };
   }
-  await context.command.storage.releaseProjectRemovalFence(projectId);
+  await context.command.storage.releaseProjectRemovalFence(projectId, record.operationId);
   return {
     ...interrupted(
       "The backend restarted before the removal finished; the project was kept. Retry with a new request ID",
@@ -227,7 +240,15 @@ export async function reconcileOperation(
   context: PublicActionContext,
 ): Promise<PublicOperationRecord> {
   if (!["admitted", "running", "unknown"].includes(record.state)) return record;
-  if (record.state === "admitted") {
+  if (record.action === "project.remove" && fromPreviousGeneration(record, context)) {
+    const { ownerPid, ownerStart } = record.resolved ?? {};
+    if (
+      typeof ownerPid === "number" &&
+      isRecordedProcessAlive(ownerPid, typeof ownerStart === "string" ? ownerStart : null)
+    )
+      return record;
+  }
+  if (record.state === "admitted" && record.action !== "project.remove") {
     // Nothing ran for an admitted record. A replay of its key in a later
     // generation runs it; one left unclaimed for a day is closed out so it
     // cannot pin its namespace forever.
@@ -275,7 +296,7 @@ export async function reconcileOperation(
         ...current,
         ...patch,
         resources: { ...current.resources, ...patch.resources },
-        generation: context.generation,
+        generation: current.state === "admitted" ? current.generation : context.generation,
         ...(patch.state && !["admitted", "running", "unknown"].includes(patch.state)
           ? { completedAt: new Date(context.now()).toISOString() }
           : {}),

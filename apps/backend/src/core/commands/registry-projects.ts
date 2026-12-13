@@ -42,7 +42,6 @@ import {
   getProjectsCommand,
   listGitHubCloneAccountsCommand,
   listGitHubCloneRepositoriesCommand,
-  removeProjectCommand,
   reorderProjectsCommand,
   updateProjectCommand,
   useHttpsGitRemoteCommand,
@@ -95,6 +94,7 @@ import type {
   OpenCodeModelCatalogEntry,
   Project,
 } from "../models.js";
+import { codexReasoning } from "@orkestrator/protocol/codex-model-catalog";
 import type { AgentModel, AgentReasoningOption } from "@orkestrator/protocol/native-agent";
 import { discoverHostPiModelCatalog } from "../host-model-catalog/index.js";
 import { removeProjectGitMirror } from "../project-git-mirror.js";
@@ -286,42 +286,14 @@ function catalogForClient(cache: AgentModelCatalogCache, version?: number): Agen
   };
 }
 
-/**
- * A Codex model's reasoning choices. `reasoningEfforts` is the complete list
- * of what the model advertises; `reasoningOptions` only carries labels and may
- * describe some of those efforts. Taking the options as the list would drop
- * every unlabelled effort (and could leave one the fallback default), so the
- * ids come from the efforts and the options supply labels where they exist.
- */
-export function codexReasoningChoices(
-  model: Pick<CodexModelCatalogEntry, "reasoningEfforts" | "reasoningOptions">,
-): AgentReasoningOption[] {
-  const labels = new Map<string, string>(
-    model.reasoningOptions?.map((option) => [option.effort, option.label]),
-  );
-  const ids: readonly string[] = model.reasoningEfforts?.length
-    ? model.reasoningEfforts
-    : model.reasoningOptions?.length
-      ? model.reasoningOptions.map((option) => option.effort)
-      : ["medium", "high"];
-  return ids.map((effort) => ({
-    id: effort,
-    label: labels.get(effort) ?? reasoningOptionLabel(effort),
-  }));
-}
-
 export function normalizedCodexModels(models: readonly CodexModelCatalogEntry[]): AgentModel[] {
   return models.map((model): AgentModel => {
-    const reasoning = codexReasoningChoices(model);
     return {
       platform: "codex",
       id: model.id,
       label: model.name,
       providerLabel: "Codex",
-      reasoning,
-      defaultReasoningId:
-        fallbackReasoningId(reasoning, model.defaultReasoningEffort) ??
-        model.defaultReasoningEffort,
+      ...codexReasoning(model),
       // No `parameters`: the Codex bridge honours no provider-only axis.
       // `model/list` cannot say where a reasoning summary is supported, so
       // none is offered; adding one means a descriptor the bridge applies.
@@ -617,10 +589,6 @@ export function registerProjectCommands(
       args.cursor === undefined ? undefined : asNonBlankString(args.cursor, "cursor"),
     );
   });
-  register(removeProjectCommand, async ({ projectId: id }, context) => {
-    await cleanupProjectForRemoval(id, context, commands);
-    return context.storage.removeProject(id);
-  });
   register(getProjectCommand, ({ projectId }, { storage }) => storage.getProject(projectId));
   register(updateProjectCommand, async ({ projectId, updates }, { storage }) => {
     const parsedUpdates = parseUpdateObject(updates);
@@ -634,6 +602,12 @@ export function registerProjectCommands(
       if (existing?.gitUrl !== String(parsedUpdates.gitUrl).trim()) {
         throw new Error("Git URL must be an HTTPS, SSH, or git@ remote URL");
       }
+    }
+    // A reviewed removal holds the project; an edit now would change the
+    // registration the user confirmed deleting. The storage write also refuses
+    // once the removal's final fence is in place.
+    if (await storage.publicOperations?.hasActiveProjectRemoval?.(projectId)) {
+      throw new Error("The project is being removed; wait for the removal to finish");
     }
     return storage.updateProject(projectId, parsedUpdates);
   });

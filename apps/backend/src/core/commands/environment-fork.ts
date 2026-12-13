@@ -81,6 +81,19 @@ export async function resolveEnvironmentForkBase(
     return { branch, commit };
   }
 
+  // A dialog worktree's branch is provisional until its first start creates
+  // the worktree (a collision is suffixed then), so before that the same name
+  // in the project checkout may be an unrelated branch. A worktree that
+  // existed once has a path or a recorded start commit and keeps the fallback.
+  if (
+    environment.environmentType === "local" &&
+    environment.worktreeBaseBranch !== undefined &&
+    !environment.worktreePath &&
+    !environment.createdFromCommit
+  ) {
+    throw new Error("Start this environment before forking so its worktree exists");
+  }
+
   if (project.localPath) {
     const ref = validateGitRefName(branch, "environment branch");
     if (await gitRefExists(project.localPath, ref)) {

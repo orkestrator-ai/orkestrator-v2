@@ -291,6 +291,18 @@ describe("the retired Codex raw event logging key", () => {
 });
 
 describe("patching repository settings", () => {
+  test("remembering the same environment type does not invalidate clients' config", async () => {
+    await withStorage(async (storage) => {
+      await storage.patchRepositoryConfig("p1", { lastEnvironmentType: "local" });
+      const before = await storage.getResourceSnapshotRevision("config");
+      const result = await storage.patchRepositoryConfig("p1", { lastEnvironmentType: "local" });
+      expect(result.repositories.p1?.lastEnvironmentType).toBe("local");
+      expect(await storage.getResourceSnapshotRevision("config")).toEqual(before);
+      await storage.patchRepositoryConfig("p1", { lastEnvironmentType: "containerized" });
+      expect(await storage.getResourceSnapshotRevision("config")).not.toEqual(before);
+    });
+  });
+
   test("merges the edited fields and never takes backend-owned last-create state", async () => {
     await withStorage(async (storage) => {
       await storage.patchRepositoryConfig("p1", {

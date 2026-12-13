@@ -12,6 +12,7 @@ import {
   STARTUP_AGENT_TAB_ID,
   tabInitialPromptRequestId,
 } from "@orkestrator/protocol/tab-initial-prompt";
+import { codexReasoning } from "@orkestrator/protocol/codex-model-catalog";
 import { resolveCatalogModelId } from "@orkestrator/protocol/model-id";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { normalizeAgentPlatforms } from "@orkestrator/protocol/agent-platforms";
@@ -278,26 +279,13 @@ export async function cachedLaunchModels(
   });
   const codex = catalogModels("codex").flatMap((model): AgentModel[] => {
     if (typeof model.id !== "string" || typeof model.name !== "string") return [];
-    const explicitReasoning = asArray(model.reasoningOptions).flatMap((option) =>
-      typeof option.effort === "string" && typeof option.label === "string"
-        ? [{ id: option.effort, label: option.label }]
-        : [],
-    );
-    const reasoning =
-      explicitReasoning.length > 0
-        ? explicitReasoning
-        : reasoningOptions(model.reasoningEfforts ?? ["medium", "high"]);
     return [
       {
         platform: "codex",
         id: model.id,
         label: model.name,
         providerLabel: "Codex",
-        reasoning,
-        defaultReasoningId:
-          typeof model.defaultReasoningEffort === "string"
-            ? model.defaultReasoningEffort
-            : reasoning[0]?.id,
+        ...codexReasoning(model),
         supportsSpeed: true,
         supportsMode: true,
       },

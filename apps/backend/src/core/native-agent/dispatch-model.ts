@@ -15,6 +15,7 @@ import type {
   NativeAgentControlUpdate,
   NativeAgentModelSubstitution,
 } from "@orkestrator/protocol/native-agent";
+import type { NativeAgentRuntimeProvider } from "../agent-provider-contract.js";
 import type { PersistedNativeAgentSession } from "../models.js";
 import { nativeAgentPlatformPolicy } from "./platform-policy.js";
 import type { DispatchNativeAgentPromptInput } from "./service-shared.js";
@@ -63,4 +64,26 @@ export function unofferedDispatchModelMessage(
 ): string {
   const label = AGENT_PLATFORM_LABELS[agent] ?? agent;
   return `${modelId} isn't available with your ${label} login, so this prompt was not sent. Pick another model, such as ${availability.modelId}, and send it again.`;
+}
+
+/**
+ * The effort an existing session-held-model session runs, for a dispatch
+ * that keeps its model.
+ *
+ * Such a prompt carries no effort, so what it journals and replays must be
+ * the session's. Resuming a thread can restore the thread's own effort in the
+ * bridge while the backend's controls hold only the model the caller named,
+ * so a stored effort other than the requested Persistent is confirmed against
+ * the bridge's session config. An unreadable bridge keeps the stored value.
+ */
+export async function sessionHeldReasoningEffort(
+  provider: Pick<NativeAgentRuntimeProvider, "interactiveSnapshot">,
+  session: Pick<PersistedNativeAgentSession, "providerSessionId" | "controls">,
+): Promise<string | undefined> {
+  const stored = session.controls?.reasoningId;
+  if (stored === "persistent" || !provider.interactiveSnapshot) return stored;
+  const snapshot = await provider
+    .interactiveSnapshot(session.providerSessionId, { limit: 1 })
+    .catch(() => undefined);
+  return snapshot?.controls?.reasoningId ?? stored;
 }

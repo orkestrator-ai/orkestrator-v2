@@ -8,6 +8,7 @@
  * picker showed the catalogue's first row instead.
  */
 import { AGENT_PLATFORM_LABELS, type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
+import { codexReasoning } from "@orkestrator/protocol/codex-model-catalog";
 import type {
   AgentModel,
   NativeAgentDefaultModelResolution,
@@ -86,6 +87,50 @@ export async function resolveCodexBridgeDefaultModel(
     ? parseCodexCatalogue(await boundedJson(response, "Codex model catalogue"))
     : undefined;
   return resolveCodexDefaultModel(configuredModelId, catalogue);
+}
+
+/**
+ * `loginModelCatalog` for a Codex bridge: the models and reasoning choices its
+ * own login offers, from an app-server answer only.
+ *
+ * The backend's Codex catalogue falls back to the host login's cache until a
+ * bridge answers, which can describe a different login than a container's. A
+ * host bridge's login is the one that cache describes, so a host bridge that
+ * cannot answer live defers to it; a container's rejects instead.
+ */
+export async function readCodexBridgeLoginModels(
+  connection: BridgeConnection,
+  fetchImpl: typeof fetch,
+): Promise<AgentModel[] | undefined> {
+  const live = await (async () => {
+    const response = await bridgeFetch(connection, "/global/models", {}, fetchImpl);
+    if (!response.ok) return undefined;
+    return parseCodexLoginModels(await boundedJson(response, "Codex model catalogue"));
+  })().catch(() => undefined);
+  if (live) return live;
+  if (connection.placement === "host") return undefined;
+  throw new Error("The container's Codex login has not reported its models");
+}
+
+/** Bounded parse of an app-server `/global/models` answer into picker rows. */
+export function parseCodexLoginModels(value: unknown): AgentModel[] | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const { models, source } = value as { models?: unknown; source?: unknown };
+  if (source !== "app-server" || !Array.isArray(models)) return undefined;
+  return models.slice(0, 512).flatMap((candidate): AgentModel[] => {
+    if (!candidate || typeof candidate !== "object") return [];
+    const row = candidate as Record<string, unknown>;
+    if (typeof row.id !== "string" || row.id.length === 0) return [];
+    return [
+      {
+        platform: "codex",
+        id: row.id,
+        label: typeof row.name === "string" && row.name ? row.name : row.id,
+        providerLabel: "Codex",
+        ...codexReasoning(row),
+      },
+    ];
+  });
 }
 
 /** Bounded parse of the bridge's `/global/models` body. */

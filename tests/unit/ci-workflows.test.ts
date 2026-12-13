@@ -167,7 +167,67 @@ describe("CI workflow contracts", () => {
     expect(browserSave.if).toBe("${{ steps.browser-cache.outputs.cache-hit != 'true' }}");
     expect(aptSave.if).toBe("${{ steps.apt-cache.outputs.cache-hit != 'true' }}");
     const smoke = steps.find((step) => step.name === "Test mobile shell input")!;
-    expect(steps.indexOf(browserSave)).toBeGreaterThan(steps.indexOf(smoke));
+    expect(smoke).toBeDefined();
+    expect(steps.indexOf(browserSave)).toBe(steps.indexOf(smoke) + 1);
+  });
+
+  test("each browser job shares one fixture across the three original selections", () => {
+    const job = workflow("ci").jobs["mobile-shell-browser"]!;
+    expect(job.strategy?.matrix.browser).toEqual(["chromium", "webkit"]);
+    const steps = job.steps!;
+    const builds = steps.filter((step) => step.run?.includes("build-component-fixture.sh"));
+    expect(builds).toHaveLength(1);
+    const build = builds[0]!;
+    expect(build.id).toBe("fixture");
+    expect(build["continue-on-error"]).toBeFalsy();
+    // The script runs the job's only fixture build, under the logging wrapper.
+    expect(build.run).toBe(
+      "mise run test:logged -- --name component-fixture -- bash scripts/build-component-fixture.sh",
+    );
+    expect(steps.filter((step) => step.run?.includes("vite build"))).toEqual([]);
+    // The build kept Playwright's 120 s webServer budget when it moved out
+    // of Playwright: the wrapper stops a stalled build and reports it, and
+    // the step limit backs the wrapper up, well inside the job's limit.
+    expect(build.env).toEqual({ ORKESTRATOR_TEST_GROUP_TIMEOUT_MS: "120000" });
+    expect(build["timeout-minutes"]).toBeGreaterThan(2);
+    expect(build["timeout-minutes"]).toBeLessThan(job["timeout-minutes"]!);
+    // Outputs are written last, so a failed or stopped build publishes nothing.
+    const script = read("scripts/build-component-fixture.sh");
+    expect(script).toContain("set -euo pipefail");
+    // The script runs only in CI and in a slow-tier test, so parse it here.
+    const parsed = Bun.spawnSync([
+      "bash",
+      "-n",
+      join(repoRoot, "scripts/build-component-fixture.sh"),
+    ]);
+    expect(parsed.stderr.toString()).toBe("");
+    expect(parsed.exitCode).toBe(0);
+    expect(script.indexOf("vite build")).toBeLessThan(script.indexOf('>> "$GITHUB_OUTPUT"'));
+    expect(script.indexOf('>> "$GITHUB_OUTPUT"')).toBe(script.lastIndexOf('>> "$GITHUB_OUTPUT"'));
+    const components = steps.filter((step) =>
+      step.run?.includes("--config e2e/playwright.config.ts"),
+    );
+    expect(steps.indexOf(build)).toBeLessThan(steps.indexOf(components[0]!));
+    expect(
+      components.map((step) => step.run!.split("--config e2e/playwright.config.ts ")[1]),
+    ).toEqual([
+      "e2e/MobileAppShellLayout.spec.ts --workers=1",
+      "e2e/PipelineFlow.spec.ts e2e/GraphRunFlow.spec.ts --grep 'overview.*scroll position' --workers=1",
+      "e2e/InspectorTranscriptHide.spec.ts --workers=1",
+    ]);
+    for (const step of components) {
+      expect(step.env).toEqual({
+        ORKESTRATOR_E2E_BROWSER: "${{ matrix.browser }}",
+        ORKESTRATOR_E2E_FIXTURE_SERVER: "prebuilt",
+        ORKESTRATOR_E2E_FIXTURE_OUT_DIR: "${{ steps.fixture.outputs.directory }}",
+        ORKESTRATOR_E2E_FIXTURE_DIGEST: "${{ steps.fixture.outputs.digest }}",
+      });
+      expect(step["continue-on-error"]).toBeFalsy();
+    }
+    const probe = steps.find((step) =>
+      step.run?.includes("playwright.interaction-probe.config.ts"),
+    );
+    expect(probe?.if).toBe("${{ matrix.browser == 'chromium' }}");
   });
 
   test("ci supersedes older runs of the same pull request or of main", () => {
@@ -471,6 +531,13 @@ describe("CI workflow contracts", () => {
     expect(source).toContain(
       "ORKESTRATOR_TEST_DOCKER_DESIGN_IMAGE: ${{ env.ORKESTRATOR_QUALIFICATION_IMAGE }}",
     );
+    // Review validation's real docker exec -i launch skips without its image.
+    expect(source).toContain(
+      "./src/core/review/validation-worker.docker-live.test.ts --parallel=1",
+    );
+    expect(source).toContain(
+      "ORKESTRATOR_TEST_DOCKER_IMAGE: ${{ env.ORKESTRATOR_QUALIFICATION_IMAGE }}",
+    );
     expect(source).toContain("apps/backend/scripts/container-exec-cost.ts --image");
     // The preview worker under its seccomp profile on a real runc: the live
     // case skips without the image, so the step refuses to run without it.
@@ -636,6 +703,11 @@ describe("CI path gating (efficiency item 2007, V-4)", () => {
       changeFlags(["apps/backend/src/core/transcript-artifacts/preview-jobs.ts"])["worker-context"],
     ).toBe(true);
     expect(changeFlags(["e2e/MobileAppShellLayout.spec.ts"])["mobile-shell"]).toBe(true);
+    expect(changeFlags(["scripts/build-component-fixture.sh"])).toEqual({
+      "worker-context": false,
+      "mobile-shell": true,
+      "claude-windows": false,
+    });
     expect(changeFlags(["apps/backend/src/core/permission-rules/request-detail.ts"])).toEqual({
       "worker-context": false,
       "mobile-shell": true,

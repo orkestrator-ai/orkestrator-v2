@@ -1,3 +1,5 @@
+import { fallbackReasoningId, reasoningOptionLabel } from "./native-agent.js";
+
 /** Known Codex efforts. Offer only those advertised by the selected model. */
 export const CODEX_REASONING_EFFORTS = [
   "minimal",
@@ -15,6 +17,44 @@ export type CodexReasoningEffort = (typeof CODEX_REASONING_EFFORTS)[number];
 const knownEfforts: ReadonlySet<string> = new Set(CODEX_REASONING_EFFORTS);
 export function isCodexReasoningEffort(value: string): value is CodexReasoningEffort {
   return knownEfforts.has(value);
+}
+
+interface CodexReasoningFields {
+  reasoningEfforts?: unknown;
+  reasoningOptions?: unknown;
+  defaultReasoningEffort?: unknown;
+}
+
+/**
+ * A cache row may have labels for only some efforts. Preserve explicit empty
+ * lists, including ones left empty after filtering newer Codex effort ids.
+ * Older catalogues without either field used Medium and High.
+ */
+export function codexReasoningChoices(model: CodexReasoningFields) {
+  const labels = new Map<CodexReasoningEffort, string>();
+  if (Array.isArray(model.reasoningOptions)) {
+    for (const option of model.reasoningOptions) {
+      if (typeof option?.effort === "string" && isCodexReasoningEffort(option.effort)) {
+        labels.set(
+          option.effort,
+          typeof option.label === "string" ? option.label : reasoningOptionLabel(option.effort),
+        );
+      }
+    }
+  }
+  const ids: CodexReasoningEffort[] = Array.isArray(model.reasoningEfforts)
+    ? model.reasoningEfforts.filter(isCodexReasoningEffort)
+    : Array.isArray(model.reasoningOptions)
+      ? Array.from(labels.keys())
+      : ["medium", "high"];
+  return ids.map((id) => ({ id, label: labels.get(id) ?? reasoningOptionLabel(id) }));
+}
+
+export function codexReasoning(model: CodexReasoningFields) {
+  const reasoning = codexReasoningChoices(model);
+  const advertised =
+    typeof model.defaultReasoningEffort === "string" ? model.defaultReasoningEffort : undefined;
+  return { reasoning, defaultReasoningId: fallbackReasoningId(reasoning, advertised) };
 }
 
 /**

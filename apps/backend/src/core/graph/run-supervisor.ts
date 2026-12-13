@@ -37,7 +37,6 @@
 import { isGraphRunTerminal, type GraphRun } from "@orkestrator/protocol/graphs/run";
 import { isGraphActivationAdmitted } from "./run-transitions.js";
 import type { RecurringTimerFactory } from "../recurring/index.js";
-import type { GraphRunsStorage } from "../storage/index.js";
 import type { WorkAdmissionPool } from "../work-admission.js";
 import {
   DEFAULT_WORKFLOW_DISCOVERY_MS,
@@ -85,16 +84,34 @@ export function graphRunTarget(run: GraphRun): string | undefined {
   return run.environmentId;
 }
 
-/**
- * Authoritative discovery over the graph-run store. Records this build cannot
- * read are left out by the store (they have nothing the runtime could
- * advance); `visit` sees every readable run, for recovery seeding.
- */
-export async function discoverGraphRuns(
-  storage: Pick<GraphRunsStorage, "listAllGraphRuns">,
+/** Only active runs and pending cleanups need their records on a warm sweep.
+ * The order of the ids preserves the full scan's scheduling order. */
+export interface GraphDiscoverySummary {
+  stamp: symbol;
+  ids: Set<string>;
+  overLimit: Set<string>;
+}
+
+/** Bound both retained collections together, even for unusually long environment ids. */
+export function boundedGraphSummary(
+  summary: GraphDiscoverySummary,
+): GraphDiscoverySummary | undefined {
+  if (summary.ids.size + summary.overLimit.size > 4096) return undefined;
+  let bytes = 0;
+  for (const keys of [summary.ids, summary.overLimit]) {
+    for (const key of keys) {
+      bytes += Buffer.byteLength(key);
+      if (bytes > 512 * 1024) return undefined;
+    }
+  }
+  return summary;
+}
+
+/** Every nonterminal run is visited even when it owes no scheduled pass. */
+export function discoverGraphRuns(
+  runs: readonly GraphRun[],
   visit?: (run: GraphRun) => void,
-): Promise<WorkflowDiscoveryResult<GraphRunObligation>> {
-  const runs = await storage.listAllGraphRuns();
+): WorkflowDiscoveryResult<GraphRunObligation> {
   const entries: WorkflowDiscoveryResult<GraphRunObligation>["entries"] = [];
   for (const run of runs) {
     visit?.(run);
@@ -140,6 +157,12 @@ export class GraphRunResultKeys {
       if (this.owners.get(resultKey)?.runId === runId) this.owners.delete(resultKey);
     }
     this.byRun.delete(runId);
+  }
+
+  retain(keep: (runId: string) => boolean): void {
+    for (const id of Array.from(this.byRun.keys())) {
+      if (!keep(id)) this.forget(id);
+    }
   }
 
   owner(resultKey: string): GraphRunResultOwner | undefined {

@@ -12,6 +12,8 @@ export const ENVIRONMENT_LOG_AREAS = defineLogAreas({
         "No host port block could be reserved for a local environment; its processes start without the port variables. Environment id and error only.",
       "project-seed.refused":
         "A project file the Environment Files setting matched was not copied into a new local worktree: a link, not a regular file, outside the project, too large, behind a link in the worktree, or over the match bounds. Path and reason only, never contents.",
+      "create.persisted":
+        "The node stored a new environment. Timings cover preparation, branch allocation, saving the repository preference and inserting the environment. Compare durationMs with web.environment create.completed for the same environment id.",
       "worktree.created":
         "A local worktree was recorded as running. `startPoint` names the resolution path, `resolveMs` measures base resolution, and `durationMs` measures provisioning the worktree. `creationToWorktreeReadyMs` spans creation through the durable running transition. Environment id and timings only.",
       "rename.failed": "Naming an environment from its pending prompt failed for the first time.",

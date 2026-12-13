@@ -29,6 +29,7 @@ export const WINDOW_STORES: readonly WindowStore[] = [
   { store: "error-dialog", module: "stores/errorDialogStore" },
   { store: "files-panel-chrome", module: "stores/filesPanelChromeStore" },
   { store: "flow-graph-view", module: "stores/flowGraphViewStore" },
+  { store: "flow-reader", module: "stores/flowReaderStore" },
   { store: "global-settings", module: "stores/globalSettingsStore" },
   { store: "machine-bulk-update", module: "stores/machineBulkUpdateStore" },
   { store: "machine-view", module: "stores/machineViewStore" },

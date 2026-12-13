@@ -1,3 +1,4 @@
+import { loginScopedModelCatalog, resolveLaunchEffort } from "../codex-launch-effort.js";
 import { settlePipelineSessionActivity } from "./session-activity.js";
 import { buildPipelineDisputedCheckInput } from "./review-fanout.js";
 /**
@@ -45,6 +46,11 @@ interface BuildSelectionContext {
   config: Pick<AppConfig, "global">;
   repository: { agentSettings?: AgentSettingsTier };
   readCatalog: AgentModelCatalogReader;
+  /**
+   * The catalogue of the login a harness runs, for Persistent checks. The
+   * environment catalogue can answer from the host login's cache.
+   */
+  readLoginCatalog: (agent: BuildPipelineAgent) => () => Promise<readonly AgentModel[]>;
   /** The model the runtime will use for a configured default, set or unset. */
   resolveDefaultModel: (
     agent: BuildPipelineAgent,
@@ -132,12 +138,18 @@ export class BuildPipelineAgents {
     const config = await this.ctx.storage.loadConfig();
     const repository = await this.ctx.storage.getRepositoryConfig(pipeline.projectId);
     const connection = await this.bridgeConnection(agent, environment);
-    const { fastMode: _fastMode, ...connectionDefaults } = connectionDefaultsFor(
+    const { fastMode: _fastMode, ...defaults } = connectionDefaultsFor(
       agent,
       config,
       repository,
       environment,
     );
+    // Persistent is opt-in per model and a cached provider outlives a model
+    // change, so it never rides on the connection: `resolveSelection` checks
+    // it per step and passes it explicitly.
+    const { effort: _unchecked, ...withoutEffort } = defaults;
+    const connectionDefaults =
+      agent === "codex" && defaults.effort === "persistent" ? withoutEffort : defaults;
     return createBuildPipelineProvider(
       {
         ...connection,
@@ -253,15 +265,20 @@ export class BuildPipelineAgents {
     if (!environment) throw new Error("Pipeline environment no longer exists");
     const config = await this.ctx.storage.loadConfig();
     const repository = await this.ctx.storage.getRepositoryConfig(pipeline.projectId);
+    const readCatalog = createAgentModelCatalogReader(() =>
+      this.ctx.invoke<AgentModel[]>("get_native_agent_model_catalog", {
+        environmentId: pipeline.environmentId,
+      }),
+    );
     return {
       environment,
       config,
       repository,
-      readCatalog: createAgentModelCatalogReader(() =>
-        this.ctx.invoke<AgentModel[]>("get_native_agent_model_catalog", {
-          environmentId: pipeline.environmentId,
-        }),
-      ),
+      readCatalog,
+      // The harness the step runs on answers for its own login. A provider
+      // that cannot be created leaves nothing to establish support with.
+      readLoginCatalog: (agent) => async () =>
+        loginScopedModelCatalog(await this.provider(pipeline, agent), readCatalog)(),
       // Asks the harness the stage is about to run on anyway, so connectivity
       // comes from the same live report its dispatch preflight reads. Advisory:
       // a provider that cannot be reached here fails in its own setup instead.
@@ -336,6 +353,17 @@ export class BuildPipelineAgents {
     // semantics. The provider may still have a connection default, so use that
     // effective model for the speed capability check without pinning it here.
     const capabilityModel = model ?? defaults.model;
+    // Persistent cannot be inherited from the shared connection: its model
+    // may differ from the one selected or substituted for this step.
+    const effort = await resolveLaunchEffort(
+      selection.agent,
+      selection.effort ??
+        (selection.agent === "codex" && defaults.effort === "persistent"
+          ? defaults.effort
+          : undefined),
+      capabilityModel,
+      context.readLoginCatalog(selection.agent),
+    );
     const fastMode = await resolveFastMode(
       selection.agent,
       selection.fastMode ?? defaults.fastMode,
@@ -343,10 +371,15 @@ export class BuildPipelineAgents {
       context.readCatalog,
     );
     const substitution = modelSubstitution ?? selection.modelSubstitution;
+    // Persistent was checked against `capabilityModel`. An unpinned step
+    // would run the cached provider's connection model, which can predate a
+    // settings change, so a retained Persistent carries the model it was
+    // checked for.
+    const sentModel = model ?? (effort === "persistent" ? capabilityModel : undefined);
     return {
       agent: selection.agent,
-      ...(model ? { model } : {}),
-      ...(selection.effort ? { effort: selection.effort } : {}),
+      ...(sentModel ? { model: sentModel } : {}),
+      ...(effort ? { effort } : {}),
       ...(typeof fastMode === "boolean" ? { fastMode } : {}),
       ...(substitution && substitution.modelId === model
         ? { modelSubstitution: substitution }

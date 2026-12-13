@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -20,7 +20,7 @@ import {
   graphRunFixture,
 } from "../graph/run-test-support.js";
 import { StorageService } from "./service.js";
-import { storageDatabase } from "./test-support.js";
+import { storageDatabase, storageInternals } from "./test-support.js";
 
 const directories: string[] = [];
 const services: StorageService[] = [];
@@ -585,5 +585,137 @@ describe("graph-artifacts store", () => {
       "live",
     ]);
     expect(await storage.graphRuns.getGraphRun("elsewhere")).not.toBeNull();
+  });
+});
+
+describe("graph discovery snapshots", () => {
+  test("another database at the same revision cannot reuse a summary", async () => {
+    const first = await openStorage();
+    const second = await openStorage();
+    await first.graphRuns.createGraphRun(graphRunFixture({ status: "complete" }));
+    await second.graphRuns.createGraphRun(graphRunFixture());
+    const stamp = first.graphRuns.readGraphRunDiscovery().stamp!;
+    expect(first.graphRuns.readGraphRunDiscovery({ stamp, ids: new Set() }).full).toBe(false);
+    const replacement = second.graphRuns.readGraphRunDiscovery({ stamp, ids: new Set() });
+    expect(replacement.full).toBe(true);
+    expect(replacement.runs[0]?.status).toBe("running");
+  });
+
+  test("a concurrent commit during either scan discards the stale result", async () => {
+    const storage = await openStorage();
+    const writer = await openStorage(directories[0]!);
+    const runs = storage.graphRuns;
+    const db = storageDatabase(storage);
+    const other = storageDatabase(writer);
+    const live = await runs.createGraphRun(graphRunFixture());
+    const done = { ...live, status: "complete", revision: 2 };
+    const read = db.readStore.bind(db);
+    const full = spyOn(db, "readStore").mockImplementationOnce((store) => {
+      const snapshot = read(store);
+      other.writeStore("graph-runs", { [live.id]: done });
+      return snapshot;
+    });
+    try {
+      expect(runs.readGraphRunDiscovery().runs[0]?.status).toBe("complete");
+    } finally {
+      full.mockRestore();
+    }
+    const stamp = runs.readGraphRunDiscovery().stamp!;
+    const readRow = db.readStoreRow.bind(db);
+    const row = spyOn(db, "readStoreRow").mockImplementationOnce((store, key) => {
+      const value = readRow(store, key);
+      other.writeStore("graph-runs", { [live.id]: live });
+      return value;
+    });
+    try {
+      const result = runs.readGraphRunDiscovery({ stamp, ids: new Set([live.id]) });
+      expect(result.full).toBe(true);
+      expect(result.runs[0]?.status).toBe("running");
+    } finally {
+      row.mockRestore();
+    }
+  });
+
+  test("missing candidates and unreadable rows never yield a partial index", async () => {
+    const storage = await openStorage();
+    const runs = storage.graphRuns;
+    const run = await runs.createGraphRun(graphRunFixture());
+    const stamp = runs.readGraphRunDiscovery().stamp!;
+    const result = runs.readGraphRunDiscovery({ stamp, ids: new Set(["missing"]) });
+    expect(result.full).toBe(true);
+    expect(result.runs).toEqual([run]);
+    const db = storageDatabase(storage);
+    expect(db.transaction(() => runs.readGraphRunDiscovery().stamp)).toBeNull();
+    db.writeStore("graph-runs", { [run.id]: run, invalid: { formatVersion: 999 } });
+    const unreadable = runs.readGraphRunDiscovery();
+    expect(unreadable.stamp).toBeNull();
+    expect(unreadable.complete).toBe(true);
+    expect([...unreadable.unresolved]).toEqual(["invalid"]);
+  });
+
+  test("the same repository cannot reuse a summary after its database reopens", async () => {
+    const storage = await openStorage();
+    const runs = storage.graphRuns;
+    const run = await runs.createGraphRun(graphRunFixture());
+    const stamp = runs.readGraphRunDiscovery().stamp!;
+    expect(runs.readGraphRunDiscovery({ stamp, ids: new Set([run.id]) }).full).toBe(false);
+    const revision = storageDatabase(storage).storeRevision("graph-runs");
+    storage.close();
+    const reopened = runs.readGraphRunDiscovery({ stamp, ids: new Set([run.id]) });
+    expect(storageDatabase(storage).storeRevision("graph-runs")).toBe(revision);
+    expect(reopened.full).toBe(true);
+    expect(reopened.stamp).not.toBeNull();
+    expect(reopened.stamp).not.toBe(stamp);
+  });
+
+  test("a full read that loses every race throws instead of publishing", async () => {
+    const storage = await openStorage();
+    const writer = await openStorage(directories[0]!);
+    const runs = storage.graphRuns;
+    const db = storageDatabase(storage);
+    const other = storageDatabase(writer);
+    const live = await runs.createGraphRun(graphRunFixture());
+    const read = db.readStore.bind(db);
+    let commits = 0;
+    const churn = spyOn(db, "readStore").mockImplementation((store) => {
+      const snapshot = read(store);
+      const updatedAt = new Date(Date.parse(live.updatedAt) + ++commits).toISOString();
+      other.writeStore("graph-runs", { [live.id]: { ...live, updatedAt } });
+      return snapshot;
+    });
+    try {
+      expect(() => runs.readGraphRunDiscovery()).toThrow(
+        "Graph runs changed repeatedly during discovery",
+      );
+      expect(commits).toBe(2);
+    } finally {
+      churn.mockRestore();
+    }
+    expect(runs.readGraphRunDiscovery().runs[0]?.updatedAt).not.toBe(live.updatedAt);
+  });
+
+  test("a store no backup could repair reads as empty and incomplete", async () => {
+    const storage = await openStorage();
+    await storage.graphRuns.createGraphRun(graphRunFixture());
+    const db = storageDatabase(storage);
+    db.transaction(() => db.writeRawDocumentInTransaction("graph-runs", "{not json"));
+    const result = storage.graphRuns.readGraphRunDiscovery();
+    expect(result).toMatchObject({ runs: [], full: true, stamp: null, complete: false });
+  });
+
+  test("a write buffered by an atomic scope is never stamped", async () => {
+    const storage = await openStorage();
+    const runs = storage.graphRuns;
+    await runs.createGraphRun(graphRunFixture({ id: "committed" }));
+    await storageInternals(storage).context.atomically(async () => {
+      expect(runs.readGraphRunDiscovery().stamp).not.toBeNull();
+      await runs.createGraphRun(graphRunFixture({ id: "buffered" }));
+      const buffered = runs.readGraphRunDiscovery();
+      expect(buffered.stamp).toBeNull();
+      expect(buffered.runs).toHaveLength(2);
+    });
+    const committed = runs.readGraphRunDiscovery();
+    expect(committed.stamp).not.toBeNull();
+    expect(committed.runs).toHaveLength(2);
   });
 });

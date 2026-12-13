@@ -1,9 +1,11 @@
-import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { act } from "react";
 import { buildPipelineFixture } from "@/test/build-pipeline-fixture";
 import { environmentStore } from "@/stores/environmentStore";
 import { useFlowGraphViewStore } from "@/stores/flowGraphViewStore";
+import { reloadFlowReaderStore } from "@/test/flow-reader-reload";
+import { useFlowReaderStore } from "@/stores/flowReaderStore";
 import { keyInformation } from "./key-information-test-fixture";
 import { BUILD_PIPELINE_VERSION } from "@orkestrator/protocol/build-pipeline";
 import { omitBuildPipelineListDetail } from "@orkestrator/protocol/build-pipeline-detail";
@@ -41,6 +43,9 @@ import {
   pipelineStore,
   renderInBuildChat,
 } from "./build-chat-tab-test-support";
+
+import * as eligibility from "./pipeline-flow";
+import * as faces from "./PipelineFlowGraph";
 
 afterAll(restoreBuildChatTabMocks);
 afterEach(cleanupBuildChatScope);
@@ -108,6 +113,8 @@ test.each(["chat", "review", "key information"])(
       renderInBuildChat(<PipelineKeyInformationTab data={data} />);
     }
     expect(screen.getByRole("status").textContent).toContain("Loading");
+    // The workflow domain loads lazily. Wait until the request owns the rejection.
+    await waitFor(() => expect(getBuildPipelineControlMock).toHaveBeenCalledTimes(1));
     await act(async () => read.reject(new Error("offline")));
     expect(screen.getByRole("alert").textContent).toContain("Could not load");
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -893,6 +900,47 @@ describe("node face rows", () => {
       ],
     });
 
+  test("ticks live durations without rebuilding actions or hidden faces", () => {
+    let now = Date.parse(CREATED) + 5000;
+    const date = spyOn(Date, "now").mockImplementation(() => now);
+    const interval = spyOn(window, "setInterval");
+    const actions = spyOn(eligibility, "pipelineSkipAction");
+    const views = spyOn(faces, "pipelineNodeView");
+    try {
+      renderPipelineTab(running(), { isActive: true });
+      const tick = interval.mock.calls.find(([, ms]) => ms === 1000)?.[0];
+      if (typeof tick !== "function") throw new Error("Missing flow clock");
+      const advance = () => {
+        actions.mockClear();
+        views.mockClear();
+        const progress = screen.getByTestId("pipeline-progress");
+        const before = progress.textContent;
+        now += 1000;
+        act(() => {
+          tick();
+        });
+        expect(progress.textContent).not.toBe(before);
+        expect(actions).not.toHaveBeenCalled();
+        expect(views).not.toHaveBeenCalled();
+      };
+      advance();
+      expect(graphNode("Build").textContent).toContain("6s");
+      const toggle = screen.getByRole("button", { name: "Pipeline" });
+      fireEvent.click(toggle);
+      expect(views.mock.calls.map(([props]) => props.node.title)).toEqual(["Build"]);
+      expect(actions).toHaveBeenCalledTimes(1);
+      advance();
+      fireEvent.click(toggle);
+      expect(views.mock.calls.length).toBeGreaterThan(1);
+      expect(graphNode("Build").textContent).toContain("7s");
+    } finally {
+      views.mockRestore();
+      actions.mockRestore();
+      interval.mockRestore();
+      date.mockRestore();
+    }
+  });
+
   test("a running node puts its title, model and clock on three rows", () => {
     const now = Date.parse("2026-07-29T00:02:35.000Z");
     const dateNow = Date.now;
@@ -1311,6 +1359,156 @@ describe("sign-in recovery in the pipeline inspector", () => {
     } finally {
       paused.resolve(pipeline);
       timer.restore();
+    }
+  });
+});
+
+describe("pipeline reader state and a collapsed inspector", () => {
+  const withValidation = () =>
+    build({
+      phase: "reviewing",
+      reviewers: reviewing().reviewers,
+      reviewFanout: {
+        reviewers: [
+          { id: "r1", agent: "claude", model: "opus", status: "completed" },
+          { id: "r2", agent: "codex", model: "gpt", status: "running" },
+        ],
+      },
+      sessions: [
+        session("build", "build", 0),
+        session("package-preparation", "prep", 60, { label: "Package Preparation Session" }),
+      ],
+      validationRun: validationRun(),
+    });
+
+  test("a reload keeps the pinned step and its Tests tab", async () => {
+    const pipeline = withValidation();
+    renderPipelineTab(pipeline);
+    expect(graphNode("Prepare").getAttribute("aria-selected")).toBe("false");
+    selectNode("Prepare");
+    fireEvent.mouseDown(within(inspector()).getByRole("tab", { name: "Tests" }));
+    fireEvent.click(within(inspector()).getByRole("tab", { name: "Tests" }));
+    expect(
+      within(inspector()).getByRole("tab", { name: "Tests" }).getAttribute("aria-selected"),
+    ).toBe("true");
+
+    // Reload: the tab unmounts and the window's stores start again.
+    cleanup();
+    await reloadFlowReaderStore();
+    renderPipelineTab(pipeline);
+    expect(graphNode("Prepare").getAttribute("aria-selected")).toBe("true");
+    expect(
+      within(inspector()).getByRole("tab", { name: "Tests" }).getAttribute("aria-selected"),
+    ).toBe("true");
+  });
+
+  test("collapsed, the selected step's actions follow a newer snapshot", async () => {
+    retryReviewerMock.mockClear();
+    const pipeline = reviewing();
+    pipeline.reviewFanout!.reviewers[0]!.status = "running";
+    delete pipeline.reviewFanout!.reviewers[0]!.error;
+    renderPipelineTab(pipeline);
+    selectNode("Reviewer 1");
+    fireEvent.click(screen.getByRole("button", { name: "Pipeline" }));
+    expect(screen.queryByRole("tablist", { name: "Build pipeline" }) === null).toBe(true);
+    expect(within(inspector()).queryByRole("button", { name: "Retry reviewer" }) === null).toBe(
+      true,
+    );
+
+    const failed = reviewing();
+    act(() =>
+      pipelineStore().setState({
+        pipelines: new Map([[failed.id, { ...failed, backendRevision: 2 }]]),
+      }),
+    );
+    const retry = within(inspector()).getByRole("button", { name: "Retry reviewer" });
+    expect(retry.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(retry);
+    await waitFor(() => expect(retryReviewerMock).toHaveBeenCalledWith(failed.id, "r1"));
+  });
+
+  test("the graph's context menu works again after a collapse and re-expand", async () => {
+    renderPipelineTab(reviewing());
+    const toggle = screen.getByRole("button", { name: "Pipeline" });
+    fireEvent.click(toggle);
+    fireEvent.click(toggle);
+    fireEvent.contextMenu(graphNode("Reviewer 1"));
+    expect(await screen.findByRole("menuitem", { name: "Retry reviewer" })).toBeTruthy();
+  });
+
+  test("the header's graph toggle keeps the overview offset across collapse and expand", () => {
+    const descriptors = ["clientHeight", "scrollHeight"].map(
+      (name) => [name, Object.getOwnPropertyDescriptor(HTMLElement.prototype, name)] as const,
+    );
+    // Only the overview has a size; happy-dom lays nothing out.
+    for (const [name, size] of [
+      ["clientHeight", 400],
+      ["scrollHeight", 2000],
+    ] as const) {
+      Object.defineProperty(HTMLElement.prototype, name, {
+        configurable: true,
+        get(this: HTMLElement) {
+          return this.hasAttribute("data-flow-overview") ? size : 0;
+        },
+      });
+    }
+    try {
+      const pipeline = reviewing();
+      renderPipelineTab(pipeline);
+      const overview = screen.getByTestId("pipeline-flow-scroll");
+      const toggle = screen.getByRole("button", { name: "Pipeline" });
+      // The toggle is portalled into the tab header, outside the overview.
+      expect(overview.contains(toggle)).toBe(false);
+      overview.scrollTop = 530;
+      fireEvent.click(toggle);
+      const viewKey = Object.keys(useFlowReaderStore.getState().entries).find((key) =>
+        key.endsWith(pipeline.id),
+      );
+      expect(useFlowReaderStore.getState().entries[viewKey!]?.scrollTop?.expanded).toBe(530);
+      // The collapsed inspector is shorter; the browser clamps the offset.
+      overview.scrollTop = 0;
+      fireEvent.click(toggle);
+      expect(overview.scrollTop).toBe(530);
+    } finally {
+      for (const [name, descriptor] of descriptors) {
+        if (descriptor) Object.defineProperty(HTMLElement.prototype, name, descriptor);
+        else delete (HTMLElement.prototype as unknown as Record<string, unknown>)[name];
+      }
+    }
+  });
+
+  test("the Tests tab's validation time advances on the overview's clock", () => {
+    let now = Date.parse("2026-07-29T00:03:10.000Z");
+    const date = spyOn(Date, "now").mockImplementation(() => now);
+    const interval = spyOn(window, "setInterval");
+    try {
+      renderPipelineTab(
+        build({
+          phase: "reviewing",
+          sessions: [
+            session("build", "build", 0),
+            session("package-preparation", "prep", 60, {
+              label: "Package Preparation Session",
+            }),
+          ],
+          validationRun: validationRun({ status: "running", completedAt: undefined }),
+        }),
+        { isActive: true },
+      );
+      selectNode("Prepare");
+      fireEvent.mouseDown(within(inspector()).getByRole("tab", { name: "Tests" }));
+      fireEvent.click(within(inspector()).getByRole("tab", { name: "Tests" }));
+      expect(within(inspector()).getByText(/Validation: 10\.0s\./)).toBeTruthy();
+      const tick = interval.mock.calls.find(([, ms]) => ms === 1000)?.[0];
+      if (typeof tick !== "function") throw new Error("Missing flow clock");
+      now += 2000;
+      act(() => {
+        tick();
+      });
+      expect(within(inspector()).getByText(/Validation: 12\.0s\./)).toBeTruthy();
+    } finally {
+      interval.mockRestore();
+      date.mockRestore();
     }
   });
 });

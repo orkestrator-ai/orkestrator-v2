@@ -540,6 +540,7 @@ describe("pinned desktop toolchain cache", () => {
             headers: { "content-length": String(archive.byteLength) },
           });
         },
+        timingsForTests: { racyStampWindowMs: -60_000 },
         skipExecutableProbeForTests: true,
       });
 
@@ -548,12 +549,23 @@ describe("pinned desktop toolchain cache", () => {
     const lazyChunkPath = path.join(path.dirname(target), "chunks/lazy.js");
     expect(await readFile(lazyChunkPath)).toEqual(lazyChunk);
 
-    await chmod(lazyChunkPath, 0o600);
-    await writeFile(lazyChunkPath, "corrupt");
-    let downloads = 0;
-    await install(() => (downloads += 1));
-    expect(downloads).toBe(1);
-    expect(await readFile(lazyChunkPath)).toEqual(lazyChunk);
+    // Each repair restores a valid tree and warm stamps for the next change.
+    for (const change of [
+      async () => chmod(lazyChunkPath, 0o500),
+      async () => writeFile(lazyChunkPath, "corrupt"),
+      async () => writeFile(lazyChunkPath, "LAZY RUNTIME"),
+      async () => {
+        await rm(lazyChunkPath);
+        await symlink(target, lazyChunkPath);
+      },
+    ]) {
+      await chmod(lazyChunkPath, 0o600);
+      await change();
+      let downloads = 0;
+      await install(() => (downloads += 1));
+      expect(downloads).toBe(1);
+      expect(await readFile(lazyChunkPath)).toEqual(lazyChunk);
+    }
   });
 
   test("retains a repairable launcher without counting it twice in bundle integrity", async () => {

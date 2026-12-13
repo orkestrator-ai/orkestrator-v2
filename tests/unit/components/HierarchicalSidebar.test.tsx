@@ -166,8 +166,15 @@ mock.module("@/hooks/useEnvironmentDiffStats", () => ({
   useEnvironmentDiffStats: mock(() => {}),
 }));
 
+const submitRemoval = mock(async (..._args: string[]) => "op");
 mock.module("@/lib/backend", () => ({
   ...realBackendSnapshot,
+  getProjectRemoval: async (_projectId: string, requestId?: string) => ({
+    installationId: "owner",
+    operation: null,
+    review: requestId ? null : { token: "review", namespace: "ns", count: 2, home: true },
+  }),
+  startProjectRemoval: submitRemoval,
   ensureProjectHomeEnvironment: ensureProjectHomeMock,
   getContainerGitHubCredentialStatus: getContainerGitHubCredentialStatusMock,
   renameEnvironmentFromPrompt: renameEnvironmentFromPromptMock,
@@ -178,7 +185,6 @@ const {
   HierarchicalSidebar,
   animateActivityRowMovement,
   createProjectUpdateHandler,
-  deleteProjectAndEnvironments,
   forkSidebarEnvironment,
   resolveSidebarReorder,
   sortEnvironmentsByActivity,
@@ -369,6 +375,7 @@ describe("HierarchicalSidebar", () => {
     reorderEnvironmentsMock.mockClear();
     addProjectMock.mockClear();
     createProjectFromScratchMock.mockClear();
+    submitRemoval.mockClear();
     removeProjectMock.mockClear();
     updateProjectMock.mockClear();
     reorderProjectsMock.mockClear();
@@ -1733,7 +1740,7 @@ describe("HierarchicalSidebar", () => {
         undefined,
         undefined,
         undefined,
-        expect.objectContaining({ pendingAgentLaunch: false }),
+        expect.objectContaining({ interactionMode: "task", pendingAgentLaunch: true }),
       );
       expect(startEnvironmentMock).toHaveBeenCalledWith(
         "env-created",
@@ -1795,7 +1802,7 @@ describe("HierarchicalSidebar", () => {
         undefined,
         undefined,
         undefined,
-        expect.objectContaining({ pendingAgentLaunch: false }),
+        expect.objectContaining({ interactionMode: "task", pendingAgentLaunch: true }),
       ),
     );
   });
@@ -1916,7 +1923,8 @@ describe("HierarchicalSidebar", () => {
               undefined,
               expect.objectContaining({
                 agentSettings: { defaultAgent: "codex", platforms: { codex: { mode: "native" } } },
-                pendingAgentLaunch: false,
+                interactionMode: "task",
+                pendingAgentLaunch: true,
               }),
             );
             expect(updateEnvironmentAgentSettingsMock).toHaveBeenCalledWith(
@@ -2121,7 +2129,7 @@ describe("HierarchicalSidebar", () => {
         undefined,
         undefined,
         undefined,
-        expect.objectContaining({ pendingAgentLaunch: false }),
+        expect.objectContaining({ interactionMode: "task", pendingAgentLaunch: true }),
       );
       expect(renameEnvironmentFromPromptMock).not.toHaveBeenCalled();
       expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe("env-created");
@@ -2727,44 +2735,13 @@ describe("HierarchicalSidebar", () => {
 
     fireEvent.contextMenu(screen.getByRole("button", { name: /^Project One/i }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Delete project" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
-
-    await waitFor(() => {
-      expect(deleteEnvironmentMock).toHaveBeenCalledWith("env-1");
-      expect(removeProjectMock).toHaveBeenCalledWith("project-1");
-    });
-  });
-
-  test("keeps project deletion available for retry when an environment cannot be deleted", async () => {
-    environmentsValue = [{ ...createdEnvironment, id: "env-1", name: "Environment One" }];
-    deleteEnvironmentMock.mockImplementationOnce(async () => {
-      throw new Error("delete failed");
-    });
-    const logs = captureLogs();
-
-    try {
-      renderInAppCommandScope(<HierarchicalSidebar />);
-      fireEvent.contextMenu(screen.getByRole("button", { name: /^Project One/i }));
-      fireEvent.click(await screen.findByRole("menuitem", { name: "Delete project" }));
-      fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
-
-      await waitFor(() =>
-        expect(logs.records()).toContainEqual(
-          expect.objectContaining({
-            level: "error",
-            area: "web.sidebar",
-            event: "project.delete-failed",
-            fields: expect.objectContaining({
-              projectId: "project-1",
-            }),
-          }),
-        ),
-      );
-      expect(removeProjectMock).not.toHaveBeenCalled();
-      expect(screen.getByRole("alertdialog")).toBeTruthy();
-    } finally {
-      logs.restore();
-    }
+    await screen.findByText(/2 environments/);
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() =>
+      expect(submitRemoval).toHaveBeenCalledWith(project.id, expect.any(String), "ns", "review"),
+    );
+    expect(deleteEnvironmentMock).not.toHaveBeenCalled();
+    expect(removeProjectMock).not.toHaveBeenCalled();
   });
 
   test("routes project and environment drag events and ignores cancelled drops", async () => {
@@ -2919,72 +2896,6 @@ describe("HierarchicalSidebar", () => {
     expect(resolveSidebarReorder("project-1", "project-2", null, [project], [])).toBeNull();
   });
 
-  test("project teardown includes a home from the latest store when the sidebar snapshot is stale", async () => {
-    const home = { ...createdEnvironment, id: "new-home", projectHome: true };
-    appCommandStore(environmentStore).setState({ environments: [home] });
-    await deleteProjectAndEnvironments(
-      project.id,
-      [createdEnvironment],
-      deleteEnvironmentMock,
-      removeProjectMock,
-      appCommandScope(),
-    );
-    expect(deleteEnvironmentMock.mock.calls.map(([id]) => id)).toEqual([
-      createdEnvironment.id,
-      home.id,
-    ]);
-    expect(removeProjectMock).toHaveBeenCalledWith(project.id);
-  });
-
-  test("project teardown fences activation and deletes a home admitted before teardown", async () => {
-    const { ensureProjectHomeInStore } = await import("@/hooks/useFilesPanel");
-    const { useProjectHomeActivation } = await import("@/hooks/useProjectHomeActivation");
-    const { renderHookInAppCommandScope } = await import("@/test/render-in-node-scope");
-    let resolve!: (home: Environment) => void;
-    ensureProjectHomeMock.mockImplementationOnce(
-      () =>
-        new Promise<Environment>((done) => {
-          resolve = done;
-        }),
-    );
-    appCommandStore(projectStore).setState({ projects: [{ ...project, localPath: "/checkout" }] });
-    appCommandStore(uiStore).setState({
-      selectedProjectId: project.id,
-      selectedEnvironmentId: createdEnvironment.id,
-    });
-    const pending = ensureProjectHomeInStore(project.id);
-    renderHookInAppCommandScope(() => useProjectHomeActivation());
-    const deleting = deleteProjectAndEnvironments(
-      project.id,
-      [createdEnvironment],
-      deleteEnvironmentMock,
-      removeProjectMock,
-      appCommandScope(),
-    );
-    expect(appCommandStore(uiStore).getState().selectedProjectId).toBeNull();
-    act(() => appCommandStore(uiStore).getState().selectProject(project.id));
-    expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBeNull();
-    await expect(ensureProjectHomeInStore(project.id)).rejects.toThrow("being deleted");
-    const admittedHome = {
-      ...createdEnvironment,
-      id: "home",
-      name: "project-home",
-      projectHome: true,
-    };
-    await act(async () => {
-      resolve(admittedHome);
-      await pending;
-      await deleting;
-    });
-    expect(deleteEnvironmentMock.mock.calls.map(([id]) => id)).toEqual([
-      createdEnvironment.id,
-      "home",
-    ]);
-    expect(appCommandStore(environmentStore).getState().environments).toEqual([]);
-    expect(removeProjectMock).toHaveBeenCalledTimes(1);
-    expect(appCommandStore(projectStore).getState().deletingProjects.size).toBe(0);
-  });
-
   test("hidden homes keep project attention and activity routes without inflating environment rows or search", async () => {
     const home = {
       ...createdEnvironment,
@@ -3056,12 +2967,10 @@ describe("HierarchicalSidebar", () => {
     fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
     fireEvent.contextMenu(screen.getByRole("button", { name: "Project One 1" }));
     fireEvent.click(screen.getByText("Delete project"));
+    await screen.findByText(/includes the project home/);
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
-    await waitFor(() => expect(removeProjectMock).toHaveBeenCalledWith(project.id));
-    expect(deleteEnvironmentMock.mock.calls.map(([id]) => id)).toEqual([
-      home.id,
-      createdEnvironment.id,
-    ]);
+    await waitFor(() => expect(submitRemoval).toHaveBeenCalledTimes(1));
+    expect(deleteEnvironmentMock).not.toHaveBeenCalled();
   });
 
   test("project row returns to the project's last tab; Open board opens its coordinator", () => {
@@ -3089,107 +2998,6 @@ describe("HierarchicalSidebar", () => {
     expect(appCommandStore(uiStore).getState().projectBoardTab).toBe("coordinator");
     fireEvent.click(screen.getByRole("button", { name: "Project One" }));
     expect(appCommandStore(uiStore).getState().projectBoardTab).toBe("notes");
-  });
-
-  test("deletes a project only after every environment succeeds", async () => {
-    const environments = [
-      { ...createdEnvironment, id: "env-1", name: "First" },
-      { ...createdEnvironment, id: "env-2", name: "Second" },
-    ];
-    await deleteProjectAndEnvironments(
-      "project-1",
-      environments,
-      deleteEnvironmentMock,
-      removeProjectMock,
-      appCommandScope(),
-    );
-    expect(deleteEnvironmentMock.mock.calls.map(([id]) => id)).toEqual(["env-1", "env-2"]);
-    expect(removeProjectMock).toHaveBeenCalledWith("project-1");
-
-    deleteEnvironmentMock.mockClear();
-    removeProjectMock.mockClear();
-    deleteEnvironmentMock.mockImplementationOnce(async () => {
-      throw new Error("delete failed");
-    });
-    await expect(
-      deleteProjectAndEnvironments(
-        "project-1",
-        environments,
-        deleteEnvironmentMock,
-        removeProjectMock,
-        appCommandScope(),
-      ),
-    ).rejects.toThrow("Failed to delete some environments: First");
-    expect(deleteEnvironmentMock).toHaveBeenCalledTimes(2);
-    expect(removeProjectMock).not.toHaveBeenCalled();
-  });
-
-  test("removes empty projects and propagates project removal failures", async () => {
-    await deleteProjectAndEnvironments(
-      "project-1",
-      [],
-      deleteEnvironmentMock,
-      removeProjectMock,
-      appCommandScope(),
-    );
-    expect(deleteEnvironmentMock).not.toHaveBeenCalled();
-    expect(removeProjectMock).toHaveBeenCalledWith("project-1");
-
-    removeProjectMock.mockClear();
-    removeProjectMock.mockImplementationOnce(async () => {
-      throw new Error("remove failed");
-    });
-    await expect(
-      deleteProjectAndEnvironments(
-        "project-1",
-        [],
-        deleteEnvironmentMock,
-        removeProjectMock,
-        appCommandScope(),
-      ),
-    ).rejects.toThrow("remove failed");
-  });
-
-  test("reports every environment that fails before preserving the project", async () => {
-    const environments = [
-      { ...createdEnvironment, id: "env-1", name: "First" },
-      { ...createdEnvironment, id: "env-2", name: "Second" },
-    ];
-    deleteEnvironmentMock.mockImplementationOnce(async () => {
-      throw new Error("first failed");
-    });
-    deleteEnvironmentMock.mockImplementationOnce(async () => {
-      throw new Error("second failed");
-    });
-    const logs = captureLogs();
-
-    try {
-      await expect(
-        deleteProjectAndEnvironments(
-          "project-1",
-          environments,
-          deleteEnvironmentMock,
-          removeProjectMock,
-          appCommandScope(),
-        ),
-      ).rejects.toThrow("Failed to delete some environments: First, Second");
-      expect(deleteEnvironmentMock).toHaveBeenCalledTimes(2);
-      expect(removeProjectMock).not.toHaveBeenCalled();
-      expect(logs.records()).toContainEqual(
-        expect.objectContaining({
-          level: "error",
-          area: "web.sidebar",
-          event: "environment.delete-failed",
-          fields: expect.objectContaining({
-            environmentId: "env-1",
-            error: expect.objectContaining({ message: "first failed" }),
-          }),
-        }),
-      );
-      expect(logs.lines.join("\n")).not.toContain("First");
-    } finally {
-      logs.restore();
-    }
   });
 
   describe("project folders", () => {

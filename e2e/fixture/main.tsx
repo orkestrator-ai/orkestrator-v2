@@ -570,7 +570,6 @@ function SortableFolderProjectRow({ project }: { project: Project }) {
       onSelectProject={() => {}}
       onOpenBoard={() => {}}
       onSelectEnvironment={() => {}}
-      onDeleteProject={() => {}}
       onOpenSettings={() => {}}
       onDeleteEnvironment={() => {}}
       onStartEnvironment={() => {}}

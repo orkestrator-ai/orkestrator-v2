@@ -26,16 +26,11 @@ import {
 } from "@/contexts/DockerAvailabilityContext";
 import { useNodeDockerAvailability } from "@/hooks/useNodeDockerAvailability";
 import { DeleteProjectDialog } from "@/components/projects/DeleteProjectDialog";
-import {
-  createProjectUpdateHandler,
-  deleteProjectAndEnvironments,
-} from "@/components/sidebar/HierarchicalSidebar";
-import { useEnvironmentActions } from "@/hooks/useEnvironments";
+import { createProjectUpdateHandler } from "@/components/sidebar/HierarchicalSidebar";
 import { useProjects } from "@/hooks/useProjects";
 import { backendForScope } from "@/lib/backend/scope-backend";
 import {
   NodeScopeProvider,
-  useNodeScope,
   useScopesWithCommandFallback,
   useSignal,
   WindowScopeProvider,
@@ -44,9 +39,6 @@ import { useAppDialogStore } from "@/stores/appDialogStore";
 import { useConfigStore } from "@/stores/configStore";
 import { useEnvironmentStore } from "@/stores/environmentStore";
 import { useProjectStore } from "@/stores/projectStore";
-import { createLogger, formatLogError } from "@/lib/logger";
-
-const log = createLogger("web.app");
 
 const LazyEnvironmentSettingsDialog = lazyWithPreload(
   async () =>
@@ -221,16 +213,8 @@ function RepositorySettingsHost({ projectId }: { projectId: string }) {
 }
 
 function DeleteProjectHost({ projectId }: { projectId: string }) {
+  useProjects(); // Hydrate a cold node and observe removal by another client.
   const { project, close } = useRequestedProject(projectId);
-  const { removeProject } = useProjects();
-  const { deleteEnvironment } = useEnvironmentActions();
-  const scope = useNodeScope();
-  // Includes the project home, which has no sidebar row and is not counted.
-  const environments = useEnvironmentStore((state) => state.environments);
-  const projectEnvironments = environments.filter(
-    (environment) => environment.projectId === projectId,
-  );
-
   if (!project) return null;
   return (
     <DeleteProjectDialog
@@ -239,25 +223,7 @@ function DeleteProjectHost({ projectId }: { projectId: string }) {
         if (!open) close();
       }}
       projectName={project.name}
-      environmentCount={
-        projectEnvironments.filter((environment) => !environment.projectHome).length
-      }
-      onConfirm={async () => {
-        try {
-          // A cold node scope or a missed update can leave the renderer list empty.
-          // A failed owner read must retain the project and allow a retry.
-          await deleteProjectAndEnvironments(
-            projectId,
-            await backendForScope(scope).getEnvironmentSnapshots(projectId),
-            deleteEnvironment,
-            removeProject,
-            scope,
-          );
-        } catch (error) {
-          log.error("project.delete-failed", { projectId, error: formatLogError(error) });
-          throw error;
-        }
-      }}
+      projectId={projectId}
     />
   );
 }

@@ -33,6 +33,7 @@ import {
   parseBaseline,
   serializeBaseline,
 } from "../tests/source-guards/baseline";
+import { reviewOwnership } from "../tests/source-guards/backend-ownership";
 import type { GuardId, SourceGuard } from "../tests/source-guards/guard";
 import { checkInheritanceChains, findChains } from "../tests/source-guards/inheritance-chains";
 import { checkPatchedDependencies } from "../tests/source-guards/patched-dependencies";
@@ -68,6 +69,7 @@ export interface GuardContext {
 }
 
 export interface RepositoryGuard {
+  advisory?: boolean;
   id: string;
   /** What the guard holds, one line. */
   description: string;
@@ -152,6 +154,14 @@ function sourceGuardProblems({ index }: GuardContext): string[] {
 }
 
 export const REPOSITORY_GUARDS: readonly RepositoryGuard[] = [
+  {
+    id: "backend-ownership",
+    advisory: true,
+    description: "Review new renderer workflows for backend ownership",
+    advice:
+      "Review docs/architecture/backend-ownership.md and explain any presentation-only matches.",
+    run: ({ index }) => reviewOwnership(index),
+  },
   {
     id: "source-guards",
     description: "Source guards (tests/source-guards/) against their shrink-only baseline",
@@ -346,6 +356,7 @@ export async function runGuards(
         );
   const index = RepositoryIndex.fromGit(root);
   const outcomes: GuardOutcome[] = [];
+  let warnings = 0;
   for (const guard of options.guards ?? REPOSITORY_GUARDS) {
     const guardStartedAt = performance.now();
     let problems: string[];
@@ -354,6 +365,11 @@ export async function runGuards(
     } catch (error) {
       // A guard that cannot run (a file that does not parse, say) fails; it never passes.
       problems = [`the guard threw: ${error instanceof Error ? error.message : String(error)}`];
+    }
+    if (guard.advisory && problems.length) {
+      warnings += problems.length;
+      log(`WARN ${guard.id} (advisory)\n${problems.join("\n")}\n${guard.advice}`);
+      continue;
     }
     outcomes.push({ id: guard.id, problems, advice: guard.advice });
     log(
@@ -382,7 +398,8 @@ export async function runGuards(
     );
     return 1;
   }
-  log(`\nAll ${outcomes.length} guards passed (${elapsed}).`);
+  if (warnings) log(`\nGuards completed with ${warnings} advisory warning(s) (${elapsed}).`);
+  else log(`\nAll ${outcomes.length} guards passed (${elapsed}).`);
   return 0;
 }
 

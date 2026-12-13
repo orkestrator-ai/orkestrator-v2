@@ -87,11 +87,13 @@ function pushClient() {
 }
 
 function TailProvider({
+  sessionKey = SESSION.logicalSessionKey,
   read,
   timers,
   active,
   children,
 }: {
+  sessionKey?: string;
   read: ToolOutputTailSource["read"];
   timers: ManualClock;
   active?: boolean;
@@ -99,8 +101,8 @@ function TailProvider({
 }) {
   const scope = useNodeScope();
   const value = useMemo<ToolOutputTailSource>(
-    () => ({ scope, ...SESSION, read, timers, active }),
-    [scope, read, timers, active],
+    () => ({ scope, ...SESSION, logicalSessionKey: sessionKey, read, timers, active }),
+    [scope, read, timers, active, sessionKey],
   );
   return <ToolOutputTailContext.Provider value={value}>{children}</ToolOutputTailContext.Provider>;
 }
@@ -277,6 +279,33 @@ describe("useToolOutputTail", () => {
     await waitFor(() => expect(h.lastKeys()).toEqual([KEY]));
   });
 
+  test("ignores a late read after switching sessions with the same call id", async () => {
+    const old = Promise.withResolvers<NativeAgentToolOutputRead>();
+    const current = fakeCall("new session");
+    const timers = new ManualClock();
+    const read: ToolOutputTailSource["read"] = (input) =>
+      input.logicalSessionKey === "old" ? old.promise : current.read(input);
+    const row = (key: string) => (
+      <TailProvider sessionKey={key} read={read} timers={timers}>
+        <Probe />
+      </TailProvider>
+    );
+    const view = renderInNodeScope(row("old"), { client: pushClient() });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    view.rerender(row("new"));
+    await screen.findByText("new session");
+    await act(async () => {
+      old.resolve({
+        status: "ok",
+        complete: true,
+        ...sliceToolOutput("old session", { mode: "tail", limit: 32 }),
+      });
+    });
+    expect(screen.getByTestId("text").textContent).toBe("new session");
+  });
+
   test("a reused call ID starts a separate tail when the row changes", async () => {
     const h = setup("first row", <Probe messageId="first" />);
     await waitFor(() => expect(h.text()).toBe("first row"));
@@ -370,6 +399,26 @@ describe("useToolOutputTail", () => {
     expect(h.text()).toBe(h.call.state.output.slice(2));
     const before = sliceToolOutput(h.call.state.output, { mode: "before", cursor: 4, limit: 32 });
     expect(before).toMatchObject({ end: 4, text: "😀" });
+  });
+
+  test("counts history and trims through a nearby newline, then resets on a same-size rewrite", async () => {
+    const cap = TOOL_OUTPUT_TAIL_MAX_HELD_BYTES;
+    const h = setup("é😀\n" + "a".repeat(cap - 7));
+    await waitFor(() => expect(h.tail().dataset.loading).toBe("no"));
+    for (let i = 0; i < 8; i++) {
+      await act(async () => {
+        fireEvent.click(screen.getByText("earlier"));
+      });
+    }
+    expect(h.text()).toBe(h.call.state.output);
+    h.call.state.output += "!";
+    await h.advance(2000);
+    expect(h.tail().dataset.earlier).toBe("7");
+    expect(h.text()).toBe(h.call.state.output.slice(4));
+    h.call.state.output = "b".repeat(cap + 1);
+    await h.advance(2000);
+    expect(h.text()).toBe("b".repeat(32768));
+    expect(h.tail().dataset.earlier).toBe(String(cap + 1 - 32768));
   });
 
   test("an answer the node cannot serve falls back to the row's details", async () => {

@@ -1,3 +1,4 @@
+import { loginScopedModelCatalog, resolveLaunchEffort } from "../codex-launch-effort.js";
 import {
   STARTUP_AGENT_TAB_ID,
   tabInitialPromptRequestId,
@@ -38,7 +39,7 @@ import {
   agentInteractionPolicyAction,
   UNATTENDED_AGENT_INTERACTION_POLICY,
 } from "@orkestrator/protocol/agent-interactions";
-import { nativeAsyncQuestionItemId } from "@orkestrator/protocol/native-agent";
+import { type AgentModel, nativeAsyncQuestionItemId } from "@orkestrator/protocol/native-agent";
 import { coordinatorRuntimeEnvironment } from "../coordinator/index.js";
 import { runtimeStillLive } from "./runtime-liveness.js";
 import { ProviderRegistry, providerCacheKey } from "./provider-registry.js";
@@ -1820,7 +1821,7 @@ export class NativeAgentLaunchActivityReconciler {
       (selectedModel === "claude-sonnet-5" || selectedModel === "claude-sonnet-5-5")
         ? "sonnet"
         : selectedModel;
-    const reasoningEffort = environment.initialReasoningEffort ?? resolved.reasoningEffort;
+    const requestedEffort = environment.initialReasoningEffort ?? resolved.reasoningEffort;
     // Same one-shot-over-tier rule as the two above: a launcher that offered a
     // Fast/Normal control for this run must win over the platform's durable
     // setting, or the choice the user made in the dialog is silently ignored.
@@ -1830,6 +1831,35 @@ export class NativeAgentLaunchActivityReconciler {
     const nativeProviderLaunch =
       reservedAgent !== undefined ||
       (resolved.mode === "native" && !(agent === "claude" && claudeNativeBackend === "tmux"));
+    // A native opening prompt checks after the provider resolves the model.
+    // An unlocked preselection and a terminal launch have no such session.
+    const initialAttachments = environment.initialPromptAttachments ?? [];
+    const hasInitialWork = Boolean(prompt || initialAttachments.length > 0);
+    const reasoningEffort =
+      nativeProviderLaunch && hasInitialWork
+        ? requestedEffort
+        : await resolveLaunchEffort(agent, requestedEffort, model, async () => {
+            // Only Persistent on Codex reaches this read. The environment
+            // catalogue answers from the host login's cache, which a host
+            // bridge shares, so a local launch only asks a bridge already
+            // running. A container signs in separately: its bridge is started
+            // to answer, and one that cannot be reached leaves nothing to
+            // establish support with.
+            const target = {
+              environmentId: environment.id,
+              agent: "codex" as const,
+              logicalSessionKey,
+            };
+            const provider =
+              environment.environmentType === "local"
+                ? await this.host.observeProvider(target).catch(() => undefined)
+                : await this.providerRegistry.resolve(target, "read");
+            return loginScopedModelCatalog(provider, () =>
+              this.invoke<AgentModel[]>("get_native_agent_model_catalog", {
+                environmentId: environment.id,
+              }),
+            )();
+          });
 
     if (
       agent === "grok" &&
@@ -1990,8 +2020,6 @@ export class NativeAgentLaunchActivityReconciler {
       current.pendingAgentLaunch === true &&
       (current.startupLaunchGeneration ?? 0) === launchGeneration;
     try {
-      const initialAttachments = environment.initialPromptAttachments ?? [];
-      const hasInitialWork = Boolean(prompt || initialAttachments.length > 0);
       const ready = isEnvironmentReadyForAgents(environment);
       const preselectOptions = hasInitialWork
         ? { lockPlatform: true as const }

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { installFatalRejectionGuard } from "@orkestrator/protocol/fatal-rejections";
 import {
   HOST_TEST_SCHEDULER_SOURCE,
@@ -6,6 +7,7 @@ import {
   VALIDATION_RUN_NOW_SUFFIX,
 } from "@orkestrator/protocol/node/host-test-scheduler";
 import {
+  type ReviewValidationRun,
   REVIEW_VALIDATION_ENVIRONMENT_CHANGE_PATH_MAX,
   REVIEW_VALIDATION_ENVIRONMENT_CHANGES_MAX,
 } from "@orkestrator/protocol/review-workflow";
@@ -30,7 +32,6 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
-const input = JSON.parse(Buffer.from(process.argv[1], "base64").toString());
 const { root, directory, run } = input;
 const statePath = path.join(directory, "state.json");
 const cancelPath = path.join(directory, "cancel");
@@ -348,8 +349,18 @@ async function execute(cmd, index, readyAt) {
   try { fs.mkdirSync(reportDir, { mode: 0o700 }); } catch {}
   persist();
   await new Promise(resolve => {
+    // Login scripts and renice can take longer than a short silence budget.
+    // Create the per-command timing file just before eval. The EXIT trap
+    // fills it and childCpuMs removes it. This keeps the signal out of both
+    // output streams. The absolute deadline still covers a hung login script.
+    // Neither redirection targets a special builtin directly: in POSIX mode
+    // (POSIXLY_CORRECT) a redirection error on ':' or 'times' exits the shell
+    // with status 1, before "|| exit 75" runs or replacing that status in the
+    // trap, and a missing timing file would be reported as a failed command.
+    const watchOutput = !cooperative && profile.noProgressTimeoutMs !== undefined;
+    const signalStart = watchOutput ? "printf '' >> \"$3\" || exit 75; " : "";
     // Only the command is lowered: this supervisor's heartbeat must stay prompt.
-    const shell = "${LOW_PRIORITY_SHELL_PREFIX}( while kill -0 \"$2\" 2>/dev/null; do sleep 1; done; kill -KILL -- -$$ ) </dev/null >/dev/null 2>&1 & __orkestrator_validation_watchdog=$!; trap 'kill \"$__orkestrator_validation_watchdog\" 2>/dev/null || true; times >\"$3\" 2>/dev/null || true' EXIT; eval \"$1\"";
+    const shell = "${LOW_PRIORITY_SHELL_PREFIX}( while kill -0 \"$2\" 2>/dev/null; do sleep 1; done; kill -KILL -- -$$ ) </dev/null >/dev/null 2>&1 & __orkestrator_validation_watchdog=$!; trap 'kill \"$__orkestrator_validation_watchdog\" 2>/dev/null || true; { times; } 2>/dev/null >\"$3\" || true' EXIT; " + signalStart + "eval \"$1\"";
     // Do not leak an outer command's cooperative channel into unrelated nested
     // runners. A declared cooperative command owns this private channel only.
     const env = { ...process.env };
@@ -439,10 +450,22 @@ async function execute(cmd, index, readyAt) {
     // but cannot silently add the policy to an arbitrary discovered command.
     const profileNoProgressMs = profile.noProgressTimeoutMs;
     const noProgressMs = profileNoProgressMs === undefined ? undefined : Math.max(1000, Math.min(7200000, Number(process.env.ORKESTRATOR_TEST_NO_PROGRESS_TIMEOUT_MS) || profileNoProgressMs));
-    let lastOutputAt = performance.now();
-    const noProgress = cooperative || noProgressMs === undefined ? undefined : setInterval(() => {
-      if (performance.now() - lastOutputAt >= noProgressMs)
+    let lastOutputAt;
+    let silencePending = false;
+    const noProgress = !watchOutput ? undefined : setInterval(() => {
+      if (lastOutputAt === undefined) {
+        if (fs.existsSync(cpuPath)) lastOutputAt = performance.now();
+        return;
+      }
+      if (performance.now() - lastOutputAt >= noProgressMs) {
+        // A delayed timer can run before data already waiting in the pipes.
+        // Allow a poll cycle and require silence again on the next tick.
+        if (!silencePending) {
+          silencePending = true;
+          return;
+        }
         stopJob("Validation command produced no output for " + noProgressMs + "ms; command may be stuck in a foreground service; validation is incomplete");
+      }
     }, Math.min(1000, noProgressMs / 4));
     child.on("error", () => stopJob("Validation command could not start"));
     [child.stdout, child.stderr].forEach((source, i) => source.on("data", chunk => {
@@ -450,7 +473,8 @@ async function execute(cmd, index, readyAt) {
       // Counting is evidence only; it must never stop the command.
       try { testCounts?.push(i, chunk); } catch { testCounts = undefined; }
       if (chunk.length > 0) {
-        lastOutputAt = performance.now();
+        silencePending = false;
+        if (lastOutputAt !== undefined) lastOutputAt = performance.now();
         result.lastOutputAt = new Date().toISOString();
       }
       const stream = streams[i];
@@ -774,15 +798,83 @@ async function main() {
 main().catch(() => { stop("Validation worker failed"); process.exitCode = 1; });
 `;
 
+// Both Bun processes receive one complete JSON document on stdin. The digest
+// comes separately from the parent, so even a syntactically valid edit or
+// truncation cannot reach the embedded program. Never print parser errors:
+// they can include the request. The plan itself is capped at 24,000 bytes.
+const MAX_LAUNCH_BYTES = 1024 * 1024;
+const VALIDATION_LAUNCHER = String.raw`
+async function launch() {
+  const bytes = Buffer.allocUnsafe(${MAX_LAUNCH_BYTES});
+  let size = 0;
+  for await (const chunk of process.stdin) {
+    if (size + chunk.length > bytes.length) throw new Error();
+    bytes.set(chunk, size);
+    size += chunk.length;
+  }
+  const body = bytes.subarray(0, size);
+  if (require("node:crypto").createHash("sha256").update(body).digest("hex") !== process.argv[1]) throw new Error();
+  const { source, input, workerSource } = JSON.parse(body.toString("utf8"));
+  if (typeof source !== "string" || !source || !input || typeof input !== "object") throw new Error();
+  return { program: new Function("require", "input", "workerSource", source), input, workerSource };
+}
+// Only a request that could not be read, verified or compiled is invalid. An
+// error the verified program throws is the program's own failure, not damage
+// in transit, so it gets a separate fixed message.
+launch().then(
+  ({ program, input, workerSource }) => Promise.resolve()
+    .then(() => program(require, input, workerSource))
+    .catch(() => { process.stderr.write("Validation program failed before it could report a result"); process.exitCode = 1; }),
+  () => { process.stderr.write("Invalid validation launch request"); process.exitCode = 1; },
+);
+`;
+
+export type ReviewValidationControlAction =
+  "start" | "status" | "cancel" | "stop-command" | "run-now";
+
+export function validationControlRequest(
+  input: {
+    root: string;
+    run: ReviewValidationRun;
+    action: ReviewValidationControlAction;
+    resultId?: string;
+    targetRef?: string;
+    longCheck?: boolean;
+  },
+  workerSource = REVIEW_VALIDATION_WORKER,
+) {
+  const stdin = JSON.stringify({
+    source: REVIEW_VALIDATION_CONTROL,
+    input,
+    workerSource: input.action === "start" ? workerSource : undefined,
+  });
+  if (Buffer.byteLength(stdin) > MAX_LAUNCH_BYTES)
+    throw new Error("Validation launch request is too large");
+  const digest = createHash("sha256").update(stdin).digest("hex");
+  return {
+    args: ["-e", VALIDATION_LAUNCHER, digest],
+    stdin,
+    redactValues: [stdin, digest, VALIDATION_LAUNCHER, REVIEW_VALIDATION_CONTROL, workerSource],
+  };
+}
+
 /** Small synchronous control requests. They never transport command output. */
-export const REVIEW_VALIDATION_CONTROL = String.raw`
+const REVIEW_VALIDATION_CONTROL = String.raw`
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
-const input = JSON.parse(Buffer.from(process.argv[1], "base64").toString());
-const root = fs.realpathSync(input.root);
-const directory = path.join(root, ".orkestrator", "review-artifacts", input.run.id);
-const statePath = path.join(directory, "state.json");
+// A start without a worker is a malformed request, reported like one before
+// anything touches the workspace.
+if (input.action === "start" && (typeof workerSource !== "string" || !workerSource)) {
+  process.stderr.write("Invalid validation launch request");
+  process.exitCode = 1;
+  return;
+}
+// Resolved in main() so a missing or unreadable workspace reaches the
+// control's own failure message rather than the launcher's.
+let root;
+let directory;
+let statePath;
 function confinedDirectory(target) {
   const relative = path.relative(root, target);
   let current = root;
@@ -792,11 +884,25 @@ function confinedDirectory(target) {
     if (!fs.lstatSync(current).isDirectory() || fs.realpathSync(current) !== current) throw new Error("Validation artifact directory is not confined");
   }
 }
+// Opened without following a link and without blocking, then checked on the
+// open descriptor: a state file replaced by a FIFO, a link or something
+// oversized is refused before it is read, so no reader can hang on it.
+function readStateText() {
+  const fd = fs.openSync(statePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error("Invalid validation state file");
+    return fs.readFileSync(fd, "utf8");
+  } finally { fs.closeSync(fd); }
+}
+// The state of this run and plan, never another's.
+function readOwnState(text) {
+  const state = JSON.parse(text);
+  if (!state || !state.run || state.run.id !== input.run.id || JSON.stringify(state.run.plan) !== JSON.stringify(input.run.plan)) throw new Error("Validation identity changed");
+  return state;
+}
 function readRecord() {
-  const stat = fs.lstatSync(statePath);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024) throw new Error("Invalid validation state file");
-  const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
-  if (state.run.id !== input.run.id || JSON.stringify(state.run.plan) !== JSON.stringify(input.run.plan)) throw new Error("Validation identity changed");
+  const state = readOwnState(readStateText());
   if (["planned", "running"].includes(state.run.status) && Date.now() - state.heartbeat > 30000 && input.action !== "cancel") {
     throw new Error("Validation worker stopped reporting progress; execution is uncertain and will not be automatically repeated");
   }
@@ -805,7 +911,82 @@ function readRecord() {
 const read = () => readRecord().run;
 function refuseRunNow(message) { process.stderr.write(message); process.exitCode = 1; }
 const UNSETTLED = ["pending", "queued", "running"];
+// A detached worker that dies before its first snapshot never ran a command.
+// Wait (bounded) for that snapshot or the child's exit, so a launch that was
+// rejected settles the claim instead of leaving it planned until it goes stale.
+const WORKER_STARTUP_ACK_MS = 10000;
+const WORKER_NOT_STARTED = "Validation worker could not start; no command ran";
+// Startup probes use the guarded reader: an invalid or foreign state file
+// fails the control promptly instead of being waited on or rewritten.
+function workerStarted() {
+  const record = readOwnState(readStateText());
+  return record.pid !== undefined || record.run.status !== "planned";
+}
+function recordWorkerNotStarted(claim) {
+  // Only the exact claim this control wrote is replaced: anything else (the
+  // worker's snapshot, a cancellation, another run) already settled it.
+  if (readStateText() !== claim) return;
+  const record = readOwnState(claim);
+  const run = {
+    ...record.run,
+    status: "failed",
+    error: WORKER_NOT_STARTED,
+    completedAt: new Date().toISOString(),
+    results: record.run.results.map(result => ({
+      ...result,
+      status: "incomplete",
+      limitation: "The validation worker did not start, so this command never ran",
+    })),
+  };
+  const temp = statePath + ".not-started-" + process.pid;
+  fs.writeFileSync(temp, JSON.stringify({ ...record, run }), { flag: "wx", mode: 0o600 });
+  fs.renameSync(temp, statePath);
+}
+async function launchWorker(body, claim) {
+  const digest = require("node:crypto").createHash("sha256").update(body).digest("hex");
+  let exited = false;
+  let child;
+  // The request reaches the child as a private file on its stdin, never a
+  // pipe the control writes into: a pipe write to a child that stops reading
+  // a request larger than the pipe never finishes, and Bun keeps a pending
+  // write (and with it the control) alive until the child exits. The file is
+  // unlinked once the child holds it, so nothing is left behind.
+  const request = path.join(directory, "worker-request-" + require("node:crypto").randomUUID());
+  let fd;
+  try {
+    fs.writeFileSync(request, body, { flag: "wx", mode: 0o600 });
+    fd = fs.openSync(request, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+    child = spawn(process.execPath, ["-e", ${JSON.stringify(VALIDATION_LAUNCHER)}, digest], {
+      cwd: "/", detached: true, stdio: [fd, "ignore", "ignore"], env: process.env,
+    });
+  } catch {
+    // Nothing was spawned, so nothing ran.
+    recordWorkerNotStarted(claim);
+    return;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+    fs.rmSync(request, { force: true });
+  }
+  child.once("exit", () => { exited = true; });
+  // A spawn failure emits error and no exit: no process ran.
+  child.once("error", () => { exited = true; });
+  try {
+    // A launcher that cannot read or verify the whole request runs nothing;
+    // its exit settles the claim below.
+    const deadline = Date.now() + WORKER_STARTUP_ACK_MS;
+    while (!exited && Date.now() < deadline && !workerStarted()) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    // Checked after the exit was seen: a worker persists before it can exit.
+    if (exited && !workerStarted()) recordWorkerNotStarted(claim);
+    // Otherwise the worker started, or its launch is still uncertain and the
+    // heartbeat check reports it later; it is never launched a second time.
+  } finally { child.unref(); }
+}
 async function main() {
+  root = fs.realpathSync(input.root);
+  directory = path.join(root, ".orkestrator", "review-artifacts", input.run.id);
+  statePath = path.join(directory, "state.json");
   confinedDirectory(directory);
   if (input.action === "stop-command") {
     // Stops one command and lets the rest of the run continue. The tombstone is
@@ -873,8 +1054,12 @@ async function main() {
     fs.writeFileSync(path.join(directory, "cancel"), "", { mode: 0o600, flag: "a" });
     const deadline = Date.now() + 10000;
     while (fs.existsSync(statePath) && Date.now() < deadline) {
-      const run = read();
-      const record = JSON.parse(fs.readFileSync(statePath, "utf8"));
+      // One validated read. A settled run (a completed run, or a launch that
+      // was confirmed failed) is returned unchanged: stale recovery below is
+      // only for runs that may still be executing.
+      const record = readRecord();
+      const run = record.run;
+      if (!["planned", "running"].includes(run.status)) { process.stdout.write(JSON.stringify(run)); return; }
       let dead = false;
       if (record.pid) { try { process.kill(record.pid, 0); } catch (error) { dead = error.code === "ESRCH"; } }
       // The command's watchdog kills its process group when the worker dies.
@@ -906,20 +1091,24 @@ async function main() {
       return;
     }
     if (input.action !== "start") throw new Error("Validation state is missing; execution will not be automatically repeated");
+    // Built and bounded before the claim, so a request that cannot launch
+    // never leaves a claimed run behind.
+    const body = Buffer.from(JSON.stringify({
+      source: workerSource,
+      input: { root, directory, run: input.run, longCheck: input.longCheck === true, targetRef: input.targetRef },
+    }));
+    if (body.length > ${MAX_LAUNCH_BYTES}) throw new Error("Validation worker request is too large");
     // Exactly one control process can claim the job, even across backend restarts.
+    const claim = JSON.stringify({ run: input.run, heartbeat: Date.now() });
     let claimed = false;
     try {
-      fs.writeFileSync(statePath, JSON.stringify({ run: input.run, heartbeat: Date.now() }), { flag: "wx", mode: 0o600 });
+      fs.writeFileSync(statePath, claim, { flag: "wx", mode: 0o600 });
       claimed = true;
     } catch (error) { if (error.code !== "EEXIST") throw error; }
-    if (claimed) {
-      const payload = Buffer.from(JSON.stringify({ root, directory, run: input.run, longCheck: input.longCheck === true, ...(typeof input.targetRef === "string" ? { targetRef: input.targetRef } : {}) })).toString("base64");
-      const child = spawn(process.execPath, ["-e", process.argv[2], payload], { cwd: "/", detached: true, stdio: "ignore", env: process.env });
-      child.on("error", () => {});
-      child.unref();
-    }
+    // Waits for the worker's first snapshot, never for the validation to finish.
+    if (claimed) await launchWorker(body, claim);
   }
   process.stdout.write(JSON.stringify(read()));
 }
-main().catch(() => { process.stderr.write("Validation control failed; check that the workspace and runner are available and retry or cancel the review"); process.exitCode = 1; });
+return main().catch(() => { process.stderr.write("Validation control failed; check that the workspace and runner are available and retry or cancel the review"); process.exitCode = 1; });
 `;

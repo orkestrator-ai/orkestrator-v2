@@ -906,52 +906,72 @@ test("MultiReviewService owns a custom-fix launch after the renderer records int
   );
 });
 
-test("MultiReviewService reissues only an identical pending custom Address Findings", async () => {
-  const provider = new Provider();
-  let dispatches = 0;
-  await withService(
-    "env-custom-fix-idempotent",
-    provider,
-    async ({ service, start, snapshot }) => {
-      const started = await start();
-      await waitUntil(async () => {
-        await service.advanceNow(started.id);
-        return (await snapshot(started.id))?.phase === "ready";
-      });
-      const input = {
-        workflowId: started.id,
-        addressFindingsModel: {
-          agent: "codex" as const,
-          model: "gpt-5.4",
-          reasoningEffort: "high",
-        },
-        instruction: "Fix the inactive-environment regression",
-      };
-      await service.customAddressFindings(input);
-      await waitUntil(async () => (await snapshot(started.id))?.addressPromptAttempts === 1);
-      const pending = (await snapshot(started.id))!;
+test.each(["high", "persistent"])(
+  "MultiReviewService reissues only an identical pending custom Address Findings (%s)",
+  async (reasoningEffort) => {
+    const provider = new Provider();
+    let dispatches = 0;
+    await withService(
+      "env-custom-fix-idempotent",
+      provider,
+      async ({ service, start, snapshot }) => {
+        const started = await start();
+        await waitUntil(async () => {
+          await service.advanceNow(started.id);
+          return (await snapshot(started.id))?.phase === "ready";
+        });
+        const input = {
+          workflowId: started.id,
+          addressFindingsModel: {
+            agent: "codex" as const,
+            model: "gpt-5.4",
+            reasoningEffort,
+          },
+          instruction: "Fix the inactive-environment regression",
+        };
+        await service.customAddressFindings(input);
+        // Kept as requested even though no catalogue can confirm Persistent, so
+        // the identical retries below are recognised (the command node's retry
+        // compares the launch the same way).
+        expect((await snapshot(started.id))?.addressFindingsLaunch).toMatchObject({
+          model: { reasoningEffort },
+        });
+        await waitUntil(async () => (await snapshot(started.id))?.addressPromptAttempts === 1);
+        const pending = (await snapshot(started.id))!;
 
-      await expect(
-        service.customAddressFindings({ ...input, instruction: "Use a different implementation" }),
-      ).rejects.toThrow("not ready for a custom Address Findings");
-      const reissued = await service.customAddressFindings(input);
-      expect(reissued.addressSessionKey).toBe(pending.addressSessionKey);
-      expect(reissued.addressRequestId).toBe(pending.addressRequestId);
-      expect(reissued.addressTabId).toBe(pending.addressTabId);
-      await waitUntil(async () => (await snapshot(started.id))?.addressPromptPending !== true);
-      expect(dispatches).toBe(2);
-    },
-    {
-      serviceOptions: {
-        addressFindingsDispatchRetryMs: 60_000,
-        dispatchAddressFindingsPrompt: async () => {
-          dispatches += 1;
-          if (dispatches === 1) throw new Error("bridge is restarting");
+        await expect(
+          service.customAddressFindings({
+            ...input,
+            instruction: "Use a different implementation",
+          }),
+        ).rejects.toThrow("not ready for a custom Address Findings");
+        const reissued = await service.customAddressFindings(input);
+        expect(reissued.addressSessionKey).toBe(pending.addressSessionKey);
+        expect(reissued.addressRequestId).toBe(pending.addressRequestId);
+        expect(reissued.addressTabId).toBe(pending.addressTabId);
+        await waitUntil(async () => (await snapshot(started.id))?.addressPromptPending !== true);
+        expect(dispatches).toBe(2);
+        // After the handoff, a retry of the same launch still matches it.
+        const handedOff = (await snapshot(started.id))!;
+        expect(handedOff.addressFindingsLaunch).toMatchObject({ model: { reasoningEffort } });
+      },
+      {
+        invoke: async <T>(command: string, args?: Record<string, unknown>): Promise<T> => {
+          if (command === "get_native_agent_model_catalog")
+            throw new Error("catalogue unavailable");
+          return stableReviewInvoker<T>(command, args);
+        },
+        serviceOptions: {
+          addressFindingsDispatchRetryMs: 60_000,
+          dispatchAddressFindingsPrompt: async () => {
+            dispatches += 1;
+            if (dispatches === 1) throw new Error("bridge is restarting");
+          },
         },
       },
-    },
-  );
-});
+    );
+  },
+);
 
 test("MultiReviewService cleans up an exhausted custom launch and rotates the next identity", async () => {
   const provider = new Provider();
@@ -1906,6 +1926,59 @@ test("MultiReviewService persists a resolved speed its own supervisor can still 
         if (command === "get_native_agent_model_catalog") {
           catalogReads.push(String(args?.environmentId));
           throw new Error("catalogue unavailable");
+        }
+        return stableReviewInvoker<T>(command, args);
+      },
+    },
+  );
+});
+
+test("Multi Review keeps a requested Persistent and checks it against the session's login", async () => {
+  const provider = new Provider();
+  provider.statusValue = "running";
+  // The host catalogue offers Persistent on both models; the login running
+  // the review offers it on Astra only.
+  Object.assign(provider, {
+    loginModelCatalog: async () => [
+      {
+        platform: "codex",
+        id: "astra",
+        label: "Astra",
+        reasoning: [{ id: "persistent", label: "Persistent" }],
+      },
+      { platform: "codex", id: "sol", label: "Sol", reasoning: [] },
+    ],
+  });
+  let reads = 0;
+  await withService(
+    "env-persistent",
+    provider,
+    async ({ start }) => {
+      const astra = { agent: "codex" as const, model: "astra", reasoningEffort: "persistent" };
+      const workflow = await start([astra], { ...astra, model: "sol" });
+      // Stored as requested: a retry of this launch compares against it.
+      expect(workflow.reviewers[0]?.reasoningEffort).toBe("persistent");
+      expect(workflow.addressFindingsModel.reasoningEffort).toBe("persistent");
+      await waitUntil(() => provider.creates.length > 0);
+      for (const created of provider.creates) {
+        expect(created.options?.effort).toBe(
+          created.options?.model === "astra" ? "persistent" : null,
+        );
+      }
+      expect(provider.creates.some((created) => created.options?.model === "sol")).toBe(true);
+      expect(reads).toBe(0);
+    },
+    {
+      packageFlow: true,
+      invoke: async <T>(command: string, args?: Record<string, unknown>): Promise<T> => {
+        if (command === "get_native_agent_model_catalog") {
+          reads++;
+          return ["astra", "sol"].map((id) => ({
+            platform: "codex",
+            id,
+            label: id,
+            reasoning: [{ id: "persistent", label: "Persistent" }],
+          })) as T;
         }
         return stableReviewInvoker<T>(command, args);
       },

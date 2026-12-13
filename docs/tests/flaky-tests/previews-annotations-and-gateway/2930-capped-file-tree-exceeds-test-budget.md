@@ -54,3 +54,22 @@ Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`:
 - **Checked:** The owning spec changed in seven commits after the 2026-11-02 observation; the latest recurrence (2026-12-03) is on a base that contains all of them.
 - **Tried:** Not run in this sweep: it needs a real-stack `dev:test` profile, and its last two runs exceeded the 240 s budget.
 - **Needed, from the 2026-12-03 note:** why the Retry button detached and why `hidden.o` stayed hidden after Enter, with a trace small enough to stay under the 64 MiB sanitization bound (for example tracing only this case).
+
+## Recurrence on 2026-12-13
+
+On macOS, `verify-codex-persistence-e57421abb049` based on
+`b509c4a92b968b8d2cccad497135cf4f86c97d93`, the test
+`capped file tree loads subtrees, retries failures and refreshes across inactive views and reload`
+in `e2e/agent-testing/browser-gateway.spec.ts:851` exhausted 240,000 ms at
+`retry.focus()` (line 973, "Retry loading build/.turbo"). The runner also
+reported a trace larger than the 64 MiB sanitization limit. The run had
+14 passes, 10 skips and one failure in 14.9 minutes. The other suites were
+running concurrently. Load may have delayed the retry, but the cause is unconfirmed.
+
+Both runs used the credential-free `codex-effort-e57421ab` fixture profile.
+After a profile restart, the isolated rerun passed in 110.4 s. The commands were
+
+```sh
+mise run test:logged -- --name smoke --show-output -- env ORKESTRATOR_AGENT_TEST_PROFILE=codex-effort-e57421ab ORKESTRATOR_AGENT_TEST_RUN_ID=codex-effort-e57421ab bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts browser-gateway.spec.ts --workers=1
+mise run test:logged -- --name treeretry --show-output -- env ORKESTRATOR_AGENT_TEST_PROFILE=codex-effort-e57421ab ORKESTRATOR_AGENT_TEST_RUN_ID=codex-effort-e57421ab-tree bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts browser-gateway.spec.ts --grep 'capped file tree loads subtrees' --workers=1
+```

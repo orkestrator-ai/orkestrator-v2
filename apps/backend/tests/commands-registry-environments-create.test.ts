@@ -67,12 +67,17 @@ describe("Electron backend command registry", () => {
           projectId: "project-1",
           name: "Pinned before Create",
           environmentType: "local",
+          promptLaunch: { interactionMode: "interactive", pendingAgentLaunch: false },
           worktreeBaseBranch: "main",
           worktreeBaseCommit: commit,
         },
         context,
       )) as Environment;
-      expect((await context.storage.getEnvironment(created.id))?.worktreeBaseCommit).toBe(commit);
+      expect(await context.storage.getEnvironment(created.id)).toMatchObject({
+        worktreeBaseCommit: commit,
+        interactionMode: "interactive",
+        pendingAgentLaunch: false,
+      });
       await runGit(checkout, ["commit", "--allow-empty", "-m", "Advance main"]);
       await commands.get("start_environment")!({ environmentId: created.id }, context);
 
@@ -105,20 +110,21 @@ describe("Electron backend command registry", () => {
       context.projectGit = projectGit;
       const commands = createCommandRegistry();
       const logs = captureLogs();
-      const allocationDelayMs = 80;
+      const persistenceDelayMs = 80;
+      const add = context.storage.addEnvironment.bind(context.storage);
+      context.storage.addEnvironment = async (env) => {
+        await Bun.sleep(persistenceDelayMs);
+        return add(env);
+      };
       const realRun = remoteGit.runRemoteGit;
       const fetchStarted = Promise.withResolvers<void>();
       const releaseFetch = Promise.withResolvers<void>();
       const startRead = Promise.withResolvers<void>();
-      let delayedAllocation = false;
       const run = spyOn(remoteGit, "runRemoteGit").mockImplementation(
         async (subcommand, args, options) => {
           if (subcommand === "fetch") {
             fetchStarted.resolve();
             await releaseFetch.promise;
-          } else if (subcommand === "ls-remote" && !delayedAllocation) {
-            delayedAllocation = true;
-            await Bun.sleep(allocationDelayMs);
           }
           return realRun(subcommand, args, options);
         },
@@ -145,6 +151,22 @@ describe("Electron backend command registry", () => {
         )) as Environment;
         expect(created.worktreeBaseBranch).toBe("main");
         expect(created.worktreeBaseCommit).toBeUndefined();
+        const persisted = logs
+          .records()
+          .find((record) => record.event === "create.persisted")?.fields;
+        expect(persisted).toEqual({
+          environmentId: created.id,
+          environmentType: "local",
+          prepareMs: expect.any(Number),
+          branchMs: expect.any(Number),
+          configMs: expect.any(Number),
+          persistMs: expect.any(Number),
+          durationMs: expect.any(Number),
+        });
+        expect(Number(persisted?.persistMs)).toBeGreaterThanOrEqual(persistenceDelayMs - 5);
+        expect(run.mock.calls.filter(([command]) => command === "ls-remote")).toHaveLength(0);
+        // A live remote collision still matters, even after the create reply.
+        await runGit(checkout, ["push", remote, `HEAD:refs/heads/${created.branch}`]);
         start = Promise.resolve(
           commands.get("start_environment")!({ environmentId: created.id }, context),
         );
@@ -157,17 +179,19 @@ describe("Electron backend command registry", () => {
         const running = (await context.storage.getEnvironment(created.id))!;
         expect(running).toMatchObject({
           status: "running",
+          branch: `${created.branch}-1`,
           createdFromCommit: commit,
           worktreeBaseCommit: commit,
         });
         expect(running.delegationBaseBranch).toBeUndefined();
         expect(await gitOutput(running.worktreePath!, ["rev-parse", "HEAD"])).toBe(commit);
         expect(run.mock.calls.filter(([subcommand]) => subcommand === "fetch")).toHaveLength(1);
+        expect(run.mock.calls.filter(([command]) => command === "ls-remote")).toHaveLength(1);
         const timing = logs.records().find((record) => record.event === "worktree.created")?.fields;
         expect(timing?.startPoint).toBe("pinned-commit");
         expect(
           Number(timing?.creationToWorktreeReadyMs) - Number(timing?.durationMs),
-        ).toBeGreaterThanOrEqual(allocationDelayMs - 5);
+        ).toBeGreaterThanOrEqual(persistenceDelayMs - 5);
 
         await runGit(checkout, ["switch", "-c", "release"]);
         await runGit(checkout, ["commit", "--allow-empty", "-m", "Release update"]);
@@ -1041,6 +1065,9 @@ exit 1
             projectId: "project-1",
             name: "Container Remote Collision",
             environmentType: "containerized",
+            promptLaunch: { interactionMode: "task", pendingAgentLaunch: true },
+            initialAgentModel: "chosen-model",
+            initialFastMode: false,
           },
           context,
         )) as Environment;
@@ -1049,6 +1076,12 @@ exit 1
 
     expect(result).toBeDefined();
     expect(result!.branch).toBe(`${environmentBranchBase(result!.name, result!.id)}-1`);
+    expect(await context.storage.getEnvironment(result!.id)).toMatchObject({
+      interactionMode: "task",
+      pendingAgentLaunch: true,
+      initialAgentModel: "chosen-model",
+      initialFastMode: false,
+    });
   });
 
   test("builds distinct namespaces beyond a shared eight-character id prefix", () => {

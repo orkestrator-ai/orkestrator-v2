@@ -51,6 +51,8 @@ export const SLOW_TESTS: Readonly<Record<string, readonly string[]>> = {
     // Unit tests of the `scripts/*-live.ts` benchmarks are named
     // `*-live-script.test.ts`, so these patterns leave them in the default tier.
     ...LIVE_PATTERNS,
+    // Real Git repositories for the advisory backend-ownership diff scan.
+    "tests/unit/backend-ownership-git.test.ts",
     "tests/unit/design-qualification-processes.test.ts",
     "tests/unit/electron-spec-process-ownership.test.ts",
     "tests/unit/firewall-default-boot.test.ts",
@@ -134,6 +136,7 @@ export const SLOW_TESTS: Readonly<Record<string, readonly string[]>> = {
     "src/core/public-api/public-api-exec.test.ts",
     "src/core/public-api/public-api-exec-processes.test.ts",
     "src/core/public-api/public-api-project-init-cascade.test.ts",
+    "src/core/public-api/public-api-project-removal-safety.test.ts",
     "src/core/public-api/public-api-projects.test.ts",
     "src/core/public-api/public-api-schedules.test.ts",
     "src/core/review/service-part-*.test.ts",

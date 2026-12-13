@@ -1,0 +1,40 @@
+# Timer-less rich transcript stream: first streamed row not found
+
+- **ID:** 10296
+- **Status:** open
+- **Date observed:** 2026-12-13
+- **Base:** merge base `ea7fb9c71` (branch
+  `slow-environment-creation-202b3a6accfc-r1`, reviewed at `2e3932ecf`). The
+  branch changes environment creation only; nothing it touches is imported by
+  the rich transcript perf harness.
+- **Test:** `timer-less streams advance only on external ticks and stop
+  accepting ticks after stop` (`e2e/RichTranscriptPerf.spec.ts:4`),
+  `desktop-chromium` project.
+- **Failure:** `expect(locator).toContainText("Here is the generated module:")`
+  on `locator('[data-chat-message-key^="perf-stream-"]').last()` timed out
+  after 30 s with `element(s) not found` (spec line 35); the attempt took
+  35.0 s. No streamed row had rendered after the external ticks.
+- **Original command:** review preparation's
+  `mise run test:logged -- --name browser -- mise run test:browser`
+  (Playwright, 2,338 tests, 8 workers): 2,165 passed, 4 failed (in other
+  specs), 1 flaky (this case), 168 skipped, 29.2 min.
+- **Retry:** Playwright's automatic retry passed in 4.5 s. The same test passed
+  first time in the `mobile-chromium` project of the same run (9.4 s).
+- **Isolated rerun:** none recorded separately; the passing retry is the only
+  rerun evidence. The review package's failure triage marks it `unrelated`
+  (`passed-on-retry`, `not-import-traceable`).
+
+## Notes
+
+- The suite was loaded: two other specs in the run hit 30 s locator timeouts.
+  [0493](../aggregate-validation-runs/0493-component-browser-aggregate-timeout-cluster.md)
+  records earlier aggregate timeout clusters that included this spec file.
+- The spec waits for `__richPerf.ready` and for `messageCount()` to grow by
+  one before ticking, and the tick counters had already matched, so the
+  stream message existed in the store; only its rendered row was missing.
+- Hypothesis (unverified): the test installs `page.clock` before navigation,
+  so any transcript rendering step scheduled on a timer (virtualised list
+  window or stick-to-bottom scroll) advances only when the test moves the
+  clock. Under load the new row may have been outside the rendered window
+  when the locator wait began. Check which timers the transcript list uses
+  under an installed clock the next time this recurs.

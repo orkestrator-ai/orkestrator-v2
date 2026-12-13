@@ -1044,3 +1044,23 @@ mise run test:logged -- --name question-card-browser -- bash -c 'bun check -p e2
 ```
 
 `mise run flaky:recurrence -- 0382 --base ea7fb9c71` reported the case open.
+
+### Recurrence 2026-12-13: durable project removal review fixes
+
+Observed on branch `durable-project-removal-b6440f536fa3-r1` (base
+`132e3f1f8`) while rerunning `mise run test:browser` after the review fixes.
+The component suite ran 2,342 cases with the default workers: 2,173 passed,
+168 skipped and one failed, the mobile
+`e2e/ProjectMachineSwitcher.spec.ts:25` case ("touch opens the Machine list
+inside Tools and returns focus on dismissal"). It failed with
+`expect(locator).toBeFocused()` against the Tools dialog's Machine combobox
+(`inactive` after 30 s), as in the earlier recurrences. The branch changes
+project removal and its dialog; nothing the Machine switcher renders.
+
+The complete owner then passed with one worker (4 passed, 4 skipped, 10.7 s):
+
+```sh
+bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/ProjectMachineSwitcher.spec.ts --workers=1
+```
+
+`mise run flaky:recurrence -- 0382 --base 132e3f1f8` reported the case open.

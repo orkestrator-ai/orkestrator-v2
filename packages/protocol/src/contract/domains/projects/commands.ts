@@ -164,7 +164,13 @@ export const listGitHubCloneRepositoriesCommand = defineCommand({
 const GitWorkflow = Schema.Literals(["pr.create", "pr.push", "pr.resolve", "review.start"]);
 const GitWorkflowTarget = { environmentId: Schema.String, workflow: GitWorkflow };
 const GitWorkflowSnapshotSchema = Schema.Struct({
+  /** Admission would accept a new request now (eligibility and every client's reservations). */
   canStart: Schema.Boolean,
+  /**
+   * Another request holds this exclusive workflow for the environment, whoever
+   * made it. That request itself is shown only to its own authority.
+   */
+  busy: Schema.Boolean,
   installationId: Schema.String,
   namespace: Schema.String,
   operation: Schema.NullOr(

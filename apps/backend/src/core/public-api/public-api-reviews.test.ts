@@ -348,19 +348,27 @@ describe("PR button defaults and lifecycle", () => {
   }
 
   for (const monitorFails of [false, true]) {
-    test(`PR monitor starts after acceptance and ${monitorFails ? "failure preserves the accepted run" : "replay never starts it twice"}`, async () => {
+    test(`PR monitor starts after acceptance and ${monitorFails ? "a failed watch is retried without resending" : "replay never starts it twice"}`, async () => {
       const { harness, stub } = await setup();
       const watches: unknown[] = [];
+      let failures = monitorFails ? 1 : 0;
       harness.commands.set("pr_monitor_watch", async (args) => {
         watches.push(args);
-        if (monitorFails) throw new Error("monitor unavailable");
+        if (failures > 0) {
+          failures--;
+          throw new Error("monitor unavailable");
+        }
       });
       const input = { environmentId: "env-1" };
       const first = await harness.call("pr.create", input, { requestId: "watch-pr" });
       expect(first.receipt?.dispatch?.state).toBe("accepted");
       expect(first.receipt?.state).toBe("running");
+      // The replay observes the run: a failed watch is armed again, an armed
+      // one is not repeated, and the prompt is never resent.
       await harness.call("pr.create", input, { requestId: "watch-pr" });
-      expect(watches).toEqual([{ environmentId: "env-1", mode: "create-pending" }]);
+      await harness.call("pr.create", input, { requestId: "watch-pr" });
+      const watch = { environmentId: "env-1", mode: "create-pending" };
+      expect(watches).toEqual(monitorFails ? [watch, watch] : [watch]);
       expect(stub.sends).toHaveLength(1);
     });
   }

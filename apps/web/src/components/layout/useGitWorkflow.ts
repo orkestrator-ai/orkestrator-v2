@@ -5,6 +5,7 @@ import type {
 } from "@orkestrator/protocol/contract/domains/projects";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { backendForScope } from "@/lib/backend/scope-backend";
+import { GitWorkflowsUnsupportedError } from "@/lib/backend/projects-environments";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { createUuid } from "@/lib/uuid";
 import { claimTabLaunch, type TabLaunchHandle } from "@/lib/tab-launch";
@@ -22,6 +23,8 @@ export function useGitWorkflow(
 ) {
   const api = backendForScope(scope);
   const [pending, setPending] = useState<{ scope: NodeScope; environmentId: string } | null>(null);
+  // A node that predates backend-started workflows cannot start any of them.
+  const [unsupported, setUnsupported] = useState<NodeScope | null>(null);
   const [revision, refresh] = useState(0);
   // This is a projection only. No local timer can release the reservation.
   useEffect(() => {
@@ -32,11 +35,17 @@ export function useGitWorkflow(
     async function read() {
       let active = false;
       try {
-        const { operation } = await api.getGitWorkflow(target);
+        const { operation, busy } = await api.getGitWorkflow(target);
         if (stopped || scope.disposed) return;
-        active = operation?.actions.includes("refresh") ?? false;
+        setUnsupported(null);
+        // Another client's or credential's Create PR holds the environment too.
+        active = busy || (operation?.actions.includes("refresh") ?? false);
         setPending(active ? { scope, environmentId: target.environmentId } : null);
-      } catch {
+      } catch (error) {
+        if (error instanceof GitWorkflowsUnsupportedError) {
+          if (!stopped && !scope.disposed) setUnsupported(scope);
+          return;
+        }
         /* An unavailable snapshot says nothing about acceptance. */
       }
       if (!stopped && !scope.disposed) timer = setTimeout(read, active ? 1500 : 15000);
@@ -134,5 +143,7 @@ export function useGitWorkflow(
   return {
     launchGitWorkflow,
     createPrLaunchPending: pending?.scope === scope && pending.environmentId === environmentId,
+    /** The node cannot start toolbar Git workflows until it is updated. */
+    gitWorkflowsUnsupported: unsupported === scope,
   };
 }

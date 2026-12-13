@@ -377,9 +377,14 @@ export async function validateSelection(
   if (input.fastMode === true && !nativeAgentCapabilities(input.agent).composer.speed) {
     throw new Error(`Fast mode is not available for ${input.agent}`);
   }
-  if (!input.modelId) return options;
+  const modelId = input.modelId;
+  if (!modelId) return options;
+  // A saved or requested provider model ID the catalogue lists as an alias is
+  // the same model, as the native job launch accepts it.
   const model = options.models.find(
-    (candidate) => candidate.platform === input.agent && candidate.id === input.modelId,
+    (candidate) =>
+      candidate.platform === input.agent &&
+      (candidate.id === modelId || candidate.aliases?.includes(modelId) === true),
   );
   if (!model) throw new Error(`Model is not available for ${input.agent}: ${input.modelId}`);
   if (input.reasoningId && !(model.reasoning ?? []).some(({ id }) => id === input.reasoningId)) {

@@ -274,9 +274,13 @@ session and the queue:
   If adoption succeeded but the resend is unavailable or rejected, the launch
   reports rejection and keeps that tab for inspection and retry; it does not
   open a duplicate beside it.
-- Both toolbar and operator CLI reuse a tab on the resolved platform
-  (`same-agent`). The dialog can override the agent, model, reasoning and
-  speed. The operation tracks the actual tab and queued dispatch.
+- A plain toolbar or operator CLI press reuses the open Resolve tab whatever
+  its agent (`any-agent`), keeping that tab's model, and follows an identical
+  earlier request instead of queuing it again. Choosing the agent, model,
+  reasoning or speed in the dialog reuses only a tab of that agent
+  (`same-agent`) with that selection. The operation tracks the actual tab,
+  the selection that tab runs and any queued dispatch. One Resolve runs per
+  environment at a time, across clients.
 - The tab limit stops Resolve only when no Resolve tab is open. If the open one
   turns out unusable on a full tab bar, the new tab is refused with the limit error.
 

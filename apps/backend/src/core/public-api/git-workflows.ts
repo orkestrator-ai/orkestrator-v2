@@ -14,7 +14,13 @@ import {
   dispatchPublicAction,
   type PublicHandlerTable,
 } from "./dispatch.js";
-import { operationStatus, isActiveRecord, requestKey } from "./operation-ledger.js";
+import {
+  holdsEnvironmentReservation,
+  isActiveRecord,
+  operationStatus,
+  requestKey,
+  runTurnEnded,
+} from "./operation-ledger.js";
 import { ensureReconciler, reconcileOperation } from "./reconciler.js";
 import type { PublicActionContext } from "./types.js";
 
@@ -36,18 +42,33 @@ async function snapshot(
           requestKey(context.authority, workflow, scope, requestId),
         );
   const row = saved && (await reconcileOperation(saved, context));
+  // Availability follows the environment's current reservation, whichever
+  // authority holds it and whichever receipt is shown, under the same rule
+  // admission applies (`holdsEnvironmentReservation`). A review may run
+  // beside another, so it never holds one.
+  let holder = await ledger.environmentReservation(workflow, environmentId);
+  if (holder && holder.operationId !== row?.operationId) {
+    holder = await reconcileOperation(holder, context);
+  } else if (holder && row) {
+    holder = row;
+  }
+  const busy = holder !== null && holdsEnvironmentReservation(holder);
   const environment = await context.command.storage.getEnvironment(environmentId);
   let canStart = false;
-  if (environment) {
+  if (environment && !busy) {
     try {
       assertWorkflowEligible(workflow, environment);
-      canStart = !row || !isActiveRecord(row);
+      canStart = true;
     } catch (error) {
       if (!(error instanceof PublicActionError)) throw error;
     }
   }
+  // An active run whose turn has ended (an unqualified provider's, or one
+  // with no outcome record) is not polled: nothing is running for it.
+  const live = row !== null && isActiveRecord(row) && !runTurnEnded(row.execution);
   return {
     canStart,
+    busy,
     installationId: context.installationId,
     namespace: (await ledger.publicOperationNamespaces()).current,
     operation: row
@@ -63,7 +84,7 @@ async function snapshot(
               ? row.result.completionActionArmed
               : null,
           actions: [
-            ...(isActiveRecord(row) ? ["refresh" as const] : []),
+            ...(live ? ["refresh" as const] : []),
             ...(canStart ? ["start" as const] : []),
             ...(row.dispatch?.state === "unknown" && row.dispatch.recoverable
               ? ["retry" as const, "discard" as const]

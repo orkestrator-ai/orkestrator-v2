@@ -278,14 +278,77 @@ interface SessionJob {
   status: string;
   error?: string;
   transient?: boolean;
+  /** Set when the prompt went to an existing tab instead of a new one. */
+  reused?: boolean;
+  /** The agent of the tab the prompt went to (a reused tab keeps its own). */
+  agent?: AgentPlatform;
+  /** An identical earlier request this one follows instead of sending again. */
+  dispatchRequestId?: string;
 }
 
 /** Workflow-specific additions to session.start. */
 export interface SessionStartExtras {
   completionAction?: "refresh-pr-after-agent-completion";
-  afterAccepted?: (environment: Environment) => Promise<void>;
+  /**
+   * The caller chose the agent, model, reasoning or speed itself. A plain
+   * button press (false) may continue an open completion-action tab on any
+   * agent, keeping that tab's own selection, and follows an identical
+   * earlier request instead of sending it again; an explicit choice reuses
+   * only a tab of the chosen agent, with the chosen selection.
+   */
+  explicitSelection?: boolean;
+  /** Advisory once the provider accepted; answers whether it succeeded. */
+  afterAccepted?: (environment: Environment, operationId: string) => Promise<boolean>;
   /** Mark the new tab as a review tab, as the Review button does (it offers Address all). */
   reviewTab?: boolean;
+}
+
+/**
+ * The job a launch whose reply was lost left behind, from durable evidence
+ * only: a reused tab's job receipt, or the new tab's dispatch journal. Null
+ * when nothing shows the prompt may have reached a provider, so the original
+ * error stands.
+ */
+async function recoverLostJob(
+  context: PublicActionContext,
+  environmentId: string,
+  agent: AgentPlatform,
+  tabId: string,
+  requestId: string,
+): Promise<SessionJob | null> {
+  const storage = context.command.storage;
+  for (const queue of await storage.listPromptQueues(environmentId)) {
+    const receipt = queue.jobReceipts?.find((entry) => entry.requestId === requestId);
+    if (!receipt) continue;
+    const separator = queue.queueKey.indexOf("\0");
+    const receiptAgent = queue.queueKey.slice(0, separator) as AgentPlatform;
+    const logicalSessionKey = queue.queueKey.slice(separator + 1);
+    const followed = receipt.dispatchRequestId ?? receipt.requestId;
+    const session = await storage.getNativeAgentSession(
+      nativeAgentSessionStorageKey(environmentId, receiptAgent, logicalSessionKey),
+    );
+    const accepted =
+      session?.dispatchedRequestIds?.includes(followed) === true ||
+      (receipt.queued === true && receipt.status === "accepted");
+    return {
+      tabId: logicalSessionKey.slice(`env-${environmentId}:`.length),
+      agent: receiptAgent,
+      reused: true,
+      status: accepted ? "accepted" : "unknown",
+      ...(receipt.queued ? { queued: true } : {}),
+      ...(followed !== requestId ? { dispatchRequestId: followed } : {}),
+    };
+  }
+  const session = await storage.getNativeAgentSession(
+    nativeAgentSessionStorageKey(
+      environmentId,
+      agent,
+      nativeTabLogicalSessionKey(environmentId, tabId),
+    ),
+  );
+  if (session?.dispatchedRequestIds?.includes(requestId)) return { tabId, status: "accepted" };
+  if (session?.pendingDispatch?.requestId === requestId) return { tabId, status: "unknown" };
+  return null;
 }
 
 /**
@@ -361,30 +424,61 @@ export async function prepareSessionStart(
             ? {
                 completionAction: extras.completionAction,
                 // A delegated credential cannot attach to an operator's conversation.
-                ...(context.authority === "operator" ? { tabReuse: "same-agent" } : {}),
+                ...(context.authority === "operator"
+                  ? { tabReuse: extras.explicitSelection ? "same-agent" : "any-agent" }
+                  : {}),
               }
             : {}),
           ...(extras.reviewTab ? { reviewTab: true } : {}),
           activateTab: false,
         })
         .catch(async (error: unknown): Promise<SessionJob> => {
-          // A lost job acknowledgement is not a rejection. For Create PR,
-          // preserve the reservation if the opening turn reached the journal.
-          if (operation.current().action !== "pr.create") throw error;
-          const session = await context.command.storage.getNativeAgentSession(
-            nativeAgentSessionStorageKey(
-              environment.id,
-              input.agent,
-              nativeTabLogicalSessionKey(environment.id, tabId),
-            ),
-          );
-          if (session?.dispatchedRequestIds?.includes(requestId))
-            return { tabId, status: "accepted" };
-          if (session?.pendingDispatch?.requestId === requestId)
-            return { tabId, status: "unknown" };
+          // A lost job acknowledgement is not a rejection. If the prompt may
+          // have reached a provider, in a new tab or a reused one, follow that
+          // evidence rather than recording a failure a retry would repeat.
+          const recovered = await recoverLostJob(
+            context,
+            environment.id,
+            input.agent,
+            tabId,
+            requestId,
+          ).catch(() => null);
+          if (recovered) return recovered;
           throw error;
         });
       sessionId = encodePublicSessionId(environment.id, job.tabId);
+      // A reused tab keeps its own agent and, unless the caller chose one,
+      // its own model: report what that conversation runs, not the default.
+      const agent = job.agent ?? input.agent;
+      const reusedControls = job.reused
+        ? (
+            await context.command.storage.getNativeAgentSession(
+              nativeAgentSessionStorageKey(
+                environment.id,
+                agent,
+                nativeTabLogicalSessionKey(environment.id, job.tabId),
+              ),
+            )
+          )?.controls
+        : undefined;
+      const selection =
+        job.reused && !(agent === input.agent && extras.explicitSelection)
+          ? {
+              agent,
+              model: reusedControls?.modelId ?? null,
+              reasoning: reusedControls?.reasoningId ?? null,
+              source: "default" as const,
+            }
+          : {
+              agent: input.agent,
+              model:
+                job.reused && !input.model
+                  ? (reusedControls?.modelId ?? resolved.model ?? null)
+                  : (resolved.model ?? null),
+              reasoning: resolved.reasoningEffort ?? null,
+              source:
+                input.model || input.reasoning ? ("requested" as const) : ("default" as const),
+            };
       const outcome = dispatchOutcome(
         job.status,
         job.error,
@@ -395,12 +489,7 @@ export async function prepareSessionStart(
             ? { completionActionArmed: job.completionActionArmed }
             : {}),
           runId: operation.operationId,
-          selection: {
-            agent: input.agent,
-            model: resolved.model ?? null,
-            reasoning: resolved.reasoningEffort ?? null,
-            source: input.model || input.reasoning ? "requested" : "default",
-          },
+          selection,
         },
         job.transient,
       );
@@ -410,12 +499,18 @@ export async function prepareSessionStart(
         outcome.result.queued = true;
       }
       if (job.status === "accepted") {
-        // Advisory follow-up: the run is already the provider's.
-        await extras.afterAccepted?.(environment).catch(() => undefined);
+        // Advisory follow-up: the run is already the provider's. A failure is
+        // retried by the run's observer (`run-observer.ts`), never by resending.
+        await extras.afterAccepted?.(environment, operation.operationId).catch(() => false);
       }
       return {
         ...outcome,
-        resources: { sessionId, tabId: job.tabId, dispatchRequestId: requestId },
+        resources: {
+          sessionId,
+          tabId: job.tabId,
+          // A request that followed an identical earlier one tracks that turn.
+          dispatchRequestId: job.dispatchRequestId ?? requestId,
+        },
       };
     },
   } satisfies PreparedMutation;

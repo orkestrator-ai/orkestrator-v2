@@ -1,4 +1,5 @@
 import { environmentRequests, hydrationRequests } from "@/lib/hydration-request-limiter";
+import { incompatibility } from "@orkestrator/protocol/contract/errors";
 import { hydrationActivity } from "@/lib/hydration-activity";
 import type { EnvironmentLaunchBase } from "@/lib/launch-base";
 import type { AgentSettingsTier } from "@orkestrator/protocol/agent-settings";
@@ -151,6 +152,16 @@ export const UNKNOWN_LIST_REVISION: ListRevisionKnowledge = Object.freeze({
   revision: "0".repeat(32),
 });
 
+/** The node predates backend-started toolbar Git workflows and needs an update. */
+export class GitWorkflowsUnsupportedError extends Error {
+  constructor() {
+    super(
+      "This node's Orkestrator is too old to start Create PR, Push, Resolve or Review from the toolbar. Update the node and try again.",
+    );
+    this.name = "GitWorkflowsUnsupportedError";
+  }
+}
+
 export function createProjectsEnvironmentsApi(client: BackendClient) {
   // The `projects` domain (plan item 7005): typed, decoded results.
   const projects = projectsDomain(client);
@@ -255,13 +266,33 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     });
   }
 
-  function getGitWorkflow(args: Parameters<ReturnType<typeof projects>["get_git_workflow"]>[0]) {
-    return projects().get_git_workflow(args);
+  /**
+   * Toolbar Git workflows are started by the backend. A node from before
+   * those commands answers `unknown-command`; this becomes
+   * {@link GitWorkflowsUnsupportedError}, so the toolbar can say the node
+   * needs an update instead of reporting a generic failure.
+   */
+  async function getGitWorkflow(
+    args: Parameters<ReturnType<typeof projects>["get_git_workflow"]>[0],
+  ) {
+    try {
+      return await projects().get_git_workflow(args);
+    } catch (error) {
+      if (incompatibility(error, "get_git_workflow")?.code === "unknown-command")
+        throw new GitWorkflowsUnsupportedError();
+      throw error;
+    }
   }
-  function startGitWorkflow(
+  async function startGitWorkflow(
     args: Parameters<ReturnType<typeof projects>["start_git_workflow"]>[0],
   ) {
-    return projects().start_git_workflow(args);
+    try {
+      return await projects().start_git_workflow(args);
+    } catch (error) {
+      if (incompatibility(error, "start_git_workflow")?.code === "unknown-command")
+        throw new GitWorkflowsUnsupportedError();
+      throw error;
+    }
   }
   function getProjectRemoval(projectId: string, requestId?: string) {
     return projects().get_project_removal({ projectId, ...(requestId ? { requestId } : {}) });

@@ -300,6 +300,47 @@ describe("coordinator checkout-update notice", () => {
       );
     },
   );
+  test("a typed main message persists its sync outcome on the workspace, and mail does not", async () => {
+    const sync = {
+      outcome: "fast-forwarded" as const,
+      fetch: "timed-out" as const,
+      checkedAt: new Date(5).toISOString(),
+    };
+    let read!: () => Promise<unknown>;
+    await withCoordinator(
+      {
+        typed: true,
+        configure: (storage, projectId) => {
+          read = async () =>
+            (await storage.coordinators.getCoordinatorWorkspace(projectId))?.lastMessageSync;
+          return { beforeCoordinatorMessage: async () => sync };
+        },
+      },
+      async ({ dispatch, send }) => {
+        expect(await read()).toBeUndefined();
+        expect(await dispatch("persisted")).toMatchObject({ outcome: "accepted" });
+        // A later read (the coordinator snapshot's source) sees the outcome.
+        expect(await read()).toEqual(sync);
+        expect(send).toHaveBeenCalledTimes(1);
+      },
+    );
+    const check = mock(async () => sync);
+    await withCoordinator(
+      {
+        configure: (storage, projectId) => {
+          read = async () =>
+            (await storage.coordinators.getCoordinatorWorkspace(projectId))?.lastMessageSync;
+          return { beforeCoordinatorMessage: check };
+        },
+      },
+      async ({ dispatch }) => {
+        await dispatch("mail");
+        expect(check).not.toHaveBeenCalled();
+        expect(await read()).toBeUndefined();
+      },
+    );
+  });
+
   test.each([false, true])("mail waits for busy sync (failure=%s)", async (fails) => {
     let finish!: () => void;
     let started!: () => void;

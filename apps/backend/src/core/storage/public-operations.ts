@@ -23,6 +23,7 @@ import {
   currentNamespace,
   environmentSettingsRevision,
   emptyIndex,
+  holdsEnvironmentReservation,
   isActiveRecord,
   isPublicOperationRecord,
   MAX_RETIRED_NAMESPACES,
@@ -427,20 +428,18 @@ export class PublicOperationsRepository {
           }
         }
       }
-      if (input.action === "pr.create" && input.resources?.environmentId) {
-        for (const entry of index.namespaces) {
-          const rows = await this.loadNamespaceRecords(entry.id);
-          if (
-            rows.some(
-              (row) =>
-                row.action === "pr.create" &&
-                row.resources.environmentId === input.resources?.environmentId &&
-                isActiveRecord(row),
-            )
-          ) {
-            throw new PublicActionError("busy", "Pull request creation is already in progress");
-          }
-        }
+      // Create PR, Push Changes and Resolve Conflicts each run at most once per
+      // environment at a time, across authorities (`holdsEnvironmentReservation`).
+      const reserved = input.resources?.environmentId
+        ? await this.environmentReservationIn(index, input.action, input.resources.environmentId)
+        : null;
+      if (reserved) {
+        throw new PublicActionError(
+          "busy",
+          input.action === "pr.create"
+            ? "Pull request creation is already in progress"
+            : `Another ${input.action} is already in progress for this environment`,
+        );
       }
       if (input.action === "environment.exec" && input.resources?.environmentId) {
         let active = 0;
@@ -649,6 +648,42 @@ export class PublicOperationsRepository {
       .slice(0, Math.max(0, limit))
       .map((record) => structuredClone(record));
     return { records, total: changed.length };
+  }
+
+  /**
+   * The record, of any authority, holding the environment's reservation of an
+   * exclusive workflow (`ENVIRONMENT_EXCLUSIVE_WORKFLOWS`), or null.
+   * Admission refuses a new one while it exists. Never return it to a caller
+   * of another authority: only that a reservation exists.
+   */
+  async environmentReservation(
+    action: PublicOperationRecord["action"],
+    environmentId: string,
+  ): Promise<PublicOperationRecord | null> {
+    const found = await this.environmentReservationIn(
+      await this.loadPublicOperationIndex(),
+      action,
+      environmentId,
+    );
+    return found && structuredClone(found);
+  }
+
+  private async environmentReservationIn(
+    index: PublicOperationIndex,
+    action: PublicOperationRecord["action"],
+    environmentId: string,
+  ): Promise<PublicOperationRecord | null> {
+    for (const entry of index.namespaces) {
+      for (const row of await this.loadNamespaceRecords(entry.id)) {
+        if (
+          row.action === action &&
+          row.resources.environmentId === environmentId &&
+          holdsEnvironmentReservation(row)
+        )
+          return row;
+      }
+    }
+    return null;
   }
 
   /** Discovery after a reload, including terminal failures. Never cross authorities. */
@@ -930,6 +965,7 @@ export type PublicOperationsStorage = Pick<
   | "findPublicOperationsByRequest"
   | "listSettledPublicOperationsChangedSince"
   | "latestPublicOperation"
+  | "environmentReservation"
   | "hasActiveProjectRemoval"
   | "listActivePublicOperations"
   | "collectPublicOperations"

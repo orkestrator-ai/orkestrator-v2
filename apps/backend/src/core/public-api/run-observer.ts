@@ -8,10 +8,15 @@ import {
 } from "@orkestrator/protocol/public-api-resources";
 import { openCoordinatorConversation } from "../coordinator/index.js";
 import { nativeAgentSessionStorageKey } from "../native-agent/service-shared.js";
-import type { PublicOperationRecord } from "./operation-ledger.js";
+import {
+  runTurnEnded,
+  TURN_ENDED_WITHOUT_OUTCOME,
+  type PublicOperationRecord,
+} from "./operation-ledger.js";
 import { nativePromptQueueKey } from "./prompt-delivery.js";
 import { PROVIDER_COMPLETION } from "./providers.js";
 import { registerReconciler } from "./reconciler.js";
+import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { nativeTabsOfLayout } from "./summaries.js";
 import type { OperationPatch, PublicActionContext } from "./types.js";
 
@@ -25,6 +30,8 @@ import type { OperationPatch, PublicActionContext } from "./types.js";
  * another tab's completion, a dropped client, or the agent's wording are
  * never evidence. When the evidence is missing the run stays `unknown`.
  */
+
+const log = createLogger("public-api");
 
 const MAX_INTERACTIONS = 16;
 
@@ -100,33 +107,51 @@ export function observeRun(
         return { resources, dispatch: recovered.dispatch, ...observed };
       }
     }
-    const patch = await evaluateRun(record, context, seen);
+    let patch = await evaluateRun(record, context, seen);
+    const dispatch = patch?.dispatch ?? record.dispatch;
     if (
       record.action === "pr.create" &&
       record.resources.environmentId &&
-      (patch?.dispatch?.state === "accepted" ||
-        (record.dispatch?.state === "accepted" &&
-          (record.stage === "dispatching" || record.generation !== context.generation)))
+      dispatch?.state === "accepted"
     ) {
-      await context
-        .invoke("pr_monitor_watch", {
-          environmentId: record.resources.environmentId,
-          mode: "create-pending",
-        })
-        .catch(() => undefined);
-      return { state: "running", stage: "executing", error: undefined, ...patch };
+      // Poll faster until the pull request appears. The watch is idempotent
+      // and lives in this process, so every observation retries it until it
+      // is accepted, including the one that sees a quick turn end; a restart
+      // arms it again. Nothing here resends the prompt.
+      await armPrMonitorWatch(record.operationId, record.resources.environmentId, context);
+      if (record.stage === "dispatching" && (!patch?.state || patch.state === "running")) {
+        patch = { state: "running", stage: "executing", error: undefined, ...patch };
+      }
     }
     // An ended run with a later turn in its journal observed unchanged stays
     // so while its record and environment do: the later turn can only be
     // appended to, and an ended observation is kept while it runs. The
     // periodic reconciler pass skips such a run (to-do 7562 (retired), task 4).
-    if (patch === null && seen.laterTurn && executionEnded(record.execution)) {
+    if (patch === null && seen.laterTurn && runTurnEnded(record.execution)) {
       reconciliations.markRunSettled(record);
     } else {
       reconciliations.forgetSettledRun(record.operationId);
     }
     return patch;
   });
+}
+
+/** Arm a Create PR run's pull-request monitor watch once per process; a failure is retried later. */
+export async function armPrMonitorWatch(
+  operationId: string,
+  environmentId: string,
+  context: PublicActionContext,
+): Promise<boolean> {
+  const reconciliations = context.command.runtime.publicApi;
+  if (reconciliations.hasPrMonitorWatch(operationId)) return true;
+  try {
+    await context.invoke("pr_monitor_watch", { environmentId, mode: "create-pending" });
+  } catch (error) {
+    log.warn("pr-monitor.watch-failed", { operationId, error: formatLogError(error) });
+    return false;
+  }
+  reconciliations.markPrMonitorWatch(operationId);
+  return true;
 }
 
 /** What one observation learned beyond its patch. */
@@ -139,17 +164,6 @@ function sameExecution(a: PublicExecutionState | undefined, b: PublicExecutionSt
   return (
     JSON.stringify({ ...a, observedAt: undefined }) ===
     JSON.stringify({ ...b, observedAt: undefined })
-  );
-}
-
-const TURN_ENDED_WITHOUT_OUTCOME = "The turn ended but its outcome was not recorded";
-
-/** Whether an observation said the run's turn had ended, whatever its outcome. */
-function executionEnded(execution: PublicExecutionState | undefined): boolean {
-  if (!execution) return false;
-  return (
-    execution.state === "unsupported" ||
-    (execution.state === "unknown" && execution.reason === TURN_ENDED_WITHOUT_OUTCOME)
   );
 }
 
@@ -505,7 +519,7 @@ async function evaluateRun(
   // session's bounded outcome list went back to `running` with each later
   // turn and to `unknown` when it finished, a record write each way for
   // every such run (to-do 7562 (retired)).
-  if (!ended && laterTurn && executionEnded(record.execution)) return null;
+  if (!ended && laterTurn && runTurnEnded(record.execution)) return null;
   if (!ended) {
     return settle({ state: activity === "working" || laterTurn ? "running" : "pending" }, accepted);
   }

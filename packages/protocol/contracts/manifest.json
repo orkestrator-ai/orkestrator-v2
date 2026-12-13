@@ -3768,7 +3768,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:6edefef128b25a047fffb10149d7e4d2f232a7e0a7aa3a1063f59e36c8fb2f2a",
-      "resultDigest": "sha256:531bd1581fe9daee77de76fda9cae58081701d2935855c801b750ab6c8b49ab5"
+      "resultDigest": "sha256:b0a5b8bc2442927386feac7b6d278539efb4ecced1ffff4308d14a10693b4ed6"
     },
     "get_github_cli_login": {
       "domain": "agent-servers",
@@ -8736,7 +8736,7 @@
         "workflow"
       ],
       "argsDigest": "sha256:93f078d2ac02455553cdacf458a3be06c80f4eab45c160f812702f664ed7f6b9",
-      "resultDigest": "sha256:531bd1581fe9daee77de76fda9cae58081701d2935855c801b750ab6c8b49ab5"
+      "resultDigest": "sha256:b0a5b8bc2442927386feac7b6d278539efb4ecced1ffff4308d14a10693b4ed6"
     },
     "start_github_cli_login": {
       "domain": "agent-servers",

@@ -370,7 +370,11 @@ async function runMutation(
     if (
       existing.action === "project.remove" ||
       existing.state !== "admitted" ||
-      existing.generation === context.generation
+      existing.generation === context.generation ||
+      // A recorded owner: reconciliation keeps it while that process runs and
+      // closes it out once it is gone, rather than running it a second time
+      // past another client's reservation of the same environment workflow.
+      typeof existing.resolved?.ownerPid === "number"
     ) {
       return replayResponse(await reconcileOperation(existing, context));
     }

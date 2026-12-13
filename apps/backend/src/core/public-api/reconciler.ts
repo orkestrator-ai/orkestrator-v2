@@ -254,10 +254,14 @@ export async function reconcileOperation(
   if (record.state === "admitted" && record.action !== "project.remove") {
     // Nothing ran for an admitted record. A replay of its key in a later
     // generation runs it; one left unclaimed for a day is closed out so it
-    // cannot pin its namespace forever.
+    // cannot pin its namespace forever. One whose recorded owner process is
+    // gone (checked above) is closed out at once: it may hold an
+    // environment's workflow reservation, and a toolbar client cannot replay
+    // a request key it kept only in memory.
     if (
       fromPreviousGeneration(record, context) &&
-      context.now() - Date.parse(record.createdAt) > STALE_ADMISSION_MS
+      (typeof record.resolved?.ownerPid === "number" ||
+        context.now() - Date.parse(record.createdAt) > STALE_ADMISSION_MS)
     ) {
       const updated = await context.command.storage.publicOperations.updatePublicOperation(
         record.operationId,

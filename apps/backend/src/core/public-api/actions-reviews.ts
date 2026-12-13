@@ -1,5 +1,6 @@
 import { processStartIdentity } from "../process-identity.js";
 import { reviewLaunchId } from "./review-recovery.js";
+import { armPrMonitorWatch } from "./run-observer.js";
 import type { ActionDefaultKey } from "@orkestrator/protocol/action-defaults";
 import { environmentActionDefault } from "../action-default-selection.js";
 import {
@@ -426,14 +427,22 @@ function buttonHandler(action: ButtonAction): MutationActionHandler<ButtonInput>
         action === "pr.create"
           ? {
               // Poll faster until the PR appears, as the Create PR button does.
-              afterAccepted: (target) =>
-                context.invoke("pr_monitor_watch", {
-                  environmentId: target.id,
-                  mode: "create-pending",
-                }),
+              // A failed watch is retried by the run's observer.
+              afterAccepted: (target, operationId) =>
+                armPrMonitorWatch(operationId, target.id, context),
             }
           : action === "pr.resolve"
-            ? { completionAction: "refresh-pr-after-agent-completion" }
+            ? {
+                completionAction: "refresh-pr-after-agent-completion",
+                // A plain press continues the open Resolve tab on its own agent
+                // and model; a chosen agent, model, reasoning or speed reuses
+                // only a tab of that agent.
+                explicitSelection:
+                  input.agent !== undefined ||
+                  input.model !== undefined ||
+                  input.reasoning !== undefined ||
+                  input.fastMode !== undefined,
+              }
             : action === "review.start"
               ? // A review tab, as the Review button opens: it offers Address all.
                 { reviewTab: true }

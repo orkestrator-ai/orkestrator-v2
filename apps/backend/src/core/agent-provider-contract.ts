@@ -1124,7 +1124,10 @@ export interface NativeAgentRuntimeProvider extends AgentSessionProvider {
     options: { cursor: string; limit: number; targetBytes: number },
   ): Promise<ProviderTranscriptPage | undefined>;
   /** Action-critical state read; never fetches transcript or optional discovery. */
-  sessionStateSnapshot?(sessionId: string): Promise<ProviderSessionStateSnapshot>;
+  sessionStateSnapshot?(
+    sessionId: string,
+    options?: { deferRuntimeHealth?: boolean },
+  ): Promise<ProviderSessionStateSnapshot>;
   /** Live, bounded model discovery for launch surfaces without a session yet. */
   modelCatalog?(): Promise<AgentModel[]>;
   /**

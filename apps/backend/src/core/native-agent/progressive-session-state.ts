@@ -127,11 +127,23 @@ export class NativeAgentProgressiveSessionState {
     const resolved = await this.host.resolveProjectionSession(input);
     if (!resolved) return null;
     const advertisedCapabilities = nativeCapabilities(input.agent);
+    // Until Codex has its first thread, runtime health probes global inventory
+    // (MCP, hooks, skills and rate limits). Let the next state read fetch the
+    // thread's inventory once the opening send has been acknowledged.
+    const deferRuntimeHealth =
+      input.agent === "codex" &&
+      !awaitModelCatalog &&
+      this.host.hasPendingSessionMutation(resolved.key) &&
+      !resolved.session.dispatchedRequestIds?.length &&
+      !resolved.session.resumeIdentity;
     timer?.sourceStarted();
     const sourceReads = Promise.all([
       this.context.resumeIdentity.read(resolved.session, () =>
         resolved.provider.sessionStateSnapshot
-          ? resolved.provider.sessionStateSnapshot(resolved.session.providerSessionId)
+          ? resolved.provider.sessionStateSnapshot(
+              resolved.session.providerSessionId,
+              deferRuntimeHealth ? { deferRuntimeHealth: true } : undefined,
+            )
           : resolved.provider.interactiveSnapshot
             ? this.context.reads.sharedInteractiveSnapshot(
                 input,

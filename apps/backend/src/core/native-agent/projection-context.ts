@@ -206,6 +206,7 @@ export interface NativeAgentTranscriptProjectionHost {
   catalogs: NativeAgentCatalogCache;
   /** A provider already serving this runtime; never starts a bridge. */
   cachedProvider?(input: NativeAgentProjectionInput): NativeAgentRuntimeProvider | undefined;
+  hasPendingSessionMutation(sessionKey: string): boolean;
   /** Last provider-owned activity; read without touching the provider. */
   observedActivity(
     sessionKey: string,

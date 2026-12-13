@@ -645,6 +645,7 @@ export class NativeAgentService {
           })
         : undefined;
     this.projections = new NativeAgentTranscriptProjection({
+      hasPendingSessionMutation: (key) => this.promptQueues.hasPendingSessionMutation(key),
       storage,
       options,
       ...(this.permissionRules ? { permissionRules: this.permissionRules } : {}),
@@ -1601,6 +1602,8 @@ export class NativeAgentService {
     return updated;
   }
 
+  private readonly codexSessionCreations = new Map<string, Promise<EnsuredNativeAgentSession>>();
+
   async ensureSession(input: EnsureNativeAgentSessionInput): Promise<EnsuredNativeAgentSession> {
     input = await this.trustedSessionInput(input);
     this.assertAcceptingWork();
@@ -1619,7 +1622,18 @@ export class NativeAgentService {
     );
     await this.assertEnvironmentLive(input.environmentId);
     const provider = await this.provider(input);
-    const existing = await this.storage.getNativeAgentSession(key);
+    let existing = await this.storage.getNativeAgentSession(key);
+    // The opening prompt and the tab race to create the same Codex session.
+    // A second model lookup can finish after dispatch has taken the session
+    // lease for thread/start. Wait only for publication, then use the normal
+    // read path with this caller's own identity and liveness checks.
+    if (!existing && !input.requireProviderSessionId && !input.initialPromptPresentation) {
+      const creating = this.codexSessionCreations.get(key);
+      if (creating) {
+        await creating.catch(() => undefined);
+        existing = await this.storage.getNativeAgentSession(key);
+      }
+    }
     const reportSession = Boolean(bugReportIdFromRuntimeId(input.environmentId));
     if (
       input.requireProviderSessionId &&
@@ -1679,6 +1693,28 @@ export class NativeAgentService {
       }
       await this.storage.invalidateNativeAgentSession(key, existing.providerSessionId);
     }
+    const creation = this.createSessionMapping(input, key, provider, existing);
+    // Only a shortcut. Beyond the bound the storage lease still orders creates.
+    if (
+      input.agent !== "codex" ||
+      this.codexSessionCreations.has(key) ||
+      this.codexSessionCreations.size >= 1024
+    )
+      return creation;
+    this.codexSessionCreations.set(key, creation);
+    try {
+      return await creation;
+    } finally {
+      this.codexSessionCreations.delete(key);
+    }
+  }
+
+  private async createSessionMapping(
+    input: EnsureNativeAgentSessionInput,
+    key: string,
+    provider: NativeAgentRuntimeProvider,
+    existing: PersistedNativeAgentSession | null,
+  ): Promise<EnsuredNativeAgentSession> {
     /*
      * Create the provider session under the native-agent lock alone.
      *
@@ -1716,7 +1752,10 @@ export class NativeAgentService {
         : undefined;
     const modelSubstitution = resolution?.substitution;
     if (resolution?.modelId) input = { ...input, model: resolution.modelId };
-    if (reportSession && (input.agent === "claude" || input.agent === "codex")) {
+    if (
+      bugReportIdFromRuntimeId(input.environmentId) &&
+      (input.agent === "claude" || input.agent === "codex")
+    ) {
       const approvalMode =
         input.approvalMode ??
         validBugReportApprovalMode(

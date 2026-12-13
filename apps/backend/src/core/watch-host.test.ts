@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { ChildProcess } from "node:child_process";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { mkdtemp, rm, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -50,6 +50,79 @@ function hostWith() {
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
 
 describe("WatchHost", () => {
+  test("linked worktrees share a watch until its last independent handle closes", async () => {
+    const { host, helpers } = hostWith();
+    const seen: string[] = [];
+    const listen = (name: string, recursive = true) => {
+      const handle = host.watch("/repo/.git/refs", (_, file) => seen.push(`${name} ${file}`), {
+        recursive,
+      });
+      handle.onEventsLost?.(() => seen.push(`${name} lost`));
+      return handle;
+    };
+    const first = listen("first");
+    const second = listen("second");
+    const shallow = listen("shallow", false);
+    first.close();
+    await expect(first.established).rejects.toMatchObject({ code: "ECANCELED" });
+    const helper = helpers[0]!;
+    helper.say({ type: "ready", id: 1 });
+    await second.established;
+    const late = listen("late");
+    await late.established;
+    expect(host.openWatches).toBe(3);
+    helper.say({ type: "events", batches: [[1, [["rename", "heads/main"]], true, true]] });
+    helper.say({ type: "ready", id: 2 });
+    await shallow.established;
+    expect(helper.sent).toEqual([
+      { op: "watch", id: 1, path: "/repo/.git/refs", recursive: true },
+      { op: "watch", id: 2, path: "/repo/.git/refs", recursive: false },
+    ]);
+    expect(seen).toEqual([
+      "second heads/main",
+      "second null",
+      "second lost",
+      "late heads/main",
+      "late null",
+      "late lost",
+    ]);
+    second.close();
+    late.close();
+    shallow.close();
+    const drained = once(helper.raw.stdin, "end");
+    helper.raw.stdin.end();
+    await drained;
+    expect(helper.sent.slice(2)).toEqual([
+      { op: "close", id: 1 },
+      { op: "close", id: 2 },
+    ]);
+    expect(host.openWatches).toBe(0);
+  });
+
+  test("a failed shared watch rejects all subscribers and can be opened again", async () => {
+    const { host, helpers } = hostWith();
+    const errors: string[] = [];
+    const subscribe = () => {
+      const handle = host.watch("/repo/.git", () => undefined, { recursive: false });
+      handle.on("error", (error) => errors.push(error.message));
+      return handle;
+    };
+    const a = subscribe();
+    const b = subscribe();
+    const helper = helpers[0]!;
+    helper.say({ type: "error", id: 1, code: "ENOENT" });
+    for (const handle of [a, b])
+      await expect(handle.established).rejects.toMatchObject({ code: "ENOENT" });
+    expect(errors).toHaveLength(2);
+    expect(host.openWatches).toBe(0);
+    const replacement = subscribe();
+    a.close();
+    helper.say({ type: "ready", id: 2 });
+    await replacement.established;
+    expect(host.openWatches).toBe(1);
+    replacement.close();
+  });
+
   test("a start returns before the helper answers, and only asks it", async () => {
     const { host, helpers } = hostWith();
     let established = false;

@@ -246,10 +246,18 @@ class HostedWatch implements WatchHandle {
   }
 }
 
+interface DirectoryWatch {
+  id: number;
+  key: string;
+  ready: boolean;
+  handles: Set<HostedWatch>;
+}
+
 /** One helper process and the watches it holds. */
 export class WatchHost {
   private child: ChildProcess | null = null;
-  private readonly watches = new Map<number, HostedWatch>();
+  private readonly watches = new Map<number, DirectoryWatch>();
+  private readonly directories = new Map<string, DirectoryWatch>();
   private nextId = 1;
   private input = "";
 
@@ -257,19 +265,38 @@ export class WatchHost {
 
   /** Returns at once; a path that cannot be watched reports through `error`. */
   watch(target: string, listener: WatchListener, options: { recursive: boolean }): WatchHandle {
-    const id = this.nextId++;
+    // Linked worktrees share the repository's common directory and refs. Only
+    // the first subscriber and last close need to rebuild the FSEvents stream.
+    const key = JSON.stringify([target, options.recursive]);
+    const existing = this.directories.get(key);
+    const directory: DirectoryWatch = existing ?? {
+      id: this.nextId++,
+      key,
+      ready: false,
+      handles: new Set(),
+    };
+    const { id, handles } = directory;
     const hosted = new HostedWatch(listener, (closing) => {
-      if (this.watches.get(id) !== closing) return;
+      if (!handles.delete(closing) || handles.size || !this.watches.has(id)) return;
+      this.directories.delete(key);
       this.watches.delete(id);
       this.send({ op: "close", id });
     });
-    this.watches.set(id, hosted);
-    this.send({ op: "watch", id, path: target, recursive: options.recursive });
+    handles.add(hosted);
+    if (!existing) {
+      this.watches.set(id, directory);
+      this.directories.set(key, directory);
+      this.send({ op: "watch", id, path: target, recursive: options.recursive });
+    } else if (directory.ready) {
+      hosted.ready();
+    }
     return hosted;
   }
 
   get openWatches(): number {
-    return this.watches.size;
+    let count = 0;
+    for (const directory of this.watches.values()) count += directory.handles.size;
+    return count;
   }
 
   /** Ends the helper. Open watches fail like any lost helper's. */
@@ -331,24 +358,33 @@ export class WatchHost {
 
   private dispatch(message: HostMessage): void {
     if (message.type === "ready") {
-      this.watches.get(message.id)?.ready();
+      const directory = this.watches.get(message.id);
+      if (!directory) return;
+      directory.ready = true;
+      for (const hosted of directory.handles) hosted.ready();
       return;
     }
     if (message.type === "error") {
-      const hosted = this.watches.get(message.id);
-      if (!hosted) return;
+      const directory = this.watches.get(message.id);
+      if (!directory) return;
+      this.directories.delete(directory.key);
       this.watches.delete(message.id);
-      hosted.fail(hostFailure(message.code));
+      this.failDirectory(directory, message.code);
       return;
     }
     for (const [id, events, overflow, lost] of message.batches) {
-      const hosted = this.watches.get(id);
-      if (!hosted) continue;
-      for (const [eventType, filename] of events) hosted.listener(eventType, filename);
-      // Too many to list: the same "unknown path" an unnamed event means.
-      if (overflow) hosted.listener("change", null);
-      // A listener may close the watch; a closed one hears nothing more.
-      if (lost === true && this.watches.get(id) === hosted) hosted.eventsLost();
+      const directory = this.watches.get(id);
+      if (!directory) continue;
+      // A listener can close itself, close a sibling or subscribe again.
+      const { handles } = directory;
+      for (const hosted of Array.from(handles)) {
+        for (const [eventType, filename] of events) {
+          if (!handles.has(hosted)) break;
+          hosted.listener(eventType, filename);
+        }
+        if (overflow && handles.has(hosted)) hosted.listener("change", null);
+        if (lost && handles.has(hosted)) hosted.eventsLost();
+      }
     }
   }
 
@@ -363,10 +399,17 @@ export class WatchHost {
     this.failAll(code);
   }
 
+  private failDirectory(directory: DirectoryWatch, code: string): void {
+    for (const hosted of Array.from(directory.handles)) {
+      if (directory.handles.delete(hosted)) hosted.fail(hostFailure(code));
+    }
+  }
+
   private failAll(code: string): void {
     const open = [...this.watches.values()];
     this.watches.clear();
-    for (const hosted of open) hosted.fail(hostFailure(code));
+    this.directories.clear();
+    for (const directory of open) this.failDirectory(directory, code);
   }
 }
 

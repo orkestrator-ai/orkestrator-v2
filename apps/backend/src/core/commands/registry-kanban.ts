@@ -1,3 +1,6 @@
+import { AGENT_PLATFORMS, normalizeAgentPlatforms } from "@orkestrator/protocol/agent-platforms";
+import { coordinatorProviderQualifications } from "../coordinator/index.js";
+import { linkFeatureTickets } from "../features/index.js";
 import { ticketHeldByBuild } from "../build-pipeline/index.js";
 import { kanbanTaskListRow } from "@orkestrator/protocol/kanban-list-row";
 import type { CommandRegistrar, RegistryDependencies } from "./registry-types.js";
@@ -37,6 +40,8 @@ import {
   retryFeaturePlanningCommand,
   saveProjectNotesCommand,
   setKanbanTaskLabelCommand,
+  listFeatureAgentsCommand,
+  convertFeatureStoriesCommand,
   startFeaturePlanningCommand,
   updateFeaturePlanCommand,
   updateKanbanTaskCommand,
@@ -336,6 +341,17 @@ export function registerKanbanCommands(
   // Backend-owned planning workflow. The renderer sends the user's message and
   // then renders the record; every step after this — environment, bridge,
   // session, dispatch, reply, parse, persist — happens without it.
+  register(listFeatureAgentsCommand, async (_args, { storage }) => {
+    const { global } = await storage.loadConfig();
+    const qualifications = coordinatorProviderQualifications({
+      tierSetting: global.coordinatorProviderTiers,
+      enabledPlatforms: normalizeAgentPlatforms(global.enabledAgentPlatforms),
+    });
+    return AGENT_PLATFORMS.filter((agent) => qualifications[agent]?.available);
+  });
+  register(convertFeatureStoriesCommand, ({ featureId }, { storage }) =>
+    linkFeatureTickets(storage, featureId),
+  );
   register(startFeaturePlanningCommand, (args, context) => {
     return requireFeaturePlanning(context).start(asStartFeaturePlanningInput(args));
   });

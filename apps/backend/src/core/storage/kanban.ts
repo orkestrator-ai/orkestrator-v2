@@ -337,6 +337,7 @@ export class KanbanRepository {
       KanbanTaskContentInput,
     expectedProjectId?: string,
     options: {
+      expectedStoryVersion?: string;
       notifyDeliveryPolicyChange?: boolean;
       /**
        * A build lifecycle write (`build-pipeline/kanban-lifecycle.ts`): it
@@ -371,6 +372,20 @@ export class KanbanRepository {
         throw new Error(`Kanban task not found: ${taskId}`);
       }
 
+      if (
+        options.expectedStoryVersion &&
+        (task.updatedAt ?? task.createdAt) !== options.expectedStoryVersion
+      ) {
+        if (
+          task.title === updates.title &&
+          task.description === updates.description &&
+          task.acceptanceCriteria === updates.acceptanceCriteria
+        )
+          return normalizeKanbanTask(task);
+        throw new Error(
+          "The ticket changed during refinement. Review it and send your request again.",
+        );
+      }
       if (options.canMoveOnAdmission && !(await options.canMoveOnAdmission())) {
         return normalizeKanbanTask(task);
       }
@@ -1156,6 +1171,26 @@ export class KanbanRepository {
     return result;
   }
 
+  async linkStoryTickets(featureId: string, links: Map<string, string>, operationId?: string) {
+    return this.mutateFeaturePlans(
+      (plans) => {
+        const plan = plans.find((item) => item.id === featureId);
+        if (!plan || (operationId && plan.planning?.operationId !== operationId))
+          throw new Error("Planning changed while linking tickets");
+        for (const story of plan.stories) {
+          const ticketId = links.get(story.id);
+          if (ticketId && !story.ticketId) {
+            story.ticketId = ticketId;
+            delete story.pendingTicket;
+          }
+        }
+        plan.updatedAt = nowIso();
+        return plan;
+      },
+      (plan) => plan.projectId,
+    );
+  }
+
   async createFeaturePlan(projectId: string, id: string = randomUUID()): Promise<FeaturePlan> {
     return this.mutateFeaturePlans(
       (plans) => {
@@ -1210,6 +1245,15 @@ export class KanbanRepository {
         const originalCreatedAt = plan.createdAt;
         const originalOrder = plan.order;
         const originalPlanning = plan.planning;
+        // A legacy editor round-trips only the story text and chat.
+        if (updates.stories) {
+          const existing = new Map(plan.stories.map((story) => [story.id, story]));
+          for (const story of updates.stories) {
+            const original = existing.get(story.id);
+            if (original?.ticketId) story.ticketId = original.ticketId;
+            if (original?.pendingTicket) story.pendingTicket = true;
+          }
+        }
         Object.assign(plan, updates);
         plan.id = originalId;
         plan.projectId = originalProjectId;
@@ -1660,6 +1704,7 @@ export type KanbanStorage = Pick<
   | "kanbanStoreRevision"
   | "addKanbanTask"
   | "findKanbanTaskByRequestId"
+  | "linkStoryTickets"
   | "updateKanbanTask"
   | "recordKanbanCriteriaChecks"
   | "closeKanbanTasksForMergedPullRequests"

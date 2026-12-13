@@ -1,3 +1,4 @@
+import { isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { isCodexReasoningEffort } from "@orkestrator/protocol/codex-model-catalog";
 import { isValidTimeZone } from "@orkestrator/protocol/schedule-time";
 import { addressFindingsRepairsPreExistingEnabled } from "@orkestrator/protocol/address-findings-pre-existing";
@@ -848,7 +849,10 @@ export function asFeaturePlanUpdates(
 }
 
 export function asStartFeaturePlanningInput(args: JsonRecord): StartFeaturePlanningInput {
+  if (args.agent !== undefined && !isAgentPlatform(args.agent))
+    throw new Error("Unknown planning agent");
   const input: StartFeaturePlanningInput = {
+    ...(args.agent ? { agent: args.agent } : {}),
     ...(args.operationId === undefined
       ? {}
       : { operationId: asNonBlankString(args.operationId, "operationId") }),

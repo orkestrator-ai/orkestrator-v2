@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, within, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import type { ReactNode } from "react";
 import * as realVirtualizedMessageList from "@/components/chat/VirtualizedMessageList";
@@ -13,7 +13,7 @@ import {
   stripFeaturePlannerStateBlocks,
   stripStoryRefinementStateBlocks,
 } from "@/lib/feature-planner";
-import { buildPipelineFixture } from "@/test/build-pipeline-fixture";
+
 import { kanbanTask } from "@/test/kanban-task";
 import { buildPipelineStore } from "@/stores/buildPipelineStore";
 import { configStore } from "@/stores/configStore";
@@ -219,6 +219,7 @@ mock.module("@/hooks/useEnvironments", () => ({
 }));
 mock.module("@/lib/backend", () => ({
   ...realBackendSnapshot,
+  listFeatureAgents: async () => ["codex", "claude"],
   startFeaturePlanBuild: startFeaturePlanBuildMock,
   getEnvironment: getEnvironmentMock,
   updateEnvironmentAgentSettings: updateEnvironmentAgentSettingsMock,
@@ -245,15 +246,6 @@ afterAll(() => {
 });
 
 const NOW = "2026-01-01T00:00:00.000Z";
-
-function pendingUser(createdAt = NOW, id = "pending-user"): FeaturePlanMessage {
-  return {
-    id,
-    role: "user",
-    content: id,
-    createdAt,
-  };
-}
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -695,7 +687,7 @@ describe("FeaturesView message drafts", () => {
         expect(
           (
             screen.getByPlaceholderText(
-              "Describe the feature or answer Codex...",
+              "Describe the feature or answer the agent...",
             ) as HTMLTextAreaElement
           ).value,
         ).toBe("Wait for features"),
@@ -725,7 +717,7 @@ describe("FeaturesView message drafts", () => {
       expect(
         (
           screen.getByPlaceholderText(
-            "Describe the feature or answer Codex...",
+            "Describe the feature or answer the agent...",
           ) as HTMLTextAreaElement
         ).value,
       ).toBe("Recovered backend draft"),
@@ -735,7 +727,7 @@ describe("FeaturesView message drafts", () => {
   test("flushes a changed feature chat draft when the view unmounts before debounce", async () => {
     seedStores(chatFeature());
     const view = renderInAppCommandScope(<FeaturesView projectId="project-1" />);
-    const composer = screen.getByPlaceholderText("Describe the feature or answer Codex...");
+    const composer = screen.getByPlaceholderText("Describe the feature or answer the agent...");
 
     fireEvent.change(composer, { target: { value: "Persist before unmount" } });
     view.unmount();
@@ -757,7 +749,7 @@ describe("FeaturesView message drafts", () => {
   test("restores an unfinished feature message after remounting", () => {
     seedStores(chatFeature());
     const view = renderInAppCommandScope(<FeaturesView projectId="project-1" />);
-    const composer = screen.getByPlaceholderText("Describe the feature or answer Codex...");
+    const composer = screen.getByPlaceholderText("Describe the feature or answer the agent...");
 
     fireEvent.change(composer, { target: { value: "A half-finished feature message" } });
     view.unmount();
@@ -766,7 +758,7 @@ describe("FeaturesView message drafts", () => {
     expect(
       (
         screen.getByPlaceholderText(
-          "Describe the feature or answer Codex...",
+          "Describe the feature or answer the agent...",
         ) as HTMLTextAreaElement
       ).value,
     ).toBe("A half-finished feature message");
@@ -810,26 +802,26 @@ describe("FeaturesView message drafts", () => {
     expect(
       (
         screen.getByPlaceholderText(
-          "Describe the feature or answer Codex...",
+          "Describe the feature or answer the agent...",
         ) as HTMLTextAreaElement
       ).value,
     ).toBe("first feature draft");
-    fireEvent.click(screen.getByText("Second Feature").closest("button")!);
+    fireEvent.click(screen.getByRole("button", { name: /Second Feature/ })!);
     await waitFor(() =>
       expect(
         (
           screen.getByPlaceholderText(
-            "Describe the feature or answer Codex...",
+            "Describe the feature or answer the agent...",
           ) as HTMLTextAreaElement
         ).value,
       ).toBe("second feature draft"),
     );
-    fireEvent.click(screen.getByText("First Feature").closest("button")!);
+    fireEvent.click(screen.getByRole("button", { name: /First Feature/ })!);
     await waitFor(() =>
       expect(
         (
           screen.getByPlaceholderText(
-            "Describe the feature or answer Codex...",
+            "Describe the feature or answer the agent...",
           ) as HTMLTextAreaElement
         ).value,
       ).toBe("first feature draft"),
@@ -849,7 +841,13 @@ describe("FeaturesView message drafts", () => {
 
     fireEvent.click(screen.getByTitle("Send message"));
     await waitFor(() =>
-      expect(startPlanningMock).toHaveBeenCalledWith("feature-1", "feature", "send feature"),
+      expect(startPlanningMock).toHaveBeenCalledWith(
+        "feature-1",
+        "feature",
+        "send feature",
+        undefined,
+        undefined,
+      ),
     );
     expect(appCommandStore(featurePlanStore).getState().getChatDraft("feature:feature-1")).toBe("");
     expect(appCommandStore(featurePlanStore).getState().getChatDraft("feature:other")).toBe(
@@ -875,7 +873,13 @@ describe("FeaturesView message drafts", () => {
     fireEvent.click(screen.getByTitle("Send message"));
 
     await waitFor(() =>
-      expect(startPlanningMock).toHaveBeenCalledWith("feature-1", "story", "send story", "story-1"),
+      expect(startPlanningMock).toHaveBeenCalledWith(
+        "feature-1",
+        "story",
+        "send story",
+        "story-1",
+        undefined,
+      ),
     );
     expect(
       appCommandStore(featurePlanStore).getState().getChatDraft("feature:feature-1:story:story-1"),
@@ -900,13 +904,15 @@ describe("FeaturesView message drafts", () => {
         "feature-1",
         "feature",
         "keep my exact wording",
+        undefined,
+        undefined,
       ),
     );
     await waitFor(() =>
       expect(
         (
           screen.getByPlaceholderText(
-            "Describe the feature or answer Codex...",
+            "Describe the feature or answer the agent...",
           ) as HTMLTextAreaElement
         ).value,
       ).toBe("  keep my exact wording  "),
@@ -933,6 +939,7 @@ describe("FeaturesView message drafts", () => {
         "story",
         "preserve story spacing",
         "story-1",
+        undefined,
       ),
     );
     await waitFor(() =>
@@ -956,9 +963,9 @@ describe("FeaturesView backend-owned planning controls", () => {
 
     renderInAppCommandScope(<FeaturesView projectId="project-1" />);
 
-    expect(screen.getByText("Codex is working...")).toBeTruthy();
+    expect(screen.getByText("Agent is working...")).toBeTruthy();
     expect(screen.getByTitle("Send message").hasAttribute("disabled")).toBe(true);
-    const refresh = screen.getByTitle("Refresh Codex status");
+    const refresh = screen.getByTitle("Refresh planning status");
     expect(refresh.hasAttribute("disabled")).toBe(true);
     fireEvent.click(refresh);
     expect(loadFeaturesMock).toHaveBeenCalledTimes(1);
@@ -1030,7 +1037,7 @@ describe("FeaturesView backend-owned planning controls", () => {
     loadFeaturesMock.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
     renderInAppCommandScope(<FeaturesView projectId="project-1" />);
 
-    fireEvent.click(screen.getByTitle("Refresh Codex status"));
+    fireEvent.click(screen.getByTitle("Refresh planning status"));
 
     await waitFor(() => expect(loadFeaturesMock).toHaveBeenCalledTimes(2));
     expect(mockToastError).toHaveBeenCalledWith("Failed to refresh feature planning", {
@@ -1078,7 +1085,7 @@ describe("FeaturesView conversation ordering", () => {
 
     renderInAppCommandScope(<FeaturesView projectId="project-1" />);
 
-    const featureButtons = screen
+    const featureButtons = within(screen.getByRole("complementary"))
       .getAllByRole("button")
       .filter((button) => button.textContent?.includes("user message"));
     expect(featureButtons.map((button) => button.textContent)).toEqual([
@@ -1111,7 +1118,7 @@ describe("FeaturesView conversation ordering", () => {
 
     renderInAppCommandScope(<FeaturesView projectId="project-1" />);
 
-    const buttons = screen
+    const buttons = within(screen.getByRole("complementary"))
       .getAllByRole("button")
       .filter((button) => button.textContent?.startsWith("Feature "));
     expect(buttons.map((button) => button.textContent?.slice(0, 9))).toEqual([
@@ -1160,7 +1167,7 @@ describe("FeaturesView conversation ordering", () => {
       "Missing earlier order",
       "Invalid later order",
     ];
-    const ordered = screen
+    const ordered = within(screen.getByRole("complementary"))
       .getAllByRole("button")
       .map((button) => titles.find((title) => button.textContent?.includes(title)))
       .filter(Boolean);
@@ -1210,7 +1217,7 @@ describe("FeaturesView conversation ordering", () => {
     renderInAppCommandScope(<FeaturesView projectId="project-1" />);
 
     expect(screen.queryByText("Other project feature") === null).toBe(true);
-    const buttons = screen
+    const buttons = within(screen.getByRole("complementary"))
       .getAllByRole("button")
       .filter((button) => button.textContent?.includes("project feature"));
     expect(buttons.map((button) => button.textContent)).toEqual([
@@ -1238,7 +1245,7 @@ describe("FeaturesView conversation ordering", () => {
     seedStores([featureA, featureB]);
     renderInAppCommandScope(<FeaturesView projectId="project-1" />);
 
-    fireEvent.click(screen.getByText("Feature B").closest("button")!);
+    fireEvent.click(screen.getByRole("button", { name: /Feature B/ }));
     await waitFor(() => {
       expect(screen.getByRole("tab", { name: "Stories" }).getAttribute("aria-selected")).toBe(
         "true",
@@ -1264,7 +1271,7 @@ describe("FeaturesView conversation ordering", () => {
       });
     });
 
-    const buttons = screen
+    const buttons = within(screen.getByRole("complementary"))
       .getAllByRole("button")
       .filter((button) => button.textContent?.startsWith("Feature "));
     expect(buttons[0]?.textContent).toContain("Feature A");
@@ -1317,7 +1324,7 @@ describe("FeaturesView lifecycle and navigation", () => {
     view.rerender(<FeaturesView projectId="project-2" />);
 
     await waitFor(() => expect(loadFeaturesMock).toHaveBeenCalledWith("project-2"));
-    expect(screen.getByText("Project two")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Project two/ })).toBeTruthy();
     expect(screen.queryByText("Project one") === null).toBe(true);
   });
 
@@ -1341,7 +1348,7 @@ describe("FeaturesView lifecycle and navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "New feature" }));
 
     await waitFor(() => expect(createFeatureMock).toHaveBeenCalledTimes(1));
-    expect(screen.getByText("Existing feature")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Existing feature/ })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Stories" }).getAttribute("aria-selected")).toBe("true");
   });
 
@@ -1359,13 +1366,13 @@ describe("FeaturesView lifecycle and navigation", () => {
     renderInAppCommandScope(<FeaturesView projectId="project-1" />);
 
     expect(screen.getByRole("tab", { name: "Chat" }).getAttribute("aria-selected")).toBe("true");
-    fireEvent.click(screen.getByText("With stories").closest("button")!);
+    fireEvent.click(screen.getByRole("button", { name: /With stories/ })!);
     await waitFor(() =>
       expect(screen.getByRole("tab", { name: "Stories" }).getAttribute("aria-selected")).toBe(
         "true",
       ),
     );
-    fireEvent.click(screen.getByText("Without stories").closest("button")!);
+    fireEvent.click(screen.getByRole("button", { name: /Without stories/ })!);
     await waitFor(() =>
       expect(screen.getByRole("tab", { name: "Chat" }).getAttribute("aria-selected")).toBe("true"),
     );
@@ -1482,10 +1489,10 @@ describe("FeaturesView lifecycle and navigation", () => {
 
     const blankButton = screen.getByText("new feature").closest("button")!;
     expect(blankButton.textContent).not.toContain("0 stor");
-    expect(screen.getByText("One story feature").closest("button")?.textContent).toContain(
+    expect(screen.getByRole("button", { name: /One story feature/ })?.textContent).toContain(
       "1 story",
     );
-    expect(screen.getByText("Two story feature").closest("button")?.textContent).toContain(
+    expect(screen.getByRole("button", { name: /Two story feature/ })?.textContent).toContain(
       "2 stories",
     );
   });
@@ -1624,18 +1631,18 @@ describe("NativeStyleChatPanel", () => {
     const onRefresh = mock(() => undefined);
     const view = renderPanel({ onRefresh });
 
-    fireEvent.click(screen.getByTitle("Refresh Codex status"));
+    fireEvent.click(screen.getByTitle("Refresh planning status"));
     expect(onRefresh).toHaveBeenCalledTimes(1);
 
     view.rerender(<NativeStyleChatPanel {...view.props} isRunning />);
-    const refresh = screen.getByTitle("Refresh Codex status");
+    const refresh = screen.getByTitle("Refresh planning status");
     expect(refresh.hasAttribute("disabled")).toBe(true);
     fireEvent.click(refresh);
     expect(onRefresh).toHaveBeenCalledTimes(1);
     expect(screen.getByText("Working...")).toBeTruthy();
 
     view.rerender(<NativeStyleChatPanel {...view.props} onRefresh={undefined} />);
-    expect(screen.queryByTitle("Refresh Codex status") === null).toBe(true);
+    expect(screen.queryByTitle("Refresh planning status") === null).toBe(true);
   });
 
   test("sends the original draft by button and Enter but not Shift+Enter", () => {
@@ -1674,208 +1681,51 @@ describe("NativeStyleChatPanel", () => {
   });
 });
 
-describe("FeaturesView build action", () => {
-  beforeEach(() => {
-    startFeaturePlanBuildMock.mockReset();
-    startFeaturePlanBuildMock.mockImplementation(unknownFeaturePlanBuild);
-  });
-
-  describe("through the backend's one-request launch", () => {
-    const started = {
-      featureId: "feature-1",
-      taskId: "task-backend",
-      reused: false,
-      pipeline: buildPipelineFixture({
-        id: "pipeline-backend",
-        projectId: "project-1",
-        taskId: "task-backend",
-        environmentId: "",
-      }),
-    };
-
-    test("sends only the plan and adopts the pipeline the backend started", async () => {
-      startFeaturePlanBuildMock.mockImplementation(async () => started);
-      seedStores(featureWithStories({ codexEnvironmentId: "env-feature" }));
-
-      renderInAppCommandScope(<FeaturesView projectId="project-1" />);
-      fireEvent.click(screen.getByRole("button", { name: "Build" }));
-
-      await waitFor(() =>
-        expect(startFeaturePlanBuildMock).toHaveBeenCalledWith({ featureId: "feature-1" }),
-      );
-      await waitFor(() =>
-        expect(
-          appCommandStore(buildPipelineStore).getState().pipelines.get("pipeline-backend"),
-        ).toBeTruthy(),
-      );
-      // The renderer creates no ticket and starts or links nothing itself.
-      expect(addTaskMock).not.toHaveBeenCalled();
-      expect(startBuildMock).not.toHaveBeenCalled();
-      expect(updateFeatureMock).not.toHaveBeenCalled();
-    });
-
-    test("reports a refusal and writes nothing back", async () => {
-      startFeaturePlanBuildMock.mockImplementation(async () => {
-        throw new Error("environment failed");
-      });
-      seedStores(featureWithStories());
-
-      renderInAppCommandScope(<FeaturesView projectId="project-1" />);
-      fireEvent.click(screen.getByRole("button", { name: "Build" }));
-
-      await waitFor(() =>
-        expect(mockToastError).toHaveBeenCalledWith("Failed to start the build pipeline", {
-          description: "environment failed",
-        }),
-      );
-      expect(addTaskMock).not.toHaveBeenCalled();
-      expect(updateFeatureMock).not.toHaveBeenCalled();
-      expect(screen.getByRole("button", { name: "Build" }).hasAttribute("disabled")).toBe(false);
-    });
-
-    test("names another client's active build without the generic prefix", async () => {
-      startFeaturePlanBuildMock.mockImplementation(async () => {
-        throw new Error("This feature already has an active build");
-      });
-      seedStores(featureWithStories());
-
-      renderInAppCommandScope(<FeaturesView projectId="project-1" />);
-      fireEvent.click(screen.getByRole("button", { name: "Build" }));
-
-      await waitFor(() =>
-        expect(mockToastError).toHaveBeenCalledWith("This feature already has an active build"),
-      );
-    });
-  });
-
-  test("renders the Build button in the tab header when the feature has stories", () => {
+describe("FeaturesView ticket actions", () => {
+  test("offers conversion for legacy stories without launching a plan", () => {
     seedStores(featureWithStories());
-
     renderInAppCommandScope(<FeaturesView projectId="project-1" />);
-
-    expect(screen.getByRole("button", { name: "Build" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Convert to tickets" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Build" }) === null).toBe(true);
+    expect(startFeaturePlanBuildMock).not.toHaveBeenCalled();
   });
-
-  test("offers to resume a claimed build that never linked a pipeline", async () => {
-    const started = {
-      featureId: "feature-1",
-      taskId: "task-existing",
-      reused: true,
-      pipeline: buildPipelineFixture({
-        id: "pipeline-resumed",
-        projectId: "project-1",
-        taskId: "task-existing",
-        environmentId: "env-feature",
-      }),
-    };
-    startFeaturePlanBuildMock.mockImplementation(async () => started);
-    seedStores(featureWithStories({ status: "building", buildTaskId: "task-existing" }));
-
-    renderInAppCommandScope(<FeaturesView projectId="project-1" />);
-    const resume = screen.getByRole("button", { name: "Resume build" });
-    expect(resume.hasAttribute("disabled")).toBe(false);
-    fireEvent.click(resume);
-
-    await waitFor(() =>
-      expect(startFeaturePlanBuildMock).toHaveBeenCalledWith({ featureId: "feature-1" }),
-    );
-    expect(addTaskMock).not.toHaveBeenCalled();
-  });
-
-  test("keeps Build disabled while a plan is building without a claimed ticket", () => {
-    seedStores(featureWithStories({ status: "building" }));
-
-    renderInAppCommandScope(<FeaturesView projectId="project-1" />);
-
-    expect(screen.getByRole("button", { name: "Build" }).hasAttribute("disabled")).toBe(true);
-  });
-
-  test("keeps Build disabled after remount when the feature has a durable reservation", () => {
+  test("each linked story has its own build action and reads the current board title", async () => {
     seedStores(
       featureWithStories({
-        status: "building",
-        buildTaskId: "task-existing",
-        buildPipelineId: "pipeline-existing",
+        stories: [
+          makeStory({ ticketId: "task-1" }),
+          makeStory({ id: "story-2", ticketId: "task-2" }),
+        ],
       }),
     );
-
-    const first = renderInAppCommandScope(<FeaturesView projectId="project-1" />);
-    expect(screen.getByRole("button", { name: "Build" }).hasAttribute("disabled")).toBe(true);
-    first.unmount();
-
+    appCommandStore(kanbanStore).setState({
+      tasks: [makeTask(), makeTask({ id: "task-2", title: "Second", status: "in-progress" })],
+    });
     renderInAppCommandScope(<FeaturesView projectId="project-1" />);
-    const build = screen.getByRole("button", { name: "Build" });
-    expect(build.hasAttribute("disabled")).toBe(true);
-    fireEvent.click(build);
-    expect(addTaskMock).not.toHaveBeenCalled();
-    expect(startBuildMock).not.toHaveBeenCalled();
-  });
-
-  test("blocks Build while any project planning turn is active", async () => {
-    seedStores([
-      featureWithStories({
-        id: "feature-a",
-        title: "Feature A",
-        order: 0,
-      }),
-      chatFeature({
-        id: "feature-b",
-        title: "Feature B",
-        messages: [pendingUser()],
-        order: 1,
-        // Backend-owned: the record is on the plan, so it is visible to every
-        // client and survives a reload of this one.
-        planning: {
-          version: 1,
-          operationId: "feature-b-running",
-          featureId: "feature-b",
-          projectId: "project-1",
-          kind: "feature",
-          userMessage: "please plan",
-          phase: "running",
-          startedAt: NOW,
-          updatedAt: NOW,
-          backendRevision: 1,
-        },
-      }),
-    ]);
-
-    renderInAppCommandScope(<FeaturesView projectId="project-1" />);
-
-    fireEvent.click(screen.getByText("Feature A").closest("button")!);
-    const build = await screen.findByRole("button", { name: "Build" });
-    expect(build.hasAttribute("disabled")).toBe(true);
-    fireEvent.click(build);
-    expect(addTaskMock).not.toHaveBeenCalled();
-    expect(startBuildMock).not.toHaveBeenCalled();
-  });
-
-  test("hides the Build button when the feature has no stories", () => {
-    seedStores(featureWithStories({ status: "collecting", stories: [] }));
-
-    renderInAppCommandScope(<FeaturesView projectId="project-1" />);
-
-    expect(screen.queryByRole("button", { name: "Build" }) === null).toBe(true);
-  });
-
-  test("suppresses a second build click while the backend launch is pending", async () => {
-    let finish!: () => void;
-    startFeaturePlanBuildMock.mockImplementationOnce(
-      () =>
-        new Promise((_resolve, reject) => {
-          finish = () => reject(new Error("environment failed"));
-        }),
+    expect(screen.getByRole("button", { name: "Build Task" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Build Second" })).toBeTruthy();
+    const picker = screen.getByRole("button", { name: "Planning agent" });
+    await waitFor(() => expect(picker.textContent).toContain("Codex"));
+    fireEvent.keyDown(picker, { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "Claude Code" }));
+    await waitFor(() => expect(picker.textContent).toContain("Claude Code"));
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Chat" }), { button: 0 });
+    fireEvent.change(
+      await screen.findByPlaceholderText("Describe the feature or answer the agent..."),
+      {
+        target: { value: "Plan the next story" },
+      },
     );
-    seedStores(featureWithStories());
-    renderInAppCommandScope(<FeaturesView projectId="project-1" />);
-
-    const build = screen.getByRole("button", { name: "Build" });
-    fireEvent.click(build);
-    await waitFor(() => expect(build.hasAttribute("disabled")).toBe(true));
-    fireEvent.click(build);
-    expect(startFeaturePlanBuildMock).toHaveBeenCalledTimes(1);
-
-    await act(async () => finish());
-    await waitFor(() => expect(build.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(screen.getByTitle("Send message"));
+    await waitFor(() =>
+      expect(startPlanningMock).toHaveBeenCalledWith(
+        "feature-1",
+        "feature",
+        "Plan the next story",
+        undefined,
+        "claude",
+      ),
+    );
+    expect(startFeaturePlanBuildMock).not.toHaveBeenCalled();
   });
 });

@@ -10,6 +10,25 @@ Code: `packages/protocol/src/ticket-sections.ts` (schema, markdown, mirrors,
 migration), `apps/backend/src/core/storage/kanban.ts` (reads and writes),
 `apps/web/src/components/tickets/` (tiles).
 
+## Features and Kanban
+
+Each new story from Features gets its own backlog ticket. A saved plan with
+unlinked stories offers **Convert to tickets**. The backend records the story
+ids before creating tickets and uses a stable request key per feature and story
+so a retry can finish a partial conversion. Removing a story from a plan leaves
+its board ticket intact.
+
+Open a story to refine it. The planner reads the current ticket and checks its
+version before writing, so a concurrent board edit requires another review.
+**Build** opens the same launcher as the Kanban card. Each ticket can run its
+own pipeline while other stories are still being refined.
+
+Planning uses the project's local checkout and a private read-only bridge
+for the selected coordinator-qualified agent. Before each turn the backend
+fetches the tracking branch and fast-forwards when safe. If it cannot verify
+the upstream or the checkout is blocked, resolve that condition and retry.
+Only launching a build requests a build environment.
+
 ## Kinds
 
 | Kind | Who writes it | What it says |
@@ -288,11 +307,9 @@ even with no policy; the pipeline's Ticket node keeps the read-only view of its
 snapshot. A launch saves its choice to the ticket (`launch_build_pipeline`), and
 a choice equal to the ticket's own writes nothing. The delivery note is kept.
 The form's "Pipeline" option has the same control under Advanced and saves it
-on the ticket it creates. Other launchers have no control and use the ticket's
-policy: the coordinator's `start_build_pipeline` deliberately has no override
-(and is linked to its ticket, so the too-late comment below reaches it too),
-and a Features view build creates a ticket with none, which can be set on its
-tile while it runs.
+on the ticket it creates. Features uses the same control as the Kanban card for each story.
+The coordinator's `start_build_pipeline` uses its linked ticket's policy
+without an override, so the too-late comment below reaches it too.
 
 **Too late.** Once Verify passes the decision is on the pipeline
 (`BuildPipeline.delivery`), and an edit cannot undo it. The ticket still accepts

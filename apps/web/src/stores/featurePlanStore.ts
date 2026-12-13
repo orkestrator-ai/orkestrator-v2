@@ -79,6 +79,7 @@ export interface FeaturePlanState {
     kind: FeaturePlanningKind,
     userMessage: string,
     storyId?: string,
+    agent?: import("@orkestrator/protocol/agent-platforms").AgentPlatform,
   ) => Promise<FeaturePlanningRecord | undefined>;
   retryPlanning: (featureId: string) => Promise<FeaturePlanningRecord | undefined>;
   cancelPlanning: (featureId: string) => Promise<boolean>;
@@ -248,9 +249,15 @@ export const featurePlanStore = defineScopedStore<FeaturePlanState>(
 
       getChatDraft: (chatId) => get().chatDrafts.get(chatId) ?? "",
 
-      startPlanning: async (featureId, kind, userMessage, storyId) => {
+      startPlanning: async (featureId, kind, userMessage, storyId, agent) => {
         try {
-          const record = await api().startFeaturePlanning(featureId, kind, userMessage, storyId);
+          const record = await api().startFeaturePlanning(
+            featureId,
+            kind,
+            userMessage,
+            storyId,
+            agent,
+          );
           // The backend persists the user message as part of accepting the
           // request, so refresh rather than guessing what it wrote.
           const projectId = get().currentProjectId;

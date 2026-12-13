@@ -66,6 +66,8 @@ function isBusyRefusal(error: unknown): boolean {
 }
 
 export interface FastForwardProjectCheckoutOptions {
+  /** A planner must know the upstream was refreshed before it reads files. */
+  requireFreshUpstream?: boolean;
   /**
    * Bypass the fetch cooldown. Defaults to true: a merge just moved the
    * remote. Mail to the coordinator passes false and settles for a fetch at
@@ -93,6 +95,11 @@ export async function fastForwardProjectCheckout(
   const status = await git.fetch(projectId, options.forceFetch ?? true).catch(() => null);
   if (!status || status.remoteState === "stale" || status.lastError?.operation === "fetch")
     return "no-status";
+  if (
+    options.requireFreshUpstream &&
+    (!status.upstream || status.behind === null || status.remoteState !== "fresh")
+  )
+    return "no-status";
   const decision = decideUpstreamMergeOffer(status);
   if (!decision.offer) {
     return decision.reason === "blocked" || decision.reason === "no-status"
@@ -101,7 +108,12 @@ export async function fastForwardProjectCheckout(
   }
   if (options.proceed && !options.proceed()) return "abandoned";
   try {
-    await (git.syncAfterMerge?.(projectId) ?? git.sync(projectId));
+    const synced = await (git.syncAfterMerge?.(projectId) ?? git.sync(projectId));
+    if (
+      options.requireFreshUpstream &&
+      (synced.upstream !== status.upstream || synced.behind !== 0)
+    )
+      return "blocked";
     return "fast-forwarded";
   } catch (error) {
     if (isBusyRefusal(error)) return "busy";

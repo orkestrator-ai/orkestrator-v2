@@ -40,7 +40,7 @@ export function createLaunchesApi(client: BackendClient) {
     return pipelines(client).launch_build_pipeline({ ...input });
   }
 
-  /** The Features view's Build: the backend claims, creates the ticket and starts. */
+  /** Legacy whole-plan launch where the backend claims, creates the ticket and starts. */
   async function startFeaturePlanBuild(
     input: StartFeaturePlanBuildInput,
   ): Promise<StartFeaturePlanBuildResult> {

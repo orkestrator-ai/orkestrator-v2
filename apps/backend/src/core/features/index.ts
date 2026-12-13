@@ -6,3 +6,4 @@ export { debugSourceTabs, readDebugTabTranscript } from "./debug-build-transcrip
 export { FeatureBuildTasks } from "./build-tasks.js";
 export { startFeaturePlanBuild } from "./plan-build.js";
 export { FeaturePlanningService } from "./planning.js";
+export { linkFeatureTickets } from "./tickets.js";

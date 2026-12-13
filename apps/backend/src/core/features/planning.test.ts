@@ -5,6 +5,7 @@ import path from "node:path";
 import type { FeaturePlanningRecord } from "@orkestrator/protocol/feature-planning";
 import { ACCEPTANCE_CRITERIA_RULE } from "@orkestrator/protocol/ticket-sections";
 import { StorageService } from "../storage/service.js";
+import { linkFeatureTickets } from "./tickets.js";
 import { FeaturePlanningService } from "./planning.js";
 import { WorkflowResultService } from "../workflows/result-service.js";
 import { WorkflowResultRollout } from "../workflows/result-rollout.js";
@@ -697,6 +698,44 @@ describe("FeaturePlanningService", () => {
     }
   });
 
+  test("a stories reply creates one real backlog ticket per story", async () => {
+    const context = await harness();
+    try {
+      await context.start({ kind: "feature", userMessage: "Create stories" });
+      context.provider.reply(
+        [
+          "Ready",
+          "<feature_planner_state>",
+          JSON.stringify({
+            phase: "stories",
+            title: "Export",
+            summary: "Reports",
+            stories: ["CSV", "PDF"].map((title) => ({
+              title,
+              description: "Export reports",
+              acceptanceCriteria: ["Downloads"],
+            })),
+          }),
+          "</feature_planner_state>",
+        ].join("\n"),
+      );
+      await context.service.advanceNow(context.featureId);
+      await context.service.advanceNow(context.featureId);
+      const plan = await context.storage.kanban.getFeaturePlan(context.featureId);
+      expect(plan?.planning).toBeUndefined();
+      expect(plan?.stories).toHaveLength(2);
+      for (const story of plan!.stories) {
+        expect(story.ticketId).toBeTruthy();
+        expect(await context.storage.kanban.getKanbanTask(story.ticketId!)).toMatchObject({
+          title: story.title,
+          status: "backlog",
+          projectId: plan!.projectId,
+        });
+      }
+    } finally {
+      await context.dispose();
+    }
+  });
   test("applies a story refinement to the card it names", async () => {
     const context = await harness({ withStory: true });
     try {
@@ -972,94 +1011,104 @@ describe("FeaturePlanningService", () => {
     }
   });
 
-  test("keeps environment creation failures retryable without dispatching", async () => {
+  test("a failed remote refresh stops planning before dispatch", async () => {
     const context = await harness({
-      invoke:
-        () =>
-        async <T>(command: string) => {
-          if (command === "create_environment") throw new Error("environment service unavailable");
-          return undefined as T;
+      serviceOptions: {
+        projectGit: {
+          isCheckoutBusy: async () => false,
+          fetch: async () => {
+            throw new Error("offline");
+          },
+          sync: async () => {
+            throw new Error("unexpected");
+          },
         },
+      },
     });
     try {
-      await context.storage.kanban.updateFeaturePlan(context.featureId, {
-        codexEnvironmentId: undefined,
-        codexSessionId: undefined,
-      });
-      await context.storage.removeEnvironment("env-1");
-      await context.service.start({
-        featureId: context.featureId,
-        kind: "feature",
-        userMessage: "Let me export reports",
-      });
-      await context.service.advanceNow(context.featureId);
-
-      expect((await context.record())?.phase).toBe("dispatching");
-      expect((await context.record())?.failure).toBeUndefined();
+      await context.start({ kind: "feature", userMessage: "Plan" });
+      expect((await context.record())?.phase).toBe("failed");
       expect(context.provider.sends).toHaveLength(0);
     } finally {
       await context.dispose();
     }
   });
 
-  test("creates planning environments with the current nested agent settings payload", async () => {
-    const invocations: Array<{ command: string; args: Record<string, unknown> }> = [];
-    const createdEnvironment = {
-      id: "env-created",
-      projectId: "project-1",
-      name: "planning",
-      branch: "main",
-      containerId: null,
-      status: "running",
-      prUrl: null,
-      prState: null,
-      hasMergeConflicts: null,
-      createdAt: new Date(0).toISOString(),
-      networkAccessMode: "full" as const,
-      order: 0,
-      environmentType: "local" as const,
-      worktreePath: "/tmp/planning-created",
-      setupScriptsComplete: true,
-    };
+  test("refreshes the checkout and launches read-only planning without creating an environment", async () => {
+    const calls: string[] = [];
     const context = await harness({
+      serviceOptions: {
+        projectGit: {
+          isCheckoutBusy: async () => false,
+          fetch: async () => {
+            calls.push("fetch");
+            return { behind: 0, upstream: "origin/main", remoteState: "fresh" } as never;
+          },
+          sync: async () => {
+            throw new Error("unexpected");
+          },
+        },
+      },
       invoke:
         () =>
-        async <T>(command: string, args: Record<string, unknown> = {}) => {
-          invocations.push({ command, args });
-          if (command === "create_environment") return createdEnvironment as T;
-          if (command === "update_environment_agent_settings") {
-            return { ...createdEnvironment, agentSettings: args.agentSettings } as T;
-          }
-          return undefined as T;
+        async <T>(command: string) => {
+          calls.push(command);
+          return [] as T;
         },
     });
     try {
-      await context.storage.kanban.updateFeaturePlan(context.featureId, {
-        codexEnvironmentId: undefined,
-        codexSessionId: undefined,
+      await context.storage.addProject({
+        id: "project-1",
+        name: "acme",
+        gitUrl: "https://example.invalid/acme.git",
+        localPath: context.dataDir,
+        addedAt: new Date().toISOString(),
+        order: 0,
       });
-      await context.storage.removeEnvironment("env-1");
-      await context.service.start({
-        featureId: context.featureId,
-        kind: "feature",
-        userMessage: "Let me export reports",
-      });
-      await context.service.advanceNow(context.featureId);
+      await context.start({ kind: "feature", userMessage: "Plan" });
+      expect(calls[0]).toBe("fetch");
+      expect(calls).not.toContain("create_environment");
+      expect(context.provider.createOptions[0]?.policy?.id).toBe("coordinator-read-only");
+      expect(context.provider.sends).toHaveLength(1);
+    } finally {
+      await context.dispose();
+    }
+  });
 
+  test("conversion is idempotent and a refinement updates the linked ticket", async () => {
+    const context = await harness({ withStory: true });
+    try {
+      const first = await linkFeatureTickets(context.storage, context.featureId);
+      const second = await linkFeatureTickets(context.storage, context.featureId);
+      const id = first.stories[0]!.ticketId!;
+      expect(id).toBeTruthy();
+      expect(second.stories[0]?.ticketId).toBe(id);
+      await context.storage.kanban.updateKanbanTask(id, { title: "Edited on board" });
+      await context.start({ kind: "story", storyId: "story-1", userMessage: "Tighten" });
+      expect(context.provider.sends[0]?.prompt).toContain("Edited on board");
+      context.provider.reply(STORY_REPLY);
+      await context.service.advanceNow(context.featureId);
+      await context.service.advanceNow(context.featureId);
+      expect((await context.storage.kanban.getKanbanTask(id))?.title).toBe("Export as CSV");
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  test("a refinement cannot overwrite a board edit made during the turn", async () => {
+    const context = await harness({ withStory: true });
+    try {
+      const linked = await linkFeatureTickets(context.storage, context.featureId);
+      const id = linked.stories[0]!.ticketId!;
+      await context.start({ kind: "story", storyId: "story-1", userMessage: "Tighten" });
+      await context.storage.kanban.updateKanbanTask(id, { title: "Board edit" });
+      context.provider.reply(STORY_REPLY);
+      await context.service.advanceNow(context.featureId);
+      await context.service.advanceNow(context.featureId);
+      expect((await context.storage.kanban.getKanbanTask(id))?.title).toBe("Board edit");
       expect(
-        invocations.find(
-          (invocation) => invocation.command === "update_environment_agent_settings",
-        ),
-      ).toEqual({
-        command: "update_environment_agent_settings",
-        args: {
-          environmentId: "env-created",
-          agentSettings: {
-            defaultAgent: "codex",
-            platforms: { codex: { mode: "native" } },
-          },
-        },
-      });
+        (await context.storage.kanban.getFeaturePlan(context.featureId))?.planning?.phase,
+      ).toBe("failed");
     } finally {
       await context.dispose();
     }

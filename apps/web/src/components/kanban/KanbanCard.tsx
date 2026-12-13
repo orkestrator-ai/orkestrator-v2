@@ -220,6 +220,14 @@ const newestPipelineIndex = new WeakMap<PipelineMap, ReadonlyMap<string, BuildPi
  * Every card's selector runs on every pipeline write; without the shared index
  * each one scanned every pipeline, O(cards x pipelines) per write.
  */
+export function useTicketPipeline(task: KanbanTask) {
+  return useBuildPipelineStore((s) => {
+    const linked = task.buildPipelineId ? s.pipelines.get(task.buildPipelineId) : undefined;
+    if (linked?.taskId === task.id) return linked;
+    return newestPipelineByTask(s.pipelines).get(task.id);
+  });
+}
+
 function newestPipelineByTask(pipelines: PipelineMap): ReadonlyMap<string, BuildPipeline> {
   let index = newestPipelineIndex.get(pipelines);
   if (!index) {
@@ -294,11 +302,7 @@ export const KanbanCard = memo(function KanbanCard({
     ? { transform: `translate(${transform.x}px, ${transform.y}px)` }
     : undefined;
 
-  const pipeline = useBuildPipelineStore((s) => {
-    const linked = task.buildPipelineId ? s.pipelines.get(task.buildPipelineId) : undefined;
-    if (linked?.taskId === task.id) return linked;
-    return newestPipelineByTask(s.pipelines).get(task.id);
-  });
+  const pipeline = useTicketPipeline(task);
   const buildStart = useKanbanStore((s) => s.buildStarts.get(task.id));
   const buildStarting = buildStart?.status === "starting";
   const setupError = buildStarting ? undefined : pipelineSetupError(pipeline);

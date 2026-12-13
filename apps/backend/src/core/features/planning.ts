@@ -1,3 +1,9 @@
+import { featureRuntime, featureRuntimeId, isFeatureRuntime } from "../feature-runtime.js";
+import {
+  fastForwardProjectCheckout,
+  type ProjectCheckoutGit,
+} from "../project-checkout-merge-follow.js";
+import { linkFeatureTickets, readStoryTicket, writeStoryTicket } from "./tickets.js";
 import { resolveAgentPlatformSettings } from "@orkestrator/protocol/agent-settings";
 import type { AgentModel } from "@orkestrator/protocol/native-agent";
 import { randomUUID } from "node:crypto";
@@ -82,7 +88,7 @@ const REPLY_DEADLINE_MS = 10 * 60_000;
  *
  * A dispatch whose response was lost may never have reached the bridge. Without
  * this the record would sit in `running` until the reply deadline and then
- * claim Codex is still working about a session doing nothing.
+ * claim the agent is still working about a session doing nothing.
  */
 const IDLE_WITHOUT_REPLY_MS = 8_000;
 
@@ -198,7 +204,7 @@ export interface FeaturePlanningServiceOptions extends KeyedWorkflowServiceOptio
   environmentReadyDeadlineMs?: number;
   replyDeadlineMs?: number;
   idleWithoutReplyMs?: number;
-  /** Test seam; production builds a codex provider per environment. */
+  projectGit?: ProjectCheckoutGit;
   provider?: (environmentId: string) => Promise<BuildPipelineProvider>;
   workflowResults?: WorkflowResultService;
   workflowResultRollout?: WorkflowResultRollout;
@@ -329,6 +335,7 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
       featureId: plan.id,
       projectId: plan.projectId,
       kind: input.kind,
+      agent: input.agent ?? plan.agent ?? "codex",
       ...(input.kind === "story" ? { storyId: input.storyId } : {}),
       userMessage: input.userMessage,
       ...(plan.codexEnvironmentId ? { environmentId: plan.codexEnvironmentId } : {}),
@@ -590,7 +597,7 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
     }
     const environment = await this.ensureEnvironment(record);
     if (!environment) return;
-    const launchSettings = await this.codexLaunchSettings(record, environment);
+    const launchSettings = await this.planningLaunchSettings(record, environment);
     const provider = await this.provider(environment.id);
     const session = await this.ensureSession(record, environment.id, provider, launchSettings);
     const sessionId = session.sessionId;
@@ -613,9 +620,22 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
     const toolMode =
       this.options.workflowResults !== undefined &&
       this.options.resolveAgentToolConnection !== undefined &&
-      // Planning always runs on Codex; the gate still names it explicitly so a
-      // rollout change can disable planning without touching this call site.
-      this.workflowRollout.allows("codex", plannedResultKind);
+      this.workflowRollout.allows(provider.agent, plannedResultKind);
+    if (record.kind === "story") {
+      const story = plan.stories.find((item) => item.id === record.storyId);
+      if (story?.ticketId) {
+        const version = await readStoryTicket(this.storage, plan.projectId, story).catch(() => {
+          throw new DefiniteFeaturePlanningError(
+            "persistence",
+            "dispatching",
+            "Could not read this story’s Kanban ticket. Check the board and retry.",
+          );
+        });
+        await this.update(record, (_plan, current) => {
+          current.ticketVersion = version;
+        });
+      }
+    }
     const prompt = this.buildPrompt(plan, record, sessionId, session.created, toolMode);
     const requestId = randomUUID();
     const dispatchId = randomUUID();
@@ -638,7 +658,7 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
         kind: resultKind,
         environmentId: environment.id,
         projectId: record.projectId,
-        provider: "codex",
+        provider: provider.agent,
         ...(record.storyId ? { expectedStoryId: record.storyId } : {}),
       });
     }
@@ -648,7 +668,7 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
       // a legacy dispatch would offer a second result channel for a turn whose
       // transport was already decided.
       const agentMcp = toolMode
-        ? await this.agentMcp(environment, record.projectId, requestId, record.kind)
+        ? await this.agentMcp(environment, record.projectId, requestId, record.kind, provider.agent)
         : undefined;
       // The planning chat (or story chat) owns what this turn publishes.
       const artifactTurn = beginWorkflowArtifactTurn(this.options.artifactDispatch, {
@@ -657,7 +677,7 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
         conversationKey: featurePlanningConversationKey(record.featureId, record.storyId),
         turnId: requestId,
         providerSessionId: sessionId,
-        agent: "codex",
+        agent: provider.agent,
         ...(agentMcp ? { agentMcp } : {}),
       });
       const turnAgentMcp = artifactTurn?.agentMcp ?? agentMcp;
@@ -735,7 +755,7 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
       throw new DefiniteFeaturePlanningError(
         "provider",
         "dispatching",
-        "The Codex planning session no longer exists; retry creates a replacement",
+        "The planning session no longer exists; retry creates a replacement",
       );
     }
     const settlement =
@@ -748,7 +768,7 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
       throw new DefiniteFeaturePlanningError(
         "provider",
         "dispatching",
-        "The Codex planning session no longer exists; retry creates a replacement",
+        "The planning session no longer exists; retry creates a replacement",
       );
     }
     const baseline = new Set(record.baselineAssistantIds ?? []);
@@ -825,7 +845,7 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
         throw new DefiniteFeaturePlanningError(
           "provider",
           "dispatching",
-          "Codex did not finish this planning turn in time",
+          "The agent did not finish this planning turn in time",
         );
       }
       return;
@@ -837,7 +857,7 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
         throw new DefiniteFeaturePlanningError(
           "dispatch",
           "dispatching",
-          "Codex did not receive the prompt. Retry to send it again.",
+          "The agent did not receive the prompt. Retry to send it again.",
         );
       }
       return;
@@ -848,7 +868,19 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
       throw new DefiniteFeaturePlanningError(
         "provider",
         "dispatching",
-        "Codex did not finish this planning turn in time",
+        "The agent did not finish this planning turn in time",
+      );
+    }
+  }
+
+  private async finishTickets(record: FeaturePlanningRecord) {
+    try {
+      await linkFeatureTickets(this.storage, record.featureId, record.operationId);
+    } catch {
+      throw new DefiniteFeaturePlanningError(
+        "persistence",
+        "persisting",
+        "Could not finish creating Kanban tickets. Retry to resume.",
       );
     }
   }
@@ -864,8 +896,10 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
   private async runPersist(record: FeaturePlanningRecord): Promise<void> {
     // The reply is in: the turn, and its artifact grant, are over.
     this.settleArtifactTurn(record);
-    if (record.resultTransport === "tool-v1" && record.requestId && record.resultAppliedAt) {
-      await this.options.workflowResults?.consume(record.requestId);
+    if (record.resultAppliedAt) {
+      await this.finishTickets(record);
+      if (record.resultTransport === "tool-v1" && record.requestId)
+        await this.options.workflowResults?.consume(record.requestId);
       await this.clearPlanning(record.featureId, record.operationId);
       this.idleSince.delete(record.featureId);
       return;
@@ -912,22 +946,34 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
           : "The reply did not contain a feature planner state block",
       );
     }
-    // Tool-mode settlement deliberately retains the record as a durable
-    // consumption outbox. A restart can see resultAppliedAt, skip reapplying
-    // the domain transition, consume idempotently, and then detach it.
+    // Keep the operation until its tickets and any tool receipt are durable.
+    if (record.kind === "story") {
+      const plan = await this.storage.kanban.getFeaturePlan(record.featureId);
+      const story = plan?.stories.find((item) => item.id === record.storyId);
+      if (plan && story?.ticketId) {
+        try {
+          await readStoryTicket(this.storage, plan.projectId, story);
+          this.applyStoryRefinement(plan, record, parsed);
+          await writeStoryTicket(this.storage, plan, story, record.ticketVersion);
+        } catch (error) {
+          if (error instanceof DefiniteFeaturePlanningError) throw error;
+          throw new DefiniteFeaturePlanningError(
+            "persistence",
+            "dispatching",
+            "The ticket changed or could not be updated. Review the board before retrying the refinement.",
+          );
+        }
+      }
+    }
     await this.update(record, (plan, current) => {
       if (current.kind === "story") this.applyStoryRefinement(plan, current, parsed);
       else this.applyFeaturePlannerState(plan, current, parsed);
-      if (current.resultTransport === "tool-v1" && current.requestId) {
-        current.resultAppliedAt = nowIso();
-      } else {
-        delete plan.planning;
-      }
+      current.resultAppliedAt = nowIso();
     });
-    if (record.resultTransport === "tool-v1" && record.requestId) {
+    await this.finishTickets(record);
+    if (record.resultTransport === "tool-v1" && record.requestId)
       await this.options.workflowResults?.consume(record.requestId);
-      await this.clearPlanning(record.featureId, record.operationId);
-    }
+    await this.clearPlanning(record.featureId, record.operationId);
     this.idleSince.delete(record.featureId);
   }
 
@@ -1008,10 +1054,24 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
       if (parsed.phase === "confirming") plan.status = "confirming";
       if (parsed.phase === "stories") {
         plan.status = "stories";
+        const previous = new Map(plan.stories.map((story) => [story.id, story]));
         plan.stories = createStoryCardsFromParsedState(parsed, plan.stories, {
           now: nowIso(),
           newStoryId: randomUUID,
+        }).map((story) => {
+          const original = previous.get(story.id);
+          return original?.ticketId
+            ? original
+            : original
+              ? story
+              : { ...story, pendingTicket: true };
         });
+        if (new Set(plan.stories.map((story) => story.id)).size !== plan.stories.length)
+          throw new DefiniteFeaturePlanningError(
+            "parse",
+            "dispatching",
+            "The planner returned duplicate stories",
+          );
       }
     }
     this.resolveStateApplications(plan, record, preserveLaterBuildState ? "superseded" : "applied");
@@ -1066,10 +1126,7 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
    * Environment, bridge and session
    * ---------------------------------------------------------------- */
 
-  /**
-   * Returns the running planning environment, creating and starting it when
-   * needed. A `null` return means "not ready yet, try next tick".
-   */
+  /** Resolve a read-only checkout for this turn without registering an environment. */
   private async ensureEnvironment(record: FeaturePlanningRecord): Promise<Environment | null> {
     const plan = await this.storage.kanban.getFeaturePlan(record.featureId);
     if (!plan) {
@@ -1079,53 +1136,43 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
         "The feature plan no longer exists",
       );
     }
-    let environment = plan.codexEnvironmentId
-      ? await this.storage.getEnvironment(plan.codexEnvironmentId)
-      : null;
-    if (environment?.deletionRequestedAt) environment = null;
-    if (!environment) {
-      environment = await this.createEnvironment(plan);
-      await this.storage.kanban.updateFeaturePlan(plan.id, {
-        codexEnvironmentId: environment.id,
-      });
-      await this.update(record, (_plan, current) => {
-        current.environmentId = environment!.id;
-        // A replacement environment cannot host the old session.
+    // A provider harness can supply its own already running environment.
+    if (!this.options.projectGit && plan.codexEnvironmentId)
+      return this.storage.getEnvironment(plan.codexEnvironmentId);
+    const agent = record.agent ?? plan.agent ?? "codex";
+    const id = featureRuntimeId(plan.id, agent);
+    if (!this.options.projectGit) throw new Error("Project Git is unavailable");
+    const outcome = await fastForwardProjectCheckout(this.options.projectGit, plan.projectId, {
+      requireFreshUpstream: true,
+    });
+    if (outcome !== "not-behind" && outcome !== "fast-forwarded")
+      throw new DefiniteFeaturePlanningError(
+        "environment",
+        "dispatching",
+        "Could not refresh the project checkout (" +
+          outcome +
+          "). Check the tracking branch and local changes, then retry.",
+      );
+    await this.update(record, (feature, current) => {
+      if (feature.codexEnvironmentId !== id) {
+        delete feature.codexSessionId;
         delete current.providerSessionId;
-      });
+      }
+      feature.agent = agent;
+      feature.codexEnvironmentId = id;
+      current.environmentId = id;
+    });
+    try {
+      return (await featureRuntime(this.storage, id)).environment;
+    } catch (error) {
+      throw new DefiniteFeaturePlanningError("environment", "dispatching", message(error));
     }
-    if (environment.status !== "running") {
-      await this.invoke("start_environment_background", { environmentId: environment.id });
-      return null;
-    }
-    if (record.environmentId !== environment.id) {
-      await this.update(record, (_plan, current) => {
-        current.environmentId = environment!.id;
-      });
-    }
-    return environment;
   }
 
-  private async createEnvironment(plan: FeaturePlan): Promise<Environment> {
-    const config = await this.storage.loadConfig();
-    const project = await this.storage.getProject(plan.projectId);
-    const environmentType =
-      config.repositories[plan.projectId]?.lastEnvironmentType ??
-      (project?.localPath ? "local" : "containerized");
-    const created = await this.invoke<Environment>("create_environment", {
-      projectId: plan.projectId,
-      name: `feature-plan-${plan.title || "new-feature"}`,
-      networkAccessMode: environmentType === "containerized" ? "restricted" : "full",
-      environmentType,
-      namingPrompt: plan.summary || plan.title,
-    });
-    return await this.invoke<Environment>("update_environment_agent_settings", {
-      environmentId: created.id,
-      agentSettings: {
-        defaultAgent: "codex",
-        platforms: { codex: { mode: "native" } },
-      },
-    });
+  private async runtimeEnvironment(id: string) {
+    return isFeatureRuntime(id)
+      ? (await featureRuntime(this.storage, id)).environment
+      : this.storage.getEnvironment(id);
   }
 
   /**
@@ -1152,7 +1199,7 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
       );
       if (status !== "missing") return { sessionId: existing, created: false };
     }
-    const environment = await this.storage.getEnvironment(environmentId);
+    const environment = await this.runtimeEnvironment(environmentId);
     if (!environment) {
       throw new DefiniteFeaturePlanningError(
         "environment",
@@ -1164,15 +1211,15 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
       provider.createSession("review", plan?.title || "Feature planning", {
         clientSessionKey: `feature-planning:${record.featureId}`,
         mode: "plan",
-        // Feature planning always runs on Codex, so it reads Codex's own
-        // column rather than a repository-wide model that may belong to
-        // another platform's catalogue.
         ...(launchSettings.model ? { model: launchSettings.model } : {}),
         effort: launchSettings.effort,
         ...(typeof launchSettings.fastMode === "boolean"
           ? { fastMode: launchSettings.fastMode }
           : {}),
-        policy: resolveEnvironmentExecutionPolicy(environment, "build-pipeline"),
+        policy: resolveEnvironmentExecutionPolicy(
+          environment,
+          isFeatureRuntime(environmentId) ? "coordinator" : "build-pipeline",
+        ),
       }),
     );
     await this.storage.kanban.updateFeaturePlan(record.featureId, { codexSessionId: created });
@@ -1185,7 +1232,7 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
     return { sessionId: created, created: true };
   }
 
-  private async codexLaunchSettings(
+  private async planningLaunchSettings(
     record: FeaturePlanningRecord,
     environment: Environment,
   ): Promise<{ model?: string; effort: string; fastMode?: boolean }> {
@@ -1197,10 +1244,10 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
         repository: repository?.agentSettings,
         global: config.global.agentSettings,
       },
-      "codex",
+      record.agent ?? "codex",
     );
     const fastMode = await resolveFastMode(
-      "codex",
+      record.agent ?? "codex",
       defaults.fastMode,
       defaults.model,
       createAgentModelCatalogReader(() =>
@@ -1221,6 +1268,7 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
     projectId: string,
     resultKey: string,
     kind: FeaturePlanningRecord["kind"],
+    agent: StructuredOutputProvider,
   ): Promise<AgentToolConnection | undefined> {
     if (!environment || !this.options.resolveAgentToolConnection) return undefined;
     if (environment.environmentType !== "local") {
@@ -1234,7 +1282,7 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
       projectId,
       environment.environmentType === "local" ? "host" : "container",
       resultKey,
-      "codex",
+      agent,
     );
   }
 
@@ -1284,7 +1332,7 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
       this.providers.set(environmentId, provider);
       return provider;
     }
-    const environment = await this.storage.getEnvironment(environmentId);
+    const environment = await this.runtimeEnvironment(environmentId);
     if (!environment) {
       throw new DefiniteFeaturePlanningError(
         "environment",
@@ -1305,13 +1353,16 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
   }
 
   private async localConnection(environment: Environment) {
+    const agent = isFeatureRuntime(environment.id)
+      ? (await featureRuntime(this.storage, environment.id)).agent
+      : "codex";
     const result = await this.invoke<{ port: number; authToken?: string }>(
-      "start_local_codex_server_cmd",
+      `start_local_${agent}_server_cmd`,
       { environmentId: environment.id },
     );
-    if (!result.authToken) throw new Error("Codex bridge authentication is unavailable");
+    if (!result.authToken) throw new Error("Agent bridge authentication is unavailable");
     return {
-      agent: "codex" as const,
+      agent,
       baseUrl: `http://127.0.0.1:${result.port}`,
       authToken: result.authToken,
       placement: "host" as const,
@@ -1327,7 +1378,7 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
       "start_codex_server",
       { containerId: environment.containerId },
     );
-    if (!result.authToken) throw new Error("Codex bridge authentication is unavailable");
+    if (!result.authToken) throw new Error("Agent bridge authentication is unavailable");
     return {
       agent: "codex" as const,
       baseUrl: `http://127.0.0.1:${result.hostPort}`,

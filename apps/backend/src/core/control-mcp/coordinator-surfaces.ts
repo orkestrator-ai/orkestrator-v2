@@ -314,7 +314,7 @@ export function registerCoordinatorSurfaceTools(
     {
       title: "Plan a feature",
       description:
-        "Start feature planning, as New feature and Send on the Features board do: a planning agent in its own environment turns the message into a feature summary and stories. Omit featureId to start a new plan, or name one (from get_feature_plan) to send it another message. This conversation is woken when the reply is ready or planning fails. It never writes the project checkout. Building from a plan stays the user's Build button.",
+        "Start feature planning, as New feature and Send on the Features board do: a read-only agent uses the refreshed checkout to draft a summary and create a Kanban ticket per new story. Omit featureId to start a new plan, or name one (from get_feature_plan) to send it another message. This conversation is woken when the reply is ready or planning fails. The user launches builds from each story.",
       inputSchema: toolInput(
         strictObject({
           requestId,

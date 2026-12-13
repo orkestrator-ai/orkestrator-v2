@@ -154,7 +154,7 @@ export function registerBuildPipelineCommands(
    * `start_build_pipeline` stays for callers that send a complete request.
    */
   register(launchBuildPipelineCommand, (args, context) => launchBuildPipeline(args, context));
-  /** The Features view's Build: claim, ticket, pipeline and link, compensated here. */
+  /** Legacy whole-plan launch with claim, ticket, pipeline and link, compensated here. */
   register(startFeaturePlanBuildCommand, (args, context) => startFeaturePlanBuild(args, context));
   register(pauseBuildPipelineCommand, ({ pipelineId }, context) => {
     if (!context.buildPipelines) throw new Error("Build pipeline supervisor is unavailable");

@@ -1,7 +1,7 @@
 /**
  * Feature-planning workflow contract.
  *
- * The planning conversation — create environment, start the Codex bridge,
+ * The planning conversation — refresh the checkout, start a read-only bridge,
  * create a session, dispatch the prompt, wait for the reply, parse it, apply it
  * to the plan — is owned by the backend. This module holds the durable record
  * it advances plus the pure prompt/parse helpers both sides need, so the guard
@@ -11,6 +11,7 @@
  * timestamps and ids, and the renderer only reads.
  */
 
+import { isAgentPlatform, type AgentPlatform } from "./agent-platforms.js";
 import { isWorkflowResultSubmissionState } from "./workflow-results.js";
 import { ACCEPTANCE_CRITERIA_RULE } from "./ticket-sections.js";
 
@@ -32,6 +33,7 @@ export interface FeaturePlannerMessage {
 }
 
 export interface FeaturePlannerStory {
+  ticketId?: string;
   id: string;
   title: string;
   description: string;
@@ -173,7 +175,7 @@ ${userMessage}`;
 }
 
 /**
- * Decides which planner prompt to send. When the Codex session is the same one
+ * Decides which planner prompt to send. When the agent session is the same one
  * already in use we rely on its retained context and send only the raw message.
  * Otherwise we either bootstrap (first user message) or rebuild the
  * conversation from the persisted transcript (resumed/recreated session).
@@ -367,6 +369,7 @@ export function createStoryCardsFromParsedState(
       existingByTitle.get(story.title.toLowerCase());
     return {
       id: existing?.id ?? story.id ?? newStoryId(),
+      ...(existing?.ticketId ? { ticketId: existing.ticketId } : {}),
       title: story.title,
       description: story.description,
       acceptanceCriteria: Array.isArray(story.acceptanceCriteria) ? story.acceptanceCriteria : [],
@@ -420,7 +423,7 @@ export function formatFeatureStoriesForBuild(feature: FeaturePlannerFeature): {
 /**
  * The transcript-artifact conversation a planning exchange's publications
  * belong to: the feature's planning chat, or one story's refinement chat.
- * Both run in the feature's one Codex session, but each chat is its own
+ * Both run in the feature's one agent session, but each chat is its own
  * transcript, so each owns its own artifacts. Chosen by the backend from the
  * planning record, never by the model.
  */
@@ -491,6 +494,8 @@ export interface FeaturePlanningFailure {
 export type FeaturePlanningKind = "feature" | "story";
 
 export interface FeaturePlanningRecord {
+  ticketVersion?: string;
+  agent?: AgentPlatform;
   version: typeof FEATURE_PLANNING_RECORD_VERSION;
   /** Identity of this one request/response exchange. */
   operationId: string;
@@ -536,7 +541,7 @@ export interface FeaturePlanningRecord {
   responseModelId?: string;
   /** Set once the reply has been appended to the plan, before it is applied. */
   responseMessageId?: string;
-  /** Domain state was applied; only durable result consumption remains. */
+  /** Domain state was applied; ticket linking and result consumption may remain. */
   resultAppliedAt?: string;
   failure?: FeaturePlanningFailure;
   /** Start of the current retry attempt; reset whenever a failed exchange retries. */
@@ -550,6 +555,7 @@ export interface FeaturePlanningRecord {
 }
 
 export interface StartFeaturePlanningInput {
+  agent?: AgentPlatform;
   operationId?: string;
   featureId: string;
   kind: FeaturePlanningKind;
@@ -622,6 +628,7 @@ function isFeaturePlanningFailure(value: unknown): value is FeaturePlanningFailu
 export function isFeaturePlanningRecord(value: unknown): value is FeaturePlanningRecord {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const candidate = value as Record<string, unknown>;
+  if (candidate.agent !== undefined && !isAgentPlatform(candidate.agent)) return false;
   const { maxIdLength } = FEATURE_PLANNING_LIMITS;
   if (candidate.version !== FEATURE_PLANNING_RECORD_VERSION) return false;
   if (
@@ -705,6 +712,7 @@ export function isFeaturePlanningRecord(value: unknown): value is FeaturePlannin
 export function isStartFeaturePlanningInput(value: unknown): value is StartFeaturePlanningInput {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const candidate = value as Record<string, unknown>;
+  if (candidate.agent !== undefined && !isAgentPlatform(candidate.agent)) return false;
   const { maxIdLength, maxUserMessageLength } = FEATURE_PLANNING_LIMITS;
   if (!isBoundedId(candidate.featureId, maxIdLength)) return false;
   if (!isOptionalBoundedId(candidate.operationId, maxIdLength)) return false;

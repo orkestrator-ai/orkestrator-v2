@@ -116,6 +116,7 @@ export interface FeaturePlanMessage {
 }
 
 export interface FeatureStoryCard {
+  ticketId?: string;
   id: string;
   title: string;
   description: string;
@@ -126,6 +127,7 @@ export interface FeatureStoryCard {
 }
 
 export interface FeaturePlan {
+  agent?: import("@orkestrator/protocol/agent-platforms").AgentPlatform;
   id: string;
   projectId: string;
   title: string;
@@ -218,14 +220,19 @@ export function createKanbanApi(client: BackendClient) {
    * persist — happens backend-side, so closing the view or reloading the page
    * cannot abandon it.
    */
+  const listFeatureAgents = () => domain().list_feature_agents({});
+  const convertFeatureStories = (featureId: string) =>
+    asKanbanModel<FeaturePlan>(domain().convert_feature_stories({ featureId }));
   async function startFeaturePlanning(
     featureId: string,
     kind: FeaturePlanningKind,
     userMessage: string,
     storyId?: string,
+    agent?: import("@orkestrator/protocol/agent-platforms").AgentPlatform,
   ): Promise<FeaturePlanningRecord> {
     return asKanbanModel<FeaturePlanningRecord>(
       domain().start_feature_planning({
+        ...(agent ? { agent } : {}),
         featureId,
         kind,
         userMessage,
@@ -447,6 +454,8 @@ export function createKanbanApi(client: BackendClient) {
     getTicketSyncLeafStatus,
     shareTicketsWithCommandNode,
     dismissTicketSyncConflicts,
+    listFeatureAgents,
+    convertFeatureStories,
     startFeaturePlanning,
     retryFeaturePlanning,
     cancelFeaturePlanning,
@@ -482,6 +491,8 @@ export const {
   getTicketSyncLeafStatus,
   shareTicketsWithCommandNode,
   dismissTicketSyncConflicts,
+  listFeatureAgents,
+  convertFeatureStories,
   startFeaturePlanning,
   retryFeaturePlanning,
   cancelFeaturePlanning,

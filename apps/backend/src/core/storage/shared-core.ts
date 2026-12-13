@@ -261,6 +261,8 @@ export type FeaturePlanMessage = {
 };
 
 export type FeatureStoryCard = {
+  pendingTicket?: boolean;
+  ticketId?: string;
   id: string;
   title: string;
   description: string;
@@ -271,6 +273,7 @@ export type FeatureStoryCard = {
 };
 
 export type FeaturePlan = {
+  agent?: import("@orkestrator/protocol/agent-platforms").AgentPlatform;
   id: string;
   projectId: string;
   title: string;

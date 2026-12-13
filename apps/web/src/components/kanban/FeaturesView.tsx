@@ -1,3 +1,20 @@
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+} from "@/components/ui/dropdown-menu";
+import { AgentPlatformIcon } from "@/components/icons/AgentIcons";
+import {
+  ChevronDown,
+  CircleDashed,
+  CircleDot,
+  CircleCheck,
+  ListChecks,
+  Play,
+  Eye,
+} from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
@@ -10,7 +27,6 @@ import {
   Plus,
   RefreshCw,
   Sparkles,
-  Wrench,
   X,
 } from "lucide-react";
 import { workflowResultSubmissionLabel } from "@orkestrator/protocol/workflow-results";
@@ -53,8 +69,14 @@ import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { cn } from "@/lib/utils";
 import { featurePlanStore, useAgentModelCatalogStore, useFeaturePlanStore } from "@/stores";
 import { isActiveFeaturePlanningPhase } from "@/stores/featurePlanStore";
-import { buildPipelineStore, type BuildPipeline } from "@/stores/buildPipelineStore";
-import { scheduleBuildPipelineTabActivation } from "@/lib/feature-build-activation";
+import { isKanbanBuildRunning, useTicketPipeline } from "./KanbanCard";
+import { KanbanCardBuildLauncher } from "./KanbanBoardTicketActions";
+import { useKanbanStore, type KanbanTask } from "@/stores/kanbanStore";
+import {
+  AGENT_PLATFORM_LABELS,
+  isAgentPlatform,
+  type AgentPlatform,
+} from "@orkestrator/protocol/agent-platforms";
 import type {
   FeaturePlan,
   FeaturePlanMessage,
@@ -107,11 +129,11 @@ function FeatureListItem({
           : "border-transparent hover:border-border hover:bg-hover/30",
       )}
     >
-      <div className="truncate text-sm font-medium text-foreground">
+      <div className="line-clamp-2 text-[13px] leading-5 font-medium text-foreground">
         {feature.title || "new feature"}
       </div>
       <div className="mt-1 flex items-center gap-2 text-[11px] text-muted-foreground">
-        <span className="capitalize">{feature.status}</span>
+        {feature.status !== "stories" && <span className="capitalize">{feature.status}</span>}
         {storyCount > 0 && (
           <span>
             {storyCount} stor{storyCount === 1 ? "y" : "ies"}
@@ -121,9 +143,6 @@ function FeatureListItem({
     </button>
   );
 }
-
-/** The backend's refusal when the plan's build is already claimed (`features/plan-build.ts`). */
-const FEATURE_BUILD_ALREADY_ACTIVE = "This feature already has an active build";
 
 function formatStoryTabTitle(story: FeatureStoryCard): string {
   return story.title.length > 24 ? `${story.title.slice(0, 24)}...` : story.title;
@@ -182,20 +201,6 @@ interface FeaturesViewProps {
   projectId: string;
 }
 
-/**
- * A launch that claimed the plan and stopped before linking a pipeline, such as
- * a backend restart mid-launch. The backend finishes it under the same ticket and
- * serializes per plan, so pressing Build during a live launch only rejoins it.
- */
-function featureBuildIsResumable(feature: FeaturePlan): boolean {
-  return !!feature.buildTaskId && !feature.buildPipelineId;
-}
-
-function featureBuildIsLocked(feature: FeaturePlan): boolean {
-  if (featureBuildIsResumable(feature)) return false;
-  return feature.status === "building" || !!feature.buildPipelineId;
-}
-
 export function FeaturesView({ projectId }: FeaturesViewProps) {
   const nodeBackend = useScopeBackend();
   const { scope } = useScopesWithCommandFallback();
@@ -211,7 +216,37 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
   const [selectedFeatureId, setSelectedFeatureId] = useState<string | null>(null);
   const [rightTab, setRightTab] = useState<RightPaneTab>("chat");
   const [openStoryTabs, setOpenStoryTabs] = useState<string[]>([]);
-  const [buildingFeatureId, setBuildingFeatureId] = useState<string | null>(null);
+  const tasks = useKanbanStore((s) => s.tasks);
+  const loaded = useKanbanStore(
+    (s) => s.currentProjectId === projectId && s.tasksSource !== "none",
+  );
+  const failed = useKanbanStore(
+    (s) => s.currentProjectId === projectId && s.taskLoadResult === "failed",
+  );
+  const loadTasks = useKanbanStore((s) => s.loadTasks);
+  const [buildId, setBuildId] = useState<string | null>();
+  const [converting, setConverting] = useState(false);
+  const [agents, setAgents] = useState<AgentPlatform[] | null>(null);
+  const [choice, setChoice] = useState<{ featureId: string; agent: AgentPlatform }>();
+  useEffect(() => {
+    let active = true;
+    nodeBackend
+      .listFeatureAgents()
+      .then((result) => {
+        if (active) setAgents(result.filter(isAgentPlatform));
+      })
+      .catch(() => {
+        if (active) setAgents([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [nodeBackend, projectId]);
+  const board = useMemo(
+    () =>
+      new Map(tasks.filter((task) => task.projectId === projectId).map((task) => [task.id, task])),
+    [tasks, projectId],
+  );
   const featureTabsRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -330,6 +365,29 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
     [projectFeatures, selectedFeatureId],
   );
   const featureId = selectedFeature?.id;
+  const preferred = choice?.featureId === featureId ? choice?.agent : selectedFeature?.agent;
+  const agent =
+    preferred && agents?.includes(preferred)
+      ? preferred
+      : agents?.includes("codex")
+        ? "codex"
+        : agents?.[0];
+  const unlinked = selectedFeature?.stories.filter((story) => !story.ticketId).length ?? 0;
+  const convert = async () => {
+    if (!featureId || converting) return;
+    setConverting(true);
+    try {
+      await nodeBackend.convertFeatureStories(featureId);
+      await Promise.all([loadTasks(projectId), loadFeatures(projectId)]);
+    } catch (error) {
+      toast.error("Could not convert stories", {
+        description: error instanceof Error ? error.message : undefined,
+      });
+    } finally {
+      setConverting(false);
+    }
+  };
+
   useLayoutEffect(() => {
     const list = featureTabsRef.current;
     if (!list) return;
@@ -360,9 +418,9 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
   const runningPlanning =
     projectPlanning.find((record) => isActiveFeaturePlanningPhase(record.phase)) ?? null;
   const failedPlanning = projectPlanning.find((record) => record.phase === "failed") ?? null;
-  // One planning turn at a time per project: they all share the plan's Codex
-  // session, and a second turn would interleave with the first.
-  const hasBlockingConversation = runningPlanning !== null || failedPlanning !== null;
+  // The feature and its refinements share one provider session.
+  const hasBlockingConversation =
+    runningPlanning !== null || failedPlanning !== null || agents?.length === 0;
   const hasRunningConversation = runningPlanning !== null;
   // Tool-mode planning turns carry a backend-projected delivery state. It is
   // strictly a projection: the renderer never polls, retries, or cancels a
@@ -382,7 +440,7 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
     : undefined;
   const recoveryMessage = failedPlanning
     ? `${failedStory?.title || failedFeature?.title || "Feature conversation"}: ${
-        failedPlanning.failure?.message || "Codex planning needs attention."
+        failedPlanning.failure?.message || "Planning needs attention."
       }`
     : undefined;
   const featureDraft = selectedFeature
@@ -431,6 +489,23 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
     return selectedFeature.stories.find((story) => story.id === storyId) ?? null;
   }, [rightTab, selectedFeature]);
 
+  const row = selectedStory?.ticketId ? board.get(selectedStory.ticketId) : undefined;
+  const [detail, setDetail] = useState<{ row: KanbanTask; ticket: KanbanTask }>();
+  useEffect(() => {
+    if (!row?.bodyOmitted) return;
+    let active = true;
+    void nodeBackend
+      .getKanbanTask(projectId, row.id)
+      .then((ticket) => {
+        if (active && ticket) setDetail({ row, ticket });
+      })
+      .catch(() => {
+        if (active) toast.error("Could not refresh the full ticket");
+      });
+    return () => {
+      active = false;
+    };
+  }, [nodeBackend, projectId, row]);
   /**
    * Hand a message to the backend planning supervisor.
    *
@@ -446,14 +521,14 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
       if (!feature || !trimmed || hasBlockingConversation) return;
       const draftId = featureChatDraftId(feature.id);
       setChatDraft(draftId, "");
-      const started = await startPlanning(feature.id, "feature", trimmed);
+      const started = await startPlanning(feature.id, "feature", trimmed, undefined, agent);
       if (started) return;
       setChatDraft(draftId, text);
       toast.error("Feature planning failed to start", {
         description: "The backend refused the planning request.",
       });
     },
-    [hasBlockingConversation, selectedFeature, setChatDraft, startPlanning],
+    [agent, hasBlockingConversation, selectedFeature, setChatDraft, startPlanning],
   );
 
   const sendStoryMessage = useCallback(
@@ -463,14 +538,14 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
       if (!feature || !trimmed || hasBlockingConversation) return;
       const draftId = storyChatDraftId(feature.id, story.id);
       setChatDraft(draftId, "");
-      const started = await startPlanning(feature.id, "story", trimmed, story.id);
+      const started = await startPlanning(feature.id, "story", trimmed, story.id, agent);
       if (started) return;
       setChatDraft(draftId, text);
       toast.error("Story refinement failed to start", {
         description: "The backend refused the planning request.",
       });
     },
-    [hasBlockingConversation, selectedFeature, setChatDraft, startPlanning],
+    [agent, hasBlockingConversation, selectedFeature, setChatDraft, startPlanning],
   );
 
   /**
@@ -536,52 +611,16 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
     }
   }, [createFeature, projectId]);
 
-  const handleBuildFeature = useCallback(
-    async (feature: FeaturePlan) => {
-      if (
-        buildingFeatureId ||
-        hasBlockingConversation ||
-        featureBuildIsLocked(feature) ||
-        feature.stories.length === 0
-      )
-        return;
-      setBuildingFeatureId(feature.id);
-      try {
-        // One request: the backend claims the plan, creates the ticket, starts
-        // the pipeline and records the link, undoing its own partial work.
-        const started = await nodeBackend.startFeaturePlanBuild({ featureId: feature.id });
-        const pipeline = started.pipeline as BuildPipeline;
-        scope.store(buildPipelineStore).getState().replacePipeline(pipeline);
-        scheduleBuildPipelineTabActivation(
-          projectId,
-          pipeline.id,
-          pipeline.environmentId || undefined,
-          scope,
-        );
-        void loadFeatures(projectId);
-        if (!started.reused) toast.success("Build pipeline started");
-      } catch (error) {
-        log.error("build.start-failed", {
-          projectId,
-          featureId: feature.id,
-          error: formatLogError(error),
-        });
-        const message = error instanceof Error ? error.message : "Unknown error";
-        if (message === FEATURE_BUILD_ALREADY_ACTIVE) {
-          toast.error(FEATURE_BUILD_ALREADY_ACTIVE);
-        } else {
-          toast.error("Failed to start the build pipeline", { description: message });
-        }
-      } finally {
-        setBuildingFeatureId(null);
-      }
-    },
-    [buildingFeatureId, hasBlockingConversation, loadFeatures, projectId, scope, nodeBackend],
-  );
-
   return (
-    <div className="flex h-full min-h-0 flex-1 overflow-hidden">
-      <aside className="flex w-[280px] shrink-0 flex-col border-r border-border bg-muted/15">
+    <div className="@container flex h-full min-h-0 flex-1 overflow-hidden">
+      {buildId !== undefined && (
+        <KanbanCardBuildLauncher
+          projectId={projectId}
+          taskId={buildId}
+          onClose={() => setBuildId(null)}
+        />
+      )}
+      <aside className="hidden w-56 shrink-0 flex-col border-r border-border bg-muted/15 @3xl:flex">
         <div className="flex h-14 items-center gap-2 border-b border-border px-4">
           <h3 className="text-sm font-semibold text-foreground">Features</h3>
           <Button
@@ -617,6 +656,42 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
       </aside>
 
       <main className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+        <div className="flex shrink-0 items-center gap-3 px-5 pt-4 @3xl:hidden">
+          <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-blue-400">
+            <Layers3 className="size-4" />
+          </div>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                aria-label="Switch feature"
+                className="min-w-0 px-0 text-base font-semibold tracking-tight text-foreground"
+                disabled={!featureId}
+              >
+                <span className="truncate">{selectedFeature?.title || "Features"}</span>
+                <ChevronDown className="size-4 text-muted-foreground" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="max-w-[min(20rem,80vw)]">
+              <DropdownMenuRadioGroup value={featureId} onValueChange={setSelectedFeatureId}>
+                {projectFeatures.map((feature) => (
+                  <DropdownMenuRadioItem key={feature.id} value={feature.id}>
+                    {feature.title || "New feature"}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="ml-auto gap-1 text-xs text-muted-foreground"
+            onClick={() => void handleCreateFeature()}
+          >
+            <Plus className="size-3.5" />
+            New
+          </Button>
+        </div>
         {!selectedFeature ? (
           <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
             {isLoading ? "Loading features..." : "Select or create a feature."}
@@ -674,28 +749,65 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
                   );
                 })}
               </TabsList>
-              {selectedFeature.stories.length > 0 && (
-                <Button
-                  size="sm"
-                  className="ml-auto shrink-0 gap-1.5"
-                  disabled={
-                    buildingFeatureId === selectedFeature.id ||
-                    hasBlockingConversation ||
-                    featureBuildIsLocked(selectedFeature)
-                  }
-                  onClick={() => void handleBuildFeature(selectedFeature)}
-                >
-                  {buildingFeatureId === selectedFeature.id ||
-                  featureBuildIsLocked(selectedFeature) ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Wrench className="h-3.5 w-3.5" />
-                  )}
-                  {featureBuildIsResumable(selectedFeature) ? "Resume build" : "Build"}
-                </Button>
-              )}
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label="Planning agent"
+                    className="gap-2 text-xs font-medium text-foreground/85"
+                    disabled={!agents?.length || hasBlockingConversation}
+                  >
+                    {agent ? (
+                      <AgentPlatformIcon platform={agent} accent className="size-4" />
+                    ) : (
+                      <Bot className="size-4" />
+                    )}
+                    <span>
+                      {agent
+                        ? AGENT_PLATFORM_LABELS[agent]
+                        : agents
+                          ? "No eligible agents"
+                          : "Loading agents…"}
+                    </span>
+                    <ChevronDown className="size-3 text-muted-foreground" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuRadioGroup
+                    value={agent}
+                    onValueChange={(value) => {
+                      if (isAgentPlatform(value))
+                        setChoice({ featureId: selectedFeature.id, agent: value });
+                    }}
+                  >
+                    {agents?.map((value) => (
+                      <DropdownMenuRadioItem key={value} value={value}>
+                        <AgentPlatformIcon platform={value} accent className="size-4" />
+                        {AGENT_PLATFORM_LABELS[value]}
+                      </DropdownMenuRadioItem>
+                    ))}
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              {row && <StoryBuildButton task={row} onBuild={setBuildId} />}
             </div>
 
+            {unlinked > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-primary/5 px-4 py-2 text-xs text-muted-foreground">
+                <span>
+                  {unlinked} saved {unlinked === 1 ? "story has" : "stories have"} no Kanban ticket.
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={converting || !!runningPlanning}
+                  onClick={() => void convert()}
+                >
+                  Convert to tickets
+                </Button>
+              </div>
+            )}
             <TabsContent value="chat" className={RIGHT_PANE_CONTENT_CLASS}>
               <FeatureChatPanel
                 feature={selectedFeature}
@@ -717,13 +829,23 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
             </TabsContent>
 
             <TabsContent value="stories" className={RIGHT_PANE_CONTENT_CLASS}>
-              <FeatureStoriesPanel feature={selectedFeature} onOpenStory={openStory} />
+              <FeatureStoriesPanel
+                feature={selectedFeature}
+                onOpenStory={openStory}
+                board={board}
+                loaded={loaded}
+                failed={failed}
+                onBuild={setBuildId}
+              />
             </TabsContent>
 
             {selectedStory && (
               <TabsContent value={`story:${selectedStory.id}`} className={RIGHT_PANE_CONTENT_CLASS}>
                 <StoryDetailPanel
-                  story={selectedStory}
+                  story={ticketStory(
+                    selectedStory,
+                    detail && detail.row === row ? detail.ticket : row,
+                  )}
                   artifactConversation={planningArtifactConversation(
                     selectedFeature,
                     selectedStory.id,
@@ -735,7 +857,7 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
                     setChatDraft(storyChatDraftId(selectedFeature.id, selectedStory.id), value)
                   }
                   isRunning={hasRunningConversation}
-                  isBlocked={hasBlockingConversation}
+                  isBlocked={hasBlockingConversation || !!(selectedStory.ticketId && !row)}
                   submissionLabel={planningSubmissionLabel}
                   recoveryMessage={recoveryMessage}
                   onRetryRecovery={
@@ -795,8 +917,8 @@ function FeatureChatPanel({
       recoveryMessage={recoveryMessage}
       onRetryRecovery={onRetryRecovery}
       onStopWaiting={onStopWaiting}
-      loadingText="Codex is working..."
-      placeholder="Describe the feature or answer Codex..."
+      loadingText="Agent is working..."
+      placeholder="Describe the feature or answer the agent..."
       onSend={onSend}
       onRefresh={onRefresh}
     />
@@ -844,7 +966,20 @@ export function NativeStyleChatPanel({
   onSend: (text: string) => void;
   onRefresh?: () => void;
 }) {
-  const models = useAgentModelCatalogStore((state) => state.codexModels);
+  const catalog = useAgentModelCatalogStore((state) => state);
+  const models = useMemo(
+    () => [
+      ...catalog.codexModels,
+      ...catalog.claudeModels,
+      ...[
+        ...catalog.grokModels,
+        ...catalog.piModels,
+        ...catalog.cursorModels,
+        ...catalog.antigravityModels,
+      ].map(({ id, label }) => ({ id, name: label })),
+    ],
+    [catalog],
+  );
   const resolveModelLabel = useCallback(
     (modelId: string) => resolveCatalogModelLabel(modelId, models),
     [models],
@@ -904,7 +1039,7 @@ export function NativeStyleChatPanel({
               <NativeMessage
                 message={message}
                 previousMessage={previousMessage}
-                assistantLabel="Codex"
+                assistantLabel="Planner"
                 agentExpansionScope={persistKey}
                 resolveModelLabel={resolveModelLabel}
               />
@@ -1003,7 +1138,7 @@ export function NativeStyleChatPanel({
                 disabled={isBlocked}
                 onClick={onRefresh}
                 className="rounded p-1.5 text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
-                title="Refresh Codex status"
+                title="Refresh planning status"
               >
                 <RefreshCw className="h-4 w-4" />
               </button>
@@ -1030,37 +1165,189 @@ export function NativeStyleChatPanel({
   );
 }
 
+function ticketStory(story: FeatureStoryCard, task?: KanbanTask): FeatureStoryCard {
+  if (!task) return story;
+  return {
+    ...story,
+    title: task.title,
+    description: task.bodyOmitted
+      ? (task.sections.summary ?? task.sections.problem ?? task.sections.context ?? "")
+      : task.description,
+    acceptanceCriteria: task.sections?.acceptanceCriteria?.map((item) => item.text) ?? [],
+  };
+}
+
+function StoryBuildButton({ task, onBuild }: { task: KanbanTask; onBuild: (id: string) => void }) {
+  const pipeline = useTicketPipeline(task);
+  const start = useKanbanStore((s) => s.buildStarts.get(task.id));
+  const busy = start?.status === "starting" || isKanbanBuildRunning(pipeline?.phase);
+  return (
+    <Button
+      size="sm"
+      variant="outline"
+      className="h-7 gap-1.5 rounded-md border-border bg-foreground/[0.035] px-2.5 text-xs font-medium shadow-none hover:border-primary/40 hover:bg-primary/15"
+      aria-label={(busy ? "Building " : "Build ") + task.title}
+      disabled={busy}
+      onClick={() => onBuild(task.id)}
+    >
+      {busy ? <Loader2 className="animate-spin" /> : <Play className="size-3 fill-current" />}
+      {busy ? "Building" : "Build"}
+    </Button>
+  );
+}
+
 function FeatureStoriesPanel({
   feature,
   onOpenStory,
+  board,
+  loaded,
+  failed,
+  onBuild,
 }: {
   feature: FeaturePlan;
   onOpenStory: (storyId: string) => void;
+  board: Map<string, KanbanTask>;
+  loaded: boolean;
+  failed: boolean;
+  onBuild: (id: string) => void;
 }) {
+  const done = feature.stories.filter(
+    (story) => story.ticketId && board.get(story.ticketId)?.status === "done",
+  ).length;
   return (
     <ScrollArea className="h-full min-h-0 flex-1">
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-3 p-6">
-        {feature.stories.map((story) => (
-          <button
-            key={story.id}
-            type="button"
-            onClick={() => onOpenStory(story.id)}
-            className="rounded-md border border-border bg-card p-4 text-left transition-[border-color] hover:border-primary/50"
-          >
-            <div className="flex items-start gap-2">
-              <h4 className="min-w-0 flex-1 text-sm font-semibold text-foreground">
-                {story.title}
-              </h4>
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+      <div className="mx-auto max-w-[960px] px-5 pb-8 pt-5 @3xl:px-8 @3xl:pt-7">
+        <header className="mb-6">
+          <div className="hidden items-center gap-3 @3xl:flex">
+            <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary/15 text-blue-400">
+              <Layers3 className="size-[19px]" />
             </div>
-            <p className="mt-2 line-clamp-4 text-xs leading-relaxed text-muted-foreground">
-              {story.description}
+            <h2 className="text-xl font-semibold tracking-tight">
+              {feature.title || "New feature"}
+            </h2>
+          </div>
+          {feature.summary && (
+            <p className="line-clamp-3 max-w-2xl text-[13px] leading-5 text-muted-foreground @3xl:mt-3">
+              {feature.summary}
             </p>
-            <div className="mt-3 text-[11px] text-muted-foreground">
-              {story.acceptanceCriteria.length} acceptance criteria
+          )}
+          <div className="mt-5 flex items-center gap-3">
+            <div className="flex flex-1 gap-1" aria-hidden="true">
+              {feature.stories.map((story) => {
+                const status = story.ticketId ? board.get(story.ticketId)?.status : undefined;
+                return (
+                  <div
+                    key={story.id}
+                    className={cn(
+                      "h-1 flex-1 rounded-full",
+                      status === "done"
+                        ? "bg-emerald-400"
+                        : status === "review"
+                          ? "bg-violet-400"
+                          : status === "in-progress"
+                            ? "bg-blue-400"
+                            : "bg-foreground/10",
+                    )}
+                  />
+                );
+              })}
             </div>
-          </button>
-        ))}
+            <span className="text-xs tabular-nums text-muted-foreground">
+              {done} of {feature.stories.length} done
+            </span>
+          </div>
+        </header>
+        {failed && <p role="alert">Could not refresh Kanban. Ticket details may be out of date.</p>}
+        <div className="mb-2 flex items-center gap-2 text-xs font-medium text-muted-foreground">
+          <span>Stories</span>
+          <span className="rounded-md bg-foreground/[0.06] px-1.5 py-0.5 text-[11px] tabular-nums">
+            {feature.stories.length}
+          </span>
+        </div>
+        <div className="divide-y divide-border/70">
+          {feature.stories.map((saved) => {
+            const task = saved.ticketId ? board.get(saved.ticketId) : undefined;
+            const story = ticketStory(saved, task);
+            const status = task?.status;
+            const Icon =
+              status === "done"
+                ? CircleCheck
+                : status === "in-progress"
+                  ? CircleDot
+                  : status === "review"
+                    ? Eye
+                    : CircleDashed;
+            const color =
+              status === "done"
+                ? "text-emerald-400"
+                : status === "in-progress"
+                  ? "text-blue-400"
+                  : status === "review"
+                    ? "text-violet-400"
+                    : "text-muted-foreground";
+            return (
+              <article
+                key={story.id}
+                className="group relative flex items-center gap-2 py-4 @3xl:gap-4 before:pointer-events-none before:absolute before:-inset-x-3 before:inset-y-1 before:rounded-lg hover:before:bg-foreground/[0.03]"
+              >
+                <div className="relative flex min-w-0 flex-1 items-start gap-3">
+                  <Icon className={cn("mt-0.5 size-4 shrink-0", color)} />
+                  <div className="min-w-0 flex-1">
+                    <button
+                      type="button"
+                      onClick={() => onOpenStory(story.id)}
+                      className="block w-full text-left outline-offset-2"
+                      title="Open story and refine"
+                    >
+                      <h4 className="text-sm font-medium leading-5 text-foreground">
+                        {story.title}
+                      </h4>
+                      {story.description && (
+                        <p className="mt-1 line-clamp-2 text-xs leading-[18px] text-muted-foreground @3xl:text-[13px]">
+                          {story.description}
+                        </p>
+                      )}
+                      <span className="sr-only">
+                        {story.acceptanceCriteria.length} acceptance criteria
+                      </span>
+                    </button>
+                    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+                      <span className={cn("font-medium", color)}>
+                        {status
+                          ? {
+                              backlog: "Backlog",
+                              "in-progress": "In progress",
+                              review: "In review",
+                              done: "Done",
+                            }[status]
+                          : saved.ticketId
+                            ? loaded
+                              ? "Ticket unavailable"
+                              : "Loading…"
+                            : "Draft"}
+                      </span>
+                      <span aria-hidden="true" className="flex items-center gap-1">
+                        <ListChecks className="size-3.5" />
+                        {story.acceptanceCriteria.length} criteria
+                      </span>
+                      {task && (
+                        <button
+                          type="button"
+                          className="flex items-center gap-1 transition-colors hover:text-foreground"
+                          onClick={() => onOpenStory(story.id)}
+                        >
+                          <MessageSquare className="size-3" />
+                          Refine
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                {task && <StoryBuildButton task={task} onBuild={onBuild} />}
+              </article>
+            );
+          })}
+        </div>
       </div>
     </ScrollArea>
   );
@@ -1094,7 +1381,7 @@ function StoryDetailPanel({
   onRefresh: () => void;
 }) {
   return (
-    <div className="grid h-full min-h-0 grid-cols-[minmax(260px,360px)_1fr]">
+    <div className="grid h-full min-h-0 grid-rows-[minmax(0,35%)_1fr] @4xl:grid-cols-[minmax(240px,32%)_1fr] @4xl:grid-rows-1">
       <aside className="min-h-0 overflow-y-auto border-r border-border p-5">
         <h3 className="text-base font-semibold text-foreground">{story.title}</h3>
         <p className="mt-3 text-sm leading-relaxed text-muted-foreground">{story.description}</p>
@@ -1127,7 +1414,7 @@ function StoryDetailPanel({
           recoveryMessage={recoveryMessage}
           onRetryRecovery={onRetryRecovery}
           onStopWaiting={onStopWaiting}
-          loadingText="Codex is refining..."
+          loadingText="Agent is refining..."
           placeholder="Refine the story, description, or acceptance criteria..."
           onSend={onSend}
           onRefresh={onRefresh}

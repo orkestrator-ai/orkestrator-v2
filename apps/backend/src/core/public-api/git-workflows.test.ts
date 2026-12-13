@@ -2,7 +2,13 @@ import { AmbiguousPromptDispatchError } from "../agent-provider-contract.js";
 import { nativeAgentSessionStorageKey } from "../native-agent/service-shared.js";
 import { afterEach, expect, test } from "bun:test";
 import type { GitWorkflowSnapshot } from "@orkestrator/protocol/contract/domains/projects";
-import { setup, cleanupSessionHarnesses } from "./test-provider.js";
+import {
+  operator,
+  checkColdReaders,
+  checkLostAcknowledgement,
+  reconcileOffline,
+} from "./ownership-test-support.js";
+import { setup, cleanupSessionHarnesses, setActivity } from "./test-provider.js";
 import type { PublicApiHarness } from "./test-support.js";
 
 afterEach(cleanupSessionHarnesses);
@@ -204,4 +210,88 @@ test("a parked Create PR retains the exact opening prompt through restart with n
   } finally {
     await next.cleanup();
   }
+});
+
+test("inactive PR creation settles offline and reload and late observers recover the same revision", async () => {
+  const { harness, stub, service } = await setup();
+  const env = (await harness.storage.getEnvironment("env-1"))!;
+  await harness.storage.addEnvironment({ ...env, id: "env-2", name: "other", branch: "other" });
+  const watches: unknown[] = [];
+  harness.commands.set("pr_monitor_watch", async (args) => {
+    watches.push(args);
+  });
+  const receipt = await checkLostAcknowledgement(
+    harness,
+    "pr.create",
+    { environmentId: "env-1" },
+    "missing-reply",
+    () => stub.sends.length,
+  );
+  const first = operator(harness);
+  const read = (reader: typeof first) => reader.command("get_git_workflow", target);
+  const initial = (await first.render(read)) as GitWorkflowSnapshot;
+  expect(initial.operation?.operationId).toBe(receipt.operationId);
+  expect(initial.operation?.actions).toContain("refresh");
+  expect(
+    await first.command("get_git_workflow", { ...target, environmentId: "env-2" }),
+  ).toMatchObject({ operation: null, canStart: true });
+  const other = operator(harness, { authority: "control-mcp:other" });
+  const refused = await other.call(
+    "pr.create",
+    { environmentId: "env-1" },
+    { requestId: "other-writer" },
+  );
+  expect(!refused.ok && refused.error.code).toBe("busy");
+  const invisible = await other.call("run.get", { operationId: receipt.operationId });
+  expect(!invisible.ok && invisible.error.code).toBe("not-found");
+  other.disconnect();
+  first.disconnect();
+  stub.setStatus(async () => "idle");
+  setActivity(service, "claude", initial.operation!.tabId!, stub.sends[0]!.sessionId, "idle");
+  const settled = await reconcileOffline(harness, receipt.operationId);
+  expect(settled.state).toBe("succeeded");
+  expect(settled.revision!).toBeGreaterThan(initial.operation!.revision);
+  expect(stub.provider.abort).not.toHaveBeenCalled();
+  expect(watches).toHaveLength(1);
+  await checkColdReaders(
+    () => operator(harness),
+    read,
+    {
+      operation: {
+        operationId: receipt.operationId,
+        revision: settled.revision,
+        state: "succeeded",
+        actions: ["start", "inspect"],
+      },
+    },
+    first,
+  );
+  expect(stub.sends).toHaveLength(1);
+});
+
+test("an explicit retry recovers the parked prompt and starts monitoring without a reader", async () => {
+  const { harness, stub } = await setup();
+  let watches = 0;
+  harness.commands.set("pr_monitor_watch", async () => {
+    watches++;
+  });
+  const api = client(harness);
+  const { namespace, installationId } = await api.read();
+  stub.setSend(async () => {
+    throw new AmbiguousPromptDispatchError("unconfirmed");
+  });
+  const { operation } = await api.start({ namespace, installationId, requestId: "uncertain" });
+  expect(operation?.dispatch).toBe("unknown");
+  expect(watches).toBe(0);
+  const operationId = operation!.operationId;
+  stub.setSend(async () => undefined);
+  const reader = operator(harness);
+  const retry = await reader.call("run.retry", { operationId }, { requestId: "retry" });
+  expect(retry.ok).toBe(true);
+  reader.disconnect();
+  expect((await reconcileOffline(harness, operationId)).dispatch?.state).toBe("accepted");
+  await reconcileOffline(harness, operationId);
+  expect(watches).toBe(1);
+  expect(stub.sends.map((send) => send.requestId)).toEqual([operationId, operationId]);
+  expect(stub.sends[1]!.prompt).toBe(stub.sends[0]!.prompt);
 });

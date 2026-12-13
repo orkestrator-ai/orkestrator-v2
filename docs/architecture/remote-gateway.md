@@ -973,9 +973,30 @@ reconnects on its own capped, jittered ladder (`ReconnectBackoff` from
   `gateway.keepalive` event, sent once at connect and then on each tick. A
   gateway that ignores the parameter sends none, and the client then does not
   watch that open stream, so an older backend is not taken for a dead link. The
-  terminal streams and the terminal WebSocket share the link and have no watchdog
-  of their own: the main stream's drops them too, and retries any of their
-  attempts still unanswered once it reopens.
+  main stream's watchdog also drops the terminal streams and terminal
+  WebSocket that share the link. When the main stream reopens, it retries
+  any terminal connection attempts that still have no answer.
+- A terminal can miss output even while the connection stays open. After a
+  successful write, if no new output arrives for 750 ms, `useTerminal` checks
+  the shell's output from its last applied revision. Only a frame that
+  advances the stream cancels the check: a duplicate does not, and output that
+  arrived while the write awaited its acknowledgement may be an earlier
+  keystroke's echo. Further keystrokes share the pending check, and a write
+  delivered after it was armed gets a trailing check of its own. If the
+  backend has advanced and nothing arrived meanwhile, the renderer applies the
+  missed output and asks the transport to replace the output's carrier
+  (`recoverTerminalOutput`, `NodeTerminalTransport.recoverOutput`); its
+  listeners stay registered. A shared terminal stream is closed and reopened
+  even though other terminals ride it, since an in-place filter change would
+  keep the stalled connection, and each terminal on it reconciles from the
+  reopen's desync. A WebSocket channel stops taking new input (the sequencer
+  sends it over HTTP behind the outstanding acknowledgements) and is
+  resubscribed from its applied cursor only once every operation on it has
+  settled, so no pending keystroke is rejected. A transport that cannot replace
+  the carrier (main owns the stream in an Electron IPC window) keeps the
+  terminal current through these snapshots. A program with echo disabled can
+  legitimately stay quiet; an unchanged revision replaces nothing. Recovery
+  never displays input locally or resends it.
 - A stream refused with `401` is no outage, because the link is up and no retry
   will help. The state goes back to `connecting` while retries continue, so reads
   run again and show the failure, and a tab signed in with a cookie session

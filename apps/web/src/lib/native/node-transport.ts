@@ -330,6 +330,16 @@ export interface NodeTransport {
   listen<T = unknown>(event: string, callback: EventCallback<T>): () => void;
   eventStreamReady(event: string): Promise<void>;
   /**
+   * Replaces whatever carries one terminal session's output, for a consumer
+   * whose snapshot proved output went missing on a connection that still
+   * looks open. A shared terminal stream is reopened even though other
+   * sessions ride it (each of them reconciles from the reopen's desync), and a
+   * WebSocket channel is resubscribed without rejecting input it still has to
+   * acknowledge. Listeners stay registered throughout. Returns false when no
+   * listener holds an output stream for the session.
+   */
+  recoverTerminalOutput(sessionId: string): boolean;
+  /**
    * Connection state of the authoritative main stream. Observing it never
    * opens or holds a stream: it reports what the event listeners caused.
    */
@@ -1349,6 +1359,22 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
     backoff: createStreamBackoff(),
   });
 
+  /**
+   * Closes the shared terminal stream and opens a fresh one for the same
+   * filter at once. A stream that stops delivering while its filter commands
+   * still succeed is invisible to every other check: an in-place filter change
+   * keeps the same stalled connection.
+   */
+  const replaceSharedTerminalConnection = () => {
+    if (!sharedTerminalConnection && !sharedTerminalReconnectTimer) return;
+    clearSharedTerminalReconnectTimer();
+    if (sharedTerminalConnection) {
+      closeSharedTerminalConnection();
+      sharedTerminalBackoff.disconnected();
+    }
+    refreshSharedTerminalConnection();
+  };
+
   const startTerminalEventFallback = (stream: TerminalEventStream) => {
     if (stream.closed) return;
     stream.fallbackActive = true;
@@ -1542,14 +1568,7 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
       else mainStreamBackoff.disconnected();
       ensureEventStream();
     }
-    if (sharedTerminalConnection || sharedTerminalReconnectTimer) {
-      clearSharedTerminalReconnectTimer();
-      if (sharedTerminalConnection) {
-        closeSharedTerminalConnection();
-        sharedTerminalBackoff.disconnected();
-      }
-      refreshSharedTerminalConnection();
-    }
+    replaceSharedTerminalConnection();
     relayedEvents.reopen();
   };
 
@@ -1806,6 +1825,19 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
       if (isPerNodeRelayedEvent(event)) return relayedEvents.ready(event);
       if (!isTerminalOutputEvent(event)) return Promise.resolve();
       return ensureTerminalEventStream(event).ready;
+    },
+
+    recoverTerminalOutput(sessionId: string): boolean {
+      if (disposed || options.unavailableReason) return false;
+      const stream = terminalEventStreams.get(`${TERMINAL_OUTPUT_EVENT_PREFIX}${sessionId}`);
+      if (!stream || stream.closed) return false;
+      let recovering = false;
+      if (stream.socketUnlisten && terminalSocket?.refreshOutput(sessionId)) recovering = true;
+      if (stream.fallbackActive) {
+        replaceSharedTerminalConnection();
+        recovering = true;
+      }
+      return recovering;
     },
 
     eventStreamConnection: {

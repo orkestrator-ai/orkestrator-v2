@@ -105,3 +105,21 @@
   run 1 and verified four dependent round trips in runs 2 and 3. Both kept
   the inactive return and reload checks green. Playwright reported 11
   passed, 1 failed and 1 skipped in each invocation.
+
+## Review validation (2026-12-13)
+
+- The observing branch, `terminal-input-bug-be083ce49e18-r1`, used base
+  `132e3f1f8`; `mise run flaky:recurrence -- 10221 --base 132e3f1f8` found
+  the case open. The branch changes the renderer's terminal output recovery
+  and the terminal transports, not the agent tab or its composer.
+- Review preparation's `mise run test:agent:environment-switch` failed
+  before Electron started (a downloaded Claude toolchain failed its macOS
+  code-signature check). The Address Findings rerun of the same command
+  against `0c99667bc` started the profile (`--no-agent-credentials
+  --no-host-seed --agent-platforms claude`), and report
+  `2026-12-13T21-46-14-135Z-environment-switch-focused-tabs-939b41ae`
+  recorded `SwitchFixtureNotReady (agent)` in run 1 before any measured
+  visit. Playwright reported 11 passed, 1 failed and 1 skipped (260.9 s).
+  The inactive path still passed on return and reload for both the terminal
+  and the agent (`terminalComplete`, `agentComplete` and both after-reload
+  checks true). Load average was about 5–9. The profile was removed.

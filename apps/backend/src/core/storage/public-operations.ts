@@ -72,6 +72,16 @@ interface NamespaceRecords {
 /** Namespaces whose parsed rows are kept; more than a retention window ever holds. */
 const MAX_CACHED_NAMESPACES = 32;
 
+// Creates may race removal. The final empty-project fence orders their commits.
+const REMOVAL_CONFLICTS = new Set<PublicActionName>([
+  "project.remove",
+  "project.update",
+  "environment.delete",
+  "environment.recreate",
+  "environment.start",
+  "environment.stop",
+]);
+
 export interface AdmitPublicOperationInput {
   authority: PublicAuthority;
   action: PublicActionName;
@@ -398,6 +408,25 @@ export class PublicOperationsRepository {
         }
         return { record: structuredClone(existing), replayed: true };
       }
+      // Check after replay, under the same cross-process lease as publication.
+      // A different authority cannot bypass a conflicting resource reservation.
+      const projectId = input.resources?.projectId;
+      if (projectId && REMOVAL_CONFLICTS.has(input.action)) {
+        for (const entry of index.namespaces) {
+          const rows = await this.loadNamespaceRecords(entry.id);
+          if (
+            rows.some(
+              (row) =>
+                row.resources.projectId === projectId &&
+                isActiveRecord(row) &&
+                (row.action === "project.remove" ||
+                  (input.action === "project.remove" && REMOVAL_CONFLICTS.has(row.action))),
+            )
+          ) {
+            throw new PublicActionError("busy", "Another project operation is in progress");
+          }
+        }
+      }
       if (input.action === "environment.exec" && input.resources?.environmentId) {
         let active = 0;
         for (const entry of index.namespaces) {
@@ -452,6 +481,7 @@ export class PublicOperationsRepository {
         scope: input.scope,
         fingerprint: input.fingerprint,
         ...(input.resolved ? { resolved: input.resolved } : {}),
+        revision: 1,
         state: "admitted",
         stage: "admitted",
         resources: input.resources ?? {},
@@ -484,7 +514,11 @@ export class PublicOperationsRepository {
       const next = update(structuredClone(current));
       if (!next) return structuredClone(current);
       if (!isActiveRecord(current) && isActiveRecord(next)) return structuredClone(current);
-      const bounded = boundRecord({ ...next, updatedAt: new Date().toISOString() });
+      const bounded = boundRecord({
+        ...next,
+        revision: (current.revision ?? 0) + 1,
+        updatedAt: new Date().toISOString(),
+      });
       if (bounded.operationId !== operationId || bounded.namespace !== namespace) {
         throw new Error("A public operation update cannot move a record");
       }
@@ -602,6 +636,43 @@ export class PublicOperationsRepository {
     return { records, total: changed.length };
   }
 
+  /** Discovery after a reload, including terminal failures. Never cross authorities. */
+  async latestPublicOperation(
+    authority: PublicOperationRecord["authority"],
+    action: PublicOperationRecord["action"],
+    scope: string,
+  ): Promise<PublicOperationRecord | null> {
+    const index = await this.loadPublicOperationIndex();
+    let latest: PublicOperationRecord | null = null;
+    for (const entry of index.namespaces) {
+      for (const row of await this.loadNamespaceRecords(entry.id)) {
+        if (row.authority !== authority || row.action !== action || row.scope !== scope) continue;
+        if (isActiveRecord(row)) return structuredClone(row);
+        if (!latest || row.createdAt >= latest.createdAt) latest = row;
+      }
+    }
+    return structuredClone(latest);
+  }
+
+  /**
+   * Whether any authority holds an active removal of the project. Workspace
+   * edits, which are not public admissions, consult it before writing.
+   */
+  async hasActiveProjectRemoval(projectId: string): Promise<boolean> {
+    const index = await this.loadPublicOperationIndex();
+    for (const entry of index.namespaces) {
+      for (const row of await this.loadNamespaceRecords(entry.id)) {
+        if (
+          row.action === "project.remove" &&
+          row.resources.projectId === projectId &&
+          isActiveRecord(row)
+        )
+          return true;
+      }
+    }
+    return false;
+  }
+
   async listActivePublicOperations(): Promise<PublicOperationRecord[]> {
     const index = await this.loadPublicOperationIndex();
     const active: PublicOperationRecord[] = [];
@@ -681,6 +752,11 @@ export class PublicOperationsRepository {
     const project = await this.repos.projects.enqueueProjectMutation(async () => {
       const current = await this.repos.projects.getProject(projectId);
       if (!current) throw new PublicActionError("not-found", `Project not found: ${projectId}`);
+      try {
+        await this.repos.projects.assertProjectEditable(projectId);
+      } catch {
+        throw new PublicActionError("busy", "The project is being removed");
+      }
       if (expectedRevision !== undefined && projectRevision(current) !== expectedRevision) {
         throw new PublicActionError(
           "revision-conflict",
@@ -838,6 +914,8 @@ export type PublicOperationsStorage = Pick<
   | "claimStalePublicOperation"
   | "findPublicOperationsByRequest"
   | "listSettledPublicOperationsChangedSince"
+  | "latestPublicOperation"
+  | "hasActiveProjectRemoval"
   | "listActivePublicOperations"
   | "collectPublicOperations"
   | "updateProjectAtRevision"

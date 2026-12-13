@@ -592,6 +592,8 @@ export class ControlMcpServer {
         "update_repository_config",
         "patch_repository_settings",
         "remove_project",
+        "start_project_removal",
+        "get_project_removal",
         "merge_environment_pr",
         // Arming auto-merge is merge authority by another name.
         "set_environment_auto_merge",

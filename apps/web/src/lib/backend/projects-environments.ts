@@ -255,6 +255,18 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     });
   }
 
+  function getProjectRemoval(projectId: string, requestId?: string) {
+    return projects().get_project_removal({ projectId, ...(requestId ? { requestId } : {}) });
+  }
+  function startProjectRemoval(
+    projectId: string,
+    requestId: string,
+    namespace: string,
+    token: string,
+  ) {
+    return projects().start_project_removal({ projectId, requestId, namespace, token });
+  }
+
   async function removeProject(projectId: string): Promise<void> {
     return projects().remove_project({ projectId });
   }
@@ -685,6 +697,8 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     createProjectFromScratch,
     listGitHubCloneAccounts,
     listGitHubCloneRepositories,
+    getProjectRemoval,
+    startProjectRemoval,
     removeProject,
     reorderProjects,
     updateProject,
@@ -741,6 +755,8 @@ export const {
   createProjectFromScratch,
   listGitHubCloneAccounts,
   listGitHubCloneRepositories,
+  getProjectRemoval,
+  startProjectRemoval,
   removeProject,
   reorderProjects,
   updateProject,

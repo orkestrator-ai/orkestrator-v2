@@ -25,6 +25,7 @@
 import * as Schema from "effect/Schema";
 import { mutableArray } from "../../model-schema.js";
 import { defineCommand } from "../../command.js";
+import { OperationStatusSchema } from "../../operation-status.js";
 import { projectsDomain } from "./domain.js";
 import {
   AgentsMdProposalSchema,
@@ -160,7 +161,63 @@ export const listGitHubCloneRepositoriesCommand = defineCommand({
   critical: [],
 });
 
-/** Removes a project and everything it owns outside projects.json. */
+export const ProjectRemovalSnapshotSchema = Schema.Struct({
+  installationId: Schema.String,
+  review: Schema.NullOr(
+    Schema.Struct({
+      token: Schema.String,
+      namespace: Schema.String,
+      count: Schema.Finite,
+      home: Schema.Boolean,
+    }),
+  ),
+  operation: Schema.NullOr(
+    Schema.Struct({
+      ...OperationStatusSchema.fields,
+      actions: Schema.Array(Schema.Literals(["refresh", "review"])),
+      total: Schema.Finite,
+      deleted: Schema.Finite,
+      failed: Schema.Finite,
+      results: Schema.Array(
+        Schema.Struct({
+          environmentId: Schema.String,
+          state: Schema.Literals(["deleted", "failed", "unknown"]),
+        }),
+      ),
+      omitted: Schema.Finite,
+    }),
+  ),
+});
+export type ProjectRemovalSnapshot = typeof ProjectRemovalSnapshotSchema.Type;
+
+export const getProjectRemovalCommand = defineCommand({
+  domain: projectsDomain,
+  name: "get_project_removal",
+  since: 2,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct({ projectId: Schema.String, requestId: Schema.optionalKey(Schema.String) }),
+  result: ProjectRemovalSnapshotSchema,
+  critical: [],
+});
+
+export const startProjectRemovalCommand = defineCommand({
+  domain: projectsDomain,
+  name: "start_project_removal",
+  since: 2,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    projectId: Schema.String,
+    requestId: Schema.String,
+    namespace: Schema.String,
+    token: Schema.String,
+  }),
+  result: Schema.String,
+  critical: ["token", "namespace", "requestId"],
+});
+
+/** Legacy removal only accepts an empty project. Cascade requires a separate confirmation. */
 export const removeProjectCommand = defineCommand({
   domain: projectsDomain,
   name: "remove_project",
@@ -481,6 +538,8 @@ export const PROJECTS_COMMANDS = [
   createProjectFromScratchCommand,
   listGitHubCloneAccountsCommand,
   listGitHubCloneRepositoriesCommand,
+  getProjectRemovalCommand,
+  startProjectRemovalCommand,
   removeProjectCommand,
   updateProjectCommand,
   reorderProjectsCommand,

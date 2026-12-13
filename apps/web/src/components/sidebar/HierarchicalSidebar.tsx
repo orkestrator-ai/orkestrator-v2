@@ -62,14 +62,12 @@ import {
   sortEnvironmentsByActivity,
 } from "@/lib/environment-activity-sort";
 import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
-import { projectStore, useProjectStore } from "@/stores/projectStore";
-import { uiStore, useUIStore } from "@/stores/uiStore";
+import { useProjectStore } from "@/stores/projectStore";
+import { useUIStore } from "@/stores/uiStore";
 import { isProjectSortOrder, useUIChromeStore } from "@/stores/uiChromeStore";
 import { useCoordinatorActivityStore } from "@/stores/coordinatorActivityStore";
 import { localProjectRecency, sortProjectTreeByRecency } from "@/lib/project-recency";
-import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { useNodeScope } from "@/lib/node-scope/providers";
-import { drainProjectHomeEnsures } from "@/lib/project-home-ensures";
 import { useEnvironmentDiffStats } from "@/hooks/useEnvironmentDiffStats";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import type { Environment, EnvironmentType, Project } from "@/types";
@@ -286,52 +284,6 @@ export function createProjectUpdateHandler(
   };
 }
 
-export async function deleteProjectAndEnvironments(
-  projectId: string,
-  environments: Environment[],
-  deleteEnvironment: (environmentId: string) => Promise<unknown>,
-  removeProject: (projectId: string) => Promise<unknown>,
-  scope: NodeScope,
-): Promise<void> {
-  const projects = scope.store(projectStore).getState();
-  projects.setDeleting(projectId, true);
-  const ui = scope.store(uiStore);
-  if (ui.getState().selectedProjectId === projectId) {
-    ui.getState().selectProject(null);
-  }
-  try {
-    const admittedHomes = await drainProjectHomeEnsures(projectId, scope);
-    const currentEnvironments = scope
-      .store(environmentStore)
-      .getState()
-      .environments.filter((environment) => environment.projectId === projectId);
-    const toDelete = new Map(
-      [...environments, ...currentEnvironments, ...admittedHomes].map((env) => [env.id, env]),
-    );
-    const failedNames: string[] = [];
-    for (const environment of toDelete.values()) {
-      try {
-        await deleteEnvironment(environment.id);
-      } catch (error) {
-        log.error("environment.delete-failed", {
-          environmentId: environment.id,
-          error: formatLogError(error),
-        });
-        failedNames.push(environment.name);
-      }
-    }
-    if (failedNames.length > 0) {
-      throw new Error(`Failed to delete some environments: ${failedNames.join(", ")}`);
-    }
-    await removeProject(projectId);
-  } finally {
-    if (ui.getState().selectedProjectId === projectId) {
-      ui.getState().selectProject(null);
-    }
-    projects.setDeleting(projectId, false);
-  }
-}
-
 export function HierarchicalSidebar() {
   const dockerAvailable = useDockerAvailability();
   const dockerReady = useDockerAvailabilityReady();
@@ -354,7 +306,6 @@ export function HierarchicalSidebar() {
     projects,
     addProject,
     createProjectFromScratch,
-    removeProject,
     updateProject,
     arrangeProjectsByIntent,
     validateGitUrl,
@@ -794,25 +745,6 @@ export function HierarchicalSidebar() {
     }
   };
 
-  const handleDeleteProject = async (projectId: string) => {
-    // Includes the project home, which has no sidebar row.
-    const projectEnvs = allEnvironments.filter(
-      (environment) => environment.projectId === projectId,
-    );
-    try {
-      await deleteProjectAndEnvironments(
-        projectId,
-        projectEnvs,
-        deleteEnvironment,
-        removeProject,
-        scope,
-      );
-    } catch (err) {
-      log.error("project.delete-failed", { projectId, error: formatLogError(err) });
-      throw err;
-    }
-  };
-
   const handleOpenCreateEnvDialog = (projectId: string) => {
     setCreateEnvProjectId(projectId);
     setShowCreateEnvDialog(true);
@@ -1044,7 +976,6 @@ export function HierarchicalSidebar() {
       onSelectProject={() => selectProject(project.id)}
       onOpenBoard={() => selectProject(project.id, { resetTab: true })}
       onSelectEnvironment={handleSelectEnvironment}
-      onDeleteProject={handleDeleteProject}
       onOpenSettings={() => handleOpenSettings(project.id)}
       onDeleteEnvironment={deleteEnvironment}
       onStartEnvironment={startEnvironment}

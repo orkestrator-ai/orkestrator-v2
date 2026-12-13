@@ -12,6 +12,16 @@ export const PUBLIC_API_LOG_AREAS = defineLogAreas({
       "goal-workers.list-failed": "Goal check workers could not be listed.",
       "operation.reconcile-failed": "Reconciling one operation failed; the next pass retries.",
       "reconcile.pass-failed": "A reconciliation pass failed; the next one retries.",
+      "project-remove.environment-failed":
+        "A reviewed project removal could not delete one environment; the project is kept and the operation is partial.",
+      "project-remove.project-changed":
+        "A reviewed project removal stopped because the project was edited after its review; the project is kept.",
+      "project-remove.fence-failed":
+        "A project removal could not write its removal fence; nothing was removed.",
+      "project-remove.cleanup-failed":
+        "A project removal's cleanup failed before the registration was deleted; the project is kept.",
+      "project-remove.failed":
+        "A project removal failed; its record keeps fixed text and this event carries the cause.",
     },
   },
 });

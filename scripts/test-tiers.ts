@@ -134,6 +134,7 @@ export const SLOW_TESTS: Readonly<Record<string, readonly string[]>> = {
     "src/core/public-api/public-api-exec.test.ts",
     "src/core/public-api/public-api-exec-processes.test.ts",
     "src/core/public-api/public-api-project-init-cascade.test.ts",
+    "src/core/public-api/public-api-project-removal-safety.test.ts",
     "src/core/public-api/public-api-projects.test.ts",
     "src/core/public-api/public-api-schedules.test.ts",
     "src/core/review/service-part-*.test.ts",

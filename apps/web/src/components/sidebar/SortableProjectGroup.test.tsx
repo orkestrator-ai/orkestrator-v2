@@ -46,7 +46,6 @@ test("project header highlights Home selection, counts worker rows, and opens th
         appCommandStore(uiStore).getState().selectProject(project.id, { resetTab: true })
       }
       onSelectEnvironment={noop}
-      onDeleteProject={noop}
       onOpenSettings={noop}
       onDeleteEnvironment={noop}
       onStartEnvironment={noop}
@@ -79,7 +78,6 @@ test("project header highlights Home selection, counts worker rows, and opens th
       onSelectProject={noop}
       onOpenBoard={() => {}}
       onSelectEnvironment={noop}
-      onDeleteProject={noop}
       onOpenSettings={noop}
       onDeleteEnvironment={noop}
       onStartEnvironment={noop}
@@ -111,7 +109,6 @@ test.each(["This computer", "This computer · Checkout"])(
       onSelectProject,
       onOpenBoard: () => {},
       onSelectEnvironment: noop,
-      onDeleteProject: noop,
       onOpenSettings: noop,
       onDeleteEnvironment: noop,
       onStartEnvironment: noop,
@@ -164,7 +161,6 @@ test("a working coordinator rings the project's icon, and shows its own icon whe
     onSelectProject: noop,
     onOpenBoard: () => {},
     onSelectEnvironment: noop,
-    onDeleteProject: noop,
     onOpenSettings: noop,
     onDeleteEnvironment: noop,
     onStartEnvironment: noop,
@@ -226,7 +222,6 @@ test("a waiting coordinator's halo stays on the project's icon", async () => {
       onSelectProject={noop}
       onOpenBoard={() => {}}
       onSelectEnvironment={noop}
-      onDeleteProject={noop}
       onOpenSettings={noop}
       onDeleteEnvironment={noop}
       onStartEnvironment={noop}

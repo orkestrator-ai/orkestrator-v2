@@ -37,6 +37,11 @@ function ActOnNode({ environmentId }: { environmentId: string }) {
     </button>
   );
 }
+const preview = {
+  installationId: "owner",
+  review: { token: "set", namespace: "ns", count: 2, home: true },
+  operation: null,
+};
 const nativeInvoke = invoke as ReturnType<typeof mock>;
 const initialProjects = appCommandStore(projectStore).getState();
 const project = { id: "project-1", name: "app", gitUrl: "", order: 0 } as unknown as Project;
@@ -238,10 +243,14 @@ describe("AppDialogHost", () => {
     expectDomAbsent(screen.queryByRole("dialog"));
   });
 
-  test("confirms deleting a project, counting its environments but not its home", async () => {
+  test("confirms deleting a project, counting its environments including its home", async () => {
     // The dialog's own project and environment hooks read the node's list.
     nativeInvoke.mockImplementation(async (command: string) =>
-      command === "get_projects" ? [project] : undefined,
+      command === "get_projects"
+        ? [project]
+        : command === "get_project_removal"
+          ? preview
+          : undefined,
     );
     appCommandStore(projectStore).setState({ projects: [project], hasLoaded: true });
     appCommandStore(environmentStore).setState({
@@ -262,14 +271,18 @@ describe("AppDialogHost", () => {
     expect(dialog.textContent).toContain(
       "Its tickets and their images, project notes and feature plans on this machine are deleted too",
     );
-    expect(dialog.textContent).toContain(
-      "This project has 1 environment that will also be deleted",
+    await waitFor(() =>
+      expect(dialog.textContent).toContain(
+        "2 environments that will also be deleted. This includes the project home.",
+      ),
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expectDomAbsent(screen.queryByRole("alertdialog"));
     expect(useAppDialogStore.getState().request).toBeNull();
-    expect(nativeInvoke.mock.calls.some(([command]) => command === "remove_project")).toBe(false);
+    expect(nativeInvoke.mock.calls.some(([command]) => command === "start_project_removal")).toBe(
+      false,
+    );
   });
 });
 
@@ -361,7 +374,8 @@ describe("node dialogs open under the node's scope with hydration checks (plan i
         get_projects: () => projects.promise,
         get_environment_snapshots: [],
         get_environments: [],
-        remove_project: null,
+        get_project_removal: preview,
+        start_project_removal: "op",
         get_config: null,
       },
     });
@@ -390,9 +404,10 @@ describe("node dialogs open under the node's scope with hydration checks (plan i
     await act(async () => release());
     const dialog = await screen.findByRole("alertdialog");
     expect(dialog.textContent).toContain("remove app from your projects");
+    await screen.findByText(/2 environments/);
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
-    await waitFor(() => expect(clientB.calls("remove_project")).toHaveLength(1));
-    expect(clientB.calls("get_environment_snapshots")).toHaveLength(1);
+    await waitFor(() => expect(clientB.calls("start_project_removal")).toHaveLength(1));
+    expect(clientB.calls("delete_environment")).toHaveLength(0);
     expect(clientA.invocations).toEqual([]);
   });
 
@@ -437,89 +452,141 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-for (const failSnapshot of [false, true]) {
-  test(`project deletion waits for an authoritative snapshot${failSnapshot ? " and retains the dialog on read failure" : " then deletes Home before removing the project"}`, async () => {
-    const snapshot = deferred<Environment[]>();
-    const homeDelete = deferred<void>();
-    const calls: string[] = [];
-    nativeInvoke.mockImplementation(async (command: string, args: Record<string, string>) => {
-      if (command === "get_projects") return [project];
-      if (command === "get_environment_snapshots") return snapshot.promise;
-      if (command === "delete_environment") {
-        calls.push(args.environmentId!);
-        if (args.environmentId === "home") await homeDelete.promise;
-      }
-      if (command === "remove_project") calls.push("remove-project");
-    });
-    appCommandStore(projectStore).setState({ projects: [project], hasLoaded: true });
-    appCommandStore(environmentStore).setState({ environments: [] });
-    render(<AppDialogHost />);
-    act(() =>
-      useAppDialogStore
-        .getState()
-        .open({ nodeId: commandNodeId(), kind: "delete-project", projectId: project.id }),
-    );
-    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
-    expect(calls).toEqual([]);
-    await act(async () => {
-      if (failSnapshot) snapshot.reject(new Error("snapshot unavailable"));
-      else
-        snapshot.resolve([
-          environment("env-1", "first"),
-          { ...environment("home", "app"), projectHome: true },
-        ]);
-    });
-    if (failSnapshot) {
-      expect(calls).toEqual([]);
-      expect(screen.getByRole("alertdialog")).toBeTruthy();
-      expect(useAppDialogStore.getState().request?.kind).toBe("delete-project");
-    } else {
-      await waitFor(() => expect(calls).toEqual(["env-1", "home"]));
-      expect(screen.getByRole("alertdialog")).toBeTruthy();
-      await act(async () => homeDelete.resolve());
-      await waitFor(() => expect(calls).toEqual(["env-1", "home", "remove-project"]));
-      await waitFor(() => expect(useAppDialogStore.getState().request).toBeNull());
-    }
-  });
-}
-
-test("partial deletion keeps the project and dialog and retries only remaining environments", async () => {
-  const remaining = new Map(
-    [environment("env-1", "first"), { ...environment("home", "app"), projectHome: true }].map(
-      (env) => [env.id, env],
-    ),
-  );
-  const calls: string[] = [];
-  let fail = true;
-  nativeInvoke.mockImplementation(async (command: string, args: Record<string, string>) => {
+test("a failed owner read disables deletion and refresh requires a new confirmation", async () => {
+  const snapshot = deferred<typeof preview>();
+  let reads = 0;
+  nativeInvoke.mockImplementation(async (command: string) => {
     if (command === "get_projects") return [project];
-    if (command === "get_environment_snapshots") return Array.from(remaining.values());
-    if (command === "delete_environment") {
-      calls.push(args.environmentId!);
-      if (args.environmentId === "home" && fail) throw new Error("busy");
-      remaining.delete(args.environmentId!);
-    }
-    if (command === "remove_project") calls.push("remove-project");
+    if (command === "get_project_removal") return reads++ ? preview : snapshot.promise;
   });
   appCommandStore(projectStore).setState({ projects: [project], hasLoaded: true });
-  appCommandStore(environmentStore).setState({ environments: Array.from(remaining.values()) });
   render(<AppDialogHost />);
   act(() =>
     useAppDialogStore
       .getState()
       .open({ nodeId: commandNodeId(), kind: "delete-project", projectId: project.id }),
   );
-  fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
-  await waitFor(() =>
-    expect(appCommandStore(projectStore).getState().deletingProjects.has(project.id)).toBe(false),
+  expect((await screen.findByRole("button", { name: "Delete" })).hasAttribute("disabled")).toBe(
+    true,
   );
-  await waitFor(() => expect(calls).toEqual(["env-1", "home"]));
-  expect(appCommandStore(projectStore).getState().projects).toHaveLength(1);
-  expect(screen.getByRole("alertdialog")).toBeTruthy();
-  fail = false;
+  await waitFor(() => expect(reads).toBe(1));
+  snapshot.reject(new Error("offline"));
+  fireEvent.click(await screen.findByRole("button", { name: "Refresh" }));
+  await screen.findByText(/2 environments/);
+  expect(nativeInvoke.mock.calls.some(([command]) => command === "start_project_removal")).toBe(
+    false,
+  );
+});
+
+test("lost acknowledgement, inactive dialog and remount recover progress and partial results without repeating deletion", async () => {
+  const calls: string[] = [];
+  let state = "running";
+  nativeInvoke.mockImplementation(async (command: string, args: Record<string, string>) => {
+    if (command === "get_projects") return [project];
+    if (command === "start_project_removal") {
+      calls.push(args.requestId!);
+      throw new Error("lost");
+    }
+    if (command === "get_project_removal") {
+      if (!calls.length) return preview;
+      if (args.requestId) expect(args.requestId).toBe(calls[0]!);
+      return {
+        ...preview,
+        review: state === "running" ? null : { ...preview.review, count: 1, token: "remaining" },
+        operation: {
+          operationId: "op",
+          state,
+          stage: "deleting-environments",
+          revision: 2,
+          actions: [state === "running" ? "refresh" : "review"],
+          total: 2,
+          deleted: 1,
+          failed: state === "running" ? 0 : 1,
+          results: [],
+          omitted: 0,
+        },
+      };
+    }
+  });
+  appCommandStore(projectStore).setState({ projects: [project], hasLoaded: true });
+  render(<AppDialogHost />);
+  const open = () =>
+    act(() =>
+      useAppDialogStore
+        .getState()
+        .open({ nodeId: commandNodeId(), kind: "delete-project", projectId: project.id }),
+    );
+  open();
+  await screen.findByText(/2 environments/);
   fireEvent.click(screen.getByRole("button", { name: "Delete" }));
-  await waitFor(() => expect(calls).toEqual(["env-1", "home", "home", "remove-project"]));
-  await waitFor(() => expect(useAppDialogStore.getState().request).toBeNull());
+  await screen.findByText(/1 of 2 environments removed/);
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  state = "partial";
+  open();
+  await screen.findByText(/1 failed/);
+  expect(screen.getByText(/1 environment that will/)).toBeTruthy();
+  expect(calls).toHaveLength(1);
+  expect(appCommandStore(projectStore).getState().projects).toHaveLength(1);
+});
+
+test("a removal that finishes while its dialog is closed is applied when the dialog reopens", async () => {
+  const calls: string[] = [];
+  let finished = false;
+  nativeInvoke.mockImplementation(async (command: string, args: Record<string, string>) => {
+    if (command === "get_projects") return finished ? [] : [project];
+    if (command === "start_project_removal") {
+      calls.push(args.requestId!);
+      return "op";
+    }
+    if (command === "get_project_removal") {
+      if (!calls.length) return preview;
+      return {
+        ...preview,
+        review: null,
+        operation: {
+          operationId: "op",
+          state: finished ? "succeeded" : "running",
+          stage: finished ? "completed" : "deleting-environments",
+          revision: finished ? 5 : 2,
+          actions: finished ? [] : ["refresh"],
+          total: 2,
+          deleted: finished ? 2 : 1,
+          failed: 0,
+          results: [],
+          omitted: 0,
+        },
+      };
+    }
+  });
+  appCommandStore(projectStore).setState({ projects: [project], hasLoaded: true });
+  appCommandStore(uiStore).getState().selectProject(project.id);
+  render(<AppDialogHost />);
+  const open = () =>
+    act(() =>
+      useAppDialogStore
+        .getState()
+        .open({ nodeId: commandNodeId(), kind: "delete-project", projectId: project.id }),
+    );
+  open();
+  await screen.findByText(/2 environments/);
+  fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+  await screen.findByText(/1 of 2 environments removed/);
+  // Closing only stops observing: the owner finishes without this window.
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  expectDomAbsent(screen.queryByRole("alertdialog"));
+  finished = true;
+  // A fresh dialog discovers the latest operation without a request ID.
+  open();
+  await waitFor(() =>
+    expect(
+      appCommandStore(projectStore)
+        .getState()
+        .projects.some((p) => p.id === project.id),
+    ).toBe(false),
+  );
+  expect(appCommandStore(uiStore).getState().selectedProjectId).toBeNull();
+  await waitFor(() => expectDomAbsent(screen.queryByRole("alertdialog")));
+  expect(calls).toHaveLength(1);
 });
 
 test("repository settings waits for saved config, saves through the owner's project handler, and closes when removed", async () => {

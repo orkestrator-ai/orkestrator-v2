@@ -23,7 +23,7 @@ import { isEnvironmentCreateConfiguring } from "@/stores/environmentCreateStore"
 import type { CreateEnvironmentLaunch } from "@/lib/backend/projects-environments";
 import { findEmbeddedTab } from "@/lib/pane-layout-embedded";
 import { getNativeAgentData } from "@/types/paneLayout";
-import { useSessionStore } from "@/stores/sessionStore";
+import { sessionStore, useSessionStore } from "@/stores/sessionStore";
 import { uiStore } from "@/stores/uiStore";
 import * as backend from "@/lib/backend";
 import { backendApiForScope } from "@/lib/backend/client";
@@ -337,6 +337,11 @@ export function cleanupDeletedEnvironmentSubscriptions(
   environmentId: string,
   scope: NodeScope = appCommandScope(),
 ): void {
+  // Only forget local copies after the owner confirms deletion. Its records
+  // stage already removes persisted sessions and their buffers.
+  const sessions = scope.store(sessionStore).getState();
+  for (const session of sessions.getSessionsByEnvironment(environmentId))
+    sessions.removeSession(session.id);
   clearBuildPipelineTabActivation(environmentId, scope);
   clearBuildPipelineHandoffResolutions(environmentId, scope);
   clearStartupAgentTabActivation(environmentId, scope);
@@ -925,7 +930,6 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
   const disconnectEnvironmentSessions = useSessionStore(
     (state) => state.disconnectEnvironmentSessions,
   );
-  const deleteSessionsByEnvironment = useSessionStore((state) => state.deleteSessionsByEnvironment);
 
   const showError = useErrorDialogStore((state) => state.showError);
 
@@ -1239,9 +1243,6 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
         ) {
           await drainProjectHomeEnsures(projectId, scope);
         }
-        // Delete all sessions for this environment first (cleans up buffer files too)
-        await deleteSessionsByEnvironment(environmentId);
-
         await environmentsApi(scope).deleteEnvironment(environmentId);
         if (projectId) noteEnvironmentDeleted(node, projectId, environmentId);
         // The native chat subscriptions are deliberately owned by their stores
@@ -1285,14 +1286,7 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
         }
       }
     },
-    [
-      scope,
-      removeEnvironmentFromStore,
-      setError,
-      deleteSessionsByEnvironment,
-      setDeleting,
-      showError,
-    ],
+    [scope, removeEnvironmentFromStore, setError, setDeleting, showError],
   );
 
   const startEnvironment = useCallback(

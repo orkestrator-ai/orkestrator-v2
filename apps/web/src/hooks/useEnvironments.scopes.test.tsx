@@ -146,7 +146,6 @@ test.each([false, true])(
     const client = new FakeNodeClient({
       nodeId: NODE_B,
       invoke: {
-        delete_sessions_by_environment: null,
         delete_environment: () => deletion.promise,
       },
     });
@@ -187,6 +186,7 @@ test.each([false, true])(
         projectId: navigated ? "another-project" : home.projectId,
         environmentId: navigated ? null : home.id,
       });
+      expect(client.calls("delete_sessions_by_environment")).toEqual([]);
       if (!navigated) expect(ui.getState().projectBoardTab).toBe("home");
     } finally {
       stop();

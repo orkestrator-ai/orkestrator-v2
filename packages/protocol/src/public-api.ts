@@ -1474,6 +1474,7 @@ export interface PublicExecutionState {
 }
 
 export interface PublicReceipt {
+  revision?: number;
   /** Bounded current/final action result, also available for partial outcomes. */
   result?: Record<string, unknown>;
   operationId: string;

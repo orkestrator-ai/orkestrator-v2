@@ -1,3 +1,4 @@
+import type { ProjectRemovalSnapshot } from "@orkestrator/protocol/contract/domains/projects";
 import { afterEach, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -140,6 +141,118 @@ describe("project.init", () => {
 });
 
 describe("project.remove with cascade", () => {
+  test("two clients recover a lost acknowledgement and a racing create stays registered", async () => {
+    const h = await harness();
+    const { id: projectId } = await addProject(h, "review");
+    const id = await createEnvironment(h, projectId, "reviewed");
+    const read = async (requestId?: string) =>
+      (await h.commands.get("get_project_removal")!(
+        { projectId, ...(requestId ? { requestId } : {}) },
+        h.context,
+      )) as ProjectRemovalSnapshot;
+    const { review } = await read();
+    const args = {
+      projectId,
+      requestId: "lost",
+      namespace: review!.namespace,
+      token: review!.token,
+    };
+    const start = (input: typeof args) =>
+      Promise.resolve(h.commands.get("start_project_removal")!(input, h.context));
+    const blocked = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const real = h.commands.get("delete_environment")!;
+    let calls = 0;
+    h.commands.set("delete_environment", async (params, context) => {
+      calls++;
+      entered.resolve();
+      await blocked.promise;
+      return real(params, context);
+    });
+    try {
+      await start(args); // drop response
+      await entered.promise;
+      const running = (await read()).operation!;
+      expect(running.state).toBe("running");
+      expect(await start(args)).toBe(running.operationId);
+      await expect(start({ ...args, token: "different" })).rejects.toThrow("different request");
+      await expect(start({ ...args, requestId: "competing" })).rejects.toThrow("in progress");
+      const conflict = await h.call(
+        "environment.delete",
+        { environmentId: id },
+        { requestId: "separate-delete" },
+      );
+      expect(!conflict.ok && conflict.error.code).toBe("busy");
+      const added = await createEnvironment(h, projectId, "new");
+      blocked.resolve();
+      let snapshot = await read("lost");
+      for (let i = 0; i < 200 && !snapshot.review; i++) {
+        await Bun.sleep(20);
+        snapshot = await read("lost");
+      }
+      expect(snapshot.operation).toMatchObject({
+        operationId: running.operationId,
+        state: "partial",
+        actions: ["review"],
+        results: [{ environmentId: id, state: "deleted" }],
+      });
+      expect(snapshot.operation!.revision).toBeGreaterThan(running.revision);
+      expect(snapshot.review?.count).toBe(1);
+      expect(await h.storage.getEnvironment(added)).not.toBeNull();
+      expect(calls).toBe(1);
+      await expect(start({ ...args, requestId: "stale" })).rejects.toThrow("membership changed");
+      await expect(h.commands.get("remove_project")!({ projectId }, h.context)).rejects.toThrow(
+        "environment",
+      );
+      const restarted = await h.restart();
+      harnesses.push(restarted);
+      expect(
+        await restarted.commands.get("get_project_removal")!({ projectId }, restarted.context),
+      ).toMatchObject({ operation: snapshot.operation });
+    } finally {
+      blocked.resolve();
+    }
+  });
+
+  test("restart reports the in-flight environment as unknown without replaying the cascade", async () => {
+    const h = await harness();
+    const { id: projectId } = await addProject(h, "interrupted-review");
+    const environmentId = await createEnvironment(h, projectId, "interrupted-target");
+    const scope = "project:" + projectId;
+    const { record } = await h.storage.publicOperations.admitPublicOperation({
+      authority: "operator",
+      action: "project.remove",
+      scope,
+      requestId: "interrupted",
+      requestKey: requestKey("operator", "project.remove", scope, "interrupted"),
+      fingerprint: "a".repeat(64),
+      generation: "prior",
+      resources: { projectId },
+    });
+    await h.storage.publicOperations.updatePublicOperation(record.operationId, (row) => ({
+      ...row,
+      state: "running",
+      stage: "deleting-environments",
+      result: { ...cascadeSummary([], 1), current: environmentId },
+    }));
+    const restarted = await h.restart();
+    harnesses.push(restarted);
+    const snapshot = await restarted.commands.get("get_project_removal")!(
+      { projectId },
+      restarted.context,
+    );
+    expect(snapshot).toMatchObject({
+      operation: {
+        operationId: record.operationId,
+        state: "interrupted",
+        actions: ["review"],
+        results: [{ environmentId, state: "unknown" }],
+      },
+      review: { count: 1 },
+    });
+    expect(await restarted.storage.getEnvironment(environmentId)).not.toBeNull();
+  });
+
   test("deletes every environment, reports each, then removes only the registration", async () => {
     const h = await harness();
     const project = await addProject(h, "cascade");
@@ -193,6 +306,8 @@ describe("project.remove with cascade", () => {
     const project = await addProject(h, "partial");
     const failing = await createEnvironment(h, project.id, "env-fail");
     const deleting = await createEnvironment(h, project.id, "env-ok");
+    await h.storage.createSession(failing, "container", "tab", "plain");
+    await h.storage.createSession(deleting, "container", "tab", "plain");
     const realDelete = h.commands.get("delete_environment")!;
     h.commands.set("delete_environment", async (args, context) => {
       if (args.environmentId === failing) throw new Error("cleanup refused");
@@ -213,6 +328,8 @@ describe("project.remove with cascade", () => {
     expect(await h.storage.getProject(project.id)).not.toBeNull();
     const remaining = (await h.storage.getEnvironmentsByProject(project.id)).map((env) => env.id);
     expect(remaining).toEqual([failing]);
+    expect(await h.storage.getSessionsByEnvironment(failing)).toHaveLength(1);
+    expect(await h.storage.getSessionsByEnvironment(deleting)).toHaveLength(0);
     expect(remaining).not.toContain(deleting);
     // The project is still usable: no removal fence was left behind.
     const retry = await h.call(
@@ -312,7 +429,7 @@ describe("cascade observation and restart", () => {
             {
               environmentId: second,
               state: "failed",
-              error: "cleanup refused on second environment",
+              error: "Environment deletion failed",
             },
           ],
         },
@@ -351,10 +468,7 @@ describe("cascade observation and restart", () => {
         resources: { projectId: project.id },
         resolved: { environmentCount: 2 },
       });
-      const summary = cascadeSummary(
-        [{ environmentId: "already-deleted", name: "first", state: "deleted" }],
-        2,
-      );
+      const summary = cascadeSummary([{ environmentId: "already-deleted", state: "deleted" }], 2);
       await h.storage.publicOperations.updatePublicOperation(
         admitted.record.operationId,
         (record) => ({

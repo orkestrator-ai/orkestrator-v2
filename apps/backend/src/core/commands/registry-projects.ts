@@ -42,7 +42,6 @@ import {
   getProjectsCommand,
   listGitHubCloneAccountsCommand,
   listGitHubCloneRepositoriesCommand,
-  removeProjectCommand,
   reorderProjectsCommand,
   updateProjectCommand,
   useHttpsGitRemoteCommand,
@@ -590,10 +589,6 @@ export function registerProjectCommands(
       args.cursor === undefined ? undefined : asNonBlankString(args.cursor, "cursor"),
     );
   });
-  register(removeProjectCommand, async ({ projectId: id }, context) => {
-    await cleanupProjectForRemoval(id, context, commands);
-    return context.storage.removeProject(id);
-  });
   register(getProjectCommand, ({ projectId }, { storage }) => storage.getProject(projectId));
   register(updateProjectCommand, async ({ projectId, updates }, { storage }) => {
     const parsedUpdates = parseUpdateObject(updates);
@@ -607,6 +602,12 @@ export function registerProjectCommands(
       if (existing?.gitUrl !== String(parsedUpdates.gitUrl).trim()) {
         throw new Error("Git URL must be an HTTPS, SSH, or git@ remote URL");
       }
+    }
+    // A reviewed removal holds the project; an edit now would change the
+    // registration the user confirmed deleting. The storage write also refuses
+    // once the removal's final fence is in place.
+    if (await storage.publicOperations?.hasActiveProjectRemoval?.(projectId)) {
+      throw new Error("The project is being removed; wait for the removal to finish");
     }
     return storage.updateProject(projectId, parsedUpdates);
   });

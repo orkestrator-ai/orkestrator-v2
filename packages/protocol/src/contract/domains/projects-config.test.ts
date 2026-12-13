@@ -57,6 +57,8 @@ const PROJECTS_INTERNAL = new Set(["request_coordinator_agents_md_update"]);
 
 /** Commands added after version 2 shipped; a version-1 peer is never sent them. */
 const ADDED_IN_VERSION_2 = new Set([
+  "start_project_removal",
+  "get_project_removal",
   "get_project_setup_requirements",
   // Agent credentials (docs/architecture/agent-credentials.md).
   "get_credential_snapshot",
@@ -112,7 +114,7 @@ describe("projects and config definitions", () => {
   it("defines both domains at version 2 (min 1) with every command once", () => {
     expect(projectsDomain).toMatchObject({ name: "projects", version: 2, min: 1 });
     expect(configDomain).toMatchObject({ name: "config", version: 2, min: 1 });
-    expect(PROJECTS_COMMANDS).toHaveLength(27);
+    expect(PROJECTS_COMMANDS).toHaveLength(29);
     expect(PROJECTS_COMMANDS.map(({ name }) => name)).toContain("get_list_cache_key");
     expect(CONFIG_COMMANDS).toHaveLength(36);
     for (const [domain, commands] of [

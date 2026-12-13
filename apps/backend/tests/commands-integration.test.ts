@@ -293,9 +293,22 @@ describe("storage-backed command delegation", () => {
       expect.any(Function),
       expect.objectContaining({ acquireTimeoutMs: expect.any(Number) }),
     );
-    await expect(
-      commands.get("remove_project")?.({ projectId: "project-1" }, context),
-    ).resolves.toBe("project-1");
+    await withTemporaryStorage(async (ledger) => {
+      const removal = {
+        ...context,
+        storage: {
+          ...storage,
+          publicOperations: ledger.publicOperations,
+          previewServices: ledger.previewServices,
+          getResourceGeneration: () => ledger.getResourceGeneration(),
+          getEnvironmentsByProject: async () => [],
+          fenceEmptyProjectForRemoval: (id: string) => ledger.fenceEmptyProjectForRemoval(id),
+        },
+      } as unknown as CommandContext;
+      await expect(
+        commands.get("remove_project")!({ projectId: "project-1" }, removal),
+      ).resolves.toBeUndefined();
+    });
     await expect(
       commands.get("get_project")?.({ projectId: "project-1" }, context),
     ).resolves.toEqual(project);

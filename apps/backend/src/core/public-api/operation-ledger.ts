@@ -3,10 +3,7 @@
  * their expiry fence, record bounds, and the receipt projection. The storage
  * layer (`storage/public-operations.ts`) applies these under its lock.
  *
- * Durability scope: records are written with the same atomic temp-file +
- * rename (+ fsync of the temp file) as the other structural stores. That
- * survives a process crash or kill; it is not a claim of power-loss
- * durability for the directory entry.
+ * Admission and progress are SQLite row writes. See docs/architecture/storage.md.
  */
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -78,6 +75,7 @@ export function relayedAuthority(
 }
 
 export interface PublicOperationRecord {
+  revision?: number;
   version: typeof PUBLIC_OPERATION_RECORD_VERSION;
   operationId: string;
   namespace: string;
@@ -208,6 +206,16 @@ export function isActiveRecord(record: PublicOperationRecord): boolean {
   return !isTerminalPublicOperationState(record.state);
 }
 
+/** Minimal, authority-filtered by the caller. Never forward a domain's raw payload or error. */
+export function operationStatus(record: PublicOperationRecord) {
+  return {
+    operationId: record.operationId,
+    revision: record.revision ?? 0,
+    stage: record.stage,
+    state: record.state,
+  };
+}
+
 export function recordBytes(record: PublicOperationRecord): number {
   return Buffer.byteLength(JSON.stringify(record));
 }
@@ -258,12 +266,10 @@ export function retainedUntil(record: PublicOperationRecord): string {
 
 export function toReceipt(record: PublicOperationRecord, replayed: boolean): PublicReceipt {
   return {
-    operationId: record.operationId,
+    ...operationStatus(record),
     namespace: record.namespace,
     requestId: record.requestId,
     action: record.action,
-    state: record.state,
-    stage: record.stage,
     replayed,
     resources: record.resources,
     ...(record.result ? { result: record.result } : {}),
@@ -294,6 +300,8 @@ export function isPublicOperationRecord(value: unknown): value is PublicOperatio
   const record = value as Record<string, unknown>;
   return (
     record.version === PUBLIC_OPERATION_RECORD_VERSION &&
+    (record.revision === undefined ||
+      (Number.isSafeInteger(record.revision) && Number(record.revision) >= 0)) &&
     typeof record.operationId === "string" &&
     typeof record.namespace === "string" &&
     typeof record.requestId === "string" &&

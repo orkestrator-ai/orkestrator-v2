@@ -106,7 +106,12 @@ export {
   type PreviewServiceStore,
   type PreviewSettings,
 } from "./preview-services.js";
-export { ControlRequestConflictError, ProjectHasEnvironmentsError } from "./projects.js";
+export {
+  ControlRequestConflictError,
+  ProjectChangedDuringRemovalError,
+  ProjectHasEnvironmentsError,
+  ProjectRemovalInProgressError,
+} from "./projects.js";
 export {
   isFrozenPromptQueueMessage,
   isPromptQueueMessageConflict,

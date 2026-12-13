@@ -339,7 +339,7 @@ async function applyOutcome(
   });
 }
 
-async function runMutation(
+export async function runMutation(
   handler: MutationActionHandler,
   input: Record<string, unknown>,
   rawRequest: unknown,

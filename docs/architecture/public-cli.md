@@ -298,7 +298,7 @@ not advertise at its version before sending it.
 | `review open REVIEW [--address-findings]` / `review address REVIEW` | `review.open/address` | `controller_multi_review_surface` (root or Address Findings tab, surface `root` or `address-findings`; Address findings). The wire fields are `addressFindingsModel` and `autoAddressFindings` | metadata / provider |
 | `review cancel REVIEW` | `review.cancel` | Multi Review supervisor `cancel` | process |
 | `review start ENV [--target-branch B]` | `review.start` | the single-agent Review button: `session.start`'s job path with the shared review prompt (`@orkestrator/protocol/git-workflow-prompts`), the target branch (else the project's PR base branch, else its default branch, else `main`) and the saved review instruction resolved by the backend, the `Review` title, the `review` action default, and a review tab (it offers Address all) | provider |
-| `build launch TICKET --project P (--type local\|container [--base-branch B --base-commit SHA] \| --environment ENV) [--agent A] [--step STAGE=A[/M[@E]]]… [--instructions STAGE=TEXT]… [--instructions-file STAGE=PATH]… [--reviewer A=M[@E]]… [--focus N=TEXT]… [--focus-file N=PATH]… [--max-iterations N]` | `build.launch` | the Build button on a Kanban ticket, through the coordinator's path: `buildPipelineInputWithDefaults` over the saved Build defaults, `isStartBuildPipelineInput`, `BuildPipelineService.start` (whose admission key returns the ticket's active build: `reused`). See [Build Pipelines](#build-pipelines) | metadata, filesystem, provider, external |
+| `build launch TICKET --project P [--revision UPDATED_AT] [--omit-comments] (--type local\|container [--base-branch B --base-commit SHA] \| --environment ENV) [--agent A] [--step STAGE=A[/M[@E]]]… [--instructions STAGE=TEXT]… [--instructions-file STAGE=PATH]… [--reviewer A=M[@E]]… [--focus N=TEXT]… [--focus-file N=PATH]… [--max-iterations N]` | `build.launch` | the Build button on a Kanban ticket, through the coordinator's path: `buildPipelineInputWithDefaults` over the saved Build defaults, `isStartBuildPipelineInput`, `BuildPipelineService.start` (whose admission key returns the ticket's active build: `reused`). See [Build Pipelines](#build-pipelines) | metadata, filesystem, provider, external |
 | `build list --project P` / `build get BUILD` | `build.list/get` | Build Pipeline storage; each step's selection with the byte size of its instructions and focus, never the text | read |
 | `build cancel BUILD` | `build.cancel` | Build Pipeline supervisor `cancel` (refused once the build ended) | process |
 | `graph list [--project P] [--limit N] [--cursor C]` / `graph show TEMPLATE [--project P [--environment ENV]]` | `graph.list/show` | the graph template library (`GraphTemplateService`), paged by reference; with a project, the launch options (`GraphRunLaunchService.options`): each role's providers with their tier and why one is unavailable, and the launch defaults. Never prompt text. See [Graphs](#graphs) | read |
@@ -888,6 +888,9 @@ the Build button does (handler:
 the ticket's title, description, criteria, comments and images are the task
 snapshot, its source is the ticket, and the pipeline runs build, review,
 address, verify and PR ([build-pipeline-view.md](build-pipeline-view.md)).
+Use `--revision` with the ticket's `updatedAt` to reject a stale selection.
+Without it the owner selects the current revision. Use `--omit-comments` to
+exclude discussion. An unreadable or over-budget image stops admission.
 Give exactly one target: `--type local|container` for a new environment
 (optionally pinned with `--base-branch` and `--base-commit`, validated as for
 `environment create`; a container base must be pushed) or `--environment ENV`

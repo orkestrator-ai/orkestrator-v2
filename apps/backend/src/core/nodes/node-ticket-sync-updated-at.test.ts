@@ -1,3 +1,4 @@
+import { touchTicket } from "../storage/kanban-sync.js";
 import { afterEach, describe, expect, test } from "bun:test";
 
 import { isTicketTombstone, type TicketSnapshot } from "@orkestrator/protocol/ticket-sync";
@@ -45,6 +46,14 @@ async function applyToLeaf(f: Fleet, epoch: string, items: TicketSnapshot[]): Pr
 }
 
 describe("ticket updatedAt across machines", () => {
+  test("two edits in the same millisecond have distinct launch revisions", async () => {
+    const f = await fleet();
+    const before = await f.command.kanban.addKanbanTask(f.commandProject.id, "First", "");
+    const stored = { ...before, title: "Second" };
+    touchTicket({ before, after: stored, stored, now: before.createdAt });
+    expect(Date.parse(stored.updatedAt!)).toBeGreaterThan(Date.parse(before.createdAt));
+  });
+
   test("a leaf's copy shows the command node's created and updated times", async () => {
     const f = await fleet();
     const ticket = await f.command.kanban.addKanbanTask(f.commandProject.id, "Ship it", "");

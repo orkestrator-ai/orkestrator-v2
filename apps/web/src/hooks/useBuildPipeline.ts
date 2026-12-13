@@ -1,11 +1,11 @@
 import { useCallback } from "react";
 import { toast } from "sonner";
 import type { BuildStepConfig, BuildStepConfigs } from "@orkestrator/protocol/build-pipeline";
-import type { LaunchBuildPipelineInput } from "@orkestrator/protocol/build-pipeline-defaults";
+import { createUuid } from "@/lib/uuid";
 import {
-  githubIssueBuildTicket,
-  kanbanTaskBuildTicket,
-  linearIssueBuildTicket,
+  githubIssueBuildTaskId,
+  githubBuildSource,
+  linearBuildSource,
   type BuildPipelineTicket,
   type GitHubIssueBuildInput,
 } from "@orkestrator/protocol/build-pipeline-tickets";
@@ -35,6 +35,9 @@ const log = createLogger("web.build-pipeline");
 export type { GitHubIssueBuildInput };
 
 type StartBuildOptions = {
+  revision?: string;
+  requestId?: string;
+  destination?: { installationId: string; namespace: string };
   existingEnvironmentId?: string | null;
   featurePlanId?: string;
   /** Per-step harness, model and reasoning chosen in the build launcher. */
@@ -95,7 +98,7 @@ export function useBuildPipeline() {
 
   const startBuildFromTicket = useCallback(
     async (
-      ticket: BuildPipelineTicket,
+      ticket: Pick<BuildPipelineTicket, "id" | "projectId" | "source" | "title">,
       environmentType: EnvironmentType,
       agentOverride?: DefaultAgent,
       options: StartBuildOptions = {},
@@ -103,9 +106,16 @@ export function useBuildPipeline() {
       try {
         // Only what this launch explicitly chose. The backend fills everything
         // else from the saved Build defaults, in one implementation every
-        // client shares (`launch_build_pipeline`).
+        // client shares (`launch_ticket_build`).
         const target = options.machine;
-        const request: LaunchBuildPipelineInput = {
+        const request = {
+          requestId: options.requestId ?? createUuid(),
+          ...options.destination,
+          includeComments: options.includeComments ?? true,
+          revision:
+            ticket.source.type === "kanban"
+              ? (options.revision ?? "")
+              : (ticket.source.updatedAt ?? ""),
           taskId: ticket.id,
           // The other machine's own project for the same repository.
           projectId: target?.projectId ?? ticket.projectId,
@@ -120,19 +130,37 @@ export function useBuildPipeline() {
           ...(environmentType === "containerized" && options.networkAccessMode
             ? { environmentOptions: { networkAccessMode: options.networkAccessMode } }
             : {}),
-          taskTitle: ticket.title,
-          taskSnapshot: ticket.taskSnapshot,
+
           // Tickets sync between machines under one id, so the other machine
           // links the build to its copy and its lifecycle reaches this board.
           source: ticket.source,
-          namingPrompt: ticket.namingPrompt,
+
           existingEnvironmentId: target ? undefined : (options.existingEnvironmentId ?? undefined),
           featurePlanId: target ? undefined : options.featurePlanId,
         };
+        const api = target
+          ? createLaunchesApi(machineBackendClient(scopeBackendClient(scope), target.machine))
+          : nodeBackend;
+        const authoritative = await api.launchBuildPipeline(request).catch(async (error) => {
+          // A lost launch response does not authorize a second start.
+          const status = await api
+            .getTicketOperation({
+              projectId: request.projectId,
+              taskId: request.taskId,
+              requestId: request.requestId,
+            })
+            .catch(() => null);
+          if (options.destination && status?.installationId !== options.destination.installationId)
+            throw error;
+          const operation = status?.operation;
+          if (!operation?.pipelineId || operation.state !== "succeeded") throw error;
+          if (target) return { id: operation.pipelineId, environmentId: operation.environmentId };
+          const saved = await nodeBackend.getBuildPipeline<BuildPipeline>(operation.pipelineId);
+          if (!saved) throw error;
+          return saved.snapshot;
+        });
         if (target) {
-          const remote = await createLaunchesApi(
-            machineBackendClient(scopeBackendClient(scope), target.machine),
-          ).launchBuildPipeline(request);
+          const remote = authoritative;
           // The pipeline is that machine's: it is not added to this tab's store.
           toast.success(`Build pipeline started on ${target.name}`, {
             action: target.nodeId
@@ -150,7 +178,7 @@ export function useBuildPipeline() {
           });
           return remote.id;
         }
-        const authoritative = await nodeBackend.launchBuildPipeline(request);
+
         const pipeline = authoritative as BuildPipeline;
         replacePipeline(pipeline);
         // An idempotent admission can return a pipeline whose environment is
@@ -193,29 +221,14 @@ export function useBuildPipeline() {
       agentOverride?: DefaultAgent,
       options?: StartBuildOptions,
     ) => {
-      const images = await Promise.all(
-        (task.images ?? []).map(async (image) => {
-          try {
-            return {
-              filename: image.filename,
-              data: await nodeBackend.getKanbanImageData(image.id),
-            };
-          } catch {
-            return null;
-          }
-        }),
-      );
       return startBuildFromTicket(
-        kanbanTaskBuildTicket(
-          task,
-          images.filter((image): image is { filename: string; data: string } => image !== null),
-        ),
+        { ...task, source: { type: "kanban", taskId: task.id } },
         environmentType,
         agentOverride,
-        options,
+        { ...options, revision: options?.revision ?? task.updatedAt ?? task.createdAt },
       );
     },
-    [startBuildFromTicket, nodeBackend],
+    [startBuildFromTicket],
   );
 
   const navigateToPipeline = useCallback(
@@ -253,7 +266,7 @@ export function useBuildPipeline() {
       options: StartBuildOptions = {},
     ) =>
       startBuildFromTicket(
-        linearIssueBuildTicket(issue, projectId, options.includeComments ?? true),
+        { id: issue.id, projectId, title: issue.title, source: linearBuildSource(issue) },
         environmentType,
         undefined,
         options,
@@ -266,7 +279,12 @@ export function useBuildPipeline() {
       options?: StartBuildOptions,
     ) =>
       startBuildFromTicket(
-        githubIssueBuildTicket(issue, projectId),
+        {
+          id: githubIssueBuildTaskId(issue),
+          projectId,
+          title: issue.title,
+          source: githubBuildSource(issue),
+        },
         environmentType,
         agentOverride,
         options,

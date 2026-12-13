@@ -98,3 +98,33 @@ Both deletion dialogs use the projects domain on the project's node.
   serve them. The dialog fails closed there: it explains that the node must
   be updated and offers no deletion. It never falls back to deleting
   environments from the window.
+
+## Complete tickets and ticket builds
+
+Pipelines v3 exposes three workspace commands. The backend fixes the action
+and authority. An older peer cannot accept these requests through a sequence
+of individual ticket edits.
+
+- `create_complete_ticket` binds the draft's installation, namespace and
+  request key to the complete form and optional local build choices. It uses
+  the public operation ledger in a separate project scope. The board publishes
+  the ticket with its criteria and normalized image references in one commit.
+  The draft retains the key through a lost reply. A partial result identifies
+  the saved ticket so the user can review it without creating another copy.
+- `launch_ticket_build` binds a request key to a project, source, ticket,
+  revision and launch choices. The owner checks the revision and resolves
+  content and defaults before admission. The persisted pipeline holds the
+  snapshot. Receipts contain identifiers and status only.
+- `get_ticket_operation` reads by project and optional request key. Supply a
+  ticket ID to find its creation or launch. The owner reconciles the receipt
+  with its pipeline and environment, including setup approval and failure.
+  On restart the deterministic ticket ID and reserved pipeline ID establish
+  what committed. Missing proof never triggers another start.
+
+For a machine selection the source saves the complete ticket first. The
+destination owns the launch and status read under its own project. The
+current client pins the destination installation and admission window before
+saving, then hands off the key and saved revision. If disconnected before
+handoff, retry from the draft. Backend ownership 07 covers automatic
+cross-machine admission. A destination missing the selected revision refuses
+the launch.

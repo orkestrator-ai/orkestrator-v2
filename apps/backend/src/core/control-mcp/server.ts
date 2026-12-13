@@ -594,6 +594,9 @@ export class ControlMcpServer {
         "remove_project",
         "start_project_removal",
         "get_project_removal",
+        "create_complete_ticket",
+        "get_ticket_operation",
+        "launch_ticket_build",
         "merge_environment_pr",
         // Arming auto-merge is merge authority by another name.
         "set_environment_auto_merge",

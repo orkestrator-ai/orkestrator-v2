@@ -289,7 +289,11 @@ export function touchTicket(input: {
     return;
   }
   const diff = diffTickets(before, after);
-  if (syncedChange(diff) || diff.work) stored.updatedAt = now;
+  if (syncedChange(diff) || diff.work) {
+    // A launch's revision must distinguish two edits in the same millisecond.
+    const previous = Date.parse(ticketUpdatedAt(before));
+    stored.updatedAt = previous >= Date.parse(now) ? new Date(previous + 1).toISOString() : now;
+  }
 }
 
 /**

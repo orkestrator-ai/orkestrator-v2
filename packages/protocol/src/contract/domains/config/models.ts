@@ -248,7 +248,7 @@ export const RepositoryConfigSchema = openRecord({
   lastEnvironmentType: Schema.optional(EnvironmentTypeSchema),
   /**
    * The network access last chosen when launching a containerized build for
-   * this project. Backend-owned, recorded by `launch_build_pipeline`; the
+   * this project. Backend-owned, recorded by `launch_ticket_build`; the
    * build launcher opens on it.
    */
   lastBuildNetworkAccessMode: Schema.optional(NetworkAccessModeSchema),

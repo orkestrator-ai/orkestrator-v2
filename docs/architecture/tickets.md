@@ -285,7 +285,7 @@ merge" and "Push, no PR"; `commit-only` stays valid for text and tools, and
 appears only as the current selection of a ticket that has it, so neither
 viewing it nor launching changes it. The tile always shows on the ticket dialog,
 even with no policy; the pipeline's Ticket node keeps the read-only view of its
-snapshot. A launch saves its choice to the ticket (`launch_build_pipeline`), and
+snapshot. A launch saves its choice to the ticket (`launch_ticket_build`), and
 a choice equal to the ticket's own writes nothing. The delivery note is kept.
 The form's "Pipeline" option has the same control under Advanced and saves it
 on the ticket it creates. Other launchers have no control and use the ticket's
@@ -387,7 +387,7 @@ ticket's work location (`sync.work`), which the startup sweep reads too.
 The Kanban ticket's Build dialog starts the same kind of build: when another
 machine holds a project for the ticket's repository (matched by
 `repositoryHint`), its **Machine** choice offers it beside this one. The
-launch goes to that machine's own project through `launch_build_pipeline`
+launch goes to that machine's own project through `launch_ticket_build`
 (`useBuildPipeline`, `machine` option), with the ticket's id and Kanban
 source so the leaf links its synced copy. The pipeline is the other machine's,
 so it is not added to this window's pipeline store; the confirmation names the
@@ -396,8 +396,8 @@ machine's Docker, not this one's, and stays unavailable until it answers; Local
 is offered only when that machine's project has a checkout (its summary's
 `pathName`), since a repository match alone may be a remote-only project. A
 machine that goes offline after being picked falls back to this one. A ticket created in the same step may not
-have reached the other machine yet, in which case the build runs from the
-snapshot and does not move the ticket.
+have reached the other machine yet, in which case the destination refuses the launch. Retry after the selected
+revision has synced.
 
 **Why tickets stuck (2026-11).** Three causes, fixed together:
 
@@ -711,8 +711,9 @@ crosses a link once. A machine that is not connected cannot serve its images;
 the board says so. Images are bounded per ticket (200 references) and per read
 (16 MiB of base64). A leaf's own image the board never listed (attached before
 image sync) stays on the leaf; one the board listed and then dropped is
-removed there too. A build's ticket snapshot still carries the images the
-coordinator or the launcher send with it.
+removed there too. The build owner resolves these references directly into the frozen
+snapshot. A direct launch refuses unreadable or over-budget images. The
+coordinator adds its own guidance within the remaining budget.
 
 **Updated times.** Snapshots and creations carry `updatedAt`, so a leaf's
 copy shows the command node's created and updated times. A leaf adopts the

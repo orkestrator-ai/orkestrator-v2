@@ -1196,12 +1196,13 @@ export const nodeMailClient = domainClient(nodeMail, {
   text rows are renderer or bridge paths and are unaffected.
 - **Build pipelines, graphs and Multi Review**
   (plan item 7007):
-  `pipelines` (40 commands: build launches, controls, reads, the unread
+  `pipelines` (43 commands: complete tickets, operation status, build launches, controls, reads, the unread
   badge and the workflow result metrics and rollout read), `graphs` (40: draft recovery, reusable structures, the
   template library, sharing, describe jobs, launches, runs and mock runs) and
-  `multi-review` (32: workflows and review validation runs). `pipelines` and
-  `graphs` are at version 2 and `multi-review` at version 1 (all min 1);
-  each bump only removed commands, see Retired. Model records are `modelRecord`s typed as the protocol's own
+  `multi-review` (32: workflows and review validation runs). `pipelines` v3 adds
+  `create_complete_ticket`, `get_ticket_operation` and `launch_ticket_build`.
+  The v2 adapter keeps existing calls and refuses the three new commands
+  before dispatch. `graphs` is at version 2 and `multi-review` at version 1 (all min 1). Model records are `modelRecord`s typed as the protocol's own
   interfaces. **The graph guards are reused, not duplicated:** a graph
   template's and a run's result schema is refined by `validateGraphTemplate`
   and `validateGraphRun` (`guardedRecord`, `domains/graphs/schemas.ts`),
@@ -1229,8 +1230,7 @@ export const nodeMailClient = domainClient(nodeMail, {
   web calls them through `lib/node-scope/domains/{pipelines,graphs,multi-review}.ts`;
   `lib/backend/workflows.ts` is split into `build-pipelines.ts` and
   `multi-reviews.ts`, which `createWorkflowsApi` and its named exports still
-  include. Register rows: the renderer fallbacks for backends without
-  `launch_build_pipeline` or `start_feature_plan_build`, the Rework and
+  include. Register rows: the Rework and
   Address Findings vocabulary, the Address session text report and the
   hydration fallback are **unaffected** (a node's `unknown-command` reaches
   the caller unchanged); none retires.

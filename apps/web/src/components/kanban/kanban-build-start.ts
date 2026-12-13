@@ -27,6 +27,9 @@ const log = createLogger("web.kanban");
 export function kanbanBuildStartOptions(selection: BuildLaunchSelection) {
   return {
     steps: selection.steps,
+    ...(selection.includeComments !== undefined
+      ? { includeComments: selection.includeComments }
+      : {}),
     reviewers: selection.reviewers,
     reviewPreparation: selection.reviewPreparation,
     deliveryPolicy: selection.deliveryPolicy,

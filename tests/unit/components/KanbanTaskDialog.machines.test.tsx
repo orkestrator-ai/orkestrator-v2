@@ -1,3 +1,5 @@
+import { appCommandScope } from "@/lib/node-scope-slots";
+import { stopWatchingSetups } from "@/components/kanban/kanban-build-start";
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { NodeSummary } from "@orkestrator/protocol/node-summaries";
@@ -38,7 +40,21 @@ mock.module("@/lib/backend", () => ({
   getEnvironmentHead: mock(async () => null),
   getCachedOpenCodeModelCatalog: mock(async () => null),
   getComposeDraft: mock(async () => null),
-  saveComposeDraft: mock(async () => null),
+  saveComposeDraft: mock(async () => ({ revision: 1 })),
+  getTicketOperation: mock(async () => ({
+    installationId: "owner",
+    namespace: "current",
+    operation: null,
+  })),
+  createCompleteTicket: mock(async () => ({
+    installationId: "owner",
+    operation: {
+      state: "succeeded",
+      ticketId: "task-created",
+      ticketRevision: "2026-12-13T00:00:00.000Z",
+    },
+  })),
+  getKanbanTask: mock(async () => makeTask({ id: "task-created", title: "New ticket" })),
   deleteComposeDraft: mock(async () => {}),
 }));
 
@@ -165,11 +181,13 @@ beforeEach(() => {
   addTaskMock.mockClear();
   routed.mockReset();
   routed.mockImplementation((async (_nodeId: unknown, command: string) =>
-    command === "check_docker"
-      ? { available: true }
-      : command === "get_config"
-        ? { repositories: {} }
-        : undefined) as unknown as typeof portalStore.invokeOnNode);
+    command === "get_ticket_operation"
+      ? { installationId: "builder", namespace: "window", operation: null }
+      : command === "check_docker"
+        ? { available: true }
+        : command === "get_config"
+          ? { repositories: {} }
+          : undefined) as unknown as typeof portalStore.invokeOnNode);
   portalStore.store.setState({ nodes: [BUILDER] });
   appCommandStore(projectStore).setState({
     projects: [
@@ -186,13 +204,15 @@ beforeEach(() => {
   appCommandStore(kanbanStore).setState({
     ...initialKanbanState,
     tasks: [],
+    loadTasks: mock(async () => {}),
     addTask: addTaskMock,
-    updateTask: mock(async () => {}),
-    addImage: mock(async () => {}),
+    updateTask: mock(async () => true),
+    addImage: mock(async () => true),
   });
 });
 
 afterEach(() => {
+  stopWatchingSetups(appCommandScope());
   cleanup();
 });
 
@@ -220,10 +240,6 @@ describe("KanbanTaskDialog machine choice", () => {
 
   test("create-and-build sends the new ticket to the picked machine", async () => {
     const created = makeTask({ id: "task-created", title: "New ticket" });
-    addTaskMock.mockImplementationOnce(async () => {
-      appCommandStore(kanbanStore).setState({ tasks: [created] });
-      return created.id;
-    });
     renderInAppCommandScope(
       <KanbanTaskDialog task={null} open onOpenChange={() => {}} createForProjectId="project-1" />,
     );
@@ -236,6 +252,10 @@ describe("KanbanTaskDialog machine choice", () => {
     const [startedTask, environmentType, , options] = startBuildMock.mock.calls[0]!;
     expect(startedTask.id).toBe("task-created");
     expect(environmentType).toBe("containerized");
+    expect(options).toMatchObject({
+      destination: { installationId: "builder", namespace: "window" },
+      revision: "2026-12-13T00:00:00.000Z",
+    });
     expect(options?.machine).toEqual(builderChoice);
   });
 

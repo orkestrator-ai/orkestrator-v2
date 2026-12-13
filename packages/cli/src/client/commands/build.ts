@@ -220,6 +220,10 @@ export async function buildLaunchInput(
   return {
     projectId,
     ticketId,
+    ...(options.revision !== undefined
+      ? { expectedRevision: stringOption(options, "revision") }
+      : {}),
+    ...(options["omit-comments"] ? { includeComments: false } : {}),
     ...(type ? { type } : {}),
     ...(environmentId ? { environmentId } : {}),
     ...(options["base-branch"] !== undefined ? { baseBranch: options["base-branch"] } : {}),
@@ -279,6 +283,17 @@ export const buildCommands: CommandSpec[] = [
     ],
     options: [
       PROJECT_OPTION,
+      {
+        name: "revision",
+        kind: "string",
+        valueName: "UPDATED_AT",
+        description: "Require the updatedAt from ticket get.",
+      },
+      {
+        name: "omit-comments",
+        kind: "boolean",
+        description: "Exclude ticket discussion from the build.",
+      },
       {
         name: "type",
         kind: "string",

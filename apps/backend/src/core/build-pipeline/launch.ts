@@ -44,6 +44,7 @@ import type { CommandContext } from "../commands/index.js";
 import type { KanbanTask } from "../storage/index.js";
 import { buildPipelineInputWithDefaults, savedLaunchSettings } from "../coordinator/index.js";
 import {
+  assertValidPromptImages,
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENT_COUNT,
   MAX_TOTAL_ATTACHMENT_BYTES,
@@ -93,10 +94,16 @@ export async function buildPipelineStartWithSavedDefaults(
 export async function coordinatorBuildTicket(
   context: Pick<CommandContext, "storage" | "nodeCoordination" | "nodes">,
   projectId: string,
-  input: { taskId: unknown; taskSnapshot?: TaskSnapshot },
+  input: {
+    taskId: unknown;
+    taskSnapshot?: TaskSnapshot;
+    expectedRevision?: string;
+    includeComments?: boolean;
+  },
 ): Promise<
   Pick<BuildPipelineTicket, "source" | "taskSnapshot" | "namingPrompt"> & {
     taskTitle: string;
+    deliveryPolicy?: DeliveryPolicy;
   }
 > {
   const ticketId = typeof input.taskId === "string" ? input.taskId.trim() : "";
@@ -109,15 +116,31 @@ export async function coordinatorBuildTicket(
       { code: "coordinator-build-ticket-required" },
     );
   }
+  if (
+    input.expectedRevision !== undefined &&
+    input.expectedRevision !== (task.updatedAt ?? task.createdAt)
+  )
+    throw new Error("Ticket changed. Reload before building.");
+  return freezeKanbanTicket(context, task, { ...input, coordinator: true });
+}
+
+export async function freezeKanbanTicket(
+  context: Pick<CommandContext, "storage" | "nodeCoordination" | "nodes">,
+  task: KanbanTask,
+  input: { taskSnapshot?: TaskSnapshot; includeComments?: boolean; coordinator?: boolean } = {},
+) {
   const build = kanbanTaskBuildTicket(task);
+  if (input.includeComments === false) build.taskSnapshot.comments = [];
   const snapshot = build.taskSnapshot;
+  snapshot.sourceRevision = task.updatedAt ?? task.createdAt;
   const content = normalizeTicketContent(task, { now: task.createdAt });
   snapshot.kind = content.kind;
-  snapshot.acceptanceCriteriaItems = (content.sections.acceptanceCriteria ?? [])
-    .slice(0, TICKET_SECTION_LIMITS.maxAcceptanceCriteria)
-    .map(({ id, text }) => ({ id, text }));
+  const criteria = content.sections.acceptanceCriteria ?? [];
+  if (criteria.length > TICKET_SECTION_LIMITS.maxAcceptanceCriteria)
+    throw new Error("Too many acceptance criteria to include in one build");
+  snapshot.acceptanceCriteriaItems = criteria.map(({ id, text }) => ({ id, text }));
 
-  const coordinator = input.taskSnapshot;
+  const coordinator = input.coordinator ? input.taskSnapshot : undefined;
   if (coordinator) {
     const known = new Set(snapshot.comments.map((comment) => comment.text.trim()));
     for (const comment of coordinator.comments) {
@@ -143,6 +166,7 @@ export async function coordinatorBuildTicket(
       return;
     }
     if (
+      input.coordinator &&
       snapshot.images.some(
         ({ filename, data }) => filename === image.filename && data === image.data,
       )
@@ -153,20 +177,29 @@ export async function coordinatorBuildTicket(
     imageBytes += size;
   };
   // Read one image at a time. A synced image can require a node transfer.
+  // The coordinator has always bounded its combined context by taking
+  // available images in order. A direct ticket launch requires every image.
   for (const { filename, id } of task.images ?? []) {
-    if (!hasImageCapacity()) break;
-    try {
-      addImage({ filename, data: await readKanbanImageData(context, id) });
-    } catch {
-      // As in the Build button, leave unavailable images out of the snapshot.
-    }
+    const before = snapshot.images.length;
+    if (hasImageCapacity()) {
+      try {
+        addImage({ filename, data: await readKanbanImageData(context, id) });
+      } catch {
+        if (!input.coordinator)
+          throw new Error("A ticket image is unavailable. Restore or remove it before building.");
+      }
+    } else if (input.coordinator) break;
+    if (!input.coordinator && snapshot.images.length === before)
+      throw new Error("Ticket exceeds the build image budget");
   }
+  if (!input.coordinator) assertValidPromptImages(snapshot.images);
   for (const image of coordinator?.images ?? []) {
     if (!hasImageCapacity()) break;
     addImage(image);
   }
   return {
     source: build.source,
+    ...(task.sections?.delivery?.policy ? { deliveryPolicy: task.sections.delivery.policy } : {}),
     taskTitle: build.title,
     taskSnapshot: snapshot,
     namingPrompt: build.namingPrompt,
@@ -215,8 +248,8 @@ export async function saveTicketDeliveryPolicy(
     {
       sections: { delivery: { ...delivery, policy } },
     },
-    undefined,
-    { notifyDeliveryPolicyChange: false },
+    task.projectId,
+    { notifyDeliveryPolicyChange: false, expectedRevision: task.updatedAt ?? task.createdAt },
   );
 }
 

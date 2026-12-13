@@ -1,3 +1,4 @@
+import { registerTicketOperations } from "./ticket-operations.js";
 import { registerProjectRemovalCommands } from "./project-removal.js";
 import { PERMISSION_RULE_HANDLERS } from "./actions-permission-rules.js";
 import type { PublicActionName, PublicCapabilities } from "@orkestrator/protocol/public-api";
@@ -118,4 +119,5 @@ export function registerPublicApiCommands(
   const table = buildPublicHandlerTable();
   registerPublicActionCommand(register, dependencies, table);
   registerProjectRemovalCommands(register, dependencies, table);
+  registerTicketOperations(register, dependencies);
 }

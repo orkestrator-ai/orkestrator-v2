@@ -1,3 +1,6 @@
+import { machineBackendClient, scopeBackendClient } from "@/lib/backend/client";
+import { createLaunchesApi } from "@/lib/backend/launches";
+import { canonicalJson } from "@orkestrator/protocol/canonical-json";
 import { useState, useCallback, useRef, useEffect } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -72,7 +75,11 @@ import { useBuildPipelineStore } from "@/stores/buildPipelineStore";
 import { isBuildPipelineDetailOmitted } from "@/lib/build-pipeline-persistence";
 import { useLocalEnvironmentAvailable } from "@/hooks/useLocalEnvironmentAvailable";
 import { useBuildPipeline } from "@/hooks/useBuildPipeline";
-import { startKanbanBuildInBackground } from "./kanban-build-start";
+import {
+  startKanbanBuildInBackground,
+  kanbanBuildStartOptions,
+  watchEnvironmentSetup,
+} from "./kanban-build-start";
 import { useBuildLaunchOptions } from "@/hooks/useBuildLaunchOptions";
 import { BuildLaunchDialog, type BuildLaunchSelection } from "@/components/build/BuildLaunchDialog";
 import { useBuildLaunchMachines } from "@/components/build/build-machines";
@@ -134,7 +141,15 @@ interface PendingImage {
   previewUrl: string; // data URL for display
 }
 
+interface TicketSubmission {
+  requestId: string;
+  namespace: string;
+  installationId: string;
+  selection?: BuildLaunchSelection;
+  destination?: { installationId: string; namespace: string };
+}
 interface KanbanCreateDraft {
+  submission?: TicketSubmission;
   title: string;
   description: string;
   acceptanceCriteria: string;
@@ -228,10 +243,10 @@ export function KanbanTaskDialog({
   const nodeBackend = useScopeBackend();
   const scope = useNodeScope();
   const kanban = scope.store(kanbanStore);
-  const updateTask = useKanbanStore((s) => s.updateTask);
+
   const updateTaskContent = useKanbanStore((s) => s.updateTaskContent);
   const deleteTask = useKanbanStore((s) => s.deleteTask);
-  const addTaskStore = useKanbanStore((s) => s.addTask);
+
   const addComment = useKanbanStore((s) => s.addComment);
   const deleteComment = useKanbanStore((s) => s.deleteComment);
   const addImage = useKanbanStore((s) => s.addImage);
@@ -268,8 +283,7 @@ export function KanbanTaskDialog({
   const activeTab: TicketViewTab = pickedTab === "notes" && !notes.available ? "ticket" : pickedTab;
   const ticketScrollRef = useRef<HTMLDivElement>(null);
   const [isSavingDelivery, setIsSavingDelivery] = useState(false);
-  // Only while a new ticket is being saved for Create & Build. The build
-  // itself starts in the background once the dialog has closed.
+  // Guard the form through save and admission. The backend owns setup.
   const [isBuildStarting, setIsBuildStarting] = useState(false);
   const [buildDialogOpen, setBuildDialogOpen] = useState(false);
   // This ticket's build start still in flight in the background.
@@ -314,6 +328,15 @@ export function KanbanTaskDialog({
 
   // Image state
   const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
+  const submitting = useRef(false);
+  const draftGeneration = useRef<object | null>(null);
+  const readingImages = useRef(0);
+  const submission = useRef<TicketSubmission | undefined>(undefined);
+  const [pendingRetry, setPendingRetry] = useState(false);
+  const rememberSubmission = useCallback((value?: TicketSubmission) => {
+    submission.current = value;
+    setPendingRetry(Boolean(value));
+  }, []);
   const createDraftHydratedRef = useRef<string | null>(null);
   const createDraftEditRevisionRef = useRef(0);
   const createDraftClosingRef = useRef(false);
@@ -339,12 +362,14 @@ export function KanbanTaskDialog({
   useEffect(() => {
     if (!createForProjectId || !open) return;
     let disposed = false;
+    draftGeneration.current = {};
     const draftKey = composeDraftKey("kanban-create", createForProjectId, "task");
     const revisionAtRequest = createDraftEditRevisionRef.current;
     createDraftClosingRef.current = false;
+    rememberSubmission(undefined);
     createDraftHydratedRef.current = null;
-    void loadComposeDraft<KanbanCreateDraft>(draftKey)
-      .then((persisted) => {
+    void loadComposeDraft<KanbanCreateDraft>(draftKey, undefined, scope)
+      .then(async (persisted) => {
         if (
           disposed ||
           !persisted ||
@@ -353,10 +378,37 @@ export function KanbanTaskDialog({
         ) {
           return;
         }
+        const pending = persisted.value.submission;
+        rememberSubmission(pending);
         setEditTitle(persisted.value.title);
         setEditDescription(persisted.value.description);
         setEditAC(persisted.value.acceptanceCriteria);
         setPendingImages(persisted.value.images);
+        if (pending) {
+          const current = await nodeBackend.getTicketOperation({
+            projectId: createForProjectId,
+            requestId: pending.requestId,
+          });
+          if (disposed || current.installationId !== pending.installationId || submitting.current)
+            return;
+          const operation = current.operation;
+          if (operation?.state === "failed" && !operation.ticketId) rememberSubmission(undefined);
+          else if (
+            operation?.ticketId &&
+            !pending.selection?.machine &&
+            operation.state === "succeeded" &&
+            createDraftEditRevisionRef.current === revisionAtRequest
+          ) {
+            await discardComposeDraft(draftKey, undefined, scope);
+            if (disposed || createDraftEditRevisionRef.current !== revisionAtRequest) return;
+            rememberSubmission(undefined);
+            setEditTitle("");
+            setEditDescription("");
+            setEditAC("");
+            setPendingImages([]);
+            toast.success("Task already saved");
+          } else toast.error("Previous submission needs review. Retry to check its status.");
+        }
       })
       .catch((error) => {
         log.warn("draft.restore-failed", {
@@ -369,11 +421,14 @@ export function KanbanTaskDialog({
       });
     return () => {
       disposed = true;
+      draftGeneration.current = null;
       if (createDraftHydratedRef.current === draftKey) {
         createDraftHydratedRef.current = null;
       }
       if (
         !createDraftClosingRef.current &&
+        !submitting.current &&
+        !submission.current &&
         createDraftEditRevisionRef.current !== revisionAtRequest
       ) {
         const latest = createDraftValuesRef.current;
@@ -383,8 +438,8 @@ export function KanbanTaskDialog({
           !latest.acceptanceCriteria &&
           latest.images.length === 0;
         const operation = empty
-          ? discardComposeDraft(draftKey)
-          : persistComposeDraft(draftKey, "project", createForProjectId, latest);
+          ? discardComposeDraft(draftKey, undefined, scope)
+          : persistComposeDraft(draftKey, "project", createForProjectId, latest, undefined, scope);
         void operation.catch((error) => {
           log.warn("draft.persist-failed", {
             phase: "cleanup",
@@ -397,13 +452,14 @@ export function KanbanTaskDialog({
     // The local fields are intentionally sampled once. User input entered
     // during hydration wins over the backend snapshot.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [createForProjectId, open]);
+  }, [createForProjectId, open, scope, nodeBackend, rememberSubmission]);
 
   useEffect(() => {
     if (!createForProjectId || !open) return;
     const draftKey = composeDraftKey("kanban-create", createForProjectId, "task");
     if (createDraftHydratedRef.current !== draftKey) return;
     const timer = setTimeout(() => {
+      if (submitting.current || submission.current || createDraftClosingRef.current) return;
       const draft: KanbanCreateDraft = {
         title: editTitle,
         description: editDescription,
@@ -416,8 +472,8 @@ export function KanbanTaskDialog({
         !draft.acceptanceCriteria &&
         draft.images.length === 0;
       const operation = empty
-        ? discardComposeDraft(draftKey)
-        : persistComposeDraft(draftKey, "project", createForProjectId, draft);
+        ? discardComposeDraft(draftKey, undefined, scope)
+        : persistComposeDraft(draftKey, "project", createForProjectId, draft, undefined, scope);
       void operation.catch((error) => {
         log.warn("draft.persist-failed", {
           phase: "debounced",
@@ -427,7 +483,7 @@ export function KanbanTaskDialog({
       });
     }, 400);
     return () => clearTimeout(timer);
-  }, [createForProjectId, editAC, editDescription, editTitle, open, pendingImages]);
+  }, [createForProjectId, editAC, editDescription, editTitle, open, pendingImages, scope]);
 
   // Load image data on demand when dialog opens with a task that has images
   useEffect(() => {
@@ -460,9 +516,9 @@ export function KanbanTaskDialog({
   const handleOpenChange = (newOpen: boolean, discardDraft = true) => {
     if (!newOpen) {
       createDraftClosingRef.current = true;
-      if (createForProjectId && discardDraft) {
+      if (createForProjectId && discardDraft && !submitting.current) {
         const draftKey = composeDraftKey("kanban-create", createForProjectId, "task");
-        void discardComposeDraft(draftKey).catch((error) => {
+        void discardComposeDraft(draftKey, undefined, scope).catch((error) => {
           log.warn("draft.discard-failed", {
             phase: "close",
             projectId: createForProjectId,
@@ -515,6 +571,8 @@ export function KanbanTaskDialog({
       const activeEl = document.activeElement;
       if (!activeEl || !dialogContentRef.current?.contains(activeEl)) return;
 
+      if (submitting.current || submission.current) return;
+      readingImages.current++;
       // No early-return for text/plain clipboard — Electron screenshots may not
       // expose an image item, so the native bridge still needs to be attempted.
       try {
@@ -571,11 +629,13 @@ export function KanbanTaskDialog({
             { id: createUuid(), filename, data: base64Data, previewUrl: dataUrl },
           ]);
         } else {
-          void addImage(task.id, filename, base64Data);
+          if ((await addImage(task.id, filename, base64Data)) === false) return;
         }
         toast.success("Image pasted");
       } catch {
         // No image on clipboard — let the event propagate for text paste
+      } finally {
+        readingImages.current--;
       }
     },
     [isCreateMode, task, addImage],
@@ -607,26 +667,32 @@ export function KanbanTaskDialog({
       const files = e.target.files;
       if (!files || files.length === 0) return;
 
-      let attached = 0;
-      for (const file of files) {
-        const result = await processImageFile(file);
-        if (!result) continue;
+      if (submitting.current || submission.current) return;
+      readingImages.current++;
+      try {
+        let attached = 0;
+        for (const file of files) {
+          const result = await processImageFile(file);
+          if (!result) continue;
 
-        if (isCreateMode || !task) {
-          createDraftEditRevisionRef.current += 1;
-          setPendingImages((prev) => [...prev, { id: createUuid(), ...result }]);
-        } else {
-          void addImage(task.id, result.filename, result.data);
+          if (isCreateMode || !task) {
+            createDraftEditRevisionRef.current += 1;
+            setPendingImages((prev) => [...prev, { id: createUuid(), ...result }]);
+          } else {
+            if ((await addImage(task.id, result.filename, result.data)) === false) continue;
+          }
+          attached++;
         }
-        attached++;
-      }
 
-      if (attached > 0) {
-        toast.success(`Image${attached > 1 ? "s" : ""} attached`);
-      }
+        if (attached > 0) {
+          toast.success(`Image${attached > 1 ? "s" : ""} attached`);
+        }
 
-      // Reset file input so the same file can be re-selected
-      e.target.value = "";
+        // Reset file input so the same file can be re-selected
+        e.target.value = "";
+      } finally {
+        readingImages.current--;
+      }
     },
     [isCreateMode, task, addImage, processImageFile],
   );
@@ -725,50 +791,177 @@ export function KanbanTaskDialog({
     setIsEditing(false);
   };
 
-  const handleCreate = () => {
-    if (editTitle.trim() && createForProjectId) {
-      const title = editTitle.trim();
-      const description = editDescription.trim();
-      const ac = editAC.trim();
-      const imagesToSave = [...pendingImages];
-      const draftKey = composeDraftKey("kanban-create", createForProjectId, "task");
-      void persistComposeDraft(draftKey, "project", createForProjectId, {
-        title: editTitle,
-        description: editDescription,
-        acceptanceCriteria: editAC,
-        images: imagesToSave,
-      } satisfies KanbanCreateDraft).catch((error) => {
-        log.warn("draft.persist-failed", {
-          phase: "create",
-          projectId: createForProjectId,
-          error: formatLogError(error),
-        });
-      });
-      handleOpenChange(false, false);
-      void addTaskStore(createForProjectId, title, description).then(async (newTaskId) => {
-        if (!newTaskId) return;
-        void discardComposeDraft(draftKey).catch((error) => {
-          log.warn("draft.discard-failed", {
-            phase: "created",
-            projectId: createForProjectId,
-            taskId: newTaskId,
-            error: formatLogError(error),
-          });
-        });
-        if (ac) {
-          void updateTask(newTaskId, { acceptanceCriteria: ac });
+  const submitTicket = async (selection?: BuildLaunchSelection) => {
+    const projectId = createForProjectId;
+    if (!projectId || !editTitle.trim() || submitting.current) return;
+    if (readingImages.current) {
+      toast.error("Wait for the images to finish loading");
+      return;
+    }
+    submitting.current = true;
+    setIsBuildStarting(true);
+    const draftKey = composeDraftKey("kanban-create", projectId, "task");
+    const draft = createDraftValuesRef.current;
+    const revision = createDraftEditRevisionRef.current;
+    const generation = draftGeneration.current;
+    const stillOpen = () =>
+      generation === draftGeneration.current && !createDraftClosingRef.current;
+    try {
+      if (
+        draft.title.trim().length > 500 ||
+        draft.description.trim().length > 100000 ||
+        draft.acceptanceCriteria.trim().length > 100000 ||
+        draft.images.length > 20
+      ) {
+        toast.error("Use up to 500 title characters, 100,000 characters per field and 20 images.");
+        return;
+      }
+      if (
+        draft.images.reduce(
+          (total, image) => total + Math.floor((image.data.replace(/=+$/, "").length * 3) / 4),
+          0,
+        ) >
+        32 * 1024 * 1024
+      ) {
+        toast.error("Images must total 32 MB or less.");
+        return;
+      }
+      const previous = submission.current;
+      if (previous && Boolean(previous.selection) !== Boolean(selection)) {
+        toast.error("Retry the original action to confirm whether the task was saved.");
+        return;
+      }
+      const requestId = previous?.requestId ?? createUuid();
+      const lookup = { projectId, requestId };
+      const owner = await nodeBackend.getTicketOperation(lookup);
+      if (previous && previous.installationId !== owner.installationId)
+        throw new Error("Ticket owner changed");
+      if (
+        previous?.selection &&
+        selection &&
+        (previous.selection.machine ||
+          selection.machine ||
+          !owner.operation ||
+          owner.operation.state === "admitted")
+      ) {
+        const choices = (value: BuildLaunchSelection) =>
+          canonicalJson(JSON.parse(JSON.stringify(value)));
+        if (choices(previous.selection) !== choices(selection)) {
+          toast.error("Retry with the original build settings to confirm this request.");
+          return;
         }
-        // Save pending images to the newly created task
-        const results = await Promise.allSettled(
-          imagesToSave.map((img) => addImage(newTaskId, img.filename, img.data)),
+      }
+      let destination = previous?.destination;
+      if (selection?.machine && !previous) {
+        // Pin the destination's admission window before sending either request.
+        const target = selection.machine;
+        const api = createLaunchesApi(
+          machineBackendClient(scopeBackendClient(scope), target.machine),
         );
-        const failed = results.filter((r) => r.status === "rejected").length;
-        if (failed > 0) {
-          toast.error(`Failed to save ${failed} image${failed > 1 ? "s" : ""}`);
-        }
-      });
+        const remote = await api.getTicketOperation({ projectId: target.projectId, requestId });
+        destination = { installationId: remote.installationId, namespace: remote.namespace };
+      }
+      const pending = previous ?? {
+        destination,
+        requestId,
+        namespace: owner.namespace,
+        installationId: owner.installationId,
+        selection,
+      };
+      if (!previous && owner.operation) throw new Error("Request already exists");
+      if (!previous) {
+        const saved = await persistComposeDraft(
+          draftKey,
+          "project",
+          projectId,
+          { ...draft, submission: pending },
+          undefined,
+          scope,
+        );
+        if (!saved) throw new Error("Draft was not saved");
+        if (stillOpen()) rememberSubmission(pending);
+      }
+      const chosen = selection;
+      const build =
+        chosen && !chosen.machine
+          ? {
+              environmentType: chosen.environmentType,
+              agentType: chosen.steps.build.agent,
+              steps: chosen.steps,
+              reviewers: chosen.reviewers,
+              reviewPreparation: chosen.reviewPreparation,
+              deliveryPolicy: chosen.deliveryPolicy,
+              includeComments: chosen.includeComments ?? true,
+              ...(chosen.environmentType === "containerized" && chosen.networkAccessMode
+                ? { environmentOptions: { networkAccessMode: chosen.networkAccessMode } }
+                : {}),
+            }
+          : null;
+      const send = () =>
+        nodeBackend.createCompleteTicket({
+          ...lookup,
+          namespace: pending.namespace,
+          installationId: pending.installationId,
+          title: draft.title.trim(),
+          description: draft.description.trim(),
+          acceptanceCriteria: draft.acceptanceCriteria.trim(),
+          images: draft.images.map(({ filename, data }) => ({ filename, data })),
+          build,
+        });
+      const response =
+        owner.operation && owner.operation.state !== "admitted"
+          ? owner
+          : await send().catch(async (error) => {
+              const recovered = await nodeBackend.getTicketOperation(lookup);
+              if (!recovered.operation) throw error;
+              return recovered;
+            });
+      const result = response.operation;
+      if (response.installationId !== pending.installationId || !result)
+        throw new Error("Ticket not confirmed");
+      if (result.state === "failed" && !result.ticketId) {
+        if (stillOpen()) rememberSubmission(undefined);
+        toast.error("Task could not be saved. Check the images and try again.");
+        return;
+      }
+      if (!result.ticketId) throw new Error("Ticket not confirmed");
+      if (chosen?.machine) {
+        // The destination owns admission. Reconnect there under the original
+        // key, even when this window never saw the first response.
+        const saved = await nodeBackend.getKanbanTask(projectId, result.ticketId);
+        if (!saved || !destination || !result.ticketRevision || result.state !== "succeeded")
+          throw new Error("Saved ticket unavailable");
+        const id = await startBuild(saved, chosen.environmentType, chosen.steps.build.agent, {
+          ...kanbanBuildStartOptions(chosen),
+          openEnvironment: false,
+          requestId,
+          revision: result.ticketRevision,
+          destination,
+        });
+        if (!id) return;
+        if (!scope.disposed)
+          watchEnvironmentSetup(scope, id, { title: saved.title, machine: chosen.machine });
+      } else if (chosen && result.setup === "approval")
+        toast.error("Environment setup needs approval");
+      else if (chosen && result.setup === "starting") toast.success("Build pipeline starting");
+      else if (chosen && result.setup === "admitted") toast.success("Build pipeline started");
+      if (result.state === "partial" || result.setup === "failed")
+        toast.error("Task saved. Review the failed build on the board.");
+      if (!scope.disposed) void kanban.getState().refreshTask(projectId, result.ticketId);
+      if (!stillOpen() || revision !== createDraftEditRevisionRef.current) return;
+      await discardComposeDraft(draftKey, undefined, scope);
+      if (stillOpen() && revision === createDraftEditRevisionRef.current) {
+        rememberSubmission(undefined);
+        handleOpenChange(false, false);
+      }
+    } catch {
+      toast.error("Could not confirm the task. Your draft is still available.");
+    } finally {
+      submitting.current = false;
+      setIsBuildStarting(false);
     }
   };
+  const handleCreate = () => void submitTicket();
 
   const handleCreateKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Enter") {
@@ -819,60 +1012,9 @@ export function KanbanTaskDialog({
     handleStartBuild(selection);
   };
 
-  const handleCreateAndBuild = async (selection: BuildLaunchSelection) => {
-    if (!editTitle.trim() || !createForProjectId) return;
+  const handleCreateAndBuild = (selection: BuildLaunchSelection) => {
     setBuildDialogOpen(false);
-
-    const title = editTitle.trim();
-    const description = editDescription.trim();
-    const ac = editAC.trim();
-    const imagesToSave = [...pendingImages];
-
-    // Saving the ticket is awaited so a failure keeps what was typed; the
-    // build then starts in the background, as for an existing ticket.
-    setIsBuildStarting(true);
-    try {
-      // The store has already said why a create failed.
-      const newTaskId = await addTaskStore(createForProjectId, title, description);
-      if (!newTaskId) return;
-
-      if (ac) {
-        try {
-          await updateTask(newTaskId, { acceptanceCriteria: ac });
-        } catch {
-          toast.error("Task created but acceptance criteria could not be saved");
-        }
-      }
-
-      // Save pending images in parallel. A failed attachment should be visible
-      // to the user but does not make the already-created task unusable.
-      const imageResults = await Promise.allSettled(
-        imagesToSave.map((img) => addImage(newTaskId, img.filename, img.data)),
-      );
-      const failedImages = imageResults.filter((result) => result.status === "rejected").length;
-      if (failedImages > 0) {
-        toast.error(`Failed to save ${failedImages} image${failedImages > 1 ? "s" : ""}`);
-      }
-
-      const newTask = kanban.getState().tasks.find((candidate) => candidate.id === newTaskId);
-      handleOpenChange(false);
-      if (!newTask) {
-        toast.error("Task created but could not start build");
-        return;
-      }
-      void startKanbanBuildInBackground({ scope, task: newTask, selection, startBuild });
-    } catch (error) {
-      // `addTaskStore` and `addImage` are awaited from a `void`-ed click
-      // handler; without this an escaping rejection would go unhandled and
-      // the user would see the dialog stall with no explanation.
-      log.error("build.create-and-start-failed", {
-        projectId: createForProjectId,
-        error: formatLogError(error),
-      });
-      toast.error("Failed to create task and start build");
-    } finally {
-      setIsBuildStarting(false);
-    }
+    return submitTicket(selection);
   };
 
   // Images to display (from task or pending)
@@ -996,14 +1138,14 @@ export function KanbanTaskDialog({
     return (
       <>
         {fileInput}
-        <Dialog open={open} onOpenChange={handleOpenChange}>
+        <Dialog open={open} onOpenChange={(next) => handleOpenChange(next, !submission.current)}>
           <DialogContent
             ref={dialogContentRef}
             className={TASK_DIALOG_CONTENT_CLASS}
             onInteractOutside={(e) => e.preventDefault()}
           >
             <ScrollArea className={TASK_DIALOG_BODY_CLASS}>
-              <div className={TASK_DIALOG_BODY_INNER_CLASS}>
+              <div inert={isBuildStarting || pendingRetry} className={TASK_DIALOG_BODY_INNER_CLASS}>
                 <DialogHeader className="-mx-6 -mt-6 border-b border-divider bg-background px-6 py-4 pr-14 sm:-mx-6 sm:-mt-6 sm:px-6 sm:pr-14">
                   <DialogDescription className="sr-only">
                     Create a Kanban task with optional acceptance criteria and images.

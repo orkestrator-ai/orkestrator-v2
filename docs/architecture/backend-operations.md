@@ -111,8 +111,12 @@ machine alone does not create a new attempt.
 The admission and Linear move ledgers use the operation contract's request
 keys, intent fingerprints and revisioned status. Each has a typed SQLite store
 so summary trimming cannot remove an unresolved item. The synchronous
-transaction checks replay and conflicting owners together. The stores refuse
-new admissions at 10,000 entries or 15 MiB each, leaving room for progress.
+transaction checks replay and conflicting owners together. Settled rows older
+than seven days are dropped on the next write once a store passes 2,000 rows,
+so a request key replays only within that window. Running and unknown rows,
+a Linear cooldown still in force and a refused admission whose fences are not
+yet released are never dropped. The stores still refuse new work at 10,000
+entries or 15 MiB each, which only unresolved rows can reach.
 No prompts, ticket text, provider errors or credentials are saved in these rows.
 
 The destination saves the operation id with the first pipeline snapshot.
@@ -122,8 +126,36 @@ reconnection and every 30 seconds. A new admission and
 `get_ticket_admission` also consult the owner.
 A missing or unreachable pipeline keeps the reservation unknown. Paused
 pipelines still hold it. A terminal result or definite refusal releases it.
+A destination that answers it has no pipeline for the operation releases it
+only ten minutes after dispatch (`DISPATCH_SETTLE_MS`), so a launch still in
+flight is not mistaken for one that never arrived.
 A leaf refuses direct board launches, and an older destination that cannot
 answer the outcome probe cannot receive a new board launch.
+
+Every launch, the coordinator's included, runs the same checks before it
+reserves: the destination's outcome probe and a scan of every other copy of
+the repository (`ticket-admission-copies.ts`). The scan reads each node's
+projects and pipelines itself rather than trusting portal summaries, and
+records what it found per node and project (`ticket-evidence`). It fails
+closed when a node's project list is truncated or a pipeline record cannot be
+read. An offline node is judged from its last evidence: it blocks only the
+same ticket, and blocks everything only when it holds a matching project it
+has never been read for. A copy built from before the ledger counts like a
+ledger row. An active copy elsewhere refuses the launch and names the machine.
+
+A failed copy elsewhere is fenced on its owner (`fence_ticket_build`, store
+`ticket-fences`). The build service refuses to resume, retry or restart a
+fenced pipeline, so restarting an old build cannot run beside the newer one.
+Fences are released when the newer admission ends without running. A leaf
+attached to more than one command node refuses `execute_ticket_build`,
+because neither command node's ledger would see the other's builds.
+
+A coordinator launch fingerprints the node and the input it was given, not
+the saved defaults or the ticket's current text, so a replay after either
+changed returns the same operation. A launch refused before anything was
+dispatched answers `ticket-build-not-started`, and the coordinator releases
+its pending association for it. `start_build_pipeline` with a complete
+legacy configuration does not merge saved launch defaults.
 
 ## Linear board moves
 
@@ -133,12 +165,29 @@ appends, and an issue anchor places cards before or after that issue.
 The backend validates the board and state, plans against the current list
 and saves each issue's original update time before the first write.
 It records the item in flight and checks the board, connection and current
-issue before writing. One batch runs per backend. HTTP 429 and GraphQL
-rate limits stop writes and persist a cooldown across clients and restarts.
+issue before writing. One batch runs per backend at a time; a second drop is
+queued (`stage: "queued"`) behind it rather than refused. A batch holds at
+most 100 issues (`LINEAR_MOVE_BATCH_LIMIT`); the board sends a larger drop as
+consecutive batches, each anchored after the previous one's last card.
+After each write the backend reads the issue back and reports a card that did
+not land where it was planned as unknown. HTTP 429 and GraphQL rate limits
+(including `RATELIMITED` errors on an HTTP 200, and `Retry-After` as an HTTP
+date) stop writes and persist a cooldown across clients and restarts. If the
+ledger itself cannot be written, the batch is abandoned as unknown
+(`stage: "storage-error"`) so a retry can reconcile it.
 
-`get_linear_move` returns the latest batch or an exact request. The board
-reads on mount, focus and reconnect and polls while observing. After process
-death the in-flight write becomes unknown and untouched work is marked failed.
-`retry_linear_move` checks the operation revision and board binding. It reads
-unknown writes without resending them, skips completed issues and protects
-newer edits and changed ordering. A retry cannot replace a newer batch.
+`get_linear_move` returns the latest batch for the project's current board
+binding (none after a relink) or an exact request. The board reads on mount,
+focus and reconnect and polls while observing. It refreshes once for a batch
+that settled between two reads, and a start whose answer was lost is read
+back by request id rather than sent again. When observation stops mid-batch
+(the board was unlinked) the cards are released and the batch continues in
+the backend. After process death the in-flight write becomes unknown and
+untouched work is marked failed.
+`retry_linear_move` checks the operation revision and board binding. Only a
+batch that was planned before it failed can be retried; one that failed
+earlier is reviewed and dropped again, so its plan is never re-made over later
+edits. A retry reads unknown writes without resending them, skips completed
+issues and protects newer edits and changed ordering, and a drop anchor that
+has left the lane leaves the remaining cards changed rather than blocking
+reconciliation. A retry cannot replace a newer batch.

@@ -29,7 +29,7 @@
  * layer of it. The backend discovers work from persisted drafts on startup
  * and periodically. The compatible migrate command shares the same page lock.
  */
-import { mkdir, readFile, realpath, rm, stat } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve, sep } from "node:path";
 import {
   EMPTY_WEB_ANNOTATION_REDACTION,
@@ -40,7 +40,10 @@ import {
   type WebAnnotationMigratedReference,
   type WebAnnotationMigrationStatus,
 } from "@orkestrator/protocol/web-annotations";
-import { isSafeRelativePath } from "@orkestrator/protocol/web-annotations-validation";
+import {
+  isSafeRelativePath,
+  isWebAnnotationId,
+} from "@orkestrator/protocol/web-annotations-validation";
 import { decodeBase64Png, validatePngBytes, type ValidatedPng } from "./assets.js";
 import {
   extractLegacyBrowserAnnotations,
@@ -88,6 +91,45 @@ export const WEB_ANNOTATION_MIGRATION_PAGE = 25;
 /** Legacy notes imported per `reconcileDraft` call. */
 const RECONCILE_ITEMS = 50;
 const MAX_SCREENSHOT_RECORDS = 50;
+/** Discovered environments whose drafts one scheduler tick inspects. */
+const INSPECT_PER_TICK = 5;
+/** Delay between scheduler ticks while nothing is queued. */
+const IDLE_TICK_MS = 60_000;
+/** Full rediscovery interval; notes saved by older clients are noticed sooner. */
+const REDISCOVER_MS = 10 * 60_000;
+/** Retry delays for a failed draft double per attempt, up to this. */
+const MAX_FAILED_RETRY_MS = 6 * 60 * 60_000;
+/** Reason recorded when an imported note's thread cannot take a new variant. */
+const THREAD_UNAVAILABLE = "thread-unavailable";
+
+/** Identity of a note's text and comment: one thread entry per variant. */
+function variantKey(item: LegacyBrowserAnnotation) {
+  return sha(stableStringify({ text: item.text, comment: item.comment }));
+}
+/**
+ * Identity of a note's evidence: its text and the screenshot it references.
+ * A text-only note keeps the original text digest, so receipts written
+ * before screenshots were part of the identity still match it.
+ */
+function captureKey(item: LegacyBrowserAnnotation) {
+  return item.screenshotPath
+    ? sha(stableStringify({ text: item.text, screenshot: item.screenshotPath }))
+    : sha(item.text);
+}
+/** Whether an import receipt records exactly this note, text and evidence. */
+function recorded(
+  imported: WebAnnotationManifest["migration"]["imports"][string] | undefined,
+  item: LegacyBrowserAnnotation,
+) {
+  return (
+    !!imported &&
+    imported.variants.includes(variantKey(item)) &&
+    imported.captureVariants.includes(captureKey(item))
+  );
+}
+function failedRetryDelay(attempts: number) {
+  return Math.min(60_000 * 2 ** Math.max(0, attempts - 1), MAX_FAILED_RETRY_MS);
+}
 
 type NativeOwnership = Map<string, unknown> | null;
 
@@ -123,13 +165,20 @@ export class WebAnnotationMigration {
   private timer?: ReturnType<typeof setTimeout>;
   private active = false;
   private tick?: Promise<void>;
+  /** Environments with work, in order, and the pages each has run this round. */
   private readonly pending = new Map<string, number>();
   private readonly more = new Set<string>();
   private readonly cursors = new Map<string, string>();
+  /** Environments discovered but not yet inspected. */
+  private candidates: string[] = [];
+  /** Environments left with work: retried on the next idle tick. */
+  private readonly unsettled = new Set<string>();
+  private rediscoverAt = 0;
 
   start() {
     if (this.active || !this.ctx.options.storage?.composeDraftEnvironmentIds) return;
     this.active = true;
+    this.rediscoverAt = 0;
     this.schedule(0);
   }
   stop() {
@@ -138,42 +187,96 @@ export class WebAnnotationMigration {
     this.pending.clear();
     this.cursors.clear();
     this.more.clear();
+    this.candidates = [];
+    this.unsettled.clear();
   }
   async close() {
     this.stop();
     await this.tick;
     await Promise.allSettled(this.migrations.values());
   }
+  /** Whether this backend converts legacy notes on its own. */
+  get scheduling() {
+    return this.active && this.ctx.rolloutMode === "enabled";
+  }
+  /**
+   * A draft was saved with legacy notes that are not yet in a thread (an
+   * older client). The next idle tick inspects its environment.
+   */
+  notify(environmentId: string) {
+    if (this.active) this.unsettled.add(environmentId);
+  }
   private schedule(delay: number) {
     if (!this.active) return;
     this.timer = setTimeout(() => {
       this.tick = this.step()
         .catch((error) => log.warn("migration.scan-failed", { code: errorOutcome(error) }))
-        .finally(() => this.schedule(this.pending.size ? 200 : 60_000));
+        .finally(() =>
+          this.schedule(this.pending.size || this.candidates.length ? 200 : IDLE_TICK_MS),
+        );
     }, delay);
     this.timer.unref();
+  }
+  /** Environments that may hold work: draft owners and leftover backups. */
+  private async discover(): Promise<string[]> {
+    const ids = new Set(await this.ctx.options.storage!.composeDraftEnvironmentIds!());
+    for (const name of await readdir(this.ctx.storage.root).catch(() => [] as string[]))
+      if (isWebAnnotationId(name)) ids.add(name);
+    return Array.from(ids);
+  }
+  /** Reads one environment's drafts only; never the whole store. */
+  private async hasWork(environmentId: string) {
+    if (!(await this.ctx.hostEnvironment(environmentId))) return false;
+    const drafts = await this.ctx.options.storage?.listComposeDrafts?.(
+      "environment",
+      environmentId,
+    );
+    if (drafts?.some((draft) => hasUnmigratedBrowserAnnotations(draft.value))) return true;
+    // A restart after the final rewrite leaves backups but no legacy note.
+    return stat(join(this.ctx.storage.root, environmentId, "migration-backups")).then(
+      () => true,
+      () => false,
+    );
   }
   private async step() {
     if (this.ctx.rolloutMode !== "enabled") {
       this.pending.clear();
+      this.candidates = [];
       return;
     }
     if (!this.pending.size) {
-      const ids = await this.ctx.options.storage?.composeDraftEnvironmentIds?.(
-        hasUnmigratedBrowserAnnotations,
-      );
-      if (!this.active || !ids) return;
-      for (const id of ids) this.pending.set(id, 0);
-      for (const id of Array.from(this.cursors.keys()))
-        if (!this.pending.has(id)) this.cursors.delete(id);
+      if (!this.candidates.length) {
+        const now = this.ctx.nowMs();
+        if (now >= this.rediscoverAt) {
+          this.rediscoverAt = now + REDISCOVER_MS;
+          const found = await this.discover();
+          if (!this.active) return;
+          for (const id of Array.from(this.cursors.keys()))
+            if (!found.includes(id)) this.cursors.delete(id);
+          for (const id of this.unsettled) if (!found.includes(id)) found.push(id);
+          this.candidates = found;
+        } else {
+          this.candidates = Array.from(this.unsettled);
+        }
+        this.unsettled.clear();
+      }
+      // Inspection is bounded per tick as well as conversion.
+      for (let n = 0; n < INSPECT_PER_TICK && this.candidates.length; n++) {
+        const id = this.candidates.shift()!;
+        if (await this.hasWork(id).catch(() => false)) this.pending.set(id, 0);
+        if (!this.active) return;
+      }
     }
     const next = this.pending.entries().next();
     if (next.done) return;
     const [id, batches] = next.value;
     this.pending.delete(id);
     if (!(await this.ctx.hostEnvironment(id)) || !this.active) return;
-    await this.migrate(id);
-    if (this.active && this.more.delete(id) && batches < 39) this.pending.set(id, batches + 1);
+    const status = await this.migrate(id, true);
+    if (!this.active) return;
+    if (this.more.delete(id) && batches < 39) this.pending.set(id, batches + 1);
+    else if (status.pendingDrafts + status.deferredDrafts + status.failedDrafts > 0)
+      this.unsettled.add(id);
   }
 
   private migrationHost() {
@@ -232,6 +335,9 @@ export class WebAnnotationMigration {
     }
     return {
       environmentId,
+      // Absent on older nodes and while this one is not scheduling: the
+      // client then drives `migrate` pages itself.
+      ...(this.scheduling ? { scheduling: "backend" as const } : {}),
       action: !drafts
         ? "refresh"
         : failed + deferred > 0
@@ -249,10 +355,10 @@ export class WebAnnotationMigration {
   }
 
   /** Resumable, bounded migration pass for one environment. */
-  migrate(environmentId: string): Promise<WebAnnotationMigrationStatus> {
+  migrate(environmentId: string, scheduled = false): Promise<WebAnnotationMigrationStatus> {
     const existing = this.migrations.get(environmentId);
     if (existing) return existing;
-    const run = this.runMigration(environmentId).finally(() =>
+    const run = this.runMigration(environmentId, scheduled).finally(() =>
       this.migrations.delete(environmentId),
     );
     this.migrations.set(environmentId, run);
@@ -295,7 +401,15 @@ export class WebAnnotationMigration {
     };
   }
 
-  private async runMigration(environmentId: string): Promise<WebAnnotationMigrationStatus> {
+  /**
+   * `scheduled` passes wait out their retry delays. An explicit `migrate`
+   * request (an older client, or a client driving a node that does not
+   * schedule) retries at once.
+   */
+  private async runMigration(
+    environmentId: string,
+    scheduled: boolean,
+  ): Promise<WebAnnotationMigrationStatus> {
     const host = this.migrationHost();
     const store = await this.ctx.env(environmentId);
     const environment = await this.ctx.hostEnvironment(environmentId);
@@ -322,13 +436,15 @@ export class WebAnnotationMigration {
       if (record?.sourceRevision === draft.revision) {
         if (record.state === "deferred" && ownership.pendingDispatch !== false) continue;
         const elapsed = this.ctx.nowMs() - Date.parse(record.updatedAt);
-        if (
-          (record.state === "failed" || record.state === "imported") &&
-          elapsed >= 0 &&
-          elapsed < 60_000 &&
-          this.active
-        )
-          continue;
+        // A deterministic failure (duplicate ids, capacity, an unavailable
+        // thread) backs off until the draft changes or a client asks.
+        const wait =
+          record.state === "failed"
+            ? failedRetryDelay(record.attempts ?? 1)
+            : record.state === "imported"
+              ? 60_000
+              : 0;
+        if (scheduled && elapsed >= 0 && elapsed < wait) continue;
       }
       if (processed >= WEB_ANNOTATION_MIGRATION_PAGE) {
         if (this.active) this.more.add(environmentId);
@@ -352,11 +468,16 @@ export class WebAnnotationMigration {
         await store
           .mutate((tx) => {
             tx.markEssential();
+            const previous = tx.manifest.migration.drafts[draft.draftKey];
             tx.manifest.migration.drafts[draft.draftKey] = {
               state: "failed",
               sourceRevision: draft.revision,
               legacyIds: legacy.slice(0, RECONCILE_ITEMS).map((item) => item.id),
               reason,
+              attempts:
+                previous?.state === "failed" && previous.sourceRevision === draft.revision
+                  ? (previous.attempts ?? 1) + 1
+                  : 1,
               ownership,
               updatedAt: tx.now,
             };
@@ -370,17 +491,16 @@ export class WebAnnotationMigration {
       .listComposeDrafts("environment", environmentId)
       .catch(() => null);
     const status = this.computeStatus(environmentId, store.manifest, latestDrafts);
-    if (
-      latestDrafts &&
-      status.pendingDrafts + status.deferredDrafts + status.failedDrafts === 0 &&
-      !store.manifest.migration.completedAt
-    ) {
-      await store.mutate((tx) => {
-        tx.markEssential();
-        tx.manifest.migration.completedAt = tx.now;
-        tx.markDirty();
-      });
-      // Validation succeeded: the private backups are no longer needed.
+    if (latestDrafts && status.pendingDrafts + status.deferredDrafts + status.failedDrafts === 0) {
+      if (!store.manifest.migration.completedAt) {
+        await store.mutate((tx) => {
+          tx.markEssential();
+          tx.manifest.migration.completedAt = tx.now;
+          tx.markDirty();
+        });
+      }
+      // Validation succeeded: the private backups are no longer needed. Also
+      // removed when completion was recorded before a restart cut this short.
       await rm(join(store.dir, "migration-backups"), { recursive: true, force: true }).catch(
         () => undefined,
       );
@@ -408,7 +528,7 @@ export class WebAnnotationMigration {
     try {
       for (const item of legacy) {
         const imported = store.manifest.migration.imports[item.id];
-        const existing = imported?.captureVariants.includes(sha(item.text)) ?? false;
+        const existing = imported?.captureVariants.includes(captureKey(item)) ?? false;
         let assetId: string | null = null;
         if (item.screenshotPath && !existing) {
           const png = await this.readLegacyScreenshot(environment, item.screenshotPath).catch(
@@ -481,7 +601,8 @@ export class WebAnnotationMigration {
     // Private, environment-scoped backup of the exact source before cleanup.
     const backupDirectory = join(store.dir, "migration-backups");
     await mkdir(backupDirectory, { recursive: true, mode: 0o700 });
-    const backup = `${sha(draft.draftKey).slice(0, 32)}-${draft.revision}.json`;
+    // Revision and content: a recreated draft restarts at revision 1.
+    const backup = `${sha(draft.draftKey).slice(0, 32)}-${draft.revision}-${sha(JSON.stringify(draft.value)).slice(0, 16)}.json`;
     await writeDurable(join(backupDirectory, backup), JSON.stringify(draft));
 
     const current = await host.getComposeDraft(draft.draftKey);
@@ -489,18 +610,23 @@ export class WebAnnotationMigration {
       !current ||
       current.revision !== draft.revision ||
       current.ownerType !== "environment" ||
-      current.ownerId !== environmentId
+      current.ownerId !== environmentId ||
+      // A deleted and recreated draft restarts at revision 1: only the same
+      // content is the source this import covers.
+      JSON.stringify(current.value) !== JSON.stringify(draft.value)
     ) {
       this.ctx.metrics.recordMigration("conflict");
       return; // Changed concurrently: leave it; the next pass retries.
     }
+    // Only notes whose exact text and evidence reached a thread are replaced.
+    // A changed note whose thread is deleted or archived without a live
+    // continuation stays in the draft.
     const mapping = new Map<string, string>();
     for (const item of legacy) {
       const imported = store.manifest.migration.imports[item.id];
-      if (imported) mapping.set(item.id, imported.annotationId);
+      if (recorded(imported, item)) mapping.set(item.id, imported!.annotationId);
     }
-    if (mapping.size !== legacy.length)
-      throw new WebAnnotationServiceError("Incomplete migration receipt");
+    if (mapping.size === 0) throw new WebAnnotationServiceError("Imported thread unavailable");
     if (
       this.ownershipOf(
         draft.draftKey,
@@ -517,17 +643,22 @@ export class WebAnnotationMigration {
         environmentId,
         replaceLegacyBrowserAnnotations(current.value, mapping),
         current.revision,
+        // Bound to the content as well, so a recreation between the reread
+        // and this save is never overwritten.
+        { value: current.value },
       );
     } catch {
       this.ctx.metrics.recordMigration("conflict");
       return; // Revision conflict or write failure: the import receipt stays.
     }
+    const kept = legacy.filter((item) => !mapping.has(item.id)).length;
     await store.mutate((tx) => {
       tx.markEssential();
       tx.manifest.migration.drafts[draft.draftKey] = {
-        state: "cleaned",
+        state: kept ? "failed" : "cleaned",
         sourceRevision: saved.revision,
         legacyIds: Array.from(mapping.keys()),
+        ...(kept ? { reason: THREAD_UNAVAILABLE, attempts: 1 } : {}),
         backup,
         screenshots: recordedScreenshots,
         ownership,
@@ -535,7 +666,7 @@ export class WebAnnotationMigration {
       };
       tx.markDirty();
     });
-    this.ctx.metrics.recordMigration("cleaned");
+    this.ctx.metrics.recordMigration(kept ? "failed" : "cleaned");
   }
 
   /** Commit one legacy note: new thread, or new variant in an existing one. */
@@ -545,8 +676,8 @@ export class WebAnnotationMigration {
     item: LegacyBrowserAnnotation,
     assetId: string | null,
   ): void {
-    const variant = sha(stableStringify({ text: item.text, comment: item.comment }));
-    const captureVariant = sha(item.text);
+    const variant = variantKey(item);
+    const captureVariant = captureKey(item);
     const comment = item.comment.replace(/\r\n?/g, "\n").trim();
     const writeLegacyCapture = (annotationId: string, revision: number) =>
       this.threads.writeCapture(tx, {
@@ -648,12 +779,9 @@ export class WebAnnotationMigration {
     for (let hops = 0; annotation?.archivedAt && annotation.continuationId && hops < 8; hops++) {
       annotation = tx.manifest.annotations[annotation.continuationId];
     }
-    if (!annotation || annotation.state === "deleted" || annotation.archivedAt) {
-      if (!imported.variants.includes(variant)) imported.variants.push(variant);
-      if (!imported.captureVariants.includes(captureVariant))
-        imported.captureVariants.push(captureVariant);
-      return;
-    }
+    // No live thread can take a new variant. Record nothing: a receipt
+    // claims the content reached a thread, and the draft keeps the original.
+    if (!annotation || annotation.state === "deleted" || annotation.archivedAt) return;
     annotation = tx.edit("annotations", annotation.id)!;
     let captureId: string | null = null;
     if (!imported.captureVariants.includes(captureVariant)) {
@@ -710,18 +838,17 @@ export class WebAnnotationMigration {
       const manifest = store.manifest;
       const mapping = new Map<string, string>();
       const ambiguous = ambiguousIds(value);
-      for (const item of extractLegacyBrowserAnnotations(value)) {
+      const legacy = extractLegacyBrowserAnnotations(value);
+      for (const item of legacy) {
         if (ambiguous.has(item.id)) continue;
         const imported = manifest.migration.imports[item.id];
-        if (
-          imported?.variants.includes(
-            sha(stableStringify({ text: item.text, comment: item.comment })),
-          ) &&
-          manifest.annotations[imported.annotationId]
-        ) {
-          mapping.set(item.id, imported.annotationId);
+        // Text and evidence must both be recorded: a resave with a new
+        // screenshot keeps the note until that screenshot is imported.
+        if (recorded(imported, item) && manifest.annotations[imported!.annotationId]) {
+          mapping.set(item.id, imported!.annotationId);
         }
       }
+      if (mapping.size < legacy.length) this.notify(ownerId);
       if (mapping.size === 0) return unchanged;
       this.ctx.metrics.increment("migration_mapped_on_save", mapping.size);
       return {

@@ -75,7 +75,8 @@ export interface WebAnnotationHostComposeDraft {
 
 export interface WebAnnotationHostStorage {
   getEnvironment(environmentId: string): Promise<WebAnnotationHostEnvironment | null>;
-  composeDraftEnvironmentIds?(matches: (value: unknown) => boolean): Promise<string[]>;
+  /** Environments owning a compose draft, without reading the drafts. */
+  composeDraftEnvironmentIds?(): Promise<string[]>;
   listComposeDrafts?(
     ownerType: "environment" | "project",
     ownerId: string,
@@ -87,6 +88,7 @@ export interface WebAnnotationHostStorage {
     ownerId: string,
     value: unknown,
     expectedRevision?: number,
+    expectedValue?: { value: unknown },
   ): Promise<WebAnnotationHostComposeDraft>;
   listNativeAgentSessions?(): Promise<
     Array<{ environmentId: string; logicalSessionKey: string; pendingDispatch?: unknown }>

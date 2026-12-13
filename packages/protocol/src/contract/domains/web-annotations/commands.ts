@@ -253,6 +253,7 @@ const ResponseExcerptRecord = modelRecord<WebAnnotationResponseExcerpt>()({
 const MigrationStatusRecord = modelRecord<Results["web_annotations_migration_status"]>()({
   environmentId: Str,
   action: Schema.optionalKey(Schema.Literals(["refresh", "retry", "none"])),
+  scheduling: Schema.optionalKey(Schema.Literal("backend")),
   scannedDrafts: Num,
   importedAnnotations: Num,
   pendingDrafts: Num,

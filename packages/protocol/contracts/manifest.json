@@ -10183,7 +10183,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:0c601f615f2f2230a5cdd00f9dc32b0db76599e43ba6706e8834de57e140f29e",
-      "resultDigest": "sha256:a19ee43270b5bff04fbbafad96e4037884d4cffc7c38517c02c969c1aecabd40"
+      "resultDigest": "sha256:81ab7a8459e9b3e2a920bd1b8c61fb96988d7e96355f20dc81672dcdada1366a"
     },
     "web_annotations_migration_status": {
       "domain": "web-annotations",
@@ -10192,7 +10192,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:0c601f615f2f2230a5cdd00f9dc32b0db76599e43ba6706e8834de57e140f29e",
-      "resultDigest": "sha256:a19ee43270b5bff04fbbafad96e4037884d4cffc7c38517c02c969c1aecabd40"
+      "resultDigest": "sha256:81ab7a8459e9b3e2a920bd1b8c61fb96988d7e96355f20dc81672dcdada1366a"
     },
     "web_annotations_reconcile_draft": {
       "domain": "web-annotations",

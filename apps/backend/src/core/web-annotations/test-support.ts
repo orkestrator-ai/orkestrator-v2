@@ -262,16 +262,19 @@ export class FakeHostStorage implements WebAnnotationHostStorage {
   async getEnvironment(id: string) {
     return this.environments.get(id) ?? null;
   }
-  async composeDraftEnvironmentIds(matches: (value: unknown) => boolean) {
+  /** Counts per-environment draft reads, so tests can bound a scheduler tick. */
+  draftReads = 0;
+  async composeDraftEnvironmentIds() {
     return Array.from(
       new Set(
         Array.from(this.drafts.values())
-          .filter((d) => d.ownerType === "environment" && matches(d.value))
+          .filter((d) => d.ownerType === "environment")
           .map((d) => d.ownerId),
       ),
     );
   }
   async listComposeDrafts(ownerType: "environment" | "project", ownerId: string) {
+    this.draftReads++;
     return Array.from(this.drafts.values())
       .filter((draft) => draft.ownerType === ownerType && draft.ownerId === ownerId)
       .map((draft) => structuredClone(draft));
@@ -287,9 +290,17 @@ export class FakeHostStorage implements WebAnnotationHostStorage {
     ownerId: string,
     value: unknown,
     expectedRevision?: number,
+    expectedValue?: { value: unknown },
   ) {
+    this.onSaveDraft?.(key);
     const previous = this.drafts.get(key);
     if (expectedRevision !== undefined && (previous?.revision ?? 0) !== expectedRevision) {
+      throw new Error("Compose draft revision conflict");
+    }
+    if (
+      expectedValue &&
+      (!previous || JSON.stringify(previous.value) !== JSON.stringify(expectedValue.value))
+    ) {
       throw new Error("Compose draft revision conflict");
     }
     const saved = {
@@ -307,6 +318,8 @@ export class FakeHostStorage implements WebAnnotationHostStorage {
     if (this.failSessions) throw new Error("sessions unreadable");
     return this.sessions;
   }
+  /** Called before a migration save commits, for race tests. */
+  onSaveDraft: ((key: string) => void) | null = null;
   putDraft(key: string, ownerId: string, value: unknown, revision = 1) {
     this.drafts.set(key, {
       draftKey: key,

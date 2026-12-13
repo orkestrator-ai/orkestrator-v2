@@ -1781,15 +1781,9 @@ export class StorageService {
     return this.repos.drafts.getComposeDraft(draftKey);
   }
 
-  async composeDraftEnvironmentIds(matches: (value: unknown) => boolean): Promise<string[]> {
-    const drafts = await this.repos.prompts.loadComposeDrafts();
-    return Array.from(
-      new Set(
-        Object.values(drafts)
-          .filter((d) => d.ownerType === "environment" && matches(d.value))
-          .map((d) => d.ownerId),
-      ),
-    );
+  /** Environments owning at least one compose draft; their drafts are not read. */
+  composeDraftEnvironmentIds(): Promise<string[]> {
+    return this.repos.drafts.composeDraftEnvironmentIds();
   }
 
   listComposeDrafts(
@@ -1805,6 +1799,7 @@ export class StorageService {
     ownerId: string,
     value: unknown,
     expectedRevision?: number,
+    expectedValue?: { value: unknown },
   ): Promise<PersistedComposeDraft> {
     return this.repos.drafts.saveComposeDraft(
       draftKey,
@@ -1812,6 +1807,7 @@ export class StorageService {
       ownerId,
       value,
       expectedRevision,
+      expectedValue,
     );
   }
 

@@ -563,11 +563,27 @@ text, checkbox selection and focus private to its node scope.
   request reads that receipt even after dispatch. An interrupted preparation
   can be retried because the receipt and append commit together. An unsent
   chat draft still holds the prompt queue.
+  A destination tab must be bound to exactly the sending conversation; a tab
+  with no session binding is refused. A running receipt that this process is
+  not preparing (its rejection write failed, or its owner died) is fenced to
+  a retryable `interrupted` state on the next read.
 - **Scope.** The Git domain serves `changes_get_review` and
   `changes_update_review` per environment. Mutations check the installation
-  and expected revision. The active tray refreshes from the owner and keeps
-  conflicting text in a local draft. Older nodes without these commands cannot
-  accept a shared review. There is no fallback to direct queue publication.
+  and expected revision. A review stored under a previous identity of the same
+  node (a re-minted identity after the data directory moved) is adopted with
+  its comments and without its receipt. The active tray refreshes from the
+  owner. Older nodes without these commands cannot accept a shared review.
+  There is no fallback to direct queue publication.
+- **Conflicts.** The client queues its intents in order
+  (`diff-review-client.ts`). When an optimistic write loses a conflict, every
+  edit, removal or send already queued for that comment is refused locally:
+  the winner's revision never authorizes text the user wrote against their
+  own version. Edits, removals and sends also require the node's text at the
+  named revision to be the text the user saw. Each recovered text, and an
+  open editor overtaken by another client's edit, becomes a detached draft
+  under a key of its own. A comment removed elsewhere under an open editor
+  becomes a draft rather than being recreated; only a comment a delivery
+  receipt names stays in place as sent while editing.
 
 ## Policies
 

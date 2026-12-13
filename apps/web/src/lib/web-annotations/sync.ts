@@ -19,8 +19,9 @@
  * observation. Remounting rehydrates from a fresh snapshot.
  *
  * Per node (plan item 3012): environment ids are only unique on their node,
- * so each node scope runs its own engines (one per environment) and
- * listeners, writes its own `webAnnotationStore`, and sends
+ * so each node scope runs its own engines (one per environment), migration
+ * bookkeeping for nodes that do not schedule it, and listeners, writes its
+ * own `webAnnotationStore`, and sends
  * its reads to its own node. Every export takes an optional trailing `scope`,
  * the app's command scope when omitted; disposing a scope stops its engines.
  */
@@ -114,14 +115,69 @@ const MAX_BUFFERED_HINTS = WEB_ANNOTATION_LIMITS.hintRingEntries;
 const MAX_REQUEST_REFETCH = WEB_ANNOTATION_LIMITS.requestRecoveryBatch;
 const THREAD_ENTRY_LIMIT = WEB_ANNOTATION_LIMITS.entryPageItems;
 
+/** Pages per client-driven run; the node imports at most 25 drafts per page. */
+const MIGRATION_MAX_BATCHES = 40;
+/** Pause between pages so a large import does not monopolize the node. */
+const MIGRATION_BATCH_DELAY_MS = 200;
+/** Deferred, stalled, or failed imports are retried on a later reconcile. */
+const MIGRATION_RETRY_MS = 60_000;
+
+/**
+ * Per-environment progress of client-driven migration, used only for a node
+ * that does not schedule it (an older node, or one whose host cannot list
+ * draft owners): `running` while pages are in flight, then finished
+ * (`retryAt` null) or eligible again once `retryAt` has passed.
+ */
+type Migrations = Map<string, { running: boolean; retryAt: number | null }>;
+
 /** What an engine needs of its node: the scope, its store and its commands. */
 interface SyncNode {
   scope: NodeScope;
   store: StoreApi<WebAnnotationStoreState>;
+  migrations: Migrations;
   command<K extends WebAnnotationCommandName>(
     command: K,
     args: WebAnnotationCommandArgs[K],
   ): Promise<WebAnnotationCommandResults[K]>;
+}
+
+/** Bounded `migrate` pages for a node that does not convert on its own. */
+async function runLegacyMigration(node: SyncNode, environmentId: string) {
+  let previous: number | null = null;
+  let retryAt: number | null = null;
+  try {
+    for (let batch = 0; ; batch += 1) {
+      const status = await node.command(WEB_ANNOTATION_COMMANDS.migrate, { environmentId });
+      if (!status || typeof status !== "object" || node.scope.disposed) break;
+      node.store.getState().update(environmentId, () => ({ migration: status }));
+      // The node took over (an upgrade while this ran): stop driving it.
+      if (status.scheduling === "backend") break;
+      const remaining = status.pendingDrafts;
+      // Keep importing while drafts remain and each page makes progress.
+      if (remaining > 0 && (previous === null || remaining < previous)) {
+        if (batch + 1 >= MIGRATION_MAX_BATCHES) {
+          retryAt = Date.now() + MIGRATION_RETRY_MS;
+          break;
+        }
+        previous = remaining;
+        await new Promise((resolve) => setTimeout(resolve, MIGRATION_BATCH_DELAY_MS));
+        continue;
+      }
+      // Drafts with a pending dispatch, or ones that stopped shrinking, are
+      // left for a later pass rather than retried in a tight loop.
+      if (remaining > 0 || status.deferredDrafts > 0 || status.failedDrafts > 0)
+        retryAt = Date.now() + MIGRATION_RETRY_MS;
+      break;
+    }
+  } catch {
+    // A failed page leaves legacy drafts untouched; allow a later retry.
+    retryAt = Date.now() + MIGRATION_RETRY_MS;
+  }
+  const state = node.migrations.get(environmentId);
+  if (state) {
+    state.running = false;
+    state.retryAt = retryAt;
+  }
 }
 
 function isNotFound(error: unknown): boolean {
@@ -365,13 +421,33 @@ class EnvironmentSync {
     throw new Error(result.error);
   }
 
+  /**
+   * Reads migration progress. A node that converts legacy notes itself says
+   * so (`scheduling: "backend"`), and the client only observes. Any other
+   * node with remaining work gets bounded `migrate` pages from this client,
+   * as before backend scheduling. A failed status read starts nothing.
+   */
   private async readMigration(enabled: boolean, epoch: number) {
     if (!enabled) return;
     const migration = await this.node
       .command(WEB_ANNOTATION_COMMANDS.migrationStatus, { environmentId: this.environmentId })
       .catch(() => null);
-    if (migration && this.current(epoch))
-      this.node.store.getState().update(this.environmentId, () => ({ migration }));
+    if (!migration || !this.current(epoch)) return;
+    this.node.store.getState().update(this.environmentId, () => ({ migration }));
+    if (
+      migration.scheduling !== "backend" &&
+      (migration.action === "retry" ||
+        migration.action === "refresh" ||
+        migration.pendingDrafts + migration.deferredDrafts + migration.failedDrafts > 0)
+    )
+      this.driveMigration();
+  }
+
+  private driveMigration() {
+    const state = this.node.migrations.get(this.environmentId);
+    if (state && (state.running || (state.retryAt !== null && Date.now() < state.retryAt))) return;
+    this.node.migrations.set(this.environmentId, { running: true, retryAt: null });
+    void runLegacyMigration(this.node, this.environmentId);
   }
 
   private async fetchList(
@@ -618,6 +694,7 @@ const syncNodes = defineScopedSlot<WebAnnotationSyncNode>("web-annotation-sync",
   const node: WebAnnotationSyncNode = {
     scope,
     store: scope.store(webAnnotationStore),
+    migrations: new Map(),
     engines: new Map(),
     command: (command, args) => webAnnotationCommand(command, args, undefined, scope),
   };
@@ -753,5 +830,6 @@ export function resetWebAnnotationSyncForTests(scope: NodeScope = appCommandScop
   const node = syncNodes(scope);
   for (const sync of node.engines.values()) sync.stop();
   node.engines.clear();
+  node.migrations.clear();
   node.store.getState().reset();
 }

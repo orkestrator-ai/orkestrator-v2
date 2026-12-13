@@ -1605,6 +1605,12 @@ export interface WebAnnotationDraftReconciliation {
 export interface WebAnnotationMigrationStatus {
   /** Older nodes return counts only. Retry uses the existing authorized migrate command. */
   action?: "refresh" | "retry" | "none";
+  /**
+   * `backend` when the node converts legacy notes on its own. Absent on
+   * older nodes and on a node that is not scheduling: a client then drives
+   * bounded `migrate` pages itself.
+   */
+  scheduling?: "backend";
   environmentId: string;
   scannedDrafts: number;
   importedAnnotations: number;

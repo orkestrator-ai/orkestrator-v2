@@ -410,12 +410,22 @@ for (const width of [390, 1280]) {
       "Downloading 2.26.0 (40%)…",
     );
     await expect(row("Laptop").getByTestId("machine-update-status")).toHaveText(
-      "Already on the newest release (2.26.0)",
+      "Already on the newest release",
     );
     await expect(row("Studio").getByTestId("machine-update-status")).toHaveText(
-      "Already on the newest release (2.26.0)",
+      "Already on the newest release",
     );
     await expect(row("Spare").getByTestId("machine-update-status")).toHaveCount(0);
+    await expect(page.getByTestId("bulk-update-bar")).toContainText(
+      "2 accepted · 2 already current",
+    );
+    // The window sent one batch to the command node, which asked each host itself.
+    const starts = await page.evaluate(() =>
+      JSON.parse(localStorage.getItem("machines-fixture-fleet-starts") ?? "[]"),
+    );
+    expect(starts).toHaveLength(1);
+    expect(starts[0]).toMatchObject({ installationId: "bk_self", drain: "now" });
+    expect([...starts[0].nodeIds].sort()).toEqual(["bk_build", "bk_laptop", "bk_rack", "bk_self"]);
     const requested = await page.evaluate(() =>
       JSON.parse(localStorage.getItem("machines-fixture-updates") ?? "[]"),
     );

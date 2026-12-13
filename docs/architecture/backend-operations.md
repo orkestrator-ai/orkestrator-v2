@@ -99,6 +99,57 @@ Both deletion dialogs use the projects domain on the project's node.
   be updated and offers no deletion. It never falls back to deleting
   environments from the window.
 
+## Fleet updates
+
+Settings → Machines uses two admin commands on the command node. Neither is
+routable through a workspace grant or `invoke_on_node`. An older command node
+that lacks them cannot start a batch from this UI.
+
+- `get_fleet_update({})` returns the installation, current namespace and active
+  or latest operator batch. Pass `requestId` for an exact lookup after losing
+  a reply. The operation exposes revisions, ordered targets, the idle policy
+  and fixed outcomes. While `refresh` is available, the page polls every
+  1.5 seconds. `review` allows a new selection and confirmation. Individual
+  machines retain their own cancellation controls.
+- `start_fleet_update` binds the installation, ordered IDs, drain and idle wait
+  to one request. The public operation store admits one fleet-scoped
+  `host.update.apply` at a time across callers. To fit its 8 KiB record limit,
+  a batch accepts up to 32 distinct installation IDs totaling 2,000 characters
+  (`FLEET_UPDATE_LIMITS`). Settings checks the same limits before it sends,
+  and keeps the confirmation and the selection open with the reason when a
+  start is refused. A start reply that does not arrive within 20 seconds is
+  never resent: the page looks the request up by its ID and reports it
+  unconfirmed when the command node has no record of it.
+  Non-local checks run concurrently. The command node goes last, once the
+  other submissions have been attempted or skipped.
+- The runner starts after node links and resumes the active batch even
+  without a client. Each check has 90 seconds, with a 15-second limit per
+  call. A call that hits that limit, including a check whose reply never
+  comes, is followed by snapshot reads until the 90 seconds pass; the check
+  is never sent again. It joins pending checks and requires a fresh result. Each submission
+  has a durable marker and its own host-scoped request key derived from
+  the operation and target position. A lost reply or restart leads only to
+  `run.get` for that key on the same installation. The host reconciles its
+  receipt against its own retained maintenance job. Only a typed refusal
+  (`busy`; `unsupported`, `capability-unavailable` or `backend-incompatible`,
+  which settle as unsupported; or an input or conflict code) or a receipt that
+  names the job settles a submission. A failure that names no job, such as a
+  receipt the host could not write after creating its job, stays observed
+  and becomes unconfirmed at the deadline. An interrupted receipt is
+  unconfirmed at once.
+- An accepted job still needs a terminal receipt. The coordinator allows
+  90 seconds to confirm submission and the idle wait plus an hour to observe
+  completion. It makes a final lookup even after an outage exceeding those
+  limits. Missing evidence leaves the target unconfirmed. A mixed batch is
+  partial. Closing Settings stops observation in that window only.
+- Each settled target carries `settledAt` and, once a receipt names it, the
+  `jobId` it created. A row shows that job's own state when the host reports
+  it, and shows the batch result until the host reports something newer: a
+  job requested after `settledAt`, a later update check, or, for a machine
+  the batch found offline, any successful read. Those comparisons use each
+  machine's clock against the command node's, so they assume clocks that
+  roughly agree.
+
 ## GitHub credentials in containers
 
 Container access follows the latest saved choice on each machine. The config

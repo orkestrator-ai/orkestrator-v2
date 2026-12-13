@@ -349,7 +349,13 @@ which shows:
   environment. There is deliberately no bulk rebuild. A node older than this
   dialog ignores it and only selects the environment.
 
-Commands for the command node go over the portal channel; commands for a
+**Update app to latest** for selected machines and the single-machine
+version warning use the [command node's durable fleet batch](backend-operations.md#fleet-updates).
+Settings displays the accepted and completed counts separately. The command
+node checks the selected machines and submits keyed host jobs even when all
+windows close.
+
+For the individual maintenance dialog, commands for the command node go over the portal channel; commands for a
 registered node go through it with `invoke_on_node`, so a client can update
 any machine the command node controls. `useMachineMaintenance` follows the
 command node's own `host-maintenance-updated` events and rehydrates on every

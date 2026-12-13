@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:879856c3bf4b6701f6a1d050d4153e5c887d5024437f53773df16723fa23202d",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "drain": {
+          "enum": ["now", "when-idle"],
+          "type": "string"
+        },
+        "installationId": {
+          "type": "string"
+        },
+        "maxWaitSeconds": {
+          "type": "number"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "nodeIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "drain",
+        "installationId",
+        "maxWaitSeconds",
+        "namespace",
+        "nodeIds",
+        "requestId"
+      ],
+      "type": "object"
+    }
+  }
+}

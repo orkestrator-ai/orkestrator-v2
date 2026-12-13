@@ -83,6 +83,7 @@ const REMOVAL_CONFLICTS = new Set<OperationName>([
 ]);
 
 export interface AdmitPublicOperationInput {
+  fleet?: PublicOperationRecord["fleet"];
   authority: PublicAuthority;
   action: OperationName;
   scope: string;
@@ -410,6 +411,13 @@ export class PublicOperationsRepository {
       }
       // Check after replay, under the same cross-process lease as publication.
       // A different authority cannot bypass a conflicting resource reservation.
+      if (input.fleet) {
+        for (const entry of index.namespaces) {
+          const rows = await this.loadNamespaceRecords(entry.id);
+          if (rows.some((row) => row.fleet && isActiveRecord(row)))
+            throw new PublicActionError("busy", "A fleet update is in progress");
+        }
+      }
       const projectId = input.resources?.projectId;
       if (projectId && REMOVAL_CONFLICTS.has(input.action)) {
         for (const entry of index.namespaces) {
@@ -472,6 +480,7 @@ export class PublicOperationsRepository {
       const timestamp = new Date(now).toISOString();
       const record = boundRecord({
         version: PUBLIC_OPERATION_RECORD_VERSION,
+        ...(input.fleet ? { fleet: input.fleet } : {}),
         operationId: newOperationId(targetEntry.id),
         namespace: targetEntry.id,
         requestId: input.requestId,

@@ -3,13 +3,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import type { NodeListResult, NodeStatus, NodeView } from "@orkestrator/protocol/command-nodes";
 import { DEFAULT_FLEET_UPDATE_POLICY } from "@orkestrator/protocol/fleet-currency";
 import type { HostRestartImpact } from "@orkestrator/protocol/host-maintenance";
-import {
-  hostMaintenanceSnapshotFixture,
-  hostUpdateJobFixture,
-} from "@orkestrator/protocol/testing/host-maintenance-fixtures";
+import { hostMaintenanceSnapshotFixture } from "@orkestrator/protocol/testing/host-maintenance-fixtures";
 import { invoke } from "@/lib/native/backend";
 import { requestMachineUpdate, takeMachineUpdateRequest } from "@/lib/settings-navigation";
-import { useMachineBulkUpdateStore } from "@/stores/machineBulkUpdateStore";
 import { resetSonnerMocks } from "../../../../../../tests/mocks/sonner";
 import { MachinesSettings } from "./MachinesSettings";
 
@@ -28,7 +24,6 @@ afterEach(() => {
   takeMachineUpdateRequest();
   invokeMock.mockReset();
   invokeMock.mockImplementation(() => Promise.resolve());
-  useMachineBulkUpdateStore.setState({ outcomes: {}, snapshots: {}, running: false });
 });
 
 const status: NodeStatus = {
@@ -113,21 +108,13 @@ function install() {
         return snapshot(machine);
       case "get_host_restart_impact":
         return impact;
-      case "request_host_update_check":
-        return {
-          ...snapshot(machine),
-          revision: 2,
-          updater: updater({ latestVersion: "2.40.0", updateAvailable: true, checkedAt: "t" }),
-        };
-      case "request_host_update": {
-        const job = hostUpdateJobFixture({ fromVersion: "2.38.0", requestedVersion: "2.40.0" });
-        return { job, snapshot: { ...snapshot(machine), revision: 3, job } };
-      }
       default:
         return undefined;
     }
   };
   invokeMock.mockImplementation(async (command: string, args: Record<string, unknown> = {}) => {
+    if (command === "get_fleet_update")
+      return { installationId: "bk_self", namespace: "ns", operation: null };
     if (command === "get_node_status") return status;
     if (command === "list_nodes") {
       return {
@@ -172,7 +159,9 @@ test("a request for one machine opens its update, and confirming updates only th
   fireEvent.click(within(dialog).getByRole("button", { name: "Update" }));
   await waitFor(() =>
     expect(
-      backend.calls.filter((call) => call.command === "request_host_update").map((c) => c.machine),
+      backend.calls
+        .filter((call) => call.command === "start_fleet_update")
+        .flatMap((c) => c.args.nodeIds),
     ).toEqual(["bk_build"]),
   );
 });

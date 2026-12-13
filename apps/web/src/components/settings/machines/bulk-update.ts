@@ -1,188 +1,140 @@
-import {
-  isActiveHostUpdateJob,
-  type HostMaintenanceSnapshot,
-  type HostUpdateDrain,
-} from "@orkestrator/protocol/host-maintenance";
-import type { HostMaintenanceClient } from "@/lib/host-maintenance-client";
-import type { BulkUpdateOutcome } from "@/stores/machineBulkUpdateStore";
+import { toast } from "sonner";
+import { incompatibility } from "@orkestrator/protocol/contract/errors";
+import { useEffect, useRef, useState } from "react";
+import type { FleetSnapshot, FleetTarget } from "@orkestrator/protocol/contract/domains/system";
+import { systemApi } from "@/lib/node-scope/domains/system";
+import { commandScopeBackendClient } from "@/lib/portal/command-scope";
+import type { BulkUpdateChoice } from "./BulkUpdateDialog";
+import type { MachineEntry } from "./machine-list";
 
-/** Total deadline for one target, including reads and mutation acknowledgements. */
-const CHECK_TIMEOUT_MS = 90_000;
-const CHECK_POLL_MS = 1_500;
+export type BulkUpdateOutcome = FleetTarget;
+export const descriptions = {
+  queued: "Waiting to check",
+  checking: "Checking for the newest release…",
+  submitting: "Confirming the update request…",
+  accepted: "Update accepted · waiting for completion",
+  current: "Already on the newest release",
+  succeeded: "Update completed",
+  busy: "An update was already in progress",
+  unsupported: "This machine cannot update from here",
+  offline: "Machine offline",
+  timeout: "Update check timed out",
+  unknown: "Update unconfirmed · check this machine before retrying",
+  failed: "Update failed",
+  cancelled: "Update cancelled",
+  postponed: "Restart postponed",
+} satisfies Record<FleetTarget["state"], string>;
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+export function summarizeBulkUpdate(targets: readonly FleetTarget[]) {
+  const counts = new Map<string, number>();
+  for (const { state } of targets) {
+    const label = {
+      queued: "queued",
+      checking: "checking",
+      submitting: "awaiting confirmation",
+      accepted: "accepted",
+      current: "already current",
+      succeeded: "completed",
+      busy: "already updating",
+      unsupported: "unsupported",
+      offline: "offline",
+      timeout: "timed out",
+      unknown: "unconfirmed",
+      failed: "failed",
+      cancelled: "cancelled",
+      postponed: "postponed",
+    }[state];
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  return Array.from(counts, ([label, count]) => count + " " + label).join(" · ");
 }
 
-export interface UpdateToLatestOptions {
-  drain?: HostUpdateDrain;
-  maxWaitSeconds?: number;
-  /** For tests. */
-  sleep?: (ms: number) => Promise<void>;
-  now?: () => number;
-  checkTimeoutMs?: number;
-}
-
-const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-
-/**
- * Brings one machine to the newest Orkestrator release on its own update
- * channel. It checks first, so a machine already on that release is left
- * alone, then asks the host to install it. The host's own updater (the
- * desktop app where it runs one, otherwise the backend service) downloads,
- * restarts and reports progress in the machine's maintenance snapshot.
- */
-export async function updateMachineToLatest(
-  client: HostMaintenanceClient,
-  options: UpdateToLatestOptions = {},
-  onProgress: (outcome: BulkUpdateOutcome, snapshot: HostMaintenanceSnapshot | null) => void = () =>
-    undefined,
-): Promise<BulkUpdateOutcome> {
-  const sleep = options.sleep ?? wait;
-  const now = options.now ?? Date.now;
-  const timeout = options.checkTimeoutMs ?? CHECK_TIMEOUT_MS;
-  const deadline = now() + timeout;
-  let snapshot: HostMaintenanceSnapshot | null = null;
-  // The transport has no abort API. Stop awaiting at the deadline, observe any
-  // late rejection, and never retry a mutation whose acknowledgement is unknown.
-  const bounded = async <T>(operation: () => Promise<T>, label: string): Promise<T> => {
-    const remaining = deadline - now();
-    const error = () => new Error(`Timed out ${label}; refresh the machine before trying again`);
-    if (remaining <= 0) throw error();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        operation(),
-        new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(() => reject(error()), remaining);
-        }),
-      ]);
-    } finally {
+/** Only observe the command node. A read racing a submission loses its
+ * subscription, and a lost start reply triggers a lookup, never a resend. */
+export function useFleetUpdate(owner: string | undefined) {
+  const [snapshot, setSnapshot] = useState<FleetSnapshot | null>(null);
+  const [error, setError] = useState("");
+  const [request, setRequest] = useState<string>();
+  const [submitting, setSubmitting] = useState(false);
+  const sending = useRef(false);
+  useEffect(() => {
+    if (!owner || submitting) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function read() {
+      let delay = 5000;
+      try {
+        const api = systemApi(commandScopeBackendClient);
+        let value = await api.get_fleet_update(request ? { requestId: request } : {});
+        if (disposed) return;
+        if (request && !value.operation) {
+          value = await api.get_fleet_update({});
+          if (disposed) return;
+          toast.warning(
+            "Could not confirm this request. Check machine status before trying again.",
+          );
+        }
+        setError("");
+        if (value.installationId !== owner) throw new Error("Machine identity changed");
+        setSnapshot((previous) =>
+          previous?.installationId === owner &&
+          previous.operation &&
+          previous.operation.operationId === value.operation?.operationId &&
+          previous.operation.revision > value.operation.revision
+            ? previous
+            : value,
+        );
+        if (request) {
+          sending.current = false;
+          setRequest(undefined);
+          return;
+        }
+        if (value.operation?.actions.includes("refresh")) delay = 1500;
+      } catch (cause) {
+        if (!disposed && incompatibility(cause, "get_fleet_update")) {
+          setError("Update the command node to use fleet updates.");
+          return;
+        }
+        if (!disposed) setError("Fleet updates unavailable. Reconnecting to the command node…");
+      }
+      if (!disposed) timer = setTimeout(read, delay);
+    }
+    void read();
+    return () => {
+      disposed = true;
       clearTimeout(timer);
-    }
+    };
+  }, [owner, request, submitting]);
+
+  const current = snapshot?.installationId === owner ? snapshot : null;
+  const operation = current?.operation;
+  const running = submitting || !!request || !!operation?.actions.includes("refresh");
+  const locked = !current || running || !!error;
+  const start = (machines: readonly MachineEntry[], choice: BulkUpdateChoice) => {
+    if (
+      !current ||
+      locked ||
+      sending.current ||
+      machines.some((entry) => !entry.nodeId || !entry.maintenance)
+    )
+      return;
+    const requestId = crypto.randomUUID();
+    sending.current = true;
+    setSubmitting(true);
+    void systemApi(commandScopeBackendClient)
+      .start_fleet_update({
+        installationId: current.installationId,
+        namespace: current.namespace,
+        requestId,
+        nodeIds: machines.map((entry) => entry.nodeId!),
+        drain: choice.whenIdle ? "when-idle" : "now",
+        maxWaitSeconds: choice.maxWaitSeconds,
+      })
+      .catch(() => undefined)
+      .then(() => {
+        setRequest(requestId);
+        setSubmitting(false);
+      });
   };
-  try {
-    snapshot = await bounded(() => client.getHostMaintenance(), "reading maintenance");
-    if (!snapshot.updater.available) {
-      const outcome: BulkUpdateOutcome = {
-        state: "skipped",
-        reason: snapshot.updater.reason ?? "This machine cannot update Orkestrator itself",
-      };
-      onProgress(outcome, snapshot);
-      return outcome;
-    }
-    if (isActiveHostUpdateJob(snapshot.job)) {
-      const outcome: BulkUpdateOutcome = { state: "busy" };
-      onProgress(outcome, snapshot);
-      return outcome;
-    }
-
-    onProgress({ state: "checking" }, snapshot);
-    if (snapshot.checkRequest === null) {
-      snapshot = await bounded(
-        () => client.requestHostUpdateCheck(),
-        "acknowledging the update check",
-      );
-      onProgress({ state: "checking" }, snapshot);
-    }
-    while (snapshot.checkRequest !== null) {
-      await bounded(
-        () => sleep(Math.min(CHECK_POLL_MS, deadline - now())),
-        "waiting for the update check",
-      );
-      snapshot = await bounded(() => client.getHostMaintenance(), "reading the update check");
-      onProgress({ state: "checking" }, snapshot);
-    }
-    // A different caller may have started a job while the check was pending.
-    if (isActiveHostUpdateJob(snapshot.job)) {
-      const outcome: BulkUpdateOutcome = { state: "busy" };
-      onProgress(outcome, snapshot);
-      return outcome;
-    }
-    if (snapshot.updater.checkError) {
-      const outcome: BulkUpdateOutcome = {
-        state: "failed",
-        error: `The check failed: ${snapshot.updater.checkError}`,
-      };
-      onProgress(outcome, snapshot);
-      return outcome;
-    }
-    if (snapshot.updater.updateAvailable === false) {
-      const outcome: BulkUpdateOutcome = { state: "current", version: snapshot.version };
-      onProgress(outcome, snapshot);
-      return outcome;
-    }
-
-    const version = snapshot.updater.latestVersion;
-    if (snapshot.updater.updateAvailable !== true || !version) {
-      throw new Error("The check did not identify a newer release");
-    }
-    const result = await bounded(
-      () =>
-        client.requestHostUpdate({
-          ...(version ? { version } : {}),
-          ...(options.drain === "when-idle"
-            ? { drain: "when-idle" as const, maxWaitSeconds: options.maxWaitSeconds }
-            : {}),
-        }),
-      "acknowledging the update request (it may still have been accepted)",
-    );
-    const outcome: BulkUpdateOutcome = { state: "requested", version };
-    onProgress(outcome, result.snapshot);
-    return outcome;
-  } catch (error) {
-    const outcome: BulkUpdateOutcome = { state: "failed", error: errorText(error) };
-    onProgress(outcome, snapshot);
-    return outcome;
-  }
-}
-
-export interface BulkUpdateTarget {
-  key: string;
-  client: HostMaintenanceClient;
-  /**
-   * The machine this window is served by. Its restart drops this page, so it
-   * is asked only once every other machine has its request.
-   */
-  last: boolean;
-}
-
-/** Updates every target to its newest release; machines run side by side. */
-export async function updateMachinesToLatest(
-  targets: BulkUpdateTarget[],
-  options: UpdateToLatestOptions,
-  onProgress: (
-    key: string,
-    outcome: BulkUpdateOutcome,
-    snapshot: HostMaintenanceSnapshot | null,
-  ) => void,
-): Promise<Map<string, BulkUpdateOutcome>> {
-  const outcomes = new Map<string, BulkUpdateOutcome>();
-  const run = async (target: BulkUpdateTarget) => {
-    outcomes.set(
-      target.key,
-      await updateMachineToLatest(target.client, options, (outcome, snapshot) =>
-        onProgress(target.key, outcome, snapshot),
-      ),
-    );
-  };
-  await Promise.all(targets.filter((target) => !target.last).map(run));
-  for (const target of targets.filter((target) => target.last)) await run(target);
-  return outcomes;
-}
-
-/** "Started on 2 machines · 1 already current · 1 failed". */
-export function summarizeBulkUpdate(outcomes: Iterable<BulkUpdateOutcome>): string {
-  const counts = { requested: 0, current: 0, busy: 0, skipped: 0, failed: 0 };
-  for (const outcome of outcomes) {
-    if (outcome.state !== "checking") counts[outcome.state] += 1;
-  }
-  const machines = (count: number) => `${count} machine${count === 1 ? "" : "s"}`;
-  const parts: string[] = [];
-  if (counts.requested) parts.push(`Started on ${machines(counts.requested)}`);
-  if (counts.current) parts.push(`${counts.current} already current`);
-  if (counts.busy) parts.push(`${counts.busy} already updating`);
-  if (counts.skipped) parts.push(`${counts.skipped} cannot update`);
-  if (counts.failed) parts.push(`${counts.failed} failed`);
-  return parts.join(" · ") || "Nothing to update";
+  return { start, locked, running, operation, error, loading: !current && !error };
 }

@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1119,
-    "defined": 1119,
+    "commands": 1121,
+    "defined": 1121,
     "untyped": 0,
     "events": 48
   },
@@ -3733,6 +3733,15 @@
       "critical": [],
       "argsDigest": "sha256:4cd0f6b9fe77b8e27f311c6e8f8f7188b566d003052d0c9761bcbafd98a2f19e",
       "resultDigest": "sha256:6b2bab2cd4cf7da174bc2ee0d7b267b5fe3ea8689b4e890b4d3771d4aa4bf15e"
+    },
+    "get_fleet_update": {
+      "domain": "system",
+      "since": 2,
+      "access": "admin",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:5acaa0fb2d82941b20a6ef967350bb34fa376a2055c4ccf3ba29bebedb5e93e5",
+      "resultDigest": "sha256:c6f33b94b2089947b0113d3cf3c5184f41e3857ba3397d0bb87f89a1be92cb19"
     },
     "get_fleet_update_policy": {
       "domain": "system",
@@ -8708,6 +8717,22 @@
       "critical": ["operationId"],
       "argsDigest": "sha256:3eaae4d2102ef949f215d92204ff7d5dce7eb29cbb92d3102eeff18f31c82efa",
       "resultDigest": "sha256:8ad967ee420b84e36385e89db5e386aa1774a16fd67c486b22e65c569b95bcf5"
+    },
+    "start_fleet_update": {
+      "domain": "system",
+      "since": 2,
+      "access": "admin",
+      "read": false,
+      "critical": [
+        "drain",
+        "installationId",
+        "maxWaitSeconds",
+        "namespace",
+        "nodeIds",
+        "requestId"
+      ],
+      "argsDigest": "sha256:879856c3bf4b6701f6a1d050d4153e5c887d5024437f53773df16723fa23202d",
+      "resultDigest": "sha256:dd2532aa083889f46af56d8f31c3d4cb39a0e37a5b60c02a4a4c19ecb256a426"
     },
     "start_github_cli_login": {
       "domain": "agent-servers",

@@ -111,3 +111,4 @@ export {
   UNTRACKED_SCAN_CONCURRENCY,
   UNTRACKED_SCAN_MAX_FILES,
 } from "./validation.js";
+export { FleetUpdateCoordinator } from "./fleet-update.js";

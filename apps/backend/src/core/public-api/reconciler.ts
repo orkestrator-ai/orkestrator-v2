@@ -240,6 +240,11 @@ export async function reconcileOperation(
   context: PublicActionContext,
 ): Promise<PublicOperationRecord> {
   if (!["admitted", "running", "unknown"].includes(record.state)) return record;
+  // Fleet rows use the command node runner, never the single host job reconciler.
+  if (record.scope === "fleet" && record.action === "host.update.apply") {
+    context.command.fleetUpdate?.wake();
+    return record;
+  }
   if (record.action === "project.remove" && fromPreviousGeneration(record, context)) {
     const { ownerPid, ownerStart } = record.resolved ?? {};
     if (

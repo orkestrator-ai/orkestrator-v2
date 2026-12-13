@@ -98,3 +98,34 @@ Both deletion dialogs use the projects domain on the project's node.
   serve them. The dialog fails closed there: it explains that the node must
   be updated and offers no deletion. It never falls back to deleting
   environments from the window.
+
+## Fleet updates
+
+Settings → Machines uses two admin commands on the command node. Neither is
+routable through a workspace grant or `invoke_on_node`. An older command node
+that lacks them cannot start a batch from this UI.
+
+- `get_fleet_update({})` returns the installation, current namespace and active
+  or latest operator batch. Pass `requestId` for an exact lookup after losing
+  a reply. The operation exposes revisions, ordered targets, the idle policy
+  and fixed outcomes. While `refresh` is available, the page polls every
+  1.5 seconds. `review` allows a new selection and confirmation. Individual
+  machines retain their own cancellation controls.
+- `start_fleet_update` binds the installation, ordered IDs, drain and idle wait
+  to one request. The public operation store admits one fleet-scoped
+  `host.update.apply` at a time across callers. To fit its 8 KiB record limit,
+  a batch accepts up to 32 distinct installation IDs totaling 2,000 characters.
+  Non-local checks run concurrently. The command node goes last, once the
+  other submissions have been attempted or skipped.
+- The runner starts after node links and resumes the active batch even
+  without a client. Each check has 90 seconds, with a 15-second limit per
+  call. It joins pending checks and requires a fresh result. Each submission
+  has a durable marker and its own host-scoped request key derived from
+  the operation and target position. A lost reply or restart leads only to
+  `run.get` for that key on the same installation. The host reconciles its
+  receipt against its own retained maintenance job.
+- An accepted job still needs a terminal receipt. The coordinator allows
+  90 seconds to confirm submission and the idle wait plus an hour to observe
+  completion. It makes a final lookup even after an outage exceeding those
+  limits. Missing evidence leaves the target unconfirmed. A mixed batch is
+  partial. Closing Settings stops observation in that window only.

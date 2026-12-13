@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:068e7fdaba6bc78cb7d49449f2cfef5c81e7d374603b3e574d5200d67dfca182",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "environmentId": {
+          "type": "string"
+        },
+        "queueKey": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": ["environmentId", "queueKey"],
+      "type": "object"
+    }
+  }
+}

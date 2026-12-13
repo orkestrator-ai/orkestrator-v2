@@ -12,7 +12,7 @@ import {
   isPublicRequestId,
   PUBLIC_OPERATION_RETENTION,
   PUBLIC_API_LIMITS,
-  type PublicActionName,
+  type OperationAction,
 } from "@orkestrator/protocol/public-api";
 import type { AgentSettingsTier } from "@orkestrator/protocol/agent-settings";
 import type { Environment, PortMapping, Project, RepositoryConfig } from "../models.js";
@@ -73,7 +73,7 @@ interface NamespaceRecords {
 const MAX_CACHED_NAMESPACES = 32;
 
 // Creates may race removal. The final empty-project fence orders their commits.
-const REMOVAL_CONFLICTS = new Set<PublicActionName>([
+const REMOVAL_CONFLICTS = new Set<OperationAction>([
   "project.remove",
   "project.update",
   "environment.delete",
@@ -84,7 +84,7 @@ const REMOVAL_CONFLICTS = new Set<PublicActionName>([
 
 export interface AdmitPublicOperationInput {
   authority: PublicAuthority;
-  action: PublicActionName;
+  action: OperationAction;
   scope: string;
   requestId: string;
   /** Explicit namespace from the caller's receipt; omitted means current. */
@@ -312,7 +312,7 @@ export class PublicOperationsRepository {
     return (
       isPublicOperationRecord(record) &&
       record.operationId === key &&
-      isPublicActionName(record.action) &&
+      (record.action === "prompt.transfer" || isPublicActionName(record.action)) &&
       isPublicNamespace(record.namespace) &&
       isPublicRequestId(record.requestId) &&
       record.namespace === namespace &&
@@ -410,6 +410,18 @@ export class PublicOperationsRepository {
       }
       // Check after replay, under the same cross-process lease as publication.
       // A different authority cannot bypass a conflicting resource reservation.
+      if (input.action === "prompt.transfer") {
+        for (const entry of index.namespaces) {
+          const rows = await this.loadNamespaceRecords(entry.id);
+          if (
+            rows.some(
+              (row) =>
+                row.action === input.action && row.scope === input.scope && isActiveRecord(row),
+            )
+          )
+            throw new PublicActionError("busy", "Another prompt transfer is in progress");
+        }
+      }
       const projectId = input.resources?.projectId;
       if (projectId && REMOVAL_CONFLICTS.has(input.action)) {
         for (const entry of index.namespaces) {
@@ -578,7 +590,7 @@ export class PublicOperationsRepository {
    */
   async findPublicOperationsByRequest(
     requestId: string,
-    filter: { authority: PublicAuthority; action?: PublicActionName; namespace?: string },
+    filter: { authority: PublicAuthority; action?: OperationAction; namespace?: string },
   ): Promise<{ records: PublicOperationRecord[]; expiredNamespace?: string }> {
     const index = await this.loadPublicOperationIndex();
     if (filter.namespace !== undefined) {

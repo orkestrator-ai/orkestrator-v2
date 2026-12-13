@@ -102,6 +102,7 @@ export interface NativeComposeDraft {
   executionProfileId?: string;
   /** Launcher-only: the approval mode the first prompt creates its session with. */
   approvalMode?: string;
+  queuedLiteral?: boolean;
   commandSelection?: NativeCommandSelection;
   /**
    * The top-level content was sent and is drawn in the transcript (or as a
@@ -267,6 +268,7 @@ function persistedDraftMetadata(draft: NativeComposeDraft): Readonly<Record<stri
     mode: draft.mode,
     ...(draft.executionProfileId ? { executionProfileId: draft.executionProfileId } : {}),
     ...(draft.approvalMode ? { approvalMode: draft.approvalMode } : {}),
+    ...(draft.queuedLiteral ? { queuedLiteral: true } : {}),
     ...(draft.commandSelection ? { commandSelection: draft.commandSelection } : {}),
     ...(draft.followUp ? { followUp: draft.followUp } : {}),
   });
@@ -283,6 +285,7 @@ function hasPersistableDraftMetadata(draft: NativeComposeDraft): boolean {
     draft.pendingTranscriptConfirmation ||
     draft.executionProfileId ||
     draft.approvalMode ||
+    draft.queuedLiteral ||
     draft.commandSelection ||
     draft.followUp,
   );
@@ -371,6 +374,7 @@ function restoreDraftMetadata(value: unknown): Partial<NativeComposeDraft> | und
     mode,
     executionProfileId,
     approvalMode,
+    ...(metadata.queuedLiteral === true ? { queuedLiteral: true } : {}),
     ...(commandSelection ? { commandSelection } : {}),
     ...(followUp ? { followUp } : {}),
   };
@@ -497,6 +501,7 @@ function applyDraftUpdate(
     delete next.requestId;
     delete next.pendingTranscriptConfirmation;
   }
+  if (update.commandSelection || update.text === "") delete next.queuedLiteral;
   // A selection lasts exactly as long as its token: argument edits keep
   // it, any edit to the token itself makes the text a different command.
   if (

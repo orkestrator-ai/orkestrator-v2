@@ -752,6 +752,7 @@ export class PromptsRepository {
 
   async reservePromptQueueHeadForDispatch(
     queueKey: string,
+    expectedRevision?: number,
   ): Promise<NonNullable<PersistedPromptQueue["inFlight"]> | null> {
     if (!isNonBlankString(queueKey)) {
       throw new Error("Prompt queue key must not be blank");
@@ -761,6 +762,10 @@ export class PromptsRepository {
         PersistedPromptQueue["inFlight"]
       > | null>(queueKey, (previous) => {
         if (!previous) return { result: null };
+        // A transfer may have installed a draft and changed the head after
+        // the drainer checked occupancy. Start over with both fresh snapshots.
+        if (expectedRevision !== undefined && previous.revision !== expectedRevision)
+          return { result: null };
         if (previous.dispatchError) return { result: null };
         if (previous.inFlight) return { result: previous.inFlight };
         const message = previous.messages[0];

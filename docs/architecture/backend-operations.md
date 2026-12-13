@@ -98,3 +98,25 @@ Both deletion dialogs use the projects domain on the project's node.
   serve them. The dialog fails closed there: it explains that the node must
   be updated and offers no deletion. It never falls back to deleting
   environments from the window.
+
+## Prompt transfers
+
+The native sessions domain (version 7) exposes two workspace commands.
+`get_prompt_transfer` returns the queue and draft revisions, installation,
+request namespace and latest operation for the authenticated owner and queue.
+Passing a request ID reads that specific outcome. `start_prompt_transfer`
+uses those revisions and a fresh request ID. The operation ledger holds a
+hash of the target and fixed stages. Prompt content stays in the queue or draft.
+
+- The backend derives the draft key from the queue. Under both writer leases,
+  one SQLite transaction checks the item, lease, revisions and draft occupancy,
+  saves the draft with its source and removes the item. Both records are
+  announced after commit. A stale drainer must read again before reserving.
+- A tmux interrupt first tries to move the reviewed head. An occupied composer
+  keeps the queue in place. The backend records the interrupt stage before
+  sending Escape. A lost reply leads to a status read with the same key.
+  An uncertain interrupt requires inspection and never runs again automatically.
+- The renderer restores the saved draft only into an empty composer. On reload
+  or reconnect it reads the owning node. Active operations offer refresh,
+  transferred drafts offer resume and failures offer review. A backend restart
+  leaves the committed draft or original queue intact.

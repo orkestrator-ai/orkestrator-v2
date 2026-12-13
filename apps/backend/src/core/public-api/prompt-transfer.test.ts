@@ -1,0 +1,206 @@
+import { afterEach, beforeEach, test, expect } from "bun:test";
+import { createPublicApiHarness, type PublicApiHarness } from "./test-support.js";
+
+let h: PublicApiHarness;
+const environmentId = "env-1";
+const key = "env:env-1:tab:one";
+const queueKey = "claude-tmux\0" + key;
+const draftKey = "claude-tmux:env-1:" + encodeURIComponent(key);
+const message = {
+  id: "m",
+  text: "private text",
+  attachments: [{ id: "a", type: "image", path: "/workspace/test.png", name: "test.png" }],
+};
+const target = { queueKey, environmentId };
+beforeEach(async () => {
+  h = await createPublicApiHarness();
+  await h.storage.addEnvironment({
+    id: environmentId,
+    projectId: "project-1",
+    name: "Environment",
+    branch: "main",
+    containerId: null,
+    status: "running",
+    prUrl: null,
+    prState: null,
+    hasMergeConflicts: null,
+    createdAt: new Date(0).toISOString(),
+    networkAccessMode: "restricted",
+    order: 0,
+    environmentType: "local",
+  });
+  await h.storage.savePromptQueue(queueKey, environmentId, [message]);
+});
+afterEach(async () => {
+  await h.cleanup();
+});
+async function read(requestId?: string) {
+  return (await h.commands.get("get_prompt_transfer")!(
+    { ...target, ...(requestId ? { requestId } : {}) },
+    h.context,
+  )) as {
+    operation?: { operationId: string; state: string; stage: string; actions: string[] };
+    queueRevision: number;
+    draftRevision: number;
+    namespace: string;
+    installationId: string;
+  };
+}
+async function intent(interrupt = false) {
+  const { operation: _operation, ...review } = await read();
+  return { ...target, ...review, requestId: "transfer-one", messageId: "m", interrupt };
+}
+async function start(input: Record<string, unknown>) {
+  return h.commands.get("start_prompt_transfer")!(input, h.context);
+}
+test("lost interrupt acknowledgement, concurrent client and restart retain one copy", async () => {
+  const args = await intent(true);
+  const gate = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  let interrupts = 0;
+  h.commands.set("claude_tmux_interrupt", async (input) => {
+    interrupts++;
+    started.resolve();
+    expect(input).toEqual({ environmentId, tabId: "one" });
+    await gate.promise;
+  });
+  const running = start(args);
+  try {
+    await started.promise;
+    const snapshot = await read();
+    expect(snapshot.operation).toMatchObject({ stage: "interrupting", actions: ["refresh"] });
+    expect(JSON.stringify(snapshot)).not.toContain(message.text);
+    expect(await start(args)).toEqual(snapshot.operation!.operationId);
+    await expect(start({ ...args, requestId: "other" })).rejects.toThrow();
+    expect(await h.storage.getComposeDraft(draftKey)).toMatchObject({
+      value: messageValue(),
+      sourcePromptQueue: { queueKey, messageId: "m" },
+    });
+    expect((await h.storage.getPromptQueue(queueKey))?.messages).toEqual([]);
+  } finally {
+    gate.resolve();
+    await running;
+  }
+  expect(interrupts).toBe(1);
+  h = await h.restart();
+  const recovered = await read(args.requestId);
+  expect(recovered.operation).toMatchObject({
+    state: "succeeded",
+    stage: "draft-ready",
+    actions: ["resume"],
+  });
+  expect(await start(args)).toBe(recovered.operation!.operationId);
+  expect(await h.storage.getComposeDraft(draftKey)).toMatchObject({ value: messageValue() });
+  await expect(start({ ...args, interrupt: false })).rejects.toThrow();
+});
+function messageValue() {
+  return { text: message.text, attachments: message.attachments };
+}
+test("a newer draft wins and no dequeue occurs", async () => {
+  const args = await intent();
+  await h.storage.saveComposeDraft(draftKey, "environment", environmentId, {
+    text: "later",
+    attachments: [],
+    mentions: [],
+  });
+  await start(args);
+  expect((await read()).operation?.state).toBe("failed");
+  expect(await h.storage.getComposeDraft(draftKey)).toMatchObject({ value: { text: "later" } });
+  expect((await h.storage.getPromptQueue(queueKey))?.messages).toEqual([message]);
+});
+test("a dispatched head cannot return through an older edit", async () => {
+  const args = await intent();
+  const reservation = await h.storage.reservePromptQueueHeadForDispatch(queueKey);
+  expect(reservation?.message).toEqual(message);
+  await start(args);
+  expect(await h.storage.getComposeDraft(draftKey)).toBeNull();
+  expect((await read()).operation?.state).toBe("failed");
+});
+test("another editor holds the item even after expiry and takeover", async () => {
+  const edit = { ...target, messageId: "m" };
+  await h.storage.promptQueueEdits.beginPromptQueueMessageEdit(edit, { now: 0 });
+  await start(await intent());
+  expect(await h.storage.getComposeDraft(draftKey)).toBeNull();
+  expect((await h.storage.promptQueueEdits.beginPromptQueueMessageEdit(edit)).status).toBe(
+    "editing",
+  );
+  await start({ ...(await intent()), requestId: "second" });
+  expect(await h.storage.getComposeDraft(draftKey)).toBeNull();
+});
+test("native command keeps the selected binding and settings on reload", async () => {
+  const native = "codex\0env-env-1:one";
+  await h.storage.savePromptQueue(native, environmentId, [
+    {
+      ...message,
+      text: "/skill edit",
+      model: "model",
+      reasoningEffort: "high",
+      command: { kind: "selected", commandId: "skill", bindingRevision: "rev" },
+    },
+  ]);
+  const queue = await h.storage.getPromptQueue(native);
+  await start({ ...(await intent()), queueKey: native, queueRevision: queue!.revision });
+  h = await h.restart();
+  expect(await h.storage.getComposeDraft("codex:env-1:env-env-1%3Aone")).toMatchObject({
+    value: {
+      text: "/skill edit",
+      metadata: {
+        modelId: "model",
+        reasoningId: "high",
+        commandSelection: { commandId: "skill", token: "/skill", bindingRevision: "rev" },
+      },
+    },
+  });
+  expect((await h.storage.getPromptQueue(queueKey))?.messages).toEqual([message]);
+});
+
+test("a stale drain cannot claim the next item after an edit installs a draft", async () => {
+  await h.storage.savePromptQueue(queueKey, environmentId, [message, { ...message, id: "next" }]);
+  const args = await intent();
+  await start(args);
+  expect(
+    await h.storage.reservePromptQueueHeadForDispatch(queueKey, args.queueRevision),
+  ).toBeNull();
+  expect((await h.storage.getPromptQueue(queueKey))?.messages).toEqual([
+    { ...message, id: "next" },
+  ]);
+});
+test("an uncertain interrupt is never repeated and the moved prompt survives", async () => {
+  let calls = 0;
+  h.commands.set("claude_tmux_interrupt", () => {
+    calls++;
+    throw new Error("lost");
+  });
+  const args = await intent(true);
+  await start(args);
+  await start(args);
+  expect(calls).toBe(1);
+  expect((await read()).operation).toMatchObject({
+    stage: "interrupt-unconfirmed",
+    actions: ["review"],
+  });
+  expect(await h.storage.getComposeDraft(draftKey)).toMatchObject({ value: messageValue() });
+});
+test("an occupied draft retains the head on interrupt", async () => {
+  const occupied = { text: "", mentions: [], attachments: [], annotations: [{ id: "note" }] };
+  await h.storage.saveComposeDraft(draftKey, "environment", environmentId, occupied);
+  let calls = 0;
+  h.commands.set("claude_tmux_interrupt", () => {
+    calls++;
+  });
+  await start(await intent(true));
+  expect(calls).toBe(1);
+  expect((await h.storage.getComposeDraft(draftKey))?.value).toEqual(occupied);
+  expect((await h.storage.getPromptQueue(queueKey))?.messages).toEqual([message]);
+});
+test("cancellation or a frozen origin cannot be undone by a transfer", async () => {
+  const args = await intent();
+  await h.storage.removePromptQueueMessage(queueKey, environmentId, message.id);
+  await start(args);
+  expect(await h.storage.getComposeDraft(draftKey)).toBeNull();
+  const frozen = { ...message, origin: { kind: "web-annotation", requestId: "annotation" } };
+  await h.storage.savePromptQueue(queueKey, environmentId, [frozen]);
+  await start({ ...(await intent()), requestId: "frozen" });
+  expect(await h.storage.getComposeDraft(draftKey)).toBeNull();
+  expect((await h.storage.getPromptQueue(queueKey))?.messages).toEqual([frozen]);
+});

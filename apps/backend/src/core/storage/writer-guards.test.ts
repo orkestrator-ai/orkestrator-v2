@@ -262,6 +262,7 @@ describe("StorageService store writers", () => {
           "savePromptQueue",
           "settleNativeAgentJobRequest",
           "settlePromptQueueSteerSource",
+          "transferToDraft",
         ].sort(),
       );
       for (const site of sites) {

@@ -1,5 +1,5 @@
 import { isRecordedProcessAlive } from "../process-identity.js";
-import type { PublicActionName } from "@orkestrator/protocol/public-api";
+import type { OperationAction } from "@orkestrator/protocol/public-api";
 import type { Environment } from "../models.js";
 import { isSetupReady } from "./actions-environments.js";
 import type { PublicOperationRecord } from "./operation-ledger.js";
@@ -26,9 +26,9 @@ export type ReconcileFunction = (
   context: PublicActionContext,
 ) => Promise<OperationPatch | null>;
 
-const reconcilers = new Map<PublicActionName, ReconcileFunction>();
+const reconcilers = new Map<OperationAction, ReconcileFunction>();
 
-export function registerReconciler(action: PublicActionName, reconcile: ReconcileFunction): void {
+export function registerReconciler(action: OperationAction, reconcile: ReconcileFunction): void {
   reconcilers.set(action, reconcile);
 }
 
@@ -193,6 +193,14 @@ registerReconciler("environment.recreate", reconcileStart);
 registerReconciler("environment.stop", reconcileStop);
 registerReconciler("environment.delete", reconcileDelete);
 registerReconciler("environment.create", reconcileCreate);
+registerReconciler("prompt.transfer", async (record, context) =>
+  fromPreviousGeneration(record, context)
+    ? {
+        ...interrupted("Check the queue and draft before continuing."),
+        stage: record.stage === "interrupting" ? "interrupt-unconfirmed" : "review-draft",
+      }
+    : null,
+);
 registerReconciler("project.remove", reconcileProjectRemove);
 for (const action of [
   "environment.fork",
@@ -240,7 +248,10 @@ export async function reconcileOperation(
   context: PublicActionContext,
 ): Promise<PublicOperationRecord> {
   if (!["admitted", "running", "unknown"].includes(record.state)) return record;
-  if (record.action === "project.remove" && fromPreviousGeneration(record, context)) {
+  if (
+    (record.action === "project.remove" || record.action === "prompt.transfer") &&
+    fromPreviousGeneration(record, context)
+  ) {
     const { ownerPid, ownerStart } = record.resolved ?? {};
     if (
       typeof ownerPid === "number" &&
@@ -248,7 +259,11 @@ export async function reconcileOperation(
     )
       return record;
   }
-  if (record.state === "admitted" && record.action !== "project.remove") {
+  if (
+    record.state === "admitted" &&
+    record.action !== "prompt.transfer" &&
+    record.action !== "project.remove"
+  ) {
     // Nothing ran for an admitted record. A replay of its key in a later
     // generation runs it; one left unclaimed for a day is closed out so it
     // cannot pin its namespace forever.

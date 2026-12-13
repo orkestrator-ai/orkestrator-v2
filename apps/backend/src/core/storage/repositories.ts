@@ -118,7 +118,7 @@ export class StorageRepositories {
     this.nativeAgentSessions = new NativeAgentSessionsRepository(context, files, this);
     this.nativeAgentDeliveries = new NativeAgentDeliveries(context, files, this);
     this.promptQueues = new PromptQueueStore(context, files, this);
-    this.promptQueueEdits = new PromptQueueEditsRepository(this);
+    this.promptQueueEdits = new PromptQueueEditsRepository(this, context);
     this.prompts = new PromptsRepository(context, files, this);
     this.buildPipelines = new BuildPipelinesRepository(context, files, this);
     this.drafts = new DraftsRepository(context, files, this);

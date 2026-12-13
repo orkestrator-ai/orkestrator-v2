@@ -144,7 +144,7 @@ export function sayForEnvelope(envelope: ControlMcpEnvelope): SpokenParts {
     };
   }
   const receipt = envelope.receipt;
-  if (receipt && PUBLIC_ACTIONS[receipt.action]?.mutation) {
+  if (receipt && receipt.action !== "prompt.transfer" && PUBLIC_ACTIONS[receipt.action]?.mutation) {
     const state =
       receipt.state === "succeeded"
         ? "done"

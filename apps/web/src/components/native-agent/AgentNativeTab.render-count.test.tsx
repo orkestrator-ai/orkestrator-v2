@@ -249,7 +249,8 @@ mock.module("@/lib/backend", () => ({
   listNativeAgentResumableSessions: async () => [],
   getFileTree: async () => [],
   getLocalFileTreeSnapshot: getLocalFileTreeSnapshotMock,
-  removePromptQueueMessage: removeQueuedMock,
+  getPromptTransfer: async () => ({ installationId: "owner", operation: null }),
+  startPromptTransfer: removeQueuedMock,
   // A node that predates in-place edits: editing loads the prompt into the composer.
   beginPromptQueueMessageEdit: async () => {
     throw new Error(unknownBackendCommandMessage("begin_prompt_queue_message_edit"));

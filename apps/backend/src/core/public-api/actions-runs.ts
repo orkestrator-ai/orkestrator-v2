@@ -186,6 +186,7 @@ const PROMPT_RUN_ACTIONS: readonly PublicActionName[] = [
 async function parkedRun(context: PublicActionContext, operationId: string) {
   const record = await loadOperation(context, operationId);
   if (
+    record.action === "prompt.transfer" ||
     !PROMPT_RUN_ACTIONS.includes(record.action) ||
     !record.resources.dispatchRequestId ||
     !record.resources.sessionId

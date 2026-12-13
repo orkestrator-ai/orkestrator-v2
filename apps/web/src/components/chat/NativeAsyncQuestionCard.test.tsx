@@ -241,8 +241,8 @@ describe("NativeAsyncQuestionCard", () => {
 
     expect(staging.checked).toBe(true);
     expect(staging.getAttribute("aria-describedby")).toBeNull();
-    expect(within(group).queryByText("Default")).toBeNull();
-    expect(screen.queryByText(/defaults? unreviewed/)).toBeNull();
+    expect(within(group).queryByText("Default") === null).toBe(true);
+    expect(screen.queryByText(/defaults? unreviewed/) === null).toBe(true);
   });
 
   test("Space on the checked default confirms it", () => {
@@ -260,7 +260,7 @@ describe("NativeAsyncQuestionCard", () => {
 
     expect(staging.checked).toBe(true);
     expect(staging.getAttribute("aria-describedby")).toBeNull();
-    expect(screen.queryByText(/defaults? unreviewed/)).toBeNull();
+    expect(screen.queryByText(/defaults? unreviewed/) === null).toBe(true);
   });
 
   test("keeps a provider option named like the custom-answer control distinct", async () => {
@@ -284,7 +284,7 @@ describe("NativeAsyncQuestionCard", () => {
     const radios = screen.getAllByRole("radio");
     expect(radios).toHaveLength(3);
     expect(screen.getAllByRole("radio", { name: "Write my own answer" })).toHaveLength(1);
-    expect(screen.queryByLabelText("Custom answer for How?")).toBeNull();
+    expect(screen.queryByLabelText("Custom answer for How?") === null).toBe(true);
 
     fireEvent.click(screen.getByRole("radio", { name: "Write a different answer" }));
     fireEvent.change(screen.getByLabelText("Custom answer for How?"), {
@@ -333,7 +333,7 @@ describe("NativeAsyncQuestionCard", () => {
     const send = () => screen.getByRole("button", { name: "Send answers" }) as HTMLButtonElement;
     const notes = screen.getByRole("group", { name: "Notes" });
     expect(notes.textContent).toContain("Answer needed");
-    expect(within(notes).queryByText("Default")).toBeNull();
+    expect(within(notes).queryByText("Default") === null).toBe(true);
     expect(screen.getByText("3 defaults unreviewed")).toBeTruthy();
     expect(send().disabled).toBe(true);
 
@@ -342,7 +342,7 @@ describe("NativeAsyncQuestionCard", () => {
       target: { value: "Ship Friday" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Collapse Notes" }));
-    expect(screen.queryByLabelText("Custom answer for Notes")).toBeNull();
+    expect(screen.queryByLabelText("Custom answer for Notes") === null).toBe(true);
     expect(notes.textContent).toContain("Ship Friday");
 
     // A custom answer to a collapsed option question summarizes its own text.
@@ -403,8 +403,8 @@ describe("NativeAsyncQuestionCard", () => {
     expect(notes.textContent).toContain("Custom answer");
     expect(screen.getByRole("group", { name: "Window" }).textContent).toContain("Tonight");
     // A sent answer is no longer a default awaiting review.
-    expect(screen.queryByText("Default")).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Edit / })).toBeNull();
+    expect(screen.queryByText("Default") === null).toBe(true);
+    expect(screen.queryByRole("button", { name: /^Edit / }) === null).toBe(true);
 
     const expand = screen.getByRole("button", { name: "Expand Strategy" });
     expect(expand.getAttribute("aria-expanded")).toBe("false");
@@ -439,8 +439,8 @@ describe("NativeAsyncQuestionCard", () => {
       expect(group.textContent).toContain("Answer unavailable");
       expect(screen.getByRole("button", { name: `Expand Question ${index}` })).toBeTruthy();
     }
-    expect(screen.queryByText("Default")).toBeNull();
-    expect(screen.queryByText(/unreviewed/)).toBeNull();
+    expect(screen.queryByText("Default") === null).toBe(true);
+    expect(screen.queryByText(/unreviewed/) === null).toBe(true);
   });
 
   test("retains a custom draft but sends only the active option", async () => {

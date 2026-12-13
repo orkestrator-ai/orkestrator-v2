@@ -1831,6 +1831,9 @@ describe("backend command wrapper coverage", () => {
       // Its keys and expectations are lists, which a string cannot stand in
       // for; covered below.
       "resetGlobalSettings",
+      // Returns the native-sessions domain client for workspace tab actions,
+      // not a command; its client is covered in `backend/factories.test.ts`.
+      "tabActions",
     ]);
     // `createXApi(client)` factories (plan item 3002) are covered per client in
     // `backend/factories.test.ts`; their named exports are the wrappers swept here.

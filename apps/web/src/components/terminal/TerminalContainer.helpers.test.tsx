@@ -230,8 +230,20 @@ mock.module("@/lib/setup-commands", () => ({
   markSetupScriptsComplete: markSetupScriptsCompleteMock,
 }));
 
+/** Tabs whose first command or prompt the backend launches (`start_tab_launch`). */
+const launchOwner = { installationId: "owner", namespace: "ns" };
+const startTabLaunchMock = mock(async (input: Record<string, unknown>) => ({
+  ...launchOwner,
+  operation: { state: "succeeded", actions: [] as string[], tabId: input.tabId as string },
+}));
+
 mock.module("@/lib/backend", () => ({
   ...realBackendSnapshot,
+  tabActions: () => ({
+    get_tab_action: async () => ({ ...launchOwner, operation: null }),
+    list_tab_actions: async () => ({ installationId: "owner", operations: [] }),
+    start_tab_launch: startTabLaunchMock,
+  }),
   getSetupCommands: getSetupCommandsMock,
   ensureEnvironmentSetup: ensureEnvironmentSetupMock,
   runEnvironmentSetup: runEnvironmentSetupMock,
@@ -296,6 +308,7 @@ describe("TerminalContainer", () => {
   });
 
   beforeEach(() => {
+    startTabLaunchMock.mockClear();
     cleanup();
     window.orkestrator = originalOrkestrator;
     latestDndContextProps = null;
@@ -3069,7 +3082,7 @@ describe("TerminalContainer", () => {
             isContainerRunning
             isActive
           />
-          <CreateTabHarness type="claude" options={{ displayTitle: "Tmux", initialPrompt: "hi" }} />
+          <CreateTabHarness type="claude" options={{ displayTitle: "Tmux" }} />
         </TerminalProvider>,
       );
 
@@ -3079,11 +3092,62 @@ describe("TerminalContainer", () => {
         const created = env.root.tabs.find((t) => t.type === "claude-tmux");
         expect(created).toBeDefined();
         expect(created?.displayTitle).toBe("Tmux");
-        expect(created?.initialPrompt).toBe("hi");
         expect(created?.claudeTmuxData?.environmentId).toBe("env-visible");
         expect(created?.claudeTmuxData?.containerId).toBe("container-visible");
         expect(created?.claudeTmuxData?.isLocal).toBe(false);
       });
+      expect(startTabLaunchMock).not.toHaveBeenCalled();
+    });
+
+    test("a claude-tmux tab with an opening prompt is launched by the backend on the resolved model", async () => {
+      appCommandStore(configStore).setState((state) => ({
+        ...state,
+        config: {
+          ...state.config,
+          global: {
+            ...state.config.global,
+            experimentalTmux: true,
+            agentSettings: {
+              ...state.config.global.agentSettings,
+              platforms: {
+                ...state.config.global.agentSettings?.platforms,
+                claude: { mode: "native", claudeNativeBackend: "tmux" },
+              },
+            },
+          },
+          repositories: {},
+        },
+      }));
+
+      renderInAppCommandScope(
+        <TerminalProvider>
+          <TerminalContainer
+            environmentId="env-visible"
+            containerId="container-visible"
+            isContainerRunning
+            isActive
+          />
+          <CreateTabHarness type="claude" options={{ displayTitle: "Tmux", initialPrompt: "hi" }} />
+        </TerminalProvider>,
+      );
+
+      // The backend sends the opening prompt; the window adds no tab carrying it.
+      await waitFor(() =>
+        expect(startTabLaunchMock).toHaveBeenCalledWith(
+          expect.objectContaining({
+            environmentId: "env-visible",
+            tabType: "claude-tmux",
+            title: "Tmux",
+            initialPrompt: "hi",
+            // No model configured: the tmux picker's default and its effort.
+            model: "default",
+            reasoningEffort: "high",
+          }),
+        ),
+      );
+      const env = appCommandStore(paneLayoutStore).getState().environments.get("env-visible");
+      if (!env || env.root.kind !== "leaf") throw new Error("expected leaf");
+      expect(env.root.tabs.some((t) => t.initialPrompt === "hi")).toBe(false);
     });
 
     test("repository Claude agent style and backend override global terminal defaults", async () => {
@@ -3572,14 +3636,32 @@ describe("TerminalContainer", () => {
         const env = appCommandStore(paneLayoutStore).getState().environments.get("env-visible");
         if (!env || env.root.kind !== "leaf") throw new Error("expected leaf");
         for (const launchCase of launchCases) {
-          const created = env.root.tabs.find((tab) => tab.displayTitle === launchCase.title);
-          expect(created).toMatchObject({
-            type: launchCase.expectedType,
-            initialAgentModel: `${launchCase.type}-review-model`,
-            initialReasoningEffort: "high",
-            initialPrompt: "Review this diff",
-            isReviewTab: true,
-          });
+          if (launchCase.expectedType === "agent-native") {
+            // A native tab carries its options to the session it opens.
+            const created = env.root.tabs.find((tab) => tab.displayTitle === launchCase.title);
+            expect(created).toMatchObject({
+              type: launchCase.expectedType,
+              initialAgentModel: `${launchCase.type}-review-model`,
+              initialReasoningEffort: "high",
+              initialPrompt: "Review this diff",
+              isReviewTab: true,
+            });
+          } else {
+            // A terminal or tmux tab with an opening prompt is launched by the
+            // backend, which receives the same options.
+            expect(startTabLaunchMock).toHaveBeenCalledWith(
+              expect.objectContaining({
+                tabType: launchCase.expectedType,
+                title: launchCase.title,
+                initialPrompt: "Review this diff",
+                isReviewTab: true,
+                reasoningEffort: "high",
+                ...(launchCase.expectedType === "claude-tmux"
+                  ? {}
+                  : { model: `${launchCase.type}-review-model` }),
+              }),
+            );
+          }
         }
       });
     });

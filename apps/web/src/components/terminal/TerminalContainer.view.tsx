@@ -1,6 +1,5 @@
 import { useTabActionRecovery } from "@/hooks/useTabActionRecovery";
 import { launchTab } from "@/lib/tab-actions";
-import { resolveClaudeTmuxLaunchOptions } from "@/lib/claude-tmux-launch-options";
 import { agentModelCatalogStore } from "@/stores/agentModelCatalogStore";
 import { createUuid } from "@/lib/uuid";
 import { loadOpenEnvironmentSeed } from "@/lib/lazy-view-loaders";
@@ -1555,7 +1554,9 @@ export function TerminalContainer({
           // not on Claude's own CLI defaults.
           const tmux =
             tab.type === "claude-tmux"
-              ? await resolveClaudeTmuxLaunchOptions({
+              ? await (
+                  await import("@/lib/claude-tmux-launch-options")
+                ).resolveClaudeTmuxLaunchOptions({
                   model: tab.initialAgentModel,
                   reasoningEffort: tab.initialReasoningEffort,
                   fastMode: tab.initialFastMode,

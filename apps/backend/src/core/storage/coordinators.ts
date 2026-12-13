@@ -1342,7 +1342,24 @@ export class CoordinatorsRepository {
           !item.terminalNotifiedAt &&
           (!input.prUrl || !item.pullRequest?.prUrl || item.pullRequest.prUrl === input.prUrl),
       );
-      if (live) {
+      // create_pr launches a PR tab only once the worker's record has no PR
+      // URL (`launchWorkerPr`), so a live follow still bound to an earlier URL
+      // follows a PR that is gone. Joining it would let that URL mask the new
+      // attempt (no pr-not-created, or a URL mismatch ending the follow before
+      // the new PR is heard): end it and follow the new attempt on its own.
+      let superseded: CoordinatorWorkflowAssociation | undefined;
+      if (
+        live &&
+        input.publication &&
+        !input.prUrl &&
+        live.pullRequest?.prUrl &&
+        live.pullRequest.publication?.tabId !== input.publication.tabId
+      ) {
+        live.terminalNotifiedAt = new Date().toISOString();
+        live.lastNotifiedRevision ??= 0;
+        superseded = live;
+      }
+      if (live && !superseded) {
         const follow = { ...(live.pullRequest ?? { source: input.source }) };
         let changed = false;
         if (input.prUrl && !follow.prUrl) {
@@ -1420,6 +1437,9 @@ export class CoordinatorsRepository {
       store.workflows.push(association);
       store.revision += 1;
       await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+      // The Work panel moves the superseded follow's row to Finished on this.
+      if (superseded)
+        this.context.changes.announce("coordinator", superseded.projectId, superseded.projectId);
       return association;
     });
   }

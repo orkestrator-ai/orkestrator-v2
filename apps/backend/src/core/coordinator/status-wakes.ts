@@ -1311,23 +1311,36 @@ export class CoordinatorStatusWakes {
       return;
     }
     if (!pr) {
-      await observePublicationAttempt(
-        this.storage,
-        remote,
-        this.options.workerActivity,
-        association,
-        this.timers.now(),
-        COORDINATOR_RESOLVE_START_GRACE_MS,
-        async () => {
-          if (!settled) return true;
-          return this.deliver(
-            workspaces,
-            association,
-            resource,
-            onNode(publicationFailedStatus(environmentId, follow.publication!.tabId)),
-          );
-        },
-      );
+      if (follow.prUrl && !reading.prUrl) {
+        // The worker's record no longer carries the followed PR (the monitor
+        // stopped finding it, or the checkout moved off its branch). Nothing
+        // left to observe: end the follow quietly; it is not a failed
+        // publication, and a later create_pr gets a follow of its own.
+        await this.endFollow(association);
+        return;
+      }
+      // An unconfirmed reading that still carries the followed URL yields no
+      // status either. The PR tab succeeded, so its idle state cannot end the
+      // follow; only a reading with no URL at all says nothing was published.
+      if (!follow.prUrl) {
+        await observePublicationAttempt(
+          this.storage,
+          remote,
+          this.options.workerActivity,
+          association,
+          this.timers.now(),
+          COORDINATOR_RESOLVE_START_GRACE_MS,
+          async () => {
+            if (!settled) return true;
+            return this.deliver(
+              workspaces,
+              association,
+              resource,
+              onNode(publicationFailedStatus(environmentId, follow.publication!.tabId)),
+            );
+          },
+        );
+      }
       if (deleting) await this.endFollow(association);
       return;
     }

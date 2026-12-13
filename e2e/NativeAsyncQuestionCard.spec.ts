@@ -6,6 +6,13 @@ test("decision text wraps inside the transcript even for an unbroken option", as
   const options = column.getByRole("radio");
   await expect(options).toHaveCount(3);
   await options.first().focus();
+  // Space on the already-checked default confirms it without changing it.
+  await expect(options.first()).toHaveAttribute("aria-describedby", /.+/);
+  await expect(column.getByText("Default", { exact: true })).toBeVisible();
+  await page.keyboard.press("Space");
+  await expect(options.first()).toBeChecked();
+  await expect(options.first()).not.toHaveAttribute("aria-describedby", /.+/);
+  await expect(column.getByText("Default", { exact: true })).toHaveCount(0);
   await page.keyboard.press("ArrowDown");
   await expect(options.nth(1)).toBeChecked();
   for (const width of [710, 320]) {
@@ -26,4 +33,34 @@ test("decision text wraps inside the transcript even for an unbroken option", as
     });
     expect(fits).toBe(true);
   }
+});
+
+test("a collapsed question in an answered batch expands read-only", async ({ page }) => {
+  await page.goto("/native-message-spacing");
+  const batch = page.getByTestId("answered-batch");
+  const strategy = batch.getByRole("group", { name: "Strategy" });
+  await expect(strategy).toContainText("Custom answer");
+  await expect(batch.getByRole("group", { name: "Window" })).toContainText("Write my own answer");
+  await expect(strategy.getByRole("radio")).toHaveCount(0);
+
+  // The legend's button stays usable inside the disabled fieldset.
+  const expand = batch.getByRole("button", { name: "Expand Strategy" });
+  await expect(expand).toBeEnabled();
+  await expand.click();
+  await expect(batch.getByRole("button", { name: "Collapse Strategy" })).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  // The provider's own "Write my own answer" keeps its name; the editor's
+  // control takes a distinct one.
+  const provided = strategy.getByRole("radio", { name: "Write my own answer" });
+  await expect(provided).toHaveCount(1);
+  await expect(provided).not.toBeChecked();
+  const custom = strategy.getByRole("radio", { name: "Write a different answer" });
+  await expect(custom).toBeChecked();
+  await expect(custom).toBeDisabled();
+  await expect(strategy.getByRole("radio", { name: "First" })).toBeDisabled();
+  await expect(
+    strategy.getByRole("textbox", { name: "Custom answer for Strategy" }),
+  ).toBeDisabled();
 });

@@ -74,6 +74,23 @@ export function asyncQuestionContentRepeatsQuestions(
   return true;
 }
 
+const CUSTOM_ANSWER_LABELS = ["Write my own answer", "Write a different answer"];
+
+/**
+ * Label for the radio that opens the free-text editor. Provider options are
+ * arbitrary strings, so one of them can read "Write my own answer": the
+ * editor's control then takes a label no option uses, so the two stay
+ * distinguishable by sight and by accessible name.
+ */
+export function asyncQuestionCustomAnswerLabel(options: readonly string[]): string {
+  const taken = new Set(options.map((option) => normalizeWhitespace(option).toLowerCase()));
+  const free = CUSTOM_ANSWER_LABELS.find((label) => !taken.has(label.toLowerCase()));
+  if (free) return free;
+  let suffix = 2;
+  while (taken.has(`write my own answer (${suffix})`)) suffix += 1;
+  return `Write my own answer (${suffix})`;
+}
+
 export function NativeAsyncQuestionCard({ part }: { part: NativeAsyncQuestionPart }) {
   const { draftScope } = useContext(AsyncQuestionResponseContext);
   const draftKey = draftScope
@@ -302,45 +319,58 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
                 ) : (
                   <>
                     {question.options.length > 0 &&
-                      [...question.options, "Write my own answer"].map((option, position) => {
-                        const optionIndex = position === question.options.length ? null : position;
-                        const selected = selectedIndex === optionIndex;
-                        return (
-                          <label
-                            key={position}
-                            className={cn(
-                              "flex min-h-10 items-start gap-3 rounded-md border px-3 py-2 text-sm has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
-                              !disabled && "cursor-pointer",
-                              selected
-                                ? "border-primary/45 bg-primary/15"
-                                : "border-transparent text-foreground/90",
-                              !disabled && !selected && "hover:bg-muted",
-                            )}
-                          >
-                            <input
-                              type="radio"
-                              name={id}
-                              checked={selected}
-                              className="mt-0.5 size-4 shrink-0 accent-primary"
-                              onChange={() => choose(optionIndex)}
-                              onClick={() => {
-                                if (selected && isDefault) choose(optionIndex);
-                              }}
-                              aria-describedby={selected && isDefault ? id + "-default" : undefined}
-                            />
-                            <span className="min-w-0 whitespace-pre-wrap">{option}</span>
-                            {selected && isDefault && (
-                              <span
-                                id={id + "-default"}
-                                aria-hidden="true"
-                                className="ml-auto shrink-0 text-xs leading-5 text-muted-foreground"
-                              >
-                                Default
-                              </span>
-                            )}
-                          </label>
-                        );
-                      })}
+                      [...question.options, asyncQuestionCustomAnswerLabel(question.options)].map(
+                        (option, position) => {
+                          const optionIndex =
+                            position === question.options.length ? null : position;
+                          const selected = selectedIndex === optionIndex;
+                          return (
+                            <label
+                              key={position}
+                              className={cn(
+                                "flex min-h-10 items-start gap-3 rounded-md border px-3 py-2 text-sm has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
+                                !disabled && "cursor-pointer",
+                                selected
+                                  ? "border-primary/45 bg-primary/15"
+                                  : "border-transparent text-foreground/90",
+                                !disabled && !selected && "hover:bg-muted",
+                              )}
+                            >
+                              <input
+                                type="radio"
+                                name={id}
+                                checked={selected}
+                                className="mt-0.5 size-4 shrink-0 accent-primary"
+                                onChange={() => choose(optionIndex)}
+                                // Clicking the checked default confirms it. Chromium
+                                // sends no click for Space on a checked radio, so
+                                // Space confirms it explicitly.
+                                onClick={() => {
+                                  if (selected && isDefault) choose(optionIndex);
+                                }}
+                                onKeyUp={(event) => {
+                                  if (event.key === " " && selected && isDefault) {
+                                    choose(optionIndex);
+                                  }
+                                }}
+                                aria-describedby={
+                                  selected && isDefault ? id + "-default" : undefined
+                                }
+                              />
+                              <span className="min-w-0 whitespace-pre-wrap">{option}</span>
+                              {selected && isDefault && (
+                                <span
+                                  id={id + "-default"}
+                                  aria-hidden="true"
+                                  className="ml-auto shrink-0 text-xs leading-5 text-muted-foreground"
+                                >
+                                  Default
+                                </span>
+                              )}
+                            </label>
+                          );
+                        },
+                      )}
                     {(!question.options.length || selectedIndex === null) && (
                       <Textarea
                         aria-label={`Custom answer for ${question.title}`}

@@ -125,9 +125,14 @@ export function registerBuildPipelineCommands(
     if (!isStartBuildPipelineInput(input)) {
       throw new Error("Invalid build pipeline start request");
     }
+    const start = input as StartBuildPipelineInput;
+    const service = context.buildPipelines;
+    // A complete request runs as sent, as in standalone mode: no saved defaults.
     if (context.nodes && context.nodes.mode() !== "standalone" && isBoardLaunch(input.source))
-      return admitTicket(context, input, null);
-    return context.buildPipelines.start(input as StartBuildPipelineInput);
+      return admitTicket(context, start, null, undefined, (operationId) =>
+        service.start(start, undefined, operationId),
+      );
+    return service.start(start);
   });
   /**
    * Creates the ticket and the build for it in one backend-owned step, so a

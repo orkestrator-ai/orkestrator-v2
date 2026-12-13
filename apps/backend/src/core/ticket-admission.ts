@@ -1,35 +1,48 @@
 import { randomUUID } from "node:crypto";
-import { isBackendId } from "@orkestrator/protocol/federation";
 import { repositoryHint } from "@orkestrator/protocol/node-summaries";
 import { isBuildPipeline, type BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import { getProjectCommand } from "@orkestrator/protocol/contract/domains/projects";
 import {
   admitTicketBuildCommand,
   executeTicketBuildCommand,
+  fenceTicketBuildCommand,
   findTicketBuildCommand,
   getTicketAdmissionCommand,
-  listBuildPipelinesCommand,
 } from "@orkestrator/protocol/contract/domains/pipelines";
 import { intentFingerprint, operationStatus, requestKey } from "./public-api/operation-ledger.js";
 import { type Admission, newTicketOperation } from "./ticket-operations.js";
-import { buildAdmissionKey } from "./build-pipeline/index.js";
+import { isRecordedProcessAlive } from "./process-identity.js";
 import { launchBuildPipeline } from "./build-pipeline/launch.js";
+import { applyTicketFence } from "./ticket-fences.js";
+import {
+  attemptKey,
+  checkOtherCopies,
+  fenceCopy,
+  isNotStarted,
+  link,
+  notStarted,
+  sourceIdentity,
+  ticket,
+  unavailable,
+  type Input,
+  type RecoveryContext,
+} from "./ticket-admission-copies.js";
 import type { CommandContext } from "./commands/index.js";
 import type { CommandRegistrar } from "./commands/index.js";
 
-type RecoveryContext = Pick<CommandContext, "nodes" | "storage">;
-type Input = (typeof admitTicketBuildCommand.args.Type)["input"];
 const store = "ticket-admissions";
-const unavailable =
-  "Build owner unavailable or outcome unknown. Refresh the ticket before starting another build.";
+/**
+ * A remote dispatch whose answer was lost settles as "not started" only once
+ * its owner has answered that it holds no pipeline for this long after the
+ * request: far past any link call's timeout, so the request cannot still land.
+ */
+export const DISPATCH_SETTLE_MS = 10 * 60 * 1000;
+/** Requests this process is handing to a destination now. */
+const dispatching = new Set<string>();
+const MAX_LOOKUP_RECONCILES = 20;
+
 async function identity(context: RecoveryContext) {
   return (await context.storage.previewServices.getPreviewBackendIdentity()).instanceId;
-}
-function link(context: RecoveryContext, nodeId: string) {
-  const target =
-    isBackendId(nodeId) && context.nodes?.mode() === "command" && context.nodes.link(nodeId);
-  if (!target) throw new Error(unavailable);
-  return target;
 }
 // The repository is resolved from the selected machine's registration. A local
 // project without a remote has no cross-machine equivalent.
@@ -49,37 +62,6 @@ async function sourceKey(
     throw new Error("Invalid build source");
   const hint = repositoryHint(project.gitUrl);
   return sourceIdentity(hint, nodeId, projectId, kind, id);
-}
-function sourceIdentity(
-  hint: string | undefined,
-  nodeId: string,
-  projectId: string,
-  kind: string,
-  id: string,
-) {
-  return intentFingerprint("build.launch", [
-    hint ? ["repository", hint] : [nodeId, projectId],
-    kind,
-    id,
-  ]);
-}
-function ticket(input: Input) {
-  const source = input.source;
-  if (
-    !source ||
-    typeof source !== "object" ||
-    !("type" in source) ||
-    typeof input.projectId !== "string"
-  )
-    throw new Error("Expected a ticket build");
-  const id =
-    source.type === "kanban" && "taskId" in source
-      ? source.taskId
-      : source.type === "linear" && "issueId" in source
-        ? source.issueId
-        : null;
-  if (typeof id !== "string" || input.taskId !== id) throw new Error("Inconsistent build ticket");
-  return { kind: String(source.type), id, projectId: input.projectId };
 }
 async function findLocal(
   context: RecoveryContext,
@@ -101,10 +83,11 @@ function record(
   context: RecoveryContext,
   row: Admission,
   pipeline: Pick<BuildPipeline, "id" | "phase"> | null,
-  rejected = false,
+  rejected: false | "rejected" | "absent" = false,
 ) {
   return context.storage.publicOperations.editTicketOperations(store, (rows) => {
-    const current = rows.find((item) => item.operationId === row.operationId)!;
+    const current = rows.find((item) => item.operationId === row.operationId);
+    if (!current) return row;
     if (
       (current.revision !== row.revision && current.state !== "unknown") ||
       current.state === "succeeded" ||
@@ -120,7 +103,7 @@ function record(
           : pipeline.phase === "failed"
             ? "failed"
             : "running";
-    const stage = rejected ? "rejected" : (pipeline?.phase ?? "unavailable");
+    const stage = rejected || (pipeline?.phase ?? "unavailable");
     if (
       current.state !== state ||
       current.stage !== stage ||
@@ -134,9 +117,49 @@ function record(
     return current;
   });
 }
+/** Lifts the fences of an admission that never ran. Retried by the recovery sweep. */
+async function releaseFences(context: RecoveryContext, row: Admission) {
+  if (!row.fenced?.length) return;
+  const self = row.installationId;
+  const left: typeof row.fenced = [];
+  for (const copy of row.fenced) {
+    try {
+      await fenceCopy(context, self, copy, row.operationId, true);
+    } catch {
+      left.push(copy);
+    }
+  }
+  context.storage.publicOperations.editTicketOperations(store, (rows) => {
+    const current = rows.find((item) => item.operationId === row.operationId);
+    if (current) current.fenced = left;
+  });
+}
+const neverRan = (row: Admission) =>
+  row.state === "failed" && (row.stage === "rejected" || row.stage === "absent");
+async function settleNotStarted(
+  context: RecoveryContext,
+  row: Admission,
+  stage: "rejected" | "absent",
+) {
+  const settled = record(context, row, null, stage);
+  if (neverRan(settled)) await releaseFences(context, settled).catch(() => undefined);
+  return settled;
+}
+/**
+ * Whether an owner's authoritative "no such pipeline" proves nothing ran:
+ * the recorded pipeline was deleted, or the request can no longer land.
+ */
+function provenAbsent(row: Admission) {
+  if (dispatching.has(row.operationId)) return false;
+  if (row.pipelineId) return true;
+  if (row.nodeId === row.installationId)
+    return !(row.pid !== process.pid && isRecordedProcessAlive(row.pid, row.start));
+  return Date.now() - (row.dispatchedAt ?? 0) > DISPATCH_SETTLE_MS;
+}
 async function reconcile(context: RecoveryContext, row: Admission) {
   const { nodeId, projectId, operationId, pipelineId, installationId } = row;
   let pipeline: BuildPipeline | null = null;
+  let answered = false;
   try {
     const result =
       nodeId === installationId
@@ -148,6 +171,7 @@ async function reconcile(context: RecoveryContext, row: Admission) {
             operationId,
             pipelineId,
           });
+    answered = result === null;
     if (
       isBuildPipeline(result) &&
       result.projectId === projectId &&
@@ -159,82 +183,11 @@ async function reconcile(context: RecoveryContext, row: Admission) {
   } catch {
     /* Unknown is a fence, never permission to re-dispatch. */
   }
+  if (!pipeline && answered && provenAbsent(row))
+    return { row: await settleNotStarted(context, row, "absent"), pipeline };
   return { row: record(context, row, pipeline), pipeline };
 }
 const held = (row: Admission) => row.state === "running" || row.state === "unknown";
-function attemptKey(input: Input, nodeId: string) {
-  const clean = (value: unknown) => (typeof value === "string" ? value.trim() || null : null);
-  const environment = clean(input.existingEnvironmentId);
-  return intentFingerprint("build.launch", [
-    environment ? [nodeId, environment] : null,
-    clean(input.featurePlanId),
-    clean(input.delegationBaseBranch),
-    clean(input.delegationBaseCommit)?.toLowerCase() ?? null,
-  ]);
-}
-
-// Pipelines from before this ledger, or restarted by their owner, still count.
-// Read matching copies only. The transactional reservation below closes the
-// race between this read and another command-node client starting a build.
-async function checkOtherCopies(
-  context: CommandContext,
-  self: string,
-  destination: string,
-  source: string,
-  input: Input,
-) {
-  if (input.existingEnvironmentId) return;
-  const { kind, id } = ticket(input);
-  const matches = (hint: string | undefined, nodeId: string, projectId: string) =>
-    sourceIdentity(hint, nodeId, projectId, kind, id) === source;
-  const inspect = (
-    nodeId: string,
-    projectId: string,
-    records: readonly { snapshot: unknown }[],
-  ) => {
-    for (const { snapshot } of records) {
-      if (!isBuildPipeline(snapshot) || snapshot.projectId !== projectId)
-        throw new Error(unavailable);
-      if (
-        snapshot.phase === "failed" ||
-        snapshot.phase === "complete" ||
-        snapshot.taskId !== id ||
-        snapshot.source?.type !== kind
-      )
-        continue;
-      // The snapshot stores the assigned environment, not whether the caller
-      // chose it. Only an explicit checkout contributes to the admission key.
-      if (
-        snapshot.environmentId &&
-        snapshot.admissionKey ===
-          buildAdmissionKey({ ...snapshot, existingEnvironmentId: snapshot.environmentId })
-      )
-        continue;
-      if (attemptKey(snapshot, nodeId) !== attemptKey(input, destination)) continue;
-      throw new Error(`Build already reserved on ${nodeId} (${snapshot.id})`);
-    }
-  };
-  if (destination !== self) {
-    for (const project of await context.storage.loadProjects()) {
-      if (matches(repositoryHint(project.gitUrl), self, project.id))
-        inspect(self, project.id, await context.storage.listBuildPipelines(project.id));
-    }
-  }
-  if (!context.nodePortal || context.nodes?.mode() !== "command") return;
-  for (const node of (await context.nodePortal.summaries()).nodes) {
-    if (node.nodeId === destination) continue;
-    for (const project of node.projects) {
-      const projectId = project.ref.projectId;
-      if (!matches(project.repositoryHint, node.nodeId, projectId)) continue;
-      const records = await link(context, node.nodeId).invokeCommand(listBuildPipelinesCommand, {
-        projectId,
-        omitDetail: true,
-      });
-      if (!Array.isArray(records)) throw new Error(unavailable);
-      inspect(node.nodeId, projectId, records);
-    }
-  }
-}
 
 async function reserve(
   context: CommandContext,
@@ -264,16 +217,18 @@ async function reserve(
   const attempt = attemptKey(input, nodeId);
   const matches = (row: Admission) =>
     row.installationId === self && row.source === source && row.attempt === attempt && held(row);
-  const previous = rows.find(matches);
   const replay = rows.find((r) => r.key === key);
   if (replay) return { row: replay, created: false };
+  const previous = rows.find(matches);
   if (previous) {
     const current = await reconcile(context, previous);
     if (held(current.row)) return { row: current.row, created: false };
   }
-  if (!associationId) {
-    await checkOtherCopies(context, self, nodeId, source, input);
-    // Prove the owner understands outcome reads before dispatching any work.
+  // Coordinator and board launches alike: pre-ledger or restarted copies
+  // count, and the destination must answer outcome reads before any dispatch.
+  let fenced;
+  try {
+    fenced = await checkOtherCopies(context, self, nodeId, source, input);
     if (nodeId !== self)
       await link(context, nodeId).invokeCommand(findTicketBuildCommand, {
         controllerId: self,
@@ -282,17 +237,18 @@ async function reserve(
         operationId: randomUUID(),
         pipelineId: null,
       });
+  } catch (error) {
+    throw notStarted(error);
   }
   const candidate: Admission = {
     ...newTicketOperation(self, projectId, requestId, key, fingerprint),
     source,
-    lookup: intentFingerprint("build.launch", [
-      associationId ? "kanban" : ticket(input).kind,
-      String(input.taskId).trim(),
-    ]),
+    lookup: intentFingerprint("build.launch", [ticket(input).kind, String(input.taskId).trim()]),
     attempt,
     nodeId,
     pipelineId: null,
+    dispatchedAt: Date.now(),
+    ...(fenced.length ? { fenced } : {}),
     ...(associationId ? { operationId: associationId } : {}),
   };
   const { row, created } = ledger.editTicketOperations(store, (all) => {
@@ -301,12 +257,42 @@ async function reserve(
     all.push(candidate);
     return { row: candidate, created: true };
   });
+  if (!created) return { row, created };
+  // Fence failed copies only once this admission holds the source. A copy
+  // restarted meanwhile is active again, so this admission must not run.
+  for (const copy of fenced) {
+    let ok = false;
+    try {
+      ok = await fenceCopy(context, self, copy, row.operationId, false);
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      await settleNotStarted(context, row, "rejected");
+      throw notStarted(
+        new Error(`Build already reserved on ${copy.nodeId} (${copy.pipelineId}) or unavailable`),
+      );
+    }
+  }
+  return { row, created };
+}
 
-  return { created, row };
+/** Runs one dispatch with this process marked as its sender. */
+async function sending<T>(operationId: string, send: () => Promise<T>) {
+  dispatching.add(operationId);
+  try {
+    return { ok: true as const, value: await send() };
+  } catch (error) {
+    return { ok: false as const, error };
+  } finally {
+    dispatching.delete(operationId);
+  }
 }
 
 // Keep the coordinator's scoped dispatch and creation authority intact. Its
 // existing durable association is already stamped on the destination pipeline.
+// `intent` is the coordinator's own request: saved defaults and the ticket's
+// current text are prepared again on every retry and must not change identity.
 export async function coordinateLaunch<T extends { id?: unknown; phase?: unknown }>(
   context: CommandContext,
   homeProjectId: string,
@@ -314,22 +300,23 @@ export async function coordinateLaunch<T extends { id?: unknown; phase?: unknown
   destination: string | null,
   input: Input,
   associationId: string,
+  intent: unknown,
   dispatch: () => Promise<T>,
 ): Promise<T> {
   const self = await identity(context);
   const nodeId = destination ?? self;
   const requestId = associationId;
-  const source = await sourceKey(
-    context,
-    self,
-    self,
-    homeProjectId,
-    "kanban",
-    String(input.taskId).trim(),
-  );
+  const taskId = String(input.taskId).trim();
+  const normalized = {
+    ...input,
+    projectId,
+    taskId,
+    source: { type: "kanban", taskId },
+  } as Input;
+  const source = await sourceKey(context, self, self, homeProjectId, "kanban", taskId);
   const key = requestKey("operator", "build.launch", "coordinator:" + self, requestId);
-  const fingerprint = intentFingerprint("build.launch", { nodeId, input });
-  const { row, created } = await reserve(context, input, {
+  const fingerprint = intentFingerprint("build.launch", { nodeId, intent });
+  const { row, created } = await reserve(context, normalized, {
     nodeId,
     self,
     projectId,
@@ -339,31 +326,42 @@ export async function coordinateLaunch<T extends { id?: unknown; phase?: unknown
     source,
     associationId,
   });
-  if (row.key !== key) throw new Error("Build already reserved on " + row.nodeId);
+  if (row.key !== key)
+    throw notStarted(
+      new Error(`Build already reserved on ${row.nodeId} (${row.pipelineId ?? row.operationId})`),
+    );
   if (row.fingerprint !== fingerprint) throw new Error("Coordinator launch choices changed");
   if (!created) {
     const found = await reconcile(context, row);
     if (found.pipeline) return found.pipeline as unknown as T;
+    if (neverRan(found.row)) throw notStarted(new Error("Build did not start"));
     throw new Error(unavailable);
   }
-  try {
-    const result = await dispatch();
+  const sent = await sending(row.operationId, dispatch);
+  if (sent.ok) {
+    const result = sent.value;
     if (typeof result.id === "string")
       record(context, row, {
         id: result.id,
         phase: isBuildPipeline(result) ? result.phase : "creating-environment",
       });
     return result;
-  } catch (error) {
-    if (
-      error instanceof Error &&
+  }
+  const error = sent.error;
+  if (
+    isNotStarted(error) ||
+    (error instanceof Error &&
       "code" in error &&
-      error.code === "coordinator-build-ticket-required"
-    )
-      record(context, row, null, true);
-    else await reconcile(context, row);
+      error.code === "coordinator-build-ticket-required")
+  ) {
+    await settleNotStarted(context, row, "rejected");
     throw error;
   }
+  const found = await reconcile(context, row);
+  // A local start that saved nothing is a definite refusal: say so, so the
+  // caller can release its association and try again under a new one.
+  if (!found.pipeline && neverRan(found.row)) throw notStarted(error);
+  throw error;
 }
 
 export async function reconcileTicketAdmissions(
@@ -371,11 +369,14 @@ export async function reconcileTicketAdmissions(
   active: () => boolean = () => true,
 ) {
   const rows = await context.storage.publicOperations.ticketOperations(store);
-  if (!rows.some(held)) return;
+  if (!rows.some((row) => held(row) || (neverRan(row) && row.fenced?.length))) return;
   const self = await identity(context);
   for (const row of rows) {
     if (!active()) break;
-    if (row.installationId === self && held(row)) await reconcile(context, row);
+    if (row.installationId !== self) continue;
+    if (held(row)) await reconcile(context, row);
+    else if (neverRan(row) && row.fenced?.length)
+      await releaseFences(context, row).catch(() => undefined);
   }
 }
 
@@ -397,8 +398,11 @@ export async function admitTicket(
   const replay = async (row: Admission) => {
     if (row.fingerprint !== fingerprint)
       throw new Error("Build request id already used with different choices");
-    const { pipeline } = await reconcile(context, row);
-    if (!pipeline) throw new Error(row.stage === "rejected" ? "Build rejected" : unavailable);
+    const { row: current, pipeline } = await reconcile(context, row);
+    if (!pipeline)
+      throw new Error(
+        current.stage === "rejected" || current.stage === "absent" ? "Build rejected" : unavailable,
+      );
     if (pipeline.phase === "failed") throw new Error(pipeline.error ?? "Build failed to start");
     return pipeline;
   };
@@ -423,26 +427,43 @@ export async function admitTicket(
       `Build already reserved on ${row.nodeId} (${row.pipelineId ?? row.operationId})`,
     );
   }
-  let result;
-  try {
-    result =
-      nodeId === self
-        ? await (localExecute?.(row.operationId) ??
-            launchBuildPipeline(input, context, row.operationId))
-        : await link(context, nodeId).invokeCommand(executeTicketBuildCommand, {
-            controllerId: self,
-            ownerId: nodeId,
-            operationId: row.operationId,
-            projectId,
-            source,
-            input,
-          });
-  } catch (error) {
-    if (nodeId === self) {
+  let target: ReturnType<typeof link> | null = null;
+  if (nodeId !== self) {
+    try {
+      target = link(context, nodeId);
+    } catch (error) {
+      // Nothing left this process: the reservation is released.
+      await settleNotStarted(context, row, "rejected");
+      throw error;
+    }
+  }
+  const sent = await sending(row.operationId, () =>
+    target
+      ? target.invokeCommand(executeTicketBuildCommand, {
+          controllerId: self,
+          ownerId: nodeId,
+          operationId: row.operationId,
+          projectId,
+          source,
+          input,
+        })
+      : (localExecute?.(row.operationId) ?? launchBuildPipeline(input, context, row.operationId)),
+  );
+  if (!sent.ok) {
+    const error = sent.error;
+    if (!target) {
       const local = await findLocal(context, projectId, row.operationId, null);
-      record(context, row, local, !local);
-      if (!local || local.phase === "failed") throw error;
+      if (!local) {
+        await settleNotStarted(context, row, "rejected");
+        throw error;
+      }
+      record(context, row, local);
+      if (local.phase === "failed") throw error;
       return local;
+    }
+    if (isNotStarted(error)) {
+      await settleNotStarted(context, row, "rejected");
+      throw new Error((error as Error).message);
     }
     const recovered = await reconcile(context, row);
     if (recovered.pipeline) {
@@ -451,8 +472,9 @@ export async function admitTicket(
     }
     throw new Error(unavailable);
   }
+  const result = sent.value;
   if (result === null) {
-    record(context, row, null, true);
+    await settleNotStarted(context, row, "rejected");
     throw new Error("Destination refused the build");
   }
   if (
@@ -466,6 +488,10 @@ export async function admitTicket(
   if (result.phase === "failed") throw new Error(result.error ?? "Build failed to start");
   return result;
 }
+
+const MULTIPLE_CONTROLLERS =
+  "This machine is attached to more than one command node, so no single command node can guarantee one build per ticket. Detach the other command node, or start the build from a machine attached to only one.";
+
 export function registerTicketAdmission(
   register: CommandRegistrar,
   attachedController: (args: { controllerId: string }, context: CommandContext) => string,
@@ -482,20 +508,40 @@ export function registerTicketAdmission(
     },
   );
   register(
+    fenceTicketBuildCommand,
+    async ({ controllerId, ownerId, operationId, projectId, pipelineId, release }, context) => {
+      attachedController({ controllerId }, context);
+      if (ownerId !== (await identity(context))) throw new Error(unavailable);
+      const fenced = await applyTicketFence(
+        context.storage,
+        { controllerId, projectId, pipelineId, operationId },
+        release,
+      );
+      return { fenced };
+    },
+  );
+  register(
     executeTicketBuildCommand,
     async ({ controllerId, ownerId, operationId, projectId, source, input }, context) => {
       attachedController({ controllerId }, context);
       if (ownerId !== (await identity(context)) || ticket(input).projectId !== projectId)
         throw new Error(unavailable);
       try {
+        // Two command nodes sharing this machine each see only their own
+        // reservations, so neither could prove the ticket is free.
+        if ((context.nodes?.listControllers().length ?? 0) > 1)
+          throw new Error(MULTIPLE_CONTROLLERS);
         const target = ticket(input);
         if (
           source !== (await sourceKey(context, ownerId, ownerId, projectId, target.kind, target.id))
         )
-          return null;
+          throw new Error("This machine's project is not the ticket's repository");
         return await launchBuildPipeline(input, context, operationId);
-      } catch {
-        return findLocal(context, projectId, operationId, null);
+      } catch (error) {
+        const local = await findLocal(context, projectId, operationId, null);
+        if (local) return local;
+        // Nothing was saved: a definite refusal with its own reason.
+        throw notStarted(error);
       }
     },
   );
@@ -525,9 +571,17 @@ export function registerTicketAdmission(
         row.source === source &&
         (!args.requestId || row.requestId === args.requestId),
     );
-    const found = rows.findLast(held) ?? rows.at(-1);
-    if (!found) return null;
-    const row = held(found) ? (await reconcile(context, found)).row : found;
+    // Several attempts may be held. Reconcile them before choosing, so a
+    // finished attempt cannot hide another that is still running.
+    const current = [];
+    for (const [index, row] of rows.entries())
+      current.push(
+        held(row) && index >= rows.length - MAX_LOOKUP_RECONCILES
+          ? (await reconcile(context, row)).row
+          : row,
+      );
+    const row = current.findLast(held) ?? current.at(-1);
+    if (!row) return null;
     return {
       ...operationStatus(row),
       installationId: self,

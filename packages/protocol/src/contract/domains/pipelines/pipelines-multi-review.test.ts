@@ -45,13 +45,14 @@ const ADMIN = new Set(["get_workflow_result_metrics", "get_workflow_result_tools
 const INTERNAL = new Set([
   "execute_ticket_build",
   "get_ticket_build_outcome",
+  "fence_ticket_build",
   "start_review_validation",
   "status_review_validation",
   "cancel_review_validation",
 ]);
 
 const DOMAINS = [
-  { domain: pipelinesDomain, commands: PIPELINES_COMMANDS, count: 44, version: 2 },
+  { domain: pipelinesDomain, commands: PIPELINES_COMMANDS, count: 45, version: 2 },
   { domain: multiReviewDomain, commands: MULTI_REVIEW_COMMANDS, count: 32, version: 1 },
 ] as const;
 
@@ -71,6 +72,7 @@ describe("pipelines and multi-review definitions", () => {
             "admit_ticket_build",
             "execute_ticket_build",
             "get_ticket_build_outcome",
+            "fence_ticket_build",
             "get_ticket_admission",
           ].includes(def.name)
             ? 2

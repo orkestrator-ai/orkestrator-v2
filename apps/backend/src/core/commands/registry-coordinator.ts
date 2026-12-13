@@ -1,4 +1,5 @@
 import { coordinateLaunch } from "../ticket-admission.js";
+import { isNotStarted } from "../ticket-admission-copies.js";
 import {
   adoptCoordinatorWorkflowCommand,
   assertCoordinatorDelegationAvailableCommand,
@@ -831,8 +832,16 @@ export function registerCoordinatorCommands(
               null,
               prepared,
               receipt.association.id,
+              requestedInput,
               dispatch,
-            )
+            ).catch(async (error: unknown) => {
+              // Nothing started: a retry reserves a fresh association.
+              if (isNotStarted(error))
+                await context.storage.coordinators.releasePendingCoordinatorWorkflowAssociation(
+                  receipt.association.id,
+                );
+              throw error;
+            })
           : await dispatch();
         if (
           !input.existingEnvironmentId &&

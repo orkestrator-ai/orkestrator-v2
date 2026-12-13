@@ -1,4 +1,5 @@
 import { coordinateLaunch } from "../ticket-admission.js";
+import { isNotStarted } from "../ticket-admission-copies.js";
 import {
   actionHash,
   assertCoordinatorMayActOnEnvironment,
@@ -1084,6 +1085,7 @@ export function registerCoordinatorNodeCommands(register: CommandRegistrar): voi
           target.nodeId,
           input,
           receipt.association.id,
+          input,
           () =>
             target
               .call<JsonRecord>(
@@ -1110,7 +1112,14 @@ export function registerCoordinatorNodeCommands(register: CommandRegistrar): voi
                 }
                 throw error;
               }),
-        );
+        ).catch(async (error: unknown) => {
+          // Refused before or by the node: nothing started under this association.
+          if (isNotStarted(error))
+            await context.storage.coordinators.releasePendingCoordinatorWorkflowAssociation(
+              receipt.association.id,
+            );
+          throw error;
+        });
         if (!record(workflow) || typeof workflow.id !== "string") {
           throw new Error("Build pipeline returned no result");
         }

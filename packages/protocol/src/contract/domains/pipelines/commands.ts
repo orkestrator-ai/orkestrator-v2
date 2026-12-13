@@ -277,6 +277,25 @@ export const findTicketBuildCommand = defineCommand({
   result: Schema.NullOr(BuildPipelineSchema),
   critical: [],
 });
+/**
+ * Fences a failed copy of a ticket attempt on its owner, so a newer admission
+ * cannot be joined by a restart of the old one; `release` lifts a fence whose
+ * admission never ran. `fenced: false` means the copy is no longer failed.
+ */
+export const fenceTicketBuildCommand = defineCommand({
+  domain: pipelinesDomain,
+  name: "fence_ticket_build",
+  since: 2,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({
+    ...destination,
+    pipelineId: Schema.String,
+    release: Schema.Boolean,
+  }),
+  result: Schema.Struct({ fenced: Schema.Boolean }),
+  critical: ["controllerId", "ownerId", "operationId", "pipelineId", "release"],
+});
 export const launchBuildPipelineCommand = defineCommand({
   domain: pipelinesDomain,
   name: "launch_build_pipeline",
@@ -622,6 +641,7 @@ export const PIPELINES_COMMANDS = [
   getTicketAdmissionCommand,
   executeTicketBuildCommand,
   findTicketBuildCommand,
+  fenceTicketBuildCommand,
   launchBuildPipelineCommand,
   startFeaturePlanBuildCommand,
   pauseBuildPipelineCommand,

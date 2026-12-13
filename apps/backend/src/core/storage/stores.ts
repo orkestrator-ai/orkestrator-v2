@@ -112,6 +112,8 @@ const STORE_LAYOUTS: Record<string, StoreLayout> = {
   "linear-sync": { kind: "document" },
   "ticket-admissions": { kind: "array", key: "operationId" },
   "linear-moves": { kind: "array", key: "operationId" },
+  "ticket-fences": { kind: "array", key: "key" },
+  "ticket-evidence": { kind: "array", key: "key" },
   "linear-issue-creates": { kind: "array", key: "requestKey" },
   "linear-merged-labels": { kind: "array", key: "key" },
   "linear-pending-comments": {

@@ -1,4 +1,4 @@
-import type { TicketStores } from "../ticket-operations.js";
+import { retainTicketRows, type TicketStores } from "../ticket-operations.js";
 import { createHash } from "node:crypto";
 import {
   AgentVoiceChatError,
@@ -126,7 +126,9 @@ export class PublicOperationsRepository {
       (rows) => {
         const length = rows.length;
         const result = edit(rows);
-        // Leave room for in-flight receipts to publish their final progress.
+        // Growth expires old terminal receipts first; only held work counts
+        // against the cap. Updates to existing rows always fit.
+        if (rows.length > length) retainTicketRows(store, rows);
         if (
           rows.length > length &&
           (rows.length > 10000 || Buffer.byteLength(JSON.stringify(rows)) > 15 * 1024 * 1024)

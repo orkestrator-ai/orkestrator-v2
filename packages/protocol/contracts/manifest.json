@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1126,
-    "defined": 1126,
+    "commands": 1127,
+    "defined": 1127,
     "untyped": 0,
     "events": 48
   },
@@ -2770,6 +2770,15 @@
       "critical": [],
       "argsDigest": "sha256:57167a617095ad9edc9b86373fd2697e81cb22d9c9d7ee658f72e5db55f64fd1",
       "resultDigest": "sha256:6302105fe5078d31b374262eb2e6d771a1b8ae06da4af210d24644ba6673384a"
+    },
+    "fence_ticket_build": {
+      "domain": "pipelines",
+      "since": 2,
+      "access": "internal",
+      "read": false,
+      "critical": ["controllerId", "operationId", "ownerId", "pipelineId", "release"],
+      "argsDigest": "sha256:35c698cc25d8a4b5941ade4a8698700f6077a4589265c4182217ae3cd9729495",
+      "resultDigest": "sha256:668c656a726b5e2539657bc0188dc64a3e4ccff840ee5c370f9b2581a26aa10d"
     },
     "fetch_project_git": {
       "domain": "coordinator",

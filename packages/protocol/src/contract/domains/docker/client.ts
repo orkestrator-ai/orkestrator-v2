@@ -33,6 +33,8 @@ import {
   getDockerCapacityCommand,
   getDockerImageStatusCommand,
   getDockerSystemStatsCommand,
+  getGithubDeliveryCommand,
+  retryGithubDeliveryCommand,
   getDockerTopologyCommand,
   getOrkestratorContainersCommand,
   openContainerLogsCommand,
@@ -51,6 +53,8 @@ export interface DockerApi {
   imageStatus: NoArgsCall<typeof getDockerImageStatusCommand>;
   hostReachability: NoArgsCall<typeof getContainerHostReachabilityCommand>;
   checkHostReachability: NoArgsCall<typeof checkContainerHostReachabilityCommand>;
+  githubDelivery: Call<typeof getGithubDeliveryCommand>;
+  retryGithubDelivery: Call<typeof retryGithubDeliveryCommand>;
   topology: Call<typeof getDockerTopologyCommand>;
   provisionEnvironment: Call<typeof provisionEnvironmentCommand>;
   startContainer: Call<typeof dockerStartContainerCommand>;
@@ -78,6 +82,8 @@ export function dockerApi(call: CommandCall): DockerApi {
     imageStatus: () => call(getDockerImageStatusCommand, {}),
     hostReachability: () => call(getContainerHostReachabilityCommand, {}),
     checkHostReachability: () => call(checkContainerHostReachabilityCommand, {}),
+    githubDelivery: (args) => call(getGithubDeliveryCommand, args),
+    retryGithubDelivery: (args) => call(retryGithubDeliveryCommand, args),
     topology: (args) => call(getDockerTopologyCommand, args),
     provisionEnvironment: (args) => call(provisionEnvironmentCommand, args),
     startContainer: (args) => call(dockerStartContainerCommand, args),

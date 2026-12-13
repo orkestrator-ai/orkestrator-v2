@@ -33,12 +33,14 @@ const DOCKER_COMMAND_NAMES = [
   "get_docker_image_status",
   "get_docker_system_stats",
   "get_docker_topology",
+  "get_github_delivery",
   "get_orkestrator_containers",
   "open_container_logs",
   "propagate_github_token_to_containers",
   "provision_environment",
   "read_container_logs",
   "reattach_container",
+  "retry_github_delivery",
 ];
 
 const WORKSPACE_EXCLUDED = new Set(["docker_cleanup_execute", "docker_cleanup_preview"]);
@@ -64,11 +66,11 @@ function fakeNode(domains: NegotiatedDomains | null, answers: Record<string, unk
 }
 
 describe("docker commands", () => {
-  it("defines every docker command once, since version 1", () => {
+  it("defines every docker command once with its introduction version", () => {
     expect(DOCKER_COMMANDS.map((def) => def.name as string).sort()).toEqual(DOCKER_COMMAND_NAMES);
     for (const def of DOCKER_COMMANDS) {
       expect(def.domain.name).toBe("docker");
-      expect(def.since).toBe(1);
+      expect(def.since).toBe(def.name.endsWith("_github_delivery") ? 2 : 1);
     }
   });
 
@@ -95,6 +97,7 @@ describe("docker commands", () => {
     expect(critical).toEqual({
       provision_environment: ["operationId", "expectedRevision"],
       docker_cleanup_execute: ["selectionToken"],
+      retry_github_delivery: ["installationId", "operationId", "revision"],
     });
   });
 

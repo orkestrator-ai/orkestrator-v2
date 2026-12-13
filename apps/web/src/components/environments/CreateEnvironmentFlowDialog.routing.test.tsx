@@ -25,6 +25,7 @@ import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { portalStore } from "@/lib/portal/portal-store";
 import { agentModelCatalogStore } from "@/stores/agentModelCatalogStore";
 import { useAppDialogStore } from "@/stores/appDialogStore";
+import { useEnvironmentCreateStore } from "@/stores/environmentCreateStore";
 import { configStore } from "@/stores/configStore";
 import { useMachineViewStore } from "@/stores/machineViewStore";
 import { requestResourceResync, startResourceSync } from "@/lib/resource-sync";
@@ -313,6 +314,72 @@ test("a failed federated create waits behind another form and a retry clears its
   open(commandId, commandProject);
   await screen.findByRole("dialog");
   expect(promptField().value).toBe("");
+});
+
+test("an unconfirmed create says it may exist, and resubmitting checks that same request", async () => {
+  const { leaf } = setup();
+  let online = false;
+  leaf.respond("launch_environment", () =>
+    online ? created : Promise.reject(new Error("connection lost")),
+  );
+  leaf.respond("get_environment_work", (args: Readonly<Record<string, unknown>>) =>
+    args.requestId && !online
+      ? Promise.reject(new Error("offline"))
+      : { installationId: "leaf", namespace: "test", operation: null },
+  );
+  open(commandId, commandProject);
+  await screen.findByRole("dialog");
+  fireEvent.change(promptField(), { target: { value: "Only once" } });
+  await pick("Studio");
+  await targetIs("Studio");
+  fireEvent.click(createButton());
+  await screen.findByText(/The environment may already have been created/);
+  expect(promptField().value).toBe("Only once");
+  online = true;
+  fireEvent.click(createButton());
+  await waitFor(() => expect(leaf.calls("launch_environment")).toHaveLength(2));
+  const [first, second] = leaf.calls("launch_environment");
+  expect(second!.args.requestId).toBe(first!.args.requestId);
+});
+
+test("a create the owner saved but could not start is shown, not offered again", async () => {
+  const error = spyOn(toast, "error").mockImplementation(() => "toast");
+  const { leaf } = setup();
+  leaf.respond("launch_environment", () => Promise.reject(new Error("startup failed")));
+  leaf.respond("get_environment_work", (args: Readonly<Record<string, unknown>>) => ({
+    installationId: "leaf",
+    namespace: "test",
+    operation: args.requestId
+      ? {
+          operationId: "op",
+          revision: 4,
+          stage: "starting",
+          state: "failed",
+          kind: "create",
+          targetId: leafProject.id,
+          environmentId: created.id,
+          failure: "Startup failed. Review the environment.",
+          actions: ["review"],
+        }
+      : null,
+  }));
+  leaf.respond("get_environment", created);
+  open(commandId, commandProject);
+  await screen.findByRole("dialog");
+  await pick("Studio");
+  await targetIs("Studio");
+  fireEvent.click(createButton());
+  await waitFor(() =>
+    expect(error.mock.calls.map(([title]) => title)).toContain(
+      "The environment was created but did not start",
+    ),
+  );
+  expect(useEnvironmentCreateStore.getState().notices.get(created.id)?.title).toBe(
+    "Startup failed",
+  );
+  expect(screen.queryByText(/The environment was not created/) === null).toBe(true);
+  expect(leaf.calls("launch_environment")).toHaveLength(1);
+  useEnvironmentCreateStore.setState({ notices: new Map() });
 });
 
 test("a Pipeline build goes to the picked machine too", async () => {

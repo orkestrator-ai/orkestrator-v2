@@ -306,6 +306,23 @@ export const getEnvironmentWorkCommand = defineCommand({
   critical: [],
 });
 
+/** The latest owner-managed work on each environment, for a reloaded or reconnected client. */
+export const listEnvironmentWorkCommand = defineCommand({
+  domain: environmentsDomain,
+  name: "list_environment_work",
+  since: 2,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct({
+    environmentIds: Schema.Array(Schema.String),
+  }),
+  result: Schema.Struct({
+    installationId: Schema.String,
+    operations: Schema.Array(EnvironmentWorkSchema),
+  }),
+  critical: [],
+});
+
 export const launchEnvironmentCommand = defineCommand({
   domain: environmentsDomain,
   name: "launch_environment",
@@ -1217,6 +1234,7 @@ export const ENVIRONMENTS_COMMANDS = [
   getClaudeTerminalStateCommand,
   arrangeEnvironmentCommand,
   getEnvironmentWorkCommand,
+  listEnvironmentWorkCommand,
   launchEnvironmentCommand,
   runEnvironmentLifecycleCommand,
   reorderEnvironmentsCommand,

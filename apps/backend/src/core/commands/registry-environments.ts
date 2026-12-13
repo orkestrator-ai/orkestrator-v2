@@ -317,10 +317,14 @@ export function registerEnvironmentCommands(
   register(getEnvironmentCommand, async ({ environmentId, includeFinalPrState }, { storage }) => {
     const environment = await storage.getEnvironment(asString(environmentId, "environmentId"));
     if (environment) {
-      const detail = await reconcileProjectHomeEnvironment(environment, storage);
-      if (!detail.openingInteraction) return detail;
-      const { openingInteraction: _openingInteraction, ...clientDetail } = detail;
-      return clientDetail;
+      const {
+        openingInteraction: _openingInteraction,
+        launchRequest,
+        ...clientDetail
+      } = await reconcileProjectHomeEnvironment(environment, storage);
+      // Selection must never start an owner-managed launch, so the detail read
+      // carries the same guard as list and mutation responses.
+      return launchRequest ? { ...clientDetail, ownerManagedLaunch: true } : clientDetail;
     }
     return includeFinalPrState === true
       ? storage.getFinalEnvironmentPr(asString(environmentId, "environmentId"))

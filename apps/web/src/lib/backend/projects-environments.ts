@@ -1,4 +1,9 @@
-import { launchOnOwner, runSingle } from "@/lib/portal/environment-work";
+import {
+  arrangeOnOwner,
+  launchOnOwner,
+  observeOnOwner,
+  runSingle,
+} from "@/lib/portal/environment-work";
 import type { InitialPromptImageAttachment } from "@/types";
 import { environmentRequests, hydrationRequests } from "@/lib/hydration-request-limiter";
 import { hydrationActivity } from "@/lib/hydration-activity";
@@ -425,8 +430,13 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     environmentIds: string[],
     move?: { activeId: string; overId: string; side: "before" | "after" },
   ): Promise<Environment[]> {
-    if (move) return environments().arrangeEnvironment({ projectId, ...move });
+    if (move) return arrangeOnOwner(environments(), projectId, move, environmentIds);
     return environments().reorderEnvironments({ projectId, environmentIds });
+  }
+
+  /** The owner's latest recorded work on each environment; `null` from an older owner. */
+  async function listEnvironmentWork(environmentIds: readonly string[]) {
+    return observeOnOwner(environments(), environmentIds);
   }
 
   /**
@@ -463,7 +473,14 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
      */
     launch?: CreateEnvironmentLaunch,
   ): Promise<Environment> {
-    if (launch?.start) {
+    // An explicit start (true or false) is owner-managed intent; only callers
+    // that omit it keep the legacy create.
+    if (typeof launch?.start === "boolean") {
+      if (
+        !launch.start &&
+        (launch.pendingAgentLaunch || (launch.initialPromptAttachments?.length ?? 0) > 0)
+      )
+        throw new Error("Opening an agent requires starting the environment");
       const defaultAgent = launch.agentSettings?.defaultAgent;
       const mode = defaultAgent && launch.agentSettings?.platforms?.[defaultAgent]?.mode;
       if (
@@ -475,34 +492,44 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
         buildPipelineId
       )
         throw new Error("Incomplete environment launch settings");
-      return launchOnOwner(environments(), environmentType, {
-        kind: "create",
-        projectId,
-        agentSettings: { defaultAgent, platforms: { [defaultAgent]: { mode } } },
-        networkAccessMode,
-        portMappings: portMappings ?? [],
-        initialPrompt: initialPrompt ?? "",
-        interactionMode: launch.interactionMode,
-        pendingAgentLaunch: launch.pendingAgentLaunch === true,
-        initialPromptAttachments: (launch.initialPromptAttachments ?? []).map(
-          ({ id, name, type, base64Data }) => ({ id, name, ...(type ? { type } : {}), base64Data }),
-        ),
-        ...(name ? { name } : {}),
-        ...(namingPrompt ? { namingPrompt } : {}),
-        ...(worktreeBaseDir ? { worktreeBaseDir } : {}),
-        ...(launch.initialAgentModel ? { initialAgentModel: launch.initialAgentModel } : {}),
-        ...(launch.initialReasoningEffort
-          ? { initialReasoningEffort: launch.initialReasoningEffort }
-          : {}),
-        ...(typeof launch.initialFastMode === "boolean"
-          ? { initialFastMode: launch.initialFastMode }
-          : {}),
-        ...(launchBase
-          ? "pending" in launchBase
-            ? { worktreeBaseBranch: null }
-            : { worktreeBaseBranch: launchBase.branch, worktreeBaseCommit: launchBase.commit }
-          : {}),
-      });
+      return launchOnOwner(
+        environments(),
+        environmentType,
+        {
+          kind: "create",
+          projectId,
+          agentSettings: { defaultAgent, platforms: { [defaultAgent]: { mode } } },
+          networkAccessMode,
+          portMappings: portMappings ?? [],
+          initialPrompt: initialPrompt ?? "",
+          interactionMode: launch.interactionMode,
+          pendingAgentLaunch: launch.pendingAgentLaunch === true,
+          initialPromptAttachments: (launch.initialPromptAttachments ?? []).map(
+            ({ id, name, type, base64Data }) => ({
+              id,
+              name,
+              ...(type ? { type } : {}),
+              base64Data,
+            }),
+          ),
+          ...(name ? { name } : {}),
+          ...(namingPrompt ? { namingPrompt } : {}),
+          ...(worktreeBaseDir ? { worktreeBaseDir } : {}),
+          ...(launch.initialAgentModel ? { initialAgentModel: launch.initialAgentModel } : {}),
+          ...(launch.initialReasoningEffort
+            ? { initialReasoningEffort: launch.initialReasoningEffort }
+            : {}),
+          ...(typeof launch.initialFastMode === "boolean"
+            ? { initialFastMode: launch.initialFastMode }
+            : {}),
+          ...(launchBase
+            ? "pending" in launchBase
+              ? { worktreeBaseBranch: null }
+              : { worktreeBaseBranch: launchBase.branch, worktreeBaseCommit: launchBase.commit }
+            : {}),
+        },
+        launch.start,
+      );
     }
     return environments().createEnvironment({
       ...createEnvironmentLaunchArgs(launch),
@@ -765,6 +792,7 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     getEnvironmentSnapshotsConditional,
     getEnvironmentSnapshot,
     reorderEnvironments,
+    listEnvironmentWork,
     getEnvironment,
     getEnvironmentInitialPrompt,
     createEnvironment,
@@ -824,6 +852,7 @@ export const {
   getEnvironmentSnapshotsConditional,
   getEnvironmentSnapshot,
   reorderEnvironments,
+  listEnvironmentWork,
   getEnvironment,
   getEnvironmentInitialPrompt,
   createEnvironment,

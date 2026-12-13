@@ -83,6 +83,11 @@ const reconcileStart: ReconcileFunction = async (record, context) => {
         },
       };
     }
+    // An explicit stop ended this setup; it cannot finish in this or any later
+    // generation, and leaving it active would refuse every later start as busy.
+    if (environment.status === "stopped") {
+      return interrupted("The environment was stopped before setup finished; start it again");
+    }
     if (fromPreviousGeneration(record, context) && environment.status !== "running") {
       return interrupted("The backend restarted during setup; start the environment again");
     }
@@ -241,16 +246,31 @@ const reconcileWorkspaceLifecycle: ReconcileFunction = async (record, context) =
   if (record.stage === "setup" || record.stage === "opening-agent") {
     const env = await environmentOf(record, context);
     if (env?.setupApprovalRequired && env.status === "running") return null;
+    // A failed opening attempt that keeps `pendingAgentLaunch` is being
+    // retried by the backend (launch-activity-reconciler); only an error with
+    // no launch left pending is the final outcome.
     if (
       !env ||
       env.status === "stopped" ||
       env.status === "error" ||
       env.setupPhase === "failed" ||
-      (record.resolved?.agent && env.startupAgentSession?.status === "error")
+      (record.resolved?.agent &&
+        env.startupAgentSession?.status === "error" &&
+        !env.pendingAgentLaunch)
     ) {
+      const cause = !env
+        ? "The environment no longer exists."
+        : env.status === "stopped"
+          ? "The environment was stopped before startup finished."
+          : record.resolved?.agent && env.startupAgentSession?.status === "error"
+            ? (env.startupAgentSession.error ?? "The opening agent did not start.")
+            : (env.lifecycleError ?? "Setup did not finish.");
       return {
         state: "failed",
-        error: { code: "operation-failed", message: "Review startup and setup before continuing." },
+        error: {
+          code: "operation-failed",
+          message: `${cause} Review startup and setup before continuing.`,
+        },
       };
     }
     if (isSetupReady(env)) {

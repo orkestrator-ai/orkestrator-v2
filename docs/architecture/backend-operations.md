@@ -101,10 +101,15 @@ Both deletion dialogs use the projects domain on the project's node.
 
 ## Environment work
 
-The environments domain at version 2 exposes three workspace commands for
+The environments domain at version 2 exposes four workspace commands for
 launch and lifecycle work. Local and forwarded clients use the same commands
-on the selected machine. Older peers can still use their legacy commands.
-A new client that cannot reach these commands fails closed.
+on the selected machine. When the owner answers the read-only
+`get_environment_work` preflight with "unknown command" (a peer on the
+previous release), the client uses that peer's legacy commands for start,
+stop, restart, delete, fork and ordering (`arrange_environment` falls back
+to `reorder_environments` with the displayed order). A create cannot be
+split safely across legacy commands, so it fails closed there with an
+"update this machine" message and keeps the form's draft.
 
 - `get_environment_work` reads the owner installation, current namespace and
   latest operation for a kind and target. Supply `requestId` to recover an
@@ -113,6 +118,13 @@ A new client that cannot reach these commands fails closed.
   The snapshot gives the operation revision, stage, state, resulting
   environment ID, failure and available actions. A missing receipt after a
   disconnect gives no permission to repeat an effect.
+- `list_environment_work` takes up to 128 environment IDs and returns the
+  latest owner-managed operation on each (its launch, or its latest start,
+  restart, stop or delete), so a client that reloaded, reconnected or never
+  sent the request can show a recorded failure without issuing a mutation.
+  The web client reads it after installing an environment list, for
+  owner-managed rows that are not running cleanly and rows in error, and
+  shows a failure as a notice on the row.
 - `launch_environment` binds the request to the installation and namespace.
   The owner reserves the new ID and saves the requested start state and
   setup preview with the configured environment. Prompt attachments stay
@@ -121,9 +133,31 @@ A new client that cannot reach these commands fails closed.
   it. A stopped create needs an explicit start.
 - `run_environment_lifecycle` takes up to 128 IDs on one machine. Each target
   has its own reservation and recoverable outcome under the shared request
-  ID. A null result means that target has no confirmed receipt. Restart holds
+  ID. A target whose request failed before a receipt could be read (a
+  request conflict, a capacity refusal) gets a failed row at stage
+  `admission` carrying the cause. A null result means that target has no
+  confirmed receipt. Restart holds
   the lifecycle queue across stop, session reconciliation and startup.
   An explicit stop or delete can interrupt setup after runtime startup.
+
+A failed launch or lifecycle receipt names its stage and a bounded cause
+(for example "Project has no local path"), and the backend logs the full
+cause (`public-api` `environment-work.failed`). `launch_environment` answers
+a failed receipt with that message even when an environment was created;
+the client then reads the same request to learn whether it exists. The
+client distinguishes three outcomes after an error: a definite rejection
+(the form reopens, "not created"), a recorded failure after the environment
+was saved (the row is shown with its failure, never offered for a second
+create) and an unconfirmed outcome (the form reopens saying it may already
+exist). An unconfirmed submission keeps its request key, by content-free
+fingerprint, for 24 hours on the client, so submitting the same form again
+replays that request rather than creating a second environment.
+
+While an opening agent is retried after a transient failure
+(`pendingAgentLaunch` stays set), the launch receipt stays active at
+`opening-agent`; it fails only when the backend stops retrying. A public
+start whose setup is ended by an explicit stop is settled as interrupted,
+so a later start is not refused as busy.
 
 Refresh observes progress. Approve uses the existing setup approval flow.
 Review means inspect the recorded stage and the environment before choosing

@@ -39,6 +39,8 @@ export interface FailedEnvironmentCreate<Draft = unknown> {
   projectId: string;
   draft: Draft;
   error: string;
+  /** The owner may have created it: resubmitting the same form checks that request. */
+  uncertain?: boolean;
 }
 
 /** A warning shown on a created environment's row, e.g. no GitHub access. */

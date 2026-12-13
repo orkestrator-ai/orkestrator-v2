@@ -137,3 +137,27 @@ test("oversized orders are refused before retaining or writing them", () => {
   expect(calls).toHaveLength(0);
   expect(orders.store.getState().size).toBe(0);
 });
+
+test("a failed queued move reports to its own submit, and moves queued behind it are told they were not sent", async () => {
+  captureDeadlines();
+  const { orders, calls } = setup();
+  const first = mock((_error: unknown) => {});
+  const second = mock((_error: unknown) => {});
+  const third = mock((_error: unknown) => {});
+  orders.submit(ref, ["b", "a", "c"], { activeId: "b", overId: "a", side: "before" }, first);
+  orders.submit(ref, ["b", "c", "a"], { activeId: "a", overId: "c", side: "after" }, second);
+  orders.submit(ref, ["c", "b", "a"], { activeId: "c", overId: "b", side: "before" }, third);
+  calls[0]!.resolve();
+  await flush();
+  expect(calls).toHaveLength(2);
+  calls[1]!.reject(new Error("anchor moved"));
+  await flush();
+  expect(first).not.toHaveBeenCalled();
+  expect(second).toHaveBeenCalledTimes(1);
+  expect((second.mock.calls[0]![0] as Error).message).toBe("anchor moved");
+  expect(third).toHaveBeenCalledTimes(1);
+  expect((third.mock.calls[0]![0] as Error).message).toContain("not sent");
+  // The third move was never sent, and the optimistic order is withdrawn.
+  expect(calls).toHaveLength(2);
+  expect(orders.store.getState().has(key)).toBe(false);
+});

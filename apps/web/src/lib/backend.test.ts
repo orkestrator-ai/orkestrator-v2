@@ -590,6 +590,87 @@ describe("backend setup wrappers", () => {
     ]);
   });
 
+  test("an explicit stopped create is recorded by the owner, never by the legacy create", async () => {
+    invokeMock
+      .mockResolvedValueOnce({ namespace: "n", installationId: "owner", operation: null })
+      .mockResolvedValueOnce({ id: "stopped", ownerManagedLaunch: true });
+    const launch = {
+      start: false,
+      agentSettings: {
+        defaultAgent: "codex" as const,
+        platforms: { codex: { mode: "native" as const } },
+      },
+      interactionMode: "task" as const,
+    };
+    await createEnvironment(
+      "project-1",
+      undefined,
+      "restricted",
+      undefined,
+      undefined,
+      "local",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      launch,
+    );
+    expect(invokeMock.mock.calls.map(([command]) => command)).toEqual([
+      "get_environment_work",
+      "launch_environment",
+    ]);
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      "launch_environment",
+      expect.objectContaining({
+        start: false,
+        source: expect.objectContaining({ kind: "create" }),
+      }),
+    );
+    // A deferred opening agent cannot ride on a stopped create.
+    invokeMock.mockClear();
+    await expect(
+      createEnvironment(
+        "project-1",
+        undefined,
+        "restricted",
+        undefined,
+        undefined,
+        "local",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { ...launch, pendingAgentLaunch: true },
+      ),
+    ).rejects.toThrow("requires starting");
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  test("a recovered launch keeps the selection guard, so selecting it never starts it", async () => {
+    const { startsOnSelection } = await import("@/lib/environment-auto-start");
+    invokeMock
+      .mockResolvedValueOnce({ namespace: "n", installationId: "owner", operation: null })
+      .mockRejectedValueOnce(new Error("lost reply"))
+      .mockResolvedValueOnce({
+        namespace: "n",
+        installationId: "owner",
+        operation: {
+          operationId: "op",
+          revision: 3,
+          stage: "setup",
+          state: "running",
+          kind: "fork",
+          targetId: "env-source",
+          environmentId: "fork",
+          actions: ["refresh"],
+        },
+      })
+      .mockResolvedValueOnce({ id: "fork", environmentType: "local", status: "stopped" });
+    const recovered = await forkEnvironment("env-source", "local");
+    expect(recovered).toMatchObject({ id: "fork", ownerManagedLaunch: true });
+    expect(startsOnSelection(recovered)).toBe(false);
+  });
+
   test("calls the fork-environment Electron command", async () => {
     invokeMock
       .mockResolvedValueOnce({ namespace: "n", installationId: "owner", operation: null })

@@ -56,6 +56,7 @@ const ENVIRONMENTS_COMMAND_NAMES = [
   "get_log_storage_stats",
   "get_rebuild_preview",
   "launch_environment",
+  "list_environment_work",
   "list_recovery_copies",
   "move_environment",
   "override_environment_setup",
@@ -136,6 +137,7 @@ describe("environments commands", () => {
           "arrange_environment",
           "get_environment_work",
           "launch_environment",
+          "list_environment_work",
           "run_environment_lifecycle",
         ].includes(command.name)
           ? 2

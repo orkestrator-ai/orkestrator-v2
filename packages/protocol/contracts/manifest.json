@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1123,
-    "defined": 1123,
+    "commands": 1124,
+    "defined": 1124,
     "untyped": 0,
     "events": 48
   },
@@ -5784,6 +5784,15 @@
       "critical": [],
       "argsDigest": "sha256:ecd24ed47193c0916bad6ebc85c47892c68af1daa3908393785389f6d4f27238",
       "resultDigest": "sha256:a80064221d1b84d247716442060100fb813c37948b650012e587609d688d9950"
+    },
+    "list_environment_work": {
+      "domain": "environments",
+      "since": 2,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:a09f57bcf683ca406826604e0c26fcc08de70b02f054617f1118174ae9f57e6e",
+      "resultDigest": "sha256:67bd45c51cb0d34b8931a0899e7f501a6fa5a7a327706b57e2833c5fe0aee9a7"
     },
     "list_external_permission_rules": {
       "domain": "config",

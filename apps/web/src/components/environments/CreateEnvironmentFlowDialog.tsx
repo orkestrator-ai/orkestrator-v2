@@ -43,6 +43,7 @@ import { useEnvironmentActions } from "@/hooks";
 import { useLocalEnvironmentAvailable } from "@/hooks/useLocalEnvironmentAvailable";
 import { createLogger, formatLogError } from "@/lib/logger";
 import { startEnvironmentInBackground } from "./start-environment-in-background";
+import { LaunchFailedError, LaunchOutcomeUnknownError } from "@/lib/portal/environment-work";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 import {
   useStartupActionsAllowed,
@@ -195,8 +196,15 @@ function reopenAfterFailedCreate(
   projectId: string,
   draft: CreateEnvironmentDraft,
   error: string,
+  uncertain = false,
 ): void {
-  recordFailedEnvironmentCreate({ nodeId, projectId, draft, error });
+  recordFailedEnvironmentCreate({
+    nodeId,
+    projectId,
+    draft,
+    error,
+    ...(uncertain ? { uncertain } : {}),
+  });
   const dialogs = useAppDialogStore.getState();
   if (useEnvironmentCreateStore.getState().openDialogs > 0 || dialogs.request !== null) return;
   dialogs.open({ kind: "create-environment", nodeId, projectId });
@@ -497,16 +505,30 @@ function CreateEnvironmentFlow({
         },
       );
     } catch (error) {
-      removePendingEnvironmentCreate(placeholderId);
-      hold?.release();
       log.error("create.failed", { error: formatLogError(error) });
-      reopenAfterFailedCreate(
-        createScope.nodeId,
-        projectId,
-        { options, promptDraft },
-        error instanceof Error ? error.message : String(error),
-      );
-      return false;
+      if (error instanceof LaunchFailedError && error.environment) {
+        // It exists, so the form is not reopened (a retry would create a
+        // second one): show it, with the recorded stage and cause.
+        environment = error.environment as Environment;
+        setEnvironmentCreateNotice(environment.id, {
+          title: "Startup failed",
+          description: error.message,
+        });
+        toast.error("The environment was created but did not start", {
+          description: error.message,
+        });
+      } else {
+        removePendingEnvironmentCreate(placeholderId);
+        hold?.release();
+        reopenAfterFailedCreate(
+          createScope.nodeId,
+          projectId,
+          { options, promptDraft },
+          error instanceof Error ? error.message : String(error),
+          error instanceof LaunchOutcomeUnknownError,
+        );
+        return false;
+      }
     }
     const createdAt = performance.now();
     if (credentialCheck) {

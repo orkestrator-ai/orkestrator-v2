@@ -31,6 +31,7 @@ import {
   getClaudeTerminalStateCommand,
   arrangeEnvironmentCommand,
   getEnvironmentWorkCommand,
+  listEnvironmentWorkCommand,
   launchEnvironmentCommand,
   runEnvironmentLifecycleCommand,
   reorderEnvironmentsCommand,
@@ -101,6 +102,7 @@ export interface EnvironmentsApi {
   getClaudeTerminalState: Call<typeof getClaudeTerminalStateCommand>;
   arrangeEnvironment: Call<typeof arrangeEnvironmentCommand>;
   getEnvironmentWork: Call<typeof getEnvironmentWorkCommand>;
+  listEnvironmentWork: Call<typeof listEnvironmentWorkCommand>;
   launchEnvironment: Call<typeof launchEnvironmentCommand>;
   runEnvironmentLifecycle: Call<typeof runEnvironmentLifecycleCommand>;
   reorderEnvironments: Call<typeof reorderEnvironmentsCommand>;
@@ -170,6 +172,7 @@ export function environmentsApi(call: CommandCall): EnvironmentsApi {
     getClaudeTerminalState: (args) => call(getClaudeTerminalStateCommand, args),
     arrangeEnvironment: (args) => call(arrangeEnvironmentCommand, args),
     getEnvironmentWork: (args) => call(getEnvironmentWorkCommand, args),
+    listEnvironmentWork: (args) => call(listEnvironmentWorkCommand, args),
     launchEnvironment: (args) => call(launchEnvironmentCommand, args),
     runEnvironmentLifecycle: (args) => call(runEnvironmentLifecycleCommand, args),
     reorderEnvironments: (args) => call(reorderEnvironmentsCommand, args),

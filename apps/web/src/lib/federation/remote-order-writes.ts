@@ -28,7 +28,7 @@ type Write = {
   ids: readonly string[];
   onError: (error: unknown) => void;
 };
-type Pending = { queue: Move[]; latest: Write; writing: boolean; cleanup?: () => void };
+type Pending = { queue: Write[]; latest: Write; writing: boolean; cleanup?: () => void };
 
 /**
  * One active write and a bounded queue of relative moves per owner/project. Owned by
@@ -73,16 +73,25 @@ export function createRemoteOrderWrites(portal: PortalStore) {
 
   const send = (key: string, entry: Pending, write: Write) => {
     entry.writing = true;
-    void reorderFederatedEnvironments(portal, write.ref, write.move).then(
+    void reorderFederatedEnvironments(portal, write.ref, write.move, write.ids).then(
       () => {
         entry.writing = false;
         const next = entry.queue.shift();
-        if (next) send(key, entry, { ...entry.latest, move: next });
+        if (next) send(key, entry, next);
         else settle(key, entry, entry.latest);
       },
       (error: unknown) => {
+        // Each submit hears about its own write: the failed one gets the
+        // cause, and moves still queued behind it are reported as not sent.
+        const dropped = entry.queue.splice(0);
         forget(key, entry);
         write.onError(error);
+        for (const queued of dropped)
+          queued.onError(
+            new Error(
+              "This move was not sent because an earlier move failed. Refresh the machine.",
+            ),
+          );
       },
     );
   };
@@ -109,7 +118,7 @@ export function createRemoteOrderWrites(portal: PortalStore) {
           onError(new Error("Too many pending moves"));
           return;
         }
-        if (entry.writing) entry.queue.push(move);
+        if (entry.writing) entry.queue.push(write);
         entry.cleanup?.();
         entry.cleanup = undefined;
         entry.latest = write;

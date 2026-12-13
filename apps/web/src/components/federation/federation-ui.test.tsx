@@ -862,12 +862,51 @@ describe("RT-02/OP-05: actions keep the destination captured when they started",
     expect(question()).toContain("delete feature on Machine A?");
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete on Machine A" }));
-    await waitFor(() => expect(fake.callsTo("a", "delete_environment")).toHaveLength(1));
-    expect(fake.callsTo("a", "delete_environment")[0]!.args).toEqual({
-      environmentId: "env-1",
+    // A durable delete on the owner, never the legacy command.
+    await waitFor(() => expect(fake.callsTo("a", "run_environment_lifecycle")).toHaveLength(1));
+    expect(fake.callsTo("a", "run_environment_lifecycle")[0]!.args).toMatchObject({
+      kind: "delete",
+      environmentIds: ["env-1"],
     });
-    expect(fake.calls.filter((call) => call.command === "delete_environment")).toHaveLength(1);
-    expect(fake.callsTo("b", "delete_environment")).toHaveLength(0);
+    expect(fake.calls.filter((call) => call.command === "delete_environment")).toHaveLength(0);
+    expect(fake.callsTo("b", "run_environment_lifecycle")).toHaveLength(0);
+  });
+
+  test("a single remote delete whose answer was lost is recovered from the owner's receipt", async () => {
+    const fake = installTwoMachines(({ command, args }) => {
+      if (command === "run_environment_lifecycle") return OUTCOME_UNKNOWN;
+      if (command === "get_environment_work" && args.requestId)
+        return {
+          namespace: "test",
+          installationId: "owner",
+          operation: {
+            kind: "delete",
+            environmentId: args.targetId,
+            targetId: args.targetId,
+            state: "succeeded",
+            stage: "completed",
+            actions: [],
+            revision: 2,
+            operationId: "op-delete",
+          },
+        };
+      return undefined;
+    });
+    renderWithFederation(<ActivityList />);
+    await waitForRows(2);
+    const menu = await openRowActions("Machine A");
+    fireEvent.click(within(menu).getByRole("menuitem", { name: /Delete/ }));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete on Machine A" }));
+    const lookups = () =>
+      fake.callsTo("a", "get_environment_work").filter((call) => call.args.requestId);
+    await waitFor(() => expect(lookups()).toHaveLength(1));
+    const [sent] = fake.callsTo("a", "run_environment_lifecycle");
+    expect(sent!.args).toMatchObject({ kind: "delete", environmentIds: ["env-1"] });
+    // The exact request is read back; nothing is resent and no legacy delete runs.
+    expect(lookups()[0]!.args).toMatchObject({ requestId: sent!.args.requestId });
+    expect(fake.callsTo("a", "run_environment_lifecycle")).toHaveLength(1);
+    expect(fake.calls.filter((call) => call.command === "delete_environment")).toHaveLength(0);
   });
 });
 

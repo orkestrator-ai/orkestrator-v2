@@ -1,4 +1,6 @@
 import { drainProjectHomeEnsures } from "@/lib/project-home-ensures";
+import { LaunchFailedError, LaunchOutcomeUnknownError } from "@/lib/portal/environment-work";
+import { observeEnvironmentWork } from "@/lib/portal/environment-work-observer";
 // Hook for managing environment operations with Electron backend
 import { useCallback, useEffect, useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -231,6 +233,7 @@ function environmentsApi(scope: NodeScope) {
     | "getEnvironmentSnapshotsConditional"
     | "getEnvironments"
     | "getEnvironmentsConditional"
+    | "listEnvironmentWork"
     | "reorderEnvironments"
     | "restartEnvironment"
     | "startEnvironment"
@@ -1074,6 +1077,9 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
             clearEpoch,
           );
           reconcileNodeLifecycleErrors(node);
+          // After a reload or reconnect, show what the owner recorded for
+          // work this window did not watch (a failed launch, stop or restart).
+          void observeEnvironmentWork(api, next);
         }
       } catch (err) {
         if (!scope.disposed && request > reads.applied && request === reads.issued) {
@@ -1160,6 +1166,12 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
         toast.success("Environment created");
         return environment;
       } catch (err) {
+        // The owner created it but recorded a failure: show the row, and keep
+        // the typed error so the caller does not offer a second create.
+        if (err instanceof LaunchFailedError && err.environment) {
+          addEnvironmentToStore(err.environment);
+          throw err;
+        }
         const message = getErrorMessage(err, "Failed to create environment");
         setError(message);
         toast.error("Failed to create environment", {
@@ -1169,7 +1181,9 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
             onClick: () => showError("Failed to create environment", message),
           },
         });
-        throw new Error(message);
+        throw err instanceof LaunchOutcomeUnknownError || err instanceof LaunchFailedError
+          ? err
+          : new Error(message);
       } finally {
         finishEnvironmentCreation(node, pid);
         setLoading(false);
@@ -1199,6 +1213,12 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
         );
         return environment;
       } catch (err) {
+        // The owner created it but recorded a failure: show the row, and keep
+        // the typed error so the caller does not offer a second create.
+        if (err instanceof LaunchFailedError && err.environment) {
+          addEnvironmentToStore(err.environment);
+          throw err;
+        }
         const message = getErrorMessage(err, "Failed to fork environment");
         setError(message);
         toast.error("Failed to fork environment", {
@@ -1208,7 +1228,9 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
             onClick: () => showError("Failed to fork environment", message),
           },
         });
-        throw new Error(message);
+        throw err instanceof LaunchOutcomeUnknownError || err instanceof LaunchFailedError
+          ? err
+          : new Error(message);
       } finally {
         if (projectId) finishEnvironmentCreation(node, projectId);
         setLoading(false);

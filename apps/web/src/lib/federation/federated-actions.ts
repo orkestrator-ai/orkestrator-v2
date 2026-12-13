@@ -7,9 +7,12 @@
  * focus, filter or selection cannot retarget it. The command names are the
  * node's ordinary ones. A lost answer is recorded by the command node as
  * outcome-unknown and surfaces as `OutcomeUnknownError`; it is never resent.
+ * Lifecycle actions go through the owner's durable work commands, which
+ * recover a lost answer by reading the same request; an owner that predates
+ * them is answered with its legacy command (`environment-work.ts`).
  */
 
-import { launchOnOwner, runSingle } from "@/lib/portal/environment-work";
+import { arrangeOnOwner, launchOnOwner, runSingle } from "@/lib/portal/environment-work";
 import { dockerClient } from "@orkestrator/protocol/contract/domains/docker";
 import { environmentsClient } from "@orkestrator/protocol/contract/domains/environments";
 import type { BackendId, EnvironmentRef, ProjectRef } from "@orkestrator/protocol/federation";
@@ -66,16 +69,23 @@ export async function forkFederatedEnvironment(
   return { environmentId: fork.id, projectId: fork.projectId, name: fork.name };
 }
 
-/** Persists a drag within one project of its node, in that node's own order. */
+/**
+ * Persists a drag within one project of its node, in that node's own order.
+ * `environmentIds` is the displayed order, sent only to an owner that
+ * predates relative moves.
+ */
 export async function reorderFederatedEnvironments(
   portal: PortalStore,
   ref: ProjectRef,
   move: { activeId: string; overId: string; side: "before" | "after" },
+  environmentIds: readonly string[] = [],
 ): Promise<void> {
-  await nodeEnvironments(portal, ref.backendId).arrangeEnvironment({
-    projectId: ref.projectId,
-    ...move,
-  });
+  await arrangeOnOwner(
+    nodeEnvironments(portal, ref.backendId),
+    ref.projectId,
+    move,
+    environmentIds,
+  );
 }
 
 /** Called only from the user's confirmation, which names the node and the environment. */
@@ -83,7 +93,6 @@ export async function deleteFederatedEnvironment(
   portal: PortalStore,
   ref: EnvironmentRef,
 ): Promise<void> {
-  await nodeEnvironments(portal, ref.backendId).deleteEnvironment({
-    environmentId: ref.environmentId,
-  });
+  // A durable delete receipt, so a lost answer is recovered from the owner.
+  await runSingle(nodeEnvironments(portal, ref.backendId), "delete", ref.environmentId);
 }

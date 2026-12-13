@@ -270,9 +270,173 @@ test("a new owner reports the saved create at startup and never runs an uncertai
     environmentId: created.id,
     actions: ["review"],
   });
-  expect(await invoke("launch_environment", args)).toMatchObject({
-    id: created.id,
-    status: "stopped",
-  });
+  // The replay reports the recorded interruption instead of success; the
+  // client reads the same request to show the environment it created.
+  await expect(invoke("launch_environment", args)).rejects.toThrow(
+    "Review the stopped environment before starting it.",
+  );
+  expect(await h.storage.getEnvironment(created.id)).toMatchObject({ status: "stopped" });
   expect(await h.storage.getEnvironmentsByProject(projectId)).toHaveLength(1);
+});
+
+test("a create that fails before saving names its cause in the error and the receipt", async () => {
+  await h.storage.updateProject(projectId, { localPath: "" });
+  await expect(invoke("launch_environment", launch("no-path"))).rejects.toThrow(
+    "Project has no local path",
+  );
+  const { operation } = await read("create", projectId, "no-path");
+  expect(operation).toMatchObject({ state: "failed", stage: "creating", actions: ["review"] });
+  expect(operation?.failure).toContain("Project has no local path");
+  expect(operation?.failure).not.toContain("private text");
+  expect(await h.storage.getEnvironmentsByProject(projectId)).toHaveLength(0);
+});
+
+test("a stop ends a pending public setup so a later workspace start is admitted", async () => {
+  const id = await create("public-setup");
+  h.commands.set("start_environment", async ({ environmentId }) => {
+    await h.storage.updateEnvironment(String(environmentId), { status: "running" });
+  });
+  const started = await h.call("environment.start", { environmentId: id }, { requestId: "cli" });
+  if (!started.ok) throw new Error(started.error.message);
+  expect(started.receipt).toMatchObject({ state: "running", stage: "setup" });
+  const run = (kind: string, requestId: string) =>
+    invoke("run_environment_lifecycle", {
+      ...owner,
+      kind,
+      requestId,
+      environmentIds: [id],
+      background: kind !== "stop",
+    }) as Promise<{ operation: EnvironmentWork | null }[]>;
+  // Start and restart wait for setup; stop may interrupt it.
+  expect((await run("start", "early-start"))[0]?.operation).toMatchObject({
+    state: "failed",
+    stage: "busy",
+  });
+  expect((await run("restart", "early-restart"))[0]?.operation).toMatchObject({
+    state: "failed",
+    stage: "busy",
+  });
+  expect((await run("stop", "stop-setup"))[0]?.operation?.state).toBe("succeeded");
+  const cli = await h.storage.publicOperations.findPublicOperationsByRequest("cli", {
+    authority: "operator",
+  });
+  expect(cli.records[0]).toMatchObject({ state: "interrupted" });
+  const after = (await run("start", "after-stop"))[0]?.operation;
+  expect(after?.state).toBe("running");
+  expect(after?.stage).not.toBe("busy");
+});
+
+test("a retried opening agent keeps its receipt active and settles from the final outcome", async () => {
+  const id = await create("opening-retry");
+  const { requestKey, intentFingerprint } = await import("./operation-ledger.js");
+  const generation = h.storage.getResourceGeneration();
+  async function opening(requestId: string) {
+    const scope = `workspace:create:${projectId}`;
+    const { record } = await h.storage.publicOperations.admitPublicOperation({
+      authority: "operator",
+      generation,
+      scope,
+      requestId,
+      action: "environment.create",
+      requestKey: requestKey("operator", "environment.create", scope, requestId),
+      fingerprint: intentFingerprint("environment.create", { requestId }),
+      resolved: { workspaceLifecycle: "create", start: true, agent: true },
+      resources: { environmentId: id, projectId },
+      namespace: owner.namespace,
+    });
+    await h.storage.publicOperations.updatePublicOperation(record.operationId, (row) => ({
+      ...row,
+      state: "running",
+      stage: "opening-agent",
+    }));
+  }
+  const failedAttempt = {
+    tabId: "startup-agent",
+    agent: "codex",
+    style: "native",
+    status: "error",
+    error: "Agent launch failed; the backend will retry.",
+  } as const;
+  await h.storage.updateEnvironment(id, {
+    status: "running",
+    setupPhase: "ready",
+    pendingAgentLaunch: true,
+    startupAgentSession: failedAttempt,
+  } as never);
+  await opening("retrying");
+  expect((await read("create", projectId, "retrying")).operation).toMatchObject({
+    state: "running",
+    stage: "opening-agent",
+    actions: ["refresh"],
+  });
+  await h.storage.updateEnvironment(id, {
+    pendingAgentLaunch: false,
+    startupAgentSession: undefined,
+  } as never);
+  expect((await read("create", projectId, "retrying")).operation).toMatchObject({
+    state: "succeeded",
+  });
+  // A rejected prompt clears the pending launch: that error is final.
+  await h.storage.updateEnvironment(id, {
+    pendingAgentLaunch: false,
+    startupAgentSession: { ...failedAttempt, error: "The agent rejected the initial prompt: no" },
+  } as never);
+  await opening("rejected");
+  const rejected = (await read("create", projectId, "rejected")).operation;
+  expect(rejected).toMatchObject({ state: "failed", actions: ["review"] });
+  expect(rejected?.failure).toContain("rejected the initial prompt");
+});
+
+test("a batch keeps each target's admission failure instead of an empty row", async () => {
+  const a = await create("batch-a"),
+    b = await create("batch-b");
+  const stop = (environmentIds: string[]) =>
+    invoke("run_environment_lifecycle", {
+      ...owner,
+      kind: "stop",
+      requestId: "mixed",
+      environmentIds,
+      background: false,
+    }) as Promise<{ environmentId: string; operation: EnvironmentWork | null }[]>;
+  await stop([b]);
+  const rows = await stop([a, b]);
+  expect(rows.find((row) => row.environmentId === a)?.operation?.state).toBe("succeeded");
+  const conflict = rows.find((row) => row.environmentId === b)?.operation;
+  expect(conflict).toMatchObject({ state: "failed", stage: "admission", actions: ["review"] });
+  expect(conflict?.failure).toContain("different request");
+});
+
+test("a reloaded client discovers the latest work on each environment without a mutation", async () => {
+  const id = await create("observed");
+  await h.storage.updateProject(projectId, { localPath: "" });
+  await invoke("run_environment_lifecycle", {
+    ...owner,
+    kind: "stop",
+    requestId: "observed-stop",
+    environmentIds: [id],
+    background: false,
+  });
+  const listed = (await invoke("list_environment_work", { environmentIds: [id, "missing"] })) as {
+    installationId: string;
+    operations: EnvironmentWork[];
+  };
+  expect(listed.installationId).toBe(owner.installationId);
+  expect(listed.operations).toEqual([
+    expect.objectContaining({ kind: "stop", environmentId: id, state: "succeeded" }),
+  ]);
+  const fresh = await create("observed-launch").catch(() => null);
+  expect(fresh).toBeNull();
+  await expect(invoke("list_environment_work", { environmentIds: [id, id] })).rejects.toThrow(
+    "Invalid environment selection",
+  );
+});
+
+test("an environment detail read carries the owner-managed selection guard", async () => {
+  const id = await create("detail");
+  const detail = (await invoke("get_environment", { environmentId: id })) as Record<
+    string,
+    unknown
+  >;
+  expect(detail.ownerManagedLaunch).toBe(true);
+  expect(detail).not.toHaveProperty("launchRequest");
 });

@@ -91,3 +91,46 @@ describe("the running turn's id (to-do 8107 (retired))", () => {
     expect((await claude.sessionStateSnapshot!("session-1")).turnRunId).toBe("claude-turn");
   });
 });
+
+describe("a state read that defers runtime health", () => {
+  const healthReads = (requests: Array<{ url: string }>) =>
+    requests.filter(({ url }) => url.endsWith("/runtime-health")).length;
+
+  function codexBridge(status: () => Response) {
+    return httpProvider((url) => {
+      if (url.endsWith("/runtime-health")) return Response.json({ summary: {}, notices: [] });
+      if (url.endsWith("/config")) return Response.json({ model: "gpt-held" });
+      return status();
+    }, codexConnection);
+  }
+
+  test("skips the probe until metadata is cached, and says it is not authoritative", async () => {
+    const { provider, requests } = codexBridge(() => Response.json({ status: "idle" }));
+    const deferred = await provider.sessionStateSnapshot!("session-1", {
+      deferRuntimeHealth: true,
+    });
+    expect(deferred).toMatchObject({ status: "idle", runtimeHealthAuthoritative: false });
+    expect(healthReads(requests)).toBe(0);
+  });
+
+  test("answers a missing session as missing, without a probe", async () => {
+    const { provider, requests } = codexBridge(() => new Response(null, { status: 404 }));
+    expect(await provider.sessionStateSnapshot!("session-1", { deferRuntimeHealth: true })).toEqual(
+      { status: "missing" },
+    );
+    expect(healthReads(requests)).toBe(0);
+  });
+
+  test("keeps serving cached metadata once a normal read has cached it", async () => {
+    const { provider, requests } = codexBridge(() => Response.json({ status: "idle" }));
+    expect(await provider.sessionStateSnapshot!("session-1")).toMatchObject({
+      runtimeHealthAuthoritative: true,
+    });
+    expect(healthReads(requests)).toBe(1);
+    // The cache is fresh, so the deferral has nothing to skip and changes nothing.
+    expect(
+      await provider.sessionStateSnapshot!("session-1", { deferRuntimeHealth: true }),
+    ).toMatchObject({ status: "idle", runtimeHealthAuthoritative: true });
+    expect(healthReads(requests)).toBe(1);
+  });
+});

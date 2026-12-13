@@ -1,5 +1,5 @@
 import { isRecordedProcessAlive } from "../process-identity.js";
-import type { PublicActionName } from "@orkestrator/protocol/public-api";
+import type { OperationName } from "@orkestrator/protocol/public-api";
 import type { Environment } from "../models.js";
 import { isSetupReady } from "./actions-environments.js";
 import type { PublicOperationRecord } from "./operation-ledger.js";
@@ -26,9 +26,9 @@ export type ReconcileFunction = (
   context: PublicActionContext,
 ) => Promise<OperationPatch | null>;
 
-const reconcilers = new Map<PublicActionName, ReconcileFunction>();
+const reconcilers = new Map<OperationName, ReconcileFunction>();
 
-export function registerReconciler(action: PublicActionName, reconcile: ReconcileFunction): void {
+export function registerReconciler(action: OperationName, reconcile: ReconcileFunction): void {
   reconcilers.set(action, reconcile);
 }
 
@@ -245,7 +245,8 @@ export async function reconcileOperation(
     context.command.fleetUpdate?.wake();
     return record;
   }
-  if (record.action === "project.remove" && fromPreviousGeneration(record, context)) {
+  const ownerBound = record.action === "project.remove" || record.action === "design.launch";
+  if (ownerBound && fromPreviousGeneration(record, context)) {
     const { ownerPid, ownerStart } = record.resolved ?? {};
     if (
       typeof ownerPid === "number" &&
@@ -253,7 +254,7 @@ export async function reconcileOperation(
     )
       return record;
   }
-  if (record.state === "admitted" && record.action !== "project.remove") {
+  if (record.state === "admitted" && !ownerBound) {
     // Nothing ran for an admitted record. A replay of its key in a later
     // generation runs it; one left unclaimed for a day is closed out so it
     // cannot pin its namespace forever.

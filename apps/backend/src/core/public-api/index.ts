@@ -62,3 +62,4 @@ export { resolveSession, sessionActivity, type ResolvedSession } from "./session
 export { nativeTabsOfLayout, type NativeTabInfo } from "./summaries.js";
 export type { PublicActionContext, PublicActionHandler } from "./types.js";
 export { stopReconciler } from "./reconciler.js";
+export { registerDesignLaunch } from "./design-launch.js";

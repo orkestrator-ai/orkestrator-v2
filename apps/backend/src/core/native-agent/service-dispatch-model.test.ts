@@ -30,6 +30,28 @@ describe("sessionHeldDispatchModelUpdate", () => {
     ).toEqual({ modelId: "gpt-new" });
   });
 
+  test("applies an explicit, different effort on the session's own model", () => {
+    const held = { agent: "codex" as const, controls: { modelId: "gpt-held", reasoningId: "low" } };
+    expect(
+      sessionHeldDispatchModelUpdate({ model: "gpt-held", reasoningEffort: "high" }, held),
+    ).toEqual({ modelId: "gpt-held", reasoningId: "high" });
+    // A session with no stored effort adopts the one the prompt names.
+    expect(
+      sessionHeldDispatchModelUpdate({ model: "gpt-held", reasoningEffort: " high " }, codex),
+    ).toEqual({ modelId: "gpt-held", reasoningId: "high" });
+    for (const reasoningEffort of [undefined, "", "default", "low"]) {
+      expect(
+        sessionHeldDispatchModelUpdate({ model: "gpt-held", reasoningEffort }, held),
+      ).toBeUndefined();
+    }
+    expect(
+      sessionHeldDispatchModelUpdate(
+        { model: "gpt-held", reasoningEffort: "high", modelSource: "default" },
+        held,
+      ),
+    ).toBeUndefined();
+  });
+
   test("leaves the session alone otherwise", () => {
     expect(sessionHeldDispatchModelUpdate({ model: "gpt-held" }, codex)).toBeUndefined();
     expect(

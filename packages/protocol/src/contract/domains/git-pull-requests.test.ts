@@ -43,6 +43,9 @@ const INTERNAL = new Set(["pr_monitor_agent_turn_completed", "pr_monitor_probe_e
 /** Commands added after a domain's first version, with the version that added them. */
 const ADDED_SINCE: Record<string, number> = {
   changes_stage_hunk: 2,
+  changes_get_review: 2,
+  changes_update_review: 2,
+  changes_send_review: 2,
   get_github_pull_request_file_patch: 4,
   // Reads of any repository and writes to the project's own
   // (`commands-github-repository.ts`).
@@ -60,7 +63,7 @@ const ADDED_SINCE: Record<string, number> = {
 };
 
 const DOMAINS = [
-  { domain: gitDomain, commands: GIT_COMMANDS as readonly AnyCommandDef[], count: 23, version: 2 },
+  { domain: gitDomain, commands: GIT_COMMANDS as readonly AnyCommandDef[], count: 26, version: 2 },
   {
     domain: pullRequestsDomain,
     commands: PULL_REQUESTS_COMMANDS as readonly AnyCommandDef[],

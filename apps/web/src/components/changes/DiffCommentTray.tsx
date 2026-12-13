@@ -45,6 +45,11 @@ export function DiffCommentTray({
   inlineDraftKeys?: ReadonlySet<string>;
 }) {
   const scope = useNodeScope();
+  const review = useDiffCommentsStore((state) => state.review);
+  useEffect(
+    () => (isActive ? review(environmentId).observe() : undefined),
+    [review, environmentId, isActive],
+  );
   const environment = useDiffCommentsStore((state) =>
     environmentDiffComments(state, environmentId),
   );

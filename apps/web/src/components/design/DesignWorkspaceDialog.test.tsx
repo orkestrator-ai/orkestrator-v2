@@ -1,15 +1,11 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test, type Mock } from "bun:test";
 import { act, cleanup, createEvent, fireEvent, screen } from "@testing-library/react";
-import { renderInAppCommandScope, renderHookInAppCommandScope } from "@/test/render-in-node-scope";
+import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import type { DesignCapabilities } from "@orkestrator/protocol/design-operations";
 import type { DesignCanvas } from "@orkestrator/protocol/design-canvas";
-import { toast } from "sonner";
 import { resetCapabilities } from "@/lib/design-client";
 import { invoke } from "@/lib/native/backend";
 import { useHostPathPickerStore } from "@/lib/host-path-picker";
-import { useNativeComposeDraftPersistence } from "@/hooks/useNativeComposeDraftPersistence";
-import { awaitComposeDraftWrites, composeDraftKey } from "@/lib/compose-draft-persistence";
-import { nativeComposePersistenceStore } from "@/stores/nativeComposeStore";
 import { createSessionKey } from "@/lib/utils";
 import { configStore } from "@/stores";
 import { environmentStore } from "@/stores/environmentStore";
@@ -27,6 +23,7 @@ import {
   settlePaste,
 } from "./design-paste-test-support";
 import { appCommandStore } from "@/test/app-command-store";
+import { MAX_TABS } from "@/contexts";
 
 // `@/lib/native/backend` is mocked once in tests/setup.ts; vary its behavior here.
 const invokeMock = invoke as unknown as Mock<(command: string, args?: unknown) => Promise<unknown>>;
@@ -67,17 +64,28 @@ const ready: DesignReadinessView = {
   renderer: { state: "ready", ready: true, message: "" },
 };
 
-/** Answers the prepare/execute pair a rollback's `delete_canvas` lifecycle runs. */
-function lifecycleCommand(command: string): unknown {
-  if (command === "design_prepare")
-    return {
-      ok: true,
-      value: { token: "t-1", canvasId: canvas.id, state: "prepared", expiresAt: "" },
-    };
-  if (command === "design_execute") return { ok: true, value: { state: "committed" } };
-  return undefined;
+const history = {
+  namespace: "ns-1797197641119-8a592e14",
+  installationId: "owner",
+  operations: [],
+  more: false,
+};
+function launchReply(args: unknown) {
+  const { requestId, agent } = args as { requestId: string; agent: string | null };
+  return {
+    operationId: "operation",
+    revision: 1,
+    state: "succeeded",
+    stage: "completed",
+    requestId,
+    agent,
+    canvasId: canvas.id,
+    frameId: null,
+    linkId: null,
+    tabId: agent ? "agent-tab" : null,
+    actions: ["open"],
+  };
 }
-
 /** Commands in call order, with `design_action` calls named by their action. */
 function commandNames(): string[] {
   return invokeMock.mock.calls.map(([command, args]) =>
@@ -108,10 +116,8 @@ beforeEach(() => {
   invokeMock.mockImplementation(async (command: string, args?: unknown) => {
     if (command === "enqueue_prompt_queue_message") return {};
     if (command === "get_compose_draft") return null;
-    const action = (args as { action?: string } | undefined)?.action;
-    if (command === "design_action" && action === "create_canvas") return canvas;
-    const lifecycle = lifecycleCommand(command);
-    if (lifecycle) return lifecycle;
+    if (command === "design_get_launch") return history;
+    if (command === "design_launch") return launchReply(args);
     throw new Error(`Unexpected command: ${command}`);
   });
 });
@@ -203,9 +209,8 @@ describe("DesignWorkspaceDialog", () => {
       if (command === "get_compose_draft") return null;
       const request = args as { action?: string; filePath?: string };
       if (command === "write_local_file") return write ?? `/tmp/wt/${request.filePath}`;
-      if (request.action === "create_canvas") return canvas;
-      const lifecycle = lifecycleCommand(command);
-      if (lifecycle) return lifecycle;
+      if (command === "design_get_launch") return history;
+      if (command === "design_launch") return launchReply(args);
       throw new Error(`Unexpected command: ${command}`);
     });
     return restore;
@@ -217,8 +222,7 @@ describe("DesignWorkspaceDialog", () => {
     const restore = supportPaste(write.promise);
     const handler = invokeMock.getMockImplementation()!;
     invokeMock.mockImplementation((command, args) => {
-      if (command === "design_action" && (args as { action: string }).action === "create_canvas")
-        return createCanvas.promise;
+      if (command === "design_launch") return createCanvas.promise.then(() => launchReply(args));
       return handler(command, args);
     });
     let attachments: unknown[] = [];
@@ -582,7 +586,7 @@ describe("DesignWorkspaceDialog", () => {
     expect(invokeMock).not.toHaveBeenCalled();
   });
 
-  test("layout failure before the agent exists rolls back and keeps the brief", async () => {
+  test("layout failure keeps the saved workspace and offers recovery", async () => {
     const createTab = mock((_type: CreatableTabType, _options?: CreateTabOptions) => false);
     const { onOpenChange } = mount(createTab);
     await flush();
@@ -590,13 +594,9 @@ describe("DesignWorkspaceDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create design workspace" }));
     await flush();
     expect(createTab.mock.calls.map((call) => call[0])).toEqual(["design-canvas"]);
-    // The rollback deletes through the lifecycle operation, never a v1 `delete_canvas` action.
-    expect(commandNames()).toEqual(["create_canvas", "design_prepare", "design_execute"]);
-    expect(
-      invokeMock.mock.calls.find(([command]) => command === "design_prepare")?.[1],
-    ).toMatchObject({ descriptor: { canvasId: canvas.id, input: { kind: "delete_canvas" } } });
+    expect(commandNames()).toEqual(["design_get_launch", "design_launch"]);
     expect(screen.getByRole("alert").textContent).toContain("Could not open a tab");
-    expect(screen.queryByRole("button", { name: "Open design" }) === null).toBe(true);
+    expect(screen.getByRole("button", { name: "Open design" })).toBeTruthy();
     expect(brief().value).toBe("Keep me");
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
   });
@@ -628,7 +628,7 @@ describe("DesignWorkspaceDialog", () => {
     expect(contextDraft.annotations[0]!.source).toBe("design");
     expect(contextDraft.annotations[0]!.text).toContain(`Canvas ID: ${canvas.id}`);
     expect(commandNames()).not.toContain("design_prepare");
-    expect(screen.getByRole("alert").textContent).toContain("Your design was created");
+    expect(screen.getByRole("alert").textContent).toContain("agent mount failed");
     fireEvent.click(screen.getByRole("button", { name: "Open design" }));
     expect(createTab.mock.calls.at(-1)).toEqual([
       "design-canvas",
@@ -637,225 +637,210 @@ describe("DesignWorkspaceDialog", () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
-  test("a pasted image is attached to the agent's initial prompt", async () => {
-    const restorePaste = installImagePasteSupport();
-    appCommandStore(environmentStore).setState({
-      environments: [
-        {
-          id: "env-1",
-          containerId: null,
-          status: "running",
-          environmentType: "local",
-          worktreePath: "/tmp/wt",
-        } as Environment,
-      ],
+  test("a pasted image and brief travel only in the backend request", async () => {
+    const restore = supportPaste();
+    try {
+      const createTab = mock((_type: CreatableTabType, _options?: CreateTabOptions) => true);
+      mount(createTab);
+      await flush();
+      await pasteImage(brief());
+      fireEvent.change(brief(), { target: { value: "Sketch this" } });
+      fireEvent.click(screen.getByRole("button", { name: "Create design workspace" }));
+      await flush();
+      expect(invokeMock.mock.calls.find(([name]) => name === "design_launch")?.[1]).toMatchObject({
+        brief: "Sketch this",
+        attachments: [{ type: "image", path: expect.stringContaining("/tmp/wt/") }],
+      });
+      expect(createTab.mock.calls[1]?.[1]?.initialPrompt).toBeUndefined();
+      expect(commandNames()).not.toContain("enqueue_prompt_queue_message");
+    } finally {
+      restore();
+    }
+  });
+
+  test("a lost reply reads the same key and opens the recovered resource", async () => {
+    let saved: ReturnType<typeof launchReply> | undefined;
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === "design_get_launch") {
+        if (saved) expect(args).toMatchObject({ requestId: saved.requestId });
+        return { ...history, operations: saved ? [saved] : [] };
+      }
+      saved = launchReply(args);
+      throw new Error("lost");
     });
-    appCommandStore(nativeComposeStore).setState({ drafts: new Map() });
-    invokeMock.mockImplementation(async (command: string, args?: unknown) => {
-      const request = args as {
-        action?: string;
-        worktreePath?: string;
-        filePath?: string;
-      };
-      if (command === "design_action" && request.action === "create_canvas") return canvas;
-      if (command === "write_local_file") return `${request.worktreePath}/${request.filePath}`;
-      if (command === "enqueue_prompt_queue_message") return queueWrite.promise;
-      if (command === "get_compose_draft") return null;
+    const tab = mock(() => true);
+    mount(tab);
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Create design workspace" }));
+    await flush();
+    expect(commandNames()).toEqual(["design_get_launch", "design_launch", "design_get_launch"]);
+    expect(tab).toHaveBeenCalledTimes(2);
+  });
+  test("a plain HTTP origin without randomUUID still launches with a UUID", async () => {
+    const original = crypto.randomUUID;
+    Object.defineProperty(crypto, "randomUUID", { value: undefined, configurable: true });
+    try {
+      mount(mock(() => true));
+      await flush();
+      fireEvent.click(screen.getByRole("button", { name: "Create design workspace" }));
+      await flush();
+    } finally {
+      Object.defineProperty(crypto, "randomUUID", { value: original, configurable: true });
+    }
+    const request = invokeMock.mock.calls.find(([name]) => name === "design_launch")?.[1] as {
+      requestId: string;
+    };
+    expect(request.requestId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+  });
+
+  test("closing during an import releases busy state and drops the late result", async () => {
+    const pending = deferred<DesignCanvas>();
+    invokeMock.mockImplementation(async (command) => {
+      if (command === "design_import_host_file") return pending.promise;
+      if (command === "design_get_launch") return history;
       throw new Error(`Unexpected command: ${command}`);
     });
-    const queueWrite = deferred<unknown>();
-    let draftAtLaunch: ReturnType<typeof nativeComposeDraft> | null = null;
-    const createTab = mock((type: CreatableTabType, options?: CreateTabOptions) => {
-      if (type === "claude")
-        draftAtLaunch = nativeComposeDraft(
-          appCommandStore(nativeComposeStore).getState(),
-          createSessionKey("env-1", options!.tabId!),
-        );
+    const createTab = mock(() => true);
+    const props = {
+      onOpenChange: mock(() => {}),
+      createTab,
+      environmentId: "env-1",
+      loadReadiness: async () => ready,
+    };
+    const rendered = renderInAppCommandScope(<DesignWorkspaceDialog {...props} open />);
+    await flush();
+    await switchTo("Open design");
+    fireEvent.click(screen.getByRole("button", { name: "Choose .orkdes file…" }));
+    await act(async () => useHostPathPickerStore.getState().settle("/tmp/slow.orkdes"));
+    rendered.rerender(<DesignWorkspaceDialog {...props} open={false} />);
+    await flush();
+    await act(async () => pending.resolve(canvas));
+    rendered.rerender(<DesignWorkspaceDialog {...props} open />);
+    await flush();
+    expect(createTab).not.toHaveBeenCalled();
+    expect(
+      (screen.getByRole("button", { name: "Choose .orkdes file…" }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+    await switchTo("New design");
+    expect(
+      (screen.getByRole("button", { name: "Create design workspace" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+  });
+
+  test("checking a context-only launch that finished later opens its agent with the design context", async () => {
+    let saved: ReturnType<typeof launchReply> | undefined;
+    let running = true;
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === "get_compose_draft") return null;
+      if (command === "design_get_launch") {
+        if (!saved) return history;
+        const answer = running
+          ? { ...saved, state: "running", stage: "create-document", actions: ["refresh"] }
+          : saved;
+        return { ...history, operations: [answer] };
+      }
+      if (command === "design_launch") {
+        saved = launchReply(args);
+        throw new Error("lost");
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const createTab = mock((_type: CreatableTabType, options?: CreateTabOptions) => {
       appCommandStore(paneLayoutStore)
         .getState()
         .addTab("pane-1", { id: options!.tabId!, type: "plain" }, "env-1");
       return true;
     });
-    try {
-      const { onOpenChange } = mount(createTab);
-      await flush();
-      fireEvent.change(brief(), { target: { value: "Match this screenshot" } });
-      await pasteImage(brief());
-
-      const attached = screen.getByRole("list", { name: "Attached images" });
-      expect(attached.querySelectorAll("img")).toHaveLength(1);
-      expect(brief().value).toBe("Match this screenshot");
-
-      fireEvent.click(screen.getByRole("button", { name: "Create design workspace" }));
-      await flush();
-
-      const agentCall = createTab.mock.calls.find((call) => call[0] === "claude");
-      expect(agentCall?.[1]?.initialPrompt).toContain("Match this screenshot");
-      expect(draftAtLaunch).not.toBeNull();
-      expect(draftAtLaunch!.attachments).toHaveLength(1);
-      expect(agentCall?.[1]?.initialPromptAttachments).toEqual(draftAtLaunch!.attachments);
-      expect(draftAtLaunch!.attachments[0]).toMatchObject({ type: "image" });
-      expect(draftAtLaunch!.attachments[0]!.path).toStartWith("/tmp/wt/.orkestrator/clipboard/");
-      expect(onOpenChange).toHaveBeenCalledWith(false);
-
-      // The backend queue gets the same brief and image under the tab's
-      // opening-prompt id, so it is sent even if the tab never mounts.
-      const tabId = agentCall![1]!.tabId!;
-      const sessionKey = createSessionKey("env-1", tabId);
-      const queued = invokeMock.mock.calls.find(
-        ([command]) => command === "enqueue_prompt_queue_message",
-      )?.[1] as { queueKey: string; environmentId: string; message: Record<string, unknown> };
-      expect(queued.queueKey).toBe(`claude\u0000${sessionKey}`);
-      expect(queued.message).toMatchObject({
-        id: `initial-prompt:env-1:${tabId}`,
-        requestId: `initial-prompt:env-1:${tabId}`,
-        text: agentCall![1]!.initialPrompt,
-        attachments: [
-          {
-            type: "image",
-            path: draftAtLaunch!.attachments[0]!.path,
-            filename: expect.any(String),
-          },
-        ],
-      });
-      // Until the queue write lands, the draft is the renderer fallback.
-      expect(
-        nativeComposeDraft(appCommandStore(nativeComposeStore).getState(), sessionKey).attachments,
-      ).toHaveLength(1);
-      queueWrite.resolve({});
-      await flush();
-      expect(
-        nativeComposeDraft(appCommandStore(nativeComposeStore).getState(), sessionKey).attachments,
-      ).toEqual([]);
-    } finally {
-      restorePaste();
-    }
+    const { onOpenChange } = mount(createTab);
+    await flush();
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), {
+      target: { value: "Submitted name" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create design workspace" }));
+    await flush();
+    expect(screen.getByRole("alert").textContent).toContain("Launch not confirmed");
+    // Edits made after the launch never reach it.
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), {
+      target: { value: "Edited later" },
+    });
+    running = false;
+    fireEvent.click(screen.getByRole("button", { name: "Check launch" }));
+    await flush();
+    expect(createTab.mock.calls.map(([type]) => type)).toEqual(["design-canvas", "claude"]);
+    const agentOptions = createTab.mock.calls.find(([type]) => type === "claude")![1]!;
+    expect(agentOptions.tabId).toBe("agent-tab");
+    const draft = nativeComposeDraft(
+      appCommandStore(nativeComposeStore).getState(),
+      createSessionKey("env-1", "agent-tab"),
+    );
+    expect(draft.annotations.map((annotation) => annotation.source)).toEqual(["design"]);
+    expect(draft.annotations[0]!.text).toContain("Submitted name");
+    expect(commandNames().filter((name) => name === "design_launch")).toHaveLength(1);
+    expect(commandNames()).not.toContain("enqueue_prompt_queue_message");
+    expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
-  for (const enqueueFails of [false, true]) {
-    test(
-      enqueueFails
-        ? "reports enqueue failure and retains prompt and images for fallback"
-        : "removes saved seeded images after hydration, unmount and a pending flush",
-      async () => {
-        const restore = supportPaste();
-        const queueWrite = deferred<unknown>();
-        const flushWrite = deferred<void>();
-        let saved: {
-          value: Record<string, unknown>;
-          revision: number;
-          ownerType: string;
-          ownerId: string;
-        } | null = null;
-        const handler = invokeMock.getMockImplementation()!;
-        invokeMock.mockImplementation(async (command, args) => {
-          if (command === "enqueue_prompt_queue_message") return queueWrite.promise;
-          if (command === "get_compose_draft") return saved;
-          if (command === "delete_compose_draft") {
-            expect((args as { expectedRevision: number }).expectedRevision).toBe(
-              saved?.revision ?? 0,
-            );
-            saved = null;
-            return;
-          }
-          if (command === "save_compose_draft") {
-            const request = args as {
-              value: Record<string, unknown>;
-              expectedRevision: number;
-              ownerType: string;
-              ownerId: string;
-            };
-            if (!saved) await flushWrite.promise;
-            expect(request.expectedRevision).toBe(saved?.revision ?? 0);
-            saved = { ...request, revision: (saved?.revision ?? 0) + 1 };
-            return saved;
-          }
-          return handler(command, args);
-        });
-        const error = spyOn(toast, "error");
-        const createTab = mock((_type: CreatableTabType, options?: CreateTabOptions) => {
-          appCommandStore(paneLayoutStore).getState().addTab(
-            "pane-1",
-            {
-              id: options!.tabId!,
-              type: "plain",
-              initialPrompt: options?.initialPrompt,
-            },
-            "env-1",
-          );
-          return true;
-        });
-        try {
-          mount(createTab);
-          await flush();
-          await pasteImage(brief());
-          fireEvent.change(brief(), { target: { value: "Match the screenshot" } });
-          fireEvent.click(screen.getByRole("button", { name: "Create design workspace" }));
-          await flush();
-          const options = createTab.mock.calls.find(([type]) => type === "claude")![1]!;
-          const sessionKey = createSessionKey("env-1", options.tabId!);
-          const key = composeDraftKey("claude", "env-1", sessionKey);
-          const images = nativeComposeDraft(
-            appCommandStore(nativeComposeStore).getState(),
-            sessionKey,
-          ).attachments;
-          expect(images).toHaveLength(1);
-          if (enqueueFails) {
-            await act(async () => queueWrite.reject(new Error("Queue offline")));
-            expect(error).toHaveBeenCalledWith("Could not send the design opening prompt", {
-              description: "Queue offline",
-            });
-            expect(
-              appCommandStore(paneLayoutStore)
-                .getState()
-                .getAllTabs("env-1")
-                .find((tab) => tab.id === options.tabId)?.initialPrompt,
-            ).toBe(options.initialPrompt);
-            expect(
-              nativeComposeDraft(appCommandStore(nativeComposeStore).getState(), sessionKey)
-                .attachments,
-            ).toEqual(images);
-          } else {
-            const hook = renderHookInAppCommandScope(() =>
-              useNativeComposeDraftPersistence(
-                "claude",
-                "env-1",
-                sessionKey,
-                nativeComposePersistenceStore,
-              ),
-            );
-            await flush();
-            hook.unmount(); // Enqueues the seeded-image save, still waiting for acknowledgement.
-            await act(async () => queueWrite.resolve({}));
-            expect(saved).toBeNull();
-            await act(async () => flushWrite.resolve());
-            await awaitComposeDraftWrites(key);
-            expect(saved!.value).toMatchObject({ text: "", attachments: [] });
-            // A hidden tab can now remount without resurrecting queue-owned images.
-            appCommandStore(nativeComposeStore).getState().clearDraft(sessionKey);
-            renderHookInAppCommandScope(() =>
-              useNativeComposeDraftPersistence(
-                "claude",
-                "env-1",
-                sessionKey,
-                nativeComposePersistenceStore,
-              ),
-            );
-            await flush();
-            expect(
-              nativeComposeDraft(appCommandStore(nativeComposeStore).getState(), sessionKey)
-                .attachments,
-            ).toEqual([]);
-            expect(error).not.toHaveBeenCalled();
-          }
-        } finally {
-          flushWrite.resolve();
-          error.mockRestore();
-          restore();
-        }
-      },
-    );
-  }
+  test("a launch refused before admission shows the reason and lets a new request start", async () => {
+    invokeMock.mockImplementation(async (command) => {
+      if (command === "design_get_launch") return history;
+      if (command === "design_launch") throw new Error("Design agent disabled");
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    mount(mock(() => true));
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Create design workspace" }));
+    await flush();
+    expect(screen.getByRole("alert").textContent).toContain("Design agent disabled");
+    expect(screen.queryByRole("button", { name: "Check launch" }) === null).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Create design workspace" }));
+    await flush();
+    const requests = invokeMock.mock.calls
+      .filter(([name]) => name === "design_launch")
+      .map(([, args]) => (args as { requestId: string }).requestId);
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).not.toBe(requests[1]);
+  });
+
+  test("a pending launch can be checked while a blocker stops new launches", async () => {
+    let saved: ReturnType<typeof launchReply> | undefined;
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === "design_get_launch") {
+        if (saved) expect(args).toMatchObject({ requestId: saved.requestId });
+        return { ...history, operations: saved ? [saved] : [] };
+      }
+      if (command === "design_launch") {
+        saved = { ...launchReply(args), state: "running", actions: ["refresh"] };
+        throw new Error("lost");
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const createTab = mock(() => true);
+    mount(createTab);
+    await flush();
+    fireEvent.change(brief(), { target: { value: "Sketch" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create design workspace" }));
+    await flush();
+    expect(screen.getByRole("alert").textContent).toContain("Launch not confirmed");
+    // The layout fills up in the background: a fresh launch is blocked, a check is not.
+    act(() => {
+      const layouts = appCommandStore(paneLayoutStore);
+      for (let index = 0; index < MAX_TABS; index++)
+        layouts.getState().addTab("pane-1", { id: `filler-${index}`, type: "plain" }, "env-1");
+    });
+    expect(document.getElementById("design-create-blocker")?.textContent).toMatch(/tab/i);
+    saved = { ...saved!, state: "succeeded", actions: ["open"] };
+    const check = screen.getByRole("button", { name: "Check launch" }) as HTMLButtonElement;
+    expect(check.disabled).toBe(false);
+    fireEvent.click(check);
+    await flush();
+    expect(commandNames().at(-1)).toBe("design_get_launch");
+    expect(commandNames().filter((name) => name === "design_launch")).toHaveLength(1);
+    // The full layout refuses the tab, and says so.
+    expect(screen.getByRole("alert").textContent).toBeTruthy();
+  });
 
   test("a pasted image can be removed before launch", async () => {
     const restorePaste = installImagePasteSupport();
@@ -910,115 +895,12 @@ describe("DesignWorkspaceDialog", () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
-  function installLaunchCommands(capabilityRead: () => Promise<unknown>) {
-    invokeMock.mockImplementation(async (command, args) => {
-      if (command === "enqueue_prompt_queue_message") return {};
-      if (command === "get_compose_draft") return null;
-      if (command === "design_capabilities") return capabilityRead();
-      if (command === "design_session_link")
-        return {
-          ok: true,
-          value: { id: "link-1", createdAt: "now", ...(args as { link: object }).link },
-        };
-      if ((args as { action?: string }).action === "create_canvas") return canvas;
-      throw new Error(`Unexpected command: ${command}`);
-    });
+  function installLaunchCommands(read: () => Promise<unknown>) {
+    invokeMock.mockImplementation(async (command, args) =>
+      command === "design_get_launch" ? read() : launchReply(args),
+    );
   }
-
-  for (const outcome of ["delayed", "rejected", "ready-without-sessions"] as const) {
-    test(`capability fallback ${outcome} creates once with the intended session support`, async () => {
-      const pending = deferred<unknown>();
-      installLaunchCommands(() => pending.promise);
-      appCommandStore(configStore)
-        .getState()
-        .updateGlobalConfig({
-          agentSettings: {
-            platforms: {
-              claude: { model: "claude-sonnet-5", reasoningEffort: "high", fastMode: true },
-            },
-          },
-        });
-      const createTab = mock((_type: CreatableTabType, options?: CreateTabOptions) => {
-        appCommandStore(paneLayoutStore)
-          .getState()
-          .addTab("pane-1", { id: options!.tabId!, type: "plain" }, "env-1");
-        return true;
-      });
-      const onOpenChange = mock();
-      renderInAppCommandScope(
-        <DesignWorkspaceDialog
-          open
-          onOpenChange={onOpenChange}
-          environmentId="env-1"
-          createTab={createTab}
-          loadReadiness={
-            outcome === "ready-without-sessions" ? async () => ready : () => new Promise(() => {})
-          }
-        />,
-      );
-      await flush();
-      fireEvent.change(brief(), { target: { value: "A calmer checkout" } });
-      const submit = screen.getByRole("button", { name: "Create design workspace" });
-      fireEvent.click(submit);
-      await flush();
-      if (outcome !== "ready-without-sessions") {
-        expect(createTab).not.toHaveBeenCalled();
-        expect(invokeMock.mock.calls.map(([command]) => command)).toEqual(["design_capabilities"]);
-        expect((submit as HTMLButtonElement).disabled).toBe(true);
-        fireEvent.click(submit);
-        await act(async () => {
-          if (outcome === "rejected") pending.reject(new Error("Network disconnected"));
-          else pending.resolve({ ok: true, value: capabilities });
-        });
-        await flush();
-      }
-      expect(createTab.mock.calls.map(([type]) => type)).toEqual(["design-canvas", "claude"]);
-      expect(
-        invokeMock.mock.calls.filter(
-          ([command, args]) =>
-            command === "design_action" && (args as { action?: string }).action === "create_canvas",
-        ),
-      ).toHaveLength(1);
-      const agentOptions = createTab.mock.calls.find(([type]) => type === "claude")![1]!;
-      const enqueues = invokeMock.mock.calls.filter(
-        ([command]) => command === "enqueue_prompt_queue_message",
-      );
-      expect(enqueues).toHaveLength(1);
-      expect(enqueues[0]![1]).toMatchObject({
-        queueKey: `claude\u0000${createSessionKey("env-1", agentOptions.tabId!)}`,
-        environmentId: "env-1",
-        message: {
-          id: `initial-prompt:env-1:${agentOptions.tabId}`,
-          requestId: `initial-prompt:env-1:${agentOptions.tabId}`,
-          text: agentOptions.initialPrompt,
-          attachments: [],
-          model: agentOptions.initialAgentModel,
-          ...(agentOptions.initialReasoningEffort
-            ? { effort: agentOptions.initialReasoningEffort }
-            : {}),
-          ...(typeof agentOptions.initialFastMode === "boolean"
-            ? { fastModeEnabled: agentOptions.initialFastMode }
-            : {}),
-          planModeEnabled: false,
-        },
-      });
-      expect(agentOptions.initialAgentModel).toBe("claude-sonnet-5");
-      expect(agentOptions.initialReasoningEffort).toBe("high");
-      expect(agentOptions.initialFastMode).toBe(true);
-      expect(agentOptions.initialConversationMode).toBe("build");
-      const links = invokeMock.mock.calls.filter(([command]) => command === "design_session_link");
-      expect(links).toHaveLength(outcome === "delayed" ? 1 : 0);
-      if (outcome === "ready-without-sessions")
-        expect(invokeMock.mock.calls.some(([command]) => command === "design_capabilities")).toBe(
-          false,
-        );
-      expect(onOpenChange).toHaveBeenCalledWith(false);
-      expect(screen.queryByRole("alert") === null).toBe(true);
-    });
-  }
-
   test("without a brief the agent opens with no automatic prompt", async () => {
-    installLaunchCommands(async () => ({ ok: true, value: capabilities }));
     const createTab = mock((_type: CreatableTabType, options?: CreateTabOptions) => {
       appCommandStore(paneLayoutStore)
         .getState()
@@ -1094,7 +976,7 @@ describe("DesignWorkspaceDialog", () => {
         await flush();
         fireEvent.click(screen.getByRole("button", { name: "Create design workspace" }));
         await flush();
-        expect(invokeMock.mock.calls.map(([command]) => command)).toEqual(["design_capabilities"]);
+        expect(invokeMock.mock.calls.map(([command]) => command)).toEqual(["design_get_launch"]);
         const gateway = window.orkestratorGateway;
         try {
           if (scopeChange === "backend")
@@ -1107,13 +989,11 @@ describe("DesignWorkspaceDialog", () => {
           );
           await flush();
           await act(async () => {
-            if (outcome === "resolve") pending.resolve({ ok: true, value: capabilities });
+            if (outcome === "resolve") pending.resolve(history);
             else pending.reject(new Error("Network disconnected"));
           });
           await flush();
-          expect(invokeMock.mock.calls.map(([command]) => command)).toEqual([
-            "design_capabilities",
-          ]);
+          expect(invokeMock.mock.calls.map(([command]) => command)).toEqual(["design_get_launch"]);
           expect(createTab).not.toHaveBeenCalled();
           expect(onOpenChange).not.toHaveBeenCalled();
           expect(appCommandStore(nativeComposeStore).getState().drafts.size).toBe(0);
@@ -1128,67 +1008,6 @@ describe("DesignWorkspaceDialog", () => {
         }
       });
     }
-  }
-
-  // The readiness probe waits on the renderer, so Create can be pressed while it
-  // is still loading. Found by the live design cycle: the agent was never linked.
-  for (const backend of ["v2", "pre-capabilities"] as const) {
-    test(`links the design agent on a ${backend} backend only, even before readiness loads`, async () => {
-      resetCapabilities();
-      const warning = spyOn(toast, "warning");
-      invokeMock.mockImplementation(async (command: string, args?: unknown) => {
-        if (command === "enqueue_prompt_queue_message") return {};
-        if (command === "get_compose_draft") return null;
-        if (command === "design_capabilities") {
-          if (backend === "pre-capabilities")
-            throw new Error("Unknown backend command: design_capabilities");
-          return { ok: true, value: { protocolVersion: 2, sessions: true } };
-        }
-        if (command === "design_session_link")
-          return {
-            ok: true,
-            value: { id: "link-1", createdAt: "now", ...(args as { link: object }).link },
-          };
-        if ((args as { action?: string }).action === "create_canvas") return canvas;
-        throw new Error(`Unexpected command: ${command}`);
-      });
-      const createTab = mock((_type: CreatableTabType, options?: CreateTabOptions) => {
-        appCommandStore(paneLayoutStore)
-          .getState()
-          .addTab("pane-1", { id: options!.tabId!, type: "plain" }, "env-1");
-        return true;
-      });
-      try {
-        renderInAppCommandScope(
-          <DesignWorkspaceDialog
-            open
-            onOpenChange={() => {}}
-            environmentId="env-1"
-            createTab={createTab}
-            loadReadiness={() => new Promise<DesignReadinessView>(() => {})}
-          />,
-        );
-        await flush();
-        fireEvent.click(screen.getByRole("button", { name: "Create design workspace" }));
-        await flush();
-        const agentTab = createTab.mock.calls.find(([type]) => type === "claude")?.[1]?.tabId;
-        expect(agentTab).toBeTruthy();
-        const links = invokeMock.mock.calls.filter(
-          ([command]) => command === "design_session_link",
-        );
-        if (backend === "v2") {
-          expect(links.map(([, args]) => (args as { link: unknown }).link)).toEqual([
-            { tabId: agentTab, platform: "claude", role: "design" },
-          ]);
-        } else {
-          expect(links).toHaveLength(0);
-        }
-        expect(warning).not.toHaveBeenCalled();
-      } finally {
-        warning.mockRestore();
-        resetCapabilities();
-      }
-    });
   }
 
   test("a blank name is rejected before anything is created", async () => {
@@ -1300,7 +1119,7 @@ describe("DesignWorkspaceDialog", () => {
           );
       });
     const createCanvasCalls = () =>
-      commandNames().filter((command) => command === "create_canvas").length;
+      commandNames().filter((command) => command === "design_launch").length;
 
     for (const modifier of [{ metaKey: true }, { ctrlKey: true }]) {
       test(`${Object.keys(modifier)[0]}+Enter in the brief creates the workspace like the button`, async () => {
@@ -1314,7 +1133,9 @@ describe("DesignWorkspaceDialog", () => {
         await flush();
         expect(createCanvasCalls()).toBe(1);
         expect(createTab.mock.calls.map(([type]) => type)).toEqual(["design-canvas", "claude"]);
-        expect(createTab.mock.calls[1]![1]?.initialPrompt).toContain("A calmer checkout");
+        expect(invokeMock.mock.calls.find(([name]) => name === "design_launch")?.[1]).toMatchObject(
+          { brief: "A calmer checkout" },
+        );
         expect(onOpenChange).toHaveBeenCalledWith(false);
       });
     }
@@ -1425,8 +1246,8 @@ describe("DesignWorkspaceDialog", () => {
       invokeMock.mockImplementation(async (command: string, args?: unknown) => {
         if (command === "enqueue_prompt_queue_message") return {};
         if (command === "get_compose_draft") return null;
-        if ((args as { action?: string } | undefined)?.action === "create_canvas")
-          return pending.promise;
+        if (command === "design_get_launch") return history;
+        if (command === "design_launch") return pending.promise.then(() => launchReply(args));
         throw new Error(`Unexpected command: ${command}`);
       });
       const createTab = addingCreateTab();

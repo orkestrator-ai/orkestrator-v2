@@ -83,6 +83,7 @@ async function withProjection(
     options,
     catalogs,
     observedActivity: () => undefined,
+    hasPendingSessionMutation: () => false,
     providerGeneration: () => "generation-1",
     now: () => Date.now(),
     isStopped: () => false,

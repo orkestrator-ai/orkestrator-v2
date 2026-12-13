@@ -210,7 +210,7 @@ when it starts, so remote access returns with the backend.
 
 ## Standalone service
 
-`orkestrator service install [--release V] [--yes] [-- <serve args>]`
+`orkestrator service install [--desktop] [--release V] [--yes] [-- <serve args>]`
 ([`service.ts`](../../packages/cli/src/client/commands/service.ts)) sets up
 the service:
 0. With no serve arguments, an interactive terminal, human output and no
@@ -270,7 +270,11 @@ Both rules were qualified with two services in a disposable systemd container
 on 2026-11-06 (to-dos 0244 and 7370, retired 2026-11-10; the records are in
 their Git history).
 
+`--desktop` opts this directory into [service-managed desktop use](remote-gateway.md#desktop-lifetime).
+Electron leaves host updates to the launcher in this mode.
+
 `service status` reports:
+- the configured desktop mode and active backend owner
 - the unit, and whether it is running
 - the current and previous releases
 - the last ready version

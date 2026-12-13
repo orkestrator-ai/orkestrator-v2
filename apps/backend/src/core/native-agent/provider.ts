@@ -81,8 +81,8 @@ function applySignInGuidance(
   }
   const state = provider.sessionStateSnapshot?.bind(provider);
   if (state) {
-    provider.sessionStateSnapshot = async (sessionId) =>
-      withSignInGuidance(await state(sessionId), guidance);
+    provider.sessionStateSnapshot = async (sessionId, options) =>
+      withSignInGuidance(await state(sessionId, options), guidance);
   }
 }
 

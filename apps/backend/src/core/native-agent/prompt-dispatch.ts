@@ -1175,7 +1175,12 @@ export class NativeAgentPromptDispatch {
       // Codex holds effort on the session. Do not journal or replay a stale
       // Persistent preference that the effective model did not accept.
       if (input.agent === "codex" && input.reasoningEffort === "persistent") {
-        const switchTo = sessionHeldDispatchModelUpdate(input, session)?.modelId;
+        // An effort-only update keeps the session's model, so it is not a switch.
+        const update = sessionHeldDispatchModelUpdate(input, session);
+        const switchTo =
+          update?.modelId && update.modelId !== session.controls?.modelId
+            ? update.modelId
+            : undefined;
         const reasoningEffort = switchTo
           ? await resolveLaunchEffort(
               input.agent,

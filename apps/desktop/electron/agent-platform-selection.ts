@@ -6,6 +6,7 @@ import {
   type AgentPlatform,
 } from "@orkestrator/protocol/agent-platforms";
 import {
+  loadAgentPlatformSelection,
   AGENT_CONFIG_FILE,
   AGENT_PLATFORM_SELECTION_FILE,
   readJsonFile,
@@ -87,4 +88,23 @@ export async function applyAgentTestPlatformSelection(
       ),
     },
   });
+}
+
+// Service-managed desktops never run this step. Their launcher owns platform
+// provisioning, including activation of the version it is about to run.
+export async function desktopPlatformSelection(
+  dataDir: string,
+  testPlatforms: readonly AgentPlatform[] | undefined,
+  choose: () => Promise<AgentPlatform[]>,
+) {
+  if (testPlatforms) {
+    // Keep the isolated backend's own selection aligned with its toolchain.
+    await applyAgentTestPlatformSelection(dataDir, testPlatforms);
+    return testPlatforms;
+  }
+  const selection = await loadAgentPlatformSelection(dataDir);
+  if (!selection.needsFirstRunChoice) return selection.enabled;
+  const enabled = await choose();
+  await saveAgentPlatformSelection(dataDir, enabled);
+  return enabled;
 }

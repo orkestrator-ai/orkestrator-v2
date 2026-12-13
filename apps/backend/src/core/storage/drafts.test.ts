@@ -593,4 +593,91 @@ describe("StorageService drafts", () => {
       expect(await storage.getFileDraft("file:other")).toMatchObject({ content: "other" });
     });
   });
+
+  test("reads one environment's drafts by owner and lists owners without decoding drafts", async () => {
+    await withStorage(async (storage) => {
+      await storage.addEnvironment({
+        id: "e2",
+        projectId: "p1",
+        name: "other",
+        branch: "other",
+        containerId: null,
+        status: "running",
+        prUrl: null,
+        prState: null,
+        hasMergeConflicts: null,
+        createdAt: new Date(0).toISOString(),
+        networkAccessMode: "full",
+        order: 1,
+        environmentType: "local",
+      });
+      await storage.saveComposeDraft("claude:e1:a", "environment", "e1", { text: "one" });
+      await storage.saveComposeDraft("claude:e2:b", "environment", "e2", { text: "two" });
+      await storage.saveComposeDraft("project:p1", "project", "p1", { text: "project" });
+      const database = storageDatabase(storage);
+      // Neither read assembles the whole store.
+      const whole = spyOn(database, "readStore");
+      try {
+        expect(
+          (await storage.listComposeDrafts("environment", "e1")).map((d) => d.draftKey),
+        ).toEqual(["claude:e1:a"]);
+        expect((await storage.composeDraftEnvironmentIds()).sort()).toEqual(["e1", "e2"]);
+        expect(whole).not.toHaveBeenCalled();
+      } finally {
+        whole.mockRestore();
+      }
+    });
+  });
+
+  test("rows without an indexed owner are still listed and are indexed at the next open", async () => {
+    await withStorage(async (storage, dataDir) => {
+      const draft = {
+        draftKey: "claude:e1:legacy",
+        ownerType: "environment",
+        ownerId: "e1",
+        value: { text: "written by an older build" },
+        revision: 1,
+        updatedAt: new Date(0).toISOString(),
+      };
+      const database = storageDatabase(storage);
+      await storage.saveComposeDraft("claude:e1:a", "environment", "e1", { text: "one" });
+      database.transaction(() => {
+        database.rows("compose-drafts").put(draft.draftKey, JSON.stringify(draft), { owner: null });
+      }, "compose-drafts");
+      expect(
+        (await storage.listComposeDrafts("environment", "e1")).map((d) => d.draftKey).sort(),
+      ).toEqual(["claude:e1:a", "claude:e1:legacy"]);
+      expect(await storage.composeDraftEnvironmentIds()).toEqual(["e1"]);
+      storage.close();
+      const reopened = new StorageService(dataDir);
+      await reopened.init();
+      try {
+        const entry = storageDatabase(reopened).rows("compose-drafts").entry(draft.draftKey);
+        expect(entry?.owner).toBe("environment:e1");
+      } finally {
+        reopened.close();
+      }
+    });
+  });
+
+  test("a save bound to the value it read refuses a recreated draft at the same revision", async () => {
+    await withStorage(async (storage) => {
+      const read = await storage.saveComposeDraft("claude:e1:x", "environment", "e1", {
+        text: "original",
+      });
+      await storage.deleteComposeDraft("claude:e1:x");
+      await storage.saveComposeDraft("claude:e1:x", "environment", "e1", { text: "recreated" });
+      await expect(
+        storage.saveComposeDraft(
+          "claude:e1:x",
+          "environment",
+          "e1",
+          { text: "migrated" },
+          read.revision,
+          { value: read.value },
+        ),
+      ).rejects.toThrow("revision conflict");
+      expect((await storage.getComposeDraft("claude:e1:x"))?.value).toEqual({ text: "recreated" });
+    });
+  });
 });

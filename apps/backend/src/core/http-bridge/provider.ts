@@ -571,7 +571,10 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
     return (await this.transcripts.legacy(sessionId, limit)).messages;
   }
 
-  async sessionStateSnapshot(sessionId: string): Promise<ProviderSessionStateSnapshot> {
+  async sessionStateSnapshot(
+    sessionId: string,
+    options?: { deferRuntimeHealth?: boolean },
+  ): Promise<ProviderSessionStateSnapshot> {
     return readHttpBridgeAuthoritativeSessionState({
       agent: this.agent,
       connection: this.connection,
@@ -580,6 +583,7 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
       planUsage: this.planUsage,
       stateReads: this.stateReads,
       metadata: this.interactiveMetadata,
+      deferRuntimeHealth: options?.deferRuntimeHealth,
       refreshRuntimeMetadata: () => this.refreshRuntimeMetadata(sessionId),
       readRuntimeHealth: () => this.runtimeHealth(sessionId),
     });

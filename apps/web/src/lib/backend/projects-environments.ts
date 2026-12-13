@@ -62,6 +62,7 @@ export interface PrDetectionResult {
 /** What `createEnvironment` can record about the environment's first agent. */
 export interface CreateEnvironmentLaunch {
   agentSettings?: AgentSettingsTier;
+  interactionMode?: Environment["interactionMode"];
   pendingAgentLaunch?: boolean;
   initialAgentModel?: string;
   initialReasoningEffort?: string;
@@ -73,9 +74,17 @@ function createEnvironmentLaunchArgs(launch: CreateEnvironmentLaunch | undefined
   if (!launch) return {};
   return {
     ...(launch.agentSettings !== undefined ? { agentSettings: launch.agentSettings } : {}),
-    ...(typeof launch.pendingAgentLaunch === "boolean"
-      ? { pendingAgentLaunch: launch.pendingAgentLaunch }
-      : {}),
+    // Never arm an older node that cannot store the mode with the launch.
+    ...(launch.interactionMode
+      ? {
+          promptLaunch: {
+            interactionMode: launch.interactionMode,
+            pendingAgentLaunch: launch.pendingAgentLaunch === true,
+          },
+        }
+      : typeof launch.pendingAgentLaunch === "boolean"
+        ? { pendingAgentLaunch: launch.pendingAgentLaunch }
+        : {}),
     ...(launch.pendingAgentLaunch && launch.initialAgentModel
       ? { initialAgentModel: launch.initialAgentModel }
       : {}),
@@ -432,8 +441,8 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     launchBase?: EnvironmentLaunchBase,
     /**
      * Agent settings and the startup launch the create command records with
-     * the environment (ui-performance 2006, FB-6), so no second write is
-     * needed for them. Every node accepts these arguments.
+     * the environment (ui-performance 2006, FB-6). A node that ignores
+     * promptLaunch returns no mode and the dialog finishes setup separately.
      */
     launch?: CreateEnvironmentLaunch,
   ): Promise<Environment> {

@@ -1153,8 +1153,8 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
                 buildPipelineId,
                 ...(worktreeBaseDir ? [worktreeBaseDir] : []),
               );
-        // The backend records lastEnvironmentType in the same command and
-        // announces a config change, which store-resource-sync refetches.
+        // The backend records lastEnvironmentType in the same command.
+        // When it changes, store-resource-sync refetches the config.
         addEnvironmentToStore(environment);
         toast.success("Environment created");
         return environment;
@@ -1190,8 +1190,8 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
           environmentId,
           environmentType,
         );
-        // The backend records lastEnvironmentType in the same command and
-        // announces a config change, which store-resource-sync refetches.
+        // The backend records lastEnvironmentType in the same command.
+        // When it changes, store-resource-sync refetches the config.
         addEnvironmentToStore(environment);
         toast.success(
           environmentType === "local" ? "Local environment forked" : "Container environment forked",

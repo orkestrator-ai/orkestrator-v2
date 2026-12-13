@@ -8,6 +8,7 @@ const {
   createCommandRegistry,
   createContext,
   createEnvironment,
+  createGitRepoOnBranch,
   createGitWorktreeWithOrigin,
   createTempDir,
   currentGitCommit,
@@ -15,6 +16,7 @@ const {
   gitOutput,
   path,
   runGit,
+  withFailingGitSubcommand,
 } = await createCommandFixtures();
 
 import type { Environment } from "./command-fixtures";
@@ -126,6 +128,68 @@ describe("fork_environment", () => {
       ),
     ).rejects.toThrow("Project has no local path - cannot create a local worktree");
   });
+
+  test(
+    "never forks a dialog worktree's provisional branch from an unrelated local ref",
+    async () => {
+      const checkout = await createGitRepoOnBranch("main");
+      const pinned = await currentGitCommit(checkout);
+      const { context } = createContext([], { project: await projectFor(checkout, checkout) });
+      const commands = createCommandRegistry();
+      const fork = commands.get("fork_environment")!;
+      const created = (await commands.get("create_environment")!(
+        {
+          projectId: "project-1",
+          name: "Pinned source",
+          environmentType: "local",
+          worktreeBaseBranch: "main",
+          worktreeBaseCommit: pinned,
+        },
+        context,
+      )) as Environment;
+      // Create no longer probes local refs for a dialog worktree, so the
+      // provisional name can already belong to an unrelated branch.
+      await runGit(checkout, ["switch", "-c", created.branch]);
+      await runGit(checkout, ["commit", "--allow-empty", "-m", "Unrelated work"]);
+      const colliding = await currentGitCommit(checkout);
+      await runGit(checkout, ["switch", "main"]);
+      expect(colliding).not.toBe(pinned);
+      const forkLocal = () =>
+        fork({ environmentId: created.id, environmentType: "local" }, context);
+
+      await expect(forkLocal()).rejects.toThrow(
+        "Start this environment before forking so its worktree exists",
+      );
+
+      await withFailingGitSubcommand("worktree", async () => {
+        // Whether start rejects or records the failure, no worktree exists.
+        await Promise.resolve(
+          commands.get("start_environment")!({ environmentId: created.id }, context),
+        ).catch(() => undefined);
+      });
+      const failed = (await context.storage.getEnvironment(created.id))!;
+      expect(failed.worktreePath).toBeUndefined();
+      expect(failed.createdFromCommit).toBeUndefined();
+      await expect(forkLocal()).rejects.toThrow(
+        "Start this environment before forking so its worktree exists",
+      );
+      expect(
+        (await context.storage.getEnvironmentsByProject("project-1")).map((env) => env.id),
+      ).toEqual([created.id]);
+
+      await commands.get("start_environment")!({ environmentId: created.id }, context);
+      const running = (await context.storage.getEnvironment(created.id))!;
+      expect(running.branch).toBe(`${created.branch}-1`);
+      await runGit(running.worktreePath!, ["commit", "--allow-empty", "-m", "Source work"]);
+      const sourceHead = await currentGitCommit(running.worktreePath!);
+      expect([pinned, colliding]).not.toContain(sourceHead);
+
+      const forked = (await forkLocal()) as Environment;
+      expect(forked.delegationBaseBranch).toBe(running.branch);
+      expect(forked.delegationBaseCommit).toBe(sourceHead);
+    },
+    ASYNC_TEST_BUDGET_MS,
+  );
 
   test("forks from the source worktree HEAD instead of origin/main", async () => {
     const { worktree, remote } = await createGitWorktreeWithOrigin();

@@ -868,12 +868,16 @@ export class ConfigRepository {
   ): Promise<AppConfig> {
     return this.enqueueConfigMutation(async () => {
       const config = await this.loadOwnConfig();
-      const current = config.repositories[projectId] ?? defaultRepositoryConfig();
-      config.repositories[projectId] = {
+      const current = config.repositories[projectId];
+      const repository = {
         ...defaultRepositoryConfig(),
         ...current,
         ...updates,
       };
+      // Repeated creates often remember the same environment type. Avoid a
+      // config write and a full config refetch on every connected client.
+      if (isDeepStrictEqual(current, repository)) return this.withInheritedSettings(config);
+      config.repositories[projectId] = repository;
       await this.persistConfig(config);
       this.context.changes.announce("config", "app");
       return this.withInheritedSettings(config);

@@ -28,6 +28,8 @@ export const WEB_ENVIRONMENT_LOG_AREAS = defineLogAreas({
       "rename.received": "An environment-renamed event arrived.",
       "rename.pr-state-cleared": "A rename changed the branch, so stale PR state was cleared.",
       "unread.clear-failed": "An environment's unread work could not be cleared on the backend.",
+      "create.completed":
+        "The dialog removed the pending row before startup. durationMs covers the wait including creation (createMs) and any follow-up settings request (setupMs). Compare with environment create.persisted on the node.",
       "create.failed": "Creating an environment from the dialog failed.",
       "launch-base.unavailable":
         "The create dialog could not read the base branch's tip; the environment resolves its base when it starts.",

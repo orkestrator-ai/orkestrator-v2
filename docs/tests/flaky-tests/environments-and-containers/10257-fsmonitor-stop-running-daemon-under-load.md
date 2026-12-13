@@ -44,6 +44,29 @@
 - `mise run flaky:recurrence -- 10257 --base b509c4a92` reported the case
   open and asked for the recurrence to be recorded.
 
+## Recurrence (2026-12-13, failing alone)
+
+- **Run:** branch `terminal-input-bug-be083ce49e18-r1`, base `132e3f1f8`
+  (merge base with `origin/main`), macOS host, worktree on an external volume
+  (`/Volumes/verbatim`), load average about 7–9. An Address Findings round
+  reran `mise run test:logged -- --name review-default-tests -- mise run test`
+  against `7b885144a`.
+- **Aggregate:** the contention-sensitive workspace group failed
+  `git fsmonitor > stops a running daemon` after 5814.10 ms with the same
+  `status` assertion (line 482 at that commit); every other group passed.
+- **Alone:** unlike earlier observations, the owning file also failed when
+  rerun alone, twice: the aggregate runner's rerun failed
+  `migration stops the daemon and concurrent/later scans migrate only once`
+  after 5909.95 ms (25 pass, 1 fail), and
+  `mise run test:files -- ./apps/backend/src/core/git/fsmonitor.test.ts`
+  failed the same migration test after 9559.70 ms (25 pass, 1 fail). Both
+  durations are past the 5 s stop timeout, which supports the hypothesis
+  below; failing alone means this is no longer only aggregate contention.
+- The observing branch does not change `apps/backend/src/core/git/`; it
+  changes the renderer's terminal output recovery and the terminal transports.
+- `mise run flaky:recurrence -- 10257 --base 132e3f1f8` reported the case
+  open and asked for the recurrence to be recorded.
+
 ## Hypothesis
 
 The 5.7 s duration is just above `DAEMON_STOP_TIMEOUT_MS` (5 s).

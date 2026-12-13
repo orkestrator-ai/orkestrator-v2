@@ -26,10 +26,8 @@
  * and logs never contain draft text or paths.
  *
  * `WebAnnotationMigration` is a collaborator of `WebAnnotationService`, not a
- * layer of it. It runs on demand per environment (`web_annotation_migrate`,
- * one page per call, with `migrationStatus` polled by the client and gated by
- * the `migration` capability), and `mapMigratedComposeDraft` runs on every
- * compose-draft save, so it cannot be a one-shot startup step.
+ * layer of it. The backend discovers work from persisted drafts on startup
+ * and periodically. The compatible migrate command shares the same page lock.
  */
 import { mkdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve, sep } from "node:path";
@@ -47,6 +45,7 @@ import { decodeBase64Png, validatePngBytes, type ValidatedPng } from "./assets.j
 import {
   extractLegacyBrowserAnnotations,
   hasUnmigratedBrowserAnnotations,
+  isRecord,
   legacyAnnotationId,
   legacyTitle,
   pendingDispatchRequestId,
@@ -92,6 +91,27 @@ const MAX_SCREENSHOT_RECORDS = 50;
 
 type NativeOwnership = Map<string, unknown> | null;
 
+// Replacement is keyed by id. Never remove multiple originals on the
+// strength of a receipt for only one of them.
+function ambiguousIds(value: unknown) {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  if (isRecord(value) && Array.isArray(value.annotations)) {
+    for (const note of value.annotations) {
+      if (
+        !isRecord(note) ||
+        note.source !== "browser" ||
+        note.migratedTo !== undefined ||
+        typeof note.id !== "string"
+      )
+        continue;
+      if (seen.has(note.id)) duplicates.add(note.id);
+      seen.add(note.id);
+    }
+  }
+  return duplicates;
+}
+
 export class WebAnnotationMigration {
   private readonly migrations = new Map<string, Promise<WebAnnotationMigrationStatus>>();
 
@@ -99,6 +119,62 @@ export class WebAnnotationMigration {
     private readonly ctx: WebAnnotationContext,
     private readonly threads: WebAnnotationThreads,
   ) {}
+
+  private timer?: ReturnType<typeof setTimeout>;
+  private active = false;
+  private tick?: Promise<void>;
+  private readonly pending = new Map<string, number>();
+  private readonly more = new Set<string>();
+  private readonly cursors = new Map<string, string>();
+
+  start() {
+    if (this.active || !this.ctx.options.storage?.composeDraftEnvironmentIds) return;
+    this.active = true;
+    this.schedule(0);
+  }
+  stop() {
+    this.active = false;
+    clearTimeout(this.timer);
+    this.pending.clear();
+    this.cursors.clear();
+    this.more.clear();
+  }
+  async close() {
+    this.stop();
+    await this.tick;
+    await Promise.allSettled(this.migrations.values());
+  }
+  private schedule(delay: number) {
+    if (!this.active) return;
+    this.timer = setTimeout(() => {
+      this.tick = this.step()
+        .catch((error) => log.warn("migration.scan-failed", { code: errorOutcome(error) }))
+        .finally(() => this.schedule(this.pending.size ? 200 : 60_000));
+    }, delay);
+    this.timer.unref();
+  }
+  private async step() {
+    if (this.ctx.rolloutMode !== "enabled") {
+      this.pending.clear();
+      return;
+    }
+    if (!this.pending.size) {
+      const ids = await this.ctx.options.storage?.composeDraftEnvironmentIds?.(
+        hasUnmigratedBrowserAnnotations,
+      );
+      if (!this.active || !ids) return;
+      for (const id of ids) this.pending.set(id, 0);
+      for (const id of Array.from(this.cursors.keys()))
+        if (!this.pending.has(id)) this.cursors.delete(id);
+    }
+    const next = this.pending.entries().next();
+    if (next.done) return;
+    const [id, batches] = next.value;
+    this.pending.delete(id);
+    if (!(await this.ctx.hostEnvironment(id)) || !this.active) return;
+    await this.migrate(id);
+    if (this.active && this.more.delete(id) && batches < 39) this.pending.set(id, batches + 1);
+  }
 
   private migrationHost() {
     const host = this.ctx.options.storage;
@@ -135,7 +211,11 @@ export class WebAnnotationMigration {
       for (const draft of drafts) {
         if (extractLegacyBrowserAnnotations(draft.value).length === 0) continue;
         const state = migration.drafts[draft.draftKey]?.state;
-        if (state === "deferred") deferred++;
+        if (
+          state === "deferred" &&
+          migration.drafts[draft.draftKey]!.sourceRevision === draft.revision
+        )
+          deferred++;
         else if (
           state === "failed" &&
           migration.drafts[draft.draftKey]!.sourceRevision === draft.revision
@@ -152,6 +232,13 @@ export class WebAnnotationMigration {
     }
     return {
       environmentId,
+      action: !drafts
+        ? "refresh"
+        : failed + deferred > 0
+          ? "retry"
+          : pending > 0
+            ? "refresh"
+            : "none",
       scannedDrafts: Object.keys(migration.drafts).length,
       importedAnnotations: Object.keys(migration.imports).length,
       pendingDrafts: pending,
@@ -220,17 +307,44 @@ export class WebAnnotationMigration {
     // A pending or unknown native dispatch owns its submitted snapshot.
     const native = await this.nativeOwnership(host, environmentId);
 
+    // Resume after the last attempted key. A whole page of conflicts or
+    // deferred deliveries must not hide later drafts.
+    const cursor = this.cursors.get(environmentId);
+    const start = cursor ? drafts.findIndex((d) => d.draftKey > cursor) : 0;
+    if (start > 0) drafts.push(...drafts.splice(0, start));
+    this.more.delete(environmentId);
     let processed = 0;
     for (const draft of drafts) {
       const legacy = extractLegacyBrowserAnnotations(draft.value);
       if (legacy.length === 0) continue;
       const record = store.manifest.migration.drafts[draft.draftKey];
-      if (record?.state === "failed" && record.sourceRevision === draft.revision) continue;
-      if (processed >= WEB_ANNOTATION_MIGRATION_PAGE) break;
-      processed++;
       const ownership = this.ownershipOf(draft.draftKey, environmentId, native);
+      if (record?.sourceRevision === draft.revision) {
+        if (record.state === "deferred" && ownership.pendingDispatch !== false) continue;
+        const elapsed = this.ctx.nowMs() - Date.parse(record.updatedAt);
+        if (
+          (record.state === "failed" || record.state === "imported") &&
+          elapsed >= 0 &&
+          elapsed < 60_000 &&
+          this.active
+        )
+          continue;
+      }
+      if (processed >= WEB_ANNOTATION_MIGRATION_PAGE) {
+        if (this.active) this.more.add(environmentId);
+        break;
+      }
+      processed++;
+      if (this.active) this.cursors.set(environmentId, draft.draftKey);
       try {
-        await this.migrateDraft(store, environment, draft, legacy, ownership, host);
+        if (ambiguousIds(draft.value).size)
+          throw new WebAnnotationServiceError("Duplicate annotation identifiers");
+        // A single unusually large draft must not bypass the page bound.
+        // CAS replaces just this slice. The rest remain in the source draft.
+        const batch = legacy.slice(0, RECONCILE_ITEMS);
+        await this.migrateDraft(store, environment, draft, batch, ownership, host);
+        if (this.active && legacy.length > batch.length && ownership.pendingDispatch === false)
+          this.more.add(environmentId);
       } catch (error) {
         const reason = errorOutcome(error);
         log.warn("migration.draft-failed", { code: reason });
@@ -241,7 +355,7 @@ export class WebAnnotationMigration {
             tx.manifest.migration.drafts[draft.draftKey] = {
               state: "failed",
               sourceRevision: draft.revision,
-              legacyIds: legacy.map((item) => item.id),
+              legacyIds: legacy.slice(0, RECONCILE_ITEMS).map((item) => item.id),
               reason,
               ownership,
               updatedAt: tx.now,
@@ -371,7 +485,12 @@ export class WebAnnotationMigration {
     await writeDurable(join(backupDirectory, backup), JSON.stringify(draft));
 
     const current = await host.getComposeDraft(draft.draftKey);
-    if (!current || current.revision !== draft.revision || current.ownerId !== environmentId) {
+    if (
+      !current ||
+      current.revision !== draft.revision ||
+      current.ownerType !== "environment" ||
+      current.ownerId !== environmentId
+    ) {
       this.ctx.metrics.recordMigration("conflict");
       return; // Changed concurrently: leave it; the next pass retries.
     }
@@ -380,6 +499,16 @@ export class WebAnnotationMigration {
       const imported = store.manifest.migration.imports[item.id];
       if (imported) mapping.set(item.id, imported.annotationId);
     }
+    if (mapping.size !== legacy.length)
+      throw new WebAnnotationServiceError("Incomplete migration receipt");
+    if (
+      this.ownershipOf(
+        draft.draftKey,
+        environmentId,
+        await this.nativeOwnership(host, environmentId),
+      ).pendingDispatch !== false
+    )
+      return;
     let saved: WebAnnotationHostComposeDraft;
     try {
       saved = await host.saveComposeDraft(
@@ -580,9 +709,16 @@ export class WebAnnotationMigration {
       if (store.status === "unavailable") return unchanged;
       const manifest = store.manifest;
       const mapping = new Map<string, string>();
+      const ambiguous = ambiguousIds(value);
       for (const item of extractLegacyBrowserAnnotations(value)) {
+        if (ambiguous.has(item.id)) continue;
         const imported = manifest.migration.imports[item.id];
-        if (imported && manifest.annotations[imported.annotationId]) {
+        if (
+          imported?.variants.includes(
+            sha(stableStringify({ text: item.text, comment: item.comment })),
+          ) &&
+          manifest.annotations[imported.annotationId]
+        ) {
           mapping.set(item.id, imported.annotationId);
         }
       }
@@ -613,8 +749,9 @@ export class WebAnnotationMigration {
     if (legacy.length === 0) return { value, references: [], imported: 0, failed: [] };
     const environment = await this.ctx.hostEnvironment(environmentId);
     if (!environment) throw new WebAnnotationServiceError("Environment not found");
-    const batch = legacy.slice(0, RECONCILE_ITEMS);
-    const failed = new Set(legacy.slice(RECONCILE_ITEMS).map((item) => item.id));
+    const failed = ambiguousIds(value);
+    const batch = legacy.slice(0, RECONCILE_ITEMS).filter((item) => !failed.has(item.id));
+    for (const item of legacy.slice(RECONCILE_ITEMS)) failed.add(item.id);
     let imported = 0;
     try {
       imported = await this.importLegacy(store, environment, batch);

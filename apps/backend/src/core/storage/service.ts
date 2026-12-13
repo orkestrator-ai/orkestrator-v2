@@ -185,6 +185,7 @@ export class StorageService {
   readonly githubComments: GitHubCommentsStorage;
   readonly coordinators: CoordinatorsStorage;
   readonly publicOperations: PublicOperationsStorage;
+  readonly diffReviews: StorageRepositories["diffReviews"];
   readonly nodes: NodesStorage;
   readonly coordinatorNotices: CoordinatorNoticesStorage;
   readonly previewServices: PreviewServicesStorage;
@@ -217,6 +218,7 @@ export class StorageService {
     this.githubComments = this.repos.githubComments;
     this.coordinators = this.repos.coordinators;
     this.publicOperations = this.repos.publicOperations;
+    this.diffReviews = this.repos.diffReviews;
     this.nodes = this.repos.nodes;
     this.coordinatorNotices = this.repos.coordinatorNotices;
     this.previewServices = this.repos.previewServices;
@@ -1611,7 +1613,8 @@ export class StorageService {
     return this.repos.prompts.retryPromptQueueDispatch(queueKey);
   }
 
-  deletePromptQueuesByEnvironment(environmentId: string): Promise<string[]> {
+  async deletePromptQueuesByEnvironment(environmentId: string): Promise<string[]> {
+    await this.diffReviews.delete(environmentId);
     return this.repos.prompts.deletePromptQueuesByEnvironment(environmentId);
   }
 
@@ -1776,6 +1779,17 @@ export class StorageService {
 
   getComposeDraft(draftKey: string): Promise<PersistedComposeDraft | null> {
     return this.repos.drafts.getComposeDraft(draftKey);
+  }
+
+  async composeDraftEnvironmentIds(matches: (value: unknown) => boolean): Promise<string[]> {
+    const drafts = await this.repos.prompts.loadComposeDrafts();
+    return Array.from(
+      new Set(
+        Object.values(drafts)
+          .filter((d) => d.ownerType === "environment" && matches(d.value))
+          .map((d) => d.ownerId),
+      ),
+    );
   }
 
   listComposeDrafts(

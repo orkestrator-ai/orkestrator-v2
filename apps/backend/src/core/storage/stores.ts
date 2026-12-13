@@ -94,6 +94,7 @@ const STORE_LAYOUTS: Record<string, StoreLayout> = {
   "prompt-queues": { kind: "record" },
   "auto-pipeline-drafts": { kind: "record", owner: ownerField("environmentId") },
   "compose-drafts": { kind: "record" },
+  "diff-reviews": { kind: "record" },
   "file-drafts": { kind: "record" },
   "agent-handoffs": { kind: "record" },
   "agent-mail": { kind: "envelope", collections: ["mailboxes", "idempotency", "counterparts"] },

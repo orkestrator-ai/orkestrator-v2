@@ -1603,6 +1603,8 @@ export interface WebAnnotationDraftReconciliation {
 }
 
 export interface WebAnnotationMigrationStatus {
+  /** Older nodes return counts only. Retry uses the existing authorized migrate command. */
+  action?: "refresh" | "retry" | "none";
   environmentId: string;
   scannedDrafts: number;
   importedAnnotations: number;

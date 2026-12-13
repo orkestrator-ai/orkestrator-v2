@@ -262,6 +262,15 @@ export class FakeHostStorage implements WebAnnotationHostStorage {
   async getEnvironment(id: string) {
     return this.environments.get(id) ?? null;
   }
+  async composeDraftEnvironmentIds(matches: (value: unknown) => boolean) {
+    return Array.from(
+      new Set(
+        Array.from(this.drafts.values())
+          .filter((d) => d.ownerType === "environment" && matches(d.value))
+          .map((d) => d.ownerId),
+      ),
+    );
+  }
   async listComposeDrafts(ownerType: "environment" | "project", ownerId: string) {
     return Array.from(this.drafts.values())
       .filter((draft) => draft.ownerType === ownerType && draft.ownerId === ownerId)

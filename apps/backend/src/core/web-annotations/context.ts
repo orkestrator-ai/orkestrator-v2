@@ -75,6 +75,7 @@ export interface WebAnnotationHostComposeDraft {
 
 export interface WebAnnotationHostStorage {
   getEnvironment(environmentId: string): Promise<WebAnnotationHostEnvironment | null>;
+  composeDraftEnvironmentIds?(matches: (value: unknown) => boolean): Promise<string[]>;
   listComposeDrafts?(
     ownerType: "environment" | "project",
     ownerId: string,

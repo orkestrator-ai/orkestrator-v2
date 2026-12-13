@@ -1,3 +1,5 @@
+import { toast } from "sonner";
+import { DiffReviewClient } from "@/lib/changes/diff-review-client";
 import type { MeasurementScope } from "@orkestrator/protocol/change-measurements";
 import type { ChangeDiffLine } from "@orkestrator/protocol/change-resources";
 import { defineScopedStore, scopedStoreHook } from "@/lib/node-scope/scoped-store";
@@ -18,10 +20,8 @@ import { createUuid } from "@/lib/uuid";
  * carried, and settling it removes only comments still at those revisions. A
  * comment added or edited while the send is in flight is kept.
  *
- * Renderer-only state, like `promptDraftStore`: it survives tab and
- * environment switches (the tab unmounting is not a reason to lose a review)
- * but not a renderer restart. One instance per node scope, because the
- * environments are that node's.
+ * Saved comments and delivery receipts rehydrate from the owning node.
+ * Draft text, focus and selection stay local.
  */
 
 /** Comments one environment may hold; adding past it is refused. */
@@ -108,6 +108,7 @@ export interface EnvironmentDiffComments {
 export type DiffCommentSettlement = { sent: number; kept: number };
 
 export interface DiffCommentsState {
+  review: (environmentId: string) => DiffReviewClient;
   environments: ReadonlyMap<string, EnvironmentDiffComments>;
   /** Adds a comment; returns its id, or null when the environment is full or the body is blank. */
   addComment: (environmentId: string, anchor: DiffCommentAnchor, body: string) => string | null;
@@ -197,7 +198,7 @@ function normalizeBody(body: string): string {
 
 export const diffCommentsStore = defineScopedStore<DiffCommentsState>(
   "diff-comments",
-  () => (set, get) => {
+  (scope) => (set, get) => {
     /** Applies `update` to one environment, re-inserting it as most recently touched. */
     const update = (
       environmentId: string,
@@ -236,7 +237,71 @@ export const diffCommentsStore = defineScopedStore<DiffCommentsState>(
         return { ...current, comments };
       });
 
+    const clients = new Map<string, DiffReviewClient>();
+    scope.onDispose("diff-reviews", () => {
+      for (const client of clients.values()) client.stop();
+      clients.clear();
+    });
+    function review(id: string) {
+      let client = clients.get(id);
+      if (client) return client;
+      client = new DiffReviewClient(
+        scope,
+        id,
+        (snapshot) =>
+          update(id, (current) => {
+            if (clients.get(id) !== client) return null;
+            const newDrafts = new Map(current.newDrafts);
+            const comments: DiffComment[] = snapshot.comments.map((c) => {
+              const old = current.comments.find((item) => item.id === c.id);
+              if (old && old.revision === c.revision && old.body === c.body) return old;
+              if (old?.editDraft !== undefined)
+                newDrafts.set(old.id, { anchor: old.anchor, body: old.editDraft });
+              return {
+                ...c,
+                anchor: { ...c.anchor, excerpt: [...c.anchor.excerpt] },
+                selected: old?.selected ?? true,
+              };
+            });
+            for (const old of current.comments) {
+              if (old.editDraft !== undefined && !comments.some((c) => c.id === old.id))
+                comments.splice(current.comments.indexOf(old), 0, {
+                  ...old,
+                  sentWhileEditing: true,
+                });
+            }
+            const delivery = snapshot.delivery;
+            const sending = delivery?.state === "running" ? delivery : null;
+            return {
+              ...current,
+              comments,
+              newDrafts,
+              sending,
+              destinationTabId: current.destinationTabId ?? delivery?.tabId ?? null,
+              lastError: delivery?.error ?? null,
+            };
+          }),
+        (comment) => {
+          if (clients.get(id) !== client || scope.disposed) return;
+          if (comment) {
+            get().setNewDraft(id, comment.id, { anchor: comment.anchor, body: comment.body });
+            update(id, (current) => ({
+              ...current,
+              comments: current.comments.filter((c) => c !== comment),
+            }));
+          }
+          toast.error("Review could not be saved. Check the latest comments and retry.");
+        },
+        () => {
+          if (clients.get(id) === client && !environmentDiffComments(get(), id).comments.length)
+            clients.delete(id);
+        },
+      );
+      clients.set(id, client);
+      return client;
+    }
     return {
+      review,
       environments: new Map(),
 
       addComment: (environmentId, anchor, body) => {
@@ -266,6 +331,11 @@ export const diffCommentsStore = defineScopedStore<DiffCommentsState>(
             },
           ],
         }));
+        const comment = environmentDiffComments(get(), environmentId).comments.at(-1)!;
+        review(environmentId).save(
+          { kind: "add", id, anchor: comment.anchor, body: text },
+          comment,
+        );
         return id;
       },
 
@@ -307,6 +377,9 @@ export const diffCommentsStore = defineScopedStore<DiffCommentsState>(
       editComment: (environmentId, commentId, body) => {
         const text = normalizeBody(body);
         if (!text) return;
+        const old = environmentDiffComments(get(), environmentId).comments.find(
+          (c) => c.id === commentId,
+        );
         mapComment(environmentId, commentId, (comment) => {
           const changed = comment.body !== text || comment.sentWhileEditing;
           return {
@@ -317,13 +390,30 @@ export const diffCommentsStore = defineScopedStore<DiffCommentsState>(
             sentWhileEditing: undefined,
           };
         });
+        if (old && (old.body !== text || old.sentWhileEditing)) {
+          const comment = environmentDiffComments(get(), environmentId).comments.find(
+            (c) => c.id === commentId,
+          )!;
+          review(environmentId).save(
+            old.sentWhileEditing
+              ? { kind: "add", id: commentId, body: text, anchor: old.anchor }
+              : { kind: "edit", id: commentId, revision: old.revision, body: text },
+            comment,
+          );
+        }
       },
 
-      removeComment: (environmentId, commentId) =>
+      removeComment: (environmentId, commentId) => {
+        const old = environmentDiffComments(get(), environmentId).comments.find(
+          (c) => c.id === commentId,
+        );
+        if (old && !old.sentWhileEditing)
+          review(environmentId).save({ kind: "remove", id: commentId, revision: old.revision });
         update(environmentId, (current) => {
           const comments = current.comments.filter((comment) => comment.id !== commentId);
           return comments.length === current.comments.length ? null : { ...current, comments };
-        }),
+        });
+      },
 
       setSelected: (environmentId, commentId, selected) =>
         mapComment(environmentId, commentId, (comment) =>
@@ -410,18 +500,21 @@ export const diffCommentsStore = defineScopedStore<DiffCommentsState>(
 
       failSend: (environmentId, requestId, error) =>
         update(environmentId, (current) =>
-          current.sending?.requestId !== requestId
+          current.sending && current.sending.requestId !== requestId
             ? null
             : { ...current, sending: null, lastError: error },
         ),
 
-      clearEnvironment: (environmentId) =>
+      clearEnvironment: (environmentId) => {
+        clients.get(environmentId)?.stop();
+        clients.delete(environmentId);
         set((state) => {
           if (!state.environments.has(environmentId)) return state;
           const environments = new Map(state.environments);
           environments.delete(environmentId);
           return { environments };
-        }),
+        });
+      },
     };
   },
 );

@@ -533,8 +533,8 @@ count the old shape cannot express exactly is omitted instead of guessed.
 
 A diff tab opened for an environment lets the user comment on any line or
 hunk, collect several comments across files, and send the selected ones to one
-of the environment's agent chats as a single prompt. The renderer owns the
-review drafts and sends a prompt-queue entry bound to the chosen conversation.
+of the environment's agent chats as a single prompt. Saved comments belong to the owning backend. The editor keeps unfinished
+text, checkbox selection and focus private to its node scope.
 
 - **Anchor.** A comment records the `DiffIdentity` id, measurement, path id,
   side (removed lines count on the old side, the rest on the new), line number
@@ -550,7 +550,7 @@ review drafts and sends a prompt-queue entry bound to the chosen conversation.
   moved. A historical identity never changes, so its comments are never
   outdated; the request labels them as written on an earlier change.
 - **Delivery.** The request is appended to the chosen tab's backend prompt
-  queue (`enqueue_prompt_queue_message`, `preserveSessionMode`), so it runs
+  queue (`changes_send_review`, `preserveSessionMode`), so it runs
   when the session is free whether or not the tab is mounted
   (`diff-comment-delivery.ts`). The send snapshots `(id, revision)` pairs;
   once the queue accepts it, only comments still at those revisions are
@@ -558,13 +558,16 @@ review drafts and sends a prompt-queue entry bound to the chosen conversation.
   keep their original anchors through refreshes, and an environment with
   pending review work is protected from cache eviction. A failed send keeps
   everything. A started conversation is required, and the backend checks its
-  binding before enqueue and dispatch. The request id includes the snapshot,
-  tab and conversation, so
-  retrying the same batch finds the copy still waiting in the queue. As for
-  any queued prompt, an unsent draft in that chat holds the queue.
-- **Scope.** Comments are renderer state per node scope and environment,
-  bounded in count and size; they survive tab and environment switches but
-  not a renderer restart.
+  binding before enqueue and dispatch. A single SQLite transaction appends
+  the message and records the acknowledged revisions. Replaying the last
+  request reads that receipt even after dispatch. An interrupted preparation
+  can be retried because the receipt and append commit together. An unsent
+  chat draft still holds the prompt queue.
+- **Scope.** The Git domain serves `changes_get_review` and
+  `changes_update_review` per environment. Mutations check the installation
+  and expected revision. The active tray refreshes from the owner and keeps
+  conflicting text in a local draft. Older nodes without these commands cannot
+  accept a shared review. There is no fallback to direct queue publication.
 
 ## Policies
 

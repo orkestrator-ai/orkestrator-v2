@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, test, type Mock } from "bun:test";
+import { invoke } from "@/lib/native/backend";
+import { reviewCommands } from "@/test/diff-review-fake";
 import { appCommandStore } from "@/test/app-command-store";
 import {
   MAX_DIFF_COMMENT_BODY,
@@ -35,7 +37,29 @@ function anchor(overrides: Partial<DiffCommentAnchor> = {}): DiffCommentAnchor {
 const store = () => appCommandStore(diffCommentsStore);
 const env = () => environmentDiffComments(store().getState(), ENV);
 
+const invokeMock = invoke as unknown as Mock<
+  (name: string, args?: Record<string, unknown>) => Promise<unknown>
+>;
+afterAll(() => {
+  invokeMock.mockImplementation(async () => undefined);
+});
+afterEach(async () => {
+  for (const id of [ENV, "env-2"]) {
+    await store().getState().review(id).settled();
+    store().getState().clearEnvironment(id);
+  }
+});
 beforeEach(() => {
+  const fixtures = new Map<string, ReturnType<typeof reviewCommands>>();
+  invokeMock.mockImplementation(async (name, args) => {
+    const id = String(args?.environmentId);
+    let commands = fixtures.get(id);
+    if (!commands) {
+      commands = reviewCommands(() => {});
+      fixtures.set(id, commands);
+    }
+    return commands[name as keyof typeof commands](args);
+  });
   store().setState({ environments: new Map() });
 });
 

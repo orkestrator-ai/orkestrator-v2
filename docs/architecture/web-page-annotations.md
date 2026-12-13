@@ -880,9 +880,11 @@ schema and description do not mention diffs.
 
 ## Legacy migration
 
-`web_annotations_migrate` runs server-side, 25 drafts per call. The client
-repeats while `pendingDrafts` shrinks (at most 40 batches per run); deferred,
-stalled or failed imports are retried on a reconcile after a minute. Browser annotations in compose drafts are
+The backend scans stored compose drafts on startup and a minute after each
+round while authoring is enabled. It processes up to 25 drafts per page and 50 notes per draft, rotating
+environments and retrying deferred or failed work on a later scan. Clients
+read `web_annotations_migration_status`. Older clients can still request a
+page with `web_annotations_migrate`, sharing the same in-flight pass. Browser annotations in compose drafts are
 imported per `(environment, legacy id)`; identical copies dedupe, divergent
 comments become separate `legacy-page-comment` entries, targets are
 `legacy-unresolved` (never parsed into selectors), and unreadable screenshots

@@ -327,58 +327,17 @@ describe("web annotation sync", () => {
     expect(backend.callsOf("web_annotations_list").length).toBe(lists);
   });
 
-  test("migration runs once per environment when advertised", async () => {
+  test("mount and reconnect observe migration without scheduling batches", async () => {
     backend.capabilities = {
       ...backend.capabilities!,
       operations: { ...backend.capabilities!.operations, migration: true },
     };
-    const first = observe();
-    await settle(10);
-    first.list.release();
-    first.handle.release();
-    observe();
-    await settle(10);
-    expect(backend.callsOf("web_annotations_migrate")).toHaveLength(1);
-  });
-
-  test("migration repeats while drafts remain and stops when a batch makes no progress", async () => {
-    backend.capabilities = {
-      ...backend.capabilities!,
-      operations: { ...backend.capabilities!.operations, migration: true },
-    };
-    backend.migrationBatches = [
-      { pendingDrafts: 30, completedAt: null },
-      { pendingDrafts: 5, completedAt: null },
-      { pendingDrafts: 5, completedAt: null },
-      { pendingDrafts: 0 },
-    ];
-    observe();
-    await waitFor(() => expect(backend.callsOf("web_annotations_migrate")).toHaveLength(3));
-    await settle(10);
-    // The third batch did not shrink the backlog: wait for a later retry.
-    expect(backend.callsOf("web_annotations_migrate")).toHaveLength(3);
-    expect(getWebAnnotationCache("env-1").migration?.pendingDrafts).toBe(5);
-  });
-
-  test("a deferred migration is retried by a reconcile after the retry delay", async () => {
-    backend.capabilities = {
-      ...backend.capabilities!,
-      operations: { ...backend.capabilities!.operations, migration: true },
-    };
-    backend.migrationBatches = [{ deferredDrafts: 2, completedAt: null }];
+    backend.migrationBatches = [{ deferredDrafts: 2, completedAt: null }, { deferredDrafts: 0 }];
     const { handle } = observe();
-    await settle(10);
-    expect(backend.callsOf("web_annotations_migrate")).toHaveLength(1);
-    const now = Date.now();
-    const clock = spyOn(Date, "now").mockImplementation(() => now + 61_000);
-    try {
-      handle.setVisible(false);
-      handle.setVisible(true);
-      await settle(10);
-      expect(backend.callsOf("web_annotations_migrate")).toHaveLength(2);
-      expect(getWebAnnotationCache("env-1").migration?.deferredDrafts).toBe(0);
-    } finally {
-      clock.mockRestore();
-    }
+    await waitFor(() => expect(getWebAnnotationCache("env-1").migration?.deferredDrafts).toBe(2));
+    handle.setVisible(false);
+    handle.setVisible(true);
+    await waitFor(() => expect(getWebAnnotationCache("env-1").migration?.deferredDrafts).toBe(0));
+    expect(backend.callsOf("web_annotations_migrate")).toHaveLength(0);
   });
 });

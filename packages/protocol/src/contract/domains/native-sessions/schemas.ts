@@ -443,6 +443,14 @@ export const PendingDispatchSchema = openRecord({
   command: Schema.optional(protocolObject<NativeAgentCommandIntent>()),
   /** The "Continue in…" handoff this request carries. */
   agentHandoffId: optionalString,
+  /**
+   * Preconditions a reviewed submission was admitted under. A parked retry
+   * restores them so it is checked against the same conversation, review
+   * boundary and mode as the original attempt.
+   */
+  requireProviderSessionId: optionalString,
+  requireSessionMode: Schema.optional(ConversationModeSchema),
+  reviewedAfterRequestId: Schema.optional(Schema.NullOr(Schema.String)),
   createdAt: Schema.String,
 });
 export type PersistedNativeAgentPendingDispatch = Mutable<typeof PendingDispatchSchema.Type>;

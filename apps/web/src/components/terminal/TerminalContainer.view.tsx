@@ -1,5 +1,7 @@
 import { useTabActionRecovery } from "@/hooks/useTabActionRecovery";
 import { launchTab } from "@/lib/tab-actions";
+import { resolveClaudeTmuxLaunchOptions } from "@/lib/claude-tmux-launch-options";
+import { agentModelCatalogStore } from "@/stores/agentModelCatalogStore";
 import { createUuid } from "@/lib/uuid";
 import { loadOpenEnvironmentSeed } from "@/lib/lazy-view-loaders";
 import { closeAgentTabGroup, presentedActiveTab } from "@/components/pane-layout/close-agent-tab";
@@ -1548,18 +1550,36 @@ export function TerminalContainer({
       const newTabId = requestedTabId || createUniqueTabId("tab");
       const launchTerminal = (tab: TabInfo) => {
         if (hostId !== undefined) return false;
-        void launchTab(tabLaunchScope, {
-          environmentId,
-          tabId: requestedTabId || createUuid(),
-          tabType: tab.type,
-          title: tab.displayTitle,
-          command: tab.initialCommands?.join(" && "),
-          initialPrompt: tab.initialPrompt,
-          model: tab.initialAgentModel,
-          reasoningEffort: tab.initialReasoningEffort,
-          fastMode: tab.initialFastMode,
-          isReviewTab: tab.isReviewTab,
-        }).catch((error) =>
+        const launch = async () => {
+          // A tmux tab starts on the model and effort its picker will show,
+          // not on Claude's own CLI defaults.
+          const tmux =
+            tab.type === "claude-tmux"
+              ? await resolveClaudeTmuxLaunchOptions({
+                  model: tab.initialAgentModel,
+                  reasoningEffort: tab.initialReasoningEffort,
+                  fastMode: tab.initialFastMode,
+                  configuredModel: claude.model,
+                  sdkModels: tabLaunchScope
+                    .store(agentModelCatalogStore)
+                    .getState()
+                    .getClaudeModels(environmentId),
+                })
+              : undefined;
+          await launchTab(tabLaunchScope, {
+            environmentId,
+            tabId: requestedTabId || createUuid(),
+            tabType: tab.type,
+            title: tab.displayTitle,
+            command: tab.initialCommands?.join(" && "),
+            initialPrompt: tab.initialPrompt,
+            model: tmux ? tmux.model : tab.initialAgentModel,
+            reasoningEffort: tmux ? tmux.reasoningEffort : tab.initialReasoningEffort,
+            fastMode: tmux ? tmux.fastMode : tab.initialFastMode,
+            isReviewTab: tab.isReviewTab,
+          });
+        };
+        void launch().catch((error) =>
           toast.error(
             error instanceof Error ? error.message : "Terminal launch could not be confirmed",
           ),
@@ -1796,6 +1816,7 @@ export function TerminalContainer({
       claudeNativeBackend,
       tmuxModeEnabled,
       claude.fastMode,
+      claude.model,
       codex.fastMode,
       codexMode,
       piMode,

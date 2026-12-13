@@ -443,6 +443,7 @@ import { createSessionKey, terminalSessionStore } from "@/stores/terminalSession
 import { configStore } from "@/stores/configStore";
 import { environmentStore } from "@/stores/environmentStore";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
+import { ADDRESS_ALL_REVIEW_PROMPT } from "@orkestrator/protocol/git-workflow-prompts";
 import { ROOT_TERMINAL_USER } from "@/constants/terminal";
 import { createXtermTerminal } from "@/lib/terminal-xterm";
 import { appCommandStore } from "@/test/app-command-store";
@@ -6190,7 +6191,7 @@ describe("PersistentTerminal", () => {
     });
   });
 
-  it("binds Address all to the exact output rendered by this terminal", async () => {
+  it("fills the editable compose draft with Address all and never presses Enter", async () => {
     useTerminalBootstrapped = true;
     appCommandStore(terminalSessionStore).setState({
       sessions: new Map([["container-1:tab-1", { sessionId: "session-1" }]]),
@@ -6198,26 +6199,7 @@ describe("PersistentTerminal", () => {
       composeDraftImages: new Map(),
     });
 
-    invokeMock.mockImplementation(async (command: string) => ({
-      installationId: "node",
-      namespace: "namespace",
-      operation:
-        command === "get_tab_action"
-          ? null
-          : {
-              operationId: "op",
-              revision: 3,
-              state: "succeeded",
-              stage: "submitted",
-              tabId: "tab-1",
-              actions: [],
-            },
-    }));
     const terminalData = createTerminalData();
-    terminalData.resumeSlot = {
-      cursor: { sessionId: "session-1", generation: 1, revision: 7 },
-      settled: Promise.resolve(),
-    };
     renderInAppCommandScope(
       <PersistentTerminal
         terminalData={terminalData}
@@ -6236,17 +6218,15 @@ describe("PersistentTerminal", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Address all" }));
 
+    // A raw PTY cannot show that its agent is idle and in Build mode, so the
+    // prompt becomes a draft the user sends explicitly.
     await waitFor(() =>
       expect(
-        invokeMock.mock.calls.find((call) => call[0] === "start_reviewed_prompt")?.[1],
-      ).toMatchObject({
-        kind: "terminal-address",
-        messageId: "1:7",
-        sessionId: "session-1",
-        tabId: "tab-1",
-      }),
+        appCommandStore(terminalSessionStore).getState().getComposeDraftText("container-1:tab-1"),
+      ).toBe(ADDRESS_ALL_REVIEW_PROMPT),
     );
     expect(writeMock).not.toHaveBeenCalled();
+    expect(invokeMock.mock.calls.some((call) => call[0] === "start_reviewed_prompt")).toBe(false);
   });
 
   it("flattens multiline compose text before writing it to Claude Code", async () => {

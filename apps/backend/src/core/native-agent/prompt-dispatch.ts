@@ -790,6 +790,15 @@ export class NativeAgentPromptDispatch {
         // The same resolved intent, never re-derived from the text: a retry of
         // a command must run that command or fail, not become a prompt.
         ...(pending.command ? { command: pending.command } : {}),
+        // A reviewed prompt is still bound to the conversation, review
+        // boundary and mode it was admitted under. The lease rechecks them.
+        ...(pending.requireProviderSessionId
+          ? { requireProviderSessionId: pending.requireProviderSessionId }
+          : {}),
+        ...(pending.requireSessionMode ? { requireSessionMode: pending.requireSessionMode } : {}),
+        ...(pending.reviewedAfterRequestId !== undefined
+          ? { reviewedAfterRequestId: pending.reviewedAfterRequestId }
+          : {}),
       },
       true,
     );
@@ -1938,6 +1947,15 @@ export class NativeAgentPromptDispatch {
       model: input.model,
       reasoningEffort: input.reasoningEffort,
       ...(input.command ? { command: input.command } : {}),
+      // A reviewed submission's guards travel with it, so a parked retry is
+      // refused under the same conditions as the original attempt.
+      ...(input.requireProviderSessionId
+        ? { requireProviderSessionId: input.requireProviderSessionId }
+        : {}),
+      ...(input.requireSessionMode ? { requireSessionMode: input.requireSessionMode } : {}),
+      ...(input.reviewedAfterRequestId !== undefined
+        ? { reviewedAfterRequestId: input.reviewedAfterRequestId }
+        : {}),
       createdAt: new Date(this.host.now()).toISOString(),
     };
   }

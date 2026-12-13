@@ -73,7 +73,7 @@ import { TerminalWarningBanner } from "@/components/terminal/TerminalWarningBann
 import { TerminalDisconnectedBanner } from "@/components/terminal/TerminalDisconnectedBanner";
 import { toast } from "sonner";
 import { restartLaunchedTerminal } from "./restart-launched-terminal";
-import { reviewedPrompt } from "@/lib/tab-actions";
+import { ADDRESS_ALL_REVIEW_PROMPT } from "@orkestrator/protocol/git-workflow-prompts";
 import { buildAgentLaunchCommand } from "@/lib/agent-launch-command";
 import { isKeyboardShortcutsShortcut } from "@/lib/keyboard-shortcuts";
 import { MobileTerminalKeyBar, resolveTerminalKeyData } from "./MobileTerminalKeyBar";
@@ -920,24 +920,19 @@ export function PersistentTerminal({
         ? requestLaunchedShellReconnect
         : undefined,
   });
+  // A raw PTY cannot prove its agent is at an idle prompt in Build mode: an
+  // approval, a selection menu or Plan mode look the same from here. So Address
+  // all only fills the editable compose draft; the user sends it explicitly.
   const handleAddressAll = useCallback(() => {
-    const cursor = terminalData.resumeSlot?.cursor;
-    if (!cursor || cursor.sessionId !== sessionId) {
-      toast.error("Wait for terminal output to reconnect before submitting.");
-      return;
-    }
-    void reviewedPrompt(backendScope, {
-      environmentId,
-      tabId,
-      sessionId,
-      agent: tabType,
-      kind: "terminal-address",
-      message: { id: cursor.generation + ":" + cursor.revision },
-    }).catch((error) =>
-      toast.error(error instanceof Error ? error.message : "Could not confirm submission"),
+    const store = terminalSessions.getState();
+    const current = store.getComposeDraftText(sessionKey).trim();
+    if (current.includes(ADDRESS_ALL_REVIEW_PROMPT)) return;
+    store.setComposeDraftText(
+      sessionKey,
+      current ? `${current}\n\n${ADDRESS_ALL_REVIEW_PROMPT}` : ADDRESS_ALL_REVIEW_PROMPT,
     );
-    terminal.focus();
-  }, [terminalData, sessionId, backendScope, environmentId, tabId, tabType, terminal]);
+    toast.info("Check the agent is ready for work, then send the Address all prompt.");
+  }, [terminalSessions, sessionKey]);
 
   // Keep connect ref up to date to avoid stale closures in effects
   const connectRef = useRef(connect);

@@ -284,7 +284,9 @@ export async function reconcileOperation(
             ? "submitted"
             : pending
               ? "adoption-pending"
-              : ["admitted", "preparing", "waiting-ready", "controls"].includes(current.stage)
+              : ["admitted", "reclaimed", "preparing", "waiting-ready", "controls"].includes(
+                    current.stage,
+                  )
                 ? "not-submitted"
                 : "inspect-before-retrying",
           completedAt: new Date(context.now()).toISOString(),

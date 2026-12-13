@@ -13,18 +13,18 @@ type Api = ReturnType<ReturnType<typeof backendForScope>["tabActions"]>;
 type Target = { environmentId: string; tabId: string };
 type Admission = Target & { requestId: string; installationId: string; namespace: string };
 
-async function submit(
+async function submit<R extends TabActionSnapshot = TabActionSnapshot>(
   scope: NodeScope,
   target: Target,
   kind: TabActionKind,
   requestId: string,
-  send: (api: Api, input: Admission) => Promise<TabActionSnapshot>,
-) {
+  send: (api: Api, input: Admission) => Promise<R>,
+): Promise<{ tabId: string; result: R | TabActionSnapshot }> {
   const api = () => backendForScope(scope).tabActions();
   const query = { ...target, kind, requestId };
   const preview = await api().get_tab_action(query);
   const { installationId, namespace } = preview;
-  let result: TabActionSnapshot;
+  let result: R | TabActionSnapshot;
   try {
     const pending = send(api(), { ...target, installationId, namespace, requestId });
     window.dispatchEvent(new Event("orkestrator-tab-action"));
@@ -48,7 +48,7 @@ async function submit(
         ? "Work was not submitted. Review the current session."
         : "Submission could not be confirmed. Inspect the original tab before retrying.",
     );
-  return result.operation.tabId;
+  return { tabId: result.operation.tabId, result };
 }
 
 export async function forkTab(
@@ -56,7 +56,7 @@ export async function forkTab(
   input: Target & { agent: string; sessionId: string; messageId?: string },
 ) {
   const { environmentId, tabId, agent, sessionId, messageId } = input;
-  const destination = await submit(
+  const { tabId: destination, result } = await submit(
     scope,
     { environmentId, tabId },
     "fork",
@@ -64,7 +64,10 @@ export async function forkTab(
     (api, identity) => api.start_session_fork({ ...identity, agent, sessionId, messageId }),
   );
   requestPaneTabActivation(environmentId, destination, scope);
-  return destination;
+  // Only the call that performed the fork receives the source prompt's text;
+  // a replay or a receipt read after a lost answer carries none.
+  const draft = "draft" in result && typeof result.draft === "string" ? result.draft : undefined;
+  return { tabId: destination, draft };
 }
 
 export async function reviewedPrompt(
@@ -73,22 +76,28 @@ export async function reviewedPrompt(
     agent: string;
     sessionId: string;
     message: { id: string };
-    kind: "terminal-address" | "address" | "tmux-address" | "implement";
+    kind: "address" | "tmux-address" | "implement";
     implementation?: string;
   },
 ) {
   const { environmentId, tabId, kind, agent, sessionId, message, implementation } = input;
-  return submit(scope, { environmentId, tabId }, kind, createUuid(), (api, identity) =>
-    api.start_reviewed_prompt({
-      ...identity,
-      agent,
-      sessionId,
-      kind,
-      messageId: message.id,
-      reviewHash: reviewDigest(message),
-      implementation,
-    }),
+  const { tabId: landed } = await submit(
+    scope,
+    { environmentId, tabId },
+    kind,
+    createUuid(),
+    (api, identity) =>
+      api.start_reviewed_prompt({
+        ...identity,
+        agent,
+        sessionId,
+        kind,
+        messageId: message.id,
+        reviewHash: reviewDigest(message),
+        implementation,
+      }),
   );
+  return landed;
 }
 
 export async function submitTabLaunch(
@@ -96,9 +105,17 @@ export async function submitTabLaunch(
   input: Omit<Parameters<Api["start_tab_launch"]>[0], "namespace" | "installationId" | "requestId">,
 ) {
   const { environmentId, tabId } = input;
-  return submit(scope, { environmentId, tabId }, "launch", tabId, (api, identity) =>
-    api.start_tab_launch({ ...input, ...identity }),
+  // Every launch is a new request. Reusing the tab id as the key would replay
+  // the receipt of an earlier launch of a closed tab with the same id instead
+  // of starting its process.
+  const { tabId: landed } = await submit(
+    scope,
+    { environmentId, tabId },
+    "launch",
+    createUuid(),
+    (api, identity) => api.start_tab_launch({ ...input, ...identity }),
   );
+  return landed;
 }
 export async function launchTab(scope: NodeScope, input: Parameters<typeof submitTabLaunch>[1]) {
   const { environmentId, tabId } = input;

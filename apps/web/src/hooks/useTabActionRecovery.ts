@@ -9,7 +9,6 @@ const labels = {
   fork: "Session fork",
   launch: "Terminal launch",
   address: "Address all",
-  "terminal-address": "Address all",
   "tmux-address": "Address all",
   implement: "Plan implementation",
 };

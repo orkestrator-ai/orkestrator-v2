@@ -135,12 +135,14 @@ describe("reviewed tmux input", () => {
     } as unknown as Parameters<TmuxSession["submitReviewed"]>[0];
     const record = mock(async () => {});
     return {
+      instance,
       send,
       record,
       hooks,
       capture,
       page,
-      submit: () => instance.submitReviewed(context, "review", "address all", record),
+      submit: (beforeSend: () => Promise<void> = record) =>
+        instance.submitReviewed(context, "review", "address all", beforeSend),
     };
   }
   test("a pending question, a selection screen and a changed transcript all prevent submission", async () => {
@@ -167,5 +169,113 @@ describe("reviewed tmux input", () => {
     expect(send).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenCalledWith("address all");
     expect(record.mock.invocationCallOrder[0]).toBeLessThan(send.mock.invocationCallOrder[0]!);
+  });
+  test("slash-command and tool-result lines after the reviewed reply do not change the review", async () => {
+    const { page, send, submit } = reviewed();
+    page.mockResolvedValue({
+      lines: [
+        { type: "assistant", uuid: "review" },
+        {
+          type: "user",
+          uuid: "model-command",
+          message: {
+            role: "user",
+            content:
+              "<command-name>/model</command-name><command-args>opus</command-args>" +
+              "<local-command-stdout>Set model to opus</local-command-stdout>",
+          },
+        },
+        {
+          type: "user",
+          uuid: "tool-result",
+          message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t" }] },
+        },
+        { type: "system", uuid: "system-line" },
+      ],
+      earlierCursor: null,
+    });
+    await submit();
+    expect(send).toHaveBeenCalledWith("address all");
+  });
+
+  test("a real user prompt after the reviewed reply still changes the review", async () => {
+    const { page, send, submit } = reviewed();
+    page.mockResolvedValue({
+      lines: [
+        { type: "assistant", uuid: "review" },
+        {
+          type: "user",
+          uuid: "typed",
+          message: { role: "user", content: [{ type: "text", text: "do something else" }] },
+        },
+      ],
+      earlierCursor: null,
+    });
+    await expect(submit()).rejects.toThrow("review changed");
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  test("a replacement during the ledger write never receives the reviewed input", async () => {
+    const { instance, send, submit } = reviewed();
+    const result = submit(async () => {
+      // The replace path retires the old object before installing a new one.
+      instance.retire();
+    });
+    await expect(result).rejects.toThrow("review changed");
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  test("stop waits for in-flight reviewed input and that input refuses to send", async () => {
+    const { instance, send, submit } = reviewed();
+    const exec = spyOn(instance.backend, "exec").mockResolvedValue({
+      status: 0,
+      stdout: "",
+      stderr: "",
+    });
+    spyOn(instance.backend, "removeDir").mockResolvedValue(undefined);
+    const order: string[] = [];
+    let stopping: Promise<boolean> | undefined;
+    const sending = submit(async () => {
+      stopping = instance.stop().then((stopped) => {
+        order.push("stopped");
+        return stopped;
+      });
+      // Let stop() kill the session and start waiting for this input.
+      await settle();
+    }).catch((error: unknown) => {
+      order.push("refused");
+      throw error;
+    });
+    await expect(sending).rejects.toThrow("review changed");
+    expect(await stopping).toBe(true);
+    expect(order).toEqual(["refused", "stopped"]);
+    expect(send).not.toHaveBeenCalled();
+    exec.mockClear();
+    await expect(instance.sendText("late")).rejects.toThrow("stopped or replaced");
+    expect(exec).not.toHaveBeenCalled();
+  });
+});
+
+describe("opening prompt fencing", () => {
+  test("a session retired while Claude starts never types its opening prompt", async () => {
+    let pause: (() => void) | undefined;
+    const { instance, submit } = session({
+      sleep: () =>
+        new Promise<void>((resolve) => {
+          pause = resolve;
+        }),
+    });
+    submit.mockRestore();
+    const exec = spyOn(instance.backend, "exec").mockResolvedValue({
+      status: 0,
+      stdout: "",
+      stderr: "",
+    });
+    const sending = instance["sendInitialPromptWhenReady"]("hello", true);
+    await settle();
+    instance.retire();
+    pause!();
+    await expect(sending).rejects.toThrow("stopped or replaced");
+    expect(exec).not.toHaveBeenCalled();
   });
 });

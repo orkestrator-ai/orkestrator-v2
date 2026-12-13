@@ -1096,6 +1096,10 @@ export class SessionsRepository {
      * user closed the tab cannot bring the tab back.
      */
     requireExistingTab?: boolean;
+    /** The model, effort and speed a backend-started Claude tmux CLI runs with. */
+    initialAgentModel?: string;
+    initialReasoningEffort?: string;
+    initialFastMode?: boolean;
   }): Promise<PersistedPaneLayout> {
     return this.enqueuePaneLayoutMutation(async () => {
       const environment = await this.repos.projects.getEnvironment(input.environmentId);
@@ -1158,6 +1162,15 @@ export class SessionsRepository {
         delete tab.initialConversationMode;
         delete tab.initialFastMode;
         if (input.type === "claude-tmux") {
+          // The tab's picker hydrates from these, so it shows the selection
+          // the backend actually started the CLI with.
+          if (input.initialAgentModel) tab.initialAgentModel = input.initialAgentModel;
+          if (input.initialReasoningEffort) {
+            tab.initialReasoningEffort = input.initialReasoningEffort;
+          }
+          if (typeof input.initialFastMode === "boolean") {
+            tab.initialFastMode = input.initialFastMode;
+          }
           tab.claudeTmuxData = {
             environmentId: input.environmentId,
             isLocal: environment.environmentType === "local",

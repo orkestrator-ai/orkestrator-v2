@@ -442,11 +442,19 @@ export class PublicOperationsRepository {
                 row.scope === input.scope &&
                 (isActiveRecord(row) ||
                   row.stage === "adoption-pending" ||
-                  (((input.action === "environment.launch" &&
+                  // An uncertain launch on this tab must be inspected before
+                  // another runs. A finished one does not block an explicit
+                  // relaunch: the launch itself refuses a live process.
+                  (input.action === "environment.launch" &&
                     row.action === "environment.launch" &&
-                    (input.resolved?.startupGeneration === undefined ||
-                      input.resolved.startupGeneration === row.resolved?.startupGeneration)) ||
-                    (input.resolved?.review && input.resolved.review === row.resolved?.review)) &&
+                    row.stage === "inspect-before-retrying") ||
+                  // One startup generation launches once, whatever the request.
+                  (input.action === "environment.launch" &&
+                    input.resolved?.startupGeneration !== undefined &&
+                    input.resolved.startupGeneration === row.resolved?.startupGeneration &&
+                    row.stage !== "not-submitted") ||
+                  (input.resolved?.review !== undefined &&
+                    input.resolved.review === row.resolved?.review &&
                     row.stage !== "not-submitted")),
             )
           )
@@ -564,6 +572,15 @@ export class PublicOperationsRepository {
           current.stage === "adoption-pending" &&
           next.stage === "adopting" &&
           this.pendingFork(operationId)
+        ) &&
+        // A startup launch that provably stopped before its effect is run
+        // again under its own request; nothing else is reactivated.
+        !(
+          current.action === "environment.launch" &&
+          current.scope.startsWith("workspace-tab:") &&
+          current.resolved?.startupGeneration !== undefined &&
+          current.stage === "not-submitted" &&
+          next.stage === "reclaimed"
         )
       )
         return structuredClone(current);
@@ -792,16 +809,22 @@ export class PublicOperationsRepository {
         // discard, untouched since the fence — which no future evidence or
         // action can resolve.
         const fence = namespaceFence(entry);
-        const pinned = records.some(
-          (record) =>
-            isPublicOperationRecord(record) &&
-            isActiveRecord(record) &&
-            !(
-              record.state === "unknown" &&
-              record.dispatch?.recoverable !== true &&
-              Date.parse(record.updatedAt) < fence
-            ),
-        );
+        const pinned =
+          records.some(
+            (record) =>
+              isPublicOperationRecord(record) &&
+              isActiveRecord(record) &&
+              !(
+                record.state === "unknown" &&
+                record.dispatch?.recoverable !== true &&
+                Date.parse(record.updatedAt) < fence
+              ),
+          ) ||
+          // A fork whose child is recorded but not yet adopted can still be
+          // finished without forking again. Its namespace holds the only
+          // receipt that reaches that child, so it stays until adoption ends.
+          this.context.loadStoreRowsByOwner<PendingFork>(this.pendingForksFile(), entry.id).length >
+            0;
         if (pinned) {
           kept.push(entry.id);
           continue;

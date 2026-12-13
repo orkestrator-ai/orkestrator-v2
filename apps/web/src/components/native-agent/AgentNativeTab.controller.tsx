@@ -3435,8 +3435,8 @@ export function SharedNativeAgentController({
           throw new Error("The selected message is no longer in this session");
         }
         const fresh = planned.boundary.type === "session-start";
-        const forkTabId = fresh
-          ? crypto.randomUUID()
+        const forked = fresh
+          ? { tabId: crypto.randomUUID(), draft: undefined }
           : await forkTab(composeScope, {
               environmentId: data.environmentId,
               tabId,
@@ -3445,9 +3445,10 @@ export function SharedNativeAgentController({
               messageId:
                 planned.boundary.type === "message" ? planned.boundary.messageId : undefined,
             });
+        const forkTabId = forked.tabId;
         const forkSessionKey = createSessionKey(data.environmentId, forkTabId);
         if (planned.kind === "prompt") {
-          const restoredDraft = reconcileForkPromptDraft(planned, undefined);
+          const restoredDraft = reconcileForkPromptDraft(planned, forked.draft);
           updateDraft(forkSessionKey, {
             text: restoredDraft.text,
             mentions: [],

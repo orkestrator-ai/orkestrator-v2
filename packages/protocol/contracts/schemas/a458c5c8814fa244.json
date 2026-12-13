@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:7f1a7fb0be298ec18981d3f04e51c81a18bb44822bd2c3ad69c06259a643ebb3",
+  "digest": "sha256:a458c5c8814fa2440157b9fa80288c8d11c59da8b1658a96142b715692806c35",
   "document": {
     "definitions": {},
     "dialect": "draft-2020-12",
@@ -20,7 +20,7 @@
           "type": "string"
         },
         "kind": {
-          "enum": ["implement", "address", "terminal-address", "tmux-address"],
+          "enum": ["implement", "address", "tmux-address"],
           "type": "string"
         },
         "messageId": {

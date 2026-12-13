@@ -1,4 +1,8 @@
-import { implementPlanPrompt } from "@orkestrator/protocol/git-workflow-prompts";
+import {
+  APPROVE_PLAN_PROMPT,
+  implementPlanPrompt,
+} from "@orkestrator/protocol/git-workflow-prompts";
+import { PromptRejectedError } from "../agent-provider-contract.js";
 import {
   reviewDigest,
   type TabActionSnapshot,
@@ -58,11 +62,15 @@ describe("tab operations", () => {
     const registry = createCommandRegistry();
     const service = {
       getProjection: mock(async () => view),
-      updateProjectionControls: mock(async () => ({
+      updateProjectionControls: mock(async (_input?: { update: { mode: string } }) => ({
         ...view,
         composer: { selectedModeId: "build" },
       })),
-      dispatchIntent: mock(async () => ({ outcome: "accepted" })),
+      dispatchIntent: mock(
+        async (_input?: Record<string, unknown>): Promise<Record<string, unknown>> => ({
+          outcome: "accepted",
+        }),
+      ),
       forkProjectionSession: mock(async () => ({
         sessionId: "private-fork",
         controls: { modelId: "selected-model" },
@@ -327,7 +335,12 @@ describe("tab operations", () => {
       implementation: implementPlanPrompt({ key: "tool:plan1" }, "original"),
     };
     expect((await a.invoke("start_reviewed_prompt", args)).operation?.actions).toEqual(["review"]);
-    expect(a.service.updateProjectionControls).toHaveBeenCalledTimes(1);
+    // The switch to Build is reverted when nothing was sent, so the plan card
+    // and its retry come back.
+    expect(a.service.updateProjectionControls).toHaveBeenCalledTimes(2);
+    expect(a.service.updateProjectionControls.mock.calls[1]).toEqual([
+      expect.objectContaining({ update: { mode: "plan" } }),
+    ]);
     expect(a.service.dispatchIntent).not.toHaveBeenCalled();
     expect(
       (
@@ -338,52 +351,359 @@ describe("tab operations", () => {
         })
       ).operation?.state,
     ).toBe("failed");
+    expect(a.service.updateProjectionControls).toHaveBeenCalledTimes(2);
+  });
+
+  async function reviewInput(
+    a: ReturnType<typeof client>,
+    kind: string,
+    reviewed: Record<string, unknown> = message,
+    implementation = APPROVE_PLAN_PROMPT,
+  ) {
+    return {
+      ...(await a.args(kind)),
+      kind,
+      agent: "codex",
+      sessionId,
+      messageId: String(reviewed.id),
+      reviewHash: reviewDigest(reviewed),
+      ...(kind === "implement" ? { implementation } : {}),
+    };
+  }
+
+  test("a retired request id stays inspect-only and blocks another key for the same review", async () => {
+    await seed();
+    const a = client();
+    a.service.dispatchIntent.mockImplementationOnce(async () => ({
+      outcome: "rejected",
+      error: "lost",
+      requestIdRetired: true,
+    }));
+    const input = await reviewInput(a, "address");
+    const first = await a.invoke("start_reviewed_prompt", input);
+    expect(first.operation?.state).toBe("interrupted");
+    expect(first.operation?.actions).toEqual(["inspect"]);
+    storage.close();
+    storage = new StorageService(dataDir);
+    await storage.init();
+    const b = client();
+    expect((await b.read("address")).operation?.actions).toEqual(["inspect"]);
+    await expect(
+      b.invoke("start_reviewed_prompt", { ...input, requestId: "second-key" }),
+    ).rejects.toThrow("attention");
+    expect(b.service.dispatchIntent).not.toHaveBeenCalled();
+  });
+
+  test("a definite provider refusal is not submitted and the same review may be retried", async () => {
+    await seed();
+    const a = client();
+    a.service.dispatchIntent.mockImplementationOnce(async () => ({
+      outcome: "rejected",
+      error: "refused",
+    }));
+    const input = await reviewInput(a, "address");
+    expect((await a.invoke("start_reviewed_prompt", input)).operation?.actions).toEqual(["review"]);
+    const retry = await a.invoke("start_reviewed_prompt", { ...input, requestId: "retry" });
+    expect(retry.operation?.state).toBe("succeeded");
+  });
+
+  test("implement retries after the Build switch succeeded but dispatch was refused", async () => {
+    await seed();
+    const a = client();
+    let mode = "plan";
+    a.service.getProjection.mockImplementation(async () => ({
+      ...view,
+      composer: { selectedModeId: mode },
+    }));
+    a.service.updateProjectionControls.mockImplementation(
+      async (input?: { update: { mode: string } }) => {
+        mode = input!.update.mode;
+        return { ...view, composer: { selectedModeId: mode } };
+      },
+    );
+    a.service.dispatchIntent.mockImplementationOnce(async () => ({
+      outcome: "rejected",
+      error: "refused",
+    }));
+    const input = await reviewInput(a, "implement");
+    expect((await a.invoke("start_reviewed_prompt", input)).operation?.actions).toEqual(["review"]);
+    // The refusal came after dispatch began, so the session stays in Build.
+    expect(mode).toBe("build");
+    const retry = await a.invoke("start_reviewed_prompt", { ...input, requestId: "retry" });
+    expect(retry.operation?.state).toBe("succeeded");
+    expect(a.service.dispatchIntent).toHaveBeenCalledTimes(2);
+    expect(a.service.dispatchIntent.mock.calls[1]).toEqual([
+      expect.objectContaining({ requestId: retry.operation!.operationId, mode: "build" }),
+    ]);
+    // Build was already confirmed; the retry did not write the controls again.
     expect(a.service.updateProjectionControls).toHaveBeenCalledTimes(1);
   });
 
-  test("a terminal follow-up requires a review tab on the exact visible output generation", async () => {
+  test("the generic Approve plan prompt implements a turn with a finished plan card", async () => {
+    await seed();
     const a = client();
-    const args = {
-      ...(await a.args("terminal-address")),
-      kind: "terminal-address",
-      agent: "codex",
-      sessionId: "pty",
-      messageId: "1:3",
-      reviewHash: "cursor",
+    const planned = {
+      ...message,
+      parts: [{ toolUseId: "plan1", toolName: "create_plan", toolState: "success", toolArgs: {} }],
     };
-    const write = mock((_line: string) => {});
-    const context = {
-      storage,
-      runtime: {
-        terminals: {
-          sessionConfig: () => ({
-            kind: "local",
-            trackEnvironmentActivity: true,
-            environmentId: target.environmentId,
-          }),
-          isBootstrapped: () => true,
-          sessionIdForStableKey: () => "pty",
-          outputGeneration: () => 2,
-          outputRevision: () => 3,
-          process: () => ({ write }),
-          recordInputActivity: mock(() => {}),
-        },
-      },
-    } as unknown as CommandContext;
-    const start = async (input: typeof args) =>
-      (await a.registry.get("start_reviewed_prompt")!(input, context)) as TabActionSnapshot;
-    expect((await start(args)).operation?.state).toBe("failed");
-    await storage.ensureTerminalJobTab({
-      ...target,
-      type: "codex",
-      isReviewTab: true,
-      terminalSessionId: "pty",
+    a.service.getProjection.mockImplementation(async () => ({ ...view, messages: [planned] }));
+    a.service.updateProjectionControls.mockImplementation(async () => ({
+      ...view,
+      messages: [planned],
+      composer: { selectedModeId: "build" },
+    }));
+    const input = await reviewInput(a, "implement", planned);
+    const done = await a.invoke("start_reviewed_prompt", input);
+    expect(done.operation?.state).toBe("succeeded");
+    expect(a.service.dispatchIntent).toHaveBeenCalledWith(
+      expect.objectContaining({ prompt: APPROVE_PLAN_PROMPT }),
+    );
+    const pending = {
+      ...planned,
+      id: "pending-plan",
+      parts: [{ toolUseId: "plan2", toolName: "create_plan", toolState: "pending" }],
+    };
+    a.service.getProjection.mockImplementation(async () => ({ ...view, messages: [pending] }));
+    const refused = await a.invoke("start_reviewed_prompt", {
+      ...(await reviewInput(a, "implement", pending)),
+      requestId: "pending",
     });
-    expect((await start({ ...args, requestId: "stale" })).operation?.state).toBe("failed");
-    expect(write).not.toHaveBeenCalled();
-    const fresh = { ...args, requestId: "fresh", messageId: "2:3" };
-    expect((await start(fresh)).operation?.state).toBe("succeeded");
-    await start(fresh);
-    expect(write).toHaveBeenCalledTimes(1);
+    expect(refused.operation?.state).toBe("failed");
+    expect(a.service.dispatchIntent).toHaveBeenCalledTimes(1);
+  });
+
+  test("a native text edit under the same message id invalidates the review", async () => {
+    await seed();
+    const a = client();
+    const reviewed = { ...message, parts: [{ type: "text", content: "Fix the parser" }] };
+    const edited = { ...message, parts: [{ type: "text", content: "Delete the parser" }] };
+    a.service.getProjection.mockImplementation(async () => ({ ...view, messages: [edited] }));
+    const result = await a.invoke(
+      "start_reviewed_prompt",
+      await reviewInput(a, "address", reviewed),
+    );
+    expect(result.operation?.state).toBe("failed");
+    expect(a.service.dispatchIntent).not.toHaveBeenCalled();
+  });
+
+  test("only the forking call receives the provider draft, never a replay or the ledger", async () => {
+    await seed();
+    const a = client();
+    a.service.forkProjectionSession.mockImplementationOnce(async () => ({
+      sessionId: "private-fork",
+      controls: { modelId: "selected-model" },
+      draft: "edit me @file",
+    }));
+    const input = { ...(await a.args("fork")), agent: "codex", sessionId };
+    const forked = (await a.invoke("start_session_fork", input)) as TabActionSnapshot & {
+      draft?: string;
+    };
+    expect(forked.operation?.state).toBe("succeeded");
+    expect(forked.draft).toBe("edit me @file");
+    const replay = (await a.invoke("start_session_fork", input)) as typeof forked;
+    expect(replay.draft).toBeUndefined();
+    expect(JSON.stringify(await a.read("fork"))).not.toContain("edit me");
+  });
+
+  test("a failure between the provider fork and its checkpoint is inspect-only", async () => {
+    await seed();
+    const a = client();
+    const save = storage.publicOperations.savePendingFork.bind(storage.publicOperations);
+    let fail = true;
+    storage.publicOperations.savePendingFork = async (...params) => {
+      if (fail) {
+        fail = false;
+        throw new Error("disk full");
+      }
+      return save(...params);
+    };
+    const input = { ...(await a.args("fork")), agent: "codex", sessionId };
+    const result = await a.invoke("start_session_fork", input);
+    // The child may exist at the provider, but nothing recorded it: the user
+    // inspects provider history rather than the backend forking again.
+    expect(result.operation?.state).toBe("interrupted");
+    expect(result.operation?.actions).toEqual(["inspect"]);
+    await expect(
+      a.invoke("start_session_fork", { ...input, requestId: "again" }),
+    ).resolves.toBeDefined();
+    expect(a.service.forkProjectionSession).toHaveBeenCalledTimes(2);
+    expect(a.service.adoptSession).toHaveBeenCalledTimes(1);
+  });
+
+  test("collection keeps a namespace whose fork child still awaits adoption", async () => {
+    await seed();
+    const a = client();
+    a.service.adoptSession.mockImplementationOnce(async () => {
+      throw new Error("offline");
+    });
+    const input = { ...(await a.args("fork")), agent: "codex", sessionId };
+    const failed = await a.invoke("start_session_fork", input);
+    expect(failed.operation?.actions).toEqual(["finish-fork"]);
+    const later = Date.now() + 400 * 24 * 60 * 60 * 1000;
+    await storage.publicOperations.publicOperationNamespaces(later);
+    const collected = await storage.publicOperations.collectPublicOperations(later);
+    expect(collected.retired).not.toContain(failed.namespace);
+    storage.close();
+    storage = new StorageService(dataDir);
+    await storage.init();
+    const b = client();
+    const done = await b.invoke("finish_session_fork", {
+      ...target,
+      operationId: failed.operation!.operationId,
+      installationId: failed.installationId,
+    });
+    expect(done.operation?.state).toBe("succeeded");
+    expect(b.service.adoptSession).toHaveBeenCalledTimes(1);
+    expect(b.service.forkProjectionSession).not.toHaveBeenCalled();
+    // Once adopted, nothing pins it any more.
+    const after = await storage.publicOperations.collectPublicOperations(later);
+    expect(after.retired).toContain(failed.namespace);
+  });
+
+  describe("startup launches", () => {
+    async function startup(a: ReturnType<typeof client>) {
+      const env = await storage.updateEnvironment(target.environmentId, {
+        pendingAgentLaunch: true,
+      });
+      return {
+        environmentId: env.id,
+        tabId: "startup-agent",
+        requestId: "startup-" + env.startupLaunchGeneration,
+        tabType: "codex",
+        activateTab: "setup-handoff",
+        data: "codex 'opening'\n",
+        registry: a.registry,
+      };
+    }
+    const readStartup = (c: ReturnType<typeof client>) =>
+      c.invoke("get_tab_action", { ...target, tabId: "startup-agent", kind: "launch" });
+    function pty(a: ReturnType<typeof client>, bootstrapped = false) {
+      const create = mock(async () => ({ sessionId: "pty", bootstrapped }));
+      const bootstrap = mock(async () => ({ bootstrapped: true }));
+      a.registry.set("create_local_terminal_session", create);
+      a.registry.set("start_local_terminal_session", async () => undefined);
+      a.registry.set("bootstrap_terminal_session", bootstrap);
+      return { create, bootstrap };
+    }
+
+    test("a transient failure before the PTY write is retried, not cleared", async () => {
+      const a = client();
+      const { create, bootstrap } = pty(a);
+      create.mockImplementationOnce(async () => {
+        throw new Error("spawn failed");
+      });
+      const { registry: _, ...args } = await startup(a);
+      const error = await a.invoke("launch_terminal_job", args).catch((cause: unknown) => cause);
+      expect(error).toBeInstanceOf(Error);
+      expect(error).not.toBeInstanceOf(PromptRejectedError);
+      expect((await readStartup(a)).operation?.actions).toEqual(["review"]);
+      await a.invoke("launch_terminal_job", args);
+      expect(bootstrap).toHaveBeenCalledTimes(1);
+      expect((await readStartup(a)).operation?.state).toBe("succeeded");
+    });
+
+    test("a restart before the effect reclaims the generation; one after it stays inspect-only", async () => {
+      const a = client();
+      const gate = Promise.withResolvers<void>();
+      const reached = Promise.withResolvers<void>();
+      const { create } = pty(a);
+      create.mockImplementationOnce(async () => {
+        reached.resolve();
+        await gate.promise;
+        return { sessionId: "pty", bootstrapped: false };
+      });
+      const { registry: _, ...args } = await startup(a);
+      const original = a.invoke("launch_terminal_job", args).catch(() => null);
+      await reached.promise;
+      const row = (await readStartup(a)).operation!;
+      expect(row.stage).toBe("preparing");
+      const generation = Number(args.requestId.slice("startup-".length));
+      await storage.publicOperations.updatePublicOperation(row.operationId, (old) => ({
+        ...old,
+        generation: "previous",
+        resolved: { kind: "launch", startupGeneration: generation },
+      }));
+      const b = client();
+      const { bootstrap } = pty(b);
+      try {
+        await b.invoke("launch_terminal_job", args);
+      } finally {
+        gate.resolve();
+        await original;
+      }
+      // The reclaimed run delivered once; the stale owner lost its claim
+      // before it reached the effect.
+      expect(bootstrap).toHaveBeenCalledTimes(1);
+      expect((await readStartup(b)).operation?.state).toBe("succeeded");
+    });
+
+    test("a write that may have happened is never replayed after a restart", async () => {
+      const a = client();
+      const gate = Promise.withResolvers<void>();
+      const written = Promise.withResolvers<void>();
+      const { bootstrap } = pty(a);
+      bootstrap.mockImplementationOnce(async () => {
+        written.resolve();
+        await gate.promise;
+        return { bootstrapped: true };
+      });
+      const { registry: _, ...args } = await startup(a);
+      const original = a.invoke("launch_terminal_job", args).catch(() => null);
+      await written.promise;
+      const row = (await readStartup(a)).operation!;
+      const generation = Number(args.requestId.slice("startup-".length));
+      await storage.publicOperations.updatePublicOperation(row.operationId, (old) => ({
+        ...old,
+        generation: "previous",
+        resolved: { kind: "launch", startupGeneration: generation },
+      }));
+      try {
+        await expect(client().invoke("launch_terminal_job", args)).rejects.toBeInstanceOf(
+          PromptRejectedError,
+        );
+      } finally {
+        gate.resolve();
+        await original;
+      }
+      expect(bootstrap).toHaveBeenCalledTimes(1);
+    });
+
+    test("a later generation cannot claim an earlier generation's live PTY", async () => {
+      const a = client();
+      const { bootstrap } = pty(a);
+      const { registry: _, ...first } = await startup(a);
+      await a.invoke("launch_terminal_job", first);
+      await storage.updateEnvironment(target.environmentId, { pendingAgentLaunch: false });
+      const b = client();
+      const live = pty(b, true);
+      const { registry: __, ...second } = await startup(b);
+      expect(second.requestId).not.toBe(first.requestId);
+      await expect(b.invoke("launch_terminal_job", second)).rejects.toThrow("Another session");
+      expect(live.bootstrap).not.toHaveBeenCalled();
+      expect(bootstrap).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test("relaunching a closed tab id runs a new launch; a live PTY there is refused", async () => {
+    const a = client();
+    const bootstrap = mock(async () => ({ bootstrapped: true }));
+    let bootstrapped = false;
+    a.registry.set("create_local_terminal_session", async () => ({
+      sessionId: "pty",
+      bootstrapped,
+    }));
+    a.registry.set("start_local_terminal_session", async () => undefined);
+    a.registry.set("bootstrap_terminal_session", bootstrap);
+    const base = { ...(await a.args("launch")), tabType: "plain", command: "echo one" };
+    expect((await a.invoke("start_tab_launch", base)).operation?.state).toBe("succeeded");
+    // The tab was closed and its PTY is gone: a new request is a new launch.
+    const again = { ...base, requestId: "second", command: "echo two" };
+    expect((await a.invoke("start_tab_launch", again)).operation?.state).toBe("succeeded");
+    expect(bootstrap).toHaveBeenCalledTimes(2);
+    // A PTY that already ran its bootstrap is not this request's delivery.
+    bootstrapped = true;
+    const live = await a.invoke("start_tab_launch", { ...base, requestId: "third" });
+    expect(live.operation?.actions).toEqual(["review"]);
+    expect(bootstrap).toHaveBeenCalledTimes(2);
   });
 });

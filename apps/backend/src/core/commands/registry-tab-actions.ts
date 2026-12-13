@@ -1,5 +1,4 @@
 import { isRecord, paneLayoutLeaves } from "../storage/index.js";
-import { stableTerminalKey } from "./terminal.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { isTmuxModeEnabled } from "@orkestrator/protocol/agent-settings";
 import { isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
@@ -29,6 +28,7 @@ import { forkDestination, tabOperation, type Advance } from "../public-api/index
 import type { PublicOperationRecord } from "../public-api/index.js";
 import type { CommandContext, CommandRegistrar, RegistryDependencies } from "./index.js";
 import { resetAgentMailBudget } from "./registry-mail.js";
+import { launchTerminalJob } from "./terminal-job-launch.js";
 
 async function source(
   command: CommandContext,
@@ -98,13 +98,19 @@ async function confirmImplementation(
         ),
   );
   const latest = plans.at(-1);
-  if (!latest) {
-    if (implementation !== APPROVE_PLAN_PROMPT) throw new Error("Plan missing");
-    return;
-  }
-  const { part, index, row } = latest;
-  if (part.toolState === "failure" || part.toolState === "pending" || row.planReview === false)
+  if (
+    latest &&
+    (latest.part.toolState === "failure" ||
+      latest.part.toolState === "pending" ||
+      latest.row.planReview === false)
+  )
     throw new Error("Plan unavailable");
+  // The generic approval names no plan body. It is valid with no plan card, and
+  // with a finished one: the pinned review card sends it when the structured
+  // card's own actions are off screen. The review digest still binds the turn.
+  if (implementation === APPROVE_PLAN_PROMPT) return;
+  if (!latest) throw new Error("Plan missing");
+  const { part, index, row } = latest;
   const detail = (detailRef: string) =>
     target.service.getProjectionToolDetails({ ...target.identity, detailRef });
   const args = part.toolArgsDetailRef
@@ -175,7 +181,10 @@ export function registerTabActions(register: CommandRegistrar, dependencies: Reg
   );
   register(startSessionForkCommand, async (args, command) => {
     const op = await tabOperation(command, dependencies, "fork", args);
-    return op.start(args, async (row, advance) => {
+    // The provider's editable draft goes only to the client whose call forked.
+    // It is never stored with the receipt, so a replay falls back to the display.
+    let draft: string | undefined;
+    const receipt = await op.start(args, async (row, advance) => {
       const { identity, service } = await source(command, args);
       if (args.messageId !== undefined && (!args.messageId.trim() || args.messageId.length > 1024))
         throw new Error("Invalid fork boundary");
@@ -193,8 +202,12 @@ export function registerTabActions(register: CommandRegistrar, dependencies: Reg
         title: fork.title?.slice(0, 200),
         controls: fork.controls,
       });
+      if (typeof fork.draft === "string" && fork.draft.length <= 500000) draft = fork.draft;
       await adopt(command, args.environmentId)(row, advance);
     });
+    return receipt.operation?.state === "succeeded" && draft !== undefined
+      ? { ...receipt, draft }
+      : receipt;
   });
   register(startReviewedPromptCommand, async (args, command) => {
     const op = await tabOperation(command, dependencies, args.kind, args);
@@ -209,12 +222,7 @@ export function registerTabActions(register: CommandRegistrar, dependencies: Reg
           paneLayoutLeaves(layout.root)
             .flatMap((leaf) => leaf.tabs)
             .find((item) => item.id === tabId);
-        const type =
-          kind === "address"
-            ? "agent-native"
-            : kind === "tmux-address"
-              ? "claude-tmux"
-              : args.agent;
+        const type = kind === "address" ? "agent-native" : "claude-tmux";
         if (tab?.isReviewTab !== true || tab.type !== type)
           throw new Error("Review tab unavailable");
         if (kind === "address") {
@@ -227,31 +235,6 @@ export function registerTabActions(register: CommandRegistrar, dependencies: Reg
           )
             throw new Error("Review session changed");
         }
-      }
-      if (kind === "terminal-address") {
-        const terminals = command.runtime.terminals;
-        const id = args.sessionId;
-        const config = terminals.sessionConfig(id);
-        if (
-          !config?.trackEnvironmentActivity ||
-          config.environmentId !== environmentId ||
-          !terminals.isBootstrapped(id)
-        )
-          throw new Error("Terminal unavailable");
-        const key = stableTerminalKey(config.kind, environmentId, tabId)!;
-        const current = () =>
-          terminals.sessionIdForStableKey(key) === id &&
-          args.messageId ===
-            String(terminals.outputGeneration(id)) + ":" + String(terminals.outputRevision(id));
-        if (!current()) throw new Error("Terminal changed");
-        await advance("dispatching");
-        const pty = terminals.process(id);
-        if (!pty || !current()) throw new Error("Terminal changed");
-        // A raw PTY has no message IDs. Its rendered output cursor names the reviewed screen.
-        const line = ADDRESS_ALL_REVIEW_PROMPT.replace(/[\r\n]+/g, " ").trim() + "\r";
-        pty.write(line);
-        terminals.recordInputActivity(id, line, command);
-        return;
       }
       if (kind === "tmux-address") {
         const session = command.runtime.tmux.sessions.get(environmentId, tabId);
@@ -300,21 +283,43 @@ export function registerTabActions(register: CommandRegistrar, dependencies: Reg
       const prompt = kind === "implement" ? args.implementation : ADDRESS_ALL_REVIEW_PROMPT;
       if (!prompt?.trim() || prompt.length > 500000) throw new Error("Invalid prompt");
       await verify(projection);
-      const inPlan = projection.composer?.selectedModeId === "plan";
-      if (kind === "implement" && !inPlan) throw new Error("The plan was already closed");
+      const startMode = projection.composer?.selectedModeId;
+      // Build is accepted for a retry after an earlier attempt switched modes
+      // and then failed before dispatch: verify() still binds the exact plan
+      // message, its digest and body, so a closed or replaced plan is refused.
+      if (kind === "implement" && startMode !== "plan" && startMode !== "build")
+        throw new Error("The plan was already closed");
       await advance("controls");
-      const hasMode = projection.composer?.selectedModeId !== undefined;
-      const updated = hasMode
-        ? await service.updateProjectionControls({
+      const hasMode = startMode !== undefined;
+      let switched = false;
+      let updated: typeof projection | null = projection;
+      try {
+        if (hasMode && startMode !== "build") {
+          updated = await service.updateProjectionControls({
             ...identity,
             expectedSessionId: args.sessionId,
             update: { mode: "build" },
-          })
-        : projection;
-      if (!updated || (hasMode && updated.composer?.selectedModeId !== "build"))
-        throw new Error("Build mode was not confirmed");
-      await verify(updated);
-      await resetAgentMailBudget(command, environmentId, identity.logicalSessionKey);
+          });
+          switched = updated?.composer?.selectedModeId === "build";
+        }
+        if (!updated || (hasMode && updated.composer?.selectedModeId !== "build"))
+          throw new Error("Build mode was not confirmed");
+        await verify(updated);
+        await resetAgentMailBudget(command, environmentId, identity.logicalSessionKey);
+      } catch (error) {
+        // Nothing was sent. Put Plan back so the review card, and with it a
+        // retry, is offered again. Best effort: a failed revert leaves Build,
+        // which a retry of the same plan also accepts.
+        if (switched && startMode === "plan")
+          await service
+            .updateProjectionControls({
+              ...identity,
+              expectedSessionId: args.sessionId,
+              update: { mode: "plan" },
+            })
+            .catch(() => undefined);
+        throw error;
+      }
       await advance("dispatching");
       const outcome = await service.dispatchIntent({
         ...identity,
@@ -331,7 +336,9 @@ export function registerTabActions(register: CommandRegistrar, dependencies: Reg
         fastMode: updated.composer?.fastModeEnabled ?? undefined,
       });
       if (outcome.outcome !== "accepted") {
-        if (outcome.outcome === "rejected") await advance("rejected");
+        // A retired request id means the provider lost the outcome of a
+        // request it may have run: that is uncertain, never "not sent".
+        if (outcome.outcome === "rejected" && !outcome.requestIdRetired) await advance("rejected");
         throw new Error("Dispatch was not confirmed");
       }
     });
@@ -391,20 +398,27 @@ export function registerTabActions(register: CommandRegistrar, dependencies: Reg
         if (isEnvironmentReadyForAgents(env)) break;
         await delay(500, undefined, { signal: command.runtime.tabLaunchShutdown.signal });
       }
-      await advance("launching");
-      await op.context.invoke("launch_terminal_job", {
-        environmentId,
-        tabId,
-        tabType,
-        requestId: args.requestId,
-        title,
-        model,
-        reasoningEffort,
-        fastMode,
-        initialPrompt,
-        isReviewTab,
-        ...(data ? { data: data + "\n" } : {}),
-      });
+      // The record moves to "launching" only at the effect itself, so a
+      // failure before it is provably not submitted. A live process an earlier
+      // launch started on this tab is refused rather than counted as delivery.
+      await launchTerminalJob(
+        {
+          environmentId,
+          tabId,
+          tabType,
+          requestId: args.requestId,
+          title,
+          model,
+          reasoningEffort,
+          fastMode,
+          initialPrompt,
+          isReviewTab,
+          ...(data ? { data: data + "\n" } : {}),
+        },
+        command,
+        dependencies,
+        { beforeEffect: () => advance("launching"), requireFreshDelivery: true },
+      );
       if (
         tabType === "claude-tmux" &&
         !(await command.runtime.tmux.sessions

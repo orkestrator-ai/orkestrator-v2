@@ -113,25 +113,42 @@ The renderer owns focus, draft edits and terminal dimensions.
 - `start_reviewed_prompt` checks the native session mapping and the last
   assistant message before and after applying Build mode. A structured plan
   must match the provider's current plan reference and Markdown. The dispatch
-  lease checks the conversation, previous dispatch and required mode again.
+  lease checks the conversation, previous dispatch and required mode again,
+  and a dispatch parked for retry keeps those guards. The review hash covers
+  each part's text, so an edited message invalidates the review. Implement
+  accepts a session already in Build, so a retry after a refused dispatch
+  works; a failure before anything was sent switches the session back to
+  Plan. A pending or failed plan card refuses Implement, and the generic
+  approval prompt is accepted only without a plan or with a finished one.
   Address All uses the review tab's existing flag and a fixed follow-up.
-  Claude tmux serializes transcript and mode checks with input. An agent PTY
-  has no structured transcript, so its session and output generation and
-  revision identify the reviewed screen.
+  Claude tmux serializes transcript and mode checks with input; the review
+  tail ignores slash commands, tool results and system lines, and a session
+  being stopped or replaced refuses the send. An agent PTY cannot prove the
+  agent is ready or in which mode, so a terminal's Address All only fills the
+  editable compose draft for the user to send.
 - `start_session_fork` saves the returned child and controls privately, then
   adopts that child and publishes a new tab without the source opening prompt.
+  Only the call that performed the fork receives the source prompt's draft
+  text; a replay or receipt read never carries it. Collection keeps a
+  namespace while a recorded fork still waits for adoption.
   `finish_session_fork` can complete a recorded adoption after a restart.
   If the provider may have forked but the backend never recorded the child,
   inspect provider history. Recovery never calls the provider's fork again.
 - `start_tab_launch` waits for setup, then uses the terminal job and bootstrap
-  services. Setup handoffs reserve one launch per startup generation. A
-  successful receipt confirms submission to the PTY or tmux. It says nothing
+  services. Setup handoffs reserve one launch per startup generation; a
+  startup launch stopped before its effect is reclaimed under the same
+  request after a restart, and one that may have written is left for the
+  user to inspect. A launch refuses a PTY that is already bootstrapped or a
+  tmux session already running instead of reporting it as its own delivery.
+  Each launch is a new request, so a closed tab's id can be launched again.
+  A successful receipt confirms submission to the PTY or tmux. It says nothing
   about the command's exit status or completion of a model turn. Reconnecting
   a dead shell carries no command. Interactive sign-in and approvals still
   require the person at the terminal.
 
 A restart checks the recorded owner and the native dispatch journal. Without
 proof of submission, a receipt that reached an external effect asks the user
-to inspect the tab. A request stopped before submission can be reviewed
+to inspect the tab. A request id the dispatch journal has retired is treated
+the same way: it may have run. A request stopped before submission can be reviewed
 again. An operation never stores the command, plan or provider session ID in
 the receipt.

@@ -122,7 +122,11 @@ export async function tabOperation(
       await ledger.savePendingFork(row.operationId, null);
     return snapshot(current);
   }
-  async function start(args: Admission, work: Parameters<typeof perform>[1]) {
+  async function start(
+    args: Admission,
+    work: Parameters<typeof perform>[1],
+    options: { reclaimNotSubmitted?: boolean } = {},
+  ) {
     if (args.installationId !== installationId || !isPublicRequestId(args.requestId))
       throw new Error("Invalid tab action identity");
     const { namespace: requested, requestId, ...intent } = args;
@@ -146,8 +150,25 @@ export async function tabOperation(
         ...owner(),
       },
     });
-    if (replayed) return snapshot(await reconcileOperation(record, context));
-    return perform(record, work);
+    if (!replayed) return perform(record, work);
+    const row = await reconcileOperation(record, context);
+    if (!options.reclaimNotSubmitted || row.stage !== "not-submitted") return snapshot(row);
+    // The request provably stopped before its effect. Claim the same record
+    // back, revision-checked, so exactly one caller runs it again.
+    let claimed = false;
+    const next = await ledger.updatePublicOperation(row.operationId, (old) => {
+      if (old.revision !== row.revision || old.stage !== "not-submitted") return null;
+      claimed = true;
+      return {
+        ...old,
+        state: "running",
+        stage: "reclaimed",
+        completedAt: undefined,
+        generation: context.generation,
+        resolved: { ...old.resolved, ...owner() },
+      };
+    });
+    return claimed && next ? perform(next, work) : snapshot(next);
   }
   async function finishFork(
     args: { operationId: string; installationId: string },

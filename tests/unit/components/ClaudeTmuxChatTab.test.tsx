@@ -1057,7 +1057,9 @@ describe("ClaudeTmuxChatTab", () => {
         fast_mode: false,
       });
     });
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Start fresh" })).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Start fresh" }) === null).toBe(true),
+    );
     act(() => {
       subscribedHandler?.({
         kind: "stopped",

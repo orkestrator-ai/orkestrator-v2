@@ -11,14 +11,7 @@ const admission = {
   namespace: Schema.String,
   requestId: Schema.String,
 };
-const kind = Schema.Literals([
-  "fork",
-  "implement",
-  "address",
-  "terminal-address",
-  "tmux-address",
-  "launch",
-]);
+const kind = Schema.Literals(["fork", "implement", "address", "tmux-address", "launch"]);
 const optional = Schema.optionalKey(Schema.String);
 const snapshot = Schema.Struct({
   installationId: Schema.String,
@@ -83,6 +76,9 @@ export const startTabLaunchCommand = defineCommand({
 export const startSessionForkCommand = defineCommand({
   ...base,
   name: "start_session_fork",
+  // `draft` is the provider's editable prompt for a prompt fork. Only the call
+  // that performed the fork returns it; receipts and replays never carry it.
+  result: Schema.Struct({ ...snapshot.fields, draft: optional }),
   critical: ["installationId", "namespace", "requestId", "sessionId", "messageId"],
   args: Schema.Struct({
     ...admission,
@@ -112,7 +108,7 @@ export const startReviewedPromptCommand = defineCommand({
   ],
   args: Schema.Struct({
     ...admission,
-    kind: Schema.Literals(["implement", "address", "terminal-address", "tmux-address"]),
+    kind: Schema.Literals(["implement", "address", "tmux-address"]),
     agent: Schema.String,
     sessionId: Schema.String,
     messageId: Schema.String,
@@ -122,13 +118,15 @@ export const startReviewedPromptCommand = defineCommand({
 });
 
 // Ignore view decoration and clocks. Bind the latest user/assistant boundary,
-// its text and plan tool output, including same-id plan edits.
+// its text and plan tool output, including same-id plan and text edits.
+// Native text parts carry their words in `content`; other shapes use `text`.
 export function reviewDigest(message: unknown) {
   const { id, role, content, parts } = message as Record<string, unknown>;
   const visible = Array.isArray(parts)
     ? parts.map((part) => [
         part?.type,
         part?.text,
+        part?.content,
         part?.toolUseId,
         part?.toolName,
         part?.toolState,

@@ -317,6 +317,9 @@ export function registerTmuxBackendCommands(
         }
         if (replace) {
           const existing = context.runtime.tmux.sessions.remove(envId, tab);
+          // Retire before the replacement exists: the tmux name is shared, so a
+          // late send from the old object would otherwise reach the new session.
+          existing?.retire();
           if (existing) await existing.stop();
           else await killOrphanSession(context, envId, tab);
         }

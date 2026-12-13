@@ -5901,6 +5901,11 @@ describe("TerminalContainer", () => {
           .some((tab) => tab.initialCommands || tab.id === "run-once"),
       ).toBe(false);
       expect(startTabLaunch).toHaveBeenCalledTimes(1);
+      // Each launch is its own request: keying it by the tab id would replay an
+      // earlier launch of a closed tab that reused the id.
+      const sent = (startTabLaunch.mock.calls[0] as unknown[])[0] as { requestId?: string };
+      expect(sent.requestId).toEqual(expect.any(String));
+      expect(sent.requestId).not.toBe("run-once");
     } finally {
       resetTabLaunches();
     }

@@ -944,10 +944,14 @@ export async function installAgentNativeTabFixture() {
       environmentId: string;
     }) => {
       if (!input.requestId) {
-        const snapshot = await sessionProjectionMock({
-          agent: input.queueKey.split("\0")[0] as AgentPlatform,
-          environmentId: input.environmentId,
-        });
+        // The owning backend's own read, not the tab's: draft recovery reviews
+        // on mount, and the inactive-tab tests count projection reads.
+        const snapshot = await (sessionProjectionMock.getMockImplementation() ?? defaultProjection)(
+          {
+            agent: input.queueKey.split("\0")[0] as AgentPlatform,
+            environmentId: input.environmentId,
+          },
+        );
         transferItem = snapshot.queue?.items[0] as Record<string, unknown> | undefined;
       }
       return {

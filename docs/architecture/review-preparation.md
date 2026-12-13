@@ -265,6 +265,13 @@ The worker uses Orkestrator's Bun runtime and Bash, including inside Docker; the
 reviewed repository needs neither a JavaScript manifest nor application code to
 host the worker. Project commands still need their own declared tools installed.
 
+The backend sends the control program and request over standard input, using
+`docker exec -i` in containers. Only a start includes the worker source. The
+control process uses the same transport to launch the detached worker. At both
+steps a small Bun launcher checks the 1 MiB limit and the parent's SHA-256
+digest before running the program. This keeps the scripts and plan out of
+Linux's per-argument size limit and leaves the plan limits above in force.
+
 Discovery also plans provisioning: build artifacts a suite reads, a missing
 local environment file created from its committed example and throwaway
 services started by repository-owned tasks run as earlier commands the suites

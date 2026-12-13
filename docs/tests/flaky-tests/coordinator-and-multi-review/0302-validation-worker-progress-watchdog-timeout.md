@@ -1,7 +1,7 @@
 # Validation worker progress-watchdog case exceeds the aggregate deadline
 
 - **ID:** 0302
-- **Status:** resolved
+- **Status:** open
 
 Observed: 2026-10-17
 
@@ -36,3 +36,40 @@ unconfirmed. No assertion, deadline or skip was changed.
   overran.
 - **Verification:** `coord-rvw-stress` (`taskset -c 11 bun --cwd=apps/backend test ./src/core/review-validation-worker.test.ts -t "...|stdout and stderr progress reset|..." --rerun-each=5`
   under contention): pass. Complete owner alone (`coord-rvw-file2`): 66/66 pass.
+
+## Recurrence (2026-12-13)
+
+On macOS arm64 at base `ea7fb9c71dc489e354d29b02449dc632933d2203`,
+`mise run flaky:recurrence -- 0302 --base ea7fb9c71dc489e354d29b02449dc632933d2203 --registry-ref origin/main`
+confirmed the base contains `ee2cc84234`. The progress test failed again,
+this time inside the command's one-second no-output watchdog window.
+The earlier fix addressed Bun's five-second test timeout.
+
+Both observations came from
+`apps/backend/src/core/review/validation-worker.lifecycle.test.ts`.
+
+- `a ready foreground service is stopped by the no-output watchdog before its absolute timeout` took 1679.99 ms. The watchdog fired, but `lastOutputAt` was undefined.
+- `stdout and stderr progress reset the ordinary command watchdog` took 3255.57 ms. Expected `passed` and received `incomplete`.
+
+The parallel run passed 150 of 153 tests across nine files in 124.87 s.
+The third failure came from identical commands in a new transport fixture,
+which the worker combined as designed. The fixture now uses distinct commands.
+
+```sh
+mise run test:logged -- --name validation-focused -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/review/validation-worker.{cooperative,lifecycle,policy,queue,tests,transport}.test.ts ./src/core/review/validation-service.test.ts ./src/core/review/validation-controllers.test.ts ./src/core/review/graph-interleaving.test.ts --parallel=2 --only-failures
+```
+
+The unchanged lifecycle owner passed alone in 21.4 s.
+
+```sh
+mise run test:logged -- --name validation-lifecycle-isolated -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/review/validation-worker.lifecycle.test.ts --parallel=1 --only-failures
+```
+
+The one-minute load average was above 49 near the run. Both tests give a
+real login shell one second to produce output. Delays starting the shell or
+processing its output could exhaust that interval. This is a hypothesis.
+The watchdog and its tests are unchanged. Kanban ticket
+`3d1e0915-470f-48e1-82ce-42bc50b96b66` tracks investigation.
+
+The same nine-file command passed on rerun in 104.4 s after the transport
+fixture correction. Both lifecycle tests were unchanged.

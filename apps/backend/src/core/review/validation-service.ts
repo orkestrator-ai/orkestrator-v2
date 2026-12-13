@@ -19,7 +19,10 @@ import {
 } from "../commands/review.js";
 import { quoteShell, resolveBunBinary, validateGitRefName } from "../commands/agent-support.js";
 import { runCommand } from "../shell.js";
-import { REVIEW_VALIDATION_CONTROL, REVIEW_VALIDATION_WORKER } from "./validation-worker.js";
+import {
+  validationControlRequest,
+  type ReviewValidationControlAction,
+} from "./validation-worker.js";
 import { localEnvironmentIsolationEnv, withEnvironmentIsolation } from "../environments/index.js";
 import type { ReviewPreparationResult } from "./prompts.js";
 
@@ -263,8 +266,7 @@ export async function readReviewValidationOutput(
  * remaining commands continue; `run-now` overrides capacity budgets for a
  * queued command; `cancel` stops the whole run.
  */
-export type ReviewValidationControlAction =
-  "start" | "status" | "cancel" | "stop-command" | "run-now";
+export type { ReviewValidationControlAction };
 
 export async function controlReviewValidation(
   environmentId: string,
@@ -284,6 +286,24 @@ export async function controlReviewValidation(
   } finally {
     release?.();
   }
+}
+
+export function dockerValidationControlArgs(
+  containerId: string,
+  args: string[],
+  longCheck: boolean,
+) {
+  return [
+    "exec",
+    "-i",
+    ...(longCheck ? ["--user", "node"] : []),
+    "--workdir",
+    "/",
+    containerId,
+    "bash",
+    "-lc",
+    withContainerRuntimeCredential(["bun", ...args].map(quoteShell).join(" ")),
+  ];
 }
 
 async function controlReviewValidationOnce(
@@ -338,47 +358,31 @@ async function controlReviewValidationOnce(
           : `origin/${validateGitRefName(options.targetBranch, "target branch")}`))
       : undefined;
   // Compact transport only: neither command output nor file contents return here.
-  const payload = Buffer.from(
-    JSON.stringify({
-      root,
-      run: { ...newReviewValidationRun(value.id, value.plan), startedAt: value.startedAt },
-      action,
-      ...(resultId === undefined ? {} : { resultId }),
-      ...(targetRef === undefined ? {} : { targetRef }),
-      ...(longCheck ? { longCheck } : {}),
-    }),
-  ).toString("base64");
-  const args = ["-e", REVIEW_VALIDATION_CONTROL, payload, REVIEW_VALIDATION_WORKER];
+  const { args, stdin, redactValues } = validationControlRequest({
+    root,
+    run: { ...newReviewValidationRun(value.id, value.plan), startedAt: value.startedAt },
+    action,
+    resultId,
+    targetRef,
+    longCheck: longCheck || undefined,
+  });
   // A start launches the worker, which hands its environment to every planned
   // command: the worktree's own Compose project and port block, as its
   // terminals and agents get (`environments/isolation.ts`).
   const isolation =
     action === "start" ? await localEnvironmentIsolationEnv(environment, context.storage) : {};
+  const transport = { stdin, redactValues, timeoutMs: 20_000 };
   const { stdout } =
     environment.environmentType === "local"
       ? await runCommand(resolveBunBinary(context), args, {
+          ...transport,
           cwd: "/",
           env: withEnvironmentIsolation(process.env, isolation),
-          timeoutMs: 20_000,
-          redactValues: [payload, REVIEW_VALIDATION_CONTROL, REVIEW_VALIDATION_WORKER],
         })
       : await runCommand(
           "docker",
-          [
-            "exec",
-            ...(longCheck ? ["--user", "node"] : []),
-            "--workdir",
-            "/",
-            environment.containerId!,
-            "bash",
-            "-lc",
-            withContainerRuntimeCredential(["bun", ...args].map(quoteShell).join(" ")),
-          ],
-          {
-            env: withEnvironmentIsolation(process.env),
-            timeoutMs: 20_000,
-            redactValues: [payload, REVIEW_VALIDATION_CONTROL, REVIEW_VALIDATION_WORKER],
-          },
+          dockerValidationControlArgs(environment.containerId!, args, longCheck),
+          { ...transport, env: withEnvironmentIsolation(process.env) },
         );
   const next: unknown = JSON.parse(stdout);
   if (

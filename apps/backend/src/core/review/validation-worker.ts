@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { installFatalRejectionGuard } from "@orkestrator/protocol/fatal-rejections";
 import {
   HOST_TEST_SCHEDULER_SOURCE,
@@ -6,6 +7,7 @@ import {
   VALIDATION_RUN_NOW_SUFFIX,
 } from "@orkestrator/protocol/node/host-test-scheduler";
 import {
+  type ReviewValidationRun,
   REVIEW_VALIDATION_ENVIRONMENT_CHANGE_PATH_MAX,
   REVIEW_VALIDATION_ENVIRONMENT_CHANGES_MAX,
 } from "@orkestrator/protocol/review-workflow";
@@ -30,7 +32,6 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
-const input = JSON.parse(Buffer.from(process.argv[1], "base64").toString());
 const { root, directory, run } = input;
 const statePath = path.join(directory, "state.json");
 const cancelPath = path.join(directory, "cancel");
@@ -774,12 +775,64 @@ async function main() {
 main().catch(() => { stop("Validation worker failed"); process.exitCode = 1; });
 `;
 
+// Both Bun processes receive one complete JSON document on stdin. The digest
+// comes separately from the parent, so even a syntactically valid edit or
+// truncation cannot reach the embedded program. Never print parser errors:
+// they can include the request. The plan itself is capped at 24,000 bytes.
+const MAX_LAUNCH_BYTES = 1024 * 1024;
+const VALIDATION_LAUNCHER = String.raw`
+async function launch() {
+  const bytes = Buffer.allocUnsafe(${MAX_LAUNCH_BYTES});
+  let size = 0;
+  for await (const chunk of process.stdin) {
+    if (size + chunk.length > bytes.length) throw new Error();
+    bytes.set(chunk, size);
+    size += chunk.length;
+  }
+  const body = bytes.subarray(0, size);
+  if (require("node:crypto").createHash("sha256").update(body).digest("hex") !== process.argv[1]) throw new Error();
+  const { source, input, workerSource } = JSON.parse(body.toString("utf8"));
+  if (typeof source !== "string" || !source || !input || typeof input !== "object") throw new Error();
+  return new Function("require", "input", "workerSource", source)(require, input, workerSource);
+}
+launch().catch(() => { process.stderr.write("Invalid validation launch request"); process.exitCode = 1; });
+`;
+
+export type ReviewValidationControlAction =
+  "start" | "status" | "cancel" | "stop-command" | "run-now";
+
+export function validationControlRequest(
+  input: {
+    root: string;
+    run: ReviewValidationRun;
+    action: ReviewValidationControlAction;
+    resultId?: string;
+    targetRef?: string;
+    longCheck?: boolean;
+  },
+  workerSource = REVIEW_VALIDATION_WORKER,
+) {
+  const stdin = JSON.stringify({
+    source: REVIEW_VALIDATION_CONTROL,
+    input,
+    workerSource: input.action === "start" ? workerSource : undefined,
+  });
+  if (Buffer.byteLength(stdin) > MAX_LAUNCH_BYTES)
+    throw new Error("Validation launch request is too large");
+  const digest = createHash("sha256").update(stdin).digest("hex");
+  return {
+    args: ["-e", VALIDATION_LAUNCHER, digest],
+    stdin,
+    redactValues: [stdin, digest, VALIDATION_LAUNCHER, REVIEW_VALIDATION_CONTROL, workerSource],
+  };
+}
+
 /** Small synchronous control requests. They never transport command output. */
-export const REVIEW_VALIDATION_CONTROL = String.raw`
+const REVIEW_VALIDATION_CONTROL = String.raw`
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
-const input = JSON.parse(Buffer.from(process.argv[1], "base64").toString());
+if (input.action === "start" && (typeof workerSource !== "string" || !workerSource)) throw new Error();
 const root = fs.realpathSync(input.root);
 const directory = path.join(root, ".orkestrator", "review-artifacts", input.run.id);
 const statePath = path.join(directory, "state.json");
@@ -913,13 +966,26 @@ async function main() {
       claimed = true;
     } catch (error) { if (error.code !== "EEXIST") throw error; }
     if (claimed) {
-      const payload = Buffer.from(JSON.stringify({ root, directory, run: input.run, longCheck: input.longCheck === true, ...(typeof input.targetRef === "string" ? { targetRef: input.targetRef } : {}) })).toString("base64");
-      const child = spawn(process.execPath, ["-e", process.argv[2], payload], { cwd: "/", detached: true, stdio: "ignore", env: process.env });
-      child.on("error", () => {});
-      child.unref();
+      const body = Buffer.from(JSON.stringify({
+        source: workerSource,
+        input: { root, directory, run: input.run, longCheck: input.longCheck === true, targetRef: input.targetRef },
+      }));
+      if (body.length > ${MAX_LAUNCH_BYTES}) throw new Error();
+      const digest = require("node:crypto").createHash("sha256").update(body).digest("hex");
+      const child = spawn(process.execPath, ["-e", ${JSON.stringify(VALIDATION_LAUNCHER)}, digest], {
+        cwd: "/", detached: true, stdio: ["pipe", "ignore", "ignore"], env: process.env,
+      });
+      // Wait for the whole write, never for the detached validation to finish.
+      try {
+        await new Promise((resolve, reject) => {
+          child.once("error", reject);
+          child.stdin.once("error", reject);
+          child.stdin.end(body, error => error ? reject(error) : resolve());
+        });
+      } finally { child.unref(); }
     }
   }
   process.stdout.write(JSON.stringify(read()));
 }
-main().catch(() => { process.stderr.write("Validation control failed; check that the workspace and runner are available and retry or cancel the review"); process.exitCode = 1; });
+return main().catch(() => { process.stderr.write("Validation control failed; check that the workspace and runner are available and retry or cancel the review"); process.exitCode = 1; });
 `;

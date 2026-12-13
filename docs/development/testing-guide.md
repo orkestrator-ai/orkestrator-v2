@@ -610,6 +610,8 @@ above and [agent-testing.md](agent-testing.md).
 
 ### Guards
 
+The [backend ownership scan](linting.md#backend-ownership-warnings) is advisory. Only the blocking checks below can fail the stage.
+
 `mise run guards` (`scripts/guards.ts`) runs the repository-wide checks in one
 process, in about four seconds: the source-guard ratchet against
 `tests/source-guards/baseline.json` and the checks that each production-source
@@ -875,6 +877,44 @@ package's typecheck script (`tsconfig.test.json` in the backend and desktop),
 root tests and `scripts/` through `tests/tsconfig.json`, and the browser and
 agent specs through the two `e2e` configurations. Test code uses the same
 strict options as the code it tests.
+
+## Backend ownership scenarios
+
+For each Backend ownership migration (01–13), use the
+[ownership checklist](../architecture/backend-ownership.md#review-checklist)
+and add cases to the domain's owning Bun suite. Record which cases apply and
+why any omitted capability, such as stopping an atomic write, does not exist.
+Run the reference tests with
+
+```bash
+mise run test:files -- apps/backend/src/core/public-api/backend-ownership.test.ts tests/unit/backend-ownership.test.ts
+```
+
+In `apps/backend/src/core/public-api/`, use `setup()` from `test-provider.ts`
+for a temporary database, real registry and controlled agent. Register
+`afterEach(cleanupSessionHarnesses)`. Stub external effects before dispatch.
+Use `ownership-test-support.ts` for independent stateless callers, or pass
+your domain's own client factory to `checkColdReaders`. Each reader must
+start with only its authority and stable lookup identifiers. Read through
+the actual entry points and compare shared facts, allowing different
+redaction and available actions by authority.
+
+| Scenario | Exercise and required evidence |
+| --- | --- |
+| Inactive environment | Accept work in A, read B, advance the provider in A without delivering events, then return to A. Verify progress and no abort. |
+| Late second client and reload | Use `checkColdReaders(connect, read, expected)` with independent expectations. Recover the stage, prompt identity and revision, failure and allowed actions as applicable. Exercise a recovered control and confirm the next snapshot reflects it. |
+| No connected clients | Disconnect all observers, advance the fake dependency, and drive the owner's normal background pass. For public operations, `reconcileOffline` checks storage before a status read can repair it. |
+| Competing writes | Hold one side effect at a deferred boundary while another caller submits different intent under the key. Race two revisioned writes from the same base. Assert conflict, one winner and its stored value. |
+| Lost acknowledgement | Use `checkLostAcknowledgement` to discard the reply, repeat the original key and intent, compare operation IDs and count real provider calls. Withhold outcome evidence separately and assert unknown survives replay. |
+| Explicit stop | Disconnect the initiator. Target the accepted run from another caller. Verify one provider abort and a terminal snapshot after acknowledgement. |
+| Partial failure | Fail a later step after a confirmed effect. Verify the completed step, error and safe recovery state through a fresh read. Count effects again after replay. |
+| Backend restart | Shut down services and use `harness.restart()` over the same directory. Reinstall fakes before reads and clean up the replacement in `finally`. Test both in-flight and settled recovery. |
+
+The reference tests use registry calls without event delivery. They exercise
+the CLI-facing public action and renderer-facing commands at the backend
+boundary. For a renderer migration also run the [browser cycle](agent-testing.md)
+with a genuine switch and reload. Use a credential-free fixture and fake
+providers for routine validation.
 
 ## Focused test commands
 

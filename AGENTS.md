@@ -2034,6 +2034,8 @@ here") until a load has answered with nothing: a store's first state is
 
 # Code review
 
+For shared workflows, apply the [backend ownership checklist](docs/architecture/backend-ownership.md#review-checklist) and inspect advisory findings with `mise run guards -- --only backend-ownership`.
+
 - When asked to code review, do not make changes to files until the user has specifically asked you to address issues or coverage gaps. A request for review is a request to just identify issues. It should not involve changes until approved.
 
 # General guidance

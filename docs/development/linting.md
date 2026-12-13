@@ -66,6 +66,23 @@ aggregate timeout history remains open in flake case
 [0043](../tests/flaky-tests/aggregate-validation-runs/0043-root-suite-5000-ms-timeout-cluster.md);
 focused passes do not establish that the loaded-host flake is resolved.
 
+## Backend ownership warnings
+
+`mise run guards -- --only backend-ownership` prints advisory findings with a
+path, line, category and review question. The normal guard stage includes this
+scan. Warnings leave the exit status successful and need no baseline or waiver.
+Apply the [review checklist](../architecture/backend-ownership.md#review-checklist)
+to decide whether a match needs a change.
+
+The scan parses production renderer modules and reports added lines since
+the merge base with `origin/main`, including working changes and new files.
+Without that history it uses the last commit diff where possible, then working
+changes alone. It looks for multiple writes in one function, callbacks that
+advance work on timers, local operation locks, persistence of shared state and
+locally computed domain policy. A write beside an existing one can trigger a
+finding. Names are clues only. Branches may be exclusive and indirect calls or
+renamed helpers may escape detection. Keep presentation-only logic local.
+
 ## Source guards
 
 The source guards (`tests/source-guards/`, checked by the guard stage; their

@@ -13,9 +13,11 @@ import path from "node:path";
 
 import { MailWorld } from "../agent-mail-world-test-support.js";
 import type { CommandContext, CommandHandler } from "../commands/context.js";
+import { registerBuildPipelineCommands } from "../commands/registry-build.js";
 import { registerControllerWorkflowCommands } from "../commands/registry-controller-workflows.js";
 import { registerCoordinatorNodeCommands } from "../commands/registry-coordinator-nodes.js";
 import { registerKanbanCommands } from "../commands/registry-kanban.js";
+import { registerProjectCommands } from "../commands/registry-projects.js";
 import { registerTicketSyncCommands } from "../commands/registry-ticket-sync.js";
 import type { RegistryDependencies } from "../commands/registry-types.js";
 import { registerCoordinatorNodeTicketCommands } from "./node-tickets.js";
@@ -35,6 +37,8 @@ async function setup(options: { ignoresLabels?: boolean } = {}) {
   cleanups.push(() => world.close());
   await world.storage.updateProject(world.projectId, { gitUrl: REPO });
   const main = await world.main();
+  // The command node's own identity, which admission records as the owner.
+  const commandId = (await world.storage.previewServices.getPreviewBackendIdentity()).instanceId;
   const scope = {
     projectId: world.projectId,
     coordinatorId: world.coordinatorId,
@@ -49,6 +53,8 @@ async function setup(options: { ignoresLabels?: boolean } = {}) {
     await rm(leafDir, { recursive: true, force: true });
   });
   const leafProject = await leaf.addProject(createProject(REPO));
+  // The leaf's own identity, which it checks the command node's outcome reads against.
+  const leafId = (await leaf.previewServices.getPreviewBackendIdentity()).instanceId;
   const started: Array<Record<string, unknown>> = [];
   const leafCommands = new Map<string, CommandHandler>();
   const registerLeaf = registrarFrom((name, handler) => leafCommands.set(name, handler));
@@ -62,9 +68,26 @@ async function setup(options: { ignoresLabels?: boolean } = {}) {
     ) => read(),
   } as unknown as RegistryDependencies);
   registerControllerWorkflowCommands(registerLeaf, { commands: new Map() } as never);
+  // The reads a command node's admission makes of the destination: its
+  // projects and pipelines (the copy scan) and the build outcome probe.
+  const passThrough = {
+    commands: new Map(),
+    conditionalManifestSnapshot: async (
+      _args: unknown,
+      _storage: unknown,
+      _kind: unknown,
+      read: () => unknown,
+    ) => read(),
+  } as unknown as RegistryDependencies;
+  const scratch = new Map<string, CommandHandler>();
+  const registerScratch = registrarFrom((name, handler) => scratch.set(name, handler));
+  registerProjectCommands(registerScratch, passThrough);
+  registerBuildPipelineCommands(registerScratch, passThrough);
+  for (const name of ["get_projects", "list_build_pipelines", "get_ticket_build_outcome"])
+    leafCommands.set(name, scratch.get(name)!);
   const leafContext = {
     storage: leaf,
-    nodes: { listControllers: () => [{ controllerId: "bk_cmd", displayName: "Command" }] },
+    nodes: { listControllers: () => [{ controllerId: commandId, displayName: "Command" }] },
     buildPipelines: {
       start: async (input: Record<string, unknown>, coordinatorLaunchId?: string) => {
         started.push(input);
@@ -101,13 +124,17 @@ async function setup(options: { ignoresLabels?: boolean } = {}) {
       if (!state.connected) throw new Error("fetch failed");
       return (await runOnLeaf(name, args)) as T;
     },
+    invokeCommand: async ({ name }: { name: string }, args: Record<string, unknown> = {}) => {
+      if (!state.connected) throw new Error("fetch failed");
+      return runOnLeaf(name, args);
+    },
   };
   const routed: string[] = [];
   const summaries = async () => ({
-    selfId: "bk_cmd",
+    selfId: commandId,
     nodes: [
       {
-        nodeId: "bk_leaf",
+        nodeId: leafId,
         available: state.connected,
         view: { displayName: "Build box" },
         projects: [{ ref: { projectId: leafProject.id }, repositoryHint: "github.com/acme/site" }],
@@ -115,7 +142,7 @@ async function setup(options: { ignoresLabels?: boolean } = {}) {
     ],
   });
   const ticketSync = new NodeTicketSync({
-    selfId: async () => "bk_cmd",
+    selfId: async () => commandId,
     link: () => link,
     nodes: async () =>
       (await summaries()).nodes.map((node) => ({
@@ -140,8 +167,9 @@ async function setup(options: { ignoresLabels?: boolean } = {}) {
     storage: world.storage,
     coordinators: world.coordinator,
     nodes: {
-      status: async () => ({ nodeId: "bk_cmd", mode: "command" }),
-      link: (nodeId: string) => (nodeId === "bk_leaf" ? link : null),
+      status: async () => ({ nodeId: commandId, mode: "command" }),
+      mode: () => "command",
+      link: (nodeId: string) => (nodeId === leafId ? link : null),
     },
     nodePortal: {
       summaries,
@@ -161,12 +189,12 @@ async function setup(options: { ignoresLabels?: boolean } = {}) {
   const run = (name: string, args: Record<string, unknown>) =>
     commands.get(name)!(args, context) as Promise<Record<string, unknown>>;
   const ticketOnNode = (action: string, input: Record<string, unknown>) =>
-    run("coordinator_node_ticket", { scope, nodeId: "bk_leaf", action, input });
+    run("coordinator_node_ticket", { scope, nodeId: leafId, action, input });
   const build = (requestId: string, taskId: string) =>
     run("start_coordinator_node_build_pipeline", {
       scope,
       requestId,
-      nodeId: "bk_leaf",
+      nodeId: leafId,
       input: {
         projectId: scope.projectId,
         taskId,
@@ -186,6 +214,7 @@ async function setup(options: { ignoresLabels?: boolean } = {}) {
     });
   return {
     context,
+    leafId,
     world,
     scope,
     leaf,
@@ -210,7 +239,7 @@ describe("tickets on a leaf", () => {
     });
     const ticket = created.ticket as { id: string; projectId: string };
     expect(ticket.projectId).toBe(f.scope.projectId);
-    expect(created).toMatchObject({ nodeId: "bk_leaf", synced: true, sync: { state: "in-sync" } });
+    expect(created).toMatchObject({ nodeId: f.leafId, synced: true, sync: { state: "in-sync" } });
     expect(await f.leaf.kanban.getKanbanTask(ticket.id)).toMatchObject({
       projectId: f.leafProject.id,
       title: "Fix the parser",
@@ -232,7 +261,7 @@ describe("tickets on a leaf", () => {
     ]);
     const board = await f.world.storage.kanban.getKanbanTask(ticket.id);
     expect(board?.sync?.work).toMatchObject({
-      nodeId: "bk_leaf",
+      nodeId: f.leafId,
       nodeName: "Build box",
       buildPipelineId: "pipeline-1",
     });
@@ -241,7 +270,7 @@ describe("tickets on a leaf", () => {
       status: "in-progress",
       buildPipelineId: "pipeline-1",
     });
-    await f.ticketSync.sync("bk_leaf");
+    await f.ticketSync.sync(f.leafId);
     expect(await f.world.storage.kanban.getKanbanTask(ticket.id)).toMatchObject({
       status: "in-progress",
     });
@@ -291,12 +320,12 @@ describe("tickets on a leaf", () => {
     expect(String(listed.note)).toContain("Build box is not connected");
     f.state.connected = true;
     // The refused coordinator hears once that the machine is back (#2059).
-    await f.world.coordinator.nodeConnected("bk_leaf");
+    await f.world.coordinator.nodeConnected(f.leafId);
     await f.world.deliver();
     const reconnected = f.world.received(await f.world.main());
     expect(reconnected).toHaveLength(1);
-    expect(reconnected[0]).toContain("Build box (nodeId bk_leaf) is connected again");
-    await f.ticketSync.sync("bk_leaf");
+    expect(reconnected[0]).toContain(`Build box (nodeId ${f.leafId}) is connected again`);
+    await f.ticketSync.sync(f.leafId);
     expect(await f.leaf.kanban.getKanbanTask(id)).toMatchObject({ title: "Made offline" });
     await f.build("build-online", id);
     expect(f.started).toHaveLength(1);
@@ -370,7 +399,7 @@ test("offline first contact keeps create and update on the command board", async
     title: "Updated offline",
   });
   f.state.connected = true;
-  await f.ticketSync.sync("bk_leaf");
+  await f.ticketSync.sync(f.leafId);
   expect(await f.leaf.kanban.getKanbanTask(id)).toMatchObject({ title: "Updated offline" });
 });
 

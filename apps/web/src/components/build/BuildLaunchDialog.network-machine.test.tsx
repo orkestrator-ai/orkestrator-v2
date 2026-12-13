@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { DockerAvailabilityProvider } from "@/contexts/DockerAvailabilityContext";
+import { invoke } from "@/lib/native/backend";
 import { portalStore } from "@/lib/portal/portal-store";
 import { useBuildPipeline } from "@/hooks/useBuildPipeline";
 import { buildPipelineFixture } from "@/test/build-pipeline-fixture";
@@ -96,19 +97,25 @@ describe("remote build network choice", () => {
       const routed = spyOn(portalStore, "invokeOnNode").mockImplementation((async (
         _node,
         command,
-        args,
       ) => {
         if (command === "check_docker") return { available: true };
         if (command === "get_config")
           return { repositories: { "destination-project": { lastBuildNetworkAccessMode: saved } } };
-        if (command === "launch_build_pipeline") {
-          submitted.push(args);
-          saved = (args!.environmentOptions as { networkAccessMode: NetworkAccessMode })
-            .networkAccessMode;
-          return buildPipelineFixture({ id: "remote", projectId: "destination-project" });
-        }
         throw new Error(`Unexpected command: ${command}`);
       }) as typeof portalStore.invokeOnNode);
+      // A ticket build is admitted by the window's command node, which runs it
+      // on the chosen machine; that machine saves the choice it launched with.
+      const commandNode = invoke as unknown as ReturnType<typeof mock>;
+      const previous = commandNode.getMockImplementation();
+      commandNode.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+        if (command !== "admit_ticket_build") return previous?.(command, args);
+        expect(args).toMatchObject({ nodeId: "builder" });
+        const input = args!.input as Record<string, unknown>;
+        submitted.push(input);
+        saved = (input.environmentOptions as { networkAccessMode: NetworkAccessMode })
+          .networkAccessMode;
+        return buildPipelineFixture({ id: "remote", projectId: "destination-project" });
+      });
       try {
         renderInAppCommandScope(<Launcher ownDefault={ownDefault} />);
         fireEvent.click(screen.getByRole("combobox", { name: "Machine" }));
@@ -151,6 +158,7 @@ describe("remote build network choice", () => {
         });
       } finally {
         routed.mockRestore();
+        commandNode.mockImplementation(previous ?? (async () => undefined));
       }
     },
   );

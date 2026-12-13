@@ -1,6 +1,6 @@
 import { isBackendId } from "@orkestrator/protocol/federation";
 import { repositoryHint } from "@orkestrator/protocol/node-summaries";
-import { isBuildPipeline } from "@orkestrator/protocol/build-pipeline";
+import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import { getProjectsCommand } from "@orkestrator/protocol/contract/domains/projects";
 import {
   admitTicketBuildCommand,
@@ -85,29 +85,50 @@ export function attemptKey(input: Input, nodeId: string) {
 }
 
 type Copy = CopyEvidence["copies"][number];
-/** Active and failed copies of every ticket in one project; complete ones never block. */
+const text = (value: unknown) => typeof value === "string";
+/**
+ * Active and failed copies of every ticket in one project; complete ones never
+ * block. Only the fields a copy is judged by are checked: a record whose
+ * identity, phase, source or ticket cannot be read fails the scan closed, while
+ * an unrelated field that fails stricter validation does not block the project.
+ */
 function readCopies(nodeId: string, projectId: string, records: unknown): Copy[] {
   if (!Array.isArray(records)) throw new Error(unavailable);
   const copies: Copy[] = [];
-  for (const { snapshot } of records as { snapshot: unknown }[]) {
-    if (!isBuildPipeline(snapshot) || snapshot.projectId !== projectId)
+  for (const record of records as unknown[]) {
+    const snapshot = (record as { snapshot?: unknown } | null)?.snapshot as
+      Partial<BuildPipeline> | null | undefined;
+    if (
+      !snapshot ||
+      typeof snapshot !== "object" ||
+      !text(snapshot.id) ||
+      snapshot.projectId !== projectId ||
+      !text(snapshot.phase)
+    )
+      throw new Error(unavailable);
+    const source: unknown = snapshot.source;
+    if (source !== undefined && (typeof source !== "object" || source === null))
       throw new Error(unavailable);
     const kind = snapshot.source?.type;
     if (snapshot.phase === "complete" || (kind !== "kanban" && kind !== "linear")) continue;
+    if (!text(snapshot.taskId)) throw new Error(unavailable);
     // The snapshot stores the assigned environment, not whether the caller
     // chose it. Only an explicit checkout contributes to the admission key,
     // and an explicit checkout is its own attempt.
     if (
       snapshot.environmentId &&
       snapshot.admissionKey ===
-        buildAdmissionKey({ ...snapshot, existingEnvironmentId: snapshot.environmentId })
+        buildAdmissionKey({
+          ...(snapshot as BuildPipeline),
+          existingEnvironmentId: snapshot.environmentId,
+        })
     )
       continue;
     copies.push({
       kind,
-      id: snapshot.taskId,
-      attempt: attemptKey(snapshot, nodeId),
-      pipelineId: snapshot.id,
+      id: snapshot.taskId!,
+      attempt: attemptKey(snapshot as BuildPipeline, nodeId),
+      pipelineId: snapshot.id!,
       active: snapshot.phase !== "failed",
     });
   }

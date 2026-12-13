@@ -47,6 +47,12 @@ export const TERMINAL_LOG_AREAS = defineLogAreas({
       "session.unmounted": "A terminal hook unmounted; the shell keeps running.",
       "connect.called": "A terminal hook began connecting to a session.",
       "output.reconcile-failed": "Output could not be reconciled against the backend snapshot.",
+      "output.recovered-silent-stream":
+        "A snapshot after quiet input found output the stream never delivered, so the transport replaced the stream.",
+      "output.recover-unavailable":
+        "Output went missing after quiet input, and this terminal's transport cannot replace its stream; snapshots keep it current.",
+      "output.recover-failed":
+        "Asking the transport to replace a silent terminal output stream threw.",
       "session.stopped-while-disconnected": "A session ended while its event stream was down.",
       "session.disconnect-failed": "Closing or detaching a terminal session failed.",
       "session.resize-failed": "Resizing a terminal session failed, other than for a gone session.",

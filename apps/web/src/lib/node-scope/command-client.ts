@@ -227,6 +227,8 @@ export function createWindowOrkestratorClient(
       listenOutput: (sessionId, handler) =>
         listenRaw(`${TERMINAL_OUTPUT_EVENT_PREFIX}${sessionId}`, handler),
       outputReady: (sessionId) => eventStreamReady(`${TERMINAL_OUTPUT_EVENT_PREFIX}${sessionId}`),
+      recoverOutput: (sessionId) =>
+        !disposed && (host()?.recoverTerminalOutput?.(sessionId) ?? false),
     },
     connection,
     domains: negotiation.domains,

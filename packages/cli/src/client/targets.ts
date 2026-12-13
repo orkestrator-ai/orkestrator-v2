@@ -212,89 +212,23 @@ export async function readDescriptor(
   }
 }
 
-/**
- * Whether `pid` is a live process this user can signal. `EPERM` means the pid
- * now belongs to another user, so it is not our backend: counting it as alive
- * would let a stale descriptor send the token to whoever took over its port.
- */
-export function processIsAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
+export {
+  DESCRIPTOR_START_AFTER_TOLERANCE_MS,
+  DESCRIPTOR_START_BEFORE_TOLERANCE_MS,
+  FIRST_LINUX_PROCESS_IDENTITY_RELEASE,
+  processIsAlive,
+} from "@orkestrator/protocol/node/standalone-service";
+import {
+  descriptorProcessRefusal as checkProcess,
+  processIsAlive,
+} from "@orkestrator/protocol/node/standalone-service";
 
-/**
- * How far the descriptor's pid may have started before its `startedAt`. The
- * backend writes `startedAt` once it is serving, after opening its store and
- * starting its listeners, so the process legitimately predates it by however
- * long that boot took. A pid reused after the backend exited can only have
- * started later, so this bound costs nothing against reuse; it refuses a pid
- * that names some much older process instead (a descriptor written in another
- * pid namespace, for instance).
- */
-export const DESCRIPTOR_START_BEFORE_TOLERANCE_MS = 60 * 60 * 1000;
-
-/**
- * How far the pid's process may appear to have started after `startedAt`.
- * A genuine backend started before writing it, so this only absorbs
- * measurement: `/proc/stat`'s boot time and `ps -o lstart` both have
- * one-second resolution, and a small wall-clock correction between the write
- * and the check shifts one reading against the other. A reused pid would have
- * to belong to a process started within this window after the backend wrote
- * its descriptor, which needs the backend to die and the pid space to wrap in
- * that time.
- */
-export const DESCRIPTOR_START_AFTER_TOLERANCE_MS = 30 * 1000;
-
-/**
- * Why the process holding `descriptor.pid` is not the backend that wrote the
- * descriptor, or null when it is; the reason completes "The backend …".
- * Checked before any token is read or sent: a stale descriptor whose pid now
- * belongs to another process of this user would otherwise send the token to
- * whoever took over the old port. A start time that cannot be read is refused
- * rather than trusted, since nothing then ties the pid to the backend.
- */
-/** The first published release whose backend descriptor carries `processIdentity` (#1848). */
-export const FIRST_LINUX_PROCESS_IDENTITY_RELEASE = "2.36.4-beta";
-
-export async function descriptorProcessRefusal(
+export function descriptorProcessRefusal(
   descriptor: Pick<BackendInstanceDescriptor, "pid" | "startedAt" | "processIdentity">,
   readStart: ProcessStartReader = readProcessStartTime,
-  alive: (pid: number) => boolean = processIsAlive,
+  alive = processIsAlive,
 ): Promise<string | null> {
-  if (!alive(descriptor.pid)) return "is not running as your user (its descriptor is stale)";
-  if (process.platform === "linux" && readStart === readProcessStartTime) {
-    if (!descriptor.processIdentity) {
-      // Permanent: backends before #1848 publish no identity, and the
-      // start-time check is not a safe fallback here (it would reopen the
-      // pid-reuse window), so a descriptor without one is never trusted.
-      return `cannot be confirmed: it publishes no Linux process identity (Orkestrator ${FIRST_LINUX_PROCESS_IDENTITY_RELEASE} and later do). Update and restart that backend`;
-    }
-    const identity = await readLinuxProcessIdentity(descriptor.pid);
-    if (identity === null)
-      return "cannot be confirmed: its Linux process identity could not be read";
-    return identity === descriptor.processIdentity
-      ? null
-      : "is not running: its process identity changed (its descriptor is stale)";
-  }
-  const startedAt = Date.parse(descriptor.startedAt);
-  if (!Number.isFinite(startedAt)) {
-    return "cannot be confirmed: its descriptor has no valid start time";
-  }
-  const actual = await readStart(descriptor.pid);
-  if (actual === null) {
-    return `cannot be confirmed: the start time of process ${descriptor.pid} could not be read`;
-  }
-  if (
-    actual > startedAt + DESCRIPTOR_START_AFTER_TOLERANCE_MS ||
-    actual < startedAt - DESCRIPTOR_START_BEFORE_TOLERANCE_MS
-  ) {
-    return `is not running: pid ${descriptor.pid} belongs to a process started at ${new Date(actual).toISOString()}, but the backend started at ${new Date(startedAt).toISOString()} (its descriptor is stale)`;
-  }
-  return null;
+  return checkProcess(descriptor, readStart, alive, readLinuxProcessIdentity);
 }
 
 async function descriptorTarget(

@@ -290,6 +290,14 @@ function createContext(initialEnvironment = environment()): {
     emit: eventSink((event, payload) => events.push({ event, payload })),
     storage: {
       getDataDir: () => root,
+      // No stored delivery intent: the credential write runs unfenced.
+      githubIntent: async () => undefined,
+      ensureGitHubIntent: async () => {},
+      wakeGitHubDelivery: () => {},
+      githubDelivery: {
+        read: async () => null,
+        serialize: async (work: () => Promise<unknown>) => work(),
+      },
       // No added agent accounts: every launch uses the host login.
       agentAccounts: {
         loadAgentAccounts: mock(async () => ({ version: 1, accounts: [], active: {} })),

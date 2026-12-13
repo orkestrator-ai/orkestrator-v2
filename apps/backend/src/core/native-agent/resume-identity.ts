@@ -3,13 +3,30 @@ import type { StorageService } from "../storage/index.js";
 
 type IdentitySnapshot = { status?: unknown; resumableSessionId?: unknown };
 
+type IdentityLane = {
+  /** The last source read; the next one starts after it settles. */
+  reads: Promise<unknown>;
+  /** Settles once the last capture has been handed to storage. */
+  queued: Promise<void>;
+  count: number;
+};
+
 /**
  * Order snapshot reads and their captures together, across full and progressive
  * views. Supplementary projection work never holds this lane. No older read
  * can finish after a newer read and replace its thread identity.
+ *
+ * Reads run one at a time. Each read's capture is handed to storage in read
+ * order, and storage runs a session's writes in the order they were handed to
+ * it (one FIFO lease per session key), so an older identity never lands after
+ * a newer one. A caller that must not wait behind a session mutation (the
+ * opening Codex state read, whose capture queues behind the first send's
+ * lease) passes `awaitCapture: false`: it answers once its capture is queued
+ * rather than written, so teardown's after-mutations read, taken later on the
+ * same lease, still observes it.
  */
 export class NativeAgentResumeIdentityObserver {
-  private readonly pending = new Map<string, { tail: Promise<unknown>; count: number }>();
+  private readonly pending = new Map<string, IdentityLane>();
   private count = 0;
 
   constructor(
@@ -19,43 +36,58 @@ export class NativeAgentResumeIdentityObserver {
   read<T extends IdentitySnapshot>(
     session: PersistedNativeAgentSession,
     read: () => Promise<T>,
+    options: { awaitCapture?: boolean } = {},
   ): Promise<T> {
     const key = `${session.key}\0${session.providerSessionId}`;
     const previous = this.pending.get(key);
     if ((previous?.count ?? 0) >= 32 || this.count >= 512) {
       return Promise.reject(new Error("Native agent identity read is overloaded"));
     }
-    const observe = async () => {
-      const snapshot = await read();
-      if (snapshot.status !== "missing" && typeof snapshot.resumableSessionId === "string") {
-        const resumable = snapshot.resumableSessionId.trim();
-        if (resumable) {
-          // A successful state read waits for its durable fallback. Storage
-          // failures remain best effort so they do not hide a live transcript.
-          await this.storage
-            .recordNativeAgentSessionResumeIdentity(
-              session.key,
-              session.providerSessionId,
-              resumable,
-            )
-            .catch(() => undefined);
-        }
-      }
-      return snapshot;
+    const lane: IdentityLane = previous ?? {
+      reads: Promise.resolve(),
+      queued: Promise.resolve(),
+      count: 0,
     };
-    const entry = {
-      tail: Promise.resolve() as Promise<unknown>,
-      count: (previous?.count ?? 0) + 1,
-    };
+    if (!previous) this.pending.set(key, lane);
+    lane.count += 1;
     this.count += 1;
-    const operation = previous ? previous.tail.then(observe, observe) : observe();
-    entry.tail = operation.finally(() => {
+    const snapshot = lane.reads.then(read);
+    lane.reads = snapshot.catch(() => undefined);
+    // Wrapped so the write is not flattened into "queued".
+    const queued = lane.queued
+      .then(() => snapshot)
+      .then(
+        (value) => ({ written: this.capture(session, value) }),
+        () => ({ written: Promise.resolve() }),
+      );
+    lane.queued = queued.then(() => undefined);
+    const written = queued.then(({ written }) => written);
+    void written.then(() => {
       this.count -= 1;
-      const current = this.pending.get(key);
-      if (current === entry) this.pending.delete(key);
-      else if (current) current.count -= 1;
+      lane.count -= 1;
+      if (lane.count === 0 && this.pending.get(key) === lane) this.pending.delete(key);
     });
-    this.pending.set(key, entry);
-    return entry.tail as Promise<T>;
+    // A successful state read normally waits for its durable fallback.
+    return (options.awaitCapture === false ? queued : written).then(() => snapshot);
+  }
+
+  /** Hands the snapshot's identity to storage; the result never rejects. */
+  private capture(session: PersistedNativeAgentSession, value: IdentitySnapshot): Promise<void> {
+    if (value.status === "missing" || typeof value.resumableSessionId !== "string") {
+      return Promise.resolve();
+    }
+    const resumable = value.resumableSessionId.trim();
+    if (!resumable) return Promise.resolve();
+    // Storage failures remain best effort so they do not hide a live transcript.
+    try {
+      return this.storage
+        .recordNativeAgentSessionResumeIdentity(session.key, session.providerSessionId, resumable)
+        .then(
+          () => undefined,
+          () => undefined,
+        );
+    } catch {
+      return Promise.resolve();
+    }
   }
 }

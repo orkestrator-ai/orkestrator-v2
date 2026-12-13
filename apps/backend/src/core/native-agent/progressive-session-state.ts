@@ -129,7 +129,10 @@ export class NativeAgentProgressiveSessionState {
     const advertisedCapabilities = nativeCapabilities(input.agent);
     // Until Codex has its first thread, runtime health probes global inventory
     // (MCP, hooks, skills and rate limits). Let the next state read fetch the
-    // thread's inventory once the opening send has been acknowledged.
+    // thread's inventory once the opening send has been acknowledged. The same
+    // read must not wait for its thread identity to be stored either: that
+    // write queues on the session lease the opening send holds. It is still
+    // queued in order before this read answers, so teardown observes it.
     const deferRuntimeHealth =
       input.agent === "codex" &&
       !awaitModelCatalog &&
@@ -138,19 +141,22 @@ export class NativeAgentProgressiveSessionState {
       !resolved.session.resumeIdentity;
     timer?.sourceStarted();
     const sourceReads = Promise.all([
-      this.context.resumeIdentity.read(resolved.session, () =>
-        resolved.provider.sessionStateSnapshot
-          ? resolved.provider.sessionStateSnapshot(
-              resolved.session.providerSessionId,
-              deferRuntimeHealth ? { deferRuntimeHealth: true } : undefined,
-            )
-          : resolved.provider.interactiveSnapshot
-            ? this.context.reads.sharedInteractiveSnapshot(
-                input,
-                resolved.provider,
+      this.context.resumeIdentity.read(
+        resolved.session,
+        () =>
+          resolved.provider.sessionStateSnapshot
+            ? resolved.provider.sessionStateSnapshot(
                 resolved.session.providerSessionId,
+                deferRuntimeHealth ? { deferRuntimeHealth: true } : undefined,
               )
-            : readProviderStatus(resolved.provider, resolved.session.providerSessionId),
+            : resolved.provider.interactiveSnapshot
+              ? this.context.reads.sharedInteractiveSnapshot(
+                  input,
+                  resolved.provider,
+                  resolved.session.providerSessionId,
+                )
+              : readProviderStatus(resolved.provider, resolved.session.providerSessionId),
+        deferRuntimeHealth ? { awaitCapture: false } : undefined,
       ),
       this.context.parts.pendingInteractions(resolved),
       advertisedCapabilities.queue

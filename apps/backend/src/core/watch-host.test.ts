@@ -123,6 +123,157 @@ describe("WatchHost", () => {
     replacement.close();
   });
 
+  test("a listener can close a sibling or itself, or subscribe again, during a shared batch", async () => {
+    const { host, helpers } = hostWith();
+    // Another directory's watch first, so the shared one is not id 1.
+    const unrelated = host.watch("/elsewhere", () => undefined, { recursive: true });
+    const helper = helpers[0]!;
+    const seen: string[] = [];
+    let replacement: ReturnType<typeof host.watch> | undefined;
+    const listen = (name: string, onEvent?: () => void) => {
+      const handle = host.watch(
+        "/repo",
+        (_, file) => {
+          seen.push(`${name} ${file}`);
+          onEvent?.();
+        },
+        { recursive: true },
+      );
+      handle.onEventsLost?.(() => seen.push(`${name} lost`));
+      return handle;
+    };
+    const first = listen("first", () => {
+      if (replacement) return;
+      sibling.close();
+      replacement = listen("replacement");
+    });
+    const sibling = listen("sibling");
+    const self = listen("self", () => self.close());
+    const kept = listen("kept");
+    helper.say({
+      type: "events",
+      batches: [
+        [
+          2,
+          [
+            ["rename", "x"],
+            ["change", "y"],
+          ],
+          true,
+          true,
+        ],
+      ],
+    });
+    await tick();
+    // A closed handle hears nothing more, and one subscribed during the batch
+    // hears nothing of it.
+    expect(seen).toEqual([
+      "first x",
+      "first y",
+      "first null",
+      "first lost",
+      "self x",
+      "kept x",
+      "kept y",
+      "kept null",
+      "kept lost",
+    ]);
+    expect(host.openWatches).toBe(4);
+    expect(helper.sent.filter((message) => message.path === "/repo")).toHaveLength(1);
+    seen.length = 0;
+    helper.say({ type: "events", batches: [[2, [["rename", "z"]], false]] });
+    await tick();
+    expect(seen).toEqual(["first z", "kept z", "replacement z"]);
+    for (const handle of [first, kept, replacement!, unrelated]) handle.close();
+  });
+
+  test("closing the last handle during a batch ends the watch, and a new one starts afresh", async () => {
+    const { host, helpers } = hostWith();
+    const seen: string[] = [];
+    let replacement: ReturnType<typeof host.watch> | undefined;
+    const only = host.watch(
+      "/repo",
+      (_, file) => {
+        seen.push(`only ${file}`);
+        only.close();
+        replacement = host.watch("/repo", (_type, name) => seen.push(`replacement ${name}`), {
+          recursive: true,
+        });
+      },
+      { recursive: true },
+    );
+    only.onEventsLost?.(() => seen.push("only lost"));
+    const helper = helpers[0]!;
+    helper.say({
+      type: "events",
+      batches: [
+        [
+          1,
+          [
+            ["rename", "x"],
+            ["rename", "y"],
+          ],
+          true,
+          true,
+        ],
+      ],
+    });
+    await tick();
+    expect(seen).toEqual(["only x"]);
+    expect(helper.sent).toEqual([
+      { op: "watch", id: 1, path: "/repo", recursive: true },
+      { op: "close", id: 1 },
+      { op: "watch", id: 2, path: "/repo", recursive: true },
+    ]);
+    // The old watch's late events reach nobody; the new one's reach its handle.
+    helper.say({ type: "events", batches: [[1, [["rename", "late"]], false]] });
+    helper.say({ type: "events", batches: [[2, [["rename", "fresh"]], false]] });
+    await tick();
+    expect(seen).toEqual(["only x", "replacement fresh"]);
+    expect(host.openWatches).toBe(1);
+    replacement!.close();
+  });
+
+  test("a lost helper or a refused watch fails each handle of a shared directory once", async () => {
+    const { host, helpers } = hostWith();
+    const errors: string[] = [];
+    const subscribe = (name: string, target = "/repo") => {
+      const handle = host.watch(target, () => undefined, { recursive: true });
+      handle.on("error", (error: NodeJS.ErrnoException) => errors.push(`${name} ${error.code}`));
+      return handle;
+    };
+    subscribe("a");
+    subscribe("b");
+    subscribe("other", "/other");
+    helpers[0]!.raw.emit("exit", 1);
+    expect(errors.sort()).toEqual(["a EWATCHHOST", "b EWATCHHOST", "other EWATCHHOST"]);
+    expect(host.openWatches).toBe(0);
+
+    // A refusal: one handle's error listener closes its sibling, which is then
+    // cancelled rather than failed, and a resubscribe opens a fresh watch.
+    errors.length = 0;
+    let retried: ReturnType<typeof host.watch> | undefined;
+    const first = host.watch("/repo", () => undefined, { recursive: true });
+    const second = host.watch("/repo", () => undefined, { recursive: true });
+    first.on("error", (error: NodeJS.ErrnoException) => {
+      errors.push(`first ${error.code}`);
+      second.close();
+      retried = subscribe("retried");
+    });
+    second.on("error", (error: NodeJS.ErrnoException) => errors.push(`second ${error.code}`));
+    const helper = helpers[1]!;
+    await tick();
+    const refusedId = helper.sent.at(-1)!.id;
+    helper.say({ type: "error", id: refusedId, code: "ENOENT" });
+    await tick();
+    expect(errors).toEqual(["first ENOENT"]);
+    await expect(second.established).rejects.toMatchObject({ code: "ECANCELED" });
+    expect(helper.sent.at(-1)).toMatchObject({ op: "watch", path: "/repo" });
+    expect(helper.sent.at(-1)!.id).not.toBe(refusedId);
+    expect(host.openWatches).toBe(1);
+    retried!.close();
+  });
+
   test("a start returns before the helper answers, and only asks it", async () => {
     const { host, helpers } = hostWith();
     let established = false;

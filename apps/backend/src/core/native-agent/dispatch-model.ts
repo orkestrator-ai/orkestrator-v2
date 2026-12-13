@@ -26,6 +26,11 @@ import type { DispatchNativeAgentPromptInput } from "./service-shared.js";
  * "default"`) was already replaced by the session's own model. The comparison
  * is against the backend-owned selection, so a session started on the
  * runtime's unset default adopts the first model a prompt names.
+ *
+ * An explicit reasoning effort on the session's own model counts too. A tab
+ * can create the session with its default effort while the opening prompt
+ * named the same model at another effort; the prompt carries no effort, so
+ * without this the first turn would silently run at the tab's.
  */
 export function sessionHeldDispatchModelUpdate(
   input: Pick<DispatchNativeAgentPromptInput, "model" | "modelSource" | "reasoningEffort">,
@@ -35,8 +40,14 @@ export function sessionHeldDispatchModelUpdate(
   if (input.modelSource === "default") return undefined;
   const modelId = input.model?.trim();
   // `"default"` is the launchers' placeholder for unset, not a model.
-  if (!modelId || modelId === "default" || modelId === session.controls?.modelId) {
-    return undefined;
+  if (!modelId || modelId === "default") return undefined;
+  if (modelId === session.controls?.modelId) {
+    const reasoningId = input.reasoningEffort?.trim();
+    // `"default"` is the unset placeholder here as well.
+    if (!reasoningId || reasoningId === "default" || reasoningId === session.controls.reasoningId) {
+      return undefined;
+    }
+    return { modelId, reasoningId };
   }
   return {
     modelId,

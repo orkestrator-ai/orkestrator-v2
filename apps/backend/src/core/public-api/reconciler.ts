@@ -1,3 +1,6 @@
+import { isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
+import { nativeTabLogicalSessionKey } from "@orkestrator/protocol/public-api-resources";
+import { nativeAgentSessionStorageKey } from "../native-agent/service-shared.js";
 import { isRecordedProcessAlive } from "../process-identity.js";
 import type { PublicActionName } from "@orkestrator/protocol/public-api";
 import type { Environment } from "../models.js";
@@ -240,6 +243,55 @@ export async function reconcileOperation(
   context: PublicActionContext,
 ): Promise<PublicOperationRecord> {
   if (!["admitted", "running", "unknown"].includes(record.state)) return record;
+  // These workspace adapters finish at dispatch, before any subsequent turn.
+  // Never reconcile them as a CLI run, or retry an uncertain external effect.
+  if (record.scope.startsWith("workspace-tab:")) {
+    if (!fromPreviousGeneration(record, context) || record.state === "unknown") return record;
+    const { ownerPid, ownerStart } = record.resolved ?? {};
+    if (
+      typeof ownerPid === "number" &&
+      isRecordedProcessAlive(ownerPid, typeof ownerStart === "string" ? ownerStart : null)
+    )
+      return record;
+    const ledger = context.command.storage.publicOperations;
+    const { environmentId, tabId } = record.resources;
+    const agent = record.resolved?.agent;
+    const session =
+      environmentId &&
+      tabId &&
+      isAgentPlatform(agent) &&
+      record.action === "session.prompt" &&
+      record.resolved?.kind !== "tmux-address"
+        ? await context.command.storage.getNativeAgentSession(
+            nativeAgentSessionStorageKey(
+              environmentId,
+              agent,
+              nativeTabLogicalSessionKey(environmentId, tabId),
+            ),
+          )
+        : null;
+    const submitted = session?.dispatchedRequestIds?.includes(record.operationId);
+    return (
+      (await ledger.updatePublicOperation(record.operationId, (current) => {
+        if (current.revision !== record.revision || current.generation !== record.generation)
+          return null;
+        const pending =
+          current.action === "session.fork" && ledger.pendingFork(current.operationId);
+        return {
+          ...current,
+          state: submitted ? "succeeded" : "interrupted",
+          stage: submitted
+            ? "submitted"
+            : pending
+              ? "adoption-pending"
+              : ["admitted", "preparing", "waiting-ready", "controls"].includes(current.stage)
+                ? "not-submitted"
+                : "inspect-before-retrying",
+          completedAt: new Date(context.now()).toISOString(),
+        };
+      })) ?? record
+    );
+  }
   if (record.action === "project.remove" && fromPreviousGeneration(record, context)) {
     const { ownerPid, ownerStart } = record.resolved ?? {};
     if (

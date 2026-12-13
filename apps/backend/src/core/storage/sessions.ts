@@ -1081,6 +1081,7 @@ export class SessionsRepository {
 
   /** Publish a terminal/tmux tab whose process was already started by the backend. */
   async ensureTerminalJobTab(input: {
+    isReviewTab?: boolean;
     environmentId: string;
     tabId: string;
     type: BuildPipelineAgent | "plain" | "claude-tmux";
@@ -1141,6 +1142,7 @@ export class SessionsRepository {
           // sees the pane before launch completion must attach/retry only; it
           // must never synthesize a second command from the tab type.
           backendManagedTerminal: true,
+          ...(input.isReviewTab ? { isReviewTab: true } : {}),
           ...(input.title?.trim() ? { displayTitle: input.title.trim() } : {}),
         };
         if (input.terminalSessionId === null) {

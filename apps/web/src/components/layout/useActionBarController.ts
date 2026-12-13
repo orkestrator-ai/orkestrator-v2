@@ -1,3 +1,4 @@
+import { submitTabLaunch } from "@/lib/tab-actions";
 import { environmentDeletionFailure } from "@orkestrator/protocol/node-summaries";
 import { useEnvironmentChangeProjection } from "@/hooks/useChangeProjection";
 import { environmentBrowserTarget, environmentEntryIntent } from "@/lib/preview-service-entry";
@@ -1194,15 +1195,14 @@ export function useActionBarController({ presentation }: ActionBarControllerInpu
     const tabId = `terminal-job-${createUuid()}`;
     const launch = beginLaunchedTab(environmentId, tabId, "Run commands", "terminal");
     try {
-      const result = await backendForScope(actionBarScope).launchTerminalJob({
-        requestId: `run-commands-${createUuid()}`,
+      const result = await submitTabLaunch(actionBarScope, {
         environmentId,
         tabId,
         tabType: "plain",
-        data: `${runCommands.join(" && ")}\n`,
+        command: runCommands.join(" && "),
         title: "Run commands",
       });
-      launch.settled(result.tabId);
+      launch.settled(result);
       releaseLaunch();
     } catch (error) {
       launch.failed();

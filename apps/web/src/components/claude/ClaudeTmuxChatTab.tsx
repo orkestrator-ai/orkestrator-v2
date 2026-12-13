@@ -57,13 +57,13 @@ import { resolveCatalogModelLabel } from "@/lib/chat/model-label";
 import { pinNativeAgentParts } from "@/lib/chat/native-agent-pinning";
 import { applyTmuxAgentUsageSummaries } from "@/lib/claude-tmux-usage";
 import type { ClaudeEffortLevel } from "@/lib/claude-types";
-import { agentModelCatalogStore, useAgentModelCatalogStore } from "@/stores/agentModelCatalogStore";
+import { useAgentModelCatalogStore } from "@/stores/agentModelCatalogStore";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { tmuxQuestionDraftKey } from "@/stores/promptDraftStore";
 import { resolvedPlatformSettings } from "@/lib/agent-settings";
 import { usePaneLayoutStore } from "@/stores/paneLayoutStore";
-import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
-import { configStore, useConfigStore } from "@/stores/configStore";
+import { useEnvironmentStore } from "@/stores/environmentStore";
+import { useConfigStore } from "@/stores/configStore";
 import { enqueueAgentPrompt, removeAgentPrompt } from "@/lib/prompt-queue-sources";
 import { submitClaudeTmuxAddressAll } from "@/lib/claude-tmux-address-all";
 import type { ClaudeTmuxData } from "@/types/paneLayout";
@@ -80,7 +80,6 @@ interface Props {
   isActive: boolean;
   /** Whether this pane currently owns document-level shortcuts. */
   ownsGlobalShortcuts?: boolean;
-  initialPrompt?: string;
   isReviewTab?: boolean;
   initialAgentModel?: string;
   initialReasoningEffort?: string;
@@ -128,7 +127,6 @@ export function ClaudeTmuxChatTab({
   data,
   isActive,
   ownsGlobalShortcuts = isActive,
-  initialPrompt,
   isReviewTab = false,
   initialAgentModel,
   initialReasoningEffort,
@@ -178,18 +176,14 @@ export function ClaudeTmuxChatTab({
   const setTabBusy = useClaudeTmuxStore((s) => s.setBusy);
   const setObservation = useClaudeTmuxStore((s) => s.setObservation);
   const clearSelectionPrompt = useClaudeTmuxStore((s) => s.clearSelectionPrompt);
-  const clearTabInitialPrompt = usePaneLayoutStore((s) => s.clearTabInitialPrompt);
   const clearTabInitialAgentOptions = usePaneLayoutStore((s) => s.clearTabInitialAgentOptions);
 
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [interactiveMode, setInteractiveMode] = useState(false);
-  const modelCatalog = useNodeScope().store(agentModelCatalogStore);
-  const environments = useNodeScope().store(environmentStore);
   // This node's tmux tabs and config (plan item 3010).
   const tmuxScope = useNodeScope();
   const tmuxTabs = tmuxScope.store(claudeTmuxStore);
-  const configs = useNodeScope().store(configStore);
   const sdkModels = useAgentModelCatalogStore(
     (s) => s.claudeModelCatalogs.get(environmentId)?.models ?? s.claudeModels,
   );
@@ -200,15 +194,15 @@ export function ClaudeTmuxChatTab({
     (modelId: string) => resolveCatalogModelLabel(modelId, availableModels),
     [availableModels],
   );
-  const initialLaunchOptionsRef = useRef({
+  const [initialLaunchOptions] = useState({
     model: initialAgentModel,
     reasoningEffort: initialReasoningEffort,
     fastMode: initialFastMode,
   });
-  const initialLaunchModel = initialLaunchOptionsRef.current.model;
-  const initialLaunchReasoningEffort = initialLaunchOptionsRef.current.reasoningEffort;
-  const initialLaunchFastMode = initialLaunchOptionsRef.current.fastMode;
-  const initialLaunchModelPendingRef = useRef(Boolean(initialLaunchModel));
+  const initialLaunchModel = initialLaunchOptions.model;
+  const initialLaunchReasoningEffort = initialLaunchOptions.reasoningEffort;
+  const initialLaunchFastMode = initialLaunchOptions.fastMode;
+
   const initialLaunchOptionsPendingRef = useRef(
     Boolean(
       initialLaunchModel ||
@@ -216,14 +210,10 @@ export function ClaudeTmuxChatTab({
       typeof initialLaunchFastMode === "boolean",
     ),
   );
-  const [selectedModel, setSelectedModel] = useState<string>(() => {
-    const snapshot = configs.getState().config;
-    const env = environments.getState().getEnvironmentById(environmentId);
-    return resolveTmuxModelPreference(
-      initialLaunchModel ?? resolvedPlatformSettings(snapshot, env?.projectId, env, "claude").model,
-      tmuxModelList(modelCatalog.getState().getClaudeModels(environmentId)),
-    );
-  });
+  const [pickedModel, setSelectedModel] = useState<string>();
+  const selectedModel =
+    pickedModel ??
+    resolveTmuxModelPreference(initialLaunchModel ?? persistedClaudeModel, availableModels);
   const [modelSwitching, setModelSwitching] = useState(false);
   const [effortSwitching, setEffortSwitching] = useState(false);
   const [fastModeSwitching, setFastModeSwitching] = useState(false);
@@ -235,23 +225,13 @@ export function ClaudeTmuxChatTab({
   const [resumeDialogOpen, setResumeDialogOpen] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const promptControlBusyRef = useRef(false);
-  const [backendHydrated, setBackendHydrated] = useState(false);
+  const [hydratedKey, setHydratedKey] = useState<string>();
+  const hydrationKey = JSON.stringify([storeKey, refreshRequestId]);
+  const backendHydrated = hydratedKey === hydrationKey;
+  const [starting, setStarting] = useState(false);
   const startedRef = useRef(false);
-  const autoStartAttemptedRef = useRef(false);
   const permissionModeEventVersionRef = useRef(0);
   const fastModeMutationVersionRef = useRef(0);
-  const submitPromptRef = useRef<
-    | ((
-        text: string,
-        attachments: TmuxAttachment[],
-        clearDraftOnSuccess: boolean,
-      ) => Promise<boolean>)
-    | null
-  >(null);
-
-  // Auto-start unless the user is presented with a choice (no initial prompt
-  // and there are prior sessions to resume — they should pick first).
-  const hasInitialPrompt = Boolean(initialPrompt?.trim());
   // Both memoised for identity: the `?? []` fallbacks otherwise handed the
   // transcript memos a fresh array on every render.
   const messages = useMemo(() => tabState?.messages ?? [], [tabState?.messages]);
@@ -265,8 +245,8 @@ export function ClaudeTmuxChatTab({
   const busyStartedAt = tabState?.busyStartedAt ?? null;
   const selectionPrompt = tabState?.observation.prompt ?? null;
   const resumedSession = tabState?.resumed ?? false;
-  const hasStarted = startedRef.current || running;
-  const showStartScreen = !hasStarted && (!hasInitialPrompt || autoStartAttemptedRef.current);
+  const hasStarted = starting || running;
+  const showStartScreen = !hasStarted;
   const hasPendingHookCards =
     pendingApprovals.length +
       pendingQuestions.length +
@@ -352,34 +332,28 @@ export function ClaudeTmuxChatTab({
       acknowledgeInitialLaunchOptions();
       return;
     }
-    const preferredModel = initialLaunchModelPendingRef.current
-      ? initialLaunchModel
-      : persistedClaudeModel;
-    setSelectedModel(resolveTmuxModelPreference(preferredModel, availableModels));
     // `availableModels` can never be empty — `tmuxModelList` substitutes the
     // bundled fallback list — so its length cannot signal "the live catalog has
     // not arrived yet". A one-shot model that exists only in the SDK catalog
     // would resolve to DEFAULT_MODEL against the fallback list, and consuming it
-    // there is unrecoverable: the next run (with the real catalog) prefers
-    // `persistedClaudeModel` and silently overwrites the user's choice. So hold
-    // the pending flag until either the model is honourable or the live catalog
-    // has actually landed.
+    // would lose it if the tab remounted. Acknowledge the selection once
+    // the picker can represent it or the live catalogue arrives.
     if (
-      initialLaunchModelPendingRef.current &&
+      !pickedModel &&
       initialLaunchModel &&
       sdkModels.length === 0 &&
       !tmuxModelIsAvailable(initialLaunchModel, availableModels)
     ) {
       return;
     }
-    initialLaunchModelPendingRef.current = false;
+
     acknowledgeInitialLaunchOptions();
   }, [
     acknowledgeInitialLaunchOptions,
     availableModels,
     hasStarted,
     initialLaunchModel,
-    persistedClaudeModel,
+    pickedModel,
     sdkModels,
   ]);
 
@@ -388,7 +362,6 @@ export function ClaudeTmuxChatTab({
   // so a tmux tab hidden behind another environment can miss transcript updates.
   useEffect(() => {
     let cancelled = false;
-    setBackendHydrated(false);
 
     const hydrate = async () => {
       try {
@@ -423,7 +396,6 @@ export function ClaudeTmuxChatTab({
 
           if (status && status.environment_id === environmentId) {
             startedRef.current = Boolean(status.running);
-            if (status.running) autoStartAttemptedRef.current = true;
             setRunning(storeKey, status.running, {
               environmentId: status.environment_id,
               sessionId: status.session_id,
@@ -493,15 +465,14 @@ export function ClaudeTmuxChatTab({
           return;
         }
       } catch (e) {
-        // A missing backend session is not fatal; the auto-start path below
-        // still handles new tabs with an initial prompt.
+        // Recovery reads never start another session.
         log.debug("tab.hydrate-failed", () => ({ tabId, environmentId, error: formatLogError(e) }));
         if (refreshRequestId > 0) {
           const message = e instanceof Error ? e.message : String(e);
           setError(`Failed to refresh Claude tmux tab: ${message}`);
         }
       } finally {
-        if (!cancelled) setBackendHydrated(true);
+        if (!cancelled) setHydratedKey(hydrationKey);
       }
     };
 
@@ -519,6 +490,7 @@ export function ClaudeTmuxChatTab({
     setObservation,
     addPendingPermission,
     refreshRequestId,
+    hydrationKey,
     replaceTranscript,
     applyTailPage,
     replacePendingHooks,
@@ -622,7 +594,6 @@ export function ClaudeTmuxChatTab({
         switch (ev.kind) {
           case "started":
             startedRef.current = true;
-            autoStartAttemptedRef.current = true;
             setRunning(storeKey, true, {
               environmentId: ev.environment_id,
               sessionId: ev.session_id,
@@ -636,7 +607,6 @@ export function ClaudeTmuxChatTab({
               // Initial prompts are submitted by the backend, so they do not go
               // through the compose submit path that flips busy optimistically.
               setTabBusy(storeKey, true);
-              clearTabInitialPrompt(tabId, environmentId);
             }
             return;
           case "permission-mode-changed":
@@ -786,21 +756,19 @@ export function ClaudeTmuxChatTab({
     pushInfoEvent,
     setTabBusy,
     setObservation,
-    clearTabInitialPrompt,
     environmentId,
     applyFastMode,
     nodeTmux,
   ]);
 
-  // Common "start the tmux session" path used by both auto-start (initial
-  // prompt present) and the explicit "Start fresh" / "Resume" buttons.
+  // Only an explicit Start or Resume reaches here. The backend owns opening prompts.
   const launchSession = useCallback(
     (resumeSessionId?: string, replaceExisting = false) => {
       if (startedRef.current) return;
       startedRef.current = true;
+      setStarting(true);
       nodeTmux
         .startSession(tabId, environmentId, {
-          initialPrompt,
           model: selectedModel,
           effort: effortOptions.length > 0 ? effectiveEffort : undefined,
           // A resumed conversation owns its existing speed. Applying the current
@@ -817,12 +785,12 @@ export function ClaudeTmuxChatTab({
           // Re-arm so the user can retry from the start screen.
           startedRef.current = false;
           setError(String(e));
-        });
+        })
+        .finally(() => setStarting(false));
     },
     [
       tabId,
       environmentId,
-      initialPrompt,
       selectedModel,
       effortOptions,
       effectiveEffort,
@@ -831,20 +799,6 @@ export function ClaudeTmuxChatTab({
       nodeTmux,
     ],
   );
-
-  // 2. Auto-start when the tab was created with an initial prompt. Otherwise
-  //    we wait for the user to click Start or Resume so they get a chance to
-  //    pick a previous session before any new claude process is spawned.
-  useEffect(() => {
-    if (!backendHydrated) return;
-    if (!hasInitialPrompt) return;
-    if (autoStartAttemptedRef.current) return;
-    if (startedRef.current) return;
-    if (running) return;
-    autoStartAttemptedRef.current = true;
-    launchSession();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [backendHydrated, hasInitialPrompt, tabId, running]);
 
   const submitPrompt = async (
     text: string,
@@ -884,8 +838,6 @@ export function ClaudeTmuxChatTab({
   const handleSubmit = async (text: string, attachments: TmuxAttachment[] = []) => {
     return submitPrompt(text, attachments, true);
   };
-
-  submitPromptRef.current = submitPrompt;
 
   const handleQueue = useCallback(
     async (text: string, attachments: TmuxAttachment[]) => {
@@ -943,27 +895,19 @@ export function ClaudeTmuxChatTab({
 
   const handleAddressAll = async () => {
     setError(null);
+    setModeSwitching(true);
     try {
-      const result = await submitClaudeTmuxAddressAll({
-        planMode,
-        switchToBuild: async () => {
-          setModeSwitching(true);
-          try {
-            const permissionMode = await nodeTmux.switchPlanMode(tabId, false, environmentId);
-            permissionModeEventVersionRef.current += 1;
-            setPlanMode(permissionMode === "plan");
-            return permissionMode;
-          } finally {
-            setModeSwitching(false);
-          }
-        },
-        submit: (prompt) => submitPrompt(prompt, [], false),
+      await submitClaudeTmuxAddressAll(tmuxScope, {
+        environmentId,
+        tabId,
+        sessionId: tabState?.sessionId,
+        messages,
       });
-      if (result === "mode-switch-failed") {
-        setError("Claude remained in plan mode; the fixes were not submitted.");
-      }
+      setPlanMode(false);
     } catch (error) {
       setError(String(error));
+    } finally {
+      setModeSwitching(false);
     }
   };
 

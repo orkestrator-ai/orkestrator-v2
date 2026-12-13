@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   localEnvironmentIsolationEnv,
   environmentIsolationShellPrefix,
@@ -342,6 +343,14 @@ export class TmuxSession {
     return listPendingBlocking(this.backend, this.sessionHookPaths);
   }
 
+  private openingPrompt?: Promise<boolean>;
+
+  private openingDigest?: string;
+  async openingPromptSubmitted(prompt: string): Promise<boolean> {
+    if (this.openingDigest !== createHash("sha256").update(prompt).digest("hex")) return false;
+    return (await this.openingPrompt) === true;
+  }
+
   async startAfterHooksInstalled(
     context: CommandContext,
     initialPrompt: string | undefined,
@@ -517,7 +526,8 @@ export class TmuxSession {
     // A second client attaching to this stable tab must not submit the
     // bootstrap again. The backend call that actually launched tmux owns it.
     if (launchedNew && initialPrompt?.trim()) {
-      void this.sendInitialPromptWhenReady(initialPrompt, launchedNew)
+      this.openingDigest = createHash("sha256").update(initialPrompt).digest("hex");
+      this.openingPrompt = this.sendInitialPromptWhenReady(initialPrompt, launchedNew)
         .then(() => {
           context.emit(claudeTmuxEvent, {
             kind: "initial-prompt-sent",
@@ -525,6 +535,7 @@ export class TmuxSession {
             environment_id: this.environmentId,
             session_id: this.sessionId,
           });
+          return true;
         })
         .catch((error) => {
           context.emit(claudeTmuxEvent, {
@@ -533,6 +544,7 @@ export class TmuxSession {
             environment_id: this.environmentId,
             message: `Failed to send initial prompt: ${error instanceof Error ? error.message : String(error)}`,
           });
+          return false;
         });
     }
   }
@@ -1507,31 +1519,77 @@ export class TmuxSession {
   }
 
   async switchPlanMode(planMode: boolean, context: CommandContext): Promise<string> {
-    return await this.inputMutex.runExclusive(async () => {
-      if (this.busy) throw new Error("Cannot switch Claude mode while a turn is running");
-      const targetMode = planMode ? "plan" : "bypassPermissions";
-      let observedMode = await this.capturePanePermissionMode();
-      if (observedMode) this.setPermissionMode(observedMode, context);
-      if (observedMode === targetMode) return targetMode;
+    return this.inputMutex.runExclusive(() => this.switchPlanModeUnlocked(planMode, context));
+  }
 
-      // `/plan` enters Plan Mode directly. This avoids cycling forward from
-      // bypassPermissions into Auto Mode, which can open a first-use opt-in
-      // prompt and leave the backend unable to complete the transition.
-      if (observedMode !== "plan") {
-        await this.submitUnlocked("/plan");
-        observedMode = await this.waitForPanePermissionMode("plan");
-        this.setPermissionMode(observedMode, context);
-      }
-
-      if (targetMode === "plan") return targetMode;
-
-      // Bypass is the first optional mode after Plan in Claude's documented
-      // Shift+Tab cycle because tmux sessions launch with bypass enabled.
-      await this.sendKeysUnlocked(["BTab"]);
-      observedMode = await this.waitForPanePermissionMode("bypassPermissions");
-      this.setPermissionMode(observedMode, context);
-      return targetMode;
+  async submitReviewed(
+    context: CommandContext,
+    messageId: string,
+    prompt: string,
+    beforeSend: () => Promise<void>,
+  ) {
+    const reviewedSession = this.sessionId;
+    return this.inputMutex.runExclusive(async () => {
+      const check = async () => {
+        const page = await this.transcriptPage(context);
+        const last = page.lines.findLast(
+          (line) =>
+            typeof line === "object" &&
+            line &&
+            "type" in line &&
+            (line.type === "assistant" || line.type === "user"),
+        ) as { uuid?: string; type?: string } | undefined;
+        if (
+          last?.type !== "assistant" ||
+          last.uuid !== messageId ||
+          (await this.pendingHooks()).length > 0 ||
+          this.sessionId !== reviewedSession ||
+          this.busy ||
+          this.observation.prompt ||
+          context.runtime.tmux.sessions.get(this.environmentId, this.tabId) !== this
+        )
+          throw new Error("The review changed");
+      };
+      await check();
+      const mode = await this.capturePanePermissionMode();
+      if (mode === "plan") await this.switchPlanModeUnlocked(false, context);
+      else if (mode !== "bypassPermissions") throw new Error("Cannot confirm Claude mode");
+      await check();
+      if ((await this.capturePanePermissionMode()) !== "bypassPermissions")
+        throw new Error("Claude mode changed");
+      await beforeSend();
+      await this.submitUnlocked(prompt);
+      this.setBusyState(true);
     });
+  }
+
+  private async switchPlanModeUnlocked(
+    planMode: boolean,
+    context: CommandContext,
+  ): Promise<string> {
+    if (this.busy) throw new Error("Cannot switch Claude mode while a turn is running");
+    const targetMode = planMode ? "plan" : "bypassPermissions";
+    let observedMode = await this.capturePanePermissionMode();
+    if (observedMode) this.setPermissionMode(observedMode, context);
+    if (observedMode === targetMode) return targetMode;
+
+    // `/plan` enters Plan Mode directly. This avoids cycling forward from
+    // bypassPermissions into Auto Mode, which can open a first-use opt-in
+    // prompt and leave the backend unable to complete the transition.
+    if (observedMode !== "plan") {
+      await this.submitUnlocked("/plan");
+      observedMode = await this.waitForPanePermissionMode("plan");
+      this.setPermissionMode(observedMode, context);
+    }
+
+    if (targetMode === "plan") return targetMode;
+
+    // Bypass is the first optional mode after Plan in Claude's documented
+    // Shift+Tab cycle because tmux sessions launch with bypass enabled.
+    await this.sendKeysUnlocked(["BTab"]);
+    observedMode = await this.waitForPanePermissionMode("bypassPermissions");
+    this.setPermissionMode(observedMode, context);
+    return targetMode;
   }
 
   private async capturePanePermissionMode(): Promise<string | undefined> {

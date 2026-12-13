@@ -118,3 +118,54 @@ test.each([
 ])("selection prompt fingerprint: %s", (snapshot, expected) => {
   expect(paneHasSelectionPrompt(snapshot)).toBe(expected);
 });
+
+describe("reviewed tmux input", () => {
+  function reviewed() {
+    const { instance, capture } = session();
+    capture.mockResolvedValue("bypass permissions on");
+    const page = spyOn(instance, "transcriptPage").mockResolvedValue({
+      lines: [{ type: "assistant", uuid: "review" }],
+      earlierCursor: null,
+    });
+    const hooks = spyOn(instance, "pendingHooks").mockResolvedValue([]);
+    const send = mock(async (_text: string) => {});
+    instance["submitUnlocked"] = send;
+    const context = {
+      runtime: { tmux: { sessions: { get: () => instance } } },
+    } as unknown as Parameters<TmuxSession["submitReviewed"]>[0];
+    const record = mock(async () => {});
+    return {
+      send,
+      record,
+      hooks,
+      capture,
+      page,
+      submit: () => instance.submitReviewed(context, "review", "address all", record),
+    };
+  }
+  test("a pending question, a selection screen and a changed transcript all prevent submission", async () => {
+    const { send, record, hooks, capture, page, submit } = reviewed();
+    hooks.mockResolvedValueOnce([{} as Awaited<ReturnType<TmuxSession["pendingHooks"]>>[number]]);
+    await expect(submit()).rejects.toThrow("review changed");
+    capture.mockResolvedValueOnce(selection);
+    await expect(submit()).rejects.toThrow("Finish");
+    page
+      .mockResolvedValueOnce({
+        lines: [{ type: "assistant", uuid: "review" }],
+        earlierCursor: null,
+      })
+      .mockResolvedValueOnce({ lines: [{ type: "user", uuid: "later" }], earlierCursor: null });
+    await expect(submit()).rejects.toThrow("review changed");
+    expect(send).not.toHaveBeenCalled();
+    expect(record).not.toHaveBeenCalled();
+  });
+  test("serializes concurrent submissions, recording intent before input", async () => {
+    const { send, record, submit } = reviewed();
+    const results = await Promise.allSettled([submit(), submit()]);
+    expect(results.map((result) => result.status)).toEqual(["fulfilled", "rejected"]);
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith("address all");
+    expect(record.mock.invocationCallOrder[0]).toBeLessThan(send.mock.invocationCallOrder[0]!);
+  });
+});

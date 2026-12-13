@@ -443,8 +443,6 @@ import { createSessionKey, terminalSessionStore } from "@/stores/terminalSession
 import { configStore } from "@/stores/configStore";
 import { environmentStore } from "@/stores/environmentStore";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
-import { ADDRESS_ALL_REVIEW_PROMPT } from "@orkestrator/protocol/git-workflow-prompts";
-import { MULTI_REVIEW_IMPLEMENTATION_MODE_INSTRUCTION } from "@orkestrator/protocol/multi-review";
 import { ROOT_TERMINAL_USER } from "@/constants/terminal";
 import { createXtermTerminal } from "@/lib/terminal-xterm";
 import { appCommandStore } from "@/test/app-command-store";
@@ -6192,7 +6190,7 @@ describe("PersistentTerminal", () => {
     });
   });
 
-  it("shows Address all and writes the complete shared prompt as one terminal line", async () => {
+  it("binds Address all to the exact output rendered by this terminal", async () => {
     useTerminalBootstrapped = true;
     appCommandStore(terminalSessionStore).setState({
       sessions: new Map([["container-1:tab-1", { sessionId: "session-1" }]]),
@@ -6200,9 +6198,29 @@ describe("PersistentTerminal", () => {
       composeDraftImages: new Map(),
     });
 
+    invokeMock.mockImplementation(async (command: string) => ({
+      installationId: "node",
+      namespace: "namespace",
+      operation:
+        command === "get_tab_action"
+          ? null
+          : {
+              operationId: "op",
+              revision: 3,
+              state: "succeeded",
+              stage: "submitted",
+              tabId: "tab-1",
+              actions: [],
+            },
+    }));
+    const terminalData = createTerminalData();
+    terminalData.resumeSlot = {
+      cursor: { sessionId: "session-1", generation: 1, revision: 7 },
+      settled: Promise.resolve(),
+    };
     renderInAppCommandScope(
       <PersistentTerminal
-        terminalData={createTerminalData()}
+        terminalData={terminalData}
         tabId="tab-1"
         tabType="claude"
         containerId="container-1"
@@ -6218,13 +6236,17 @@ describe("PersistentTerminal", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Address all" }));
 
-    const terminalAddressPrompt = ADDRESS_ALL_REVIEW_PROMPT.replace(/[\r\n]+/g, " ").trim();
-    await waitFor(() => {
-      expect(writeMock).toHaveBeenCalledWith(terminalAddressPrompt);
-      expect(writeMock).toHaveBeenCalledWith("\r");
-    });
-    expect(terminalAddressPrompt).toContain(MULTI_REVIEW_IMPLEMENTATION_MODE_INSTRUCTION);
-    expect(terminalAddressPrompt).not.toMatch(/[\r\n]/);
+    await waitFor(() =>
+      expect(
+        invokeMock.mock.calls.find((call) => call[0] === "start_reviewed_prompt")?.[1],
+      ).toMatchObject({
+        kind: "terminal-address",
+        messageId: "1:7",
+        sessionId: "session-1",
+        tabId: "tab-1",
+      }),
+    );
+    expect(writeMock).not.toHaveBeenCalled();
   });
 
   it("flattens multiline compose text before writing it to Claude Code", async () => {

@@ -73,7 +73,7 @@ import { TerminalWarningBanner } from "@/components/terminal/TerminalWarningBann
 import { TerminalDisconnectedBanner } from "@/components/terminal/TerminalDisconnectedBanner";
 import { toast } from "sonner";
 import { restartLaunchedTerminal } from "./restart-launched-terminal";
-import { ADDRESS_ALL_REVIEW_PROMPT } from "@orkestrator/protocol/git-workflow-prompts";
+import { reviewedPrompt } from "@/lib/tab-actions";
 import { buildAgentLaunchCommand } from "@/lib/agent-launch-command";
 import { isKeyboardShortcutsShortcut } from "@/lib/keyboard-shortcuts";
 import { MobileTerminalKeyBar, resolveTerminalKeyData } from "./MobileTerminalKeyBar";
@@ -523,10 +523,6 @@ export function PersistentTerminal({
     [isLocalEnvironment, terminal],
   );
 
-  const handleAddressAll = useCallback(() => {
-    void handleComposeSend([], ADDRESS_ALL_REVIEW_PROMPT);
-  }, [handleComposeSend]);
-
   // Track mount lifecycle - reset restoration flag on mount
   useEffect(() => {
     initialRestorationCompleteRef.current = false;
@@ -924,6 +920,24 @@ export function PersistentTerminal({
         ? requestLaunchedShellReconnect
         : undefined,
   });
+  const handleAddressAll = useCallback(() => {
+    const cursor = terminalData.resumeSlot?.cursor;
+    if (!cursor || cursor.sessionId !== sessionId) {
+      toast.error("Wait for terminal output to reconnect before submitting.");
+      return;
+    }
+    void reviewedPrompt(backendScope, {
+      environmentId,
+      tabId,
+      sessionId,
+      agent: tabType,
+      kind: "terminal-address",
+      message: { id: cursor.generation + ":" + cursor.revision },
+    }).catch((error) =>
+      toast.error(error instanceof Error ? error.message : "Could not confirm submission"),
+    );
+    terminal.focus();
+  }, [terminalData, sessionId, backendScope, environmentId, tabId, tabType, terminal]);
 
   // Keep connect ref up to date to avoid stale closures in effects
   const connectRef = useRef(connect);

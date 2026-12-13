@@ -1667,7 +1667,16 @@ export class NativeAgentPromptDispatch {
             if (!preparation.dispatch) return undefined;
             // The storage session lease also serializes durable control updates.
             // Recheck after provider preparation, immediately before delivery.
+            if (
+              input.reviewedAfterRequestId !== undefined &&
+              (reviewTurn ||
+                (durable.dispatchedRequestIds?.at(-1) ?? null) !== input.reviewedAfterRequestId)
+            ) {
+              throw new PromptRejectedError("The reviewed conversation changed.");
+            }
             if (input.requireSessionMode && durable.controls?.mode !== input.requireSessionMode) {
+              if (input.requireSessionMode === "build")
+                throw new PromptRejectedError("The conversation is no longer in Build mode.");
               throw new PromptRejectedError(
                 "The session is no longer in Plan mode, so this read-only prompt was not sent. Switch the session back to Plan and retry, or cancel it.",
               );

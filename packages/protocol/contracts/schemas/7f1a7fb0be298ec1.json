@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:7f1a7fb0be298ec18981d3f04e51c81a18bb44822bd2c3ad69c06259a643ebb3",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "environmentId": {
+          "type": "string"
+        },
+        "implementation": {
+          "type": "string"
+        },
+        "installationId": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": ["implement", "address", "terminal-address", "tmux-address"],
+          "type": "string"
+        },
+        "messageId": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "reviewHash": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "tabId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "environmentId",
+        "installationId",
+        "kind",
+        "messageId",
+        "namespace",
+        "requestId",
+        "reviewHash",
+        "sessionId",
+        "tabId"
+      ],
+      "type": "object"
+    }
+  }
+}

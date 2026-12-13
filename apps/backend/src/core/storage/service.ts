@@ -1011,6 +1011,7 @@ export class StorageService {
   }
 
   ensureTerminalJobTab(input: {
+    isReviewTab?: boolean;
     environmentId: string;
     tabId: string;
     type: BuildPipelineAgent | "plain" | "claude-tmux";

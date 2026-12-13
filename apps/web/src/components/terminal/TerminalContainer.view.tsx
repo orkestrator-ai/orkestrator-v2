@@ -1,3 +1,6 @@
+import { useTabActionRecovery } from "@/hooks/useTabActionRecovery";
+import { launchTab } from "@/lib/tab-actions";
+import { createUuid } from "@/lib/uuid";
 import { loadOpenEnvironmentSeed } from "@/lib/lazy-view-loaders";
 import { closeAgentTabGroup, presentedActiveTab } from "@/components/pane-layout/close-agent-tab";
 import { findEmbeddedTab } from "@/lib/pane-layout-embedded";
@@ -154,6 +157,7 @@ export function TerminalContainer({
   // This node's Multi Review workflows and tab launches (plan item 3003).
   const multiReviewScope = useNodeScope();
   const tabLaunchScope = useNodeScope();
+  useTabActionRecovery(tabLaunchScope, environmentId, isActive);
   // This node's environments (plan item 3004).
   const environments = useNodeScope().store(environmentStore);
   // This node's build pipelines (plan item 3011).
@@ -1542,6 +1546,26 @@ export function TerminalContainer({
       }
 
       const newTabId = requestedTabId || createUniqueTabId("tab");
+      const launchTerminal = (tab: TabInfo) => {
+        if (hostId !== undefined) return false;
+        void launchTab(tabLaunchScope, {
+          environmentId,
+          tabId: requestedTabId || createUuid(),
+          tabType: tab.type,
+          title: tab.displayTitle,
+          command: tab.initialCommands?.join(" && "),
+          initialPrompt: tab.initialPrompt,
+          model: tab.initialAgentModel,
+          reasoningEffort: tab.initialReasoningEffort,
+          fastMode: tab.initialFastMode,
+          isReviewTab: tab.isReviewTab,
+        }).catch((error) =>
+          toast.error(
+            error instanceof Error ? error.message : "Terminal launch could not be confirmed",
+          ),
+        );
+        return true;
+      };
       const addNativeTab = (tab: TabInfo, deferredPlatform?: AgentPlatform) => {
         const created = addTab(
           activePaneId,
@@ -1670,6 +1694,12 @@ export function TerminalContainer({
           isLocal: isLocalEnvironment,
           hasInitialPrompt: !!options?.initialPrompt,
         }));
+        if (
+          newTab.type === "claude-tmux" &&
+          newTab.initialPrompt?.trim() &&
+          !options?.resumeSessionId
+        )
+          return launchTerminal(newTab);
         return addNativeTab(newTab, "claude");
       }
 
@@ -1746,6 +1776,8 @@ export function TerminalContainer({
           (type === "claude" ? claude.fastMode : type === "codex" ? codex.fastMode : undefined),
       };
 
+      if (newTab.initialCommands?.length || newTab.initialPrompt?.trim())
+        return launchTerminal(newTab);
       log.debug("tab.created", () => ({ tabId: newTabId, tabType: type, environmentId }));
       addTab(activePaneId, newTab, environmentId);
       return true;
@@ -2028,13 +2060,12 @@ export function TerminalContainer({
   const createTabFromContext = useCallback(
     (type: CreatableTabType, options?: CreateTabOptions): boolean => {
       const created = handleCreateTab(type, options);
-      if (created) {
-        cancelTabLaunchFocus(environmentId, tabLaunchScope);
-        revealIfObscured();
-      }
+      // handleCreateTab already cleared the previous launch's focus. Keep
+      // any new activation it requested while the backend opens the tab.
+      if (created) revealIfObscured();
       return created;
     },
-    [environmentId, handleCreateTab, revealIfObscured, tabLaunchScope],
+    [handleCreateTab, revealIfObscured],
   );
   const selectTabFromContext = useCallback(
     (index: number) => {

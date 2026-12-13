@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1119,
-    "defined": 1119,
+    "commands": 1125,
+    "defined": 1125,
     "untyped": 0,
     "events": 48
   },
@@ -2798,6 +2798,15 @@
       "argsDigest": "sha256:7f5d44e8d683ed55d41610922eceac8f324fbb6e5d57ea15f9fdd22d52077cc9",
       "resultDigest": "sha256:94dc05e5163b2e4abe05f0286c18104999711d48e614ee21ea20c08922b33107"
     },
+    "finish_session_fork": {
+      "domain": "native-sessions",
+      "since": 6,
+      "access": "workspace",
+      "read": false,
+      "critical": ["installationId", "operationId"],
+      "argsDigest": "sha256:63ba29867d4ef87acc8a00c8af30440483d4e3f0c12c8b052cb75e9815ec6937",
+      "resultDigest": "sha256:4c80f02863a93c08d111b95c7d0060ef225a41cab840ed177e69067ca9d183c0"
+    },
     "forget_node": {
       "domain": "nodes",
       "since": 1,
@@ -4823,6 +4832,15 @@
       "argsDigest": "sha256:9041b3930664fd6969cc140889088ac1a69058903f4037e028b1792f2d528347",
       "resultDigest": "sha256:fed83529848415182d0c56195cf9278652e356cdb8bcb7eb3c99ec37978e3382"
     },
+    "get_tab_action": {
+      "domain": "native-sessions",
+      "since": 6,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:8012215bda96afbd5b6171a4bc1442d1c4316e7211cb0266d47c5ace173d03e2",
+      "resultDigest": "sha256:4c80f02863a93c08d111b95c7d0060ef225a41cab840ed177e69067ca9d183c0"
+    },
     "get_terminal_history_page": {
       "domain": "terminals",
       "since": 1,
@@ -5512,7 +5530,7 @@
       "access": "workspace",
       "read": false,
       "critical": ["requestId"],
-      "argsDigest": "sha256:2bd971a704fa0f576e834476e1f09a313a94c46512470288ce539e00c55a542a",
+      "argsDigest": "sha256:bed1a5875b9b4e867fb44f338b35eee595b26329ad1c113da1e64e56b595b4c6",
       "resultDigest": "sha256:6ceff5493e2cf5e4300dfa705445f94df916d3fac571e76246a9fe4d0608b71c"
     },
     "list_agent_accounts": {
@@ -6054,6 +6072,15 @@
       "critical": [],
       "argsDigest": "sha256:72810e732c5dca4652c3af1b980e163477ba787d0855d34415b0b69a398fe81f",
       "resultDigest": "sha256:0b6f378ae3df37a35e6ec2c01904a9807143c26696198baeaa250006ee823ab3"
+    },
+    "list_tab_actions": {
+      "domain": "native-sessions",
+      "since": 6,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:a3638ecb0be67a4a6e7a8e598863384d9a730da4a8c542c7b326c3b494624f4e",
+      "resultDigest": "sha256:5e8f2df901284c4fc71be436318d0a558ffe3d78ce605036a62edda18d90c69e"
     },
     "list_terminal_sessions": {
       "domain": "terminals",
@@ -8888,6 +8915,49 @@
       "critical": [],
       "argsDigest": "sha256:90d0cd0d44d1d1a138145d34e1324820396a853777971422b2a7c7699b84d5c8",
       "resultDigest": "sha256:bfe9d6534c27cd6ef8884145f527ce3f55806cafdd26caa7aa130e661a7adcf4"
+    },
+    "start_reviewed_prompt": {
+      "domain": "native-sessions",
+      "since": 6,
+      "access": "workspace",
+      "read": false,
+      "critical": [
+        "implementation",
+        "installationId",
+        "kind",
+        "messageId",
+        "namespace",
+        "requestId",
+        "reviewHash",
+        "sessionId"
+      ],
+      "argsDigest": "sha256:7f1a7fb0be298ec18981d3f04e51c81a18bb44822bd2c3ad69c06259a643ebb3",
+      "resultDigest": "sha256:4c80f02863a93c08d111b95c7d0060ef225a41cab840ed177e69067ca9d183c0"
+    },
+    "start_session_fork": {
+      "domain": "native-sessions",
+      "since": 6,
+      "access": "workspace",
+      "read": false,
+      "critical": ["installationId", "messageId", "namespace", "requestId", "sessionId"],
+      "argsDigest": "sha256:9b036ceffa2d70e31b97fc213d4e5c48c0e153f57a902e8ced582f468a96228d",
+      "resultDigest": "sha256:4c80f02863a93c08d111b95c7d0060ef225a41cab840ed177e69067ca9d183c0"
+    },
+    "start_tab_launch": {
+      "domain": "native-sessions",
+      "since": 6,
+      "access": "workspace",
+      "read": false,
+      "critical": [
+        "command",
+        "initialPrompt",
+        "installationId",
+        "namespace",
+        "requestId",
+        "tabType"
+      ],
+      "argsDigest": "sha256:6e44d74682e4e4f27497f1385c1e807c1199b588aa0aed236f14f786e9c118ef",
+      "resultDigest": "sha256:4c80f02863a93c08d111b95c7d0060ef225a41cab840ed177e69067ca9d183c0"
     },
     "start_terminal_session": {
       "domain": "terminals",

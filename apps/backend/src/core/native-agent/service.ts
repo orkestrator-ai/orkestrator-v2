@@ -2301,7 +2301,7 @@ export class NativeAgentService {
   }
 
   forkProjectionSession(
-    input: NativeAgentProjectionInput & { messageId?: string },
+    input: NativeAgentProjectionInput & { messageId?: string; expectedSessionId?: string },
   ): Promise<NativeAgentForkOutcome> {
     return this.sessionOperations.forkProjectionSession(input);
   }
@@ -2353,7 +2353,10 @@ export class NativeAgentService {
   }
 
   async updateProjectionControls(
-    input: NativeAgentProjectionInput & { update: NativeAgentControlUpdate },
+    input: NativeAgentProjectionInput & {
+      update: NativeAgentControlUpdate;
+      expectedSessionId?: string;
+    },
   ): Promise<NativeAgentSessionProjection | null> {
     await this.upgradeBugReportProjectionPolicy(input);
     return this.sessionOperations.updateProjectionControls(input);

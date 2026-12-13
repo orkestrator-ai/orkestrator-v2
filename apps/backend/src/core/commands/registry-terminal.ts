@@ -1,3 +1,6 @@
+import { tabOperation } from "../public-api/index.js";
+import { PromptRejectedError } from "../agent-provider-contract.js";
+import { STARTUP_AGENT_TAB_ID } from "@orkestrator/protocol/tab-initial-prompt";
 import {
   isLaunchableTerminalJobTabType,
   parseTerminalOpenCodeLaunchCommand,
@@ -476,106 +479,143 @@ export function registerTerminalCommands(
         .digest("hex")
         .slice(0, 24);
       const tabId = requestedTabId || `terminal-job-${jobId}`;
-      await context.storage.ensureTerminalJobTab({
-        environmentId,
-        tabId,
-        type: tabType,
-        title,
-        activate:
-          args.activateTab === "setup-handoff" ? "setup-handoff" : args.activateTab === true,
-        // A shell-only restart is for a tab that is already open. Checking for
-        // it here, inside the serialized layout mutation and before any PTY is
-        // created, means a restart that raced the user closing the tab fails
-        // instead of putting the tab back.
-        ...(tabType !== "claude-tmux" && data === undefined ? { requireExistingTab: true } : {}),
-      });
-
-      const invoke = async <T>(
-        command: string,
-        commandArgs: Record<string, unknown>,
-      ): Promise<T> => {
-        const handler = dependencies.commands.get(command);
-        if (!handler) throw new Error(`Backend command is unavailable: ${command}`);
-        return (await handler(commandArgs, context)) as T;
-      };
-
-      if (tabType === "claude-tmux") {
-        const status = await invoke<{ running?: boolean } | null>("claude_tmux_status", {
-          tabId,
+      const execute = async () => {
+        await context.storage.ensureTerminalJobTab({
+          isReviewTab: args.isReviewTab === true,
           environmentId,
+          tabId,
+          type: tabType,
+          title,
+          activate:
+            args.activateTab === "setup-handoff" ? "setup-handoff" : args.activateTab === true,
+          // A shell-only restart is for a tab that is already open. Checking for
+          // it here, inside the serialized layout mutation and before any PTY is
+          // created, means a restart that raced the user closing the tab fails
+          // instead of putting the tab back.
+          ...(tabType !== "claude-tmux" && data === undefined ? { requireExistingTab: true } : {}),
         });
-        if (!status?.running) {
-          await invoke("claude_tmux_start", {
+
+        const invoke = async <T>(
+          command: string,
+          commandArgs: Record<string, unknown>,
+        ): Promise<T> => {
+          const handler = dependencies.commands.get(command);
+          if (!handler) throw new Error(`Backend command is unavailable: ${command}`);
+          return (await handler(commandArgs, context)) as T;
+        };
+
+        if (tabType === "claude-tmux") {
+          const status = await invoke<{ running?: boolean } | null>("claude_tmux_status", {
             tabId,
             environmentId,
-            initialPrompt: asOptionalString(args.initialPrompt),
-            model: asOptionalString(args.model),
-            effort: asOptionalString(args.reasoningEffort),
-            ...(typeof args.fastMode === "boolean" ? { fastMode: args.fastMode } : {}),
           });
+          if (!status?.running) {
+            await invoke("claude_tmux_start", {
+              tabId,
+              environmentId,
+              initialPrompt: asOptionalString(args.initialPrompt),
+              model: asOptionalString(args.model),
+              effort: asOptionalString(args.reasoningEffort),
+              ...(typeof args.fastMode === "boolean" ? { fastMode: args.fastMode } : {}),
+            });
+          }
+          return { jobId, environmentId, tabId, tabType, status: "started" as const };
         }
-        return { jobId, environmentId, tabId, tabType, status: "started" as const };
-      }
 
-      const trackEnvironmentActivity = tabType !== "plain";
-      let created: { sessionId: string; created?: boolean; bootstrapped?: boolean };
-      if (environment.environmentType === "local") {
-        created = await invoke("create_local_terminal_session", {
-          environmentId,
-          terminalKey: tabId,
-          cols: 80,
-          rows: 24,
-          trackEnvironmentActivity,
-        });
-        await invoke("start_local_terminal_session", { sessionId: created.sessionId });
-      } else {
-        created = await invoke("create_terminal_session", {
-          containerId: environment.containerId,
-          environmentId,
-          terminalKey: tabId,
-          cols: 80,
-          rows: 24,
-          trackEnvironmentActivity,
-        });
-        await invoke("start_terminal_session", { sessionId: created.sessionId });
-      }
-      if (data !== undefined) {
-        const bootstrap = await invoke<{
-          bootstrapped: boolean;
-          duplicate?: boolean;
-          matchesExisting?: boolean;
-        }>("bootstrap_terminal_session", {
-          sessionId: created.sessionId,
-          data,
-        });
-        if (!bootstrap.bootstrapped) throw new Error("Terminal job could not be started");
-        if (bootstrap.duplicate && bootstrap.matchesExisting !== true) {
-          throw new Error("Terminal job session was already bootstrapped by another owner");
+        const trackEnvironmentActivity = tabType !== "plain";
+        let created: { sessionId: string; created?: boolean; bootstrapped?: boolean };
+        if (environment.environmentType === "local") {
+          created = await invoke("create_local_terminal_session", {
+            environmentId,
+            terminalKey: tabId,
+            cols: 80,
+            rows: 24,
+            trackEnvironmentActivity,
+          });
+          await invoke("start_local_terminal_session", { sessionId: created.sessionId });
+        } else {
+          created = await invoke("create_terminal_session", {
+            containerId: environment.containerId,
+            environmentId,
+            terminalKey: tabId,
+            cols: 80,
+            rows: 24,
+            trackEnvironmentActivity,
+          });
+          await invoke("start_terminal_session", { sessionId: created.sessionId });
         }
-      }
-      // Publish the backend-owned PTY identity only after it is ready to attach.
-      // The renderer is intentionally forbidden from manufacturing a replacement
-      // for these tabs, so the durable pane snapshot must carry the exact session.
-      await context.storage.ensureTerminalJobTab({
-        environmentId,
-        tabId,
-        type: tabType,
-        title,
-        // The first publish already handled the requested selection. By the time
-        // bootstrap finishes the user may have moved elsewhere or closed this
-        // tab, and the identity update must not override either action.
-        activate: false,
-        terminalSessionId: created.sessionId,
-        existingOnly: true,
-      });
-      return {
-        jobId,
-        environmentId,
-        tabId,
-        tabType,
-        sessionId: created.sessionId,
-        status: "started" as const,
+        if (data !== undefined) {
+          const bootstrap = await invoke<{
+            bootstrapped: boolean;
+            duplicate?: boolean;
+            matchesExisting?: boolean;
+          }>("bootstrap_terminal_session", {
+            sessionId: created.sessionId,
+            data,
+          });
+          if (!bootstrap.bootstrapped) throw new Error("Terminal job could not be started");
+          if (bootstrap.duplicate && bootstrap.matchesExisting !== true) {
+            throw new Error("Terminal job session was already bootstrapped by another owner");
+          }
+        }
+        // Publish the backend-owned PTY identity only after it is ready to attach.
+        // The renderer is intentionally forbidden from manufacturing a replacement
+        // for these tabs, so the durable pane snapshot must carry the exact session.
+        await context.storage.ensureTerminalJobTab({
+          isReviewTab: args.isReviewTab === true,
+          environmentId,
+          tabId,
+          type: tabType,
+          title,
+          // The first publish already handled the requested selection. By the time
+          // bootstrap finishes the user may have moved elsewhere or closed this
+          // tab, and the identity update must not override either action.
+          activate: false,
+          terminalSessionId: created.sessionId,
+          existingOnly: true,
+        });
+        return {
+          jobId,
+          environmentId,
+          tabId,
+          tabType,
+          sessionId: created.sessionId,
+          status: "started" as const,
+        };
       };
+      if (args.activateTab !== "setup-handoff" || tabId !== STARTUP_AGENT_TAB_ID) return execute();
+      // A setup sweep may run again after the PTY accepted the prompt but before
+      // pendingAgentLaunch was consumed. Only the original admission may launch.
+      const generation = environment.startupLaunchGeneration ?? 0;
+      if (!environment.pendingAgentLaunch || requestId !== "startup-" + generation)
+        throw new Error("Startup changed");
+      const op = await tabOperation(
+        context,
+        dependencies,
+        "launch",
+        { environmentId, tabId },
+        generation,
+      );
+      const { namespace, installationId } = await op.read(requestId);
+      const receipt = await op.start(
+        { ...args, environmentId, tabId, requestId, installationId, namespace },
+        async (_, advance) => {
+          await advance("launching");
+          await execute();
+          if (
+            tabType === "claude-tmux" &&
+            args.initialPrompt &&
+            !(await context.runtime.tmux.sessions
+              .get(environmentId, tabId)
+              ?.openingPromptSubmitted(String(args.initialPrompt)))
+          )
+            throw new Error("Unconfirmed tmux submission");
+        },
+      );
+      if (receipt.operation?.state === "succeeded")
+        return { jobId, environmentId, tabId, tabType, status: "started" as const };
+      if (receipt.operation?.actions.includes("refresh")) throw new Error("Startup still running");
+      throw new PromptRejectedError("Inspect the startup tab before sending any more work.");
     },
     ASYNC_HANDLER,
   );

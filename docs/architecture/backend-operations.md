@@ -98,3 +98,40 @@ Both deletion dialogs use the projects domain on the project's node.
   serve them. The dialog fails closed there: it explains that the node must
   be updated and offers no deletion. It never falls back to deleting
   environments from the window.
+
+## Reviewed prompts, session forks and one-shot terminal launches
+
+The workspace commands in the native-sessions domain use the same ledger.
+They require the installation and namespace returned by `get_tab_action`.
+The node scope chooses the machine. The handler fixes the authority and action.
+A node without these commands cannot accept the action. A client that loses
+the response looks up its original key. `list_tab_actions` returns the latest
+operation per tab and kind in an environment, up to 50, prioritizing running
+work and unfinished adoptions. Reconnect, focus and remount read this snapshot.
+The renderer owns focus, draft edits and terminal dimensions.
+
+- `start_reviewed_prompt` checks the native session mapping and the last
+  assistant message before and after applying Build mode. A structured plan
+  must match the provider's current plan reference and Markdown. The dispatch
+  lease checks the conversation, previous dispatch and required mode again.
+  Address All uses the review tab's existing flag and a fixed follow-up.
+  Claude tmux serializes transcript and mode checks with input. An agent PTY
+  has no structured transcript, so its session and output generation and
+  revision identify the reviewed screen.
+- `start_session_fork` saves the returned child and controls privately, then
+  adopts that child and publishes a new tab without the source opening prompt.
+  `finish_session_fork` can complete a recorded adoption after a restart.
+  If the provider may have forked but the backend never recorded the child,
+  inspect provider history. Recovery never calls the provider's fork again.
+- `start_tab_launch` waits for setup, then uses the terminal job and bootstrap
+  services. Setup handoffs reserve one launch per startup generation. A
+  successful receipt confirms submission to the PTY or tmux. It says nothing
+  about the command's exit status or completion of a model turn. Reconnecting
+  a dead shell carries no command. Interactive sign-in and approvals still
+  require the person at the terminal.
+
+A restart checks the recorded owner and the native dispatch journal. Without
+proof of submission, a receipt that reached an external effect asks the user
+to inspect the tab. A request stopped before submission can be reviewed
+again. An operation never stores the command, plan or provider session ID in
+the receipt.

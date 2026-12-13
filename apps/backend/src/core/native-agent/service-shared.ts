@@ -241,8 +241,10 @@ export interface DispatchNativeAgentPromptInput extends EnsureNativeAgentSession
   attachments?: PromptAttachment[];
   schema?: JsonSchema;
   mode?: ProviderExecutionMode;
-  /** Backend-authored queued prompts may require the durable session mode. */
-  requireSessionMode?: "plan";
+  /** Queued and reviewed prompts can require the durable session mode. */
+  requireSessionMode?: "plan" | "build";
+  /** Last dispatch at review time. Null requires no earlier dispatch. */
+  reviewedAfterRequestId?: string | null;
   fastMode?: boolean;
   subAgent?: string;
   /**

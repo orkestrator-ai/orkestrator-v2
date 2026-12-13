@@ -250,8 +250,12 @@ async function withTicketDeliveryPolicy(
 export async function launchBuildPipeline(
   args: unknown,
   context: Pick<CommandContext, "storage" | "buildPipelines">,
+  ticketOperationId?: string,
 ): Promise<BuildPipeline> {
   if (!context.buildPipelines) throw new Error("Build pipeline supervisor is unavailable");
   const input = await buildPipelineStartWithSavedDefaults(args, context);
-  return context.buildPipelines.start(await withTicketDeliveryPolicy(input, context.storage));
+  const prepared = await withTicketDeliveryPolicy(input, context.storage);
+  return ticketOperationId
+    ? context.buildPipelines.start(prepared, undefined, ticketOperationId)
+    : context.buildPipelines.start(prepared);
 }

@@ -4,6 +4,7 @@ import type { LinearCommentOutcome } from "../storage/index.js";
 
 const log = createLogger("linear");
 type LinearGraphQLError = {
+  extensions?: { code?: string };
   message?: string;
 };
 
@@ -42,6 +43,9 @@ export type LinearIssueListItem = {
   identifier: string;
   title: string;
   status: string;
+  stateId?: string;
+  teamId?: string;
+  projectId?: string;
   statusType?: string;
   statusPosition?: number;
   sortOrder?: number;
@@ -153,6 +157,23 @@ export function sanitizeLinearError(error: unknown, secret?: string): string {
   return sanitized || "Linear request failed";
 }
 
+// A provider refusal is safe to retry. Network loss after dispatch is not.
+export class LinearRateLimit extends Error {
+  constructor(readonly until: number) {
+    super("Linear rate limit reached");
+  }
+}
+function rateLimit(response: Response) {
+  const value = response.headers.get("retry-after");
+  const until = value
+    ? Number.isFinite(Number(value))
+      ? Date.now() + Number(value) * 1000
+      : Date.parse(value)
+    : NaN;
+  return new LinearRateLimit(
+    Number.isFinite(until) ? Math.max(Date.now() + 1000, until) : Date.now() + 60000,
+  );
+}
 export async function linearGraphql<T>(
   apiKey: string,
   query: string,
@@ -179,6 +200,10 @@ export async function linearGraphql<T>(
     throw new Error(sanitizeLinearError(error, token));
   }
 
+  if (response.status === 429) {
+    void response.body?.cancel().catch(() => undefined);
+    throw rateLimit(response);
+  }
   let payload: LinearGraphQLResponse<T>;
   try {
     payload = (await response.json()) as LinearGraphQLResponse<T>;
@@ -186,6 +211,8 @@ export async function linearGraphql<T>(
     throw new Error(`Linear returned HTTP ${response.status}`);
   }
 
+  if (payload.errors?.some((error) => error.extensions?.code === "RATELIMITED"))
+    throw rateLimit(response);
   if (!response.ok) {
     const message = payload.errors
       ?.map((item) => item.message)
@@ -274,6 +301,7 @@ export function issueFromNode(value: unknown): LinearIssueListItem | null {
     id,
     identifier,
     title,
+    ...(optionalString(state.id) ? { stateId: optionalString(state.id) } : {}),
     status: asString(state.name, "No status"),
     statusType: optionalString(state.type),
     statusPosition: optionalNumber(state.position),
@@ -385,6 +413,7 @@ export function linearBoardIssueFilter(
 export async function listLinearIssues(
   apiKey: string,
   board?: LinearBoardFilter,
+  signal?: AbortSignal,
 ): Promise<LinearIssueListItem[]> {
   const filter = linearBoardIssueFilter(board);
   const issues: LinearIssueListItem[] = [];
@@ -407,7 +436,7 @@ export async function listLinearIssues(
             createdAt
             url
             priorityLabel
-            state { name type position }
+            state { id name type position }
             team { key name }
             assignee { name avatarUrl avatarBackgroundColor }
             labels(first: ${ISSUE_LABEL_LIMIT}) {
@@ -422,11 +451,12 @@ export async function listLinearIssues(
         }
       }`,
       { after: cursor, ...(filter ? { filter } : {}) },
+      signal,
     );
 
     const nodes = Array.isArray(data.issues?.nodes) ? data.issues.nodes : [];
     for (const node of nodes) {
-      const issue = issueFromNode(await completeLinearIssueLabels(apiKey, node));
+      const issue = issueFromNode(await completeLinearIssueLabels(apiKey, node, signal));
       if (issue) issues.push(issue);
     }
 

@@ -1,3 +1,4 @@
+import { admitTicket } from "../ticket-admission.js";
 import { AGENT_PLATFORMS, type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import {
   BUILD_STEP_KEYS,
@@ -386,7 +387,13 @@ const buildLaunch: MutationActionHandler<BuildLaunchInput> = {
         const active = (await context.command.storage.listBuildPipelines(input.projectId)).find(
           (record) => activeWithKey(record, admissionKey),
         );
-        return runWithContinuation(operation, service.start(start), {
+        const launch =
+          context.command.nodes && context.command.nodes.mode() !== "standalone"
+            ? admitTicket(context.command, start, null, operation.operationId, (id) =>
+                service.start(start, undefined, id),
+              )
+            : service.start(start);
+        return runWithContinuation(operation, launch, {
           runningStage: "launching",
           runningResult: { projectId: input.projectId, taskId: start.taskId },
           onSuccess: (pipeline): ExecuteOutcome => ({

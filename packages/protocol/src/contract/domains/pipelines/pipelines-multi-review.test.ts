@@ -38,33 +38,47 @@ import {
   pipelinesDomain,
 } from "./index.js";
 
-/** Operational commands no client calls: the workflow result rollout. */
+/** Operator commands for workflow metrics. */
 const ADMIN = new Set(["get_workflow_result_metrics", "get_workflow_result_tools_rollout"]);
 
-/** Driven in-process by the supervisors (`invoke`), never by a client. */
+/** Supervisor and controller commands. */
 const INTERNAL = new Set([
+  "execute_ticket_build",
+  "get_ticket_build_outcome",
   "start_review_validation",
   "status_review_validation",
   "cancel_review_validation",
 ]);
 
 const DOMAINS = [
-  { domain: pipelinesDomain, commands: PIPELINES_COMMANDS, count: 40, version: 2 },
+  { domain: pipelinesDomain, commands: PIPELINES_COMMANDS, count: 44, version: 2 },
   { domain: multiReviewDomain, commands: MULTI_REVIEW_COMMANDS, count: 32, version: 1 },
 ] as const;
 
 describe("pipelines and multi-review definitions", () => {
-  it.each(DOMAINS)("defines $domain.name's $count commands once each, since version 1", (entry) => {
-    const commands: readonly AnyCommandDef[] = entry.commands;
-    const names = commands.map((def) => def.name);
-    expect(names).toHaveLength(entry.count);
-    expect(new Set(names).size).toBe(entry.count);
-    expect(entry.domain).toMatchObject({ version: entry.version, min: 1 });
-    for (const def of commands) {
-      expect(def.domain).toBe(entry.domain);
-      expect(def.since).toBe(1);
-    }
-  });
+  it.each(DOMAINS)(
+    "defines $domain.name's $count commands once each, at their introduction version",
+    (entry) => {
+      const commands: readonly AnyCommandDef[] = entry.commands;
+      const names = commands.map((def) => def.name);
+      expect(names).toHaveLength(entry.count);
+      expect(new Set(names).size).toBe(entry.count);
+      expect(entry.domain).toMatchObject({ version: entry.version, min: 1 });
+      for (const def of commands) {
+        expect(def.domain).toBe(entry.domain);
+        expect(def.since).toBe(
+          [
+            "admit_ticket_build",
+            "execute_ticket_build",
+            "get_ticket_build_outcome",
+            "get_ticket_admission",
+          ].includes(def.name)
+            ? 2
+            : 1,
+        );
+      }
+    },
+  );
 
   it("classifies reads with the routing classifier, access as recorded, nothing encoded", () => {
     for (const def of [...PIPELINES_COMMANDS, ...MULTI_REVIEW_COMMANDS] as AnyCommandDef[]) {

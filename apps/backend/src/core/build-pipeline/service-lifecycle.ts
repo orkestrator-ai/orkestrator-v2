@@ -530,6 +530,7 @@ export class BuildPipelineLifecycle {
     input: StartBuildPipelineInput,
     coordinatorLaunchId?: string,
     completedBuild?: CompletedBuildAttempt,
+    ticketOperationId?: string,
   ): Promise<BuildPipeline> {
     if (!isStartBuildPipelineInput(input)) throw new Error("Invalid build pipeline start request");
     const unqualified = unqualifiedPipelineAgent(input);
@@ -544,7 +545,12 @@ export class BuildPipelineLifecycle {
       ? this.ctx.options.environmentFence?.beginMutation(input.existingEnvironmentId.trim())
       : undefined;
     try {
-      return await this.startAdmitted(input, coordinatorLaunchId, completedBuild);
+      return await this.startAdmitted(
+        input,
+        coordinatorLaunchId,
+        completedBuild,
+        ticketOperationId,
+      );
     } finally {
       release?.();
     }
@@ -554,6 +560,7 @@ export class BuildPipelineLifecycle {
     input: StartBuildPipelineInput,
     coordinatorLaunchId?: string,
     completedBuild?: CompletedBuildAttempt,
+    ticketOperationId?: string,
   ): Promise<BuildPipeline> {
     if (!isStartBuildPipelineInput(input)) {
       throw new Error("Invalid build pipeline start request");
@@ -578,6 +585,7 @@ export class BuildPipelineLifecycle {
     const pipeline: BuildPipeline = {
       id: randomUUID(),
       ...(coordinatorLaunchId ? { coordinatorLaunchId } : {}),
+      ...(ticketOperationId ? { ticketOperationId } : {}),
       taskId: input.taskId,
       projectId: input.projectId,
       environmentId: existingEnvironmentId,

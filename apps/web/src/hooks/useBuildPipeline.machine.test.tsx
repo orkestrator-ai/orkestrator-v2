@@ -14,8 +14,10 @@ import {
 import { appCommandStore } from "@/test/app-command-store";
 
 const realBackendSnapshot = { ...realBackend };
-const ownLaunchMock = mock(async (_input: unknown) =>
-  buildPipelineFixture({ id: "pipeline-own", environmentId: "env-own" }),
+const ownLaunchMock = mock(async (_input: unknown, nodeId?: string | null) =>
+  nodeId
+    ? buildPipelineFixture({ id: "pipeline-remote", environmentId: "env-remote" })
+    : buildPipelineFixture({ id: "pipeline-own", environmentId: "env-own" }),
 );
 
 mock.module("@/lib/backend", () => ({
@@ -94,11 +96,10 @@ describe("useBuildPipeline on another machine", () => {
     });
 
     expect(pipelineId).toBe("pipeline-remote");
-    expect(ownLaunchMock).not.toHaveBeenCalled();
-    expect(routed).toHaveBeenCalledTimes(1);
-    const [nodeId, command, args] = routed.mock.calls[0]!;
-    expect(String(nodeId)).toBe("builder");
-    expect(command).toBe("launch_build_pipeline");
+    expect(routed).not.toHaveBeenCalled();
+    expect(ownLaunchMock).toHaveBeenCalledTimes(1);
+    const [args, nodeId] = ownLaunchMock.mock.calls[0]! as [Record<string, unknown>, string];
+    expect(nodeId).toBe("builder");
     expect(args).toMatchObject({
       taskId: "task-1",
       projectId: "project-builder",
@@ -151,7 +152,7 @@ describe("useBuildPipeline on another machine", () => {
   });
 
   test("reports a failed remote launch and starts nothing here", async () => {
-    routed.mockImplementation(async () => {
+    ownLaunchMock.mockImplementationOnce(async () => {
       throw new Error("That node is not connected");
     });
     const { result } = renderHookInAppCommandScope(() => useBuildPipeline());
@@ -165,6 +166,6 @@ describe("useBuildPipeline on another machine", () => {
 
     expect(pipelineId).toBeUndefined();
     expect(toastErrorMock).toHaveBeenCalledTimes(1);
-    expect(ownLaunchMock).not.toHaveBeenCalled();
+    expect(routed).not.toHaveBeenCalled();
   });
 });

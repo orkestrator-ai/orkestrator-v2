@@ -98,3 +98,47 @@ Both deletion dialogs use the projects domain on the project's node.
   serve them. The dialog fails closed there: it explains that the node must
   be updated and offers no deletion. It never falls back to deleting
   environments from the window.
+
+## Ticket builds
+
+The command node owns admission for a fleet. The destination owns the pipeline.
+`admit_ticket_build` resolves the destination project and keys the reservation
+by repository identity, source kind and ticket or issue id. Projects without
+a remote stay local to their node and project. The existing checkout, feature
+plan and delegated base distinguish explicit attempts. Changing the selected
+machine alone does not create a new attempt.
+
+The admission and Linear move ledgers use the operation contract's request
+keys, intent fingerprints and revisioned status. Each has a typed SQLite store
+so summary trimming cannot remove an unresolved item. The synchronous
+transaction checks replay and conflicting owners together. The stores refuse
+new admissions at 10,000 entries or 15 MiB each, leaving room for progress.
+No prompts, ticket text, provider errors or credentials are saved in these rows.
+
+The destination saves the operation id with the first pipeline snapshot.
+A coordinator launch uses its existing association id. A lost answer triggers
+a read by that id, then by pipeline id once known. Node recovery checks on startup,
+reconnection and every 30 seconds. A new admission and
+`get_ticket_admission` also consult the owner.
+A missing or unreachable pipeline keeps the reservation unknown. Paused
+pipelines still hold it. A terminal result or definite refusal releases it.
+A leaf refuses direct board launches, and an older destination that cannot
+answer the outcome probe cannot receive a new board launch.
+
+## Linear board moves
+
+`start_linear_move` accepts a project, request id, ordered issue ids and
+destination state. An omitted anchor changes only the lane. A null anchor
+appends, and an issue anchor places cards before or after that issue.
+The backend validates the board and state, plans against the current list
+and saves each issue's original update time before the first write.
+It records the item in flight and checks the board, connection and current
+issue before writing. One batch runs per backend. HTTP 429 and GraphQL
+rate limits stop writes and persist a cooldown across clients and restarts.
+
+`get_linear_move` returns the latest batch or an exact request. The board
+reads on mount, focus and reconnect and polls while observing. After process
+death the in-flight write becomes unknown and untouched work is marked failed.
+`retry_linear_move` checks the operation revision and board binding. It reads
+unknown writes without resending them, skips completed issues and protects
+newer edits and changed ordering. A retry cannot replace a newer batch.

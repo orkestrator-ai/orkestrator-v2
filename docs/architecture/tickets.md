@@ -285,7 +285,7 @@ merge" and "Push, no PR"; `commit-only` stays valid for text and tools, and
 appears only as the current selection of a ticket that has it, so neither
 viewing it nor launching changes it. The tile always shows on the ticket dialog,
 even with no policy; the pipeline's Ticket node keeps the read-only view of its
-snapshot. A launch saves its choice to the ticket (`launch_build_pipeline`), and
+snapshot. A launch saves its choice to the ticket on the destination (`admit_ticket_build`), and
 a choice equal to the ticket's own writes nothing. The delivery note is kept.
 The form's "Pipeline" option has the same control under Advanced and saves it
 on the ticket it creates. Other launchers have no control and use the ticket's
@@ -387,7 +387,7 @@ ticket's work location (`sync.work`), which the startup sweep reads too.
 The Kanban ticket's Build dialog starts the same kind of build: when another
 machine holds a project for the ticket's repository (matched by
 `repositoryHint`), its **Machine** choice offers it beside this one. The
-launch goes to that machine's own project through `launch_build_pipeline`
+command node reserves the source through `admit_ticket_build` and dispatches to that machine's project
 (`useBuildPipeline`, `machine` option), with the ticket's id and Kanban
 source so the leaf links its synced copy. The pipeline is the other machine's,
 so it is not added to this window's pipeline store; the confirmation names the
@@ -910,7 +910,7 @@ one read from an older backend, which sends only the name, shows neutral
 initials.
 
 **Moving a card.** Dragging a card to another lane moves the issue to that
-lane's workflow state in Linear (`update_linear_issue` with `stateId`, which
+lane's workflow state in Linear (`start_linear_move` with `stateId`, which
 the backend refuses for an issue not on the project's board). The card moves
 at once and goes back, with the reason, if Linear refuses. A card cannot be
 dragged again until its move settles. A refresh that lands during a move wins
@@ -938,19 +938,16 @@ background read is in flight; pressing it still does a full load.
 **Reordering.** Under the "Linear board" ticket order (the default), lanes are
 sorted by Linear's own manual order (`sortOrder`; issues without one last), and
 a card dropped above or below another card lands there, in its own lane or
-another. A line shows where it will land while it is held. The move sends the
-new `sortOrder` with `update_linear_issue` (with `stateId` too when the lane
-changes): a value spread evenly between the new neighbours, or one unit past
+another. A line shows where it will land while it is held. The board sends the ordered issue ids and the drop anchor.
+The backend reads the linked board and spreads new positions evenly between
+the current neighbours, or one unit past
 the lane's first or last card. Empty lanes get fresh increasing positions;
 tied or exhausted gaps assign fresh positions to the destination lane as well.
 Dropping on the header places cards first, gaps use the next card, and dropping below a lane's cards puts the card at
 the end. A reorder within a lane is not announced unless it fails, when the
 card goes back and the error names it. Under the priority or date orders a
-drop only changes the lane, as before. An older backend ignores `sortOrder`
-(a new optional field, so no domain version change). A lane change still works
-and its answer restores Linear's real order. A same-lane reorder has no known
-fields on that backend: it fails with “Nothing to change”, rolls back, and
-shows the reorder error.
+drop only changes the lane, as before. A backend without batch commands refuses the drop.
+The client rolls back without falling back to individual writes.
 
 **Moving several cards.** Cmd- or Ctrl-click toggles a card's selection, and
 Shift-click selects the run of cards in a lane from the last one picked. A
@@ -958,11 +955,12 @@ pill at the foot of the board counts the selection and offers Clear; Escape
 or a plain click (which opens the issue) clears it too. Dragging a selected
 card carries the whole selection, in board order, and the drag preview shows
 a stack with the count; dragging any other card carries only that card and
-drops the selection. Each issue is its own `update_linear_issue`, sent four
-at a time so a large selection does not burst Linear's rate limit, and each
-settles and rolls back on its own (including neighbours assigned fresh positions): one toast reports how many moved, another
-names the ones Linear refused. A card with a move in flight cannot be
-selected.
+drops the selection. The backend accepts one batch of up to 100 issues at a
+time, including neighbours that need fresh positions. It writes serially
+and shares a provider cooldown across clients. The board shows progress and
+the issues that failed, changed or still need confirmation. Check and retry
+reads uncertain writes and skips completed ones. See
+[operation recovery](backend-operations.md#linear-board-moves).
 
 **Right-click menu.** Right-clicking a board card or a list row opens the
 ticket menu the Kanban board shares (`TicketContextMenu`): Open (the issue

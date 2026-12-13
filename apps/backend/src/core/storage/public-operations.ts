@@ -1,3 +1,4 @@
+import type { TicketStores } from "../ticket-operations.js";
 import { createHash } from "node:crypto";
 import {
   AgentVoiceChatError,
@@ -110,6 +111,32 @@ export type PublicOperationLookup =
  * section before any side effect runs.
  */
 export class PublicOperationsRepository {
+  // Domain receipts have larger, typed progress than public CLI summaries.
+  // Keep them separate so summary trimming can never erase an uncertain write.
+  ticketOperations<K extends keyof TicketStores>(store: K) {
+    return this.context.loadJson(this.files.file(store + ".json"), (): TicketStores[K][] => []);
+  }
+  editTicketOperations<K extends keyof TicketStores, T>(
+    store: K,
+    edit: (rows: TicketStores[K][]) => T,
+  ): T {
+    return this.context.updateStore(
+      this.files.file(store + ".json"),
+      (): TicketStores[K][] => [],
+      (rows) => {
+        const length = rows.length;
+        const result = edit(rows);
+        // Leave room for in-flight receipts to publish their final progress.
+        if (
+          rows.length > length &&
+          (rows.length > 10000 || Buffer.byteLength(JSON.stringify(rows)) > 15 * 1024 * 1024)
+        )
+          throw new Error("Ticket operation capacity reached");
+        return structuredClone(result);
+      },
+    );
+  }
+
   constructor(
     private readonly context: StorageContext,
     private readonly files: StorageFiles,
@@ -904,6 +931,8 @@ export class PublicOperationsRepository {
  */
 export type PublicOperationsStorage = Pick<
   PublicOperationsRepository,
+  | "ticketOperations"
+  | "editTicketOperations"
   | "bindVoiceInterrupt"
   | "setPublicOperationLimitsForTesting"
   | "publicOperationNamespaces"

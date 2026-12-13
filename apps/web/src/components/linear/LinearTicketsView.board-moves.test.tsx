@@ -1,3 +1,5 @@
+import { fakeMove } from "./move-test-support";
+import type { MoveIntent, MoveSnapshot } from "@orkestrator/protocol/contract/domains/kanban";
 /**
  * The Linear tab's board: reordering cards in Linear's board order and moving
  * several selected cards at once. Single-card lane moves are covered in
@@ -92,6 +94,12 @@ const getLinearBoardOptionsMock = mock(async (_projectId: string): Promise<Linea
   ],
 }));
 
+const readMove = mock(async (): Promise<MoveSnapshot | null> => null);
+const retryMove = mock(
+  async (_project: string, _id: string, _revision: number): Promise<MoveSnapshot> => {
+    throw new Error("Unexpected retry");
+  },
+);
 mock.module("@/lib/backend", () => ({
   ...realBackendSnapshot,
   getLinearConnection: mock(connected),
@@ -102,7 +110,14 @@ mock.module("@/lib/backend", () => ({
   getLinearBoardLink: mock(async () => boardLink),
   getLinearBoardOptions: getLinearBoardOptionsMock,
   getLinearIssueFiles: async () => [],
-  updateLinearIssue: updateLinearIssueMock,
+  getLinearMove: readMove,
+  retryLinearMove: retryMove,
+  startLinearMove: async (intent: MoveIntent) =>
+    fakeMove(
+      intent,
+      (await getLinearIssuesMock.mock.results[0]!.value) as LinearIssueListItem[],
+      updateLinearIssueMock,
+    ),
   getLinearNodeConnections: mock(async () => []),
   getComposeDraft: mock(async () => null),
   saveComposeDraft: mock(async () => undefined),
@@ -162,6 +177,9 @@ const card = (title: string) =>
 describe("LinearTicketsView board moves", () => {
   beforeEach(() => {
     cleanup();
+    readMove.mockReset();
+    readMove.mockResolvedValue(null);
+    retryMove.mockClear();
     getLinearIssuesMock.mockReset();
     getLinearIssuesMock.mockResolvedValue(issues);
     updateLinearIssueMock.mockReset();
@@ -175,6 +193,31 @@ describe("LinearTicketsView board moves", () => {
     appCommandStore(linearViewPreferencesStore).setState({ projects: {} });
   });
 
+  test("another client can recover a partial batch and retry its exact revision after remount", async () => {
+    const row: MoveSnapshot = {
+      installationId: "owner",
+      operationId: "move",
+      requestId: "drop",
+      state: "unknown",
+      stage: "unknown",
+      revision: 8,
+      actions: ["review", "retry"],
+      issues: [
+        { issueId: "issue-a", outcome: "moved" },
+        { issueId: "issue-c", outcome: "unknown" },
+      ],
+    };
+    readMove.mockResolvedValue(row);
+    retryMove.mockResolvedValueOnce({ ...row, actions: [], state: "succeeded", revision: 10 });
+    await showBoard();
+    expect(await screen.findByText("Unconfirmed · ENG-3")).toBeTruthy();
+    cleanup();
+    await showBoard();
+    fireEvent.click(await screen.findByRole("button", { name: "Check and retry" }));
+    expect(retryMove).toHaveBeenCalledWith("project-1", "move", 8);
+    await waitFor(() => expect(screen.queryByText("Unconfirmed · ENG-3") === null).toBe(true));
+    expect(updateLinearIssueMock).not.toHaveBeenCalled();
+  });
   test("dropping a card above another reorders it in Linear's board order", async () => {
     const move = deferred<LinearIssueDetail>();
     updateLinearIssueMock.mockImplementation(() => move.promise);
@@ -203,7 +246,7 @@ describe("LinearTicketsView board moves", () => {
     await withLayout(() => dragLinearCardBeside("Alpha ticket", "Bravo ticket", "after"));
     await waitFor(() =>
       expect(toastErrorMock).toHaveBeenCalledWith("Could not reorder ENG-1", {
-        description: "Linear refused",
+        description: "Refresh to check the move",
       }),
     );
     expect(titlesIn("Todo")).toEqual(["Alpha ticket", "Bravo ticket", "Charlie ticket"]);
@@ -290,7 +333,7 @@ describe("LinearTicketsView board moves", () => {
     });
     expect(toastSuccessMock).toHaveBeenCalledWith("1 issue moved to In Review");
     expect(toastErrorMock).toHaveBeenCalledWith("Could not move ENG-3 to In Review", {
-      description: "No access",
+      description: "Refresh to check the move",
     });
     expect(titlesIn("In Review")).toEqual(["Alpha ticket"]);
     expect(titlesIn("Todo")).toEqual(["Bravo ticket", "Charlie ticket"]);
@@ -352,59 +395,30 @@ describe("LinearTicketsView board moves", () => {
     expect(titlesIn("Done")).toEqual(["Alpha ticket", "Bravo ticket"]);
   });
 
-  test("seven selected cards stay locked through a four-worker queue with out-of-order failures", async () => {
+  test("seven selected cards remain locked until the backend batch resolves", async () => {
     const items = [
       issues[0]!,
       ...Array.from({ length: 6 }, (_, i) =>
         issue(`bulk-${i}`, `ENG-${i + 2}`, `Bulk ${i} ticket`, i + 2),
       ),
     ];
-    const pending = items.map(() => deferred<LinearIssueDetail>());
-    let active = 0;
-    let peak = 0;
     getLinearIssuesMock.mockResolvedValue(items);
-    updateLinearIssueMock.mockImplementation(async (_projectId, id) => {
-      active++;
-      peak = Math.max(peak, active);
-      try {
-        return await pending[items.findIndex((item) => item.id === id)]!.promise;
-      } finally {
-        active--;
-      }
+    const pending = deferred<LinearIssueDetail>();
+    updateLinearIssueMock.mockImplementation(async (_project, id) => {
+      if (id === "bulk-1") throw new Error("refused");
+      return pending.promise;
     });
     await showBoard();
     for (const item of items) fireEvent.click(card(item.title), { metaKey: true });
     await withLayout(() => dragLinearCard("Alpha ticket", "In Review"));
-    expect(updateLinearIssueMock).toHaveBeenCalledTimes(4);
     for (const item of items)
       expect(card(item.title).getAttribute("aria-roledescription")).toBeNull();
-    const settled = new Set<number>();
-    for (const index of [2, 0, 3, 5, 1, 6, 4]) {
-      await act(async () => {
-        if (index === 2 || index === 5) pending[index]!.reject(new Error("No access"));
-        else
-          pending[index]!.resolve(
-            detailOf(items[index]!, { status: "In Review", sortOrder: index + 1 }),
-          );
-        await pending[index]!.promise.catch(() => undefined);
-      });
-      expect(card(items[index]!.title).getAttribute("aria-roledescription")).toBe("draggable");
-      settled.add(index);
-      for (const [id, item] of items.entries()) {
-        if (!settled.has(id)) {
-          expect(card(item.title).getAttribute("aria-roledescription")).toBeNull();
-        }
-      }
-    }
-    expect(peak).toBe(4);
-    expect(active).toBe(0);
-    expect(updateLinearIssueMock).toHaveBeenCalledTimes(7);
-    expect(titlesIn("Todo")).toEqual(["Bulk 1 ticket", "Bulk 4 ticket"]);
-    expect(titlesIn("In Review")).toHaveLength(5);
-    expect(toastSuccessMock).toHaveBeenCalledWith("5 issues moved to In Review");
-    expect(toastErrorMock).toHaveBeenCalledWith("Could not move ENG-3, ENG-6 to In Review", {
-      description: "No access",
+    await act(async () => {
+      pending.resolve(detailOf(items[0]!));
+      await pending.promise;
     });
+    expect(titlesIn("Todo")).toEqual(["Bulk 1 ticket"]);
+    expect(toastSuccessMock).toHaveBeenCalledWith("6 issues moved to In Review");
   });
 
   test("a newer list reload wins over a failed move rollback", async () => {

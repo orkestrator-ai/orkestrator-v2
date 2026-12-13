@@ -110,6 +110,9 @@ const HANDLER_KEYS: Record<string, readonly string[]> = {
     "labelIds",
     "estimate",
   ],
+  start_linear_move: ["projectId", "requestId", "issueIds", "stateId", "anchor"],
+  retry_linear_move: ["projectId", "operationId", "revision"],
+  get_linear_move: ["projectId", "requestId"],
   update_linear_issue: [
     "projectId",
     "issueId",
@@ -130,6 +133,9 @@ const HANDLER_KEYS: Record<string, readonly string[]> = {
 
 /** The Linear board commands and the one-ticket read (PL-3), new in domain version 2. */
 const SINCE_2 = new Set([
+  "start_linear_move",
+  "get_linear_move",
+  "retry_linear_move",
   "get_kanban_task",
   "get_linear_teams",
   "get_linear_board_link",
@@ -168,9 +174,9 @@ function argsError(def: AnyCommandDef, raw: unknown): string {
 }
 
 describe("kanban definitions", () => {
-  it("cover the 44 commands once, the Linear board ones and the ticket read since version 2", () => {
-    expect(ALL).toHaveLength(44);
-    expect(new Set(ALL.map((def) => def.name)).size).toBe(44);
+  it("cover the 47 commands once, the Linear board ones and the ticket read since version 2", () => {
+    expect(ALL).toHaveLength(47);
+    expect(new Set(ALL.map((def) => def.name)).size).toBe(47);
     expect(ALL.map((def) => def.name).sort()).toEqual(Object.keys(HANDLER_KEYS).sort());
     for (const def of ALL) {
       expect({ name: def.name, since: def.since, domain: def.domain.name }).toEqual({
@@ -222,6 +228,8 @@ describe("kanban definitions", () => {
       add_kanban_comment: ["requestId", "projectId"],
       start_feature_planning: ["operationId"],
       create_linear_issue: ["requestKey"],
+      start_linear_move: ["requestId", "anchor", "issueIds", "stateId"],
+      retry_linear_move: ["operationId", "revision"],
       get_linear_issue_files: ["offset"],
     });
   });

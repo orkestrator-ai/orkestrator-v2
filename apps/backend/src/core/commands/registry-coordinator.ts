@@ -1,3 +1,4 @@
+import { coordinateLaunch } from "../ticket-admission.js";
 import {
   adoptCoordinatorWorkflowCommand,
   assertCoordinatorDelegationAvailableCommand,
@@ -820,10 +821,19 @@ export function registerCoordinatorCommands(
         }
         // BuildPipelineService has its own durable admission key, so reclaiming a
         // reservation after a crash returns the already-created workflow.
-        const workflow = await buildPipelines.start(
-          { ...input, ...ticket },
-          receipt.association.id,
-        );
+        const prepared = { ...input, ...ticket };
+        const dispatch = () => buildPipelines.start(prepared, receipt.association.id);
+        const workflow = context.nodes
+          ? await coordinateLaunch(
+              context,
+              projectId,
+              projectId,
+              null,
+              prepared,
+              receipt.association.id,
+              dispatch,
+            )
+          : await dispatch();
         if (
           !input.existingEnvironmentId &&
           workflow.coordinatorLaunchId !== receipt.association.id

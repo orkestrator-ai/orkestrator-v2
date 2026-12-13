@@ -111,7 +111,7 @@ the rest in one place:
 
 | Launcher | Command | What it sends |
 | --- | --- | --- |
-| Build buttons (Kanban, Linear, GitHub) | `launch_build_pipeline` (`build-pipeline/launch.ts`) | The ticket and any step, reviewer, agent or "When verified" choice the launcher set |
+| Build buttons | `admit_ticket_build` for Kanban and Linear, `launch_build_pipeline` for GitHub. Both use `build-pipeline/launch.ts` on the destination. | The ticket and any step, reviewer, agent or "When verified" choice the launcher set |
 | Features view | `start_feature_plan_build` (`features/plan-build.ts`) | The feature plan id |
 | CLI `build launch`, coordinator | `build.launch`, `start_coordinator_build_pipeline` / `start_controller_build_pipeline` | Their request; a coordinator build must name a ticket in the project and is linked to it (`source: kanban`, [coordinator](coordinator.md#launch-defaults)) |
 

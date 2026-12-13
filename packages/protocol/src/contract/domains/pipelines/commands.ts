@@ -19,6 +19,7 @@
  *
  * Browser-safe.
  */
+import { OperationStatusSchema } from "../../operation-status.js";
 import * as Schema from "effect/Schema";
 import { defineCommand } from "../../command.js";
 import { mutableArray } from "../../model-schema.js";
@@ -211,6 +212,71 @@ export const createDebugBuildCommand = defineCommand({
   critical: ["requestId"],
 });
 
+const buildTarget = { nodeId: Schema.NullOr(Schema.String), projectId: Schema.String };
+export const admitTicketBuildCommand = defineCommand({
+  domain: pipelinesDomain,
+  name: "admit_ticket_build",
+  since: 2,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    nodeId: buildTarget.nodeId,
+    requestId: Schema.String,
+    input: Schema.Struct(startFields),
+  }),
+  result: BuildPipelineSchema,
+  critical: ["nodeId", "requestId", "input"],
+});
+export const getTicketAdmissionCommand = defineCommand({
+  domain: pipelinesDomain,
+  name: "get_ticket_admission",
+  since: 2,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct({
+    ...buildTarget,
+    kind: Schema.Literals(["linear", "kanban"]),
+    ticketId: Schema.String,
+    requestId: Schema.optionalKey(Schema.String),
+  }),
+  result: Schema.NullOr(
+    Schema.Struct({
+      ...OperationStatusSchema.fields,
+      installationId: Schema.String,
+      nodeId: Schema.String,
+      projectId: Schema.String,
+      pipelineId: Schema.NullOr(Schema.String),
+      actions: Schema.Array(Schema.Literals(["refresh", "open", "start"])),
+    }),
+  ),
+  critical: [],
+});
+const destination = {
+  controllerId: Schema.String,
+  ownerId: Schema.String,
+  operationId: Schema.String,
+  projectId: Schema.String,
+};
+export const executeTicketBuildCommand = defineCommand({
+  domain: pipelinesDomain,
+  name: "execute_ticket_build",
+  since: 2,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({ ...destination, source: Schema.String, input: Schema.Struct(startFields) }),
+  result: Schema.NullOr(BuildPipelineSchema),
+  critical: ["controllerId", "ownerId", "operationId", "source", "input"],
+});
+export const findTicketBuildCommand = defineCommand({
+  domain: pipelinesDomain,
+  name: "get_ticket_build_outcome",
+  since: 2,
+  access: "internal",
+  read: true,
+  args: Schema.Struct({ ...destination, pipelineId: Schema.NullOr(Schema.String) }),
+  result: Schema.NullOr(BuildPipelineSchema),
+  critical: [],
+});
 export const launchBuildPipelineCommand = defineCommand({
   domain: pipelinesDomain,
   name: "launch_build_pipeline",
@@ -552,6 +618,10 @@ export const PIPELINES_COMMANDS = [
   startBuildPipelineCommand,
   createFeatureBuildCommand,
   createDebugBuildCommand,
+  admitTicketBuildCommand,
+  getTicketAdmissionCommand,
+  executeTicketBuildCommand,
+  findTicketBuildCommand,
   launchBuildPipelineCommand,
   startFeaturePlanBuildCommand,
   pauseBuildPipelineCommand,

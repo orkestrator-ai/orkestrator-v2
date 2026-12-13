@@ -1,3 +1,4 @@
+import { coordinateLaunch } from "../ticket-admission.js";
 import {
   actionHash,
   assertCoordinatorMayActOnEnvironment,
@@ -1074,33 +1075,42 @@ export function registerCoordinatorNodeCommands(register: CommandRegistrar): voi
         if (!receipt.claimed) {
           throw new Error("Build pipeline creation is already in progress; retry this requestId");
         }
-        // The node's admission key makes a resent start return the first pipeline.
+        // An uncertain start is recovered by association id without resending it.
         // The node checks the ticket is one of its own and snapshots it.
-        const workflow = await target
-          .call<JsonRecord>(
-            "start_controller_build_pipeline",
-            {
-              coordinatorLaunchId: receipt.association.id,
-              input: {
-                ...input,
-                projectId: target.projectId,
-                ...(typeof input.taskId === "string"
-                  ? { source: { type: "kanban", taskId: input.taskId.trim() } }
-                  : {}),
-              },
-            },
-            `build:${caller.coordinatorId}:${stableRequestId}`,
-          )
-          .catch(async (error: unknown) => {
-            // Only this pre-start refusal proves no pipeline ran. Keep the
-            // reservation on ambiguous failures so a retry cannot duplicate work.
-            if (record(error) && error.code === "coordinator-build-ticket-required") {
-              await context.storage.coordinators.releasePendingCoordinatorWorkflowAssociation(
-                receipt.association.id,
-              );
-            }
-            throw error;
-          });
+        const workflow = await coordinateLaunch(
+          context,
+          caller.projectId,
+          target.projectId,
+          target.nodeId,
+          input,
+          receipt.association.id,
+          () =>
+            target
+              .call<JsonRecord>(
+                "start_controller_build_pipeline",
+                {
+                  coordinatorLaunchId: receipt.association.id,
+                  input: {
+                    ...input,
+                    projectId: target.projectId,
+                    ...(typeof input.taskId === "string"
+                      ? { source: { type: "kanban", taskId: input.taskId.trim() } }
+                      : {}),
+                  },
+                },
+                `build:${caller.coordinatorId}:${stableRequestId}`,
+              )
+              .catch(async (error: unknown) => {
+                // Only this pre-start refusal proves no pipeline ran. Keep the
+                // reservation on ambiguous failures so a retry cannot duplicate work.
+                if (record(error) && error.code === "coordinator-build-ticket-required") {
+                  await context.storage.coordinators.releasePendingCoordinatorWorkflowAssociation(
+                    receipt.association.id,
+                  );
+                }
+                throw error;
+              }),
+        );
         if (!record(workflow) || typeof workflow.id !== "string") {
           throw new Error("Build pipeline returned no result");
         }

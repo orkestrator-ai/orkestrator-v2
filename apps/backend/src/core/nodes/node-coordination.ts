@@ -211,6 +211,7 @@ export class NodeCoordination {
   private outboxSendTail: Promise<void> = Promise.resolve();
   private recoveryStarted = false;
   private sweepingAttachments = false;
+  private reconcilingBuilds = false;
   private recoveryTimer: ReturnType<typeof setInterval> | undefined;
   private unsubscribeNodes: (() => void) | undefined;
   private unsubscribeKanban: (() => void) | undefined;
@@ -343,6 +344,17 @@ export class NodeCoordination {
 
   private resumeActions(): void {
     if (!this.recoveryStarted) return;
+    if (!this.reconcilingBuilds && this.options.nodes.mode() !== "leaf") {
+      this.reconcilingBuilds = true;
+      void import("../ticket-admission.js")
+        .then(({ reconcileTicketAdmissions }) =>
+          reconcileTicketAdmissions(this.options, () => this.recoveryStarted),
+        )
+        .catch(() => undefined)
+        .finally(() => {
+          this.reconcilingBuilds = false;
+        });
+    }
     if (!this.sweepingAttachments) {
       this.sweepingAttachments = true;
       void this.files

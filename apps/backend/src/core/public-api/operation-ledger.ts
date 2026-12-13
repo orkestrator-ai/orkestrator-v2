@@ -173,7 +173,7 @@ export function namespaceStatus(index: PublicOperationIndex, namespace: string):
 
 export function requestKey(
   authority: PublicAuthority,
-  action: PublicActionName,
+  action: PublicActionName | "linear.move",
   scope: string,
   requestId: string,
 ): string {
@@ -188,7 +188,10 @@ export function requestKey(
     .digest("hex");
 }
 
-export function intentFingerprint(action: PublicActionName, intent: unknown): string {
+export function intentFingerprint(
+  action: PublicActionName | "linear.move",
+  intent: unknown,
+): string {
   return createHash("sha256").update(canonicalJson({ action, intent })).digest("hex");
 }
 
@@ -207,7 +210,9 @@ export function isActiveRecord(record: PublicOperationRecord): boolean {
 }
 
 /** Minimal, authority-filtered by the caller. Never forward a domain's raw payload or error. */
-export function operationStatus(record: PublicOperationRecord) {
+export function operationStatus(
+  record: Pick<PublicOperationRecord, "operationId" | "revision" | "stage" | "state">,
+) {
   return {
     operationId: record.operationId,
     revision: record.revision ?? 0,

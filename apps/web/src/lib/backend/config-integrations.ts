@@ -570,6 +570,17 @@ export function createConfigIntegrationsApi(client: BackendClient) {
     return asKanbanModel<LinearConnectionStatus>(kanban(client).disconnect_linear(NO_ARGS));
   }
 
+  async function startLinearMove(
+    intent: import("@orkestrator/protocol/contract/domains/kanban").MoveIntent,
+  ) {
+    return kanban(client).start_linear_move(intent);
+  }
+  async function getLinearMove(projectId: string, requestId?: string) {
+    return kanban(client).get_linear_move({ projectId, ...(requestId ? { requestId } : {}) });
+  }
+  async function retryLinearMove(projectId: string, operationId: string, revision: number) {
+    return kanban(client).retry_linear_move({ projectId, operationId, revision });
+  }
   /** With `projectId`, only that project's linked board (refused when it has none). */
   async function getLinearIssues(projectId?: string): Promise<LinearIssueListItem[]> {
     return asKanbanModel<LinearIssueListItem[]>(
@@ -633,8 +644,7 @@ export function createConfigIntegrationsApi(client: BackendClient) {
   }
 
   /**
-   * Changes the named fields of an issue on the project's linked board (the
-   * board view moves a card with `stateId`). The backend refuses an issue that
+   * Changes the named fields of an issue. The backend refuses an issue that
    * is not on that board.
    */
   async function updateLinearIssue(
@@ -887,6 +897,9 @@ export function createConfigIntegrationsApi(client: BackendClient) {
     getLinearConnection,
     connectLinear,
     disconnectLinear,
+    startLinearMove,
+    getLinearMove,
+    retryLinearMove,
     getLinearIssues,
     getLinearIssue,
     postLinearIssueComment,
@@ -948,6 +961,9 @@ export const {
   getLinearConnection,
   connectLinear,
   disconnectLinear,
+  startLinearMove,
+  getLinearMove,
+  retryLinearMove,
   getLinearIssues,
   getLinearIssue,
   postLinearIssueComment,

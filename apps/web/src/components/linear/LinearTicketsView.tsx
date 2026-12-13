@@ -1,3 +1,6 @@
+import { LinearMoveStatus } from "./LinearMoveStatus";
+import { useLinearMoveObserver } from "./useLinearMoveObserver";
+import type { MoveSnapshot } from "@orkestrator/protocol/contract/domains/kanban";
 import { linearFileReferences } from "@orkestrator/protocol/linear-files";
 import { createLogger, formatLogError } from "@/lib/logger";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -55,11 +58,7 @@ import { useBuildPipeline } from "@/hooks/useBuildPipeline";
 import { useDurableComposeDraft } from "@/hooks/useDurableComposeDraft";
 import { composeDraftKey, discardComposeDraft } from "@/lib/compose-draft-persistence";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
-import {
-  buildPipelineStore,
-  useBuildPipelineStore,
-  type BuildPipeline,
-} from "@/stores/buildPipelineStore";
+import { useBuildPipelineStore, type BuildPipeline } from "@/stores/buildPipelineStore";
 import { useLocalEnvironmentAvailable } from "@/hooks/useLocalEnvironmentAvailable";
 import { openInBrowser } from "@/lib/backend";
 import { isSubmitShortcut } from "@/lib/keyboard-shortcuts";
@@ -114,9 +113,6 @@ import {
 } from "@/stores/linearViewPreferencesStore";
 
 const log = createLogger("web.linear");
-
-/** How many issues of one board drop are sent to Linear at once. */
-const MOVE_CONCURRENCY = 4;
 
 interface LinearTicketsViewProps {
   projectId: string;
@@ -341,7 +337,7 @@ function LinearTicketsViewProject({ projectId, buildPipeline }: LinearTicketsVie
   }, [selectedIssueId, commentBody]);
 
   const ownPipelines = useBuildPipelineStore((state) => state.pipelines);
-  const pipelineStore = scope.store(buildPipelineStore);
+
   const localEnvironmentAvailable = useLocalEnvironmentAvailable(projectId);
   // Every connected machine holding a project for this repository can run the build.
   const buildMachines = useBuildLaunchMachines(projectId);
@@ -613,11 +609,17 @@ function LinearTicketsViewProject({ projectId, buildPipeline }: LinearTicketsVie
    * load that lands meanwhile read Linear after the move began, so it wins
    * over the rollback (the move may have been applied even though its answer
    * failed). Linear's answer to a successful move is applied unless the issue
-   * has since been read with a newer `updatedAt`. Several cards are sent a
-   * few at a time, each settling on its own.
+   * has since been read with a newer `updatedAt`. One batch is sent
+   * with the carried ids and drop anchor.
    */
+  const { observeMove, progress, retryMove } = useLinearMoveObserver(
+    nodeBackend,
+    projectId,
+    boardState === "linked",
+    requestBackgroundRefresh,
+  );
   const handleMoveIssues = useCallback(
-    async ({ issues: dropped, to, sortOrders }: LinearBoardMove) => {
+    async ({ issues: dropped, to, sortOrders, issueIds, anchor }: LinearBoardMove) => {
       const stateId = to.stateId;
       if (!stateId) return;
       const moves = dropped
@@ -666,62 +668,71 @@ function LinearTicketsViewProject({ projectId, buildPipeline }: LinearTicketsVie
         }),
       );
 
-      const moveOne = async ({
-        issue,
-        changesLane,
-        sortOrder,
-      }: (typeof moves)[number]): Promise<unknown> => {
-        try {
-          const updated = await nodeBackend.updateLinearIssue(projectId, issue.id, {
-            ...(changesLane ? { stateId } : {}),
-            ...(sortOrder !== undefined ? { sortOrder } : {}),
-          });
-          const nextSortOrder = updated.sortOrder ?? sortOrder;
+      const requestId = crypto.randomUUID();
+      const errors: unknown[] = [];
+      let result: MoveSnapshot | null = null;
+      let failure: unknown;
+      try {
+        result = await observeMove({
+          projectId,
+          requestId,
+          stateId,
+          issueIds,
+          ...(anchor !== undefined ? { anchor } : {}),
+        });
+      } catch (error) {
+        failure = error;
+      }
+      if (result?.state === "running") return;
+      for (const { issue, sortOrder } of moves) {
+        const updated = result?.issues.find((item) => item.issueId === issue.id);
+        const ok = updated?.outcome === "moved";
+        if (ok) {
           patch(
             issue.id,
             {
-              status: updated.status ?? to.status,
-              statusType: updated.statusType ?? to.type,
-              statusPosition: updated.statusPosition ?? to.position,
-              ...(nextSortOrder !== undefined ? { sortOrder: nextSortOrder } : {}),
+              status: to.status,
+              statusType: to.type,
+              statusPosition: to.position,
+              ...(updated.sortOrder !== undefined ? { sortOrder: updated.sortOrder } : {}),
               ...(updated.updatedAt ? { updatedAt: updated.updatedAt } : {}),
             },
             (candidate) => !readAfter(candidate.updatedAt, updated.updatedAt),
           );
-          return null;
-        } catch (error) {
-          if (issuesLoadedRef.current === loadedAtStart) {
-            patch(
-              issue.id,
-              {
-                status: issue.status,
-                statusType: issue.statusType,
-                statusPosition: issue.statusPosition,
-                sortOrder: issue.sortOrder,
-              },
-              (candidate) =>
-                candidate.status === to.status &&
-                (sortOrder === undefined || candidate.sortOrder === sortOrder),
-            );
-          }
-          return error ?? new Error("The move failed");
-        } finally {
-          setMoving(issue.id, false);
+        } else if (issuesLoadedRef.current === loadedAtStart) {
+          patch(
+            issue.id,
+            {
+              status: issue.status,
+              statusType: issue.statusType,
+              statusPosition: issue.statusPosition,
+              sortOrder: issue.sortOrder,
+            },
+            (candidate) =>
+              candidate.status === to.status &&
+              (sortOrder === undefined || candidate.sortOrder === sortOrder),
+          );
         }
-      };
-
-      // A few requests at a time: a large selection must not burst Linear's rate limit.
-      const errors: unknown[] = Array.from({ length: moves.length }, () => null);
-      let next = 0;
-      const worker = async () => {
-        while (next < moves.length) {
-          const index = next++;
-          errors[index] = await moveOne(moves[index]!);
-        }
-      };
-      await Promise.all(
-        Array.from({ length: Math.min(MOVE_CONCURRENCY, moves.length) }, () => worker()),
-      );
+        errors.push(
+          ok
+            ? null
+            : (failure ??
+                new Error(
+                  updated?.outcome === "changed"
+                    ? "Issue changed in Linear"
+                    : "Refresh to check the move",
+                )),
+        );
+        setMoving(issue.id, false);
+      }
+      if (
+        !result ||
+        result.issues.some(
+          (item) =>
+            !planned.has(item.issueId) || item.outcome === "unknown" || item.outcome === "changed",
+        )
+      )
+        requestBackgroundRefresh();
       if (deleteNeedsRefreshRef.current && movingIssuesRef.current.size === 0) {
         requestBackgroundRefresh();
       }
@@ -757,7 +768,7 @@ function LinearTicketsViewProject({ projectId, buildPipeline }: LinearTicketsVie
         );
       }
     },
-    [nodeBackend, projectId, requestBackgroundRefresh],
+    [observeMove, projectId, requestBackgroundRefresh],
   );
 
   const selectedPipeline = selectedIssueId
@@ -838,15 +849,10 @@ function LinearTicketsViewProject({ projectId, buildPipeline }: LinearTicketsVie
     setBuildDialogOpen(false);
     setIsBuildStarting(true);
     try {
-      // Recheck every owner before admission: polling and stale renders alone
-      // cannot guard a launch while another machine is already building it.
-      const remote = await remoteBuilds.refresh();
-      const activePipeline = getIssuePipeline(
-        new Map([...pipelineStore.getState().pipelines, ...remote]),
-        issue.id,
-      );
-      if (activePipeline && isActivePipeline(activePipeline)) {
-        await navigateToPipeline(activePipeline);
+      // Navigation hint only. The command node owns admission.
+      const active = getIssuePipeline(pipelines, issue.id);
+      if (active && isActivePipeline(active)) {
+        await navigateToPipeline(active);
         return;
       }
       await startBuildFromLinearIssue(issue, projectId, selection.environmentType, {
@@ -1621,6 +1627,9 @@ function LinearTicketsViewProject({ projectId, buildPipeline }: LinearTicketsVie
             </div>
           </div>
 
+          {progress && (
+            <LinearMoveStatus move={progress} issues={issues} onRetry={() => void retryMove()} />
+          )}
           {issueView === "board" && issuesState === "loaded" && lanes.length > 0 ? (
             <LinearIssueBoard
               lanes={lanes}

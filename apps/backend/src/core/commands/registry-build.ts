@@ -1,3 +1,5 @@
+import { attachedController } from "./registry-ticket-sync.js";
+import { registerTicketAdmission, admitTicket } from "../ticket-admission.js";
 import type { CommandContext } from "./context.js";
 import type { AutoPipelineService } from "../auto-pipeline.js";
 import { createAutoPipelineService } from "../auto-pipeline-wiring.js";
@@ -97,6 +99,7 @@ export function registerBuildPipelineCommands(
     }
     return service;
   };
+  registerTicketAdmission(register, attachedController);
   register(autoPipelineSourcesCommand, ({ environmentId }, context) =>
     auto(context).sources(environmentId),
   );
@@ -122,6 +125,8 @@ export function registerBuildPipelineCommands(
     if (!isStartBuildPipelineInput(input)) {
       throw new Error("Invalid build pipeline start request");
     }
+    if (context.nodes && context.nodes.mode() !== "standalone" && isBoardLaunch(input.source))
+      return admitTicket(context, input, null);
     return context.buildPipelines.start(input as StartBuildPipelineInput);
   });
   /**
@@ -153,7 +158,11 @@ export function registerBuildPipelineCommands(
    * the same way the coordinator and the public `build.launch` fill them.
    * `start_build_pipeline` stays for callers that send a complete request.
    */
-  register(launchBuildPipelineCommand, (args, context) => launchBuildPipeline(args, context));
+  register(launchBuildPipelineCommand, (args, context) =>
+    context.nodes && context.nodes.mode() !== "standalone" && isBoardLaunch(args.source)
+      ? admitTicket(context, args, null)
+      : launchBuildPipeline(args, context),
+  );
   /** The Features view's Build: claim, ticket, pipeline and link, compensated here. */
   register(startFeaturePlanBuildCommand, (args, context) => startFeaturePlanBuild(args, context));
   register(pauseBuildPipelineCommand, ({ pipelineId }, context) => {
@@ -529,5 +538,13 @@ export function registerBuildPipelineCommands(
           sessionKeys,
         ),
       ),
+  );
+}
+function isBoardLaunch(source: unknown) {
+  return (
+    !!source &&
+    typeof source === "object" &&
+    "type" in source &&
+    (source.type === "kanban" || source.type === "linear")
   );
 }

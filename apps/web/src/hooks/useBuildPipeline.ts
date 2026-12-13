@@ -25,6 +25,8 @@ import type { PaneNode } from "@/types/paneLayout";
 import type { LinearIssueDetail } from "@/types/linear";
 import { createLogger, formatLogError } from "@/lib/logger";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
+import { backendForScope } from "@/lib/backend/scope-backend";
+import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { createLaunchesApi } from "@/lib/backend/launches";
 import { machineBackendClient, scopeBackendClient } from "@/lib/backend/client";
 import { openMachineWorkspace } from "@/lib/federation/open-workspace";
@@ -90,6 +92,7 @@ export function useBuildPipeline() {
   const replacePipeline = useBuildPipelineStore((state) => state.replacePipeline);
   // This node's pipelines (plan item 3011).
   const scope = useNodeScope();
+  const { windowScope } = useScopesWithCommandFallback();
   const selectProjectAndEnvironment = useUIStore((state) => state.selectProjectAndEnvironment);
   const setProjectCollapsed = useUIStore((state) => state.setProjectCollapsed);
 
@@ -103,7 +106,7 @@ export function useBuildPipeline() {
       try {
         // Only what this launch explicitly chose. The backend fills everything
         // else from the saved Build defaults, in one implementation every
-        // client shares (`launch_build_pipeline`).
+        // client shares on the destination after command-node admission.
         const target = options.machine;
         const request: LaunchBuildPipelineInput = {
           taskId: ticket.id,
@@ -129,10 +132,14 @@ export function useBuildPipeline() {
           existingEnvironmentId: target ? undefined : (options.existingEnvironmentId ?? undefined),
           featurePlanId: target ? undefined : options.featurePlanId,
         };
+        const board = ticket.source.type !== "github";
+        const command = backendForScope(windowScope.commandScope());
         if (target) {
-          const remote = await createLaunchesApi(
-            machineBackendClient(scopeBackendClient(scope), target.machine),
-          ).launchBuildPipeline(request);
+          const remote = board
+            ? await command.launchBuildPipeline(request, target.machine ?? null)
+            : await createLaunchesApi(
+                machineBackendClient(scopeBackendClient(scope), target.machine),
+              ).launchBuildPipeline(request);
           // The pipeline is that machine's: it is not added to this tab's store.
           toast.success(`Build pipeline started on ${target.name}`, {
             action: target.nodeId
@@ -150,7 +157,10 @@ export function useBuildPipeline() {
           });
           return remote.id;
         }
-        const authoritative = await nodeBackend.launchBuildPipeline(request);
+        const authoritative =
+          board && scope.role === "leaf"
+            ? await command.launchBuildPipeline(request, scope.nodeId)
+            : await nodeBackend.launchBuildPipeline(request);
         const pipeline = authoritative as BuildPipeline;
         replacePipeline(pipeline);
         // An idempotent admission can return a pipeline whose environment is
@@ -183,7 +193,7 @@ export function useBuildPipeline() {
         return undefined;
       }
     },
-    [replacePipeline, scope, nodeBackend],
+    [replacePipeline, scope, nodeBackend, windowScope],
   );
 
   const startBuild = useCallback(

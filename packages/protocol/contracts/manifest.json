@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1119,
-    "defined": 1119,
+    "commands": 1126,
+    "defined": 1126,
     "untyped": 0,
     "events": 48
   },
@@ -287,6 +287,15 @@
       "critical": [],
       "argsDigest": "sha256:c44e371b368078d2c7049661e83e20981bcf7ca117a3f3c8519515899ff863fa",
       "resultDigest": "sha256:0555c595774d7825555cf7363a3f4214b227e6d0ae2cce9308e35aa18ec6112b"
+    },
+    "admit_ticket_build": {
+      "domain": "pipelines",
+      "since": 2,
+      "access": "workspace",
+      "read": false,
+      "critical": ["input", "nodeId", "requestId"],
+      "argsDigest": "sha256:7ae0247a48fa1ed0eb6742fd0cfd7b98f823472601abf216377c2395d56ac4bf",
+      "resultDigest": "sha256:a07846e6c0c637d3c664ad1f1918dddc92004bc963da66f77bd3e7260bf058d8"
     },
     "adopt_coordinator_workflow": {
       "domain": "coordinator",
@@ -2726,6 +2735,15 @@
       "argsDigest": "sha256:a73d95bae8254dd5cd7f28963c13c672a25901c6b45aaf4d4592ad09f6cecbe1",
       "resultDigest": "sha256:ea1915a7fb6fa8f5476c197030df17ed912376cb93cab5129f9fed9a331ed8eb"
     },
+    "execute_ticket_build": {
+      "domain": "pipelines",
+      "since": 2,
+      "access": "internal",
+      "read": false,
+      "critical": ["controllerId", "input", "operationId", "ownerId", "source"],
+      "argsDigest": "sha256:cdd2e9d249518c652b3c2ad33445524f48e07c405828fb0dd0227711bd3b3516",
+      "resultDigest": "sha256:85cf03bb0a640a949c9efd1ae32725872b7407af8e1458c0f10bb7db59bfdb7b"
+    },
     "export_capability_node_item": {
       "domain": "capabilities",
       "since": 1,
@@ -3995,6 +4013,15 @@
       "argsDigest": "sha256:7982596b88ea31d156d47c9dbdcd319a8c530de9aef473c193e330f29ebf15ac",
       "resultDigest": "sha256:e0e292e58fa18c26536d4480e1e4b38810e4cefc3cdf8db742a93ce3b1d73cdb"
     },
+    "get_linear_move": {
+      "domain": "kanban",
+      "since": 2,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:61c6dfe1febe177e1a65f49f1285210ee18c6223da9fec1ec740816e6485ecd5",
+      "resultDigest": "sha256:b37dc09fcacb47b7cb32da3e63987b12844a6f84313ddd901d2c809a9a41efd1"
+    },
     "get_linear_node_connections": {
       "domain": "kanban",
       "since": 2,
@@ -4867,6 +4894,24 @@
       "critical": [],
       "argsDigest": "sha256:4c5c5f0cce6b5fdb203fb5567bba286dcf9741637fff766157bc33b8819da007",
       "resultDigest": "sha256:34b47a682826672d8717711b04836ab30c0f73a1ae4c7789d9a39b2f6f16f478"
+    },
+    "get_ticket_admission": {
+      "domain": "pipelines",
+      "since": 2,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:46630a48b83dce6daba241466f26e423481b4be5bdbb837101f249f54a9de168",
+      "resultDigest": "sha256:836b531bcbae0f994cc59463bd3de2d3e112e755081f23637348062c31329f6c"
+    },
+    "get_ticket_build_outcome": {
+      "domain": "pipelines",
+      "since": 2,
+      "access": "internal",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:a07b9406eacfa42b2c4a254648623ae17eb71c634d1154ffb5d7e1bce2c164b5",
+      "resultDigest": "sha256:85cf03bb0a640a949c9efd1ae32725872b7407af8e1458c0f10bb7db59bfdb7b"
     },
     "get_ticket_sync_cursor": {
       "domain": "ticket-sync",
@@ -7683,6 +7728,15 @@
       "argsDigest": "sha256:2bab3c41453d39c50fe8114a0fd656a7a46f32a0b77f4c28c66c634a2fd58453",
       "resultDigest": "sha256:8ad967ee420b84e36385e89db5e386aa1774a16fd67c486b22e65c569b95bcf5"
     },
+    "retry_linear_move": {
+      "domain": "kanban",
+      "since": 2,
+      "access": "workspace",
+      "read": false,
+      "critical": ["operationId", "revision"],
+      "argsDigest": "sha256:f173ddbc9e9694a0647a9123008dfa096ef67636b934b87049d2e8a0be1cacee",
+      "resultDigest": "sha256:fe701336d730c8b6cd0c651aada48c88e355999012ff53fa838396466d1289bc"
+    },
     "retry_multi_review": {
       "domain": "multi-review",
       "since": 1,
@@ -8744,6 +8798,15 @@
       "critical": [],
       "argsDigest": "sha256:9041b3930664fd6969cc140889088ac1a69058903f4037e028b1792f2d528347",
       "resultDigest": "sha256:7b5d1c1365f43a61a2bee31972e95e7aee5cd49e829fc35a073d1b89c40904b8"
+    },
+    "start_linear_move": {
+      "domain": "kanban",
+      "since": 2,
+      "access": "workspace",
+      "read": false,
+      "critical": ["anchor", "issueIds", "requestId", "stateId"],
+      "argsDigest": "sha256:7e7f262f58516aaa14cfef49834fd2dae17f826f4e8961a247b1fae1ccff520e",
+      "resultDigest": "sha256:fe701336d730c8b6cd0c651aada48c88e355999012ff53fa838396466d1289bc"
     },
     "start_local_antigravity_server_cmd": {
       "domain": "agent-servers",

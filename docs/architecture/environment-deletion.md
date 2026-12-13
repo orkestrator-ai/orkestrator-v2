@@ -278,7 +278,11 @@ thread in `FSEventStreamStart`, `register_with_server`, `f2d_register_rpc`, in
 every one of its samples.
 
 On macOS the watches therefore live in one helper process (`watch-host.ts`,
-started with `bun -e`). The backend only exchanges messages with it, so a start
+started with `bun -e`). Subscribers with the same path and recursion mode share
+one watch. For example, adding another linked worktree can reuse the watches on
+the common Git directory and its refs. Only the first open and last close of
+each watch rebuild the stream. Each subscriber can close independently.
+The backend only exchanges messages with the helper, so a start
 or close returns at once and events arrive as bounded batches. A watch reports
 `established` once the helper's `fs.watch` has returned; until then its watcher
 is not `qualified` and its owner keeps polling. A lost helper fails every open

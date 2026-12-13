@@ -646,6 +646,7 @@ export class NativeAgentService {
           })
         : undefined;
     this.projections = new NativeAgentTranscriptProjection({
+      hasPendingSessionMutation: (key) => this.promptQueues.hasPendingSessionMutation(key),
       storage,
       options,
       ...(this.permissionRules ? { permissionRules: this.permissionRules } : {}),
@@ -1602,6 +1603,8 @@ export class NativeAgentService {
     return updated;
   }
 
+  private readonly codexSessionCreations = new Map<string, Promise<EnsuredNativeAgentSession>>();
+
   async ensureSession(input: EnsureNativeAgentSessionInput): Promise<EnsuredNativeAgentSession> {
     input = await this.trustedSessionInput(input);
     this.assertAcceptingWork();
@@ -1620,7 +1623,23 @@ export class NativeAgentService {
     );
     await this.assertEnvironmentLive(input.environmentId);
     const provider = await this.provider(input);
-    const existing = await this.storage.getNativeAgentSession(key);
+    let existing = await this.storage.getNativeAgentSession(key);
+    // The opening prompt and the tab race to create the same Codex session.
+    // A second model lookup can finish after dispatch has taken the session
+    // lease for thread/start. Wait only for publication, then use the normal
+    // read path with this caller's own identity and liveness checks. When the
+    // creation failed, the first waiter to find no mapping starts the retry
+    // (nothing awaits between this check and its registration below) and the
+    // others wait for that one instead of each starting their own. A dispatch
+    // that names other controls than the creation used reconciles them under
+    // its delivery lease (`dispatch-model.ts`).
+    const mayShareCreation = !input.requireProviderSessionId && !input.initialPromptPresentation;
+    for (let waits = 0; !existing && mayShareCreation && waits < 8; waits += 1) {
+      const creating = this.codexSessionCreations.get(key);
+      if (!creating) break;
+      await creating.catch(() => undefined);
+      existing = await this.storage.getNativeAgentSession(key);
+    }
     const reportSession = Boolean(bugReportIdFromRuntimeId(input.environmentId));
     if (
       input.requireProviderSessionId &&
@@ -1680,6 +1699,28 @@ export class NativeAgentService {
       }
       await this.storage.invalidateNativeAgentSession(key, existing.providerSessionId);
     }
+    const creation = this.createSessionMapping(input, key, provider, existing);
+    // Only a shortcut. Beyond the bound the storage lease still orders creates.
+    if (
+      input.agent !== "codex" ||
+      this.codexSessionCreations.has(key) ||
+      this.codexSessionCreations.size >= 1024
+    )
+      return creation;
+    this.codexSessionCreations.set(key, creation);
+    try {
+      return await creation;
+    } finally {
+      this.codexSessionCreations.delete(key);
+    }
+  }
+
+  private async createSessionMapping(
+    input: EnsureNativeAgentSessionInput,
+    key: string,
+    provider: NativeAgentRuntimeProvider,
+    existing: PersistedNativeAgentSession | null,
+  ): Promise<EnsuredNativeAgentSession> {
     /*
      * Create the provider session under the native-agent lock alone.
      *
@@ -1725,7 +1766,10 @@ export class NativeAgentService {
       loginScopedModelCatalog(provider, () => this.catalogs.refreshModels(input.environmentId)),
     );
     if (reasoningEffort !== input.reasoningEffort) input = { ...input, reasoningEffort };
-    if (reportSession && (input.agent === "claude" || input.agent === "codex")) {
+    if (
+      bugReportIdFromRuntimeId(input.environmentId) &&
+      (input.agent === "claude" || input.agent === "codex")
+    ) {
       const approvalMode =
         input.approvalMode ??
         validBugReportApprovalMode(
@@ -1784,7 +1828,11 @@ export class NativeAgentService {
   ): Promise<NativeAgentControlUpdate | undefined> {
     const update = sessionHeldDispatchModelUpdate(input, session);
     if (!update?.modelId) return undefined;
-    const availability = await this.resolveDefaultModel(provider, update.modelId);
+    // An effort-only update keeps the model the session already runs.
+    const availability =
+      update.modelId === session.controls?.modelId
+        ? undefined
+        : await this.resolveDefaultModel(provider, update.modelId);
     if (availability?.substitution) {
       throw new PromptRejectedError(
         unofferedDispatchModelMessage(session.agent, update.modelId, availability.substitution),

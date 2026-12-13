@@ -467,10 +467,17 @@ export async function readHttpBridgeAuthoritativeSessionState(input: {
   planUsage?: PlanUsageState;
   stateReads?: HttpBridgeSessionStateReadInput["stateReads"];
   metadata: Map<string, HttpBridgeRuntimeMetadata>;
+  deferRuntimeHealth?: boolean;
   refreshRuntimeMetadata: () => Promise<void>;
   readRuntimeHealth: () => Promise<ProviderRuntimeHealth>;
 }): Promise<ProviderSessionStateSnapshot> {
   const cachedMetadata = input.metadata.get(input.sessionId);
+  if (!cachedMetadata && input.deferRuntimeHealth) {
+    const snapshot = await readHttpBridgeSessionState(input);
+    return snapshot.status === "missing"
+      ? snapshot
+      : { ...snapshot, runtimeHealthAuthoritative: false };
+  }
   const refreshMetadata = !cachedMetadata || cachedMetadata.expiresAt <= Date.now();
   if (cachedMetadata && refreshMetadata) {
     // Keep serving the last authoritative runtime conditions while the

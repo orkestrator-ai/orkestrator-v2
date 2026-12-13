@@ -1042,6 +1042,13 @@ export class ConnectionManager {
     this.emitStateChange();
   }
 
+  /** A Local backend reported unavailable serves again on the same client. */
+  markLocalBackendAvailable(): void {
+    if (this.localBackendAvailable) return;
+    this.localBackendAvailable = true;
+    this.emitStateChange();
+  }
+
   /** Preview tunnel URL for the window's connection, when its client supports it. */
   getPreviewTunnelUrl(scope = DEFAULT_CONNECTION_SCOPE): string | null {
     try {

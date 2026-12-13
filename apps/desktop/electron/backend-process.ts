@@ -4,6 +4,7 @@ import {
   PUSH_STREAM_STATE_EVENT,
 } from "@orkestrator/protocol/push-events";
 import type { BackendHello } from "@orkestrator/protocol/backend-profile";
+import { listenToService, serviceRoute, type ServiceRetryPolicy } from "./service-backend.js";
 import { checkBackendRoute } from "./backend-hello.js";
 import { BackendExitWatch, type BackendExitDiagnosis } from "./backend-exit-diagnosis.js";
 import { fromCodedWire } from "@orkestrator/protocol/contract/errors";
@@ -621,6 +622,8 @@ export class BackendHttpClient {
   /** Keep-alive pool for a remote gateway (`remote-gateway-dispatcher.ts`). */
   private readonly dispatcher: FetchDispatcher | undefined;
   private suspended = false;
+  /** Undefined for ordinary routes, null for a service without HTTPS publication. */
+  private serviceWebUrl?: string | null;
   /** Whether the event stream asks for terminal output; see `setTerminalOutputRelay`. */
   private relayTerminalOutput: boolean;
   /**
@@ -664,6 +667,7 @@ export class BackendHttpClient {
     private baseUrl: string,
     private token: string,
     options: {
+      serviceWebUrl?: string | null;
       terminalSendTimeoutMs?: number;
       eventReconnectDelayMs?: number;
       relayTerminalOutput?: boolean;
@@ -691,6 +695,7 @@ export class BackendHttpClient {
     if (!Number.isFinite(terminalSendTimeoutMs) || terminalSendTimeoutMs <= 0) {
       throw new RangeError("Terminal send timeout must be positive");
     }
+    this.serviceWebUrl = options.serviceWebUrl;
     this.eventReconnectDelayMs = options.eventReconnectDelayMs ?? EVENT_RECONNECT_DELAY_MS;
     this.relayTerminalOutput = options.relayTerminalOutput ?? true;
     this.onCredentialRefused = options.onCredentialRefused ?? null;
@@ -901,9 +906,10 @@ export class BackendHttpClient {
   retarget(
     baseUrl: string,
     token: string,
-    options: { preserveCursor: boolean; relayGrant?: string },
+    options: { preserveCursor: boolean; relayGrant?: string; serviceWebUrl?: string | null },
   ): void {
     this.suspended = false;
+    this.serviceWebUrl = options.serviceWebUrl;
     this.baseUrl = baseUrl;
     this.token = token;
     this.relayGrant = options.relayGrant;
@@ -1050,6 +1056,11 @@ export class BackendHttpClient {
 
   /** Authenticated hello; a backend that does not answer it fails the check. */
   async hello(timeoutMs: number): Promise<BackendHello> {
+    if (this.suspended)
+      throw new RequestNotSentError(
+        "The connection is awaiting a verified route.",
+        "route-suspended",
+      );
     const outcome = await checkBackendRoute(this.baseUrl, this.token, { timeoutMs });
     return outcome.hello;
   }
@@ -1126,7 +1137,7 @@ export class BackendHttpClient {
     const controller = new AbortController();
     this.abortEvents = controller;
     this.listener = { onEvent, options };
-    void this.consumeEvents(controller.signal, onEvent, options);
+    if (!this.suspended) void this.consumeEvents(controller.signal, onEvent, options);
   }
 
   /** A filtered, connection-owned push stream for one IPC renderer. */
@@ -1375,6 +1386,7 @@ export class BackendHttpClient {
       // so command responses can expose the authentication failure to the user.
       if (pushOnly) onEvent(PUSH_STREAM_STATE_EVENT, { state: "disconnected" });
       options.onStreamState?.(credentialRejected ? "unauthorized" : "closed");
+      if (signal.aborted) return; // A service disconnect parks this route synchronously.
       // A stream that ends cleanly is retried with the same backoff as a failed
       // one, so a peer that accepts and immediately closes cannot spin this loop.
       await new Promise<void>((resolve) => {
@@ -1421,8 +1433,20 @@ export class BackendHttpClient {
     method: "GET" | "PUT" | "DELETE",
     body?: { enabled: boolean },
   ): Promise<WebClientStatus> {
+    const endpoint = this.endpoint("/__orkestrator/web-client-access");
+    if (this.serviceWebUrl !== undefined) {
+      const hint =
+        "The local service manages web access. Use orkestrator service install --desktop to change its connection settings.";
+      if (method !== "GET") throw new Error(hint);
+      return {
+        enabled: !!this.serviceWebUrl,
+        running: !!this.serviceWebUrl,
+        url: this.serviceWebUrl,
+        error: this.serviceWebUrl ? null : hint,
+      };
+    }
     const response = await fetch(
-      this.endpoint("/__orkestrator/web-client-access"),
+      endpoint,
       this.init({
         method,
         headers: {
@@ -1452,9 +1476,26 @@ export class BackendProcess {
   private client: BackendHttpClient | null = null;
   private info: GatewayStartInfo | null = null;
   private starting: Promise<BackendHttpClient> | null = null;
+  private detachService: (() => void) | null = null;
+
+  get serviceManaged(): boolean {
+    return this.detachService !== null;
+  }
+
+  /** The attached or started client, until stop(). */
+  get currentClient(): BackendHttpClient | null {
+    return this.client;
+  }
+
   private startAbort: AbortController | null = null;
 
   async start(options: {
+    mode?: "desktop" | "service";
+    onServiceRestart?: () => void;
+    /** A service connection reported unavailable is serving again. */
+    onServiceRecovered?: () => void;
+    /** Rediscovery backoff; tests shorten it. */
+    serviceRetryPolicy?: ServiceRetryPolicy;
     isDev: boolean;
     appVersion?: string;
     appRoot: string;
@@ -1504,6 +1545,26 @@ export class BackendProcess {
   private async launch(
     options: Parameters<BackendProcess["start"]>[0],
   ): Promise<BackendHttpClient> {
+    if (options.mode === "service") {
+      const signal = this.startAbort!.signal;
+      const route = await serviceRoute(options.dataDir, signal);
+      signal.throwIfAborted();
+      const client = new BackendHttpClient(route.url, route.token, { serviceWebUrl: route.webUrl });
+      this.detachService = listenToService(
+        client,
+        options.dataDir,
+        route,
+        options.onEvent,
+        // Rediscovery keeps running after a reported loss, so the same
+        // client recovers once the service returns (stop() detaches it).
+        (error) => options.onUnavailable?.(error),
+        options.onServiceRestart,
+        options.onServiceRecovered,
+        options.serviceRetryPolicy,
+      );
+      this.client = client;
+      return client;
+    }
     const bun = options.isDev ? "bun" : path.join(options.resourceRoot, "bin", "bun");
     const entry = options.isDev
       ? path.join(options.appRoot, "apps", "backend", "src", "main.ts")
@@ -1727,9 +1788,11 @@ export class BackendProcess {
     return this.child?.pid;
   }
 
-  /** Sends SIGTERM; resolves after exit and delivery of the final stdio lines. */
+  /** Detach a service client. Only our own child receives SIGTERM and drains. */
   stop(): Promise<void> {
     this.startAbort?.abort();
+    this.detachService?.();
+    this.detachService = null;
     const child = this.child;
     this.client?.stopListening();
     this.client = null;

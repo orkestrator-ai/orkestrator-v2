@@ -1,5 +1,5 @@
 import { isRecordedProcessAlive, processStartIdentity } from "../process-identity.js";
-import type { PublicActionName } from "@orkestrator/protocol/public-api";
+import type { OperationName } from "@orkestrator/protocol/public-api";
 import type { Environment } from "../models.js";
 import { isSetupReady } from "./actions-environments.js";
 import type { PublicOperationRecord } from "./operation-ledger.js";
@@ -26,9 +26,9 @@ export type ReconcileFunction = (
   context: PublicActionContext,
 ) => Promise<OperationPatch | null>;
 
-const reconcilers = new Map<PublicActionName, ReconcileFunction>();
+const reconcilers = new Map<OperationName, ReconcileFunction>();
 
-export function registerReconciler(action: PublicActionName, reconcile: ReconcileFunction): void {
+export function registerReconciler(action: OperationName, reconcile: ReconcileFunction): void {
   reconcilers.set(action, reconcile);
 }
 
@@ -312,8 +312,11 @@ export async function reconcileOperation(
 ): Promise<PublicOperationRecord> {
   if (!["admitted", "running", "unknown"].includes(record.state)) return record;
   if (abandonedSettingsSave(record)) return settleAbandonedSettingsSave(record, context);
-  const ownerTracked = record.action === "project.remove" || record.scope.startsWith("settings:");
-  if (ownerTracked && fromPreviousGeneration(record, context)) {
+  const ownerBound =
+    record.action === "project.remove" ||
+    record.action === "design.launch" ||
+    record.scope.startsWith("settings:");
+  if (ownerBound && fromPreviousGeneration(record, context)) {
     const { ownerPid, ownerStart } = record.resolved ?? {};
     if (
       typeof ownerPid === "number" &&
@@ -321,7 +324,7 @@ export async function reconcileOperation(
     )
       return record;
   }
-  if (record.state === "admitted" && !ownerTracked) {
+  if (record.state === "admitted" && !ownerBound) {
     // Nothing ran for an admitted record. A replay of its key in a later
     // generation runs it; one left unclaimed for a day is closed out so it
     // cannot pin its namespace forever.

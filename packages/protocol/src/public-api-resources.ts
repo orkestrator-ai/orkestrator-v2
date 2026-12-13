@@ -11,7 +11,7 @@ import type { NativeAgentGoalSummary, NativeAgentGoalView } from "./native-agent
 import type { AgentPlatform } from "./agent-platforms.js";
 import type { ChangeFileRow, ChangeHistoryEntry, ChangeProjection } from "./change-resources.js";
 import type {
-  PublicActionName,
+  OperationName,
   PublicCompletionSupport,
   PublicErrorCode,
   PublicInteractionRef,
@@ -736,7 +736,7 @@ export type PublicAttentionItem =
       kind: "run";
       at: string;
       operationId: string;
-      action: PublicActionName;
+      action: OperationName;
       state: PublicOperationState;
       sessionId: string | null;
       environmentId: string | null;

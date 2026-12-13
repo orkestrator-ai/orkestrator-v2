@@ -119,6 +119,64 @@ async function publishedPid(file: string): Promise<number | undefined> {
   return /^[1-9]\d*\n?$/.test(text) ? Number(text.trim()) : undefined;
 }
 
+/**
+ * Runs `run` with a fake `docker` first on PATH. It enforces Linux's 128 KiB
+ * single-argument limit on macOS too, acknowledges only cancellation of
+ * `runId` (sent on docker exec's stdin), and appends each cancel and `rm` to
+ * the returned `calls` file. `failNextCancel()` makes the next cancellation
+ * fail once, as an unreachable validation worker would.
+ */
+async function withFakeReviewDocker<T>(
+  storage: StorageService,
+  runId: string,
+  run: (fake: { calls: string; failNextCancel: () => Promise<void> }) => Promise<T>,
+): Promise<T> {
+  const bin = path.join(storage.getDataDir(), "bin");
+  await fs.mkdir(bin);
+  const owner = dockerOwnerNamespace(storage.getDataDir());
+  const calls = path.join(bin, "calls");
+  const failOnce = path.join(bin, "fail-next-cancel");
+  await fs.writeFile(
+    path.join(bin, "docker"),
+    `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const record = step => fs.appendFileSync(${JSON.stringify(calls)}, step + "\\n");
+if (args[0] === "inspect") console.log("${owner}\\trunning\\torkestrator-v2\\ttest-container");
+if (args.some(arg => Buffer.byteLength(arg) >= 128 * 1024)) {
+  console.error("exec /usr/bin/bash: argument list too long");
+  process.exit(1);
+}
+if (args[0] === "exec" && args.includes("-i") && args.includes("--workdir")) {
+  const { action, input, workerSource } = JSON.parse(fs.readFileSync(0, "utf8"));
+  if (action === "list-goal-checks") console.log("[]");
+  else {
+    if (input.action !== "cancel" || input.run.id !== ${JSON.stringify(runId)} || workerSource) {
+      throw new Error("Expected cancellation of the saved review");
+    }
+    if (fs.existsSync(${JSON.stringify(failOnce)})) {
+      fs.rmSync(${JSON.stringify(failOnce)});
+      record("cancel-failed");
+      console.error("validation worker unavailable");
+      process.exit(1);
+    }
+    record("cancel");
+    console.log(JSON.stringify({ ...input.run, status: "cancelled" }));
+  }
+}
+if (args[0] === "rm") record(args.join(" "));
+`,
+    { mode: 0o700 },
+  );
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${bin}:${oldPath ?? ""}`;
+  try {
+    return await run({ calls, failNextCancel: () => fs.writeFile(failOnce, "") });
+  } finally {
+    process.env.PATH = oldPath;
+  }
+}
+
 /** A worktree leftover inside the workspaces root, with no project checkout. */
 async function seedWorktree(storage: StorageService): Promise<string> {
   const worktreePath = path.join(storage.getDataDir(), "workspaces", "project-e1");
@@ -424,49 +482,67 @@ describe("delete_environment host cleanup", () => {
         });
       },
       async (invokeDelete, storage) => {
-        const bin = path.join(storage.getDataDir(), "bin");
-        await fs.mkdir(bin);
-        const owner = dockerOwnerNamespace(storage.getDataDir());
-        const calls = path.join(bin, "calls");
-        // Enforce Linux's 128 KiB single-argument limit on macOS too. Only
-        // acknowledge cancellation of the saved run, sent on docker exec's stdin.
-        await fs.writeFile(
-          path.join(bin, "docker"),
-          `#!${process.execPath}
-const fs = require("node:fs");
-const args = process.argv.slice(2);
-const record = step => fs.appendFileSync(${JSON.stringify(calls)}, step + "\\n");
-if (args[0] === "inspect") console.log("${owner}\\trunning\\torkestrator-v2\\ttest-container");
-if (args.some(arg => Buffer.byteLength(arg) >= 128 * 1024)) {
-  console.error("exec /usr/bin/bash: argument list too long");
-  process.exit(1);
-}
-if (args[0] === "exec" && args.includes("-i") && args.includes("--workdir")) {
-  const { action, input, workerSource } = JSON.parse(fs.readFileSync(0, "utf8"));
-  if (action === "list-goal-checks") console.log("[]");
-  else {
-    if (input.action !== "cancel" || input.run.id !== "${validationRun.id}" || workerSource) {
-      throw new Error("Expected cancellation of the saved review");
-    }
-    record("cancel");
-    console.log(JSON.stringify({ ...input.run, status: "cancelled" }));
-  }
-}
-if (args[0] === "rm") record(args.join(" "));
-`,
-          { mode: 0o700 },
-        );
-        const oldPath = process.env.PATH;
-        process.env.PATH = `${bin}:${oldPath ?? ""}`;
-        try {
+        const calls = await withFakeReviewDocker(storage, validationRun.id, async (fake) => {
           await invokeDelete();
-        } finally {
-          process.env.PATH = oldPath;
-        }
+          return fake.calls;
+        });
         expect(await fs.readFile(calls, "utf8")).toBe("cancel\nrm -f test-container\n");
         expect(await storage.getEnvironment("e1")).toBeNull();
         expect(await storage.listMultiReviewWorkflows("e1")).toEqual([]);
         expect(await environmentCleanupLedger(storage.getDataDir()).list()).toEqual([]);
+      },
+    );
+  });
+
+  test("a failed review cancellation keeps the container and its ledger entry for a retry", async () => {
+    const validationRun = newReviewValidationRun("review-validation-delete", {
+      headRef: "a".repeat(40),
+      commands: [validationCommand("check", "echo check")],
+      limitations: [],
+    });
+    await withDeleteCommand(
+      async (storage) => {
+        await storage.addEnvironment(
+          environment({
+            containerId: "test-container",
+            environmentType: "containerized",
+            status: "running",
+          }),
+        );
+        await storage.saveMultiReviewWorkflow("review", "e1", 1, { id: "review", validationRun });
+      },
+      async (invokeDelete, storage) => {
+        const ledger = environmentCleanupLedger(storage.getDataDir());
+        const calls = await withFakeReviewDocker(storage, validationRun.id, async (fake) => {
+          await fake.failNextCancel();
+          await expect(invokeDelete()).rejects.toThrow();
+          // Cancellation failed before anything was removed: the container,
+          // the review that still owns a worker in it, and the cleanup the
+          // deletion recorded before cancelling all survive.
+          expect(await fs.readFile(fake.calls, "utf8")).toBe("cancel-failed\n");
+          const kept = await storage.getEnvironment("e1");
+          expect(kept?.deletionRequestedAt).toBeTruthy();
+          expect(kept?.deletionError).toBeTruthy();
+          expect(kept?.containerId).toBe("test-container");
+          const workflows = await storage.listMultiReviewWorkflows("e1");
+          expect(workflows.map((workflow) => workflow.snapshot)).toEqual([
+            { id: "review", validationRun },
+          ]);
+          const entries = await ledger.list();
+          expect(entries).toHaveLength(1);
+          expect(entries[0]).toMatchObject({ environmentId: "e1", containerId: "test-container" });
+          expect(entries[0]?.pending).toContain("container");
+
+          // The retry merges the same pending cleanup, cancels and removes.
+          await invokeDelete();
+          return fake.calls;
+        });
+        expect(await fs.readFile(calls, "utf8")).toBe(
+          "cancel-failed\ncancel\nrm -f test-container\n",
+        );
+        expect(await storage.getEnvironment("e1")).toBeNull();
+        expect(await storage.listMultiReviewWorkflows("e1")).toEqual([]);
+        expect(await ledger.list()).toEqual([]);
       },
     );
   });

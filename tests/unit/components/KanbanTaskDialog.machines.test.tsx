@@ -7,6 +7,7 @@ import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { appCommandStore } from "../../../apps/web/src/test/app-command-store";
 import type { KanbanTask } from "@/stores/kanbanStore";
 import { portalStore } from "@/lib/portal/portal-store";
+import { mockToastError } from "../../mocks/sonner";
 
 /**
  * The ticket dialog's Machine choice reaches the build: both launchers (an
@@ -34,6 +35,29 @@ mock.module("@/hooks/useBuildPipeline", () => ({
   ...realUseBuildPipelineSnapshot,
   useBuildPipeline: () => ({ startBuild: startBuildMock, navigateToBuild: mock(() => {}) }),
 }));
+type TicketSnapshot = Awaited<ReturnType<typeof realBackend.getTicketOperation>>;
+const unknownKey: TicketSnapshot = {
+  installationId: "owner",
+  namespace: "current",
+  operation: null,
+};
+const savedTicket: TicketSnapshot = {
+  installationId: "owner",
+  namespace: "current",
+  operation: {
+    operationId: "op-1",
+    revision: 1,
+    stage: "done",
+    state: "succeeded",
+    ticketId: "task-created",
+    ticketRevision: "2026-12-13T00:00:00.000Z",
+    setup: "none",
+    actions: [],
+  },
+};
+const getTicketOperationMock = mock(async (_input: unknown) => unknownKey);
+const createCompleteTicketMock = mock(async (_input: unknown) => savedTicket);
+const deleteComposeDraftMock = mock(async (_draftKey: string) => {});
 mock.module("@/lib/backend", () => ({
   ...realBackendSnapshot,
   getKanbanImageData: mock(async () => ""),
@@ -41,21 +65,10 @@ mock.module("@/lib/backend", () => ({
   getCachedOpenCodeModelCatalog: mock(async () => null),
   getComposeDraft: mock(async () => null),
   saveComposeDraft: mock(async () => ({ revision: 1 })),
-  getTicketOperation: mock(async () => ({
-    installationId: "owner",
-    namespace: "current",
-    operation: null,
-  })),
-  createCompleteTicket: mock(async () => ({
-    installationId: "owner",
-    operation: {
-      state: "succeeded",
-      ticketId: "task-created",
-      ticketRevision: "2026-12-13T00:00:00.000Z",
-    },
-  })),
+  getTicketOperation: getTicketOperationMock,
+  createCompleteTicket: createCompleteTicketMock,
   getKanbanTask: mock(async () => makeTask({ id: "task-created", title: "New ticket" })),
-  deleteComposeDraft: mock(async () => {}),
+  deleteComposeDraft: deleteComposeDraftMock,
 }));
 
 const { KanbanTaskDialog } = await import("@/components/kanban/KanbanTaskDialog");
@@ -176,8 +189,13 @@ test.each(["restricted", "full"] as const)(
 beforeEach(() => {
   cleanup();
   appCommandStore(configStore).setState({ config: initialConfig });
-  startBuildMock.mockClear();
+  startBuildMock.mockReset();
   startBuildMock.mockResolvedValue("pipeline-1");
+  getTicketOperationMock.mockReset();
+  getTicketOperationMock.mockResolvedValue(unknownKey);
+  createCompleteTicketMock.mockClear();
+  deleteComposeDraftMock.mockClear();
+  mockToastError.mockClear();
   addTaskMock.mockClear();
   routed.mockReset();
   routed.mockImplementation((async (_nodeId: unknown, command: string) =>
@@ -258,6 +276,63 @@ describe("KanbanTaskDialog machine choice", () => {
     });
     expect(options?.machine).toEqual(builderChoice);
   });
+
+  test.each([
+    {
+      name: "a lost launch acknowledgement",
+      fail: () => undefined,
+    },
+    {
+      name: "a destination that has not synced the ticket revision yet",
+      fail: (onFailure?: (message: string) => void) => {
+        onFailure?.("Ticket changed. Reload before building.");
+        return undefined;
+      },
+    },
+  ])(
+    "create-and-build on a machine keeps the draft after $name and retries under the original key",
+    async ({ fail }) => {
+      startBuildMock.mockImplementationOnce(async (...[, , , options]: Parameters<StartBuild>) =>
+        fail(options?.onFailure),
+      );
+      // The owner lookup finds no row for a fresh key; once created, the
+      // ledger has the saved ticket under it.
+      getTicketOperationMock.mockResolvedValueOnce(unknownKey).mockResolvedValue(savedTicket);
+      const close = mock((_open: boolean) => {});
+      renderInAppCommandScope(
+        <KanbanTaskDialog task={null} open onOpenChange={close} createForProjectId="project-1" />,
+      );
+      fireEvent.change(screen.getByPlaceholderText("Task title..."), {
+        target: { value: "New ticket" },
+      });
+      await launchOnBuilder();
+
+      await waitFor(() =>
+        expect(mockToastError).toHaveBeenCalledWith(
+          "Task saved. Retry the build with the same settings to start it.",
+        ),
+      );
+      expect(close).not.toHaveBeenCalled();
+      expect(deleteComposeDraftMock).not.toHaveBeenCalled();
+      expect((screen.getByPlaceholderText("Task title...") as HTMLInputElement).value).toBe(
+        "New ticket",
+      );
+
+      await launchOnBuilder();
+      await waitFor(() => expect(close).toHaveBeenCalledWith(false));
+      expect(createCompleteTicketMock).toHaveBeenCalledTimes(1);
+      expect(startBuildMock).toHaveBeenCalledTimes(2);
+      const [first, second] = startBuildMock.mock.calls.map((call) => call[3]);
+      expect(second?.requestId).toBe(first?.requestId);
+      expect(second).toMatchObject({
+        destination: { installationId: "builder", namespace: "window" },
+        revision: "2026-12-13T00:00:00.000Z",
+        machine: builderChoice,
+      });
+      expect(first?.destination).toEqual(second?.destination);
+      expect(deleteComposeDraftMock).toHaveBeenCalledTimes(1);
+    },
+  );
 
   test("a build on this machine carries no machine", async () => {
     const task = makeTask();

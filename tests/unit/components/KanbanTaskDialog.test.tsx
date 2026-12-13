@@ -1720,11 +1720,14 @@ describe("KanbanTaskDialog", () => {
     });
     await screen.findByAltText("failure.png");
     fireEvent.click(screen.getByRole("button", { name: "Create task" }));
+    // The ledger has no row for the key: nothing was saved, and the draft stays.
     await waitFor(() =>
       expect(toastErrorMock).toHaveBeenCalledWith(
-        "Could not confirm the task. Your draft is still available.",
+        "Task could not be saved. Your draft is still available.",
       ),
     );
+    expect(screen.getByAltText("failure.png")).toBeTruthy();
+    expect(deleteComposeDraftMock).not.toHaveBeenCalled();
   });
 
   test("removes a pending image before creating the task", async () => {
@@ -1780,6 +1783,9 @@ describe("KanbanTaskDialog", () => {
     expect(deleteComposeDraftMock).not.toHaveBeenCalled();
     expect(startBuildMock).not.toHaveBeenCalled();
     expect(screen.getByAltText("failure.png")).toBeTruthy();
+    // The create answer alone does not release the key: the ledger confirms it.
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(lookup.mock.calls[1]).toEqual(lookup.mock.calls[0]);
   });
 
   test("switching away before acknowledgement leaves a recoverable submission on reload", async () => {
@@ -1888,7 +1894,7 @@ describe("KanbanTaskDialog", () => {
 
     await waitFor(() =>
       expect(toastErrorMock).toHaveBeenCalledWith(
-        "Could not confirm the task. Your draft is still available.",
+        "Task could not be saved. Your draft is still available.",
       ),
     );
     expect(startBuildMock).not.toHaveBeenCalled();

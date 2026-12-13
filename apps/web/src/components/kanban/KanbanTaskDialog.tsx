@@ -101,6 +101,13 @@ import { createUuid } from "@/lib/uuid";
 import { getPastedImageBlob } from "@/lib/clipboard-event";
 import { createLogger, formatLogError } from "@/lib/logger";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
+import type { TicketOperationSnapshot } from "@orkestrator/protocol/contract/domains/pipelines";
+import {
+  isActiveTicketOperation,
+  observeTicketSetup,
+  reportTicketSetup,
+  ticketOutcome,
+} from "./kanban-ticket-setup-watch";
 
 const log = createLogger("web.kanban");
 
@@ -172,6 +179,16 @@ function isKanbanCreateDraft(value: unknown): value is KanbanCreateDraft {
         typeof image.data === "string" &&
         typeof image.previewUrl === "string",
     )
+  );
+}
+
+function isTicketSubmission(value: unknown): value is TicketSubmission {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const candidate = value as Partial<TicketSubmission>;
+  return (
+    typeof candidate.requestId === "string" &&
+    typeof candidate.namespace === "string" &&
+    typeof candidate.installationId === "string"
   );
 }
 
@@ -337,6 +354,10 @@ export function KanbanTaskDialog({
     submission.current = value;
     setPendingRetry(Boolean(value));
   }, []);
+  // The edit revision whose fields are stored with the pending submission.
+  const submissionRevisionRef = useRef(0);
+  // Bumped when typing during a draft load wins, so the debounce stores it.
+  const [hydrationEdits, setHydrationEdits] = useState(0);
   const createDraftHydratedRef = useRef<string | null>(null);
   const createDraftEditRevisionRef = useRef(0);
   const createDraftClosingRef = useRef(false);
@@ -359,6 +380,93 @@ export function KanbanTaskDialog({
   // Cache of loaded image data URLs keyed by image ID (for on-demand loading from disk)
   const [imageUrlCache, setImageUrlCache] = useState<Record<string, string>>({});
 
+  /**
+   * Drops a submission the backend saved nothing for. The text and images
+   * stay, editable again, and the next explicit submit uses a new request key.
+   */
+  const releaseSubmission = (projectId: string, values: KanbanCreateDraft) => {
+    rememberSubmission(undefined);
+    const draftKey = composeDraftKey("kanban-create", projectId, "task");
+    const { submission: _released, ...fields } = values;
+    void persistComposeDraft(draftKey, "project", projectId, fields, undefined, scope).catch(
+      (error) => {
+        log.warn("draft.persist-failed", {
+          phase: "release",
+          projectId,
+          error: formatLogError(error),
+        });
+      },
+    );
+  };
+
+  /**
+   * Asks the owning backend what became of a submission this dialog did not
+   * see finish (a restored draft, or the Check status action).
+   */
+  const reconcileSubmission = async (
+    projectId: string,
+    pending: TicketSubmission,
+    title: string,
+    cleanRevision: number,
+    isCurrent: () => boolean,
+    /** The form as it stands; restored fields may not have rendered yet. */
+    values: () => KanbanCreateDraft,
+  ) => {
+    const current = await nodeBackend.getTicketOperation({
+      projectId,
+      requestId: pending.requestId,
+    });
+    if (!isCurrent() || submission.current !== pending) return;
+    const outcome = ticketOutcome(current, pending);
+    const operation = current.operation;
+    if (outcome === "absent") {
+      releaseSubmission(projectId, values());
+      toast.error("The task was not saved. Your draft is ready to submit again.");
+      return;
+    }
+    if (
+      outcome === "saved" &&
+      operation?.ticketId &&
+      !pending.selection?.machine &&
+      createDraftEditRevisionRef.current === cleanRevision
+    ) {
+      const draftKey = composeDraftKey("kanban-create", projectId, "task");
+      await discardComposeDraft(draftKey, undefined, scope);
+      if (
+        !isCurrent() ||
+        submission.current !== pending ||
+        createDraftEditRevisionRef.current !== cleanRevision
+      )
+        return;
+      rememberSubmission(undefined);
+      setEditTitle("");
+      setEditDescription("");
+      setEditAC("");
+      setPendingImages([]);
+      toast.success("Task already saved");
+      if (
+        pending.selection &&
+        reportTicketSetup(operation, title, true) === "pending" &&
+        !scope.disposed
+      ) {
+        observeTicketSetup(scope, (input) => nodeBackend.getTicketOperation(input), {
+          projectId,
+          taskId: operation.ticketId,
+          requestId: pending.requestId,
+          installationId: pending.installationId,
+          title,
+        });
+      }
+      if (!scope.disposed) void kanban.getState().refreshTask(projectId, operation.ticketId);
+      return;
+    }
+    if (outcome === "saved" && pending.selection?.machine)
+      toast.error("Task saved. Retry the build with the same settings to start it.");
+    else if (operation && isActiveTicketOperation(operation))
+      toast.error("The task is still being saved. Check its status again in a moment.");
+    else toast.error("Previous submission needs review. Retry to check its status.");
+  };
+
   useEffect(() => {
     if (!createForProjectId || !open) return;
     let disposed = false;
@@ -370,44 +478,38 @@ export function KanbanTaskDialog({
     createDraftHydratedRef.current = null;
     void loadComposeDraft<KanbanCreateDraft>(draftKey, undefined, scope)
       .then(async (persisted) => {
-        if (
-          disposed ||
-          !persisted ||
-          !isKanbanCreateDraft(persisted.value) ||
-          createDraftEditRevisionRef.current !== revisionAtRequest
-        ) {
-          return;
-        }
-        const pending = persisted.value.submission;
-        rememberSubmission(pending);
-        setEditTitle(persisted.value.title);
-        setEditDescription(persisted.value.description);
-        setEditAC(persisted.value.acceptanceCriteria);
-        setPendingImages(persisted.value.images);
+        if (disposed || !persisted || !isKanbanCreateDraft(persisted.value)) return;
+        const stored = persisted.value;
+        const pending = isTicketSubmission(stored.submission) ? stored.submission : undefined;
+        // A submission's key outlives typing during the load: user input wins
+        // for the fields, but a later submit must still reuse this key.
         if (pending) {
-          const current = await nodeBackend.getTicketOperation({
-            projectId: createForProjectId,
-            requestId: pending.requestId,
-          });
-          if (disposed || current.installationId !== pending.installationId || submitting.current)
-            return;
-          const operation = current.operation;
-          if (operation?.state === "failed" && !operation.ticketId) rememberSubmission(undefined);
-          else if (
-            operation?.ticketId &&
-            !pending.selection?.machine &&
-            operation.state === "succeeded" &&
-            createDraftEditRevisionRef.current === revisionAtRequest
-          ) {
-            await discardComposeDraft(draftKey, undefined, scope);
-            if (disposed || createDraftEditRevisionRef.current !== revisionAtRequest) return;
-            rememberSubmission(undefined);
-            setEditTitle("");
-            setEditDescription("");
-            setEditAC("");
-            setPendingImages([]);
-            toast.success("Task already saved");
-          } else toast.error("Previous submission needs review. Retry to check its status.");
+          submissionRevisionRef.current = revisionAtRequest;
+          rememberSubmission(pending);
+        }
+        if (createDraftEditRevisionRef.current === revisionAtRequest) {
+          setEditTitle(stored.title);
+          setEditDescription(stored.description);
+          setEditAC(stored.acceptanceCriteria);
+          setPendingImages(stored.images);
+        }
+        if (pending) {
+          await reconcileSubmission(
+            createForProjectId,
+            pending,
+            stored.title.trim(),
+            revisionAtRequest,
+            () => !disposed && !submitting.current,
+            () =>
+              createDraftEditRevisionRef.current === revisionAtRequest
+                ? {
+                    title: stored.title,
+                    description: stored.description,
+                    acceptanceCriteria: stored.acceptanceCriteria,
+                    images: stored.images,
+                  }
+                : createDraftValuesRef.current,
+          );
         }
       })
       .catch((error) => {
@@ -417,7 +519,10 @@ export function KanbanTaskDialog({
         });
       })
       .finally(() => {
-        if (!disposed) createDraftHydratedRef.current = draftKey;
+        if (disposed) return;
+        createDraftHydratedRef.current = draftKey;
+        if (createDraftEditRevisionRef.current !== revisionAtRequest)
+          setHydrationEdits((count) => count + 1);
       });
     return () => {
       disposed = true;
@@ -425,21 +530,30 @@ export function KanbanTaskDialog({
       if (createDraftHydratedRef.current === draftKey) {
         createDraftHydratedRef.current = null;
       }
+      const pending = submission.current;
       if (
         !createDraftClosingRef.current &&
         !submitting.current &&
-        !submission.current &&
-        createDraftEditRevisionRef.current !== revisionAtRequest
+        createDraftEditRevisionRef.current !==
+          (pending ? submissionRevisionRef.current : revisionAtRequest)
       ) {
         const latest = createDraftValuesRef.current;
         const empty =
+          !pending &&
           !latest.title &&
           !latest.description &&
           !latest.acceptanceCriteria &&
           latest.images.length === 0;
         const operation = empty
           ? discardComposeDraft(draftKey, undefined, scope)
-          : persistComposeDraft(draftKey, "project", createForProjectId, latest, undefined, scope);
+          : persistComposeDraft(
+              draftKey,
+              "project",
+              createForProjectId,
+              pending ? { ...latest, submission: pending } : latest,
+              undefined,
+              scope,
+            );
         void operation.catch((error) => {
           log.warn("draft.persist-failed", {
             phase: "cleanup",
@@ -459,14 +573,19 @@ export function KanbanTaskDialog({
     const draftKey = composeDraftKey("kanban-create", createForProjectId, "task");
     if (createDraftHydratedRef.current !== draftKey) return;
     const timer = setTimeout(() => {
-      if (submitting.current || submission.current || createDraftClosingRef.current) return;
+      if (submitting.current || createDraftClosingRef.current) return;
+      // A pending submission is stored with every write, never dropped.
+      const pending = submission.current;
+      if (pending && createDraftEditRevisionRef.current === submissionRevisionRef.current) return;
       const draft: KanbanCreateDraft = {
+        ...(pending ? { submission: pending } : {}),
         title: editTitle,
         description: editDescription,
         acceptanceCriteria: editAC,
         images: pendingImages,
       };
       const empty =
+        !pending &&
         !draft.title &&
         !draft.description &&
         !draft.acceptanceCriteria &&
@@ -483,7 +602,16 @@ export function KanbanTaskDialog({
       });
     }, 400);
     return () => clearTimeout(timer);
-  }, [createForProjectId, editAC, editDescription, editTitle, open, pendingImages, scope]);
+  }, [
+    createForProjectId,
+    editAC,
+    editDescription,
+    editTitle,
+    hydrationEdits,
+    open,
+    pendingImages,
+    scope,
+  ]);
 
   // Load image data on demand when dialog opens with a task that has images
   useEffect(() => {
@@ -516,7 +644,9 @@ export function KanbanTaskDialog({
   const handleOpenChange = (newOpen: boolean, discardDraft = true) => {
     if (!newOpen) {
       createDraftClosingRef.current = true;
-      if (createForProjectId && discardDraft && !submitting.current) {
+      // A draft holding a submission's key is kept, however the dialog closes:
+      // reopening reconciles that key instead of risking a second ticket.
+      if (createForProjectId && discardDraft && !submitting.current && !submission.current) {
         const draftKey = composeDraftKey("kanban-create", createForProjectId, "task");
         void discardComposeDraft(draftKey, undefined, scope).catch((error) => {
           log.warn("draft.discard-failed", {
@@ -806,9 +936,10 @@ export function KanbanTaskDialog({
     const generation = draftGeneration.current;
     const stillOpen = () =>
       generation === draftGeneration.current && !createDraftClosingRef.current;
+    const title = draft.title.trim();
     try {
       if (
-        draft.title.trim().length > 500 ||
+        title.length > 500 ||
         draft.description.trim().length > 100000 ||
         draft.acceptanceCriteria.trim().length > 100000 ||
         draft.images.length > 20
@@ -826,14 +957,34 @@ export function KanbanTaskDialog({
         toast.error("Images must total 32 MB or less.");
         return;
       }
-      const previous = submission.current;
+      let previous = submission.current;
       if (previous && Boolean(previous.selection) !== Boolean(selection)) {
         toast.error("Retry the original action to confirm whether the task was saved.");
         return;
       }
-      const requestId = previous?.requestId ?? createUuid();
+      if (!previous) {
+        // Store the form before the first network call: submitting suppresses
+        // the debounce and unmount writes until the submission is stored.
+        const saved = await persistComposeDraft(
+          draftKey,
+          "project",
+          projectId,
+          draft,
+          undefined,
+          scope,
+        );
+        if (!saved) throw new Error("Draft was not saved");
+      }
+      let requestId = previous?.requestId ?? createUuid();
+      let owner = await nodeBackend.getTicketOperation({ projectId, requestId });
+      if (previous && ticketOutcome(owner, previous) === "absent") {
+        // The backend saved nothing under the old key: this submit starts afresh.
+        if (stillOpen()) rememberSubmission(undefined);
+        previous = undefined;
+        requestId = createUuid();
+        owner = await nodeBackend.getTicketOperation({ projectId, requestId });
+      }
       const lookup = { projectId, requestId };
-      const owner = await nodeBackend.getTicketOperation(lookup);
       if (previous && previous.installationId !== owner.installationId)
         throw new Error("Ticket owner changed");
       if (
@@ -879,7 +1030,10 @@ export function KanbanTaskDialog({
           scope,
         );
         if (!saved) throw new Error("Draft was not saved");
-        if (stillOpen()) rememberSubmission(pending);
+        if (stillOpen()) {
+          submissionRevisionRef.current = revision;
+          rememberSubmission(pending);
+        }
       }
       const chosen = selection;
       const build =
@@ -902,29 +1056,55 @@ export function KanbanTaskDialog({
           ...lookup,
           namespace: pending.namespace,
           installationId: pending.installationId,
-          title: draft.title.trim(),
+          title,
           description: draft.description.trim(),
           acceptanceCriteria: draft.acceptanceCriteria.trim(),
           images: draft.images.map(({ filename, data }) => ({ filename, data })),
           build,
         });
-      const response =
-        owner.operation && owner.operation.state !== "admitted"
-          ? owner
-          : await send().catch(async (error) => {
-              const recovered = await nodeBackend.getTicketOperation(lookup);
-              if (!recovered.operation) throw error;
-              return recovered;
-            });
-      const result = response.operation;
-      if (response.installationId !== pending.installationId || !result)
-        throw new Error("Ticket not confirmed");
-      if (result.state === "failed" && !result.ticketId) {
-        if (stillOpen()) rememberSubmission(undefined);
-        toast.error("Task could not be saved. Check the images and try again.");
+      let response: TicketOperationSnapshot;
+      // Whether `response` is the ledger's answer (`get_ticket_operation`),
+      // which has already checked the board for a ticket under this key.
+      let fromLedger: boolean;
+      if (owner.operation && owner.operation.state !== "admitted") {
+        response = owner;
+        fromLedger = true;
+      } else {
+        try {
+          response = await send();
+          fromLedger = false;
+        } catch {
+          // A lookup failure leaves the outcome unknown: it throws, keeping the key.
+          response = await nodeBackend.getTicketOperation(lookup);
+          fromLedger = true;
+        }
+      }
+      let outcome = ticketOutcome(response, pending);
+      // A terminal create answer: the request was admitted and then failed.
+      const rejected = Boolean(response.operation);
+      if (outcome === "absent" && !fromLedger) {
+        // The ticket may have been committed before its receipt failed. Only
+        // the ledger's answer, checked against the board, releases the key.
+        response = await nodeBackend.getTicketOperation(lookup);
+        outcome = ticketOutcome(response, pending);
+      }
+      if (outcome === "absent") {
+        if (stillOpen()) releaseSubmission(projectId, draft);
+        toast.error(
+          rejected || response.operation
+            ? "Task could not be saved. Check the images and try again."
+            : "Task could not be saved. Your draft is still available.",
+        );
         return;
       }
-      if (!result.ticketId) throw new Error("Ticket not confirmed");
+      const result = response.operation;
+      if (outcome !== "saved" || !result?.ticketId) {
+        if (result && isActiveTicketOperation(result)) {
+          toast.error("The task is still being saved. Check its status again in a moment.");
+          return;
+        }
+        throw new Error("Ticket not confirmed");
+      }
       if (chosen?.machine) {
         // The destination owns admission. Reconnect there under the original
         // key, even when this window never saw the first response.
@@ -938,14 +1118,23 @@ export function KanbanTaskDialog({
           revision: result.ticketRevision,
           destination,
         });
-        if (!id) return;
+        if (!id) {
+          // The ticket is saved; the launch is retried under the same key.
+          toast.error("Task saved. Retry the build with the same settings to start it.");
+          return;
+        }
         if (!scope.disposed)
           watchEnvironmentSetup(scope, id, { title: saved.title, machine: chosen.machine });
-      } else if (chosen && result.setup === "approval")
-        toast.error("Environment setup needs approval");
-      else if (chosen && result.setup === "starting") toast.success("Build pipeline starting");
-      else if (chosen && result.setup === "admitted") toast.success("Build pipeline started");
-      if (result.state === "partial" || result.setup === "failed")
+      } else if (chosen) {
+        if (reportTicketSetup(result, title, true) === "pending" && !scope.disposed)
+          observeTicketSetup(scope, (input) => nodeBackend.getTicketOperation(input), {
+            projectId,
+            taskId: result.ticketId,
+            requestId,
+            installationId: pending.installationId,
+            title,
+          });
+      } else if (result.state === "partial")
         toast.error("Task saved. Review the failed build on the board.");
       if (!scope.disposed) void kanban.getState().refreshTask(projectId, result.ticketId);
       if (!stillOpen() || revision !== createDraftEditRevisionRef.current) return;
@@ -956,6 +1145,31 @@ export function KanbanTaskDialog({
       }
     } catch {
       toast.error("Could not confirm the task. Your draft is still available.");
+    } finally {
+      submitting.current = false;
+      setIsBuildStarting(false);
+    }
+  };
+
+  /** The Check status action: reconciles a submission without resending it. */
+  const checkSubmission = async () => {
+    const projectId = createForProjectId;
+    const pending = submission.current;
+    if (!projectId || !pending || submitting.current) return;
+    submitting.current = true;
+    setIsBuildStarting(true);
+    const generation = draftGeneration.current;
+    try {
+      await reconcileSubmission(
+        projectId,
+        pending,
+        createDraftValuesRef.current.title.trim(),
+        createDraftEditRevisionRef.current,
+        () => generation === draftGeneration.current && !createDraftClosingRef.current,
+        () => createDraftValuesRef.current,
+      );
+    } catch {
+      toast.error("Could not check the task. Your draft is still available.");
     } finally {
       submitting.current = false;
       setIsBuildStarting(false);
@@ -1208,6 +1422,25 @@ export function KanbanTaskDialog({
 
             {/* Create Actions */}
             <div className={`flex flex-wrap gap-2 ${TASK_DIALOG_FOOTER_CLASS}`}>
+              {pendingRetry ? (
+                <div
+                  role="status"
+                  className="flex w-full flex-wrap items-center gap-2 text-xs text-muted-foreground"
+                >
+                  <span className="min-w-0 flex-1">
+                    This task was submitted, but it is not confirmed yet. Check its status or retry
+                    the original action.
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={isBuildStarting}
+                    onClick={() => void checkSubmission()}
+                  >
+                    Check status
+                  </Button>
+                </div>
+              ) : null}
               <Button
                 size="sm"
                 onClick={handleCreate}
@@ -1230,7 +1463,11 @@ export function KanbanTaskDialog({
                 )}
                 Build…
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => handleOpenChange(false)}>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => handleOpenChange(false, !submission.current)}
+              >
                 Cancel
               </Button>
             </div>

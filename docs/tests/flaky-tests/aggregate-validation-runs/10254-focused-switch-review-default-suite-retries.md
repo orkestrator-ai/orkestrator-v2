@@ -133,3 +133,14 @@ mise run test:logged -- --name recovery-owner -- bun --cwd=apps/backend test ./s
 The root Node group (2746 pass, 1 skip, 2 fail) also saw missing events files
 in both mail benchmark signal tests. Both still failed in isolation (18 pass,
 2 fail), so this observation establishes only the dispatch recurrence.
+
+The first workspace backend group eventually reported 20,995 passes, 150
+skips and four failures. The second run,
+`mise run test:logged -- --name features-suite-recheck -- mise run test`,
+started on the same base. The single-worker root Node group again recorded
+2746 passes, one skip and two failures. In `tests/unit/tmux-mail-benchmark.test.ts`,
+“SIGINT unwinds configured fixtures and awaits cleanup before exit” (3329 ms)
+and “SIGTERM unwinds configured fixtures and awaits cleanup before exit”
+(3238 ms) hit ENOENT opening the fixture events file. This time the
+runner's isolated `bun test ./tests/unit/tmux-mail-benchmark.test.ts --parallel=1`
+passed all 20 tests in 3.31 s. This confirms the signal cases also recurred.

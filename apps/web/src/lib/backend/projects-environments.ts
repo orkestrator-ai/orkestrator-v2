@@ -1,3 +1,5 @@
+import { launchOnOwner, runSingle } from "@/lib/portal/environment-work";
+import type { InitialPromptImageAttachment } from "@/types";
 import { environmentRequests, hydrationRequests } from "@/lib/hydration-request-limiter";
 import { hydrationActivity } from "@/lib/hydration-activity";
 import type { EnvironmentLaunchBase } from "@/lib/launch-base";
@@ -61,6 +63,8 @@ export interface PrDetectionResult {
 
 /** What `createEnvironment` can record about the environment's first agent. */
 export interface CreateEnvironmentLaunch {
+  start?: boolean;
+  initialPromptAttachments?: InitialPromptImageAttachment[];
   agentSettings?: AgentSettingsTier;
   interactionMode?: Environment["interactionMode"];
   pendingAgentLaunch?: boolean;
@@ -419,7 +423,9 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
   async function reorderEnvironments(
     projectId: string,
     environmentIds: string[],
+    move?: { activeId: string; overId: string; side: "before" | "after" },
   ): Promise<Environment[]> {
+    if (move) return environments().arrangeEnvironment({ projectId, ...move });
     return environments().reorderEnvironments({ projectId, environmentIds });
   }
 
@@ -453,11 +459,51 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     launchBase?: EnvironmentLaunchBase,
     /**
      * Agent settings and the startup launch the create command records with
-     * the environment (ui-performance 2006, FB-6). A node that ignores
-     * promptLaunch returns no mode and the dialog finishes setup separately.
+     * the environment. A requested start requires the complete launch command.
      */
     launch?: CreateEnvironmentLaunch,
   ): Promise<Environment> {
+    if (launch?.start) {
+      const defaultAgent = launch.agentSettings?.defaultAgent;
+      const mode = defaultAgent && launch.agentSettings?.platforms?.[defaultAgent]?.mode;
+      if (
+        !defaultAgent ||
+        !mode ||
+        !launch.interactionMode ||
+        !environmentType ||
+        !networkAccessMode ||
+        buildPipelineId
+      )
+        throw new Error("Incomplete environment launch settings");
+      return launchOnOwner(environments(), environmentType, {
+        kind: "create",
+        projectId,
+        agentSettings: { defaultAgent, platforms: { [defaultAgent]: { mode } } },
+        networkAccessMode,
+        portMappings: portMappings ?? [],
+        initialPrompt: initialPrompt ?? "",
+        interactionMode: launch.interactionMode,
+        pendingAgentLaunch: launch.pendingAgentLaunch === true,
+        initialPromptAttachments: (launch.initialPromptAttachments ?? []).map(
+          ({ id, name, type, base64Data }) => ({ id, name, ...(type ? { type } : {}), base64Data }),
+        ),
+        ...(name ? { name } : {}),
+        ...(namingPrompt ? { namingPrompt } : {}),
+        ...(worktreeBaseDir ? { worktreeBaseDir } : {}),
+        ...(launch.initialAgentModel ? { initialAgentModel: launch.initialAgentModel } : {}),
+        ...(launch.initialReasoningEffort
+          ? { initialReasoningEffort: launch.initialReasoningEffort }
+          : {}),
+        ...(typeof launch.initialFastMode === "boolean"
+          ? { initialFastMode: launch.initialFastMode }
+          : {}),
+        ...(launchBase
+          ? "pending" in launchBase
+            ? { worktreeBaseBranch: null }
+            : { worktreeBaseBranch: launchBase.branch, worktreeBaseCommit: launchBase.commit }
+          : {}),
+      });
+    }
     return environments().createEnvironment({
       ...createEnvironmentLaunchArgs(launch),
       projectId,
@@ -481,7 +527,7 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     environmentId: string,
     environmentType: EnvironmentType,
   ): Promise<Environment> {
-    return environments().forkEnvironment({ environmentId, environmentType });
+    return launchOnOwner(environments(), environmentType, { kind: "fork", environmentId });
   }
 
   /**
@@ -494,11 +540,18 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
   }
 
   async function deleteEnvironment(environmentId: string): Promise<void> {
-    return environments().deleteEnvironment({ environmentId });
+    return runSingle(environments(), "delete", environmentId);
   }
 
   async function startEnvironment(environmentId: string): Promise<StartEnvironmentResult> {
-    return environments().startEnvironment({ environmentId });
+    await runSingle(environments(), "start", environmentId);
+    const env = await getEnvironment(environmentId);
+    return { setupStarted: !!env?.setupSessionId, setupSessionId: env?.setupSessionId };
+  }
+
+  async function restartEnvironment(environmentId: string) {
+    await runSingle(environments(), "restart", environmentId);
+    return getEnvironment(environmentId);
   }
 
   /**
@@ -507,11 +560,11 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
    * authoritative environment snapshot and setup lifecycle events.
    */
   async function startEnvironmentInBackground(environmentId: string): Promise<void> {
-    return environments().startEnvironmentBackground({ environmentId });
+    return runSingle(environments(), "start", environmentId, true);
   }
 
   async function stopEnvironment(environmentId: string): Promise<void> {
-    return environments().stopEnvironment({ environmentId });
+    return runSingle(environments(), "stop", environmentId);
   }
 
   /** Earlier states this environment keeps (rebuild, reset and restore sources). */
@@ -719,6 +772,7 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     ensureProjectHomeEnvironment,
     deleteEnvironment,
     startEnvironment,
+    restartEnvironment,
     startEnvironmentInBackground,
     stopEnvironment,
     listRecoveryCopies,
@@ -777,6 +831,7 @@ export const {
   ensureProjectHomeEnvironment,
   deleteEnvironment,
   startEnvironment,
+  restartEnvironment,
   startEnvironmentInBackground,
   stopEnvironment,
   listRecoveryCopies,

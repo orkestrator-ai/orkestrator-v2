@@ -1020,7 +1020,7 @@ button):
   default) lists each machine's environments together in machine order, each
   in its machine's own order; a drag moves a row only within its own run (one
   project on one machine), is refused outside it, and is written to the owner
-  (`reorder_environments`). **Manual** keeps one order per repository on the
+  as a move before or after an anchor in the current order (`arrange_environment`). **Manual** keeps one order per repository on the
   command node (`PortalLayout.environmentOrder`, keyed by repository identity,
   entries by environment key), so it survives restarts and is shared by every
   client. A drop replaces one repository’s order through

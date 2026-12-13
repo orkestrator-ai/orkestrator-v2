@@ -29,6 +29,10 @@ import {
   getEnvironmentPrHealthCommand,
   getEnvironmentCommand,
   getClaudeTerminalStateCommand,
+  arrangeEnvironmentCommand,
+  getEnvironmentWorkCommand,
+  launchEnvironmentCommand,
+  runEnvironmentLifecycleCommand,
   reorderEnvironmentsCommand,
   createEnvironmentCommand,
   ensureProjectHomeEnvironmentCommand,
@@ -95,6 +99,10 @@ export interface EnvironmentsApi {
   getEnvironmentPrHealth: Call<typeof getEnvironmentPrHealthCommand>;
   getEnvironment: Call<typeof getEnvironmentCommand>;
   getClaudeTerminalState: Call<typeof getClaudeTerminalStateCommand>;
+  arrangeEnvironment: Call<typeof arrangeEnvironmentCommand>;
+  getEnvironmentWork: Call<typeof getEnvironmentWorkCommand>;
+  launchEnvironment: Call<typeof launchEnvironmentCommand>;
+  runEnvironmentLifecycle: Call<typeof runEnvironmentLifecycleCommand>;
   reorderEnvironments: Call<typeof reorderEnvironmentsCommand>;
   createEnvironment: Call<typeof createEnvironmentCommand>;
   ensureProjectHomeEnvironment: Call<typeof ensureProjectHomeEnvironmentCommand>;
@@ -160,6 +168,10 @@ export function environmentsApi(call: CommandCall): EnvironmentsApi {
     getEnvironmentPrHealth: (args) => call(getEnvironmentPrHealthCommand, args),
     getEnvironment: (args) => call(getEnvironmentCommand, args),
     getClaudeTerminalState: (args) => call(getClaudeTerminalStateCommand, args),
+    arrangeEnvironment: (args) => call(arrangeEnvironmentCommand, args),
+    getEnvironmentWork: (args) => call(getEnvironmentWorkCommand, args),
+    launchEnvironment: (args) => call(launchEnvironmentCommand, args),
+    runEnvironmentLifecycle: (args) => call(runEnvironmentLifecycleCommand, args),
     reorderEnvironments: (args) => call(reorderEnvironmentsCommand, args),
     createEnvironment: (args) => call(createEnvironmentCommand, args),
     ensureProjectHomeEnvironment: (args) => call(ensureProjectHomeEnvironmentCommand, args),

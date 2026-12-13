@@ -472,7 +472,7 @@ describe("CL-05: machine identity visual rules", () => {
   test("a busy remote action keeps its machine colour until the action settles", async () => {
     let finish: (() => void) | undefined;
     installTwoMachines((call) =>
-      call.command === "stop_environment"
+      call.command === "run_environment_lifecycle"
         ? new Promise<void>((resolve) => {
             finish = resolve;
           })
@@ -829,17 +829,14 @@ describe("another machine's rows follow the owner's sidebar", () => {
 
   test("a reorder is routed to the project's own machine", async () => {
     const fake = installOrderedMachine();
-    await reorderFederatedEnvironments(portalStore, projectRef("bk_a" as BackendId, "p-zeta"), [
-      "e-3",
-      "e-2",
-      "e-1",
-    ]);
-    expect(fake.callsTo("a", "reorder_environments")).toEqual([
-      {
-        connectionId: "a",
-        command: "reorder_environments",
-        args: { projectId: "p-zeta", environmentIds: ["e-3", "e-2", "e-1"] },
-      },
+    const move = { activeId: "e-3", overId: "e-1", side: "before" as const };
+    await reorderFederatedEnvironments(
+      portalStore,
+      projectRef("bk_a" as BackendId, "p-zeta"),
+      move,
+    );
+    expect(fake.callsTo("a", "arrange_environment")).toEqual([
+      { connectionId: "a", command: "arrange_environment", args: { projectId: "p-zeta", ...move } },
     ]);
   });
 });
@@ -967,7 +964,7 @@ describe("another machine's menus offer what this machine's do", () => {
 
   test("an environment's settings, fork and restart reach its own machine", async () => {
     const fake = installMachineA((call) =>
-      call.command === "fork_environment"
+      call.command === "launch_environment"
         ? { id: "env-fork", projectId: "project-1", name: "feature-fork" }
         : call.command === "check_docker"
           ? { available: true, reason: null }
@@ -994,29 +991,20 @@ describe("another machine's menus offer what this machine's do", () => {
         environmentId: "env-fork",
       }),
     );
-    expect(fake.callsTo("a", "fork_environment")[0]!.args).toEqual({
-      environmentId: "env-1",
+    expect(fake.callsTo("a", "launch_environment")[0]!.args).toMatchObject({
+      source: { kind: "fork", environmentId: "env-1" },
       environmentType: "containerized",
+      start: true,
     });
-    expect(fake.callsTo("a", "start_environment_background")[0]!.args).toEqual({
-      environmentId: "env-fork",
-    });
-
     menu = await openRowActions("Machine A");
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Restart" }));
-    await waitFor(() => expect(fake.callsTo("a", "start_environment_background")).toHaveLength(2));
-    expect(
-      mockToastSuccess.mock.calls.some(([message]) => message === "Environment restarted"),
-    ).toBe(false);
-    expect(
-      fake.calls
-        .filter((call) => /^(stop|start)_environment/.test(call.command))
-        .slice(-2)
-        .map((call) => [call.command, call.args.environmentId]),
-    ).toEqual([
-      ["stop_environment", "env-1"],
-      ["start_environment_background", "env-1"],
-    ]);
+    await waitFor(() => expect(fake.callsTo("a", "run_environment_lifecycle")).toHaveLength(1));
+    expect(fake.callsTo("a", "run_environment_lifecycle")[0]!.args).toMatchObject({
+      kind: "restart",
+      environmentIds: ["env-1"],
+    });
+    expect(fake.callsTo("a", "start_environment_background")).toHaveLength(0);
+    expect(fake.callsTo("a", "stop_environment")).toHaveLength(0);
   });
 });
 
@@ -1382,7 +1370,7 @@ describe("SH-03: SSH prompts", () => {
 describe("Unknown outcomes", () => {
   test("OP-02 (UI): UnknownOutcomesNotice: an ambiguous write is shown against its machine, not retried, and can be dismissed", async () => {
     const fake = installTwoMachines(({ command }) =>
-      command === "stop_environment" ? OUTCOME_UNKNOWN : undefined,
+      command === "run_environment_lifecycle" ? OUTCOME_UNKNOWN : undefined,
     );
     renderWithFederation(<RepositoryList />);
     await waitForRows(2);
@@ -1397,18 +1385,18 @@ describe("Unknown outcomes", () => {
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Stop" }));
 
     const notice = await screen.findByTestId("unknown-outcomes");
-    expect(notice.textContent).toContain("Stop environment");
+    expect(notice.textContent).toContain("Environment lifecycle");
     // Shown above the list, against Machine A only.
     expect(screen.getAllByTestId("unknown-outcomes")).toEqual([notice]);
     expect(notice.closest("[data-machine]")?.getAttribute("data-machine")).toBe("bk_a");
     await waitFor(() => expect(mockToastWarning).toHaveBeenCalledTimes(1));
     expect(String(mockToastWarning.mock.calls[0]![0])).toContain("Machine A");
-    expect(fake.callsTo("a", "stop_environment")).toHaveLength(1);
-    expect(fake.callsTo("b", "stop_environment")).toHaveLength(0);
+    expect(fake.callsTo("a", "run_environment_lifecycle")).toHaveLength(1);
+    expect(fake.callsTo("b", "run_environment_lifecycle")).toHaveLength(0);
 
-    fireEvent.click(within(notice).getByRole("button", { name: "Dismiss Stop environment" }));
+    fireEvent.click(within(notice).getByRole("button", { name: "Dismiss Environment lifecycle" }));
     await waitFor(() => expect(screen.queryByTestId("unknown-outcomes") === null).toBe(true));
-    expect(fake.callsTo("a", "stop_environment")).toHaveLength(1);
+    expect(fake.callsTo("a", "run_environment_lifecycle")).toHaveLength(1);
   });
 });
 
@@ -1749,15 +1737,11 @@ describe("command handover dialog edge cases", () => {
 });
 
 for (const lostResponse of [false, true]) {
-  test(`a persisted fork opens when startup ${lostResponse ? "has an unknown outcome" : "is rejected"}`, async () => {
+  test(`a fork is never resent when admission ${lostResponse ? "is uncertain" : "fails"}`, async () => {
     const fake = installTwoMachines(({ command }) => {
       if (command === "check_docker") return { available: true, reason: null };
-      if (command === "fork_environment")
-        return { id: "fork-created", projectId: "project-1", name: "saved-fork" };
-      if (command === "start_environment_background") {
-        expect(useRemoteWorkspaceStore.getState().active?.environmentId).toBe("fork-created");
-        return lostResponse ? OUTCOME_UNKNOWN : new Error("start admission rejected");
-      }
+      if (command === "launch_environment")
+        return lostResponse ? OUTCOME_UNKNOWN : new Error("launch rejected");
     });
     renderWithFederation(<RepositoryList />);
     await waitForRows(2);
@@ -1767,12 +1751,12 @@ for (const lostResponse of [false, true]) {
       expect(lostResponse ? mockToastWarning : mockToastError).toHaveBeenCalled(),
     );
     const toast = (lostResponse ? mockToastWarning : mockToastError).mock.calls.at(-1)!;
-    expect(String(toast[0])).toContain("Start fork saved-fork");
+    expect(String(toast[0])).toContain("Fork");
     expect(String(toast[0])).toContain("Machine A");
-    expect(useRemoteWorkspaceStore.getState().active?.environmentId).toBe("fork-created");
-    expect(fake.callsTo("a", "fork_environment")).toHaveLength(1);
-    expect(fake.callsTo("a", "start_environment_background")).toHaveLength(1);
-    expect(fake.callsTo("b", "fork_environment")).toHaveLength(0);
+    expect(useRemoteWorkspaceStore.getState().active?.environmentId).not.toBe("fork-created");
+    expect(fake.callsTo("a", "launch_environment")).toHaveLength(1);
+    expect(fake.callsTo("a", "start_environment_background")).toHaveLength(0);
+    expect(fake.callsTo("b", "launch_environment")).toHaveLength(0);
     expect(fake.callsTo("b", "start_environment_background")).toHaveLength(0);
   });
 }
@@ -1787,21 +1771,21 @@ test("a container fork checks Docker on its owner before persisting a record", a
   fireEvent.click(within(menu).getByRole("menuitem", { name: "Fork container" }));
   await waitFor(() => expect(mockToastError).toHaveBeenCalled());
   expect(fake.callsTo("a", "check_docker")).toHaveLength(1);
-  expect(fake.callsTo("a", "fork_environment")).toHaveLength(0);
+  expect(fake.callsTo("a", "launch_environment")).toHaveLength(0);
   expect(fake.callsTo("a", "start_environment_background")).toHaveLength(0);
   expect(mockToastSuccess).not.toHaveBeenCalled();
 });
 
 test("a stop failure prevents restart admission", async () => {
   const fake = installTwoMachines(({ command }) =>
-    command === "stop_environment" ? new Error("stop failed") : undefined,
+    command === "run_environment_lifecycle" ? new Error("stop failed") : undefined,
   );
   renderWithFederation(<RepositoryList />);
   await waitForRows(2);
   const menu = await openRowActions("Machine A");
   fireEvent.click(within(menu).getByRole("menuitem", { name: "Restart" }));
   await waitFor(() => expect(mockToastError).toHaveBeenCalled());
-  expect(fake.callsTo("a", "stop_environment")).toHaveLength(1);
+  expect(fake.callsTo("a", "run_environment_lifecycle")).toHaveLength(1);
   expect(fake.callsTo("a", "start_environment_background")).toHaveLength(0);
   expect(mockToastSuccess).not.toHaveBeenCalled();
 });
@@ -1813,7 +1797,7 @@ test("background restart admission followed by lifecycle failure never reports r
   await waitForRows(1);
   const menu = await openRowActions("Machine A");
   fireEvent.click(within(menu).getByRole("menuitem", { name: "Restart" }));
-  await waitFor(() => expect(fake.callsTo("a", "start_environment_background")).toHaveLength(1));
+  await waitFor(() => expect(fake.callsTo("a", "run_environment_lifecycle")).toHaveLength(1));
   expect(mockToastSuccess).not.toHaveBeenCalled();
   dataset.environments["project-1"]![0]!.status = "error";
   await act(async () => {

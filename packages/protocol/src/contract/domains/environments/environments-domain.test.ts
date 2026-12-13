@@ -20,12 +20,13 @@ import {
   EnvironmentSnapshotRowSchema,
 } from "./index.js";
 
-/** The 63 commands `contract-domain-map.ts` listed under `environments` (2026-11-07). */
+/** Commands in the environments domain. */
 const ENVIRONMENTS_COMMAND_NAMES = [
   "acknowledge_startup_agent_session",
   "apply_environment_allowed_domains",
   "approve_environment_setup",
   "approve_project_setup_commands",
+  "arrange_environment",
   "await_environment_setup_session",
   "cancel_container_operation",
   "cleanup_logs",
@@ -49,10 +50,12 @@ const ENVIRONMENTS_COMMAND_NAMES = [
   "get_environment_snapshot",
   "get_environment_snapshots",
   "get_environment_status",
+  "get_environment_work",
   "get_environments",
   "get_log_directory",
   "get_log_storage_stats",
   "get_rebuild_preview",
+  "launch_environment",
   "list_recovery_copies",
   "move_environment",
   "override_environment_setup",
@@ -69,6 +72,7 @@ const ENVIRONMENTS_COMMAND_NAMES = [
   "restore_provider_credentials",
   "restore_recovery_copy",
   "revoke_provider_credentials",
+  "run_environment_lifecycle",
   "run_environment_setup",
   "set_container_resource_limits",
   "set_environment_pr",
@@ -121,13 +125,22 @@ function fakeNode(domains: NegotiatedDomains | null, answers: Record<string, unk
 }
 
 describe("environments commands", () => {
-  it("defines every environments command once, since version 1", () => {
+  it("defines every environments command once at its introduction version", () => {
     expect(ENVIRONMENTS_COMMANDS.map((command) => command.name as string).sort()).toEqual(
       ENVIRONMENTS_COMMAND_NAMES,
     );
     for (const command of ENVIRONMENTS_COMMANDS) {
       expect(command.domain.name).toBe("environments");
-      expect(command.since).toBe(1);
+      expect(command.since).toBe(
+        [
+          "arrange_environment",
+          "get_environment_work",
+          "launch_environment",
+          "run_environment_lifecycle",
+        ].includes(command.name)
+          ? 2
+          : 1,
+      );
     }
   });
 
@@ -157,6 +170,15 @@ describe("environments commands", () => {
       ]),
     );
     expect(critical).toEqual({
+      arrange_environment: ["activeId", "overId", "side"],
+      launch_environment: ["installationId", "namespace", "requestId", "source", "start"],
+      run_environment_lifecycle: [
+        "environmentIds",
+        "installationId",
+        "kind",
+        "namespace",
+        "requestId",
+      ],
       create_environment: [
         "controlRequestFingerprint",
         "controlRequestId",

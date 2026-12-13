@@ -18,7 +18,7 @@ function setup() {
     (_node, _command, args) =>
       new Promise((resolve, reject) => {
         calls.push({
-          ids: args!.environmentIds as string[],
+          ids: [args!.activeId, args!.overId, args!.side] as string[],
           resolve: () => resolve(undefined as never),
           reject,
         });
@@ -56,21 +56,24 @@ function captureDeadlines() {
   }) as typeof setTimeout);
 }
 
-test("overlapping drops serialize writes and coalesce to the latest pending order", async () => {
+test("overlapping drops serialize writes and preserve every relative move", async () => {
   captureDeadlines();
   const { orders, calls, onError } = setup();
-  orders.submit(ref, ["b", "a", "c"], onError);
-  orders.submit(ref, ["b", "c", "a"], onError);
-  orders.submit(ref, ["c", "b", "a"], onError);
-  expect(calls.map((call) => call.ids)).toEqual([["b", "a", "c"]]);
+  orders.submit(ref, ["b", "a", "c"], { activeId: "b", overId: "a", side: "before" }, onError);
+  orders.submit(ref, ["b", "c", "a"], { activeId: "a", overId: "c", side: "after" }, onError);
+  orders.submit(ref, ["c", "b", "a"], { activeId: "c", overId: "b", side: "before" }, onError);
+  expect(calls.map((call) => call.ids)).toEqual([["b", "a", "before"]]);
   expect(orders.store.getState().get(key)).toEqual(["c", "b", "a"]);
   calls[0]!.resolve();
   await flush();
-  expect(calls.map((call) => call.ids)).toEqual([
-    ["b", "a", "c"],
-    ["c", "b", "a"],
-  ]);
   calls[1]!.resolve();
+  await flush();
+  expect(calls.map((call) => call.ids)).toEqual([
+    ["b", "a", "before"],
+    ["a", "c", "after"],
+    ["c", "b", "before"],
+  ]);
+  calls[2]!.resolve();
   await flush();
   expect(orders.store.getState().get(key)).toEqual(["c", "b", "a"]);
   expect(onError).not.toHaveBeenCalled();
@@ -80,8 +83,8 @@ test("projects on different owners have independent queues even with identical I
   captureDeadlines();
   const { orders, calls, onError } = setup();
   const other = projectRef("bk_b" as never, ref.projectId);
-  orders.submit(ref, ["b", "a"], onError);
-  orders.submit(other, ["a", "b"], onError);
+  orders.submit(ref, ["b", "a"], { activeId: "b", overId: "a", side: "before" }, onError);
+  orders.submit(other, ["a", "b"], { activeId: "b", overId: "a", side: "before" }, onError);
   expect(calls).toHaveLength(2);
   expect(orders.store.getState().size).toBe(2);
   for (const call of calls) call.resolve();
@@ -94,8 +97,8 @@ for (const error of [
 ]) {
   test(`${error.name}: roll back and discard queued drops without resending`, async () => {
     const { orders, calls, onError } = setup();
-    orders.submit(ref, ["b", "a", "c"], onError);
-    orders.submit(ref, ["c", "b", "a"], onError);
+    orders.submit(ref, ["b", "a", "c"], { activeId: "b", overId: "a", side: "before" }, onError);
+    orders.submit(ref, ["c", "b", "a"], { activeId: "c", overId: "b", side: "before" }, onError);
     calls[0]!.reject(error);
     await flush();
     expect(calls).toHaveLength(1);
@@ -107,7 +110,7 @@ for (const error of [
 test("an acknowledged write with no matching summary expires back to owner state", async () => {
   captureDeadlines();
   const { orders, calls, onError } = setup();
-  orders.submit(ref, ["b", "a"], onError);
+  orders.submit(ref, ["b", "a"], { activeId: "b", overId: "a", side: "before" }, onError);
   calls[0]!.resolve();
   await flush();
   expect(orders.store.getState().get(key)).toEqual(["b", "a"]);
@@ -120,12 +123,14 @@ test("oversized orders are refused before retaining or writing them", () => {
   orders.submit(
     ref,
     Array.from({ length: 501 }, (_, index) => `id-${index}`),
+    { activeId: "b", overId: "a", side: "before" },
     onError,
   );
   // Fewer than 500 IDs and fewer than 256 Ki UTF-16 units, but over 256 KiB of UTF-8.
   orders.submit(
     ref,
     Array.from({ length: 300 }, () => "🦊".repeat(256)),
+    { activeId: "b", overId: "a", side: "before" },
     onError,
   );
   expect(onError).toHaveBeenCalledTimes(2);

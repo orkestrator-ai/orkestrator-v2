@@ -64,7 +64,6 @@ import {
   addPendingEnvironmentCreate,
   recordFailedEnvironmentCreate,
   removePendingEnvironmentCreate,
-  noteEnvironmentCreateConfiguring,
   setEnvironmentCreateNotice,
   useEnvironmentCreateStore,
   type EnvironmentCreateNotice,
@@ -314,7 +313,7 @@ function CreateEnvironmentFlow({
   // The node the environment is created on: its activation and selection
   // belong to that node, never to the window's command node.
   const { scope, windowScope } = useScopesWithCommandFallback();
-  const { createEnvironment, updateEnvironment, startEnvironment } = useEnvironmentActions({
+  const { createEnvironment } = useEnvironmentActions({
     listenForRenameEvents: false,
   });
   const dockerAvailable = useDockerAvailability();
@@ -456,7 +455,7 @@ function CreateEnvironmentFlow({
     const agentSettings = resolveEnvironmentAgentSettings(options);
     const launchSettings = resolveEnvironmentAgentLaunchSettings(options);
     const attachments = launchSettings.initialPromptAttachments;
-    const hasAttachments = Boolean(attachments?.length);
+
     const started = performance.now();
     const placeholderId = addPendingEnvironmentCreate({
       nodeId: createScope.nodeId,
@@ -474,7 +473,7 @@ function CreateEnvironmentFlow({
         : null;
     let environment: Environment;
     try {
-      // Agent settings and the launch go with the create (one round trip).
+      // Agent settings and the launch go with the create in one mutation.
       environment = await createEnvironment(
         projectId,
         request.name,
@@ -488,8 +487,10 @@ function CreateEnvironmentFlow({
         request.launchBase,
         {
           agentSettings,
-          interactionMode: hasAttachments ? undefined : launchSettings.interactionMode,
-          pendingAgentLaunch: hasAttachments ? false : launchSettings.pendingAgentLaunch,
+          start: true,
+          initialPromptAttachments: attachments,
+          interactionMode: launchSettings.interactionMode,
+          pendingAgentLaunch: launchSettings.pendingAgentLaunch,
           initialAgentModel: launchSettings.initialAgentModel,
           initialReasoningEffort: launchSettings.initialReasoningEffort,
           initialFastMode: launchSettings.initialFastMode,
@@ -520,44 +521,14 @@ function CreateEnvironmentFlow({
     }
 
     try {
-      let configuredEnvironment = environment;
-      let setupMs = 0;
-      // Older nodes ignore promptLaunch and return a stopped environment with
-      // no mode. Complete that same create, without ever resending it.
-      if (hasAttachments || (launchSettings.interactionMode && !environment.interactionMode)) {
-        noteEnvironmentCreateConfiguring(placeholderId, environment.id);
-        // Install the launch intent with its attachments and mode in one write.
-        // A rejected setup write leaves the persisted launch disarmed.
-        const setupStarted = performance.now();
-        configuredEnvironment = await nodeBackend.updateEnvironmentAgentSettings(
-          environment.id,
-          undefined,
-          launchSettings.pendingAgentLaunch || undefined,
-          launchSettings.initialAgentModel,
-          launchSettings.initialReasoningEffort,
-          attachments?.length ? attachments : undefined,
-          launchSettings.initialFastMode,
-          launchSettings.interactionMode,
-        );
-        setupMs = Math.round(performance.now() - setupStarted);
-        updateEnvironment(environment.id, configuredEnvironment);
-      }
-      if (
-        launchSettings.interactionMode &&
-        configuredEnvironment.interactionMode !== launchSettings.interactionMode
-      ) {
-        throw new Error(
-          "This node could not save the selected interaction mode. The environment was created and left stopped. Update the node before creating a Task or Interactive environment.",
-        );
-      }
       if (
         launchSettings.pendingAgentLaunch &&
         usesNativeStartupAgentTab(config, projectId, agentSettings)
       ) {
-        armStartupAgentTabActivation(configuredEnvironment.id, createScope);
+        armStartupAgentTabActivation(environment.id, createScope);
       }
 
-      setOptions(configuredEnvironment.id, {
+      setOptions(environment.id, {
         launchAgent: options.launchAgent,
         agentType: options.agentType,
         initialPrompt: options.initialPrompt,
@@ -574,12 +545,12 @@ function CreateEnvironmentFlow({
       // where they submitted from; going elsewhere meanwhile wins.
       if (sameNodeSelection(windowScope.selection.get(), selectionAtSubmit)) {
         holdCreatedOn(createScope);
-        selectProjectAndEnvironment(projectId, configuredEnvironment.id);
+        selectProjectAndEnvironment(projectId, environment.id);
         if (createScope.role === "leaf") {
           noteNodeSelectionRecents({
             nodeId: createScope.nodeId,
             projectId,
-            environmentId: configuredEnvironment.id,
+            environmentId: environment.id,
           });
         }
       }
@@ -588,21 +559,14 @@ function CreateEnvironmentFlow({
       log.info("create.completed", {
         environmentId: environment.id,
         createMs: Math.round(createdAt - started),
-        setupMs,
         durationMs: Math.round(performance.now() - started),
       });
-      startEnvironmentInBackground(
-        startEnvironment,
-        configuredEnvironment.id,
-        options.initialPrompt,
-      );
-
       return true;
     } catch (error) {
       // The environment exists, so the form is not reopened: a retry would
-      // create a second one. It stays stopped for the user to fix or delete.
+      // create a second one. The owner continues startup independently.
       log.error("create.failed", { error: formatLogError(error) });
-      toast.error("The environment was created but not set up", {
+      toast.error("The environment was created but could not be displayed", {
         description: error instanceof Error ? error.message : String(error),
       });
       return false;

@@ -54,6 +54,12 @@ const RESOURCE_POLICY = {
 export function environmentsResultFixture(command: string): unknown {
   const environment = clientEnvironmentFixture();
   switch (command) {
+    case "get_environment_work":
+      return { installationId: "owner", namespace: "test", operation: null };
+    case "arrange_environment":
+    case "run_environment_lifecycle":
+      return [];
+    case "launch_environment":
     case "create_environment":
     case "ensure_project_home_environment":
     case "fork_environment":

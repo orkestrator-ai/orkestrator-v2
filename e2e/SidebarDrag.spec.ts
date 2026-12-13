@@ -302,7 +302,7 @@ test("a row of this window's machine reorders within its project", async ({ page
     page.getByRole("button", { name: "Reorder p-env-1", exact: true }),
     page.getByText("p-env-2", { exact: true }),
   );
-  await expect(page.getByTestId("sidebar-writes")).toContainText("reorder_environments");
+  await expect(page.getByTestId("sidebar-writes")).toContainText("arrange_environment");
   const writes = JSON.parse((await page.getByTestId("sidebar-writes").textContent())!);
   expect(writes).toHaveLength(1);
 });

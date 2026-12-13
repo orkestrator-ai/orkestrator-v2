@@ -55,12 +55,13 @@ copied and reproduced.
 
 ## Scope
 
-The dialog sends the interaction mode and launch flag together in the optional
-`promptLaunch` argument to `create_environment`. A node that ignores the group
-leaves the launch disarmed and returns no mode. In that case, or when the
-launch has attachments, the dialog saves the settings on the new environment
-in a separate write before starting it. It never retries the create.
-`create_environment` refuses `promptLaunch` beside the legacy top-level
+The dialog sends the pinned base, interaction mode, attachments, agent settings
+and requested startup together through `launch_environment`. The owner saves
+the complete launch before starting. A node without that command must be
+updated. On a lost response the client checks the original request on the
+same installation. See [environment work](backend-operations.md#environment-work).
+
+For compatibility, `create_environment` refuses `promptLaunch` beside the legacy top-level
 `pendingAgentLaunch`, and for a pipeline's own environment (`buildPipelineId`),
 which follows the pipeline interaction policy. Both are checked before any
 write.

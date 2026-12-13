@@ -410,6 +410,33 @@ export class PublicOperationsRepository {
       }
       // Check after replay, under the same cross-process lease as publication.
       // A different authority cannot bypass a conflicting resource reservation.
+      // The owner holds the runtime through both halves of restart. Once setup
+      // is handed off, an explicit stop/delete must still be able to interrupt it.
+      let busy = false;
+      const environmentId = input.resources?.environmentId;
+      if (environmentId && REMOVAL_CONFLICTS.has(input.action)) {
+        for (const entry of index.namespaces) {
+          const rows = await this.loadNamespaceRecords(entry.id);
+          if (
+            rows.some(
+              (row) =>
+                row.resources.environmentId === environmentId &&
+                isActiveRecord(row) &&
+                (row.resolved?.workspaceLifecycle ||
+                  (input.resolved?.workspaceLifecycle && REMOVAL_CONFLICTS.has(row.action))) &&
+                !(
+                  ["setup", "opening-agent"].includes(row.stage) &&
+                  ["environment.stop", "environment.delete"].includes(input.action)
+                ),
+            )
+          ) {
+            if (!input.resolved?.workspaceLifecycle)
+              throw new PublicActionError("busy", "Environment lifecycle operation in progress");
+            busy = true;
+            break;
+          }
+        }
+      }
       const projectId = input.resources?.projectId;
       if (projectId && REMOVAL_CONFLICTS.has(input.action)) {
         for (const entry of index.namespaces) {
@@ -423,6 +450,10 @@ export class PublicOperationsRepository {
                   (input.action === "project.remove" && REMOVAL_CONFLICTS.has(row.action))),
             )
           ) {
+            if (input.resolved?.workspaceLifecycle && environmentId) {
+              busy = true;
+              break;
+            }
             throw new PublicActionError("busy", "Another project operation is in progress");
           }
         }
@@ -482,8 +513,17 @@ export class PublicOperationsRepository {
         fingerprint: input.fingerprint,
         ...(input.resolved ? { resolved: input.resolved } : {}),
         revision: 1,
-        state: "admitted",
-        stage: "admitted",
+        state: busy ? "failed" : "admitted",
+        stage: busy ? "busy" : "admitted",
+        ...(busy
+          ? {
+              completedAt: timestamp,
+              error: {
+                code: "busy" as const,
+                message: "Environment lifecycle operation in progress",
+              },
+            }
+          : {}),
         resources: input.resources ?? {},
         generation: input.generation,
         createdAt: timestamp,

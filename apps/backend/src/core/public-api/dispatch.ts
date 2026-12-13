@@ -339,7 +339,7 @@ async function applyOutcome(
   });
 }
 
-async function runMutation(
+export async function runMutation(
   handler: MutationActionHandler,
   input: Record<string, unknown>,
   rawRequest: unknown,
@@ -368,6 +368,7 @@ async function runMutation(
   const existing = await lookup();
   if (existing) {
     if (
+      existing.resolved?.workspaceLifecycle ||
       existing.action === "project.remove" ||
       existing.state !== "admitted" ||
       existing.generation === context.generation
@@ -411,7 +412,7 @@ async function runMutation(
     generation: context.generation,
     now: context.now(),
   });
-  if (replayed) return replayResponse(record);
+  if (replayed || record.state !== "admitted") return replayResponse(record);
   return execute(handler, prepared, record, context, false);
 }
 
@@ -469,8 +470,9 @@ async function finishExecution(
       state: "failed",
       error: {
         code,
-        message:
-          handler.action === "project.remove"
+        message: handle.current().resolved?.workspaceLifecycle
+          ? "Environment operation failed. Review the recorded stage."
+          : handler.action === "project.remove"
             ? "Project removal failed. Review the remaining project."
             : boundedMessage(error),
       },

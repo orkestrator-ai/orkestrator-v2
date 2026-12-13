@@ -115,7 +115,8 @@ function setup({
       get_project_setup_requirements: { rootSteps: 0, aptPackages: null },
       patch_repository_settings: { repositories: {} },
       get_container_github_credential_status: { available: true },
-      create_environment: created,
+      get_environment_work: { installationId: "leaf", namespace: "test", operation: null },
+      launch_environment: created,
       update_environment_agent_settings: (args: Readonly<Record<string, unknown>>) => ({
         ...created,
         interactionMode: args.interactionMode,
@@ -207,45 +208,26 @@ const nameField = () => screen.getByLabelText("Environment name (optional)") as 
 const targetIs = (name: string) =>
   waitFor(() => expect(screen.queryByText(`Git worktree on ${name}`) !== null).toBe(true));
 
-for (const supportsPromptLaunch of [true, false]) {
-  test(`a remote prompt create uses ${supportsPromptLaunch ? "one write" : "the older node's setup write"} before startup`, async () => {
-    const { leaf } = setup();
-    const logs = captureLogs();
-    stops.push(logs.restore);
-    if (supportsPromptLaunch) {
-      leaf.respond("create_environment", {
-        ...created,
-        interactionMode: "task",
-        pendingAgentLaunch: true,
-      });
-    }
-    open(commandId, commandProject);
-    await screen.findByRole("dialog");
-    await pick("Studio");
-    await targetIs("Studio");
-    fireEvent.click(createButton());
-    await waitFor(() => expect(leaf.calls("start_environment_background")).toHaveLength(1));
-    expect(leaf.calls("create_environment")).toHaveLength(1);
-    const args = leaf.calls("create_environment")[0]!.args;
-    expect(args.promptLaunch).toEqual({ interactionMode: "task", pendingAgentLaunch: true });
-    expect(args.pendingAgentLaunch).toBeUndefined();
-    const updates = leaf.calls("update_environment_agent_settings");
-    expect(updates).toHaveLength(supportsPromptLaunch ? 0 : 1);
-    expect(logs.records().find((record) => record.event === "create.completed")?.fields).toEqual({
-      environmentId: created.id,
-      createMs: expect.any(Number),
-      setupMs: supportsPromptLaunch ? 0 : expect.any(Number),
-      durationMs: expect.any(Number),
-    });
-    if (!supportsPromptLaunch) {
-      expect(updates[0]!.args).toMatchObject({
-        environmentId: created.id,
-        interactionMode: "task",
-        pendingAgentLaunch: true,
-      });
-    }
+test("a remote prompt create submits launch and startup in one owner write", async () => {
+  const { leaf } = setup();
+  const logs = captureLogs();
+  stops.push(logs.restore);
+  open(commandId, commandProject);
+  await screen.findByRole("dialog");
+  await pick("Studio");
+  await targetIs("Studio");
+  fireEvent.click(createButton());
+  await waitFor(() =>
+    expect(logs.records().some((record) => record.event === "create.completed")).toBe(true),
+  );
+  expect(leaf.calls("launch_environment")).toHaveLength(1);
+  expect(leaf.calls("launch_environment")[0]!.args).toMatchObject({
+    start: true,
+    source: { interactionMode: "task", pendingAgentLaunch: true },
   });
-}
+  expect(leaf.calls("update_environment_agent_settings")).toHaveLength(0);
+  expect(leaf.calls("start_environment_background")).toHaveLength(0);
+});
 
 test("picking another machine keeps the same dialog, and the create goes to that machine", async () => {
   const { leaf, windowScope } = setup();
@@ -278,16 +260,17 @@ test("picking another machine keeps the same dialog, and the create goes to that
   expect(useRemoteWorkspaceStore.getState().openNodes).toEqual([]);
 
   fireEvent.click(createButton());
-  await waitFor(() => expect(leaf.calls("start_environment_background")).toHaveLength(1));
-  expect(leaf.calls("create_environment")[0]?.args).toMatchObject({
+  await waitFor(() => expect(leaf.calls("launch_environment")).toHaveLength(1));
+  expect(leaf.calls("launch_environment")[0]?.args.source).toMatchObject({
     projectId: leafProject.id,
     name: "report",
     initialPrompt: "Ship the report",
-    pendingAgentLaunch: false,
+    pendingAgentLaunch: true,
+    initialPromptAttachments: [expect.objectContaining({ name: "notes.md" })],
   });
-  expect(leaf.calls("create_environment")[0]?.args.promptLaunch).toBeUndefined();
-  expect(leaf.calls("update_environment_agent_settings")).toHaveLength(1);
-  expect(nativeInvoke.mock.calls.some(([command]) => command === "create_environment")).toBe(false);
+  expect(leaf.calls("launch_environment")[0]?.args.promptLaunch).toBeUndefined();
+  expect(leaf.calls("update_environment_agent_settings")).toHaveLength(0);
+  expect(nativeInvoke.mock.calls.some(([command]) => command === "launch_environment")).toBe(false);
   // Only now does the window go to the machine, on the new environment.
   expect(windowScope.selection.get()).toMatchObject({
     nodeId: leafId,
@@ -304,14 +287,14 @@ test("picking another machine keeps the same dialog, and the create goes to that
 test("a failed federated create waits behind another form and a retry clears its origin draft", async () => {
   const { leaf } = setup();
   let reject!: (error: Error) => void;
-  leaf.respond("create_environment", () => new Promise((_resolve, fail) => (reject = fail)));
+  leaf.respond("launch_environment", () => new Promise((_resolve, fail) => (reject = fail)));
   open(commandId, commandProject);
   await screen.findByRole("dialog");
   fireEvent.change(promptField(), { target: { value: "Retry this prompt on Studio" } });
   await pick("Studio");
   await targetIs("Studio");
   fireEvent.click(createButton());
-  await waitFor(() => expect(leaf.calls("create_environment")).toHaveLength(1));
+  await waitFor(() => expect(leaf.calls("launch_environment")).toHaveLength(1));
 
   open(commandId, commandProject);
   await screen.findByRole("dialog");
@@ -323,9 +306,9 @@ test("a failed federated create waits behind another form and a retry clears its
   open(leafId, leafProject);
   await screen.findByText(/The environment was not created/);
   expect(promptField().value).toBe("Retry this prompt on Studio");
-  leaf.respond("create_environment", created);
+  leaf.respond("launch_environment", created);
   fireEvent.click(createButton());
-  await waitFor(() => expect(leaf.calls("start_environment_background")).toHaveLength(1));
+  await waitFor(() => expect(leaf.calls("launch_environment")).toHaveLength(2));
 
   open(commandId, commandProject);
   await screen.findByRole("dialog");
@@ -403,7 +386,7 @@ test("nothing can be created while the picked machine is made ready, and picking
   expect(machine().textContent).toContain("This machine");
   expect(screen.queryByText("Git worktree on Studio") === null).toBe(true);
   expect(promptField().value).toBe("Typed while waiting");
-  expect(leaf.calls("create_environment")).toHaveLength(0);
+  expect(leaf.calls("launch_environment")).toHaveLength(0);
 });
 
 const unusable: Array<[string, SetupOptions, string]> = [
@@ -933,10 +916,9 @@ for (const editOnLeaf of [false, true]) {
     await act(async () => snapshot.resolve(catalog));
     fireEvent.click(createButton());
     // The launch goes with the create (ui-performance 2006, FB-6).
-    await waitFor(() => expect(leaf.calls("create_environment")).toHaveLength(1));
-    const args = leaf.calls("create_environment")[0]!.args;
-    await waitFor(() => expect(leaf.calls("update_environment_agent_settings")).toHaveLength(1));
-    const launch = leaf.calls("update_environment_agent_settings")[0]!.args;
+    await waitFor(() => expect(leaf.calls("launch_environment")).toHaveLength(1));
+    const args = leaf.calls("launch_environment")[0]!.args.source as Record<string, unknown>;
+    const launch = args;
     if (editOnLeaf) {
       expect(args.agentSettings).toMatchObject({ defaultAgent: "codex" });
       expect(launch.initialAgentModel).not.toBe("provider/shared");
@@ -1011,8 +993,8 @@ test("preserves edited ports and each host's worktree location while applying ta
   await targetIs("Studio");
   await screen.findByText("Worktree in /leaf/worktrees");
   fireEvent.click(createButton());
-  await waitFor(() => expect(leaf.calls("update_environment_agent_settings")).toHaveLength(1));
-  expect(leaf.calls("create_environment")[0]!.args).toMatchObject({
+  await waitFor(() => expect(leaf.calls("launch_environment")).toHaveLength(1));
+  expect(leaf.calls("launch_environment")[0]!.args.source).toMatchObject({
     worktreeBaseDir: "/leaf/worktrees",
     agentSettings: { platforms: { codex: { mode: "terminal" } } },
   });
@@ -1111,4 +1093,22 @@ test("a machine that cannot be reached says so instead of opening the form", asy
   await waitFor(() => expect(error).toHaveBeenCalledTimes(1));
   expect(error.mock.calls[0]?.[0]).toBe("Could not open the new environment form on Studio");
   expect(useAppDialogStore.getState().request).toBeNull();
+});
+
+test("an older destination cannot receive a partial launch and preserves the draft", async () => {
+  const { leaf } = setup();
+  leaf.respond("get_environment_work", async () => {
+    throw new Error("Unsupported environments command");
+  });
+  open(commandId, commandProject);
+  await screen.findByRole("dialog");
+  await pick("Studio");
+  await targetIs("Studio");
+  fireEvent.change(promptField(), { target: { value: "Keep the draft" } });
+  fireEvent.click(createButton());
+  await screen.findByText(/The environment was not created/);
+  expect(promptField().value).toBe("Keep the draft");
+  expect(leaf.calls("create_environment")).toHaveLength(0);
+  expect(leaf.calls("launch_environment")).toHaveLength(0);
+  expect(leaf.calls("start_environment_background")).toHaveLength(0);
 });

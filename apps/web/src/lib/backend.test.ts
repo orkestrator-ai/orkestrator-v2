@@ -591,17 +591,18 @@ describe("backend setup wrappers", () => {
   });
 
   test("calls the fork-environment Electron command", async () => {
+    invokeMock
+      .mockResolvedValueOnce({ namespace: "n", installationId: "owner", operation: null })
+      .mockResolvedValueOnce({ id: "fork" });
     await forkEnvironment("env-source", "local");
-
-    expect(invokeMock.mock.calls).toEqual([
-      [
-        "fork_environment",
-        {
-          environmentId: "env-source",
-          environmentType: "local",
-        },
-      ],
-    ]);
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      "launch_environment",
+      expect.objectContaining({
+        start: true,
+        source: { kind: "fork", environmentId: "env-source" },
+        environmentType: "local",
+      }),
+    );
   });
 
   test("calls the read-only environment snapshot command", async () => {
@@ -1673,11 +1674,20 @@ describe("backend command wrapper coverage", () => {
   });
 
   test("submits backend-owned environment starts with the expected command payload", async () => {
+    invokeMock
+      .mockResolvedValueOnce({ namespace: "n", installationId: "owner", operation: null })
+      .mockResolvedValueOnce([
+        { environmentId: "env-background", operation: { state: "running", actions: ["refresh"] } },
+      ]);
     await backendWrappers.startEnvironmentInBackground("env-background");
-
-    expect(invokeMock).toHaveBeenCalledWith("start_environment_background", {
-      environmentId: "env-background",
-    });
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      "run_environment_lifecycle",
+      expect.objectContaining({
+        kind: "start",
+        environmentIds: ["env-background"],
+        background: true,
+      }),
+    );
   });
 
   test("opens browser-gateway links in a client-side tab", async () => {

@@ -9,6 +9,7 @@
  * outcome-unknown and surfaces as `OutcomeUnknownError`; it is never resent.
  */
 
+import { launchOnOwner, runSingle } from "@/lib/portal/environment-work";
 import { dockerClient } from "@orkestrator/protocol/contract/domains/docker";
 import { environmentsClient } from "@orkestrator/protocol/contract/domains/environments";
 import type { BackendId, EnvironmentRef, ProjectRef } from "@orkestrator/protocol/federation";
@@ -25,18 +26,14 @@ export async function startFederatedEnvironment(
   portal: PortalStore,
   ref: EnvironmentRef,
 ): Promise<void> {
-  await nodeEnvironments(portal, ref.backendId).startEnvironmentBackground({
-    environmentId: ref.environmentId,
-  });
+  await runSingle(nodeEnvironments(portal, ref.backendId), "start", ref.environmentId, true);
 }
 
 export async function stopFederatedEnvironment(
   portal: PortalStore,
   ref: EnvironmentRef,
 ): Promise<void> {
-  await nodeEnvironments(portal, ref.backendId).stopEnvironment({
-    environmentId: ref.environmentId,
-  });
+  await runSingle(nodeEnvironments(portal, ref.backendId), "stop", ref.environmentId, false);
 }
 
 /** Stops, then starts again, as a container's Restart does on its own machine. */
@@ -44,12 +41,11 @@ export async function restartFederatedEnvironment(
   portal: PortalStore,
   ref: EnvironmentRef,
 ): Promise<void> {
-  await stopFederatedEnvironment(portal, ref);
-  await startFederatedEnvironment(portal, ref);
+  await runSingle(nodeEnvironments(portal, ref.backendId), "restart", ref.environmentId);
 }
 
 /**
- * Persists a fork on its own node. The caller opens it before requesting startup.
+ * The owner accepts fork and startup together.
  */
 export async function forkFederatedEnvironment(
   portal: PortalStore,
@@ -63,9 +59,9 @@ export async function forkFederatedEnvironment(
     ).checkDocker();
     if (!docker.available) throw new Error("Docker is unavailable on the owning machine");
   }
-  const fork = await nodeEnvironments(portal, ref.backendId).forkEnvironment({
+  const fork = await launchOnOwner(nodeEnvironments(portal, ref.backendId), environmentType, {
+    kind: "fork",
     environmentId: ref.environmentId,
-    environmentType,
   });
   return { environmentId: fork.id, projectId: fork.projectId, name: fork.name };
 }
@@ -74,11 +70,11 @@ export async function forkFederatedEnvironment(
 export async function reorderFederatedEnvironments(
   portal: PortalStore,
   ref: ProjectRef,
-  environmentIds: readonly string[],
+  move: { activeId: string; overId: string; side: "before" | "after" },
 ): Promise<void> {
-  await nodeEnvironments(portal, ref.backendId).reorderEnvironments({
+  await nodeEnvironments(portal, ref.backendId).arrangeEnvironment({
     projectId: ref.projectId,
-    environmentIds: [...environmentIds],
+    ...move,
   });
 }
 

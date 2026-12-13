@@ -10,7 +10,7 @@ import { claudeOptionsStore } from "../../../apps/web/src/stores/claudeOptionsSt
 import { uiStore } from "../../../apps/web/src/stores/uiStore";
 import { useErrorDialogStore } from "../../../apps/web/src/stores/errorDialogStore";
 import { projectStore } from "../../../apps/web/src/stores/projectStore";
-import { sessionStore } from "../../../apps/web/src/stores/sessionStore";
+
 import { paneLayoutStore } from "../../../apps/web/src/stores/paneLayoutStore";
 import { mockToastError, mockToastInfo, mockToastSuccess } from "../../mocks/sonner";
 import type {
@@ -116,6 +116,7 @@ const mockStartEnvironment = mock<(environmentId: string) => Promise<StartEnviro
 const mockStartEnvironmentInBackground = mock<(environmentId: string) => Promise<void>>(() =>
   Promise.resolve(),
 );
+const mockRestartEnvironment = mock((id: string) => mockGetEnvironment(id));
 const mockStopEnvironment = mock<(environmentId: string) => Promise<void>>(() => Promise.resolve());
 const mockSyncEnvironmentStatus = mock<(environmentId: string) => Promise<Environment>>(
   (environmentId) =>
@@ -155,6 +156,7 @@ mock.module("@/lib/backend", () => ({
   deleteEnvironment: mockDeleteEnvironment,
   startEnvironment: mockStartEnvironment,
   startEnvironmentInBackground: mockStartEnvironmentInBackground,
+  restartEnvironment: mockRestartEnvironment,
   stopEnvironment: mockStopEnvironment,
   syncEnvironmentStatus: mockSyncEnvironmentStatus,
   reorderEnvironments: mockReorderEnvironments,
@@ -230,6 +232,8 @@ describe("useEnvironments", () => {
     mockDeleteEnvironment.mockClear();
     mockStartEnvironment.mockClear();
     mockStartEnvironmentInBackground.mockClear();
+    mockRestartEnvironment.mockReset();
+    mockRestartEnvironment.mockImplementation((id: string) => mockGetEnvironment(id));
     mockStopEnvironment.mockClear();
     mockSyncEnvironmentStatus.mockClear();
     mockReorderEnvironments.mockClear();
@@ -882,11 +886,14 @@ describe("useEnvironments", () => {
         Promise.resolve(projectId === environment.projectId ? [environment] : [otherEnvironment]),
       );
       const failure = createDeferred<never>();
-      const failingBackend = {
-        start: mockStartEnvironment,
-        stop: mockStopEnvironment,
-        delete: mockDeleteEnvironment,
-      }[failingStep];
+      const failingBackend =
+        operation === "restartEnvironment"
+          ? mockRestartEnvironment
+          : {
+              start: mockStartEnvironment,
+              stop: mockStopEnvironment,
+              delete: mockDeleteEnvironment,
+            }[failingStep];
       failingBackend.mockImplementation(() => failure.promise);
       const { result, rerender } = renderHookInAppCommandScope(
         ({ projectId }) => useEnvironments(projectId),
@@ -1634,8 +1641,8 @@ describe("useEnvironments", () => {
       await result.current.restartEnvironment("env-1");
     });
 
-    expect(mockStopEnvironment).toHaveBeenCalledWith("env-1");
-    expect(mockStartEnvironment).toHaveBeenCalledWith("env-1");
+    expect(mockRestartEnvironment).toHaveBeenCalledWith("env-1");
+    expect(mockStartEnvironment).not.toHaveBeenCalled();
     expect(result.current.allEnvironments[0]?.status).toBe("running");
   });
 
@@ -1646,7 +1653,7 @@ describe("useEnvironments", () => {
       status: "running",
     });
     appCommandStore(environmentStore).setState({ environments: [existingEnv] });
-    mockStopEnvironment.mockImplementation(() => Promise.reject(new Error("stop failed")));
+    mockRestartEnvironment.mockImplementation(() => Promise.reject(new Error("stop failed")));
     const { result } = renderHookInAppCommandScope(() => useEnvironments(null));
 
     let thrownError: Error | undefined;
@@ -1670,7 +1677,7 @@ describe("useEnvironments", () => {
       status: "running",
     });
     appCommandStore(environmentStore).setState({ environments: [existingEnv] });
-    mockStartEnvironment.mockRejectedValue(new Error("replacement start failed"));
+    mockRestartEnvironment.mockRejectedValue(new Error("replacement start failed"));
     const { result } = renderHookInAppCommandScope(() => useEnvironments(null));
 
     let thrownError: Error | undefined;
@@ -1682,8 +1689,8 @@ describe("useEnvironments", () => {
       thrownError = error as Error;
     }
 
-    expect(mockStopEnvironment).toHaveBeenCalledWith(existingEnv.id);
-    expect(mockStartEnvironment).toHaveBeenCalledWith(existingEnv.id);
+    expect(mockRestartEnvironment).toHaveBeenCalledWith(existingEnv.id);
+    expect(mockStartEnvironment).not.toHaveBeenCalled();
     expect(thrownError?.message).toBe("replacement start failed");
     expect(result.current.error).toBe("replacement start failed");
     expect(result.current.allEnvironments[0]?.status).toBe("error");
@@ -1695,16 +1702,9 @@ describe("useEnvironments", () => {
       projectId: "project-1",
       status: "running",
     });
-    const originalDisconnect =
-      appCommandStore(sessionStore).getState().disconnectEnvironmentSessions;
     appCommandStore(environmentStore).setState({ environments: [existingEnv] });
-    appCommandStore(sessionStore).setState({
-      disconnectEnvironmentSessions: async () => {
-        throw new Error("session disconnect failed");
-      },
-    });
-
-    try {
+    mockRestartEnvironment.mockRejectedValueOnce(new Error("session disconnect failed"));
+    {
       const { result } = renderHookInAppCommandScope(() => useEnvironments(null));
       let thrownError: Error | undefined;
       try {
@@ -1715,15 +1715,11 @@ describe("useEnvironments", () => {
         thrownError = error as Error;
       }
 
-      expect(mockStopEnvironment).toHaveBeenCalledWith(existingEnv.id);
+      expect(mockRestartEnvironment).toHaveBeenCalledWith(existingEnv.id);
       expect(mockStartEnvironment).not.toHaveBeenCalled();
       expect(thrownError?.message).toBe("session disconnect failed");
       expect(result.current.error).toBe("session disconnect failed");
       expect(result.current.allEnvironments[0]?.status).toBe("error");
-    } finally {
-      appCommandStore(sessionStore).setState({
-        disconnectEnvironmentSessions: originalDisconnect,
-      });
     }
   });
 
@@ -1796,7 +1792,11 @@ describe("useEnvironments", () => {
       await result.current.reorderEnvironments("project-1", ["env-2", "env-1"]);
     });
 
-    expect(mockReorderEnvironments).toHaveBeenCalledWith("project-1", ["env-2", "env-1"]);
+    expect(mockReorderEnvironments).toHaveBeenCalledWith(
+      "project-1",
+      ["env-2", "env-1"],
+      undefined,
+    );
     expect(result.current.allEnvironments.map((environment) => environment.id)).toEqual([
       "env-2",
       "env-1",
@@ -2156,7 +2156,7 @@ describe("useEnvironments", () => {
       status: "running",
     });
     appCommandStore(environmentStore).setState({ environments: [environment] });
-    mockStartEnvironment.mockRejectedValue(new Error("container start failed"));
+    mockRestartEnvironment.mockRejectedValue(new Error("container start failed"));
     mockGetEnvironmentSnapshots.mockResolvedValue([
       { ...environment, status: "error", lifecycleError: "Environment start failed." },
     ]);

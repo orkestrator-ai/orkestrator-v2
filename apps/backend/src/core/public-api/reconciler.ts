@@ -234,13 +234,67 @@ for (const action of [
   registerReconciler(action, reconcileGenericInFlight);
 }
 
+// Never infer that a previous owner's in-flight start or prompt is safe to repeat.
+const reconcileWorkspaceLifecycle: ReconcileFunction = async (record, context) => {
+  const previous = fromPreviousGeneration(record, context);
+  const kind = record.resolved?.workspaceLifecycle;
+  if (record.stage === "setup" || record.stage === "opening-agent") {
+    const env = await environmentOf(record, context);
+    if (env?.setupApprovalRequired && env.status === "running") return null;
+    if (
+      !env ||
+      env.status === "stopped" ||
+      env.status === "error" ||
+      env.setupPhase === "failed" ||
+      (record.resolved?.agent && env.startupAgentSession?.status === "error")
+    ) {
+      return {
+        state: "failed",
+        error: { code: "operation-failed", message: "Review startup and setup before continuing." },
+      };
+    }
+    if (isSetupReady(env)) {
+      if (
+        record.resolved?.agent &&
+        (env.pendingAgentLaunch || env.startupAgentSession?.status === "starting")
+      ) {
+        if (previous)
+          return interrupted("Review the opening session before sending another prompt.");
+        return record.stage === "opening-agent" ? null : { stage: "opening-agent" };
+      }
+      return { state: "succeeded", stage: "completed", result: { environmentId: env.id } };
+    }
+    return previous ? interrupted("Review setup before continuing.") : null;
+  }
+  if (!previous) return null;
+  if (kind === "delete" && record.stage === "deleting") return reconcileDelete(record, context);
+  if ((kind === "create" || kind === "fork") && record.resources.projectId) {
+    const env = await environmentOf(record, context);
+    if (env?.launchRequest?.operationId === record.operationId) {
+      const resources = { environmentId: env.id };
+      if (!record.resolved?.start)
+        return { state: "succeeded", stage: "completed", resources, result: resources };
+      return {
+        ...interrupted("Review the stopped environment before starting it."),
+        stage: "starting",
+        resources,
+      };
+    }
+  }
+  return interrupted("Review the environment before requesting another lifecycle change.");
+};
+
 /** Reconcile one active record; returns the updated record when it changed. */
 export async function reconcileOperation(
   record: PublicOperationRecord,
   context: PublicActionContext,
 ): Promise<PublicOperationRecord> {
   if (!["admitted", "running", "unknown"].includes(record.state)) return record;
-  if (record.action === "project.remove" && fromPreviousGeneration(record, context)) {
+  const workspace = record.resolved?.workspaceLifecycle;
+  if (
+    (workspace || record.action === "project.remove") &&
+    fromPreviousGeneration(record, context)
+  ) {
     const { ownerPid, ownerStart } = record.resolved ?? {};
     if (
       typeof ownerPid === "number" &&
@@ -248,7 +302,7 @@ export async function reconcileOperation(
     )
       return record;
   }
-  if (record.state === "admitted" && record.action !== "project.remove") {
+  if (!workspace && record.state === "admitted" && record.action !== "project.remove") {
     // Nothing ran for an admitted record. A replay of its key in a later
     // generation runs it; one left unclaimed for a day is closed out so it
     // cannot pin its namespace forever.
@@ -275,7 +329,7 @@ export async function reconcileOperation(
     }
     return record;
   }
-  const reconcile = reconcilers.get(record.action);
+  const reconcile = workspace ? reconcileWorkspaceLifecycle : reconcilers.get(record.action);
   if (!reconcile) return record;
   let patch: OperationPatch | null;
   try {
@@ -291,6 +345,7 @@ export async function reconcileOperation(
   const updated = await context.command.storage.publicOperations.updatePublicOperation(
     record.operationId,
     (current) => {
+      if (workspace && current.revision !== record.revision) return null;
       if (!["admitted", "running", "unknown"].includes(current.state)) return null;
       return {
         ...current,

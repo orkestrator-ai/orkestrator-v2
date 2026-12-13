@@ -98,3 +98,40 @@ Both deletion dialogs use the projects domain on the project's node.
   serve them. The dialog fails closed there: it explains that the node must
   be updated and offers no deletion. It never falls back to deleting
   environments from the window.
+
+## Environment work
+
+The environments domain at version 2 exposes three workspace commands for
+launch and lifecycle work. Local and forwarded clients use the same commands
+on the selected machine. Older peers can still use their legacy commands.
+A new client that cannot reach these commands fails closed.
+
+- `get_environment_work` reads the owner installation, current namespace and
+  latest operation for a kind and target. Supply `requestId` to recover an
+  exact attempt. Target the project for create, the source environment for
+  fork and each selected environment for start, restart, stop or delete.
+  The snapshot gives the operation revision, stage, state, resulting
+  environment ID, failure and available actions. A missing receipt after a
+  disconnect gives no permission to repeat an effect.
+- `launch_environment` binds the request to the installation and namespace.
+  The owner reserves the new ID and saves the requested start state and
+  setup preview with the configured environment. Prompt attachments stay
+  private. Setup checks the actual checkout and still requires approval
+  where applicable. Selecting a row with `ownerManagedLaunch` never starts
+  it. A stopped create needs an explicit start.
+- `run_environment_lifecycle` takes up to 128 IDs on one machine. Each target
+  has its own reservation and recoverable outcome under the shared request
+  ID. A null result means that target has no confirmed receipt. Restart holds
+  the lifecycle queue across stop, session reconciliation and startup.
+  An explicit stop or delete can interrupt setup after runtime startup.
+
+Refresh observes progress. Approve uses the existing setup approval flow.
+Review means inspect the recorded stage and the environment before choosing
+a new action. On owner loss, uncertain starts and opening prompts are never
+resubmitted by operation recovery. Retrying the original key observes the
+recorded outcome.
+
+Ordering uses a single write. Under the environment mutation lease,
+`arrange_environment` resolves both rows in the current project, moves the
+active row before or after the anchor and preserves hidden home slots.
+A missing or invalid anchor rejects the move.

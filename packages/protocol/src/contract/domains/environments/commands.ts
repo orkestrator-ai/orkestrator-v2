@@ -19,6 +19,8 @@
  *
  * Browser-safe.
  */
+import { OperationStatusSchema } from "../../operation-status.js";
+import { AgentPlatformSchema, PortProtocolSchema } from "./models.js";
 import * as Schema from "effect/Schema";
 import { ENVIRONMENT_INTERACTION_MODES } from "../../../environment-interaction.js";
 import { mutableArray } from "../../model-schema.js";
@@ -260,6 +262,146 @@ export const getClaudeTerminalStateCommand = defineCommand({
   critical: [],
 });
 
+const EnvironmentActionSchema = Schema.Literals([
+  "create",
+  "fork",
+  "start",
+  "restart",
+  "stop",
+  "delete",
+]);
+export type EnvironmentAction = typeof EnvironmentActionSchema.Type;
+const EnvironmentWorkSchema = Schema.Struct({
+  ...OperationStatusSchema.fields,
+  failure: Schema.optionalKey(Schema.String),
+  kind: EnvironmentActionSchema,
+  targetId: Schema.String,
+  environmentId: Schema.NullOr(Schema.String),
+  actions: Schema.Array(Schema.Literals(["refresh", "review", "approve"])),
+});
+export type EnvironmentWork = typeof EnvironmentWorkSchema.Type;
+const requestFields = {
+  requestId: Schema.String,
+  namespace: Schema.String,
+  installationId: Schema.String,
+};
+const launchType = Schema.Literals(["local", "containerized"]);
+
+export const getEnvironmentWorkCommand = defineCommand({
+  domain: environmentsDomain,
+  name: "get_environment_work",
+  since: 2,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct({
+    kind: EnvironmentActionSchema,
+    targetId: Schema.String,
+    requestId: Schema.optionalKey(Schema.String),
+  }),
+  result: Schema.Struct({
+    installationId: Schema.String,
+    namespace: Schema.String,
+    operation: Schema.NullOr(EnvironmentWorkSchema),
+  }),
+  critical: [],
+});
+
+export const launchEnvironmentCommand = defineCommand({
+  domain: environmentsDomain,
+  name: "launch_environment",
+  since: 2,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    ...requestFields,
+    start: Schema.Boolean,
+    environmentType: launchType,
+    source: Schema.Union([
+      Schema.Struct({ kind: Schema.Literal("fork"), environmentId: Schema.String }),
+      Schema.Struct({
+        kind: Schema.Literal("create"),
+        projectId: Schema.String,
+        name: Schema.optionalKey(Schema.String),
+        networkAccessMode: Schema.Literals(["restricted", "full"]),
+        portMappings: mutableArray(
+          Schema.Struct({
+            containerPort: Schema.Finite,
+            hostPort: Schema.Finite,
+            protocol: PortProtocolSchema,
+            hostPortMode: Schema.optionalKey(Schema.Literal("auto")),
+          }),
+        ),
+        initialPrompt: Schema.String,
+        initialPromptAttachments: mutableArray(
+          Schema.Struct({
+            id: Schema.String,
+            name: Schema.String,
+            type: Schema.optionalKey(Schema.Literals(["image", "file"])),
+            base64Data: Schema.String,
+          }),
+        ),
+        namingPrompt: Schema.optionalKey(Schema.String),
+        worktreeBaseDir: Schema.optionalKey(Schema.String),
+        worktreeBaseBranch: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        worktreeBaseCommit: Schema.optionalKey(Schema.String),
+        agentSettings: Schema.Struct({
+          defaultAgent: AgentPlatformSchema,
+          platforms: Schema.Record(
+            Schema.String,
+            Schema.Struct({ mode: Schema.Literals(["native", "terminal"]) }),
+          ),
+        }),
+        interactionMode: Schema.Literals(ENVIRONMENT_INTERACTION_MODES),
+        pendingAgentLaunch: Schema.Boolean,
+        initialAgentModel: Schema.optionalKey(Schema.String),
+        initialReasoningEffort: Schema.optionalKey(Schema.String),
+        initialFastMode: Schema.optionalKey(Schema.Boolean),
+        initialAgentPlatform: Schema.optionalKey(AgentPlatformSchema),
+        initialConversationMode: Schema.optionalKey(Schema.Literals(["plan", "build"])),
+      }),
+    ]),
+  }),
+  result: ClientEnvironmentSchema,
+  critical: ["source", "requestId", "namespace", "installationId", "start"],
+});
+
+export const runEnvironmentLifecycleCommand = defineCommand({
+  domain: environmentsDomain,
+  name: "run_environment_lifecycle",
+  since: 2,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    ...requestFields,
+    kind: Schema.Literals(["start", "restart", "stop", "delete"]),
+    environmentIds: Schema.Array(Schema.String),
+    background: Schema.Boolean,
+  }),
+  result: Schema.Array(
+    Schema.Struct({
+      environmentId: Schema.String,
+      operation: Schema.NullOr(EnvironmentWorkSchema),
+    }),
+  ),
+  critical: ["requestId", "namespace", "installationId", "kind", "environmentIds"],
+});
+
+export const arrangeEnvironmentCommand = defineCommand({
+  domain: environmentsDomain,
+  name: "arrange_environment",
+  since: 2,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    projectId: Schema.String,
+    activeId: Schema.String,
+    overId: Schema.String,
+    side: Schema.Literals(["before", "after"]),
+  }),
+  result: mutableArray(ClientEnvironmentSchema),
+  critical: ["activeId", "overId", "side"],
+});
+
 export const reorderEnvironmentsCommand = defineCommand({
   domain: environmentsDomain,
   name: "reorder_environments",
@@ -290,8 +432,7 @@ export const createEnvironmentCommand = defineCommand({
     namingPrompt: optionalUnknown,
     buildPipelineId: optionalUnknown,
     agentSettings: optionalUnknown,
-    // A peer that drops this optional group leaves the launch disarmed. The
-    // dialog can then install both values with update_environment_agent_settings.
+    // Legacy create callers may supply this group. The dialog uses launch_environment.
     promptLaunch: Schema.optionalKey(
       Schema.Struct({
         interactionMode: Schema.Literals(ENVIRONMENT_INTERACTION_MODES),
@@ -1074,6 +1215,10 @@ export const ENVIRONMENTS_COMMANDS = [
   getEnvironmentPrHealthCommand,
   getEnvironmentCommand,
   getClaudeTerminalStateCommand,
+  arrangeEnvironmentCommand,
+  getEnvironmentWorkCommand,
+  launchEnvironmentCommand,
+  runEnvironmentLifecycleCommand,
   reorderEnvironmentsCommand,
   createEnvironmentCommand,
   ensureProjectHomeEnvironmentCommand,

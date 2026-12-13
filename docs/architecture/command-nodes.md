@@ -697,7 +697,7 @@ node ([federation.md](federation.md#node-scopes-one-scope-per-node-in-the-window
   registry order. The machine tiles show each machine's CPU (`useMachineCpu`, one coordinated read per machine, routed
   through the command node in one `get_nodes_system_usage` request per cadence; network-bytes 2016). Ordered by machine, a node's environment order belongs to
   that node: a drag within its run is written to the owner
-  (`reorder_environments`).
+  as a move before or after an anchor in the current order (`arrange_environment`).
 - **Presentation.** Per-node state (layouts, drafts) is namespaced by node
   identity; window-level state (sidebar, zoom, and what is collapsed in the
   multi-machine sidebar, by machine-qualified key) stays with the window's own

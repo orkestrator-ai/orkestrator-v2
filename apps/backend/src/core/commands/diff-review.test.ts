@@ -1,11 +1,12 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import { environmentChangeResourceKey } from "@orkestrator/protocol/change-resources";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import type { ReviewMutation } from "@orkestrator/protocol/contract/domains/git";
 import { createEnvironment, StorageService } from "../storage/service.js";
 import { withTemporaryStorage } from "../storage/test-support.js";
 import { nativeAgentSessionStorageKey } from "../native-agent/session-key.js";
 import type { CommandContext } from "./context.js";
-import { getReview, updateReview, sendReview } from "./diff-review.js";
+import { getReview, getReviewIfChanged, updateReview, sendReview } from "./diff-review.js";
 
 const add: ReviewMutation = {
   kind: "add",
@@ -27,7 +28,7 @@ const add: ReviewMutation = {
     excerptTruncated: false,
   },
 };
-async function fixture(storage: StorageService) {
+async function fixture(storage: StorageService, sessionId: string | null = "provider") {
   const env = createEnvironment("project");
   await storage.addEnvironment(env);
   const id = env.id;
@@ -50,7 +51,11 @@ async function fixture(storage: StorageService) {
           {
             type: "agent-native",
             id: "tab",
-            nativeAgentData: { platform: "claude", environmentId: id, sessionId: "provider" },
+            nativeAgentData: {
+              platform: "claude",
+              environmentId: id,
+              ...(sessionId ? { sessionId } : {}),
+            },
           },
         ],
         activeTabId: "tab",
@@ -219,5 +224,166 @@ test("a rejected receipt rolls back the queue append and an interrupted admissio
     expect(edited.comments[0]?.revision).toBe(2);
     await storage.deletePromptQueuesByEnvironment(id);
     expect((await getReview(ctx, id)).comments).toHaveLength(0);
+    storage.close();
+  }));
+
+test("edit, remove and re-add bump revisions, and a known revision reads as unchanged", () =>
+  withTemporaryStorage(async (storage) => {
+    const { id, ctx, target, first, send, queue } = await fixture(storage);
+    expect(
+      await getReviewIfChanged(ctx, {
+        environmentId: id,
+        knownInstallationId: first.installationId,
+        knownRevision: first.revision,
+      }),
+    ).toBeNull();
+    expect(
+      await getReviewIfChanged(ctx, {
+        environmentId: id,
+        knownInstallationId: first.installationId,
+        knownRevision: first.revision - 1,
+      }),
+    ).toMatchObject({ revision: first.revision });
+    const edited = await updateReview(ctx, {
+      ...target,
+      expectedRevision: first.revision,
+      mutation: { kind: "edit", id: add.id, revision: 1, body: "edited" },
+    });
+    expect(edited.comments).toMatchObject([{ body: "edited", revision: 2 }]);
+    // A remove naming the superseded revision conflicts and keeps the comment.
+    await expect(
+      updateReview(ctx, {
+        ...target,
+        expectedRevision: edited.revision,
+        mutation: { kind: "remove", id: add.id, revision: 1 },
+      }),
+    ).rejects.toThrow("The review changed");
+    const removed = await updateReview(ctx, {
+      ...target,
+      expectedRevision: edited.revision,
+      mutation: { kind: "remove", id: add.id, revision: 2 },
+    });
+    expect(removed.comments).toHaveLength(0);
+    const readded = await updateReview(ctx, {
+      ...target,
+      expectedRevision: removed.revision,
+      mutation: add,
+    });
+    const sent = await sendReview(ctx, {
+      ...send,
+      items: [{ id: add.id, revision: 1 }],
+      expectedRevision: readded.revision,
+    });
+    expect(sent.delivery?.state).toBe("succeeded");
+    expect((await storage.getPromptQueue(queue))!.messages).toHaveLength(1);
+    // Saving an editor left open across settlement must not reuse the sent revision.
+    const again = await updateReview(ctx, {
+      ...target,
+      expectedRevision: sent.revision,
+      mutation: { ...add, body: "saved after delivery" },
+    });
+    expect(again.comments).toMatchObject([{ revision: 2, body: "saved after delivery" }]);
+    storage.close();
+  }));
+test("a live anchor naming another environment's resource is refused", () =>
+  withTemporaryStorage(async (storage) => {
+    const { ctx, target, first } = await fixture(storage);
+    const other = createEnvironment("project");
+    await storage.addEnvironment(other);
+    if (add.kind !== "add") throw new Error("fixture");
+    await expect(
+      updateReview(ctx, {
+        ...target,
+        expectedRevision: first.revision,
+        mutation: {
+          ...add,
+          id: "foreign",
+          anchor: { ...add.anchor, resourceKey: environmentChangeResourceKey(other.id) },
+        },
+      }),
+    ).rejects.toThrow("Invalid review resource");
+    storage.close();
+  }));
+test("a destination tab with no session binding is refused and nothing is queued", () =>
+  withTemporaryStorage(async (storage) => {
+    const { ctx, send, queue } = await fixture(storage, null);
+    const result = await sendReview(ctx, send);
+    expect(result.delivery).toMatchObject({ state: "failed", action: "retry" });
+    expect(result.comments).toHaveLength(1);
+    expect(await storage.getPromptQueue(queue)).toBeNull();
+    storage.close();
+  }));
+test("a failed rejection write is fenced on the next read and the retry queues once", () =>
+  withTemporaryStorage(async (storage) => {
+    const { id, ctx, send, queue } = await fixture(storage);
+    const update = storage.diffReviews.update.bind(storage.diffReviews);
+    let calls = 0;
+    const failing = spyOn(storage.diffReviews, "update").mockImplementation((key, change) =>
+      ++calls === 2 ? Promise.reject(new Error("disk full")) : update(key, change),
+    );
+    try {
+      await expect(sendReview(ctx, { ...send, sessionId: "stale" })).rejects.toThrow("disk full");
+    } finally {
+      failing.mockRestore();
+    }
+    // Storage recovered in the same process: the stuck receipt is fenced.
+    const fenced = await getReview(ctx, id);
+    expect(fenced.delivery).toMatchObject({ state: "interrupted", action: "retry" });
+    const retry = await sendReview(ctx, {
+      ...send,
+      requestId: "retry",
+      expectedRevision: fenced.revision,
+    });
+    expect(retry.delivery?.state).toBe("succeeded");
+    expect((await storage.getPromptQueue(queue))!.messages).toHaveLength(1);
+    storage.close();
+  }));
+test("concurrent senders admit one delivery and queue one message", () =>
+  withTemporaryStorage(async (storage) => {
+    const { ctx, send, queue } = await fixture(storage);
+    const same = await Promise.allSettled([sendReview(ctx, send), sendReview(ctx, send)]);
+    expect(same.every((r) => r.status === "fulfilled")).toBe(true);
+    expect((await storage.getPromptQueue(queue))!.messages).toHaveLength(1);
+    storage.close();
+  }));
+test("different concurrent requests cannot both deliver the same revision", () =>
+  withTemporaryStorage(async (storage) => {
+    const { ctx, send, queue } = await fixture(storage);
+    const results = await Promise.allSettled([
+      sendReview(ctx, send),
+      sendReview(ctx, { ...send, requestId: "second" }),
+    ]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect((await storage.getPromptQueue(queue))!.messages).toHaveLength(1);
+    storage.close();
+  }));
+test("a review written under a re-minted backend identity is adopted, not stranded", () =>
+  withTemporaryStorage(async (storage) => {
+    const { id, ctx, target, first } = await fixture(storage);
+    await storage.diffReviews.update(id, (row) => ({
+      ...row!,
+      installationId: "bk_previous-identity",
+      delivery: {
+        operationId: "old",
+        requestId: "old",
+        tabId: "tab",
+        items: [{ id: add.id, revision: 1 }],
+        state: "failed",
+        stage: "rejected",
+        action: "retry",
+        error: "old",
+        revision: 2,
+      },
+    }));
+    const adopted = await getReview(ctx, id);
+    expect(adopted.installationId).toBe(target.installationId);
+    expect(adopted.comments).toMatchObject([{ id: add.id, revision: 1 }]);
+    expect(adopted.delivery).toBeNull();
+    const edited = await updateReview(ctx, {
+      ...target,
+      expectedRevision: adopted.revision,
+      mutation: { kind: "edit", id: add.id, revision: 1, body: "still editable" },
+    });
+    expect(edited.revision).toBeGreaterThan(first.revision);
     storage.close();
   }));

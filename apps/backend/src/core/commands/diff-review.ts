@@ -44,12 +44,15 @@ function project({ installationId, revision, comments, delivery }: ReviewRow): R
       : null,
   };
 }
+/** Deliveries this process is still preparing. A running receipt outside
+ * this set has no executor here: a failed terminal write or a dead owner. */
+const preparing = new Set<string>();
 function interrupted(row: ReviewRow, generation: string) {
-  return (
-    row.delivery?.state === "running" &&
-    row.generation !== generation &&
-    (!row.ownerPid || !isRecordedProcessAlive(row.ownerPid, row.ownerStart ?? null))
-  );
+  const delivery = row.delivery;
+  if (delivery?.state !== "running" || preparing.has(delivery.operationId)) return false;
+  // This process owns it but is not preparing it, so nothing will finish it.
+  if (row.generation === generation || row.ownerPid === process.pid) return true;
+  return !row.ownerPid || !isRecordedProcessAlive(row.ownerPid, row.ownerStart ?? null);
 }
 async function owner({ storage }: CommandContext, id: string, expected?: string) {
   check(id);
@@ -67,10 +70,25 @@ async function owner({ storage }: CommandContext, id: string, expected?: string)
   const reviews = storage.diffReviews;
   const generation = storage.getResourceGeneration();
   const row = reviews.read(id) ?? initial;
-  if (row.installationId !== instanceId) throw new Error("Review belongs to another node");
-  // The queue and receipt commit together. A previous generation still in
-  // preparation has no published message. Fence its commit before allowing retry.
-  if (interrupted(row, generation)) {
+  // The row lives in this node's own database, so a different identity means
+  // this node re-minted its identity (a moved or copied data directory).
+  // Adopt the comments under the current identity. The receipt belongs to
+  // the old identity: drop it, which also makes an old in-flight publish
+  // fail its receipt check and roll back.
+  if (row.installationId !== instanceId) {
+    await reviews.update(id, (current) => {
+      if (!current || current.installationId === instanceId) return current ?? initial;
+      return {
+        installationId: instanceId,
+        revision: current.revision + 1,
+        comments: current.comments,
+        delivery: null,
+      };
+    });
+  }
+  // The queue and receipt commit together. A delivery with no executor has
+  // no published message. Fence its commit before allowing retry.
+  else if (interrupted(row, generation)) {
     await reviews.update(id, (current) => {
       if (!current || !interrupted(current, generation)) return current ?? initial;
       return {
@@ -92,6 +110,17 @@ async function owner({ storage }: CommandContext, id: string, expected?: string)
 export async function getReview(context: CommandContext, id: string) {
   const { reviews, initial } = await owner(context, id);
   return project(reviews.read(id) ?? initial);
+}
+/** `changes_get_review`: null when the caller already holds this revision. */
+export async function getReviewIfChanged(
+  context: CommandContext,
+  args: { environmentId: string; knownInstallationId?: string; knownRevision?: number },
+) {
+  const snapshot = await getReview(context, args.environmentId);
+  return snapshot.installationId === args.knownInstallationId &&
+    snapshot.revision === args.knownRevision
+    ? null
+    : snapshot;
 }
 export async function updateReview(context: CommandContext, args: Update) {
   const { environmentId: id, mutation: m } = args;
@@ -217,6 +246,24 @@ export async function sendReview(context: CommandContext, args: Send) {
     .update(JSON.stringify([id, tabId, platform, sessionId, items.map((i) => [i.id, i.revision])]))
     .digest("hex");
   const operationId = randomUUID();
+  // Registered before admission commits, so a concurrent read never fences
+  // a delivery this process is about to prepare.
+  preparing.add(operationId);
+  try {
+    return await deliver(context, args, reviews, generation, fingerprint, operationId);
+  } finally {
+    preparing.delete(operationId);
+  }
+}
+async function deliver(
+  context: CommandContext,
+  args: Send,
+  reviews: CommandContext["storage"]["diffReviews"],
+  generation: string,
+  fingerprint: string,
+  operationId: string,
+) {
+  const { environmentId: id, items, tabId, platform, sessionId, requestId } = args;
   const admitted = await reviews.update(id, (row) => {
     if (!row) throw new Error(conflict);
     if (row.delivery?.requestId === requestId) {
@@ -271,7 +318,8 @@ export async function sendReview(context: CommandContext, args: Send) {
       !isNativeAgentTabData(tab.nativeAgentData) ||
       tab.nativeAgentData.environmentId !== id ||
       tab.nativeAgentData.platform !== platform ||
-      (tab.nativeAgentData.sessionId && tab.nativeAgentData.sessionId !== sessionId)
+      // An unbound tab is not a started conversation.
+      tab.nativeAgentData.sessionId !== sessionId
     ) {
       error = "The destination conversation changed. Choose a started agent chat and try again.";
       throw new Error(error);
@@ -310,6 +358,8 @@ export async function sendReview(context: CommandContext, args: Send) {
     context.nativeAgents?.notifyPromptQueueChanged?.(key);
     return project(result);
   } catch {
+    // If this write fails the receipt stays running with no executor. The
+    // next read fences it (see `interrupted`) so the review can be retried.
     return project(
       await reviews.update(id, (row) => {
         if (!row) throw new Error(conflict);

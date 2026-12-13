@@ -1,4 +1,4 @@
-import { getReview, updateReview, sendReview } from "./diff-review.js";
+import { getReviewIfChanged, updateReview, sendReview } from "./diff-review.js";
 import {
   getDiffReviewCommand,
   updateDiffReviewCommand,
@@ -95,13 +95,7 @@ function tracking(context: CommandContext): ChangeTrackingService {
 export function registerChangeCommands(registerCommand: CommandRegistrar): void {
   const register = <C extends AnyCommandDef>(def: C, handler: DefinedCommandHandler<C>) =>
     registerCommand(def, handler, ASYNC_HANDLER);
-  register(getDiffReviewCommand, async (args, ctx) => {
-    const snapshot = await getReview(ctx, args.environmentId);
-    return snapshot.installationId === args.knownInstallationId &&
-      snapshot.revision === args.knownRevision
-      ? null
-      : snapshot;
-  });
+  register(getDiffReviewCommand, async (args, ctx) => getReviewIfChanged(ctx, args));
   register(updateDiffReviewCommand, async (args, ctx) => updateReview(ctx, args));
   register(sendDiffReviewCommand, async (args, ctx) => sendReview(ctx, args));
   register(changesGetViewCommand, async (args, context): Promise<ChangeViewResult> => {

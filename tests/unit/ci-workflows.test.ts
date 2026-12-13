@@ -531,6 +531,13 @@ describe("CI workflow contracts", () => {
     expect(source).toContain(
       "ORKESTRATOR_TEST_DOCKER_DESIGN_IMAGE: ${{ env.ORKESTRATOR_QUALIFICATION_IMAGE }}",
     );
+    // Review validation's real docker exec -i launch skips without its image.
+    expect(source).toContain(
+      "./src/core/review/validation-worker.docker-live.test.ts --parallel=1",
+    );
+    expect(source).toContain(
+      "ORKESTRATOR_TEST_DOCKER_IMAGE: ${{ env.ORKESTRATOR_QUALIFICATION_IMAGE }}",
+    );
     expect(source).toContain("apps/backend/scripts/container-exec-cost.ts --image");
     // The preview worker under its seccomp profile on a real runc: the live
     // case skips without the image, so the step refuses to run without it.

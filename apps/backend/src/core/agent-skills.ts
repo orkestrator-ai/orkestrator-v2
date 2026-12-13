@@ -3,7 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import { constants as fsConstants, promises as fs } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
-import { openPinnedSkillFile, pinSkillReadRoot, supportsAnchoredHostReads } from "./path-safety.js";
+import {
+  openPinnedSkillFile,
+  pinSkillReadRoot,
+  SKILL_PERMISSION_DENIED,
+  supportsAnchoredHostReads,
+} from "./path-safety.js";
 
 /**
  * Read-only discovery of the agent skills installed on the host.
@@ -634,7 +639,17 @@ async function withAntigravityRoots<T>(
 
 async function openAntigravitySkill(filePath: string, roots: AntigravityRoot[]) {
   // Resolve aliases to allow links within or between the two pinned roots.
-  const realPath = await fs.realpath(filePath);
+  let realPath: string;
+  try {
+    realPath = await fs.realpath(filePath);
+  } catch (error) {
+    // Bun's realpath on macOS opens the path, so an unreadable SKILL.md fails
+    // here before the pinned open below can report it. Report it the same way
+    // rather than as a raw error naming the path.
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EACCES" || code === "EPERM") throw new Error(SKILL_PERMISSION_DENIED);
+    throw error;
+  }
   const root = roots.find((root) => isInside(root.path, realPath));
   if (!root) throw new OutsideAntigravitySkillRoots();
   const handle = await openPinnedSkillFile(root.path, root.handle, realPath);

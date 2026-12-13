@@ -265,6 +265,36 @@ The worker uses Orkestrator's Bun runtime and Bash, including inside Docker; the
 reviewed repository needs neither a JavaScript manifest nor application code to
 host the worker. Project commands still need their own declared tools installed.
 
+The backend sends the control program and request over standard input, using
+`docker exec -i` in containers. Only a start includes the worker source. The
+control process launches the detached worker through the same launcher, with
+the request on its standard input as a private file in the run's artifact
+directory (unlinked once the child holds it) rather than a pipe, so a child
+that stops reading can never block the control. At both steps the small Bun
+launcher checks the 1 MiB limit and the parent's SHA-256 digest before running
+the program. This keeps the scripts and plan out of
+Linux's per-argument size limit and leaves the plan limits above in force.
+A request that fails those checks is reported as an invalid launch request; an
+error the verified program raises (for example a missing workspace) gets the
+control's own failure message instead.
+
+After claiming a run, the control process waits up to ten seconds for the
+detached worker's first snapshot. If the worker exits before writing one, no
+command ran, so the control records the run as failed ("Validation worker could
+not start") and every later status or start returns that failure. A worker
+still starting when the wait ends is left alone and is never launched twice;
+the heartbeat check reports it if it never starts. Startup probes read the
+state file through the same guarded reader as status (no links, regular files
+of at most 1 MiB, this run and plan), and only the exact claim this control
+wrote is replaced by the failure. Cancellation returns a run that has already
+settled, including a confirmed launch failure, unchanged: its stale-heartbeat
+recovery applies only to planned and running runs.
+`validation-worker.docker-live.test.ts` (slow tier, opt-in with
+`ORKESTRATOR_TEST_DOCKER_IMAGE`) drives these steps through the real
+`docker exec -i`. The Container live qualification workflow runs it against
+its freshly built image on both architectures, weekly, on demand and on pull
+requests that change the worker, the validation service or the suite.
+
 Discovery also plans provisioning: build artifacts a suite reads, a missing
 local environment file created from its committed example and throwaway
 services started by repository-owned tasks run as earlier commands the suites

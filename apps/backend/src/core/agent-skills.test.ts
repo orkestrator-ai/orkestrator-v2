@@ -1377,6 +1377,47 @@ describe("readAgentSkillFile", () => {
     },
   );
 
+  test("maps a permission failure while resolving an Antigravity skill to the fixed message", async () => {
+    // Bun's realpath on macOS opens its target, so an unreadable SKILL.md can
+    // fail there before the pinned open. Force that failure on every host.
+    const directory = join(home, ".gemini", "config", "skills", "realpath-denied");
+    const file = join(directory, "SKILL.md");
+    await mkdir(directory, { recursive: true });
+    await writeFile(file, "# Denied");
+    const message = "Permission denied opening the skill path";
+    const original = fs.realpath.bind(fs);
+    for (const code of ["EACCES", "EPERM", "ENAMETOOLONG"]) {
+      const realpath = spyOn(fs, "realpath").mockImplementation((async (
+        target: Parameters<typeof fs.realpath>[0],
+        options?: Parameters<typeof fs.realpath>[1],
+      ) => {
+        if (String(target).endsWith(join("realpath-denied", "SKILL.md"))) {
+          throw Object.assign(new Error(`${code}: denied, realpath '${String(target)}'`), {
+            code,
+          });
+        }
+        return original(target, options);
+      }) as typeof fs.realpath);
+      try {
+        const read = readAgentSkillFile("antigravity", file);
+        if (code === "ENAMETOOLONG") {
+          // Any other failure is not reworded.
+          await expect(read).rejects.toThrow(`${code}: denied`);
+        } else {
+          const error = await read.then(
+            () => undefined,
+            (cause: unknown) => cause as Error,
+          );
+          expect(error?.message).toBe(message);
+          expect(error?.message).not.toContain(file);
+        }
+        expect(realpath.mock.calls.some(([target]) => String(target) === file)).toBe(true);
+      } finally {
+        realpath.mockRestore();
+      }
+    }
+  });
+
   test("reports one unsupported-host error for Antigravity discovery and preview", async () => {
     const directory = join(home, ".gemini", "config", "skills", "example");
     const file = join(directory, "SKILL.md");

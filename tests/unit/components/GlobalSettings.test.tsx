@@ -132,6 +132,13 @@ const mockGetLogDirectory = mock(async (): Promise<string | null> => null);
 const mockGetLogStorageStats = mock(async () => ({ totalBytes: 1536, fileCount: 2 }));
 const mockCleanupLogs = mock(async () => ({ totalBytes: 0, fileCount: 0 }));
 const mockGetAppVersion = mock(async () => "2.15.1");
+const emptyDelivery = { installationId: "owner", operation: null };
+const mockGetGithubDelivery = mock(
+  async (): Promise<
+    import("@orkestrator/protocol/contract/domains/docker").GitHubDeliverySnapshot
+  > => emptyDelivery,
+);
+const mockRetryGithubDelivery = mock(async () => true);
 const mockPropagateGithubCredentialsToContainers = mock(
   async (): Promise<{ updated: string[]; failed: [string, string][] }> => ({
     updated: [],
@@ -202,6 +209,8 @@ mock.module("@/lib/backend", () => ({
   getLogStorageStats: mockGetLogStorageStats,
   cleanupLogs: mockCleanupLogs,
   getAppVersion: mockGetAppVersion,
+  getGithubDelivery: mockGetGithubDelivery,
+  retryGithubDelivery: mockRetryGithubDelivery,
   propagateGithubCredentialsToContainers: mockPropagateGithubCredentialsToContainers,
   getWebClientStatus: mockGetWebClientStatus,
   setWebClientEnabled: mockSetWebClientEnabled,
@@ -305,6 +314,8 @@ describe("GlobalSettings", () => {
     mockGetLogStorageStats.mockImplementation(async () => ({ totalBytes: 1536, fileCount: 2 }));
     mockCleanupLogs.mockClear();
     mockCleanupLogs.mockImplementation(async () => ({ totalBytes: 0, fileCount: 0 }));
+    mockGetGithubDelivery.mockImplementation(async () => emptyDelivery);
+    mockRetryGithubDelivery.mockReset();
     mockPropagateGithubCredentialsToContainers.mockClear();
     mockPropagateGithubCredentialsToContainers.mockImplementation(async () => ({
       updated: [],
@@ -2076,7 +2087,7 @@ describe("GlobalSettings", () => {
     });
     await flushAutoSave();
     expect(mockPatchGlobalConfig.mock.calls[0]?.[0]).not.toHaveProperty("githubToken");
-    expect(mockPropagateGithubCredentialsToContainers).toHaveBeenCalledWith(undefined);
+    expect(mockPropagateGithubCredentialsToContainers).not.toHaveBeenCalled();
   });
 
   test("clears a configured GitHub token through the write-only command", async () => {
@@ -2099,7 +2110,7 @@ describe("GlobalSettings", () => {
     await waitFor(() => {
       expect(mockSetGitHubToken).toHaveBeenCalledWith(null, undefined);
     });
-    expect(mockPropagateGithubCredentialsToContainers).toHaveBeenCalledWith(undefined);
+    expect(mockPropagateGithubCredentialsToContainers).not.toHaveBeenCalled();
   });
 
   test("switches from host credentials to PAT mode without writing an empty token", async () => {
@@ -2197,7 +2208,7 @@ describe("GlobalSettings", () => {
         expect.anything(),
       ),
     );
-    expect(mockPropagateGithubCredentialsToContainers).toHaveBeenCalledWith(undefined);
+    expect(mockPropagateGithubCredentialsToContainers).not.toHaveBeenCalled();
 
     await chooseContainerCredential("No GitHub access");
     expect(screen.queryByRole("note") === null).toBe(true);
@@ -2845,126 +2856,62 @@ describe("GlobalSettings", () => {
     }
   });
 
-  test("propagates changed GitHub credentials without failing a saved config", async () => {
-    mockPropagateGithubCredentialsToContainers.mockResolvedValueOnce({
-      updated: ["container-1"],
-      failed: [],
+  test("reopens the owner's partial result and checks a lost retry acknowledgement without another write", async () => {
+    mockGetGithubDelivery.mockResolvedValue({
+      installationId: "owner",
+      operation: {
+        operationId: "delivery",
+        revision: 4,
+        state: "partial",
+        stage: "waiting",
+        actions: ["retry"],
+        updated: 1,
+        total: 3,
+        results: [
+          { environmentId: "env-a", state: "updated" },
+          { environmentId: "env-b", state: "failed" },
+          { environmentId: "env-c", state: "stopped" },
+        ],
+      },
     });
+    const first = renderInAppCommandScope(<GlobalSettings activeSection="version-control" />);
+    await screen.findByText("Settings saved. 1 of 3 containers updated.");
+    first.unmount();
     renderInAppCommandScope(<GlobalSettings activeSection="version-control" />);
-
-    await chooseContainerCredential("Personal access token");
-    const token = screen.getByLabelText("GitHub token");
-    fireEvent.change(token, { target: { value: "new-token" } });
-    fireEvent.blur(token);
-
-    await waitFor(() =>
-      expect(mockPropagateGithubCredentialsToContainers).toHaveBeenCalledWith(undefined),
-    );
-    await waitFor(() =>
-      expect(mockToastSuccess).toHaveBeenCalledWith("Updated GitHub credentials in 1 container(s)"),
-    );
-  });
-
-  test("keeps the config saved and offers a retry when credential propagation throws", async () => {
-    mockPropagateGithubCredentialsToContainers.mockRejectedValueOnce(
-      new Error("container unavailable"),
-    );
-    renderInAppCommandScope(<GlobalSettings activeSection="version-control" />);
-
-    await chooseContainerCredential("Personal access token");
-    await flushAutoSave();
-
-    await waitFor(() =>
-      expect(mockPropagateGithubCredentialsToContainers).toHaveBeenCalledTimes(1),
-    );
-    expect(mockToastError).toHaveBeenCalledWith("Settings saved, but containers were not updated", {
-      description: "container unavailable",
-    });
-    expect(appCommandStore(configStore).getState().config.global.containerGitHubCredential).toBe(
-      "pat",
-    );
-  });
-
-  test("reports partial GitHub credential propagation failures with affected containers", async () => {
-    mockPropagateGithubCredentialsToContainers.mockResolvedValueOnce({
-      updated: ["environment-1"],
-      failed: [["environment-2", "container unavailable"]],
-    });
-    renderInAppCommandScope(<GlobalSettings activeSection="version-control" />);
-
-    await chooseContainerCredential("Personal access token");
-    await flushAutoSave();
-
-    await waitFor(() =>
-      expect(mockToastError).toHaveBeenCalledWith(
-        "Settings saved, but some containers were not updated",
-        {
-          description: "Updated 1 container(s). Failed: environment-2: container unavailable.",
+    fireEvent.click(await screen.findByText("Container details"));
+    expect(screen.getByText("Update failed")).toBeTruthy();
+    expect(screen.getByText("Waiting for start")).toBeTruthy();
+    mockRetryGithubDelivery.mockImplementationOnce(async () => {
+      mockGetGithubDelivery.mockResolvedValue({
+        installationId: "owner",
+        operation: {
+          operationId: "delivery",
+          revision: 7,
+          state: "succeeded",
+          stage: "complete",
+          actions: [],
+          updated: 3,
+          total: 3,
+          results: [],
         },
-      ),
+      });
+      throw new Error("reply lost");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Retry outstanding updates" }));
+    await screen.findByText("Settings saved. 3 of 3 containers updated.");
+    expect(mockRetryGithubDelivery).toHaveBeenCalledTimes(1);
+    expect(mockRetryGithubDelivery).toHaveBeenCalledWith(
+      { installationId: "owner", operationId: "delivery", revision: 4 },
+      undefined,
     );
+    expect(mockPatchGlobalConfig).not.toHaveBeenCalled();
   });
 
-  test("truncates long GitHub credential propagation failure details", async () => {
-    mockPropagateGithubCredentialsToContainers.mockResolvedValueOnce({
-      updated: [],
-      failed: [
-        ["environment-1", "failed one"],
-        ["environment-2", "failed two"],
-        ["environment-3", "failed three"],
-        ["environment-4", "failed four"],
-        ["environment-5", "failed five"],
-      ],
-    });
+  test("shows an unavailable status without dispatching an old propagation command", async () => {
+    mockGetGithubDelivery.mockRejectedValue(new Error("unsupported"));
     renderInAppCommandScope(<GlobalSettings activeSection="version-control" />);
-    await chooseContainerCredential("Personal access token");
-    await flushAutoSave();
-
-    await waitFor(() =>
-      expect(mockToastError).toHaveBeenCalledWith(
-        "Settings saved, but some containers were not updated",
-        {
-          description:
-            "Failed: environment-1: failed one; environment-2: failed two; environment-3: failed three; and 2 more.",
-        },
-      ),
-    );
-  });
-
-  test("reports complete GitHub credential propagation failures and retries automatically", async () => {
-    mockPropagateGithubCredentialsToContainers.mockResolvedValueOnce({
-      updated: [],
-      failed: [
-        ["environment-1", "container unavailable"],
-        ["environment-2", "permission denied"],
-      ],
-    });
-    mockPropagateGithubCredentialsToContainers.mockResolvedValueOnce({
-      updated: ["environment-1", "environment-2"],
-      failed: [],
-    });
-    renderInAppCommandScope(<GlobalSettings activeSection="version-control" />);
-
-    await chooseContainerCredential("Personal access token");
-    await flushAutoSave();
-
-    await waitFor(() =>
-      expect(mockToastError).toHaveBeenCalledWith(
-        "Settings saved, but some containers were not updated",
-        {
-          description:
-            "Failed: environment-1: container unavailable; environment-2: permission denied.",
-        },
-      ),
-    );
-
-    // A partial propagation failure stays pending, so the next auto-save retries
-    // it without another edit.
-    await flushAutoSave();
-    await waitFor(() =>
-      expect(mockPropagateGithubCredentialsToContainers).toHaveBeenCalledTimes(2),
-    );
-    expect(mockToastSuccess).toHaveBeenCalledWith("Updated GitHub credentials in 2 container(s)");
+    await screen.findByText(/Container update status unavailable/);
+    expect(mockPropagateGithubCredentialsToContainers).not.toHaveBeenCalled();
   });
 
   test("reports persistence failures from auto-save", async () => {
@@ -3284,36 +3231,13 @@ describe("GlobalSettings", () => {
     );
   });
 
-  test("stops retrying a persistently failing GitHub credential propagation", async () => {
-    mockPropagateGithubCredentialsToContainers.mockResolvedValue({
-      updated: [],
-      failed: [["environment-1", "container unavailable"]],
-    });
+  test("a source change saves once without arming a retry in Settings", async () => {
     renderInAppCommandScope(<GlobalSettings activeSection="version-control" />);
     await chooseContainerCredential("Personal access token");
-
-    // The source change is a select, so it is saved and propagated at once
-    // (ui-performance 2006, FB-10a); each failure keeps the form dirty and
-    // re-arms the debounce until the bounded retries are spent.
-    for (let attempt = 1; attempt <= 3; attempt += 1) {
-      if (attempt > 1) {
-        await waitFor(() => expect(autoSaveClock.pendingCount()).toBe(1));
-        await flushAutoSave();
-      }
-      await waitFor(() =>
-        expect(mockPropagateGithubCredentialsToContainers).toHaveBeenCalledTimes(attempt),
-      );
-      await screen.findByText(attempt < 3 ? "Unsaved changes" : "All changes saved.");
-    }
-
-    // The final save left nothing to retry: no debounce is armed, so no later
-    // save can run without a new edit.
+    await screen.findByText("All changes saved.");
     expect(autoSaveClock.pendingCount()).toBe(0);
-    expect(mockPatchGlobalConfig).toHaveBeenCalledTimes(3);
-    const failureToasts = mockToastError.mock.calls.filter(([message]) =>
-      String(message).includes("containers were not updated"),
-    );
-    expect(failureToasts).toHaveLength(1);
+    expect(mockPatchGlobalConfig).toHaveBeenCalledTimes(1);
+    expect(mockPropagateGithubCredentialsToContainers).not.toHaveBeenCalled();
   });
 
   test("keeps a rejected credential edit across an unrelated store write", async () => {

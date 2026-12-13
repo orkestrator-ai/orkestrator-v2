@@ -135,6 +135,7 @@ const STORE_LAYOUTS: Record<string, StoreLayout> = {
   "coordinator-usage-limit-notices": { kind: "document" },
   "node-action-requests": { kind: "document" },
   "agent-accounts": { kind: "document" },
+  "github-delivery": { kind: "document" },
   "public-operations/index": { kind: "document" },
   "control-mcp-voice-interrupts": { kind: "document" },
   "environment-cleanup-ledger": { kind: "envelope", collections: ["entries"] },

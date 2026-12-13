@@ -16,6 +16,7 @@ export async function syncRuntimeGitHubCredential(
   token: string | undefined,
   context: Pick<CommandContext, "storage">,
   readManifest = readImageManifest,
+  delivery?: { sequence: number; resume: boolean; unavailable?: boolean },
 ): Promise<void> {
   if (environment) {
     await withdrawAuthenticatedGitMirrors(context.storage.getDataDir(), environment.projectId);
@@ -23,6 +24,7 @@ export async function syncRuntimeGitHubCredential(
   const imageId = environment ? currentRuntimeIdentity(environment, context)?.imageId : undefined;
   const read = imageId ? await readManifest(imageId, context).catch(() => null) : null;
   await syncContainerGitHubCredential(containerId, token, {
+    delivery,
     gitCredentialHelper:
       read?.kind === "manifest" && (read.manifest.capabilities["github-git-credential"] ?? 0) >= 1,
   });

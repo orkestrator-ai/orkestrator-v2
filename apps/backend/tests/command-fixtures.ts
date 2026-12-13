@@ -603,6 +603,11 @@ export async function createCommandFixtures() {
           mergeLinearBoardLinks: mock(() => 0),
           listLinearMergedLabels: mock(async () => []),
         },
+        githubIntent: async () => undefined,
+        githubDelivery: {
+          read: async () => null,
+          serialize: async (work: () => Promise<void>) => work(),
+        },
         loadConfig: mock(async () => config),
         // No added agent accounts: every launch uses the host login.
         agentAccounts: {

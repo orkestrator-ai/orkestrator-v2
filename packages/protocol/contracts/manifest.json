@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1119,
-    "defined": 1119,
+    "commands": 1121,
+    "defined": 1121,
     "untyped": 0,
     "events": 48
   },
@@ -3778,6 +3778,15 @@
       "critical": [],
       "argsDigest": "sha256:9041b3930664fd6969cc140889088ac1a69058903f4037e028b1792f2d528347",
       "resultDigest": "sha256:9e8141c0765d1b8c170734363e54c312d157c81a23eef1eba64999bcc275de03"
+    },
+    "get_github_delivery": {
+      "domain": "docker",
+      "since": 2,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:319a430c940edcbe078fe9ed08dcbf9bb0feddd95cb0af1c6424a3d23b0cbbf3",
+      "resultDigest": "sha256:b72033f2219774a0591e182ab7aaed05572b48222d6c20911121f6ebc8614591"
     },
     "get_github_issue": {
       "domain": "pull-requests",
@@ -7682,6 +7691,15 @@
       "critical": [],
       "argsDigest": "sha256:2bab3c41453d39c50fe8114a0fd656a7a46f32a0b77f4c28c66c634a2fd58453",
       "resultDigest": "sha256:8ad967ee420b84e36385e89db5e386aa1774a16fd67c486b22e65c569b95bcf5"
+    },
+    "retry_github_delivery": {
+      "domain": "docker",
+      "since": 2,
+      "access": "workspace",
+      "read": false,
+      "critical": ["installationId", "operationId", "revision"],
+      "argsDigest": "sha256:cfc5e6d1d763deb286bad0b162a3f87a01cb166bc6861f59ad87508d9e399141",
+      "resultDigest": "sha256:992382de6a55aad694e1773d69bb202f57e80f318b40fef69845b9e07abd94c8"
     },
     "retry_multi_review": {
       "domain": "multi-review",

@@ -2412,7 +2412,27 @@ export function containerMoveFileCommand(
 export function buildSyncContainerGitHubCredentialCommand(
   credentialFile = CONTAINER_GITHUB_CREDENTIAL_FILE,
   gitCredentialHelper?: string,
+  delivery?: { sequence: number; resume: boolean; unavailable?: boolean },
 ): string {
+  // A docker exec can outlive its client. Check the receipt under the
+  // container lock before replacing either the credential or Git config.
+  if (delivery && (!Number.isSafeInteger(delivery.sequence) || delivery.sequence < 0))
+    throw new Error("Invalid GitHub credential revision");
+  const fence = delivery
+    ? `
+  exec 9>"$credential_file.lock"
+  flock -w 20 9
+  revision=${delivery.sequence}
+  seen=0
+  if [ -e "$credential_file.revision" ]; then seen="$(cat "$credential_file.revision")"; fi
+  [[ "$seen" =~ ^[0-9]+$ ]] || exit 1
+  [ "$seen" -le "$revision" ] || exit 1
+  ${delivery.resume ? 'if [ "$(cat "$credential_file.done" 2>/dev/null)" = "$revision" ]; then cat >/dev/null; exit 0; fi' : ""}
+  echo "$revision" > "$credential_file.revision.tmp"
+  mv -f "$credential_file.revision.tmp" "$credential_file.revision"
+  rm -f "$credential_file.done"
+  `
+    : "";
   const configureGit = gitCredentialHelper
     ? `
   git config --global --remove-section credential.https://github.com 2>/dev/null || true
@@ -2439,6 +2459,7 @@ export function buildSyncContainerGitHubCredentialCommand(
   credential_dir="$(dirname "$credential_file")"
   umask 077
   mkdir -p "$credential_dir"
+  ${fence}
   credential_tmp="$(mktemp "$credential_dir/.github-token.XXXXXX")"
   trap 'rm -f "$credential_tmp"' EXIT
   cat > "$credential_tmp"
@@ -2464,7 +2485,8 @@ export function buildSyncContainerGitHubCredentialCommand(
       ;;
   esac
   unset origin_url
-${configureGit}`;
+${configureGit}
+${delivery && !delivery.unavailable ? 'echo "$revision" > "$credential_file.done"' : ""}`;
 }
 
 export const CONTAINER_GIT_CREDENTIAL_HELPER = "/usr/local/bin/orkestrator-git-credential";
@@ -2478,7 +2500,10 @@ const SYNC_CONTAINER_GITHUB_CREDENTIAL_HELPER_COMMAND = buildSyncContainerGitHub
 export async function syncContainerGitHubCredential(
   containerId: string,
   token: string | undefined,
-  options: { gitCredentialHelper: boolean },
+  options: {
+    gitCredentialHelper: boolean;
+    delivery?: { sequence: number; resume: boolean; unavailable?: boolean };
+  },
 ): Promise<void> {
   await runCommand(
     "docker",
@@ -2488,9 +2513,15 @@ export async function syncContainerGitHubCredential(
       containerId,
       "bash",
       "-lc",
-      options.gitCredentialHelper
-        ? SYNC_CONTAINER_GITHUB_CREDENTIAL_HELPER_COMMAND
-        : SYNC_CONTAINER_GITHUB_CREDENTIAL_COMMAND,
+      options.delivery
+        ? buildSyncContainerGitHubCredentialCommand(
+            CONTAINER_GITHUB_CREDENTIAL_FILE,
+            options.gitCredentialHelper ? CONTAINER_GIT_CREDENTIAL_HELPER : undefined,
+            options.delivery,
+          )
+        : options.gitCredentialHelper
+          ? SYNC_CONTAINER_GITHUB_CREDENTIAL_HELPER_COMMAND
+          : SYNC_CONTAINER_GITHUB_CREDENTIAL_COMMAND,
     ],
     {
       stdin: token ?? "",

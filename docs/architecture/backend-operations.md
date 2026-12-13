@@ -98,3 +98,34 @@ Both deletion dialogs use the projects domain on the project's node.
   serve them. The dialog fails closed there: it explains that the node must
   be updated and offers no deletion. It never falls back to deleting
   environments from the window.
+
+## GitHub credentials in containers
+
+Container access follows the latest saved choice on each machine. The config
+writer commits a private operation ID and increasing sequence in the same
+atomic rename as a changed token or container source. Completing an in-app
+GitHub sign-in also advances it when containers share the host login. Changing
+only the account the backend uses leaves the container choice alone.
+
+This is a single replaceable desired state. The config entry is the durable
+admission even if the owner stops before it can enumerate containers. The
+registry writer wakes on a local save and checks for another process's saves
+every 15 seconds. It reconstructs missing work on startup. The SQLite
+`github-delivery` record retains the latest operation's revision and outcomes
+by environment and assigned container. No token or digest is copied into it.
+A newer config entry immediately supersedes the old projection.
+
+- `get_github_delivery` reads the installation and shared operation status,
+  totals and up to 25 environment IDs and outcomes at an offset. The Settings
+  view polls while open. Closing it only stops those reads.
+- A failed or stopped target gets two automatic retries, after 2 and 10
+  seconds. A start also triggers reconciliation. A manual
+  `retry_github_delivery` compares the installation, operation ID and observed
+  revision under the delivery lease. Only outstanding targets are rearmed.
+  After a lost reply, read the snapshot again.
+- Startup, the legacy propagation command and the worker share the lease and
+  permission cache rotation. A Docker command may survive a disconnect, so
+  the script checks the sequence under a container lock. It refuses an older
+  write and records completion after Git configuration. Background recovery
+  checks this receipt before writing. An unavailable host login clears old
+  access and leaves a failure for retry.

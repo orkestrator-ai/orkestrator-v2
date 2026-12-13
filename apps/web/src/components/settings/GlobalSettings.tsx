@@ -92,11 +92,6 @@ export const AUTO_SAVE_DEBOUNCE_MS = 400;
 
 const DEFAULT_CODEX_MAX_CONCURRENT_THREADS = 5;
 
-// The debounce effect re-arms on every edit, so a save that changes nothing is
-// stopped instead of retried forever. A failed propagation is retried a bounded
-// number of times before the form gives up and waits for the user.
-const MAX_GITHUB_PROPAGATION_RETRIES = 2;
-
 /** Filenames are case-sensitive, so these dedupe exactly. */
 export function normalizeEnvPatternsInput(value: string | string[]): string[] {
   const list = Array.isArray(value) ? value : value.split(",");
@@ -460,8 +455,6 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
   const [saveErrorMessage, setSaveErrorMessage] = useState<string | null>(null);
   // The stored keys the last successful save changed, for its timing note.
   const [lastSavedKeys, setLastSavedKeys] = useState<readonly string[]>([]);
-  const [githubCredentialPropagationPending, setGithubCredentialPropagationPending] =
-    useState(false);
   const [domainErrors, setDomainErrors] = useState<string[]>([]);
   const [colorError, setColorError] = useState<string | null>(null);
   const [isTesting, setIsTesting] = useState(false);
@@ -734,9 +727,6 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
   const coreSignatureRef = useRef("");
   const failedCoreSignatureRef = useRef<string | null>(null);
   const persistCoreRef = useRef<(immediate?: boolean) => Promise<void>>(async () => {});
-  const githubPropagationRetryCountRef = useRef(0);
-  const githubPropagationFailureToastShownRef = useRef(false);
-
   // The normalized values the form would persist, alongside the same fields as
   // they are stored. Comparing normalized-to-normalized is what lets a save that
   // changes nothing — a trailing space, a duplicate domain — settle instead of
@@ -843,8 +833,7 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
     [localCoreFields],
   );
   const storedCoreSignature = useMemo(() => JSON.stringify(storedCoreFields(global)), [global]);
-  const coreHasChanges =
-    localCoreSignature !== storedCoreSignature || githubCredentialPropagationPending;
+  const coreHasChanges = localCoreSignature !== storedCoreSignature;
   // Which stored settings the form holds unsaved edits for, for the field
   // explanations, search navigation and the reset preview.
   const dirtyKeys = useMemo(() => {
@@ -915,61 +904,6 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
   };
 
   /**
-   * Push the selected GitHub credential source to every running container.
-   *
-   * A failure is retained in `githubCredentialPropagationPending` so the next
-   * save retries it, but only for a bounded number of attempts: a container that
-   * stays unreachable must not turn the form into a write/toast loop. The failure
-   * toast is shown once per episode rather than on every retry.
-   */
-  const propagateGithubCredentials = async () => {
-    let failureMessage = "Settings saved, but containers were not updated";
-    let failureDescription: string | undefined;
-    try {
-      const propagateResult = await backend.propagateGithubCredentialsToContainers(machine);
-      if (propagateResult.failed.length === 0) {
-        githubPropagationRetryCountRef.current = 0;
-        githubPropagationFailureToastShownRef.current = false;
-        setGithubCredentialPropagationPending(false);
-        if (propagateResult.updated.length > 0) {
-          toast.success(
-            `Updated GitHub credentials in ${propagateResult.updated.length} container(s)`,
-          );
-        }
-        return;
-      }
-      const failureDetails = propagateResult.failed
-        .slice(0, 3)
-        .map(([environmentId, message]) => `${environmentId}: ${message}`)
-        .join("; ");
-      const remainingFailureCount = Math.max(0, propagateResult.failed.length - 3);
-      failureMessage = "Settings saved, but some containers were not updated";
-      failureDescription = [
-        propagateResult.updated.length > 0
-          ? `Updated ${propagateResult.updated.length} container(s).`
-          : null,
-        `Failed: ${failureDetails}${remainingFailureCount > 0 ? `; and ${remainingFailureCount} more` : ""}.`,
-      ]
-        .filter(Boolean)
-        .join(" ");
-    } catch (err) {
-      log.error("github-credentials.propagate-failed", { error: formatLogError(err) });
-      failureDescription = err instanceof Error ? err.message : String(err);
-    }
-
-    githubPropagationRetryCountRef.current += 1;
-    const retriesExhausted =
-      githubPropagationRetryCountRef.current > MAX_GITHUB_PROPAGATION_RETRIES;
-    setGithubCredentialPropagationPending(!retriesExhausted);
-    if (!githubPropagationFailureToastShownRef.current) {
-      githubPropagationFailureToastShownRef.current = true;
-      toast.error(failureMessage, {
-        description: failureDescription,
-      });
-    }
-  };
-
-  /**
    * Persist every non-secret setting the shared form owns.
    *
    * Auto-save owns this path: it runs debounced whenever any of those fields
@@ -991,16 +925,6 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
       const desired = immediate ? immediateCoreFields(localCoreFields, baseline) : localCoreFields;
       const changes = globalConfigPatchFromCoreFields(desired, baseline);
 
-      const containerGitHubCredentialChanged =
-        containerGitHubCredential !== (global.containerGitHubCredential ?? "none");
-      if (containerGitHubCredentialChanged) {
-        // A new source is a fresh episode: give propagation its retries again.
-        githubPropagationRetryCountRef.current = 0;
-        githubPropagationFailureToastShownRef.current = false;
-      }
-
-      // A retry of a failed credential propagation has no changes to send; the
-      // empty patch writes nothing and answers with the authoritative config.
       pendingPatch = {
         desired,
         keys: [...Object.keys(changes.patch), ...changes.unset],
@@ -1061,12 +985,6 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
         }
       }
 
-      // Apply the containers' credential to the running ones if it changed, or
-      // retry a previous partial propagation failure. The backend's own source
-      // does not reach them.
-      if (containerGitHubCredentialChanged || githubCredentialPropagationPending) {
-        await propagateGithubCredentials();
-      }
       failedCoreSignatureRef.current = null;
       setSaveErrorMessage(null);
       setLastSavedKeys([...Object.keys(changes.patch), ...changes.unset]);
@@ -1107,11 +1025,6 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
     else setGithubToken("");
   };
 
-  const resetGithubPropagationRetries = () => {
-    githubPropagationRetryCountRef.current = 0;
-    githubPropagationFailureToastShownRef.current = false;
-  };
-
   /**
    * Save one credential when its field loses focus.
    *
@@ -1132,12 +1045,8 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
     try {
       await writeCredential(field, value);
       clearCredentialField(field);
-      if (field === "github") {
-        resetGithubPropagationRetries();
-        await propagateGithubCredentials();
-      }
     } catch (err) {
-      log.error("credential.save-failed", { error: formatLogError(err) });
+      log.error("credential.save-failed", { error: formatLogError(err, { message: false }) });
       const message = err instanceof Error ? err.message : "Failed to save settings";
       toast.error("Failed to save settings", { description: message });
     } finally {
@@ -1151,12 +1060,8 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
     try {
       await writeCredential(field, null);
       clearCredentialField(field);
-      if (field === "github") {
-        resetGithubPropagationRetries();
-        await propagateGithubCredentials();
-      }
     } catch (err) {
-      log.error("credential.clear-failed", { error: formatLogError(err) });
+      log.error("credential.clear-failed", { error: formatLogError(err, { message: false }) });
       const message = err instanceof Error ? err.message : "Failed to clear credential";
       toast.error("Failed to clear credential", { description: message });
     } finally {
@@ -1338,8 +1243,6 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
     copyWebClientUrl,
     isResettingTailscaleServe,
     setIsResettingTailscaleServe,
-    githubCredentialPropagationPending,
-    setGithubCredentialPropagationPending,
     domainErrors,
     setDomainErrors,
     colorError,

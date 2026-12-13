@@ -37,6 +37,7 @@ import { PromptQueueEditsRepository } from "./prompt-queue-edits.js";
 import { PromptQueueStore } from "./prompt-queue-store.js";
 import { ProjectsRepository } from "./projects.js";
 import { PromptsRepository } from "./prompts.js";
+import { GitHubDeliveryRepository } from "./github-delivery.js";
 import { PublicOperationsRepository } from "./public-operations.js";
 import { ReviewsRepository } from "./reviews.js";
 import { PermissionRulesRepository } from "./permission-rules.js";
@@ -86,6 +87,7 @@ export class StorageRepositories {
   readonly previewServices: PreviewServicesRepository;
   readonly nodes: NodesRepository;
   readonly coordinatorNotices: CoordinatorNoticesRepository;
+  readonly githubDelivery: GitHubDeliveryRepository;
   readonly publicOperations: PublicOperationsRepository;
   readonly coordinators: CoordinatorsRepository;
   readonly agentAccounts: AgentAccountsRepository;
@@ -140,6 +142,7 @@ export class StorageRepositories {
     this.capabilities = new CapabilitiesRepository(context);
     this.agentRegistryMembership = new AgentRegistryMembershipRepository(context, files);
     this.coordinatorNotices = new CoordinatorNoticesRepository(context);
+    this.githubDelivery = new GitHubDeliveryRepository(context);
     this.publicOperations = new PublicOperationsRepository(context, files, this);
     this.coordinators = new CoordinatorsRepository(context, files, this);
     this.bugReports = new BugReportsRepository(context, files);

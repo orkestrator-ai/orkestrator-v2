@@ -36,7 +36,10 @@ export class GitHubCliLoginSlot {
   private active: ActiveLogin | undefined;
 
   /** Joins the pending sign-in, or begins one with `begin`. */
-  async start(begin: () => Promise<AgentAccountLoginHandle>): Promise<GitHubCliLoginProgress> {
+  async start(
+    begin: () => Promise<AgentAccountLoginHandle>,
+    onSuccess?: () => Promise<void>,
+  ): Promise<GitHubCliLoginProgress> {
     if (this.active?.state === "pending") return this.progress();
     const entry: ActiveLogin = { operationId: randomUUID(), state: "pending" };
     this.active = entry;
@@ -53,7 +56,7 @@ export class GitHubCliLoginSlot {
       throw new Error("The sign-in was cancelled");
     }
     entry.handle = handle;
-    void handle.completion.then(
+    void handle.completion.then(onSuccess).then(
       () => {
         entry.state = "succeeded";
       },

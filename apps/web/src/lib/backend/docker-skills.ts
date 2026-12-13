@@ -385,6 +385,17 @@ export function createDockerSkillsApi(client: BackendClient) {
    * read them with `readContainerLogs`.
    */
 
+  function getGithubDelivery(offset: number, machine?: AccountMachine) {
+    return dockerOn(machine).githubDelivery({ offset });
+  }
+
+  function retryGithubDelivery(
+    expected: { installationId: string; operationId: string; revision: number },
+    machine?: AccountMachine,
+  ) {
+    return dockerOn(machine).retryGithubDelivery(expected);
+  }
+
   /** Apply the selected GitHub credential source to all running containers. */
   async function propagateGithubCredentialsToContainers(
     machine?: AccountMachine,
@@ -657,6 +668,8 @@ export function createDockerSkillsApi(client: BackendClient) {
     openContainerLogs,
     readContainerLogs,
     closeContainerLogs,
+    getGithubDelivery,
+    retryGithubDelivery,
     propagateGithubCredentialsToContainers,
     getOpencodeModelPreferences,
     getCachedOpenCodeModelCatalog,
@@ -709,6 +722,8 @@ export const {
   openContainerLogs,
   readContainerLogs,
   closeContainerLogs,
+  getGithubDelivery,
+  retryGithubDelivery,
   propagateGithubCredentialsToContainers,
   getOpencodeModelPreferences,
   getCachedOpenCodeModelCatalog,

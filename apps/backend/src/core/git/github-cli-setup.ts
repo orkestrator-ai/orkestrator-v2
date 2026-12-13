@@ -98,20 +98,26 @@ export async function startGitHubCliLogin(
   options: { spawnImpl?: SpawnLike; shimDirectory?: string } = {},
 ): Promise<GitHubCliLoginProgress> {
   assertSignInAllowed(context);
-  return context.runtime.localServers.gitHubCliLogin.start(async () => {
-    const shim = await ensureBrowserShim(
-      options.shimDirectory ??
-        path.join(context.storage.agentAccounts.agentAccountsDirectory(), ".login-shim"),
-    );
-    return beginAgentAccountLogin(
-      "github",
-      gitHubCliLoginCommand(context.runtime.gitHubCli, shim),
-      {
-        spawnImpl: options.spawnImpl,
-        totalTimeoutMs: LOGIN_TOTAL_TIMEOUT_MS,
-      },
-    );
-  });
+  return context.runtime.localServers.gitHubCliLogin.start(
+    async () => {
+      const shim = await ensureBrowserShim(
+        options.shimDirectory ??
+          path.join(context.storage.agentAccounts.agentAccountsDirectory(), ".login-shim"),
+      );
+      return beginAgentAccountLogin(
+        "github",
+        gitHubCliLoginCommand(context.runtime.gitHubCli, shim),
+        {
+          spawnImpl: options.spawnImpl,
+          totalTimeoutMs: LOGIN_TOTAL_TIMEOUT_MS,
+        },
+      );
+    },
+    () =>
+      context.runtime.prMonitor.viewerPermissions.rotateScope("local-gh", () =>
+        context.storage.githubHostLoginCompleted(),
+      ),
+  );
 }
 
 /** Cancel a pending sign-in, or dismiss a finished one. */

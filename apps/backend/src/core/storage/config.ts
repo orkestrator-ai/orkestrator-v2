@@ -1,3 +1,4 @@
+import type { GitHubIntent } from "./github-delivery.js";
 import {
   coordinatorWebResearchSetting,
   normalizeCoordinatorResearchMcpServers,
@@ -102,6 +103,7 @@ type AppConfig = shared.AppConfig;
 // Kept in config.json so override intent and the value commit under the same
 // lock and rename. This metadata is never part of the renderer's AppConfig.
 interface PersistedConfig extends AppConfig {
+  githubIntent?: GitHubIntent;
   settingOverrides?: { explicit: string[]; unknown: string[]; fields?: string[] };
 }
 
@@ -385,6 +387,12 @@ export class ConfigRepository {
     return next as unknown as AppConfig["global"];
   }
 
+  onGitHubIntent?: () => void;
+
+  async githubIntent() {
+    return (await this.readStoredConfig())?.githubIntent;
+  }
+
   private async readStoredConfig(): Promise<PersistedConfig | null> {
     try {
       await fs.access(this.files.configFile());
@@ -403,7 +411,12 @@ export class ConfigRepository {
   /** Every config writer holds the same lock. The patch also names edits equal to a default. */
   private async persistConfig(
     config: AppConfig,
-    intent: { set?: readonly string[]; unset?: readonly string[]; migration?: boolean } = {},
+    intent: {
+      set?: readonly string[];
+      unset?: readonly string[];
+      migration?: boolean;
+      hostLogin?: boolean;
+    } = {},
   ): Promise<void> {
     const previous = await this.readStoredConfig();
     const old = normalizePersistedConfig(previous ?? defaultConfig()).global as unknown as Record<
@@ -439,21 +452,38 @@ export class ConfigRepository {
     }
     const retainedField = (key: string) =>
       currentFields.has(key) && keys.includes(key.split(".")[0]!);
+    // The intent and credential share the config lock and atomic rename.
+    // Ignore any caller-supplied metadata, including whole-object saves.
+    const changed =
+      intent.hostLogin ||
+      old.githubToken !== next.githubToken ||
+      old.containerGitHubCredential !== next.containerGitHubCredential;
+    const githubIntent = changed
+      ? {
+          operationId: crypto.randomUUID(),
+          sequence: Math.max(Date.now(), (previous?.githubIntent?.sequence ?? 0) + 1),
+        }
+      : previous?.githubIntent;
     await this.context.saveSensitiveJson(this.files.configFile(), {
       ...config,
+      githubIntent,
       settingOverrides: {
         explicit: keys.filter((key) => explicit.has(key)),
         unknown: [...unknown].filter((key) => keys.includes(key) || retainedField(key)).sort(),
         fields: [...fields].filter(retainedField).sort(),
       },
     } satisfies PersistedConfig);
+    if (changed) this.onGitHubIntent?.();
   }
 
   /** This node's own persisted config, without anything inherited from a command node. */
   async loadOwnConfig(): Promise<AppConfig> {
     const stored = await this.readStoredConfig();
-    const { settingOverrides: _settingOverrides, ...config } =
-      stored ?? (defaultConfig() as PersistedConfig);
+    const {
+      settingOverrides: _settingOverrides,
+      githubIntent: _intent,
+      ...config
+    } = stored ?? (defaultConfig() as PersistedConfig);
     const normalized = normalizePersistedConfig(config);
     if (stored) return normalized;
     const sidecar = await this.context.loadJson<unknown>(
@@ -1354,6 +1384,15 @@ export class ConfigRepository {
       await this.persistConfig(config);
       this.context.changes.announce("config", "app");
       return this.withInheritedSettings(config);
+    });
+  }
+
+  async githubHostLoginCompleted() {
+    await this.enqueueConfigMutation(async () => {
+      const config = await this.loadOwnConfig();
+      if (config.global.containerGitHubCredential === "host-cli") {
+        await this.persistConfig(config, { hostLogin: true });
+      }
     });
   }
 

@@ -119,11 +119,18 @@ describe("GitHub CLI setup", () => {
       toolchainBinDir,
       appRoot,
       resourceRoot: appRoot,
-      runtime: { localServers: { gitHubCliLogin }, gitHubCli: gitHubCliSelection },
+      runtime: {
+        localServers: { gitHubCliLogin },
+        gitHubCli: gitHubCliSelection,
+        prMonitor: {
+          viewerPermissions: { rotateScope: (_scope: string, run: () => Promise<void>) => run() },
+        },
+      },
       storage: {
         agentAccounts: {
           agentAccountsDirectory: () => path.join(root, "accounts"),
         },
+        githubHostLoginCompleted: async () => {},
         loadConfig: async () => ({ global: { githubCliReminderDismissed: reminderDismissed } }),
       },
     } as unknown as CommandContext;

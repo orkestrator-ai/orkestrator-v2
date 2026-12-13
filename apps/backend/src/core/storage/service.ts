@@ -1,3 +1,4 @@
+import type { GitHubDeliveryRepository } from "./github-delivery.js";
 export * from "./shared.js";
 export type { AgentAccountsStorage } from "./agent-accounts.js";
 export type { CoordinatorsStorage } from "./coordinators.js";
@@ -184,6 +185,7 @@ export class StorageService {
   /** Completion comments owed to GitHub issues (docs/architecture/tickets.md, "Completion comments on GitHub issues"). */
   readonly githubComments: GitHubCommentsStorage;
   readonly coordinators: CoordinatorsStorage;
+  readonly githubDelivery: Pick<GitHubDeliveryRepository, "read" | "serialize">;
   readonly publicOperations: PublicOperationsStorage;
   readonly nodes: NodesStorage;
   readonly coordinatorNotices: CoordinatorNoticesStorage;
@@ -216,6 +218,7 @@ export class StorageService {
     this.linear = this.repos.linear;
     this.githubComments = this.repos.githubComments;
     this.coordinators = this.repos.coordinators;
+    this.githubDelivery = this.repos.githubDelivery;
     this.publicOperations = this.repos.publicOperations;
     this.nodes = this.repos.nodes;
     this.coordinatorNotices = this.repos.coordinatorNotices;
@@ -723,6 +726,22 @@ export class StorageService {
   }
 
   // ConfigRepository
+
+  githubHostLoginCompleted() {
+    return this.repos.config.githubHostLoginCompleted();
+  }
+
+  githubIntent() {
+    return this.repos.config.githubIntent();
+  }
+
+  wakeGitHubDelivery() {
+    this.repos.config.onGitHubIntent?.();
+  }
+
+  onGitHubIntent(wake: (() => void) | undefined) {
+    this.repos.config.onGitHubIntent = wake;
+  }
 
   loadConfig(): Promise<AppConfig> {
     return this.repos.config.loadConfig();

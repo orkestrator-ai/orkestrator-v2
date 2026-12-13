@@ -94,6 +94,9 @@ export function transferDraftValue(
       ...(typeof (message.executionAgent ?? message.agent) === "string"
         ? { executionProfileId: message.executionAgent ?? message.agent }
         : {}),
+      ...(typeof message.promptSuggestions === "boolean"
+        ? { promptSuggestions: message.promptSuggestions }
+        : {}),
       ...(typeof message.includeLocalSettings === "boolean"
         ? { includeLocalSettings: message.includeLocalSettings }
         : {}),

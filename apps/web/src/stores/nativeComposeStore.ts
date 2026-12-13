@@ -103,6 +103,8 @@ export interface NativeComposeDraft {
   /** Launcher-only: the approval mode the first prompt creates its session with. */
   approvalMode?: string;
   queuedLiteral?: boolean;
+  promptSuggestions?: boolean;
+  includeLocalSettings?: boolean;
   commandSelection?: NativeCommandSelection;
   /**
    * The top-level content was sent and is drawn in the transcript (or as a
@@ -268,6 +270,12 @@ function persistedDraftMetadata(draft: NativeComposeDraft): Readonly<Record<stri
     mode: draft.mode,
     ...(draft.executionProfileId ? { executionProfileId: draft.executionProfileId } : {}),
     ...(draft.approvalMode ? { approvalMode: draft.approvalMode } : {}),
+    ...(typeof draft.promptSuggestions === "boolean"
+      ? { promptSuggestions: draft.promptSuggestions }
+      : {}),
+    ...(typeof draft.includeLocalSettings === "boolean"
+      ? { includeLocalSettings: draft.includeLocalSettings }
+      : {}),
     ...(draft.queuedLiteral ? { queuedLiteral: true } : {}),
     ...(draft.commandSelection ? { commandSelection: draft.commandSelection } : {}),
     ...(draft.followUp ? { followUp: draft.followUp } : {}),
@@ -285,6 +293,8 @@ function hasPersistableDraftMetadata(draft: NativeComposeDraft): boolean {
     draft.pendingTranscriptConfirmation ||
     draft.executionProfileId ||
     draft.approvalMode ||
+    draft.promptSuggestions !== undefined ||
+    draft.includeLocalSettings !== undefined ||
     draft.queuedLiteral ||
     draft.commandSelection ||
     draft.followUp,
@@ -356,6 +366,8 @@ function restoreDraftMetadata(value: unknown): Partial<NativeComposeDraft> | und
     !reasoningId &&
     !requestId &&
     !pendingTranscriptConfirmation &&
+    typeof metadata.promptSuggestions !== "boolean" &&
+    typeof metadata.includeLocalSettings !== "boolean" &&
     fastMode === undefined &&
     !mode &&
     !executionProfileId &&
@@ -374,6 +386,12 @@ function restoreDraftMetadata(value: unknown): Partial<NativeComposeDraft> | und
     mode,
     executionProfileId,
     approvalMode,
+    ...(typeof metadata.promptSuggestions === "boolean"
+      ? { promptSuggestions: metadata.promptSuggestions }
+      : {}),
+    ...(typeof metadata.includeLocalSettings === "boolean"
+      ? { includeLocalSettings: metadata.includeLocalSettings }
+      : {}),
     ...(metadata.queuedLiteral === true ? { queuedLiteral: true } : {}),
     ...(commandSelection ? { commandSelection } : {}),
     ...(followUp ? { followUp } : {}),

@@ -1,3 +1,5 @@
+import { operator, checkColdReaders, type Operator } from "./ownership-test-support.js";
+import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 import { afterEach, beforeEach, test, expect } from "bun:test";
 import { createPublicApiHarness, type PublicApiHarness } from "./test-support.js";
 
@@ -134,6 +136,8 @@ test("native command keeps the selected binding and settings on reload", async (
       ...message,
       text: "/skill edit",
       model: "model",
+      promptSuggestions: false,
+      includeLocalSettings: true,
       reasoningEffort: "high",
       command: { kind: "selected", commandId: "skill", bindingRevision: "rev" },
     },
@@ -146,6 +150,8 @@ test("native command keeps the selected binding and settings on reload", async (
       text: "/skill edit",
       metadata: {
         modelId: "model",
+        promptSuggestions: false,
+        includeLocalSettings: true,
         reasoningId: "high",
         commandSelection: { commandId: "skill", token: "/skill", bindingRevision: "rev" },
       },
@@ -203,4 +209,69 @@ test("cancellation or a frozen origin cannot be undone by a transfer", async () 
   await start({ ...(await intent()), requestId: "frozen" });
   expect(await h.storage.getComposeDraft(draftKey)).toBeNull();
   expect((await h.storage.getPromptQueue(queueKey))?.messages).toEqual([frozen]);
+});
+
+test("an inactive tab and disconnected callers recover the completed owner operation", async () => {
+  const first = operator(h);
+  const status = (client: Operator) => client.command("get_prompt_transfer", target);
+  await first.render(status);
+  const gate = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  h.commands.set("claude_tmux_interrupt", async () => {
+    started.resolve();
+    await gate.promise;
+  });
+  const pending = first.command("start_prompt_transfer", await intent(true));
+  try {
+    await started.promise;
+    const other = { queueKey: "claude-tmux\0env:env-2:tab:one", environmentId: "env-2" };
+    expect(await first.command("get_prompt_transfer", other)).toMatchObject({ operation: null });
+    first.disconnect();
+  } finally {
+    gate.resolve();
+  }
+  const id = await pending;
+  await checkColdReaders(
+    () => operator(h),
+    status,
+    { operation: { operationId: id, state: "succeeded", actions: ["resume"] } },
+    first,
+  );
+  const unauthorized = operator(h, { authority: "control-mcp:other" });
+  const reply = await unauthorized.call("run.get", { operationId: id });
+  expect(reply.ok).toBe(false);
+  unauthorized.disconnect();
+});
+test("a restart at the interrupt boundary retains the draft and requires review", async () => {
+  const args = await intent(true);
+  const ledger = h.storage.publicOperations;
+  const update = ledger.updatePublicOperation.bind(ledger);
+  h.commands.set("claude_tmux_interrupt", async () => {
+    // Lose the final write after the external effect. The ledger must still
+    // show the last durable stage when a new process opens the database.
+    ledger.updatePublicOperation = async () => {
+      throw new Error("simulated crash");
+    };
+  });
+  await expect(start(args)).rejects.toThrow("simulated crash");
+  ledger.updatePublicOperation = update;
+  const id = (await read()).operation!.operationId;
+  await update(id, (row) => ({
+    ...row,
+    generation: "previous",
+    resolved: { ownerPid: fakePid(3) },
+  }));
+  h = await h.restart();
+  let calls = 0;
+  h.commands.set("claude_tmux_interrupt", () => {
+    calls++;
+  });
+  expect((await read()).operation).toMatchObject({
+    state: "interrupted",
+    stage: "interrupt-unconfirmed",
+    actions: ["review"],
+  });
+  expect(await start(args)).toBe(id);
+  expect(calls).toBe(0);
+  expect(await h.storage.getComposeDraft(draftKey)).toMatchObject({ value: messageValue() });
 });

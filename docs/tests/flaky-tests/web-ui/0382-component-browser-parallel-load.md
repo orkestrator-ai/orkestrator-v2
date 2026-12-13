@@ -1004,3 +1004,22 @@ mise run test:logged -- --name browser-owners -- bun scripts/loopback-network.ts
 
 `mise run flaky:recurrence -- 0382 --base ae7e3209d` classified it as an open
 recurrence.
+
+### 2026-12-13 — multiline decision options
+
+On base `ea7fb9c71`, `mise run test:logged -- --name decision-test-browser -- mise run test:browser`
+ran five workers without retries. Mobile Chromium failed
+`e2e/ProjectMachineSwitcher.spec.ts:25`, “touch opens the Machine list inside Tools and returns focus on dismissal”.
+At line 58, after the outside tap dismissed the list, the Machine combobox
+remained inactive for the 30,000 ms focus assertion. The component run
+reported 2,171 passed, 168 skipped and one failure in 20.0 minutes.
+Evidence is in `/tmp/orkestrator-test-run.MUfFMH/decision-test-browser.log.gz`.
+Both decision wrapping cases passed. The public-site suite passed separately.
+
+The complete switcher file passed with one worker in 18.8 seconds.
+`mise run flaky:recurrence -- 0382 --base ea7fb9c71` reported the case open.
+The observation matches the prior dismissal failure. Its cause remains unknown.
+
+```sh
+mise run test:logged -- --name machine-switcher -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --output=output/agent-testing/decision-cb5d26/machine --workers=1 e2e/ProjectMachineSwitcher.spec.ts
+```

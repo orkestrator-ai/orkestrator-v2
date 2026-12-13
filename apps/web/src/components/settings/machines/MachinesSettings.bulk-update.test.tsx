@@ -5,16 +5,22 @@ import type {
   HostMaintenanceSnapshot,
   HostRestartImpact,
 } from "@orkestrator/protocol/host-maintenance";
-import { hostMaintenanceSnapshotFixture } from "@orkestrator/protocol/testing/host-maintenance-fixtures";
+import {
+  hostMaintenanceSnapshotFixture,
+  hostUpdateJobFixture,
+} from "@orkestrator/protocol/testing/host-maintenance-fixtures";
 import { invoke } from "@/lib/native/backend";
 import { expectDomAbsent } from "../../../../../../tests/bounded-test-diagnostics";
-import { descriptions } from "./bulk-update";
-import { resetSonnerMocks } from "../../../../../../tests/mocks/sonner";
+import { descriptions, fleetUpdateTimings } from "./bulk-update";
+import { describeHostUpdateJob } from "../HostUpdatesPanel";
+import { mockToastWarning, resetSonnerMocks } from "../../../../../../tests/mocks/sonner";
 import { MachinesSettings } from "./MachinesSettings";
 
 const invokeMock = invoke as unknown as ReturnType<typeof mock>;
+const defaultTimings = { ...fleetUpdateTimings };
 
 afterEach(() => {
+  Object.assign(fleetUpdateTimings, defaultTimings);
   cleanup();
   mock.restore();
   resetSonnerMocks();
@@ -356,3 +362,185 @@ test("switching away after acceptance and returning recovers completion and cont
   expect(within(row("Build box")).getByRole("checkbox").hasAttribute("disabled")).toBe(false);
   expect(backend.submissions).toHaveLength(1);
 });
+
+function fleetOperation(
+  targets: Record<string, unknown>[],
+  active: boolean,
+  operationId = "operation",
+) {
+  return {
+    installationId: "bk_self",
+    namespace: "ns",
+    operation: {
+      operationId,
+      revision: active ? 3 : 4,
+      stage: active ? "observing" : "failed",
+      state: active ? "running" : "failed",
+      actions: [active ? "refresh" : "review"],
+      targets,
+      drain: "now",
+      maxWaitSeconds: 3600,
+    },
+  };
+}
+
+test("a start reply that never comes is looked up by its request, not resent", async () => {
+  fleetUpdateTimings.startReplyMs = 30;
+  fleetUpdateTimings.activePollMs = 20;
+  let requestId: unknown;
+  let completed = false;
+  const backend = install((_machine, command, args) => {
+    if (command === "start_fleet_update") {
+      requestId = args.requestId;
+      return new Promise(() => {});
+    }
+    if (command === "get_fleet_update" && requestId !== undefined)
+      return fleetOperation(
+        [{ nodeId: "bk_build", state: completed ? "succeeded" : "accepted" }],
+        !completed,
+      );
+  });
+  render(<MachinesSettings />);
+  await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(3));
+  await confirmBuild();
+  await screen.findByText(descriptions.accepted);
+  await waitFor(() => expectDomAbsent(screen.queryByRole("alertdialog")));
+  expect(within(row("Desk")).getByRole("checkbox").hasAttribute("disabled")).toBe(true);
+  completed = true;
+  await screen.findByText(descriptions.succeeded);
+  await waitFor(() =>
+    expect(within(row("Desk")).getByRole("checkbox").hasAttribute("disabled")).toBe(false),
+  );
+  expect(backend.submissions).toHaveLength(1);
+  expect(mockToastWarning).not.toHaveBeenCalled();
+});
+
+test("a refused start keeps the dialog and the selection and says why", async () => {
+  const backend = install((_machine, command) => {
+    if (command === "start_fleet_update") throw new Error("A fleet update is in progress");
+  });
+  render(<MachinesSettings />);
+  await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(3));
+  await confirmBuild();
+  const dialog = await screen.findByRole("alertdialog");
+  await waitFor(() =>
+    expect(within(dialog).getByRole("alert").textContent).toBe("A fleet update is in progress"),
+  );
+  expect(
+    (within(dialog).getByRole("button", { name: "Update" }) as HTMLButtonElement).disabled,
+  ).toBe(true);
+  expect(backend.submissions).toHaveLength(1);
+  expect(mockToastWarning).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expectDomAbsent(screen.queryByRole("alertdialog")));
+  expect(screen.getByText("1 of 2 selected")).toBeTruthy();
+});
+
+test("a batch that starts elsewhere while confirming is refused without a request", async () => {
+  fleetUpdateTimings.idlePollMs = 20;
+  let elsewhere = false;
+  const backend = install((_machine, command) => {
+    if (command === "get_fleet_update" && elsewhere)
+      return fleetOperation([{ nodeId: "bk_build", state: "checking" }], true, "other");
+  });
+  render(<MachinesSettings />);
+  await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(3));
+  fireEvent.click(within(row("Build box")).getByRole("checkbox", { name: "Select Build box" }));
+  fireEvent.click(screen.getByRole("button", { name: "Update app to latest" }));
+  const dialog = await screen.findByRole("alertdialog");
+  elsewhere = true;
+  await screen.findByText(descriptions.checking);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Update" }));
+  await waitFor(() =>
+    expect(within(dialog).getByRole("alert").textContent).toBe(
+      "Another update is already running.",
+    ),
+  );
+  expect(backend.submissions).toHaveLength(0);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expectDomAbsent(screen.queryByRole("alertdialog")));
+  expect(
+    within(row("Build box"))
+      .getByRole("checkbox", { name: "Select Build box" })
+      .getAttribute("data-state"),
+  ).toBe("checked");
+});
+
+const settledAt = "2026-11-01T12:00:00.000Z";
+const before = "2026-11-01T11:00:00.000Z";
+const after = "2026-11-01T13:00:00.000Z";
+const oldFailure = hostUpdateJobFixture({ id: "old", state: "failed", requestedAt: before });
+const laterJob = hostUpdateJobFixture({ id: "later", state: "succeeded", requestedAt: after });
+for (const { name, target, build, status } of [
+  {
+    name: "an unrelated revision keeps the batch result over an older failed job",
+    target: { state: "current", observedRevision: 2, settledAt },
+    build: { revision: 9, job: oldFailure },
+    status: descriptions.current,
+  },
+  {
+    name: "the batch's own finished job says how it ended",
+    target: { state: "accepted", jobId: "old" },
+    build: { revision: 9, job: oldFailure },
+    status: describeHostUpdateJob(oldFailure, null),
+  },
+  {
+    name: "a job requested after the batch settled supersedes its result",
+    target: { state: "failed", observedRevision: 2, settledAt },
+    build: { revision: 9, job: laterJob },
+    status: describeHostUpdateJob(laterJob, null),
+  },
+  {
+    name: "a later check clears a settled failure",
+    target: { state: "failed", observedRevision: 2, settledAt },
+    build: { revision: 9, updater: updater({ checkedAt: after, updateAvailable: false }) },
+    status: null,
+  },
+  {
+    name: "a check timeout stays until the machine checks again",
+    target: { state: "timeout", settledAt },
+    build: { revision: 9, updater: updater({ checkedAt: before }) },
+    status: descriptions.timeout,
+  },
+  {
+    name: "a machine the batch found offline that answers again is no longer offline",
+    target: { state: "offline", settledAt },
+    build: { revision: 1 },
+    status: null,
+  },
+]) {
+  test(name, async () => {
+    install((machine, command) => {
+      if (command === "get_fleet_update")
+        return fleetOperation([{ nodeId: "bk_build", ...target }], target.state === "accepted");
+      if (machine === "bk_build" && command === "get_host_maintenance")
+        return hostMaintenanceSnapshotFixture({
+          version: "2.35.0",
+          updater: updater({}),
+          ...build,
+        });
+    });
+    render(<MachinesSettings />);
+    await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(3));
+    // The fleet snapshot and Build box's reading have both arrived.
+    await waitFor(() => expect(screen.getByTestId("bulk-update-bar").textContent).toMatch(/^1 /));
+    await waitFor(() =>
+      expect(
+        within(row("Build box"))
+          .getByRole("button", { name: /^Updates for/ })
+          .getAttribute("title"),
+      ).not.toBe("Updates"),
+    );
+    if (status === null) {
+      await waitFor(() =>
+        expectDomAbsent(within(row("Build box")).queryByTestId("machine-update-status")),
+      );
+    } else {
+      await waitFor(() =>
+        expect(within(row("Build box")).getByTestId("machine-update-status").textContent).toBe(
+          status,
+        ),
+      );
+    }
+  });
+}

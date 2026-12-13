@@ -1,6 +1,7 @@
 import type { ArgsOf } from "@orkestrator/protocol/contract/command";
 import { publicActionCommand } from "@orkestrator/protocol/contract/domains/public-api";
 import {
+  FLEET_UPDATE_LIMITS,
   getHostMaintenanceCommand,
   requestHostUpdateCheckCommand,
   type FleetSnapshot,
@@ -45,6 +46,38 @@ const observationGraceMs = 3600000;
 const maxCallMs = 15000;
 const pending = (state: State) => state === "queued" || state === "checking";
 const observing = (state: State) => state === "submitting" || state === "accepted";
+/** Codes a host answers before it creates a job: the target can never update. */
+const UNSUPPORTED_CODES: ReadonlySet<string> = new Set([
+  "unsupported",
+  "capability-unavailable",
+  "backend-incompatible",
+  "node-unsupported",
+  "unknown-command",
+]);
+/** Codes a host answers before it creates a job, for this request only. */
+const REFUSED_CODES: ReadonlySet<string> = new Set([
+  "invalid-input",
+  "input-too-large",
+  "empty-input",
+  "unknown-option",
+  "not-found",
+  "conflict",
+  "request-conflict",
+  "revision-conflict",
+  "namespace-expired",
+  "namespace-closed",
+  "store-capacity",
+  "not-ready",
+  "target-mismatch",
+]);
+
+/** The state a typed refusal proves, or null when the host may have created a job. */
+function refusal(code: unknown): State | null {
+  if (code === "busy") return "busy";
+  if (typeof code !== "string") return null;
+  if (UNSUPPORTED_CODES.has(code)) return "unsupported";
+  return REFUSED_CODES.has(code) ? "failed" : null;
+}
 
 function aggregate(batch: Batch) {
   const states = batch.targets.map((t) => t.state);
@@ -73,6 +106,8 @@ export class FleetUpdateCoordinator {
     private readonly context: CommandContext,
     private readonly localAction: (args: Record<string, unknown>) => unknown,
     private readonly now: () => number = Date.now,
+    /** The longest one host call may take before the next pass tries again. */
+    private readonly callMs = maxCallMs,
   ) {}
 
   private get ledger() {
@@ -93,8 +128,8 @@ export class FleetUpdateCoordinator {
       maxWaitSeconds < HOST_UPDATE_IDLE_WAIT.minSeconds ||
       maxWaitSeconds > HOST_UPDATE_IDLE_WAIT.maxSeconds ||
       !nodeIds.length ||
-      nodeIds.length > 32 ||
-      nodeIds.join("").length > 2000 ||
+      nodeIds.length > FLEET_UPDATE_LIMITS.maxTargets ||
+      nodeIds.join("").length > FLEET_UPDATE_LIMITS.maxIdCharacters ||
       new Set(nodeIds).size !== nodeIds.length ||
       nodeIds.some((id) => !isBackendId(id) || isProvisionalBackendId(id))
     )
@@ -143,10 +178,12 @@ export class FleetUpdateCoordinator {
         drain: row.fleet.drain,
         maxWaitSeconds: row.fleet.maxWaitSeconds,
         actions: isActiveRecord(row) ? ["refresh"] : ["review"],
-        targets: row.fleet.targets.map(({ nodeId, state, observedRevision }) => ({
+        targets: row.fleet.targets.map(({ nodeId, state, observedRevision, jobId, settledAt }) => ({
           nodeId,
           state,
           ...(observedRevision === undefined ? {} : { observedRevision }),
+          ...(jobId === undefined ? {} : { jobId }),
+          ...(settledAt === undefined ? {} : { settledAt }),
         })),
       },
     };
@@ -210,7 +247,13 @@ export class FleetUpdateCoordinator {
     const move = async (state: State, extra: Partial<Target> = {}) => {
       if (this.stopped) return false;
       let won = false;
-      const next = { ...current, ...extra, state };
+      const next: Target = {
+        ...current,
+        ...extra,
+        state,
+        // Wall-clock time, so a client can tell later host activity from this result.
+        ...(pending(state) || observing(state) ? {} : { settledAt: new Date().toISOString() }),
+      };
       await this.ledger.updatePublicOperation(operationId, (row) => {
         const entry = row.fleet?.targets[index];
         if (
@@ -249,13 +292,13 @@ export class FleetUpdateCoordinator {
       return remote;
     };
     const bounded = async (fn: () => unknown, finalRead = false) => {
-      const remaining = finalRead ? maxCallMs : current.deadline! - this.now();
+      const remaining = finalRead ? this.callMs : current.deadline! - this.now();
       if (remaining <= 0 || this.stopped) throw timeout;
       let timer: ReturnType<typeof setTimeout> | undefined;
       let cancel: () => void = () => {};
       const limit = new Promise<never>((_, reject) => {
         cancel = () => reject(timeout);
-        timer = setTimeout(cancel, Math.min(remaining, maxCallMs));
+        timer = setTimeout(cancel, Math.min(remaining, this.callMs));
         this.abort.signal.addEventListener("abort", cancel, { once: true });
       });
       try {
@@ -314,38 +357,42 @@ export class FleetUpdateCoordinator {
         return;
       const receipt = response.receipt;
       if (!receipt) {
-        if (version && !response.ok)
-          await move(
-            response.error.code === "busy"
-              ? "busy"
-              : ["unsupported", "capability-unavailable"].includes(response.error.code)
-                ? "unsupported"
-                : "failed",
-          );
+        // Without a receipt only a typed refusal proves the host created no
+        // job. Anything else stays under observation by the same request ID.
+        const refused = version && !response.ok ? refusal(response.error.code) : null;
+        if (refused) await move(refused);
         return;
       }
       if (receipt.action !== action || receipt.requestId !== requestId) return;
-      if (receipt.state === "interrupted" || receipt.state === "unknown") return;
+      if (receipt.state === "unknown") return;
+      // The host's operation ended without an outcome. Never resubmit; say so now.
+      if (receipt.state === "interrupted") {
+        await move("unknown");
+        return;
+      }
+      const jobId = typeof receipt.result?.jobId === "string" ? receipt.result.jobId : undefined;
+      const evidence = jobId === undefined ? {} : { jobId };
       if (
         receipt.state === "failed" ||
         receipt.state === "cancelled" ||
         receipt.state === "partial"
       ) {
-        await move(
-          receipt.stage === "postponed"
-            ? "postponed"
-            : receipt.state === "cancelled"
-              ? "cancelled"
-              : receipt.error?.code === "busy"
-                ? "busy"
-                : "failed",
-        );
+        if (receipt.stage === "postponed") await move("postponed", evidence);
+        else if (receipt.state === "cancelled") await move("cancelled", evidence);
+        else if (jobId !== undefined) await move("failed", evidence);
+        else {
+          // A failure without a job may come after the host created one (its
+          // receipt write failed). Only a typed refusal settles it now.
+          const refused = refusal(receipt.error?.code);
+          if (refused) await move(refused);
+        }
         return;
       }
-      if (typeof receipt.result?.jobId !== "string") return;
-      if (receipt.state === "succeeded") await move("succeeded");
+      if (jobId === undefined) return;
+      if (receipt.state === "succeeded") await move("succeeded", evidence);
       else if (current.state === "submitting")
         await move("accepted", {
+          ...evidence,
           deadline:
             this.now() +
             observationGraceMs +
@@ -387,12 +434,10 @@ export class FleetUpdateCoordinator {
           try {
             reading = await snapshot(true);
           } catch (error) {
-            // The host may still be checking. Recover from a newer snapshot.
-            if (
-              incompatibility(error, "request_host_update_check") ||
-              error === unavailable ||
-              error === timeout
-            )
+            // The host may still be checking, and a reply that never came
+            // (a per-call timeout) is no different: recover from a newer
+            // snapshot until the check deadline. Never check again.
+            if (incompatibility(error, "request_host_update_check") || error === unavailable)
               throw error;
             return;
           }
@@ -449,10 +494,12 @@ export class FleetUpdateCoordinator {
         await move("unsupported");
         return;
       }
-      if (error === timeout || this.now() >= current.deadline!) {
+      if (this.now() >= current.deadline!) {
         await move("timeout");
         return;
       }
+      // One slow call before the deadline: the next pass reads again.
+      if (error === timeout) return;
       if (error === unavailable) {
         await move("offline");
         return;

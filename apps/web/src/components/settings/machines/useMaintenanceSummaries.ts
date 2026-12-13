@@ -19,6 +19,8 @@ const UPDATING_REFRESH_MS = 3_000;
 export interface MaintenanceSummary {
   snapshot: HostMaintenanceSnapshot | null;
   error: string | null;
+  /** When this client last read the machine successfully (milliseconds since the epoch). */
+  readAt?: number;
 }
 
 function keep(
@@ -26,8 +28,9 @@ function keep(
   next: HostMaintenanceSnapshot,
 ): MaintenanceSummary {
   const current = previous?.snapshot ?? null;
-  if (current && next.revision < current.revision) return previous!;
-  return { snapshot: mergeMaintenanceSnapshot(current, next), error: null };
+  const readAt = Date.now();
+  if (current && next.revision < current.revision) return { ...previous!, error: null, readAt };
+  return { snapshot: mergeMaintenanceSnapshot(current, next), error: null, readAt };
 }
 
 /**

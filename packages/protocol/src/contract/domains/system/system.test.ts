@@ -13,8 +13,10 @@ import { DOMAIN_CLIENTS } from "../../client-adapters.js";
 import { decodeCommandArgs, decodeCommandResult, type AnyCommandDef } from "../../command.js";
 import { canonicalJsonSchema } from "../../json-schema.js";
 import {
+  FLEET_UPDATE_LIMITS,
   SYSTEM_COMMANDS,
   createScheduledJobCommand,
+  fleetSelectionProblem,
   getHostMaintenanceCommand,
   listScheduledJobsCommand,
   requestHostUpdateCommand,
@@ -253,5 +255,20 @@ describe("system client", () => {
     await expect(
       createDomainClient(systemClient, node.options).api().create_scheduled_job(createArgs),
     ).rejects.toThrow("Invalid result from create_scheduled_job");
+  });
+});
+
+describe("fleet update selection limits", () => {
+  it("names the limit a selection breaks and accepts one within them", () => {
+    const ids = (count: number, length = 10) =>
+      Array.from({ length: count }, (_, i) => String(i).padStart(length, "x"));
+    expect(fleetSelectionProblem([])).toBe("Select at least one machine.");
+    expect(fleetSelectionProblem(ids(FLEET_UPDATE_LIMITS.maxTargets))).toBeNull();
+    expect(fleetSelectionProblem(ids(FLEET_UPDATE_LIMITS.maxTargets + 1))).toBe(
+      "Select at most 32 machines in one update.",
+    );
+    expect(fleetSelectionProblem(ids(30, 70))).toBe(
+      "Too many machines for one update. Select fewer machines.",
+    );
   });
 });

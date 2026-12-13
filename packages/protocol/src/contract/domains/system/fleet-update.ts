@@ -3,6 +3,19 @@ import { defineCommand } from "../../command.js";
 import { OperationStatusSchema } from "../../operation-status.js";
 import { systemDomain } from "./domain.js";
 
+/** How many machines one fleet batch may name, and their identities' total length. */
+export const FLEET_UPDATE_LIMITS = Object.freeze({ maxTargets: 32, maxIdCharacters: 2000 });
+
+/** Why a selection cannot be one fleet batch, or null when it can. */
+export function fleetSelectionProblem(nodeIds: readonly string[]): string | null {
+  if (nodeIds.length === 0) return "Select at least one machine.";
+  if (nodeIds.length > FLEET_UPDATE_LIMITS.maxTargets)
+    return `Select at most ${FLEET_UPDATE_LIMITS.maxTargets} machines in one update.`;
+  if (nodeIds.join("").length > FLEET_UPDATE_LIMITS.maxIdCharacters)
+    return "Too many machines for one update. Select fewer machines.";
+  return null;
+}
+
 const policy = {
   drain: Schema.Literals(["now", "when-idle"]),
   maxWaitSeconds: Schema.Finite,
@@ -26,6 +39,10 @@ const target = Schema.Struct({
     "postponed",
   ]),
   observedRevision: Schema.optionalKey(Schema.Finite),
+  /** The host job this batch's request created, once a receipt names it. */
+  jobId: Schema.optionalKey(Schema.String),
+  /** When the command node settled this target, as an ISO timestamp. */
+  settledAt: Schema.optionalKey(Schema.String),
 });
 export type FleetTarget = typeof target.Type;
 export const getFleetUpdateCommand = defineCommand({

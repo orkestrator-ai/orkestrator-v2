@@ -64,7 +64,12 @@ function simulated(h: PublicApiHarness, events: string[], name: string, current 
 }
 
 type Remote = (name: string, args: Record<string, unknown>) => unknown;
-async function setup(h: PublicApiHarness, remotes: Record<string, Remote>, now = Date.now) {
+async function setup(
+  h: PublicApiHarness,
+  remotes: Record<string, Remote>,
+  now = Date.now,
+  callMs?: number,
+) {
   h.context.nodes = {
     isLeaf: () => false,
     link: (id: string) =>
@@ -81,6 +86,7 @@ async function setup(h: PublicApiHarness, remotes: Record<string, Remote>, now =
     h.context,
     (args) => h.commands.get("public_action")!(args, h.context),
     now,
+    callMs,
   );
   h.context.fleetUpdate = coordinator;
   const read = async (requestId?: string) =>
@@ -152,6 +158,9 @@ test("concurrent clients, lost host reply, no windows, restart and exact job rec
   expect(latest.operation?.revision).toBeGreaterThan(before.operation!.revision);
   expect(latest.operation?.actions).toEqual(["review"]);
   expect(remote.jobs).toHaveLength(1);
+  // A client can tell this batch's own job, and when it settled, from later host activity.
+  expect(latest.operation?.targets[0]).toMatchObject({ jobId: remote.jobs[0]!.id });
+  expect(Date.parse(latest.operation!.targets[0]!.settledAt!)).toBeGreaterThan(0);
 });
 
 test("mixed outcomes, deadline, check race, offline and unsupported hosts do not prevent self last", async () => {
@@ -273,4 +282,160 @@ test("a lost check reply resumes from the host snapshot without a second check",
   owner.coordinator.wake();
   await eventually(async () => (await owner.read()).operation?.state === "succeeded");
   expect(checks).toBe(1);
+});
+
+function hangingCheck(snapshot: HostMaintenanceSnapshot, counter: { checks: number }): Remote {
+  return (name) => {
+    if (name === "get_host_maintenance") return snapshot;
+    counter.checks++;
+    // The leaf runs the check, but its reply never arrives.
+    snapshot.updater = {
+      ...snapshot.updater,
+      checkedAt: new Date(Date.now() + 1000).toISOString(),
+      updateAvailable: false,
+    };
+    snapshot.revision++;
+    return new Promise(() => {});
+  };
+}
+
+test("a hanging check reply keeps reading the snapshot until the check deadline", async () => {
+  const h = await fixture();
+  const counter = { checks: 0 };
+  const owner = await setup(
+    h,
+    { leaf: hangingCheck(hostMaintenanceSnapshotFixture(), counter) },
+    Date.now,
+    20,
+  );
+  await owner.submit(["leaf"]);
+  await eventually(async () => (await owner.read()).operation?.state === "succeeded");
+  expect((await owner.read()).operation?.targets[0]?.state).toBe("current");
+  expect(counter.checks).toBe(1);
+});
+
+test("a restart while checking recovers from the snapshot without a second check", async () => {
+  const h = await fixture();
+  const counter = { checks: 0 };
+  const snapshot = hostMaintenanceSnapshotFixture();
+  const remotes = { leaf: hangingCheck(snapshot, counter) };
+  // The check reply is still outstanding when the backend stops.
+  const owner = await setup(h, { leaf: (name, args) => remotes.leaf(name, args) });
+  await owner.submit(["leaf"]);
+  await eventually(async () => counter.checks === 1);
+  expect((await owner.read()).operation?.targets[0]?.state).toBe("checking");
+  await owner.coordinator.stop();
+  const next = await h.restart();
+  fixtures.delete(h);
+  fixtures.add(next);
+  const resumed = await setup(next, remotes);
+  resumed.coordinator.wake();
+  await eventually(async () => (await resumed.read()).operation?.state === "succeeded");
+  expect((await resumed.read()).operation?.targets[0]?.state).toBe("current");
+  expect(counter.checks).toBe(1);
+});
+
+test("a host failure after its job exists stays observed and expires unconfirmed", async () => {
+  const h = await fixture();
+  const local = simulated(h, [], "self");
+  // The job is created, then the host cannot keep its outcome: the receipt
+  // fails without naming the job.
+  (h.context.hostMaintenance as unknown as { retainOutcome: () => void }).retainOutcome = () => {
+    throw new Error("disk full");
+  };
+  let now = 0;
+  const owner = await setup(h, {}, () => now);
+  await owner.submit([owner.installationId]);
+  await eventually(async () => local.jobs.length === 1);
+  owner.coordinator.wake();
+  await Bun.sleep(50);
+  expect((await owner.read()).operation?.targets[0]?.state).toBe("submitting");
+  now = 90_001;
+  owner.coordinator.wake();
+  await eventually(async () => (await owner.read()).operation?.stage === "unconfirmed");
+  expect((await owner.read()).operation?.targets[0]?.state).toBe("unknown");
+  expect(local.jobs).toHaveLength(1);
+});
+
+test("an incompatible apply action version settles unsupported, not failed", async () => {
+  const h = await fixture();
+  const leaf = await fixture();
+  const remote = simulated(leaf, [], "leaf");
+  const leafId = (await leaf.storage.previewServices.getPreviewBackendIdentity()).instanceId;
+  const owner = await setup(h, {
+    [leafId]: (name, args) =>
+      leaf.commands.get(name)!(
+        args.action === "host.update.apply" ? { ...args, actionVersion: 999 } : args,
+        leaf.context,
+      ),
+  });
+  await owner.submit([leafId]);
+  await eventually(async () => (await owner.read()).operation?.state === "failed");
+  expect((await owner.read()).operation?.targets[0]?.state).toBe("unsupported");
+  expect(remote.jobs).toHaveLength(0);
+});
+
+test("an interrupted host receipt settles unconfirmed at once without resubmitting", async () => {
+  const h = await fixture();
+  const leaf = await fixture();
+  const events: string[] = [];
+  simulated(leaf, events, "leaf");
+  const leafId = (await leaf.storage.previewServices.getPreviewBackendIdentity()).instanceId;
+  const owner = await setup(
+    h,
+    {
+      [leafId]: async (name, args) => {
+        const result = (await leaf.commands.get(name)!(args, leaf.context)) as {
+          receipt?: { state: string };
+        };
+        if (args.action === "host.update.apply") throw new Error("reply lost");
+        if (args.action === "run.get" && result.receipt) result.receipt.state = "interrupted";
+        return result;
+      },
+    },
+    () => 0,
+  );
+  await owner.submit([leafId]);
+  await eventually(async () => (await owner.read()).operation?.stage === "unconfirmed");
+  expect((await owner.read()).operation?.targets[0]?.state).toBe("unknown");
+  expect(events.filter((event) => event === "leaf apply")).toHaveLength(1);
+});
+
+test("a connecting link and a local updater that is not ready wait until the deadline", async () => {
+  const h = await fixture();
+  const local = simulated(h, [], "self");
+  local.status.updater = { ...local.status.updater, kind: "standalone", available: false };
+  let now = 0;
+  const owner = await setup(h, {}, () => now);
+  h.context.nodes = {
+    isLeaf: () => false,
+    link: () => ({ connected: false, view: { state: "connecting" } }),
+  } as unknown as CommandContext["nodes"];
+  await owner.submit(["connecting", owner.installationId]);
+  for (let i = 0; i < 3; i++) {
+    owner.coordinator.wake();
+    await Bun.sleep(20);
+  }
+  expect((await owner.read()).operation?.targets.map((t) => t.state)).toEqual([
+    "checking",
+    "queued",
+  ]);
+  now = 90_001;
+  owner.coordinator.wake();
+  // The leaf's deadline passes; only then does the command node start its own check.
+  await eventually(async () => (await owner.read()).operation?.targets[1]?.state === "checking");
+  expect((await owner.read()).operation?.targets[0]?.state).toBe("timeout");
+  for (let i = 0; i < 3; i++) {
+    owner.coordinator.wake();
+    await Bun.sleep(20);
+  }
+  expect((await owner.read()).operation?.targets[1]?.state).toBe("checking");
+  now = 180_002;
+  owner.coordinator.wake();
+  await eventually(async () => (await owner.read()).operation?.state === "failed");
+  expect((await owner.read()).operation?.targets.map((t) => t.state)).toEqual([
+    "timeout",
+    "timeout",
+  ]);
+  expect(local.jobs).toHaveLength(0);
 });

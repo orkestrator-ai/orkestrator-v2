@@ -1,5 +1,6 @@
 import {
   getLinearMoveCommand,
+  LINEAR_MOVE_BATCH_LIMIT,
   planLinearDrop,
   retryLinearMoveCommand,
   startLinearMoveCommand,
@@ -23,8 +24,6 @@ import { requireLinearApiKey } from "./validation.js";
 import { requireProjectLinearBoard } from "./registry-linear-boards.js";
 
 const store = "linear-moves";
-/** Issues one batch carries. A larger drop is sent as several batches in order. */
-export const LINEAR_MOVE_LIMIT = 100;
 /** Issues one batch may write, neighbours renumbered for the drop included. */
 const RENUMBER_LIMIT = 500;
 /**
@@ -266,7 +265,7 @@ function launch(context: CommandContext, row: Batch) {
 function validate({ issueIds, stateId, anchor }: MoveIntent) {
   if (
     !issueIds.length ||
-    issueIds.length > LINEAR_MOVE_LIMIT ||
+    issueIds.length > LINEAR_MOVE_BATCH_LIMIT ||
     new Set(issueIds).size !== issueIds.length ||
     [...issueIds, stateId, ...(anchor ? [anchor.issueId] : [])].some(
       (id) => !id.trim() || id.length > 128,

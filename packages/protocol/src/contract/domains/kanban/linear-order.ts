@@ -1,4 +1,6 @@
 type Card = { id: string; sortOrder?: number };
+/** Issues one `start_linear_move` batch carries; a larger drop is sent in order as several. */
+export const LINEAR_MOVE_BATCH_LIMIT = 100;
 /**
  * Where a drop lands in a lane: before or after one of its cards, or (`null`)
  * after its last card.

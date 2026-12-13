@@ -683,7 +683,14 @@ function LinearTicketsViewProject({ projectId, buildPipeline }: LinearTicketsVie
       } catch (error) {
         failure = error;
       }
-      if (result?.state === "running") return;
+      if (result?.state === "running") {
+        // Observation stopped (the board was unlinked or changed) while the
+        // batch runs on in the backend. Release the cards; the next load or
+        // the observer's recovery shows where they ended up.
+        for (const { issue } of moves) setMoving(issue.id, false);
+        requestBackgroundRefresh();
+        return;
+      }
       for (const { issue, sortOrder } of moves) {
         const updated = result?.issues.find((item) => item.issueId === issue.id);
         const ok = updated?.outcome === "moved";

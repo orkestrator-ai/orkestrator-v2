@@ -45,6 +45,7 @@ const RESUME_ADVICE =
 const TERMINAL_RECONCILE_BUFFER_MAX_BYTES = 2 * 1024 * 1024;
 const TERMINAL_RECONCILE_BUFFER_MAX_FRAMES = 1_024;
 const TERMINAL_RECONCILE_RETRY_MS = 100;
+export const TERMINAL_INPUT_SILENCE_MS = 750;
 
 /**
  * Wire shape of a `terminal-output-<sessionId>` event.
@@ -329,6 +330,8 @@ export function useTerminal({
   const shouldListenOutput =
     outputVisible || !replayOutputBuffer || !scope.client.terminal.suspendOutputWhenHidden;
   const outputVisibleRef = useRef(shouldListenOutput);
+  const outputActivityRef = useRef(0);
+  const checkSilentOutputRef = useRef<(() => void) | null>(null);
   const syncOutputVisibilityRef = useRef<((visible: boolean) => void) | null>(null);
 
   useLayoutEffect(() => {
@@ -941,8 +944,48 @@ export function useTerminal({
         setIsConnecting(false);
       };
 
+      // Input and output travel independently. A writable PTY can outlive a
+      // silent output stream without a disconnect or a later frame to expose
+      // the revision gap. Check once per quiet burst, never once per key.
+      let silenceTimer: ReturnType<typeof setTimeout> | null = null;
+      const noteOutputActivity = () => {
+        outputActivityRef.current += 1;
+        if (silenceTimer !== null) clearTimeout(silenceTimer);
+        silenceTimer = null;
+      };
+      const checkSilentOutput = () => {
+        if (silenceTimer !== null || !outputSnapshotStarted || !replayOutputBuffer) return;
+        silenceTimer = setTimeout(() => {
+          silenceTimer = null;
+          const activity = outputActivityRef.current;
+          const generation = activeGeneration;
+          const revision = lastReceivedRevision;
+          void reconcileSnapshot().then(() => {
+            // A password prompt or a program with echo off may have produced
+            // nothing. Only replace a listener the snapshot proved missed output.
+            if (
+              disposed ||
+              !isCurrentConnect() ||
+              !outputSnapshotStarted ||
+              activity !== outputActivityRef.current ||
+              !cursorTrusted ||
+              (generation === activeGeneration && lastAppliedRevision <= revision)
+            )
+              return;
+            syncOutputVisibility(false);
+            // Let the gateway release the old stream before subscribing again.
+            // The new listener reconciles once ready to cover the handoff gap.
+            queueMicrotask(() => {
+              if (!disposed && isCurrentConnect() && outputVisibleRef.current)
+                syncOutputVisibility(true);
+            });
+          });
+        }, TERMINAL_INPUT_SILENCE_MS);
+      };
+
       const handleOutput = (payload: TerminalOutputPayload) => {
         if (disposed || !isCurrentConnect()) return;
+        noteOutputActivity();
         const data = decodeTerminalOutputPayload(payload);
         if (data === null) {
           void releaseIfSessionStopped();
@@ -993,6 +1036,7 @@ export function useTerminal({
         if (visible === Boolean(outputController)) return;
         outputSnapshotStarted = false;
         if (!visible) {
+          noteOutputActivity();
           outputController?.abort();
           outputController = null;
           safelyUnlisten(stopOutput);
@@ -1043,6 +1087,7 @@ export function useTerminal({
         if (listenAbortControllerRef.current === listenAbortController) {
           listenAbortControllerRef.current = null;
         }
+        if (checkSilentOutputRef.current === checkSilentOutput) checkSilentOutputRef.current = null;
         if (syncOutputVisibilityRef.current === syncOutputVisibility) {
           syncOutputVisibilityRef.current = null;
         }
@@ -1056,6 +1101,7 @@ export function useTerminal({
       // changes only output demand, leaving the terminal attached.
       unlistenRef.current = dispose;
       syncOutputVisibilityRef.current = syncOutputVisibility;
+      checkSilentOutputRef.current = checkSilentOutput;
       try {
         syncOutputVisibility(outputVisibleRef.current);
         await outputReady;
@@ -1360,6 +1406,8 @@ export function useTerminal({
       await disconnect();
     } else {
       connectGenerationRef.current += 1;
+      // connect() checks the refs synchronously, before React commits the reset.
+      isConnectedRef.current = false;
       isConnectingRef.current = false;
       cleanupEventListener();
       sessionIdRef.current = null;
@@ -1513,12 +1561,17 @@ export function useTerminal({
       }
 
       try {
+        // Output can beat the input acknowledgement, especially on loopback.
+        const activity = outputActivityRef.current;
         const delivered = isLocalRef.current
           ? await api.writeLocalTerminal(currentSessionId, data)
           : await api.writeTerminal(currentSessionId, data);
         // The backend refuses in band rather than throwing when the PTY is
         // gone, so a resolved promise is not proof the keystroke landed.
         if (delivered) {
+          if (activity === outputActivityRef.current && sessionIdRef.current === currentSessionId) {
+            checkSilentOutputRef.current?.();
+          }
           log.recovered("input.undelivered", inputLogScope);
         } else {
           log.throttled("warn", "input.undelivered", {

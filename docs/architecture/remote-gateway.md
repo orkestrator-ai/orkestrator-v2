@@ -973,9 +973,17 @@ reconnects on its own capped, jittered ladder (`ReconnectBackoff` from
   `gateway.keepalive` event, sent once at connect and then on each tick. A
   gateway that ignores the parameter sends none, and the client then does not
   watch that open stream, so an older backend is not taken for a dead link. The
-  terminal streams and the terminal WebSocket share the link and have no watchdog
-  of their own: the main stream's drops them too, and retries any of their
-  attempts still unanswered once it reopens.
+  main stream's watchdog also drops the terminal streams and terminal
+  WebSocket that share the link. When the main stream reopens, it retries
+  any terminal connection attempts that still have no answer.
+- A terminal can miss output even while the connection stays open. After a
+  successful write, if no output frame arrives for 750 ms, `useTerminal`
+  checks the shell's output from its last applied revision. Further keystrokes
+  share the pending check. If the backend has advanced and the listener is
+  still silent, the renderer applies the missed output, subscribes again and
+  checks for any output produced during that handoff. A program with echo
+  disabled can legitimately stay quiet. An unchanged revision leaves the
+  listener in place. Recovery never displays input locally or resends it.
 - A stream refused with `401` is no outage, because the link is up and no retry
   will help. The state goes back to `connecting` while retries continue, so reads
   run again and show the failure, and a tab signed in with a cookie session

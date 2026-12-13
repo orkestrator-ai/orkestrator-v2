@@ -123,3 +123,19 @@
   The inactive path still passed on return and reload for both the terminal
   and the agent (`terminalComplete`, `agentComplete` and both after-reload
   checks true). Load average was about 5–9. The profile was removed.
+
+## Review validation (2026-12-13, second branch)
+
+- The observing branch, `durable-backend-sessions-2e83a7befd17-r1`, used
+  base `f7bfeb4b4`; `mise run flaky:recurrence -- 10221 --base f7bfeb4b4`
+  found the case open. The branch moves reviewed prompts, session forks and
+  one-shot terminal launches into the backend; the environment-switch
+  fixture opens its agent tab directly and does not use those actions.
+- Review preparation's `mise run test:agent:environment-switch` against
+  `ff966458a` (profile `qa-interaction-timing-f3b4be50`, one run) recorded
+  `SwitchFixtureNotReady (agent)` in run 1 before any measured visit, report
+  `2026-12-13T22-36-55-957Z-environment-switch-focused-tabs-f3b4be50`.
+  Playwright reported 11 passed, 1 failed and 1 skipped. The inactive path
+  still passed on return and reload for both the terminal and the agent.
+  Load average was about 70 on 16 CPUs (other worktrees' suites were
+  running). The profile was removed. It was not rerun in Address Findings.

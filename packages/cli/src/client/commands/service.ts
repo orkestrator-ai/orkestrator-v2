@@ -1,3 +1,5 @@
+import { BACKEND_INSTANCE_DESCRIPTOR_FILE } from "@orkestrator/protocol/backend-instance";
+import { descriptorProcessRefusal, readDescriptor, isDescriptorRefusal } from "../targets.js";
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -65,7 +67,7 @@ function installCommandLine(parsed: ParsedCommand): string[] {
     if (typeof value === "string") line.push(`--${name}`, value);
     else if (typeof value === "number") line.push(`--${name}`, `${Math.ceil(value / 1000)}s`);
   }
-  for (const name of ["skip-start", "dry-run"]) {
+  for (const name of ["skip-start", "dry-run", "desktop"]) {
     if (parsed.options[name] === true) line.push(`--${name}`);
   }
   line.push("--yes");
@@ -165,6 +167,20 @@ function runManager(argv: string[], allowFailure = false): { ok: boolean; output
   return { ok, output: `${result.stdout ?? ""}${result.stderr ?? ""}` };
 }
 
+async function activeOwner(dataDir: string) {
+  try {
+    const descriptor = await readDescriptor(path.join(dataDir, BACKEND_INSTANCE_DESCRIPTOR_FILE));
+    if (
+      path.resolve(descriptor.dataDir) !== dataDir ||
+      (await descriptorProcessRefusal(descriptor))
+    )
+      return "unknown";
+    return descriptor.owner ?? "unknown";
+  } catch (error) {
+    return isDescriptorRefusal(error) ? "unknown" : "unreported";
+  }
+}
+
 export const serviceCommands: CommandSpec[] = [
   {
     path: ["service", "install"],
@@ -197,6 +213,12 @@ export const serviceCommands: CommandSpec[] = [
     positionals: [],
     options: [
       DATA_DIR_OPTION,
+      {
+        name: "desktop",
+        kind: "boolean",
+        description:
+          "Use this service for Local in Electron. Quit the app first. Uninstall the service to return to desktop management.",
+      },
       {
         name: "release",
         kind: "string",
@@ -256,7 +278,7 @@ export const serviceCommands: CommandSpec[] = [
         throw new CliError("invalid-input", "--timeout may be at most 24h");
       }
       const secondBackend = !isDefaultDataDir(dataDir, process.platform, context.io.env);
-      const requestedArgs = interactive
+      const chosenArgs = interactive
         ? await askServeArguments(context.io, {
             installCommand: installCommandLine(parsed),
             signal: context.signal,
@@ -264,10 +286,28 @@ export const serviceCommands: CommandSpec[] = [
             secondBackend,
           })
         : parsed.rest;
-      if (!interactive) warnIfTailscaleOperatorNeeded(context.io, requestedArgs);
+      if (!interactive) warnIfTailscaleOperatorNeeded(context.io, chosenArgs);
       const bun = process.execPath;
       const bunVersion = typeof Bun === "undefined" ? "" : Bun.version;
       const { service, layout, unit } = await unitFor(context, dataDir, bun);
+      const desktop = parsed.options.desktop === true || service.desktopUsesService(dataDir);
+      if (
+        desktop &&
+        chosenArgs.some((arg) => ["--control-host", "--control-port"].includes(arg.split("=")[0]!))
+      ) {
+        throw new CliError(
+          "invalid-input",
+          "Desktop service mode manages its own loopback control listener. Omit --control-host and --control-port.",
+        );
+      }
+      const requestedArgs = desktop
+        ? [
+            ...chosenArgs,
+            "--control-host",
+            "127.0.0.1",
+            ...(chosenArgs.includes("--command-node") ? [] : ["--command-node"]),
+          ]
+        : chosenArgs;
       // Keep the chosen Serve target stable. Strict binding prevents a startup
       // race from moving it to an unrecorded fallback. Durable backend ownership
       // separately recovers older units and an intentional port change.
@@ -299,6 +339,7 @@ export const serviceCommands: CommandSpec[] = [
         version,
         bun,
         bunVersion,
+        desktopMode: desktop ? "service" : "desktop",
         args: serveArgs,
         unit: { manager: unit.manager, name: unit.name, file: unit.file },
         release: service.releaseDirectory(layout, version),
@@ -310,6 +351,7 @@ export const serviceCommands: CommandSpec[] = [
           human: [
             ...keyValues([
               ["data directory", dataDir],
+              ["desktop mode", summary.desktopMode],
               ["release", `${version} → ${summary.release}`],
               ["bun", `${bun} (${bunVersion})`],
               ["unit", `${unit.manager} ${unit.name} → ${unit.file}`],
@@ -321,6 +363,12 @@ export const serviceCommands: CommandSpec[] = [
           ],
         };
       }
+      const owner = await activeOwner(dataDir);
+      if (owner === "desktop" || owner === "foreground")
+        throw new CliError(
+          "operation-failed",
+          "Quit the desktop or foreground backend before installing a service for this directory.",
+        );
       context.io.stderr(`Installing orkestrator@${version}…\n`);
       throwIfInterrupted(context.signal);
       let releaseDir: string;
@@ -355,6 +403,7 @@ export const serviceCommands: CommandSpec[] = [
         ...(rollbackTarget ? { rollbackTarget } : {}),
         installedAt: new Date().toISOString(),
       });
+      if (desktop) await service.setDesktopService(dataDir, true);
       await mkdir(layout.logs, { recursive: true });
       await mkdir(path.dirname(unit.file), { recursive: true });
       await writeFile(unit.file, unit.contents);
@@ -413,6 +462,7 @@ export const serviceCommands: CommandSpec[] = [
             ["release", `${version} (${releaseDir})`],
             ["unit", `${unit.manager} ${unit.name}`],
             ["logs", logFile],
+            ["desktop mode", summary.desktopMode],
           ]),
           "",
           started
@@ -479,9 +529,24 @@ export const serviceCommands: CommandSpec[] = [
       const { service, layout, unit } = await unitFor(context, dataDir, process.execPath);
       const config = service.readServiceConfig(layout);
       if (existsSync(unit.file)) {
-        for (const argv of serviceManagerCommands(unit).unload) runManager(argv, true);
+        const commands = serviceManagerCommands(unit);
+        const stopped = runManager(commands.unload[0]!, true);
+        if (
+          !stopped.ok &&
+          service.desktopUsesService(dataDir) &&
+          (unit.manager === "systemd" ||
+            runManager(commands.status, true).ok ||
+            (await activeOwner(dataDir)) === "service")
+        ) {
+          throw new CliError(
+            "operation-failed",
+            "Could not confirm service shutdown. Desktop service mode is still enabled. Check orkestrator service status before retrying.",
+          );
+        }
+        for (const argv of commands.unload.slice(1)) runManager(argv, true);
         await rm(unit.file, { force: true });
       }
+      await service.setDesktopService(dataDir, false);
       if (parsed.options.purge === true) await rm(layout.root, { recursive: true, force: true });
       return {
         action: "service.uninstall",
@@ -515,6 +580,8 @@ export const serviceCommands: CommandSpec[] = [
         dataDir,
         installed,
         running,
+        desktopMode: service.desktopUsesService(dataDir) ? "service" : "desktop",
+        activeOwner: await activeOwner(dataDir),
         unit: { manager: unit.manager, name: unit.name, file: unit.file },
         current,
         previous,
@@ -527,10 +594,13 @@ export const serviceCommands: CommandSpec[] = [
         action: "service.status",
         result,
         human: keyValues([
+          ["data directory", dataDir],
           [
             "unit",
             `${unit.manager} ${unit.name} (${installed ? (running ? "running" : "not running") : "not installed"})`,
           ],
+          ["desktop mode", result.desktopMode],
+          ["active backend owner", result.activeOwner],
           ["current", result.current ?? "none"],
           ["previous", result.previous ?? "none"],
           ["last ready", result.lastReadyVersion ?? "none"],

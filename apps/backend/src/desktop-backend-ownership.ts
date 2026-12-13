@@ -1,18 +1,41 @@
 import path from "node:path";
 import { createProcessOwnerLock } from "@orkestrator/protocol/node/process-owner-lock";
+import { desktopUsesService } from "@orkestrator/protocol/node/standalone-service";
+import { liveInstanceIn } from "./instance-descriptor.js";
 
-// The desktop gives up its Electron instance lock when it exits. Its backend
-// can still be draining, so the backend owns this separate lock until exit.
-export async function acquireDesktopBackendOwnership(dataDir: string): Promise<void> {
+// Keep the original lock path for overlap with a draining desktop from an
+// earlier release. All entry points hold it through drain and process exit.
+export async function acquireBackendOwnership(
+  dataDir: string,
+  owner: "desktop" | "service" | "foreground",
+  waitMs = 20_000,
+): Promise<void> {
   const tryLock = createProcessOwnerLock(path.join(dataDir, "desktop-backend"), "owner");
-  const deadline = performance.now() + 20_000;
-  do {
+  const deadline = performance.now() + waitMs;
+  for (;;) {
     const release = tryLock();
     if (release) {
-      process.once("exit", release);
-      return;
+      try {
+        // A pre-lock standalone release may already be serving this directory.
+        if (await liveInstanceIn(dataDir))
+          throw new Error(
+            "Another backend owns this data directory. Stop it before switching modes.",
+          );
+        if (owner !== "service" && desktopUsesService(dataDir))
+          throw new Error(
+            "This directory is service-managed. Check orkestrator service status or run orkestrator service uninstall before switching modes.",
+          );
+        process.once("exit", release);
+        return;
+      } catch (error) {
+        release();
+        throw error;
+      }
     }
+    if (performance.now() >= deadline) break;
     await Bun.sleep(100);
-  } while (performance.now() < deadline);
-  throw new Error("The previous desktop backend still owns this data directory");
+  }
+  throw new Error(
+    "Another backend still owns this data directory. Check orkestrator service status or wait for shutdown.",
+  );
 }

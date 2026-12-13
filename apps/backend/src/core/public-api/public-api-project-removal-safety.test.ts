@@ -88,7 +88,7 @@ async function seed(
     generation?: string;
     authority?: "operator";
     resources?: Record<string, string>;
-    resolved?: Record<string, unknown>;
+    resolved?: Record<string, string | number | boolean | null>;
     state?: "admitted" | "running" | "failed";
     result?: Record<string, unknown>;
   },

@@ -1064,3 +1064,23 @@ bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwri
 ```
 
 `mise run flaky:recurrence -- 0382 --base 132e3f1f8` reported the case open.
+
+### Project sync integrity review (2026-12-13)
+
+Review preparation for reviewed commit `0999ab8a559b388a593545b1867ce34dae18ec5a`
+(merge base `7b778826866dfece4c650a7f6c090b4ac4b19cc0`) ran
+`mise run test:logged -- --name browser -- mise run test:browser`, which exited
+1 after 1,148.9 s: 2,173 passed, 168 skipped and one failed. Desktop
+`e2e/TranscriptArrival.spec.ts:288` ("content updates and another append
+preserve an active entrance and following") sampled three animating frames at
+line 334 where it expects more than four, and failed its retry too. The
+triage labelled it `undetermined` (`not-import-traceable`); the branch changes
+settings saves and project notes, not the transcript. The Address Findings
+stage reran the complete owner with one worker:
+
+```sh
+bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/TranscriptArrival.spec.ts --workers=1
+```
+
+It passed on both projects in 101.8 s. `mise run flaky:recurrence -- 0382 --base 7b778826866dfece4c650a7f6c090b4ac4b19cc0`
+reported the case open.

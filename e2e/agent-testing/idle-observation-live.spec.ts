@@ -1409,7 +1409,7 @@ test.describe("live idle observation", () => {
           );
           // Answer from the card, as a user would; the answer is a new prompt.
           const answerBefore = await messageIds();
-          await card().getByRole("button", { name: choice, exact: true }).click();
+          await card().getByRole("radio", { name: choice, exact: true }).click();
           await page().getByRole("button", { name: "Send answer", exact: true }).click();
           const answered = await watchSettle(answerBefore, `${CODEWORD_REPLY_PREFIX}${choice}`, {
             uiBoundMs: COMPLETION_BUDGET_MS,

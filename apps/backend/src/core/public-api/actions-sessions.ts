@@ -8,7 +8,11 @@ import { resolveAgentPlatformSettings } from "@orkestrator/protocol/agent-settin
 import { nativeAgentCapabilities } from "@orkestrator/protocol/native-agent";
 import { PUBLIC_API_LIMITS, type PublicDispatchState } from "@orkestrator/protocol/public-api";
 import { coordinatorIdFromRuntimeId } from "@orkestrator/protocol/coordinator";
-import { encodePublicSessionId } from "@orkestrator/protocol/public-api-resources";
+import { nativeAgentSessionStorageKey } from "../native-agent/service-shared.js";
+import {
+  encodePublicSessionId,
+  nativeTabLogicalSessionKey,
+} from "@orkestrator/protocol/public-api-resources";
 import { resolveLaunchAgent, validateSelection } from "../control-shared-actions.js";
 import type { Environment } from "../models.js";
 import { requireEnvironment } from "./actions-discovery.js";
@@ -267,10 +271,16 @@ const sessionStart: MutationActionHandler<StartInput> = {
   },
 };
 
-/**
- * What a new agent tab adds beyond `session.start`: a button action's job
- * completion hook, and a step once the provider accepted the first prompt.
- */
+interface SessionJob {
+  queued?: boolean;
+  completionActionArmed?: boolean;
+  tabId: string;
+  status: string;
+  error?: string;
+  transient?: boolean;
+}
+
+/** Workflow-specific additions to session.start. */
 export interface SessionStartExtras {
   completionAction?: "refresh-pr-after-agent-completion";
   afterAccepted?: (environment: Environment) => Promise<void>;
@@ -311,7 +321,7 @@ export async function prepareSessionStart(
         .digest("hex")
         .slice(0, 24);
       const tabId = `agent-job-${jobId}`;
-      const sessionId = encodePublicSessionId(environment.id, tabId);
+      let sessionId = encodePublicSessionId(environment.id, tabId);
       await operation.update({
         stage: "staging-attachments",
         resources: { dispatchRequestId: requestId, tabId, sessionId },
@@ -329,38 +339,61 @@ export async function prepareSessionStart(
       // The same durable job path the desktop and Control MCP use: stable
       // tab and session identity from (environment, request ID), and an
       // exactly-once first prompt. The tab is created without focusing it.
-      const job = await context.invoke<{
-        tabId: string;
-        status: string;
-        error?: string;
-        transient?: boolean;
-      }>("launch_native_agent_job", {
-        environmentId: environment.id,
-        requestId,
-        agent: input.agent,
-        prompt: input.prompt,
-        conversationMode: input.mode ?? "build",
-        ...(input.title ? { title: input.title } : {}),
-        // Only a model the caller named is pinned. An inherited default is
-        // left for the launch to resolve as one (`modelSource: "default"`),
-        // so the runtime can replace a default this login cannot serve (the
-        // shipped Codex `gpt-5.4` on a ChatGPT login) instead of every
-        // `session start` failing its first turn.
-        ...(input.model ? { modelId: input.model } : {}),
-        ...(resolved.reasoningEffort ? { reasoningId: resolved.reasoningEffort } : {}),
-        ...(resolved.fastMode !== undefined ? { fastMode: resolved.fastMode } : {}),
-        ...(input.literal ? { literal: true } : {}),
-        ...(attachments.length ? { attachments } : {}),
-        ...(extras.completionAction ? { completionAction: extras.completionAction } : {}),
-        ...(extras.reviewTab ? { reviewTab: true } : {}),
-        activateTab: false,
-      });
+      const job = await context
+        .invoke<SessionJob>("launch_native_agent_job", {
+          environmentId: environment.id,
+          requestId,
+          agent: input.agent,
+          prompt: input.prompt,
+          conversationMode: input.mode ?? "build",
+          ...(input.title ? { title: input.title } : {}),
+          // Only a model the caller named is pinned. An inherited default is
+          // left for the launch to resolve as one (`modelSource: "default"`),
+          // so the runtime can replace a default this login cannot serve (the
+          // shipped Codex `gpt-5.4` on a ChatGPT login) instead of every
+          // `session start` failing its first turn.
+          ...(input.model ? { modelId: input.model } : {}),
+          ...(resolved.reasoningEffort ? { reasoningId: resolved.reasoningEffort } : {}),
+          ...(resolved.fastMode !== undefined ? { fastMode: resolved.fastMode } : {}),
+          ...(input.literal ? { literal: true } : {}),
+          ...(attachments.length ? { attachments } : {}),
+          ...(extras.completionAction
+            ? {
+                completionAction: extras.completionAction,
+                // A delegated credential cannot attach to an operator's conversation.
+                ...(context.authority === "operator" ? { tabReuse: "same-agent" } : {}),
+              }
+            : {}),
+          ...(extras.reviewTab ? { reviewTab: true } : {}),
+          activateTab: false,
+        })
+        .catch(async (error: unknown): Promise<SessionJob> => {
+          // A lost job acknowledgement is not a rejection. For Create PR,
+          // preserve the reservation if the opening turn reached the journal.
+          if (operation.current().action !== "pr.create") throw error;
+          const session = await context.command.storage.getNativeAgentSession(
+            nativeAgentSessionStorageKey(
+              environment.id,
+              input.agent,
+              nativeTabLogicalSessionKey(environment.id, tabId),
+            ),
+          );
+          if (session?.dispatchedRequestIds?.includes(requestId))
+            return { tabId, status: "accepted" };
+          if (session?.pendingDispatch?.requestId === requestId)
+            return { tabId, status: "unknown" };
+          throw error;
+        });
+      sessionId = encodePublicSessionId(environment.id, job.tabId);
       const outcome = dispatchOutcome(
         job.status,
         job.error,
         {
           sessionId,
           tabId: job.tabId,
+          ...(job.completionActionArmed !== undefined
+            ? { completionActionArmed: job.completionActionArmed }
+            : {}),
           runId: operation.operationId,
           selection: {
             agent: input.agent,
@@ -371,6 +404,11 @@ export async function prepareSessionStart(
         },
         job.transient,
       );
+      if (outcome.state === "running" && job.queued) {
+        outcome.stage = "queued";
+        outcome.dispatch = { state: "pending" };
+        outcome.result.queued = true;
+      }
       if (job.status === "accepted") {
         // Advisory follow-up: the run is already the provider's.
         await extras.afterAccepted?.(environment).catch(() => undefined);

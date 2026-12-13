@@ -427,6 +427,21 @@ export class PublicOperationsRepository {
           }
         }
       }
+      if (input.action === "pr.create" && input.resources?.environmentId) {
+        for (const entry of index.namespaces) {
+          const rows = await this.loadNamespaceRecords(entry.id);
+          if (
+            rows.some(
+              (row) =>
+                row.action === "pr.create" &&
+                row.resources.environmentId === input.resources?.environmentId &&
+                isActiveRecord(row),
+            )
+          ) {
+            throw new PublicActionError("busy", "Pull request creation is already in progress");
+          }
+        }
+      }
       if (input.action === "environment.exec" && input.resources?.environmentId) {
         let active = 0;
         for (const entry of index.namespaces) {

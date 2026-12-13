@@ -3,8 +3,7 @@
  * main coordinator.
  *
  * The coordinator reads the project's own checkout. A message the user types
- * already fast-forwards it first (`check_coordinator_upstream_merge`, from the
- * panel), but mail arrives without a client: a worker's report, a side
+ * already fast-forwards it first at dispatch. Mail arrives separately from a worker's report, a side
  * agent's question or a status notice. Without this, the coordinator answers
  * that mail from the code as it was before commits that have since landed on
  * the remote, often the very commits the report is about.

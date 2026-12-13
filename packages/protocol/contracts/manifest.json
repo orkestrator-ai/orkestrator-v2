@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1119,
-    "defined": 1119,
+    "commands": 1121,
+    "defined": 1121,
     "untyped": 0,
     "events": 48
   },
@@ -3760,6 +3760,15 @@
       "critical": [],
       "argsDigest": "sha256:834a1a0c1bb1ff6e94ad244491b84abc14d8a4261ddba2a0cea78530373531dc",
       "resultDigest": "sha256:b3d6254ffd277cb9b2bd2d0997fa399f52468a9acb6fc635d3fce4fd0b5fc4fe"
+    },
+    "get_git_workflow": {
+      "domain": "projects",
+      "since": 2,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:6edefef128b25a047fffb10149d7e4d2f232a7e0a7aa3a1063f59e36c8fb2f2a",
+      "resultDigest": "sha256:531bd1581fe9daee77de76fda9cae58081701d2935855c801b750ab6c8b49ab5"
     },
     "get_github_cli_login": {
       "domain": "agent-servers",
@@ -8708,6 +8717,26 @@
       "critical": ["operationId"],
       "argsDigest": "sha256:3eaae4d2102ef949f215d92204ff7d5dce7eb29cbb92d3102eeff18f31c82efa",
       "resultDigest": "sha256:8ad967ee420b84e36385e89db5e386aa1774a16fd67c486b22e65c569b95bcf5"
+    },
+    "start_git_workflow": {
+      "domain": "projects",
+      "since": 2,
+      "access": "workspace",
+      "read": false,
+      "critical": [
+        "agent",
+        "environmentId",
+        "fastMode",
+        "installationId",
+        "model",
+        "namespace",
+        "reasoning",
+        "requestId",
+        "targetBranch",
+        "workflow"
+      ],
+      "argsDigest": "sha256:93f078d2ac02455553cdacf458a3be06c80f4eab45c160f812702f664ed7f6b9",
+      "resultDigest": "sha256:531bd1581fe9daee77de76fda9cae58081701d2935855c801b750ab6c8b49ab5"
     },
     "start_github_cli_login": {
       "domain": "agent-servers",

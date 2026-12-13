@@ -240,7 +240,10 @@ export async function reconcileOperation(
   context: PublicActionContext,
 ): Promise<PublicOperationRecord> {
   if (!["admitted", "running", "unknown"].includes(record.state)) return record;
-  if (record.action === "project.remove" && fromPreviousGeneration(record, context)) {
+  if (
+    (record.action === "project.remove" || (record.resolved?.ownerPid && !record.dispatch)) &&
+    fromPreviousGeneration(record, context)
+  ) {
     const { ownerPid, ownerStart } = record.resolved ?? {};
     if (
       typeof ownerPid === "number" &&

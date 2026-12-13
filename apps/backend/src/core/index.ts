@@ -16,6 +16,7 @@ import {
   type CoordinatorWaitingBlocker,
   defaultCoordinatorHostCapabilities,
   fastForwardBeforeCoordinatorMail,
+  syncBeforeCoordinatorMessage,
   findCoordinatorCheckoutTurn,
   lastAssistantText,
   runCoordinatorMaintenance,
@@ -1553,6 +1554,10 @@ export class OrkestratorBackend {
         },
         waitForMergeSync: (projectId) =>
           context.projectGit?.waitForMergeSync(projectId) ?? Promise.resolve(),
+        beforeCoordinatorMessage: async (projectId) =>
+          context.projectGit
+            ? syncBeforeCoordinatorMessage(context.projectGit, projectId)
+            : undefined,
         beforeMailInject: (environmentId) =>
           fastForwardBeforeCoordinatorMail({ storage, git: context.projectGit }, environmentId),
         coordinatorCheckoutChanges: async (projectId, from, to) =>

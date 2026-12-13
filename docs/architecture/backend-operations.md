@@ -98,3 +98,22 @@ Both deletion dialogs use the projects domain on the project's node.
   serve them. The dialog fails closed there: it explains that the node must
   be updated and offers no deletion. It never falls back to deleting
   environments from the window.
+
+## Git workflows
+
+The toolbar uses the projects domain on the environment's node.
+`get_git_workflow` returns the installation and request namespace, launch
+eligibility and the active or latest operator run. A request ID selects an
+exact receipt. `start_git_workflow` requires the installation, namespace and
+request ID. It admits only `pr.create`, `pr.resolve`, `pr.push` and
+`review.start` through their public handlers. Older nodes without these
+commands cannot start toolbar workflows.
+
+Create PR reserves the environment across authorities until the run settles.
+Closing a window or losing its response leaves the receipt and native dispatch
+journal in charge. A parked opening prompt stays in the native session.
+Use its existing retry or discard controls after inspection. Confirmed dispatch
+arms the PR monitor. Resolve arms the existing completion recheck and can
+queue on an operator's same-agent tab. The snapshot reports the actual tab,
+dispatch and execution states, failure code and available actions. Prompt
+contents stay out of the snapshot.

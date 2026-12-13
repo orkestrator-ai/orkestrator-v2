@@ -332,7 +332,7 @@ Operator credentials also get, under the names a coordinator already uses:
   default) through `session.start`'s job path, so it is a run with a receipt
   that `run_status` follows. `create_pr` is refused while the environment has a
   PR and starts PR monitoring; `resolve_conflicts` refreshes the PR when it
-  finishes. Neither merges. Only the button reuses an open Resolve tab
+  finishes. Neither merges. The button and operator CLI can reuse an open Resolve tab on the selected platform
   ([github-pull-requests.md](github-pull-requests.md#resolve-launches));
   `resolve_conflicts` always opens a tab, so its receipt names that tab's run.
 - `merge_pr` (`pr.merge`): the Merge PR dialog's Merge PR and Merge & Cleanup options,

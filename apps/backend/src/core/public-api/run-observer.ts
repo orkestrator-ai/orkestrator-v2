@@ -3,6 +3,7 @@ import { coordinatorIdFromRuntimeId } from "@orkestrator/protocol/coordinator";
 import type { PublicExecutionState, PublicInteractionRef } from "@orkestrator/protocol/public-api";
 import {
   decodePublicSessionId,
+  encodePublicSessionId,
   nativeTabLogicalSessionKey,
 } from "@orkestrator/protocol/public-api-resources";
 import { openCoordinatorConversation } from "../coordinator/index.js";
@@ -71,7 +72,50 @@ export function observeRun(
   const reconciliations = context.command.runtime.publicApi;
   return reconciliations.observeRun(record.operationId, async () => {
     const seen: RunObservationNotes = { laterTurn: false };
+    // A Resolve can land in an existing tab. Recover its identity from the
+    // durable queue receipt if the process exited before publishing the result.
+    if (
+      record.action === "pr.resolve" &&
+      !record.dispatch &&
+      record.generation !== context.generation &&
+      record.resources.environmentId
+    ) {
+      const environmentId = record.resources.environmentId;
+      for (const queue of await context.command.storage.listPromptQueues(environmentId)) {
+        const receipt = queue.jobReceipts?.find((item) => item.requestId === record.operationId);
+        if (!receipt) continue;
+        const logical = queue.queueKey.slice(queue.queueKey.indexOf("\0") + 1);
+        const tabId = logical.slice(("env-" + environmentId + ":").length);
+        const resources = {
+          ...record.resources,
+          tabId,
+          sessionId: encodePublicSessionId(environmentId, tabId),
+        };
+        const recovered = {
+          ...record,
+          resources,
+          ...(receipt.queued ? { dispatch: { state: "pending" as const } } : {}),
+        };
+        const observed = await evaluateRun(recovered, context, seen);
+        return { resources, dispatch: recovered.dispatch, ...observed };
+      }
+    }
     const patch = await evaluateRun(record, context, seen);
+    if (
+      record.action === "pr.create" &&
+      record.resources.environmentId &&
+      (patch?.dispatch?.state === "accepted" ||
+        (record.dispatch?.state === "accepted" &&
+          (record.stage === "dispatching" || record.generation !== context.generation)))
+    ) {
+      await context
+        .invoke("pr_monitor_watch", {
+          environmentId: record.resources.environmentId,
+          mode: "create-pending",
+        })
+        .catch(() => undefined);
+      return { state: "running", stage: "executing", error: undefined, ...patch };
+    }
     // An ended run with a later turn in its journal observed unchanged stays
     // so while its record and environment do: the later turn can only be
     // appended to, and an ended observation is kept while it runs. The

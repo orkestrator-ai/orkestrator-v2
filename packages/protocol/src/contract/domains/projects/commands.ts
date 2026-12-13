@@ -161,6 +161,73 @@ export const listGitHubCloneRepositoriesCommand = defineCommand({
   critical: [],
 });
 
+const GitWorkflow = Schema.Literals(["pr.create", "pr.push", "pr.resolve", "review.start"]);
+const GitWorkflowTarget = { environmentId: Schema.String, workflow: GitWorkflow };
+const GitWorkflowSnapshotSchema = Schema.Struct({
+  canStart: Schema.Boolean,
+  installationId: Schema.String,
+  namespace: Schema.String,
+  operation: Schema.NullOr(
+    Schema.Struct({
+      ...OperationStatusSchema.fields,
+      tabId: Schema.NullOr(Schema.String),
+      dispatch: Schema.NullOr(Schema.String),
+      execution: Schema.NullOr(Schema.String),
+      failure: Schema.NullOr(Schema.String),
+      queued: Schema.Boolean,
+      completionActionArmed: Schema.NullOr(Schema.Boolean),
+      actions: Schema.Array(Schema.Literals(["refresh", "inspect", "start", "retry", "discard"])),
+    }),
+  ),
+});
+export type GitWorkflowSnapshot = typeof GitWorkflowSnapshotSchema.Type;
+
+export const getGitWorkflowCommand = defineCommand({
+  domain: projectsDomain,
+  name: "get_git_workflow",
+  since: 2,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct({ ...GitWorkflowTarget, requestId: Schema.optionalKey(Schema.String) }),
+  result: GitWorkflowSnapshotSchema,
+  critical: [],
+});
+const GitWorkflowIntentSchema = Schema.Struct({
+  ...GitWorkflowTarget,
+  agent: Schema.optionalKey(Schema.String),
+  model: Schema.optionalKey(Schema.String),
+  reasoning: Schema.optionalKey(Schema.String),
+  fastMode: Schema.optionalKey(Schema.Boolean),
+  targetBranch: Schema.optionalKey(Schema.String),
+});
+export type GitWorkflowIntent = typeof GitWorkflowIntentSchema.Type;
+export const startGitWorkflowCommand = defineCommand({
+  domain: projectsDomain,
+  name: "start_git_workflow",
+  since: 2,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    ...GitWorkflowIntentSchema.fields,
+    requestId: Schema.String,
+    namespace: Schema.String,
+    installationId: Schema.String,
+  }),
+  result: GitWorkflowSnapshotSchema,
+  critical: [
+    "environmentId",
+    "workflow",
+    "requestId",
+    "namespace",
+    "installationId",
+    "agent",
+    "model",
+    "reasoning",
+    "fastMode",
+    "targetBranch",
+  ],
+});
+
 export const ProjectRemovalSnapshotSchema = Schema.Struct({
   installationId: Schema.String,
   review: Schema.NullOr(
@@ -538,6 +605,8 @@ export const PROJECTS_COMMANDS = [
   createProjectFromScratchCommand,
   listGitHubCloneAccountsCommand,
   listGitHubCloneRepositoriesCommand,
+  getGitWorkflowCommand,
+  startGitWorkflowCommand,
   getProjectRemovalCommand,
   startProjectRemovalCommand,
   removeProjectCommand,

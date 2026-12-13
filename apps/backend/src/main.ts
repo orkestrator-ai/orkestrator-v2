@@ -17,7 +17,7 @@ import {
 import { createManagedWebClient } from "./managed-web-client.js";
 import { assertSupportedPlatform, parseOptions } from "./options.js";
 import { createBackendExitHandler } from "./shutdown.js";
-import { acquireDesktopBackendOwnership } from "./desktop-backend-ownership.js";
+import { acquireBackendOwnership } from "./desktop-backend-ownership.js";
 import { startReparentWatchdog } from "@orkestrator/protocol/parent-watchdog";
 import { installFatalRejectionGuard } from "@orkestrator/protocol/fatal-rejections";
 import { TailscaleServeManager } from "./tailscale-serve.js";
@@ -156,8 +156,23 @@ let instancePublication: ReturnType<typeof createInstanceDescriptorPublication> 
 // `BackendLifetime` for why stages finish before a stop interrupts startup.
 await lifetime.start(
   Effect.gen(function* () {
+    // A launcher-supervised standalone backend updates itself; the launcher passes
+    // its directory, which must be this data directory's.
+    const standaloneLayoutForService =
+      options.standaloneUpdaterDir &&
+      path.resolve(options.standaloneUpdaterDir) === standaloneLayout(options.dataDir).root
+        ? standaloneLayout(options.dataDir)
+        : null;
+    if (options.standaloneUpdaterDir && !standaloneLayoutForService) {
+      log.warn("standalone-updater.mismatch");
+    }
+    const owner = desktopSupervised
+      ? "desktop"
+      : standaloneLayoutForService
+        ? "service"
+        : "foreground";
     yield* lifetime.stage(async () => {
-      if (desktopSupervised) await acquireDesktopBackendOwnership(options.dataDir);
+      await acquireBackendOwnership(options.dataDir, owner);
       await mkdir(options.dataDir, { recursive: true });
       loadAgentTestHostCursorApiKey({
         dataDir: options.dataDir,
@@ -187,16 +202,6 @@ await lifetime.start(
     }, [{ step: "login-shell", run: abortPathDiscovery }]);
     if (pathAbort.signal.aborted) return;
 
-    // A launcher-supervised standalone backend updates itself; the launcher passes
-    // its directory, which must be this data directory's.
-    const standaloneLayoutForService =
-      options.standaloneUpdaterDir &&
-      path.resolve(options.standaloneUpdaterDir) === standaloneLayout(options.dataDir).root
-        ? standaloneLayout(options.dataDir)
-        : null;
-    if (options.standaloneUpdaterDir && !standaloneLayoutForService) {
-      log.warn("standalone-updater.mismatch");
-    }
     const managedWebClient = options.desktopWebClient
       ? createManagedWebClient(
           options.tailscaleExecutable,
@@ -353,6 +358,7 @@ await lifetime.start(
         const controlMcp = backend.getControlMcpEndpointState();
         return {
           ...instanceIdentity,
+          owner,
           pid: process.pid,
           url: info.url,
           ...(info.browserUrl && info.browserUrl !== info.url

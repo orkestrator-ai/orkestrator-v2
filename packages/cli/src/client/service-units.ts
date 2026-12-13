@@ -126,7 +126,7 @@ WantedBy=default.target
 export function serviceManagerCommands(
   unit: Pick<ServiceUnit, "manager" | "name" | "file">,
   uid: number = process.getuid?.() ?? 0,
-): { load: string[][]; unload: string[][]; status: string[] } {
+): { load: string[][]; unload: string[][]; stop: string[]; status: string[] } {
   if (unit.manager === "launchd") {
     const domain = `gui/${uid}`;
     return {
@@ -135,6 +135,8 @@ export function serviceManagerCommands(
         ["launchctl", "bootstrap", domain, unit.file],
       ],
       unload: [["launchctl", "bootout", `${domain}/${unit.name}`]],
+      // Stops a loaded job by label, whether or not its plist still exists.
+      stop: ["launchctl", "bootout", `${domain}/${unit.name}`],
       status: ["launchctl", "print", `${domain}/${unit.name}`],
     };
   }
@@ -148,6 +150,8 @@ export function serviceManagerCommands(
       ["systemctl", "--user", "disable", "--now", unit.name],
       ["systemctl", "--user", "daemon-reload"],
     ],
+    // `disable --now` fails once the unit file is gone; a loaded unit still stops.
+    stop: ["systemctl", "--user", "stop", unit.name],
     status: ["systemctl", "--user", "is-active", unit.name],
   };
 }

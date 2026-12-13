@@ -56,6 +56,7 @@ const routed = spyOn(portalStore, "invokeOnNode");
 
 beforeEach(() => {
   cleanup();
+  localStorage.clear();
   ownLaunchMock.mockClear();
   routed.mockReset();
   routed.mockImplementation((async () =>

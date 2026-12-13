@@ -305,6 +305,14 @@ Restarting from Verify or
 earlier clears the decision, so the next pass reads the ticket again. Retrying
 or restarting the push or the PR stage itself keeps it.
 
+**Not frozen at launch.** A launch freezes the ticket's content, criteria,
+discussion and images for every stage, but not its delivery policy. A launch
+bound to a ticket revision captures the policy it started with
+(`BuildPipeline.deliveryPolicy`), and Verify still reads the ticket's current
+policy when it passes, so a choice the user changes on the ticket while the
+build runs is the one that decides. This is deliberate: delivery is the user's
+standing instruction for the ticket, not part of the content being built.
+
 **No ticket to read.** The pipeline keeps the last policy it saw
 (`BuildPipeline.deliveryPolicy`): captured at launch and refreshed on every
 change. Deletion durably retains the ticket's final policy before removing its
@@ -712,13 +720,20 @@ the board says so. Images are bounded per ticket (200 references) and per read
 (16 MiB of base64). A leaf's own image the board never listed (attached before
 image sync) stays on the leaf; one the board listed and then dropped is
 removed there too. The build owner resolves these references directly into the frozen
-snapshot. A direct launch refuses unreadable or over-budget images. The
-coordinator adds its own guidance within the remaining budget.
+snapshot. A direct launch, and a coordinator launch that names the ticket
+revision (`expectedRevision`), refuses unreadable or over-budget images. A
+coordinator launch without one takes the images that fit in order and names
+each one it left out in the snapshot's coordinator brief, so no stage takes the
+snapshot for the whole ticket. The coordinator adds its own guidance within
+the remaining budget.
 
 **Updated times.** Snapshots and creations carry `updatedAt`, so a leaf's
 copy shows the command node's created and updated times. A leaf adopts the
-board's time unless a change of its own, of any kind, is still queued (then
-the later of the two). When a leaf creates a ticket and edits it before the
+board's time unless a change of its own, of any kind, is still queued. The
+merged copy then holds content the board never had, so it keeps its own newer
+time or moves one millisecond past the board's, never taking a board time: a
+build launched with the board's revision is refused on that copy rather than
+building the leaf's unsynced edits under it. When a leaf creates a ticket and edits it before the
 next sync, the command node applies both in one batch and the edit refreshes
 the time the creation brought. A change to only the board's own build or pull request links bumps
 the ticket's `seq` without a field revision, so the copy's time follows. A

@@ -19,13 +19,16 @@ import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import { useUIStore } from "@/stores/uiStore";
 import { scheduleBuildPipelineTabActivation } from "@/lib/feature-build-activation";
 import type { DeliveryPolicy } from "@orkestrator/protocol/ticket-sections";
+import { canonicalJson } from "@orkestrator/protocol/canonical-json";
+import type { TicketOperationSnapshot } from "@orkestrator/protocol/contract/domains/pipelines";
+import { isTerminalPublicOperationState } from "@orkestrator/protocol/public-api";
 import type { DefaultAgent, EnvironmentType, NetworkAccessMode } from "@/types";
 import type { KanbanTask } from "@/lib/backend";
 import type { PaneNode } from "@/types/paneLayout";
 import type { LinearIssueDetail } from "@/types/linear";
 import { createLogger, formatLogError } from "@/lib/logger";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
-import { createLaunchesApi } from "@/lib/backend/launches";
+import { createLaunchesApi, type LaunchesApi } from "@/lib/backend/launches";
 import { machineBackendClient, scopeBackendClient } from "@/lib/backend/client";
 import { openMachineWorkspace } from "@/lib/federation/open-workspace";
 import type { BuildLaunchMachineChoice } from "@/components/build/build-machines";
@@ -71,6 +74,151 @@ type StartBuildOptions = {
   onFailure?: (message: string) => void;
 };
 
+type LaunchChoices = Omit<
+  Parameters<LaunchesApi["launchBuildPipeline"]>[0],
+  "requestId" | "installationId" | "namespace"
+>;
+
+/**
+ * A ticket build launch whose outcome this browser has not seen yet. Only ids,
+ * the ticket's revision stamp and a digest of the choices are kept: never
+ * ticket content, prompts or tokens.
+ */
+interface PendingLaunch {
+  /** The node, destination machine, project and ticket the launch is for. */
+  key: string;
+  requestId: string;
+  /** The owner's identity, once an answer has named it. */
+  installationId?: string;
+  namespace?: string;
+  revision: string;
+  /** A digest of everything else the launch sent. */
+  fingerprint: string;
+  savedAt: number;
+}
+
+const PENDING_LAUNCHES_KEY = "orkestrator.pending-build-launches.v1";
+/** Bound on remembered launches; the oldest is dropped first. */
+export const MAX_PENDING_LAUNCHES = 32;
+/** Used only when the browser refuses storage. */
+let unstoredPendingLaunches: PendingLaunch[] = [];
+
+function launchStorage(): Storage | null {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    // Accessing localStorage itself throws when storage is blocked.
+    return null;
+  }
+}
+
+function isPendingLaunch(value: unknown): value is PendingLaunch {
+  if (!value || typeof value !== "object") return false;
+  const entry = value as Record<string, unknown>;
+  return (
+    typeof entry.key === "string" &&
+    typeof entry.requestId === "string" &&
+    typeof entry.revision === "string" &&
+    typeof entry.fingerprint === "string" &&
+    typeof entry.savedAt === "number" &&
+    (entry.installationId === undefined || typeof entry.installationId === "string") &&
+    (entry.namespace === undefined || typeof entry.namespace === "string")
+  );
+}
+
+function readPendingLaunches(): PendingLaunch[] {
+  const storage = launchStorage();
+  if (!storage) return unstoredPendingLaunches;
+  try {
+    const parsed: unknown = JSON.parse(storage.getItem(PENDING_LAUNCHES_KEY) ?? "[]");
+    return Array.isArray(parsed) ? parsed.filter(isPendingLaunch) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writePendingLaunches(entries: PendingLaunch[]) {
+  const bounded = entries.slice(-MAX_PENDING_LAUNCHES);
+  const storage = launchStorage();
+  if (!storage) {
+    unstoredPendingLaunches = bounded;
+    return;
+  }
+  try {
+    if (bounded.length) storage.setItem(PENDING_LAUNCHES_KEY, JSON.stringify(bounded));
+    else storage.removeItem(PENDING_LAUNCHES_KEY);
+  } catch {
+    // A full or blocked store only loses recovery after a reload.
+    unstoredPendingLaunches = bounded;
+  }
+}
+
+function readPendingLaunch(key: string): PendingLaunch | undefined {
+  return readPendingLaunches().find((entry) => entry.key === key);
+}
+
+function savePendingLaunch(entry: PendingLaunch) {
+  writePendingLaunches([
+    ...readPendingLaunches().filter((other) => other.key !== entry.key),
+    entry,
+  ]);
+}
+
+/** Forgets `requestId` once its outcome is known, never a newer launch's key. */
+function dropPendingLaunch(key: string, requestId: string) {
+  const entries = readPendingLaunches();
+  const kept = entries.filter((entry) => entry.key !== key || entry.requestId !== requestId);
+  if (kept.length !== entries.length) writePendingLaunches(kept);
+}
+
+function pendingLaunchKey(
+  nodeId: string,
+  machine: string | null | undefined,
+  projectId: string,
+  taskId: string,
+): string {
+  return JSON.stringify([nodeId, machine ?? null, projectId, taskId]);
+}
+
+/** FNV-1a over two lanes: an equality check for the choices, not a security primitive. */
+function launchFingerprint(choices: LaunchChoices): string {
+  const text = canonicalJson(JSON.parse(JSON.stringify({ ...choices, revision: undefined })));
+  let low = 0x811c9dc5;
+  let high = 0x01000193;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    low = Math.imul(low ^ code, 0x01000193);
+    high = Math.imul(high ^ code, 0x5bd1e995);
+  }
+  return (high >>> 0).toString(16).padStart(8, "0") + (low >>> 0).toString(16).padStart(8, "0");
+}
+
+type LaunchOutcome =
+  | { kind: "started"; pipelineId: string; environmentId?: string }
+  | { kind: "active" }
+  /** Known not to have started a build: failed, cancelled, or never admitted. */
+  | { kind: "ended" }
+  | { kind: "owner-changed" };
+
+/** What the owner's ledger says about a launch key. */
+function launchOutcome(
+  answer: TicketOperationSnapshot,
+  installationId: string | undefined,
+): LaunchOutcome {
+  if (installationId !== undefined && answer.installationId !== installationId)
+    return { kind: "owner-changed" };
+  const operation = answer.operation;
+  if (!operation) return { kind: "ended" };
+  if (!isTerminalPublicOperationState(operation.state)) return { kind: "active" };
+  if (operation.state === "succeeded" && operation.pipelineId)
+    return {
+      kind: "started",
+      pipelineId: operation.pipelineId,
+      ...(operation.environmentId ? { environmentId: operation.environmentId } : {}),
+    };
+  return { kind: "ended" };
+}
+
 function findBuildTabInTree(
   node: PaneNode,
   taskId: string,
@@ -108,9 +256,7 @@ export function useBuildPipeline() {
         // else from the saved Build defaults, in one implementation every
         // client shares (`launch_ticket_build`).
         const target = options.machine;
-        const request = {
-          requestId: options.requestId ?? createUuid(),
-          ...options.destination,
+        const choices: LaunchChoices = {
           includeComments: options.includeComments ?? true,
           revision:
             ticket.source.type === "kanban"
@@ -141,24 +287,91 @@ export function useBuildPipeline() {
         const api = target
           ? createLaunchesApi(machineBackendClient(scopeBackendClient(scope), target.machine))
           : nodeBackend;
-        const authoritative = await api.launchBuildPipeline(request).catch(async (error) => {
-          // A lost launch response does not authorize a second start.
-          const status = await api
-            .getTicketOperation({
-              projectId: request.projectId,
-              taskId: request.taskId,
-              requestId: request.requestId,
-            })
-            .catch(() => null);
-          if (options.destination && status?.installationId !== options.destination.installationId)
-            throw error;
-          const operation = status?.operation;
-          if (!operation?.pipelineId || operation.state !== "succeeded") throw error;
-          if (target) return { id: operation.pipelineId, environmentId: operation.environmentId };
-          const saved = await nodeBackend.getBuildPipeline<BuildPipeline>(operation.pipelineId);
+        const status = (requestId: string) =>
+          api.getTicketOperation({
+            projectId: choices.projectId,
+            taskId: choices.taskId,
+            requestId,
+          });
+        const admittedBuild = async (
+          started: Extract<LaunchOutcome, { kind: "started" }>,
+          error: unknown,
+        ) => {
+          if (target) return { id: started.pipelineId, environmentId: started.environmentId };
+          const saved = await nodeBackend.getBuildPipeline<BuildPipeline>(started.pipelineId);
           if (!saved) throw error;
           return saved.snapshot;
-        });
+        };
+
+        // A caller that brings its own key (remote Create & Build) keeps it
+        // itself. Every other launch is remembered here until its outcome is
+        // known, so neither a retry nor a reload can send a second key.
+        const pendingKey = options.requestId
+          ? undefined
+          : pendingLaunchKey(scope.nodeId, target?.machine, choices.projectId, choices.taskId);
+        const fingerprint = launchFingerprint(choices);
+        let authoritative: { id: string; environmentId?: string | null } | undefined;
+        const previous = pendingKey ? readPendingLaunch(pendingKey) : undefined;
+        if (pendingKey && previous) {
+          const answer = await status(previous.requestId).catch(() => {
+            throw new Error("Could not confirm this ticket's previous build request. Try again.");
+          });
+          const outcome = launchOutcome(answer, previous.installationId);
+          if (outcome.kind === "active")
+            throw new Error("This ticket's previous build request is still starting.");
+          dropPendingLaunch(pendingKey, previous.requestId);
+          if (outcome.kind === "owner-changed")
+            throw new Error(
+              "The backend changed since this ticket's last build request. Check the board before starting again.",
+            );
+          // The same launch already started: open it instead of starting another.
+          if (
+            outcome.kind === "started" &&
+            previous.revision === choices.revision &&
+            previous.fingerprint === fingerprint
+          )
+            authoritative = await admittedBuild(
+              outcome,
+              new Error("The build started but could not be loaded. Check the board."),
+            );
+        }
+
+        if (!authoritative) {
+          const requestId = options.requestId ?? createUuid();
+          const pending: PendingLaunch | undefined = pendingKey
+            ? {
+                key: pendingKey,
+                requestId,
+                revision: choices.revision,
+                fingerprint,
+                savedAt: Date.now(),
+              }
+            : undefined;
+          if (pending) savePendingLaunch(pending);
+          authoritative = await api
+            .launchBuildPipeline({ requestId, ...options.destination, ...choices })
+            .catch(async (error) => {
+              // A lost launch response does not authorize a second start.
+              const answer = await status(requestId).catch(() => {
+                // Unknown outcome: the key stays for the next attempt.
+                throw error;
+              });
+              const outcome = launchOutcome(answer, options.destination?.installationId);
+              if (outcome.kind === "active") {
+                if (pending)
+                  savePendingLaunch({
+                    ...pending,
+                    installationId: answer.installationId,
+                    namespace: answer.namespace,
+                  });
+                throw error;
+              }
+              if (pending) dropPendingLaunch(pending.key, requestId);
+              if (outcome.kind !== "started") throw error;
+              return admittedBuild(outcome, error);
+            });
+          if (pending) dropPendingLaunch(pending.key, requestId);
+        }
         if (target) {
           const remote = authoritative;
           // The pipeline is that machine's: it is not added to this tab's store.

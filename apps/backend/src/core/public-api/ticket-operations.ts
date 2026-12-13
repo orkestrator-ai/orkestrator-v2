@@ -1,10 +1,11 @@
 import { runWithContinuation } from "./background.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   isBuildPipeline,
   isPipelineSource,
   type BuildPipeline,
   type StartBuildPipelineInput,
+  type TaskSnapshot,
 } from "@orkestrator/protocol/build-pipeline";
 import {
   githubIssueBuildTicket,
@@ -25,7 +26,9 @@ import {
   freezeKanbanTicket,
   saveTicketDeliveryPolicy,
 } from "../build-pipeline/launch.js";
+import { buildAdmissionKey } from "../build-pipeline/index.js";
 import { resolveGitHubRepository } from "../git/index.js";
+import { listLinearIssueComments } from "../linear/index.js";
 import { assertValidPromptImages } from "../prompt-attachments.js";
 import { linearBoardLinkKey, type KanbanTask } from "../storage/index.js";
 import { requireProject } from "./actions-discovery.js";
@@ -37,7 +40,12 @@ import {
   type PublicOperationRecord,
 } from "./operation-ledger.js";
 import { reconcileOperation, registerReconciler } from "./reconciler.js";
-import type { MutationActionHandler, PublicActionContext, OperationHandle } from "./types.js";
+import type {
+  MutationActionHandler,
+  OperationHandle,
+  OperationPatch,
+  PublicActionContext,
+} from "./types.js";
 
 type Create = ArgsOf<typeof createCompleteTicketCommand>;
 type Launch = ArgsOf<typeof launchTicketBuildCommand>;
@@ -81,7 +89,9 @@ async function snapshot(
   return {
     namespace,
     installationId: ctx.installationId,
-    operation: row ? await progress(ctx, await reconcileOperation(row, ctx)) : null,
+    operation: row
+      ? await progress(ctx, await repairedCreate(ctx, await reconcileOperation(row, ctx)))
+      : null,
   };
 }
 
@@ -116,15 +126,18 @@ async function progress(ctx: PublicActionContext, row: PublicOperationRecord): P
   const setupPhase = (value?: string) =>
     ["creating-environment", "starting-environment", "waiting-for-setup"].includes(value ?? "");
   const base = { ...status, pipelineId, ...(environmentId ? { environmentId } : {}) };
+  const failedInSetup =
+    phase === "failed" && (setupPhase(pipeline.failureContext?.phase) || !environmentId);
+  // The environment's setup signals describe this pipeline's own setup only
+  // while the pipeline is still in setup. Once it has passed setup, a later
+  // setup attempt on the same (reused) environment belongs to other work.
+  if (!setupPhase(phase) && !failedInSetup)
+    return { ...base, setup: "admitted", actions: ["open"] };
   if (env?.setupPhase === "failed" && !env.setupOverride && env.setupApprovalRequired)
     return { ...base, setup: "approval", actions: ["approve", "refresh"] };
-  if (
-    (env?.setupPhase === "failed" && !env.setupOverride) ||
-    (phase === "failed" && (setupPhase(pipeline.failureContext?.phase) || !environmentId))
-  )
+  if (failedInSetup || (env?.setupPhase === "failed" && !env.setupOverride))
     return { ...base, setup: "failed", actions: ["review"] };
-  if (setupPhase(phase)) return { ...base, setup: "starting", actions: ["refresh"] };
-  return { ...base, setup: "admitted", actions: ["open"] };
+  return { ...base, setup: "starting", actions: ["refresh"] };
 }
 
 async function kanbanStart(
@@ -165,6 +178,21 @@ async function persistPolicy(
   return start;
 }
 
+type DiscussionComment = {
+  id?: string | number;
+  body: string;
+  createdAt?: string;
+  updatedAt?: string;
+  authorName?: string;
+};
+
+/** Identity of a discussion's exact content, to compare two reads of it. */
+function discussion(comments: readonly DiscussionComment[] | undefined): string {
+  return JSON.stringify(
+    (comments ?? []).map((c) => [String(c.id ?? ""), c.updatedAt ?? c.createdAt ?? "", c.body]),
+  );
+}
+
 async function resolveLaunch(ctx: PublicActionContext, input: Launch) {
   const { projectId, taskId, source, revision, includeComments, ...choices } = input;
   const project = await requireProject(ctx, projectId);
@@ -186,17 +214,37 @@ async function resolveLaunch(ctx: PublicActionContext, input: Launch) {
   let ticket;
   if (source.type === "linear") {
     const link = await ctx.command.storage.linear.getLinearBoardLink(linearBoardLinkKey(project));
-    const issue = await ctx.invoke<LinearBuildIssue>("get_linear_issue", {
-      ...(link ? { projectId } : {}),
-      issueId: source.issueId,
-    });
+    const read = () =>
+      ctx.invoke<LinearBuildIssue & { comments: DiscussionComment[] }>("get_linear_issue", {
+        ...(link ? { projectId } : {}),
+        issueId: source.issueId,
+      });
+    const issue = await read();
     if (
       issue.updatedAt !== revision ||
       issue.id !== source.issueId ||
       issue.identifier !== source.issueIdentifier
     )
       throw stale;
-    ticket = linearIssueBuildTicket(issue, projectId, includeComments);
+    let comments: DiscussionComment[] = [];
+    if (includeComments) {
+      // The display read tolerates a failed comment fetch with an empty list.
+      // A build that selected the discussion must not run without it.
+      const apiKey = (await ctx.command.storage.kanban.getLinearAuth())?.apiKey;
+      if (!apiKey) throw new Error("Linear is not connected");
+      try {
+        comments = await listLinearIssueComments(apiKey, source.issueId);
+      } catch {
+        throw new Error(
+          "Could not read the Linear issue's comments. Try again, or build without comments.",
+        );
+      }
+      // Read the issue again after the discussion, so both describe one state.
+      const after = await read();
+      if (after.updatedAt !== revision || discussion(after.comments) !== discussion(comments))
+        throw stale;
+    }
+    ticket = linearIssueBuildTicket({ ...issue, comments }, projectId, includeComments);
   } else {
     const repo = resolveGitHubRepository(project.gitUrl);
     if (
@@ -204,11 +252,20 @@ async function resolveLaunch(ctx: PublicActionContext, input: Launch) {
       repo.name.toLowerCase() !== source.repositoryName.toLowerCase()
     )
       throw stale;
-    const issue = await ctx.invoke<GitHubIssueDetail>("get_github_issue", {
-      projectId,
-      issueNumber: source.issueNumber,
-    });
+    const read = () =>
+      ctx.invoke<GitHubIssueDetail>("get_github_issue", {
+        projectId,
+        issueNumber: source.issueNumber,
+      });
+    const issue = await read();
     if (issue.updatedAt !== revision || issue.number !== source.issueNumber) throw stale;
+    if (includeComments) {
+      // The issue and its comments are fetched independently. A second read
+      // that agrees on both proves they describe the same state.
+      const after = await read();
+      if (after.updatedAt !== revision || discussion(after.comments) !== discussion(issue.comments))
+        throw stale;
+    }
     ticket = githubIssueBuildTicket(
       {
         repositoryOwner: repo.owner,
@@ -241,6 +298,54 @@ async function resolveLaunch(ctx: PublicActionContext, input: Launch) {
     },
     ctx.command,
   );
+}
+
+/** The content a build runs, without the revision stamp the edit history adds. */
+function snapshotContent(snapshot: TaskSnapshot): string {
+  const hash = createHash("sha256");
+  hash.update(
+    JSON.stringify([
+      snapshot.title,
+      snapshot.description,
+      snapshot.acceptanceCriteria,
+      snapshot.acceptanceCriteriaItems ?? null,
+      snapshot.kind ?? null,
+      snapshot.comments.map((comment) => comment.text),
+      snapshot.images.map((image) => image.filename),
+    ]),
+  );
+  for (const image of snapshot.images) hash.update(image.data);
+  return hash.digest("hex");
+}
+
+/**
+ * Builds are admitted once per ticket while one is active, whatever revision
+ * it runs. A new launch may answer with that build only when it runs exactly
+ * the selected content and delivery choice; otherwise the user would be told a
+ * build of the edited ticket started when the old one is still running.
+ */
+function incompatibleActiveBuild(existing: BuildPipeline, start: StartBuildPipelineInput) {
+  return (
+    snapshotContent(existing.taskSnapshot) !== snapshotContent(start.taskSnapshot) ||
+    (start.deliveryPolicy !== undefined && existing.deliveryPolicy !== start.deliveryPolicy)
+  );
+}
+
+const ACTIVE_BUILD_DIFFERS =
+  "This ticket already has an active build of different content or choices. Open it, or stop it before building again.";
+
+async function activeBuildFor(ctx: PublicActionContext, start: StartBuildPipelineInput) {
+  const key = buildAdmissionKey(start);
+  for (const { snapshot } of await ctx.command.storage.listBuildPipelines(start.projectId)) {
+    if (
+      isBuildPipeline(snapshot) &&
+      snapshot.phase !== "complete" &&
+      snapshot.phase !== "failed" &&
+      snapshot.admissionKey === key
+    )
+      return snapshot;
+  }
+  return undefined;
 }
 
 async function admit(
@@ -330,6 +435,18 @@ const create: MutationActionHandler<Create> = {
 
 registerReconciler("ticket.create", async (row, ctx) => {
   if (row.generation === ctx.generation) return null;
+  return recoveredCreate(row, ctx);
+});
+
+/**
+ * What a creation actually committed, from the board and the reserved
+ * pipeline id. Used after a restart and to repair a receipt whose final write
+ * failed: a failed row without a ticket id is not proof that nothing was saved.
+ */
+async function recoveredCreate(
+  row: PublicOperationRecord,
+  ctx: PublicActionContext,
+): Promise<OperationPatch> {
   const projectId = row.resources.projectId;
   const task = projectId
     ? await ctx.command.storage.kanban.findKanbanTaskByRequestId(projectId, row.operationId)
@@ -345,7 +462,9 @@ registerReconciler("ticket.create", async (row, ctx) => {
         ticketId: task.id,
         projectId,
         status: task.status,
-        ...(row.scope.startsWith("complete-ticket:") ? { ticketRevision: task.createdAt } : {}),
+        ...(row.scope.startsWith("complete-ticket:")
+          ? { ticketRevision: task.updatedAt ?? task.createdAt }
+          : {}),
         ...(id ? { pipelineId: id } : {}),
       },
     };
@@ -354,7 +473,31 @@ registerReconciler("ticket.create", async (row, ctx) => {
     result: task ? { ticketId: task.id } : {},
     error: { code: "run-interrupted", message: "Ticket request interrupted. Review the board." },
   };
-});
+}
+
+/**
+ * A finished creation whose receipt names no ticket: look for the ticket its
+ * request saved, and repair the receipt from it. Only after this check does
+ * a finished row without a ticket id mean that no ticket was saved.
+ */
+async function repairedCreate(
+  ctx: PublicActionContext,
+  row: PublicOperationRecord,
+): Promise<PublicOperationRecord> {
+  if (row.action !== "ticket.create" || isActiveRecord(row)) return row;
+  if (typeof row.result?.ticketId === "string") return row;
+  const projectId = row.resources.projectId;
+  const task = projectId
+    ? await ctx.command.storage.kanban.findKanbanTaskByRequestId(projectId, row.operationId)
+    : null;
+  if (!task) return row;
+  const outcome = await recoveredCreate(row, ctx);
+  const repaired = await ctx.command.storage.publicOperations.updatePublicOperation(
+    row.operationId,
+    ({ error: _stale, ...stored }) => ({ ...stored, ...outcome }),
+  );
+  return repaired ?? row;
+}
 
 export function registerTicketOperations(
   register: CommandRegistrar,
@@ -398,22 +541,36 @@ export function registerTicketOperations(
           resources: { projectId: input.projectId },
           resolved: { pipelineId: randomUUID() },
           async execute(operation) {
+            const reserved = operation.current().resolved?.pipelineId;
+            const refused = (message: string) =>
+              ({
+                state: "failed",
+                result: { ticketId: input.taskId },
+                error: { code: "operation-failed", message },
+              }) as const;
             try {
+              // Checked before the launch writes its delivery choice to the ticket.
+              const active = await activeBuildFor(ctx, start);
+              if (active && incompatibleActiveBuild(active, start))
+                return refused(ACTIVE_BUILD_DIFFERS);
               await persistPolicy(ctx, start, input.revision, input.includeComments);
               admitted = await admit(ctx, operation, start);
             } catch {
-              return {
-                state: "failed",
-                result: { ticketId: input.taskId },
-                error: {
-                  code: "operation-failed",
-                  message: "Build could not start. Check the ticket and environment setup.",
-                },
-              };
+              return refused("Build could not start. Check the ticket and environment setup.");
+            }
+            const reused = admitted.id !== reserved;
+            // Another launch admitted first, between the check and admission.
+            if (reused && incompatibleActiveBuild(admitted, start)) {
+              admitted = undefined;
+              return refused(ACTIVE_BUILD_DIFFERS);
             }
             return {
               state: "succeeded",
-              result: { pipelineId: admitted.id, ticketId: input.taskId },
+              result: {
+                pipelineId: admitted.id,
+                ticketId: input.taskId,
+                ...(reused ? { reused: true } : {}),
+              },
             };
           },
         };

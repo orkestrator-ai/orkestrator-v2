@@ -121,14 +121,25 @@ export async function coordinatorBuildTicket(
     input.expectedRevision !== (task.updatedAt ?? task.createdAt)
   )
     throw new Error("Ticket changed. Reload before building.");
-  return freezeKanbanTicket(context, task, { ...input, coordinator: true });
+  return freezeKanbanTicket(context, task, {
+    ...input,
+    coordinator: true,
+    // A launch bound to a revision selected that ticket's images too.
+    requireAllImages: input.expectedRevision !== undefined,
+  });
 }
 
 export async function freezeKanbanTicket(
   context: Pick<CommandContext, "storage" | "nodeCoordination" | "nodes">,
   task: KanbanTask,
-  input: { taskSnapshot?: TaskSnapshot; includeComments?: boolean; coordinator?: boolean } = {},
+  input: {
+    taskSnapshot?: TaskSnapshot;
+    includeComments?: boolean;
+    coordinator?: boolean;
+    requireAllImages?: boolean;
+  } = {},
 ) {
+  const strict = !input.coordinator || input.requireAllImages === true;
   const build = kanbanTaskBuildTicket(task);
   if (input.includeComments === false) build.taskSnapshot.comments = [];
   const snapshot = build.taskSnapshot;
@@ -156,14 +167,14 @@ export async function freezeKanbanTicket(
   let imageBytes = 0;
   const hasImageCapacity = () =>
     snapshot.images.length < MAX_ATTACHMENT_COUNT && imageBytes < MAX_TOTAL_ATTACHMENT_BYTES;
-  const addImage = (image: TaskSnapshotImage) => {
+  const addImage = (image: TaskSnapshotImage): "added" | "duplicate" | "rejected" => {
     const size = base64ByteLength(image.data);
     if (
       size === 0 ||
       size > MAX_ATTACHMENT_BYTES ||
       imageBytes + size > MAX_TOTAL_ATTACHMENT_BYTES
     ) {
-      return;
+      return "rejected";
     }
     if (
       input.coordinator &&
@@ -171,28 +182,42 @@ export async function freezeKanbanTicket(
         ({ filename, data }) => filename === image.filename && data === image.data,
       )
     ) {
-      return;
+      return "duplicate";
     }
     snapshot.images.push(image);
     imageBytes += size;
+    return "added";
   };
   // Read one image at a time. A synced image can require a node transfer.
-  // The coordinator has always bounded its combined context by taking
-  // available images in order. A direct ticket launch requires every image.
+  // An unbound coordinator launch keeps its bounded context by taking the
+  // available images in order, and records each one it left out so no stage
+  // mistakes the snapshot for the whole ticket. A direct launch, or a
+  // coordinator launch bound to a revision, requires every image.
+  const omitted: string[] = [];
   for (const { filename, id } of task.images ?? []) {
-    const before = snapshot.images.length;
+    let added: ReturnType<typeof addImage> = "rejected";
     if (hasImageCapacity()) {
       try {
-        addImage({ filename, data: await readKanbanImageData(context, id) });
+        added = addImage({ filename, data: await readKanbanImageData(context, id) });
       } catch {
-        if (!input.coordinator)
+        if (strict)
           throw new Error("A ticket image is unavailable. Restore or remove it before building.");
+        omitted.push(`${filename} (unavailable)`);
+        continue;
       }
-    } else if (input.coordinator) break;
-    if (!input.coordinator && snapshot.images.length === before)
-      throw new Error("Ticket exceeds the build image budget");
+    }
+    if (added === "rejected") {
+      if (strict) throw new Error("Ticket exceeds the build image budget");
+      omitted.push(`${filename} (over the build image budget)`);
+    }
   }
-  if (!input.coordinator) assertValidPromptImages(snapshot.images);
+  if (strict) assertValidPromptImages(snapshot.images);
+  if (omitted.length) {
+    const note = `Ticket images not included in this build: ${omitted.slice(0, 20).join(", ")}${omitted.length > 20 ? `, and ${omitted.length - 20} more` : ""}.`;
+    snapshot.coordinatorBrief = snapshot.coordinatorBrief
+      ? `${snapshot.coordinatorBrief}\n\n${note}`
+      : note;
+  }
   for (const image of coordinator?.images ?? []) {
     if (!hasImageCapacity()) break;
     addImage(image);

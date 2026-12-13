@@ -24,6 +24,16 @@ const startBuildPipelineMock = mock(async (_input: unknown) =>
     projectId: "project-1",
   }),
 );
+const noOperation = { installationId: "install-1", namespace: "ns-1", operation: null };
+const getTicketOperationMock = mock(async (_input: unknown): Promise<unknown> => noOperation);
+const getBuildPipelineMock = mock(async (id: string) => ({
+  snapshot: buildPipelineFixture({
+    id,
+    environmentId: "env-new",
+    taskId: "task-1",
+    projectId: "project-1",
+  }),
+}));
 const getKanbanImageDataMock = mock(async (imageId: string) =>
   imageId === "image-bad" ? Promise.reject(new Error("missing image")) : `data:${imageId}`,
 );
@@ -31,6 +41,8 @@ const getKanbanImageDataMock = mock(async (imageId: string) =>
 mock.module("@/lib/backend", () => ({
   ...realBackendSnapshot,
   launchBuildPipeline: startBuildPipelineMock,
+  getTicketOperation: getTicketOperationMock,
+  getBuildPipeline: getBuildPipelineMock,
   getKanbanImageData: getKanbanImageDataMock,
 }));
 
@@ -97,6 +109,29 @@ function startInput() {
   return startBuildPipelineMock.mock.calls[0]?.[0] as Record<string, unknown>;
 }
 
+function ticketOperation(state: string, extra: Record<string, unknown> = {}) {
+  return {
+    ...noOperation,
+    operation: {
+      operationId: "op-1",
+      revision: 1,
+      stage: state,
+      state,
+      setup: "none",
+      actions: [],
+      ...extra,
+    },
+  };
+}
+
+function launchKeys() {
+  return startBuildPipelineMock.mock.calls.map(
+    (call) => (call[0] as { requestId: string }).requestId,
+  );
+}
+
+const PENDING_LAUNCHES = "orkestrator.pending-build-launches.v1";
+
 function buildTabs(environmentId: string) {
   const state = appCommandStore(paneLayoutStore).getState().environments.get(environmentId);
   return state ? getAllLeaves(state.root).flatMap((leaf) => leaf.tabs) : [];
@@ -107,6 +142,8 @@ describe("useBuildPipeline", () => {
     cleanup();
     localStorage.clear();
     startBuildPipelineMock.mockClear();
+    getTicketOperationMock.mockClear();
+    getBuildPipelineMock.mockClear();
     getKanbanImageDataMock.mockClear();
     appCommandStore(buildPipelineStore).setState({
       pipelines: new Map(),
@@ -606,6 +643,129 @@ describe("useBuildPipeline", () => {
     expect(toastErrorMock).toHaveBeenCalledWith("Failed to start build pipeline", {
       description: "Unknown error",
     });
+  });
+
+  test("a launch whose reply and status read were both lost reconciles its key after a reload", async () => {
+    startBuildPipelineMock.mockRejectedValueOnce(new Error("connection lost"));
+    getTicketOperationMock.mockRejectedValueOnce(new Error("connection lost"));
+    const first = renderHookInAppCommandScope(() => useBuildPipeline());
+
+    let pipelineId: string | undefined = "unset";
+    await act(async () => {
+      pipelineId = await first.result.current.startBuild(task, "local");
+    });
+    expect(pipelineId).toBeUndefined();
+    const [requestId] = launchKeys();
+    // The key outlives the failure, and holds no ticket content.
+    const stored = localStorage.getItem(PENDING_LAUNCHES) ?? "";
+    expect(stored).toContain(requestId!);
+    expect(stored).not.toContain(task.title);
+    expect(stored).not.toContain(task.description);
+
+    // Still unreachable: nothing is started under a new key.
+    getTicketOperationMock.mockRejectedValueOnce(new Error("connection lost"));
+    await act(async () => {
+      pipelineId = await first.result.current.startBuild(task, "local");
+    });
+    expect(pipelineId).toBeUndefined();
+    expect(startBuildPipelineMock).toHaveBeenCalledTimes(1);
+
+    // A reload: only the browser's storage survives. The first build has
+    // since ended, so the backend's active-build guard no longer applies.
+    first.unmount();
+    cleanup();
+    getTicketOperationMock.mockResolvedValueOnce(
+      ticketOperation("succeeded", { pipelineId: "pipeline-new", environmentId: "env-new" }),
+    );
+    getBuildPipelineMock.mockResolvedValueOnce({
+      snapshot: buildPipelineFixture({
+        id: "pipeline-new",
+        environmentId: "env-new",
+        taskId: "task-1",
+        projectId: "project-1",
+        phase: "complete",
+      }),
+    });
+    const reloaded = renderHookInAppCommandScope(() => useBuildPipeline());
+    await act(async () => {
+      pipelineId = await reloaded.result.current.startBuild(task, "local");
+    });
+
+    expect(pipelineId).toBe("pipeline-new");
+    expect(startBuildPipelineMock).toHaveBeenCalledTimes(1);
+    expect(getTicketOperationMock.mock.calls.at(-1)?.[0]).toEqual({
+      projectId: "project-1",
+      taskId: "task-1",
+      requestId,
+    });
+    expect(appCommandStore(buildPipelineStore).getState().pipelines.has("pipeline-new")).toBe(true);
+    expect(localStorage.getItem(PENDING_LAUNCHES)).toBeNull();
+  });
+
+  test("a pending launch known to have failed gives the next click a fresh key", async () => {
+    startBuildPipelineMock.mockRejectedValueOnce(new Error("connection lost"));
+    getTicketOperationMock.mockRejectedValueOnce(new Error("connection lost"));
+    const { result } = renderHookInAppCommandScope(() => useBuildPipeline());
+    await act(async () => {
+      await result.current.startBuild(task, "local");
+    });
+
+    getTicketOperationMock.mockResolvedValueOnce(ticketOperation("failed"));
+    let pipelineId: string | undefined;
+    await act(async () => {
+      pipelineId = await result.current.startBuild(task, "local");
+    });
+
+    expect(pipelineId).toBe("pipeline-new");
+    const [lost, fresh] = launchKeys();
+    expect(launchKeys()).toHaveLength(2);
+    expect(fresh).not.toBe(lost);
+    expect(getTicketOperationMock.mock.calls.at(-1)?.[0]).toMatchObject({ requestId: lost });
+    expect(localStorage.getItem(PENDING_LAUNCHES)).toBeNull();
+  });
+
+  test("a pending launch that started for an older revision does not block a new build", async () => {
+    startBuildPipelineMock.mockRejectedValueOnce(new Error("connection lost"));
+    getTicketOperationMock.mockRejectedValueOnce(new Error("connection lost"));
+    const { result } = renderHookInAppCommandScope(() => useBuildPipeline());
+    await act(async () => {
+      await result.current.startBuild(task, "local");
+    });
+
+    getTicketOperationMock.mockResolvedValueOnce(
+      ticketOperation("succeeded", { pipelineId: "pipeline-old" }),
+    );
+    await act(async () => {
+      await result.current.startBuild({ ...task, updatedAt: "2026-12-01" }, "local");
+    });
+
+    expect(launchKeys()).toHaveLength(2);
+    expect(launchKeys()[1]).not.toBe(launchKeys()[0]);
+    expect(startBuildPipelineMock.mock.calls[1]?.[0]).toMatchObject({ revision: "2026-12-01" });
+    expect(getBuildPipelineMock).not.toHaveBeenCalled();
+  });
+
+  test("a launch still being admitted is reported, not started again", async () => {
+    startBuildPipelineMock.mockRejectedValueOnce(new Error("connection lost"));
+    getTicketOperationMock.mockResolvedValueOnce(ticketOperation("running"));
+    const { result } = renderHookInAppCommandScope(() => useBuildPipeline());
+    await act(async () => {
+      await result.current.startBuild(task, "local");
+    });
+
+    toastErrorMock.mockClear();
+    getTicketOperationMock.mockResolvedValueOnce(ticketOperation("running"));
+    let pipelineId: string | undefined = "unset";
+    await act(async () => {
+      pipelineId = await result.current.startBuild(task, "local");
+    });
+
+    expect(pipelineId).toBeUndefined();
+    expect(startBuildPipelineMock).toHaveBeenCalledTimes(1);
+    expect(toastErrorMock).toHaveBeenCalledWith("Failed to start build pipeline", {
+      description: "This ticket's previous build request is still starting.",
+    });
+    expect(localStorage.getItem(PENDING_LAUNCHES)).toContain(launchKeys()[0]!);
   });
 
   test("navigation does not synthesize a build tab before backend layout hydration", async () => {

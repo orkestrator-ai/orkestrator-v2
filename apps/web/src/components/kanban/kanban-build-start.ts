@@ -130,10 +130,16 @@ export function startKanbanBuildInBackground({
   const run = async () => {
     try {
       const clearing = kanban.getState().pendingBuildStatusClear(task.id);
-      if (clearing) await clearing;
+      let current = task;
+      if (clearing) {
+        await clearing;
+        // The clear unlinked the old build and moved the ticket's revision;
+        // a launch with the revision from before it is rejected as stale.
+        current = kanban.getState().tasks.find((candidate) => candidate.id === task.id) ?? task;
+      }
       if (!isCurrent()) return;
       const pipelineId = await startBuild(
-        task,
+        current,
         selection.environmentType,
         selection.steps.build.agent,
         {

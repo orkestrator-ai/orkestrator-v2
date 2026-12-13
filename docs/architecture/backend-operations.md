@@ -114,12 +114,31 @@ of individual ticket edits.
 - `launch_ticket_build` binds a request key to a project, source, ticket,
   revision and launch choices. The owner checks the revision and resolves
   content and defaults before admission. The persisted pipeline holds the
-  snapshot. Receipts contain identifiers and status only.
+  snapshot. Receipts contain identifiers and status only. The browser keeps
+  an ordinary launch's request key (`useBuildPipeline`, in local storage:
+  identifiers, the revision and a digest of the choices, at most 32 entries)
+  until it sees the outcome. The next launch of that ticket reconciles the
+  key first, so losing both the reply and the status read, or reloading,
+  never sends a second key for the same launch.
 - `get_ticket_operation` reads by project and optional request key. Supply a
   ticket ID to find its creation or launch. The owner reconciles the receipt
   with its pipeline and environment, including setup approval and failure.
-  On restart the deterministic ticket ID and reserved pipeline ID establish
-  what committed. Missing proof never triggers another start.
+  Environment setup signals count only while the pipeline is still in setup;
+  a later setup attempt on a reused environment does not rewrite a past
+  build. On restart the deterministic ticket ID and reserved pipeline ID
+  establish what committed. Missing proof never triggers another start.
+- A finished creation whose receipt names no ticket is checked against the
+  board by its request before it is reported, and the receipt is repaired
+  when the ticket exists (its final write can fail after the board commit).
+  So a finished creation with no ticket ID, or no operation for the key,
+  means nothing was saved, and the dialog may release the draft for a fresh
+  request.
+- While a build of the ticket is active, a new launch answers with it only
+  when it runs the same content and delivery choice. Otherwise the launch is
+  refused before the ticket's policy is written.
+- A launch that includes a Linear or GitHub discussion reads the comments
+  strictly (a failed read refuses the launch) and reads the issue again after
+  them; both reads must agree on the revision and the discussion.
 
 For a machine selection the source saves the complete ticket first. The
 destination owns the launch and status read under its own project. The

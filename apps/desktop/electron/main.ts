@@ -1564,9 +1564,22 @@ async function startApplication(): Promise<void> {
   });
   const dataDir = app.getPath("userData");
   const isAgentTest = runtimeFlavor === "agent-test";
-  const mode = isAgentTest ? "desktop" : await localBackendMode(dataDir);
+  // A verified service or foreground owner that is not this desktop's
+  // service keeps Local unavailable, without provisioning or a child, while
+  // saved remote machines still open (handleLocalStartFailure below).
+  const { mode, ownershipConflict } = isAgentTest
+    ? { mode: "desktop" as const, ownershipConflict: null }
+    : await localBackendMode(dataDir).then(
+        (mode) => ({ mode, ownershipConflict: null }),
+        (error: unknown) => ({
+          mode: "desktop" as const,
+          ownershipConflict: error instanceof Error ? error : new Error(String(error)),
+        }),
+      );
   const service = mode === "service";
-  const artifacts = service
+  // No local child to provision: an attached service, or a refused directory.
+  const noLocalChild = service || ownershipConflict !== null;
+  const artifacts = noLocalChild
     ? []
     : pinnedArtifactsForPlatforms(
         await desktopPlatformSelection(
@@ -1589,7 +1602,7 @@ async function startApplication(): Promise<void> {
   // D-3); the backend still waits for it below.
   const persistedActiveConnectionId = peekPersistedActiveConnectionId(dataDir);
   const permissionGate =
-    !service &&
+    !noLocalChild &&
     shouldProbeMacOsPermissionsBeforeBackend({
       runtimeFlavor,
       persistedActiveConnectionId,
@@ -1623,7 +1636,7 @@ async function startApplication(): Promise<void> {
   // launch-to-ready (#1652 compares it before and after stamps).
   const toolchainStartedAt = performance.now();
   let toolchainFullCheckDeferred = false;
-  const toolchainBinDir = service
+  const toolchainBinDir = noLocalChild
     ? undefined
     : await preparePinnedToolchains({
         dataDir,
@@ -1647,11 +1660,11 @@ async function startApplication(): Promise<void> {
           toolchainFullCheckDeferred = true;
         },
       });
-  if (!service && !toolchainBinDir) {
+  if (!noLocalChild && !toolchainBinDir) {
     permissionGate?.dispose();
     return;
   }
-  if (!service)
+  if (!noLocalChild)
     toolchainLog.info("prepare.ready", {
       durationMs: Math.round(performance.now() - toolchainStartedAt),
     });
@@ -1685,6 +1698,23 @@ async function startApplication(): Promise<void> {
       mode,
       onServiceRestart: () => {
         void connectionManager?.refreshLocal().catch(() => undefined);
+      },
+      onServiceRecovered: () => {
+        // The same attached client kept rediscovering and serves again.
+        const client = backendProcess.currentClient;
+        if (!client || quitReopen.isQuitting()) return;
+        // A Local that was already unavailable when the connections were
+        // created holds a stand-in client; that needs a restart, as before.
+        if (
+          connectionManager &&
+          connectionManager.backendForConnection(LOCAL_CONNECTION_ID) !== client
+        )
+          return;
+        localExit.error = undefined;
+        backend = client;
+        connectionManager?.markLocalBackendAvailable();
+        void connectionManager?.refreshLocal().catch(() => undefined);
+        if (localHandoffStarted) publishConnectionLists();
       },
       isDev,
       appVersion: desktopApplicationVersion(app),
@@ -1749,7 +1779,7 @@ async function startApplication(): Promise<void> {
   // backend is started or attached first. Binding waits until `startLocal`
   // has authenticated and started its event listener,
   // and the connections have initialised.
-  const localStart = startLocal();
+  const localStart = ownershipConflict ? Promise.reject(ownershipConflict) : startLocal();
   // Awaited below; until then a failed start must not count as unhandled.
   localStart.catch(() => undefined);
   // The startup document's preload reads its connection over IPC as it loads.

@@ -7,6 +7,7 @@ import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
 import type { StandaloneStartupFailure } from "@orkestrator/protocol/node/standalone-service";
+import { createBackendOwnershipLock } from "@orkestrator/protocol/node/process-owner-lock";
 import { PUBLIC_API_LIMITS } from "@orkestrator/protocol/public-api";
 import { defaultDataDir, isDefaultDataDir } from "../../../../../apps/backend/src/data-dir.js";
 import {
@@ -155,16 +156,73 @@ function portArgument(args: readonly string[] | undefined): string | undefined {
   return index >= 0 ? args?.[index + 1] : undefined;
 }
 
-function runManager(argv: string[], allowFailure = false): { ok: boolean; output: string } {
+interface ManagerResult {
+  ok: boolean;
+  /** The exit status, or null when the command timed out or could not run. */
+  status: number | null;
+  stdout: string;
+  output: string;
+}
+
+function runManager(argv: string[], allowFailure = false): ManagerResult {
   const result = spawnSync(argv[0]!, argv.slice(1), { encoding: "utf8", timeout: 60_000 });
-  const ok = result.status === 0;
+  const status = result.error || typeof result.status !== "number" ? null : result.status;
+  const ok = status === 0;
   if (!ok && !allowFailure) {
     throw new CliError(
       "operation-failed",
       `${argv.join(" ")} failed: ${(result.stderr || result.stdout || "").trim().slice(0, 300)}`,
     );
   }
-  return { ok, output: `${result.stdout ?? ""}${result.stderr ?? ""}` };
+  return {
+    ok,
+    status,
+    stdout: result.stdout ?? "",
+    output: `${result.stdout ?? ""}${result.stderr ?? ""}`,
+  };
+}
+
+/** launchctl's exit status for a job it has no record of ("Could not find service"). */
+const LAUNCHD_NO_SUCH_JOB = 113;
+
+/**
+ * What the manager's status probe proves. Only an answer that names the job
+ * as absent or inactive is `stopped`; a timeout, a probe that could not run or
+ * an unexpected answer is `unknown`, never taken as proof of shutdown.
+ */
+export function managerJobState(
+  manager: "launchd" | "systemd",
+  probe: Pick<ManagerResult, "status" | "stdout" | "output">,
+): "running" | "stopped" | "unknown" {
+  if (probe.status === null) return "unknown";
+  if (probe.status === 0) return "running";
+  if (manager === "systemd") {
+    const state = probe.stdout.trim().split("\n").at(-1)?.trim();
+    return state === "inactive" || state === "failed" || state === "unknown"
+      ? "stopped"
+      : "unknown";
+  }
+  return probe.status === LAUNCHD_NO_SUCH_JOB || /could not find service/i.test(probe.output)
+    ? "stopped"
+    : "unknown";
+}
+
+/**
+ * Stops the unit by name and reports whether it is confirmed stopped. Works
+ * whether or not the unit file still exists: a loaded job can outlive it.
+ */
+async function stopServiceConfirmed(
+  unit: { manager: "launchd" | "systemd"; name: string; file: string },
+  dataDir: string,
+): Promise<boolean> {
+  const commands = serviceManagerCommands(unit);
+  let stopped = runManager(commands.unload[0]!, true).ok;
+  if (!stopped && unit.manager === "systemd") stopped = runManager(commands.stop, true).ok;
+  if (stopped) return true;
+  return (
+    managerJobState(unit.manager, runManager(commands.status, true)) === "stopped" &&
+    (await activeOwner(dataDir)) !== "service"
+  );
 }
 
 async function activeOwner(dataDir: string) {
@@ -179,6 +237,35 @@ async function activeOwner(dataDir: string) {
   } catch (error) {
     return isDescriptorRefusal(error) ? "unknown" : "unreported";
   }
+}
+
+/**
+ * Undoes a desktop enrollment this install published when a later step
+ * failed, so the desktop is not left depending on a service that never came
+ * up. A unit this install created is stopped and removed first; when that stop
+ * cannot be confirmed the enrollment stays, because clearing it would let the
+ * desktop start a backend beside a service that may still be running. A unit
+ * that existed before keeps running as it did, unenrolled.
+ */
+async function rollBackEnrollment(
+  context: CommandContext,
+  dataDir: string,
+  unit: { manager: "launchd" | "systemd"; name: string; file: string },
+  unitExisted: boolean,
+  loading: boolean,
+): Promise<void> {
+  const service = await import("@orkestrator/protocol/node/standalone-service");
+  if (!unitExisted) {
+    if (loading && !(await stopServiceConfirmed(unit, dataDir))) {
+      context.io.stderr(
+        "The service could not be confirmed stopped, so desktop service mode stays enabled. Run orkestrator service uninstall once it has stopped.\n",
+      );
+      return;
+    }
+    for (const argv of serviceManagerCommands(unit).unload.slice(1)) runManager(argv, true);
+    await rm(unit.file, { force: true });
+  }
+  await service.setDesktopService(dataDir, false);
 }
 
 export const serviceCommands: CommandSpec[] = [
@@ -383,66 +470,108 @@ export const serviceCommands: CommandSpec[] = [
         );
       }
       throwIfInterrupted(context.signal);
-      await service.installLauncher(layout, releaseDir);
-      const rollbackTarget = service.nextRollbackTarget(
-        layout,
-        service.readServiceConfig(layout),
-        service.linkedVersion(layout.current),
-        version,
-      );
-      throwIfInterrupted(context.signal);
-      await service.activateRelease(layout, version);
-      const installGeneration = randomUUID();
-      await service.writeServiceConfig(layout, {
-        installGeneration,
-        version: 1,
-        dataDir,
-        bun,
-        bunVersion,
-        args: serveArgs,
-        ...(rollbackTarget ? { rollbackTarget } : {}),
-        installedAt: new Date().toISOString(),
-      });
-      if (desktop) await service.setDesktopService(dataDir, true);
-      await mkdir(layout.logs, { recursive: true });
-      await mkdir(path.dirname(unit.file), { recursive: true });
-      await writeFile(unit.file, unit.contents);
+      // A new enrollment is published under the ownership lock every backend
+      // takes, after rechecking the owner: a desktop or foreground backend that
+      // started during the download must not stay the owner of an enrolled
+      // directory. A service already serving it holds the lock and is restarted
+      // below with the new configuration.
+      const newEnrollment = desktop && !service.desktopUsesService(dataDir);
+      let releaseLock: (() => void) | null = null;
+      if (newEnrollment) {
+        releaseLock = createBackendOwnershipLock(dataDir)();
+        const recheck = await activeOwner(dataDir);
+        if (
+          recheck === "desktop" ||
+          recheck === "foreground" ||
+          (!releaseLock && recheck !== "service")
+        ) {
+          releaseLock?.();
+          throw new CliError(
+            "operation-failed",
+            recheck === "desktop" || recheck === "foreground"
+              ? "Quit the desktop or foreground backend before installing a service for this directory."
+              : "Another backend is starting for this directory. Quit it, or wait for it to finish starting, then run this command again.",
+            { retryable: true },
+          );
+        }
+      }
+      const unitExisted = existsSync(unit.file);
+      let enrolled = false;
+      let loading = false;
       const started = parsed.options["skip-start"] !== true;
       const logFile = path.join(layout.logs, "service.log");
       let connection: ServiceConnection | null = null;
-      if (started) {
-        // A backend already serving this data directory (a reinstall) is
-        // replaced; only a new generation's descriptor describes this install.
-        const previousGeneration = await currentDescriptorGeneration(dataDir);
-        // The generation excludes failures written by the old launcher while
-        // manager commands run; the timestamp also excludes earlier logs.
-        const loadedAt = Date.now();
-        const logOffset = await stat(logFile).then(
-          (file) => file.size,
-          () => 0,
+      try {
+        await service.installLauncher(layout, releaseDir);
+        const rollbackTarget = service.nextRollbackTarget(
+          layout,
+          service.readServiceConfig(layout),
+          service.linkedVersion(layout.current),
+          version,
         );
-        const commands = serviceManagerCommands(unit);
-        commands.load.forEach((argv, index) =>
-          // Unloading an absent launchd job fails; that first step is best effort.
-          runManager(argv, unit.manager === "launchd" && index === 0),
-        );
-        if (readyWaitMs > 0) {
-          context.io.stderr("Waiting for the backend to start…\n");
-          connection = await awaitServiceConnection(dataDir, previousGeneration, {
-            timeoutMs: readyWaitMs,
-            signal: context.signal,
-            expectedVersion: version,
-            assertStarting: async () => {
-              const failure = service.readStartupFailure(
-                layout,
-                version,
-                loadedAt,
-                installGeneration,
-              );
-              if (failure) throw await startupFailedError(version, failure, logFile, logOffset);
-            },
-          });
+        throwIfInterrupted(context.signal);
+        await service.activateRelease(layout, version);
+        const installGeneration = randomUUID();
+        await service.writeServiceConfig(layout, {
+          installGeneration,
+          version: 1,
+          dataDir,
+          bun,
+          bunVersion,
+          args: serveArgs,
+          ...(rollbackTarget ? { rollbackTarget } : {}),
+          installedAt: new Date().toISOString(),
+        });
+        await mkdir(layout.logs, { recursive: true });
+        await mkdir(path.dirname(unit.file), { recursive: true });
+        await writeFile(unit.file, unit.contents);
+        // Enrollment follows the unit it depends on, and precedes the start so a
+        // desktop launched meanwhile attaches rather than competing.
+        if (newEnrollment) {
+          await service.setDesktopService(dataDir, true);
+          enrolled = true;
         }
+        releaseLock?.();
+        releaseLock = null;
+        if (started) {
+          // A backend already serving this data directory (a reinstall) is
+          // replaced; only a new generation's descriptor describes this install.
+          const previousGeneration = await currentDescriptorGeneration(dataDir);
+          // The generation excludes failures written by the old launcher while
+          // manager commands run; the timestamp also excludes earlier logs.
+          const loadedAt = Date.now();
+          const logOffset = await stat(logFile).then(
+            (file) => file.size,
+            () => 0,
+          );
+          const commands = serviceManagerCommands(unit);
+          loading = true;
+          commands.load.forEach((argv, index) =>
+            // Unloading an absent launchd job fails; that first step is best effort.
+            runManager(argv, unit.manager === "launchd" && index === 0),
+          );
+          if (readyWaitMs > 0) {
+            context.io.stderr("Waiting for the backend to start…\n");
+            connection = await awaitServiceConnection(dataDir, previousGeneration, {
+              timeoutMs: readyWaitMs,
+              signal: context.signal,
+              expectedVersion: version,
+              assertStarting: async () => {
+                const failure = service.readStartupFailure(
+                  layout,
+                  version,
+                  loadedAt,
+                  installGeneration,
+                );
+                if (failure) throw await startupFailedError(version, failure, logFile, logOffset);
+              },
+            });
+          }
+        }
+      } catch (error) {
+        releaseLock?.();
+        if (enrolled) await rollBackEnrollment(context, dataDir, unit, unitExisted, loading);
+        throw error;
       }
       return {
         action: "service.install",
@@ -528,26 +657,24 @@ export const serviceCommands: CommandSpec[] = [
       const dataDir = dataDirectory(context, parsed);
       const { service, layout, unit } = await unitFor(context, dataDir, process.execPath);
       const config = service.readServiceConfig(layout);
-      if (existsSync(unit.file)) {
+      const enrolled = service.desktopUsesService(dataDir);
+      const purge = parsed.options.purge === true;
+      // The enrollment and the releases go only once the service is proven
+      // stopped, by its unit name: a loaded job can outlive its unit file.
+      const mustConfirm = enrolled || purge;
+      if (existsSync(unit.file) || mustConfirm) {
         const commands = serviceManagerCommands(unit);
-        const stopped = runManager(commands.unload[0]!, true);
-        if (
-          !stopped.ok &&
-          service.desktopUsesService(dataDir) &&
-          (unit.manager === "systemd" ||
-            runManager(commands.status, true).ok ||
-            (await activeOwner(dataDir)) === "service")
-        ) {
+        if (!(await stopServiceConfirmed(unit, dataDir)) && mustConfirm) {
           throw new CliError(
             "operation-failed",
-            "Could not confirm service shutdown. Desktop service mode is still enabled. Check orkestrator service status before retrying.",
+            `Could not confirm service shutdown. ${enrolled ? "Desktop service mode is still enabled and the" : "The"} unit and releases were kept. Check orkestrator service status before retrying.`,
           );
         }
         for (const argv of commands.unload.slice(1)) runManager(argv, true);
         await rm(unit.file, { force: true });
       }
       await service.setDesktopService(dataDir, false);
-      if (parsed.options.purge === true) await rm(layout.root, { recursive: true, force: true });
+      if (purge) await rm(layout.root, { recursive: true, force: true });
       return {
         action: "service.uninstall",
         result: { dataDir, unit: unit.name, removed: true, purged: parsed.options.purge === true },

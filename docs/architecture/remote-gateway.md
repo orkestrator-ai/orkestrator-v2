@@ -86,13 +86,29 @@ login session. On Linux, enable lingering for unattended work after logout.
 
 The opt-in is the presence of `backend/desktop-service` in that directory.
 All backend entry points acquire the same process lock before storage opens
-and retain it through drain. The private version 1 descriptor adds `owner`
-(`desktop`, `service` or `foreground`). Electron verifies file permissions,
-process identity, the local control endpoint and a compatible authenticated
-hello matching installation and generation. On disconnect it suspends the
-route and retries discovery for the same installation with bounded backoff.
-A changed generation discards replay cursors. Discovery never resends a
-mutation. The launcher owns toolchains and service updates.
+and retain it through drain. Under the lock a backend refuses to start only
+when the instance descriptor names a process whose identity still matches;
+a descriptor left by a crash whose pid was reused does not block startup.
+The private version 1 descriptor adds `owner` (`desktop`, `service` or
+`foreground`). When a verified service or foreground backend owns an
+unenrolled directory, Electron leaves Local unavailable but still opens saved
+remote machines.
+
+`service install --desktop` publishes a new enrollment under that lock after
+rechecking the owner, writes it only after the unit, and removes it again when
+the install then fails. `service uninstall` stops the unit by name even when
+its file is gone, and keeps the enrollment, unit and releases unless the
+manager confirms the job is stopped or absent; a timed-out or failed probe is
+not proof.
+
+Electron verifies file permissions, process identity, the local control
+endpoint and a compatible authenticated hello matching installation and
+generation. On disconnect it suspends the route and retries discovery for the
+same installation with backoff. Only an open event stream resets the backoff;
+after about a minute of failures Local is reported unavailable, and discovery
+keeps retrying at the capped interval so the same session recovers when the
+service returns. A changed generation discards replay cursors. Discovery never
+resends a mutation. The launcher owns toolchains and service updates.
 
 ## Connecting `orkestrator.dev`
 

@@ -45,13 +45,16 @@ async function descriptorIn(dataDir: string) {
 }
 
 // Do this before first-run selection or toolchain activation. A running
-// standalone instance by itself never opts a desktop in.
-export async function localBackendMode(dataDir: string) {
+// standalone instance by itself never opts a desktop in. Only a verified
+// service or foreground owner is refused here; a descriptor with no owner
+// comes from an earlier release (a desktop still draining after an upgrade,
+// or a pre-lock standalone backend), which the child's own ownership fence
+// waits for or refuses.
+export async function localBackendMode(dataDir: string): Promise<"service" | "desktop"> {
   if (desktopUsesService(dataDir)) return "service";
   const descriptor = await descriptorIn(dataDir).catch(() => null);
   if (
-    descriptor &&
-    descriptor.owner !== "desktop" &&
+    (descriptor?.owner === "service" || descriptor?.owner === "foreground") &&
     !(await descriptorProcessRefusal(descriptor))
   ) {
     throw new Error(
@@ -109,8 +112,27 @@ export async function serviceRoute(
   }
 }
 
+export interface ServiceRetryPolicy {
+  /** Wait before the attempt after `failures` consecutive failed ones. */
+  delayMs(failures: number): number;
+  /** Consecutive failed attempts after which the loss is reported. */
+  lossAfter: number;
+}
+
+/** About a minute of backoff before the loss is reported; retries continue at the cap. */
+export const SERVICE_RETRY_POLICY: ServiceRetryPolicy = {
+  delayMs: (failures) => Math.min(250 * 2 ** failures, 4000),
+  lossAfter: 16,
+};
+
 // An ephemeral control port may be reassigned at restart. Park every stream
 // before rediscovery. Only retry the read-only handshake, never an invocation.
+//
+// Only an open event stream counts as recovery: a hello that succeeds while
+// the stream keeps failing carries the failure count across retargets, so the
+// backoff keeps growing and the loss is reported. Retrying never gives up
+// while the desktop stays attached; `onRecovered` follows a reported loss once
+// the stream opens again. Detaching (the returned function) stops it.
 export function listenToService(
   client: BackendHttpClient,
   dataDir: string,
@@ -118,13 +140,23 @@ export function listenToService(
   onEvent: (event: string, payload: unknown) => void,
   onLost: (error: Error) => void,
   onRestart?: () => void,
+  onRecovered?: () => void,
+  policy: ServiceRetryPolicy = SERVICE_RETRY_POLICY,
 ) {
   const controller = new AbortController();
   const { signal } = controller;
   let generation = route.generation;
+  let failures = 0;
+  let lost = false;
+  const reportLost = () => {
+    if (lost || signal.aborted || failures < policy.lossAfter) return;
+    lost = true;
+    onLost(new Error(`The local service disconnected. ${recovery}`));
+  };
   async function reconnect() {
-    for (let attempt = 0; ; attempt++) {
-      await delay(Math.min(250 * 2 ** attempt, 4000), undefined, { signal });
+    for (;;) {
+      await delay(policy.delayMs(failures), undefined, { signal });
+      failures++;
       try {
         const next = await serviceRoute(dataDir, signal, route.installation);
         signal.throwIfAborted();
@@ -134,17 +166,26 @@ export function listenToService(
         if (!preserveCursor) onRestart?.();
         return;
       } catch (error) {
-        if (signal.aborted || attempt >= 16) throw error;
+        if (signal.aborted) throw error;
+        reportLost();
       }
     }
   }
   client.listen(onEvent, {
     onStreamState(state) {
-      if (state === "open" || signal.aborted || client.isSuspended) return;
+      if (signal.aborted) return;
+      if (state === "open") {
+        failures = 0;
+        if (lost) {
+          lost = false;
+          onRecovered?.();
+        }
+        return;
+      }
+      if (client.isSuspended) return;
+      reportLost();
       client.suspend();
-      void reconnect().catch(() => {
-        if (!signal.aborted) onLost(new Error(`The local service disconnected. ${recovery}`));
-      });
+      void reconnect().catch(() => undefined);
     },
   });
   return () => {

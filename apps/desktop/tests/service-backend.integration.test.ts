@@ -9,6 +9,9 @@ import {
   type PublicApiHarness,
 } from "../../backend/src/core/public-api/test-support";
 import { publishInstanceDescriptor } from "../../backend/src/instance-descriptor";
+import { requestKey } from "../../backend/src/core/public-api/operation-ledger";
+import { cascadeSummary } from "../../backend/src/core/public-api/actions-projects";
+import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 import { BackendProcess } from "../electron/backend-process";
 import { localBackendMode, serviceRoute } from "../electron/service-backend";
 import { registerBackendShutdown } from "../electron/backend-lifecycle";
@@ -51,10 +54,12 @@ async function fixture() {
     },
   };
   const streams = new Set<ReadableStreamDefaultController<Uint8Array>>();
+  // Simulated faults: an unreachable service, or a stream endpoint that fails.
+  const faults = { hello: false, events: false };
   let url = "http://127.0.0.1:48001/";
-  async function publish(role: "service" | "desktop" = "service") {
+  async function publish(role: "service" | "desktop" | "foreground" | null = "service") {
     return publishInstanceDescriptor({
-      owner: role,
+      ...(role ? { owner: role } : {}),
       installationId: hello.installationId,
       generation: hello.generation,
       pid: process.pid,
@@ -74,7 +79,10 @@ async function fixture() {
       new Headers(init?.headers).get("authorization") !== "Bearer " + token
     )
       return new Response(null, { status: 401 });
-    if (String(input).endsWith("/hello")) return Response.json(hello);
+    if (String(input).endsWith("/hello"))
+      return faults.hello ? new Response(null, { status: 503 }) : Response.json(hello);
+    if (String(input).includes("/events") && faults.events)
+      return new Response(null, { status: 503 });
     if (String(input).includes("/events"))
       return new Response(
         new ReadableStream<Uint8Array>({
@@ -96,7 +104,7 @@ async function fixture() {
     return Response.json({ result });
   });
   globalThis.fetch = Object.assign(transport, { preconnect: originalFetch.preconnect });
-  const connect = async () => {
+  const connect = async (extra: Partial<Parameters<BackendProcess["start"]>[0]> = {}) => {
     const backend = new BackendProcess();
     clients.push(backend);
     const client = await backend.start({
@@ -106,6 +114,7 @@ async function fixture() {
       resourceRoot: owner.root,
       dataDir,
       onEvent: () => undefined,
+      ...extra,
     });
     expect(backend.getPid()).toBeUndefined();
     expect(backend.serviceManaged).toBe(true);
@@ -119,6 +128,13 @@ async function fixture() {
     hello,
     transport,
     streams,
+    faults,
+    dropStreams() {
+      for (const stream of Array.from(streams)) {
+        streams.delete(stream);
+        stream.close();
+      }
+    },
     async restart() {
       owner = await owner.restart();
       hello.generation = owner.storage.getResourceGeneration();
@@ -254,4 +270,139 @@ test("an unattended deletion survives lost acknowledgement, switching away, last
   } finally {
     release.resolve();
   }
+}, 30000);
+
+async function until(condition: () => boolean, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition() && Date.now() < deadline) await Bun.sleep(5);
+  expect(condition()).toBe(true);
+}
+
+test("a stream that keeps failing after a successful hello backs off across retargets and reports loss once", async () => {
+  const f = await fixture();
+  await f.publish();
+  const waits: number[] = [];
+  const lost: Error[] = [];
+  const { backend } = await f.connect({
+    serviceRetryPolicy: {
+      delayMs: (failures) => {
+        waits.push(failures);
+        return 5;
+      },
+      lossAfter: 4,
+    },
+    onUnavailable: (error) => lost.push(error),
+  });
+  f.faults.events = true;
+  f.dropStreams();
+  await until(() => waits.length >= 8);
+  // Every hello succeeds, yet the failure count is not reset by the retarget.
+  expect(waits.slice(0, 8)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+  expect(lost).toHaveLength(1);
+  expect(lost[0]!.message).toContain("service status");
+  // Quitting detaches: the retry loop's abort signal fires and the client is gone.
+  await backend.stop();
+  expect(backend.serviceManaged).toBe(false);
+  expect(backend.currentClient).toBeNull();
+}, 15000);
+
+test("an outage longer than the retry window is reported, then the same client recovers", async () => {
+  const f = await fixture();
+  await f.publish();
+  let attempts = 0;
+  const lost: Error[] = [];
+  let recovered = 0;
+  const { client, backend } = await f.connect({
+    serviceRetryPolicy: {
+      delayMs: () => {
+        attempts++;
+        return 5;
+      },
+      lossAfter: 3,
+    },
+    onUnavailable: (error) => lost.push(error),
+    onServiceRecovered: () => recovered++,
+  });
+  f.faults.hello = true;
+  f.dropStreams();
+  await until(() => lost.length === 1);
+  // Rediscovery carries on past the window instead of stranding the client.
+  const reportedAt = attempts;
+  await until(() => attempts >= reportedAt + 3);
+  expect(recovered).toBe(0);
+  f.faults.hello = false;
+  await until(() => recovered === 1);
+  expect(lost).toHaveLength(1);
+  expect(backend.currentClient).toBe(client);
+  expect(client.isSuspended).toBe(false);
+  expect(await client.getWebClientStatus()).toMatchObject({ running: true });
+}, 15000);
+
+test("only a verified service or foreground owner refuses the desktop; an owner-less descriptor defers to the child's fence", async () => {
+  const f = await fixture();
+  await setDesktopService(f.dataDir, false);
+  // An earlier release (a desktop still draining after an upgrade) publishes no owner.
+  await f.publish(null);
+  expect(await localBackendMode(f.dataDir)).toBe("desktop");
+  await f.publish("desktop");
+  expect(await localBackendMode(f.dataDir)).toBe("desktop");
+  await f.publish("foreground");
+  await expect(localBackendMode(f.dataDir)).rejects.toThrow("Another backend");
+});
+
+test("a service that restarts mid-removal leaves the work interrupted and reviewable for every client, never re-run", async () => {
+  const f = await fixture();
+  await f.publish();
+  const repo = await owner.createRepository("interrupted");
+  const added = await owner.call<{ project: { id: string } }>(
+    "project.add",
+    { path: repo.projectPath },
+    { requestId: "add" },
+  );
+  if (!added.ok) throw new Error(added.error.message);
+  const projectId = added.result.project.id;
+  // The removal as the service left it when it died mid-cascade: running,
+  // fenced, owned by a process that no longer exists.
+  const scope = `project:${projectId}`;
+  const { record } = await owner.storage.publicOperations.admitPublicOperation({
+    authority: "operator",
+    action: "project.remove",
+    scope,
+    requestId: "in-flight",
+    requestKey: requestKey("operator", "project.remove", scope, "in-flight"),
+    fingerprint: "e".repeat(64),
+    generation: owner.storage.getResourceGeneration(),
+    resources: { projectId },
+    resolved: { ownerPid: fakePid(1), ownerStart: "boot:1" },
+  });
+  await owner.storage.publicOperations.updatePublicOperation(record.operationId, (row) => ({
+    ...row,
+    state: "running",
+    stage: "deleting-environments",
+    result: cascadeSummary([], 0),
+  }));
+  await owner.storage.fenceEmptyProjectForRemoval(projectId, record.operationId);
+  const first = await f.connect();
+  const second = await f.connect();
+  await f.restart();
+  let deletions = 0;
+  const remove = owner.commands.get("delete_environment")!;
+  owner.commands.set("delete_environment", async (args, ctx) => {
+    deletions++;
+    return remove(args, ctx);
+  });
+  for (const observer of [first, second]) {
+    await until(() => observer.client.origin.endsWith(":48002"));
+    const snapshot = await observer.client.invoke<ProjectRemovalSnapshot>("get_project_removal", {
+      projectId,
+    });
+    expect(snapshot.operation).toMatchObject({
+      operationId: record.operationId,
+      state: "interrupted",
+      actions: ["review"],
+    });
+  }
+  // Recovery unfenced the project and executed nothing on anyone's behalf.
+  expect((await owner.storage.updateProject(projectId, { name: "usable" })).name).toBe("usable");
+  expect(deletions).toBe(0);
 }, 30000);

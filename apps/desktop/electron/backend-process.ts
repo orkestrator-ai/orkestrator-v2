@@ -4,7 +4,7 @@ import {
   PUSH_STREAM_STATE_EVENT,
 } from "@orkestrator/protocol/push-events";
 import type { BackendHello } from "@orkestrator/protocol/backend-profile";
-import { listenToService, serviceRoute } from "./service-backend.js";
+import { listenToService, serviceRoute, type ServiceRetryPolicy } from "./service-backend.js";
 import { checkBackendRoute } from "./backend-hello.js";
 import { BackendExitWatch, type BackendExitDiagnosis } from "./backend-exit-diagnosis.js";
 import { fromCodedWire } from "@orkestrator/protocol/contract/errors";
@@ -1482,11 +1482,20 @@ export class BackendProcess {
     return this.detachService !== null;
   }
 
+  /** The attached or started client, until stop(). */
+  get currentClient(): BackendHttpClient | null {
+    return this.client;
+  }
+
   private startAbort: AbortController | null = null;
 
   async start(options: {
     mode?: "desktop" | "service";
     onServiceRestart?: () => void;
+    /** A service connection reported unavailable is serving again. */
+    onServiceRecovered?: () => void;
+    /** Rediscovery backoff; tests shorten it. */
+    serviceRetryPolicy?: ServiceRetryPolicy;
     isDev: boolean;
     appVersion?: string;
     appRoot: string;
@@ -1546,11 +1555,12 @@ export class BackendProcess {
         options.dataDir,
         route,
         options.onEvent,
-        (error) => {
-          client.stopListening();
-          options.onUnavailable?.(error);
-        },
+        // Rediscovery keeps running after a reported loss, so the same
+        // client recovers once the service returns (stop() detaches it).
+        (error) => options.onUnavailable?.(error),
         options.onServiceRestart,
+        options.onServiceRecovered,
+        options.serviceRetryPolicy,
       );
       this.client = client;
       return client;

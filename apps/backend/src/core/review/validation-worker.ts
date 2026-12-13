@@ -349,8 +349,14 @@ async function execute(cmd, index, readyAt) {
   try { fs.mkdirSync(reportDir, { mode: 0o700 }); } catch {}
   persist();
   await new Promise(resolve => {
+    // Login scripts and renice can take longer than a short silence budget.
+    // Create the per-command timing file just before eval. The EXIT trap
+    // fills it and childCpuMs removes it. This keeps the signal out of both
+    // output streams. The absolute deadline still covers a hung login script.
+    const watchOutput = !cooperative && profile.noProgressTimeoutMs !== undefined;
+    const signalStart = watchOutput ? ': >> "$3" || exit 75; ' : "";
     // Only the command is lowered: this supervisor's heartbeat must stay prompt.
-    const shell = "${LOW_PRIORITY_SHELL_PREFIX}( while kill -0 \"$2\" 2>/dev/null; do sleep 1; done; kill -KILL -- -$$ ) </dev/null >/dev/null 2>&1 & __orkestrator_validation_watchdog=$!; trap 'kill \"$__orkestrator_validation_watchdog\" 2>/dev/null || true; times >\"$3\" 2>/dev/null || true' EXIT; eval \"$1\"";
+    const shell = "${LOW_PRIORITY_SHELL_PREFIX}( while kill -0 \"$2\" 2>/dev/null; do sleep 1; done; kill -KILL -- -$$ ) </dev/null >/dev/null 2>&1 & __orkestrator_validation_watchdog=$!; trap 'kill \"$__orkestrator_validation_watchdog\" 2>/dev/null || true; times >\"$3\" 2>/dev/null || true' EXIT; " + signalStart + "eval \"$1\"";
     // Do not leak an outer command's cooperative channel into unrelated nested
     // runners. A declared cooperative command owns this private channel only.
     const env = { ...process.env };
@@ -440,10 +446,22 @@ async function execute(cmd, index, readyAt) {
     // but cannot silently add the policy to an arbitrary discovered command.
     const profileNoProgressMs = profile.noProgressTimeoutMs;
     const noProgressMs = profileNoProgressMs === undefined ? undefined : Math.max(1000, Math.min(7200000, Number(process.env.ORKESTRATOR_TEST_NO_PROGRESS_TIMEOUT_MS) || profileNoProgressMs));
-    let lastOutputAt = performance.now();
-    const noProgress = cooperative || noProgressMs === undefined ? undefined : setInterval(() => {
-      if (performance.now() - lastOutputAt >= noProgressMs)
+    let lastOutputAt;
+    let silencePending = false;
+    const noProgress = !watchOutput ? undefined : setInterval(() => {
+      if (lastOutputAt === undefined) {
+        if (fs.existsSync(cpuPath)) lastOutputAt = performance.now();
+        return;
+      }
+      if (performance.now() - lastOutputAt >= noProgressMs) {
+        // A delayed timer can run before data already waiting in the pipes.
+        // Allow a poll cycle and require silence again on the next tick.
+        if (!silencePending) {
+          silencePending = true;
+          return;
+        }
         stopJob("Validation command produced no output for " + noProgressMs + "ms; command may be stuck in a foreground service; validation is incomplete");
+      }
     }, Math.min(1000, noProgressMs / 4));
     child.on("error", () => stopJob("Validation command could not start"));
     [child.stdout, child.stderr].forEach((source, i) => source.on("data", chunk => {
@@ -451,7 +469,8 @@ async function execute(cmd, index, readyAt) {
       // Counting is evidence only; it must never stop the command.
       try { testCounts?.push(i, chunk); } catch { testCounts = undefined; }
       if (chunk.length > 0) {
-        lastOutputAt = performance.now();
+        silencePending = false;
+        if (lastOutputAt !== undefined) lastOutputAt = performance.now();
         result.lastOutputAt = new Date().toISOString();
       }
       const stream = streams[i];

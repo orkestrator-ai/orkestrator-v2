@@ -1,7 +1,7 @@
 # Validation worker progress-watchdog case exceeds the aggregate deadline
 
 - **ID:** 0302
-- **Status:** open
+- **Status:** resolved
 
 Observed: 2026-10-17
 
@@ -73,3 +73,29 @@ The watchdog and its tests are unchanged. Kanban ticket
 
 The same nine-file command passed on rerun in 104.4 s after the transport
 fixture correction. Both lifecycle tests were unchanged.
+
+### Resolution — 2026-12-13
+
+**Reproduced: yes —** on Linux x86_64 at `132e3f1f8`, delaying the real
+validation shell by 1.5 seconds in `BASH_ENV` reproduced both December
+assertions. The timer started before Bash reached the command. Separately,
+blocking the watchdog callback for 1.2 seconds after the first output made
+the progress command incomplete while its writes waited in the pipe.
+Either can stop a healthy command. The original macOS run did not record
+which delay occurred.
+
+**Fix.** In `apps/backend/src/core/review/validation-worker.ts`, the shell
+creates its timing file just before command evaluation. The worker arms the
+silence clock on observing that file and confirms expiry on the next tick,
+giving queued data a chance to reset it. The absolute timeout covers startup.
+The lifecycle tests retain the one-second limit, check each stream separately
+and distinguish a silent command from a service that printed readiness.
+
+**Verification.** Both injected delays passed after the fix. Removing the
+resets in a temporary copy made both stream cases incomplete. The lifecycle
+and cooperative files passed together with two workers (27/27). The three
+watchdog tests passed three times on one core alongside six burners (9/9).
+
+```sh
+mise run test:logged -- --name watchdog-final-load --show-output -- bun scripts/test-under-contention.ts --burners 6 -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/review/validation-worker.lifecycle.test.ts --parallel=1 -t 'ready foreground|stdout and stderr progress|busy worker' --isolate --rerun-each=3
+```

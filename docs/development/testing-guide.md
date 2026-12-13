@@ -2236,8 +2236,11 @@ stuck. An exact repository `commandProfiles` entry may opt a lifecycle command
 into a `noProgressTimeoutMs` watchdog (bounded from one second to two hours).
 `ORKESTRATOR_TEST_NO_PROGRESS_TIMEOUT_MS` overrides that value only for commands
 that already opted in; it does not add a watchdog to arbitrary discovered
-commands. The clock starts after capacity admission and resets on stdout or
-stderr bytes, so queue waits do not consume it. A declared stall produces
+commands. The silence clock starts when the worker observes that the login
+shell has reached the command. The absolute timeout still covers shell startup.
+Bytes on either stdout or stderr reset the clock. After the silence limit the
+worker checks again on the next tick (at most one second later under normal
+scheduling) so pending output can reach a busy worker. A declared stall produces
 incomplete evidence, terminates the process group, and records the reason.
 `lastOutputAt` is persisted in each command result for status/reconnect readers
 without retaining output content in status metadata. Cooperative commands

@@ -21,7 +21,7 @@ import { kanbanStore, useKanbanStore, type KanbanTask } from "@/stores/kanbanSto
 import { startKanbanBuildInBackground } from "./kanban-build-start";
 
 /**
- * Build… from a card's right-click menu: the same launcher, "Environment
+ * Build from a card, its menu or a linked feature story: the same launcher, "Environment
  * already exists" confirmation and start as the ticket dialog's Build…, without
  * opening the ticket first. Both confirmations read the current ticket. Like
  * the dialog's, the start returns to the board at once.

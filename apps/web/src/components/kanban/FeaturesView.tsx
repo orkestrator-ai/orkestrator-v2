@@ -21,6 +21,11 @@ import {
 } from "@/hooks/useWorkflowTranscriptArtifacts";
 import { RichTranscriptScopeContext } from "@/lib/chat/rich-identity";
 import { toast } from "sonner";
+import { PageHeader } from "@/components/ui/page-header";
+import { Picker } from "@/components/ui/picker";
+import { TicketListError, TicketListSkeleton } from "@/components/tickets/TicketList";
+import { FeatureStoriesPanel, StoryBuildButton } from "./FeatureStoriesPanel";
+import { useKanbanStore, type KanbanTask } from "@/stores/kanbanStore";
 import { Button } from "@/components/ui/button";
 import {
   COMPOSE_FRAME_CLASS_NAME,
@@ -100,18 +105,19 @@ function FeatureListItem({
     <button
       type="button"
       onClick={onSelect}
+      aria-current={isSelected || undefined}
       className={cn(
-        "w-full rounded-md border px-3 py-2 text-left transition-colors",
+        "focus-hairline w-full rounded-md border px-3 py-2 text-left transition-colors",
         isSelected
           ? "border-primary/40 bg-primary/10"
           : "border-transparent hover:border-border hover:bg-hover/30",
       )}
     >
-      <div className="truncate text-sm font-medium text-foreground">
+      <div className="line-clamp-2 text-[13px] leading-5 font-medium text-foreground [overflow-wrap:anywhere]">
         {feature.title || "new feature"}
       </div>
       <div className="mt-1 flex items-center gap-2 text-[11px] text-muted-foreground">
-        <span className="capitalize">{feature.status}</span>
+        {feature.status !== "stories" && <span className="capitalize">{feature.status}</span>}
         {storyCount > 0 && (
           <span>
             {storyCount} stor{storyCount === 1 ? "y" : "ies"}
@@ -179,6 +185,7 @@ function latestUserMessageTime(feature: FeaturePlan): number {
 }
 
 interface FeaturesViewProps {
+  onBuild?: (task: KanbanTask) => void;
   projectId: string;
 }
 
@@ -196,11 +203,22 @@ function featureBuildIsLocked(feature: FeaturePlan): boolean {
   return feature.status === "building" || !!feature.buildPipelineId;
 }
 
-export function FeaturesView({ projectId }: FeaturesViewProps) {
+export function FeaturesView({ projectId, onBuild }: FeaturesViewProps) {
   const nodeBackend = useScopeBackend();
   const { scope } = useScopesWithCommandFallback();
   const features = useFeaturePlanStore((state) => state.features);
-  const isLoading = useFeaturePlanStore((state) => state.isLoading);
+  const isLoading = useFeaturePlanStore(
+    (state) => state.isLoading || state.currentProjectId !== projectId,
+  );
+  const loadFailed = useFeaturePlanStore(
+    (state) => state.currentProjectId === projectId && state.loadFailed,
+  );
+  const tasks = useKanbanStore((state) => state.tasks);
+  const board = useMemo(
+    () =>
+      new Map(tasks.filter((task) => task.projectId === projectId).map((task) => [task.id, task])),
+    [tasks, projectId],
+  );
   const loadFeatures = useFeaturePlanStore((state) => state.loadFeatures);
   const createFeature = useFeaturePlanStore((state) => state.createFeature);
   const chatDrafts = useFeaturePlanStore((state) => state.chatDrafts);
@@ -579,20 +597,26 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
     [buildingFeatureId, hasBlockingConversation, loadFeatures, projectId, scope, nodeBackend],
   );
 
+  const selectedTask = selectedStory?.ticketId ? board.get(selectedStory.ticketId) : undefined;
+  const linkedStories = selectedFeature?.stories.some((story) => story.ticketId);
   return (
-    <div className="flex h-full min-h-0 flex-1 overflow-hidden">
-      <aside className="flex w-[280px] shrink-0 flex-col border-r border-border bg-muted/15">
-        <div className="flex h-14 items-center gap-2 border-b border-border px-4">
-          <h3 className="text-sm font-semibold text-foreground">Features</h3>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="ml-auto h-7 w-7"
-            onClick={() => void handleCreateFeature()}
-            title="New feature"
-          >
-            <Plus className="h-4 w-4" />
-          </Button>
+    <div className="@container flex h-full min-h-0 flex-1 overflow-hidden">
+      <aside className="hidden w-56 shrink-0 flex-col border-r border-border bg-muted/15 @3xl:flex">
+        <div className="border-b border-border px-4 py-3">
+          <PageHeader
+            size="section"
+            title="Features"
+            actions={
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                onClick={() => void handleCreateFeature()}
+                title="New feature"
+              >
+                <Plus />
+              </Button>
+            }
+          />
         </div>
         <ScrollArea className="min-h-0 flex-1">
           <div className="space-y-1 p-2">
@@ -607,9 +631,9 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
                 }}
               />
             ))}
-            {projectFeatures.length === 0 && (
+            {projectFeatures.length === 0 && !isLoading && !loadFailed && (
               <div className="px-3 py-8 text-center text-xs text-muted-foreground">
-                {isLoading ? "Loading features..." : "Create a feature to start discovery."}
+                Create a feature to start discovery.
               </div>
             )}
           </div>
@@ -617,10 +641,50 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
       </aside>
 
       <main className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+        <div className="flex shrink-0 items-center gap-3 px-4 pt-3 @3xl:hidden">
+          <Layers3 className="size-5 shrink-0 text-primary" />
+          <Picker
+            label="Switch feature"
+            placeholder="Features"
+            value={featureId}
+            onChange={setSelectedFeatureId}
+            options={projectFeatures.map((feature) => ({
+              value: feature.id,
+              label: feature.title || "New feature",
+            }))}
+          />
+          <Button
+            size="sm"
+            variant="ghost"
+            className="ml-auto"
+            onClick={() => void handleCreateFeature()}
+          >
+            <Plus />
+            New
+          </Button>
+        </div>
+        {loadFailed && (
+          <TicketListError
+            message={
+              selectedFeature
+                ? "Could not refresh features. These plans may be out of date."
+                : "Could not load features."
+            }
+            onRetry={() => void loadFeatures(projectId)}
+          />
+        )}
         {!selectedFeature ? (
-          <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-            {isLoading ? "Loading features..." : "Select or create a feature."}
-          </div>
+          isLoading ? (
+            <div className="p-5">
+              <TicketListSkeleton label="Loading features" />
+            </div>
+          ) : (
+            !loadFailed && (
+              <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+                Select or create a feature.
+              </div>
+            )
+          )
         ) : (
           <Tabs
             value={rightTab}
@@ -674,7 +738,10 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
                   );
                 })}
               </TabsList>
-              {selectedFeature.stories.length > 0 && (
+              {selectedTask && onBuild && (
+                <StoryBuildButton task={selectedTask} onBuild={onBuild} />
+              )}
+              {selectedFeature.stories.length > 0 && !linkedStories && (
                 <Button
                   size="sm"
                   className="ml-auto shrink-0 gap-1.5"
@@ -717,7 +784,12 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
             </TabsContent>
 
             <TabsContent value="stories" className={RIGHT_PANE_CONTENT_CLASS}>
-              <FeatureStoriesPanel feature={selectedFeature} onOpenStory={openStory} />
+              <FeatureStoriesPanel
+                board={board}
+                onBuild={onBuild}
+                feature={selectedFeature}
+                onOpenStory={openStory}
+              />
             </TabsContent>
 
             {selectedStory && (
@@ -1030,42 +1102,6 @@ export function NativeStyleChatPanel({
   );
 }
 
-function FeatureStoriesPanel({
-  feature,
-  onOpenStory,
-}: {
-  feature: FeaturePlan;
-  onOpenStory: (storyId: string) => void;
-}) {
-  return (
-    <ScrollArea className="h-full min-h-0 flex-1">
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-3 p-6">
-        {feature.stories.map((story) => (
-          <button
-            key={story.id}
-            type="button"
-            onClick={() => onOpenStory(story.id)}
-            className="rounded-md border border-border bg-card p-4 text-left transition-[border-color] hover:border-primary/50"
-          >
-            <div className="flex items-start gap-2">
-              <h4 className="min-w-0 flex-1 text-sm font-semibold text-foreground">
-                {story.title}
-              </h4>
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
-            </div>
-            <p className="mt-2 line-clamp-4 text-xs leading-relaxed text-muted-foreground">
-              {story.description}
-            </p>
-            <div className="mt-3 text-[11px] text-muted-foreground">
-              {story.acceptanceCriteria.length} acceptance criteria
-            </div>
-          </button>
-        ))}
-      </div>
-    </ScrollArea>
-  );
-}
-
 function StoryDetailPanel({
   story,
   artifactConversation,
@@ -1094,8 +1130,8 @@ function StoryDetailPanel({
   onRefresh: () => void;
 }) {
   return (
-    <div className="grid h-full min-h-0 grid-cols-[minmax(260px,360px)_1fr]">
-      <aside className="min-h-0 overflow-y-auto border-r border-border p-5">
+    <div className="grid h-full min-h-0 grid-rows-[minmax(0,35%)_1fr] @4xl:grid-cols-[minmax(240px,32%)_minmax(0,1fr)] @4xl:grid-rows-1">
+      <aside className="min-h-0 overflow-y-auto border-b border-border p-5 [overflow-wrap:anywhere] @4xl:border-r @4xl:border-b-0">
         <h3 className="text-base font-semibold text-foreground">{story.title}</h3>
         <p className="mt-3 text-sm leading-relaxed text-muted-foreground">{story.description}</p>
         <Separator className="my-5" />

@@ -552,6 +552,10 @@ side.
 A ticket opened from the Review column with Notes opens on the Notes tab;
 every other ticket opens on Ticket (`defaultTicketViewTab`).
 
+Cards keep Open and Build visible. A linked story in Features opens the same
+ticket launcher from its list or refinement tab. See the [shared controls and
+browser examples](../development/ticket-views.md).
+
 **A card's right-click menu** (`TicketContextMenu`, shared with the Linear
 tab) has Open (the ticket view), Build…, Run graph… (when graphs are on),
 Clear status (when the build has stopped), Share (on a leaf that has not

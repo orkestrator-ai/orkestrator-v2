@@ -116,6 +116,8 @@ export interface FeaturePlanMessage {
 }
 
 export interface FeatureStoryCard {
+  /** Present when the planning backend has linked this story to a board ticket. */
+  ticketId?: string;
   id: string;
   title: string;
   description: string;

@@ -475,6 +475,8 @@ function seedStores(featureOrFeatures: FeaturePlan | FeaturePlan[]) {
   });
   appCommandStore(kanbanStore).setState({
     tasks: [makeTask()],
+    currentProjectId: "project-1",
+    tasksSource: "backend",
     addTask: addTaskMock as unknown as KanbanState["addTask"],
     deleteTask: deleteTaskMock as unknown as KanbanState["deleteTask"],
     updateTask: updateTaskMock as unknown as KanbanState["updateTask"],
@@ -1238,7 +1240,7 @@ describe("FeaturesView conversation ordering", () => {
     seedStores([featureA, featureB]);
     renderInAppCommandScope(<FeaturesView projectId="project-1" />);
 
-    fireEvent.click(screen.getByText("Feature B").closest("button")!);
+    fireEvent.click(screen.getByRole("button", { name: /^Feature B/ }).closest("button")!);
     await waitFor(() => {
       expect(screen.getByRole("tab", { name: "Stories" }).getAttribute("aria-selected")).toBe(
         "true",
@@ -1278,7 +1280,7 @@ describe("FeaturesView lifecycle and navigation", () => {
     appCommandStore(featurePlanStore).setState({ isLoading: true });
     renderInAppCommandScope(<FeaturesView projectId="project-1" />);
 
-    expect(screen.getAllByText("Loading features...")).toHaveLength(2);
+    expect(screen.getByRole("status", { name: "Loading features" })).toBeTruthy();
     expect(screen.queryByText("Create a feature to start discovery.") === null).toBe(true);
     expect(screen.queryByText("Select or create a feature.") === null).toBe(true);
 
@@ -1317,7 +1319,7 @@ describe("FeaturesView lifecycle and navigation", () => {
     view.rerender(<FeaturesView projectId="project-2" />);
 
     await waitFor(() => expect(loadFeaturesMock).toHaveBeenCalledWith("project-2"));
-    expect(screen.getByText("Project two")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Project two/ })).toBeTruthy();
     expect(screen.queryByText("Project one") === null).toBe(true);
   });
 
@@ -1341,7 +1343,7 @@ describe("FeaturesView lifecycle and navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "New feature" }));
 
     await waitFor(() => expect(createFeatureMock).toHaveBeenCalledTimes(1));
-    expect(screen.getByText("Existing feature")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Existing feature/ })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Stories" }).getAttribute("aria-selected")).toBe("true");
   });
 
@@ -1678,6 +1680,23 @@ describe("FeaturesView build action", () => {
   beforeEach(() => {
     startFeaturePlanBuildMock.mockReset();
     startFeaturePlanBuildMock.mockImplementation(unknownFeaturePlanBuild);
+  });
+
+  test("only a linked ticket on this project opens the ticket launcher", () => {
+    seedStores(featureWithStories({ stories: [makeStory({ ticketId: "task-1" })] }));
+    const onBuild = mock((_task: KanbanTask) => {});
+    const ticket = makeTask({ status: "review" });
+    const store = appCommandStore(kanbanStore);
+    store.setState({ tasks: [ticket], currentProjectId: "project-1", tasksSource: "backend" });
+    renderInAppCommandScope(<FeaturesView projectId="project-1" onBuild={onBuild} />);
+    expect(screen.getByText("Review")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Build Task" }));
+    expect(onBuild).toHaveBeenCalledWith(ticket);
+    expect(startFeaturePlanBuildMock).not.toHaveBeenCalled();
+
+    act(() => store.setState({ tasks: [{ ...ticket, projectId: "project-2" }] }));
+    expect(screen.getByText("Ticket unavailable")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Build/ }) === null).toBe(true);
   });
 
   describe("through the backend's one-request launch", () => {

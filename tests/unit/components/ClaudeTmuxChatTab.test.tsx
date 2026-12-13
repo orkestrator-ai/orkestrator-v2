@@ -441,7 +441,25 @@ mock.module("@/components/claude/ClaudeTmuxInteractiveTerminal", () => ({
   ClaudeTmuxInteractiveTerminal: interactiveTerminalRenderMock,
 }));
 
+const tabActionOwner = { installationId: "installation-1", namespace: "namespace-1" };
+const startReviewedPromptMock = mock(async (input: { tabId: string }) => ({
+  ...tabActionOwner,
+  operation: {
+    operationId: "operation-1",
+    revision: 2,
+    stage: "submitted",
+    state: "succeeded",
+    actions: [],
+    tabId: input.tabId,
+  },
+}));
+const getTabActionMock = mock(async () => ({ ...tabActionOwner, operation: null }));
+
 mock.module("@/lib/backend", () => ({
+  tabActions: () => ({
+    get_tab_action: getTabActionMock,
+    start_reviewed_prompt: startReviewedPromptMock,
+  }),
   enqueuePromptQueueMessage: enqueuePromptQueueMessageMock,
   removePromptQueueMessage: removePromptQueueMessageMock,
   movePromptQueueMessage: movePromptQueueMessageMock,
@@ -690,6 +708,8 @@ describe("ClaudeTmuxChatTab", () => {
     setMobileViewport(false);
     cleanup();
     resetPromptQueueRevisions();
+    startReviewedPromptMock.mockClear();
+    getTabActionMock.mockClear();
     getFileTreeMock.mockReset();
     getFileTreeMock.mockResolvedValue([]);
     getLocalFileTreeMock.mockReset();
@@ -944,35 +964,33 @@ describe("ClaudeTmuxChatTab", () => {
     });
   });
 
-  test("starts once with tabId+envId and clears the tab initialPrompt after the backend sends it", async () => {
+  test("never starts a session from a tab's opening prompt; the backend owns it", async () => {
+    // A tab that still carries an opening prompt in its layout (an older
+    // window, or one published before the backend consumed it) must not
+    // submit it. start_tab_launch owns opening prompts.
+    seedPane("Run the audit");
     renderInAppCommandScope(
       <ClaudeTmuxChatTab
         tabId="tab-1"
         data={{ environmentId: "env-1", containerId: "container-1" }}
         isActive
-        initialPrompt="Run the audit"
       />,
     );
 
-    await waitFor(() => expect(startSessionMock).toHaveBeenCalledTimes(1));
-    expect(startSessionMock.mock.calls[0]).toEqual([
-      "tab-1",
-      "env-1",
-      {
-        initialPrompt: "Run the audit",
-        model: "sonnet",
-        effort: "high",
-        fastMode: false,
-        resumeSessionId: undefined,
-        replaceExisting: false,
-      },
-    ]);
-
-    expect(appCommandStore(paneLayoutStore).getState().getAllTabs("env-1")[0]?.initialPrompt).toBe(
-      "Run the audit",
-    );
+    // The start screen appears only once hydration has answered, which is
+    // exactly where the old renderer auto-start fired.
+    expect(await screen.findByRole("button", { name: "Start fresh" })).toBeTruthy();
+    expect(startSessionMock).not.toHaveBeenCalled();
 
     act(() => {
+      subscribedHandler?.({
+        kind: "started",
+        tab_id: "tab-1",
+        environment_id: "env-1",
+        session_id: "session-1",
+        resumed: false,
+        fast_mode: false,
+      });
       subscribedHandler?.({
         kind: "initial-prompt-sent",
         tab_id: "tab-1",
@@ -983,9 +1001,8 @@ describe("ClaudeTmuxChatTab", () => {
 
     await waitFor(() => {
       expect(appCommandStore(claudeTmuxStore).getState().getTab(TMUX_STATE_KEY).busy).toBe(true);
-      const tab = appCommandStore(paneLayoutStore).getState().getAllTabs("env-1")[0];
-      expect(tab?.initialPrompt).toBeUndefined();
     });
+    expect(startSessionMock).not.toHaveBeenCalled();
   });
 
   test("does not set busy when the backend emits a warning instead of initial-prompt-sent", async () => {
@@ -994,13 +1011,19 @@ describe("ClaudeTmuxChatTab", () => {
         tabId="tab-1"
         data={{ environmentId: "env-1", containerId: "container-1" }}
         isActive
-        initialPrompt="Run the audit"
       />,
     );
 
-    await waitFor(() => expect(startSessionMock).toHaveBeenCalledTimes(1));
-
+    expect(await screen.findByRole("button", { name: "Start fresh" })).toBeTruthy();
     act(() => {
+      subscribedHandler?.({
+        kind: "started",
+        tab_id: "tab-1",
+        environment_id: "env-1",
+        session_id: "session-1",
+        resumed: false,
+        fast_mode: false,
+      });
       subscribedHandler?.({
         kind: "warning",
         tab_id: "tab-1",
@@ -1013,17 +1036,17 @@ describe("ClaudeTmuxChatTab", () => {
     expect(appCommandStore(claudeTmuxStore).getState().getTab(TMUX_STATE_KEY).busy).toBe(false);
   });
 
-  test("does not auto-relaunch when a session stops before its initial prompt is sent", async () => {
+  test("shows Start fresh without relaunching when a backend-launched session stops", async () => {
+    seedPane("Run the audit");
     renderInAppCommandScope(
       <ClaudeTmuxChatTab
         tabId="tab-1"
         data={{ environmentId: "env-1", containerId: "container-1" }}
         isActive
-        initialPrompt="Run the audit"
       />,
     );
 
-    await waitFor(() => expect(startSessionMock).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole("button", { name: "Start fresh" })).toBeTruthy();
     act(() => {
       subscribedHandler?.({
         kind: "started",
@@ -1033,6 +1056,9 @@ describe("ClaudeTmuxChatTab", () => {
         resumed: false,
         fast_mode: false,
       });
+    });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Start fresh" })).toBeNull());
+    act(() => {
       subscribedHandler?.({
         kind: "stopped",
         tab_id: "tab-1",
@@ -1040,9 +1066,24 @@ describe("ClaudeTmuxChatTab", () => {
       });
     });
 
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(startSessionMock).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("button", { name: "Start fresh" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Start fresh" })).toBeTruthy();
+    expect(startSessionMock).not.toHaveBeenCalled();
+  });
+
+  test("Start fresh starts without an opening prompt", async () => {
+    seedPane("Run the audit");
+    renderInAppCommandScope(
+      <ClaudeTmuxChatTab
+        tabId="tab-1"
+        data={{ environmentId: "env-1", containerId: "container-1" }}
+        isActive
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Start fresh" }));
+    await waitFor(() => expect(startSessionMock).toHaveBeenCalledTimes(1));
+    expect(startSessionMock.mock.calls[0]?.[2]).not.toHaveProperty("initialPrompt");
+    expect(startSessionMock.mock.calls[0]?.[2]).toMatchObject({ resumeSessionId: undefined });
   });
 
   test("surfaces session start failures and allows a fresh retry", async () => {
@@ -1689,7 +1730,7 @@ Running 1 Explore agent...
     expect(screen.getByText("Message 99")).toBeTruthy();
   });
 
-  test("retries stale hydration three times before allowing auto-start", async () => {
+  test("retries stale hydration three times before showing the start screen", async () => {
     const stateKey = createClaudeTmuxStateKey("env-1", "tab-1");
     let attempt = 0;
     getStatusMock.mockImplementation(async () => {
@@ -1705,12 +1746,12 @@ Running 1 Explore agent...
         tabId="tab-1"
         data={{ environmentId: "env-1", containerId: "container-1" }}
         isActive
-        initialPrompt="Run the audit"
       />,
     );
 
     await waitFor(() => expect(getStatusMock).toHaveBeenCalledTimes(3));
-    await waitFor(() => expect(startSessionMock).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole("button", { name: "Start fresh" })).toBeTruthy();
+    expect(startSessionMock).not.toHaveBeenCalled();
     expect(screen.queryByText(/Failed to refresh Claude tmux tab/) === null).toBe(true);
   });
 
@@ -1803,7 +1844,6 @@ Running 1 Explore agent...
         tabId="tab-1"
         data={{ environmentId: "env-1", containerId: "container-1" }}
         isActive
-        initialPrompt="Run the audit"
       />,
     );
 
@@ -2383,7 +2423,6 @@ Running 1 Explore agent...
         tabId="tab-1"
         data={{ environmentId: "env-1", containerId: "container-1" }}
         isActive
-        initialPrompt="Run the audit"
       />,
     );
 
@@ -3719,9 +3758,21 @@ Running 1 Explore agent...
 
     fireEvent.click(screen.getByRole("button", { name: "Address all" }));
 
+    // The backend owns the mode switch and the submission, bound to the
+    // reviewed session and message; the tab never types the prompt itself.
     await waitFor(() => {
-      expect(submitMock).toHaveBeenCalledWith("tab-1", ADDRESS_ALL_REVIEW_PROMPT, "env-1");
+      expect(startReviewedPromptMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          environmentId: "env-1",
+          tabId: "tab-1",
+          agent: "claude",
+          sessionId: "session-1",
+          kind: "tmux-address",
+          messageId: "msg-review-complete",
+        }),
+      );
     });
+    expect(submitMock).not.toHaveBeenCalledWith("tab-1", ADDRESS_ALL_REVIEW_PROMPT, "env-1");
   });
 
   test("submits a first tmux prompt without renderer-owned environment naming", async () => {

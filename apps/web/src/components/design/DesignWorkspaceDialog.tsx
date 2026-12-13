@@ -43,6 +43,7 @@ import { useNodeScope } from "@/lib/node-scope/providers";
 import { agentModelCatalogStore } from "@/stores/agentModelCatalogStore";
 import { type TabInitialPromptOptions } from "@/lib/tab-initial-prompt";
 import { createSessionKey } from "@/lib/utils";
+import { createUuid } from "@/lib/uuid";
 import { configStore, useConfigStore } from "@/stores";
 import { environmentStore } from "@/stores/environmentStore";
 import type { AppConfig, Environment } from "@/types";
@@ -99,6 +100,15 @@ import { DesignLibrary } from "./DesignLibrary";
 export type DesignWorkspaceMode = "new" | "open" | "saved";
 type AgentChoice = DesignAgent | "none";
 type CreateTab = (type: CreatableTabType, options?: CreateTabOptions) => boolean;
+
+/** A launch as it was submitted; later edits to the form never change it. */
+interface SubmittedLaunch {
+  name: string;
+  /** Whether a brief was sent; without one the agent opens with the design as context. */
+  brief: boolean;
+  images: readonly DesignPromptImage[];
+  promptOptions: TabInitialPromptOptions;
+}
 
 const DEFAULT_ENABLED_AGENTS: readonly string[] = ["claude", "codex", "opencode"];
 const MODE_TAB_CLASS = "h-auto min-h-8 min-w-0 px-1.5 py-1 whitespace-normal sm:px-3";
@@ -290,6 +300,16 @@ export function DesignWorkspaceDialog({
   useEffect(() => {
     importEpoch.current++;
   }, [scope]);
+  // Closing abandons a pending picker or import: its late result must not open a tab,
+  // and the reopened dialog must not stay busy waiting for it.
+  const [renderedOpen, setRenderedOpen] = useState(open);
+  if (renderedOpen !== open) {
+    setRenderedOpen(open);
+    if (!open) setBusy(false);
+  }
+  useLayoutEffect(() => {
+    if (!open) importEpoch.current++;
+  }, [open]);
 
   // Layout facts follow the pane store so open/focus choices stay current.
   // Subscribing to this environment's layout re-renders on tab/pane changes;
@@ -364,6 +384,8 @@ export function DesignWorkspaceDialog({
     scope: string;
     requestId: string;
     installationId: string;
+    /** What was submitted, so a later check never seeds edits made since. */
+    launch: SubmittedLaunch;
   } | null>(null);
   const previous = pendingLaunch?.scope === scope ? pendingLaunch : null;
   const launchEpoch = useRef(0);
@@ -373,19 +395,75 @@ export function DesignWorkspaceDialog({
     },
     [scope, open],
   );
+  /** Open the canvas with its agent beside it, seeding a context-only opening as submitted. */
+  const placeWorkspace = (result: DesignLaunchProgress, submitted: SubmittedLaunch) => {
+    const { canvasId, tabId, agent: platform } = result;
+    if (!canvasId || !createTab || !plan.ok) return false;
+    if (tabId && focusTab(paneLayouts, environmentId, tabId)) return true;
+    const canvasTabId = createUniqueTabId("design");
+    if (
+      !createTab("design-canvas", {
+        canvasId,
+        tabId: canvasTabId,
+        designPlacement: plan.placement,
+      })
+    )
+      throw new Error("Could not open a tab for the design canvas.");
+    if (!platform || !tabId) return true;
+    const sessionKey = createSessionKey(environmentId, tabId);
+    const { promptOptions } = submitted;
+    let created = false;
+    try {
+      if (!submitted.brief) {
+        if (!addDesignImagesToDraft(sessionKey, submitted.images, composeDrafts))
+          throw new Error(
+            "Too many images for this conversation. Remove some images and try again.",
+          );
+        const drafts = composeDrafts.getState();
+        const annotation = buildDesignAgentContextAnnotation({
+          id: tabId + "-design-context",
+          canvasId,
+          canvasName: submitted.name,
+        });
+        const { annotations } = nativeComposeDraft(drafts, sessionKey);
+        if (!annotations.some((existing) => existing.id === annotation.id))
+          drafts.updateDraft(sessionKey, { annotations: [...annotations, annotation] });
+      }
+      created = createTab(platform, {
+        tabId,
+        embedIn: canvasTabId,
+        agentLaunchMode: "native",
+        displayTitle: "Design",
+        lockNativePlatform: true,
+        initialAgentModel: promptOptions.model,
+        initialReasoningEffort: promptOptions.reasoningEffort,
+        initialFastMode: promptOptions.fastMode,
+        initialConversationMode: "build",
+      });
+      if (!created) throw new Error("Could not open the design agent tab.");
+    } finally {
+      if (
+        !created &&
+        !submitted.brief &&
+        !paneLayouts.getState().findPaneWithTab(tabId, environmentId)
+      )
+        composeDrafts.getState().clearDraft(sessionKey);
+    }
+    return true;
+  };
+
   const create = async () => {
     setNameTouched(true);
+    // Checking an earlier launch only reads it and opens what it saved, so the
+    // form's own blockers do not apply to it.
     if (
       busy ||
-      (!previous && (nameProblem || createBlocker)) ||
-      !createTab ||
-      !plan.ok ||
+      (!previous && (nameProblem || createBlocker || !createTab || !plan.ok)) ||
       !imagePaste.tryBeginSubmission()
     )
       return;
     const epoch = ++launchEpoch.current;
     const current = () => launchEpoch.current === epoch && scopeRef.current === scope;
-    const images = withAgent ? briefImages : [];
     setBusy(true);
     setError(null);
     setRecovery(null);
@@ -400,31 +478,46 @@ export function DesignWorkspaceDialog({
       const { installationId, namespace } = snapshot;
       if (previous && previous.installationId !== installationId)
         throw new Error("Reconnect to the original backend to check this launch.");
-      const requestId = previous?.requestId ?? crypto.randomUUID();
-      const promptOptions = withAgent
-        ? designInitialPromptOptions(
-            environments.getState().getEnvironmentById(environmentId),
-            agent,
-            modelCatalog.getState(),
-            configs.getState().config,
-          )
-        : {};
       let result: DesignLaunchProgress | undefined;
-      if (previous) result = snapshot.operations[0];
-      else {
-        setPendingLaunch({ scope, requestId, installationId });
+      let requestId: string;
+      let submitted: SubmittedLaunch;
+      if (previous) {
+        ({ requestId, launch: submitted } = previous);
+        result = snapshot.operations[0];
+        if (!result) {
+          // The backend that answers holds no receipt for the key: nothing was admitted.
+          setPendingLaunch(null);
+          throw new Error("The backend never received this launch. Create the workspace again.");
+        }
+      } else {
+        requestId = createUuid();
+        const images = withAgent ? briefImages : [];
+        submitted = {
+          name: name.trim(),
+          brief: withAgent && Boolean(brief.trim()),
+          images,
+          promptOptions: withAgent
+            ? designInitialPromptOptions(
+                environments.getState().getEnvironmentById(environmentId),
+                agent,
+                modelCatalog.getState(),
+                configs.getState().config,
+              )
+            : {},
+        };
+        setPendingLaunch({ scope, requestId, installationId, launch: submitted });
         try {
           result = await nodeDesign.command(designLaunchCommand, {
             environmentId,
             installationId,
             namespace,
             requestId,
-            name: name.trim(),
+            name: submitted.name,
             agent: withAgent ? agent : null,
             preset,
             brief: withAgent ? brief.trim() : "",
-            ...promptOptions,
-            attachments: brief.trim()
+            ...submitted.promptOptions,
+            attachments: submitted.brief
               ? images.map((image) => ({
                   type: "image" as const,
                   path: image.path,
@@ -432,19 +525,27 @@ export function DesignWorkspaceDialog({
                 }))
               : [],
           });
-        } catch {
+        } catch (reason) {
           if (!current()) return;
-          const recovered = await nodeDesign.command(designGetLaunchCommand, {
-            environmentId,
-            requestId,
-          });
-          if (recovered.installationId === installationId) result = recovered.operations[0];
+          const recovered = await nodeDesign
+            .command(designGetLaunchCommand, { environmentId, requestId })
+            .catch(() => null);
+          if (recovered?.installationId === installationId) {
+            result = recovered.operations[0];
+            // No receipt under this key: the backend refused the launch before admitting
+            // it, so nothing ran and a new attempt may use a new request.
+            if (!result) {
+              if (current()) setPendingLaunch(null);
+              throw reason;
+            }
+          }
         }
       }
       if (!current()) return;
       if (!result || result.requestId !== requestId || result.actions.includes("refresh"))
         throw new Error("Launch not confirmed. Check Saved designs before trying again.");
-      if (previous) {
+      const { canvasId } = result;
+      if (previous && (result.state !== "succeeded" || !placeWorkspace(result, submitted))) {
         setPendingLaunch(null);
         // A fresh read may follow edits to the local form. Never seed those into an earlier launch.
         if (result.canvasId) {
@@ -453,10 +554,9 @@ export function DesignWorkspaceDialog({
         } else throw new Error("The launch stopped before the workspace was saved.");
         return;
       }
-      const { canvasId, tabId, agent: platform } = result;
       if (result.state !== "succeeded" || !canvasId) {
         if (!canvasId) setPendingLaunch(null);
-        if (canvasId) setRecovery({ canvasId, name });
+        if (canvasId) setRecovery({ canvasId, name: submitted.name });
         throw new Error(
           result.stage === "link-session"
             ? "Conversation link failed. Retry the link in Saved designs."
@@ -465,69 +565,25 @@ export function DesignWorkspaceDialog({
               : "The design launch failed. Check Saved designs.",
         );
       }
-      setRecovery({ canvasId, name });
-      const canvasTabId = createUniqueTabId("design");
-      if (
-        !createTab("design-canvas", {
-          canvasId,
-          tabId: canvasTabId,
-          designPlacement: plan.placement,
-        })
-      )
-        throw new Error("Could not open a tab for the design canvas.");
-      if (platform && tabId) {
-        const sessionKey = createSessionKey(environmentId, tabId);
-        let created = false;
-        try {
-          if (!brief.trim()) {
-            if (!addDesignImagesToDraft(sessionKey, images, composeDrafts))
-              throw new Error(
-                "Too many images for this conversation. Remove some images and try again.",
-              );
-            const drafts = composeDrafts.getState();
-            const annotation = buildDesignAgentContextAnnotation({
-              id: tabId + "-design-context",
-              canvasId,
-              canvasName: name.trim(),
-            });
-            drafts.updateDraft(sessionKey, {
-              annotations: [...nativeComposeDraft(drafts, sessionKey).annotations, annotation],
-            });
-          }
-          created = createTab(platform, {
-            tabId,
-            embedIn: canvasTabId,
-            agentLaunchMode: "native",
-            displayTitle: "Design",
-            lockNativePlatform: true,
-            initialAgentModel: promptOptions.model,
-            initialReasoningEffort: promptOptions.reasoningEffort,
-            initialFastMode: promptOptions.fastMode,
-            initialConversationMode: "build",
-          });
-          if (!created) throw new Error("Could not open the design agent tab.");
-        } finally {
-          if (
-            !created &&
-            !brief.trim() &&
-            !paneLayouts.getState().findPaneWithTab(tabId, environmentId)
-          )
-            composeDrafts.getState().clearDraft(sessionKey);
-        }
+      if (!previous) {
+        setRecovery({ canvasId, name: submitted.name });
+        placeWorkspace(result, submitted);
       }
       setPendingLaunch(null);
       setRecovery(null);
-      setBrief("");
-      setBriefImages([]);
-      setName("Untitled design");
-      setNameTouched(false);
+      if (!previous) {
+        setBrief("");
+        setBriefImages([]);
+        setName("Untitled design");
+        setNameTouched(false);
+      }
       onOpenChange(false);
     } catch (reason) {
       if (!current()) return;
       setError(errorText(reason));
     } finally {
       imagePaste.endSubmission();
-      if (scopeRef.current === scope || scopeRef.current === "") setBusy(false);
+      if (current()) setBusy(false);
     }
   };
 
@@ -609,7 +665,8 @@ export function DesignWorkspaceDialog({
     );
   };
 
-  const createDisabled = busy || imagePaste.isPasting || Boolean(createBlocker);
+  // A pending launch can always be checked: that path only reads it and opens what it saved.
+  const createDisabled = busy || imagePaste.isPasting || (!previous && Boolean(createBlocker));
   const openDisabled = busy || !environmentId;
 
   // Cmd+Enter (Ctrl+Enter off macOS) from anywhere in the dialog does what the

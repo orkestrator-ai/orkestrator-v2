@@ -654,7 +654,10 @@ export class PublicOperationsRepository {
       (a, b) =>
         b.createdAt.localeCompare(a.createdAt) || b.operationId.localeCompare(a.operationId),
     );
-    const offset = before ? rows.findIndex((row) => row.operationId === before) + 1 : 0;
+    const found = before ? rows.findIndex((row) => row.operationId === before) : -1;
+    // An unknown or retired cursor ends the listing; restarting at the newest page would loop.
+    if (before && found < 0) return { rows: [], more: false };
+    const offset = found + 1;
     return {
       rows: structuredClone(rows.slice(offset, offset + 20)),
       more: rows.length > offset + 20,

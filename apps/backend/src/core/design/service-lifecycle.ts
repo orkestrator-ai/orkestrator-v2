@@ -327,10 +327,14 @@ async function executeDelete(service: DesignService, entry: DesignPendingOperati
     if (record.state === "deleted")
       throw new DesignError("deleted", "This design was already deleted");
     const owner = entry.descriptor.preconditions.launchOwner;
+    // Validation of the launch's own preset frames bumps `statusVersion`, so the
+    // fence checks what a person or agent could have added instead: links, exports
+    // and document edits.
     if (
       owner &&
-      (record.statusVersion !== 0 ||
-        record.sessions.length ||
+      (record.sessions.length ||
+        record.export ||
+        record.pendingExport ||
         record.document.revision !== 1 ||
         !record.receipts.some(
           (receipt) =>

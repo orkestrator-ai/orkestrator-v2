@@ -23,6 +23,7 @@ import {
   settlePaste,
 } from "./design-paste-test-support";
 import { appCommandStore } from "@/test/app-command-store";
+import { MAX_TABS } from "@/contexts";
 
 // `@/lib/native/backend` is mocked once in tests/setup.ts; vary its behavior here.
 const invokeMock = invoke as unknown as Mock<(command: string, args?: unknown) => Promise<unknown>>;
@@ -675,6 +676,172 @@ describe("DesignWorkspaceDialog", () => {
     expect(commandNames()).toEqual(["design_get_launch", "design_launch", "design_get_launch"]);
     expect(tab).toHaveBeenCalledTimes(2);
   });
+  test("a plain HTTP origin without randomUUID still launches with a UUID", async () => {
+    const original = crypto.randomUUID;
+    Object.defineProperty(crypto, "randomUUID", { value: undefined, configurable: true });
+    try {
+      mount(mock(() => true));
+      await flush();
+      fireEvent.click(screen.getByRole("button", { name: "Create design workspace" }));
+      await flush();
+    } finally {
+      Object.defineProperty(crypto, "randomUUID", { value: original, configurable: true });
+    }
+    const request = invokeMock.mock.calls.find(([name]) => name === "design_launch")?.[1] as {
+      requestId: string;
+    };
+    expect(request.requestId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+  });
+
+  test("closing during an import releases busy state and drops the late result", async () => {
+    const pending = deferred<DesignCanvas>();
+    invokeMock.mockImplementation(async (command) => {
+      if (command === "design_import_host_file") return pending.promise;
+      if (command === "design_get_launch") return history;
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const createTab = mock(() => true);
+    const props = {
+      onOpenChange: mock(() => {}),
+      createTab,
+      environmentId: "env-1",
+      loadReadiness: async () => ready,
+    };
+    const rendered = renderInAppCommandScope(<DesignWorkspaceDialog {...props} open />);
+    await flush();
+    await switchTo("Open design");
+    fireEvent.click(screen.getByRole("button", { name: "Choose .orkdes file…" }));
+    await act(async () => useHostPathPickerStore.getState().settle("/tmp/slow.orkdes"));
+    rendered.rerender(<DesignWorkspaceDialog {...props} open={false} />);
+    await flush();
+    await act(async () => pending.resolve(canvas));
+    rendered.rerender(<DesignWorkspaceDialog {...props} open />);
+    await flush();
+    expect(createTab).not.toHaveBeenCalled();
+    expect(
+      (screen.getByRole("button", { name: "Choose .orkdes file…" }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+    await switchTo("New design");
+    expect(
+      (screen.getByRole("button", { name: "Create design workspace" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+  });
+
+  test("checking a context-only launch that finished later opens its agent with the design context", async () => {
+    let saved: ReturnType<typeof launchReply> | undefined;
+    let running = true;
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === "get_compose_draft") return null;
+      if (command === "design_get_launch") {
+        if (!saved) return history;
+        const answer = running
+          ? { ...saved, state: "running", stage: "create-document", actions: ["refresh"] }
+          : saved;
+        return { ...history, operations: [answer] };
+      }
+      if (command === "design_launch") {
+        saved = launchReply(args);
+        throw new Error("lost");
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const createTab = mock((_type: CreatableTabType, options?: CreateTabOptions) => {
+      appCommandStore(paneLayoutStore)
+        .getState()
+        .addTab("pane-1", { id: options!.tabId!, type: "plain" }, "env-1");
+      return true;
+    });
+    const { onOpenChange } = mount(createTab);
+    await flush();
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), {
+      target: { value: "Submitted name" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create design workspace" }));
+    await flush();
+    expect(screen.getByRole("alert").textContent).toContain("Launch not confirmed");
+    // Edits made after the launch never reach it.
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), {
+      target: { value: "Edited later" },
+    });
+    running = false;
+    fireEvent.click(screen.getByRole("button", { name: "Check launch" }));
+    await flush();
+    expect(createTab.mock.calls.map(([type]) => type)).toEqual(["design-canvas", "claude"]);
+    const agentOptions = createTab.mock.calls.find(([type]) => type === "claude")![1]!;
+    expect(agentOptions.tabId).toBe("agent-tab");
+    const draft = nativeComposeDraft(
+      appCommandStore(nativeComposeStore).getState(),
+      createSessionKey("env-1", "agent-tab"),
+    );
+    expect(draft.annotations.map((annotation) => annotation.source)).toEqual(["design"]);
+    expect(draft.annotations[0]!.text).toContain("Submitted name");
+    expect(commandNames().filter((name) => name === "design_launch")).toHaveLength(1);
+    expect(commandNames()).not.toContain("enqueue_prompt_queue_message");
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  test("a launch refused before admission shows the reason and lets a new request start", async () => {
+    invokeMock.mockImplementation(async (command) => {
+      if (command === "design_get_launch") return history;
+      if (command === "design_launch") throw new Error("Design agent disabled");
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    mount(mock(() => true));
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Create design workspace" }));
+    await flush();
+    expect(screen.getByRole("alert").textContent).toContain("Design agent disabled");
+    expect(screen.queryByRole("button", { name: "Check launch" }) === null).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Create design workspace" }));
+    await flush();
+    const requests = invokeMock.mock.calls
+      .filter(([name]) => name === "design_launch")
+      .map(([, args]) => (args as { requestId: string }).requestId);
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).not.toBe(requests[1]);
+  });
+
+  test("a pending launch can be checked while a blocker stops new launches", async () => {
+    let saved: ReturnType<typeof launchReply> | undefined;
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === "design_get_launch") {
+        if (saved) expect(args).toMatchObject({ requestId: saved.requestId });
+        return { ...history, operations: saved ? [saved] : [] };
+      }
+      if (command === "design_launch") {
+        saved = { ...launchReply(args), state: "running", actions: ["refresh"] };
+        throw new Error("lost");
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const createTab = mock(() => true);
+    mount(createTab);
+    await flush();
+    fireEvent.change(brief(), { target: { value: "Sketch" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create design workspace" }));
+    await flush();
+    expect(screen.getByRole("alert").textContent).toContain("Launch not confirmed");
+    // The layout fills up in the background: a fresh launch is blocked, a check is not.
+    act(() => {
+      const layouts = appCommandStore(paneLayoutStore);
+      for (let index = 0; index < MAX_TABS; index++)
+        layouts.getState().addTab("pane-1", { id: `filler-${index}`, type: "plain" }, "env-1");
+    });
+    expect(document.getElementById("design-create-blocker")?.textContent).toMatch(/tab/i);
+    saved = { ...saved!, state: "succeeded", actions: ["open"] };
+    const check = screen.getByRole("button", { name: "Check launch" }) as HTMLButtonElement;
+    expect(check.disabled).toBe(false);
+    fireEvent.click(check);
+    await flush();
+    expect(commandNames().at(-1)).toBe("design_get_launch");
+    expect(commandNames().filter((name) => name === "design_launch")).toHaveLength(1);
+    // The full layout refuses the tab, and says so.
+    expect(screen.getByRole("alert").textContent).toBeTruthy();
+  });
+
   test("a pasted image can be removed before launch", async () => {
     const restorePaste = installImagePasteSupport();
     appCommandStore(environmentStore).setState({

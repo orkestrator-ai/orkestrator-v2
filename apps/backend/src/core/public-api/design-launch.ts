@@ -38,6 +38,24 @@ import type { DesignService } from "../design/index.js";
 const action = "design.launch";
 const scope = (id: string) => `environment:${id}`;
 const failure = { code: "operation-failed", message: "Design launch failed" } as const;
+const createUnknown = {
+  code: "operation-failed",
+  message: "Design creation outcome unknown",
+} as const;
+/** One wait on the create; the work carries on after it, so the launch waits again. */
+const CREATE_WAIT_MS = 60_000;
+/** After this long the launch records an unknown outcome and reconciliation keeps watching. */
+const CREATE_OBSERVE_MS = 10 * 60_000;
+
+/**
+ * The reserved agent tab. It stays in the private `resolved` defaults until
+ * compensation can no longer delete the canvas, so no other client can admit
+ * work for it while a rollback is still possible.
+ */
+function launchTab(row: PublicOperationRecord): string | null {
+  if (row.resources.tabId) return row.resources.tabId;
+  return typeof row.resolved?.tabId === "string" ? row.resolved.tabId : null;
+}
 
 function progress(row: PublicOperationRecord): DesignLaunchProgress {
   const { agent } = row.resolved ?? {};
@@ -46,7 +64,15 @@ function progress(row: PublicOperationRecord): DesignLaunchProgress {
   if (isActiveRecord(row)) actions.push("refresh");
   else if (canvasId) {
     actions.push("open");
-    if (row.stage === "link-session" || (row.stage === "queue-uncertain" && !row.result?.linkId))
+    // Once a brief was handed over (or a context-only launch reached linking), the
+    // conversation exists without a link until one is recorded.
+    if (
+      row.resources.tabId &&
+      !row.result?.linkId &&
+      (row.stage === "link-session" ||
+        row.stage === "queue-uncertain" ||
+        Boolean(row.resources.dispatchRequestId))
+    )
       actions.push("retry-link");
   }
   return {
@@ -105,7 +131,8 @@ function launchLinkId(row: PublicOperationRecord) {
 }
 
 async function link(design: DesignService, row: PublicOperationRecord) {
-  const { canvasId, tabId, agent } = progress(row);
+  const { canvasId, agent } = progress(row);
+  const tabId = launchTab(row);
   if (!canvasId || !tabId || !agent || !row.resources.environmentId)
     throw new Error("Missing design identity");
   const linked = await design.linkSession(
@@ -131,7 +158,8 @@ function queueKey(
 }
 
 async function queued(row: PublicOperationRecord, context: PublicActionContext) {
-  const { agent, tabId } = progress(row);
+  const { agent } = progress(row);
+  const tabId = launchTab(row);
   const { environmentId, dispatchRequestId } = row.resources;
   if (!environmentId || !tabId || !agent || !dispatchRequestId) return false;
   const queue = await context.command.storage.getPromptQueue(queueKey(environmentId, tabId, agent));
@@ -171,16 +199,29 @@ async function launch(
   });
   const { canvasId, token } = prepared;
   await op.update({ stage: "create-document", result: { canvasId } });
-  const created = await design.execute(environmentId, canvasId, token, { waitMs: 60000 });
-  if (created.state !== "committed")
+  const observeUntil = Date.now() + CREATE_OBSERVE_MS;
+  let created = await design.execute(environmentId, canvasId, token, { waitMs: CREATE_WAIT_MS });
+  // A timed-out wait does not stop the create; keep observing the same token.
+  while (
+    (created.state === "prepared" || created.state === "executing") &&
+    Date.now() < observeUntil
+  )
+    created = await design.execute(environmentId, canvasId, token, { waitMs: CREATE_WAIT_MS });
+  if (created.state === "prepared" || created.state === "executing" || created.state === "unknown")
+    // Neither committed nor refused: reconciliation settles it from the canvas record.
     return {
-      state: "failed",
-      error: failure,
-      result: created.state === "rejected" ? {} : { canvasId },
+      state: "unknown",
+      stage: "create-document",
+      error: createUnknown,
+      result: { canvasId },
     };
+  // Any other terminal state means no canvas was committed for this launch.
+  if (created.state !== "committed") return { state: "failed", error: failure, result: {} };
   const result = { canvasId, frameId: created.result?.frames[0]?.frameId ?? null };
   if (!agent) return { state: "succeeded", result };
-  const tabId = op.current().resources.tabId!;
+  const tabId = launchTab(op.current())!;
+  // From the hand-off on, compensation never deletes the canvas; the tab can be public.
+  const tab = { tabId };
   try {
     await op.update({ stage: "prepare-agent", result });
     await checkTarget(context.command, input);
@@ -215,7 +256,7 @@ async function launch(
       buildDesignAgentPrompt(canvasId, brief),
       input,
     );
-    await op.update({ stage: "queue-agent", resources: { dispatchRequestId: requestId } });
+    await op.update({ stage: "queue-agent", resources: { dispatchRequestId: requestId, ...tab } });
     try {
       await context.invoke("enqueue_prompt_queue_message", {
         environmentId,
@@ -229,16 +270,23 @@ async function launch(
           state: "partial",
           stage: "queue-uncertain",
           error: failure,
+          resources: tab,
           result: await link(design, op.current()).catch(() => result),
         };
       }
     }
   }
-  await op.update({ stage: "link-session" });
   try {
-    return { state: "succeeded", result: await link(design, op.current()) };
+    await op.update({ stage: "link-session", resources: tab });
   } catch {
-    return { state: "partial", error: failure, result };
+    // The brief may already be running. The outcome below records the stage and the tab.
+  }
+  const current = op.current();
+  const linking = { ...current, resources: { ...current.resources, ...tab } };
+  try {
+    return { state: "succeeded", resources: tab, result: await link(design, linking) };
+  } catch {
+    return { state: "partial", stage: "link-session", resources: tab, error: failure, result };
   }
 }
 
@@ -260,19 +308,25 @@ const handler: MutationActionHandler<DesignLaunchInput, typeof action> = {
         ownerStart: processStartIdentity(process.pid),
         agent: input.agent,
         brief: Boolean(input.brief),
-      },
-      resources: {
-        environmentId: input.environmentId,
         ...(input.agent ? { tabId: "design-agent-" + randomUUID() } : {}),
       },
+      resources: { environmentId: input.environmentId },
       execute: (op) => launch(input, context, design, op),
     };
   },
 };
 
 registerReconciler(action, async (row, context) => {
-  if (row.generation === context.generation) return null;
-  const { canvasId, tabId } = progress(row);
+  // An unknown create is settled from the canvas record whenever it is read; anything
+  // else in this generation is still owned by its running launch.
+  const createPending = row.state === "unknown" && row.stage === "create-document";
+  const sameGeneration = row.generation === context.generation;
+  if (sameGeneration && !createPending) return null;
+  const { canvasId } = progress(row);
+  const reserved = launchTab(row);
+  // The launch has stopped, so compensation can no longer run: expose the reserved tab.
+  const tab = reserved ? { resources: { tabId: reserved } } : {};
+  const tabId = reserved;
   const environmentId = row.resources.environmentId!;
   const design = context.command.design;
   const interrupted = {
@@ -283,17 +337,17 @@ registerReconciler(action, async (row, context) => {
   if (!design) return null;
   await design.initialize();
   const loaded = await design.load(canvasId);
-  if (
-    loaded.kind !== "record" ||
-    loaded.record.environmentId !== environmentId ||
-    loaded.record.state !== "live"
-  )
-    return { ...interrupted, result: {} };
+  const live =
+    loaded.kind === "record" &&
+    loaded.record.environmentId === environmentId &&
+    loaded.record.state === "live";
+  if (!live) return sameGeneration ? null : { ...interrupted, result: {} };
   const record = loaded.record;
   const creation = record.receipts.find(
     (r) =>
       r.correlationId === row.operationId && r.kind === "create_canvas" && r.state === "committed",
   );
+  if (createPending && sameGeneration && !creation) return null;
   const result = {
     ...row.result,
     frameId: creation?.result?.frames[0]?.frameId ?? row.result?.frameId ?? null,
@@ -303,6 +357,7 @@ registerReconciler(action, async (row, context) => {
   if (row.stage === "queue-agent" && !(await queued(row, context)))
     return {
       ...interrupted,
+      ...tab,
       stage: "queue-uncertain",
       result: { ...result, ...(existing ? { linkId: existing.id } : {}) },
     };
@@ -312,9 +367,16 @@ registerReconciler(action, async (row, context) => {
     (!row.resolved?.brief && creation)
   ) {
     return existing
-      ? { state: "succeeded", stage: "completed", result: { ...result, linkId: existing.id } }
-      : { ...interrupted, stage: "link-session", result };
+      ? {
+          state: "succeeded",
+          stage: "completed",
+          ...tab,
+          result: { ...result, linkId: existing.id },
+        }
+      : { ...interrupted, ...tab, stage: "link-session", result };
   }
+  // Stopped before the brief was handed over: the canvas is kept, nothing was sent, and
+  // there is no conversation to link.
   return { ...interrupted, result };
 });
 
@@ -370,7 +432,8 @@ export function registerDesignLaunch(
           current.revision === row.revision
             ? {
                 ...current,
-                ...(row.stage === "link-session"
+                // An uncertain brief stays uncertain; any other repaired link completes the launch.
+                ...(row.stage !== "queue-uncertain"
                   ? { state: "succeeded" as const, stage: "completed", error: undefined }
                   : {}),
                 result,

@@ -39,7 +39,21 @@ operation. A failed association offers **Retry link** (`design_retry_link`),
 which never queues another prompt. A lost queue reply is checked against
 the queue and session dispatch journal. Missing evidence leaves the brief
 uncertain and preserves the canvas. Only a failure before queue hand-off
-can roll back a pristine canvas with the original creation receipt.
+can roll back a pristine canvas with the original creation receipt: no links,
+no exports and no document edits (validation of its own preset frames does not
+count). Until the hand-off the reserved agent tab ID stays out of every receipt,
+so no other client can start work on it while a rollback is still possible.
+
+A create that outlasts one wait is observed until it settles. An outcome the
+design service cannot tell leaves the launch `unknown`, and reads settle it from
+the canvas record; a create that ends uncommitted names no canvas. A stage write
+that fails after the hand-off still links the conversation or leaves **Retry
+link**. When a reply is lost, the dialog re-reads the same request: no receipt
+means the backend refused it before admission, so the dialog shows the reason
+and a new attempt uses a new request ID. **Check launch** stays available while
+the form is blocked, and reopens a context-only launch with the context chip as
+it was submitted. Saved designs keeps a launch it watched finish listed with
+**Open design**, and an unknown or expired page cursor ends the listing.
 
 Images pasted into the **New design** brief are written into the environment
 (`.orkestrator/clipboard/`, like a composer paste). They travel as attachments

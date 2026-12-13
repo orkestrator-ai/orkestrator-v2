@@ -5,6 +5,15 @@ import { createDesignHarness, deferred, type DesignHarness } from "./test-suppor
 import type { DesignLaunchProgress } from "@orkestrator/protocol/contract/domains/design";
 import { operator, reconcileOffline } from "../public-api/ownership-test-support.js";
 import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
+import { tabInitialPromptRequestId } from "@orkestrator/protocol/tab-initial-prompt";
+import { nativeTabLogicalSessionKey } from "@orkestrator/protocol/public-api-resources";
+import type { DesignOperationStatus } from "@orkestrator/protocol/design-operations";
+import { NativeAgentPromptQueueDispatcher } from "../native-agent/prompt-queue-dispatcher.js";
+import {
+  nativeAgentSessionStorageKey,
+  type DispatchNativeAgentPromptInput,
+  type NativeAgentRuntimeProvider,
+} from "../native-agent/service-shared.js";
 
 let h: PublicApiHarness;
 let fixture: DesignHarness;
@@ -254,3 +263,291 @@ for (const stage of [
     },
   );
 }
+
+/** Leave the launch stuck at `stage` with a dead owner, as a crash there would. */
+async function crashAt(stage: string, args: Record<string, unknown>) {
+  const ledger = h.storage.publicOperations;
+  const update = ledger.updatePublicOperation.bind(ledger);
+  const entered = deferred();
+  let frozen = false;
+  spyOn(ledger, "updatePublicOperation").mockImplementation((id, mutate) => {
+    // The process is gone: its next ledger write never happens.
+    if (frozen) return new Promise(() => undefined);
+    return update(id, (row) => {
+      const next = mutate(row);
+      if (next?.stage !== stage) return next;
+      frozen = true;
+      entered.resolve();
+      return { ...next, resolved: { ...next.resolved, ownerPid: fakePid(1) } };
+    });
+  });
+  void call("design_launch", args).catch(() => undefined);
+  await entered.promise;
+}
+
+test("a create that outlasts one wait is observed until it commits and then hands over", async () => {
+  const execute = fixture.service.execute.bind(fixture.service);
+  let waits = 0;
+  spyOn(fixture.service, "execute").mockImplementation(async (...args) => {
+    if (++waits === 1)
+      return { ...(await fixture.service.status(args[0], args[1], args[2])), state: "executing" };
+    return execute(...args);
+  });
+  const saved = await call("design_launch", input);
+  expect(waits).toBeGreaterThanOrEqual(2);
+  expect(saved).toMatchObject({ state: "succeeded", linkId: expect.any(String) });
+  expect(saved.canvasId).toBeTruthy();
+  const queues = await h.storage.listPromptQueues(environmentId);
+  expect(queues).toHaveLength(1);
+  expect(queues[0]?.messages).toHaveLength(1);
+  expect(
+    (await fixture.service.loadFor(saved.canvasId!, environmentId)).record.sessions,
+  ).toHaveLength(1);
+});
+
+test("a create that ends without committing names no canvas", async () => {
+  for (const state of ["expired", "canceled", "rejected"] as const) {
+    const once = spyOn(fixture.service, "execute").mockImplementationOnce(
+      async (...[, canvasId, token]) =>
+        ({ token, canvasId, state, kind: "create_canvas" }) as unknown as DesignOperationStatus,
+    );
+    const saved = await call("design_launch", { ...input, requestId: crypto.randomUUID() });
+    expect(saved).toMatchObject({ state: "failed", canvasId: null, actions: [] });
+    once.mockRestore();
+  }
+  expect(await h.storage.listPromptQueues(environmentId)).toHaveLength(0);
+});
+
+test("an unknown create stays observable and settles from the canvas record", async () => {
+  const execute = fixture.service.execute.bind(fixture.service);
+  // Not run at all: the canvas never commits, so the outcome stays unknown.
+  const once = spyOn(fixture.service, "execute").mockImplementationOnce(
+    async (environment, canvasId, token) => ({
+      ...(await fixture.service.status(environment, canvasId, token)),
+      state: "unknown",
+    }),
+  );
+  const pending = await call("design_launch", input);
+  expect(pending).toMatchObject({ state: "unknown", stage: "create-document", tabId: null });
+  expect(pending.actions).toEqual(["refresh"]);
+  once.mockRestore();
+  // Committed, but its outcome was lost: a read settles it with the canvas kept.
+  spyOn(fixture.service, "execute").mockImplementationOnce(async (...args) => ({
+    ...(await execute(...args)),
+    state: "unknown",
+  }));
+  const committed = await call("design_launch", { ...input, requestId: crypto.randomUUID() });
+  expect(committed).toMatchObject({ state: "interrupted", stage: "create-document" });
+  expect(committed.actions).toEqual(["open"]);
+  expect(await h.storage.listPromptQueues(environmentId)).toHaveLength(0);
+});
+
+test("a failed stage write after the hand-off still links, or leaves a repair", async () => {
+  const ledger = h.storage.publicOperations;
+  const update = ledger.updatePublicOperation.bind(ledger);
+  const failLinkStage = () =>
+    spyOn(ledger, "updatePublicOperation").mockImplementation((id, mutate) =>
+      update(id, (row) => {
+        const next = mutate(row);
+        if (next?.stage === "link-session" && next.state === "running")
+          throw new Error("ledger busy");
+        return next;
+      }),
+    );
+  const write = failLinkStage();
+  const linked = await call("design_launch", input);
+  expect(linked).toMatchObject({ state: "succeeded", linkId: expect.any(String) });
+  expect(linked.tabId).toBeTruthy();
+  write.mockRestore();
+
+  failLinkStage();
+  const link = spyOn(fixture.service, "linkSession").mockRejectedValueOnce(new Error("busy"));
+  const args = { ...input, requestId: crypto.randomUUID() };
+  const stranded = await call("design_launch", args);
+  expect(stranded).toMatchObject({ state: "partial", stage: "link-session" });
+  expect(stranded.actions).toEqual(["open", "retry-link"]);
+  link.mockRestore();
+  const observer = operator(h);
+  const repaired = await observer.command("design_retry_link", {
+    environmentId,
+    requestId: stranded.requestId,
+    operationId: stranded.operationId,
+    installationId: input.installationId,
+  });
+  expect(repaired).toMatchObject({ state: "succeeded", linkId: expect.any(String) });
+  const queues = await h.storage.listPromptQueues(environmentId);
+  expect(queues).toHaveLength(2);
+  expect(queues.every((queue) => queue.messages.length === 1)).toBe(true);
+});
+
+test("the reserved tab stays private while compensation can still delete the canvas", async () => {
+  const ledger = h.storage.publicOperations;
+  const update = ledger.updatePublicOperation.bind(ledger);
+  const entered = deferred(),
+    release = deferred();
+  spyOn(ledger, "updatePublicOperation").mockImplementation(async (id, mutate) => {
+    const row = await update(id, mutate);
+    if (row?.stage === "prepare-agent" && row.state === "running") {
+      entered.resolve();
+      await release.promise;
+    }
+    return row;
+  });
+  const load = h.storage.loadConfig.bind(h.storage);
+  let count = 0;
+  spyOn(h.storage, "loadConfig").mockImplementation(async () => {
+    if (++count === 2) throw new Error("config unavailable");
+    return load();
+  });
+  const work = call("design_launch", { ...input, preset: "none" });
+  try {
+    await Promise.race([work, entered.promise]);
+    const running = (await read()).operations[0]!;
+    expect(running).toMatchObject({ stage: "prepare-agent", tabId: null });
+    const row = await ledger.getPublicOperation(running.operationId);
+    expect(row.status === "found" && row.record.resources.tabId).toBeFalsy();
+  } finally {
+    release.resolve();
+  }
+  expect(await work).toMatchObject({ stage: "rolled-back", canvasId: null, tabId: null });
+  expect(await h.storage.listPromptQueues(environmentId)).toHaveLength(0);
+});
+
+for (const preset of ["mobile", "desktop"]) {
+  test("pre-dispatch failure rolls back an untouched " + preset + " canvas", async () => {
+    const load = h.storage.loadConfig.bind(h.storage);
+    let count = 0;
+    spyOn(h.storage, "loadConfig").mockImplementation(async () => {
+      if (++count === 2) throw new Error("config unavailable");
+      return load();
+    });
+    const saved = await call("design_launch", { ...input, preset });
+    expect(saved).toMatchObject({ state: "failed", stage: "rolled-back", canvasId: null });
+    expect(await h.storage.listPromptQueues(environmentId)).toHaveLength(0);
+  });
+}
+
+test("a restart during linking offers a link repair that never resends the brief", async () => {
+  spyOn(fixture.service, "linkSession").mockRejectedValue(new Error("busy"));
+  await crashAt("link-session", input);
+  h = await h.restart();
+  h.context.design = await fixture.restart();
+  const interrupted = (await read()).operations[0]!;
+  expect(interrupted).toMatchObject({ state: "interrupted", stage: "link-session" });
+  expect(interrupted.tabId).toBeTruthy();
+  expect(interrupted.actions).toEqual(["open", "retry-link"]);
+  const repaired = await call("design_retry_link", {
+    requestId: interrupted.requestId,
+    operationId: interrupted.operationId,
+    installationId: (await read()).installationId,
+  });
+  expect(repaired).toMatchObject({ state: "succeeded", linkId: expect.any(String) });
+  const queues = await h.storage.listPromptQueues(environmentId);
+  expect(queues).toHaveLength(1);
+  expect(queues[0]?.messages).toHaveLength(1);
+});
+
+for (const brief of ["Private brief", ""]) {
+  test("a restart before the hand-off keeps the canvas: brief " + Boolean(brief), async () => {
+    await crashAt("prepare-agent", {
+      ...input,
+      brief,
+      attachments: brief ? input.attachments : [],
+    });
+    h = await h.restart();
+    h.context.design = await fixture.restart();
+    const interrupted = (await read()).operations[0]!;
+    expect(interrupted.state).toBe("interrupted");
+    expect(interrupted.canvasId).toBeTruthy();
+    // With a brief nothing was sent and there is no conversation to link; a
+    // context-only launch has one to link.
+    expect(interrupted.actions).toEqual(brief ? ["open"] : ["open", "retry-link"]);
+    expect(Boolean(interrupted.tabId)).toBe(!brief);
+    expect(await h.storage.listPromptQueues(environmentId)).toHaveLength(0);
+  });
+}
+
+test("the opening brief dispatches once the inactive environment is ready, with no tab mounted", async () => {
+  await h.storage.updateEnvironment(environmentId, { status: "stopped" });
+  const saved = await call("design_launch", input);
+  expect(saved.state).toBe("succeeded");
+  const identity = {
+    environmentId,
+    agent: "claude" as const,
+    logicalSessionKey: nativeTabLogicalSessionKey(environmentId, saved.tabId!),
+  };
+  const session = await h.storage.getOrCreateNativeAgentSession(
+    {
+      ...identity,
+      key: nativeAgentSessionStorageKey(environmentId, "claude", identity.logicalSessionKey),
+    },
+    async () => "provider-1",
+  );
+  const dispatchPrompt = spyOn(
+    { dispatch: async (_input: DispatchNativeAgentPromptInput) => session },
+    "dispatch",
+  );
+  const dispatcher = new NativeAgentPromptQueueDispatcher({
+    storage: h.storage,
+    isStopped: () => false,
+    trackScan: (task) => task,
+    refreshProjection: async () => null,
+    queueSessionObservedBusy: () => false,
+    assertEnvironmentLive: async (id) => {
+      const environment = await h.storage.getEnvironment(id);
+      if (environment?.status !== "running") throw new Error("Environment is not running");
+      return environment;
+    },
+    ensureSession: async () => session,
+    provider: async () => ({ status: async () => "idle" }) as unknown as NativeAgentRuntimeProvider,
+    dispatchPrompt,
+    dispatchQueuedAsyncQuestionAnswer: async () => {
+      throw new Error("unexpected steer");
+    },
+    recordObservedTurnOutcome: async () => undefined,
+    settleAmbiguousDispatch: async () => "confirmed",
+    settleAmbiguousSteer: async () => "dispatched",
+  });
+  await dispatcher.drainPromptQueueForSession(identity);
+  expect(dispatchPrompt).not.toHaveBeenCalled();
+  await h.storage.updateEnvironment(environmentId, { status: "running" });
+  await dispatcher.drainPromptQueueForSession(identity);
+  await Promise.all(dispatcher.pendingDrains());
+  expect(dispatchPrompt).toHaveBeenCalledTimes(1);
+  const sent = dispatchPrompt.mock.calls[0]![0];
+  expect(sent.requestId).toBe(tabInitialPromptRequestId(environmentId, saved.tabId!));
+  expect(sent.prompt).toContain("Private brief");
+  await dispatcher.drainPromptQueueForSession(identity);
+  expect(dispatchPrompt).toHaveBeenCalledTimes(1);
+});
+
+test("launch history pages to its end and stops at an unknown cursor", async () => {
+  const launched: string[] = [];
+  for (let index = 0; index < 21; index++) {
+    const saved = await call("design_launch", {
+      ...input,
+      requestId: crypto.randomUUID(),
+      preset: "none",
+      agent: null,
+      brief: "",
+      attachments: [],
+    });
+    launched.push(saved.operationId);
+  }
+  type Page = { operations: DesignLaunchProgress[]; more: boolean };
+  const first = await call<Page>("design_get_launch");
+  expect(first.operations).toHaveLength(20);
+  expect(first.more).toBe(true);
+  const second = await call<Page>("design_get_launch", {
+    before: first.operations.at(-1)!.operationId,
+  });
+  expect(second.operations).toHaveLength(1);
+  expect(second.more).toBe(false);
+  expect(new Set([...first.operations, ...second.operations].map((op) => op.operationId))).toEqual(
+    new Set(launched),
+  );
+  const unknown = await call<Page>("design_get_launch", {
+    before: launched[0]!.replace(/.$/, (c) => (c === "0" ? "1" : "0")),
+  });
+  expect(unknown).toMatchObject({ operations: [], more: false });
+});

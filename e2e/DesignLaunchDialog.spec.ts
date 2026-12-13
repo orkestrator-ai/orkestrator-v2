@@ -223,13 +223,31 @@ test("an unconfirmed launch offers a read without another submission", async ({ 
         launches++;
         throw new Error("Lost reply");
       }
-      if (
-        name === "design_get_launch" &&
-        launches === 1 &&
-        (args as { requestId?: string }).requestId
-      ) {
+      const requestId = (args as { requestId?: string } | undefined)?.requestId;
+      if (name === "design_get_launch" && launches === 1 && requestId) {
         const count = Number(document.body.dataset.lookups ?? 0) + 1;
         document.body.dataset.lookups = String(count);
+        // The backend admitted the request and is still creating it.
+        return {
+          installationId: "fixture",
+          namespace: "ns",
+          more: false,
+          operations: [
+            {
+              requestId,
+              operationId: "op",
+              revision: 2,
+              state: "running",
+              stage: "create-document",
+              canvasId: null,
+              frameId: null,
+              tabId: null,
+              linkId: null,
+              agent: "claude",
+              actions: ["refresh"],
+            },
+          ],
+        } as T;
       }
       return original<T>(name, args as Record<string, unknown>);
     };
@@ -245,4 +263,76 @@ test("an unconfirmed launch offers a read without another submission", async ({ 
   });
   await dialog.getByRole("button", { name: "Start a separate design" }).click();
   await expect(dialog.getByRole("button", { name: "Create design workspace" })).toBeEnabled();
+});
+
+test("Saved designs keeps an observed launch openable and pages through older launches", async ({
+  page,
+}, info) => {
+  await page.goto("/design-launch");
+  await page.evaluate(() => {
+    const original = window.orkestrator!.invoke;
+    const launch = (index: number, overrides: Record<string, unknown> = {}) => ({
+      requestId: `00000000-0000-4000-8000-00000000000${index}`,
+      operationId: `op${index}`,
+      revision: 2,
+      state: "interrupted",
+      stage: "create-document",
+      canvasId: `c${index}aaaaaaa`,
+      frameId: null,
+      tabId: null,
+      linkId: null,
+      agent: null,
+      actions: ["open"],
+      ...overrides,
+    });
+    window.orkestrator!.invoke = async <T>(name: string, args?: unknown) => {
+      if (name === "design_get_launch") {
+        const before = (args as { before?: string } | undefined)?.before;
+        if (before) {
+          document.body.dataset.before = before;
+          return {
+            installationId: "node",
+            namespace: "ns",
+            more: false,
+            operations: [launch(3)],
+          } as T;
+        }
+        // Another client's launch, finished once the test says so.
+        const done = document.body.dataset.complete === "1";
+        return {
+          installationId: "node",
+          namespace: "ns",
+          more: true,
+          operations: [
+            launch(1, {
+              state: done ? "succeeded" : "running",
+              stage: done ? "completed" : "create-document",
+              actions: done ? ["open"] : ["refresh"],
+            }),
+            launch(2),
+          ],
+        } as T;
+      }
+      return original<T>(name, args as Record<string, unknown>);
+    };
+  });
+  await page.getByRole("button", { name: "New design workspace" }).click();
+  await page.getByRole("tab", { name: "Saved designs" }).click();
+  const dialog = page.getByRole("dialog", { name: "Design workspace" });
+  const observed = dialog.getByRole("status").filter({ hasText: "Design c1aaaaaa" });
+  await expect(observed).toContainText("Creating workspace");
+  await page.evaluate(() => {
+    document.body.dataset.complete = "1";
+  });
+  await expect(observed).toContainText("Workspace ready");
+  await expect(observed.getByRole("button", { name: "Open design" })).toBeVisible();
+  await dialog.screenshot({
+    path: `output/visual-previews/design-observed-ready-${info.project.name}.png`,
+  });
+  await dialog.getByRole("button", { name: "Older launches" }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-before", "op2");
+  await expect(dialog.getByRole("status").filter({ hasText: "Design c3aaaaaa" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Older launches" })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Latest launches" }).click();
+  await expect(dialog.getByRole("status").filter({ hasText: "Design c2aaaaaa" })).toBeVisible();
 });

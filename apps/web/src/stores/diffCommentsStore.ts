@@ -196,6 +196,24 @@ function normalizeBody(body: string): string {
   return trimmed.length > MAX_DIFF_COMMENT_BODY ? trimmed.slice(0, MAX_DIFF_COMMENT_BODY) : trimmed;
 }
 
+/** Recovered drafts may exceed the open-draft limit, up to this many in total. */
+const MAX_DRAFTS_WITH_RECOVERED = MAX_DIFF_COMMENTS_PER_ENVIRONMENT * 2;
+
+/**
+ * Keeps text the review could not take as a detached draft under a key of
+ * its own, so a later recovery never replaces an earlier one. False when
+ * even the recovery allowance is full; the caller must then keep the text.
+ */
+function keepRecoveredDraft(
+  drafts: Map<string, NewDiffCommentDraft>,
+  anchor: DiffCommentAnchor,
+  body: string,
+): boolean {
+  if (drafts.size >= MAX_DRAFTS_WITH_RECOVERED) return false;
+  drafts.set(`recovered:${createUuid()}`, { anchor, body });
+  return true;
+}
+
 export const diffCommentsStore = defineScopedStore<DiffCommentsState>(
   "diff-comments",
   (scope) => (set, get) => {
@@ -248,29 +266,48 @@ export const diffCommentsStore = defineScopedStore<DiffCommentsState>(
       client = new DiffReviewClient(
         scope,
         id,
-        (snapshot) =>
+        (snapshot) => {
+          let removedElsewhere = 0;
           update(id, (current) => {
             if (clients.get(id) !== client) return null;
             const newDrafts = new Map(current.newDrafts);
             const comments: DiffComment[] = snapshot.comments.map((c) => {
               const old = current.comments.find((item) => item.id === c.id);
               if (old && old.revision === c.revision && old.body === c.body) return old;
+              // Another client changed the text under an open editor: keep
+              // the unsaved text as its own draft, never under a shared key.
               if (old?.editDraft !== undefined)
-                newDrafts.set(old.id, { anchor: old.anchor, body: old.editDraft });
+                keepRecoveredDraft(newDrafts, old.anchor, old.editDraft);
               return {
                 ...c,
                 anchor: { ...c.anchor, excerpt: [...c.anchor.excerpt] },
                 selected: old?.selected ?? true,
               };
             });
-            for (const old of current.comments) {
-              if (old.editDraft !== undefined && !comments.some((c) => c.id === old.id))
-                comments.splice(current.comments.indexOf(old), 0, {
-                  ...old,
-                  sentWhileEditing: true,
-                });
-            }
             const delivery = snapshot.delivery;
+            current.comments.forEach((old, index) => {
+              if (old.editDraft === undefined || comments.some((c) => c.id === old.id)) return;
+              const delivered =
+                old.sentWhileEditing ||
+                (delivery?.state === "succeeded" &&
+                  delivery.items.some((i) => i.id === old.id && i.revision === old.revision));
+              // Removed by another client, not delivered: never recreate it
+              // implicitly. The text becomes a draft the user can save anew.
+              if (!delivered && keepRecoveredDraft(newDrafts, old.anchor, old.editDraft)) {
+                removedElsewhere++;
+                return;
+              }
+              // After the nearest earlier comment that is still listed.
+              let at = 0;
+              for (let previous = index - 1; previous >= 0; previous--) {
+                const kept = comments.findIndex((c) => c.id === current.comments[previous]!.id);
+                if (kept >= 0) {
+                  at = kept + 1;
+                  break;
+                }
+              }
+              comments.splice(at, 0, { ...old, sentWhileEditing: true });
+            });
             const sending = delivery?.state === "running" ? delivery : null;
             return {
               ...current,
@@ -280,15 +317,27 @@ export const diffCommentsStore = defineScopedStore<DiffCommentsState>(
               destinationTabId: current.destinationTabId ?? delivery?.tabId ?? null,
               lastError: delivery?.error ?? null,
             };
-          }),
+          });
+          if (removedElsewhere)
+            toast.info(
+              "A comment you were editing was removed elsewhere. Your text was kept as a draft.",
+            );
+        },
         (comment) => {
           if (clients.get(id) !== client || scope.disposed) return;
           if (comment) {
-            get().setNewDraft(id, comment.id, { anchor: comment.anchor, body: comment.body });
-            update(id, (current) => ({
-              ...current,
-              comments: current.comments.filter((c) => c !== comment),
-            }));
+            update(id, (current) => {
+              const newDrafts = new Map(current.newDrafts);
+              // Without room for the draft, keep the text in place rather than lose it.
+              if (!keepRecoveredDraft(newDrafts, comment.anchor, comment.body)) return null;
+              return {
+                ...current,
+                newDrafts,
+                comments: current.comments.filter(
+                  (c) => c.id !== comment.id || c.revision !== comment.revision,
+                ),
+              };
+            });
           }
           toast.error("Review could not be saved. Check the latest comments and retry.");
         },
@@ -399,6 +448,7 @@ export const diffCommentsStore = defineScopedStore<DiffCommentsState>(
               ? { kind: "add", id: commentId, body: text, anchor: old.anchor }
               : { kind: "edit", id: commentId, revision: old.revision, body: text },
             comment,
+            old.body,
           );
         }
       },
@@ -408,7 +458,11 @@ export const diffCommentsStore = defineScopedStore<DiffCommentsState>(
           (c) => c.id === commentId,
         );
         if (old && !old.sentWhileEditing)
-          review(environmentId).save({ kind: "remove", id: commentId, revision: old.revision });
+          review(environmentId).save(
+            { kind: "remove", id: commentId, revision: old.revision },
+            undefined,
+            old.body,
+          );
         update(environmentId, (current) => {
           const comments = current.comments.filter((comment) => comment.id !== commentId);
           return comments.length === current.comments.length ? null : { ...current, comments };

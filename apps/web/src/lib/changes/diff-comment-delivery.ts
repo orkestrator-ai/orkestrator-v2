@@ -157,6 +157,8 @@ export async function sendDiffComments(
             );
           }
         },
+        // Sent only if the owning node still holds the text the user chose.
+        new Map(selected.map((comment) => [comment.id, comment.body])),
       );
     if (receipt?.requestId !== requestId || receipt.state !== "succeeded") {
       if (receipt?.state === "running") return { kind: "busy" };

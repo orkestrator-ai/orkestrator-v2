@@ -5,6 +5,7 @@ import {
   beforeEach,
   describe,
   expect,
+  mock,
   spyOn,
   test,
   type Mock,
@@ -239,6 +240,24 @@ afterAll(() => {
 });
 
 describe("diff review comments", () => {
+  test("the tray observes the review only while its tab is active", async () => {
+    const client = appCommandStore(diffCommentsStore).getState().review(ENV);
+    const release = mock(() => {});
+    const observe = spyOn(client, "observe").mockImplementation(() => release);
+    try {
+      const view = renderInAppCommandScope(
+        <DiffViewerTab target={live} environmentId={ENV} isActive />,
+      );
+      await waitFor(() => expect(observe).toHaveBeenCalledTimes(1));
+      expect(release).not.toHaveBeenCalled();
+      view.rerender(<DiffViewerTab target={live} environmentId={ENV} isActive={false} />);
+      await waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+      expect(observe).toHaveBeenCalledTimes(1);
+    } finally {
+      observe.mockRestore();
+    }
+  });
+
   test("reviews five issues, sends one batch and keeps what changed during the send", async () => {
     renderInAppCommandScope(<DiffViewerTab target={live} environmentId={ENV} isActive />);
     await screen.findByText("+const value = read();");

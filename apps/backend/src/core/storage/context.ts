@@ -741,6 +741,28 @@ export class StorageContext {
   }
 
   /**
+   * The distinct indexed owners of a record store, and its rows that have no
+   * owner (key and serialized value), from one read snapshot and without
+   * parsing an owned value. `undefined` when the store is held whole as a
+   * document or an open atomic scope buffers a write to it, where the caller
+   * reads the whole value instead.
+   */
+  listStoreRowOwners(
+    filePath: string,
+  ): { owners: string[]; unowned: Array<{ key: string; value: string }> } | undefined {
+    const store = this.storeForFile(filePath);
+    if (store === null) throw new Error("listStoreRowOwners requires a database store");
+    if (this.openAtomicScope()?.writes.has(store)) return undefined;
+    const database = this.database;
+    return database.readSnapshot(() => {
+      const header = database.readStoreHeader(store);
+      if (!header) return { owners: [], unowned: [] };
+      if (header.mode !== "rows") return undefined;
+      return { owners: database.rows(store).owners(), unowned: database.listUnownedRows(store) };
+    });
+  }
+
+  /**
    * Several rows of a record store, of a keyed array store or of an envelope's
    * collections, and an envelope's document, in one commit; see
    * {@link StorageDatabase.updateStoreRows}. The other rows are neither parsed

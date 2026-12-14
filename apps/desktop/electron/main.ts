@@ -28,6 +28,7 @@ import os from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { LOCAL_CONNECTION_ID } from "@orkestrator/protocol/connections";
+import { localBackendMode } from "./service-backend.js";
 import { BackendProcess, type BackendHttpClient } from "./backend-process.js";
 import { readMacOsSleepOffsetMs } from "./macos-sleep-clock.js";
 import { logBackendExit } from "./backend-exit-diagnosis.js";
@@ -90,11 +91,7 @@ import {
   runPeriodicToolchainFullCheck,
   schedulePeriodicToolchainFullCheck,
 } from "./toolchain-startup.js";
-import {
-  applyAgentTestPlatformSelection,
-  saveAgentPlatformSelection,
-} from "./agent-platform-selection.js";
-import { loadAgentPlatformSelection } from "@orkestrator/toolchain/platform-selection";
+import { desktopPlatformSelection } from "./agent-platform-selection.js";
 import type {
   BrowserPreviewManager,
   BrowserPreviewServiceTransport,
@@ -940,7 +937,7 @@ async function startAutoUpdate(): Promise<void> {
     });
     autoUpdate.start();
     createMenu();
-    startHostUpdates(autoUpdate);
+    if (!backendProcess.serviceManaged) startHostUpdates(autoUpdate);
   } catch (error) {
     updaterLog.error("unavailable", { error: formatLogError(error) });
   }
@@ -1044,7 +1041,9 @@ function windowAttachment(
   // Read per window at creation: a window already open keeps its transport, so
   // one that misbehaves can be left for a new one on the other transport.
   const localGatewayTransport =
-    backend !== null && readLocalWindowGatewayTransport(app.getPath("userData"));
+    backend !== null &&
+    !backendProcess.serviceManaged &&
+    readLocalWindowGatewayTransport(app.getPath("userData"));
   // One authorizer for the window's renderer over its command scope and every
   // node scope it opens later (the same `nodes` map the context holds).
   const nodes = new Map<string, NodeScopeRecord>();
@@ -1564,27 +1563,31 @@ async function startApplication(): Promise<void> {
     resourcesPath: process.resourcesPath,
   });
   const dataDir = app.getPath("userData");
-  // An agent-test profile takes its selection from the launcher rather than the
-  // durable per-installation choice, so an isolated run never inherits or
-  // rewrites the user's. It must still be a real selection: managed CLI-backed
-  // platforms such as Grok need their toolchain provisioned for the profile.
   const isAgentTest = runtimeFlavor === "agent-test";
-  const storedPlatformSelection = isAgentTest
-    ? { enabled: runtimeProfile?.agentPlatforms ?? [], needsFirstRunChoice: false }
-    : await loadAgentPlatformSelection(dataDir);
-  const enabledAgentPlatforms = storedPlatformSelection.needsFirstRunChoice
-    ? await chooseAgentPlatforms({ BrowserWindowCtor: WindowCtor, dirname: __dirname })
-    : storedPlatformSelection.enabled;
-  if (storedPlatformSelection.needsFirstRunChoice) {
-    await saveAgentPlatformSelection(dataDir, enabledAgentPlatforms);
-  }
-  // Downloading a toolchain the app then refuses to offer is not provisioning.
-  // The backend derives the enabled set from this profile's own state, so the
-  // launcher's choice has to be written where it will read it.
-  if (isAgentTest) {
-    await applyAgentTestPlatformSelection(dataDir, enabledAgentPlatforms);
-  }
-  const artifacts = pinnedArtifactsForPlatforms(enabledAgentPlatforms);
+  // A verified service or foreground owner that is not this desktop's
+  // service keeps Local unavailable, without provisioning or a child, while
+  // saved remote machines still open (handleLocalStartFailure below).
+  const { mode, ownershipConflict } = isAgentTest
+    ? { mode: "desktop" as const, ownershipConflict: null }
+    : await localBackendMode(dataDir).then(
+        (mode) => ({ mode, ownershipConflict: null }),
+        (error: unknown) => ({
+          mode: "desktop" as const,
+          ownershipConflict: error instanceof Error ? error : new Error(String(error)),
+        }),
+      );
+  const service = mode === "service";
+  // No local child to provision: an attached service, or a refused directory.
+  const noLocalChild = service || ownershipConflict !== null;
+  const artifacts = noLocalChild
+    ? []
+    : pinnedArtifactsForPlatforms(
+        await desktopPlatformSelection(
+          dataDir,
+          isAgentTest ? (runtimeProfile?.agentPlatforms ?? []) : undefined,
+          () => chooseAgentPlatforms({ BrowserWindowCtor: WindowCtor, dirname: __dirname }),
+        ),
+      );
   launchTimeline.mark("platforms-selected");
   // After a remote-requested update nobody may be at this computer: retry on
   // our own before parking on a dialog the remote client cannot see.
@@ -1598,68 +1601,73 @@ async function startApplication(): Promise<void> {
   // explanation is shown only when a prompt is likely open (plan item 3001,
   // D-3); the backend still waits for it below.
   const persistedActiveConnectionId = peekPersistedActiveConnectionId(dataDir);
-  const permissionGate = shouldProbeMacOsPermissionsBeforeBackend({
-    runtimeFlavor,
-    persistedActiveConnectionId,
-  })
-    ? startMacOsPermissionGate({
-        probe: macOsPermissions.probeForLaunch,
-        createSplash: async () => {
-          let settlePaint!: (painted: boolean) => void;
-          const firstPaint = new Promise<boolean>((resolve) => {
-            settlePaint = resolve;
-          });
-          const window = await createMacOsPermissionSplashWindow({
-            BrowserWindowCtor: WindowCtor,
-            dirname: __dirname,
-            onCreated: (splash) => {
-              splash.once("ready-to-show", () => settlePaint(true));
-              splash.once("closed", () => settlePaint(false));
-            },
-          });
-          return {
-            firstPaint,
-            close: () => window.close(),
-            isDestroyed: () => window.isDestroyed(),
-          };
-        },
-        onSplashError: (error) =>
-          desktopLog.warn("permission-splash.failed", { error: formatLogError(error) }),
-      })
-    : null;
+  const permissionGate =
+    !noLocalChild &&
+    shouldProbeMacOsPermissionsBeforeBackend({
+      runtimeFlavor,
+      persistedActiveConnectionId,
+    })
+      ? startMacOsPermissionGate({
+          probe: macOsPermissions.probeForLaunch,
+          createSplash: async () => {
+            let settlePaint!: (painted: boolean) => void;
+            const firstPaint = new Promise<boolean>((resolve) => {
+              settlePaint = resolve;
+            });
+            const window = await createMacOsPermissionSplashWindow({
+              BrowserWindowCtor: WindowCtor,
+              dirname: __dirname,
+              onCreated: (splash) => {
+                splash.once("ready-to-show", () => settlePaint(true));
+                splash.once("closed", () => settlePaint(false));
+              },
+            });
+            return {
+              firstPaint,
+              close: () => window.close(),
+              isDestroyed: () => window.isDestroyed(),
+            };
+          },
+          onSplashError: (error) =>
+            desktopLog.warn("permission-splash.failed", { error: formatLogError(error) }),
+        })
+      : null;
   // Startup blocks on this step, so its duration is the toolchain's share of
   // launch-to-ready (#1652 compares it before and after stamps).
   const toolchainStartedAt = performance.now();
   let toolchainFullCheckDeferred = false;
-  const toolchainBinDir = await preparePinnedToolchains({
-    dataDir,
-    ensure: ensurePinnedToolchains,
-    // Since Electron 44 a server requesting a client certificate makes net
-    // requests auto-select a matching one (select-client-certificate is not
-    // handled). Toolchain hosts do not request one, so this is left as is.
-    fetchImpl: (input, init) => net.fetch(input, init),
-    onProgress: (progress) => toolchainProgress.report(progress),
-    showMessageBox: (options) => nativeDialogs.showMessageBox("toolchain-setup", options),
-    quit: () => app.quit(),
-    logError: (error) => toolchainLog.error("prepare.failed", { error: formatLogError(error) }),
-    artifacts,
-    // Nobody is watching an agent-driven `dev:test` run, so a modal asking
-    // whether to retry would hang the launcher instead of failing it: the
-    // profile never reaches ready, never exits, and the cause stays trapped in a
-    // dialog rather than in the log directory dev:status points at.
-    interactive: !isAgentTest,
-    ...(remoteRelaunch ? { unattendedRetries: { attempts: 10, delayMs: 30_000 } } : {}),
-    onPeriodicFullCheckDeferred: () => {
-      toolchainFullCheckDeferred = true;
-    },
-  });
-  if (!toolchainBinDir) {
+  const toolchainBinDir = noLocalChild
+    ? undefined
+    : await preparePinnedToolchains({
+        dataDir,
+        ensure: ensurePinnedToolchains,
+        // Since Electron 44 a server requesting a client certificate makes net
+        // requests auto-select a matching one (select-client-certificate is not
+        // handled). Toolchain hosts do not request one, so this is left as is.
+        fetchImpl: (input, init) => net.fetch(input, init),
+        onProgress: (progress) => toolchainProgress.report(progress),
+        showMessageBox: (options) => nativeDialogs.showMessageBox("toolchain-setup", options),
+        quit: () => app.quit(),
+        logError: (error) => toolchainLog.error("prepare.failed", { error: formatLogError(error) }),
+        artifacts,
+        // Nobody is watching an agent-driven `dev:test` run, so a modal asking
+        // whether to retry would hang the launcher instead of failing it: the
+        // profile never reaches ready, never exits, and the cause stays trapped in a
+        // dialog rather than in the log directory dev:status points at.
+        interactive: !isAgentTest,
+        ...(remoteRelaunch ? { unattendedRetries: { attempts: 10, delayMs: 30_000 } } : {}),
+        onPeriodicFullCheckDeferred: () => {
+          toolchainFullCheckDeferred = true;
+        },
+      });
+  if (!noLocalChild && !toolchainBinDir) {
     permissionGate?.dispose();
     return;
   }
-  toolchainLog.info("prepare.ready", {
-    durationMs: Math.round(performance.now() - toolchainStartedAt),
-  });
+  if (!noLocalChild)
+    toolchainLog.info("prepare.ready", {
+      durationMs: Math.round(performance.now() - toolchainStartedAt),
+    });
   launchTimeline.mark("toolchain-ready");
   await permissionGate?.settled;
   launchTimeline.mark("permissions-settled");
@@ -1687,12 +1695,33 @@ async function startApplication(): Promise<void> {
   };
   const startLocal = () =>
     backendProcess.start({
+      mode,
+      onServiceRestart: () => {
+        void connectionManager?.refreshLocal().catch(() => undefined);
+      },
+      onServiceRecovered: () => {
+        // The same attached client kept rediscovering and serves again.
+        const client = backendProcess.currentClient;
+        if (!client || quitReopen.isQuitting()) return;
+        // A Local that was already unavailable when the connections were
+        // created holds a stand-in client; that needs a restart, as before.
+        if (
+          connectionManager &&
+          connectionManager.backendForConnection(LOCAL_CONNECTION_ID) !== client
+        )
+          return;
+        localExit.error = undefined;
+        backend = client;
+        connectionManager?.markLocalBackendAvailable();
+        void connectionManager?.refreshLocal().catch(() => undefined);
+        if (localHandoffStarted) publishConnectionLists();
+      },
       isDev,
       appVersion: desktopApplicationVersion(app),
       dataDir,
       appRoot,
       resourceRoot,
-      toolchainBinDir,
+      toolchainBinDir: toolchainBinDir ?? undefined,
       rendererDevServerUrl: devServerUrl,
       gatewayHost: runtimeProfile?.gatewayHost,
       gatewayPort: runtimeProfile?.gatewayPort,
@@ -1721,6 +1750,11 @@ async function startApplication(): Promise<void> {
         localExit.error = error;
         backend = null;
         connectionManager?.markLocalBackendUnavailable();
+        if (service && localHandoffStarted && !quitReopen.isQuitting()) {
+          emitToConnection("local", "local-backend-unavailable", { message: error.message });
+          publishConnectionLists();
+          showNonBlockingError(`${productName} service unavailable`, error.message);
+        }
       },
       onUnexpectedExit: (error, exit) => {
         if (!localHandoffStarted) {
@@ -1742,40 +1776,41 @@ async function startApplication(): Promise<void> {
     });
   // The first window opens while the Local backend starts and shows its
   // connecting state until the connection is ready (plan item 3005). The
-  // backend is spawned first; the window is bound only after `startLocal`
-  // has seen its ready line, read its auth file and started its event listener,
+  // backend is started or attached first. Binding waits until `startLocal`
+  // has authenticated and started its event listener,
   // and the connections have initialised.
-  const localStart = startLocal();
+  const localStart = ownershipConflict ? Promise.reject(ownershipConflict) : startLocal();
   // Awaited below; until then a failed start must not count as unhandled.
   localStart.catch(() => undefined);
   // The startup document's preload reads its connection over IPC as it loads.
   createMenu();
   registerIpc();
-  const weeklyCheck = toolchainFullCheckDeferred
-    ? schedulePeriodicToolchainFullCheck({
-        onQuit: (cancel) => {
-          app.once("will-quit", cancel);
-          return () => {
-            app.off("will-quit", cancel);
-          };
-        },
-        check: (signal) =>
-          runPeriodicToolchainFullCheck({
-            dataDir,
-            binDir: toolchainBinDir,
-            ensure: ensurePinnedToolchains,
-            artifacts,
-            signal,
-            logError: (error) =>
-              toolchainLog.error("prepare.failed", { error: formatLogError(error) }),
-          }),
-        report: (outcome, durationMs) => {
-          if (outcome === "ready") launchLog.info("toolchain.full-check-ready", { durationMs });
-          else if (outcome === "aborted") launchLog.info("toolchain.full-check-aborted");
-          else launchLog.warn("toolchain.full-check-failed");
-        },
-      })
-    : null;
+  const weeklyCheck =
+    toolchainFullCheckDeferred && toolchainBinDir
+      ? schedulePeriodicToolchainFullCheck({
+          onQuit: (cancel) => {
+            app.once("will-quit", cancel);
+            return () => {
+              app.off("will-quit", cancel);
+            };
+          },
+          check: (signal) =>
+            runPeriodicToolchainFullCheck({
+              dataDir,
+              binDir: toolchainBinDir,
+              ensure: ensurePinnedToolchains,
+              artifacts,
+              signal,
+              logError: (error) =>
+                toolchainLog.error("prepare.failed", { error: formatLogError(error) }),
+            }),
+          report: (outcome, durationMs) => {
+            if (outcome === "ready") launchLog.info("toolchain.full-check-ready", { durationMs });
+            else if (outcome === "aborted") launchLog.info("toolchain.full-check-aborted");
+            else launchLog.warn("toolchain.full-check-failed");
+          },
+        })
+      : null;
   const startupWindow = trackStartupWindow(launchTimeline, () => {
     if (!quitReopen.isQuitting()) void weeklyCheck?.windowReady();
   });

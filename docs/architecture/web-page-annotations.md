@@ -880,16 +880,41 @@ schema and description do not mention diffs.
 
 ## Legacy migration
 
-`web_annotations_migrate` runs server-side, 25 drafts per call. The client
-repeats while `pendingDrafts` shrinks (at most 40 batches per run); deferred,
-stalled or failed imports are retried on a reconcile after a minute. Browser annotations in compose drafts are
+The backend discovers work on startup and every ten minutes while authoring
+is enabled: environments that own a compose draft (read from the draft
+store's owner index, without decoding drafts) and environments with leftover
+migration backups. Each tick inspects the drafts of at most five discovered
+environments, then converts one page (25 drafts, 50 notes per draft) of one
+environment with work, rotating environments with a per-environment cursor
+and at most 40 pages per environment per round. Environments left with
+deferred or failed work, and environments where an older client just saved
+an unconverted note, are retried on the next idle tick a minute later. A
+failed draft backs off (one minute, doubling per consecutive failure at the
+same draft revision, up to six hours); an explicit `web_annotations_migrate`
+request retries at once. A pass with no remaining work records completion
+and removes the private backups, also when completion was recorded before a
+restart cut the removal short.
+
+`web_annotations_migration_status` reports `scheduling: "backend"` while the
+node converts on its own. Clients then only observe it. For a node that does
+not report it (an older node, or one whose host cannot list draft owners) a
+client with remaining work drives bounded `web_annotations_migrate` pages
+itself, as before: repeating while `pendingDrafts` shrinks, at most 40 pages
+per run, and retrying deferred, stalled or failed work after a minute. A
+failed status read starts nothing. Browser annotations in compose drafts are
 imported per `(environment, legacy id)`; identical copies dedupe, divergent
 comments become separate `legacy-page-comment` entries, targets are
 `legacy-unresolved` (never parsed into selectors), and unreadable screenshots
-are recorded as missing evidence. The import commits first, then the source
-draft is compare-and-swapped to remove only the imported items and their
-attachments. A changed draft is left alone and retried; a draft whose session
-has a pending dispatch is not touched. The **Imported browser notes** filter
+are recorded as missing evidence. A receipt covers a note's text, comment and
+screenshot reference: a note resaved with a new screenshot is imported again
+(the screenshot becomes a capture of the same thread) before its attachment
+is removed. A changed note whose thread was deleted, or archived without a
+live continuation, is recorded nowhere and stays in its draft (the draft is
+reported failed). The import commits first, then the source draft is
+compare-and-swapped, on both its revision and its exact content (a deleted
+and recreated draft restarts at revision 1), to remove only the imported items
+and their attachments. A changed draft is left alone and retried; a draft
+whose session has a pending dispatch is not touched. The **Imported browser notes** filter
 lists them. Old prompt envelopes still render in transcripts.
 
 The new capture path never writes into native chat drafts.

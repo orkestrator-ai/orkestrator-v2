@@ -15,6 +15,12 @@
  *
  * Browser-safe.
  */
+export * from "./diff-review.js";
+import {
+  getDiffReviewCommand,
+  updateDiffReviewCommand,
+  sendDiffReviewCommand,
+} from "./diff-review.js";
 import * as Schema from "effect/Schema";
 import { defineCommand } from "../../command.js";
 import { gitDomain } from "./domain.js";
@@ -273,6 +279,9 @@ export const changesMeasureLegacyPayloadCommand = defineCommand({
 });
 
 export const CHANGES_COMMANDS = [
+  getDiffReviewCommand,
+  updateDiffReviewCommand,
+  sendDiffReviewCommand,
   changesGetViewCommand,
   changesGetFilesCommand,
   changesGetToolPresentationsCommand,

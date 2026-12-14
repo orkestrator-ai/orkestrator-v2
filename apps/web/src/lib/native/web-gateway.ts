@@ -161,6 +161,7 @@ export function createBrowserGatewayApi(options: BrowserGatewayOptions = {}) {
     hello: transport.hello,
     listen: transport.listen,
     eventStreamReady: transport.eventStreamReady,
+    recoverTerminalOutput: transport.recoverTerminalOutput,
     eventStreamConnection: transport.eventStreamConnection,
     ...shell.api,
   };
@@ -259,6 +260,7 @@ export function installLocalDesktopGateway(
       };
     },
     eventStreamReady: gateway.eventStreamReady,
+    recoverTerminalOutput: gateway.recoverTerminalOutput,
     eventStreamConnection: gateway.eventStreamConnection,
   };
 }

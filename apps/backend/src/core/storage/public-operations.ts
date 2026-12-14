@@ -6,13 +6,13 @@ import {
 } from "../agent-voice-chats.js";
 import path from "node:path";
 import {
-  isPublicActionName,
+  isOperationName,
   isTerminalPublicOperationState,
   isPublicNamespace,
   isPublicRequestId,
   PUBLIC_OPERATION_RETENTION,
   PUBLIC_API_LIMITS,
-  type PublicActionName,
+  type OperationName,
 } from "@orkestrator/protocol/public-api";
 import type { AgentSettingsTier } from "@orkestrator/protocol/agent-settings";
 import type { Environment, PortMapping, Project, RepositoryConfig } from "../models.js";
@@ -74,7 +74,7 @@ interface NamespaceRecords {
 const MAX_CACHED_NAMESPACES = 32;
 
 // Creates may race removal. The final empty-project fence orders their commits.
-const REMOVAL_CONFLICTS = new Set<PublicActionName>([
+const REMOVAL_CONFLICTS = new Set<OperationName>([
   "project.remove",
   "project.update",
   "environment.delete",
@@ -85,7 +85,7 @@ const REMOVAL_CONFLICTS = new Set<PublicActionName>([
 
 export interface AdmitPublicOperationInput {
   authority: PublicAuthority;
-  action: PublicActionName;
+  action: OperationName;
   scope: string;
   requestId: string;
   /** Explicit namespace from the caller's receipt; omitted means current. */
@@ -313,7 +313,7 @@ export class PublicOperationsRepository {
     return (
       isPublicOperationRecord(record) &&
       record.operationId === key &&
-      isPublicActionName(record.action) &&
+      isOperationName(record.action) &&
       isPublicNamespace(record.namespace) &&
       isPublicRequestId(record.requestId) &&
       record.namespace === namespace &&
@@ -592,7 +592,7 @@ export class PublicOperationsRepository {
    */
   async findPublicOperationsByRequest(
     requestId: string,
-    filter: { authority: PublicAuthority; action?: PublicActionName; namespace?: string },
+    filter: { authority: PublicAuthority; action?: OperationName; namespace?: string },
   ): Promise<{ records: PublicOperationRecord[]; expiredNamespace?: string }> {
     const index = await this.loadPublicOperationIndex();
     if (filter.namespace !== undefined) {
@@ -684,6 +684,34 @@ export class PublicOperationsRepository {
       }
     }
     return null;
+  }
+
+  async operationPage(
+    authority: PublicOperationRecord["authority"],
+    action: OperationName,
+    scope: string,
+    before?: string,
+  ) {
+    const index = await this.loadPublicOperationIndex();
+    const rows: PublicOperationRecord[] = [];
+    for (const entry of index.namespaces) {
+      for (const row of await this.loadNamespaceRecords(entry.id)) {
+        if (row.authority === authority && row.action === action && row.scope === scope)
+          rows.push(row);
+      }
+    }
+    rows.sort(
+      (a, b) =>
+        b.createdAt.localeCompare(a.createdAt) || b.operationId.localeCompare(a.operationId),
+    );
+    const found = before ? rows.findIndex((row) => row.operationId === before) : -1;
+    // An unknown or retired cursor ends the listing; restarting at the newest page would loop.
+    if (before && found < 0) return { rows: [], more: false };
+    const offset = found + 1;
+    return {
+      rows: structuredClone(rows.slice(offset, offset + 20)),
+      more: rows.length > offset + 20,
+    };
   }
 
   /** Discovery after a reload, including terminal failures. Never cross authorities. */
@@ -964,6 +992,7 @@ export type PublicOperationsStorage = Pick<
   | "claimStalePublicOperation"
   | "findPublicOperationsByRequest"
   | "listSettledPublicOperationsChangedSince"
+  | "operationPage"
   | "latestPublicOperation"
   | "environmentReservation"
   | "hasActiveProjectRemoval"

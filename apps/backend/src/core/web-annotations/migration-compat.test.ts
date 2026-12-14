@@ -368,3 +368,167 @@ describe("migration receipts", () => {
     });
   });
 });
+
+test("the backend drains later pages without an observer and retries deferred and failed drafts on restart", async () => {
+  await setup();
+  const { host, service, clock } = harness!;
+  for (let i = 0; i < 25; i++) {
+    host.putDraft(draftKey("a" + i), ENV_A, draft([note("legacy-" + i)]));
+    host.sessions.push({
+      environmentId: ENV_A,
+      logicalSessionKey: `env-${ENV_A}:a${i}`,
+      pendingDispatch: { requestId: "pending" },
+    });
+  }
+  const broken = draftKey("b");
+  host.putDraft(broken, ENV_A, draft([note("broken")]));
+  host.onGetDraft = (key) => {
+    if (key === broken) throw new Error("transient");
+  };
+  host.putDraft(draftKey("z"), ENV_A, draft([note("last")]));
+  service.startReconciler();
+  for (let n = 0; n < 150 && host.drafts.get(draftKey("z"))?.revision === 1; n++)
+    await Bun.sleep(20);
+  expect(await service.migrationStatus(ENV_A)).toMatchObject({
+    pendingDrafts: 0,
+    deferredDrafts: 25,
+    failedDrafts: 1,
+    importedAnnotations: 27,
+  });
+  expect(host.drafts.get(broken)?.revision).toBe(1);
+  host.onGetDraft = null;
+  host.sessions = [];
+  clock.advance(61000);
+  const restarted = await harness!.restart();
+  restarted.startReconciler();
+  for (let n = 0; n < 150 && !(await restarted.migrationStatus(ENV_A)).completedAt; n++)
+    await Bun.sleep(20);
+  const status = await restarted.migrationStatus(ENV_A);
+  expect(status.completedAt).not.toBeNull();
+  expect(status.importedAnnotations).toBe(27);
+  expect(await importedCount()).toBe(27);
+});
+
+test("an old client cannot discard a changed note using a receipt for an earlier variant", async () => {
+  await setup();
+  const key = draftKey("variant");
+  harness!.host.putDraft(key, ENV_A, draft([note("same", "first")]));
+  await Promise.all([harness!.service.migrate(ENV_A), harness!.service.migrate(ENV_A)]);
+  const changed = draft([note("same", "updated")]);
+  const mapping = await harness!.service.mapMigratedComposeDraft("environment", ENV_A, changed);
+  expect(mapping.references).toEqual([]);
+  expect(mapping.value).toEqual(changed);
+  harness!.host.putDraft(key, ENV_A, changed, 3);
+  await harness!.service.migrate(ENV_A);
+  expect(await importedCount()).toBe(1);
+  expect(readStoredEnvironment(harness!.dir)!.meta.migration.imports.same.variants).toHaveLength(2);
+});
+
+test("a large draft keeps unconverted notes and a duplicate id never consumes two originals", async () => {
+  await setup();
+  const { host, service } = harness!;
+  const key = draftKey("large");
+  host.putDraft(key, ENV_A, draft(Array.from({ length: 51 }, (_, i) => note("item-" + i))));
+  expect((await service.migrate(ENV_A)).pendingDrafts).toBe(1);
+  expect(extractLegacyBrowserAnnotations(host.drafts.get(key)!.value)).toHaveLength(1);
+  expect((await service.migrate(ENV_A)).importedAnnotations).toBe(51);
+  const ambiguous = draft([note("item-1"), note("item-1", "other text")]);
+  host.putDraft(key, ENV_A, ambiguous, 4);
+  expect((await service.migrate(ENV_A)).failedDrafts).toBe(1);
+  expect(host.drafts.get(key)?.value).toEqual(ambiguous);
+  expect((await service.reconcileDraft(ENV_A, ambiguous)).references).toHaveLength(0);
+});
+
+describe("source identity and receipts", () => {
+  test("a draft recreated at the same revision before the reread keeps its new content", async () => {
+    await setup();
+    const { host, service } = harness!;
+    const key = draftKey("recreated");
+    host.putDraft(key, ENV_A, draft([note("same", "first")]));
+    const recreated = draft([note("same", "second")], "new composer text");
+    host.onGetDraft = (read) => {
+      if (read !== key) return;
+      host.onGetDraft = null;
+      // Deleted and saved again: a new row restarts at revision 1.
+      host.putDraft(key, ENV_A, recreated, 1);
+    };
+    await service.migrate(ENV_A);
+    expect(host.drafts.get(key)?.value).toEqual(recreated);
+    // Its own pass converts the replacement, keeping the new composer text.
+    await service.migrate(ENV_A);
+    const value = host.drafts.get(key)!.value as { text: string };
+    expect(value.text).toBe("new composer text");
+    expect(extractLegacyBrowserAnnotations(value)).toHaveLength(0);
+    expect(readStoredEnvironment(harness!.dir)!.meta.migration.imports.same.variants).toHaveLength(
+      2,
+    );
+  });
+
+  test("a draft recreated between the reread and the save is never overwritten", async () => {
+    await setup();
+    const { host, service } = harness!;
+    const key = draftKey("raced");
+    host.putDraft(key, ENV_A, draft([note("same")]));
+    const recreated = draft([note("other")], "typed after recreation");
+    host.onSaveDraft = (saved) => {
+      if (saved !== key) return;
+      host.onSaveDraft = null;
+      host.putDraft(key, ENV_A, recreated, 1);
+    };
+    await service.migrate(ENV_A);
+    expect(host.drafts.get(key)?.value).toEqual(recreated);
+  });
+
+  test("a resave with a new screenshot keeps the attachment until the screenshot is imported", async () => {
+    await setup();
+    const { host, service } = harness!;
+    host.putDraft(draftKey("text-only"), ENV_A, draft([note("shot")]));
+    await service.migrate(ENV_A);
+    const shot = join(worktree, ".orkestrator", "annotations", "later.png");
+    await writeFile(shot, makePng());
+    const resaved = draft([note("shot", "make it bigger", shot)]);
+    // An older client re-persists the note with a screenshot: not mapped away.
+    const mapped = await service.mapMigratedComposeDraft("environment", ENV_A, resaved);
+    expect(mapped.references).toEqual([]);
+    expect(mapped.value).toEqual(resaved);
+    const key = draftKey("with-shot");
+    host.putDraft(key, ENV_A, resaved);
+    await service.migrate(ENV_A);
+    const value = host.drafts.get(key)!.value as { attachments: unknown[] };
+    expect(extractLegacyBrowserAnnotations(value)).toHaveLength(0);
+    const meta = readStoredEnvironment(harness!.dir)!.meta.migration;
+    expect(meta.imports.shot.captureVariants).toHaveLength(2);
+    expect(meta.drafts[key]?.screenshots).toMatchObject([
+      { legacyId: "shot", outcome: "imported" },
+    ]);
+    expect(await importedCount()).toBe(1);
+  });
+
+  test("a changed note whose thread was deleted stays in its draft and records nothing", async () => {
+    await setup();
+    const { host, service } = harness!;
+    host.putDraft(draftKey("first"), ENV_A, draft([note("gone", "first")]));
+    await service.migrate(ENV_A);
+    const [thread] = (await service.list({ environmentId: ENV_A, filter: { importedOnly: true } }))
+      .items;
+    await service.delete({
+      environmentId: ENV_A,
+      operationId: "op-delete",
+      annotationId: thread!.id,
+      expectedMetadataRevision: thread!.metadataRevision,
+    });
+    const key = draftKey("again");
+    const changed = draft([note("gone", "changed after deletion")]);
+    host.putDraft(key, ENV_A, changed);
+    const status = await service.migrate(ENV_A);
+    expect(status.failedDrafts).toBe(1);
+    expect(status.completedAt).toBeNull();
+    expect(host.drafts.get(key)?.value).toEqual(changed);
+    expect(readStoredEnvironment(harness!.dir)!.meta.migration.imports.gone.variants).toHaveLength(
+      1,
+    );
+    expect(
+      (await service.mapMigratedComposeDraft("environment", ENV_A, changed)).references,
+    ).toEqual([]);
+  });
+});

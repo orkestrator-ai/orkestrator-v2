@@ -327,58 +327,71 @@ describe("web annotation sync", () => {
     expect(backend.callsOf("web_annotations_list").length).toBe(lists);
   });
 
-  test("migration runs once per environment when advertised", async () => {
-    backend.capabilities = {
-      ...backend.capabilities!,
-      operations: { ...backend.capabilities!.operations, migration: true },
-    };
-    const first = observe();
-    await settle(10);
-    first.list.release();
-    first.handle.release();
-    observe();
-    await settle(10);
-    expect(backend.callsOf("web_annotations_migrate")).toHaveLength(1);
-  });
-
-  test("migration repeats while drafts remain and stops when a batch makes no progress", async () => {
+  test("mount and reconnect observe migration without scheduling batches", async () => {
     backend.capabilities = {
       ...backend.capabilities!,
       operations: { ...backend.capabilities!.operations, migration: true },
     };
     backend.migrationBatches = [
-      { pendingDrafts: 30, completedAt: null },
-      { pendingDrafts: 5, completedAt: null },
-      { pendingDrafts: 5, completedAt: null },
-      { pendingDrafts: 0 },
+      { deferredDrafts: 2, completedAt: null, action: "retry", scheduling: "backend" },
+      { deferredDrafts: 0, action: "none", scheduling: "backend" },
     ];
-    observe();
-    await waitFor(() => expect(backend.callsOf("web_annotations_migrate")).toHaveLength(3));
-    await settle(10);
-    // The third batch did not shrink the backlog: wait for a later retry.
-    expect(backend.callsOf("web_annotations_migrate")).toHaveLength(3);
-    expect(getWebAnnotationCache("env-1").migration?.pendingDrafts).toBe(5);
+    const { handle } = observe();
+    await waitFor(() => expect(getWebAnnotationCache("env-1").migration?.deferredDrafts).toBe(2));
+    handle.setVisible(false);
+    handle.setVisible(true);
+    await waitFor(() => expect(getWebAnnotationCache("env-1").migration?.deferredDrafts).toBe(0));
+    expect(backend.callsOf("web_annotations_migrate")).toHaveLength(0);
   });
 
-  test("a deferred migration is retried by a reconcile after the retry delay", async () => {
+  test("a node that does not schedule migration gets bounded pages from the client", async () => {
     backend.capabilities = {
       ...backend.capabilities!,
       operations: { ...backend.capabilities!.operations, migration: true },
     };
-    backend.migrationBatches = [{ deferredDrafts: 2, completedAt: null }];
-    const { handle } = observe();
+    // An older node: counts only, no `scheduling` and no `action`.
+    backend.migrationBatches = [
+      { pendingDrafts: 30, completedAt: null },
+      { pendingDrafts: 5, completedAt: null },
+      { pendingDrafts: 5, completedAt: null },
+    ];
+    observe();
+    await waitFor(() => expect(backend.callsOf("web_annotations_migrate")).toHaveLength(2));
     await settle(10);
-    expect(backend.callsOf("web_annotations_migrate")).toHaveLength(1);
-    const now = Date.now();
-    const clock = spyOn(Date, "now").mockImplementation(() => now + 61_000);
-    try {
-      handle.setVisible(false);
-      handle.setVisible(true);
-      await settle(10);
-      expect(backend.callsOf("web_annotations_migrate")).toHaveLength(2);
-      expect(getWebAnnotationCache("env-1").migration?.deferredDrafts).toBe(0);
-    } finally {
-      clock.mockRestore();
-    }
+    // The second page did not shrink the backlog: wait for a later retry.
+    expect(backend.callsOf("web_annotations_migrate")).toHaveLength(2);
+    expect(getWebAnnotationCache("env-1").migration?.pendingDrafts).toBe(5);
+  });
+
+  test("a retry action without backend scheduling is driven by the client", async () => {
+    backend.capabilities = {
+      ...backend.capabilities!,
+      operations: { ...backend.capabilities!.operations, migration: true },
+    };
+    backend.migrationBatches = [
+      { failedDrafts: 1, completedAt: null, action: "retry" },
+      { failedDrafts: 0, action: "none" },
+    ];
+    observe();
+    await waitFor(() => expect(backend.callsOf("web_annotations_migrate")).toHaveLength(1));
+    await waitFor(() => expect(getWebAnnotationCache("env-1").migration?.failedDrafts).toBe(0));
+  });
+
+  test("a completed node and a failed status read start no client migration", async () => {
+    backend.capabilities = {
+      ...backend.capabilities!,
+      operations: { ...backend.capabilities!.operations, migration: true },
+    };
+    backend.migrationBatches = [{ action: "none" }];
+    const { handle } = observe();
+    await waitFor(() => expect(getWebAnnotationCache("env-1").migration?.action).toBe("none"));
+    backend.fail("web_annotations_migration_status", new Error("Gateway disconnected"));
+    handle.setVisible(false);
+    handle.setVisible(true);
+    await waitFor(() =>
+      expect(backend.callsOf("web_annotations_migration_status").length).toBeGreaterThan(1),
+    );
+    await settle(10);
+    expect(backend.callsOf("web_annotations_migrate")).toHaveLength(0);
   });
 });
